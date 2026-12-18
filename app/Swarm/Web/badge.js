@@ -1,0 +1,152 @@
+// Agents' and conversations' badges: a tinted disc with a two-tone line glyph,
+// no face, in the member's palette color, its glyph picked by swarmd or by hand.
+// Same tables (`badge-data.js`) and drawing as `Badge` in BadgeMark.swift. The glyph never moves: an
+// agent at work has a short arc running round the rim, one waiting on the user an orange dot.
+(() => {
+  "use strict";
+  const data = window.BADGE_DATA || { palette: [], glyphs: {}, groups: {}, rules: [] };
+  const PAL = data.palette;
+  const FALLBACK = "asterisk";
+  const r2 = (v) => Math.round(v * 100) / 100;
+
+  const rgb = (hex) => {
+    const v = parseInt(String(hex || "").replace(/^#/, ""), 16);
+    return Number.isFinite(v) ? [(v >> 16) & 255, (v >> 8) & 255, v & 255] : [69, 80, 94];
+  };
+  const mix = (a, b, t) => {
+    const A = rgb(a), B = rgb(b);
+    return "#" + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, "0")).join("");
+  };
+  function hueSat(hex) {
+    const [r, g, b] = rgb(hex).map((v) => v / 255), mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+    if (!d) return [0, 0];
+    let h = mx === r ? (g - b) / d : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    return [(h * 60 + 360) % 360, d / mx];
+  }
+  const hueGap = (a, b) => { const d = Math.abs(a - b); return Math.min(d, 360 - d); };
+
+  /** The swatch of a stored color: the one whose ink it is, else the nearest in hue (colors picked
+   *  before the badges, or a hex set by hand), gray ones slate. The same as `Badge.swatch`. */
+  const swatches = new Map();
+  function swatch(hex) {
+    const up = String(hex || "").toUpperCase();
+    let s = swatches.get(up);
+    if (s) return s;
+    const slate = PAL[PAL.length - 1] || { tint: "#E3E6EB", fill: "#B6BEC9", ink: "#45505E" };
+    s = PAL.find((p) => p.ink === up);
+    if (!s) {
+      const [h, sat] = hueSat(up);
+      s = sat < 0.18 ? slate : PAL.slice(0, -1).reduce((best, p) =>
+        !best || hueGap(hueSat(p.ink)[0], h) < hueGap(hueSat(best.ink)[0], h) ? p : best, null) || slate;
+    }
+    swatches.set(up, s);
+    return s;
+  }
+  /** A swatch's colors for both appearances, as CSS `light-dark`: dark darkens the disc and lightens the ink. */
+  function colors(hex) {
+    const s = swatch(hex);
+    const ld = (l, d) => `light-dark(${l},${d})`;
+    return {
+      tint: ld(s.tint, mix(s.ink, "#1C1C1E", 0.55)),
+      fill: ld(s.fill, mix(s.ink, "#1C1C1E", 0.1)),
+      ink: ld(s.ink, mix(s.fill, "#FFFFFF", 0.35)),
+    };
+  }
+
+  /** working (speaking, or waiting on background work), asking, or still. */
+  function stateOf(member) {
+    switch (member.state) {
+      case "working": return "working";
+      case "asking": return "asking";
+      case "waiting": return member.pose === "working" ? "working" : "still";
+      default: return "still";
+    }
+  }
+
+  // What a badge's corner shows belongs to the agent itself: its conversation, else its board id.
+  // Two agents with the same glyph and color must never show each other's state.
+  // Only a badge with no identity (a design page) falls back to its look. A hollow badge (a
+  // subagent) carries no corner.
+  const keyOf = (look) => `${look.shape}/${look.color}`;
+  const idOf = (look) => look.conversation || look.id || look.name || "";
+  const stateKeyOf = (look) => (look.hollow ? `${keyOf(look)}/h` : idOf(look) ? `@${idOf(look)}` : keyOf(look));
+  const live = new Map(); // state key -> "working" | "asking" | "still"
+
+  /** The disc and glyph, on a 24 grid. */
+  function body(look, size) {
+    const c = colors(look.color);
+    const g = data.glyphs[look.shape] || data.glyphs[FALLBACK];
+    const small = size <= 20;
+    const gs = small ? 0.82 : 0.74;
+    const sw = r2((small ? 2.1 : size <= 26 ? 1.85 : 1.6) / gs);
+    let out = look.hollow
+      ? `<circle cx="12" cy="12" r="11.3" fill="none" style="stroke:${c.fill}" stroke-width="1.1" stroke-dasharray="2.2 1.6"/>`
+      : `<circle class="badge-bg" cx="12" cy="12" r="12" style="fill:${c.tint}"/>`;
+    if (!g) return out;
+    out += `<g transform="translate(12 12) scale(${gs}) translate(-12 -12)">` +
+      (look.hollow ? "" : `<path d="${g.fill}" style="fill:${c.fill}"/>`) +
+      `<path d="${g.stroke}" fill="none" style="stroke:${c.ink}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"/>` +
+      `</g>`;
+    return out;
+  }
+
+  /** What the badge carries for its state: a short arc running round its rim while the agent works
+   *  (one even turn every 2.4 s while it breathes between 12% and 40% of the rim, centred on the
+   *  turning point, every 1.8 s; both on the wall clock so every copy of one agent moves in step), an
+   *  orange dot while it waits on the user. */
+  const TURN_MS = 2400, BREATH_MS = 1800;
+  function corner(key, size, ink) {
+    const st = live.get(key);
+    if (st === "working") {
+      const w = r2(Math.max(1.3, size * (size <= 20 ? 2.2 : 1.6) / 24));
+      return `<svg class="badge-ring" width="100%" height="100%" viewBox="0 0 ${size} ${size}" overflow="visible" aria-hidden="true" style="animation-delay:-${Date.now() % TURN_MS}ms">` +
+        `<circle cx="${size / 2}" cy="${size / 2}" r="${r2(size / 2 - w / 2)}" fill="none" style="stroke:${ink};animation-delay:-${Date.now() % BREATH_MS}ms" stroke-width="${w}" stroke-linecap="round" pathLength="100"/></svg>`;
+    }
+    if (st === "asking") {
+      const d = r2(Math.max(8, size * 0.32));
+      return `<i class="badge-ask" style="width:${d}px;height:${d}px;right:-6%;top:-6%"></i>`;
+    }
+    return "";
+  }
+
+  /** `look`: {shape, color, hollow} and whose badge it is (conversation, id or name, as the app sent
+   *  the member). `opts.badge: false`: no corner. */
+  function svg(look, size, opts) {
+    const l = { shape: look.shape || FALLBACK, color: look.color || "#45505E", hollow: !!look.hollow };
+    const sk = stateKeyOf(Object.assign({}, look, l));
+    const attr = (v) => String(v).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+    const cornerHtml = l.hollow || (opts && opts.badge === false)
+      ? ""
+      : `<span class="badge-corner" data-bb="${attr(sk)}" data-size="${size}" data-ink="${attr(colors(l.color).ink)}">${corner(sk, size, colors(l.color).ink)}</span>`;
+    return `<span class="badge-mark" style="width:${size}px;height:${size}px">` +
+      `<svg class="badge" width="${size}" height="${size}" viewBox="0 0 24 24" overflow="visible" aria-hidden="true" data-bk="${attr(keyOf(l))}"${l.hollow ? ' data-hollow="1"' : ""}>${body(l, size)}</svg>` +
+      `${cornerHtml}</span>`;
+  }
+
+  /** Every member the page knows, as the app sends them ({conversation | id | name, shape, color,
+   *  state, pose}): what each one's corner shows. One whose agent left the list rests. */
+  const RANK = { still: 1, asking: 2, working: 3 };
+  function setMembers(members) {
+    const batch = new Map();
+    for (const m of members || []) {
+      if (!m || !m.shape || m.hollow) continue;
+      const sk = stateKeyOf(m), st = stateOf(m), prev = batch.get(sk);
+      if (prev && RANK[st] <= RANK[prev]) continue;
+      batch.set(sk, st);
+    }
+    for (const [sk, st] of live) if (!batch.has(sk) && st !== "still") batch.set(sk, "still");
+    const changed = new Set();
+    for (const [sk, st] of batch) {
+      if ((live.get(sk) || "still") !== st) changed.add(sk);
+      live.set(sk, st);
+    }
+    if (!changed.size) return;
+    for (const el of document.querySelectorAll(".badge-corner[data-bb]")) {
+      if (changed.has(el.dataset.bb)) el.innerHTML = corner(el.dataset.bb, +el.dataset.size, el.dataset.ink);
+    }
+  }
+
+  function reset() { live.clear(); }
+
+  window.Badge = { svg, setMembers, reset, swatch, palette: PAL, groups: data.groups, glyphs: data.glyphs };
+})();

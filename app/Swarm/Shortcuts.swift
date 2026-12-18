@@ -1,0 +1,979 @@
+import GameController
+import SwiftUI
+import UIKit
+
+// Commands: one table of everything the app can do. It feeds the command center (⌘P, ⇧⌘P, ⌘O), the
+// Mac and iPad menu bar and the iPad's ⌘ overlay, the way VS Code's commands carry its keybindings.
+// A command acts on the window's `Nav`, and on an agent: the one the command center points at, or
+// the conversation the keyboard is in.
+
+/// What a command runs against.
+@MainActor
+struct CommandContext {
+    let nav: Nav
+    let model: AppModel
+    let openWindow: OpenWindowAction?
+    /// The agent the command acts on.
+    let target: String?
+
+    var agent: AgentFacts? { target.map { AgentFacts(id: $0, model: model) } }
+    /// Interacted peers of the target agent.
+    var peers: [PeerAgent] { target.map { model.peers(for: $0) } ?? [] }
+    /// Interacted peers of the active main conversation.
+    var activePeers: [PeerAgent] { nav.active.map { model.peers(for: $0) } ?? [] }
+    /// The right pane can show pages: iPad or Mac, with a conversation open.
+    var paneChat: Bool { nav.split && nav.active != nil }
+}
+
+/// One row of a command's own list (a model, a section, a machine).
+struct Choice: Identifiable {
+    let id: String
+    let title: String
+    var detail: String?
+    var symbol: String?
+    var look: Look?
+    var state: AgentState?
+    var checked = false
+    let run: @MainActor () -> CommandStep?
+}
+
+/// What the command center shows after a command ran, when the command needs more from him.
+enum CommandStep {
+    /// Pick one row.
+    case pick(String, [Choice])
+    /// Type a value: title, placeholder, the starting text, and what to do with it.
+    case input(String, String, String, @MainActor (String) -> Void)
+}
+
+struct AppCommand: Identifiable {
+    enum Group: String, CaseIterable {
+        case general = "General", chats = "Chats", swarm = "Swarm", message = "Message", conversation = "Conversation"
+    }
+
+    let id: String
+    let title: String
+    /// Chinese names, so pinyin finds the command too.
+    let zh: [String]
+    let symbol: String
+    let group: Group
+    var key: KeyEquivalent?
+    var modifiers: EventModifiers = .command
+    /// Shown in place of the keys, for a range (⌘1…9).
+    var label: String?
+    /// False for commands that only make sense as keys (⌘1…9, the command center itself).
+    var listed = true
+    /// The title for this target ("Unpin" for a pinned agent).
+    var name: (@MainActor (CommandContext) -> String)?
+    var needs: @MainActor (CommandContext) -> Bool = { _ in true }
+    let run: @MainActor (CommandContext) -> CommandStep?
+
+    @MainActor func title(_ ctx: CommandContext) -> String { name?(ctx) ?? title }
+
+    var glyphs: String? {
+        if let label { return label }
+        guard let key else { return nil }
+        var s = ""
+        if modifiers.contains(.control) { s += "⌃" }
+        if modifiers.contains(.option) { s += "⌥" }
+        if modifiers.contains(.shift) { s += "⇧" }
+        if modifiers.contains(.command) { s += "⌘" }
+        return s + Self.glyph(key)
+    }
+
+    private static func glyph(_ key: KeyEquivalent) -> String {
+        switch key {
+        case .return: "⏎"
+        case .escape: "esc"
+        case .upArrow: "↑"
+        case .downArrow: "↓"
+        case .leftArrow: "←"
+        case .rightArrow: "→"
+        case .tab: "⇥"
+        default: String(key.character).uppercased()
+        }
+    }
+}
+
+@MainActor
+enum Cmd {
+    private static func make(_ id: String, _ title: String, _ zh: [String], _ symbol: String, _ group: AppCommand.Group,
+                             _ key: KeyEquivalent? = nil, _ modifiers: EventModifiers = .command, label: String? = nil,
+                             listed: Bool = true, name: (@MainActor (CommandContext) -> String)? = nil,
+                             needs: @escaping @MainActor (CommandContext) -> Bool = { _ in true },
+                             run: @escaping @MainActor (CommandContext) -> CommandStep?) -> AppCommand {
+        AppCommand(id: id, title: title, zh: zh, symbol: symbol, group: group, key: key, modifiers: modifiers,
+                   label: label, listed: listed, name: name, needs: needs, run: run)
+    }
+
+    private static let chat: @MainActor (CommandContext) -> Bool = { $0.nav.active != nil }
+    private static let agent: @MainActor (CommandContext) -> Bool = { $0.target != nil }
+    private static let liveAgent: @MainActor (CommandContext) -> Bool = { $0.agent.map { !$0.isSubagent } ?? false }
+    private static let hasPeers: @MainActor (CommandContext) -> Bool = { ctx in
+        !ctx.nav.keys.memberCycle.isEmpty || ctx.activePeers.contains { !$0.isSubagent && $0.session != nil }
+    }
+
+    // MARK: General
+
+    static let commandCenter = make("commandCenter", "Command Center", ["命令中心"], "command", .general, "p", listed: false) {
+        $0.nav.keys.openPalette()
+        return nil
+    }
+    static let showCommands = make("showCommands", "Show All Commands", ["所有命令"], "command", .general, "p", [.command, .shift], listed: false) {
+        $0.nav.keys.openPalette(">")
+        return nil
+    }
+    static let goToAgent = make("goToAgent", "Go to Agent", ["打开 Agent", "切换 Agent", "跳转"], "at", .general, "o", listed: false) {
+        $0.nav.keys.openPalette("@")
+        return nil
+    }
+    static let newChat = make("newChat", "New Chat", ["新对话", "新建"], "square.and.pencil", .general, "n") {
+        $0.nav.newChat()
+        return nil
+    }
+    static let memory = make("memory", "Open Wiki", ["维基", "记忆", "Memory", "指令", "Instructions", "AGENTS.md", "CLAUDE.md"], Page.memory.symbol, .general) {
+        $0.nav.openPage(.memory)
+        return nil
+    }
+    static let environment = make("environment", "Open Runtime", ["运行", "用量", "进程", "内存", "环境", "插件", "仓库", "Usage", "Processes", "Environment", "Plugins", "Repositories"], Page.environment.symbol, .general) {
+        $0.nav.openPage(.environment)
+        return nil
+    }
+    static let channels = make("channels", "Open Channels", ["频道"], Page.channels.symbol, .general) {
+        $0.nav.openPage(.channels)
+        return nil
+    }
+    static let settings = make("settings", "Settings", ["设置"], "gearshape", .general, ",") { ctx in
+        if let open = ctx.openWindow { ctx.model.openSettings(open) } else { ctx.model.showSettings = true }
+        return nil
+    }
+    static let appearance = make("appearance", "Change Appearance", ["外观", "深色模式", "浅色模式"], "circle.lefthalf.filled", .general) { _ in
+        let now = UserDefaults.standard.string(forKey: Prefs.appearance) ?? "system"
+        let rows = [("system", "System"), ("light", "Light"), ("dark", "Dark")].map { value, title in
+            Choice(id: value, title: title, checked: value == now) {
+                UserDefaults.standard.set(value, forKey: Prefs.appearance)
+                return nil
+            }
+        }
+        return .pick("Appearance", rows)
+    }
+    static let voice = make("voice", "Voice Input", ["语音输入", "听写"], "mic", .general, "d") {
+        $0.nav.keys.send(.voice)
+        return nil
+    }
+    static let chatList = make("chatList", "Toggle Chat List", ["侧边栏", "对话列表"], "sidebar.left", .general, "b") { ctx in
+        let nav = ctx.nav
+        if nav.hasDrawer {
+            nav.toggle()
+        } else {
+            let hide = nav.keys.columns == .all || (nav.keys.columns == .automatic && nav.keys.sidebarVisible)
+            withAnimation { nav.keys.columns = hide ? .detailOnly : .all }
+        }
+        return nil
+    }
+    static let searchChats = make("searchChats", "Search Chats", ["搜索对话"], "magnifyingglass", .general, "f") { ctx in
+        let nav = ctx.nav
+        if nav.hasDrawer, !nav.showThreads { nav.toggle() }
+        if nav.keys.columns == .detailOnly { nav.keys.columns = .all }
+        nav.keys.searchFocus += 1
+        return nil
+    }
+    static let members = make("members", "Toggle Members", ["成员", "右栏"], "person.2", .general, "i", needs: chat) {
+        $0.nav.keys.send(.members)
+        return nil
+    }
+    static let reportBug = make("reportBug", "Report a Bug", ["报 bug", "反馈", "问题", "截图"], "ladybug", .general, "b", [.command, .shift]) {
+        BugReport.begin(model: $0.model, nav: $0.nav)
+        return nil
+    }
+    static let messageBox = make("messageBox", "Focus Message Box", ["输入框"], "text.cursor", .general, "l") {
+        $0.nav.keys.send(.focus)
+        return nil
+    }
+
+    // MARK: Chats
+
+    static let nextChat = make("nextChat", "Next Chat", ["下一个对话"], "chevron.down", .chats, "]", [.command, .shift]) {
+        $0.nav.stepChat(1, $0.model)
+        return nil
+    }
+    static let previousChat = make("previousChat", "Previous Chat", ["上一个对话"], "chevron.up", .chats, "[", [.command, .shift]) {
+        $0.nav.stepChat(-1, $0.model)
+        return nil
+    }
+    static let chatN = make("chatN", "Chat 1…9", [], "number", .chats, "1", label: "⌘1…9", listed: false) { _ in nil }
+    static let back = make("back", "Back", ["后退", "返回"], "chevron.left", .chats, "[",
+                           needs: { ctx in let n = ctx.nav; return (n.split ? n.showPane : n.drawer == .swarm) && n.pane != .members }) {
+        $0.nav.goBack()
+        return nil
+    }
+    static let forward = make("forward", "Forward", ["前进"], "chevron.right", .chats, "]",
+                              needs: { ctx in ctx.nav.paneMember == nil && ctx.nav.keys.forwardPaneMember != nil }) {
+        $0.nav.goForward()
+        return nil
+    }
+    static let pin = make("pin", "Pin", ["置顶", "取消置顶", "固定"], "pin", .chats, "p", [.command, .option],
+                          name: { $0.agent?.pinned == true ? "Unpin" : "Pin" },
+                          needs: liveAgent) { ctx in
+        guard let id = ctx.target, let agent = ctx.agent, !agent.isSubagent else { return nil }
+        Task { await ctx.model.togglePin(id, pinned: agent.pinned) }
+        return nil
+    }
+    static let pinUnder = make("pinUnder", "Pin Under…", ["挂到下面", "归属", "移到顶层"], "arrow.turn.down.right", .chats,
+                               needs: { ctx in
+                                   guard let id = ctx.target, let agent = ctx.agent, !agent.isSubagent else { return false }
+                                   if agent.pinState != "none" && agent.pinState != "toplevel" { return true }
+                                   return ctx.model.topLevelPins.contains { $0.id != id }
+                               }) { ctx in
+        guard let id = ctx.target, let agent = ctx.agent else { return nil }
+        let model = ctx.model
+        var rows: [Choice] = []
+        if agent.pinState != "toplevel" {
+            rows.append(Choice(id: "toplevel", title: "Move to Top Level", symbol: "arrow.up.left") {
+                Task { await model.setPin(id, to: "toplevel") }
+                return nil
+            })
+        }
+        for host in model.topLevelPins where host.id != id {
+            let hostKey = model.hostKey(for: host.id)
+            let title = plain(host.title).isEmpty ? "Agent" : plain(host.title)
+            rows.append(Choice(id: "host:" + host.id, title: title, look: model.look(of: host.id),
+                               state: model.agentState(host.id),
+                               checked: agent.pinState == hostKey || agent.pinState == host.id) {
+                Task { await model.setPin(id, to: hostKey) }
+                return nil
+            })
+        }
+        return .pick("Pin Under", rows)
+    }
+    static let rename = make("rename", "Rename", ["重命名", "改名"], "pencil", .chats, "r", [.command, .shift], needs: liveAgent) { ctx in
+        guard let id = ctx.target, let agent = ctx.agent else { return nil }
+        let model = ctx.model
+        return .input("Rename", "Name", agent.name) { text in
+            let title = text.trimmingCharacters(in: .whitespaces)
+            if !title.isEmpty { Task { await model.organize(id, ["title": title]) } }
+        }
+    }
+    static let avatar = make("avatar", "Change Avatar", ["更换头像", "图标", "颜色"], "paintpalette", .chats, needs: liveAgent) {
+        $0.nav.keys.picking = $0.agent?.pickerTarget
+        return nil
+    }
+    static let changeModel = make("changeModel", "Change Model", ["切换模型", "换模型"], "cpu", .chats,
+                                  needs: { !$0.models.isEmpty }) { ctx in
+        guard let id = ctx.target else { return nil }
+        let model = ctx.model
+        let models = ctx.models
+        let current = ctx.currentModel(in: models)
+        let rows = models.map { m in
+            Choice(id: m.id, title: m.label, checked: m.id == current) {
+                Task { await model.setModel(id, model: m.id) }
+                return nil
+            }
+        }
+        return .pick("Model", rows)
+    }
+    static let recycle = make("recycle", "Recycle Context", ["回收上下文", "重置上下文", "Recycle"], "arrow.clockwise", .chats,
+                              needs: { ctx in liveAgent(ctx) && !(ctx.target.map(AppModel.isPendingNew) ?? true) }) { ctx in
+        guard let id = ctx.target, !AppModel.isPendingNew(id) else { return nil }
+        Task { await ctx.model.recycle(id) }
+        return nil
+    }
+    static let stop = make("stop", "Stop", ["停止", "中断"], "stop.circle", .chats, ".",
+                           needs: { ctx in ctx.target.map { ctx.model.isInTurn($0) } ?? false }) { ctx in
+        guard let id = ctx.target else { return nil }
+        if id == ctx.nav.focusedSessionID {
+            ctx.nav.keys.send(.stop)
+        } else {
+            Task { await ctx.model.cancel(id) }
+        }
+        return nil
+    }
+    static let archiveHint = "Stop the agent and remove it from the sidebar."
+    static let archive = make("archive", "Archive", ["归档", "终止", "Kill"], "archivebox", .chats, "a", [.command, .shift],
+                              needs: liveAgent) { ctx in
+        guard let id = ctx.target else { return nil }
+        ctx.nav.archive(id, model: ctx.model)
+        return nil
+    }
+    static let copyID = make("copyID", "Copy ID", ["复制 ID"], "doc.on.doc", .chats, "c", [.command, .shift],
+                             needs: { $0.agent?.copyableBoardID($0.model) != nil }) {
+        UIPasteboard.general.string = $0.agent?.copyableBoardID($0.model)
+        return nil
+    }
+
+    // MARK: Swarm
+
+    static let memberN = make("memberN", "Member 1…9", [], "number", .swarm, "1", [.command, .option], label: "⌥⌘1…9", listed: false) { _ in nil }
+    static let goToMember = make("goToMember", "Go to Member", ["切换成员", "成员", "交流过的 Agent"], "person.2", .swarm,
+                                 needs: { ctx in ctx.peers.contains { !$0.isSubagent && $0.session != nil } }) { ctx in
+        guard let target = ctx.target else { return nil }
+        let nav = ctx.nav
+        let peers = ctx.peers
+        let looks = ctx.model.looks(of: peers, parentID: target)
+        let rows = peers.compactMap { p -> Choice? in
+            guard let conv = p.session, !p.isSubagent else { return nil }
+            return Choice(id: conv, title: p.label, detail: p.subtitle.map { ctx.model.agentNames(plain($0)) },
+                          look: looks[p.name] ?? ctx.model.look(of: conv),
+                          state: ctx.model.agentState(p), checked: conv == nav.focusedSessionID) {
+                nav.open(conv)
+                return nil
+            }
+        }
+        return .pick("Go to Member", rows)
+    }
+    static let nextMember = make("nextMember", "Next Member", ["下一个成员"], "chevron.down", .swarm, .downArrow, [.command, .option], needs: hasPeers) {
+        $0.nav.stepMember(1, $0.model)
+        return nil
+    }
+    static let previousMember = make("previousMember", "Previous Member", ["上一个成员"], "chevron.up", .swarm, .upArrow, [.command, .option], needs: hasPeers) {
+        $0.nav.stepMember(-1, $0.model)
+        return nil
+    }
+    static let overview = make("overview", "Show Overview", ["概览"], "square.grid.2x2", .swarm, needs: chat) { ctx in
+        let nav = ctx.nav
+        if nav.split {
+            nav.showAgent(.members)
+        } else {
+            withAnimation(Nav.slide) { nav.drawer = .swarm }
+        }
+        return nil
+    }
+    static let artifact = make("artifact", "Open File", ["打开文件", "产物"], "doc.text", .swarm,
+                               needs: { ctx in ctx.target.map { !ctx.model.artifacts(for: $0).isEmpty } ?? false }) { ctx in
+        guard let id = ctx.target else { return nil }
+        let nav = ctx.nav
+        let scope = nav.active ?? id
+        let rows = ctx.model.artifacts(for: id).map { a in
+            Choice(id: a.relPath, title: a.name, detail: a.summary, symbol: a.symbolName) {
+                if a.opensAsFile, let path = a.path {
+                    nav.openFile(FileRef(path: path, machine: a.machine), in: scope)
+                } else {
+                    nav.openArtifact(a.relPath, in: id)
+                }
+                return nil
+            }
+        }
+        return .pick("Open File", rows)
+    }
+    static let newTab = make("newTab", "New Web Page", ["新网页", "浏览器"], "safari", .swarm, "t", needs: { $0.paneChat }) {
+        $0.nav.openWeb(nil, in: $0.nav.active)
+        return nil
+    }
+    static let desktop = make("desktop", "Open Remote Desktop", ["远程桌面"], "desktopcomputer", .swarm,
+                              needs: { $0.paneChat && !$0.nav.machines.isEmpty }) { ctx in
+        guard let scope = ctx.nav.active else { return nil }
+        let nav = ctx.nav
+        let rows = nav.machines.map { machine in
+            Choice(id: machine.id, title: machine.name, symbol: "desktopcomputer") {
+                nav.openDesktop(machine.id, in: scope)
+                return nil
+            }
+        }
+        return .pick("Remote Desktop", rows)
+    }
+    static let closeTab = make("closeTab", "Close Subpage", ["关闭子页"], "xmark.square", .swarm, "w",
+                               needs: { $0.paneChat && $0.nav.showPane && $0.nav.pane != .members }) { ctx in
+        let nav = ctx.nav
+        guard let scope = nav.active else { return nil }
+        if case .web(let id) = nav.pane {
+            nav.closeTab(.web(id), in: scope)
+        } else if case .desktop(let node) = nav.pane {
+            nav.closeDesktop(node, in: scope)
+        } else if nav.pane.isAgent {
+            nav.pane = .members
+        } else {
+            nav.closeContent()
+        }
+        return nil
+    }
+
+    // MARK: Message
+
+    static let queue = make("queue", "Queue Message", ["排队发送"], "text.append", .message, .return,
+                            needs: { $0.nav.page == nil }) {
+        $0.nav.keys.send(.queue)
+        return nil
+    }
+    static let attach = make("attach", "Add Photos or Files", ["添加附件", "上传文件", "图片"], "paperclip", .message, "u") {
+        $0.nav.keys.send(.attach)
+        return nil
+    }
+
+    /// In the command center's order.
+    static let all: [AppCommand] = [
+        commandCenter, showCommands, goToAgent, newChat, memory, environment, channels, settings, appearance, voice, chatList, searchChats, members, messageBox, reportBug,
+        nextChat, previousChat, chatN, back, forward, pin, pinUnder, rename, avatar, changeModel, recycle, stop, archive, copyID,
+        memberN, goToMember, nextMember, previousMember, overview, artifact, newTab, desktop, closeTab,
+        queue, attach,
+    ]
+}
+
+extension CommandContext {
+    /// The models the target can switch to.
+    var models: [ModelInfo] {
+        guard let id = target else { return [] }
+        if let own = model.details[id]?.state.models, !own.isEmpty { return own }
+        return model.meta?.models ?? []
+    }
+
+    func currentModel(in models: [ModelInfo]) -> String? {
+        guard let id = target else { return nil }
+        for raw in [model.details[id]?.state.model, model.summary(id)?.model] {
+            if let id = model.canonicalModelID(raw, in: models) { return id }
+        }
+        return nil
+    }
+}
+
+/// A one-off request for whichever view should act on it; a new id makes the same request again.
+struct Signal<Value: Hashable>: Equatable {
+    var value: Value
+    var id = UUID()
+}
+
+/// What the open conversation does when a shortcut reaches it.
+enum ChatCommand: Hashable {
+    case members, focus, attach, queue, stop, voice
+}
+
+/// The command center on screen: which list it starts in, and the agent it acts on.
+struct PaletteRequest: Identifiable {
+    var id = UUID()
+    /// "" for agents and commands, ">" for commands, "@" for agents.
+    var prefix = ""
+}
+
+/// The keyboard's share of a window's state.
+@Observable @MainActor
+final class Keys {
+    var signal: Signal<ChatCommand>?
+    var searchFocus = 0
+    /// The sidebar column: shown (`.all`) or hidden (`.detailOnly`), remembered across launches.
+    /// Never `.automatic`, which came back hidden whenever iPadOS resized the scene for a snapshot.
+    var columns: NavigationSplitViewVisibility = UserDefaults.standard.bool(forKey: "sidebarHidden") ? .detailOnly : .all {
+        didSet { UserDefaults.standard.set(columns == .detailOnly, forKey: "sidebarHidden") }
+    }
+    /// Whether the split sidebar column is currently mounted on screen (for accurate ⌘B in `.automatic`).
+    var sidebarVisible = false
+    /// Whether the iOS/iPadOS sidebar pin list is currently in native drag-to-reorder edit mode.
+    var reorderingSidebar = false
+    var palette: PaletteRequest?
+    /// A step for the command center to open in, when a key ran a command that needs more (⇧⌘R).
+    @ObservationIgnored var paletteStep: CommandStep?
+    /// Screenshots: what the command center starts with typed (`-paletteQuery`).
+    @ObservationIgnored var paletteQuery: String?
+    var renaming: String?
+    /// An agent's Change Avatar picker, opened from its menu (`AgentMenu`).
+    var picking: IconPickerTarget?
+    @ObservationIgnored fileprivate var archiving = Set<String>()
+    var archiveError: String?
+
+    /// The new-chat screen takes the focus when it next appears.
+    var focusHome = false
+    /// True when the user last interacted with (or currently focuses) the right-hand member pane.
+    var paneFocused = false
+    var memberCycle: [String] = []
+    /// Member conversation remembered when `⌘[` leaves the right pane back to `.members`, for `⌘]`.
+    var forwardPaneMember: String?
+    @ObservationIgnored var undo: UndoManager?
+
+    func send(_ command: ChatCommand) { signal = Signal(value: command) }
+
+    /// Opens the command center, or closes it when it is open in the same list.
+    func openPalette(_ prefix: String = "", step: CommandStep? = nil) {
+        if step == nil, let open = palette, open.prefix == prefix {
+            palette = nil
+            return
+        }
+        paletteStep = step
+        palette = PaletteRequest(prefix: prefix)
+    }
+}
+
+// MARK: Actions
+
+extension Nav {
+    /// The conversation on screen: the one picked from the list.
+    var active: String? { current }
+
+    /// True when keyboard shortcuts should target the right-hand member pane instead of the main column.
+    /// Live keyboard focus (`containsFirstResponder`) takes priority over the last-interacted fallback so
+    /// returning to the main column never keeps routing shortcuts (e.g. ⌘D) to the right pane.
+    var isPaneActive: Bool {
+        SwarmRouting.isPaneActive(
+            hasPaneMember: paneMember != nil,
+            split: split,
+            drawerIsSwarm: drawer == .swarm,
+            showPane: showPane,
+            rootFirstResponder: rootHost.webView.containsFirstResponder,
+            paneFirstResponder: loadedPaneHost?.webView.containsFirstResponder == true,
+            paneFocused: keys.paneFocused
+        )
+    }
+
+    /// The conversation currently targeted by keyboard shortcuts (main column or active right member pane).
+    var focusedSessionID: String? {
+        isPaneActive ? paneMember : active
+    }
+
+    /// Capture the target at invocation and navigate away immediately so archiving an open chat
+    /// responds with zero wait; `archiveAgent` rolls back the sidebar row and reports an error on failure.
+    func archive(_ id: String, model: AppModel) {
+        guard !AgentFacts(id: id, model: model).isSubagent, keys.archiving.insert(id).inserted else { return }
+        if current == id {
+            home()
+        } else if pane == .member(id) {
+            pane = .members
+        } else if agentPane == .member(id) {
+            agentPane = .members
+        }
+        Task {
+            defer { keys.archiving.remove(id) }
+            if let error = await model.archiveAgent(id) {
+                keys.archiveError = error
+            }
+        }
+    }
+
+    /// The sidebar's pure 2-level pin tree order as `ThreadsView` draws it: each top-level pinned
+    /// agent followed by its pinned children (skipped when `skipFolded` and the host is folded).
+    func order(_ model: AppModel, skipFolded: Bool = true) -> [String] {
+        model.topLevelPins.flatMap { host in
+            let kids = model.pinnedChildren(of: host.id).map(\.id)
+            let expanded = !skipFolded || SidebarFolds.isExpanded(folded: model.isFolded(host.id), searching: false)
+            return [host.id] + SidebarFolds.shownChildren(kids, expanded: expanded)
+        }
+    }
+
+    private func openEntry(_ id: String, _ model: AppModel) {
+        open(id)
+    }
+
+    func stepChat(_ by: Int, _ model: AppModel) {
+        let ids = order(model)
+        guard !ids.isEmpty else { return }
+        guard let current, let i = ids.firstIndex(of: current) else {
+            return openEntry(by > 0 ? ids[0] : ids[ids.count - 1], model)
+        }
+        openEntry(ids[(i + by + ids.count) % ids.count], model)
+    }
+
+    func chat(_ n: Int, _ model: AppModel) {
+        let ids = order(model)
+        if n < ids.count { openEntry(ids[n], model) }
+    }
+
+    func newChat() {
+        startNewChat()
+        close()
+    }
+
+    /// Shows the new-chat screen with the cursor in its composer (the sidebar's New Chat button and ⌘N).
+    func startNewChat() {
+        if current == nil, page == nil {
+            slideClosed()
+            keys.send(.focus)
+        } else {
+            keys.focusHome = true
+            home()
+        }
+    }
+
+    func goBack() {
+        guard pane != .members else { return }
+        keys.forwardPaneMember = paneMember
+        pane = .members
+    }
+
+    func goForward() {
+        if paneMember == nil, let id = keys.forwardPaneMember {
+            keys.forwardPaneMember = nil
+            showMember(id)
+        }
+    }
+
+    /// Interacted peers of the active conversation, for `⌥⌘1…9` and `⌥⌘↑/↓`.
+    func crew(_ model: AppModel) -> [String] {
+        guard let id = active else { return [] }
+        return model.peers(for: id).filter { !$0.isSubagent }.compactMap(\.session)
+    }
+
+    func member(_ n: Int, _ model: AppModel) {
+        let crew = crew(model)
+        if n < crew.count {
+            open(crew[n])
+            keys.memberCycle = crew
+        }
+    }
+
+    func stepMember(_ by: Int, _ model: AppModel) {
+        // Keep cycling through the original peer list as the main conversation changes.
+        let crew = keys.memberCycle.isEmpty ? crew(model) : keys.memberCycle
+        guard !crew.isEmpty else { return }
+        let i = current.flatMap { crew.firstIndex(of: $0) } ?? -1
+        let next = i < 0 ? (by > 0 ? 0 : crew.count - 1) : (i + by + crew.count) % crew.count
+        open(crew[next])
+        keys.memberCycle = crew
+    }
+
+    func organize(_ id: String, _ change: [String: Any], undo: [String: Any], name: String, _ model: AppModel) {
+        let manager = keys.undo
+        Task { await model.organize(id, change) }
+        manager?.registerUndo(withTarget: self) { nav in
+            Task { @MainActor in nav.organize(id, undo, undo: change, name: name, model) }
+        }
+        manager?.setActionName(name)
+    }
+}
+
+// MARK: Menu bar
+
+struct SwarmCommands: Commands {
+    let model: AppModel
+    @FocusedValue(Nav.self) private var nav
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        // Remove default system groups whose shortcuts collide with Agentix's own:
+        // - Format would take ⌘B, ⌘I and ⌘U
+        // - Save/Close would take ⌘W (closing the whole window) and ⌘S (Wiki editor save)
+        // - Print would take ⌘P (Command Center)
+        // - Text Editing's Find submenu would take ⌘F (Search Chats)
+        CommandGroup(replacing: .textFormatting) {}
+        CommandGroup(replacing: .saveItem) {}
+        CommandGroup(replacing: .printItem) {}
+        CommandGroup(replacing: .textEditing) {}
+        CommandGroup(replacing: .appSettings) {
+            // Not through `item`: Settings opens with no chat window in front too.
+            Button("Settings…") { model.openSettings(openWindow) }
+                .keyboardShortcut(",", modifiers: .command)
+        }
+        CommandGroup(replacing: .newItem) {
+            item(Cmd.newChat)
+            item(Cmd.commandCenter)
+            item(Cmd.showCommands)
+            item(Cmd.goToAgent)
+            Divider()
+            item(Cmd.attach)
+            item(Cmd.voice)
+        }
+        CommandGroup(replacing: .help) {
+            // Not through `item`: Report a Bug works even from Settings or with no chat window focused.
+            Button(Cmd.reportBug.title) {
+                BugReport.begin(model: model, nav: nav)
+            }
+            .keyboardShortcut("b", modifiers: [.command, .shift])
+        }
+        CommandGroup(replacing: .sidebar) {
+            item(Cmd.chatList)
+            item(Cmd.searchChats)
+            item(Cmd.members)
+            Divider()
+            item(Cmd.memory)
+            item(Cmd.environment)
+            item(Cmd.channels)
+        }
+        CommandMenu("Chat") {
+            item(Cmd.back)
+            item(Cmd.forward)
+            item(Cmd.nextChat)
+            item(Cmd.previousChat)
+            Menu("Go to Chat") {
+                ForEach(1..<10) { n in
+                    Button("Chat \(n)") { nav?.chat(n - 1, model) }
+                        .keyboardShortcut(KeyEquivalent(Character("\(n)")), modifiers: .command)
+                }
+            }
+            .disabled(nav == nil)
+            Divider()
+            item(Cmd.pin)
+            item(Cmd.pinUnder)
+            item(Cmd.rename)
+            item(Cmd.changeModel)
+            item(Cmd.copyID)
+            Divider()
+            item(Cmd.archive).help(Cmd.archiveHint)
+        }
+        // Named "Agents": on Mac Catalyst a CommandMenu sharing the app's name collides with the
+        // application menu and drops both this menu and Settings… (⌘,).
+        CommandMenu("Agents") {
+            Menu("Go to Member") {
+                ForEach(1..<10) { n in
+                    Button("Member \(n)") { nav?.member(n - 1, model) }
+                        .keyboardShortcut(KeyEquivalent(Character("\(n)")), modifiers: [.command, .option])
+                }
+            }
+            .disabled(nav.map { !Cmd.nextMember.needs(context($0)) } ?? true)
+            item(Cmd.nextMember)
+            item(Cmd.previousMember)
+            Divider()
+            item(Cmd.newTab)
+            item(Cmd.desktop)
+            item(Cmd.closeTab)
+            item(Cmd.queue)
+            item(Cmd.messageBox)
+            item(Cmd.stop)
+        }
+    }
+
+    /// The menu bar acts on the conversation the keyboard is in.
+    private func context(_ nav: Nav) -> CommandContext {
+        CommandContext(nav: nav, model: model, openWindow: openWindow, target: nav.focusedSessionID)
+    }
+
+    /// A command's menu item. A command that needs more (a name, a model) opens the command center there.
+    private func item(_ c: AppCommand) -> some View {
+        Button(c.title) {
+            guard let nav else { return }
+            if let step = c.run(context(nav)) { nav.keys.openPalette(">", step: step) }
+        }
+        .keyboardShortcut(c.key.map { KeyboardShortcut($0, modifiers: c.modifiers) })
+        .disabled(nav.map { !c.needs(context($0)) } ?? true)
+    }
+}
+
+// MARK: Window-level pieces
+
+/// Hooks a window up to the menu bar, and hosts what the commands open over the whole window.
+struct KeyboardHost: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(Nav.self) private var nav
+    @Environment(\.undoManager) private var undo
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var name = ""
+
+    func body(content: Content) -> some View {
+        @Bindable var keys = nav.keys
+        content
+            .focusedSceneValue(nav)
+#if targetEnvironment(macCatalyst)
+            .sheet(item: Binding(get: { nav.step }, set: { nav.step = $0 })) { step in
+                StepSheet(step: step).environment(model)
+            }
+#endif
+            .overlay {
+                if let request = keys.palette {
+                    CommandCenter(request: request, step: keys.paletteStep)
+                        .id(request.id)
+                        .environment(model)
+                        .environment(nav)
+                        .transition(reduceMotion
+                            ? .opacity
+                            : .asymmetric(
+                                insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .top)),
+                                removal: .opacity.combined(with: .scale(scale: 0.97, anchor: .top))
+                            ))
+                }
+            }
+            .animation(reduceMotion ? nil : Motion.surface, value: keys.palette?.id)
+            .background {
+                if voiceKeysActive {
+                    Button("Stop Voice Recording") {
+                        nav.finishVoiceWithEnter()
+                    }
+                    .keyboardShortcut(.return, modifiers: [])
+                    .hidden()
+                    Button("Cancel Voice Recording") {
+                        nav.cancelVoiceWithEscape()
+                    }
+                    .keyboardShortcut(.escape, modifiers: [])
+                    .hidden()
+                }
+            }
+#if targetEnvironment(macCatalyst)
+            .onChange(of: voiceKeysActive, initial: true) { _, active in
+                if active {
+                    MacVoiceKeyMonitor.shared.start(
+                        onReturn: { [weak nav] in nav?.finishVoiceWithEnter() },
+                        onEscape: { [weak nav] in nav?.cancelVoiceWithEscape() }
+                    )
+                } else {
+                    MacVoiceKeyMonitor.shared.stop()
+                }
+            }
+            .onDisappear {
+                MacVoiceKeyMonitor.shared.stop()
+            }
+#endif
+            .onChange(of: undo, initial: true) { _, u in keys.undo = u }
+            .task {
+                // Screenshots: `-palette all` (or ">", "@") opens the command center at launch.
+                if let prefix = UserDefaults.standard.string(forKey: "palette") {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    keys.paletteQuery = UserDefaults.standard.string(forKey: "paletteQuery")
+                    keys.openPalette(prefix == "all" ? "" : prefix)
+                }
+            }
+            .onChange(of: nav.current) { _, _ in
+                keys.forwardPaneMember = nil
+                keys.paneFocused = false
+            }
+            .onChange(of: nav.showPane) { _, shown in
+                if !shown { keys.paneFocused = false }
+            }
+            .onChange(of: nav.pane) { _, pane in
+                if case .member = pane {
+                    keys.forwardPaneMember = nil
+                } else {
+                    keys.paneFocused = false
+                }
+            }
+            .iconPicker($keys.picking)
+            .textPrompt("Rename", isPresented: Binding(get: { keys.renaming != nil }, set: { if !$0 { keys.renaming = nil } }),
+                        text: $name, placeholder: "Name") {
+                let title = name.trimmingCharacters(in: .whitespaces)
+                if let id = keys.renaming { Task { await model.organize(id, ["title": title]) } }
+            }
+            .onChange(of: keys.renaming) { _, id in
+                if let id { name = AgentFacts(id: id, model: model).name }
+            }
+            .alert(activeActionError?.title ?? "Action Failed", isPresented: Binding(
+                get: { activeActionError != nil },
+                set: {
+                    if !$0 {
+                        if keys.archiveError != nil { keys.archiveError = nil }
+                        else { model.actionError = nil }
+                    }
+                }
+            )) {
+                Button("OK") {}
+            } message: {
+                Text(activeActionError?.message ?? "")
+            }
+            .onChange(of: keys.palette == nil) { _, closed in
+                if closed { returnFocus(unless: paletteSearch) } else { paletteSearch = keys.searchFocus }
+            }
+            .onChange(of: overlayOpen) { _, open in
+                if !open { returnFocus(unless: nil) }
+            }
+            // An attached keyboard can be reported only after the page asked (at launch, or plugged in
+            // later): the cursor goes to the composer then.
+            .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidConnect)) { _ in
+                returnFocus(unless: nil)
+            }
+    }
+
+    /// Search Chats run from the command center moves the cursor to the list's search field.
+    @State private var paletteSearch: Int?
+
+    private var activeActionError: AppModel.ActionError? {
+        if let msg = nav.keys.archiveError {
+            return AppModel.ActionError(title: "Archive Failed", message: msg)
+        }
+        return model.actionError
+    }
+
+    /// A sheet or prompt over the window (the command center is watched by itself).
+    private var overlayOpen: Bool {
+        let keys = nav.keys
+        var open = keys.picking != nil || keys.renaming != nil || activeActionError != nil
+            || model.showSettings || model.bugDraft != nil
+#if targetEnvironment(macCatalyst)
+        open = open || nav.step != nil
+#endif
+        return open
+    }
+
+    private var voiceKeysActive: Bool {
+        nav.isVoiceRecording && nav.keys.palette == nil && !overlayOpen
+    }
+
+    /// When the command center, a sheet or a prompt closes, the cursor goes back to the composer
+    /// wherever typing needs no on-screen keyboard; its field is still first responder while it fades,
+    /// so this goes by what the command did, not by who has the focus now.
+    private func returnFocus(unless search: Int?) {
+        guard HardwareKeyboard.isConnected else { return }
+        DispatchQueue.main.async {
+            guard nav.keys.palette == nil, !overlayOpen, search == nil || search == nav.keys.searchFocus else { return }
+            nav.keys.send(.focus)
+        }
+    }
+}
+
+#if targetEnvironment(macCatalyst)
+/// Catches unmodified Return / numpad Enter and Escape at AppKit's local keyDown monitor while
+/// voice recording is active: blurring the composer input on voice start makes WKContentView stop
+/// forwarding plain Return and Escape to DOM keydown on Mac Catalyst. Installed only
+/// while recording is active.
+@MainActor
+private final class MacVoiceKeyMonitor {
+    static let shared = MacVoiceKeyMonitor()
+    private var token: AnyObject?
+    private var onReturn: (() -> Void)?
+    private var onEscape: (() -> Void)?
+
+    func start(onReturn: @escaping () -> Void, onEscape: @escaping () -> Void) {
+        self.onReturn = onReturn
+        self.onEscape = onEscape
+        guard token == nil,
+              let cls: AnyClass = NSClassFromString("NSEvent") else { return }
+        let addSel = NSSelectorFromString("addLocalMonitorForEventsMatchingMask:handler:")
+        guard let method = class_getClassMethod(cls, addSel) else { return }
+        typealias AddMonitorIMP = @convention(c) (AnyClass, Selector, UInt64, @escaping @convention(block) (AnyObject) -> AnyObject?) -> AnyObject?
+        let imp = unsafeBitCast(method_getImplementation(method), to: AddMonitorIMP.self)
+        let keyDownMask: UInt64 = 1 << 10 // NSEventMaskKeyDown
+        let block: @convention(block) (AnyObject) -> AnyObject? = { event in
+            // Only intercept when no modal sheet is attached over the key window (e.g. BugReportSheet).
+            if let app = MacApp.shared,
+               let keyWin = app.value(forKey: "keyWindow") as? NSObject,
+               keyWin.value(forKey: "sheetParent") != nil {
+                return event
+            }
+            let code = Self.uint16(event, "keyCode")
+            let mods = Self.uint64(event, "modifierFlags")
+            let isRepeat = Self.bool(event, "isARepeat")
+            // 36 = Return, 76 = numpad Enter, 53 = Escape; Shift|Control|Option|Command = 0x1E0000.
+            guard (mods & 0x1E0000) == 0, !isRepeat else {
+                return event
+            }
+            if code == 36 || code == 76 {
+                MainActor.assumeIsolated {
+                    Self.shared.onReturn?()
+                }
+                return nil
+            }
+            if code == 53 {
+                MainActor.assumeIsolated {
+                    Self.shared.onEscape?()
+                }
+                return nil
+            }
+            return event
+        }
+        token = imp(cls, addSel, keyDownMask, block)
+    }
+
+    func stop() {
+        onReturn = nil
+        onEscape = nil
+        guard let existing = token,
+              let cls: AnyClass = NSClassFromString("NSEvent") else { return }
+        token = nil
+        let remSel = NSSelectorFromString("removeMonitor:")
+        guard let method = class_getClassMethod(cls, remSel) else { return }
+        typealias RemoveMonitorIMP = @convention(c) (AnyClass, Selector, AnyObject) -> Void
+        let imp = unsafeBitCast(method_getImplementation(method), to: RemoveMonitorIMP.self)
+        imp(cls, remSel, existing)
+    }
+
+    private static func uint16(_ obj: AnyObject, _ name: String) -> UInt16 {
+        let sel = NSSelectorFromString(name)
+        guard let cls: AnyClass = object_getClass(obj), let m = class_getInstanceMethod(cls, sel) else { return 0 }
+        typealias F = @convention(c) (AnyObject, Selector) -> UInt16
+        return unsafeBitCast(method_getImplementation(m), to: F.self)(obj, sel)
+    }
+
+    private static func uint64(_ obj: AnyObject, _ name: String) -> UInt64 {
+        let sel = NSSelectorFromString(name)
+        guard let cls: AnyClass = object_getClass(obj), let m = class_getInstanceMethod(cls, sel) else { return 0 }
+        typealias F = @convention(c) (AnyObject, Selector) -> UInt64
+        return unsafeBitCast(method_getImplementation(m), to: F.self)(obj, sel)
+    }
+
+    private static func bool(_ obj: AnyObject, _ name: String) -> Bool {
+        let sel = NSSelectorFromString(name)
+        guard let cls: AnyClass = object_getClass(obj), let m = class_getInstanceMethod(cls, sel) else { return false }
+        typealias F = @convention(c) (AnyObject, Selector) -> ObjCBool
+        return unsafeBitCast(method_getImplementation(m), to: F.self)(obj, sel).boolValue
+    }
+}
+#endif

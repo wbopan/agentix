@@ -1,0 +1,752 @@
+// The web client's shell: the agents, Channels and the Wiki on the left (a drawer on a phone), the page on the
+// right, and the composer under a chat. It plays the app's native side for the app's own pages, which it loads
+// in frames (/app/*.html, each opened by /bridge.js): it reads the hub (/v1, /api, signed in by the site's cookie),
+// keeps the change stream (/v1/events) open, and hands each page what the app would (`SwarmChat.receive` for the
+// transcript, `Page.init` and `Page.reply` for Channels and the Wiki).
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const narrow = () => window.matchMedia("(max-width: 799px)").matches;
+  const touch = () => window.matchMedia("(pointer: coarse)").matches;
+
+  const S = {
+    boot: "", seq: 0, sessions: new Map(), pins: [], agents: {}, board: [], boardAt: 0, meta: null, person: null,
+    route: { name: "new" }, chat: null, frames: new Map(), sending: false,
+  };
+
+  // ---- The hub ------------------------------------------------------------------------------------------------
+  async function api(method, path, body, extraHeaders) {
+    const headers = Object.assign({}, body === undefined ? {} : { "Content-Type": "application/json" }, extraHeaders || {});
+    const r = await fetch(path, {
+      method, credentials: "same-origin",
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    // The cookie went (signed out elsewhere, or the key changed): the sign-in page.
+    if (r.status === 401) { location.reload(); throw new Error("Signed out"); }
+    const text = await r.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
+    if (!r.ok) {
+      const e = new Error((data && data.error) || (typeof data === "string" && data.trim()) || `HTTP ${r.status}`);
+      e.status = r.status;
+      throw e;
+    }
+    return data;
+  }
+
+  // The hub writes snake_case; the pages read what the app decodes, camelCase.
+  // Preserve structured explicit-message payloads (`tool.msg`) verbatim so card/block keys stay canonical.
+  const camelKey = (k) => k.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
+  function camel(v) {
+    if (Array.isArray(v)) return v.map(camel);
+    if (!v || typeof v !== "object") return v;
+    const out = {};
+    for (const [k, x] of Object.entries(v)) out[camelKey(k)] = k === "msg" ? x : camel(x);
+    return out;
+  }
+
+  // ---- Marks: the app's `Looks`, from the same tables (badge-data.js) -----------------------------------------
+  const DATA = window.BADGE_DATA || { palette: [], glyphs: {}, rules: [] };
+  const RULES = (DATA.rules || []).map(([src, glyph, w]) => { try { return [new RegExp(src, "gi"), glyph, w || 1]; } catch (_) { return null; } }).filter(Boolean);
+  const valid = (shape) => (shape && DATA.glyphs[shape] ? shape : null);
+  function autoShape(id, name = "", brief = "") {
+    const count = (re, s) => (s.match(re) || []).length;
+    let best = "asterisk", score = 0;
+    for (const [re, glyph, w] of RULES) {
+      const n = w * (2 * count(re, `${id} ${name}`) + count(re, brief));
+      if (n > score) { score = n; best = glyph; }
+    }
+    return best;
+  }
+  function autoColor(key) {
+    const auto = DATA.palette.slice(0, -1);
+    if (!auto.length) return "#45505E";
+    let h = 7;
+    for (const ch of key) h = (Math.imul(h, 31) + ch.codePointAt(0)) >>> 0;
+    return auto[h % auto.length].ink;
+  }
+  const boardLook = (a) => { try { return JSON.parse(a.look || "{}") || {}; } catch (_) { return {}; } };
+  /** A conversation's mark: its own pick, else drawn from its agent's board id, else from its id. */
+  function lookOf(conv) {
+    const s = S.sessions.get(conv);
+    const agent = S.agents[conv];
+    const a = agent && S.board.find((b) => b.name === agent);
+    const picked = a ? boardLook(a) : {};
+    return {
+      conversation: conv,
+      shape: valid(s && s.shape) || valid(picked.shape) || (agent ? autoShape(agent) : "asterisk"),
+      color: (s && s.color) || picked.color || autoColor(agent || conv),
+    };
+  }
+  const stateOf = (s) => (s.waitingOnYou ? "asking" : s.working ? "working" : "idle");
+
+  // ---- The agents on the left ---------------------------------------------------------------------------------
+  const plain = (t) => String(t || "").replace(/```[\s\S]*?```/g, " ").replace(/[`*_#>]+/g, "").replace(/\s+/g, " ").trim();
+  function row(conv, child) {
+    const s = S.sessions.get(conv);
+    if (!s) return "";
+    const on = S.route.name === "chat" && S.route.id === conv;
+    return `<a class="row agent${child ? " child" : ""}${on ? " on" : ""}" href="#/chat/${encodeURIComponent(conv)}">` +
+      `<span class="row-mark">${window.Badge.svg(lookOf(conv), 26)}</span>` +
+      `<span class="row-text"><span class="row-title">${esc(plain(s.title) || S.agents[conv] || "Untitled")}</span>` +
+      `<span class="row-sub">${esc(plain(s.preview))}</span></span></a>`;
+  }
+  function renderAgents() {
+    const html = [];
+    const seen = new Set();
+    for (const p of S.pins) {
+      html.push(row(p.session, false));
+      seen.add(p.session);
+      for (const c of p.children || []) { html.push(row(c.session, true)); seen.add(c.session); }
+    }
+    // Pinned conversations the pin list did not name yet (it comes with the next list).
+    for (const conv of S.sessions.keys()) if (!seen.has(conv)) html.push(row(conv, false));
+    const next = html.join("");
+    const box = $("agents");
+    if (box.dataset.html !== next) { box.innerHTML = next; box.dataset.html = next; }
+    window.Badge.setMembers([...S.sessions.values()].map((s) => ({ ...lookOf(s.id), state: stateOf(s) === "idle" ? "still" : stateOf(s) })));
+    for (const el of document.querySelectorAll("[data-route]")) el.classList.toggle("on", el.dataset.route === S.route.name);
+  }
+
+  async function loadList() {
+    const d = camel(await api("GET", "/v1/sessions"));
+    S.boot = d.boot || S.boot;
+    S.seq = Math.max(S.seq, d.seq || 0);
+    S.sessions = new Map((d.sessions || []).map((s) => [s.id, s]));
+    S.pins = (d.pins && d.pins.toplevel) || [];
+    S.agents = d.agents || {};
+    await loadBoard();
+    renderAgents();
+    renderBar();
+  }
+  async function loadBoard(force) {
+    if (!force && Date.now() - S.boardAt < 30000) return;
+    S.boardAt = Date.now();
+    try { S.board = (await api("GET", "/api/agents")) || []; } catch (_) { /* marks fall back to ids */ }
+  }
+
+  // ---- Routes: #/chat/<id>, #/new, #/channels, #/wiki ----------------------------------------------------------
+  function parseRoute() {
+    const m = location.hash.match(/^#\/(chat|new|channels|wiki)(?:\/(.+))?$/);
+    if (!m) return { name: "new" };
+    return m[1] === "chat" && m[2] ? { name: "chat", id: decodeURIComponent(m[2]) } : { name: m[1] === "chat" ? "new" : m[1] };
+  }
+  function go() {
+    S.route = parseRoute();
+    closeDrawer();
+    const page = S.route.name === "channels" ? "channels" : S.route.name === "wiki" ? "wiki" : "chat";
+    const frame = frameFor(page);
+    for (const [name, f] of S.frames) f.el.hidden = name !== page;
+    if (frame.ready) show();
+    $("composer").hidden = page !== "chat";
+    renderAgents();
+    renderBar();
+    syncComposer();
+  }
+  function show() {
+    const r = S.route;
+    if (r.name === "chat") openChat(r.id);
+    else if (r.name === "new") openHome();
+  }
+
+  function renderBar() {
+    const r = S.route;
+    let mark = "", title = "Agentix", sub = "";
+    if (r.name === "chat") {
+      const s = S.sessions.get(r.id) || (S.chat && S.chat.id === r.id ? S.chat.state : null);
+      mark = window.Badge.svg(lookOf(r.id), 28);
+      title = plain(s && s.title) || "Conversation";
+      sub = (s && s.cwd) || "";
+    } else if (r.name === "channels") title = "Channels";
+    else if (r.name === "wiki") title = "Wiki";
+    else title = "New Chat";
+    $("bar-mark").innerHTML = mark;
+    $("bar-title").textContent = title;
+    $("bar-sub").textContent = sub.replace(/^\/(?:home|Users)\/[^/]+/, "~");
+    document.title = r.name === "new" ? "Agentix" : `${title} - Agentix`;
+  }
+
+  // ---- Frames: the app's pages ------------------------------------------------------------------------------------
+  const PAGES = { chat: "/app/index.html", channels: "/app/channels.html", wiki: "/app/pages.html" };
+  function frameFor(name) {
+    let f = S.frames.get(name);
+    if (f) return f;
+    const el = document.createElement("iframe");
+    el.src = PAGES[name];
+    el.title = name;
+    f = { el, ready: false, win: null };
+    S.frames.set(name, f);
+    $("frames").appendChild(el);
+    return f;
+  }
+  const frameOf = (win) => [...S.frames.entries()].find(([, f]) => f.el.contentWindow === win);
+  const platform = () => (narrow() ? "ios" : "mac");
+  const chatLang = () => (S.person && S.person.lang === "zh" ? "zh" : "en");
+
+  /** What a page posts to the native side (bridge.js). */
+  function receive(handler, msg, win) {
+    const found = frameOf(win);
+    if (!found || !msg) return;
+    const [name, f] = found;
+    f.win = win;
+    if (handler === "swarm") chatMessage(f, msg);
+    else pageMessage(name, f, msg);
+  }
+
+  // The transcript ------------------------------------------------------------------------------------------------
+  const toChat = (msg) => { const f = S.frames.get("chat"); if (f && f.ready) f.win.SwarmChat.receive(msg); };
+
+  function chatMessage(f, m) {
+    switch (m.action) {
+      case "ready":
+        f.ready = true;
+        f.win.SwarmChat.receive({ type: "init", platform: platform(), lang: chatLang(), phone: narrow(), hardwareKeyboard: !touch() });
+        f.win.SwarmChat.receive({ type: "inset", top: 0, bottom: 0 });
+        if (S.route.name === "chat" || S.route.name === "new") show();
+        break;
+      case "stop": stop(); break;
+      case "send": if (m.text) send(m.text, m.mode === "queue"); break;
+      case "loadOlder": loadOlder(); break;
+      case "retryLoad": if (S.chat) openChat(S.chat.id, true); break;
+      case "answer": if (S.chat) api("POST", `/v1/requests/${encodeURIComponent(m.questionId)}`, JSON.parse(m.payload || "{}")).catch(() => {}); break;
+      case "openSession": case "openMember": if (m.sessionId) location.hash = `#/chat/${encodeURIComponent(m.sessionId)}`; break;
+      case "copyText": if (m.text) navigator.clipboard?.writeText(m.text).catch(() => {}); break;
+      case "previewImage": if (m.urls && m.urls.length) openLightbox(m.urls[m.index || 0]); break;
+      default: break; // haptics, telemetry, selection and the native composer's state have no web side
+    }
+  }
+
+  // The app's `Item` for the page (`ChatWebHost.serializeItem`).
+  const media = (u) => (typeof u === "string" && u.startsWith("/") ? location.origin + u : u);
+  function serializeItem(raw) {
+    const it = camel(raw);
+    const kind = it.kind;
+    const role = kind === "user" ? "user" : kind === "agent" || kind === "commentary" ? "assistant" : kind === "tool" || kind === "thought" ? "tool" : "system";
+    let status = "done";
+    if (it.local === "failed") status = "failed";
+    else if (it.queued) status = "queued";
+    else if (it.local) status = it.local;
+    else if (it.tool && it.tool.status) status = it.tool.status;
+    else if (it.live) status = "sent";
+    let text = it.text || "";
+    if (kind === "note") {
+      const timer = text.indexOf(" timer: Timer has expired");
+      if (timer >= 0) text = `Timer "${text.slice(0, timer)}" went off`;
+      else if (text.endsWith(" finished")) text = `Background task "${text.slice(0, -9)}" finished`;
+    }
+    const out = Object.assign({}, it, { role, status, text, live: !!it.live, queued: !!it.queued });
+    if (kind === "inbox" && it.title) out.postTitle = it.title;
+    if (kind === "tool" || kind === "thought") {
+      const t = it.tool || {};
+      out.icon = kind === "thought" ? "lightbulb" : t.icon || "build";
+      out.waits = ["Waiting", "Timed", "Scheduled"].includes(t.verb || "");
+    }
+    if (it.tool) {
+      out.tool = Object.assign({}, it.tool, { running: it.tool.status === "running" });
+      if (it.tool.member) out.member = it.tool.member;
+      if (it.tool.artifact && it.tool.artifact.url) out.tool.artifact = Object.assign({}, it.tool.artifact, { url: media(it.tool.artifact.url) });
+    }
+    if (Array.isArray(it.media)) out.media = it.media.map((x) => Object.assign({}, x, { url: media(x.url), thumbUrl: x.thumbUrl ? media(x.thumbUrl) : undefined }));
+    return out;
+  }
+
+  function sessionMeta(st) {
+    return {
+      title: plain(st.title),
+      working: !!st.working,
+      state: { working: !!st.working, question: st.question || null, canSend: st.canSend !== false },
+      question: st.question || null,
+      readOnly: st.canSend === false || !!st.subagent,
+      model: st.model || "",
+      models: (st.models || []).map((m) => ({ id: m.id, name: m.name })),
+      engine: st.engine || "",
+      backgroundTasks: st.backgroundTasks || [],
+      look: lookOf(st.id),
+    };
+  }
+
+  async function openChat(id, again) {
+    if (!again && S.chat && S.chat.id === id && S.chat.loaded) { toChat(Object.assign({ type: "setSession", sessionId: id, items: [...S.chat.items.values()].map(serializeItem), hasOlder: S.chat.hasOlder }, sessionMeta(S.chat.state))); return; }
+    const chat = { id, items: new Map(), state: S.sessions.get(id) || { id, title: "" }, hasOlder: false, oldestId: null, loaded: false, seq: 0 };
+    S.chat = chat;
+    toChat(Object.assign({ type: "setSession", sessionId: id, items: [], loading: true }, sessionMeta(chat.state)));
+    syncComposer();
+    try {
+      const d = camel(await api("GET", `/v1/sessions/${encodeURIComponent(id)}?limit=80`));
+      if (S.chat !== chat) return;
+      const s = d.session || {};
+      chat.seq = d.seq || 0;
+      chat.state = Object.assign({}, chat.state, s, { items: undefined });
+      chat.hasOlder = !!d.hasOlder;
+      chat.oldestId = d.oldestId || null;
+      chat.loaded = true;
+      for (const it of s.items || []) chat.items.set(it.id, it);
+      toChat(Object.assign({
+        type: "setSession", sessionId: id, loading: false, hasOlder: chat.hasOlder,
+        items: [...chat.items.values()].map(serializeItem),
+        artifacts: s.artifacts || [], progress: s.progress || null, liveSummary: s.liveSummary || null,
+      }, sessionMeta(chat.state)));
+      renderBar();
+      syncComposer();
+      if ((s.unreadAt || 0) > (s.readAt || 0)) api("POST", `/v1/sessions/${encodeURIComponent(id)}/read`, {}).catch(() => {});
+    } catch (e) {
+      if (S.chat === chat) toChat({ type: "patch", sessionId: id, loading: false, error: e.message });
+    }
+  }
+
+  async function loadOlder() {
+    const chat = S.chat;
+    if (!chat || !chat.hasOlder || chat.loadingOlder) return;
+    chat.loadingOlder = true;
+    try {
+      const before = chat.oldestId || [...chat.items.values()].sort((a, b) => a.ord - b.ord)[0]?.id;
+      const d = camel(await api("GET", `/v1/sessions/${encodeURIComponent(chat.id)}?limit=80&before=${encodeURIComponent(before || "")}`));
+      if (S.chat !== chat) return;
+      const items = (d.session && d.session.items) || [];
+      for (const it of items) chat.items.set(it.id, it);
+      chat.hasOlder = !!d.hasOlder;
+      chat.oldestId = d.oldestId || chat.oldestId;
+      toChat({ type: "patch", sessionId: chat.id, upsert: items.map(serializeItem), remove: [], hasOlder: chat.hasOlder });
+    } catch (_) { /* the page asks again when it scrolls up */ }
+    chat.loadingOlder = false;
+  }
+
+  function openHome() {
+    S.chat = null;
+    const active = [...S.sessions.values()].filter((s) => s.working || s.waitingOnYou).slice(0, 6)
+      .map((s) => ({ id: s.id, title: plain(s.title), preview: plain(s.preview), working: !!s.working, waitingOnYou: !!s.waitingOnYou, updated: s.updated }));
+    toChat({ type: "setHome", active, error: S.homeError || null });
+    syncComposer();
+  }
+
+  // ---- Safe inline image lightbox (never window.open same-origin SVG/HTML) ----------------------------------------
+  function safeImageUrl(raw) {
+    if (typeof raw !== "string" || !raw.trim()) return "";
+    let u;
+    try { u = new URL(raw, location.href); } catch (_) { return ""; }
+    if (u.protocol === "data:") {
+      return /^data:image\/(?:png|jpe?g|gif|webp|avif);/i.test(raw) ? raw : "";
+    }
+    if (u.protocol !== "http:" && u.protocol !== "https:" && u.protocol !== "blob:") return "";
+    if (/\.(?:html?|xhtml|xml)(?:$|\?|#)/i.test(u.pathname)) return "";
+    return u.href;
+  }
+  function openLightbox(raw) {
+    const href = safeImageUrl(raw);
+    if (!href) return;
+    let box = $("lightbox");
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "lightbox";
+      box.setAttribute("role", "dialog");
+      box.setAttribute("aria-modal", "true");
+      box.innerHTML = '<button type="button" class="lightbox-close" aria-label="Close">×</button><img alt="">';
+      box.addEventListener("click", (e) => { if (e.target === box || e.target.classList.contains("lightbox-close")) box.hidden = true; });
+      document.body.appendChild(box);
+    }
+    box.querySelector("img").src = href;
+    box.hidden = false;
+  }
+
+  // ---- The change stream (/v1/events) ------------------------------------------------------------------------------
+  // Taken as the Hub's own feed socket rather than the app's event stream: a cloudflared quick tunnel holds an event
+  // stream back until it ends, a WebSocket gets through. The Hub sends {"h": status} and then {"e": text}, whole
+  // `data:` events (swarmd/src/feed.ts); "ping" is answered by the Hub without waking it and keeps tunnels open.
+  let stream = null;
+  let pinger = 0;
+  let reconnectTimer = 0;
+  let reconnectDelay = 1000;
+  let listTimer = 0;
+  const refreshList = () => { clearTimeout(listTimer); listTimer = setTimeout(() => loadList().catch(() => {}), 300); };
+
+  function scheduleReconnect() {
+    if (reconnectTimer || stream) return;
+    const wait = reconnectDelay;
+    reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = 0;
+      loadList()
+        .then(() => {
+          setConnection("");
+          connect();
+          if (S.chat) openChat(S.chat.id, true);
+        })
+        .catch(() => scheduleReconnect());
+    }, wait);
+  }
+
+  function connect() {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = 0;
+    if (stream) stream.close();
+    clearInterval(pinger);
+    const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${scheme}//${location.host}/v1/events?since=${S.seq}&boot=${encodeURIComponent(S.boot)}`);
+    stream = ws;
+    let pending = "";
+    ws.onmessage = (m) => {
+      if (typeof m.data !== "string" || m.data === "pong") return;
+      let frame;
+      try { frame = JSON.parse(m.data); } catch (_) { return; }
+      if (frame.h !== undefined) {
+        if (frame.h === 200) reconnectDelay = 1000;
+        return void setConnection(frame.h === 200 ? "" : "Reconnecting");
+      }
+      if (typeof frame.e !== "string") return;
+      const blocks = (pending + frame.e).split("\n\n");
+      pending = blocks.pop();
+      for (const block of blocks) {
+        const data = block.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).replace(/^ /, "")).join("\n");
+        if (!data) continue;
+        let ev;
+        try { ev = JSON.parse(data); } catch (_) { continue; }
+        event(camel(ev));
+      }
+    };
+    ws.onopen = () => {
+      reconnectDelay = 1000;
+      pinger = setInterval(() => { try { ws.send("ping"); } catch (_) { /* closing */ } }, 25000);
+    };
+    ws.onclose = () => {
+      if (stream !== ws) return;
+      clearInterval(pinger);
+      stream = null;
+      setConnection("Reconnecting");
+      scheduleReconnect();
+    };
+  }
+  function setConnection(text) { if (S.chat) toChat({ type: "patch", sessionId: S.chat.id, connection: text }); }
+
+  function event(e) {
+    if (e.type !== "reset" && e.seq > S.seq) S.seq = e.seq;
+    const chat = S.chat;
+    const here = chat && (e.session || e.id) === chat.id;
+    switch (e.type) {
+      case "reset":
+        if (e.boot) S.boot = e.boot;
+        refreshList();
+        if (chat) setTimeout(() => openChat(chat.id, true), 400);
+        break;
+      case "list": case "pins": refreshList(); break;
+      case "items":
+        if (!here || (e.seq && e.seq <= chat.seq)) break;
+        for (const id of e.remove || []) chat.items.delete(id);
+        for (const it of e.upsert || []) chat.items.set(it.id, it);
+        toChat({ type: "patch", sessionId: chat.id, upsert: (e.upsert || []).map(serializeItem), remove: e.remove || [] });
+        break;
+      case "state": {
+        const st = e.state;
+        if (!st) break;
+        const prev = S.sessions.get(st.id);
+        if (prev) { S.sessions.set(st.id, Object.assign({}, prev, st)); renderAgents(); }
+        else if (st.pin && st.pin !== "none") refreshList();
+        if (chat && st.id === chat.id && !(e.seq && e.seq <= chat.seq)) {
+          chat.state = Object.assign({}, chat.state, st, { models: st.models || chat.state.models });
+          toChat(Object.assign({ type: "patch", sessionId: chat.id }, sessionMeta(chat.state)));
+          renderBar();
+          syncComposer();
+        }
+        break;
+      }
+      case "progress": if (here) toChat({ type: "patch", sessionId: chat.id, progress: e.progress || null }); break;
+      case "liveSummary": if (here) toChat({ type: "patch", sessionId: chat.id, liveSummary: e.liveSummary || null }); break;
+      case "artifacts": if (here) toChat({ type: "patch", sessionId: chat.id, artifacts: e.artifacts || [] }); break;
+      default: break;
+    }
+  }
+
+  // ---- Channels and the Wiki ---------------------------------------------------------------------------------------
+  function pageMessage(name, f, m) {
+    switch (m.op) {
+      case "ready":
+        f.ready = true;
+        f.win.Page.init({ page: name === "wiki" ? "memory" : "channels", platform: platform(), launch: {}, top: 0 });
+        break;
+      case "api": {
+        const opts = m.body && m.body.as === "dataURL";
+        pageApi(m.method || "GET", m.path, opts ? undefined : m.body, opts)
+          .then(([status, text]) => f.win.Page.reply(m.id, status, text));
+        break;
+      }
+      case "looks":
+        looks(m.ids || []).then((out) => f.win.Page.reply(m.id, 200, JSON.stringify(out)));
+        break;
+      case "copy": if (m.text) navigator.clipboard?.writeText(m.text).catch(() => {}); break;
+      case "open": if (m.conversation) location.hash = `#/chat/${encodeURIComponent(m.conversation)}`; break;
+      default: break;
+    }
+  }
+
+  async function pageApi(method, path, body, asDataURL) {
+    try {
+      const r = await fetch(path, {
+        method, credentials: "same-origin",
+        headers: body ? { "Content-Type": "application/json" } : {},
+        body: body && method !== "GET" ? JSON.stringify(body) : method === "POST" || method === "PUT" ? "{}" : undefined,
+      });
+      if (r.status === 401) location.reload();
+      if (asDataURL && r.ok) {
+        const blob = await r.blob();
+        const url = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
+        return [200, JSON.stringify(url)];
+      }
+      return [r.status, await r.text()];
+    } catch (e) {
+      return [599, JSON.stringify({ error: e.message })];
+    }
+  }
+
+  /** Names and marks by id for the pages (`AppModel.agentRef`): a board id, a conversation id or the person. */
+  async function looks(ids) {
+    await loadBoard();
+    const out = {};
+    for (const raw of ids) {
+      const id = String(raw).replace(/^@/, "");
+      if (S.person && id.toLowerCase() === S.person.id.toLowerCase()) {
+        out[raw] = { name: S.person.name, shape: "people", color: "#215B8B", known: true };
+        continue;
+      }
+      const a = S.board.find((b) => b.name === id || (b.retired || []).includes(id) || b.session_id === id);
+      const conv = a ? a.session_id : S.sessions.has(id) ? id : null;
+      if (!a && !conv) { out[raw] = { name: id, shape: "asterisk", color: "#45505E", known: false }; continue; }
+      const look = conv ? lookOf(conv) : { shape: valid(boardLook(a).shape) || autoShape(a.name), color: boardLook(a).color || autoColor(a.name) };
+      const s = conv && S.sessions.get(conv);
+      out[raw] = { name: (a && (a.display_name || "")) || (s && plain(s.title)) || (a && a.name) || id, shape: look.shape, color: look.color, known: true };
+      if (conv) out[raw].conversation = conv;
+    }
+    return out;
+  }
+
+  /** What the app answers at its own addresses (bridge.js `SwarmDemoComplete`). */
+  async function complete(path) {
+    if (!String(path).startsWith("/v1/agent-labels")) return null;
+    await loadBoard();
+    const labels = {}, marks = {};
+    for (const a of S.board) {
+      const label = a.display_name || a.name;
+      if (label !== a.name) labels[a.name] = label;
+      const conv = a.session_id || null;
+      const look = conv ? lookOf(conv) : { shape: valid(boardLook(a).shape) || autoShape(a.name), color: boardLook(a).color || autoColor(a.name) };
+      const r = { shape: look.shape, color: look.color, name: a.name, label };
+      if (conv) { r.conversation = conv; marks[conv] = r; }
+      marks[a.name] = r;
+      for (const old of a.retired || []) if (!marks[old]) marks[old] = r;
+    }
+    return { labels, looks: marks, pending: false };
+  }
+
+  // ---- The composer ------------------------------------------------------------------------------------------------
+  const draft = $("draft"), sendBtn = $("send"), stopBtn = $("stop"), recycleBtn = $("recycle"), modelSel = $("model"), note = $("composer-note");
+  const CHOICE = "agentix.engine";
+  let noteTimer = null;
+  function flashNote(text) {
+    clearTimeout(noteTimer);
+    note.textContent = text;
+    if (text) noteTimer = setTimeout(() => { if (note.textContent === text) note.textContent = ""; }, 3500);
+  }
+
+  /** The model menu: on New Chat every engine and its models, in a chat its own engine's models. */
+  function syncComposer() {
+    const r = S.route;
+    const chat = r.name === "chat" && S.chat && S.chat.id === r.id ? S.chat : null;
+    let options = [];
+    let value = "";
+    if (r.name === "new") {
+      for (const e of (S.meta && S.meta.engines) || []) {
+        const models = e.models && e.models.length ? e.models : [{ id: "", name: e.name }];
+        options.push({ group: e.name, items: models.map((m) => ({ value: `${e.id}|${m.id}`, label: m.name })) });
+      }
+      const saved = localStorage.getItem(CHOICE) || "";
+      const all = options.flatMap((g) => g.items.map((i) => i.value));
+      const first = (S.meta && S.meta.engines || []).map((e) => `${e.id}|${e.model || (e.models && e.models[0] ? e.models[0].id : "")}`).find((v) => all.includes(v));
+      value = all.includes(saved) ? saved : first || all[0] || "";
+    } else if (chat) {
+      const models = chat.state.models || [];
+      options = models.length ? [{ group: "", items: models.map((m) => ({ value: m.id, label: m.name })) }] : [];
+      value = chat.state.model || "";
+      if (value && !models.some((m) => m.id === value)) options.unshift({ group: "", items: [{ value, label: value }] });
+    }
+    const html = options.map((g) => {
+      const items = g.items.map((i) => `<option value="${esc(i.value)}">${esc(i.label)}</option>`).join("");
+      return g.group ? `<optgroup label="${esc(g.group)}">${items}</optgroup>` : items;
+    }).join("");
+    if (modelSel.dataset.html !== html) { modelSel.innerHTML = html; modelSel.dataset.html = html; }
+    modelSel.value = value;
+    $("model-name").textContent = modelSel.selectedOptions[0] ? modelSel.selectedOptions[0].textContent : "";
+    modelSel.parentElement.hidden = !options.length;
+    const working = !!(chat && chat.state.working);
+    const readOnly = !!(chat && (chat.state.canSend === false || chat.state.subagent));
+    stopBtn.hidden = !working;
+    if (recycleBtn) {
+      const isBoardAgent = !!(r.name === "chat" && (S.agents[r.id] || S.board.some((b) => b.session_id === r.id)));
+      recycleBtn.hidden = !(isBoardAgent && !readOnly);
+      recycleBtn.disabled = S.sending || working;
+    }
+    draft.disabled = readOnly;
+    draft.placeholder = readOnly ? "This conversation takes no messages" : r.name === "new" ? "What are we working on?" : "Ask anything";
+    syncSend();
+  }
+  function syncSend() {
+    sendBtn.disabled = S.sending || !draft.value.trim() || draft.disabled;
+    if (recycleBtn) {
+      const chat = S.route.name === "chat" && S.chat && S.chat.id === S.route.id ? S.chat : null;
+      recycleBtn.disabled = S.sending || !!(chat && chat.state.working);
+    }
+  }
+  function grow() {
+    draft.style.height = "auto";
+    draft.style.height = `${Math.min(draft.scrollHeight, Math.round(window.innerHeight * 0.4))}px`;
+  }
+
+  async function send(text, queue) {
+    const r = S.route;
+    if (!text.trim() || S.sending) return;
+    S.sending = true;
+    note.textContent = "";
+    syncSend();
+    try {
+      if (r.name === "new") {
+        const [engine, model] = (modelSel.value || "|").split("|");
+        const body = { text, device: "Web" };
+        if (engine) body.engine = engine;
+        if (model) body.model = model;
+        S.homeError = null;
+        const d = await api("POST", "/v1/sessions", body);
+        const s = camel(d.session);
+        S.sessions.set(s.id, s);
+        if (d.agent) S.agents[s.id] = d.agent;
+        location.hash = `#/chat/${encodeURIComponent(s.id)}`;
+        refreshList();
+      } else if (r.name === "chat") {
+        const body = { text, device: "Web" };
+        if (queue) body.invert = true;
+        const d = camel(await api("POST", `/v1/sessions/${encodeURIComponent(r.id)}/messages`, body, { "X-Agentix-Recycle": "1" }));
+        if (d && d.recycledTo && d.recycledTo !== r.id) {
+          if (d.session) {
+            const s = camel(d.session);
+            S.sessions.delete(r.id);
+            S.sessions.set(s.id, s);
+          }
+          if (d.agent) S.agents[d.recycledTo] = d.agent;
+          location.hash = `#/chat/${encodeURIComponent(d.recycledTo)}`;
+          refreshList();
+          flashNote("Context recycled");
+          return true;
+        }
+        const it = d && d.item;
+        if (it && S.chat && S.chat.id === r.id && !S.chat.items.has(it.id)) {
+          S.chat.items.set(it.id, it);
+          toChat({ type: "patch", sessionId: r.id, upsert: [serializeItem(it)], remove: [] });
+        }
+      }
+      return true;
+    } catch (e) {
+      note.textContent = e.message;
+      if (r.name === "new") { S.homeError = e.message; openHome(); }
+      return false;
+    } finally {
+      S.sending = false;
+      syncSend();
+    }
+  }
+
+  async function recycle() {
+    const r = S.route;
+    if (r.name !== "chat" || S.sending) return;
+    S.sending = true;
+    note.textContent = "";
+    syncSend();
+    try {
+      const d = camel(await api("POST", `/v1/sessions/${encodeURIComponent(r.id)}/recycle`, { device: "Web" }));
+      if (d && d.recycledTo && d.recycledTo !== r.id) {
+        if (d.session) {
+          const s = camel(d.session);
+          S.sessions.delete(r.id);
+          S.sessions.set(s.id, s);
+        }
+        if (d.agent) S.agents[d.recycledTo] = d.agent;
+        location.hash = `#/chat/${encodeURIComponent(d.recycledTo)}`;
+        refreshList();
+        flashNote("Context recycled");
+      }
+    } catch (e) {
+      note.textContent = e.message;
+    } finally {
+      S.sending = false;
+      syncSend();
+    }
+  }
+
+  async function stop() {
+    if (!S.chat) return;
+    try { await api("POST", `/v1/sessions/${encodeURIComponent(S.chat.id)}/cancel`); }
+    catch (e) { toChat({ type: "command", name: "stopFailed" }); note.textContent = e.message; }
+  }
+
+  $("composer").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = draft.value;
+    if (!text.trim()) return;
+    draft.value = "";
+    grow();
+    toChat({ type: "composerSent" });
+    if (!(await send(text, false)) && !draft.value) { draft.value = text; grow(); }
+    syncSend();
+  });
+  draft.addEventListener("input", () => { grow(); syncSend(); });
+  draft.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing || touch()) return;
+    e.preventDefault();
+    $("composer").requestSubmit();
+  });
+  stopBtn.addEventListener("click", () => { toChat({ type: "command", name: "stop" }); });
+  if (recycleBtn) recycleBtn.addEventListener("click", recycle);
+  modelSel.addEventListener("change", async () => {
+    $("model-name").textContent = modelSel.selectedOptions[0] ? modelSel.selectedOptions[0].textContent : "";
+    if (S.route.name === "new") { localStorage.setItem(CHOICE, modelSel.value); return; }
+    if (!S.chat) return;
+    const model = modelSel.value;
+    try {
+      await api("POST", `/v1/sessions/${encodeURIComponent(S.chat.id)}/model`, { model });
+      S.chat.state.model = model;
+    } catch (e) { note.textContent = e.message; syncComposer(); }
+  });
+
+  // ---- The drawer (phones) -------------------------------------------------------------------------------------------
+  function openDrawer() { document.body.classList.add("drawer-open"); $("scrim").hidden = false; }
+  function closeDrawer() { document.body.classList.remove("drawer-open"); $("scrim").hidden = true; }
+  $("menu").addEventListener("click", openDrawer);
+  $("scrim").addEventListener("click", closeDrawer);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+
+  // An iPhone's keyboard does not shrink the page: hold the shell to what is visible so the composer stays above it.
+  const vv = window.visualViewport;
+  if (vv) {
+    const fit = () => { document.documentElement.style.setProperty("--shell-h", `${vv.height}px`); window.scrollTo(0, 0); };
+    vv.addEventListener("resize", fit);
+    fit();
+  }
+  let wasNarrow = narrow();
+  window.addEventListener("resize", () => {
+    if (narrow() === wasNarrow) return;
+    wasNarrow = narrow();
+    closeDrawer();
+    for (const [name, f] of S.frames) {
+      if (!f.ready) continue;
+      if (name === "chat") f.win.SwarmChat.receive({ type: "init", platform: platform(), lang: chatLang(), phone: narrow(), hardwareKeyboard: !touch() });
+    }
+  });
+
+  window.AgentixHost = { receive, complete };
+  window.addEventListener("hashchange", go);
+
+  (async () => {
+    try { S.person = await api("GET", "/person.json"); } catch (_) { /* marks only */ }
+    try { S.meta = camel(await api("GET", "/v1/meta")); } catch (_) { S.meta = { engines: [] }; }
+    try { await loadList(); } catch (e) { note.textContent = e.message; }
+    go();
+    connect();
+  })();
+})();

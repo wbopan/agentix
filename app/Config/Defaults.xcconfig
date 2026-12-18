@@ -1,0 +1,17 @@
+// Build-time defaults for standalone builds. Override locally in Config/Local.xcconfig (gitignored):
+//   DEVELOPMENT_TEAM = YOUR_TEAM_ID
+//   AGENTIX_BUNDLE_ID = com.yourname.agentix
+//   SWARM_DEFAULT_BASE = https://your-hub.example.com
+//   SWARM_DEFAULT_TOKEN = your-token
+SWARM_DEFAULT_BASE = http:/$()/127.0.0.1:41100
+SWARM_DEFAULT_TOKEN =
+AGENTIX_USER_ID = user
+AGENTIX_USER_NAME = User
+AGENTIX_LANG = en
+AGENTIX_PORTS_HOST =
+AGENTIX_PORTS_OPEN_PATH =
+AGENTIX_IN_APP_DOMAINS =
+AGENTIX_BUNDLE_ID = com.example.agentix
+AGENTIX_NAME = Agentix
+AGENTIX_ICON = AppIcon
+#include? "Local.xcconfig"

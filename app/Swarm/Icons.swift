@@ -1,0 +1,267 @@
+import CoreText
+import Observation
+import SwiftUI
+import UIKit
+
+/// Material Symbols Rounded, bundled once as a font in `Web/fonts/` and drawn by name (its ligatures)
+/// in SwiftUI and in the web view alike.
+enum IconFont {
+    static let name = "MaterialSymbolsRounded48pt-Regular"
+
+    static func register() {
+        guard let url = Bundle.main.url(forResource: "MaterialSymbolsRounded", withExtension: "ttf",
+                                        subdirectory: "Web/fonts") else { return }
+        CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+    }
+}
+
+/// The icon font's names: `Web/icon-names.json`, every icon in the font. `Sym` and the page's `sym`
+/// draw unknown names as `build`. Loaded off the main thread so cold launch never blocks the first frame.
+@MainActor
+@Observable
+final class IconIndex {
+    static let shared = IconIndex()
+    static let didLoadNotification = Notification.Name("SwarmIconIndexDidLoad")
+
+    /// Core UI icons known before `icon-names.json` finishes parsing, so toolbar glyphs never flash as `build`.
+    private static let builtinIcons: Set<String> = [
+        "menu", "info", "hive", "chat_bubble", "chevron_right", "chevron_left", "arrow_back",
+        "open_in_new", "close", "search", "check", "content_copy", "image", "lightbulb", "build",
+        "reply", "settings", "add", "edit", "delete", "push_pin", "archive", "folder", "more_horiz",
+        "smart_toy", "psychology", "terminal", "code", "description", "bug_report", "tune",
+        "forum", "group", "person", "schedule", "warning", "error", "refresh", "send", "stop", "mic",
+        "attach_file", "photo_library", "visibility", "visibility_off",
+        "unfold_more", "unfold_less", "keyboard_arrow_down", "keyboard_arrow_right", "arrow_upward",
+        "language", "computer", "arrow_forward", "ios_share", "tabs",
+        "lock", "keyboard", "touch_app", "aspect_ratio", "link_off", "open_in_full", "palette",
+        "dock_to_left", "right_panel_open", "right_panel_close",
+        "article", "compare", "play_arrow", "pause", "check_circle", "splitscreen", "auto_awesome",
+        "skip_previous", "skip_next", "replay", "filter_list", "mic_off", "graphic_eq",
+    ]
+
+    private(set) var known: Set<String> = builtinIcons
+    /// Pre-serialized `window.SWARM_ICONS = new Set([...]);` built on the background thread.
+    @ObservationIgnored private(set) var webScript: String?
+
+    private init() {
+        let url = Bundle.main.url(forResource: "icon-names", withExtension: "json", subdirectory: "Web")
+        Task.detached(priority: .userInitiated) {
+            let data = url.flatMap { try? Data(contentsOf: $0) } ?? Data("[]".utf8)
+            let names = (try? JSONSerialization.jsonObject(with: data) as? [String]) ?? []
+            let script = "window.SWARM_ICONS = new Set(\(String(decoding: data, as: UTF8.self)));"
+            await MainActor.run {
+                if !names.isEmpty { IconIndex.shared.known = Set(names) }
+                IconIndex.shared.webScript = script
+                NotificationCenter.default.post(name: IconIndex.didLoadNotification, object: nil)
+            }
+        }
+    }
+}
+
+@MainActor
+enum Looks {
+    /// A conversation: its hand picks, else drawn from a seed. A board agent's seed is its id, so it
+    /// keeps its badge through restarts, a new engine or another parent; any other chat wears the
+    /// plain glyph, its color from its conversation id.
+    static func session(_ s: SessionSummary, agent: String? = nil) -> Look {
+        Look(shape: Badge.valid(s.shape) ?? agent.map { Badge.auto($0) } ?? Badge.fallback,
+             hex: s.color ?? Look.autoColor(agent ?? s.id))
+    }
+
+    /// Every peer's look, by name. Each part is the peer's pick (swarmd stores a glyph for every
+    /// agent), else drawn from its name (its board id) and nothing else, so an agent looks the same
+    /// everywhere across restarts. A subagent takes its parent's look, hollow.
+    static func peers(_ all: [PeerAgent], parentLook: Look? = nil) -> [String: Look] {
+        var out: [String: Look] = [:]
+        for p in all where !p.isSubagent {
+            out[p.name] = Look(shape: Badge.valid(p.shape) ?? Badge.auto(p.name), hex: p.color ?? Look.autoColor(p.name))
+        }
+        for p in all where p.isSubagent {
+            let host = p.parentConversation.flatMap { sessionLook($0) } ?? parentLook
+            var look = (p.parent.flatMap { out[$0] ?? last[$0] }) ?? host
+                ?? Look(hex: Look.autoColor(p.parent ?? p.name))
+            look.hollow = true
+            out[p.name] = look
+        }
+        last.merge(out) { $1 }
+        return out
+    }
+
+    /// One peer's look, for places that see one peer alone.
+    static func peer(_ p: PeerAgent, parentLook: Look? = nil) -> Look { peers([p], parentLook: parentLook)[p.name]! }
+
+    private static var last: [String: Look] = [:]
+
+    /// A conversation's own look by id (the app model's summaries), for a lead's subagents.
+    static var sessionLook: (String) -> Look? = { _ in nil }
+}
+
+
+/// Native Apple radial activity indicator (`UIActivityIndicatorView`, rendered as macOS radial spokes
+/// on Catalyst) with adaptive `.secondaryLabel` color so it stays legible in both light and dark
+/// appearances without inheriting white selection tints or shrinking into an unreadable mini dot.
+@MainActor
+final class SpinnerContainerView: UIView {
+    let indicator = UIActivityIndicatorView(style: .medium)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        indicator.color = .secondaryLabel
+        indicator.hidesWhenStopped = false
+        indicator.startAnimating()
+        addSubview(indicator)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        indicator.center = CGPoint(x: bounds.midX, y: bounds.midY)
+    }
+}
+
+struct NativeSpinner: UIViewRepresentable {
+    @Environment(\.colorScheme) private var colorScheme
+    var size: CGFloat = 15
+
+    /// Resolved by UIKit against the view's own traits, so the spokes follow light and dark even
+    /// when SwiftUI does not update the view (rows that are reused or redrawn without a diff).
+    private static let tint = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.72) : UIColor(white: 0, alpha: 0.56)
+    }
+
+    func makeUIView(context: Context) -> SpinnerContainerView {
+        let view = SpinnerContainerView()
+        view.indicator.color = Self.tint
+        updateUIView(view, context: context)
+        return view
+    }
+
+    func updateUIView(_ uiView: SpinnerContainerView, context: Context) {
+        // A `.colorScheme` set on the SwiftUI side (a dark pane, say) reaches the UIKit view too.
+        uiView.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+        let scale = size / 20
+        uiView.indicator.transform = CGAffineTransform(scaleX: scale, y: scale)
+        if !uiView.indicator.isAnimating { uiView.indicator.startAnimating() }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: SpinnerContainerView, context: Context) -> CGSize? {
+        CGSize(width: size, height: size)
+    }
+}
+
+/// Every agent's and conversation's badge. The glyph itself never moves:
+/// working (or speaking) has a short arc running round the rim (`BadgeRing`); waiting on the user an
+/// orange dot; unread a blue dot.
+struct AgentIcon: View {
+    let look: Look
+    var size: CGFloat = 24
+    var state: AgentState? = nil
+    /// Unread: a blue dot at the top right; a question waiting on you (orange) wins.
+    var unread = false
+
+    var body: some View {
+        let _ = Perf.count("body.AgentIcon")
+        BadgeMark(look: look, size: size)
+            .overlay {
+                if (state == .working || state == .speaking) && !look.hollow {
+                    BadgeRing(hex: look.hex, size: size)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if state == .asking || unread {
+                    Circle().fill(state == .asking ? Color.orange : Color.accentColor)
+                        .frame(width: max(8, size * 0.32), height: max(8, size * 0.32))
+                        .overlay(Circle().stroke(Color.paper, lineWidth: 2))
+                        .offset(x: size * 0.06, y: -size * 0.06)
+                }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// A working badge: an arc in the badge's ink turning evenly round the rim (once every 2.4 s) while
+/// it breathes between 12% and 40% of the rim, centred on the turning point (every 1.8 s). Both run
+/// on the wall clock, so every copy of one agent (and the page's `.badge-ring`) moves in step.
+/// Paused while the scene is not active.
+struct BadgeRing: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
+    let hex: String
+    let size: CGFloat
+    static let turn = 2.4
+    static let breath = 1.8
+
+    var body: some View {
+        let width = max(1.3, size * (size <= 20 ? 2.2 : 1.6) / 24)
+        let ink = Badge.colors(hex, dark: colorScheme == .dark).ink
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: scenePhase != .active)) { ctx in
+            let now = ctx.date.timeIntervalSince1970
+            let spin = now.truncatingRemainder(dividingBy: Self.turn) / Self.turn
+            let length = 0.12 + 0.28 * (0.5 - 0.5 * cos(2 * .pi * now.truncatingRemainder(dividingBy: Self.breath) / Self.breath))
+            Circle()
+                .inset(by: width / 2)
+                .trim(from: 0, to: length)
+                .stroke(ink, style: StrokeStyle(lineWidth: width, lineCap: .round))
+                .rotationEffect(.degrees((spin - length / 2) * 360 - 90))
+        }
+        .frame(width: size, height: size)
+        .allowsHitTesting(false)
+    }
+}
+
+/// The way back to the end of the chat: the agent's own badge above the composer's right end while the
+/// reader is away from the end, carrying what waits there as every badge does (`AgentIcon`): the rim arc
+/// while the agent works, an orange dot when it asks or waits, a blue dot for a reply not yet seen.
+@MainActor
+final class ComposerDownButton: UIControl {
+#if targetEnvironment(macCatalyst)
+    static let side: CGFloat = 28
+#else
+    static let side: CGFloat = 32
+#endif
+    private let host = UIHostingController(rootView: AnyView(EmptyView()))
+    private var shown: (Look, String)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        host.view.backgroundColor = .clear
+        host.view.isUserInteractionEnabled = false
+        host.safeAreaRegions = []
+        addSubview(host.view)
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.16
+        layer.shadowRadius = 6
+        layer.shadowOffset = CGSize(width: 0, height: 2)
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityLabel = "Back to bottom"
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ badge: String, look: Look) {
+        if let shown, shown.0 == look, shown.1 == badge { return }
+        shown = (look, badge)
+        let state: AgentState? = badge == "working" ? .working : badge == "waiting" ? .asking : nil
+        host.rootView = AnyView(AgentIcon(look: look, size: Self.side, state: state, unread: badge == "unread"))
+        accessibilityValue = ["working": "Working", "unread": "Unread messages", "waiting": "Waiting for reply"][badge] ?? ""
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            Motion.pressScale(host.view, pressed: isHighlighted, scale: 0.86, dimAlpha: 0.82)
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        host.view.frame = bounds
+        layer.shadowPath = UIBezierPath(ovalIn: bounds).cgPath
+    }
+}

@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="color-scheme" content="light dark">
+<title>Agentix</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="channels.css">
+<script src="trace.js"></script>
+<script src="badge-data.js"></script>
+<script src="badge.js"></script>
+<script src="markdown.js"></script>
+</head>
+<body>
+<div id="app">
+  <nav id="chans" class="card" aria-label="Channels"><div id="chlist"></div></nav>
+  <section id="seq" class="card" aria-label="Sequence">
+    <div id="seqscroll"><div id="seqcanvas"><div id="band"></div><svg id="seqsvg" aria-hidden="true"></svg><div id="head"></div></div></div>
+    <div id="lanebox"><div id="lanes"></div></div>
+  </section>
+  <section id="graph" class="card" aria-label="Agents">
+    <div id="gview"><svg id="links" aria-hidden="true"></svg><div id="nodes"></div></div>
+    <button id="gset" aria-label="Graph Settings"><svg width="15" height="15" viewBox="0 0 15 15" aria-hidden="true"><path d="M2 4h6.5M11.5 4H13M2 11h1.5M6.5 11H13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="10" cy="4" r="1.75" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="5" cy="11" r="1.75" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
+    <div id="grange" role="radiogroup" aria-label="Time Range"><button role="radio" data-hours="24">24h</button><button role="radio" data-hours="72">3d</button><button role="radio" data-hours="168">7d</button><button role="radio" data-hours="720">30d</button></div>
+    <div id="gcard" hidden>
+      <div class="gsec">Agents</div>
+      <div class="seg" role="radiogroup" aria-label="Agents Shown"><button data-level="top">Pinned Hosts</button><button data-level="cross">Cross-Group</button><button data-level="all">All</button></div>
+      <label class="grow"><span>Agents Without Posts</span><input type="checkbox" id="g-silent" class="sw"></label>
+      <label class="grow"><span>Show Me</span><input type="checkbox" id="g-person" class="sw"></label>
+      <div class="gsec">Forces</div>
+      <label class="grow"><span>Repel</span><input type="range" id="g-repel" min="60" max="800" step="10"></label>
+      <label class="grow"><span>Link Length</span><input type="range" id="g-link" min="10" max="160" step="2"></label>
+      <label class="grow"><span>Mark Size</span><input type="range" id="g-size" min="0.6" max="1.8" step="0.05"></label>
+    </div>
+    <div id="zoom"><button data-z="out" aria-label="Zoom Out">−</button><button data-z="fit" aria-label="Fit"><svg width="14" height="14" viewBox="0 0 14 14"><path d="M1.5 5V1.5H5M9 1.5h3.5V5M12.5 9v3.5H9M5 12.5H1.5V9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button data-z="in" aria-label="Zoom In">+</button></div>
+  </section>
+  <section id="timeline" aria-label="Posts"><div id="posts"></div></section>
+</div>
+<script src="channels.js"></script>
+</body>
+</html>

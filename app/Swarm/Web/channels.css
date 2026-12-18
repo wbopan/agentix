@@ -1,0 +1,184 @@
+/* The Channels page (channels.html, channels.js): the channel list and the sequence diagram on top,
+   the agents' graph bottom left, the posts in full bottom right. Every area is a
+   card or plain paper, never cut off by a divider (DESIGN.md "Dividers"). iPhone stacks the diagram,
+   the graph and the posts, and picks the channel from the native menu. */
+:root {
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  --paper: #ffffff; --ink: #000; --ink2: rgba(60,60,67,.62); --ink3: rgba(60,60,67,.3);
+  --line: rgba(60,60,67,.14); --link: rgba(60,60,67,.16); --accent: #007aff;
+  --card-bg: #f2f2f7; --sel: rgba(0,122,255,.12); --band: rgba(0,122,255,.08);
+  --font-meta: 12px; --font-title: 15px; --font-body: 15px; --font-node: 11px; --font-row: 15px;
+  --gap: 12px; --top: 0px;
+  color-scheme: light;
+}
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #000000; --ink: #fff; --ink2: rgba(235,235,245,.62); --ink3: rgba(235,235,245,.3);
+  --line: rgba(235,235,245,.12); --link: rgba(235,235,245,.14); --accent: #0a84ff;
+  --card-bg: #1c1c1e; --sel: rgba(10,132,255,.24); --band: rgba(10,132,255,.14);
+}
+html[data-platform="mac"] { --font-meta: 12px; --font-title: 14.5px; --font-body: 14.5px; --font-node: 11px; --font-row: 14px; }
+html[data-platform="mac"][data-theme="dark"] { --paper: #1e1e1e; --card-bg: #2a2a2c; }
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; overflow: hidden; background: var(--paper); }
+body { font: var(--font-body)/1.4 var(--font); -webkit-tap-highlight-color: transparent; color: var(--ink); -webkit-font-smoothing: antialiased; -webkit-user-select: none; user-select: none; }
+::-webkit-scrollbar { width: 0; height: 0; }
+button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+
+#app {
+  height: 100%; padding: calc(var(--top) + 4px) var(--gap) var(--gap); display: grid; gap: var(--gap);
+  grid-template-columns: 220px minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: 19vh minmax(0, 1fr);
+  grid-template-areas: "chans seq seq" "graph graph posts";
+}
+.card { background: var(--card-bg); border-radius: var(--r-card); overflow: hidden; position: relative; }
+#chans { grid-area: chans; }
+#seq { grid-area: seq; }
+#graph { grid-area: graph; touch-action: none; cursor: grab; }
+#timeline { grid-area: posts; }
+
+/* ---- Channel list ---------------------------------------------------------------------------- */
+#chlist { height: 100%; overflow-y: auto; padding: 8px; }
+.ch {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 6px;
+  width: 100%; padding: 6px 10px; border-radius: var(--r-row); text-align: left;
+  transition: background var(--t-quick);
+}
+.ch:hover { background: var(--line); }
+.ch.on { background: var(--sel); }
+.ch .n { font-size: var(--font-row); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ch .n::before { content: "# "; color: var(--ink3); }
+.ch.all .n::before { content: ""; }
+.ch.on .n { color: var(--accent); }
+.chhead { font-size: var(--font-meta); font-weight: 600; color: var(--ink2); padding: 12px 10px 4px; }
+
+/* ---- Sequence diagram ------------------------------------------------------------------------ */
+#seqscroll { position: absolute; inset: 0; overflow-x: auto; overflow-y: hidden; }
+#seqcanvas { position: relative; }
+#seqsvg { position: sticky; left: 0; top: 0; display: block; overflow: hidden; }
+/* The names sit over the diagram's right edge, the newest moment, and slide between rows. */
+#lanebox { position: absolute; top: 0; right: 0; bottom: 0; width: var(--label-w, 150px); overflow: hidden; pointer-events: none; z-index: 2;
+  background: linear-gradient(to right, transparent, var(--card-bg) 28px); }
+#lanes { position: relative; }
+.lane {
+  position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 5px; height: 24px;
+  padding: 0 12px 0 20px; white-space: nowrap; font-size: var(--font-meta); font-weight: 500; max-width: var(--label-w, 150px);
+  transition: opacity var(--t-quick), transform var(--t-slow) var(--ease-out-soft);
+}
+.lane span { overflow: hidden; text-overflow: ellipsis; }
+.lane.dim { opacity: .45; }
+/* No transitions in the diagram: hundreds of fading SVG shapes each become a compositor layer. */
+#seqsvg .aline { fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; opacity: .28; }
+#seqsvg .aline.lit { opacity: .75; stroke-width: 3; }
+#seqsvg .msg { cursor: pointer; }
+#seqsvg .msg .hit { fill: transparent; }
+#seqsvg.focus #msgs { opacity: .4; }
+#seqsvg #litmsgs { pointer-events: none; }
+#band, #head { position: absolute; left: 0; top: 0; will-change: transform; pointer-events: none; }
+#band { width: 0; background: var(--band); border-radius: var(--r-row); }
+#head { top: 16px; width: 1.5px; background: var(--accent); opacity: 0; }
+#seqsvg .tick { font-size: 10px; fill: var(--ink2); font-variant-numeric: tabular-nums; }
+#seqsvg .tick.day { font-weight: 600; fill: var(--ink); }
+#seqsvg .gap { stroke: var(--ink3); stroke-dasharray: 2 3; }
+
+/* ---- Graph (as in the app) ------------------------------------------------------------------- */
+#graph.panning { cursor: grabbing; }
+#gview { position: absolute; inset: 0; will-change: transform; }
+#links { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+#links path { fill: none; stroke: var(--link); stroke-linecap: round; stroke-linejoin: round; }
+#links path.out { opacity: .5; }
+#nodes { position: absolute; inset: 0; }
+.node { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; transition: opacity var(--t-standard); cursor: pointer; }
+.node .mk { position: absolute; left: 0; top: 0; display: grid; place-items: center; translate: -50% -50%; transition: scale var(--t-standard); }
+/* The gap between a mark and the lines under it follows the mark's own outline (the user, 16:29). */
+.node svg:not([data-hollow]) .badge-bg { stroke: var(--card-bg); stroke-width: var(--ring); stroke-linejoin: round; paint-order: stroke; }
+.node .nm { position: absolute; left: 0; translate: -50% 0; font-size: var(--font-node); line-height: 1.2; color: var(--ink2); white-space: nowrap; max-width: 110px; overflow: hidden; text-overflow: ellipsis; transition: opacity var(--t-standard); }
+.node.out { opacity: .18; }
+.node.out .nm { opacity: 0; }
+/* Only a few names show at any zoom, picked in channels.js `pickNames` (#272): the rest fade out in place. */
+.node.nm-hide .nm { opacity: 0; pointer-events: none; }
+/* A lit or hovered agent's name may sit over a neighbour's mark: draw that node above the rest. */
+.node.lit { z-index: 1; }
+.node:hover { z-index: 2; }
+.node.in .nm { color: var(--ink); font-weight: 500; text-shadow: 0 0 3px var(--card-bg), 0 0 3px var(--card-bg); }
+.node.lit .mk { scale: 1.18; }
+.node.lit .nm { color: var(--ink); font-weight: 600; }
+.badge-mark { position: relative; display: inline-flex; flex: none; }
+.badge-mark > svg { display: block; }
+#zoom { position: absolute; right: 10px; bottom: 10px; display: flex; gap: 2px; padding: 3px; border-radius: var(--r-capsule); background: var(--paper); box-shadow: 0 1px 4px rgba(0,0,0,.12); }
+#zoom button { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-size: 16px; color: var(--ink2); transition: background var(--t-quick); }
+#zoom button:hover { background: var(--line); color: var(--ink); }
+
+/* ---- Posts ----------------------------------------------------------------------------------- */
+#timeline { overflow-y: auto; overscroll-behavior: contain; position: relative; }
+#posts { padding: 4px 8px 24px 4px; }
+.day { font-size: var(--font-meta); font-weight: 600; color: var(--ink2); padding: 14px 10px 4px; }
+/* Only the posts near the view are laid out and painted (WebKit spent most of each scroll frame
+   painting all 300 rendered posts); a post off screen keeps the height it last had. */
+.post { padding: 10px 12px 12px; border-radius: var(--r-row); transition: background var(--t-slow); scroll-margin-top: 8px;
+  content-visibility: auto; contain-intrinsic-size: auto 140px; }
+.post.flash { background: var(--sel); transition: none; }
+.post.cur { background: var(--band); }
+.post .hd { display: flex; align-items: center; gap: 5px; font-size: var(--font-meta); color: var(--ink2); white-space: nowrap; overflow: hidden; }
+.post .hd .t { font-variant-numeric: tabular-nums; margin-right: 4px; }
+.post .hd .chn { margin-left: auto; color: var(--ink3); }
+.post .hd svg.arr { flex: none; color: var(--ink3); }
+.post .tt { margin-top: 4px; font-size: var(--font-title); font-weight: 600; }
+.post .post-cite { margin-top: 5px; padding: 4px 10px; border-radius: var(--r-row); background: var(--sel);
+  color: var(--ink); font-size: var(--font-body); line-height: 1.45; box-shadow: inset 2px 0 var(--accent);
+  -webkit-user-select: text; user-select: text; overflow-wrap: anywhere; }
+.post .bd { margin-top: 3px; font-size: var(--font-body); line-height: 1.5; -webkit-user-select: text; user-select: text; overflow-wrap: anywhere; }
+.bd p, .bd ul, .bd ol, .bd pre, .bd blockquote, .bd table { margin: 0 0 6px; }
+.bd > :last-child { margin-bottom: 0; }
+.bd ul, .bd ol { padding-left: 18px; }
+.bd code { font: .92em ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--line); padding: 0 3px; border-radius: var(--r-mark); }
+.bd pre { background: var(--card-bg); padding: 8px 10px; border-radius: var(--r-block); overflow-x: auto; }
+.bd pre code { background: none; padding: 0; }
+.bd h1, .bd h2, .bd h3, .bd h4 { font-size: var(--font-title); margin: 8px 0 4px; }
+.bd blockquote { padding-left: 10px; color: var(--ink2); box-shadow: inset 2px 0 var(--line); }
+.bd a { color: var(--accent); text-decoration: none; }
+.bd table { border-collapse: collapse; font-size: .92em; }
+.bd td, .bd th { padding: 2px 8px; box-shadow: inset 0 -1px var(--line); text-align: left; }
+.bd .md-code-head, .bd .md-copy-btn { display: none; }
+.empty { padding: 48px 0; text-align: center; color: var(--ink2); }
+.wait { display: flex; justify-content: center; padding: 48px 0; }
+
+/* Narrower windows (iPad upright): the graph and the posts share the lower row half and half. */
+@media (min-width: 700px) and (max-width: 1199px) {
+  #app { grid-template-columns: 200px minmax(0, calc(50% - 200px - 1.5 * var(--gap))) minmax(0, 1fr); }
+}
+
+/* iPhone: the diagram, the graph and the posts stacked, the channel picked from the native menu. */
+@media (max-width: 699px) {
+  #app { padding: 4px var(--pad-x) 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: 132px 34vh minmax(0, 1fr);
+         grid-template-areas: "seq" "graph" "posts"; }
+  #chans { display: none; }
+  #posts { padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
+  #grange { left: 48px; }
+  #grange button { min-width: 28px; padding: 0 7px; }
+  #gcard { width: min(280px, calc(100vw - 2 * var(--pad-x) - 20px)); }
+}
+
+/* ---- Graph settings ---------------------------------------------------------------------------- */
+#gset { position: absolute; left: 10px; bottom: 10px; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center;
+  color: var(--ink2); background: var(--paper); box-shadow: 0 1px 4px rgba(0,0,0,.12); transition: background var(--t-quick), color var(--t-quick); }
+#gset:hover, #gset.on { color: var(--accent); }
+#grange { position: absolute; left: 50px; bottom: 10px; display: flex; gap: 2px; padding: 3px; border-radius: var(--r-capsule);
+  background: var(--paper); box-shadow: 0 1px 4px rgba(0,0,0,.12); z-index: 2; }
+#grange button { height: 26px; min-width: 34px; padding: 0 9px; border-radius: var(--r-capsule); font-size: var(--font-meta); font-weight: 500;
+  color: var(--ink2); font-variant-numeric: tabular-nums; transition: background var(--t-quick), color var(--t-quick); }
+#grange button:hover { background: var(--line); color: var(--ink); }
+#grange button.on { background: var(--sel); color: var(--accent); font-weight: 600; }
+#gcard { position: absolute; left: 10px; bottom: 50px; width: 248px; max-height: calc(100% - 60px); overflow-y: auto; padding: 6px 12px 12px; border-radius: var(--r-card);
+  background: var(--paper); box-shadow: 0 4px 20px rgba(0,0,0,.16); cursor: default; z-index: 3; }
+#gcard[hidden] { display: none; }
+.gsec { font-size: var(--font-meta); font-weight: 600; color: var(--ink2); padding: 10px 0 6px; }
+.seg { display: grid; grid-template-columns: repeat(3, 1fr); padding: 2px; border-radius: var(--r-row); background: var(--line); }
+.seg button { padding: 4px 0; border-radius: calc(var(--r-row) - 2px); font-size: var(--font-meta); color: var(--ink); }
+.seg button.on { background: var(--paper); box-shadow: 0 1px 3px rgba(0,0,0,.14); font-weight: 600; }
+.grow { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 30px; font-size: var(--font-row); }
+.grow input[type=range] { width: 120px; accent-color: var(--accent); }
+.sw { appearance: none; -webkit-appearance: none; width: 34px; height: 20px; border-radius: var(--r-capsule); background: var(--line); position: relative; transition: background var(--t-quick); margin: 0; }
+.sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform var(--t-quick); }
+.sw:checked { background: #34c759; }
+.sw:checked::after { transform: translateX(14px); }

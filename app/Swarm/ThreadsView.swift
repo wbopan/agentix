@@ -1,0 +1,991 @@
+import SwiftUI
+
+/// Pure manual-ordered 2-level pin tree sidebar (RFC flat-agent-model):
+/// top fixed pages (Wiki / Environment / Channels), followed directly by top-level pinned chats
+/// and their 1-level indented pinned children. No Pinned/Section/Recent/Archived headers.
+/// Same-level drag-to-reorder calls `POST /v1/pins/reorder`; cross-level drops set pin and order together.
+/// Folding is synced server-side via `pin_folded`; a folded host hides its children completely.
+struct ThreadsView: View {
+    @Environment(AppModel.self) private var model
+    let open: (String) -> Void
+    let newChat: () -> Void
+    /// A column that is always visible (iPad, Mac): the system's sidebar look and selection.
+    var sidebar = false
+    @State private var drag = PinDrag()
+    @State private var query = ""
+    @State private var contentHits: [SearchHit] = []
+    @State private var contentSearching = false
+    /// Every board agent, pinned or not, so a search finds one by its name or task title.
+    @State private var boardAgents: [BoardAgent] = []
+    @Environment(Nav.self) private var nav
+    private var selection: String? { nav.current }
+    @FocusState private var searching: Bool
+#if !targetEnvironment(macCatalyst)
+    @State private var editMode: EditMode = .inactive
+    private var isReordering: Bool { editMode.isEditing }
+#else
+    private var isReordering: Bool { false }
+#endif
+
+#if targetEnvironment(macCatalyst)
+    private static let rowSide: CGFloat = -2.5
+#else
+    private static let rowSide: CGFloat = 0
+#endif
+
+    private var searchingNow: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    private func matchesQuery(_ s: SessionSummary) -> Bool {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return true }
+        return Fuzzy.score(q, plain(s.title)) != nil
+            || s.preview.localizedCaseInsensitiveContains(q)
+            || (s.cwd ?? "").localizedCaseInsensitiveContains(q)
+            || (model.boardIDs[s.id].map { Fuzzy.score(q, $0) != nil } ?? false)
+    }
+
+    private struct RenderedRow: Identifiable, Equatable {
+        let treeRow: SidebarFolds.TreeRow
+        let session: SessionSummary
+        let children: [SessionSummary]
+        let expanded: Bool
+
+        var id: String { treeRow.id }
+    }
+
+    /// Temporary hover expansion is local to the drag, including on cancellation.
+    private var renderedRows: [RenderedRow] {
+        var out: [RenderedRow] = []
+        let searching = searchingNow
+        for host in model.topLevelPins {
+            let kids = model.pinnedChildren(of: host.id)
+            if searching {
+                let hostMatches = matchesQuery(host)
+                let matchingKids = kids.filter(matchesQuery)
+                guard hostMatches || !matchingKids.isEmpty else { continue }
+                out.append(RenderedRow(treeRow: .top(host.id), session: host, children: kids, expanded: true))
+                for child in matchingKids {
+                    out.append(RenderedRow(treeRow: .child(id: child.id, hostID: host.id), session: child, children: [], expanded: true))
+                }
+            } else {
+                let expanded = drag.expanded.contains(host.id) || SidebarFolds.isExpanded(folded: host.isFolded, searching: false)
+                out.append(RenderedRow(treeRow: .top(host.id), session: host, children: kids, expanded: expanded))
+                let shownIDs = Set(SidebarFolds.shownChildren(kids.map(\.id), expanded: expanded))
+                for child in kids where shownIDs.contains(child.id) {
+                    out.append(RenderedRow(treeRow: .child(id: child.id, hostID: host.id), session: child, children: [], expanded: true))
+                }
+            }
+        }
+        return out
+    }
+
+    var body: some View {
+        let _ = Perf.count("body.ThreadsView")
+        let rows = renderedRows
+        chatList(rows: rows)
+            .onAppear {
+                if sidebar { nav.keys.sidebarVisible = true }
+                syncReorderingOnAppear(canReorder: !searchingNow && rows.count >= 2)
+            }
+            .onDisappear {
+                if sidebar { nav.keys.sidebarVisible = false }
+                exitReordering(animated: false)
+            }
+            .searchable(text: $query)
+            .searchFocused($searching)
+            .task(id: query) {
+                let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard trimmed.count >= 2 else {
+                    contentHits = []
+                    contentSearching = false
+                    return
+                }
+                contentSearching = true
+                defer { contentSearching = false }
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                do {
+                    let hits = try await model.api.searchSessions(trimmed, limit: 20)
+                    if !Task.isCancelled { contentHits = hits }
+                } catch {
+                    if !Task.isCancelled { contentHits = [] }
+                }
+            }
+            .onChange(of: nav.keys.searchFocus) { _, _ in searching = true }
+            .onChange(of: searchingNow) { _, isSearching in
+                guard isSearching else { return }
+                exitReordering(animated: true)
+                boardAgents = Mentions.cachedAgents
+                Task {
+                    await Mentions.refresh(model)
+                    boardAgents = Mentions.cachedAgents
+                }
+            }
+            .onChange(of: nav.drawer) { _, drawer in
+                if !sidebar, drawer != .threads { exitReordering(animated: false) }
+            }
+            .onChange(of: rows.count) { _, count in
+                if count < 2 { exitReordering(animated: true) }
+            }
+            .navigationTitle("Chats")
+            .navigationBarTitleDisplayMode(.inline)
+            .refreshable { try? await model.refreshList() }
+            .modifier(ReorderBarChrome(canReorder: !searchingNow && rows.count >= 2, isEditing: isReordering, toggle: toggleReordering))
+            .modifier(FootChrome(sidebar: sidebar, newChat: newChat))
+            .onChange(of: nav.keys.reorderingSidebar) { _, want in
+                syncReorderingFromNav(want, canReorder: !searchingNow && rows.count >= 2)
+            }
+    }
+
+    private func toggleReordering() {
+#if !targetEnvironment(macCatalyst)
+        withAnimation(Motion.standard) {
+            let next = !editMode.isEditing
+            editMode = next ? .active : .inactive
+            nav.keys.reorderingSidebar = next
+        }
+#endif
+    }
+
+    private func exitReordering(animated: Bool) {
+        drag.reset()
+#if !targetEnvironment(macCatalyst)
+        guard editMode.isEditing || nav.keys.reorderingSidebar else { return }
+        if animated {
+            withAnimation(Motion.standard) {
+                editMode = .inactive
+                nav.keys.reorderingSidebar = false
+            }
+        } else {
+            editMode = .inactive
+            nav.keys.reorderingSidebar = false
+        }
+#endif
+    }
+
+    private func syncReorderingOnAppear(canReorder: Bool) {
+#if !targetEnvironment(macCatalyst)
+        guard nav.keys.reorderingSidebar else { return }
+        if canReorder {
+            editMode = .active
+        } else {
+            nav.keys.reorderingSidebar = false
+        }
+#endif
+    }
+
+    private func syncReorderingFromNav(_ want: Bool, canReorder: Bool) {
+#if !targetEnvironment(macCatalyst)
+        if want && !canReorder {
+            nav.keys.reorderingSidebar = false
+            if editMode.isEditing {
+                withAnimation(Motion.standard) { editMode = .inactive }
+            }
+            return
+        }
+        guard editMode.isEditing != want else { return }
+        withAnimation(Motion.standard) {
+            editMode = want ? .active : .inactive
+        }
+#endif
+    }
+
+    private var foldStateSignature: [String] {
+        model.topLevelPins.filter(\.isFolded).map(\.id)
+    }
+
+    @ViewBuilder
+    private func chatList(rows: [RenderedRow]) -> some View {
+        let localIDs = Set(rows.map(\.id))
+        let nameHits = searchingNow ? agentHits(excluding: localIDs) : []
+        let shownIDs = localIDs.union(nameHits.map(\.id))
+        let remoteHits = searchingNow ? contentHits.filter { !shownIDs.contains($0.id) } : []
+        let hostOfSelection = selection.flatMap { model.hostSessionID(of: $0) }
+        let editing = isReordering
+        listView(rows: rows, agentHits: nameHits, remoteHits: remoteHits, hostOfSelection: hostOfSelection, editing: editing)
+            .modifier(ListLook(sidebar: sidebar))
+            .animation(Motion.standard, value: foldStateSignature)
+            .environment(\.defaultMinListRowHeight, 0)
+            .environment(\.defaultMinListHeaderHeight, 0)
+            .overlay {
+                if !model.loadedOnce, model.lastError == nil {
+                    WaitSpinner()
+                } else if model.loadedOnce, model.sessions.isEmpty, !searchingNow {
+                    ContentUnavailableView("No pinned chats", systemImage: "pin")
+                } else if let e = model.lastError, !model.connected, model.sessions.isEmpty {
+                    ContentUnavailableView("Not connected", systemImage: "network.slash", description: Text(e))
+                } else if searchingNow, rows.isEmpty, nameHits.isEmpty, remoteHits.isEmpty {
+                    if contentSearching {
+                        WaitSpinner()
+                    } else {
+                        ContentUnavailableView.search(text: query)
+                    }
+                }
+            }
+    }
+
+    /// Board agents outside the pinned list whose name or task title matches, best match first.
+    private func agentHits(excluding shown: Set<String>) -> [SearchHit] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        var seen = shown
+        let scored: [(Int, SearchHit)] = boardAgents.compactMap { a in
+            guard let conv = a.session, seen.insert(conv).inserted,
+                  let score = Fuzzy.score(q, [a.label, a.name, plain(a.briefTitle)]) else { return nil }
+            return (score, SearchHit(id: conv, title: a.label, snippet: plain(a.briefTitle), ts: a.lastWork ?? 0))
+        }
+        return scored.sorted { $0.0 != $1.0 ? $0.0 > $1.0 : $0.1.ts > $1.1.ts }.prefix(8).map(\.1)
+    }
+
+    @ViewBuilder
+    private func listView(
+        rows: [RenderedRow],
+        agentHits: [SearchHit],
+        remoteHits: [SearchHit],
+        hostOfSelection: String?,
+        editing: Bool
+    ) -> some View {
+        let tree = SidebarFolds.Tree(rows: rows.map(\.treeRow), top: model.topLevelPins.map(\.id),
+                                     children: model.childrenByHostID.mapValues { $0.map(\.id) })
+        let core = List {
+            Section {
+                ForEach(Page.allCases, id: \.self) { page in
+                    PageRow(page: page, selected: nav.page == page, reordering: editing) {
+                        guard !editing, !nav.isIgnoringDrawerTap else { return }
+                        nav.openPage(page)
+                    }
+                    .modifier(RowChrome(sidebar: sidebar, side: Self.rowSide))
+                    .deleteDisabled(true)
+                    .moveDisabled(true)
+                }
+            }
+
+            if !rows.isEmpty {
+                Section {
+                    ForEach(rows) { entry in
+                        Group {
+                            switch entry.treeRow {
+                            case .top:
+                                let shownIDs = SidebarFolds.shownChildren(entry.children.map(\.id), expanded: entry.expanded)
+                                let selected = SidebarFolds.selectsParent(
+                                    entry.session.id,
+                                    selection: selection,
+                                    hostOfSelection: hostOfSelection,
+                                    shownChildren: shownIDs
+                                )
+                                SidebarRow(
+                                    session: entry.session,
+                                    selected: selected,
+                                    sidebar: sidebar,
+                                    reordering: editing,
+                                    open: {
+                                        guard !editing, !nav.isIgnoringDrawerTap else { return }
+                                        open(entry.session.id)
+                                    },
+                                    fold: (editing || entry.children.isEmpty) ? nil : RowFold(expanded: entry.expanded) {
+                                        guard !editing, !nav.isIgnoringDrawerTap else { return }
+                                        withAnimation(Motion.standard) {
+                                            Task { await model.toggleFold(entry.session.id) }
+                                        }
+                                    }
+                                ) { AgentMenu(id: entry.session.id) }
+
+                            case .child:
+                                PinnedChildRow(
+                                    session: entry.session,
+                                    selected: selection == entry.session.id,
+                                    reordering: editing
+                                ) {
+                                    guard !editing, !nav.isIgnoringDrawerTap else { return }
+                                    open(entry.session.id)
+                                }
+                            }
+                        }
+                        .modifier(PinRowChrome(surface: PinSurface(
+                            id: entry.id, tree: tree, folded: !entry.expanded, drag: drag,
+                            commit: { drop in
+                                guard !searchingNow else { return }
+                                Task { await model.movePin(drop, in: tree) }
+                            }
+                        ), searching: searchingNow, editing: editing))
+                        .modifier(RowChrome(sidebar: sidebar, side: Self.rowSide))
+                        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                            if !editing && !entry.session.isSubagent {
+                                Button {
+                                    nav.archive(entry.id, model: model)
+                                } label: {
+                                    Label(Cmd.archive.title, systemImage: Cmd.archive.symbol)
+                                }
+                                .tint(.orange)
+                            }
+                        }
+                        .deleteDisabled(true)
+                    }
+                }
+            }
+
+            if !agentHits.isEmpty {
+                Section {
+                    ForEach(agentHits) { hit in
+                        SearchHitRow(hit: hit, query: query, selected: hit.id == selection) {
+                            guard !nav.isIgnoringDrawerTap else { return }
+                            open(hit.id)
+                        }
+                        .modifier(RowChrome(sidebar: sidebar, side: Self.rowSide))
+                        .contextMenu { AgentMenu(id: hit.id) }
+                        .deleteDisabled(true)
+                    }
+                } header: {
+                    SectionHeader(title: "Agents", sidebar: sidebar)
+                }
+            }
+
+            if !remoteHits.isEmpty {
+                Section {
+                    ForEach(remoteHits) { hit in
+                        SearchHitRow(hit: hit, query: query, selected: hit.id == selection) {
+                            guard !nav.isIgnoringDrawerTap else { return }
+                            open(hit.id)
+                        }
+                        .modifier(RowChrome(sidebar: sidebar, side: Self.rowSide))
+                        .contextMenu { AgentMenu(id: hit.id) }
+                        .deleteDisabled(true)
+                    }
+                } header: {
+                    SectionHeader(title: "Messages", sidebar: sidebar)
+                }
+            }
+        }
+#if !targetEnvironment(macCatalyst)
+        core
+            .environment(\.editMode, $editMode)
+            .onChange(of: editMode) { _, mode in
+                if !mode.isEditing { drag.reset() }
+                if nav.keys.reorderingSidebar != mode.isEditing {
+                    nav.keys.reorderingSidebar = mode.isEditing
+                }
+            }
+#else
+        core
+#endif
+    }
+
+}
+
+private struct PinRowChrome: ViewModifier {
+    let surface: PinSurface
+    let searching: Bool
+    let editing: Bool
+
+    func body(content: Content) -> some View {
+        HStack(spacing: 0) {
+            content
+#if !targetEnvironment(macCatalyst)
+            if editing {
+                Image(systemName: "line.3.horizontal")
+                    .font(.ui(size: 17, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: RowMetrics.height)
+                    .accessibilityHidden(true)
+            }
+#endif
+        }
+        .contextMenu {
+            if !editing { AgentMenu(id: surface.id) }
+        }
+        .background {
+#if targetEnvironment(macCatalyst)
+            if !searching { surface }
+#else
+            if editing && !searching { surface }
+#endif
+        }
+        .overlay {
+            if let drop = surface.drag.preview {
+                switch drop.marker {
+                case .highlight(let id) where id == surface.id:
+                    let shape = RoundedRectangle(cornerRadius: RowMetrics.radius, style: .continuous)
+                    shape.fill(Color.accentColor.opacity(0.16))
+                        .overlay { shape.strokeBorder(Color.accentColor, lineWidth: 2) }
+                        .allowsHitTesting(false)
+                case .before(let id) where id == surface.id:
+                    line(drop).frame(maxHeight: .infinity, alignment: .top)
+                case .after(let id) where id == surface.id:
+                    line(drop).frame(maxHeight: .infinity, alignment: .bottom)
+                default: EmptyView()
+                }
+            }
+        }
+    }
+
+    private func line(_ drop: SidebarFolds.Drop) -> some View {
+        Capsule().fill(Color.accentColor)
+            .frame(height: 2)
+            .allowsHitTesting(false)
+            .padding(.leading, drop.hostID == nil ? RowMetrics.lead : RowMetrics.titleInset)
+    }
+}
+
+/// Top-right reorder toggle on iOS / iPadOS (`arrow.up.arrow.down` -> `Done`); Mac Catalyst drags rows directly.
+private struct ReorderBarChrome: ViewModifier {
+    let canReorder: Bool
+    let isEditing: Bool
+    let toggle: () -> Void
+
+    func body(content: Content) -> some View {
+#if targetEnvironment(macCatalyst)
+        content
+#else
+        content.toolbar {
+            if isEditing || canReorder {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if isEditing {
+                        Button("Done", action: toggle)
+                            .fontWeight(.semibold)
+                    } else {
+                        Button(action: toggle) {
+                            Image(systemName: "arrow.up.arrow.down")
+                        }
+                        .accessibilityLabel("Reorder")
+                    }
+                }
+            }
+        }
+#endif
+    }
+}
+
+/// Where the foot goes. The iPhone drawer uses the system's bottom bar, with the search field
+/// between the buttons (where the system already put it), as in Mail and Notes. The iPad and Mac
+/// sidebar keep the search field at the top, which a system bottom bar takes away on the iPad, so
+/// they float `SidebarFoot` over the list fading out behind it.
+private struct FootChrome: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(Nav.self) private var nav
+    @Environment(\.openWindow) private var openWindow
+    let sidebar: Bool
+    let newChat: () -> Void
+
+    func body(content: Content) -> some View {
+#if targetEnvironment(macCatalyst)
+        fadingFoot(content)
+#else
+        if sidebar {
+            fadingFoot(content)
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+        } else {
+            content.toolbar {
+                ToolbarItem(placement: .bottomBar) {
+                    Button {
+                        guard !nav.isIgnoringDrawerTap else { return }
+                        model.openSettings(openWindow)
+                    } label: { RoundIcon(symbol: "gearshape") }
+                        .buttonBorderShape(.circle)
+                        .accessibilityLabel("Settings")
+                }
+                ToolbarSpacer(.flexible, placement: .bottomBar)
+                DefaultToolbarItem(kind: .search, placement: .bottomBar)
+                ToolbarSpacer(.flexible, placement: .bottomBar)
+                ToolbarItem(placement: .bottomBar) {
+                    Button(action: newChat) { RoundIcon(symbol: "square.and.pencil") }
+                        .buttonBorderShape(.circle)
+                        .accessibilityLabel("New chat")
+                }
+            }
+        }
+#endif
+    }
+
+    @State private var footTop: CGFloat?
+
+    private func fadingFoot(_ content: Content) -> some View {
+        content
+            .scrollEdgeEffectHidden(true, for: .bottom)
+            .mask {
+                GeometryReader { g in
+                    let top = (footTop ?? .greatestFiniteMagnitude) - g.frame(in: .global).minY
+                    Self.fade(height: g.size.height, top: top)
+                }
+                .ignoresSafeArea()
+            }
+            .safeAreaBar(edge: .bottom) {
+                SidebarFoot(newChat: newChat)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { footTop = $0 }
+            }
+    }
+
+    private static func fade(height: CGFloat, top: CGFloat) -> LinearGradient {
+        let h = max(height, 1)
+        let start = min(max((top - PaneSafariBar.circleSize) / h, 0), 1)
+        let end = min(max((top + PaneSafariBar.circleSize) / h, start), 1)
+        let at = { (f: CGFloat) in start + (end - start) * f }
+        return LinearGradient(stops: [
+            .init(color: .black, location: start),
+            .init(color: .black.opacity(0.84), location: at(0.25)),
+            .init(color: .black.opacity(0.5), location: at(0.55)),
+            .init(color: .black.opacity(0.16), location: at(0.82)),
+            .init(color: .clear, location: end),
+        ], startPoint: .top, endPoint: .bottom)
+    }
+}
+
+/// The iPad and Mac sidebar's foot: Settings at the left, New Chat at the right, round glass buttons
+/// over the list fading out behind them (`FootChrome.fadingFoot`).
+private struct SidebarFoot: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Nav.self) private var nav
+    @Environment(\.openWindow) private var openWindow
+    let newChat: () -> Void
+
+    var body: some View {
+        HStack {
+            button("gearshape", label: "Settings") { model.openSettings(openWindow) }
+            Spacer(minLength: 0)
+            button("square.and.pencil", label: "New chat", action: newChat)
+        }
+        .padding(.horizontal, PaneSafariBar.horizontalPad)
+        .padding(.bottom, PaneSafariBar.bottomPad)
+    }
+
+    private func button(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button {
+            guard !nav.isIgnoringDrawerTap else { return }
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: PaneSafariBar.iconSize, weight: .medium))
+                .foregroundStyle(.primary)
+                .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
+                .glassControl(.circle)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
+
+/// A pinned child chat, indented 1 level under its top-level host: picking it opens it in the main column.
+private struct PinnedChildRow: View {
+    @Environment(AppModel.self) private var model
+    let session: SessionSummary
+    let selected: Bool
+    var reordering = false
+    let open: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let _ = Perf.count("body.PinnedChildRow")
+        let look = model.look(of: session.id)
+        let name = plain(session.title).isEmpty ? "Agent" : plain(session.title)
+        let unread = !selected && model.isUnread(session)
+        let state = model.agentState(session.id)
+        let rowLabel = HStack(spacing: RowMetrics.gap) {
+            AgentIcon(look: look, size: RowMetrics.workerIcon,
+                      state: state,
+                      unread: unread)
+            Text(name)
+                .font(.ui(size: 17, weight: unread ? .semibold : .regular))
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+        }
+        .padding(.leading, RowMetrics.titleInset)
+        .padding(.trailing, RowMetrics.trailing)
+        .frame(minHeight: RowMetrics.workerHeight)
+        .hitArea(.rect)
+
+        ZStack(alignment: .trailing) {
+            if reordering {
+                rowLabel
+            } else {
+                Button(action: open) { rowLabel }
+#if targetEnvironment(macCatalyst)
+                    .buttonStyle(.plain)
+#else
+                    .buttonStyle(.borderless)
+#endif
+            }
+
+            if !reordering {
+                Menu { AgentMenu(id: session.id) } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: ui(14), weight: .semibold))
+                        .foregroundStyle(Color.ink2)
+                        .frame(width: RowMetrics.workerHeight - 6, height: RowMetrics.workerHeight - 6)
+                        .hitArea(.rect)
+                }
+#if targetEnvironment(macCatalyst)
+                .modifier(QuietMenu())
+#else
+                .menuStyle(.button)
+                .buttonStyle(.borderless)
+                .menuIndicator(.hidden)
+                .hoverEffect(.highlight)
+#endif
+                .opacity(hovering ? 1 : 0)
+                .allowsHitTesting(hovering)
+                .accessibilityLabel("More")
+                .padding(.trailing, 2)
+            }
+        }
+        .background(RowMetrics.fill(selected: selected, hovering: !reordering && hovering), in: .rect(cornerRadius: RowMetrics.radius))
+        .onHover { hovering = $0 }
+        .onChange(of: selected ? (session.unreadAt ?? session.effectiveSortAt) : nil, initial: true) { _, _ in
+            if selected, NotificationManager.shared.isAppActive {
+                model.markRead(session.id)
+            }
+        }
+        .accessibilityLabel(state == .asking ? "\(name), waiting on you" : unread ? "\(name), unread" : name)
+    }
+}
+
+/// The drawer on iPhone paints its own background; a sidebar column keeps the system material.
+private struct ListLook: ViewModifier {
+    let sidebar: Bool
+
+    func body(content: Content) -> some View {
+        if sidebar {
+            content.listStyle(.sidebar).listSectionSpacing(RowMetrics.sectionGap)
+        } else {
+            content.listStyle(.plain).scrollContentBackground(.hidden).background(Color.paper)
+        }
+    }
+}
+
+/// Every chat row's list chrome: no system background or separator, our own tight insets.
+private struct RowChrome: ViewModifier {
+    let sidebar: Bool
+    let side: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 1, leading: sidebar ? side : 8, bottom: 1, trailing: sidebar ? side : 8))
+            .listRowSeparator(.hidden)
+    }
+}
+
+/// Wiki, Environment or Channels at the top of the chat list: a symbol where a chat has its avatar, and the name.
+private struct PageRow: View {
+    let page: Page
+    let selected: Bool
+    var reordering = false
+    let open: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let rowLabel = HStack(spacing: 0) {
+            Image(systemName: page.symbol)
+                .font(.system(size: RowMetrics.icon * 0.62, weight: .regular))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: RowMetrics.icon, height: RowMetrics.icon)
+                .padding(.leading, RowMetrics.lead)
+            Text(page.title)
+                .font(.ui(size: 17))
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
+                .padding(.leading, RowMetrics.gap)
+            Spacer(minLength: 6)
+        }
+        .padding(.trailing, RowMetrics.trailing)
+        .frame(minHeight: RowMetrics.height)
+        .hitArea(.rect)
+
+        Group {
+            if reordering {
+                rowLabel
+            } else {
+                Button(action: open) { rowLabel }
+#if targetEnvironment(macCatalyst)
+                    .buttonStyle(.plain)
+#else
+                    .buttonStyle(.borderless)
+#endif
+            }
+        }
+        .background(RowMetrics.fill(selected: selected, hovering: !reordering && hovering), in: .rect(cornerRadius: RowMetrics.radius))
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// The sizes of the chat list, one place for both row kinds so their columns line up.
+enum RowMetrics {
+#if targetEnvironment(macCatalyst)
+    static let icon: CGFloat = 22
+    static let workerIcon: CGFloat = 18
+    static let height: CGFloat = 36
+    static let workerHeight: CGFloat = 32
+    static let radius: CGFloat = Corner.row
+    static let sectionGap: CGFloat = 12
+#else
+    static let icon: CGFloat = 30
+    static let workerIcon: CGFloat = 24
+    static let height: CGFloat = 44
+    static let workerHeight: CGFloat = 40
+    static let radius: CGFloat = Corner.tile
+    static let sectionGap: CGFloat = 12
+#endif
+    static let lead: CGFloat = 6
+    static let gap: CGFloat = 10
+    static let trailing: CGFloat = 10
+    static var foldWidth: CGFloat { height - 12 }
+    static var titleInset: CGFloat { lead + icon + gap }
+
+    static func fill(selected: Bool, hovering: Bool) -> Color {
+        if selected { return Color(.systemFill) }
+        return hovering ? Color(.quaternarySystemFill) : .clear
+    }
+}
+
+/// The fold chevron at a host row's end: pointing right while folded, down while open.
+private struct FoldChevron: View {
+    let expanded: Bool
+    var size: CGFloat = ui(14)
+
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(Color.ink2)
+            .rotationEffect(.degrees(expanded ? 90 : 0))
+            .animation(Motion.standard, value: expanded)
+    }
+
+    static func shows(expanded: Bool, hovering: Bool) -> Bool {
+#if targetEnvironment(macCatalyst)
+        hovering || !expanded
+#else
+        true
+#endif
+    }
+}
+
+/// A host row's fold: whether its pinned children show, and the toggle action.
+struct RowFold {
+    let expanded: Bool
+    let toggle: () -> Void
+}
+
+/// The end of a host row with pinned children: plain fold chevron only (RFC Section 7: folded hosts
+/// never replace the chevron with a child avatar).
+private struct FoldControl: View {
+    let fold: RowFold
+    let hovering: Bool
+    let trail: CGFloat
+
+    var body: some View {
+        Button(action: fold.toggle) {
+            FoldChevron(expanded: fold.expanded, size: ui(12))
+                .opacity(FoldChevron.shows(expanded: fold.expanded, hovering: hovering) ? 1 : 0)
+                .frame(width: RowMetrics.foldWidth, height: RowMetrics.height)
+                .padding(.trailing, trail)
+                .hitArea(.rect)
+        }
+#if targetEnvironment(macCatalyst)
+        .buttonStyle(.plain)
+#else
+        .buttonStyle(.borderless)
+        .hoverEffect(.highlight)
+#endif
+        .accessibilityLabel(fold.expanded ? "Fold pinned chats" : "Expand pinned chats")
+    }
+}
+
+/// Plain title header for search results (`Messages`).
+private struct SectionHeader: View {
+    let title: String
+    let sidebar: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.ui(size: 17, weight: .bold))
+                .foregroundStyle(Color.ink2)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+        }
+        .textCase(nil)
+        .padding(.leading, sidebar ? Self.sideLeading : -1)
+        .padding(.trailing, sidebar ? Self.sideTrailing : 14)
+        .padding(.top, 6)
+        .padding(.bottom, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+#if targetEnvironment(macCatalyst)
+    private static let sideLeading: CGFloat = -5
+    private static let sideTrailing: CGFloat = -9
+#else
+    private static let sideLeading: CGFloat = -8
+    private static let sideTrailing: CGFloat = 0
+#endif
+}
+
+/// A top-level pinned chat in the sidebar (Mac, iPad) and drawer (iPhone).
+struct SidebarRow<Items: View>: View {
+    @Environment(AppModel.self) private var model
+    let session: SessionSummary
+    let selected: Bool
+    var sidebar = true
+    var reordering = false
+    let open: () -> Void
+    var fold: RowFold? = nil
+    @ViewBuilder let items: () -> Items
+    @State private var hovering = false
+
+    private var unread: Bool { !selected && model.isUnread(session) }
+
+    private var foldTrail: CGFloat {
+#if targetEnvironment(macCatalyst)
+        0
+#else
+        sidebar ? 12 : 10
+#endif
+    }
+
+    var body: some View {
+        let _ = Perf.count("body.SidebarRow")
+        let rowLabel = HStack(spacing: 0) {
+            AgentIcon(look: model.look(of: session.id), size: RowMetrics.icon,
+                      state: model.agentState(session.id),
+                      unread: unread)
+                .padding(.leading, RowMetrics.lead)
+            Text(plain(session.title))
+                .font(.ui(size: 17, weight: unread ? .semibold : .regular))
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
+                .padding(.leading, RowMetrics.gap)
+            Spacer(minLength: 6)
+        }
+        .padding(.trailing, RowMetrics.trailing + (fold == nil ? 0 : RowMetrics.foldWidth + foldTrail))
+        .frame(minHeight: RowMetrics.height)
+        .hitArea(.rect)
+
+        ZStack(alignment: .trailing) {
+            if reordering {
+                rowLabel
+            } else {
+                Button(action: open) { rowLabel }
+                    .accessibilityValue(model.agentState(session.id) == .asking ? "Waiting on you" : unread ? "Unread" : "")
+#if targetEnvironment(macCatalyst)
+                    .buttonStyle(.plain)
+#else
+                    .buttonStyle(.borderless)
+#endif
+            }
+
+            if !reordering {
+                HStack(spacing: 0) {
+                    Menu { items() } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: ui(14), weight: .semibold))
+                            .foregroundStyle(Color.ink2)
+                            .frame(width: RowMetrics.height - 6, height: RowMetrics.height - 6)
+                            .hitArea(.rect)
+                    }
+#if targetEnvironment(macCatalyst)
+                    .modifier(QuietMenu())
+#else
+                    .menuStyle(.button)
+                    .buttonStyle(.borderless)
+                    .menuIndicator(.hidden)
+                    .hoverEffect(.highlight)
+#endif
+                    .opacity(hovering ? 1 : 0)
+                    .allowsHitTesting(hovering)
+                    .accessibilityLabel("More")
+                    .padding(.trailing, fold == nil ? 2 : 0)
+
+                    if let fold {
+                        FoldControl(fold: fold, hovering: hovering, trail: foldTrail)
+                    }
+                }
+            }
+        }
+        .background(RowMetrics.fill(selected: selected, hovering: !reordering && hovering), in: .rect(cornerRadius: RowMetrics.radius))
+        .onHover { hovering = $0 }
+        .onChange(of: selected ? (session.unreadAt ?? session.effectiveSortAt) : nil, initial: true) { _, _ in
+            if selected, NotificationManager.shared.isAppActive {
+                model.markRead(session.id)
+            }
+        }
+    }
+}
+
+/// A full-text match returned by `/v1/search`, shown under Messages below instant local pin matches.
+private struct SearchHitRow: View {
+    @Environment(AppModel.self) private var model
+    let hit: SearchHit
+    let query: String
+    let selected: Bool
+    let open: () -> Void
+    @State private var hovering = false
+
+    private var highlightedSnippet: AttributedString {
+        let clean = plain(hit.snippet)
+        var attr = AttributedString(clean)
+        let terms = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        for term in terms {
+            var cursor = clean.startIndex
+            while cursor < clean.endIndex,
+                  let r = clean.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], range: cursor..<clean.endIndex) {
+                if let lo = AttributedString.Index(r.lowerBound, within: attr),
+                   let hi = AttributedString.Index(r.upperBound, within: attr) {
+                    attr[lo..<hi].foregroundColor = Color.accentColor
+                    attr[lo..<hi].font = Font.ui(size: 13, weight: .semibold)
+                }
+                cursor = r.upperBound
+            }
+        }
+        return attr
+    }
+
+    var body: some View {
+        Button(action: open) {
+            HStack(alignment: .top, spacing: 0) {
+                AgentIcon(look: model.look(of: hit.id), size: RowMetrics.icon,
+                          state: model.agentState(hit.id),
+                          unread: false)
+                    .padding(.leading, RowMetrics.lead)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(plain(hit.title))
+                            .font(.ui(size: 16, weight: .medium))
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if hit.ts > 0 {
+                            Text(ago(hit.ts))
+                                .font(.ui(size: 12))
+                                .foregroundStyle(Color.ink2)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        }
+                    }
+                    if !hit.snippet.isEmpty {
+                        Text(highlightedSnippet)
+                            .font(.ui(size: 13))
+                            .foregroundStyle(Color.ink2)
+                            .lineLimit(2)
+                    }
+                }
+                .padding(.leading, RowMetrics.gap)
+                .padding(.trailing, RowMetrics.trailing)
+            }
+            .padding(.vertical, 6)
+            .frame(minHeight: RowMetrics.height)
+            .hitArea(.rect)
+        }
+#if targetEnvironment(macCatalyst)
+        .buttonStyle(.plain)
+#else
+        .buttonStyle(.borderless)
+#endif
+        .background(RowMetrics.fill(selected: selected, hovering: hovering), in: .rect(cornerRadius: RowMetrics.radius))
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}

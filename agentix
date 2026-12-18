@@ -1,0 +1,684 @@
+#!/usr/bin/env python3
+"""Run Agentix on this machine: the hub (the board, on Node) and the runner (which hosts the agents).
+
+    ./agentix up [--port 41100] [--user ada --name Ada --pronoun she --lang en]   start both, or restart them
+    ./agentix up --expose tailscale|cloudflare              ... and reach the web client from a phone
+    ./agentix down                                          stop both
+    ./agentix status                                        what runs, which engines it found, where to connect
+
+The hub also serves the web client: open the address `up` prints (it carries the token, which the browser keeps as
+a cookie). `--expose tailscale` serves it over HTTPS to your tailnet (`tailscale serve`), `--expose cloudflare`
+through a temporary public HTTPS address (`cloudflared tunnel`); either prints the address with the token and a QR
+code to scan with the phone, and `down` takes it away again. `--host 0.0.0.0` listens on the local network instead.
+
+The hub keeps its data in ~/.agentix/hub (the board's SQLite and the token every client presents) and both write
+their logs to ~/.agentix/logs. The runner keeps its own state in ~/.local/share/agentix and finds the hub through
+~/.config/agentix/hub, runner.key (the token) and machine (this machine's name), which `up` writes.
+
+An engine is used when it is installed: Claude Code (`claude`), Codex (`codex`) or Antigravity (`agy`). `up` installs
+the ACP adapter each one needs into ~/.local/share/agentix with npm.
+
+`up` also gives the home what its agents read (runner/home.py): the guide ~/AGENTS.md, ~/PRINCIPLES.md, the role skills
+and a Wiki of your own in ~/personal-wiki, written for the person given by --user/--name/--pronoun/--lang (kept in
+~/.config/agentix/person for the next `up`). Each git clone in ~/projects becomes a repository agents can be started in.
+
+`up --sandbox auto|bwrap|seatbelt|direct` runs every engine process in a sandbox of its own thread (runner/sandbox.py):
+bubblewrap on Linux, Seatbelt on macOS, `auto` for the platform's own. The choice is kept in ~/.config/agentix/sandbox
+for the next `up`; `direct`, no sandbox, is the default.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+HUB_DIR = next(d for d in (os.path.join(ROOT, "hub"), os.path.join(ROOT, "swarmd")) if os.path.isdir(d))
+# The web client: the shell, and the app's pages (ios/Swarm/Web here, web/app in the public repo).
+WEB_DIRS = [os.path.join(ROOT, "web"), os.path.join(ROOT, "ios", "Swarm", "Web")]
+RUNNER = os.path.join(ROOT, "runner", "runner.py")
+HOME = os.path.expanduser("~")
+DATA = os.path.join(HOME, ".agentix")
+HUB_DATA = os.path.join(DATA, "hub")
+LOGS = os.path.join(DATA, "logs")
+CONFIG = os.path.join(HOME, ".config", "agentix")
+STATE = os.path.join(HOME, ".local", "share", "agentix")
+BUNDLE = os.path.join(HUB_DIR, "dist", "hub-node.cjs")
+# The ACP adapters, at the versions the runner is tested with (runner/install.sh pins the same).
+ADAPTERS = {
+    "claude": ("claude-acp", ["@agentclientprotocol/claude-agent-acp@0.117.1"]),
+    "codex": ("codex-acp", ["@agentclientprotocol/codex-acp@2.15.0", "@openai/codex@0.177.4"]),
+}
+
+
+def say(*parts):
+    print(*parts, flush=True)
+
+
+def fail(message):
+    print("agentix: " + message, file=sys.stderr)
+    sys.exit(1)
+
+
+def read(path, default=""):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def write(path, text, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text + "\n")
+    os.chmod(path, mode)
+
+
+def run(cmd, cwd=None, timeout=900):
+    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    if proc.returncode:
+        fail("%s failed:\n%s" % (" ".join(cmd), (proc.stderr or proc.stdout)[-2000:]))
+
+
+def need_tools():
+    if sys.version_info < (3, 9):
+        fail("Python 3.9 or newer is needed")
+    if not shutil.which("git"):
+        fail("git is needed")
+    if not shutil.which("node") or not shutil.which("npm"):
+        fail("Node.js 22 or newer (with npm) is needed: https://nodejs.org")
+    version = subprocess.run(["node", "--version"], capture_output=True, text=True).stdout.strip()
+    major = int(re.match(r"v(\d+)", version).group(1)) if re.match(r"v(\d+)", version) else 0
+    if major < 22:
+        fail("Node.js 22 or newer is needed (found %s): the hub uses node:sqlite" % version)
+
+
+def newest(folder):
+    return max((os.path.getmtime(os.path.join(d, n)) for d, _, names in os.walk(folder) for n in names), default=0)
+
+
+def build_hub():
+    """Install the hub's packages and bundle it (with the web client), when the sources are newer than the bundle."""
+    if not os.path.isdir(os.path.join(HUB_DIR, "node_modules")):
+        say("Installing the hub's packages ...")
+        run(["npm", "ci", "--no-audit", "--no-fund"], cwd=HUB_DIR)
+    latest = max(newest(d) for d in [os.path.join(HUB_DIR, "src")] + WEB_DIRS)
+    public = os.path.join(HUB_DIR, "public", "index.html")
+    if not os.path.exists(BUNDLE) or not os.path.exists(public) or os.path.getmtime(BUNDLE) < latest:
+        say("Building the hub ...")
+        run(["npm", "run", "build:node"], cwd=HUB_DIR)
+
+
+def claude_binary():
+    native = os.path.join(HOME, ".local", "bin", "claude")
+    return native if os.path.exists(native) else shutil.which("claude") or ""
+
+
+def engines():
+    """The engines installed here, each with whether its ACP adapter is ready."""
+    found = {}
+    if claude_binary():
+        found["claude"] = os.path.exists(os.path.join(STATE, "claude-acp", "node_modules", "@agentclientprotocol",
+                                                      "claude-agent-acp", "dist", "index.js"))
+    if shutil.which("codex") or os.path.exists(os.path.join(STATE, "codex-acp", "node_modules", ".bin", "codex")):
+        found["codex"] = os.path.exists(os.path.join(STATE, "codex-acp", "node_modules", ".bin", "codex-acp"))
+    if os.path.exists(os.path.join(HOME, ".local", "bin", "agy")):
+        found["agy"] = True  # Antigravity speaks ACP itself
+    return found
+
+
+def package_matches(target, spec):
+    name, version = spec.rsplit("@", 1)
+    path = os.path.join(target, "node_modules", name, "package.json")
+    try:
+        return json.loads(read(path)).get("version") == version
+    except ValueError:
+        return False
+
+
+def install_adapters():
+    for engine, ready in engines().items():
+        if engine not in ADAPTERS:
+            continue
+        folder, packages = ADAPTERS[engine]
+        target = os.path.join(STATE, folder)
+        # A previous install can have an executable but an older adapter or CLI.
+        if ready and all(package_matches(target, spec) for spec in packages):
+            continue
+        os.makedirs(target, exist_ok=True)
+        if not os.path.exists(os.path.join(target, "package.json")):
+            write(os.path.join(target, "package.json"), '{"private": true}')
+        say("Installing the %s adapter ..." % engine)
+        run(["npm", "i", "--save-exact", "--no-audit", "--no-fund"] + packages, cwd=target)
+
+
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+ANY = ("0.0.0.0", "::")
+
+
+def url_host(host):
+    return "[%s]" % host if ":" in host and not host.startswith("[") else host
+
+
+def identity(port, host="127.0.0.1"):
+    """Write what the runner needs to find this hub. Refuses a machine whose runner already works for another hub."""
+    connect = "127.0.0.1" if host in LOOPBACK + ANY else host
+    hub = "http://%s:%d" % (url_host(connect), port)
+    key_file, hub_file = os.path.join(CONFIG, "runner.key"), os.path.join(CONFIG, "hub")
+    token = read(os.path.join(HUB_DATA, "token"))
+    if os.path.exists(key_file) and not os.path.exists(hub_file) and read(key_file) != token:
+        fail("%s belongs to a runner of another hub; move it away to run a local one" % key_file)
+    if not token:
+        token = secrets.token_urlsafe(24)
+        write(os.path.join(HUB_DATA, "token"), token, 0o600)
+    write(key_file, token, 0o600)
+    write(hub_file, hub)
+    if not read(os.path.join(CONFIG, "machine")):
+        name = re.sub(r"[^a-z0-9-]+", "-", socket.gethostname().split(".")[0].lower()).strip("-") or "local"
+        write(os.path.join(CONFIG, "machine"), name)
+    return hub, token
+
+
+def pid_of(name):
+    pid = read(os.path.join(DATA, name + ".pid"))
+    if not pid.isdigit():
+        return 0
+    try:
+        os.kill(int(pid), 0)
+        return int(pid)
+    except OSError:
+        return 0
+
+
+def stop(name):
+    pid = pid_of(name)
+    if pid:
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        for _ in range(50):
+            if not pid_of(name):
+                break
+            time.sleep(0.1)
+        else:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    try:
+        os.remove(os.path.join(DATA, name + ".pid"))
+    except OSError:
+        pass
+    return pid
+
+
+def spawn(name, cmd, cwd, extra_env=None):
+    os.makedirs(LOGS, exist_ok=True)
+    env = {**os.environ, **extra_env} if extra_env else None
+    with open(os.path.join(LOGS, name + ".log"), "a") as log:
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                start_new_session=True)
+    write(os.path.join(DATA, name + ".pid"), str(proc.pid))
+    return proc
+
+
+def get(url, token, timeout=2, method="GET", body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(url, data=data, method=method, headers={
+        "Authorization": "Bearer " + token, "Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=timeout) as answer:
+        return answer.read().decode()
+
+
+PERSON = os.path.join(CONFIG, "person")
+PERSON_DEFAULTS = {"user": "user", "name": "the user", "pronoun": "they", "lang": "en"}
+
+
+def person(args):
+    """Who the board works for: what was given now, else what the last `up` was given, else "the user"."""
+    try:
+        saved = json.loads(read(PERSON) or "{}")
+    except ValueError:
+        saved = {}
+    who = {k: getattr(args, k) if getattr(args, k) is not None else saved.get(k, v) for k, v in PERSON_DEFAULTS.items()}
+    write(PERSON, json.dumps(who))
+    return who
+
+
+ABLATE = os.path.join(CONFIG, "ablate")
+ABLATIONS = ("broadcast", "fresh", "nowiki", "noskills", "noescape")
+
+
+def ablation(args):
+    """The paper's ablation switches for this machine: what was given now ("" turns them off), else the last ones."""
+    spec = args.ablate if args.ablate is not None else read(ABLATE)
+    off = [s for s in spec.split(",") if s]
+    unknown = [s for s in off if s not in ABLATIONS]
+    if unknown:
+        fail("unknown ablation %s (known: %s)" % (", ".join(unknown), ", ".join(ABLATIONS)))
+    write(ABLATE, ",".join(off))
+    return off
+
+
+def sandbox_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("agentix_sandbox", os.path.join(ROOT, "runner", "sandbox.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def sandbox_choice(args):
+    """The sandbox engines run in on this machine: what was given now, else the last one, else direct. A named
+    backend this machine cannot start is refused here rather than by the runner later."""
+    sb = sandbox_module()
+    choice = args.sandbox or sb.configured()
+    try:
+        backend = sb.resolve(choice)
+    except sb.SandboxError as e:
+        fail(str(e))
+    write(sb.config_path(), choice)
+    return choice if choice == backend else "%s (%s)" % (choice, backend)
+
+
+def install_home(who, off):
+    """The guide, the principles, the role skills and the Wiki, written for who (runner/home.py)."""
+    home = os.path.join(ROOT, "runner", "home.py")
+    proc = subprocess.run([sys.executable, home, "--id", who["user"], "--name", who["name"], "--pronoun", who["pronoun"],
+                           "--lang", who["lang"], "--ablate", ",".join(off)], capture_output=True, text=True, timeout=120)
+    if proc.returncode:
+        fail("setting up the home failed:\n" + (proc.stderr or proc.stdout)[-2000:])
+    for line in proc.stdout.splitlines():
+        say("Home    " + line)
+
+
+def register_repos(hub, token):
+    """Offer every git clone in ~/projects (with an origin) to `spawn(repo=...)`, keeping what is listed already."""
+    projects = os.path.join(HOME, "projects")
+    found = []
+    for name in sorted(os.listdir(projects)) if os.path.isdir(projects) else []:
+        path = os.path.join(projects, name)
+        url = subprocess.run(["git", "-C", path, "remote", "get-url", "origin"], capture_output=True, text=True,
+                             timeout=10).stdout.strip() if os.path.isdir(os.path.join(path, ".git")) else ""
+        if url:
+            found.append({"name": name, "url": url})
+    try:
+        current = json.loads(get(hub + "/v1/configs/environment", token))
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        current = {}
+    body = current.get("body") or {}
+    listed = {r.get("name") for r in body.get("repos") or [] if isinstance(r, dict)}
+    new = [r for r in found if r["name"] not in listed]
+    if new:
+        body = {**body, "repos": (body.get("repos") or []) + new}
+        get(hub + "/v1/configs/environment", token, method="PUT", body={"body": body, "version": current.get("version")})
+    return sorted(listed - {None} | {r["name"] for r in new})
+
+
+def wait(what, check, seconds, log):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            if check():
+                return
+        except OSError:
+            pass
+        time.sleep(0.3)
+    fail("%s did not come up in %d s; see %s" % (what, seconds, os.path.join(LOGS, log)))
+
+
+EXPOSE = os.path.join(DATA, "expose.json")
+INSTALL = {
+    "tailscale": "tailscale is not installed. Install it (https://tailscale.com/download), sign in with `tailscale up`, "
+                 "and install the Tailscale app on the phone with the same account. Then run up again.",
+    "cloudflared": "cloudflared is not installed. Install it (macOS: `brew install cloudflared`; Linux: "
+                   "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/). "
+                   "No Cloudflare account is needed. Then run up again.",
+}
+
+
+def lan_address():
+    """This machine's address on the local network: the one a packet to the internet would leave from."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("192.0.2.1", 9))  # nothing is sent; this only picks the route
+        return probe.getsockname()[0]
+    except OSError:
+        return ""
+    finally:
+        probe.close()
+
+
+def answers(url, seconds):
+    """Whether the hub answers at `url` (its /health) within `seconds`."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url + "/health", headers={"User-Agent": "agentix"}),
+                                        timeout=5) as r:
+                if r.read().decode().startswith("agentix"):
+                    return True
+        except (OSError, ValueError):
+            pass
+        time.sleep(1)
+    return False
+
+
+def tailscale_name():
+    """This machine's name on the tailnet (machine.tailnet.ts.net); fails with what to do when there is none."""
+    ts = shutil.which("tailscale")
+    if not ts:
+        fail(INSTALL["tailscale"])
+    try:
+        st = json.loads(subprocess.run([ts, "status", "--json"], capture_output=True, text=True, timeout=20).stdout or "{}")
+    except (ValueError, subprocess.TimeoutExpired):
+        st = {}
+    if st.get("BackendState") != "Running":
+        fail("Tailscale is not connected on this machine: run `tailscale up`, then run up again")
+    name = ((st.get("Self") or {}).get("DNSName") or "").rstrip(".")
+    if not name or not st.get("CertDomains"):
+        fail("this tailnet has no HTTPS certificates: turn on MagicDNS and HTTPS Certificates "
+             "(https://login.tailscale.com/admin/dns), then run up again")
+    return name
+
+
+def tailscale_serve(hub, name):
+    """Serve the hub over HTTPS to the tailnet with `tailscale serve` (443, or 8443 when 443 serves something else)."""
+    ts = shutil.which("tailscale")
+    try:
+        served = json.loads(subprocess.run([ts, "serve", "status", "--json"], capture_output=True, text=True,
+                                           timeout=20).stdout or "{}")
+    except (ValueError, subprocess.TimeoutExpired):
+        served = {}
+    web = served.get("Web") or {}
+    taken = {key.rsplit(":", 1)[-1] for key, conf in web.items()
+             if any((h or {}).get("Proxy") != hub for h in ((conf or {}).get("Handlers") or {}).values())}
+    taken |= {p for p in (served.get("TCP") or {}) if not any(k.endswith(":" + p) for k in web)}
+    port = next((p for p in (443, 8443, 10000) if str(p) not in taken), 0)
+    if not port:
+        fail("tailscale serve already uses ports 443, 8443 and 10000 on this machine")
+    # When Serve is off for the tailnet, `tailscale serve` prints where to turn it on and waits there for good.
+    proc = subprocess.Popen([ts, "serve", "--bg", "--https=%d" % port, hub], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, stdin=subprocess.DEVNULL)
+    lines, deadline = [], time.time() + 60
+    reader = threading.Thread(target=lambda: lines.extend(proc.stdout), daemon=True)
+    reader.start()
+    try:
+        while proc.poll() is None and time.time() < deadline:
+            enable = re.search(r"https://login\.tailscale\.com/f/serve\S*", "".join(lines))
+            if enable:
+                proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+                fail("Tailscale Serve is not turned on for this tailnet: open %s, turn it on, then run up again"
+                     % enable.group(0))
+            time.sleep(0.2)
+        if proc.poll() is None:
+            proc.kill()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            fail("tailscale serve did not finish in 60 s:\n%s" % "".join(lines).strip()[-1500:])
+    except BaseException:
+        if proc.poll() is None:
+            proc.kill()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        raise
+    reader.join(5)
+    out = "".join(lines)
+    if proc.returncode:
+        hint = ""
+        if "access denied" in out.lower():
+            hint = "\nOn Linux, let your user change it first: sudo tailscale set --operator=$USER"
+        fail("tailscale serve failed:\n%s%s" % (out.strip()[-1500:], hint))
+    return {"kind": "tailscale", "url": "https://%s%s" % (name, "" if port == 443 else ":%d" % port), "port": port}
+
+
+def cloudflare_tunnel(hub):
+    """A temporary public HTTPS address for the hub (a Cloudflare quick tunnel; no account needed)."""
+    cf = shutil.which("cloudflared")
+    os.makedirs(LOGS, exist_ok=True)
+    log = os.path.join(LOGS, "tunnel.log")
+    open(log, "w").close()
+    proc = spawn("tunnel", [cf, "tunnel", "--no-autoupdate", "--url", hub], HOME)
+    deadline = time.time() + 45
+    while time.time() < deadline:
+        found = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", read(log))
+        if found:
+            return {"kind": "cloudflare", "url": found.group(0)}
+        if proc.poll() is not None:
+            break
+        time.sleep(0.2)
+    # End the group and reap the child here: stop() would wait on the pid of an unreaped zombie for 5 s.
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            proc.wait(timeout=5)
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    try:
+        os.remove(os.path.join(DATA, "tunnel.pid"))
+    except OSError:
+        pass
+    fail("cloudflared gave no address:\n%s" % read(log)[-1500:])
+
+
+def unexpose():
+    """Take away what the last `up --expose` set up: the tailnet's HTTPS port, the tunnel."""
+    try:
+        state = json.loads(read(EXPOSE) or "{}")
+    except ValueError:
+        state = {}
+    done = []
+    remaining = []
+    for a in state.get("addresses", []):
+        if a.get("kind") == "tailscale":
+            ts = shutil.which("tailscale")
+            if not ts:
+                say("Warning tailscale not found; could not turn off tailscale serve on port %s" % a.get("port"))
+                remaining.append(a)
+                continue
+            try:
+                res = subprocess.run([ts, "serve", "--https=%d" % a["port"], "off"],
+                                     capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+                if res.returncode == 0:
+                    done.append("tailscale serve")
+                else:
+                    say("Warning tailscale serve --https=%d off failed: %s"
+                        % (a["port"], (res.stderr or res.stdout).strip()[:200]))
+                    remaining.append(a)
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                say("Warning tailscale serve --https=%d off failed: %s" % (a["port"], exc))
+                remaining.append(a)
+    if stop("tunnel"):
+        done.append("cloudflared")
+    if remaining:
+        write(EXPOSE, json.dumps({"addresses": remaining}))
+    else:
+        try:
+            os.remove(EXPOSE)
+        except OSError:
+            pass
+    return done
+
+
+def up(args):
+    need_tools()
+    # What --expose needs, before anything restarts.
+    if args.expose == "cloudflare" and not shutil.which("cloudflared"):
+        fail(INSTALL["cloudflared"])
+    tailnet = tailscale_name() if args.expose == "tailscale" else ""
+    who = person(args)
+    off = ablation(args)
+    box = sandbox_choice(args)
+    build_hub()
+    install_adapters()
+    install_home(who, off)
+    hub, token = identity(args.port, args.host)
+    if (args.host not in LOOPBACK or args.expose) and len(token) < 24:
+        fail("the token in %s is too short to expose beyond this machine; remove it and run up again"
+             % os.path.join(HUB_DATA, "token"))
+    machine = read(os.path.join(CONFIG, "machine"))
+    unexpose()
+    stop("runner")
+    stop("hub")
+    try:
+        spawn("hub", ["node", BUNDLE, "--port", str(args.port), "--host", args.host, "--data", HUB_DATA,
+                      "--user", who["user"], "--name", who["name"], "--pronoun", who["pronoun"], "--lang", who["lang"],
+                      "--ablate", ",".join(off)], HUB_DIR)
+        wait("The hub", lambda: get(hub + "/health", token).startswith("agentix"), 20, "hub.log")
+        repos = register_repos(hub, token)
+        say("Repos   %s" % (", ".join(repos) or "none: clone a repository into ~/projects and run up again"))
+        if off:
+            say("Ablate  %s" % ", ".join(off))
+        say("Sandbox %s" % box)
+        mcp_url = "%s/mcp/%s" % (hub.rstrip("/"), token)
+        spawn("runner", [sys.executable, RUNNER], os.path.dirname(RUNNER), extra_env={"AGENTIX_MCP_URL": mcp_url})
+        connected = lambda: machine in json.loads(get(hub + "/api/machines", token))  # noqa: E731
+        wait("The runner", connected, 60, "runner.log")
+        addresses = []
+        if args.host in ANY and lan_address():
+            addresses.append({"kind": "lan", "url": "http://%s:%d" % (url_host(lan_address()), args.port)})
+        elif args.host not in LOOPBACK:
+            addresses.append({"kind": "lan", "url": "http://%s:%d" % (url_host(args.host), args.port)})
+        if args.expose:
+            addresses.append(tailscale_serve(hub, tailnet) if args.expose == "tailscale" else cloudflare_tunnel(hub))
+            write(EXPOSE, json.dumps({"addresses": addresses}))
+            if not answers(addresses[-1]["url"], 30):
+                say("Note    %s does not answer from this machine yet; try it from the phone in a minute" % addresses[-1]["url"])
+        elif addresses:
+            write(EXPOSE, json.dumps({"addresses": addresses}))
+    except (SystemExit, KeyboardInterrupt):
+        down(args)  # nothing half up: the hub, the runner and their engines stop if startup or expose fails
+        raise
+    status(args, show_token=True)
+
+
+def _socket_root():
+    if len(STATE.encode("utf-8")) <= 60:
+        return STATE
+    tag = hashlib.sha256(os.path.realpath(STATE).encode("utf-8")).hexdigest()[:12]
+    return os.path.join(tempfile.gettempdir(), "agx-%s" % tag)
+
+
+def engine_hosts():
+    """The process groups that keep this HOME's engines running across runner restarts (runner/agyhost.py)."""
+    host = os.path.join(ROOT, "runner", "agyhost.py")
+    markers = {STATE, os.path.realpath(STATE), _socket_root()}
+    out = subprocess.run(["ps", "-eo", "pid=,pgid=,args="], capture_output=True, text=True).stdout
+    return sorted({int(line.split()[1]) for line in out.splitlines()
+                   if host in line and any(m in line for m in markers) and line.split()[0] == line.split()[1]})
+
+
+def down(_args):
+    stopped = unexpose()
+    stopped += [name for name in ("runner", "hub") if stop(name)]
+    hosts = engine_hosts()
+    for group in hosts:
+        try:
+            os.killpg(group, signal.SIGTERM)
+        except OSError:
+            pass
+    if hosts:
+        stopped.append("%d engine host%s" % (len(hosts), "" if len(hosts) == 1 else "s"))
+    sock_root = _socket_root()
+    if sock_root != STATE:
+        shutil.rmtree(sock_root, ignore_errors=True)
+    say("Stopped " + ", ".join(stopped) if stopped else "Nothing was running")
+
+
+def status(args, show_token=False):
+    show = show_token or getattr(args, "show_token", False)
+    hub, token = read(os.path.join(CONFIG, "hub")), read(os.path.join(HUB_DATA, "token"))
+    say("Hub     %s (%s)" % (hub or "-", "running" if pid_of("hub") else "stopped"))
+    say("Runner  %s (%s)" % (read(os.path.join(CONFIG, "machine")) or "-", "running" if pid_of("runner") else "stopped"))
+    say("Sandbox %s" % (read(os.path.join(CONFIG, "sandbox")) or "direct"))
+    found = engines()
+    names = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity"}
+    notes = {e: "" if ok else " (adapter missing)" for e, ok in found.items()}
+    if "codex" in found and not os.path.exists(os.path.join(HOME, ".codex", "auth.json")):
+        notes["codex"] = " (not signed in: run codex login)"
+    say("Engines %s" % (", ".join(names[e] + notes[e] for e in found)
+                        or "none found: install Claude Code, Codex or Antigravity, then run ./agentix up again"))
+    if hub and token:
+        if show:
+            say("Web     %s/?token=%s" % (hub, token))
+        else:
+            say("Web     %s  (pass --show-token for sign-in link)" % hub)
+        say("Token   %s" % os.path.join(HUB_DATA, "token"))
+        say("MCP     %s/mcp/<token>  (the board for any MCP client)" % hub)
+        say("API     %s/v1/sessions  (Authorization: Bearer <token>)" % hub)
+    say("Logs    %s" % LOGS)
+    try:
+        addresses = json.loads(read(EXPOSE) or "{}").get("addresses", []) if pid_of("hub") else []
+    except ValueError:
+        addresses = []
+    if addresses and token:
+        where = {"lan": "on the local network", "tailscale": "on your tailnet", "cloudflare": "through Cloudflare"}
+        phone = addresses[-1]
+        for a in addresses:
+            if show:
+                say("Phone   %s/?token=%s  (%s)" % (a["url"], token, where.get(a["kind"], a["kind"])))
+            else:
+                say("Phone   %s  (%s, pass --show-token for QR)" % (a["url"], where.get(a["kind"], a["kind"])))
+        if show:
+            sys.path.insert(0, os.path.join(ROOT, "runner"))
+            import qr
+            say("")
+            say(qr.terminal("%s/?token=%s" % (phone["url"], token)))
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="agentix", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("up", help="start the hub and the runner, or restart them")
+    p.add_argument("--port", type=int, default=41100)
+    p.add_argument("--host", default="127.0.0.1",
+                   help="where the hub listens; 0.0.0.0 reaches it from the local network (default 127.0.0.1)")
+    p.add_argument("--expose", choices=("tailscale", "cloudflare"),
+                   help="reach the web client from a phone: over your tailnet (tailscale serve) or through a "
+                        "temporary public HTTPS address (cloudflared)")
+    p.add_argument("--user", help="the id agents use for you (from=...); default user")
+    p.add_argument("--name", help='how agents name you; default "the user"')
+    p.add_argument("--pronoun", choices=("he", "she", "they"), help="default they")
+    p.add_argument("--lang", choices=("en", "zh"), help="the language of replies and the board's notices; default en")
+    p.add_argument("--ablate", metavar="LIST", help="the paper's ablations, comma-separated: %s; \"\" turns them off" % ", ".join(ABLATIONS))
+    p.add_argument("--sandbox", choices=("auto", "bwrap", "seatbelt", "direct"),
+                   help="run engines in a sandbox of their thread; default the last choice, else direct")
+    p.set_defaults(run=up)
+    sub.add_parser("down", help="stop both").set_defaults(run=down)
+    st = sub.add_parser("status", help="what runs and where to connect")
+    st.add_argument("--show-token", action="store_true", help="include the sign-in token and QR code in the output")
+    st.set_defaults(run=status)
+    args = ap.parse_args()
+    args.run(args)
+
+
+if __name__ == "__main__":
+    main()

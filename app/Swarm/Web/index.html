@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Agentix</title>
+<link rel="stylesheet" href="katex/katex.min.css">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="corners.css">
+<script src="trace.js"></script>
+<script src="viewport.js"></script>
+<script src="corners.js"></script>
+</head>
+<body>
+<main id="root" aria-live="polite"></main>
+
+<div id="composer-mask" class="composer-mask" aria-hidden="true" hidden></div>
+
+<button id="selection-reply" class="selection-reply glass" type="button" hidden>
+  <span class="sym" style="--sym-size:16px" aria-hidden="true">reply</span>
+  <span>Reply</span>
+</button>
+
+<div id="msg-context-menu" class="msg-context-menu glass" role="menu" hidden></div>
+
+<div id="composer-dock" class="composer-dock" hidden>
+  <div id="conn-pill" class="conn-pill glass" role="status" hidden></div>
+  <div id="pending-tray" class="pending-tray" aria-label="Pending messages" hidden></div>
+</div>
+<div id="drop-ring" class="drop-ring" hidden></div>
+
+<script src="katex/katex.min.js"></script>
+<script src="badge-data.js"></script>
+<script src="badge.js"></script>
+<script src="markdown.js"></script>
+<script src="app.js"></script>
+<script src="fileview.js"></script>
+<script src="perf.js"></script>
+<script src="press.js"></script>
+</body>
+</html>

@@ -1,0 +1,764 @@
+import Foundation
+import UIKit
+
+enum APIError: LocalizedError {
+    case status(Int, String)
+    case badURL
+
+    var errorDescription: String? {
+        switch self {
+        case .status(let code, let text): text.isEmpty ? "HTTP \(code)" : "HTTP \(code): \(text)"
+        case .badURL: "Bad server address"
+        }
+    }
+}
+
+/// The Agentix hub, which carries the runner's API to the machine that runs it and answers from its own
+/// copy of the conversations while that machine is off.
+@MainActor
+struct API {
+    nonisolated static let defaultBase: String = {
+        let configured = (Bundle.main.object(forInfoDictionaryKey: "SwarmDefaultBase") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return configured.isEmpty ? "http://127.0.0.1:41100" : configured
+    }()
+    /// The main machine name learned from `/v1/meta`, persisted so localhost/file previews know where to open.
+    nonisolated static var mainMachine: String? {
+        get { UserDefaults.standard.string(forKey: "mainMachine").flatMap { $0.isEmpty ? nil : $0 } }
+        set {
+            if let v = newValue, !v.isEmpty { UserDefaults.standard.set(v, forKey: "mainMachine") }
+        }
+    }
+    /// The machine each conversation (or group) runs on, by id, from swarmd's `X-Agentix-Machine` on every answer
+    /// about it: its localhost and `file://` links open on that machine.
+    private static var machines: [String: String] = [:]
+    static func machine(of id: String?) -> String? { id.flatMap { machines[$0] } }
+
+    /// Remembers the machine named on an answer about one conversation (`/v1/sessions/<id>…`).
+    private static func noteMachine(_ response: URLResponse, for url: URL?) {
+        guard let machine = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Agentix-Machine"), !machine.isEmpty,
+              let parts = url?.pathComponents, parts.count >= 4, parts[1] == "v1",
+              parts[2] == "sessions" else { return }
+        machines[parts[3]] = machine
+    }
+
+    nonisolated static var defaultToken: String {
+        (Bundle.main.object(forInfoDictionaryKey: "SwarmDefaultToken") as? String) ?? ""
+    }
+
+    nonisolated static var configuredBase: String {
+        let saved = UserDefaults.standard.string(forKey: "base")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (saved?.isEmpty == false ? saved! : defaultBase)
+    }
+
+    nonisolated static var configuredToken: String {
+        let saved = UserDefaults.standard.string(forKey: "token")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (saved?.isEmpty == false ? saved! : defaultToken)
+    }
+
+    var base: String
+    var token: String
+
+    /// Dedicated session for stateless background notification actions (Reply / Mark Read / Presence).
+    nonisolated private static let backgroundSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 25
+        config.timeoutIntervalForResource = 30
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }()
+
+    /// Dedicated session for REST calls (GET/POST), isolated from the long-lived SSE stream
+    /// so SSE traffic never head-of-line blocks message sends or session loads on the same HTTP/2 connection.
+    /// No URL cache: every answer here is live state fetched again on the next look, and the default disk
+    /// cache stored each one anyway (the Mac wrote 2.1 GB in 25 minutes into it, 2026-12-03).
+    private static let restSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 300
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpMaximumConnectionsPerHost = 6
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }()
+
+    /// Dedicated session for the long-lived `/v1/events` SSE stream.
+    private static let sseSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 900
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }()
+
+    private nonisolated static func makeDecoder() -> JSONDecoder {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        return d
+    }
+
+    /// Decodes JSON off the main actor when payloads are non-trivial, keeping scrolling and typing smooth.
+    private nonisolated static func decode<T: Decodable & Sendable>(_ type: T.Type, from data: Data) async throws -> T {
+        if data.count >= 8192 {
+            return try await Task.detached(priority: .userInitiated) {
+                try makeDecoder().decode(type, from: data)
+            }.value
+        }
+        return try makeDecoder().decode(type, from: data)
+    }
+
+    /// Every request to the runner (through swarmd) is built here: the app's own calls, and the stateless ones a
+    /// notification action makes in the background with the saved address and token.
+    nonisolated static func makeRequest(base: String, token: String, _ path: String, method: String = "GET",
+                                        body: Data? = nil, timeout: TimeInterval) throws -> URLRequest {
+        let trimmed = base.hasSuffix("/") ? String(base.dropLast()) : base
+        guard let url = URL(string: trimmed + path) else { throw APIError.badURL }
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        req.httpMethod = method
+        if !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let body {
+            req.httpBody = body
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        return req
+    }
+
+    private func request(_ path: String, method: String = "GET", body: Data? = nil, timeout: TimeInterval = 60) throws -> URLRequest {
+        try Self.makeRequest(base: base, token: token, path, method: method, body: body, timeout: timeout)
+    }
+
+    nonisolated private static func check(_ data: Data, _ response: URLResponse) throws {
+        guard let http = response as? HTTPURLResponse else { return }
+        guard (200..<300).contains(http.statusCode) else {
+            var text = ""
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let e = obj["error"] as? String {
+                text = e
+            } else {
+                text = String(decoding: data.prefix(200), as: UTF8.self)
+            }
+            throw APIError.status(http.statusCode, text)
+        }
+    }
+
+    /// Every REST call, also into the bug report's ring (`Trace`).
+    private func load(_ req: URLRequest) async throws -> (Data, URLResponse) {
+        let start = Date()
+        let method = req.httpMethod ?? "GET"
+        let path = String((req.url.map { $0.path + ($0.query.map { "?" + $0 } ?? "") } ?? "").prefix(160))
+        // A request still out after a second goes into the ring too: one in flight when a bug report is
+        // taken would otherwise not show at all.
+        let waiting = Task.detached {
+            try await Task.sleep(for: .seconds(1))
+            Trace.log("http_wait", ["method": method, "path": path])
+        }
+        defer { waiting.cancel() }
+        do {
+            let (data, response) = try await Self.restSession.data(for: req)
+            Self.noteMachine(response, for: req.url)
+            Trace.log("http", ["method": method, "path": path, "status": (response as? HTTPURLResponse)?.statusCode ?? 0,
+                               "ms": Date().timeIntervalSince(start) * 1000, "bytes": data.count])
+            return (data, response)
+        } catch {
+            Trace.log("http", ["method": method, "path": path, "ms": Date().timeIntervalSince(start) * 1000,
+                               "error": String(describing: error).prefix(200).description])
+            throw error
+        }
+    }
+
+    func get<T: Decodable & Sendable>(_ path: String, as: T.Type = T.self, timeout: TimeInterval = 60) async throws -> T {
+        let (data, response) = try await load(request(path, timeout: timeout))
+        try Self.check(data, response)
+        do {
+            return try await Self.decode(T.self, from: data)
+        } catch let error as DecodingError {
+            Self.reportDecode(error, path: path, data: data, response: response)
+            throw error
+        }
+    }
+
+    /// A body that would not decode: which request, which key and what came back, since
+    /// "The data couldn't be read because it isn't in the correct format" alone says nothing.
+    nonisolated static func reportDecode(_ error: DecodingError, path: String, data: Data, response: URLResponse) {
+        var key = "", why = ""
+        switch error {
+        case .typeMismatch(_, let c), .valueNotFound(_, let c), .dataCorrupted(let c):
+            key = c.codingPath.map { $0.intValue.map(String.init) ?? $0.stringValue }.joined(separator: ".")
+            why = c.debugDescription
+        case .keyNotFound(let k, let c):
+            key = (c.codingPath + [k]).map { $0.intValue.map(String.init) ?? $0.stringValue }.joined(separator: ".")
+            why = c.debugDescription
+        @unknown default:
+            why = String(describing: error)
+        }
+        let http = response as? HTTPURLResponse
+        let row: [String: Any] = [
+            "path": String(path.prefix(160)), "key": key, "why": String(why.prefix(300)),
+            "status": http?.statusCode ?? 0, "type": http?.value(forHTTPHeaderField: "Content-Type") ?? "",
+            "bytes": data.count, "head": String(decoding: data.prefix(200), as: UTF8.self),
+        ]
+        Telemetry.log("decode_error", row)
+    }
+
+    func data(_ path: String, timeout: TimeInterval = 60) async throws -> Data {
+        let (data, response) = try await load(request(path, timeout: timeout))
+        try Self.check(data, response)
+        return data
+    }
+
+    @discardableResult
+    func post(_ path: String, _ body: [String: Any] = [:], timeout: TimeInterval = 60, headers: [String: String] = [:]) async throws -> Data {
+        let payload = try JSONSerialization.data(withJSONObject: body)
+        return try await postRaw(path, body: payload, timeout: timeout, headers: headers)
+    }
+
+    @discardableResult
+    func postRaw(_ path: String, body: Data, timeout: TimeInterval = 60, headers: [String: String] = [:]) async throws -> Data {
+        var req = try request(path, method: "POST", body: body, timeout: timeout)
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        let (data, response) = try await load(req)
+        try Self.check(data, response)
+        return data
+    }
+
+    @discardableResult
+    func put(_ path: String, _ body: [String: Any], timeout: TimeInterval = 60) async throws -> Data {
+        let payload = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await load(request(path, method: "PUT", body: payload, timeout: timeout))
+        try Self.check(data, response)
+        return data
+    }
+
+    @discardableResult
+    func delete(_ path: String, timeout: TimeInterval = 30) async throws -> Data {
+        let (data, response) = try await load(request(path, method: "DELETE", timeout: timeout))
+        try Self.check(data, response)
+        return data
+    }
+
+    private static func encode(_ attachments: [Attachment]) -> [[String: String]] {
+        attachments.map { ["name": $0.name, "mime": $0.mime, "data": $0.data.base64EncodedString()] }
+    }
+
+    // MARK: Calls
+
+    func sessions() async throws -> SessionList { try await get("/v1/sessions?v=2") }
+
+    func searchSessions(_ query: String, limit: Int = 20) async throws -> [SearchHit] {
+        struct R: Decodable, Sendable { var hits: [SearchHit] }
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=?")
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: allowed) ?? query
+        return try await get("/v1/search?q=\(encoded)&limit=\(limit)", as: R.self, timeout: 15).hits
+    }
+
+    func detail(_ id: String, limit: Int? = 80, before: String? = nil) async throws -> DetailResponse {
+        var params: [String] = []
+        if let limit { params.append("limit=\(limit)") }
+        if let before, !before.isEmpty {
+            let encoded = before.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? before
+            params.append("before=\(encoded)")
+        }
+        let query = params.isEmpty ? "" : "?" + params.joined(separator: "&")
+        return try await get("/v1/sessions/\(id)\(query)", timeout: 120)
+    }
+
+    func peers(_ id: String) async throws -> [PeerAgent] {
+        struct R: Decodable, Sendable { var peers: [PeerAgent] }
+        return try await get("/v1/sessions/\(id)/peers", as: R.self, timeout: 30).peers
+    }
+
+    func meta() async throws -> Meta { try await get("/v1/meta") }
+
+    func item(_ session: String, _ id: String) async throws -> Item {
+        struct R: Decodable, Sendable { var item: Item }
+        return try await get("/v1/sessions/\(session)/items/\(id)", as: R.self).item
+    }
+
+    struct CreatedSession: Decodable, Sendable {
+        var session: SessionSummary
+        var agent: String?
+    }
+
+    static var currentDeviceLabel: String {
+        #if targetEnvironment(macCatalyst)
+        return "Mac"
+        #else
+        return UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+        #endif
+    }
+
+    /// `mode`: "chat" (the default Antigravity account) or an engine id of either engine
+    /// ("claude", "claude-code", "claude-code-2", "antigravity-2").
+    func create(text: String, model: String?, mode: String, attachments: [Attachment]) async throws -> CreatedSession {
+        var body: [String: Any] = ["text": text, "device": Self.currentDeviceLabel]
+        if mode != "chat" { body["engine"] = mode }
+        if let model { body["model"] = model }
+        if !attachments.isEmpty { body["attachments"] = Self.encode(attachments) }
+        let data = try await post("/v1/sessions", body, timeout: 300)
+        do {
+            return try await Self.decode(CreatedSession.self, from: data)
+        } catch let error as DecodingError {
+            Self.reportDecode(error, path: "POST /v1/sessions", data: data, response: URLResponse())
+            throw error
+        }
+    }
+
+    struct SendResult: Decodable, Sendable {
+        var item: Item?
+        var recycledTo: String?
+        var agent: String?
+        var session: SessionSummary?
+    }
+
+    private struct MinimalSendResult: Decodable, Sendable {
+        var recycledTo: String?
+        var agent: String?
+    }
+
+    /// Returns the message as the runner holds it: queued behind the running turn, handed to the agent,
+    /// or redirected into a freshly recycled conversation (`recycledTo`) after a long cold gap.
+    /// `invert`: the other of steer and queue than the Message While Working setting (⌘⏎).
+    func send(_ id: String, text: String, attachments: [Attachment], invert: Bool = false) async throws -> SendResult {
+        var body: [String: Any] = ["text": text, "device": Self.currentDeviceLabel]
+        if invert { body["invert"] = true }
+        if !attachments.isEmpty { body["attachments"] = Self.encode(attachments) }
+        let data = try await post("/v1/sessions/\(id)/messages", body, timeout: 300, headers: ["X-Agentix-Recycle": "1"])
+        do {
+            return try await Self.decode(SendResult.self, from: data)
+        } catch let error as DecodingError {
+            Self.reportDecode(error, path: "POST /v1/sessions/\(id)/messages", data: data, response: URLResponse())
+            if let fallback = try? await Self.decode(MinimalSendResult.self, from: data) {
+                return SendResult(recycledTo: fallback.recycledTo, agent: fallback.agent)
+            }
+            return SendResult()
+        } catch {
+            return SendResult()
+        }
+    }
+
+    /// Manually recycles an idle agent's conversation into a fresh lean session seeded with handoff context.
+    func recycle(_ id: String, text: String? = nil) async throws -> SendResult {
+        var body: [String: Any] = ["device": Self.currentDeviceLabel]
+        if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["text"] = text
+        }
+        let data = try await post("/v1/sessions/\(id)/recycle", body, timeout: 300)
+        do {
+            return try await Self.decode(SendResult.self, from: data)
+        } catch let error as DecodingError {
+            Self.reportDecode(error, path: "POST /v1/sessions/\(id)/recycle", data: data, response: URLResponse())
+            if let fallback = try? await Self.decode(MinimalSendResult.self, from: data) {
+                return SendResult(recycledTo: fallback.recycledTo, agent: fallback.agent)
+            }
+            return SendResult()
+        }
+    }
+
+    struct KillCleared: Decodable, Sendable {
+        var subs: Int?
+        var later: Int?
+        var inbox: Int?
+    }
+
+    struct KillResponse: Decodable, Sendable {
+        var ok: Bool?
+        var cleared: KillCleared?
+        var unpinned: Bool?
+    }
+
+    func cancel(_ id: String) async throws { try await post("/v1/sessions/\(id)/cancel") }
+
+    @discardableResult
+    func kill(_ id: String, unpin: Bool = false) async throws -> KillResponse {
+        let data = try await post("/v1/sessions/\(id)/kill", unpin ? ["unpin": true] : [:])
+        return try await Self.decode(KillResponse.self, from: data)
+    }
+
+    func setModel(_ id: String, model: String) async throws {
+        try await post("/v1/sessions/\(id)/model", ["model": model], timeout: 200)
+    }
+
+    private struct EngineSwitch: Decodable, Sendable { var moved: Bool? }
+
+    /// Another account or engine for a conversation (swarmd's board for an agent). True when it moved to a new
+    /// conversation (another engine family).
+    func setEngine(_ id: String, engine: String, model: String) async throws -> Bool {
+        let data = try await post("/v1/sessions/\(id)/engine", ["engine": engine, "model": model], timeout: 200)
+        return (try? await Self.decode(EngineSwitch.self, from: data))?.moved ?? false
+    }
+
+    func organize(_ id: String, _ change: [String: Any]) async throws {
+        try await post("/v1/sessions/\(id)/organize", change)
+    }
+
+    func pinByCreator(_ id: String) async throws -> SidebarFolds.Placement {
+        let data = try await post("/v1/sessions/\(id)/organize", ["pin_default": true])
+        return try await Self.decode(SidebarFolds.Placement.self, from: data)
+    }
+
+    func reorderPins(host: String, order: [String]) async throws {
+        try await post("/v1/pins/reorder", ["host": host, "order": order])
+    }
+
+    func answer(_ requestID: String, payload: Data) async throws {
+        try await postRaw("/v1/requests/\(requestID)", body: payload)
+    }
+
+    func markRead(_ sessionID: String, deviceID: String? = nil) async throws {
+        var body: [String: Any] = [:]
+        if let deviceID, !deviceID.isEmpty { body["device_id"] = deviceID }
+        try await post("/v1/sessions/\(sessionID)/read", body, timeout: 20)
+    }
+
+    func updatePresence(deviceID: String, activeSession: String?, active: Bool) async throws {
+        var body: [String: Any] = [
+            "device_id": deviceID,
+            "active": active,
+        ]
+        body["active_session"] = activeSession ?? NSNull()
+        try await post("/v1/presence", body, timeout: 15)
+    }
+
+    func registerPushDevice(deviceID: String, token: String, platform: String, env: String) async throws {
+        try await post("/v1/devices/push", [
+            "device_id": deviceID,
+            "token": token,
+            "platform": platform,
+            "env": env,
+        ], timeout: 20)
+    }
+
+    func unregisterPushDevice(deviceID: String) async throws {
+        let encoded = deviceID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? deviceID
+        try await delete("/v1/devices/push/\(encoded)", timeout: 20)
+    }
+
+    // MARK: Stateless background HTTP (for lock-screen / background notification actions)
+
+    nonisolated private static func backgroundRequest(
+        _ path: String,
+        method: String = "GET",
+        body: Data? = nil,
+        timeout: TimeInterval = 25
+    ) throws -> URLRequest {
+        try makeRequest(base: configuredBase, token: configuredToken, path, method: method, body: body, timeout: timeout)
+    }
+
+    nonisolated private static func postBackground(_ path: String, _ body: [String: Any], timeout: TimeInterval = 25) async throws {
+        let payload = try JSONSerialization.data(withJSONObject: body)
+        let req = try backgroundRequest(path, method: "POST", body: payload, timeout: timeout)
+        let (data, response) = try await backgroundSession.data(for: req)
+        try check(data, response)
+    }
+
+    nonisolated static func sendBackgroundMessage(_ sessionID: String, text: String) async throws {
+        let device = await MainActor.run { Self.currentDeviceLabel }
+        try await postBackground("/v1/sessions/\(sessionID)/messages", ["text": text, "device": device], timeout: 25)
+    }
+
+    nonisolated static func markBackgroundRead(_ sessionID: String, deviceID: String? = nil) async throws {
+        var body: [String: Any] = [:]
+        if let deviceID, !deviceID.isEmpty { body["device_id"] = deviceID }
+        try await postBackground("/v1/sessions/\(sessionID)/read", body, timeout: 15)
+    }
+
+    nonisolated static func updateBackgroundPresence(deviceID: String, activeSession: String?, active: Bool) async throws {
+        var body: [String: Any] = [
+            "device_id": deviceID,
+            "active": active,
+        ]
+        body["active_session"] = activeSession ?? NSNull()
+        try await postBackground("/v1/presence", body, timeout: 12)
+    }
+
+    nonisolated static func registerBackgroundPushDevice(deviceID: String, token: String, platform: String, env: String) async throws {
+        try await postBackground("/v1/devices/push", [
+            "device_id": deviceID,
+            "token": token,
+            "platform": platform,
+            "env": env,
+        ], timeout: 20)
+    }
+
+    /// Submits a free-text notification reply to a pending `ask_question` / elicitation request.
+    /// Fetches the current question schema when available to target the exact `other` / `key` field.
+    nonisolated static func answerBackgroundQuestion(
+        _ requestID: String,
+        sessionID: String?,
+        text: String,
+        answerKey: String? = nil
+    ) async throws {
+        var body: [String: Any]
+        if let answerKey, !answerKey.isEmpty {
+            body = ["answers": [answerKey: text]]
+        } else if let sessionID, !sessionID.isEmpty,
+                  let question = await fetchBackgroundQuestion(sessionID: sessionID),
+                  question.id == requestID {
+            body = buildQuestionPayload(question: question, text: text)
+        } else {
+            body = ["answers": ["q1_other": text, "q1": text]]
+        }
+        try await postBackground("/v1/requests/\(requestID)", body, timeout: 20)
+    }
+
+    nonisolated private static func fetchBackgroundQuestion(sessionID: String) async -> Question? {
+        guard let req = try? backgroundRequest(
+            "/v1/sessions/\(sessionID)?slim=1&limit=1",
+            method: "GET",
+            timeout: 8
+        ) else { return nil }
+        guard let (data, response) = try? await backgroundSession.data(for: req),
+              (try? check(data, response)) != nil,
+              let decoded = try? makeDecoder().decode(DetailResponse.self, from: data) else {
+            return nil
+        }
+        return decoded.detail.state.question
+    }
+
+    nonisolated private static func buildQuestionPayload(question: Question, text: String) -> [String: Any] {
+        let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let qs = question.questions, let first = qs.first {
+            if let matched = first.options.first(where: {
+                ($0.id?.lowercased() == lower) || ($0.name?.lowercased() == lower)
+            }), let value = matched.id ?? matched.name {
+                let answerValue: Any = (first.multi == true) ? [value] : value
+                return ["answers": [first.key: answerValue]]
+            }
+            if let other = first.other, !other.isEmpty {
+                return ["answers": [other: text]]
+            }
+            return ["answers": [first.key: text]]
+        }
+        if !question.options.isEmpty {
+            if let matched = question.options.first(where: {
+                ($0.id?.lowercased() == lower) || ($0.name?.lowercased() == lower)
+            }), let value = matched.id ?? matched.name {
+                return ["option": value]
+            }
+            return ["option": text]
+        }
+        return ["answers": ["q1_other": text, "q1": text]]
+    }
+
+    func turn(_ id: String, step: Int) async throws -> TurnStats {
+        try await get("/v1/sessions/\(id)/turn?step=\(step)", timeout: 90)
+    }
+
+    func info(_ id: String) async throws -> SessionInfo { try await get("/v1/sessions/\(id)/info", timeout: 200) }
+
+    func usage() async throws -> Usage { try await get("/v1/usage") }
+
+    func config() async throws -> AgyConfig { try await get("/v1/settings") }
+
+    func setConfig(_ key: String, _ value: Any) async throws -> AgyConfig {
+        let data = try await post("/v1/settings", [key: value])
+        return try await Self.decode(AgyConfig.self, from: data)
+    }
+
+    func setPrefs(_ prefs: [String: Any]) async throws {
+        try await post("/v1/prefs", prefs, timeout: 15)
+    }
+
+    private static func encodeRelPath(_ relPath: String) -> String {
+        relPath
+            .split(separator: "/", omittingEmptySubsequences: false)
+            .map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }
+            .joined(separator: "/")
+    }
+
+    func artifacts(_ sessionID: String) async throws -> [ArtifactSummary] {
+        try await get("/v1/sessions/\(sessionID)/artifacts", as: ArtifactListResponse.self).artifacts
+    }
+
+    func artifact(_ sessionID: String, relPath: String) async throws -> ArtifactDetailResponse {
+        let encoded = Self.encodeRelPath(relPath)
+        return try await get("/v1/sessions/\(sessionID)/artifacts/\(encoded)", as: ArtifactDetailResponse.self)
+    }
+
+    /// The machine a conversation runs on: known from any answer about it, else asked of swarmd with the lightest
+    /// read (a link tapped in a chat whose first page has not come yet, or opened at launch).
+    func resolveMachine(of id: String?) async -> String? {
+        guard let id, !id.isEmpty else { return nil }
+        if let machine = Self.machine(of: id) { return machine }
+        guard let req = try? request("/v1/sessions/\(id)?slim=1&limit=1", timeout: 15) else { return nil }
+        _ = try? await load(req)
+        return Self.machine(of: id)
+    }
+
+    /// The machine that has a linked file: swarmd asks each machine in turn and names the one that answered.
+    func fileMachine(_ path: String) async -> String? {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=#?")
+        let q = path.addingPercentEncoding(withAllowedCharacters: allowed) ?? path
+        guard let req = try? request("/v1/file?path=\(q)", timeout: 20),
+              let (_, response) = try? await load(req) else { return nil }
+        return (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Agentix-Machine")
+    }
+
+    /// A file or directory on whichever machine has it (swarmd asks each, with R2 fallback for `~/artifacts/`).
+    func localFile(_ path: String, machine: String? = nil, offset: Int = 0, limit: Int? = nil, tail: Bool = false) async throws -> LocalFile {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=#?")
+        let q = path.addingPercentEncoding(withAllowedCharacters: allowed) ?? path
+        let on = machine.flatMap { $0.addingPercentEncoding(withAllowedCharacters: allowed) }.map { "&machine=\($0)" } ?? ""
+        var extra = ""
+        if offset > 0 { extra += "&offset=\(offset)" }
+        if let limit, limit > 0 { extra += "&limit=\(limit)" }
+        if tail { extra += "&tail=1" }
+        return try await get("/v1/file?path=\(q)\(on)\(extra)", as: LocalFile.self)
+    }
+
+    /// Read-only listing or single-member extraction for `.zip` / `.tar` archives.
+    func archiveInfo(_ path: String, machine: String? = nil, member: String? = nil) async throws -> ArchiveResponse {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=#?")
+        let q = path.addingPercentEncoding(withAllowedCharacters: allowed) ?? path
+        let on = machine.flatMap { $0.addingPercentEncoding(withAllowedCharacters: allowed) }.map { "&machine=\($0)" } ?? ""
+        let mem = member.flatMap { $0.addingPercentEncoding(withAllowedCharacters: allowed) }.map { "&member=\($0)" } ?? ""
+        return try await get("/v1/archive?path=\(q)\(on)\(mem)", as: ArchiveResponse.self)
+    }
+
+    /// Direct URL and auth headers for streaming `/v1/fs/...` resources (e.g. AVURLAsset with HTTP Range).
+    func rawResourceRequest(_ rawPath: String) -> (url: URL, headers: [String: String])? {
+        guard let req = try? request(rawPath), let url = req.url else { return nil }
+        return (url, req.allHTTPHeaderFields ?? [:])
+    }
+
+    func artifactFeedback(_ sessionID: String, relPath: String, action: String, text: String? = nil) async throws -> ArtifactFeedbackResponse {
+        let encoded = Self.encodeRelPath(relPath)
+        var body: [String: Any] = ["action": action]
+        if let text, !text.isEmpty { body["text"] = text }
+        let data = try await post("/v1/sessions/\(sessionID)/artifacts/\(encoded)/feedback", body, timeout: 120)
+        return try await Self.decode(ArtifactFeedbackResponse.self, from: data)
+    }
+
+    /// The live event stream on its own URLSession and background decoding task.
+    /// Yields batches via `EventBatchQueue`: single live events arrive with zero delay while replay
+    /// bursts coalesce into one batch per MainActor turn.
+    func events(since: Int, boot: String) -> EventBatchStream<ServerEvent> {
+        let queue = EventBatchQueue<ServerEvent>()
+        let req: URLRequest
+        do {
+            req = try request("/v1/events?since=\(since)&boot=\(boot)", timeout: 45)
+        } catch {
+            queue.finish(throwing: error)
+            return EventBatchStream(queue: queue)
+        }
+        let session = Self.sseSession
+        let task = Task.detached(priority: .utility) { [weak queue] in
+            let decoder = Self.makeDecoder()
+            let start = Date()
+            var last = start
+            var maxGap = 0.0
+            var events = 0
+            var connected = false
+            func finish(_ how: String, _ error: Error?) {
+                var data: [String: Any] = ["ended": how, "events": events, "connected": connected,
+                                           "max_gap_ms": (maxGap * 1000).rounded()]
+                if let error {
+                    data["error"] = String(describing: error).prefix(300).description
+                    if let u = error as? URLError { data["code"] = u.code.rawValue }
+                }
+                Telemetry.log("sse_end", ms: Date().timeIntervalSince(start) * 1000, data)
+            }
+            do {
+                let (bytes, response) = try await session.bytes(for: req)
+                if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                    throw APIError.status(http.statusCode, "")
+                }
+                connected = true
+                Telemetry.log("sse_connect", ms: Date().timeIntervalSince(start) * 1000)
+                last = Date()
+                var eventName: String?
+                for try await line in bytes.lines {
+                    guard let queue else {
+                        finish("cancelled", nil)
+                        return
+                    }
+                    let gap = Date().timeIntervalSince(last)
+                    last = Date()
+                    maxGap = max(maxGap, gap)
+                    // the runner pings every 15 s: a longer silence means the link held the bytes back.
+                    if gap > 25 { Telemetry.log("sse_stall", ms: gap * 1000) }
+                    if line.isEmpty {
+                        eventName = nil
+                        continue
+                    }
+                    if line.hasPrefix("event:") {
+                        eventName = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                        continue
+                    }
+                    guard line.hasPrefix("data:") else { continue }
+                    let json = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                    if var event = try? decoder.decode(ServerEvent.self, from: Data(json.utf8)) {
+                        if event.type == nil || event.type?.isEmpty == true {
+                            event.type = eventName
+                        }
+                        eventName = nil
+                        events += 1
+                        Trace.log("sse", ["type": event.type ?? "", "seq": event.seq ?? -1, "session": event.session ?? "",
+                                          "upsert": event.upsert?.count ?? 0, "remove": event.remove?.count ?? 0,
+                                          "working": event.state.map { $0.working } ?? NSNull(),
+                                          "peers": event.peers?.map { "\($0.name):\($0.state)" } ?? []])
+                        queue.push(event)
+                    }
+                }
+                finish("closed", nil)
+                queue?.finish()
+            } catch {
+                finish(error is CancellationError || Task.isCancelled ? "cancelled" : "error", error)
+                queue?.finish(throwing: error)
+            }
+        }
+        queue.setOnCancel { task.cancel() }
+        return EventBatchStream(queue: queue)
+    }
+
+    // MARK: Voice (the device streams to Volcengine itself, see `VolcStream`)
+
+    struct ASRUtterance: Decodable, Sendable {
+        var text: String
+        var definite: Bool?
+    }
+
+    private func rawRequest(_ path: String, method: String, body: Data? = nil, contentType: String? = nil, timeout: TimeInterval = 30) throws -> URLRequest {
+        let trimmed = base.hasSuffix("/") ? String(base.dropLast()) : base
+        guard let url = URL(string: trimmed + path) else { throw APIError.badURL }
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        req.httpMethod = method
+        if !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let body {
+            req.httpBody = body
+            if let contentType {
+                req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+            }
+        }
+        return req
+    }
+
+    /// What the device needs to stream to Volcengine itself (see `DirectASRConfig`), as the runner's JSON.
+    func asrDirect(sessionId: String?) async throws -> Data {
+        var path = "/v1/asr/direct"
+        if let sessionId, !sessionId.isEmpty,
+           let enc = sessionId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            path += "?session_id=\(enc)"
+        }
+        return try await data(path, timeout: 5)
+    }
+
+    /// Send Audio as Attachment: the recording (16 kHz mono Int16 PCM) kept on the runner as `<name>.wav` in the
+    /// `recording_dir` that `asrDirect` named.
+    func asrSaveRecording(name: String, pcm: Data) async throws {
+        let req = try rawRequest("/v1/asr/recordings/\(name)", method: "POST", body: pcm,
+                                 contentType: "application/octet-stream", timeout: 30 + Double(pcm.count) / 32_000)
+        let (data, response) = try await Self.restSession.data(for: req)
+        try Self.check(data, response)
+    }
+}

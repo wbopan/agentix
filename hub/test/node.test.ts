@@ -1,0 +1,234 @@
+// @ts-ignore: node:sqlite has no types here.
+import { DatabaseSync } from "node:sqlite";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import WebSocket from "ws";
+import { hostState, originOf, start } from "../src/node";
+
+const dirs: string[] = [];
+const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "agentix-node-")); dirs.push(d); return d; };
+afterEach(() => { for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
+
+describe("swarmd on Node", () => {
+  it("serves the board with one token, takes a runner over WebSocket and answers MCP", async () => {
+    const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
+    await new Promise((r) => host.server.once("listening", r));
+    const base = `http://127.0.0.1:${(host.server.address() as any).port}`;
+    try {
+      expect(await (await fetch(base + "/health")).text()).toBe("agentix\n");
+      expect((await fetch(base + "/api/machines")).status).toBe(401);
+      const mcp = await fetch(base + "/mcp/tok", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      const tools = ((await mcp.json()) as any).result.tools.map((t: any) => t.name);
+      expect(tools).toEqual(expect.arrayContaining([
+        "post", "spawn", "read", "subscribe",
+        "send_message", "no_reply_needed", "update_message",
+      ]));
+      expect(tools).not.toContain("forward");
+      expect((await fetch(base + "/mcp/wrong", { method: "POST", body: "{}" })).status).toBe(401);
+
+      const runner = new WebSocket(base.replace("http", "ws") + "/exec/m1", { headers: { Authorization: "Bearer tok" } });
+      await new Promise((r, j) => { runner.once("open", r); runner.once("error", j); });
+      const pong = new Promise((r) => runner.on("message", (d) => String(d) === "pong" && r(true)));
+      runner.send("ping");
+      expect(await pong).toBe(true);
+      runner.send(JSON.stringify({ type: "hello", home: "~", engines: {}, busy: [] }));
+      await new Promise((r) => setTimeout(r, 50));
+      const machines = await (await fetch(base + "/api/machines", { headers: { Authorization: "Bearer tok" } })).json();
+      expect(Object.keys(machines as object)).toContain("m1");
+      runner.close();
+    } finally {
+      await host.close();
+    }
+  });
+
+  it("serves the web client behind the token: ?token= and the sign-in form set the cookie, a wrong one is 401", async () => {
+    const web = tmp();
+    fs.writeFileSync(path.join(web, "index.html"), "<html>shell</html>");
+    fs.writeFileSync(path.join(web, "login.html"), "<html>sign in</html>");
+    fs.writeFileSync(path.join(web, "icon.svg"), "<svg/>");
+    fs.writeFileSync(path.join(web, "manifest.webmanifest"), JSON.stringify({ name: "Agentix", start_url: "/" }));
+    fs.mkdirSync(path.join(web, "app"));
+    fs.writeFileSync(path.join(web, "app", "app.js"), "// app");
+    const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok", web, person: { id: "ada", name: "Ada" } });
+    await new Promise((r) => host.server.once("listening", r));
+    const base = `http://127.0.0.1:${(host.server.address() as any).port}`;
+    const get = (p: string, headers: Record<string, string> = {}) => fetch(base + p, { headers, redirect: "manual" });
+    try {
+      // Signed out: the sign-in page for a page, a bare 401 for a file, the icon for anyone.
+      const out = await get("/");
+      expect(out.status).toBe(401);
+      expect(await out.text()).toContain("sign in");
+      expect((await get("/app/app.js")).status).toBe(401);
+      expect((await get("/icon.svg")).status).toBe(200);
+      const wrong = await get("/?token=nope");
+      expect(wrong.status).toBe(401);
+      expect(await wrong.text()).toContain('data-failed="1"');
+      expect(wrong.headers.get("set-cookie")).toBeNull();
+
+      // The address with the token signs in and drops the token from the address.
+      const ok = await get("/?token=tok&x=1");
+      expect(ok.status).toBe(303);
+      expect(ok.headers.get("location")).toBe("/?x=1");
+      const cookie = ok.headers.get("set-cookie")!.split(";")[0];
+      expect(ok.headers.get("set-cookie")).toContain("HttpOnly");
+      expect(await (await get("/", { Cookie: cookie })).text()).toBe("<html>shell</html>");
+      expect(await (await get("/app/app.js", { Cookie: cookie })).text()).toBe("// app");
+      expect((await get("/app/../../token", { Cookie: cookie })).status).toBe(404);
+      // The cookie reaches the API as a bearer token would; a forwarded HTTPS request gets a Secure cookie.
+      expect((await get("/api/machines", { Cookie: cookie })).status).toBe(200);
+      expect((await get("/api/machines", { Cookie: "agentix_web=nope" })).status).toBe(401);
+      expect((await get("/?token=tok", { "X-Forwarded-Proto": "https" })).headers.get("set-cookie")).toContain("Secure");
+      expect(await (await get("/person.json", { Cookie: cookie })).json()).toEqual({ id: "ada", name: "Ada", lang: "en" });
+      // The change stream as the Hub's feed socket, signed in by the cookie: requires matching Origin (prevents CSWSH).
+      const crossOriginFeed = new WebSocket(base.replace("http", "ws") + "/v1/events?since=-1", {
+        headers: { Cookie: cookie, Origin: "http://127.0.0.1:9999" },
+      });
+      expect(await new Promise((r) => crossOriginFeed.once("unexpected-response", (_q, res) => r(res.statusCode)))).toBe(403);
+      const noOriginFeed = new WebSocket(base.replace("http", "ws") + "/v1/events?since=-1", { headers: { Cookie: cookie } });
+      expect(await new Promise((r) => noOriginFeed.once("unexpected-response", (_q, res) => r(res.statusCode)))).toBe(403);
+
+      const frames: string[] = [];
+      const feed = new WebSocket(base.replace("http", "ws") + "/v1/events?since=-1", { headers: { Cookie: cookie, Origin: base } });
+      feed.on("message", (data) => frames.push(data.toString()));
+      await new Promise((r, j) => { feed.once("open", r); feed.once("error", j); });
+      feed.send("ping");
+      await vi.waitFor(() => expect(frames).toContain("pong"));
+      expect(JSON.parse(frames[0]).h).toBe(200);
+      expect(frames.some((f) => f.startsWith("{\"e\"") && JSON.parse(f).e.includes("\"type\":\"reset\""))).toBe(true);
+      feed.close();
+      const refused = new WebSocket(base.replace("http", "ws") + "/v1/events");
+      expect(await new Promise((r) => refused.once("unexpected-response", (_q, res) => r(res.statusCode)))).toBe(401);
+      // Manifest never embeds the token even when signed in.
+      expect(((await (await get("/manifest.webmanifest", { Cookie: cookie })).json()) as any).start_url).toBe("/");
+      expect(((await (await get("/manifest.webmanifest")).json()) as any).start_url).toBe("/");
+
+      // Cookie CSRF protection on writes, plus Bearer bypasses Origin check; no ?token= on API; /exec & /sync Bearer-only.
+      expect((await fetch(base + "/v1/sessions", { method: "POST", headers: { Cookie: cookie, Origin: "http://127.0.0.1:9999" }, body: "{}" })).status).toBe(403);
+      expect((await fetch(base + "/v1/sessions", { method: "POST", headers: { Cookie: cookie }, body: "{}" })).status).toBe(403);
+      expect((await get("/api/machines?token=tok")).status).toBe(401);
+      const execCookie = new WebSocket(base.replace("http", "ws") + "/exec/m-bad", { headers: { Cookie: cookie, Origin: base } });
+      expect(await new Promise((r) => execCookie.once("unexpected-response", (_q, res) => r(res.statusCode)))).toBe(401);
+      const execQuery = new WebSocket(base.replace("http", "ws") + "/exec/m-bad?token=tok");
+      expect(await new Promise((r) => execQuery.once("unexpected-response", (_q, res) => r(res.statusCode)))).toBe(401);
+      expect((await get("/sync/m-bad", { Cookie: cookie })).status).toBe(401);
+
+      // Edge cases: double-slash open redirect blocked, malformed URI returns 400 (not 500), plain HTTP Upgrade does not leak FEED socket.
+      const redir = await get("//evil.com?token=tok");
+      expect(redir.status).toBe(303);
+      expect(redir.headers.get("location")).toBe("/");
+      expect((await get("/%ZZ", { Cookie: cookie })).status).toBe(400);
+      const spoofStatus = await new Promise<{ status: number; type: string }>((resolve, reject) => {
+        const req = http.request(base + "/v1/events?since=-1", {
+          method: "GET",
+          headers: { Authorization: "Bearer tok", Upgrade: "websocket" },
+        }, (res) => {
+          resolve({ status: res.statusCode ?? 0, type: String(res.headers["content-type"] ?? "") });
+          res.destroy();
+        });
+        req.on("error", reject);
+        req.end();
+      });
+      expect(spoofStatus.status).toBe(200);
+      expect(spoofStatus.type).toContain("text/event-stream");
+
+      // POST /logout with Origin works; GET /logout is 405.
+      expect((await get("/logout", { Cookie: cookie })).status).toBe(405);
+      expect((await fetch(base + "/logout", { method: "POST", headers: { Cookie: cookie, Origin: "http://127.0.0.1:9999" }, redirect: "manual" })).status).toBe(403);
+      const loggedOut = await fetch(base + "/logout", { method: "POST", headers: { Cookie: cookie, Origin: base }, redirect: "manual" });
+      expect(loggedOut.status).toBe(303);
+      expect(loggedOut.headers.get("set-cookie")).toContain("Max-Age=0");
+
+      // The form.
+      const form = (token: string) => fetch(base + "/login", { method: "POST", body: new URLSearchParams({ token }), redirect: "manual" });
+      expect((await form("nope")).status).toBe(401);
+      const signed = await form("tok");
+      expect(signed.status).toBe(303);
+      expect(signed.headers.get("set-cookie")).toContain("agentix_web=tok");
+    } finally {
+      await host.close();
+    }
+  });
+
+  it("places a request from a local proxy (tailscale serve) at its X-Forwarded-Host, so cookie writes and the feed work", async () => {
+    const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok", web: tmp() });
+    await new Promise((r) => host.server.once("listening", r));
+    const port = (host.server.address() as any).port;
+    const base = `http://127.0.0.1:${port}`;
+    // What `tailscale serve` sends: Host rewritten to the upstream, the public name in X-Forwarded-Host.
+    const proxied = { Host: `127.0.0.1:${port}`, "X-Forwarded-Host": "box.ts.net", "X-Forwarded-Proto": "https", Cookie: "agentix_web=tok" };
+    const raw = (method: string, p: string, headers: Record<string, string>) => new Promise<number>((resolve, reject) => {
+      const req = http.request(base + p, { method, headers }, (res) => { resolve(res.statusCode ?? 0); res.destroy(); });
+      req.on("error", reject);
+      req.end();
+    });
+    const feedStatus = (headers: Record<string, string>) => new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(base.replace("http", "ws") + "/v1/events?since=-1", { headers });
+      ws.once("open", () => { ws.close(); resolve(101); });
+      ws.once("unexpected-response", (_q, res) => resolve(res.statusCode ?? 0));
+      ws.once("error", reject);
+    });
+    try {
+      expect(await raw("POST", "/logout", { ...proxied, Origin: "https://box.ts.net" })).toBe(303);
+      expect(await feedStatus({ ...proxied, Origin: "https://box.ts.net" })).toBe(101);
+      // The proxy's name does not stand in for any other origin.
+      expect(await raw("POST", "/logout", { ...proxied, Origin: "https://evil.example" })).toBe(403);
+      expect(await raw("POST", "/logout", { ...proxied, Origin: `https://127.0.0.1:${port}` })).toBe(403);
+      expect(await feedStatus({ ...proxied, Origin: "https://evil.example" })).toBe(403);
+      // A comma list takes the first name; a value that is not a host name falls back to Host.
+      expect(await raw("POST", "/logout", { ...proxied, "X-Forwarded-Host": "box.ts.net, evil.example", Origin: "https://box.ts.net" })).toBe(303);
+      expect(await raw("POST", "/logout", { ...proxied, "X-Forwarded-Host": "evil.example/x", Origin: "https://evil.example" })).toBe(403);
+    } finally {
+      await host.close();
+    }
+  });
+
+  it("trusts X-Forwarded-Host only from a loopback peer", () => {
+    const headers = { host: "127.0.0.1:41100", "x-forwarded-host": "box.ts.net", "x-forwarded-proto": "https" };
+    const base = "http://127.0.0.1:41100";
+    expect(originOf(headers, "127.0.0.1", base)).toBe("https://box.ts.net");
+    expect(originOf(headers, "::1", base)).toBe("https://box.ts.net");
+    expect(originOf(headers, "::ffff:127.0.0.1", base)).toBe("https://box.ts.net");
+    // A phone on the LAN (`--host 0.0.0.0`) cannot name another site through the header.
+    expect(originOf(headers, "192.168.1.20", base)).toBe("https://127.0.0.1:41100");
+    expect(originOf({ ...headers, "x-forwarded-host": "a b" }, "127.0.0.1", base)).toBe("https://127.0.0.1:41100");
+    expect(originOf({ host: "box.lan:41100" }, "192.168.1.20", base)).toBe("http://box.lan:41100");
+    expect(originOf({}, "127.0.0.1", base)).toBe(base);
+  });
+
+  it("listens on IPv6 (::1) with bracketed base URL", async () => {
+    const host = start({ port: 0, host: "::1", data: tmp(), token: "tok" });
+    await new Promise((r) => host.server.once("listening", r));
+    const port = (host.server.address() as any).port;
+    try {
+      expect(await (await fetch(`http://[::1]:${port}/health`)).text()).toBe("agentix\n");
+    } finally {
+      await host.close();
+    }
+  });
+
+  it("keeps its alarm across a restart of the process", async () => {
+    const file = path.join(tmp(), "hub.db");
+    const fired: number[] = [];
+    const hub = { alarm: async () => void fired.push(Date.now()), webSocketMessage() {}, webSocketClose() {} };
+    const first = new DatabaseSync(file);
+    const before = hostState(first, () => hub as any);
+    await before.storage.setAlarm(Date.now() + 80);
+    before.stop();
+    first.close(); // the process stops before the alarm is due
+    const second = new DatabaseSync(file);
+    const state = hostState(second, () => hub as any);
+    expect(await state.storage.getAlarm()).not.toBeNull();
+    await new Promise((r) => setTimeout(r, 200));
+    expect(fired.length).toBe(1);
+    expect(await state.storage.getAlarm()).toBeNull();
+    state.stop();
+    second.close();
+  });
+});

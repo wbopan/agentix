@@ -1,0 +1,146 @@
+import SwiftUI
+import UIKit
+
+/// The one transition for a large area whose content is replaced (DESIGN.md "Page transitions"):
+/// what was there fades out from the moment of the tap (`Motion.leave`), and what comes fades in
+/// once it is laid out and painted (`Motion.arrive`). Only opacity changes; nothing moves, and the
+/// paper behind is all that ever shows between the two.
+///
+/// The old content is a still picture laid over its place, so it can fade while the views under it
+/// are already the new ones. The new content shows on its own signal: a page's `painted` or
+/// `arrived` (`ChatWebHost.swap`, `PageWebHost`), a view's data.
+@MainActor
+enum PageTransition {
+    /// A still picture of what `view` shows now, laid over it. Nil when it shows nothing.
+    ///
+    /// The strip of `bottom` points at its foot is left out (a chat's composer): it is the same
+    /// before and after, so it stays live. The picture is clipped to the view, which may change
+    /// size under it (the pane opening with the swap): the old content then fades where it was,
+    /// and nothing of it shows beside the view or twice.
+    static func cover(_ view: UIView, bottom: CGFloat = 0) -> UIView? {
+        let area = view.bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: bottom, right: 0))
+        guard view.window != nil, area.width > 1, area.height > 1,
+              let picture = view.resizableSnapshotView(from: area, afterScreenUpdates: false, withCapInsets: .zero)
+        else { return nil }
+        let clip = UIView(frame: view.bounds)
+        clip.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        clip.clipsToBounds = true
+        clip.isUserInteractionEnabled = false
+        picture.frame = area
+        clip.addSubview(picture)
+        view.addSubview(clip)
+        return clip
+    }
+
+    /// Fades a picture of the old content out and takes it away.
+    static func leave(_ cover: UIView) {
+        UIView.animate(withDuration: Motion.leaveTime, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
+            cover.alpha = 0
+        } completion: { _ in
+            cover.removeFromSuperview()
+        }
+    }
+
+    /// Fades new content in from nothing.
+    static func arrive(_ view: UIView) {
+        UIView.animate(withDuration: Motion.arriveTime, delay: 0,
+                       options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+            view.alpha = 1
+        }
+    }
+}
+
+extension AnyTransition {
+    /// Native content that has just become ready fades in (under `.animation(Motion.arrive, value:)`);
+    /// the placeholder it replaces goes at once.
+    static var arrive: AnyTransition { .asymmetric(insertion: .opacity, removal: .identity) }
+}
+
+/// The placeholder for content still loading: nothing for `Motion.wait`, then a spinner fades in.
+/// Content that comes sooner never has one.
+struct WaitSpinner: View {
+    var small = false
+    @State private var shown = false
+
+    var body: some View {
+        ProgressView()
+            .controlSize(small ? .small : .regular)
+            .opacity(shown ? 1 : 0)
+            .task {
+                try? await Task.sleep(for: .seconds(Motion.wait))
+                guard !Task.isCancelled else { return }
+                withAnimation(Motion.arrive) { shown = true }
+            }
+    }
+}
+
+extension View {
+    /// Overlay rather than hide the WKWebViews: both must keep painting frames.
+    func splitCover(_ pending: String?) -> some View {
+        overlay {
+            if let pending {
+                Color.paper.ignoresSafeArea()
+                    .overlay { WaitSpinner() }
+                    .id(pending)
+                    .transition(.asymmetric(insertion: .identity, removal: .opacity))
+            }
+        }
+    }
+
+
+    /// Fades the old content of this area out when `key` changes, over whatever the area shows
+    /// next. For areas whose content SwiftUI swaps in one frame: the main column between a chat and
+    /// a page, the pane between its pages.
+    ///
+    /// The strip under the bar at the top is left out of the picture (the top safe area, or `top`
+    /// for a bar the area draws itself): the bar is not part of the swap, and an old title fading
+    /// under the new one reads as a smear.
+    func fadeSwap<Key: Equatable>(_ key: Key, top: CGFloat = 0) -> some View {
+        overlay { SwapFade(key: key, top: top).ignoresSafeArea().allowsHitTesting(false) }
+    }
+}
+
+private struct SwapFade<Key: Equatable>: UIViewRepresentable {
+    let key: Key
+    let top: CGFloat
+
+    final class Coordinator {
+        var key: Key
+        init(key: Key) { self.key = key }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(key: key) }
+
+    func makeUIView(context: Context) -> SwapFadeView { SwapFadeView() }
+
+    /// Runs in the update that swaps the content, before that update reaches the screen: the
+    /// picture taken here is still the old content.
+    func updateUIView(_ view: SwapFadeView, context: Context) {
+        guard context.coordinator.key != key else { return }
+        context.coordinator.key = key
+        view.swap(top: top)
+    }
+}
+
+final class SwapFadeView: UIView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func swap(top: CGFloat) {
+        let area = bounds.inset(by: UIEdgeInsets(top: max(top, safeAreaInsets.top), left: 0, bottom: 0, right: 0))
+        guard let window, area.width > 1, area.height > 1,
+              let picture = window.resizableSnapshotView(from: convert(area, to: window), afterScreenUpdates: false,
+                                                         withCapInsets: .zero) else { return }
+        // A picture still fading is part of the one just taken.
+        subviews.forEach { $0.removeFromSuperview() }
+        picture.frame = area
+        addSubview(picture)
+        PageTransition.leave(picture)
+    }
+}

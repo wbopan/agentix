@@ -1,0 +1,79 @@
+name: Swarm
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "27.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+settings:
+  base:
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    IPHONEOS_DEPLOYMENT_TARGET: "27.0"
+    MARKETING_VERSION: "0.6.$(CURRENT_PROJECT_VERSION)"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Swarm:
+    type: application
+    platform: iOS
+    sources:
+      - path: Swarm
+        excludes: ["Info.plist", "Web", "*.entitlements"]
+      - path: Swarm/Web
+        type: folder
+        buildPhase: resources
+      - path: AppIcon.icon
+    info:
+      path: Swarm/Info.plist
+      properties:
+        LSApplicationCategoryType: public.app-category.developer-tools
+        CFBundleDisplayName: $(AGENTIX_NAME)
+        CFBundleDevelopmentRegion: en
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIApplicationSupportsIndirectInputEvents: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UIUserInterfaceStyle: Automatic
+        ITSAppUsesNonExemptEncryption: false
+        UIBackgroundModes: [audio]
+        SwarmDefaultBase: $(SWARM_DEFAULT_BASE)
+        SwarmDefaultToken: $(SWARM_DEFAULT_TOKEN)
+        AgentixUserID: $(AGENTIX_USER_ID)
+        AgentixUserName: $(AGENTIX_USER_NAME)
+        AgentixLang: $(AGENTIX_LANG)
+        AgentixPortsHost: $(AGENTIX_PORTS_HOST)
+        AgentixPortsOpenPath: $(AGENTIX_PORTS_OPEN_PATH)
+        AgentixInAppDomains: $(AGENTIX_IN_APP_DOMAINS)
+        NSMicrophoneUsageDescription: Agentix uses the microphone for voice input.
+    entitlements:
+      path: Swarm/Swarm.entitlements
+    configFiles:
+      Debug: Config/Defaults.xcconfig
+      Release: Config/Defaults.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(AGENTIX_BUNDLE_ID)
+        PRODUCT_NAME: $(AGENTIX_NAME)
+        PRODUCT_MODULE_NAME: Swarm
+        TARGETED_DEVICE_FAMILY: "1,2,6"
+        ASSETCATALOG_COMPILER_APPICON_NAME: $(AGENTIX_ICON)
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SUPPORTS_MACCATALYST: true
+        ENABLE_HARDENED_RUNTIME: YES
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: false
+        DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER: false
+        ENABLE_PREVIEWS: true
+schemes:
+  Swarm:
+    build:
+      targets:
+        Swarm: all
+    run:
+      config: Debug
+    archive:
+      config: Release

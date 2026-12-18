@@ -1,0 +1,131 @@
+/* Agentix design tokens for the web views (index.html and pages.html load this first).
+   The native twin is Theme.swift (`Corner`, `Motion`, `Space`): the same names, the same values.
+   Change a value in both places, and never write a literal radius, duration or side margin in a
+   style sheet: scripts/design-lint.js fails on one. The rules for using them are in DESIGN.md. */
+
+:root {
+  /* Corner radii. A shape inside another, inset by d, takes the outer radius minus d
+     (24 card, 12 inset, 12 tile), so nested corners stay concentric. */
+  --r-card: 24px;    /* cards that span a column: live area, Board, checklists, question cards */
+  --r-bubble: 22px;  /* user bubbles, agent gray bubbles and the queued messages */
+  --r-media: 18px;   /* a photo grid in a bubble */
+  --r-menu: 16px;    /* floating menus; their rows (5px in) take --r-menu-item */
+  --r-block: 14px;   /* blocks in a reply: code, tables, images, embeds, artifact cards, attachments */
+  --r-tile: 12px;    /* controls inside a card, 12px in from its edge: options, buttons, small frames */
+  --r-menu-item: 11px;
+  --r-row: 10px;     /* list rows and small fields */
+  --r-small: 8px;    /* small buttons in a block (Copy), file links */
+  --r-mark: 5px;     /* inline code, tiny thumbnails, seams between photo tiles */
+  --r-capsule: 999px;
+
+  /* Motion. Short and quiet; animate only a real change of state or position. */
+  --t-quick: .15s;   /* hover, press release, colors, small fades */
+  --t-standard: .2s; /* a control changing state, a menu appearing */
+  --t-slow: .3s;     /* height and layout changes, pages sliding */
+  --ease-out-soft: cubic-bezier(.2, .8, .2, 1);
+  --ease-spring: cubic-bezier(.22, 1.18, .36, 1);
+  --ease-spring-soft: cubic-bezier(.22, 1.06, .36, 1);
+
+  /* Page transition (DESIGN.md): the old content of a large area fades out from the tap, the new
+     content fades in once it is laid out and painted. Opacity only. */
+  --t-leave: .15s;   /* out, ease-in */
+  --t-arrive: .2s;   /* in, ease-out */
+  --t-wait: 1s;      /* a placeholder (spinner) shows only after this long */
+
+  /* Side margin of the conversation and the Overview: in line with the toolbar's round buttons. */
+  --pad-x: 16px;
+  /* Widest the text of a conversation runs (messages, queued messages, composer share it), the
+     column centred: about 37 CJK characters or 75 Latin ones a line, the Claude app's measure on
+     the iPad (639 pt at 17 pt). Only wide iPad and Mac windows reach it. */
+  --read-w: 640px;
+  /* Strip along each side where a horizontal swipe belongs to the drawers (Space.edgeSwipe). */
+  --edge-swipe: 56px;
+}
+
+html[data-platform="mac"] {
+  --pad-x: 32px;
+  /* Wider than the iPad's: the iPad measure at the Mac's 0.8 type (512) read as cramped in a Mac
+     window, so the Mac keeps the column it had before --read-w, 820 with its
+     32 px margins: about 54 CJK characters a line at 14 px. */
+  --read-w: 756px;
+}
+
+/* Content that has just become ready: fades in where it stands. */
+@keyframes arrive { from { opacity: 0; } }
+.arrive { animation: arrive var(--t-arrive) ease-out both; }
+/* A placeholder for content still loading: nothing for --t-wait, then it fades in. */
+.waits { animation: arrive var(--t-arrive) ease-out var(--t-wait) both; }
+
+/* System radial activity indicator matched 1:1 to macOS/iOS 8-spoke UIActivityIndicatorView
+   (8 rounded pill spokes, 0.8s in 8 steps). Shared by chat, board, progress, composer, Memory
+   and Plugins pages. */
+:root {
+  --spin-ink: light-dark(rgba(0, 0, 0, .56), rgba(255, 255, 255, .72));
+}
+.spinner {
+  width: 16px;
+  height: 16px;
+  display: inline-block;
+  flex: none;
+  background-color: var(--spin-color, var(--spin-ink));
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='%23000'%3E%3Crect x='10.5' y='0.5' width='3' height='6.8' rx='1.5' opacity='1'/%3E%3Crect x='10.5' y='0.5' width='3' height='6.8' rx='1.5' transform='rotate(315 12 12)' opacity='.87'/%3E%3Crect x='10.5' y='0.5' width='3' height='6.8' rx='1.5' transform='rotate(270 12 12)' opacity='.74'/%3E%3Crect x='10.5' y='0.5' width='3' height='6.8' rx='1.5' transform='rotate(225 12 12)' opacity='.61'/%3E%3Crect x='10.5' y='0.5' width='3' height='6.8' rx='1.5' transform='rotate(180 12 12)' opacity='.48'/%3E%3Crect x='10.5' y='0.5' width='3' height='6.8' rx='1.5' transform='rotate(135 12 12)' opacity='.35'/%3E%3Crect x='10.5' y='0.5' width='3' height='6.8' rx='1.5' transform='rotate(90 12 12)' opacity='.23'/%3E%3Crect x='10.5' y='0.5' width='3' height='6.8' rx='1.5' transform='rotate(45 12 12)' opacity='.12'/%3E%3C/g%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='%23000'%3E%3Crect x='10.5' y='0.5' width='3' height='6.8' rx='1.5' opacity='1'/%3E%3Crect x='10.5' y='0.5' width='3' height='6.8' rx='1.5' transform='rotate(315 12 12)' opacity='.87'/%3E%3Crect x='10.5' y='0.5' width='3' height='6.8' rx='1.5' transform='rotate(270 12 12)' opacity='.74'/%3E%3Crect x='10.5' y='0.5' width='3' height='6.8' rx='1.5' transform='rotate(225 12 12)' opacity='.61'/%3E%3Crect x='10.5' y='0.5' width='3' height='6.8' rx='1.5' transform='rotate(180 12 12)' opacity='.48'/%3E%3Crect x='10.5' y='0.5' width='3' height='6.8' rx='1.5' transform='rotate(135 12 12)' opacity='.35'/%3E%3Crect x='10.5' y='0.5' width='3' height='6.8' rx='1.5' transform='rotate(90 12 12)' opacity='.23'/%3E%3Crect x='10.5' y='0.5' width='3' height='6.8' rx='1.5' transform='rotate(45 12 12)' opacity='.12'/%3E%3C/g%3E%3C/svg%3E") center / contain no-repeat;
+  animation: apple-spin 0.8s steps(8, end) var(--spin-delay, 0s) infinite;
+}
+.spinner.sm { width: 14px; height: 14px; }
+/* A working agent's badge: an arc turning evenly round the rim while it breathes between 12% and 40%
+   of it, centred on the turning point (Web/badge.js `.badge-ring`, `BadgeRing` in Icons.swift). */
+@keyframes badge-turn {
+  from { transform: rotate(-90deg); }
+  to { transform: rotate(270deg); }
+}
+@keyframes badge-breathe {
+  from { stroke-dasharray: 12px 88px; stroke-dashoffset: 6px; }
+  to { stroke-dasharray: 40px 60px; stroke-dashoffset: 20px; }
+}
+@keyframes apple-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* Agent span (DESIGN.md "Agent span"; the user picked B, 2026-12-03; no fill since 2026-12-17): every agent
+   named on a page, in running text, a turn's source line, a blue bubble, the live status, a progress
+   step, the board and the Channels page, is this one span: the agent's mark inline, then its name in the
+   link color (`AgentSpan` / `.agentSpans()` natively). A place may change its size (font-size, padding,
+   the mark's size) and its layout, never its fill, weight or ink; design-lint.js fails on that and on a
+   mark and name drawn without it. It is one atomic box (inline-block) so the line never breaks between
+   the mark and the name, and with its own line height (1.2) plus 1px it sits inside the text's line
+   without adding height. */
+.member-ref {
+  display: inline-block;
+  line-height: 1.2;
+  /* No fill: the mark,
+     then the name in the link color. */
+  padding: 1px 1px 1px 0;
+  color: var(--accent);
+  font-weight: 450;
+  white-space: nowrap;
+  text-indent: 0;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.member-ref:not([role="link"]) { cursor: inherit; }
+.member-ref[role="link"]:hover { text-decoration: underline; text-underline-offset: 3px; }
+.member-ref.unknown .member-ref-name { color: var(--ink2); }
+/* A turn's source line names its sender in the line's quiet ink, as Claude's iPhone app does. */
+.member-ref.quiet { color: var(--ink2); font-weight: 400; }
+.member-ref .member-ref-icon {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  /* room for the corner badge (spinner or dot), which reaches past the mark's right edge */
+  margin-right: .22em;
+  vertical-align: -.14em;
+}
+.member-ref .member-ref-icon .badge-mark,
+.member-ref .member-ref-icon .badge-mark > svg,
+.member-ref .member-ref-icon .badge-ring,
+.member-ref .member-ref-icon > svg { width: 100% !important; height: 100% !important; }
+/* In the soft mist-blue user bubble the name takes the bubble's own link color. */
+.user-text .member-ref { color: var(--user-link); }

@@ -1,0 +1,906 @@
+import PhotosUI
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+/// `-step` opens its step once per launch.
+@MainActor private var launchStepShown = false
+/// `-agentCard` opens the current conversation's Agent Detail sheet once per launch (simulator screenshots).
+@MainActor private var launchAgentCardShown = false
+
+struct PreviewRequest: Identifiable {
+    let id = UUID()
+    let urls: [String]
+    let index: Int
+}
+
+private struct AgentCardTarget: Identifiable, Equatable {
+    let id: String
+}
+
+/// One conversation. The native shell owns the navigation bar, toolbar, sheets and pickers;
+/// `ChatWebHost` renders the scrollable transcript and floating Liquid Glass composer.
+@MainActor
+final class OwnHost {
+    lazy var host = ChatWebHost()
+}
+
+/// Calls `changed` when `value` changes. What `value` reads is observed by this view alone.
+private struct Watch<Value: Equatable>: View {
+    let value: () -> Value
+    let changed: () -> Void
+
+    var body: some View {
+        Color.clear.onChange(of: value()) { _, _ in changed() }
+    }
+}
+
+struct ChatView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Nav.self) private var nav
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    let sessionID: String
+    private let sharedHost: ChatWebHost?
+    /// A member's conversation in the pane beside its swarm: no navigation bar of its own.
+    private let inPane: Bool
+    /// This chat's own web view when none is shared, made on first use. A view keeps its state
+    /// when the stack hands it a different `sharedHost`, so this must not depend on the first one.
+    @State private var own = OwnHost()
+
+    // Paging depth belongs to this visit. A switch always lands at the tail.
+    @State private var shown = 80
+    @State private var selectedStep: Item?
+    @State private var reasoningTurn: ReasoningTurn?
+    @State private var selectedBoard: BoardMessage?
+    @State private var markdown: MarkdownSource?
+    @State private var previewImages: PreviewRequest?
+    @State private var agentCard: AgentCardTarget?
+    @State private var pendingAgentCardAction: (@MainActor () -> Void)?
+    @State private var showPhotos = false
+    @State private var showFiles = false
+    @State private var photos: [PhotosPickerItem] = []
+
+    // Diffing snapshot so streaming updates push compact throttled `patch` messages.
+    @State private var lastSessionID: String?
+    @State private var lastHadDetail = false
+    @State private var lastDetailSnapshotVersion = 0
+    @State private var lastItems: [String: Item] = [:]
+    @State private var lastSnapshot: SessionSnapshot?
+    /// Tracks which session ID this view currently holds in `model.visibleSessionIDs`.
+    @State private var trackedVisibleID: String?
+    @State private var hostOwnerID = UUID()
+
+    init(sessionID: String, sharedHost: ChatWebHost?, inPane: Bool = false) {
+        self.sessionID = sessionID
+        self.sharedHost = sharedHost
+        self.inPane = inPane
+    }
+
+    private var host: ChatWebHost { sharedHost ?? own.host }
+
+    private var detail: SessionDetail? { model.details[sessionID] }
+    private var state: SessionState? { detail?.state }
+    private var summary: SessionSummary? { model.summary(sessionID) }
+    private var peers: [PeerAgent] { model.peers(for: sessionID) }
+    private var peer: PeerAgent? { model.peer(for: sessionID) }
+    /// The same name the chat list, the Overview and the peer capsule show.
+    private var title: String {
+        if let t = summary?.title, !t.isEmpty { return plain(t) }
+        return peer?.label ?? ""
+    }
+    private func resolvedModel(in models: [ModelInfo]) -> String? {
+        for raw in [detail?.state.model, summary?.model] {
+            if let canonical = model.canonicalModelID(raw, in: models) {
+                return canonical
+            }
+        }
+        return nil
+    }
+
+    private struct SessionSnapshot: Equatable {
+        var title: String
+        var state: String
+        var working: Bool
+        var question: Question?
+        var error: String?
+        var readOnly: Bool
+        var readOnlyText: String
+        var model: String?
+        var models: [ModelInfo]
+        var chip: ModelChip?
+        var peers: [PeerAgent]
+        /// Each peer's state from `AppModel.agentState`, by peer id.
+        var peerStates: [String: AgentState]
+        /// Each peer's mark from `AppModel.looks(of:)`, by peer name.
+        var peerLooks: [String: Look]
+        var artifacts: [ArtifactSummary]
+        var progress: WorkProgress?
+        var liveSummary: LiveSummary?
+        var hasOlder: Bool
+        var refreshing: Bool
+        var connection: String
+        var look: Look?
+        var lookState: AgentState?
+        var nextWake: Double?
+        var nextWakeTitle: String?
+        var backgroundTasks: [BackgroundTask]
+    }
+
+    private var syncToken: Int {
+        Perf.time("ChatView.syncToken") { computeSyncToken() }
+    }
+
+    private func computeSyncToken() -> Int {
+        var h = Hasher()
+        h.combine(sessionID)
+        h.combine(shown)
+        // The chat's transcript and state by how often they changed, not by their content: hashing
+        // every item's text on each evaluation cost more than sending the change to the page.
+        h.combine(model.details.revision(sessionID))
+        h.combine(model.detailSnapshotVersion[sessionID] ?? 0)
+        h.combine(model.isRefreshing(sessionID))
+        h.combine(model.artifacts(for: sessionID))
+        h.combine(model.progress(for: sessionID))
+        h.combine(model.liveSummary(for: sessionID))
+        let currentPeers = peers
+        h.combine(currentPeers)
+        h.combine(currentPeers.map { model.agentState($0) })
+        h.combine(title)
+        h.combine(summary?.model)
+        h.combine(model.meta?.models)
+        h.combine(model.pickerUsage)
+        h.combine(model.meta?.engines)
+        h.combine(model.connected)
+        h.combine(model.reconnecting)
+        h.combine(model.connectionTrouble)
+        h.combine(model.loadedOnce)
+        h.combine(model.failed[sessionID])
+        h.combine(model.lastError)
+        h.combine(look?.shape)
+        h.combine(look?.hex)
+        h.combine(headerState)
+        return h.finalize()
+    }
+
+    /// True when keyboard shortcuts should act on this chat (routing between main column and right member pane).
+    private var handlesCommands: Bool {
+        if inPane {
+            return nav.isPaneActive && nav.paneMember == sessionID
+        }
+        return !nav.isPaneActive && nav.active == sessionID
+    }
+
+    /// iPhone and compact iPad present the Agent Detail card as a native iOS bottom sheet;
+    /// regular-width iPad and Mac Catalyst anchor it as a popover on the tapped avatar.
+    private var useAgentCardSheet: Bool {
+#if targetEnvironment(macCatalyst)
+        false
+#else
+        UIDevice.current.userInterfaceIdiom == .phone || horizontalSizeClass == .compact
+#endif
+    }
+
+    var body: some View {
+        let _ = Perf.count("body.ChatView")
+        if inPane {
+#if targetEnvironment(macCatalyst)
+            chat
+                .ignoresSafeArea(.container, edges: .bottom)
+#else
+            chat
+                .ignoresSafeArea(.container, edges: [.top, .bottom])
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+#endif
+        } else {
+            chat
+                .ignoresSafeArea(.container, edges: [.top, .bottom])
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .overlay(alignment: .top) { TopEdgeBlur(depth: headerRoom + 28) }
+#if targetEnvironment(macCatalyst)
+                .overlay(alignment: .top) { header }
+#endif
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { toolbar }
+#if targetEnvironment(macCatalyst)
+                // The header below names the chat; the bar keeps only its buttons.
+                .toolbar(removing: .title)
+#endif
+                // No bar fill or separator: `TopEdgeBlur` is the header's background.
+                .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+                .onAppear { host.topInset = headerRoom }
+        }
+    }
+
+    /// Room between the toolbar and the transcript's first line: the header sits in the toolbar's row.
+    private let headerRoom: Double = 6
+
+    /// The same look the chat list draws for this conversation: a worker's comes from its swarm's
+    /// member looks (unique icons and colors), not from its own title. Nil while `POST /v1/sessions`
+    /// is still in flight so the web view shows a neutral placeholder instead of a random badge.
+    private var look: Look? { AppModel.isPendingNew(sessionID) ? nil : model.look(of: sessionID) }
+
+    /// What the live area's avatar shows, as in the chat list and the swarm's views.
+    private var headerState: AgentState? { model.agentState(sessionID) }
+
+#if targetEnvironment(macCatalyst)
+    /// On the Mac the header label sits centred in the toolbar's row, laid out from the top of the
+    /// safe area (the bottom of the toolbar), between the bar's round buttons on either side. On
+    /// iPhone and iPad it is the toolbar's principal item instead (`toolbar`).
+    private var header: some View {
+        ChatHeader(title: title)
+            .frame(maxWidth: 360)
+            // Clear of the bar's round buttons (16 + 44.7 pt) by the gap the bar itself leaves
+            // between two buttons.
+            .padding(.horizontal, ChatHeader.sideInset)
+            .padding(.top, -ChatHeader.lift)
+            .frame(maxWidth: .infinity)
+            // A chat list tap opens the chat inside the drawer's animation: without this the old and
+            // new names cross-fade for a few frames ("Acme" over "Design").
+            .transaction(value: sessionID) { $0.animation = nil }
+    }
+#endif
+
+    private func toggleMembers() {
+        nav.togglePane()
+    }
+
+    private var chat: some View {
+        ChatWebView(host: host)
+            .background(Color.paper.ignoresSafeArea())
+            .sheet(item: $selectedStep) { item in
+                StepDetail(item: item, sessionID: sessionID).environment(model)
+            }
+            .sheet(item: $reasoningTurn) { turn in
+                NavigationStack { ReasoningView(fromID: turn.id, sessionID: sessionID) }
+                    .environment(model)
+            }
+            .sheet(item: $selectedBoard) { message in
+                BoardMessageDetail(message: message)
+            }
+            .sheet(item: $markdown) { source in
+                MarkdownSourceView(text: source.text)
+            }
+            .sheet(item: $previewImages) { req in
+                MediaPreviewSheet(urls: req.urls, initialIndex: req.index)
+                    .environment(model)
+                    .sheetSize()
+            }
+            .sheet(item: $agentCard, onDismiss: {
+                if let action = pendingAgentCardAction {
+                    pendingAgentCardAction = nil
+                    action()
+                }
+            }) { target in
+                AgentCardSheet(id: target.id) { action in
+                    pendingAgentCardAction = action
+                }
+                .environment(model)
+                .environment(nav)
+            }
+            .photosPicker(isPresented: $showPhotos, selection: $photos, maxSelectionCount: ImagePrep.maxAttachments, matching: .images)
+            .onChange(of: photos) { _, items in
+                guard !items.isEmpty else { return }
+                photos = []
+                Task { await stagePhotos(items) }
+            }
+            .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                if case .success(let urls) = result {
+                    Task { await stageFiles(urls) }
+                }
+            }
+            .onChange(of: nav.keys.signal) { _, signal in
+                guard let signal else { return }
+                if signal.value == .members {
+                    if !inPane, nav.active == sessionID { handle(.members) }
+                } else if handlesCommands {
+                    handle(signal.value)
+                }
+            }
+            .onAppear {
+                updateVisibleSession(to: sessionID)
+                shown = 80
+                host.claimOwner(hostOwnerID)
+                bindHost()
+                Task { await model.refreshPickerUsage() }
+                host.setTheme(colorScheme == .dark ? "dark" : "light")
+                syncHost(forceFull: true)
+                nav.syncPaneHostVisibility()
+                if UserDefaults.standard.bool(forKey: "focus") {
+                    host.sendCommand("focus")
+                }
+                if let menu = UserDefaults.standard.string(forKey: "menu") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { host.sendCommand("openMenu", payload: menu) }
+                }
+            }
+            .onChange(of: colorScheme) { _, next in
+                host.setTheme(next == .dark ? "dark" : "light")
+            }
+            .onDisappear {
+                host.suspendVoiceInput()
+                host.releaseOwner(hostOwnerID, hide: inPane)
+                updateVisibleSession(to: nil)
+                if inPane { nav.keys.paneFocused = false }
+            }
+            .onChange(of: sessionID) { oldID, newID in
+                let promoted = AppModel.isPendingNew(oldID) && model.createdNew[oldID] == newID
+                if !promoted { host.suspendVoiceInput() }
+                updateVisibleSession(to: newID)
+                shown = 80
+                host.claimOwner(hostOwnerID)
+                bindHost()
+                syncHost(forceFull: true)
+            }
+            // Watched from a view of its own: read in this body, every streamed item would
+            // evaluate the whole chat screen (toolbar, sheets) again.
+            .background(Watch(value: { syncToken }) { syncHost(forceFull: false) })
+            .onChange(of: model.draftRevision) { _, _ in
+                if let draft = model.drafts[sessionID], !draft.isEmpty {
+                    syncHost(forceFull: true)
+                }
+            }
+            .task(id: sessionID) {
+                // Opening a chat puts the cursor in the composer wherever typing needs no on-screen
+                // keyboard (Mac, iPad or iPhone with a keyboard attached); on touch alone the keyboard
+                // would cover the transcript, so it waits for a tap.
+                if !inPane, HardwareKeyboard.isConnected, UserDefaults.standard.string(forKey: "cycle") == nil {
+                    host.sendCommand("focus")
+                }
+                await model.load(sessionID)
+                guard !Task.isCancelled, trackedVisibleID == sessionID else { return }
+                syncHost(forceFull: false)
+                // Launch argument for screenshots: -step <item id> opens that step's detail.
+                if !inPane, !launchStepShown, let step = UserDefaults.standard.string(forKey: "step") {
+                    launchStepShown = true
+                    handleWebAction(.openStep(itemId: step))
+                }
+                // Launch argument for screenshots: -agentCard YES opens the Agent Detail sheet/popover.
+                if !inPane, !launchAgentCardShown, UserDefaults.standard.bool(forKey: "agentCard") {
+                    launchAgentCardShown = true
+                    handleWebAction(.openAgentMenu(sessionId: sessionID, rect: CGRect(x: 32, y: 620, width: 32, height: 32)))
+                }
+                await model.loadPeers(sessionID)
+                // Fast switches cancel speculative work before it competes with the next chat.
+                try? await Task.sleep(for: .seconds(Motion.arriveTime))
+                guard !Task.isCancelled else { return }
+                await model.prefetchPeers(for: sessionID)
+            }
+    }
+
+    // MARK: Host wiring & diff sync
+
+    private func updateVisibleSession(to newID: String?) {
+        guard trackedVisibleID != newID else { return }
+        if let old = trackedVisibleID { model.releaseVisible(old) }
+        if let newID { model.retainVisible(newID) }
+        trackedVisibleID = newID
+    }
+
+    private func bindHost() {
+        host.apiProvider = { [model] in model.api }
+        host.mentionProvider = Mentions.provider(model)
+        host.composer?.agentRows = { [model] session, query in await Mentions.rows(session: session, query: query, model: model) }
+        host.onAction = { action in
+            handleWebAction(action)
+        }
+        host.onReloadReady = {
+            syncHost(forceFull: true)
+        }
+        host.onInteraction = { [nav, inPane] in
+            nav.keys.paneFocused = inPane
+            NotificationManager.shared.recordInteraction()
+        }
+    }
+
+    private func computedStatus() -> (state: String, error: String?) {
+        if let st = detail?.state {
+            if st.question != nil { return ("asking", nil) }
+            if st.working { return ("working", nil) }
+            return ("idle", nil)
+        }
+        if let e = model.lastError, !model.connected { return ("error", e) }
+        if let e = model.failed[sessionID] { return ("error", e) }
+        return ("loading", nil)
+    }
+
+    /// "claude" / "codex" / "chat" (Antigravity) from the session source or model catalog.
+    private static func engine(of modelID: String?, source: String?, claudeModels: [ModelInfo], codexModels: [ModelInfo]) -> String {
+        if source == "codex" { return "codex" }
+        if source == "claude" { return "claude" }
+        if let modelID {
+            if codexModels.contains(where: { $0.id == modelID }) || modelID.lowercased().hasPrefix("gpt-") { return "codex" }
+            if claudeModels.contains(where: { $0.id == modelID }) { return "claude" }
+        }
+        return "chat"
+    }
+
+    private static func filteredTransientItems(_ transient: [Item], against committed: [Item]) -> [Item] {
+        guard !transient.isEmpty else { return [] }
+        // An unphased streaming chunk may be saved as either commentary or
+        // the final answer. Match both against the same assistant stream.
+        func streamKind(_ item: Item) -> String? {
+            switch item.kind {
+            case "agent", "commentary": return "agent"
+            case "thought": return "thought"
+            default: return nil
+            }
+        }
+        guard transient.contains(where: { $0.local == nil && $0.live == true && streamKind($0) != nil }) else { return transient }
+        let hasPendingUserTurn = transient.contains {
+            $0.kind == "user" || $0.kind == "inbox" || $0.kind == "wake"
+        }
+        let waveFloor: Double = committed
+            .filter { streamKind($0) == nil }
+            .map(\.ord)
+            .max() ?? -.infinity
+        let turnFloor: Double = committed
+            .filter { $0.kind == "user" || $0.kind == "inbox" || $0.kind == "wake" }
+            .map(\.ord)
+            .max() ?? -.infinity
+        var committedByKind: [String: [String]] = [:]
+        var waveByKind: [String: [String]] = [:]
+        var turnLastByKind: [String: (ord: Double, text: String)] = [:]
+        for item in committed {
+            guard let kind = streamKind(item) else { continue }
+            let text = item.body.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            if text.count >= 24 {
+                committedByKind[kind, default: []].append(text)
+            }
+            if !hasPendingUserTurn && item.ord > waveFloor {
+                waveByKind[kind, default: []].append(text)
+            }
+            if !hasPendingUserTurn && item.ord > turnFloor {
+                if let prev = turnLastByKind[kind] {
+                    if item.ord >= prev.ord {
+                        turnLastByKind[kind] = (item.ord, text)
+                    }
+                } else {
+                    turnLastByKind[kind] = (item.ord, text)
+                }
+            }
+        }
+        return transient.filter { item in
+            guard item.local == nil && item.live == true, let kind = streamKind(item) else {
+                return true
+            }
+            let text = item.body.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let waveTexts = waveByKind[kind] {
+                if text.isEmpty {
+                    return false
+                }
+                if waveTexts.contains(where: { existing in
+                    existing == text
+                        || (text.count >= 8 && existing.hasSuffix(text))
+                        || (text.count >= 12 && (existing.hasPrefix(text) || existing.contains(text)))
+                        || (existing.count >= 40 && (text.hasPrefix(existing) || text.hasSuffix(existing) || text.contains(existing)))
+                }) {
+                    return false
+                }
+            } else if let last = turnLastByKind[kind]?.text {
+                if (text.count >= 8 && last.count > text.count && last.hasSuffix(text))
+                    || (text.count >= 16 && (last == text || last.hasPrefix(text) || last.contains(text))) {
+                    return false
+                }
+            }
+            if text.count >= 24, let existing = committedByKind[kind],
+               existing.contains(where: { $0.hasPrefix(text) || ($0.count >= 80 && text.hasPrefix($0)) }) {
+                return false
+            }
+            return true
+        }
+    }
+
+    private func syncHost(forceFull: Bool) {
+        // Watch may fire before onChange binds the new session and resets its paging depth.
+        guard trackedVisibleID == sessionID else { return }
+        Perf.time("ChatView.syncHost") { runSyncHost(forceFull: forceFull) }
+    }
+
+    private func runSyncHost(forceFull: Bool) {
+        let allItems = detail?.items ?? []
+        let committed = allItems.filter { $0.local == nil && $0.live != true }
+        let visibleCommitted = Array(committed.suffix(shown))
+        let transient = Self.filteredTransientItems(
+            allItems.filter { $0.local != nil || $0.live == true },
+            against: committed
+        )
+        let visible = (visibleCommitted + transient).sorted { $0.ord < $1.ord }
+        let hasOlder = (detail?.hasOlder ?? false) || (committed.count > visibleCommitted.count)
+        let (statusText, errorText) = computedStatus()
+        let title = self.title
+        let working = detail?.state.working ?? false
+        let question = detail?.state.question
+        let readOnly = detail?.state.canSend == false
+        let readOnlyText = detail?.state.offline == true ? "Machine offline"
+            : detail?.state.subagent == true ? "Subagent of \(detail?.state.swarm.flatMap { model.summary($0)?.title } ?? "another agent")"
+            : "Read only: from the Antigravity app"
+        let source = detail?.state.source ?? model.summary(sessionID)?.source
+        let models = (detail?.state.models?.isEmpty == false ? detail?.state.models : nil)
+            ?? model.meta?.fallbackModels(for: source) ?? []
+        let currentModel = resolvedModel(in: models)
+        let currentPeers = peers
+        let peerStates = Dictionary(currentPeers.map { ($0.id, model.agentState($0)) }, uniquingKeysWith: { a, _ in a })
+        let peerLooks = model.looks(of: currentPeers, parentID: sessionID)
+        let artifacts = model.artifacts(for: sessionID)
+
+        let snapshot = SessionSnapshot(
+            title: title,
+            state: statusText,
+            working: working,
+            question: question,
+            error: errorText,
+            readOnly: readOnly,
+            readOnlyText: readOnlyText,
+            model: currentModel,
+            models: models,
+            chip: readOnly ? nil : model.chip(model.chatSelection(sessionID).map { sel in
+                var s = sel
+                if let currentModel { s.model = currentModel }
+                return s
+            }, models: models),
+            peers: currentPeers,
+            peerStates: peerStates,
+            peerLooks: peerLooks,
+            artifacts: artifacts,
+            progress: model.progress(for: sessionID),
+            liveSummary: model.liveSummary(for: sessionID),
+            hasOlder: hasOlder,
+            refreshing: model.isRefreshing(sessionID),
+            connection: connection ?? "",
+            look: look,
+            lookState: headerState,
+            nextWake: detail?.state.nextWake,
+            nextWakeTitle: detail?.state.nextWakeTitle,
+            backgroundTasks: detail?.state.backgroundTasks ?? []
+        )
+
+        let hasDetail = detail != nil
+        let snapVersion = model.detailSnapshotVersion[sessionID] ?? 0
+        let refreshedSnapshot = lastSessionID == sessionID && lastHadDetail && hasDetail
+            && snapVersion != lastDetailSnapshotVersion
+        // The web patch path anchors prepends above the reader, even during momentum.
+        let needsFull = forceFull
+            || !host.isReady
+            || lastSessionID != sessionID
+            || refreshedSnapshot
+            || (!lastHadDetail && hasDetail)
+
+        if needsFull {
+            let placeholder = inPane && !title.isEmpty ? "Message \(title)" : "Reply"
+            let promotedFrom: String? = {
+                if let prev = lastSessionID, AppModel.isPendingNew(prev), model.createdNew[prev] == sessionID {
+                    return prev
+                }
+                return model.createdNew.first(where: { $0.value == sessionID && AppModel.isPendingNew($0.key) })?.key
+            }()
+            host.setSession(
+                sessionId: sessionID,
+                title: title,
+                state: statusText,
+                working: working,
+                loading: statusText == "loading",
+                placeholder: placeholder,
+                question: question,
+                error: errorText,
+                readOnly: readOnly,
+                readOnlyText: readOnlyText,
+                isWorker: false,
+                model: currentModel,
+                models: models,
+                engine: Self.engine(
+                    of: currentModel,
+                    source: detail?.state.source ?? summary?.source,
+                    claudeModels: model.meta?.resolvedClaudeEngines.flatMap(\.models) ?? [],
+                    codexModels: model.meta?.resolvedCodexEngines.flatMap(\.models) ?? []
+                ),
+                chip: snapshot.chip,
+                items: visible,
+                peers: currentPeers,
+                peerStates: peerStates,
+                peerLookFor: { peerLooks[$0.name] ?? model.look(of: $0.id) },
+                artifacts: artifacts,
+                progress: snapshot.progress,
+                liveSummary: snapshot.liveSummary,
+                hasOlder: hasOlder,
+                refreshing: snapshot.refreshing,
+                connection: snapshot.connection,
+                draft: model.drafts[sessionID] ?? "",
+                look: snapshot.look.map { ChatWebHost.serializeLook($0, state: snapshot.lookState) } ?? ChatWebHost.pendingLook,
+                agentLook: snapshot.look,
+                nextWake: snapshot.nextWake,
+                nextWakeTitle: snapshot.nextWakeTitle,
+                backgroundTasks: snapshot.backgroundTasks,
+                promotedFrom: promotedFrom
+            )
+            lastSessionID = sessionID
+            lastHadDetail = hasDetail
+            lastDetailSnapshotVersion = snapVersion
+            lastItems = Dictionary(visible.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            lastSnapshot = snapshot
+            return
+        }
+
+        // Incremental patch for same session
+        var fields: [String: Any] = [:]
+        if let prev = lastSnapshot {
+            if prev.title != snapshot.title { fields["title"] = snapshot.title }
+            if prev.state != snapshot.state {
+                fields["state"] = snapshot.state
+                fields["loading"] = (snapshot.state == "loading")
+            }
+            if prev.working != snapshot.working { fields["working"] = snapshot.working }
+            if prev.question != snapshot.question {
+                fields["question"] = snapshot.question.map(ChatWebHost.serializeQuestion) ?? NSNull()
+            }
+            if prev.error != snapshot.error { fields["error"] = snapshot.error ?? NSNull() }
+            if prev.readOnly != snapshot.readOnly { fields["readOnly"] = snapshot.readOnly }
+            if prev.readOnlyText != snapshot.readOnlyText { fields["readOnlyText"] = snapshot.readOnlyText }
+            if prev.model != snapshot.model { fields["model"] = snapshot.model ?? "" }
+            if prev.models != snapshot.models {
+                fields["models"] = snapshot.models.map { ["id": $0.id, "name": $0.label] }
+            }
+            if prev.chip != snapshot.chip { fields["chip"] = snapshot.chip?.json ?? NSNull() }
+            if prev.peers != snapshot.peers || prev.peerStates != snapshot.peerStates || prev.peerLooks != snapshot.peerLooks {
+                let states = snapshot.peerStates
+                let looks = snapshot.peerLooks
+                fields["members"] = ChatWebHost.serializePeers(snapshot.peers, lookFor: { looks[$0.name] ?? model.look(of: $0.id) }) { states[$0.id] ?? .idle }
+            }
+            if prev.artifacts != snapshot.artifacts {
+                fields["artifacts"] = ChatWebHost.serializeArtifacts(snapshot.artifacts)
+            }
+            if prev.progress != snapshot.progress { fields["progress"] = snapshot.progress?.json ?? NSNull() }
+            if prev.liveSummary != snapshot.liveSummary { fields["liveSummary"] = snapshot.liveSummary?.json ?? NSNull() }
+            if prev.hasOlder != snapshot.hasOlder { fields["hasOlder"] = snapshot.hasOlder }
+            if prev.refreshing != snapshot.refreshing { fields["refreshing"] = snapshot.refreshing }
+            if prev.connection != snapshot.connection { fields["connection"] = snapshot.connection }
+            if prev.look != snapshot.look || prev.lookState != snapshot.lookState {
+                fields["look"] = snapshot.look.map { ChatWebHost.serializeLook($0, state: snapshot.lookState) } ?? ChatWebHost.pendingLook
+                host.composer?.agentLook = snapshot.look
+            }
+            if prev.nextWake != snapshot.nextWake {
+                fields["nextWake"] = snapshot.nextWake ?? NSNull()
+            }
+            if prev.nextWakeTitle != snapshot.nextWakeTitle {
+                fields["nextWakeTitle"] = snapshot.nextWakeTitle ?? NSNull()
+            }
+            if prev.backgroundTasks != snapshot.backgroundTasks {
+                fields["backgroundTasks"] = ChatWebHost.serializeBackgroundTasks(snapshot.backgroundTasks)
+            }
+        }
+
+        let currentByID = Dictionary(visible.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let upsert = visible.filter { lastItems[$0.id] != $0 }
+        let remove = lastItems.keys.filter { currentByID[$0] == nil }
+
+        if !fields.isEmpty || !upsert.isEmpty || !remove.isEmpty {
+            host.enqueuePatch(sessionId: sessionID, fields: fields, upsert: upsert, remove: remove)
+            lastItems = currentByID
+            lastSnapshot = snapshot
+        }
+    }
+
+    // MARK: JS -> Swift action handling
+
+    private func handleWebAction(_ action: WebAction) {
+        NotificationManager.shared.recordInteraction()
+        switch action {
+        case .send(let rawText, let mode, let incoming):
+            let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let files = incoming.compactMap { $0.resolve() }
+            guard !text.isEmpty || !files.isEmpty else { return }
+            model.drafts[sessionID] = ""
+            // Enter = steer (invert: false), Cmd+Enter = queue (invert: true).
+            let invert = (mode == "queue")
+            Task { await model.send(sessionID, text: text, attachments: files, invert: invert) }
+
+        case .createSession:
+            break
+
+        case .stop:
+            // The page already shows Stopping; a stop the runner never got turns that into a failure.
+            Task { if !(await model.cancel(sessionID)) { host.sendCommand("stopFailed") } }
+
+        case .retry(let itemId):
+            Task { await model.retry(itemId) }
+
+        case .discard(let itemId):
+            model.discard(itemId)
+            // A new conversation that was never made: back to Home with the text in the composer.
+            if AppModel.isPendingNew(sessionID), model.details[sessionID] == nil, !inPane { nav.home() }
+
+        case .loadOlder:
+            shown += 80
+            if let d = detail, d.hasOlder, d.items.count < shown {
+                Task { await model.loadOlder(sessionID) }
+            }
+
+        case .setModel(let m):
+            guard !m.isEmpty else { return }
+            Task { await model.setModel(sessionID, model: m) }
+
+        case .setMode:
+            break
+
+        case .openSession(let sid):
+            if sid != sessionID { nav.open(sid) }
+
+        case .answer(let questionId, let payload):
+            Task { await model.answer(questionId, payload: payload, in: sessionID) }
+
+        case .openStep(let itemId):
+            if let item = detail?.items.first(where: { $0.id == itemId }) {
+#if targetEnvironment(macCatalyst)
+                // Resign global first responder so Esc reaches the modal rather than either pane's composer.
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                withAnimation(Motion.quick) { nav.step = StepRef(item: item, sessionID: sessionID) }
+#else
+                selectedStep = item
+#endif
+            }
+
+        case .openReasoning(let fromId):
+#if targetEnvironment(macCatalyst)
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            withAnimation(Motion.quick) { nav.step = StepRef(turnFrom: fromId, sessionID: sessionID) }
+#else
+            reasoningTurn = ReasoningTurn(id: fromId)
+#endif
+
+        case .openBoardMessage(let message):
+#if targetEnvironment(macCatalyst)
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            withAnimation(Motion.quick) { nav.step = StepRef(board: message, sessionID: sessionID) }
+#else
+            selectedBoard = message
+#endif
+
+        case .openMember(let sid):
+            guard !sid.isEmpty else { return }
+            if inPane {
+                nav.open(sid)
+            } else if sid != sessionID {
+                nav.openBeside(sid)
+            }
+
+        case .pickPhotos:
+            showPhotos = true
+
+        case .pickFiles:
+            showFiles = true
+
+        case .previewImage(let urls, let index):
+            previewImages = PreviewRequest(urls: urls, index: index)
+
+        case .draftChanged(let sid, let text):
+            model.drafts[sid.isEmpty ? sessionID : sid] = text
+
+        case .copyText(let text):
+            UIPasteboard.general.string = text
+
+        case .showMarkdown(let text):
+            markdown = MarkdownSource(text: text)
+
+        case .retryLoad:
+            model.failed[sessionID] = nil
+            Task {
+                if !model.connected { model.restart() }
+                await model.load(sessionID, force: true)
+            }
+
+        case .openLink(let url):
+            nav.openWeb(url, in: nav.active ?? sessionID)
+
+        case .openArtifact(let sid, let relPath, _):
+            let targetSession = (sid?.isEmpty == false ? sid! : sessionID)
+            nav.openArtifact(relPath, in: targetSession)
+
+        case .openSwarmPane(let target, _, _, let focus):
+            if target == "overview" {
+                let section = focus.flatMap(Nav.OverviewFocus.Section.init(rawValue:))
+                nav.openOverview(for: sessionID, focus: section)
+            }
+
+        case .openFileLink(let path, let lineStart, let lineEnd, _):
+            if let range = path.range(of: "/brain/") {
+                let tail = String(path[range.upperBound...])
+                let parts = tail.split(separator: "/", maxSplits: 1).map(String.init)
+                if parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty {
+                    nav.openArtifact(parts[1], in: parts[0])
+                    return
+                }
+            }
+            nav.openFile(FileRef(path: path, lineStart: lineStart, lineEnd: lineEnd), in: nav.active ?? sessionID)
+
+        case .openAgentMenu(let sid, let rect):
+            let target = (sid?.isEmpty == false ? sid! : sessionID)
+            if useAgentCardSheet {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                pendingAgentCardAction = nil
+                agentCard = AgentCardTarget(id: target)
+            } else {
+                AgentCardPresenter.present(id: target, in: host.webView, rect: rect, model: model, nav: nav)
+            }
+
+        case .openModelPicker(let rect):
+            ModelPickerPresenter.present(from: host.webView, rect: rect, model: model, target: .chat(sessionID))
+
+        case .fileState, .loadFileChunk, .openArchiveMember:
+            break
+        }
+    }
+
+    // MARK: Native pickers -> staged draft attachments
+
+    private func stagePhotos(_ items: [PhotosPickerItem]) async {
+        let targetSession = sessionID
+        let attachments = await ImagePrep.photos(items)
+        guard sessionID == targetSession else { return }
+        host.stage(attachments)
+    }
+
+    private func stageFiles(_ urls: [URL]) async {
+        let targetSession = sessionID
+        let attachments = await ImagePrep.files(urls)
+        guard sessionID == targetSession else { return }
+        host.stage(attachments)
+    }
+
+    // MARK: Toolbar & navigation helpers
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+#if !targetEnvironment(macCatalyst)
+        ToolbarItem(placement: .principal) {
+            ChatHeader(title: title)
+                .frame(maxWidth: 360)
+                .transaction(value: sessionID) { $0.animation = nil }
+        }
+        .sharedBackgroundVisibility(.hidden)
+#endif
+        if nav.hasDrawer {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { nav.toggle() } label: { RoundIcon(glyph: .chats) }
+                    .buttonBorderShape(.circle)
+                    .accessibilityLabel("Chats")
+            }
+        }
+        if !nav.split {
+            ToolbarItem(placement: .primaryAction) {
+                Button { toggleMembers() } label: {
+                    RoundIcon(glyph: .pane)
+                        .overlay(alignment: .topTrailing) {
+                            let currentPeers = peers
+                            let anyAsking = currentPeers.contains(where: { model.agentState($0) == .asking })
+                            let anyBusy = currentPeers.contains(where: { model.agentState($0).isBusy })
+                            if anyAsking || anyBusy {
+                                Circle().fill(anyAsking ? Color.orange : .green)
+                                    .frame(width: 8, height: 8)
+                                    .offset(x: 4, y: -4)
+                            }
+                        }
+                }
+                .buttonBorderShape(.circle)
+                .accessibilityLabel("Show Right Pane")
+            }
+        }
+    }
+
+    /// A link that has been down for 3 s, shown as a small pill floating above the composer. The app
+    /// keeps retrying until it reconnects, so the pill always says Reconnecting.
+    private var connection: String? {
+        model.connectionTrouble && model.loadedOnce ? "Reconnecting" : nil
+    }
+
+    private func handle(_ command: ChatCommand) {
+        switch command {
+        case .members: toggleMembers()
+        case .focus: host.sendCommand("focus")
+        case .attach: showFiles = true
+        case .queue: host.sendCommand("submitQueue")
+        case .stop: host.sendCommand("stop")  // through the page, which shows it at once
+        case .voice: host.sendCommand("toggleVoice")
+        }
+    }
+}

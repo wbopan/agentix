@@ -1,0 +1,492 @@
+// @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
+import { DatabaseSync } from "node:sqlite";
+import { describe, expect, it } from "vitest";
+import { Board } from "../src/board";
+import { extractSentAtMessageId, splitMessageBubbles, stripHiddenBlocks, validateSuggestedReplies } from "../src/messages";
+import { isVisiblePageItem, Mirror } from "../src/mirror";
+import { instructions, tools } from "../src/prompts";
+
+function setup(messaging = 2, explicitMessaging = true) {
+  const db = new DatabaseSync(":memory:");
+  const sql = {
+    exec(query: string, ...bindings: any[]) {
+      if (bindings.length > 100) throw new Error(`too many SQL variables (${bindings.length} > 100)`);
+      if (!bindings.length && query.includes(";")) { db.exec(query); return { toArray: () => [] }; }
+      const statement = db.prepare(query);
+      const rows = /^\s*(SELECT|INSERT[^;]*RETURNING)/i.test(query) ? statement.all(...bindings) : (statement.run(...bindings), []);
+      return { toArray: () => rows as any[] };
+    },
+  };
+  const sent: any[] = [];
+  const namesMsgs: any[] = [];
+  const alarms: number[] = [];
+  let clock = 1_800_000_000_000;
+  const board = new Board(sql, {
+    connected: () => true,
+    send: (_m, message: any) => {
+      if (message.type === "names") namesMsgs.push(message);
+      else sent.push(message);
+      return true;
+    },
+    repos: () => ["infra"],
+    alarm: (at) => alarms.push(at),
+  }, () => (clock += 1000), { explicitMessaging });
+  const engines = {
+    antigravity: { models: ["gemini-4-neon-high"], default: "gemini-4-neon-high" },
+    "claude-code": { models: ["opus"], default: "opus" },
+  };
+  board.receive("mac", { type: "hello", home: "~", engines, busy: [], messaging });
+  const end = (agent: string, stop = "end_turn", error?: string, undelivered = false) =>
+    board.receive("mac", { type: "turn_end", agent, turn: board.agent(agent)!.turn, stop, error, undelivered });
+  const call = (agent: string, tool: string, args: any = {}) => board.call(board.agent(agent)!, tool, args);
+  const tick = (ms: number) => { clock += ms; };
+  return { board, db, sql, sent, namesMsgs, alarms, end, call, tick, now: () => clock };
+}
+
+describe("explicit messaging protocol (send_message / no_reply_needed / update_message)", () => {
+  it("exposes approved Duet/Projects tools only when explicitMessaging=true and excludes voice_offer, decision_ids, react, status_nudge", () => {
+    const legacyNames = tools(false).map((t) => t.name);
+    expect(legacyNames).not.toContain("send_message");
+    expect(legacyNames).not.toContain("no_reply_needed");
+    expect(legacyNames).not.toContain("update_message");
+
+    const byName = Object.fromEntries(tools(true).map((t) => [t.name, t]));
+    expect(byName).toHaveProperty("send_message");
+    expect(byName).toHaveProperty("no_reply_needed");
+    expect(byName).toHaveProperty("update_message");
+    expect(byName).not.toHaveProperty("react");
+    expect(byName).not.toHaveProperty("unreact");
+    const smProps = byName.send_message.inputSchema.properties;
+    for (const kept of ["text", "last_message", "referenced_agent_ids", "suggested_replies", "attached_outputs", "card", "card_design", "notify"]) {
+      expect(smProps).toHaveProperty(kept);
+    }
+    for (const excluded of ["voice_offer", "decision_ids", "react", "status_nudge"]) {
+      expect(smProps).not.toHaveProperty(excluded);
+    }
+    // instructions() respects explicitMessaging rollout toggle.
+    expect(instructions(null, false)).toContain("NO_REPLY");
+    expect(instructions(null, true)).toContain("send_message(last_message=true)");
+  });
+
+  it("P0-1: defaults explicit messaging OFF and scopes activation per session so pre-existing live sessions are never hijacked", () => {
+    const t = setup(2, false);
+    expect(t.board.explicitMessagingEnabled()).toBe(false);
+
+    // Pre-cutover session created while flag is OFF stays messaging_active=0 even on a messaging=2 runner.
+    t.board.start({ name: "legacy", text: "旧会话测试", model: "claude-code/opus" });
+    t.board.receive("mac", { type: "session", agent: "legacy", session_id: "s-legacy" });
+    expect(t.board.agent("legacy")!.messaging_active).toBe(0);
+
+    // Legacy session ends turn with plain text -> NOT bounced by Reply Gate and records reply normally.
+    t.board.receive("mac", { type: "step", agent: "legacy", role: "assistant", text: "旧会话纯文本回复" });
+    const beforeEnd = t.sent.length;
+    t.end("legacy");
+    expect(t.sent.length).toBe(beforeEnd);
+    expect(t.board.agent("legacy")!.working).toBe(0);
+    const posts = t.sql.exec("SELECT text FROM posts WHERE sender = 'legacy'").toArray();
+    expect(posts.map((p: any) => p.text)).toContain("旧会话纯文本回复");
+
+    // Now enable rollout globally -> pre-existing `legacy` STILL stays messaging_active=0, while brand-new `fresh` gets 1.
+    t.board.setExplicitMessaging(true);
+    expect(t.board.explicitMessagingEnabled()).toBe(true);
+    expect(t.board.agent("legacy")!.messaging_active).toBe(0);
+
+    t.board.start({ name: "fresh", text: "新会话测试", model: "claude-code/opus" });
+    t.board.receive("mac", { type: "session", agent: "fresh", session_id: "s-fresh" });
+    expect(t.board.agent("fresh")!.messaging_active).toBe(1);
+
+    // Legacy session continues working on NO_REPLY without Reply Gate interference.
+    t.board.say("legacy", "再问一句");
+    t.board.receive("mac", { type: "step", agent: "legacy", role: "assistant", text: "继续纯文本" });
+    const beforeLegacy2 = t.sent.length;
+    t.end("legacy");
+    expect(t.sent.length).toBe(beforeLegacy2);
+
+    // Fresh session gets Reply Gate protection.
+    t.board.receive("mac", { type: "step", agent: "fresh", role: "assistant", text: "忘了调工具" });
+    t.end("fresh");
+    expect(t.board.agent("fresh")!.working).toBe(1);
+    expect(t.sent.at(-1).text).toContain("[agentix] [System check]");
+
+    // Directory payload exposes per-session explicit_messaging flag and global default.
+    expect(t.namesMsgs.at(-1)).toMatchObject({ explicit_messaging_default: true });
+    expect(t.namesMsgs.at(-1).agents.fresh.explicit_messaging).toBe(true);
+    expect(t.namesMsgs.at(-1).agents.legacy.explicit_messaging).toBeUndefined();
+  });
+
+  it("P0-4: migrates pre-PR-#2077 SQLite schema cleanly without pragma_table_info and is idempotent on re-init", () => {
+    const db = new DatabaseSync(":memory:");
+    // Create old pre-PR-#2077 tables (missing new agent columns, machine caps, and user_messages).
+    db.exec(`
+      CREATE TABLE agents (
+        name TEXT PRIMARY KEY, token TEXT NOT NULL, channel TEXT NOT NULL DEFAULT '',
+        machine TEXT NOT NULL, cwd TEXT NOT NULL, engine TEXT NOT NULL, model TEXT NOT NULL,
+        repo TEXT NOT NULL DEFAULT '', session_id TEXT, display_name TEXT NOT NULL DEFAULT '',
+        brief_title TEXT NOT NULL DEFAULT '', look TEXT NOT NULL DEFAULT '{}',
+        compact_at INTEGER NOT NULL DEFAULT 500000, working INTEGER NOT NULL DEFAULT 0,
+        turn INTEGER NOT NULL DEFAULT 0, delivered INTEGER NOT NULL DEFAULT 0,
+        last_post INTEGER NOT NULL DEFAULT 0, chat_step INTEGER NOT NULL DEFAULT 0,
+        retries INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0,
+        taken TEXT, created INTEGER NOT NULL, stopped_at INTEGER NOT NULL DEFAULT 0,
+        pin TEXT NOT NULL DEFAULT 'none', pin_order REAL NOT NULL DEFAULT 0,
+        pin_folded INTEGER NOT NULL DEFAULT 0, turn_targets TEXT NOT NULL DEFAULT '[]'
+      );
+      CREATE TABLE machines (
+        name TEXT PRIMARY KEY, home TEXT NOT NULL, engines TEXT NOT NULL, seen INTEGER NOT NULL, is_default INTEGER NOT NULL DEFAULT 0
+      );
+    `);
+    const sql = {
+      exec(query: string, ...bindings: any[]) {
+        if (/pragma_table_info/i.test(query)) throw new Error("SQLITE_AUTH: pragma_table_info is forbidden on Cloudflare DO");
+        if (!bindings.length && query.includes(";")) { db.exec(query); return { toArray: () => [] }; }
+        const s = db.prepare(query);
+        const rows = /^\s*(SELECT|INSERT[^;]*RETURNING)/i.test(query) ? s.all(...bindings) : (s.run(...bindings), []);
+        return { toArray: () => rows as any[] };
+      },
+    };
+    const link = { connected: () => true, send: () => true };
+    const b1 = new Board(sql, link, () => 1_800_000_000_000, { explicitMessaging: true });
+    // Second cold start on already-migrated DB must succeed idempotently.
+    const b2 = new Board(sql, link, () => 1_800_000_000_000, { explicitMessaging: true });
+    b2.receive("cloud", { type: "hello", home: "~", engines: { "claude-code": { models: ["opus"], default: "opus" } }, busy: [], messaging: 2 });
+    b2.start({ name: "migrated", text: "hi", model: "claude-code/opus" });
+    const res = b2.call(b2.agent("migrated")!, "send_message", { text: "迁移成功", last_message: true });
+    expect(res.isError).toBe(false);
+    expect(b1.userMessages("migrated")).toHaveLength(1);
+    const idx = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'user_messages_seq'").all();
+    expect(idx).toHaveLength(1);
+  });
+
+  it("splits conversational paragraphs on blank lines while keeping lead-in + list, code fences, and headings together", () => {
+    const reply = [
+      "查清了，草稿也写好了。",
+      "- **第一点**：原因已定位。",
+      "- **第二点**：测试已补齐。",
+    ].join("\n") + "\n\n还剩一件事需要确认。";
+    const withLeadBlank = "查清了，草稿也写好了。\n\n- **第一点**：原因已定位。\n- **第二点**：测试已补齐。\n\n还剩一件事需要确认。";
+    expect(splitMessageBubbles(withLeadBlank)).toEqual([
+      "查清了，草稿也写好了。\n\n- **第一点**：原因已定位。\n- **第二点**：测试已补齐。",
+      "还剩一件事需要确认。",
+    ]);
+    expect(splitMessageBubbles(reply)).toEqual([
+      "查清了，草稿也写好了。\n- **第一点**：原因已定位。\n- **第二点**：测试已补齐。",
+      "还剩一件事需要确认。",
+    ]);
+    const withFence = "示例：\n\n```python\na = 1\n\nb = 2\n```\n\n收尾一句。";
+    expect(splitMessageBubbles(withFence)).toEqual([
+      "示例：",
+      "```python\na = 1\n\nb = 2\n```",
+      "收尾一句。",
+    ]);
+    expect(splitMessageBubbles("段一\n\n段二", true)).toEqual(["段一\n\n段二"]);
+    expect(splitMessageBubbles("1\n\n2\n\n3\n\n4\n\n5\n\n6")).toEqual(["1", "2", "3", "4\n\n5\n\n6"]);
+  });
+
+  it("P1-6: strips <agentix-reminder> and <sent-at> while preserving user-pasted <system-reminder>", () => {
+    expect(validateSuggestedReplies(["好，发吧", "这条建议回复超过了二十四个字的上限应该会被直接过滤掉", "bad\nline", "bad `code`", "再改改", "好，发吧", "第三条", "第四条"])).toEqual([
+      "好，发吧",
+      "再改改",
+      "第三条",
+    ]);
+    const wrapped = "请看这段日志：<system-reminder>user pasted literal</system-reminder>\n\n<sent-at>2026-12-18 13:47 (Asia/Shanghai), iPhone</sent-at>\n<agentix-reminder>Plain text is not delivered.</agentix-reminder>";
+    expect(stripHiddenBlocks(wrapped)).toBe("请看这段日志：<system-reminder>user pasted literal</system-reminder>");
+  });
+
+  it("send_message, update_message, and P2-1 card/attachment/byte limits work end to end", () => {
+    const t = setup(2, true);
+    t.board.start({ name: "lead", text: "总结进展", model: "claude-code/opus" });
+    t.board.receive("mac", { type: "session", agent: "lead", session_id: "s-lead" });
+    t.call("lead", "spawn", { id: "worker-a", name: "Worker A", channel: "work", brief_title: "Work", brief: "do work", repo: "none" });
+    t.board.receive("mac", { type: "session", agent: "worker-a", session_id: "s-wa" });
+
+    // Interim message: no endTurn meta, outcome = interim_sent.
+    const interim = t.call("lead", "send_message", {
+      text: "收到，我先核对一下。",
+      referenced_agent_ids: ["@worker-a", "worker-a"],
+    });
+    expect(interim.isError).toBe(false);
+    expect(interim._meta).toBeUndefined();
+    expect(interim.text).toContain("Sent interim msg_1");
+    expect(t.board.agent("lead")!.turn_outcome).toBe("interim_sent");
+
+    // Final multi-bubble message with attachments/chips: returns _meta["claude/endTurn"] = true.
+    const finalRes = t.call("lead", "send_message", {
+      text: "核对完了。\n\n还有一处需要确认。",
+      last_message: true,
+      referenced_agent_ids: ["Worker A"],
+      suggested_replies: ["直接合入", "先等等"],
+      attached_outputs: [
+        { kind: "link", ref: "https://example.com/pr/1", title: "PR #1" },
+        { kind: "file", ref: "/home/user/report.md", title: "Report" },
+      ],
+    });
+    expect(finalRes.isError).toBe(false);
+    expect(finalRes._meta).toEqual({ "claude/endTurn": true });
+    expect(finalRes.text).toContain("msg_2, msg_3 (2 bubbles)");
+    expect(t.board.agent("lead")!.turn_outcome).toBe("answered");
+
+    // P2-1 validation: reject >6 attachments, relative file path, unknown card_design key, >2048B update with card, >32KB card.
+    const sevenFiles = Array.from({ length: 7 }, (_, i) => ({ kind: "file", ref: `/tmp/f${i}.txt` }));
+    expect(t.call("lead", "send_message", { text: "too many", attached_outputs: sevenFiles }).isError).toBe(true);
+    expect(t.call("lead", "send_message", { text: "rel file", attached_outputs: [{ kind: "file", ref: "relative/path.txt" }] }).isError).toBe(true);
+    expect(t.call("lead", "send_message", { text: "bad design", card_design: { unknownKey: "x" } }).isError).toBe(true);
+
+    // update_message enforces ownership and 2048B card text cap.
+    expect(t.call("worker-a", "update_message", { message_id: "msg_3", text: "hijack" }).isError).toBe(true);
+    const card = {
+      blocks: [
+        { type: "header", text: "确认合入" },
+        { type: "time", iso: "2026-12-18T18:00:00+08:00", style: "countdown" },
+        { type: "actions", elements: [{ type: "button", id: "merge", label: "合入 PR", done_label: "已合入", style: "primary" }] },
+      ],
+    };
+    expect(t.call("lead", "update_message", { message_id: "msg_3", text: "x".repeat(2100), card }).isError).toBe(true);
+    const hugeBlocks = Array.from({ length: 8 }, () => ({ type: "section", text: "a".repeat(4800) }));
+    expect(t.call("lead", "update_message", { message_id: "msg_3", card: { blocks: hugeBlocks } }).isError).toBe(true);
+
+    const upd = t.call("lead", "update_message", { message_id: "msg_3", text: "已确认并更新。", card, card_design: { theme: "warm" } });
+    expect(upd.isError).toBe(false);
+    expect(upd._meta).toBeUndefined();
+    const after = t.board.userMessages("lead").find((m) => m.id === "msg_3")!;
+    expect(after.text).toBe("已确认并更新。");
+    expect(after.card.blocks).toHaveLength(3);
+  });
+
+  it("Reply Gate bounces with [agentix] [System check], respects P1-1 ask_question re-arming, P1-3 taken clear, and P1-5 concurrent user step", () => {
+    const t = setup(2, true);
+    t.board.start({ name: "lead", text: "帮我查一下", model: "claude-code/opus" });
+    t.board.receive("mac", { type: "session", agent: "lead", session_id: "s-lead" });
+
+    // 1. Ends turn with plain text only -> Reply Gate bounces with [agentix] [System check] and clears taken.
+    t.board.receive("mac", { type: "step", agent: "lead", role: "assistant", text: "我写在了纯文本里" });
+    t.end("lead");
+    expect(t.board.agent("lead")!.working).toBe(1);
+    expect(t.board.agent("lead")!.turn_nudge_count).toBe(1);
+    expect(t.board.agent("lead")!.taken).toBeNull();
+    expect(t.sent.at(-1).text.startsWith("[agentix] [System check]")).toBe(true);
+
+    // P1-3: if Reply Gate bounce fails with undelivered=true, it must NOT rewind old taken/inbox.
+    t.end("lead", "error", "connection refused", true);
+    expect(t.sql.exec("SELECT count(*) AS n FROM inbox WHERE agent = 'lead'").toArray()[0].n).toBe(0);
+
+    // P1-1: ask_question holds while unanswered, then re-arms Reply Gate as soon as agent resumes generating.
+    t.board.say("lead", "需要确认选项");
+    t.board.receive("mac", { type: "step", agent: "lead", role: "tool", tool: "ask_question", text: "A or B?" });
+    expect(t.board.agent("lead")!.turn_outcome).toBe("held");
+    // User answered ask_question in the same turn and agent wrote plain text without calling send_message:
+    t.board.receive("mac", { type: "step", agent: "lead", role: "assistant", text: "好的我按 A 处理完了" });
+    expect(t.board.agent("lead")!.turn_outcome).toBe("pending");
+    t.end("lead");
+    expect(t.board.agent("lead")!.working).toBe(1);
+    expect(t.sent.at(-1).text).toContain("[agentix] [System check]");
+
+    // P1-5: concurrent user step arriving after send_message(last_message=true) before turn_end does NOT trigger false Reply Gate.
+    const ok = t.call("lead", "send_message", { text: "已处理完毕", last_message: true });
+    expect(ok.isError).toBe(false);
+    t.board.receive("mac", { type: "step", session_id: "s-lead", role: "user", text: "顺便再看一个" });
+    const sendsBeforeEnd = t.sent.length;
+    t.end("lead");
+    expect(t.sent.length).toBe(sendsBeforeEnd);
+    expect(t.board.agent("lead")!.working).toBe(0);
+
+    // Regression: two consecutive own_turn rounds — round 1 closes with send_message(last_message=true),
+    // round 2 arrives via own_turn (which does not increment `turn`) and forgets send_message -> Reply Gate MUST still fire!
+    t.board.receive("mac", { type: "own_turn", session_id: "s-lead" });
+    expect(t.call("lead", "send_message", { text: "第一轮答复", last_message: true }).isError).toBe(false);
+    t.board.receive("mac", { type: "own_end", session_id: "s-lead", stop: "end_turn" });
+    expect(t.board.agent("lead")!.working).toBe(0);
+
+    t.board.receive("mac", { type: "own_turn", session_id: "s-lead" });
+    t.board.receive("mac", { type: "step", session_id: "s-lead", role: "user", text: "第二轮问题" });
+    t.board.receive("mac", { type: "step", session_id: "s-lead", role: "assistant", text: "忘了调 send_message" });
+    t.board.receive("mac", { type: "own_end", session_id: "s-lead", stop: "end_turn" });
+    expect(t.board.agent("lead")!.working).toBe(1);
+    expect(t.sent.at(-1).text).toContain("[agentix] [System check]");
+
+    // Regression (duet-messaging#65 / #75): an adopted own_turn on an already-closed idle agent
+    // must set turn_outcome='idle' (never firing a false [System check]), while a genuine new user
+    // step arriving during that adopted turn MUST still re-arm Reply Gate.
+    expect(t.call("lead", "no_reply_needed", { reason: "duplicate" }).isError).toBe(false);
+    t.end("lead");
+    expect(t.board.agent("lead")!.working).toBe(0);
+    const sentBeforeAdopt = t.sent.length;
+    t.board.receive("mac", { type: "own_turn", session_id: "s-lead", adopted: true });
+    expect(t.board.agent("lead")!.turn_outcome).toBe("idle");
+    t.board.receive("mac", { type: "own_end", session_id: "s-lead", stop: "end_turn" });
+    expect(t.board.agent("lead")!.working).toBe(0);
+    expect(t.sent.length).toBe(sentBeforeAdopt);
+
+    // Genuine user step arriving mid-adopted-turn re-arms Reply Gate (not blocked by stale 'no_reply').
+    t.board.receive("mac", { type: "own_turn", session_id: "s-lead", adopted: true });
+    t.board.receive("mac", { type: "step", session_id: "s-lead", role: "user", text: "中途追问" });
+    expect(t.board.agent("lead")!.turn_outcome).toBe("pending");
+    t.board.receive("mac", { type: "step", session_id: "s-lead", role: "assistant", text: "纯文本忘了发工具" });
+    t.board.receive("mac", { type: "own_end", session_id: "s-lead", stop: "end_turn" });
+    expect(t.board.agent("lead")!.working).toBe(1);
+    expect(t.sent.at(-1).text).toContain("[agentix] [System check]");
+
+    // Adopted own_turn preserves 'held' when the agent is waiting on ask_question.
+    expect(t.call("lead", "no_reply_needed", { reason: "duplicate" }).isError).toBe(false);
+    t.end("lead");
+    t.board.say("lead", "选一下");
+    t.board.receive("mac", { type: "step", agent: "lead", role: "tool", tool: "ask_question", text: "A or B?" });
+    t.end("lead");
+    expect(t.board.agent("lead")!.turn_outcome).toBe("held");
+    t.board.receive("mac", { type: "own_turn", session_id: "s-lead", adopted: true });
+    expect(t.board.agent("lead")!.turn_outcome).toBe("held");
+    t.board.receive("mac", { type: "own_end", session_id: "s-lead", stop: "end_turn" });
+    expect(t.board.agent("lead")!.working).toBe(0);
+  });
+
+  it("P1-2: holding_updates slides 1-min quiet window, delivers privately without waking subscribers, and clears on kill()", () => {
+    const t = setup(2, true);
+    t.board.start({ name: "lead", text: "盯一下", model: "claude-code/opus" });
+    t.board.receive("mac", { type: "session", agent: "lead", session_id: "s-lead" });
+    t.call("lead", "spawn", { id: "watcher", name: "Watcher", channel: "lead", brief_title: "Watch", brief: "watch", repo: "none" });
+    t.board.receive("mac", { type: "session", agent: "watcher", session_id: "s-w" });
+    t.end("watcher");
+    t.call("watcher", "subscribe", { channel: "lead" });
+
+    const nr = t.call("lead", "no_reply_needed", { reason: "holding_updates" });
+    expect(nr.isError).toBe(false);
+    expect(nr._meta).toEqual({ "claude/endTurn": true });
+    t.end("lead");
+
+    // User sends msg 1 at t0 -> holding_due = t0 + 60s.
+    t.board.receive("mac", { type: "step", session_id: "s-lead", role: "user", text: "第一句" });
+    const due1 = Number(t.board.agent("lead")!.holding_due);
+    t.call("lead", "no_reply_needed", { reason: "nothing_to_add" });
+    t.board.receive("mac", { type: "own_end", session_id: "s-lead", stop: "end_turn" });
+
+    // 45s later user sends msg 2 -> quiet window MUST slide forward past due1!
+    t.tick(45_000);
+    t.board.receive("mac", { type: "step", session_id: "s-lead", role: "user", text: "第二句" });
+    const due2 = Number(t.board.agent("lead")!.holding_due);
+    expect(due2).toBeGreaterThan(due1 + 30_000);
+    t.call("lead", "no_reply_needed", { reason: "nothing_to_add" });
+    t.board.receive("mac", { type: "own_end", session_id: "s-lead", stop: "end_turn" });
+
+    // Settle watcher from earlier user messages so watcher is idle right before due().
+    while (t.board.agent("watcher")!.working) {
+      t.call("watcher", "no_reply_needed", { reason: "nothing_to_add" });
+      t.end("watcher");
+    }
+    expect(t.board.agent("watcher")!.working).toBe(0);
+
+    // Advance past due2 -> due() wakes ONLY lead privately (no public post, watcher stays idle!).
+    const postsBefore = t.sql.exec("SELECT count(*) AS n FROM posts").toArray()[0].n;
+    const watcherSendsBefore = t.sent.filter((m) => m.agent === "watcher").length;
+    t.tick(65_000);
+    t.board.due();
+    expect(t.sql.exec("SELECT count(*) AS n FROM posts").toArray()[0].n).toBe(postsBefore);
+    expect(t.sent.at(-1).agent).toBe("lead");
+    expect(t.sent.at(-1).text).toContain("holding_updates timer fired");
+    expect(t.sent.filter((m) => m.agent === "watcher").length).toBe(watcherSendsBefore);
+    expect(t.board.agent("watcher")!.working).toBe(0);
+
+    // kill() clears holding_due and holding_max so due() never wakes a killed agent.
+    t.call("lead", "no_reply_needed", { reason: "holding_updates" });
+    t.end("lead");
+    expect(Number(t.board.agent("lead")!.holding_due)).toBeGreaterThan(0);
+    t.board.kill(t.board.agent("lead")!);
+    expect(Number(t.board.agent("lead")!.holding_due)).toBe(0);
+    expect(Number(t.board.agent("lead")!.holding_max)).toBe(0);
+    const sendsAfterKill = t.sent.length;
+    t.tick(15 * 60_000);
+    t.board.due();
+    expect(t.sent.length).toBe(sendsAfterKill);
+  });
+
+  it("mirror recognizes done user_message as visible and indexes its bubble text in search", () => {
+    const item = {
+      id: "t1",
+      kind: "tool",
+      ts: 1700000000,
+      tool: {
+        name: "user_message",
+        status: "done",
+        msg: { ids: ["msg_1"], head_id: "msg_1", bubbles: ["关键排查结论：token 过期"], last_message: true },
+      },
+    };
+    expect(isVisiblePageItem(item)).toBe(true);
+    expect(isVisiblePageItem({ id: "ev:1", kind: "event", event: "compacted", text: "上下文已压缩" })).toBe(true);
+    expect(isVisiblePageItem({ id: "t1r", kind: "tool", tool: { name: "user_message", status: "running" } })).toBe(false);
+    expect(isVisiblePageItem({ id: "t2", kind: "tool", tool: { name: "user_message", status: "failed" } })).toBe(false);
+    expect(isVisiblePageItem({ id: "t3", kind: "tool", tool: { name: "no_reply_needed", status: "done" } })).toBe(false);
+
+    const db = new DatabaseSync(":memory:");
+    const sql = {
+      exec(query: string, ...bindings: any[]) {
+        if (!bindings.length && query.includes(";")) { db.exec(query); return { toArray: () => [] }; }
+        const s = db.prepare(query);
+        const rows = /^\s*SELECT/i.test(query) ? s.all(...bindings) : (s.run(...bindings), []);
+        return { toArray: () => rows as any[] };
+      },
+    };
+    const mirror = new Mirror(sql);
+    mirror.push({
+      machine: "cloud",
+      id: "s1",
+      summary: { id: "s1", title: "排错", updated: 100 },
+      detail: { id: "s1", title: "排错" },
+      stamp: "1",
+      first: true,
+      items: [item],
+    });
+    const hits = mirror.search("token 过期");
+    expect(hits).toHaveLength(1);
+    expect(hits[0].snippet).toContain("token 过期");
+  });
+
+  it("treats context_message_ids posts as binary user messages (turn_source=person, 2 Reply Gate bounces, parallel first-batch prompt) and deduplicates <sent-at> message_id on step", () => {
+    const t = setup(2, true);
+    t.board.start({ name: "lead", text: "帮我查一下线上错误日志", model: "claude-code/opus" });
+    t.end("lead");
+    t.call("lead", "spawn", {
+      id: "worker", name: "Worker", channel: "ops", brief_title: "排查", brief: "待命", repo: "none",
+    });
+    t.board.receive("mac", { type: "session", agent: "worker", session_id: "s-worker" });
+    t.end("worker");
+    // Activate explicit messaging on worker
+    t.call("worker", "no_reply_needed", { reason: "nothing_to_add" });
+    t.end("worker");
+
+    // 1. Direct post citing Ada's message (lead#1) sets turn_source='person' and uses unified user-message wake header.
+    const postRes = t.call("lead", "post", {
+      channel: "ops", title: "查线上错误日志", text: "直接处理并回复", to: ["worker"], context_message_ids: ["lead#1"],
+    });
+    expect(postRes.isError).toBe(false);
+    expect(t.board.agent("worker")!.turn_source).toBe("person");
+    const wake = t.sent.filter((m) => m.type === "send" && m.agent === "worker").pop();
+    expect(wake.text).toContain("[Message from Ada]");
+    expect(wake.text).toContain("For a quick lookup, answer directly with send_message(last_message=true).");
+    expect(wake.text).toContain("in parallel with your first batch of tools");
+
+    // 2. Reply Gate gives cited user-message turns 2 bounces (identical to direct user messages).
+    const before1 = t.sent.length;
+    t.end("worker");
+    expect(t.sent.length).toBe(before1 + 1);
+    expect(t.sent.at(-1).text).toContain("[System check]");
+    const before2 = t.sent.length;
+    t.end("worker");
+    expect(t.sent.length).toBe(before2 + 1);
+    expect(t.sent.at(-1).text).toContain("[System check]");
+    const before3 = t.sent.length;
+    t.end("worker");
+    expect(t.sent.length).toBe(before3);
+    expect(t.board.agent("worker")!.turn_outcome).toBe("not_given");
+
+    // 3. extractSentAtMessageId extracts channel#n from <sent-at> and prevents duplicate posts on step replay.
+    const rawUserStep = "帮我查一下线上错误日志\n\n<sent-at>2026-12-18 23:05 (Asia/Shanghai), Mac, message_id: lead#1</sent-at>\n<agentix-reminder>Plain text</agentix-reminder>";
+    expect(extractSentAtMessageId(rawUserStep)).toBe("lead#1");
+    expect(stripHiddenBlocks(rawUserStep)).toBe("帮我查一下线上错误日志");
+    const beforeCount = t.board.head("lead");
+    t.board.receive("mac", { type: "step", agent: "lead", role: "user", text: rawUserStep, key: "u-dedup-1" });
+    expect(t.board.head("lead")).toBe(beforeCount);
+
+    // A step without a matching pre-recorded message_id still records normally.
+    const freshStep = "第二条消息\n\n<sent-at>2026-12-18 23:06 (Asia/Shanghai), Mac</sent-at>";
+    t.board.receive("mac", { type: "step", agent: "lead", role: "user", text: freshStep, key: "u-dedup-2" });
+    expect(t.board.head("lead")).toBe(beforeCount + 1);
+  });
+});

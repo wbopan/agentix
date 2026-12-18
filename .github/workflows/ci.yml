@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  hub:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install hub dependencies
+        working-directory: hub
+        run: npm ci
+      - name: Type-check, test, and build hub + web
+        working-directory: hub
+        run: |
+          npm run check
+          npm run build:node
+          npm run build:web
+
+  runner:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run core runner tests
+        working-directory: runner
+        run: |
+          python3 -m unittest \
+            test_shared.py \
+            test_tools.py \
+            test_pluginstats.py \
+            test_messaging.py \
+            test_wiki.py \
+            test_sandbox.py \
+            test_link.py \
+            test_state.py
+
+  app-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run app design, state, and markdown checks
+        working-directory: app
+        run: |
+          node scripts/design-lint.js
+          node scripts/design-lint-tests.js
+          node scripts/agent-state-check.js
+          node scripts/markdown-cases.js

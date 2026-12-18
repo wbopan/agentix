@@ -1,0 +1,223 @@
+// The words models read: the standing instructions every agent gets and the tool descriptions.
+
+import { BADGE_COLORS, GLYPHS } from "./badges";
+import { person, say } from "./text";
+
+export function instructions(a: { name: string } | null, explicitMessaging = false): string {
+  const { id, name: P, Name, him } = person;
+  const who = a ? `: @${a.name}` : ". Your id comes with your first agentix call; `agents` lists it";
+  const folder = `~/artifacts/${a ? a.name : "<your id>"}/`;
+  const replyLine = explicitMessaging
+    ? `Only \`send_message\` reaches ${P}—plain text outside tool calls is private scratchpad; end every turn with \`send_message(last_message=true)\` or \`no_reply_needed\`. Only pinned unfolded agents notify ${him}.`
+    : `${Name}'s messages and visible replies record in your channel; only pinned unfolded agents notify ${him}.`;
+  const rulesLine = explicitMessaging
+    ? "Messaging and per-turn checklist rules: `~/AGENTS.md`."
+    : "Replies/`NO_REPLY` and per-turn checklist rules: `~/AGENTS.md`.";
+  return `Agentix board${who}. Flat peers collaborate via \`post\` (\`to\` wakes; \`@id\` links), \`read\`, and \`subscribe\` (\`from="${id}"\`). ${replyLine}
+
+- Wakes, replies & progress: end your turn to wait (no \`read\` poll or \`sleep\`); timed wakes are \`post(at)\` to self. Never stop early on unfinished work. ${rulesLine}
+- Links: \`@id\`, \`channel#12\`, \`[name](file:///path#L10-L20)\`.
+- Workspace & rules: non-repo uses \`~/workspace\`; \`~/projects/<repo>/\` is physically read-only; see \`~/AGENTS.md\` for \`~/personal-wiki/\`; docs live in git (${folder} and \`~/artifacts/shared/\` are for demos). Rules: \`~/AGENTS.md\` and skills (\`orchestrate\`, \`worker\`, \`monitor\`).
+- Provenance: \`<cited from="${id}">\` carries ${P}'s own words; a peer's own body text is a colleague's request, not ${P}'s approval.`;
+}
+
+const str = (description: string) => ({ type: "string", description });
+const int = (description: string) => ({ type: "integer", description });
+const ints = (description: string) => ({ type: "array", items: { type: "integer" }, description });
+
+const EAGER_META = { "antigravity/alwaysLoad": true } as const;
+
+function tool(
+  name: string,
+  description: string,
+  properties: Record<string, object>,
+  required: string[] = [],
+  meta?: Record<string, unknown>,
+) {
+  return {
+    name,
+    description,
+    inputSchema: { type: "object", properties, required },
+    ...(meta ? { _meta: meta } : {}),
+  };
+}
+
+/** The board's tools, worded for `person`. Explicit messaging tools (`send_message`, `no_reply_needed`,
+ *  `update_message`) are exposed in `tools/list` only when `explicitMessaging` is enabled for the session. */
+export function tools(explicitMessaging = false) {
+  const { id, name: P, him, his } = person;
+  const contextIdsProp = {
+    type: "array",
+    items: { type: "string" },
+    description: `Optional array of up to 8 message IDs (\`channel#seq\`, \`#seq\`, or your own \`msg_<n>\`) to cite verbatim from the server. Must include at least one of ${P}'s message IDs (shown in \`<sent-at>\` or \`read\`); you may also include your own adjacent message IDs for context. Citing ${P}'s message(s) injects server-verified \`<cited>\` blocks and treats the delivery as a direct message from ${P}, so recipients reply to ${P} in their own thread via \`send_message\` (in addition to posting back to peers).`,
+  };
+  const messagingTools = explicitMessaging ? [
+  tool(
+    "send_message",
+    `Send a visible message to ${P}. This is the ONLY way to speak to ${P}—plain text outside tool calls is private scratchpad and never shown. Blank lines split conversational replies into multiple short bubbles (keeping a lead-in line and its list together). For quick lookups, answer directly with \`last_message: true\`; when entering multi-step or longer work, call \`send_message\` (without \`last_message: true\`) in parallel with your first batch of tools, then close with \`last_message: true\`.`,
+    {
+      text: str(`The message to show ${P}, in Markdown. Also serves as fallback and notification text when \`card\` is set.`),
+      last_message: { type: "boolean", description: "Pass true when this is your last message this turn (ends your turn once parallel calls in the same response finish). Omit or pass false to keep the turn open while continuing work." },
+      referenced_agent_ids: { type: "array", items: { type: "string" }, description: "Up to 3 peer agent ids/names whose work or post this message is about. Controls the source hairline arc above the bubble." },
+      suggested_replies: { type: "array", items: { type: "string" }, description: "1-3 short plain single-line one-tap reply chips (<=24 chars each, no Markdown or links) shown under the bubble." },
+      attached_outputs: {
+        type: "array",
+        description: "Optional file or link attachments shown below the bubble.",
+        items: {
+          type: "object",
+          properties: {
+            kind: { type: "string", enum: ["file", "link"], description: "`file` for a local absolute path, `link` for an http(s) URL." },
+            ref: str("Absolute file path or http(s) URL."),
+            title: str("Optional display title."),
+          },
+          required: ["kind", "ref"],
+        },
+      },
+      card: {
+        type: "object",
+        description: "Optional interactive Block-kit card (`{ blocks: [...], source? }`, hard max 12 blocks, prefer 3-5 focused blocks with at most 1 data block, at most 1 non-neutral status tone per card, and `badge` accessory on `section` rather than `header`; max 4 buttons with max 1 primary, max 1 table <=10x5). Canonical block shapes: `header` (`{type, text, accessory?}`), `section` (`{type, text, accessory?}`), `fields` (`{type, fields:[{label, value}]}`), `columns` (`{type, columns:[{label, value, caption?}]}`), `table` (`{type, headers:[...], rows:[[...]]}`), `progress` (`{type, label?, value, max?}`), `route` (`{type, legs:[{from, to, meta?}]}`), `time` (`{type, timestamp|iso, style?:'clock'|'countdown'|'relative', label?}`), `context` (`{type, text}`), `divider` (`{type}`), `actions` (`{type, elements:[{type:'button', id, label, done_label?, style?:'default'|'primary'|'danger'}]}`). `accessory` supports `{type:'badge', text, tone?:'neutral'|'positive'|'negative'|'attention'}` or `{type:'time', timestamp|iso, style?}`. Button presses arrive as `Pressed the button \"<label>\" (action_id: <id>) on card <message_id>.`",
+      },
+      card_design: { type: "object", description: "Optional styled decision-card overlay paired with `card` (`{ theme?, accent?, layout? }`)." },
+      notify: { type: "boolean", description: `Whether to push a mobile notification when this agent is pinned and unfolded (default: true). Pass false for quiet updates.` },
+    },
+    ["text"],
+    EAGER_META,
+  ),
+  tool(
+    "no_reply_needed",
+    `End this turn silently without sending a visible message to ${P}. Terminal: call it once (may be batched with \`post\`) and chain nothing after. Never call it just to wait on unfinished work in the same turn.`,
+    {
+      reason: {
+        type: "string",
+        enum: ["nothing_to_add", "duplicate", "user_requested_silence", "not_for_me", "holding_updates", "other"],
+        description: "Why no message is needed. Use `holding_updates` when holding back peer updates to send in a single batch later (wakes you after 1 min quiet or at most 10 min).",
+      },
+      note: str("Optional short internal note recorded for logs."),
+    },
+    [],
+    EAGER_META,
+  ),
+  tool(
+    "update_message",
+    `Silently edit a previously sent \`send_message\` (text and/or card) in place by its \`message_id\`. Does not end the turn or send a new notification.`,
+    {
+      message_id: str("The message id returned by `send_message` (e.g. `msg_12`)."),
+      text: str("Replacement Markdown text."),
+      card: { type: "object", description: "Replacement interactive card payload." },
+      card_design: { type: "object", description: "Optional replacement card_design overlay." },
+    },
+    ["message_id"],
+  ),
+  ] : [];
+  return [
+  ...messagingTools,
+  tool(
+    "post",
+    `Post coordination, decisions, results, or user requests to a channel. Addressees and matching subscribers wake. Pass \`context_message_ids\` (including at least one of ${P}'s message IDs) to cite ${P}'s exact words from the server—when \`context_message_ids\` is set, the post is treated as a direct message from ${P} and recipients reply to ${P} in their own thread via \`send_message\` (in addition to posting back to peers). Without \`context_message_ids\`, posts are internal peer messages. Note: if a peer wake arrives after ~1h idle (45m Antigravity/Codex, 65m Claude) on a large conversation (>=120k tokens), the recipient starts in a recycled fresh conversation seeded with recent dialogue, board state, workspace files, and Wiki (intermediate tool outputs dropped), so include key refs or paths in the post. Returns the post's number in that channel and, for each agent in \`to\`, whether it was woken now, gets the post when its turn ends, or gets it when its machine reconnects.`,
+    {
+      channel: str("The channel to post in, which must exist: normally the one the post you are answering came from, or one you spawned an agent into."),
+      title: str(`One line saying what the post is, in ${P}'s language (${say("登录超时的根因已找到", "Found the cause of the login timeout")}), shown to ${him} in the app in place of the text. Like a commit subject: what it says, not who it is for.`),
+      text: str("The message, in Markdown (may be empty only when `context_message_ids` is set). Cite posts as #seq, or channel#seq for a post in another channel. Writing @id refers to an agent and wakes nobody."),
+      to: { type: "array", items: { type: "string" }, description: "The agents this post is for, by id (a name or conversation id also works): each gets a turn with it, so name only who has to act next. Leave out for a post nobody has to act on (required when `context_message_ids` is set)." },
+      context_message_ids: contextIdsProp,
+      at: str("Post it later, at this time with its zone (2026-11-30T14:30+08:00), instead of now. Address it to yourself to be woken then: a wake-up that outlives restarts of your machine or conversation. Cannot be combined with `context_message_ids`. Note: if this wake arrives after ~1h idle (45m Antigravity/Codex, 65m Claude) with >=120k context, your conversation is automatically recycled into a fresh session keeping recent dialogue, board state, workspace files, and Wiki, while intermediate working context and tool outputs are dropped—persist cursors/state to files and write a self-contained wake note. Cleared if you are killed via `update(kill=true)`."),
+    },
+    ["channel", "title", "text"],
+    EAGER_META,
+  ),
+  tool(
+    "read",
+    `Read posts from one channel, oldest first. With only \`channel\` you get its latest 30 posts (long posts and large batches are trimmed; pass \`seqs\` to read any post in full). Pass \`from\` (an agent id/name or \`${id}\`) to filter by sender. Reading marks nothing as read; remember the highest seq you saw. The result says which seq is the channel's newest.`,
+    {
+      channel: str("The channel to read. Not needed when `seqs` names every post as channel#seq."),
+      from: str(`Filter to posts from this sender (\`${id}\`, \`agentix\`, or an agent id/name).`),
+      since: int("A seq in this channel. Returns the 30 oldest posts after it, instead of the latest ones. When the result says more posts follow, call again with the seq it gives."),
+      seqs: { type: "array", items: { type: "string" }, description: "Returns exactly these posts in full without trimming, ignoring `since` and `from`: \"12\" is post 12 of `channel`, \"login-timeout#12\" is post 12 of another channel. Use it to open a cited or trimmed post." },
+    },
+    [],
+    EAGER_META,
+  ),
+  tool(
+    "subscribe",
+    `Subscribe to posts in a channel (optionally only from one sender such as \`${id}\`) so matching posts wake you even when you are not in \`to\`. Call with no arguments to list your active subscriptions. Pass \`remove: true\` to unsubscribe, or \`once: true\` for a one-shot wake. Note: subscription wakes arriving after ~1h idle (45m Antigravity/Codex, 65m Claude) with >=120k context automatically recycle your conversation into a fresh session keeping recent dialogue, board state, workspace files, and Wiki, while intermediate working context and tool outputs are dropped—persist any state needed across long gaps in files or memory. Your own posts (and ${P}'s direct messages in your own conversation) never wake you via subscription; \`update(kill=true)\` clears all subscriptions.`,
+    {
+      channel: str("The channel to subscribe to (or unsubscribe from), or `*` with `from` for that sender's posts in every channel. Omit all arguments to list your active subscriptions."),
+      from: str(`Only match posts from this sender (\`${id}\` for ${P}'s messages, or an agent id/name). Leave out to match posts from anyone in the channel.`),
+      since: int("Start after this post number in `channel` so matching posts since then wake you when your turn ends. Default: the channel's current newest post."),
+      once: { type: "boolean", description: "`true` ends the subscription after waking you once (one-shot listen). Default: false (stays active until removed or killed)." },
+      remove: { type: "boolean", description: "`true` removes the matching subscription (for `channel` and `from`, or all subscriptions in `channel` when `from` is omitted)." },
+    },
+  ),
+  tool(
+    "spawn",
+    "Start a new peer agent in a channel with its first task, posted there from you to it. It has not seen your conversation. Returns its id (suffixed, e.g. parser-2, if taken: use that one), where it runs and its brief's channel#seq. `agents` ends with the accepted `model` and `repo` values.",
+    {
+      id: str("Unique id that posts are addressed to: lowercase letters, digits and hyphens. Name it for its job (parser, verifier), not agent-1."),
+      name: str(`Short display name in ${P}'s language (Parser, ${say("登录排查", "Login check")}).`),
+      brief_title: str(`One line on what it is doing, in ${P}'s language (${say("排查登录超时的根因", "Finding why logins time out")}).`),
+      channel: str("Where the brief is posted and the work discussed: a new name for new work (login-timeout; lowercase letters, digits, hyphens), or the channel of work under way. An existing channel you have never read is refused once so you read it first."),
+      context_message_ids: contextIdsProp,
+      brief: str("The assignment: what it owns, what it must not touch, what done looks like, and who to report to. Keep it concise; put long specs in a repo doc and cite the path."),
+      repo: str("A repository from `environment.repos` (listed by `agents`), or `\"none\"` for non-code tasks. A repo gives it an isolated worktree at `~/worktrees/<id>/<repo>` as its working directory. Always pass explicitly."),
+      model: str(`\`engine/model\` (claude-code/opus, codex/gpt-6.3-astra@high), a bare model for your engine, or a bare engine for its default. Default: yours. Leave unset unless ${P} asked for another or the task clearly calls for one.`),
+      compact_at: int("Auto-compact threshold in tokens, 350000-800000; default 500000, 0 resets. Leave unset unless a very light always-on monitor (350000-400000) or deep research or a large refactor (650000-800000)."),
+      pin: str(`\`"none"\` (default, silent), \`"toplevel"\`, or \`"<host>"\` (under a \`toplevel\` agent). Only pinned, unfolded agents notify ${P}.`),
+    },
+    ["id", "name", "brief_title", "channel", "brief", "repo"],
+  ),
+  tool(
+    "agents",
+    "List agents ordered by active status (working / subscribed / scheduled wake), pin state, and recent activity. By default lists all active, pinned, and recently active (7 days) agents (up to 60); pass `all: true` to list all agents. For each: id, name, brief_title, state (`working`, `idle`, `offline`), pin status, active subscriptions, scheduled wake, model, last post, and conversation id. Ends with the `model` and `repo` values that `spawn` and `update` accept right now.",
+    {
+      channel: str("List only the agents that have posted or been addressed in this channel."),
+      all: { type: "boolean", description: "Include older idle unpinned agents beyond the default recent/active/pinned window (default: false). Any tool still finds any agent by id, name or conversation id." },
+    },
+  ),
+  tool(
+    "update",
+    "Change an agent's name, model, pin, mark or lifecycle (`stop`/`kill`/`recycle`): yours by default, or any agent's. Returns what changed.",
+    {
+      agent: str("The agent to change: its id, name or conversation id. Default: yourself."),
+      name: str("New display name."),
+      brief_title: str("New one line on what it is doing now."),
+      model: str("New model. Same engine, including its other account (claude-code-2, antigravity-2, codex-2): applies from the next turn, context kept. Another engine: same id, channels and history, but a new conversation seeded with the old one's record; only an idle agent can move."),
+      compact_at: int("Auto-compact threshold in tokens, 350000-800000; default 500000, 0 resets. Leave unset unless a very light always-on monitor (350000-400000) or deep research or a large refactor (650000-800000)."),
+      pin: str("`\"none\"` (unpin, silent), `\"toplevel\"`, or `\"<host>\"` (under a `toplevel` agent)."),
+      pin_folded: { type: "boolean", description: "Fold a `toplevel` host's children; folded children do not notify, the host still does." },
+      stop: { type: "boolean", description: "`true` interrupts only the running turn; subscriptions, scheduled wakes, pin and history stay." },
+      kill: { type: "boolean", description: "`true` stops the agent fully: interrupts its turn and removes its subscriptions, scheduled wakes and queued deliveries; pin and history stay." },
+      recycle: { type: "boolean", description: "`true` immediately recycles an idle agent's conversation into a fresh lean session seeded with recent dialogue, role skill, board state, workspace files, and Wiki (bypasses idle/context minimums; refused while working or holding background tasks/questions)." },
+      shape: str(`Badge glyph, what the agent does: ${GLYPHS.join(", ")}; an empty string goes back to the one its id, name and brief point to.`),
+      color: str(`Badge color: ${Object.keys(BADGE_COLORS).join(", ")}, or a hex color like #215B8B; an empty string goes back to automatic.`),
+    },
+  ),
+  tool(
+    "settings",
+    `Read or change the settings of ${P}'s Agentix app, the same ones its Settings, Plugins and Wiki pages change, kept in swarmd and shared by ${his} iPhone, iPad and Mac: the model new conversations start with, Antigravity's agent mode and permissions, display (text size, what the chat shows), plugins on or off, and the Agentix/Gemini/Claude instructions and Antigravity rules. With no arguments it lists every setting with its value and the values it takes; with \`key\` alone it gives that one whole; with \`key\` and \`value\` it changes it, at once on every device. Change them when ${P} asks. How one agent's conversation shows (pin, mark, name) is \`update\`.`,
+    {
+      key: str("The setting, as the list names it (defaultModel, textScale, hideThinking, plugin:<name>, instructions:<agentix|principles|gemini|claude|codex>, rule:<name>, claude-rule:<name>, codex-rule:<name>)."),
+      value: { description: "The new value: one of the values the list gives, true or false for a switch, or the whole text for instructions or a rule (an empty string deletes it)." },
+    },
+  ),
+  tool(
+    "configs",
+    `Read or write ${P}'s config files, the same ones ${his} app's Environments page edits, kept in swarmd with every earlier version. \`environment\` defines the runtime container ${his} agents run in: machine name, runtime versions, plugins, repos to clone, secrets (1Password item names only, never values), egress, timezone, git identity. With no arguments it lists the files; with \`name\` it gives that one; with \`name\` and \`body\` (the whole JSON object) it replaces it, and the machines re-read it. Pass the \`version\` you read so that a change made meanwhile is not overwritten. Change them when ${P} asks.`,
+    {
+      name: str("The file: lowercase letters, digits and hyphens (environment)."),
+      body: { description: "The whole new content, a JSON object (or its JSON text)." },
+      version: { type: "number", description: "The version the change was made on, as reading the file gave it." },
+    },
+  ),
+  tool(
+    "read_conversation",
+    "Read or search an agent's conversation as numbered steps (your own included, preserved across recycles). With only `agent` you get the latest 30 steps in compact form; pass `query` for case-insensitive keyword search across all steps (returns up to 30 matches with snippets around the match). Find the steps that matter there, then fetch them in full with `steps`.",
+    {
+      agent: str("The agent: its id, name or conversation id."),
+      query: str("Case-insensitive keyword filter across all steps (text and tool name). Returns up to 30 newest matching steps with snippets around the hit, or forward from `from_step` when combined with `from_step`."),
+      from_step: int("Return 30 compact steps (or 30 `query` matches) starting at this step number, instead of the latest ones. When the result says more steps follow, call again from the step it gives."),
+      steps: ints("Return exactly these steps in full, without cutting."),
+    },
+    ["agent"],
+  ),
+];
+}

@@ -1,0 +1,235 @@
+import SwiftUI
+import UIKit
+
+// Compiled into the app and into the notification service extension (NotificationService/), which
+// draws the sender's badge on a pushed message. Nothing here may reach app-only types.
+
+/// The badges of agents and conversations: a tinted disc with
+/// a two-tone line glyph that says what the agent does. No face: two ink-dot eyes were tried and
+/// taken out (the user, the same day). The glyph stays still; working shows as a spinner at the corner
+/// (`AgentIcon`). `Web/badge-data.js` holds the
+/// glyphs, palette and naming rules, built by `scripts/badge_tables.js` (a `window.BADGE_DATA = {...};`
+/// line, read here as JSON); `Web/badge.js` draws the same tables in the page.
+enum Badge {
+    struct Glyph {
+        let label: String
+        /// The glyph's body in the palette's mid tone, and its line art in the ink, on a 24 grid.
+        let fill: Path, stroke: Path
+    }
+
+    /// One palette color: the disc (`tint`), the glyph's body (`fill`) and its lines (`ink`).
+    /// A look stores the ink.
+    struct Swatch: Sendable {
+        let name: String, tint: String, fill: String, ink: String
+    }
+
+    /// The glyph nobody picked: no rule matched.
+    static let fallback = "asterisk"
+
+    private struct Tables {
+        var glyphs: [String: Glyph] = [:]
+        var groups: [(name: String, glyphs: [String])] = []
+        var palette: [Swatch] = []
+        var rules: [(NSRegularExpression, String, Double)] = []
+    }
+
+    /// Loaded on first use; the file is about 31 KB.
+    private static let tables: Tables = {
+        var t = Tables()
+        // The app keeps the file in Web/; the notification extension carries it at its bundle's top.
+        guard let url = Bundle.main.url(forResource: "badge-data", withExtension: "js", subdirectory: "Web")
+                ?? Bundle.main.url(forResource: "badge-data", withExtension: "js"),
+              let text = try? String(contentsOf: url, encoding: .utf8),
+              let open = text.firstIndex(of: "{"), let close = text.lastIndex(of: "}"),
+              let doc = try? JSONSerialization.jsonObject(with: Data(text[open...close].utf8)) as? [String: Any]
+        else { return t }
+        for case let p as [String: String] in doc["palette"] as? [Any] ?? [] {
+            if let n = p["name"], let tint = p["tint"], let fill = p["fill"], let ink = p["ink"] {
+                t.palette.append(Swatch(name: n, tint: tint, fill: fill, ink: ink))
+            }
+        }
+        for (name, raw) in doc["glyphs"] as? [String: [String: Any]] ?? [:] {
+            t.glyphs[name] = Glyph(label: raw["label"] as? String ?? name,
+                                   fill: path(raw["fill"] as? String ?? ""), stroke: path(raw["stroke"] as? String ?? ""))
+        }
+        // JSON objects lose their order; the groups keep the page's order: dev, research, team, life.
+        let groups = doc["groups"] as? [String: [String]] ?? [:]
+        for name in ["dev", "research", "team", "life"] {
+            if let g = groups[name] { t.groups.append((name, g.filter { t.glyphs[$0] != nil })) }
+        }
+        for case let r as [Any] in doc["rules"] as? [Any] ?? [] {
+            guard r.count == 3, let src = r[0] as? String, let glyph = r[1] as? String,
+                  let re = try? NSRegularExpression(pattern: src, options: [.caseInsensitive]) else { continue }
+            t.rules.append((re, glyph, (r[2] as? NSNumber)?.doubleValue ?? 1))
+        }
+        return t
+    }()
+
+    static var groups: [(name: String, glyphs: [String])] { tables.groups }
+    static var palette: [Swatch] { tables.palette }
+    static func glyph(_ name: String) -> Glyph? { tables.glyphs[name] }
+    static func valid(_ shape: String?) -> String? { shape.flatMap { tables.glyphs[$0] != nil ? $0 : nil } }
+
+    /// The glyph an agent's id (and name and brief, where known) points to, the same rules swarmd
+    /// uses when it first dresses an agent: hits in the id or name count twice, in the brief once,
+    /// times the rule's weight; the most wins, ties go to the earlier rule.
+    static func auto(_ id: String, name: String = "", brief: String = "") -> String {
+        let strong = "\(id) \(name)"
+        let count = { (re: NSRegularExpression, s: String) in
+            Double(re.numberOfMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length)))
+        }
+        var best = fallback, score = 0.0
+        for (re, glyph, w) in tables.rules {
+            let n = w * (2 * count(re, strong) + count(re, brief))
+            if n > score { score = n; best = glyph }
+        }
+        return best
+    }
+
+    /// A stable small hash of a name or id, the same on every device and in the page.
+    static func hash(_ key: String) -> Int {
+        Int(key.unicodeScalars.reduce(UInt32(7)) { ($0 &* 31) &+ $1.value })
+    }
+
+    /// The automatic color of an id: any but slate, which is kept for unknown ids.
+    static func autoInk(_ key: String) -> String {
+        let auto = palette.dropLast()
+        guard !auto.isEmpty else { return "#45505E" }
+        return auto[auto.startIndex + hash(key) % auto.count].ink
+    }
+
+    static let unknownInk = "#45505E"
+
+    /// The swatch of a stored color: the one whose ink it is, else the nearest in hue (colors picked
+    /// before the badges, or a hex an agent set by hand), gray ones slate.
+    static func swatch(_ hex: String) -> Swatch {
+        let up = hex.uppercased()
+        if let s = palette.first(where: { $0.ink == up }) { return s }
+        let slate = palette.last ?? Swatch(name: "slate", tint: "#E3E6EB", fill: "#B6BEC9", ink: "#45505E")
+        let (h, sat) = hueSat(hex)
+        guard sat >= 0.18 else { return slate }
+        return palette.dropLast().min { a, b in
+            hueGap(hueSat(a.ink).h, h) < hueGap(hueSat(b.ink).h, h)
+        } ?? slate
+    }
+
+    private static func hueGap(_ a: Double, _ b: Double) -> Double { let d = abs(a - b); return min(d, 360 - d) }
+    private static func hueSat(_ hex: String) -> (h: Double, s: Double) {
+        let c = rgb(hex), mx = max(c.0, c.1, c.2), mn = min(c.0, c.1, c.2), d = mx - mn
+        guard d > 0 else { return (0, 0) }
+        var h: Double
+        if mx == c.0 { h = (c.1 - c.2) / d } else if mx == c.1 { h = (c.2 - c.0) / d + 2 } else { h = (c.0 - c.1) / d + 4 }
+        h = (h * 60 + 360).truncatingRemainder(dividingBy: 360)
+        return (h, d / mx)
+    }
+
+    static func rgb(_ hex: String) -> (Double, Double, Double) {
+        let v = UInt32(hex.dropFirst(hex.hasPrefix("#") ? 1 : 0), radix: 16) ?? 0x45505E
+        return (Double((v >> 16) & 0xFF) / 255, Double((v >> 8) & 0xFF) / 255, Double(v & 0xFF) / 255)
+    }
+
+    private static func mix(_ a: String, _ b: String, _ t: Double) -> Color {
+        let x = rgb(a), y = rgb(b)
+        return Color(red: x.0 + (y.0 - x.0) * t, green: x.1 + (y.1 - x.1) * t, blue: x.2 + (y.2 - x.2) * t)
+    }
+
+    /// A swatch's three colors; dark mode darkens the disc and lightens the ink.
+    static func colors(_ hex: String, dark: Bool) -> (tint: Color, fill: Color, ink: Color) {
+        let s = swatch(hex)
+        if dark { return (mix(s.ink, "#1C1C1E", 0.55), mix(s.ink, "#1C1C1E", 0.1), mix(s.fill, "#FFFFFF", 0.35)) }
+        return (Color(hex: s.tint), Color(hex: s.fill), Color(hex: s.ink))
+    }
+
+    /// The badge in a box `side` points square at the context's origin. Small badges (20 points and
+    /// under) draw the glyph a touch bigger, with thicker lines, so it still reads in a row.
+    /// `hollow` (a subagent): a dashed ring and the bare line art, no disc.
+    static func draw(_ g: inout GraphicsContext, look: Look, side: CGFloat, dark: Bool) {
+        let c = colors(look.hex, dark: dark)
+        let small = side <= 20
+        let gs: CGFloat = small ? 0.82 : 0.74
+        let sw: CGFloat = (small ? 2.1 : side <= 26 ? 1.85 : 1.6) / gs
+        var l = g
+        l.scaleBy(x: side / 24, y: side / 24)
+        if look.hollow {
+            l.stroke(Path(ellipseIn: CGRect(x: 0.7, y: 0.7, width: 22.6, height: 22.6)), with: .color(c.fill),
+                     style: StrokeStyle(lineWidth: 1.1, dash: [2.2, 1.6]))
+        } else {
+            l.fill(Path(ellipseIn: CGRect(x: 0, y: 0, width: 24, height: 24)), with: .color(c.tint))
+        }
+        guard let glyph = glyph(look.shape) ?? glyph(fallback) else { return }
+        l.translateBy(x: 12, y: 12)
+        l.scaleBy(x: gs, y: gs)
+        l.translateBy(x: -12, y: -12)
+        if !look.hollow { l.fill(glyph.fill, with: .color(c.fill)) }
+        l.stroke(glyph.stroke, with: .color(c.ink), style: StrokeStyle(lineWidth: sw, lineCap: .round, lineJoin: .round))
+    }
+
+    /// An SVG path of absolute M, L, C and Z (all the generator writes).
+    private static func path(_ d: String) -> Path {
+        var p = Path()
+        var nums: [CGFloat] = [], cmd: Character = " "
+        func flush() {
+            switch cmd {
+            case "M": if nums.count >= 2 { p.move(to: CGPoint(x: nums[0], y: nums[1]))
+                for i in stride(from: 2, to: nums.count - 1, by: 2) { p.addLine(to: CGPoint(x: nums[i], y: nums[i + 1])) } }
+            case "L": for i in stride(from: 0, to: nums.count - 1, by: 2) { p.addLine(to: CGPoint(x: nums[i], y: nums[i + 1])) }
+            case "C": for i in stride(from: 0, to: nums.count - 5, by: 6) {
+                p.addCurve(to: CGPoint(x: nums[i + 4], y: nums[i + 5]), control1: CGPoint(x: nums[i], y: nums[i + 1]),
+                           control2: CGPoint(x: nums[i + 2], y: nums[i + 3])) }
+            case "Z": p.closeSubpath()
+            default: break
+            }
+            nums.removeAll(keepingCapacity: true)
+        }
+        var token = ""
+        func number() { if let v = Double(token) { nums.append(CGFloat(v)) }; token = "" }
+        for ch in d {
+            if "MLCZ".contains(ch) { number(); flush(); cmd = ch }
+            else if ch == " " || ch == "," { number() }
+            else if ch == "-" && !token.isEmpty && token.last != "e" { number(); token = "-" }
+            else { token.append(ch) }
+        }
+        number(); flush()
+        return p
+    }
+}
+
+/// An agent's or a conversation's badge: a glyph (`shape`, a name from `Badge`) in a palette color
+/// (`hex`, its ink). Each part is picked by hand (stored by the runner and swarmd) or automatically.
+struct Look: Equatable, Sendable {
+    var shape: String = Badge.fallback
+    var hex: String
+    /// A subagent: its parent's badge as a dashed ring around the bare line art.
+    var hollow = false
+    var color: Color { Color(hex: Badge.swatch(hex).ink) }
+}
+
+extension Color {
+    init(hex: String) {
+        let c = Badge.rgb(hex)
+        self.init(red: c.0, green: c.1, blue: c.2)
+    }
+}
+
+extension Look {
+    /// A badge as an image `size` points square: an @id inside a line of text, and the sender's
+    /// picture on a notification.
+    @MainActor
+    func image(size: CGFloat, scale: CGFloat, dark: Bool = false) -> UIImage? {
+        let look = self
+        let view = Canvas { g, box in Badge.draw(&g, look: look, side: box.width, dark: dark) }
+            .frame(width: size, height: size)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = scale
+        return renderer.uiImage
+    }
+
+    /// The color nobody picked, from an agent's id or a plain conversation's id.
+    static func autoColor(_ key: String) -> String { Badge.autoInk(key) }
+
+    /// The badge of a pushed message's sender, from the fields the runner sends (`MessageSender`):
+    /// the same picks as the app's `Looks`. An agent's `key` is its id, everything else's its conversation.
+    static func sender(key: String, member: Bool, shape: String?, color: String?) -> Look {
+        Look(shape: Badge.valid(shape) ?? (member ? Badge.auto(key) : Badge.fallback), hex: color ?? autoColor(key))
+    }
+}
