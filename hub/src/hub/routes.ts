@@ -375,14 +375,6 @@ export async function sync(h: Hub, request: Request, parts: string[], url: URL):
   return json({ error: "not found" }, 404);
 }
 
-// MCP for the agentix plugin: one address for every conversation ---------------------------------
-//
-// Who calls is read from the call itself. Antigravity puts the conversation's id in every call's `_meta`; the
-// plugin's hooks put it there as `agentix/session_id`. Claude Code only names the tool call (`claudecode/toolUseId`),
-// which the machines look up in their Claude transcripts, where the call is written before it is made. A client that
-// says neither (claude.ai, ChatGPT) is known by its MCP session. A conversation the board does not know yet becomes a
-// top-level agent on its first call.
-
 export async function api(h: Hub, request: Request, parts: string[], url: URL): Promise<Response> {
   const body: any = request.method === "POST" ? JSON.parse((await request.text()) || "{}") : null;
   const route = `${request.method} ${parts[0]}${parts.length > 1 ? "/*" : ""}${parts[2] ? `/${parts[2]}` : ""}`;

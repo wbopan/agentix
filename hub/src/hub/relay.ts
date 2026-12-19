@@ -123,5 +123,3 @@ export function fail(h: Hub, tunnel: { answered: boolean; head: (r: Response, z?
     try { tunnel.body?.error(new Error(error)); } catch { /* the app already left */ }
   }
 }
-
-// The uplink: a machine's own conversations, copied here ----------------------------------------

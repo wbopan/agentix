@@ -384,7 +384,7 @@ export class Hub implements DurableObject {
     this.webSocketClose(ws);
   }
 
-  // The app's /v1 API: the runner's own, carried to the machine that runs it ---------------------------
+  // The requests carried to runners (relay.ts), and what other modules keep between requests ---------------------
 
   tunnels = new Map<number, { socket: WebSocket; answered: boolean; head: (response: Response, z?: boolean) => void; body: ReadableStreamDefaultController<Uint8Array> | null }>();
   /** Starts somewhere new each time this object starts (it hibernates now): a runner still finishing an answer from

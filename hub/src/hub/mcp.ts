@@ -1,4 +1,11 @@
-// The agentix MCP endpoint: who calls, and the tools the hub answers itself (settings, configs, recycle).
+// The agentix MCP endpoint (one address for every conversation): who calls, and the tools the hub answers itself
+// (settings, configs, recycle).
+//
+// Who calls is read from the call itself. Antigravity puts the conversation's id in every call's `_meta`; the
+// plugin's hooks put it there as `agentix/session_id`. Claude Code only names the tool call (`claudecode/toolUseId`),
+// which the machines look up in their Claude transcripts, where the call is written before it is made. A client that
+// says neither (claude.ai, ChatGPT) is known by its MCP session. A conversation the board does not know yet becomes a
+// top-level agent on its first call.
 
 import { Hub } from "./hub";
 import { Refusal, type Row, type UserRecyclePlan } from "../board";
@@ -253,9 +260,6 @@ export function whose(h: Hub, ask: { conversation_id?: string; tool_use_id?: str
 export function answered(h: Hub, machine: string, m: { id: number; session_id?: string }): void {
   h.asks.get(m.id)?.(m.session_id ? { ...m, machine } : null);
 }
-
-// The app --------------------------------------------------------------------------------------
-
 
 /** One setting as the settings tool shows it; a long text is cut in the list and given whole when asked for by key. */
 function settingLine(row: any, whole: boolean): string {
