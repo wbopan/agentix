@@ -245,7 +245,8 @@ class EnvHygieneTest(unittest.TestCase):
 
 
     def test_real_home_unwraps_agy_shim_but_respects_synthetic_home(self):
-        pw_dir = accounts.real_home()
+        import pwd
+        pw_dir = pwd.getpwuid(os.getuid()).pw_dir
         with mock.patch.dict(os.environ, {"HOME": os.path.join(pw_dir, ".agy-accounts", "bob")}):
             self.assertEqual(accounts.real_home(), pw_dir)
         with mock.patch.dict(os.environ, {"HOME": "/tmp/custom-test-home"}):

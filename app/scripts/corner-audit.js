@@ -3,7 +3,7 @@
 // nested near a corner of a rounded, painted ancestor, compare its radius with (outer - inset)
 // and print the pairs that are off, on the demo snapshots at iPhone and Mac widths.
 //
-//   node apps/swarm/ios/scripts/corner-audit.js [pages, comma separated]
+//   node app/scripts/corner-audit.js [pages, comma separated]
 const http = require("http"), fs = require("fs"), path = require("path");
 const { chromium } = require("playwright");
 const webRoot = path.resolve(__dirname, "../Swarm/Web");

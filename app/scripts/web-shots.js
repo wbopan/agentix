@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Renders Swarm WebKit pages (apps/swarm/ios/Swarm/Web) with demo snapshots
+// Renders Swarm WebKit pages (app/Swarm/Web) with demo snapshots
 // in light/dark across iPhone and Mac widths, and runs automated interaction
 // tests (the page under the native composer and keyboard via `dock`, fold persistence across
 // incremental patch, sticky bottom scroll, and paced streaming text with a smooth bottom follow
 // on iPhone and iPad widths, and TeX math). The composer itself is native (Composer.swift).
 //
-//   node apps/swarm/ios/scripts/web-shots.js [output-dir]
+//   node app/scripts/web-shots.js [output-dir]
 "use strict";
 
 const http = require("http");

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Unit tests for apps/swarm/ios/scripts/design-lint.js.
+// Unit tests for app/scripts/design-lint.js.
 // Verifies every guardrail catches regressions and stays quiet on valid shared components.
 //
-//   node apps/swarm/ios/scripts/design-lint-tests.js
+//   node app/scripts/design-lint-tests.js
 "use strict";
 const assert = require("assert");
 const fs = require("fs");

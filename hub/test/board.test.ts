@@ -591,8 +591,8 @@ describe("mirror", () => {
 
   it("an outside client is shown by its own name, not its random id", () => {
     const t = setup();
-    const cli = t.board.adopt("external", { engine: "agentix-cli", display_name: "Work-Macbook CLI" });
-    expect(t.board.agent(cli.name)).toMatchObject({ machine: "external", engine: "agentix-cli", display_name: "Work-Macbook CLI" });
+    const cli = t.board.adopt("external", { engine: "agentix-cli", display_name: "Work-Laptop CLI" });
+    expect(t.board.agent(cli.name)).toMatchObject({ machine: "external", engine: "agentix-cli", display_name: "Work-Laptop CLI" });
   });
 
   it("adopted conversations take title/model updates and validate spawn/post args as flat peers", () => {

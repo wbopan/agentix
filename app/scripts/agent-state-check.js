@@ -6,7 +6,7 @@
 // With swiftc on PATH (the build Mac), it also runs scripts/agent-states-tests.swift and
 // scripts/palette-rank-tests.swift.
 //
-//   node apps/swarm/ios/scripts/agent-state-check.js
+//   node app/scripts/agent-state-check.js
 "use strict";
 const fs = require("fs");
 const path = require("path");

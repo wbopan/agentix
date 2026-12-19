@@ -2,7 +2,7 @@
 // Agentix design-token lint (DESIGN.md). Fails when a view or style sheet writes its own radius or
 // animation instead of a token, or when the two token files drift apart.
 //
-//   node apps/swarm/ios/scripts/design-lint.js
+//   node app/scripts/design-lint.js
 //
 // - Style sheets (Web/*.css except tokens.css): a border-radius is a var, a calc of one, 0,
 //   50%, 999px, inherit or a hairline mark under 4px. A transition names a --t-* token.
@@ -599,7 +599,7 @@ if (require.main === module) {
   const problems = lint();
   if (problems.length) {
     console.error(problems.join("\n"));
-    console.error(`\n${problems.length} design-lint problem(s). Tokens: Swarm/Web/tokens.css and Swarm/Theme.swift; rules: apps/swarm/ios/DESIGN.md.`);
+    console.error(`\n${problems.length} design-lint problem(s). Tokens: Swarm/Web/tokens.css and Swarm/Theme.swift; rules: app/DESIGN.md.`);
     process.exit(1);
   }
   console.log("design-lint: ok");

@@ -4511,7 +4511,7 @@ class NotificationAndSortStateMachineTest(_SwarmdHTTPTestBase):
                 (1, 15, 3, _make_planner_step(answer="Initial reply", ts=t0 - 95)),
             ],
         )
-        s.cwd = "/Users/adapan/Projects/infra"
+        s.cwd = "/Users/ada/Projects/infra"
         s.meta = {"title": "Deploy Pipeline"}
         s.read_db()
         runner.STORE.board_notify[sid] = True
@@ -5696,7 +5696,7 @@ class NotificationAndSortStateMachineTest(_SwarmdHTTPTestBase):
                 "iosdev ship swarm on home-mac",
             ),
             (
-                "cd /Users/adapan/Projects/infra/apps/swarm/ios && timeout 1500 scripts/remote-sim.sh --device iphone --uitest-file scripts/sim/ComposerStillUITests.swift --ref fix/foo",
+                "cd /Users/ada/Projects/agentix/app && timeout 1500 scripts/remote-sim.sh --device iphone --uitest-file scripts/sim/ComposerStillUITests.swift --ref fix/foo",
                 "ComposerStillUITests",
             ),
             (
@@ -5708,7 +5708,7 @@ class NotificationAndSortStateMachineTest(_SwarmdHTTPTestBase):
                 "unittest test_runner",
             ),
             (
-                "bash /Users/adapan/Projects/infra/apps/swarm/runner/install.sh work-mac main",
+                "bash /Users/ada/Projects/agentix/runner/install.sh work-mac main",
                 "install.sh",
             ),
             (
@@ -5879,7 +5879,7 @@ class SwarmdAsrTest(_SwarmdHTTPTestBase):
     def test_asr_dynamic_hotwords_extracts_session_context_and_caps_at_100(self):
         sid = "asr-hw-coord"
         s = self._create_cli_session(sid, [(0, 14, 3, _make_user_step("Build VoiceInputController for Catalyst"))])
-        s.cwd = "/Users/adapan/Projects/infra/worldbench"
+        s.cwd = "/Users/ada/Projects/demo-bench"
         s.model = "claude-opus-4-6"
         s.meta["title"] = "Swarm VoiceInputController 语音流式识别优化"
         runner.STORE.models = [{"id": "claude-opus-4-6", "name": "Claude Opus 4.6"}]
@@ -5893,7 +5893,7 @@ class SwarmdAsrTest(_SwarmdHTTPTestBase):
         for expected in ("Agentix", "Swarm", "Claude"):
             self.assertIn(expected, hw)
         # Dynamic session context extracted
-        self.assertIn("worldbench", hw)
+        self.assertIn("demo-bench", hw)
         self.assertIn("claude-opus-4-6", hw)
         self.assertIn("voice-backend-impl", hw)
 

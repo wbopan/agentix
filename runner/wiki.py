@@ -163,7 +163,7 @@ def setup(home, origin, cold, person=None):
 
 
 def install_rules(home, person=None):
-    """Render ~/MEMORY-RULES.md from apps/swarm/home/MEMORY-RULES.md and mount it for every engine.
+    """Render ~/MEMORY-RULES.md from home/MEMORY-RULES.md and mount it for every engine.
     Seeds once on a standalone Core install; on the owner's deployment bootstrap.py keeps it synced from git."""
     rules = home / RULES
     if not os.path.lexists(rules):

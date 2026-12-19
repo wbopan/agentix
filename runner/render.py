@@ -8,7 +8,7 @@ installed (`agentix:` in a plugin, nothing where they are installed on their own
 
 plugins/build.py renders them into plugins/agentix/ with the values in its plugin.yaml (`render:`). On a machine of
 the public Core, runner/home.py renders them, with the guide, the principles, MEMORY-RULES.md and the Wiki's seed
-files (apps/swarm/home), for the person `agentix up` was given. Standard library only.
+files (home/), for the person `agentix up` was given. Standard library only.
 """
 
 import re

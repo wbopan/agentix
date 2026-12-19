@@ -63,8 +63,8 @@ class Builtins(unittest.TestCase):
     def test_rows_say_what_happened(self):
         # What the review gallery (2026-11-30) found wrong: reversed meanings, empty details, raw ids.
         kill = T.row("manage_subagents", "Killed", "subagent", {"Action": "kill", "ConversationIds": ["f9"]},
-                     out="Successfully killed 1 subagent(s) and their descendants.\nKilled roles: Swarm Worker (worldbench-research)")
-        self.assertEqual(done(kill), ("Stop subagent", "worldbench-research"))
+                     out="Successfully killed 1 subagent(s) and their descendants.\nKilled roles: Swarm Worker (demo-research)")
+        self.assertEqual(done(kill), ("Stop subagent", "demo-research"))
         self.assertEqual(done(T.row("manage_subagents", "Found", "6 subagents", {"Action": "list"}, out="You have 6 active subagent(s):")),
                          ("List subagents", "6 active"))
         self.assertEqual(done(T.row("swarm", "", "", {"action": "kill", "name": "hard-env"})), ("Stop", "@hard-env"))

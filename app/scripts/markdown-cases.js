@@ -1,5 +1,5 @@
 // Inline Markdown cases agents actually write (CJK punctuation next to markers, bare URLs in bold
-// or Chinese text). Run: node apps/swarm/ios/scripts/markdown-cases.js
+// or Chinese text). Run: node app/scripts/markdown-cases.js
 "use strict";
 const assert = require("assert");
 const path = require("path");

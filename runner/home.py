@@ -1,6 +1,6 @@
 """What a new machine's home gets so its agents know the board, their roles and the shared memory: the guide
 (~/AGENTS.md), the working principles (~/PRINCIPLES.md), the role skills, and a Wiki of the user's own
-(runner/wiki.py). All of it is written in apps/swarm/home and apps/swarm/skills as templates and rendered here for the
+(runner/wiki.py). All of it is written in home/ and skills/ as templates and rendered here for the
 person the board works for (runner/render.py).
 
     python3 runner/home.py --id ada --name Ada --pronoun she --lang English
