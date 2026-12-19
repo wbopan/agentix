@@ -70,7 +70,9 @@ struct MessageSender: Equatable, Sendable {
         let intent = INSendMessageIntent(recipients: [me], outgoingMessageType: .outgoingMessageText, content: body,
                                          speakableGroupName: nil, conversationIdentifier: conversation,
                                          serviceName: nil, sender: person, attachments: nil)
+#if os(iOS)
         if let image { intent.setImage(image, forParameterNamed: \.sender) }
+#endif
         return intent
     }
 }
