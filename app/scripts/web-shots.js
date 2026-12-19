@@ -7987,6 +7987,8 @@ const SWIPE_TEXT = [
   "",
   "$$E = mc^2$$",
   "",
+  "---",
+  "",
   "Last paragraph.",
 ].join("\n");
 
@@ -8128,6 +8130,60 @@ async function runSwipeQuoteTest(browser, baseUrl, outDir) {
   await swipeFromX(393 - 63);
   const pastEdge = (await draft()).slice(before.length);
   assert(pastEdge.trim() === "> Last paragraph.", `a swipe starting just past the strip quotes (${JSON.stringify(pastEdge)})`);
+
+  // Non-block gaps & outer containers inside `.agent-body` (gap between paragraphs where
+  // `target === .agent-body`, `<hr>` divider, `<ul>` padding gutter, `.md-table-wrap` border)
+  // must NEVER climb out of `.agent-body` to `<html>`/`#root` or quote whole containers.
+  await page.evaluate(() => { window.__swarmSent = []; });
+  const swipePoint = async (x, y) => {
+    await touch("touchStart", x, y);
+    let htmlTransformed = false;
+    for (let i = 1; i <= 8; i++) {
+      await touch("touchMove", x - i * 12, y);
+      await page.waitForTimeout(16);
+      if (i === 6) {
+        htmlTransformed = await page.evaluate(() => Boolean(document.documentElement.style.transform || document.getElementById("root")?.style.transform));
+      }
+    }
+    await touch("touchEnd");
+    await page.waitForTimeout(350);
+    return htmlTransformed;
+  };
+  await page.evaluate((sel) => document.querySelector(sel).scrollIntoView({ block: "center" }), `${body} > p:first-child`);
+  await page.waitForTimeout(250);
+  const gapPts = await page.evaluate((sel) => {
+    const b = document.querySelector(sel);
+    const p1 = b.querySelector(":scope > p:first-child");
+    const ul = b.querySelector(":scope > ul");
+    const hr = b.querySelector(":scope > hr");
+    const p1r = p1.getBoundingClientRect();
+    const ulr = ul.getBoundingClientRect();
+    const hrr = hr.getBoundingClientRect();
+    const gapY = (p1r.bottom + ulr.top) / 2;
+    const gapX = Math.round(b.getBoundingClientRect().left + 120);
+    const gapHit = document.elementFromPoint(gapX, gapY);
+    const ulGutterX = Math.round(ulr.left + 4);
+    const ulGutterY = Math.round(ulr.top + ulr.height / 2);
+    const ulHit = document.elementFromPoint(ulGutterX, ulGutterY);
+    return {
+      gapX, gapY, gapIsBody: gapHit === b,
+      ulGutterX, ulGutterY, ulTag: ulHit ? ulHit.tagName : "",
+      hrX: Math.round(hrr.left + hrr.width / 2), hrY: Math.round(hrr.top + hrr.height / 2),
+    };
+  }, body);
+  assert(gapPts.gapIsBody, `gap point must hit .agent-body directly to reproduce the container climb bug: ${JSON.stringify(gapPts)}`);
+  const htmlMovedOnGap = await swipePoint(gapPts.gapX, gapPts.gapY);
+  assert(!htmlMovedOnGap && (await quotes()).length === 0,
+    `swiping blank gap on .agent-body must not transform <html> or quote whole page (htmlMoved=${htmlMovedOnGap}, quotes=${JSON.stringify(await quotes())})`);
+  const htmlMovedOnHr = await swipePoint(gapPts.hrX, gapPts.hrY);
+  assert(!htmlMovedOnHr && (await quotes()).length === 0,
+    `swiping <hr> divider must quote nothing (quotes=${JSON.stringify(await quotes())})`);
+  if (gapPts.ulTag === "UL") {
+    const htmlMovedOnUl = await swipePoint(gapPts.ulGutterX, gapPts.ulGutterY);
+    assert(!htmlMovedOnUl && (await quotes()).length === 0,
+      `swiping <ul> gutter outside <li> must not quote entire list (quotes=${JSON.stringify(await quotes())})`);
+  }
+
   assert(errors.length === 0, `no page errors: ${errors.join("; ")}`);
   await page.emulateMedia({ colorScheme: "dark" });
   await swipeLeft(`${body} li:first-child`, 100, null, "swipe-iphone-dark");
