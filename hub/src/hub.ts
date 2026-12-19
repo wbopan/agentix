@@ -774,8 +774,8 @@ export class Hub implements DurableObject {
       let forwardUrl = url;
       if (request.method === "GET" && parts[0] === "sessions" && parts.length === 3 && parts[2] === "info" && !url.searchParams.has("also")) {
         const owner = this.board.machineOf(parts[1]) ?? this.found.get(parts[1]) ?? this.mirror.owner(parts[1]);
-        const retired48h = this.board.recentRetiredSessions(parts[1], Date.now() - 48 * 3600_000, 8);
-        const sameMachine = retired48h
+        const retired72h = this.board.recentRetiredSessions(parts[1], Date.now() - 72 * 3600_000, 12);
+        const sameMachine = retired72h
           .filter((r) => !owner || r.machine === owner)
           .map((r) => r.session);
         if (sameMachine.length) {
@@ -795,6 +795,15 @@ export class Hub implements DurableObject {
               .filter((ts) => ts >= startSec && ts <= endSec + 5)
               .map((ts) => Math.min(ts, endSec));
           }
+          if (info.timeline72h && typeof info.timeline72h.start === "number" && typeof info.timeline72h.end === "number") {
+            const startSec = Number(info.timeline72h.start);
+            const endSec = Number(info.timeline72h.end);
+            info.timeline72h.recycles = this.board
+              .recycleTimestamps(parts[1], Math.floor(startSec * 1000))
+              .filter((ts) => ts >= startSec && ts <= endSec + 5)
+              .map((ts) => Math.min(ts, endSec));
+          }
+          info.triggers = this.board.triggersFor(parts[1]);
           return json(info);
         }
       }

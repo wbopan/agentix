@@ -155,42 +155,46 @@ Use these; do not draw another version. Names are where the one implementation l
   in `AgentMenu.items` shared by chat list rows, Overview card context menu and interacted-agent
   rows; add items in `AgentMenu.items`, never a per-place variant). Web pages ask for a native menu
   through `NativeMenu`. `.modifier(QuietMenu())` for a menu that looks like its label.
-- **Two-Tab On-Demand Agent Detail (`AgentScanCard` + `AgentStepsListView` + `AgentCardSheet` / `AgentCardPresenter`, 2026-12-19 Option A):**
+- **Two-Tab On-Demand Agent Detail (`AgentScanCard` + `AgentStepsListView` + `AgentCardSheet`, 2026-12-19 Option A + Mac Option M2):**
   strictly on-demand debug/runtime inspector occupying zero permanent space in Main Chat or Overview
   (removed from `PaneOverviewView` so Overview stays purely work/deliverables/sub-threads).
-  Opened via native iOS bottom sheet (`AgentCardSheet`, SwiftUI `.sheet` with snug content-fitted
-  detent on `Status` smoothly expanding to `.large` on `Steps`, `.presentationDragIndicator(.visible)`)
-  on iPhone and compact iPad, and adaptive anchored native popover (`AgentCardPresenter`, `432 pt` wide,
-  compact on `Status`, growing to `620 pt` on `Steps`, pushing `StepDetail` inline inside its
-  `NavigationStack`) on regular-width iPad and Mac Catalyst. Tapping `.live-avatar` opens `Status`;
-  tapping the working or background-wait capsule body opens `Steps`.
-  - **Tab 1 — `Status` (`AgentScanCard`):** calm Apple cold-neutral monochrome layout:
-    - Header: tappable 40 pt (Mac 36 pt) `AgentIcon` (opens Change Avatar), tappable name (opens
-      Rename) + model and live state subtitle (`Working` / `Waiting` / `Asking` / `Idle`),
-      right-aligned 48h metered API cost (`cost48h`) and cache hit rate.
-    - Compact runtime debug strip (when compactions or recycles exist): single pill-tinted row
-      summarizing `Compact ×N (HH:MM)` and `Recycle ×N (HH:MM)` at a glance.
-    - `48h Activity`: monochrome real-time context accumulation curve (`activity48h.contextSeries`,
-      `0 → max`) above a 6 pt wake-colored activity strip (System Blue = the user's wakes only; graphite
-      = Peer; soft slate = Timer/System), physically distinguishing **Recycle** (transparent
-      session-split gap + solid teal cut + circle dot) from **Compact** (continuous squeeze cliff +
-      orange dashed cut + downward triangle).
-    - `Context`: monochrome 4-step tonal bar (`Messages`, `Tools`, `Thinking`, `Other`) with single-line
-      token breakdown.
-    - Footer: single hairline + 4 borderless neutral capsules (`Pin`/`Unpin`, `Recycle`, `Copy ID`,
-      and `Archive` right-aligned in quiet red ink without loud fill; read-only subagents show
-      `Open <Parent>` and `Copy ID`).
+  Presented as a native sheet everywhere (retiring the anchored `AgentCardPresenter` popover):
+  - **iPhone & compact iPad**: generous native bottom sheet (`.fraction(0.86)` on `Status` for
+    ample vertical room, `.large` on `Steps`, `.presentationDragIndicator(.visible)`).
+  - **Mac Catalyst & regular iPad (Option M2)**: centered wide desktop sheet (`840 × 620 pt` on Mac,
+    `.presentationSizing(.page)` on iPad) with a 2-column `Status` view and a Master-Detail `Steps`
+    split. Tapping `.live-avatar` opens `Status`; tapping the working or background-wait capsule body
+    opens `Steps`.
+  - **Tab 1 — `Status` (`AgentScanCard`, Option A):** calm Apple cold-neutral monochrome layout with
+    minimal legends and generous vertical spacing:
+    - Header: tappable 40 pt (Mac 36 pt) `AgentIcon` (Change Avatar), tappable name (Rename) + model
+      and live state subtitle, right-aligned 24h metered API-equivalent cost (`timeline72h.spend24h`,
+      falling back to `cost48h`) and cache hit rate.
+    - **Scrollable Synchronized Timeline (`Last 24h`, scrollable left to `72h`)**: clock-hour-aligned
+      horizontal `ScrollView` anchored at `Now` (`defaultScrollAnchor(.trailing)`), stacking the
+      monochrome Context accumulation curve (`0 → max`) above 72 hourly API-equivalent USD spend bars
+      (peak hour in the 24h window highlighted in primary ink with inline `$X.XX (N%)` readout; tap
+      any hour to inspect exact window cost, share %, and call count) above a 4 pt wake micro-rail
+      (System Blue = the user's wakes only; graphite = Peer; soft slate = Timer/System) and clean
+      6-hour local wall-clock ticks. Continuous vertical **Recycle** (`R`, solid teal) and
+      **Compact** (`C`, dashed orange) cuts span both tracks with tiny top badges and zero legend bars.
+    - `Context`: slim monochrome 4-step tonal bar (`Msg`, `Tools`, `Think`, `Other`) with a single
+      quiet plain-text breakdown caption (no colored legend squares).
+    - `Active & Upcoming`: grouped list showing live running background tasks, upcoming scheduled
+      check-ins (`triggers.scheduledWakes` with clock time and countdown), and active channel
+      subscriptions (`triggers.subscriptions`, folding >3 subscriptions behind an expandable `+N more`
+      row), or a calm single-row `Passive only` empty state when all three are empty.
+    - Footer: sticky hairline + 4 borderless neutral capsules (`Pin`/`Unpin`, `Recycle`, `Copy ID`,
+      and `Archive` right-aligned in quiet red ink).
   - **Tab 2 — `Steps` (`AgentStepsListView`):** chronological full-conversation trace across the
     current session and retired lineage (`Load earlier turns` via `model.loadOlder`), live-tailing
-    when working. Filter chips (`All`, `Tools`, `Thinking`, `Messages`), centered fading-hairline
-    context-reset dividers (`Context compacted`, `Context recycled`, `Session moved`), turn trigger
-    cards (soft mist-blue for the user's prompts, neutral for `@peer` / timer / system wakes),
-    1 px vertical timeline rail linking thinking snippets, tool calls, replies, and errors, plus
-    an active checklist strip on the live turn. Tapping any tool or thought pushes `StepDetail`
-    (fetching full un-slimmed request/output across all engines and retired lineage).
-  - **Web shell parity (`web/shell.js`):** tapping the avatar or capsule in browser opens a
-    matching slide-over `Status` / `Steps` drawer with filters, `Load earlier turns`, and inline
-    step expansion.
+    when working, with filter chips (`All`, `Tools`, `Thinking`, `Messages`), context-reset dividers,
+    turn trigger cards, 1 px timeline rail, and active checklist card. On iPhone, tapping a tool or
+    thought pushes `StepDetail`; on Mac Catalyst & regular iPad (Option M2), `Steps` renders a
+    side-by-side Master-Detail split with `StepDetail(embedded: true)` on the right.
+  - **Web shell parity (`web/shell.js` + `web/shell.css`):** centered 840 px wide modal sheet on
+    desktop (tall bottom sheet on mobile) with matching 2-column `Status` (scrollable 24h→72h SVG +
+    `Active & Upcoming` with >3 subscription folding) and Master-Detail `Steps`.
 - Avatars: `AgentIcon` / `BadgeMark`. A badge is a tinted disc with a two-tone line glyph
   that says what the agent does (63 glyphs in four groups: build, research, team, life), no face.
   The glyph is drawn in the palette's mid tone (`fill`) under round-capped

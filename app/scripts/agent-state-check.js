@@ -305,15 +305,15 @@ if (bad) process.exit(1);
   if (!/\.presentationDetents\s*\(\s*\[[^\]]*\.large/.test(cardSrc) || !/\.presentationDragIndicator\s*\(\s*\.visible\s*\)/.test(cardSrc)) {
     cardProblems.push("AgentScanCard.swift: AgentCardSheet must use .presentationDetents([..., .large]) and .presentationDragIndicator(.visible)");
   }
-  if (/UIDevice\.current\.userInterfaceIdiom\s*==\s*\.phone/.test(cardSrc)) {
-    cardProblems.push("AgentScanCard.swift: AgentCardPresenter must not branch for phone popover; iPhone routes through AgentCardSheet");
+  if (/enum\s+AgentCardPresenter\b|AgentCardPresenter\.present/.test(cardSrc + "\n" + chatSrc)) {
+    cardProblems.push("AgentScanCard.swift/ChatView.swift: Agent Detail must use AgentCardSheet (not popover AgentCardPresenter) across iPhone, iPad, and Mac");
   }
   if (!/\.sheet\s*\(\s*item:\s*\$agentCard\b/.test(chatSrc) || !/AgentCardSheet\s*\(/.test(chatSrc)) {
     cardProblems.push("ChatView.swift: must present AgentCardSheet via `.sheet(item: $agentCard, ...)`");
   }
   const openMenuSlice = chatSrc.split("case .openAgentMenu(")[1]?.split("case .")[0] || "";
-  if (!openMenuSlice.includes("useAgentCardSheet") || !openMenuSlice.includes("agentCard =")) {
-    cardProblems.push("ChatView.swift: openAgentMenu must route phone/compact widths to AgentCardSheet");
+  if (!openMenuSlice.includes("agentCard =")) {
+    cardProblems.push("ChatView.swift: openAgentMenu must route directly to AgentCardSheet");
   }
 
   if (cardProblems.length) {

@@ -468,6 +468,7 @@ struct StepDetail: View {
     @Environment(\.dismiss) private var dismiss
     let item: Item
     let sessionID: String
+    var embedded: Bool = false
     @State private var full: Item?
 
     private var shown: Item { full ?? item }
@@ -530,14 +531,17 @@ struct StepDetail: View {
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(Color.paper)
+        .background(embedded ? Color.clear : Color.paper)
         .background {
-            Button("Close") { dismiss() }
-                .keyboardShortcut(.cancelAction)
-                .hidden()
+            if !embedded {
+                Button("Close") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .hidden()
+            }
         }
-        .halfSheet()
-        .task {
+        .modifier(StepDetailPresentation(embedded: embedded))
+        .task(id: item.id) {
+            full = nil
             // The transcript carries a short copy of long output; fetch the whole step across all
             // engines (agy, Claude Code, Codex) and retired lineage (`sh~<prevSid>~<origId>`).
             if item.local == nil, item.kind == "tool" || item.kind == "thought",
@@ -553,6 +557,19 @@ struct StepDetail: View {
     private func subtitle(_ call: ToolCall?) -> String? {
         guard shown.tool != nil, let call, call.tool != nil else { return nil }
         return call.server
+    }
+}
+
+private struct StepDetailPresentation: ViewModifier {
+    let embedded: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if embedded {
+            content
+        } else {
+            content.halfSheet()
+        }
     }
 }
 

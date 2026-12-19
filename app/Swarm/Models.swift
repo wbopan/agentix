@@ -1262,6 +1262,52 @@ struct SessionInfo: Codable, Sendable {
         var contextSeries: [[Double]]?
     }
 
+    /// Synchronized 72-hour scrollable telemetry (`timeline_72h` in runner.py):
+    /// clock-hour-aligned API-equivalent USD spend buckets, context curve, activity intervals,
+    /// wakes, compactions, and hub-injected recycles.
+    struct Timeline72h: Codable, Hashable, Sendable {
+        var start: Double
+        var end: Double
+        var bucketSeconds: Double
+        /// 72 clock-hour-aligned USD spend buckets across `[start, end]`, oldest first.
+        var hourlySpend: [Double]
+        /// 72 clock-hour-aligned model call counts across `[start, end]`, oldest first.
+        var hourlyCalls: [Int]?
+        var spend24h: Double
+        var spend72h: Double
+        var estimated: Bool
+        var cacheHit24h: Double?
+        var workingSeconds24h: Double
+        var workingSeconds72h: Double
+        var intervals: [[Double]]
+        var compactions: [Double]?
+        var recycles: [Double]?
+        var wakes: [Activity48h.Wake]?
+        var contextSeries: [[Double]]?
+    }
+
+    /// Forward-looking triggers that will wake this agent (`board.triggersFor` in hub).
+    struct Triggers: Codable, Hashable, Sendable {
+        struct ScheduledWake: Codable, Identifiable, Hashable, Sendable {
+            var id: Int
+            var at: Double
+            var channel: String
+            var title: String
+            var sender: String
+            var selfWake: Bool
+        }
+
+        struct Subscription: Codable, Hashable, Sendable {
+            var channel: String
+            var sender: String
+            var once: Bool
+            var created: Double
+        }
+
+        var scheduledWakes: [ScheduledWake]
+        var subscriptions: [Subscription]
+    }
+
     /// Latency and throughput summary across model calls (`perf_summary` in runner.py).
     struct Perf: Codable, Hashable, Sendable {
         var sampleCalls: Int
@@ -1293,6 +1339,8 @@ struct SessionInfo: Codable, Sendable {
     var cost: Cost?
     var cost48h: Cost48h?
     var activity48h: Activity48h?
+    var timeline72h: Timeline72h?
+    var triggers: Triggers?
     var perf: Perf?
 }
 

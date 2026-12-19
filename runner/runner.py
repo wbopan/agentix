@@ -14448,10 +14448,84 @@ def _context_series_48h(call_records, start_ts, end_ts, max_points=120):
     return [[round(t, 1), c] for t, c in out]
 
 
-def activity_48h(items, now_ts=None, compactions=None, agent_id=None):
-    """Binary working vs idle intervals and wake events over the last 48 hours, from timestamped transcript items."""
+def _timeline_72h_start(end_ts):
+    """Align the 72-bucket hourly grid to whole clock hours so bucket 71 is the current clock hour."""
+    return math.floor(float(end_ts) / 3600.0) * 3600.0 - 71.0 * 3600.0
+
+
+def timeline_72h(call_records, act72, now_ts=None, default_fallback="gemini-4-neon"):
+    """Synchronized 72-hour scrollable telemetry: clock-hour-aligned API-equivalent USD buckets,
+    24h/72h spend & working time summaries, context curve, activity intervals, wakes, and compactions."""
+    end_ts = float(now_ts if now_ts is not None else act72.get("end") or time.time())
+    bucket_start = _timeline_72h_start(end_ts)
+    last24_start = end_ts - 24.0 * 3600.0
+    hourly_spend = [0.0] * 72
+    hourly_calls = [0] * 72
+    cost72 = Cost(default_fallback)
+    cost24 = Cost(default_fallback)
+    in24 = cached24 = 0
+    for rec in call_records or ():
+        at = rec.get("at")
+        if not isinstance(at, (int, float)) or at < bucket_start or at > end_ts:
+            continue
+        fb = rec.get("_fallback") or default_fallback
+        raw_in = int(rec.get("_raw_in") if rec.get("_raw_in") is not None else (rec.get("input") or 0))
+        cw5 = int(rec.get("_cw5") or 0)
+        cw1h = int(rec.get("_cw1h") or 0)
+        c_read = int(rec.get("cached") if rec.get("cached") is not None else (rec.get("cache_read") or 0))
+        c_out = int(rec.get("output") or 0)
+        is_fast = bool(rec.get("_fast"))
+
+        prev_fb = cost72.fallback
+        cost72.fallback = fb
+        before72 = sum(m["amount"] for m in cost72.by_model.values())
+        cost72.add(rec.get("model"), input=raw_in, cache_write=cw5, cache_write_1h=cw1h,
+                   cache_read=c_read, output=c_out, fast=is_fast)
+        cost72.fallback = prev_fb
+        delta = sum(m["amount"] for m in cost72.by_model.values()) - before72
+
+        idx = min(71, max(0, int((float(at) - bucket_start) / 3600.0)))
+        if delta > 0:
+            hourly_spend[idx] += delta
+        hourly_calls[idx] += 1
+
+        if at >= last24_start:
+            prev_fb24 = cost24.fallback
+            cost24.fallback = fb
+            cost24.add(rec.get("model"), input=raw_in, cache_write=cw5, cache_write_1h=cw1h,
+                       cache_read=c_read, output=c_out, fast=is_fast)
+            cost24.fallback = prev_fb24
+            in24 += int(rec.get("input") or 0)
+            cached24 += c_read
+
+    res72 = cost72.result() or {"total": 0.0, "estimated": False}
+    res24 = cost24.result() or {"total": 0.0, "estimated": False}
+    denom24 = in24 + cached24
+    intervals72, work72 = _coalesce_intervals_48h(act72.get("intervals") or [], bucket_start, end_ts)
+    _, work24 = _coalesce_intervals_48h(intervals72, last24_start, end_ts)
+    return {
+        "start": round(bucket_start, 1),
+        "end": round(end_ts, 1),
+        "bucketSeconds": 3600,
+        "hourlySpend": [round(b, 6) for b in hourly_spend],
+        "hourlyCalls": hourly_calls,
+        "spend24h": res24["total"],
+        "spend72h": res72["total"],
+        "estimated": bool(res72["estimated"] or res24["estimated"]),
+        "cacheHit24h": round(cached24 / denom24, 4) if denom24 > 0 else None,
+        "workingSeconds24h": work24,
+        "workingSeconds72h": work72,
+        "intervals": intervals72,
+        "compactions": _dedup_event_timestamps(act72.get("compactions") or [], bucket_start, end_ts),
+        "wakes": _coalesce_wakes_48h(act72.get("wakes") or [], bucket_start, end_ts, limit=360),
+        "contextSeries": _context_series_48h(call_records, bucket_start, end_ts, max_points=240),
+    }
+
+
+def activity_48h(items, now_ts=None, compactions=None, agent_id=None, start_ts=None):
+    """Binary working vs idle intervals and wake events over the last 48 hours (or `[start_ts, now_ts]`), from timestamped transcript items."""
     end_ts = float(now_ts if now_ts is not None else time.time())
-    start_ts = end_ts - 48 * 3600
+    start_ts = float(start_ts) if start_ts is not None else (end_ts - 48 * 3600)
     raw = []
     raw_wakes = []
     cur_start, cur_end, cur_extra = None, None, 0.0
@@ -14748,16 +14822,21 @@ def _build_info_and_calls(s, now_ts=None, agent_id=None):
     out["created"] = min(times) if times else None
     out["messages"] = sum(1 for i in items if i["kind"] == "user")
     out["steps"] = sum(1 for i in items if i["kind"] == "tool")
-    out["activity48h"] = activity_48h(items, now_ts=now_ts, compactions=step_compactions, agent_id=resolved_agent_id)
+    end_ts = float(now_ts if now_ts is not None else time.time())
+    start_72 = _timeline_72h_start(end_ts)
+    out["activity48h"] = activity_48h(items, now_ts=end_ts, compactions=step_compactions, agent_id=resolved_agent_id)
+    act72 = activity_48h(items, now_ts=end_ts, compactions=step_compactions, agent_id=resolved_agent_id, start_ts=start_72)
     act = out["activity48h"]
     if s.source == "claude":
         cinfo, c_records = claude_info(s.db_path, s.effective_model, with_calls=True)
         c_compacts = cinfo.pop("_compactions", None)
         if c_compacts:
             act["compactions"] = _dedup_event_timestamps(step_compactions + c_compacts, act["start"], act["end"])
+            act72["compactions"] = _dedup_event_timestamps(step_compactions + c_compacts, start_72, end_ts)
         act["contextSeries"] = _context_series_48h(c_records, act["start"], act["end"])
         out.update(cinfo)
         out["cost48h"] = cost_48h(c_records, act["start"], act["end"], default_fallback="claude-opus-5-5")
+        out["timeline72h"] = timeline_72h(c_records, act72, now_ts=end_ts, default_fallback="claude-opus-5-5")
         return out, items, c_records, []
     if s.source == "codex":
         xinfo, x_records = codex_engine.codex_info(s.db_path, s.effective_model, with_calls=True)
@@ -14777,11 +14856,13 @@ def _build_info_and_calls(s, now_ts=None, agent_id=None):
             out.update(xinfo)
         act["contextSeries"] = _context_series_48h(x_records or [], act["start"], act["end"])
         out["cost48h"] = cost_48h(x_records or [], act["start"], act["end"], default_fallback="gpt-6-3-astra")
+        out["timeline72h"] = timeline_72h(x_records or [], act72, now_ts=end_ts, default_fallback="gpt-6-3-astra")
         return out, items, x_records or [], []
     calls = _agy_generator_metadata(s)
     if not calls:
         act["contextSeries"] = []
         out["cost48h"] = cost_48h([], act["start"], act["end"], default_fallback="gemini-4-neon")
+        out["timeline72h"] = timeline_72h([], act72, now_ts=end_ts, default_fallback="gemini-4-neon")
         return out, items, [], []
     total = {"input": 0, "cached": 0, "output": 0, "thinking": 0}
     name = None
@@ -14838,6 +14919,7 @@ def _build_info_and_calls(s, now_ts=None, agent_id=None):
         traj_compacts = [t for t in traj_compacts if t]
         if traj_compacts:
             act["compactions"] = _dedup_event_timestamps(step_compactions + traj_compacts, act["start"], act["end"])
+            act72["compactions"] = _dedup_event_timestamps(step_compactions + traj_compacts, start_72, end_ts)
         for rec in call_records:
             si = rec.get("step")
             if si is not None and 0 <= si < len(steps):
@@ -14849,6 +14931,7 @@ def _build_info_and_calls(s, now_ts=None, agent_id=None):
                 rec["at"] = s.step_times[si]
     act["contextSeries"] = _context_series_48h(call_records, act["start"], act["end"])
     out["cost48h"] = cost_48h(call_records, act["start"], act["end"], default_fallback="gemini-4-neon")
+    out["timeline72h"] = timeline_72h(call_records, act72, now_ts=end_ts, default_fallback="gemini-4-neon")
     return out, items, call_records, steps
 
 
@@ -14872,12 +14955,16 @@ def session_info(s, also_ids=None):
         current_agent_id = (getattr(STORE, "board", None) or {}).get(s.id)
     seen = {s.id}
     act = out["activity48h"]
+    t72 = out.get("timeline72h") or {}
     all_intervals = list(act.get("intervals") or [])
     all_compactions = list(act.get("compactions") or [])
     all_wakes = list(act.get("wakes") or [])
+    all_intervals_72 = list(t72.get("intervals") or all_intervals)
+    all_compactions_72 = list(t72.get("compactions") or all_compactions)
+    all_wakes_72 = list(t72.get("wakes") or all_wakes)
     merged_calls = list(all_calls)
     merged_any = False
-    for prev_id in also_ids[:8]:
+    for prev_id in also_ids[:12]:
         if not prev_id or prev_id in seen:
             continue
         seen.add(prev_id)
@@ -14890,9 +14977,13 @@ def session_info(s, also_ids=None):
         except Exception:
             continue
         prev_act = prev_out.get("activity48h") or {}
+        prev_t72 = prev_out.get("timeline72h") or {}
         all_intervals.extend(prev_act.get("intervals") or [])
         all_compactions.extend(prev_act.get("compactions") or [])
         all_wakes.extend(prev_act.get("wakes") or [])
+        all_intervals_72.extend(prev_t72.get("intervals") or prev_act.get("intervals") or [])
+        all_compactions_72.extend(prev_t72.get("compactions") or prev_act.get("compactions") or [])
+        all_wakes_72.extend(prev_t72.get("wakes") or prev_act.get("wakes") or [])
         merged_calls.extend(prev_calls or [])
         merged_any = True
     if merged_any:
@@ -14906,6 +14997,17 @@ def session_info(s, also_ids=None):
                       else "gpt-6-3-astra" if s.source == "codex"
                       else "gemini-4-neon")
         out["cost48h"] = cost_48h(merged_calls, act["start"], act["end"], default_fallback=default_fb)
+        out["timeline72h"] = timeline_72h(
+            merged_calls,
+            {
+                "end": now_ts,
+                "intervals": all_intervals_72,
+                "compactions": all_compactions_72,
+                "wakes": all_wakes_72,
+            },
+            now_ts=now_ts,
+            default_fallback=default_fb,
+        )
     return out
 
 
