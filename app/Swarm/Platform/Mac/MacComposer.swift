@@ -1641,15 +1641,16 @@ private struct MacComposerTextField: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(state: state) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
+        let minH = ComposerMetrics.field
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: minH))
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = false
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
 
-        let minH = ComposerMetrics.field
-        let tv = MacComposerTextView(frame: NSRect(x: 0, y: 0, width: 320, height: minH))
+        let contentSize = scroll.contentSize
+        let tv = MacComposerTextView(frame: NSRect(origin: .zero, size: contentSize))
         tv.state = state
         tv.delegate = context.coordinator
         tv.isRichText = false
@@ -1665,7 +1666,7 @@ private struct MacComposerTextField: NSViewRepresentable {
         tv.minSize = NSSize(width: 0, height: minH)
         tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         tv.autoresizingMask = [.width]
-        tv.textContainer?.containerSize = NSSize(width: 320, height: CGFloat.greatestFiniteMagnitude)
+        tv.textContainer?.containerSize = NSSize(width: contentSize.width, height: CGFloat.greatestFiniteMagnitude)
         tv.textContainer?.widthTracksTextView = true
         tv.textContainer?.lineFragmentPadding = 0
         tv.setAccessibilityLabel("Message")
