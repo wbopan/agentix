@@ -3566,7 +3566,7 @@ class AskQuestionTest(_SwarmdHTTPTestBase):
         self.assertEqual(len(st["background_tasks"]), 1)
         self.assertEqual(st["background_tasks"][0]["step_id"], "s1")
         self.assertEqual(st["background_tasks"][0]["title"], "Full test suite")
-        self.assertEqual(st["pose"], "working")
+        self.assertEqual(st["pose"], "idle")
 
     def test_idle_reap_respects_background_tasks_and_subagents(self):
         t0 = int(runner.now())
@@ -3633,7 +3633,7 @@ class AskQuestionTest(_SwarmdHTTPTestBase):
             runner.STORE.emit_subagents(quiet=False)
         worker_states = [kw["state"] for typ, kw in emitted if typ == "state" and kw.get("session") == worker_id]
         self.assertTrue(worker_states)
-        self.assertEqual(worker_states[-1]["pose"], "working")
+        self.assertEqual(worker_states[-1]["pose"], "idle")
         self.assertEqual(worker_states[-1]["subagents"], 1)
 
         emitted.clear()
@@ -5460,22 +5460,22 @@ class NotificationAndSortStateMachineTest(_SwarmdHTTPTestBase):
     def test_state_exposes_next_wake_and_background_tasks_with_descriptions(self):
         t0 = int(self.clock[0])
         sid = "eeeeeeee-2222-4000-8000-000000000001"
-        s = self._create_cli_session(sid, [
+        s = self._rewrite_steps(sid, [
             (0, 14, 3, _make_user_step("run tests", ts=t0 - 30)),
             (1, 132, 1, _make_tool_step("run_command",
                                         args={"CommandLine": "pytest -v tests/", "toolSummary": "Unit test execution"},
                                         ts=t0 - 25)),
             (2, 15, 3, _make_planner_step(answer="Started tests in background.", ts=t0 - 20)),
-        ])
-        s.read_db()
-        s.updated = t0 - 20
+        ], mtime=t0 - 20)
+        self.assertEqual(s.updated, t0 - 20)
         runner.STORE.sessions[sid] = s
         st = s.state()
+        self.assertFalse(st["working"])
         self.assertEqual(len(st["background_tasks"]), 1)
         self.assertEqual(st["background_tasks"][0]["title"], "Unit test execution")
         self.assertEqual(st["background_tasks"][0]["step_id"], "s1")
-        # Active background tasks animate as working (no downward-scanning watching state).
-        self.assertEqual(st["pose"], "working")
+        # Idle sessions with running background tasks stay idle (no working avatar animation).
+        self.assertEqual(st["pose"], "idle")
         self.assertIsNone(st["next_wake"])
 
         # Board wake from swarmd names updates next_wake and rests in idle unless active_wait.
@@ -5522,7 +5522,7 @@ class NotificationAndSortStateMachineTest(_SwarmdHTTPTestBase):
         self.assertEqual(len(cst["background_tasks"]), 1)
         self.assertEqual(cst["background_tasks"][0]["title"], "Build and run tests")
         self.assertEqual(cst["background_tasks"][0]["step_id"], "s1")
-        self.assertEqual(cst["pose"], "working")
+        self.assertEqual(cst["pose"], "idle")
 
         with open(cpath, "a") as f:
             f.write(json.dumps({
@@ -5637,7 +5637,7 @@ class NotificationAndSortStateMachineTest(_SwarmdHTTPTestBase):
         cs._bg_tasks["bg999"]["since"] = t0 - 30
         runner.STORE.sessions[csid] = cs
         self.assertEqual(len(cs.state()["background_tasks"]), 1)
-        self.assertEqual(cs.state()["pose"], "working")
+        self.assertEqual(cs.state()["pose"], "idle")
 
         fake_acp = mock.MagicMock(kind="claude", account="claude-code", cwd=runner.HOME, started=float(t0 - 10))
         fake_acp.alive.return_value = True

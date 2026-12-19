@@ -4642,25 +4642,6 @@
 
   let hostHidden = false;
 
-  // The quiet line beside the resting bottom-left avatar: only facts the runner reports.
-  function avatarStatus() {
-    const bg = Array.isArray(appState.backgroundTasks) ? appState.backgroundTasks.filter((t) => t && t.title) : [];
-    if (bg.length) {
-      const first = bg[0];
-      const more = bg.length > 1 ? L(` +${bg.length - 1} more`, ` 等 ${bg.length} 项`) : "";
-      const html = isZh()
-        ? `等 ${agentTextHtml(first.title, { interactive: false })}${esc(more)}跑完`
-        : `Waiting for ${agentTextHtml(first.title, { interactive: false })}${esc(more)}`;
-      return {
-        key: `bg:${appState.lang}:${bg.map((t) => `${t.id}:${t.title}`).join("|")}`,
-        html,
-        hasIcon: false,
-        activeWait: true,
-      };
-    }
-    return null;
-  }
-
   const SUMMARY_PLAYED_KEY = "agentix.liveSummary.played";
   function readPlayedSeq(sid) {
     if (!sid) return 0;
@@ -5031,7 +5012,7 @@
           // `render()` will smoothly collapse to rest if `block.rest` is true.
           if (block.rest) {
             prev.querySelector(".live-capsule-body").replaceChildren();
-            prev.classList.remove("working-capsule", "waiting-capsule");
+            prev.classList.remove("working-capsule");
           }
           st.look = oldLook;
         } else {
@@ -5064,7 +5045,6 @@
       const steps = block.items.filter((it) => it.kind === "tool" || it.kind === "thought");
       st.rawSteps = steps;
       st.progress = block.checklist;
-      const statusInfo = rest ? avatarStatus() : null;
       const restingCard = rest && st.progress.length > 0;
       st.rest = rest && !restingCard;
       st.restingCard = restingCard;
@@ -5108,7 +5088,6 @@
       area.classList.toggle("pending", isPendingLook(appState.look));
       area.classList.toggle("static", restingCard && !cardOpenReasoning);
       area.classList.toggle("joined", Boolean(block.joined));
-      st.statusInfo = statusInfo;
       this.avatar(st);
       st.waiting = Boolean(block.waiting) && !phases && !rest && !steps.length && !(block.errors && block.errors.length) && !block.stop;
       if (st.waiting) {
@@ -5325,20 +5304,9 @@
       }
     },
 
-    renderCapsule(st, all, terminal, waitInfo) {
+    renderCapsule(st, all, terminal) {
       const slot = st.el.querySelector(".live-capsule-body");
       if (!slot) return;
-      if (waitInfo) {
-        const iconHtml = sym("schedule", 15);
-        const key = `wait|${waitInfo.key}`;
-        if (st.capsuleKey === key) return;
-        st.capsuleKey = key;
-        slot.classList.remove("live-error", "live-quiet");
-        slot.classList.add("running");
-        delete slot.dataset.elapsed;
-        this.setCapsuleContent(slot, iconHtml, waitInfo.html);
-        return;
-      }
       let iconHtml = "";
       let text = "Working";
       let isErr = false;
@@ -5391,13 +5359,11 @@
       const terminal = all.slice().reverse().find((it) => it.id === "ph:error" || it.id === "ph:stop");
       const area = st.el.querySelector(".live-area");
       const shell = st.el.querySelector(".live-shell");
-      const prevMode = area && (area.classList.contains("working-capsule") || area.classList.contains("waiting-capsule"))
+      const prevMode = area && area.classList.contains("working-capsule")
         ? "capsule"
         : "rest";
       const working = !st.rest && !st.restingCard;
-      const waitInfo = !working ? (st.statusInfo !== undefined ? st.statusInfo : avatarStatus()) : null;
-      const waiting = !working && Boolean(waitInfo);
-      const showCapsule = working || waiting;
+      const showCapsule = working;
       const nextMode = showCapsule ? "capsule" : "rest";
       const shouldMorph = Boolean(motion && shell && shell.isConnected && !reduceMotion.matches && !document.hidden);
       const prevCapsuleKey = st.capsuleKey;
@@ -5415,7 +5381,6 @@
         : null;
       if (area) {
         area.classList.toggle("working-capsule", working);
-        area.classList.toggle("waiting-capsule", waiting);
       }
       const capsuleBody = st.el.querySelector(".live-capsule-body");
       if (capsuleBody) {
@@ -5428,7 +5393,7 @@
 
       const recent = all.filter((it) => it.kind === "tool" || it.kind === "thought-line");
       if (showCapsule) {
-        this.renderCapsule(st, all, terminal, waiting ? waitInfo : null);
+        this.renderCapsule(st, all, terminal);
       }
 
       if (shouldMorph) {
@@ -6967,8 +6932,8 @@
       return;
     }
 
-    // Tapping the fixed-height working or background-wait capsule opens Agent Detail directly on the Steps tab.
-    const liveCapsule = e.target.closest(".live-area.working-capsule .live-shell, .live-area.waiting-capsule .live-shell");
+    // Tapping the fixed-height working capsule opens Agent Detail directly on the Steps tab.
+    const liveCapsule = e.target.closest(".live-area.working-capsule .live-shell");
     if (liveCapsule) {
       e.preventDefault();
       openLiveAvatarMenu(liveCapsule, "steps");
@@ -8355,7 +8320,6 @@
         const checkProgress = "progress" in msg;
         const checkLiveSummary = "liveSummary" in msg;
         const checkLook = "look" in msg;
-        const checkBg = Array.isArray(msg.backgroundTasks);
         const checkMembers = Array.isArray(msg.members);
         const checkArtifacts = Array.isArray(msg.artifacts);
         const prevHasOlder = appState.hasOlder;
@@ -8366,7 +8330,6 @@
         const prevProgress = checkProgress ? JSON.stringify(appState.progress) : "";
         const prevLiveSummary = checkLiveSummary ? JSON.stringify(appState.liveSummary) : "";
         const prevLook = checkLook ? lookSig(appState.look) : "";
-        const prevBg = checkBg ? JSON.stringify(appState.backgroundTasks) : "";
         const prevMembers = checkMembers ? membersKey() : "";
         const prevArtifacts = checkArtifacts ? JSON.stringify(appState.artifacts) : "";
 
@@ -8407,7 +8370,6 @@
           (checkProgress && JSON.stringify(appState.progress) !== prevProgress) ||
           (checkLiveSummary && JSON.stringify(appState.liveSummary) !== prevLiveSummary) ||
           (checkLook && nextLook !== prevLook) ||
-          (checkBg && JSON.stringify(appState.backgroundTasks) !== prevBg) ||
           (checkMembers && membersKey() !== prevMembers) ||
           (checkArtifacts && JSON.stringify(appState.artifacts) !== prevArtifacts);
         if (transcriptDirty) {

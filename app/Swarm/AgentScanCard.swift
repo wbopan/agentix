@@ -1196,7 +1196,7 @@ struct AgentScanCard: View {
         let costLine = formattedCostHeadline(info)
         let hitLine = formattedCacheHit(info)
         let modelLabel = formattedModelName(info: info, fallback: model.summary(id)?.model)
-        let liveLabel = liveStateWord(state: state, bgEmpty: (model.details[id]?.state.backgroundTasks ?? []).isEmpty)
+        let liveLabel = state.label
 
         return HStack(alignment: .center, spacing: 12) {
             HStack(alignment: .center, spacing: 11) {
@@ -1288,7 +1288,8 @@ private struct AgentActionDock: View {
             }
         } else {
             let pinned = agent.pinned
-            let canRecycle = agent.boardID(model) != nil && !state.isBusy && !recycling
+            let hasBackgroundTasks = !(model.details[id]?.state.backgroundTasks ?? []).isEmpty
+            let canRecycle = agent.boardID(model) != nil && !state.isBusy && !hasBackgroundTasks && !recycling
             HStack(spacing: ui(6)) {
                 dockButton(title: pinned ? "Unpin" : "Pin", icon: pinned ? "pin.slash" : "pin") {
                     let targetID = id
@@ -1411,14 +1412,6 @@ private func formattedModelName(info: SessionInfo?, fallback: String?) -> String
         return raw[..<open].trimmingCharacters(in: .whitespaces)
     }
     return raw
-}
-
-private func liveStateWord(state: AgentState, bgEmpty: Bool) -> String {
-    switch state {
-    case .asking: return "Asking"
-    case .working, .speaking: return "Working"
-    case .idle: return bgEmpty ? "Idle" : "Waiting"
-    }
 }
 
 private func clockHM(_ ts: Double) -> String {

@@ -3309,13 +3309,14 @@ async function runBadgeRenderTest(browser, baseUrl) {
       type: "setSession", sessionId: "badge-live", state: "working", working: true, hasOlder: false, look: own,
       members: [
         { id: "m-idle", name: "done-worker", label: "已完成", shape: "doc", color: "#39429E", state: "waiting", pose: "" },
+        { id: "m-bg", name: "bg-worker", label: "后台任务", shape: "terminal", color: "#22663A", state: "waiting", pose: "working" },
         { id: "m-work", name: "busy-worker", label: "处理中", shape: "bug", color: "#0099D4", state: "working", pose: "speaking" },
         { id: "m-sub", name: "sub", label: "Sub", shape: "bug", color: "#0099D4", hollow: true, state: "working", pose: "" },
       ],
       items: [
         { id: "u1", ord: 1, kind: "user", ts: Date.now() / 1000 - 20, text: "status" },
         { id: "i0", ord: 2, kind: "inbox", sender: "busy-worker", seq: 1, ts: Date.now() / 1000 - 10, text: "started" },
-        { id: "a1", ord: 3, kind: "agent", ts: Date.now() / 1000 - 2, text: "@done-worker 已完成，@busy-worker 仍在运行。\n\n## @busy-worker" },
+        { id: "a1", ord: 3, kind: "agent", ts: Date.now() / 1000 - 2, text: "@done-worker 已完成，@bg-worker 空闲带后台任务，@busy-worker 仍在运行。\n\n## @busy-worker" },
       ],
     });
     await tick();
@@ -3359,6 +3360,7 @@ async function runBadgeRenderTest(browser, baseUrl) {
       liveFace: live ? live.querySelectorAll("g > circle").length : -1,
       liveGlyph: live ? live.querySelectorAll("g > path").length : 0,
       idleCorner: chip("m-idle") ? chip("m-idle").innerHTML : null,
+      bgCorner: chip("m-bg") ? chip("m-bg").innerHTML : null,
       workKey: work && work.dataset.bk,
       spinAnim: spin ? getComputedStyle(spin).animationName : "",
       breathAnim: spin && spin.querySelector("circle") ? getComputedStyle(spin.querySelector("circle")).animationName : "",
@@ -3373,6 +3375,7 @@ async function runBadgeRenderTest(browser, baseUrl) {
   });
   assert(out.liveKey === "rocket/#22663A" && out.liveRing && out.liveFace === 0 && out.liveGlyph === 2, `live avatar: the glyph with no face, and the rim arc while its agent works: ${JSON.stringify(out)}`);
   assert(out.idleCorner === "", `an idle chip shows nothing at its corner: ${JSON.stringify(out)}`);
+  assert(out.bgCorner === "", `a waiting chip with legacy working pose shows nothing at its corner: ${JSON.stringify(out)}`);
   assert(out.workKey === "bug/#0099D4" && out.spinAnim === "badge-turn" && out.breathAnim === "badge-breathe", `a working chip carries the arc running and breathing round its rim: ${JSON.stringify(out)}`);
   assert(["source", "body", "h2", "live"].every((h) => out.ringGeometry.some((g) => g.host === h)) && out.ringGeometry.every((g) => Math.abs(g.ringW - g.discW) <= 0.5 && Math.abs(g.ringH - g.discW) <= 0.5 && Math.abs(g.dx) <= 0.5 && Math.abs(g.dy) <= 0.5 && (g.overlap == null || g.overlap <= 0.5)), `every working rim arc must match its disc size and stay concentric without overlapping the name: ${JSON.stringify(out.ringGeometry)}`);
   assert(out.lightBg === "rgb(217, 234, 247)" && out.darkBg && out.darkBg !== out.lightBg, `an old blue lands on sky, darker in dark mode: ${JSON.stringify(out)}`);
@@ -4030,10 +4033,11 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
   await sendCommand(page, "toggleProgress");
   await page.waitForFunction(() => Math.round(document.querySelector(".live-area .live-card")?.getBoundingClientRect().height || 0) === 0, null, { timeout: 2000 });
 
-  // 3. An active background task shows unified Editorial Paper waiting capsule (#506 fix); tapping opens Steps.
+  // 3. An idle session with running background tasks rests quietly as a bare avatar (no working/waiting capsule, no badge ring).
   await page.evaluate(({ look, members, nowSec }) => {
     window.SwarmChat.receive({
-      type: "setSession", sessionId: "as-bg-nocard", state: "waiting", working: false, hasOlder: false, look, members,
+      type: "setSession", sessionId: "as-bg-nocard", state: "waiting", working: false, hasOlder: false,
+      look: { ...look, state: "waiting", pose: "working" }, members,
       backgroundTasks: [{ id: "s99", kind: "task", title: "Unit test execution", stepId: "t30" }],
       items: [
         { id: "u1", ord: 1, kind: "user", ts: nowSec - 60, text: "run tests" },
@@ -4044,32 +4048,28 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
   await flushRender();
   const s3 = await page.evaluate(() => {
     const area = document.querySelector(".live-area");
-    const shell = area?.querySelector(".live-shell");
     const cap = area?.querySelector(".live-capsule-body");
-    const text = (cap?.querySelector(".live-capsule-text")?.textContent || "").replace(/\s+/g, " ").trim();
-    const cs = shell ? getComputedStyle(shell) : null;
     return {
-      text,
+      workingCapsule: Boolean(area?.classList.contains("working-capsule")),
       waitingCapsule: Boolean(area?.classList.contains("waiting-capsule")),
       plainLeak: Boolean(document.querySelector(".live-status-plain")),
-      hasIcon: Boolean(cap?.querySelector(".live-capsule-ico")),
-      radius: cs ? parseFloat(cs.borderTopLeftRadius) : 0,
-      anim: cap ? getComputedStyle(cap).animationName : "",
+      capHidden: Boolean(cap?.hidden),
+      liveRing: Boolean(area?.querySelector(".live-avatar .badge-ring")),
     };
   });
-  assert(s3.text === "Waiting for Unit test execution" && s3.waitingCapsule && !s3.plainLeak && s3.hasIcon && s3.radius >= 18 && s3.anim === "live-capsule-shimmer",
-    `bg task renders inside unified waiting capsule (#506), got ${JSON.stringify(s3)}`);
+  assert(!s3.workingCapsule && !s3.waitingCapsule && !s3.plainLeak && s3.capHidden && !s3.liveRing,
+    `idle session with bg task must rest as bare avatar without working animation, got ${JSON.stringify(s3)}`);
   await page.evaluate(() => { window.__swarmSent = []; });
-  await page.locator(".live-area.waiting-capsule .live-capsule-body").click();
-  const tappedWaitCapsule = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "agentMenu"));
-  assert(tappedWaitCapsule.length === 1 && tappedWaitCapsule[0].tab === "steps",
-    `tapping waiting capsule opens Agent Detail Steps tab, got ${JSON.stringify(tappedWaitCapsule)}`);
+  await page.locator(".live-area .live-avatar").click();
+  const tappedIdleAvatar = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "agentMenu"));
+  assert(tappedIdleAvatar.length === 1 && tappedIdleAvatar[0].tab === "status",
+    `tapping resting avatar opens Agent Detail Status tab, got ${JSON.stringify(tappedIdleAvatar)}`);
   await page.evaluate(() => { window.__swarmSent = []; });
   await sendCommand(page, "toggleProgress");
   const tappedStep = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action !== "composerState").map((m) => `${m.action}:${m.itemId}`));
   assert(tappedStep.length === 0 && (await composerState(page))?.progress?.expanded === true, `composer toggles the empty card without opening a background step, got ${JSON.stringify(tappedStep)}`);
 
-  // Multiple background tasks with subagent first -> capsule text updates cleanly.
+  // Multiple background tasks with subagent first -> still stays resting bare avatar.
   await page.evaluate(() => {
     window.SwarmChat.receive({
       type: "patch", sessionId: "as-bg-nocard",
@@ -4080,8 +4080,12 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
     });
   });
   await flushRender();
-  const s3b = await page.evaluate(() => (document.querySelector(".live-capsule-text")?.textContent || "").replace(/\s+/g, " ").trim());
-  assert(s3b === "Waiting for Codebase Researcher +1 more", `multi bg tasks, got ${JSON.stringify(s3b)}`);
+  const s3b = await page.evaluate(() => ({
+    capHidden: Boolean(document.querySelector(".live-capsule-body")?.hidden),
+    workingCapsule: Boolean(document.querySelector(".live-area.working-capsule")),
+    waitingCapsule: Boolean(document.querySelector(".live-area.waiting-capsule")),
+  }));
+  assert(s3b.capHidden && !s3b.workingCapsule && !s3b.waitingCapsule, `multi bg tasks stay resting, got ${JSON.stringify(s3b)}`);
 
   if (outDir) {
     await page.mouse.move(0, 0);
@@ -4356,19 +4360,18 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
   await flushRender();
   const s6c = await page.evaluate(() => {
     const cap = document.querySelector(".live-capsule-body");
-    const textEl = document.querySelector(".live-capsule-text");
-    const statusText = textEl ? textEl.textContent.replace(/\s+/g, " ").trim() : "";
     return {
       rest: document.querySelector(".live-area")?.classList.contains("rest"),
       restProgress: document.querySelector(".live-area")?.classList.contains("rest-progress"),
+      workingCapsule: document.querySelector(".live-area")?.classList.contains("working-capsule"),
       waitingCapsule: document.querySelector(".live-area")?.classList.contains("waiting-capsule"),
       progCount: document.querySelectorAll(".live-pane .progress-row:not(.leaving)").length,
       statusHidden: cap?.hidden,
-      statusText,
+      liveRing: Boolean(document.querySelector(".live-avatar .badge-ring")),
     };
   });
-  assert(!s6c.rest && s6c.restProgress && s6c.waitingCapsule && s6c.progCount === 1 && !s6c.statusHidden && s6c.statusText === "Waiting for iosdev ship swarm on mac-mini",
-    `progress available after newer user message without progress update, got ${JSON.stringify(s6c)}`);
+  assert(!s6c.rest && s6c.restProgress && !s6c.workingCapsule && !s6c.waitingCapsule && s6c.progCount === 1 && s6c.statusHidden && !s6c.liveRing,
+    `progress stays available in composer while idle+bg rests quietly without capsule or ring, got ${JSON.stringify(s6c)}`);
 
   // 6d. Pure board-only worker (no user message, !hasOlder): anchored at latest non-System inbox post;
   //     System notice does not hide active progress, while a newer board post without progress update does.
@@ -4428,11 +4431,11 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
     await page.waitForTimeout(80);
   };
 
-  // 7a. A running background task beside the resting avatar: working-row font size, @chip, shimmer, no icon, no card.
+  // 7a. An idle session with a running background task rests quietly as a bare 32pt avatar (no capsule, no shimmer, no ring).
   await page.evaluate(({ look, members, nowSec }) => {
     window.SwarmChat.receive({
       type: "setSession", sessionId: "as-unify-rest", state: "waiting", working: false, hasOlder: false,
-      look: { ...look, pose: "working" }, members,
+      look: { ...look, state: "waiting", pose: "working" }, members,
       backgroundTasks: [{ id: "s9", kind: "task", title: "@turn-source 的构建", since: nowSec - 30 }],
       items: [
         { id: "u1", ord: 1, kind: "user", ts: nowSec - 120, text: "帮我盯着构建" },
@@ -4445,25 +4448,22 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
     const area = document.querySelector(".live-area");
     const shell = area?.querySelector(".live-shell");
     const cap = area?.querySelector(".live-capsule-body");
-    const textEl = cap?.querySelector(".live-capsule-text");
-    const cs = shell ? getComputedStyle(shell) : null;
     const noCard = area?.classList.contains("no-card");
     return {
-      text: textEl?.innerText.replace(/\s+/g, " ").trim() || "",
-      hasChip: Boolean(textEl?.querySelector(".member-ref")),
+      rest: Boolean(area?.classList.contains("rest")),
+      workingCapsule: Boolean(area?.classList.contains("working-capsule")),
       waitingCapsule: Boolean(area?.classList.contains("waiting-capsule")),
       plainLeak: Boolean(document.querySelector(".live-status-plain")),
-      animName: cap ? getComputedStyle(cap).animationName : "",
+      capHidden: Boolean(cap?.hidden),
+      liveRing: Boolean(area?.querySelector(".live-avatar .badge-ring")),
       shellH: shell ? Math.round(shell.getBoundingClientRect().height) : 0,
-      radius: cs ? parseFloat(cs.borderTopLeftRadius) : 0,
-      hasIcon: Boolean(cap?.querySelector(".live-capsule-ico")),
       noCard: Boolean(noCard),
       overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
     };
   });
-  assert(s7Rest.hasChip && s7Rest.waitingCapsule && !s7Rest.plainLeak && s7Rest.animName === "live-capsule-shimmer" &&
-    s7Rest.shellH === 40 && s7Rest.radius >= 18 && s7Rest.hasIcon && s7Rest.noCard && !s7Rest.overflow,
-    `background task renders in unified 40px waiting capsule with @chip and shimmer (#506), got ${JSON.stringify(s7Rest)}`);
+  assert(s7Rest.rest && !s7Rest.workingCapsule && !s7Rest.waitingCapsule && !s7Rest.plainLeak &&
+    s7Rest.capHidden && !s7Rest.liveRing && s7Rest.shellH === 40 && s7Rest.noCard && !s7Rest.overflow,
+    `idle session with background task must rest quietly as bare 32pt avatar, got ${JSON.stringify(s7Rest)}`);
   await shotPair("unify-rest");
 
   // 7a3. With the task finished and nothing else to report, the avatar rests bare.
@@ -10641,7 +10641,7 @@ async function runLiveFooterRedesignTest(browser, baseUrl) {
   await sendCommand(page, "toggleProgress");
   await page.waitForFunction(() => Math.round(document.querySelector(".live-area .live-card")?.getBoundingClientRect().height || 0) === 0, null, { timeout: 2000 });
 
-  // 2. Resting background-wait capsule retains the member mark/name and opens Detail -> Steps (never openMember).
+  // 2. Patching backgroundTasks while idle keeps the bare resting avatar (no capsule, no working animation) and composer still toggles idle Steps.
   await page.evaluate(({ nowSec }) => {
     window.SwarmChat.receive({
       type: "patch", sessionId: "lf-idle-steps",
@@ -10654,12 +10654,15 @@ async function runLiveFooterRedesignTest(browser, baseUrl) {
     if (shell) await Promise.allSettled(shell.getAnimations().map((a) => a.finished));
     window.__swarmSent = [];
   });
-  assert(await page.locator(".live-capsule-body .member-ref").innerText() === "Release Bot", "waiting capsule retains the member label");
-  const mark = await page.locator(".live-capsule-body .member-ref-icon").boundingBox();
-  await page.mouse.click(mark.x + mark.width / 2, mark.y + mark.height / 2);
-  assert(await page.evaluate(() => !window.__swarmSent.some(m => m.action === "openMember") &&
-    window.__swarmSent.some(m => m.action === "agentMenu" && m.tab === "steps") &&
-    document.querySelector(".live-area").classList.contains("collapsed")), "clicking waiting capsule opens Steps tab without navigating to member");
+  const bgIdleState = await page.evaluate(() => ({
+    rest: Boolean(document.querySelector(".live-area")?.classList.contains("rest")),
+    workingCapsule: Boolean(document.querySelector(".live-area")?.classList.contains("working-capsule")),
+    waitingCapsule: Boolean(document.querySelector(".live-area")?.classList.contains("waiting-capsule")),
+    capHidden: Boolean(document.querySelector(".live-capsule-body")?.hidden),
+    liveRing: Boolean(document.querySelector(".live-avatar .badge-ring")),
+  }));
+  assert(bgIdleState.rest && !bgIdleState.workingCapsule && !bgIdleState.waitingCapsule && bgIdleState.capHidden && !bgIdleState.liveRing,
+    `idle session with backgroundTasks stays bare resting avatar: ${JSON.stringify(bgIdleState)}`);
   await sendCommand(page, "toggleProgress");
   await page.waitForFunction(() => Math.round(document.querySelector(".live-area .live-card")?.getBoundingClientRect().height || 0) > 100, null, { timeout: 2000 });
   const composerClick = await page.evaluate(() => ({
@@ -12197,7 +12200,6 @@ async function runStatusCardTest(browser, baseUrl) {
       capInit.shellH === 40 && capInit.shellRadius >= 18 && capInit.capVisible && capInit.capHasIcon &&
       capInit.capAnim === "live-capsule-shimmer" && capInit.capText === "核查数据链路",
       `${cfg.name}: working state must be 40px fluid shimmering capsule: ${JSON.stringify(capInit)}`);
-    const capsuleBg = capInit.shellBg;
 
     const waitMorph = () => page.evaluate(async () => {
       const shell = document.querySelector(".live-area .live-shell");
@@ -12274,29 +12276,28 @@ async function runStatusCardTest(browser, baseUrl) {
     assert(shortW > 0 && shortW < capLong.shellW,
       `${cfg.name}: fluid capsule width must hug short phrase (${shortW}px) narrower than long phrase (${capLong.shellW}px)`);
 
-    // 2. Resting background-wait (#506 fix): uses exact same 40px Paper capsule surface + opens Steps on tap
+    // 2. Idle with running backgroundTasks: folds cleanly back to bare 32pt resting avatar (no capsule, no working rim animation)
     await page.evaluate(({ look, nowSec }) => {
       window.SwarmChat.receive({
-        type: "patch", sessionId: "sc-1", state: "idle", working: false,
-        look: Object.assign({}, look, { state: "idle" }),
+        type: "patch", sessionId: "sc-1", state: "waiting", working: false,
+        look: Object.assign({}, look, { state: "waiting", pose: "working" }),
         backgroundTasks: [{ id: "bg-1", kind: "task", title: "Run auto-compact, test_link" }],
         upsert: [{ id: "a1", ord: 11, kind: "agent", ts: nowSec, text: "已启动后台验证。" }],
       });
     }, { look, nowSec });
     await flush();
     await waitMorph();
-    const waitCap = await measure();
-    assert(waitCap.waitingCapsule && !waitCap.workingCapsule && !waitCap.plainLeak &&
-      waitCap.shellH === 40 && waitCap.shellBg === capsuleBg && waitCap.shellRadius >= 18 &&
-      waitCap.capHasIcon && waitCap.capAnim === "live-capsule-shimmer" &&
-      waitCap.capText.includes("Run auto-compact, test_link"),
-      `${cfg.name}: resting background wait must use unified 40px Paper capsule (#506): ${JSON.stringify(waitCap)}`);
+    const bgRest = await measure();
+    const bgRing = await page.evaluate(() => Boolean(document.querySelector(".live-avatar .badge-ring")));
+    assert(!bgRest.workingCapsule && !bgRest.waitingCapsule && !bgRest.plainLeak &&
+      !bgRest.capVisible && bgRest.shellH === 40 && !bgRing,
+      `${cfg.name}: idle with background tasks must rest as bare 32pt avatar without capsule or badge ring: ${JSON.stringify({ bgRest, bgRing })}`);
     await page.evaluate(() => { window.__swarmSent = []; });
-    await page.locator(".live-capsule-body").click();
+    await page.locator(".live-area .live-avatar").click();
     await flush();
-    const waitTap = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "agentMenu"));
-    assert(waitTap.length === 1 && waitTap[0].tab === "steps",
-      `${cfg.name}: tapping waiting capsule opens Steps tab: ${JSON.stringify(waitTap)}`);
+    const bgTap = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "agentMenu"));
+    assert(bgTap.length === 1 && bgTap[0].tab === "status",
+      `${cfg.name}: tapping resting avatar opens Status tab: ${JSON.stringify(bgTap)}`);
 
     // 3. Truly idle (no working, no backgroundTasks) folds cleanly back to bare 32pt left-aligned avatar
     await page.evaluate(({ look }) => {
