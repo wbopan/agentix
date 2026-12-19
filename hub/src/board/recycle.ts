@@ -43,7 +43,7 @@ export function boardSnapshot(b: Board, a: Row): string {
 
   const subs = b.subsOf(name);
   if (subs.length) {
-    parts.push(`## Active subscriptions (still armed)\n${subs.slice(0, 12).map((s) => `- ${format.formatSub(b, s)}`).join("\n")}`);
+    parts.push(`## Active subscriptions (still armed)\n${subs.slice(0, 12).map((s) => `- ${format.formatSub(s)}`).join("\n")}`);
   }
 
   const armedWakes = b.all("SELECT channel, title, sender, recipients, at FROM later WHERE at > ? ORDER BY at", now)
@@ -154,9 +154,7 @@ export function planUserRecycle(b: Board, sessionId: string, text: string, hasAt
   if (!b.machineSupportsRecycle(String(a.machine), 2)) return null;
   const idleMs = idleDurationMs(b, a, b.now());
   if (idleMs < RECYCLE_IDLE_MS || Number(a.context_used) < RECYCLE_CTX_MIN) return null;
-  const nextExplicit = b.explicitMessagingEnabled() && b.machineMessagingVersion(String(a.machine)) >= 2
-    ? true
-    : Number(a.messaging_active) === 1;
+  const nextExplicit = b.nextMessagingActive(a, String(a.machine)) === 1;
   const summary = `Recycled idle conversation ${sessionId} (${Math.round(Number(a.context_used) / 1000)}k tokens, idle ${Math.round(idleMs / 60_000)}m) on user message to keep context lean.`;
   const displayName = String(a.display_name || a.brief_title || "").trim() || null;
   const handoffText = handoff(b, a, summary, { silent: true, userMessage: true, nextExplicit });
@@ -245,9 +243,7 @@ export function planManualRecycle(
       ),
     );
   }
-  const nextExplicit = b.explicitMessagingEnabled() && b.machineMessagingVersion(String(a.machine)) >= 2
-    ? true
-    : Number(a.messaging_active) === 1;
+  const nextExplicit = b.nextMessagingActive(a, String(a.machine)) === 1;
   const ctxK = Math.round(Number(a.context_used) / 1000);
   const ctxNote = ctxK > 0 ? ` (${ctxK}k tokens)` : "";
   const followUp = (opts.followUp ?? "").trim();
@@ -363,9 +359,7 @@ export function commitUserRecycle(
   const a = b.agent(agentName);
   if (!a || String(a.session_id || "") !== oldSid || !newSid || newSid === oldSid) return a;
   const machine = String(a.machine);
-  const nextActive = b.explicitMessagingEnabled() && b.machineMessagingVersion(machine) >= 2
-    ? 1
-    : (Number(a.messaging_active) || 0);
+  const nextActive = b.nextMessagingActive(a, machine);
   b.retireSession(oldSid, machine, agentName);
   // Atomically enter the new turn (working=2, matching link.py carry's own_turn/own_end lifecycle) so
   // concurrent pump() cannot collide and a fast send_message(last_message=true) cannot be overwritten.
@@ -596,5 +590,3 @@ export function transcript(
   ].join("\n\n");
   return { text, omitted };
 }
-
-// Runner messages ------------------------------------------------------------------------------

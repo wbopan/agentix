@@ -5,7 +5,7 @@ import { ablation } from "../ablation";
 import { person, stamp } from "../text";
 import { type CitedItem, type Row } from "./base";
 
-export function formatSub(b: Board, s: Row): string {
+export function formatSub(s: Row): string {
   const parts = [s.sender ? `from ${s.sender}` : "", s.once ? "once" : ""].filter(Boolean);
   const channel = s.channel === "*" ? "every channel" : String(s.channel);
   return parts.length ? `${channel} (${parts.join(", ")})` : channel;
@@ -30,8 +30,8 @@ export function line(b: Board, a: Row, me?: Row): string {
   const quiet = !a.working && last ? Math.floor((b.now() - last) / 60_000) : 0;
   const subs = b.subsOf(a.name);
   const subText = !subs.length ? ""
-    : subs.length <= 3 ? `subscribed to ${subs.map((s) => formatSub(b, s)).join(", ")}`
-    : `subscribed to ${subs.slice(0, 2).map((s) => formatSub(b, s)).join(", ")} and ${subs.length - 2} more`;
+    : subs.length <= 3 ? `subscribed to ${subs.map((s) => formatSub(s)).join(", ")}`
+    : `subscribed to ${subs.slice(0, 2).map((s) => formatSub(s)).join(", ")} and ${subs.length - 2} more`;
   const pinText = a.pin === "toplevel"
     ? (a.pin_folded ? "pinned (toplevel, folded)" : "pinned (toplevel)")
     : a.pin && a.pin !== "none"
@@ -48,7 +48,7 @@ export function line(b: Board, a: Row, me?: Row): string {
 }
 
 /** Extracts the ordered list of cited items from a post row (`cite_items` JSON when present, else legacy `cite`). */
-export function parseCiteItems(b: Board, p: Row): CitedItem[] {
+export function parseCiteItems(p: Row): CitedItem[] {
   const rawItems = String(p.cite_items ?? "").trim();
   if (rawItems) {
     try {
@@ -78,7 +78,7 @@ export function parseCiteItems(b: Board, p: Row): CitedItem[] {
 export function formatPost(b: Board, p: Row, home: string, maxChars?: number, asCited = true): string {
   const to = b.all("SELECT name FROM mentions WHERE seq = ? ORDER BY name", p.seq).map((m) => m.name);
   const ref = p.channel === home ? `#${p.n}` : `${p.channel}#${p.n}`;
-  const citeItems = parseCiteItems(b, p);
+  const citeItems = parseCiteItems(p);
   const escapeCited = (from: string, raw: string) =>
     from === person.id || ablation.has("noescape")
       ? raw

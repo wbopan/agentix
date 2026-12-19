@@ -394,7 +394,7 @@ export function createTools(b: Board) {
       if (!hasChannel && !hasFrom && !remove && !once && sinceArg === undefined) {
         const subs = b.subsOf(me.name);
         return subs.length
-          ? `Active subscriptions:\n${subs.map((s) => `- ${format.formatSub(b, s)}`).join("\n")}`
+          ? `Active subscriptions:\n${subs.map((s) => `- ${format.formatSub(s)}`).join("\n")}`
           : "No active subscriptions.";
       }
       // "*" is every channel, for one sender only (the memory maintainer follows the person's words everywhere).
@@ -422,7 +422,7 @@ export function createTools(b: Board) {
         me.name, channel, sender, since, once ? 1 : 0, b.now(),
       );
       if (!every) b.touch(me.name, channel);
-      const label = format.formatSub(b, { channel, sender, once: once ? 1 : 0 });
+      const label = format.formatSub({ channel, sender, once: once ? 1 : 0 });
       if (once) return `Subscribed to ${label}${sinceArg !== undefined ? ` after #${sinceArg}` : ""}. End your turn now: the next matching post wakes you once.`;
       return existing && sinceArg === undefined && Boolean(existing.once) === once
         ? `Already subscribed to ${label}.`

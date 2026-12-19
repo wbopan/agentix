@@ -72,7 +72,7 @@ export function isRestartError(error: unknown): boolean {
   return String(error ?? "").trim().toLowerCase() === "agy restarted";
 }
 
-export function parseWindow(b: Board, raw: unknown, now: number, windowMs: number): number[] {
+export function parseWindow(raw: unknown, now: number, windowMs: number): number[] {
   try {
     const parsed = JSON.parse(String(raw || "[]"));
     if (!Array.isArray(parsed)) return [];
@@ -82,8 +82,8 @@ export function parseWindow(b: Board, raw: unknown, now: number, windowMs: numbe
   }
 }
 
-export function parseResumes(b: Board, raw: unknown, now: number): number[] {
-  return parseWindow(b, raw, now, AUTO_RESUME_WINDOW);
+export function parseResumes(raw: unknown, now: number): number[] {
+  return parseWindow(raw, now, AUTO_RESUME_WINDOW);
 }
 
 export function restoreTaken(b: Board, agent: string, raw: unknown): void {
@@ -104,7 +104,7 @@ export function restoreTaken(b: Board, agent: string, raw: unknown): void {
   }
 }
 
-export function resumeNotice(b: Board, reason: "runner_restart" | "agy_restart", attempt: number): string {
+export function resumeNotice(reason: "runner_restart" | "agy_restart", attempt: number): string {
   const engine = reason === "agy_restart";
   return say(
     `[agentix] 上一轮因${engine ? "引擎进程（agy/Claude）重启" : "机器或服务重启"}中途中断，系统已自动续跑（30 分钟内第 ${attempt}/${AUTO_RESUME_MAX} 次）。请先核对重启前已完成到哪一步、避免重复发帖或重复执行对外操作，未完成的部分接着做完；若重启前刚好已做完，直接收尾即可。`,
@@ -122,7 +122,7 @@ export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart"
     return false;
   }
   const now = b.now();
-  const recent = parseResumes(b, a.resumes, now);
+  const recent = parseResumes(a.resumes, now);
   if (recent.length >= AUTO_RESUME_MAX) {
     b.sql.exec("UPDATE agents SET resumes = ? WHERE name = ?", JSON.stringify(recent), a.name);
     const why = reason === "agy_restart" ? say("引擎进程重启", "an engine restart") : say("机器或服务重启", "a machine or service restart");
@@ -152,7 +152,7 @@ export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart"
     return true;
   }
   if (!a.session_id) return false;
-  b.step(a.name, "system", null, resumeNotice(b, reason, recent.length), `resume:${now}:${a.turn}:${recent.length}`);
+  b.step(a.name, "system", null, resumeNotice(reason, recent.length), `resume:${now}:${a.turn}:${recent.length}`);
   return true;
 }
 
@@ -278,9 +278,7 @@ export function receive(b: Board, machine: string, m: Row): void {
     if (recycledFrom) {
       const summary = String(a.recycle_pending || "").trim()
         || `Recycled idle conversation ${recycledFrom} to keep context lean.`;
-      const nextActive = b.explicitMessagingEnabled() && b.machineMessagingVersion(machine) >= 2
-        ? 1
-        : (Number(a.messaging_active) || 0);
+      const nextActive = b.nextMessagingActive(a, machine);
       b.retireSession(recycledFrom, machine, String(a.name));
       b.sql.exec(
         "UPDATE agents SET session_id = ?, context_used = 0, local_busy = 0, recycle_pending = '', messaging_active = ? WHERE name = ?",
@@ -411,5 +409,3 @@ export function recordTurnStats(b: Board, name: string, m: Row): void {
   args.push(name);
   b.sql.exec(`UPDATE agents SET ${sets.join(", ")} WHERE name = ?`, ...args);
 }
-
-// The user's side (the app) -----------------------------------------------------------------------

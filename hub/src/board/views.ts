@@ -118,7 +118,6 @@ export function orderPeers(b: Board, peers: PeerAgent[], owner: string): PeerAge
   );
 }
 
-// Records --------------------------------------------------------------------------------------
 
 /** If `sid` was retired and its owning agent now lives on a different active session, returns that target. */
 export function activeSessionForRetired(b: Board, sid: string): { agent: string; sessionId: string } | null {
@@ -372,7 +371,6 @@ export function conversation(b: Board, name: string, from: number): Row[] {
   return b.all("SELECT step, role, tool, text, ts FROM steps WHERE agent = ? AND step >= ? ORDER BY step", name, from);
 }
 
-// The tools ------------------------------------------------------------------------------------
 
 /** User-facing messages stored by `send_message` / `update_message` for an agent (oldest first). */
 export function userMessages(b: Board, agent: string, limit = 100): Row[] {
