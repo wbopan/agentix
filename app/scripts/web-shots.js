@@ -12521,6 +12521,51 @@ async function runUnifiedMotionTest(browser, baseUrl) {
   assert(ctxRes.ctxEnterAnims > 0 && ctxRes.ctxHiddenImmediate && ctxRes.ctxExitGhosts > 0, `msg-context-menu must animate in and out via SwarmMotion: ${JSON.stringify(ctxRes)}`);
   await ctxPage.close();
 
+  // Typing / multi-line composer dock stability regression:
+  // 1. Steady-state duplicate dock at the same height keeps a pinned chat motionless.
+  // 2. Same-frame dock dip+recovery (e.g. rapid shrink+grow between frames) recovers scrollY
+  //    in the very next scrollFrame instead of creeping 1px/frame across multiple frames.
+  // 3. Multi-line composer growth (240 -> 263) tracks upward in one frame without jitter.
+  const dockPage = await browser.newPage({ viewport: { width: 958, height: 700 } });
+  await dockPage.goto(`${baseUrl}/index.html?demo=none&platform=mac`);
+  await dockPage.waitForFunction(() => Boolean(window.SwarmChat && window.SwarmMotion));
+  const dockRes = await dockPage.evaluate(async () => {
+    const raf = () => new Promise((r) => requestAnimationFrame(() => r()));
+    const dist = () => Math.max(0, document.documentElement.scrollHeight - window.innerHeight - window.scrollY);
+    window.SwarmChat.receive({ type: "init", platform: "mac", lang: "en", phone: false, hardwareKeyboard: true });
+    const items = [];
+    for (let i = 0; i < 24; i++) {
+      items.push({ id: `m${i}`, ord: i + 1, kind: i % 2 ? "agent" : "user", role: i % 2 ? "assistant" : "user", status: "done", text: `Line ${i} with enough copy to fill the scrollable transcript cleanly.`, ts: 1700000100 + i * 5 });
+    }
+    window.SwarmChat.receive({ type: "setSession", sessionId: "mot-dock", title: "Dock", working: false, items });
+    window.SwarmChat.receive({ type: "dock", height: 240, keyboard: 0, panel: [101, 756, 226] });
+    await raf(); await raf(); await raf();
+    const y0 = window.scrollY;
+    const d0 = dist();
+    // 1. Redundant same-height dock pushes
+    window.SwarmChat.receive({ type: "dock", height: 240, keyboard: 0, panel: [101, 756, 226], duration: 0.28 });
+    window.SwarmChat.receive({ type: "dock", height: 240, keyboard: 0, panel: [101, 756, 226], duration: 0.28 });
+    await raf();
+    const yAfterDup = window.scrollY;
+    const dAfterDup = dist();
+    // 2. Same-frame dip+recovery (240 -> 231 -> 240): must recover in 1 scrollFrame (no 5-frame crawl)
+    window.SwarmChat.receive({ type: "dock", height: 231, keyboard: 0, panel: [101, 756, 217], duration: 0.28 });
+    window.SwarmChat.receive({ type: "dock", height: 240, keyboard: 0, panel: [101, 756, 226], duration: 0.28 });
+    await raf();
+    const dAfterDipOneFrame = dist();
+    // 3. Real new line growth (240 -> 263)
+    window.SwarmChat.receive({ type: "dock", height: 263, keyboard: 0, panel: [101, 756, 249], duration: 0.28 });
+    await raf(); await raf();
+    const yAfterGrow = window.scrollY;
+    const dAfterGrow = dist();
+    return { y0, d0, yAfterDup, dAfterDup, dAfterDipOneFrame, yAfterGrow, dAfterGrow };
+  });
+  assert(dockRes.y0 > 200 && dockRes.d0 <= 2, `dock test chat must start scrollable and pinned at bottom: ${JSON.stringify(dockRes)}`);
+  assert(Math.abs(dockRes.yAfterDup - dockRes.y0) <= 1 && dockRes.dAfterDup <= 2, `redundant same-height dock must not move scrollY: ${JSON.stringify(dockRes)}`);
+  assert(dockRes.dAfterDipOneFrame <= 2, `same-frame dock shrink+grow must recover in one frame (no multi-frame crawl): ${JSON.stringify(dockRes)}`);
+  assert(dockRes.yAfterGrow > dockRes.y0 + 18 && dockRes.dAfterGrow <= 2, `multi-line composer growth must keep chat pinned at bottom: ${JSON.stringify(dockRes)}`);
+  await dockPage.close();
+
   // Reduced-motion verification: no WAAPI animations fire when prefers-reduced-motion: reduce is active
   await chatPage.emulateMedia({ reducedMotion: "reduce" });
   const rmRes = await chatPage.evaluate(() => {

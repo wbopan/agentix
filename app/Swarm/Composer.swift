@@ -316,6 +316,12 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         textView.alwaysBounceVertical = false
         textView.accessibilityLabel = "Message"
         textView.accessibilityIdentifier = "composer-input"
+#if targetEnvironment(macCatalyst)
+        // TextKit 1's non-contiguous layout opens a temporary layout hole on each edit and
+        // estimates its height without our fixed paragraph lineHeight, dropping
+        // contentSize.height mid-keystroke and snapping back ~2 ms later when the hole fills.
+        textView.layoutManager.allowsNonContiguousLayout = false
+#endif
         applyTextStyle()
         NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: nil)
         field.addSubview(textView)

@@ -480,6 +480,15 @@ if (bad) process.exit(1);
   if (!/owner\?\.syncFieldHeight\(animated: true\)/.test(src)) {
     problems.push("Composer.swift: ComposerTextView.contentSize must call owner?.syncFieldHeight(animated: true) so composer and panel animate in one transaction");
   }
+  if (!/#if targetEnvironment\(macCatalyst\)[\s\S]*?textView\.layoutManager\.allowsNonContiguousLayout\s*=\s*false[\s\S]*?#endif/.test(src)) {
+    problems.push("Composer.swift: Mac Catalyst TextKit 1 textView must set layoutManager.allowsNonContiguousLayout = false so keystrokes do not emit mid-edit layout-hole contentSize dips");
+  }
+  const hostSrc = fs.readFileSync(path.join(dir, "ChatWebHost.swift"), "utf8");
+  const syncCoversStart = hostSrc.indexOf("private func syncComposerCovers(");
+  const syncCoversSrc = hostSrc.slice(syncCoversStart, syncCoversStart + 900);
+  if (/next\s*!=\s*sentCovers\s*\|\|\s*animated\s*!=\s*nil/.test(syncCoversSrc)) {
+    problems.push("ChatWebHost.swift: syncComposerCovers must not bypass dedup on bare animated != nil (use keyboardMoving || settled)");
+  }
   if (problems.length) {
     console.error("composer chrome check FAILED:\n  " + problems.join("\n  "));
     process.exit(1);
