@@ -13,7 +13,8 @@ import { connect } from "./stream";
 import { changed, narrow, S } from "./store";
 
 installHost();
-createRoot(document.getElementById("shell")!).render(<App />);
+const shellEl = document.getElementById("shell");
+if (shellEl && shellEl.nodeType === 1) createRoot(shellEl).render(<App />);
 
 window.addEventListener("hashchange", go);
 document.addEventListener("keydown", (e) => {

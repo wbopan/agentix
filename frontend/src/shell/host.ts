@@ -50,7 +50,7 @@ function show() {
 // ---- What a page posts --------------------------------------------------------------------------
 
 const frameOf = (win: Window): [PageName, Frame] | undefined =>
-  [...S.frames.entries()].find(([, f]) => f.el && f.el.contentWindow === win);
+  [...S.frames.entries()].find(([, f]) => (f.el && f.el.contentWindow === win) || f.win === win);
 
 function receive(handler: string, msg: any, win: Window) {
   const found = frameOf(win);
@@ -133,7 +133,12 @@ function openLightbox(raw: unknown) {
 }
 
 export function installHost() {
-  (window as any).AgentixHost = { receive, complete };
+  (window as any).AgentixHost = {
+    receive,
+    complete,
+    attachFrame: (name: PageName, win: Window) => { frameFor(name).win = win; },
+    getState: () => ({ lightbox: S.lightbox }),
+  };
 }
 
 // The chat page learns the window's size class again when it changes.

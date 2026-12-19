@@ -227,6 +227,35 @@ test("on a phone the agents are a drawer @gate", async ({ page }) => {
   await expect(page.locator("#bar-title")).toHaveText("Phone drawer");
 });
 
+test("previewImage blocks HTML/javascript URLs and opens safe images in the inline lightbox @gate", async ({ page }) => {
+  const id = await newConversation("Lightbox chat");
+  await signIn(page, `#/chat/${id}`);
+  await expect(chatFrame(page).locator("#root")).toBeVisible();
+  const opened: string[] = [];
+  await page.exposeFunction("__recordOpen", (u: string) => { opened.push(u); });
+  await page.evaluate(() => {
+    window.open = ((u?: string | URL) => { (window as any).__recordOpen(String(u || "")); return null; }) as any;
+  });
+  const sendPreview = (url: string) => page.evaluate((u) => {
+    const frame = document.querySelector<HTMLIFrameElement>('#frames iframe[src^="/app/index.html"]');
+    (window as any).AgentixHost.receive("swarm", { action: "previewImage", urls: [u], index: 0 }, frame!.contentWindow);
+  }, url);
+
+  await sendPreview(`${hub.url}/v1/fs/evil.html`);
+  await expect(page.locator("#lightbox")).toHaveCount(0);
+  await sendPreview("javascript:alert(1)");
+  await expect(page.locator("#lightbox")).toHaveCount(0);
+  expect(opened).toEqual([]);
+
+  const svgUrl = `${hub.url}/v1/fs/diagram.svg`;
+  await sendPreview(svgUrl);
+  await expect(page.locator("#lightbox")).toBeVisible();
+  await expect(page.locator("#lightbox img")).toHaveAttribute("src", svgUrl);
+  expect(opened).toEqual([]);
+  await page.click("#lightbox .lightbox-close");
+  await expect(page.locator("#lightbox")).toHaveCount(0);
+});
+
 test("screenshots", async ({ page }, info) => {
   const id = await newConversation("Screenshot chat");
   hub.sessions.get(id)!.items.push({ id: `${id}-a1`, ord: 5, kind: "agent", text: "Here is **the plan**:\n\n1. Build\n2. Ship", ts: Date.now() / 1000 });
