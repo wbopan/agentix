@@ -13,15 +13,27 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install hub dependencies
-        working-directory: hub
+      - name: Install workspace dependencies (protocol, hub)
         run: npm ci
+      - name: Type-check and test the protocol
+        working-directory: protocol
+        run: npm run check
       - name: Type-check, test, and build hub + web
         working-directory: hub
         run: |
           npm run check
           npm run build:node
           npm run build:web
+
+  guardrails:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Hold the any, reflection and file-size ceilings
+        run: node scripts/guardrails.mjs
 
   runner:
     runs-on: ubuntu-latest
@@ -33,18 +45,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Run core runner tests
+      - name: Run the runner tests (no network or installed engines needed)
         working-directory: runner
-        run: |
-          python3 -m unittest \
-            test_shared.py \
-            test_tools.py \
-            test_pluginstats.py \
-            test_messaging.py \
-            test_wiki.py \
-            test_sandbox.py \
-            test_link.py \
-            test_state.py
+        timeout-minutes: 20
+        run: python3 -m unittest discover -p "test_*.py"
 
   app-lint:
     runs-on: ubuntu-latest
@@ -68,8 +72,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install hub dependencies (for shell Playwright specs)
-        working-directory: hub
+      - name: Install workspace dependencies (protocol, hub, for shell Playwright specs)
         run: npm ci
       - name: Install frontend dependencies
         working-directory: frontend

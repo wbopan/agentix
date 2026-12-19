@@ -5,7 +5,8 @@ import type { Row, Sql } from "./board";
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS shared (path TEXT PRIMARY KEY, hash TEXT NOT NULL, body TEXT NOT NULL, exec INTEGER NOT NULL, ts INTEGER NOT NULL);`;
 
-export interface SharedFile { hash: string; body: string; exec: boolean }
+export type SharedFile = api.SharedFile;
+import type { api } from "@agentix/protocol";
 
 export class Shared {
   constructor(private sql: Sql) {

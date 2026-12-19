@@ -1,0 +1,9 @@
+{
+  "name": "agentix",
+  "private": true,
+  "description": "npm workspaces: the shared wire protocol and the hub. Install once here (or with `cd hub && npm ci`).",
+  "workspaces": [
+    "protocol",
+    "hub"
+  ]
+}

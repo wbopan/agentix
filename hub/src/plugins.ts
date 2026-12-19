@@ -4,7 +4,7 @@
 // page used to show the main machine's alone). The plugins themselves are the same everywhere (shared config).
 
 type Check = { ts: number; ok: boolean } & Record<string, unknown>;
-type Plugin = Record<string, any> & { name: string; calls?: number; fails?: number; check?: Check | null };
+export type Plugin = Record<string, any> & { name: string; calls?: number; fails?: number; check?: Check | null };
 
 const newer = (a: Check | null | undefined, b: Check | null | undefined) => ((b?.ts ?? 0) > (a?.ts ?? 0) ? b : a);
 

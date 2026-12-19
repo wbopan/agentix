@@ -112,10 +112,14 @@ def newest(folder):
 
 def build_hub():
     """Install the hub's packages and bundle it (with the web client), when the sources are newer than the bundle."""
-    if not os.path.isdir(os.path.join(HUB_DIR, "node_modules")):
+    # The hub and @agentix/protocol are npm workspaces installed at the root; a lockfile newer than the install (a pull
+    # that added a package) installs again.
+    lock = os.path.join(ROOT, "package-lock.json")
+    installed = os.path.join(ROOT, "node_modules", ".package-lock.json")
+    if not os.path.exists(installed) or (os.path.exists(lock) and os.path.getmtime(installed) < os.path.getmtime(lock)):
         say("Installing the hub's packages ...")
-        run(["npm", "ci", "--no-audit", "--no-fund"], cwd=HUB_DIR)
-    latest = max(newest(d) for d in [os.path.join(HUB_DIR, "src")] + WEB_DIRS)
+        run(["npm", "ci", "--no-audit", "--no-fund"], cwd=ROOT)
+    latest = max(newest(d) for d in [os.path.join(HUB_DIR, "src"), os.path.join(ROOT, "protocol", "src")] + WEB_DIRS)
     public = os.path.join(HUB_DIR, "public", "index.html")
     if not os.path.exists(BUNDLE) or not os.path.exists(public) or os.path.getmtime(BUNDLE) < latest:
         say("Building the hub ...")

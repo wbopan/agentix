@@ -19,7 +19,7 @@ export class Telemetry {
   }
 
   /** A batch from the app, as the runner took it: {device, build, events: [{t, kind, session?, ms?, src?, ...}]}. */
-  add(body: any, now = Date.now() / 1000): number {
+  add(body: Row | null | undefined, now = Date.now() / 1000): number {
     const device = String(body?.device || "app").slice(0, 20);
     const build = body?.build;
     let stored = 0;

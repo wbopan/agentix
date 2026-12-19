@@ -4,6 +4,7 @@
 // every machine's unread count, which each runner reports with its pushes. Before, each runner sent its own with its
 // own copy of the key and devices, and only the work Mac had them.
 
+import type { api } from "@agentix/protocol";
 import type { Row, Sql } from "./board";
 
 const HOSTS: Record<string, string> = { production: "https://api.push.apple.com", sandbox: "https://api.sandbox.push.apple.com" };
@@ -15,10 +16,8 @@ const JWT_SECONDS = 45 * 60;
 export interface ApnsKey { key_id: string; team_id: string; key: string }
 
 /** What a runner hands over: a payload ready for APNs, and its own unread count for the badge. */
-export interface Push {
-  push_type: "alert" | "background"; priority?: string; collapse_id?: string | null; payload: Row; session?: string;
-  badge?: number | null;
-}
+/** A notification a runner hands over (`POST /sync/push`). */
+export type Push = api.SyncPush;
 
 export class Pusher {
   /** `topic` is the app's bundle id (APNS_TOPIC in wrangler.jsonc). */

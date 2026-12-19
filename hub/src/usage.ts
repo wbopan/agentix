@@ -3,6 +3,8 @@
 // that are asleep (last valid snapshot, up to 24 h), and caches the merged response in Hub
 // so multiple Apple devices do not hammer /api/oauth/usage (2026-12-04, usage-429).
 
+import type { Row } from "./board";
+
 export interface UsageLimit {
   id: string;
   title: string;
@@ -183,7 +185,7 @@ function stripError(a: UsageAccount): UsageAccount {
 
 /** Merge `/v1/usage` answers from online runners (in `liveRunners` order) with persisted snapshots. */
 export function mergeUsage(
-  answers: [string, Record<string, any>][],
+  answers: [string, Row][],
   previous: StoredUsage | undefined,
   nowMs = Date.now(),
 ): { payload: UsagePayload; stored: StoredUsage } {

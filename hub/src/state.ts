@@ -7,6 +7,8 @@
 // - Per-machine archives: /state/<machine>/ (LIST) and /state/<machine>/(conv|files)/<key>, plus
 //   /state/<machine>/org, the chat list's organization (blobs with monotonic X-State-Version).
 
+import { dropBody } from "./artifacts";
+
 export interface StateEnv { STATE: R2Bucket }
 
 export const ARTIFACT_MAX_BYTES = 50 * 1024 * 1024;
@@ -149,7 +151,7 @@ async function artifactsRoute(request: Request, env: StateEnv, path: string): Pr
         trashKey = tk;
         trashed = true;
       } else {
-        await (o.body as any)?.cancel?.();
+        await dropBody(o);
       }
       await env.STATE.delete(candidate);
     }

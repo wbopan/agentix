@@ -1,0 +1,164 @@
+// The runner's WebSocket to the hub (`/exec/<machine>`): JSON messages both ways, one per frame. The board's turns go
+// down as `send`, the runner reports conversations' progress back; HTTP requests from the app are tunneled through
+// the same socket (`http` → `http_head`, `http_body`…, `http_end`). Every message may carry `agent` (a board turn) or
+// `session_id` (a conversation the runner follows); objects stay loose so an older or newer runner keeps working.
+
+import { z } from "zod";
+import { Engines } from "./board";
+
+const sid = z.string();
+const opt = <T extends z.ZodType>(s: T) => s.optional();
+/** Who a progress message is about: a board turn's agent, or a conversation's id. */
+const about = { agent: z.string().nullish(), session_id: sid.nullish() };
+
+/** Why a turn ended: the engine's stop reason, `error`, or `cancelled`. */
+export const StopReason = z.string();
+
+// Runner → hub ----------------------------------------------------------------------------------------------------
+
+const capability = z.union([z.number(), z.boolean()]);
+
+export const Hello = z.looseObject({
+  type: z.literal("hello"),
+  home: z.string().nullish(),
+  engines: Engines.nullish(),
+  /** Agents with a board turn in flight on this runner. */
+  busy: z.array(z.string()).nullish(),
+  /** Conversations running a turn of their own (the person typed in them). */
+  own: z.array(z.string()).nullish(),
+  /** Conversations holding background tasks, subagents or a question (no recycle while held); absent on old runners. */
+  held: z.array(z.string()).nullish(),
+  always_on: z.boolean().nullish(),
+  default: z.boolean().nullish(),
+  on_demand: z.boolean().nullish(),
+  /** Capability versions: explicit messaging, recycle, pre-recorded message ids (read with `Number()`). */
+  messaging: capability.nullish(),
+  recycle: capability.nullish(),
+  message_id: capability.nullish(),
+});
+export type Hello = z.infer<typeof Hello>;
+
+export const EnginesChanged = z.looseObject({ type: z.literal("engines"), engines: Engines });
+export const TitleChanged = z.looseObject({ type: z.literal("title"), ...about, title: z.string().nullable() });
+export const ModelChanged = z.looseObject({ type: z.literal("model"), ...about, model: z.string().nullable() });
+export const SessionHeld = z.looseObject({ type: z.literal("session_held"), ...about, held: z.boolean() });
+export const SessionContext = z.looseObject({ type: z.literal("session_context"), ...about, context_used: z.number() });
+/** A conversation started a turn of its own; `adopted` marks a turn picked up after a restart (no Reply Gate). */
+export const OwnTurn = z.looseObject({ type: z.literal("own_turn"), ...about, adopted: opt(z.boolean()) });
+export const OwnEnd = z.looseObject({
+  type: z.literal("own_end"), ...about, stop: opt(StopReason.nullable()), error: opt(z.string().nullable()), context_used: opt(z.number().nullable()),
+});
+/** A board turn's conversation has its id (`recycled_from`: it replaced that one). */
+export const SessionStarted = z.looseObject({ type: z.literal("session"), ...about, session_id: sid, recycled_from: opt(z.string().nullable()) });
+/** One step of a conversation: what the person, the assistant or a tool said. `key` replaces an earlier step. */
+export const StepMessage = z.looseObject({
+  type: z.literal("step"), ...about,
+  role: z.string(),
+  tool: opt(z.string().nullable()),
+  text: opt(z.string().nullable()),
+  key: opt(z.string().nullable()),
+  message_id: opt(z.string().nullable()),
+});
+export const TurnEnd = z.looseObject({
+  type: z.literal("turn_end"), ...about,
+  turn: z.number(),
+  stop: opt(StopReason.nullable()),
+  error: opt(z.string().nullable()),
+  /** The input never reached the engine: the board sends it again. */
+  undelivered: opt(z.boolean()),
+  context_used: opt(z.number().nullable()),
+});
+export const HttpHead = z.looseObject({ type: z.literal("http_head"), id: z.number(), status: z.number(), headers: opt(z.record(z.string(), z.string())), z: opt(z.number()) });
+export const HttpBody = z.looseObject({ type: z.literal("http_body"), id: z.number(), data: z.string(), z: opt(z.number()) });
+export const HttpEnd = z.looseObject({ type: z.literal("http_end"), id: z.number(), error: opt(z.string().nullable()) });
+export const WhoseAnswer = z.looseObject({
+  type: z.literal("whose_answer"), id: z.number(),
+  session_id: z.string().nullish(), cwd: z.string().nullish(), engine: z.string().nullish(), model: z.string().nullish(), agent: z.string().nullish(),
+});
+export type WhoseAnswer = z.infer<typeof WhoseAnswer>;
+export const HandedOff = z.looseObject({ type: z.literal("handed_off") });
+
+export const RunnerMessage = z.discriminatedUnion("type", [
+  Hello, EnginesChanged, TitleChanged, ModelChanged, SessionHeld, SessionContext, OwnTurn, OwnEnd,
+  SessionStarted, StepMessage, TurnEnd, HttpHead, HttpBody, HttpEnd, WhoseAnswer, HandedOff,
+]);
+export type RunnerMessage = z.infer<typeof RunnerMessage>;
+export type EnginesChanged = z.infer<typeof EnginesChanged>;
+export type TitleChanged = z.infer<typeof TitleChanged>;
+export type ModelChanged = z.infer<typeof ModelChanged>;
+export type SessionHeld = z.infer<typeof SessionHeld>;
+export type SessionContext = z.infer<typeof SessionContext>;
+export type OwnTurn = z.infer<typeof OwnTurn>;
+export type OwnEnd = z.infer<typeof OwnEnd>;
+export type SessionStarted = z.infer<typeof SessionStarted>;
+export type StepMessage = z.infer<typeof StepMessage>;
+export type TurnEnd = z.infer<typeof TurnEnd>;
+export type HttpHead = z.infer<typeof HttpHead>;
+export type HttpBody = z.infer<typeof HttpBody>;
+export type HttpEnd = z.infer<typeof HttpEnd>;
+export type HandedOff = z.infer<typeof HandedOff>;
+/** What the board takes from a runner (everything but the tunnel's own messages). */
+export type BoardMessage = Exclude<RunnerMessage, { type: "http_head" | "http_body" | "http_end" | "whose_answer" | "handed_off" }>;
+export type TunnelMessage = Extract<RunnerMessage, { type: "http_head" | "http_body" | "http_end" }>;
+
+// Hub → runner ----------------------------------------------------------------------------------------------------
+
+/** A board turn: run `text` in the agent's conversation (`session_id` null starts a new one). */
+export const SendTurn = z.object({
+  type: z.literal("send"),
+  agent: z.string(),
+  turn: z.number(),
+  engine: z.string(),
+  cwd: z.string(),
+  model: z.string(),
+  repo: opt(z.string()),
+  session_id: sid.nullable(),
+  text: z.string(),
+  /** The `channel#n` the person's message was recorded as. */
+  message_id: opt(z.string()),
+  /** Recycle: the conversation this one replaces, and what to send there if a new one cannot start. */
+  recycle_from: opt(z.string()),
+  fallback_text: opt(z.string()),
+  title: opt(z.string()),
+  /** Who the input is from: `board` (posts, notices), `runner` (a resume), or null (the person). */
+  by: z.enum(["board", "runner"]).nullable(),
+});
+export type SendTurn = z.infer<typeof SendTurn>;
+
+/** The board's directory, for the runner's own UI and pushes. */
+export const NamesEntry = z.object({
+  session: z.string(),
+  label: opt(z.string()),
+  wake: opt(z.number()),
+  wake_title: opt(z.string()),
+  notify: z.boolean(),
+  pinned: opt(z.literal(true)),
+  working: opt(z.literal(true)),
+  explicit_messaging: opt(z.literal(true)),
+});
+export const Names = z.object({
+  type: z.literal("names"),
+  agents: z.record(z.string(), NamesEntry),
+  explicit_messaging_default: z.boolean(),
+  caps: z.object({ recycle: z.number() }),
+});
+
+export const HubMessage = z.discriminatedUnion("type", [
+  SendTurn,
+  Names,
+  z.object({ type: z.literal("cancel"), agent: z.string(), session_id: sid.nullable() }),
+  z.object({ type: z.literal("organize"), session: z.string(), title: opt(z.string()), shape: opt(z.string()), color: opt(z.string()) }),
+  z.object({ type: z.literal("error"), session: z.string(), text: z.string() }),
+  z.object({ type: z.literal("set_engine"), session_id: z.string(), engine: z.string(), model: z.string() }),
+  z.object({ type: z.literal("config"), name: z.string(), version: z.number() }),
+  z.object({ type: z.literal("shared") }),
+  z.object({ type: z.literal("handoff") }),
+  z.object({
+    type: z.literal("http"), id: z.number(), method: z.string(), path: z.string(), content_type: z.string().nullable(),
+    chunks: z.number(), z: opt(z.number()), range: opt(z.string()),
+  }),
+  z.object({ type: z.literal("http_data"), id: z.number(), data: z.string() }),
+  z.object({ type: z.literal("http_abort"), id: z.number() }),
+  z.object({ type: z.literal("whose"), id: z.number(), conversation_id: opt(z.string()), tool_use_id: opt(z.string()), nonce: opt(z.string()) }),
+]);
+export type HubMessage = z.infer<typeof HubMessage>;

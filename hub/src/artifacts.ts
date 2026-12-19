@@ -6,8 +6,13 @@
 import type { Row, Sql } from "./board";
 import { hardenFileHeaders } from "./fspage";
 
+/** Lets go of an R2 object's body that will not be read (a `head` answer, or a test double, has none). */
+export async function dropBody(obj: object): Promise<void> {
+  const body = "body" in obj ? (obj.body as { cancel?: () => Promise<void> } | null | undefined) : undefined;
+  await body?.cancel?.();
+}
+
 export const PREVIEW_MAX_BYTES = 16 * 1024 * 1024;
-export const ARTIFACTS_MAX_FILES = 300;
 
 export const ALLOWED_EXT: Record<string, string> = {
   ".md": "text/markdown; charset=utf-8",
@@ -225,7 +230,7 @@ export class Artifacts {
     sql.exec(SCHEMA);
   }
 
-  private one(query: string, ...bindings: any[]): Row | undefined {
+  private one(query: string, ...bindings: unknown[]): Row | undefined {
     return this.sql.exec(query, ...bindings).toArray()[0];
   }
 
@@ -261,7 +266,7 @@ export class Artifacts {
   }
 
   /** Overlays Hub DO approval state onto an artifact summary returned by a live runner, and syncs live approvals back into DO. */
-  mergeApproval(session: string, artifact: Record<string, any> | null | undefined): Record<string, any> | null | undefined {
+  mergeApproval(session: string, artifact: Row | null | undefined): Row | null | undefined {
     if (!artifact || typeof artifact.relPath !== "string") return artifact;
     const mtime = Number(artifact.mtime) || 0;
     if (artifact.approved && artifact.approvedAt != null) {
@@ -276,7 +281,7 @@ export class Artifacts {
     return artifact;
   }
 
-  mergeApprovals(session: string, artifacts: Record<string, any>[]): Record<string, any>[] {
+  mergeApprovals(session: string, artifacts: Row[]): Row[] {
     for (const art of artifacts) this.mergeApproval(session, art);
     return artifacts;
   }
@@ -373,7 +378,7 @@ export class Artifacts {
         const fullKey = `artifacts/${ref.scope}/${ref.rel}`;
         const head = typeof this.bucket.head === "function" ? await this.bucket.head(fullKey) : await this.bucket.get(fullKey);
         if (!head) continue;
-        if ("body" in head) await (head.body as any)?.cancel?.();
+        await dropBody(head);
         const meta = this.objectMeta(head);
         if (meta.size > PREVIEW_MAX_BYTES) continue;
         seen.set(displayRel, { fullKey, meta, path: ref.rawPath });
@@ -405,10 +410,10 @@ export class Artifacts {
     if (!found) return Response.json({ error: "not found" }, { status: 404 });
     const meta = this.objectMeta(found.obj);
     if (meta.size > PREVIEW_MAX_BYTES) {
-      await (found.obj.body as any)?.cancel?.();
+      await dropBody(found.obj);
       return Response.json({ error: "file exceeds 16 MB limit" }, { status: 413 });
     }
-    const content = TEXT_EXT.has(checked.ext) ? await found.obj.text() : (await (found.obj.body as any)?.cancel?.(), null);
+    const content = TEXT_EXT.has(checked.ext) ? await found.obj.text() : (await dropBody(found.obj), null);
     const fileMeta = await this.readCompanionMeta(found.fullKey);
     const summary = this.buildSummary(session, checked.rel, meta, fileMeta);
     return Response.json({ artifact: summary, content, mime: checked.mime });
@@ -421,12 +426,12 @@ export class Artifacts {
     if (!found) return Response.json({ error: "not found" }, { status: 404 });
     const meta = this.objectMeta(found.obj);
     if (meta.size > PREVIEW_MAX_BYTES) {
-      await (found.obj.body as any)?.cancel?.();
+      await dropBody(found.obj);
       return Response.json({ error: "file exceeds 16 MB limit" }, { status: 413 });
     }
     const etag = meta.sha256 ? `"${meta.sha256}"` : `"${Math.floor(meta.mtime * 1000)}-${meta.size}"`;
     if (etagMatches(ifNoneMatch, etag)) {
-      await (found.obj.body as any)?.cancel?.();
+      await dropBody(found.obj);
       return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": "private, max-age=3600" } });
     }
     const headers = new Headers({

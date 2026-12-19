@@ -1,0 +1,102 @@
+// The board's tables, created on first use, and the columns added to them since (a live Durable Object's database
+// is never rebuilt).
+
+import type { Sql } from "./base";
+
+// An agent's `name` column is its id: unique, what `to` and every tool's `agent` argument use. `display_name` is
+// what the app calls it (the id when empty), `brief_title` one line on what it is doing, shown under the name.
+export const SCHEMA = `
+CREATE TABLE IF NOT EXISTS agents (
+  name TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, channel TEXT NOT NULL,
+  machine TEXT NOT NULL, cwd TEXT NOT NULL, engine TEXT NOT NULL, model TEXT NOT NULL,
+  display_name TEXT NOT NULL DEFAULT '', brief_title TEXT NOT NULL DEFAULT '', session_id TEXT, working INTEGER NOT NULL DEFAULT 0, turn INTEGER NOT NULL DEFAULT 0,
+  delivered INTEGER NOT NULL, last_post INTEGER,
+  created INTEGER NOT NULL, spawned_by TEXT,
+  look TEXT NOT NULL DEFAULT '{}',
+  taken TEXT, stopped_at INTEGER NOT NULL DEFAULT 0, resumes TEXT NOT NULL DEFAULT '[]',
+  chat_step INTEGER NOT NULL DEFAULT 0, repo TEXT NOT NULL DEFAULT '',
+  retries INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0,
+  compact_at INTEGER NOT NULL DEFAULT 500000,
+  pin TEXT NOT NULL DEFAULT 'none',
+  pin_order REAL NOT NULL DEFAULT 0,
+  pin_folded INTEGER NOT NULL DEFAULT 0,
+  turn_targets TEXT NOT NULL DEFAULT '[]',
+  turn_outcome TEXT NOT NULL DEFAULT 'idle',
+  turn_nudge_count INTEGER NOT NULL DEFAULT 0,
+  turn_last_send_err TEXT NOT NULL DEFAULT '',
+  turn_source TEXT NOT NULL DEFAULT '',
+  holding_due INTEGER NOT NULL DEFAULT 0,
+  holding_max INTEGER NOT NULL DEFAULT 0,
+  closed_turn INTEGER NOT NULL DEFAULT 0,
+  messaging_active INTEGER NOT NULL DEFAULT 0,
+  context_used INTEGER NOT NULL DEFAULT 0,
+  last_idle_at INTEGER NOT NULL DEFAULT 0,
+  local_busy INTEGER NOT NULL DEFAULT 0,
+  recycle_pending TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS agents_pin ON agents (pin, pin_order);
+CREATE TABLE IF NOT EXISTS user_messages (
+  id TEXT PRIMARY KEY,
+  seq INTEGER NOT NULL,
+  agent TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  head_id TEXT NOT NULL DEFAULT '',
+  seq_in_batch INTEGER NOT NULL DEFAULT 0,
+  text TEXT NOT NULL,
+  referenced_agent_ids TEXT NOT NULL DEFAULT '[]',
+  suggested_replies TEXT NOT NULL DEFAULT '[]',
+  attached_outputs TEXT NOT NULL DEFAULT '[]',
+  card TEXT NOT NULL DEFAULT '',
+  card_design TEXT NOT NULL DEFAULT '',
+  last_message INTEGER NOT NULL DEFAULT 0,
+  notify INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS user_messages_agent ON user_messages (agent, seq);
+CREATE INDEX IF NOT EXISTS user_messages_seq ON user_messages (seq);
+CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS posts (seq INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, cite TEXT NOT NULL DEFAULT '', cite_ref TEXT NOT NULL DEFAULT '', cite_items TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS posts_channel ON posts (channel, n);
+CREATE INDEX IF NOT EXISTS posts_sender ON posts (sender);
+CREATE TABLE IF NOT EXISTS mentions (name TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (name, seq)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS subscriptions (agent TEXT NOT NULL, channel TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', since INTEGER NOT NULL, once INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, wakes TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (agent, channel, sender)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS subscriptions_channel ON subscriptions (channel, sender);
+CREATE TABLE IF NOT EXISTS steps (agent TEXT NOT NULL, step INTEGER NOT NULL, role TEXT NOT NULL, tool TEXT, text TEXT NOT NULL, ts INTEGER NOT NULL, key TEXT, PRIMARY KEY (agent, step)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS steps_key ON steps (agent, key) WHERE key IS NOT NULL;
+CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, text TEXT NOT NULL, message_id TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS seen (agent TEXT NOT NULL, channel TEXT NOT NULL, PRIMARY KEY (agent, channel)) WITHOUT ROWID;
+-- Posts written for later (the post tool's at), sent by due() when their time comes.
+CREATE TABLE IF NOT EXISTS later (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, channel TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, recipients TEXT NOT NULL, at INTEGER NOT NULL);
+-- Conversations an agent left by moving, and the agent they belonged to. The row maps a retired conversation id
+-- back to the agent that wrote it (app-bugs#114) and prevents late calls from re-adopting retired sessions.
+CREATE TABLE IF NOT EXISTS retired (session TEXT PRIMARY KEY, machine TEXT NOT NULL, at INTEGER NOT NULL, agent TEXT);
+CREATE TABLE IF NOT EXISTS machines (name TEXT PRIMARY KEY, home TEXT NOT NULL, engines TEXT NOT NULL, seen INTEGER NOT NULL, is_default INTEGER NOT NULL DEFAULT 0, caps TEXT NOT NULL DEFAULT '{}');
+`;
+
+
+/** Idempotent column migrations for live Durable Object SQLite instances upgrading to explicit messaging.
+ *  Uses direct ALTER TABLE with duplicate-column swallow (never pragma_table_info, which Cloudflare DO restricts). */
+export function migrate(sql: Sql): void {
+  const addCol = (table: string, col: string, def: string) => {
+    try {
+      sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+    } catch (e) {
+      if (!/duplicate column/i.test(String(e))) throw e;
+    }
+  };
+  addCol("agents", "turn_outcome", "TEXT NOT NULL DEFAULT 'idle'");
+  addCol("agents", "turn_nudge_count", "INTEGER NOT NULL DEFAULT 0");
+  addCol("agents", "turn_last_send_err", "TEXT NOT NULL DEFAULT ''");
+  addCol("agents", "turn_source", "TEXT NOT NULL DEFAULT ''");
+  addCol("agents", "holding_due", "INTEGER NOT NULL DEFAULT 0");
+  addCol("agents", "holding_max", "INTEGER NOT NULL DEFAULT 0");
+  addCol("agents", "closed_turn", "INTEGER NOT NULL DEFAULT 0");
+  addCol("agents", "messaging_active", "INTEGER NOT NULL DEFAULT 0");
+  addCol("agents", "context_used", "INTEGER NOT NULL DEFAULT 0");
+  addCol("agents", "last_idle_at", "INTEGER NOT NULL DEFAULT 0");
+  addCol("agents", "local_busy", "INTEGER NOT NULL DEFAULT 0");
+  addCol("agents", "recycle_pending", "TEXT NOT NULL DEFAULT ''");
+  addCol("machines", "caps", "TEXT NOT NULL DEFAULT '{}'");
+  addCol("posts", "cite_items", "TEXT NOT NULL DEFAULT ''");
+  addCol("inbox", "message_id", "TEXT NOT NULL DEFAULT ''");
+  sql.exec("CREATE INDEX IF NOT EXISTS user_messages_seq ON user_messages (seq)");
+}

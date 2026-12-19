@@ -1,0 +1,25 @@
+// @agentix/protocol: the one description of what crosses Agentix's boundaries, as Zod schemas with their types.
+//
+//   messaging  explicit messaging: cards and blocks, attachments, reply chips, stored user messages
+//   board      agents, posts, channels, peers, triggers, engines
+//   sessions   the conversation list, pages of a conversation, recycle results
+//   events     the app's stream of changes (SSE) and the Worker's feed frames
+//   runner     the runner's WebSocket, both ways
+//   mcp        the agentix MCP endpoint (JSON-RPC)
+//   api        request bodies of /v1 and /sync
+//   usage      Settings > Usage
+//   telemetry  the app's telemetry
+//   bridge     the native app <-> web page bridge (WKWebView message handlers and SwarmChat.receive)
+
+export * from "./parse";
+export * from "./messaging";
+export * from "./board";
+export * from "./sessions";
+export * from "./events";
+export * from "./runner";
+export * from "./mcp";
+export * as api from "./api";
+export * from "./usage";
+export * from "./telemetry";
+export * as bridge from "./bridge";
+export { z } from "zod";
