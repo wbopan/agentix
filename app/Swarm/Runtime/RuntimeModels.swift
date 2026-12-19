@@ -6,6 +6,12 @@ import SwiftUI
 
 struct RuntimeAgentUsageResponse: Decodable, Sendable {
     var agents: [RuntimeAgentUsage]
+
+    private enum CodingKeys: String, CodingKey { case agents }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        agents = (try? c.decodeIfPresent([RuntimeAgentUsage].self, forKey: .agents)) ?? []
+    }
 }
 
 struct RuntimeAgentUsage: Decodable, Identifiable, Sendable {
@@ -57,6 +63,12 @@ struct RuntimeAgentPluginCall: Identifiable, Hashable, Sendable {
 
 struct RuntimePluginsOverviewResponse: Decodable, Sendable {
     var plugins: [RuntimePlugin]
+
+    private enum CodingKeys: String, CodingKey { case plugins }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        plugins = (try? c.decodeIfPresent([RuntimePlugin].self, forKey: .plugins)) ?? []
+    }
 }
 
 struct RuntimePluginSkill: Decodable, Identifiable, Hashable, Sendable {
@@ -86,7 +98,7 @@ struct RuntimePlugin: Decodable, Identifiable, Hashable, Sendable {
     var calls: Int?
     var fails: Int?
     var daily: [Int]?
-    var recent: [Bool]?
+    var recent: [Bool?]?
     var check: RuntimePluginCheck?
     var skills: [RuntimePluginSkill]?
     var clis: [String]?
@@ -111,14 +123,14 @@ struct RuntimePlugin: Decodable, Identifiable, Hashable, Sendable {
         } else {
             icon = nil
         }
-        calls = try c.decodeIfPresent(Int.self, forKey: .calls)
-        fails = try c.decodeIfPresent(Int.self, forKey: .fails)
-        daily = try c.decodeIfPresent([Int].self, forKey: .daily)
-        recent = try c.decodeIfPresent([Bool].self, forKey: .recent)
-        check = try c.decodeIfPresent(RuntimePluginCheck.self, forKey: .check)
-        skills = try c.decodeIfPresent([RuntimePluginSkill].self, forKey: .skills)
-        clis = try c.decodeIfPresent([String].self, forKey: .clis)
-        hooks = try c.decodeIfPresent([String].self, forKey: .hooks)
+        calls = try? c.decodeIfPresent(Int.self, forKey: .calls)
+        fails = try? c.decodeIfPresent(Int.self, forKey: .fails)
+        daily = try? c.decodeIfPresent([Int].self, forKey: .daily)
+        recent = try? c.decodeIfPresent([Bool?].self, forKey: .recent)
+        check = try? c.decodeIfPresent(RuntimePluginCheck.self, forKey: .check)
+        skills = try? c.decodeIfPresent([RuntimePluginSkill].self, forKey: .skills)
+        clis = try? c.decodeIfPresent([String].self, forKey: .clis)
+        hooks = try? c.decodeIfPresent([String].self, forKey: .hooks)
     }
 
     var isServer: Bool { server?.isEmpty == false }
@@ -161,7 +173,7 @@ struct RuntimePluginTool: Decodable, Identifiable, Hashable, Sendable {
 struct RuntimePluginDetail: Decodable, Sendable {
     var enabled: Bool?
     var check: RuntimePluginCheck?
-    var checks: [RuntimePluginCheck]?
+    var checks: [RuntimePluginCheck?]?
     var tools: [RuntimePluginTool]?
 }
 
@@ -177,6 +189,12 @@ struct RuntimePluginToggleResponse: Decodable, Sendable {
 
 struct RuntimeProcessesResponse: Decodable, Sendable {
     var machines: [RuntimeMachineProcesses]
+
+    private enum CodingKeys: String, CodingKey { case machines }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        machines = (try? c.decodeIfPresent([RuntimeMachineProcesses].self, forKey: .machines)) ?? []
+    }
 }
 
 struct RuntimeMemoryInfo: Decodable, Hashable, Sendable {

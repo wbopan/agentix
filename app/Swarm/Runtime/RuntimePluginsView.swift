@@ -235,7 +235,7 @@ struct RuntimePluginsView: View {
         } else if store.checkingPlugins.contains(plugin.name) {
             NativeSpinner(size: 13)
         } else if let recent = plugin.recent, !recent.isEmpty {
-            CheckStripView(checks: Array(recent.suffix(24)).map { Optional($0) }, slots: 24, mini: true)
+            CheckStripView(checks: Array(recent.suffix(24)), slots: 24, mini: true)
         } else {
             Text("Not checked").font(.caption).foregroundStyle(Color.ink2)
         }
@@ -336,9 +336,9 @@ struct RuntimePluginDetailCards: View {
                 }()
                 let checks: [Bool?] = {
                     if let list = detail.checks, !list.isEmpty {
-                        return Array(list.suffix(48)).map { Optional($0.ok) }
+                        return Array(list.suffix(48)).map { $0?.ok }
                     }
-                    return Array((plugin.recent ?? []).suffix(48)).map { Optional($0) }
+                    return Array((plugin.recent ?? []).suffix(48))
                 }()
 
                 HStack(spacing: 8) {
