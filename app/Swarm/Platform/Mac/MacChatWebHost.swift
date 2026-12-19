@@ -76,12 +76,14 @@ final class HostContainerView: NSView {
         }
         if let composer, composer.superview === self, composer.frame != target {
             composer.frame = target
+            composer.needsLayout = true
+            composer.layoutSubtreeIfNeeded()
         }
         webView.onAttachToWindow?()
         if adopted || frameChanged {
             webView.onBoundsChange?(target.size)
         }
-        if adopted || notifyIfChanged {
+        if adopted || frameChanged || notifyIfChanged {
             webView.onLayoutChange?()
         }
     }

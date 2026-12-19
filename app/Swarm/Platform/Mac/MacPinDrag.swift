@@ -1,5 +1,6 @@
 #if os(macOS)
 import AgentixCore
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -14,10 +15,21 @@ final class PinDrag {
     /// Where the pointer was across the rows when the drag started (the rows share one x range).
     @ObservationIgnored fileprivate var startX: CGFloat?
     @ObservationIgnored private var target: String?
+    @ObservationIgnored private nonisolated(unsafe) var resignObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) var mouseMonitor: Any?
+
+    deinit {
+        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+        if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+    }
 
     func reset() {
         hover?.cancel()
         hover = nil
+        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+        resignObserver = nil
+        if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+        mouseMonitor = nil
         target = nil
         source = nil
         startX = nil
@@ -28,6 +40,17 @@ final class PinDrag {
     fileprivate func begin(_ id: String) {
         reset()
         source = id
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reset() }
+        }
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] event in
+            MainActor.assumeIsolated {
+                if event.type == .leftMouseDown || event.isEscape { self?.reset() }
+            }
+            return event
+        }
     }
 
     fileprivate func resolve(_ surface: PinSurface, at point: CGPoint, height: CGFloat) -> SidebarFolds.Drop? {

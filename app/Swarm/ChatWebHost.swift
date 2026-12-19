@@ -588,8 +588,30 @@ final class SwarmWebView: WKWebView {
         super.mouseDown(with: event)
     }
 
+    private var trackpadFingers = "rest"
+
+    /// Forwards trackpad finger/momentum phases to `window.SwarmChat?.trackpad` before WebKit sees
+    /// the wheel event so swipe-to-quote follows fingers and ignores momentum coasting.
+    private func forwardTrackpadPhase(_ event: NSEvent) {
+        let state: String
+        if !event.phase.intersection([.began, .stationary, .changed]).isEmpty {
+            state = "down"
+        } else if !event.phase.intersection([.ended, .cancelled]).isEmpty
+            || !event.momentumPhase.intersection([.began, .stationary, .changed]).isEmpty {
+            state = "lift"
+        } else if !event.momentumPhase.intersection([.ended, .cancelled]).isEmpty {
+            state = "rest"
+        } else {
+            return
+        }
+        guard state != trackpadFingers else { return }
+        trackpadFingers = state
+        evaluateJavaScript("window.SwarmChat?.trackpad?.('\(state)')", completionHandler: nil)
+    }
+
     override func scrollWheel(with event: NSEvent) {
         onInteraction?()
+        forwardTrackpadPhase(event)
         super.scrollWheel(with: event)
     }
 

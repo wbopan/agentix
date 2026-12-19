@@ -127,7 +127,9 @@ final class ComposerView: NSView {
         let strip: CGFloat = state.attachments.isEmpty ? 0 : (56 + 12)
         let quote: CGFloat = (state.pendingQuote != nil && config.screen == .chat && !config.readOnly)
             ? (m.quoteInset + m.quoteHeight + m.quoteGap) : 0
-        let fieldH = max(m.field, state.measuredFieldHeight)
+        let fieldH = state.voicePhase != .idle
+            ? max(m.field, min(140, state.measuredFieldHeight))
+            : max(m.field, state.measuredFieldHeight)
         return 2 * m.pad + strip + quote + fieldH + m.rowGap + m.toolbar
     }
 
@@ -420,11 +422,14 @@ final class ComposerView: NSView {
     }
 
     /// Pass clicks outside the tight composer subviews straight through to `SwarmWebView`.
+    /// AppKit passes `point` in the superview's coordinate system; convert into `self` first and
+    /// forward that point directly to each child's `hitTest(_:)` (which expects its superview's coords).
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard !isHidden else { return nil }
+        let local = convert(point, from: superview)
+        guard bounds.contains(local) else { return nil }
         for sub in [completionHost, downHost, panelHost] where !sub.isHidden {
-            let local = convert(point, to: sub)
-            if sub.bounds.contains(local), let hit = sub.hitTest(local) {
+            if sub.frame.contains(local), let hit = sub.hitTest(local) {
                 return hit
             }
         }
@@ -611,6 +616,18 @@ final class ComposerView: NSView {
         onEvent?(.draftChanged(persistedDraft()))
     }
 
+    /// True when the pasteboard carries a genuine image/screenshot rather than rich text from
+    /// spreadsheets or document editors that also export `.pdf` or `.rtf` alongside `.string`.
+    static func hasPasteableImage(_ pb: NSPasteboard = .general) -> Bool {
+        guard pb.canReadObject(forClasses: [NSImage.self], options: nil) else { return false }
+        let types = pb.types ?? []
+        let hasString = types.contains(.string)
+        let hasRichText = types.contains(.rtf) || types.contains(.rtfd) || types.contains(.html)
+        let hasBitmap = types.contains(.png) || types.contains(.tiff)
+        if hasString && (hasRichText || !hasBitmap) { return false }
+        return true
+    }
+
     private func pasteImages() -> Bool {
         guard !config.readOnly else { return false }
         if let urls = NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
@@ -620,7 +637,7 @@ final class ComposerView: NSView {
             }
             return true
         }
-        guard Pasteboard.hasImage else { return false }
+        guard Self.hasPasteableImage() else { return false }
         let images = (NSPasteboard.general.readObjects(forClasses: [NSImage.self], options: nil) as? [NSImage]) ?? []
         guard !images.isEmpty else { return false }
         Task { @MainActor [weak self] in
@@ -1525,7 +1542,7 @@ private struct RightClickVoiceMenuCatcher: NSViewRepresentable {
             guard NSApp.currentEvent?.type == .rightMouseDown || NSApp.currentEvent?.modifierFlags.contains(.control) == true else {
                 return nil
             }
-            return bounds.contains(point) ? self : nil
+            return bounds.contains(convert(point, from: superview)) ? self : nil
         }
 
         override func rightMouseDown(with event: NSEvent) {
@@ -1631,7 +1648,8 @@ private struct MacComposerTextField: NSViewRepresentable {
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
 
-        let tv = MacComposerTextView()
+        let minH = ComposerMetrics.field
+        let tv = MacComposerTextView(frame: NSRect(x: 0, y: 0, width: 320, height: minH))
         tv.state = state
         tv.delegate = context.coordinator
         tv.isRichText = false
@@ -1644,7 +1662,10 @@ private struct MacComposerTextField: NSViewRepresentable {
         tv.drawsBackground = false
         tv.isVerticallyResizable = true
         tv.isHorizontallyResizable = false
+        tv.minSize = NSSize(width: 0, height: minH)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         tv.autoresizingMask = [.width]
+        tv.textContainer?.containerSize = NSSize(width: 320, height: CGFloat.greatestFiniteMagnitude)
         tv.textContainer?.widthTracksTextView = true
         tv.textContainer?.lineFragmentPadding = 0
         tv.setAccessibilityLabel("Message")
@@ -1727,6 +1748,10 @@ final class MacComposerTextView: NSTextView {
         self.insertionPointColor = .labelColor
         self.typingAttributes = bodyAttributes
         self.textContainerInset = NSSize(width: 16, height: insetY)
+        self.minSize = NSSize(width: 0, height: m.field)
+        if frame.height < m.field {
+            setFrameSize(NSSize(width: max(frame.width, 1), height: m.field))
+        }
         if let storage = textStorage, storage.length > 0 {
             let sel = selectedRange()
             storage.beginEditing()
@@ -1774,6 +1799,17 @@ final class MacComposerTextView: NSTextView {
             state.measuredFieldHeight = next
             state.onFieldHeightChanged?()
         }
+    }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)), state?.config.readOnly != true {
+            let pb = NSPasteboard.general
+            if pb.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+                || ComposerView.hasPasteableImage(pb) {
+                return true
+            }
+        }
+        return super.validateUserInterfaceItem(item)
     }
 
     override func paste(_ sender: Any?) {

@@ -1,11 +1,9 @@
 import AgentixCore
 import SwiftUI
-#if os(iOS)
 #if os(macOS)
 import AppKit
 #else
 import UIKit
-#endif
 #endif
 
 /// iOS system colors throughout; the only added colors are the badges' own (`Badge.palette`).

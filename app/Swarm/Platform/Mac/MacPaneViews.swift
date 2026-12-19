@@ -52,13 +52,24 @@ struct PaneResizeHandle: NSViewRepresentable {
         override init(frame: NSRect) {
             super.init(frame: frame)
             wantsLayer = true
-            highlight.backgroundColor = NSColor.labelColor.withAlphaComponent(0.22).cgColor
+            updateHighlightColor()
             highlight.opacity = 0
             layer?.addSublayer(highlight)
         }
 
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError() }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            updateHighlightColor()
+        }
+
+        private func updateHighlightColor() {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                highlight.backgroundColor = NSColor.labelColor.withAlphaComponent(0.22).cgColor
+            }
+        }
 
         override func layout() {
             super.layout()

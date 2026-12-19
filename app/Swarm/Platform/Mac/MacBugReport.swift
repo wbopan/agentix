@@ -68,9 +68,14 @@ extension BugReport {
         BugReportPresenter.shared.present(draft: draft, model: model, sourceWindow: window)
     }
 
-    /// The chat window in front (not a sheet, not Settings).
+    /// The active top-level window (Settings or chat), falling back to the main/front chat window.
     static func contentWindow() -> NSWindow? {
-        MacWindows.chatWindows.first ?? NSApp.mainWindow ?? NSApp.keyWindow
+        if let key = NSApp.keyWindow {
+            var root = key
+            while let parent = root.sheetParent { root = parent }
+            if root.canBecomeMain { return root }
+        }
+        return NSApp.mainWindow ?? MacWindows.chatWindows.first
     }
 
     /// The sheets open over `window`, outermost last.

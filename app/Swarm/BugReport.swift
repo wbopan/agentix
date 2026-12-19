@@ -654,6 +654,11 @@ private struct BugNoteField: View {
                 }
             }
             .accessibilityLabel("What happened")
+            .onKeyPress(.return, phases: .down) { press in
+                guard press.modifiers.contains(.command) else { return .ignored }
+                onSubmit()
+                return .handled
+            }
             .onAppear {
                 text = draft.note
                 focused = true
