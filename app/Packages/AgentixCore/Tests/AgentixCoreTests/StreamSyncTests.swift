@@ -103,8 +103,8 @@ struct StreamSyncTests {
         #expect(wm.listSeq == nil && wm.detailSeq.isEmpty, "reset clears all watermarks")
     }
 
-    @Test("A reconnect fetches the on-screen chats beside the list (app-connect-speed): the stream starts where…")
-    func case3bAReconnectFetchesTheOnScreen() async throws {
+    @Test("A reconnect fetches the on-screen chats beside the list: the stream starts a little before it")
+    func reconnectStart() {
         let hubList = 1_000_000_716_635
         #expect(StreamWatermarks.reconnectStart(heldSeq: hubList - 40, listSeq: hubList, resumed: true, loaded: true) == hubList - 40,
               "a resumed reconnect replays from where the stream stopped")
@@ -126,64 +126,62 @@ struct StreamSyncTests {
         #expect(!shownWm.shouldApplyToList(seq: start + 1), "replayed list events older than the list are dropped")
         #expect(shownWm.acceptDetail("seen", seq: hubList - 31) == false, "replayed items the snapshot has are dropped")
         #expect(shownWm.acceptDetail("seen", seq: hubList - 29) == true, "replayed items after the snapshot apply")
-        let sema = DispatchSemaphore(value: 0)
-        Task.detached {
-            // Burst coalescing: 5 events pushed before consumer polls arrive in one batch.
-            let q1 = EventBatchQueue<Int>()
-            for i in 10...14 { q1.push(i) }
-            q1.finish()
-            let b1 = try? await q1.next()
-            #expect(b1 == [10, 11, 12, 13, 14], "burst drains in a single batch")
-            let b2 = try? await q1.next()
-            #expect(b2 == nil, "stream ends cleanly after draining final batch")
+    }
 
-            // Live single event wakes a waiting consumer immediately.
-            let q2 = EventBatchQueue<Int>()
-            let reader = Task { try await q2.next() }
-            try? await Task.sleep(for: .milliseconds(20))
-            q2.push(42)
-            let live = try? await reader.value
-            #expect(live == [42], "single live event delivered immediately to waiting consumer")
-            q2.finish()
+    @Test("EventBatchQueue: bursts coalesce, a live event wakes the reader, errors and cancellation end it")
+    func eventBatchQueue() async {
+        // Burst coalescing: 5 events pushed before consumer polls arrive in one batch.
+        let q1 = EventBatchQueue<Int>()
+        for i in 10...14 { q1.push(i) }
+        q1.finish()
+        let b1 = try? await q1.next()
+        #expect(b1 == [10, 11, 12, 13, 14], "burst drains in a single batch")
+        let b2 = try? await q1.next()
+        #expect(b2 == nil, "stream ends cleanly after draining final batch")
 
-            // Error after buffered items still delivers the buffered items first, then throws.
-            let q3 = EventBatchQueue<Int>()
-            q3.push(1)
-            q3.push(2)
-            q3.finish(throwing: TestError())
-            let beforeErr = try? await q3.next()
-            #expect(beforeErr == [1, 2], "buffered items delivered before terminal error")
-            var threw = false
-            do { _ = try await q3.next() } catch is TestError { threw = true } catch {}
-            #expect(threw, "terminal error thrown after buffered items")
+        // Live single event wakes a waiting consumer immediately.
+        let q2 = EventBatchQueue<Int>()
+        let reader = Task { try await q2.next() }
+        try? await Task.sleep(for: .milliseconds(20))
+        q2.push(42)
+        let live = try? await reader.value
+        #expect(live == [42], "single live event delivered immediately to waiting consumer")
+        q2.finish()
 
-            // Cancellation wakes waiting consumer with CancellationError and fires onCancel once.
-            let q4 = EventBatchQueue<Int>()
-            let lock = NSLock()
-            nonisolated(unsafe) var cancelCalls = 0
-            q4.setOnCancel {
-                lock.withLock { cancelCalls += 1 }
-            }
-            let waiting = Task { () -> Bool in
-                do {
-                    _ = try await q4.next()
-                    return false
-                } catch is CancellationError {
-                    return true
-                } catch {
-                    return false
-                }
-            }
-            try? await Task.sleep(for: .milliseconds(20))
-            waiting.cancel()
-            let cancelled = await waiting.value
-            #expect(cancelled, "cancelling consumer wakes waiter with CancellationError")
-            q4.cancel()
-            let count = lock.withLock { cancelCalls }
-            #expect(count == 1, "onCancel fires exactly once")
+        // Error after buffered items still delivers the buffered items first, then throws.
+        let q3 = EventBatchQueue<Int>()
+        q3.push(1)
+        q3.push(2)
+        q3.finish(throwing: TestError())
+        let beforeErr = try? await q3.next()
+        #expect(beforeErr == [1, 2], "buffered items delivered before terminal error")
+        var threw = false
+        do { _ = try await q3.next() } catch is TestError { threw = true } catch {}
+        #expect(threw, "terminal error thrown after buffered items")
 
-            sema.signal()
+        // Cancellation wakes waiting consumer with CancellationError and fires onCancel once.
+        let q4 = EventBatchQueue<Int>()
+        let lock = NSLock()
+        nonisolated(unsafe) var cancelCalls = 0
+        q4.setOnCancel {
+            lock.withLock { cancelCalls += 1 }
         }
-        sema.wait()
+        let waiting = Task { () -> Bool in
+            do {
+                _ = try await q4.next()
+                return false
+            } catch is CancellationError {
+                return true
+            } catch {
+                return false
+            }
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+        waiting.cancel()
+        let cancelled = await waiting.value
+        #expect(cancelled, "cancelling consumer wakes waiter with CancellationError")
+        q4.cancel()
+        let count = lock.withLock { cancelCalls }
+        #expect(count == 1, "onCancel fires exactly once")
     }
 }

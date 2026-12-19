@@ -110,4 +110,6 @@ public struct ShakeDetector {
     }
 
     private func dot(_ a: Lobe, _ b: Lobe) -> Double { a.x * b.x + a.y * b.y + a.z * b.z }
+
+    public init() {}
 }

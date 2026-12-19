@@ -99,4 +99,6 @@ public struct AgentStates: Equatable {
         if let peer { return AgentState(peer: peer.state, pose: peer.pose) }
         return nil
     }
+
+    public init() {}
 }

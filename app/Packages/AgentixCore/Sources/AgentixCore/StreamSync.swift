@@ -116,6 +116,8 @@ public final class EventBatchQueue<Element: Sendable>: @unchecked Sendable {
     private var waiter: CheckedContinuation<[Element]?, Error>?
     private var onCancel: (@Sendable () -> Void)?
 
+    public init() {}
+
     deinit {
         cancel()
     }

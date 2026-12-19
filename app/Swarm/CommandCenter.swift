@@ -1,5 +1,5 @@
-#if targetEnvironment(macCatalyst)
 import AgentixCore
+#if targetEnvironment(macCatalyst)
 import ObjectiveC.runtime
 #endif
 import SwiftUI

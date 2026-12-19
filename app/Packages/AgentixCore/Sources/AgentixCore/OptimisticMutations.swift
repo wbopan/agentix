@@ -362,4 +362,6 @@ public struct OptimisticStore: Equatable, Sendable {
         }
         return st
     }
+
+    public init() {}
 }
