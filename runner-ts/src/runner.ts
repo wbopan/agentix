@@ -21,7 +21,7 @@ import { PluginStats } from "./plugins/pluginstats";
 import { pluginsEnabled, settleQueuedMessages } from "./plugins/settings";
 import { sandboxBackend, type Backend } from "./sandbox/index";
 import { Store } from "./store/index";
-import { hubCall, start as startShared } from "./sync/shared";
+import { hubRequest, start as startShared } from "./sync/shared";
 import { r2State } from "./sync/state";
 import { AgentUse } from "./usage/agentuse";
 import { startOauthKeepalive, warmAgyUsage } from "./usage/probes";
@@ -90,9 +90,12 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
     readOnly,
     onRegisterBoard: (sid, cwd, engine) => {
       if (!machine) return;
-      void hubCall("/board/register", { machine, session_id: sid, cwd, engine }, { timeoutMs: 10_000, retries: 1 }).catch(
-        (e) => log("board register failed", sid, e),
-      );
+      void hubRequest("/board/register", {
+        method: "POST",
+        body: JSON.stringify({ machine, session_id: sid, cwd, engine }),
+        headers: { "Content-Type": "application/json" },
+        timeoutMs: 10_000,
+      }).catch((e) => log("board register failed", sid, e));
     },
   });
 

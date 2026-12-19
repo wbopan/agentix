@@ -44,6 +44,10 @@ export interface HubOptions {
   hub?: string;
   /** The folder with `runner.key` and `machine`; ~/.config/agentix when left out. */
   config?: string;
+  /** Optional explicit runner key (overrides `runner.key` file). */
+  key?: string;
+  /** Optional explicit machine name (overrides `machine` file). */
+  machine?: string;
 }
 
 export interface HubRequestOptions extends HubOptions {
@@ -63,7 +67,7 @@ export function credentials(config = CONFIG): { key: string; machine: string } {
 
 /** One HTTP request to the hub at `path` (starting with `/`), with the runner key. Throws `HubHttpError` outside 2xx. */
 export async function hubRequest(path: string, opts: HubRequestOptions = {}): Promise<{ status: number; body: Buffer; headers: Headers }> {
-  const { key } = credentials(opts.config);
+  const key = opts.key ?? credentials(opts.config).key;
   const url = (opts.hub ?? hubAddress()) + path;
   const res = await fetch(url, {
     method: opts.method ?? (opts.body === undefined ? "GET" : "POST"),
@@ -85,14 +89,15 @@ export interface HubCallOptions extends HubOptions {
 /** One call to the hub's /sync/<path> about this machine, JSON in and out. Every module that talks to the hub's sync
  * API goes through here. A failed attempt is tried again `retries` times, 3 s, 6 s, ... apart. */
 export async function hubCall<T = any>(path: string, body?: unknown, opts: HubCallOptions = {}): Promise<T> {
-  const { machine } = credentials(opts.config);
-  const full = `/sync/${path}${path.includes("?") ? "&" : "?"}machine=${quote(machine)}`;
+  const machine = opts.machine ?? credentials(opts.config).machine;
+  const cleanPath = path.replace(/^\/+/, "");
+  const full = `/sync/${cleanPath}${cleanPath.includes("?") ? "&" : "?"}machine=${quote(machine)}`;
   const data = body === undefined || body === null ? undefined : JSON.stringify(body);
   const retries = opts.retries ?? 0;
   for (let attempt = 0; ; attempt++) {
     try {
       const res = await hubRequest(full, {
-        hub: opts.hub, config: opts.config, method: opts.method, body: data,
+        hub: opts.hub, config: opts.config, key: opts.key, machine, method: opts.method, body: data,
         headers: { "Content-Type": "application/json" }, timeoutMs: opts.timeoutMs ?? 60_000,
       });
       return JSON.parse(res.body.toString("utf8")) as T;

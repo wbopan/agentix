@@ -1,0 +1,122 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  hasWiki,
+  loadSessionResident,
+  residentFiles,
+  wikiApi,
+  WikiConflict,
+  wikiRoot,
+} from "../src/home/wiki";
+import { installHome, personOf, setupWiki } from "../src/home/home";
+import {
+  defaultInstructionPaths,
+  deleteInstructionRule,
+  getInstructions,
+  writeInstructions,
+} from "../src/home/instructions";
+
+const temps: string[] = [];
+const makeTemp = () => {
+  const d = mkdtempSync(join(tmpdir(), "agx-wiki-inst-"));
+  temps.push(d);
+  return d;
+};
+
+afterEach(() => {
+  while (temps.length) rmSync(temps.pop()!, { recursive: true, force: true });
+});
+
+describe("wiki & home bootstrap", () => {
+  it("seeds a real Git Wiki, pins session resident files, and serves Wiki API with conflict detection", async () => {
+    const fakeHome = makeTemp();
+    const state = join(fakeHome, ".local", "share", "agentix");
+    mkdirSync(state, { recursive: true });
+
+    const templates = join(fakeHome, "templates");
+    mkdirSync(join(templates, "wiki"), { recursive: true });
+    for (const f of ["profile.md", "preferences.md", "MEMORY.md", "recent.md"]) {
+      writeFileSync(join(templates, "wiki", f), `# ${f}\nHello {{name}}\n`);
+    }
+
+    setupWiki(fakeHome, personOf("alice", "Alice", "she"), templates);
+    expect(hasWiki(fakeHome)).toBe(true);
+
+    const root = wikiRoot(fakeHome);
+    // Ensure git author is set for commit in wikiApi("write")
+    execFileSync("git", ["config", "user.name", "Alice"], { cwd: root });
+    execFileSync("git", ["config", "user.email", "alice@example.com"], { cwd: root });
+
+    const res = residentFiles(fakeHome, "claude");
+    expect(res["profile.md"]).toContain("Hello Alice");
+
+    const pinned = loadSessionResident(fakeHome, "claude", "sess-1", state);
+    expect(pinned["profile.md"]).toContain("Hello Alice");
+
+    // Mutate disk file; pinned session should still receive its pinned copy
+    writeFileSync(join(root, "profile.md"), "# profile.md\nChanged\n");
+    const pinnedAgain = loadSessionResident(fakeHome, "claude", "sess-1", state);
+    expect(pinnedAgain["profile.md"]).toContain("Hello Alice");
+
+    const files = (await wikiApi("files", {}, new URLSearchParams(), fakeHome)) as any;
+    expect(files.files.some((f: any) => f.path === "profile.md")).toBe(true);
+
+    const status = (await wikiApi("status", {}, new URLSearchParams(), fakeHome)) as any;
+    expect(status.mode).toBe("git");
+
+    // Write succeeds, stale base hash throws WikiConflict
+    const wrote = (await wikiApi(
+      "write",
+      { path: "topics/note.md", content: "# Note\nContent\n", if_version: "new", message: "add note" },
+      new URLSearchParams(),
+      fakeHome,
+    )) as any;
+    expect(wrote.file.path).toBe("topics/note.md");
+    expect(existsSync(join(root, "topics", "note.md"))).toBe(true);
+
+    await expect(
+      wikiApi(
+        "write",
+        { path: "topics/note.md", content: "# Stale\n", if_version: "0000000000000000" },
+        new URLSearchParams(),
+        fakeHome,
+      ),
+    ).rejects.toThrow(WikiConflict);
+  });
+
+  it("installs standing guides into a fresh home directory", () => {
+    const fakeHome = makeTemp();
+    installHome(fakeHome, personOf("ada", "Ada", "she"));
+    expect(existsSync(join(fakeHome, "AGENTS.md"))).toBe(true);
+    expect(existsSync(join(fakeHome, "PRINCIPLES.md"))).toBe(true);
+    expect(readFileSync(join(fakeHome, "AGENTS.md"), "utf8")).toContain("Ada");
+  });
+});
+
+describe("standing instructions scanner & CRUD", () => {
+  it("lists, creates, updates, and deletes instruction rules", () => {
+    const fakeHome = makeTemp();
+    const cfg = defaultInstructionPaths(fakeHome);
+    mkdirSync(cfg.rulesDir, { recursive: true });
+    writeFileSync(join(cfg.rulesDir, "style.md"), "---\ntrigger: always_on\n---\nKeep it short.\n");
+
+    const listed = getInstructions(cfg) as { list: any[] };
+    expect(listed.list.some((r) => r.target.includes("style"))).toBe(true);
+
+    const created = writeInstructions(
+      { create: true, name: "testing", text: "Write real tests." },
+      cfg,
+    ) as any;
+    expect(created.item.target).toBe("rule:testing.md");
+
+    const updated = writeInstructions({ text: "Write real tests always." }, cfg, "rule:testing.md") as any;
+    expect(updated.text).toContain("Write real tests always.");
+
+    const deleted = deleteInstructionRule("rule:testing.md", cfg);
+    expect(deleted.deleted).toBe("rule:testing.md");
+    expect(existsSync(join(cfg.rulesDir, "testing.md"))).toBe(false);
+  });
+});

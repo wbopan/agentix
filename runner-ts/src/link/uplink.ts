@@ -77,11 +77,11 @@ export async function runUplink(
 ): Promise<UplinkResult> {
   const dry = Boolean(opts.dry);
   const sentPath = join(opts.stateDir ?? STATE, "uplink-sent.json");
-  const hubOpts = { hub: opts.hubUrl, key: opts.token, timeoutMs: 120_000, retries: 4 };
+  const hubOpts = { hub: opts.hubUrl, key: opts.token, machine, timeoutMs: 120_000, retries: 4 };
 
   const manifest: { stamps?: Record<string, string>; counts?: Record<string, number> } = dry
     ? { stamps: {}, counts: {} }
-    : await hubCall("/sync/manifest", undefined, { ...hubOpts, method: "GET" });
+    : await hubCall("manifest", undefined, { ...hubOpts, method: "GET" });
   const have = manifest.stamps || {};
   const counts = manifest.counts || {};
   const sent: Record<string, Record<string, number>> = readJson(sentPath, {}) || {};
@@ -140,7 +140,7 @@ export async function runUplink(
         for (let i = 0; i < runs.length; i += 1) {
           const last = i === runs.length - 1;
           await hubCall(
-            "/sync/session",
+            "session",
             {
               machine,
               id: s.id,

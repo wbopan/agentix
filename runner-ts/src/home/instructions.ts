@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -72,7 +73,7 @@ const FRONTMATTER_RE = /^---[ \t]*\n([\s\S]*?)\n?---[ \t]*(?:\n|$)/;
 
 export function defaultInstructionPaths(
   home = HOME,
-  state = STATE,
+  state = home === HOME ? STATE : join(home, ".local", "share", "agentix"),
   enabledPlugins: () => string[] = () => [],
   onChanged?: () => void,
 ): InstructionPaths {
@@ -502,7 +503,14 @@ export function deleteInstructionRule(target: string, cfg: InstructionPaths): { 
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    renameSync(real, join(trash, `${stamp}-${basename(real)}`));
+    const dst = join(trash, `${stamp}-${basename(real)}`);
+    try {
+      renameSync(real, dst);
+    } catch (e: any) {
+      if (e?.code !== "EXDEV") throw e;
+      copyFileSync(real, dst);
+      unlinkSync(real);
+    }
   }
 
   cfg.onChanged?.();

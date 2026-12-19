@@ -215,7 +215,7 @@ export class NotificationManager {
         const job = this.pushQueue.shift()!;
         const body = swarmdPushBody(job);
         try {
-          const answer = (await hubCall("/sync/push", body, { timeoutMs: 30_000, retries: 1 })) as Record<string, unknown>;
+          const answer = (await hubCall("push", body, { timeoutMs: 30_000, retries: 1 })) as Record<string, unknown>;
           log("push via swarmd", body.push_type, body.collapse_id || "", `sent ${answer.sent} of ${answer.devices}`);
           this.host.recordTelemetry("push_swarmd", { session: body.session, push_type: body.push_type, sent: answer.sent });
         } catch (e) {

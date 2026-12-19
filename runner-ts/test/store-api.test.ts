@@ -1,0 +1,183 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { buildRouter } from "../src/api/routes";
+import { listen } from "../src/api/server";
+import { ClaudeSession } from "../src/engines/claude-session";
+import { PluginStats } from "../src/plugins/pluginstats";
+import { Store } from "../src/store/index";
+import { tarGzip } from "../src/sync/moving";
+import { AgentUse } from "../src/usage/agentuse";
+
+const temps: string[] = [];
+const cleanups: Array<() => Promise<void> | void> = [];
+
+const makeTemp = () => {
+  const d = mkdtempSync(join(tmpdir(), "agx-api-test-"));
+  temps.push(d);
+  return d;
+};
+
+afterEach(async () => {
+  while (cleanups.length) await cleanups.pop()!();
+  while (temps.length) rmSync(temps.pop()!, { recursive: true, force: true });
+});
+
+describe("Store + Router + real HTTP/SSE server", () => {
+  it("serves sessions, organize, board directory, artifacts/brain security headers, local files, archives, and live SSE", async () => {
+    const root = makeTemp();
+    const state = join(root, "state");
+    const agyDir = join(root, "agy");
+    mkdirSync(state, { recursive: true });
+    mkdirSync(join(agyDir, "brain"), { recursive: true });
+
+    const sid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    const jsonl = join(root, `${sid}.jsonl`);
+    writeFileSync(
+      jsonl,
+      [
+        JSON.stringify({ type: "user", sessionId: sid, cwd: root, timestamp: "2026-12-19T12:00:00Z", message: { role: "user", content: "Hello" } }),
+        JSON.stringify({
+          type: "assistant",
+          sessionId: sid,
+          cwd: root,
+          timestamp: "2026-12-19T12:00:01Z",
+          message: { id: "m1", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "Hi there!" }] },
+        }),
+      ].join("\n") + "\n",
+    );
+
+    const artifactsDir = join(root, "artifacts");
+    const store = new Store({ agyDir, stateDir: state, artifactsDir, readOnly: true });
+    store.claude[sid] = { cwd: root, created: Date.now() / 1000, account: "claude-code" };
+    const sess = new ClaudeSession(sid, store.sessionBridge(), root, "claude-code");
+    (sess as any).filePath = jsonl;
+    store.sessions.set(sid, sess);
+    sess.readDb();
+    store.booting = false;
+
+    // Create a brain file and a standalone artifact file for this session
+    const brainDir = join(agyDir, "brain", sid);
+    mkdirSync(brainDir, { recursive: true });
+    writeFileSync(join(brainDir, "report.html"), "<html><body><h1>Demo</h1></body></html>");
+    const ownArtDir = join(artifactsDir, sid);
+    mkdirSync(ownArtDir, { recursive: true });
+    writeFileSync(join(ownArtDir, "plan.md"), "# Plan\nStep 1\n");
+
+    // Local text file and tar.gz archive for /v1/file and /v1/archive
+    const sampleTxt = join(root, "notes.txt");
+    writeFileSync(sampleTxt, "line 1\nline 2\nline 3\n");
+    const sampleArchive = join(root, "bundle.tar.gz");
+    writeFileSync(sampleArchive, tarGzip([{ name: "inside.txt", data: Buffer.from("archive content") }]));
+
+    const pluginStats = new PluginStats({ state, convDirs: [agyDir], claudeDir: null, codexDir: null, enabled: () => ({}) });
+    const agentUse = new AgentUse(join(state, "usage.db"), [agyDir], undefined, "", "");
+    const router = buildRouter({ store, pluginStats, agentUse, startedAt: Date.now() / 1000, readOnly: true });
+
+    const server = await listen((req) => router.handle(req), 0, "127.0.0.1");
+    const port = (server.address() as AddressInfo).port;
+    const base = `http://127.0.0.1:${port}`;
+    cleanups.push(async () => {
+      await new Promise<void>((r) => server.close(() => r()));
+      pluginStats.stop();
+      agentUse.stop();
+      store.telemetry.close();
+    });
+
+    // 1. GET /v1/sessions
+    const listRes = await fetch(`${base}/v1/sessions`);
+    expect(listRes.status).toBe(200);
+    const listJson: any = await listRes.json();
+    expect(listJson.sessions.length).toBe(1);
+    expect(listJson.sessions[0].id).toBe(sid);
+
+    // 2. GET /v1/sessions/:id with limit
+    const pageRes = await fetch(`${base}/v1/sessions/${sid}?limit=10`);
+    expect(pageRes.status).toBe(200);
+    const pageJson: any = await pageRes.json();
+    expect(pageJson.session.items.length).toBeGreaterThanOrEqual(2);
+
+    // 3. POST /v1/sessions/:id/organize
+    const orgRes = await fetch(`${base}/v1/sessions/${sid}/organize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Custom Title", color: "blue" }),
+    });
+    expect(orgRes.status).toBe(200);
+    expect(store.org.sessions[sid].title).toBe("Custom Title");
+
+    // 4. POST /v1/board/names & GET /v1/board & GET /v1/board/whose
+    const namesRes = await fetch(`${base}/v1/board/names`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        agents: { worker: { session: sid, label: "Worker", notify: true, explicit_messaging: true } },
+        explicit_messaging_default: true,
+        caps: { recycle: 2 },
+      }),
+    });
+    expect(namesRes.status).toBe(200);
+    expect(store.boardNames.get("worker")).toBe(sid);
+    expect(store.usesExplicitMessaging(sid)).toBe(true);
+
+    const boardRes: any = await (await fetch(`${base}/v1/board`)).json();
+    expect(boardRes.poses[sid]).toBe("idle");
+
+    const whoseRes: any = await (await fetch(`${base}/v1/board/whose?conversation_id=${sid}`)).json();
+    expect(whoseRes.session_id).toBe(sid);
+
+    // 5. Artifacts & brain serving with ETag 304 + CSP sandbox header
+    const artsJson: any = await (await fetch(`${base}/v1/sessions/${sid}/artifacts`)).json();
+    expect(artsJson.artifacts.some((a: any) => a.name === "plan.md")).toBe(true);
+
+    const brainRes = await fetch(`${base}/v1/sessions/${sid}/brain/report.html`);
+    expect(brainRes.status).toBe(200);
+    expect(brainRes.headers.get("content-security-policy")).toContain("sandbox");
+    const etag = brainRes.headers.get("etag")!;
+    expect(etag).toBeTruthy();
+    const notMod = await fetch(`${base}/v1/sessions/${sid}/brain/report.html`, { headers: { "If-None-Match": etag } });
+    expect(notMod.status).toBe(304);
+
+    // 6. Local file & archive endpoints
+    const fileJson: any = await (await fetch(`${base}/v1/file?path=${encodeURIComponent(sampleTxt)}`)).json();
+    expect(fileJson.text).toContain("line 2");
+    const archJson: any = await (await fetch(`${base}/v1/archive?path=${encodeURIComponent(sampleArchive)}`)).json();
+    expect(archJson.entries.some((e: any) => e.path === "inside.txt")).toBe(true);
+    const memberJson: any = await (
+      await fetch(`${base}/v1/archive?path=${encodeURIComponent(sampleArchive)}&member=inside.txt`)
+    ).json();
+    expect(memberJson.text).toBe("archive content");
+
+    // 7. Live SSE /v1/events
+    const ac = new AbortController();
+    const sseRes = await fetch(`${base}/v1/events?since=${store.events.seq}&boot=${store.events.boot}`, { signal: ac.signal });
+    expect(sseRes.status).toBe(200);
+    const reader = sseRes.body!.getReader();
+    // Emit an event and verify it arrives on the stream
+    setTimeout(() => store.events.emit("custom_ping", { ok: true }), 50);
+    let received = "";
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline && !received.includes("custom_ping")) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      received += Buffer.from(value).toString("utf8");
+    }
+    ac.abort();
+    expect(received).toContain('"type":"custom_ping"');
+
+    // 8. Pending save & restore round-trip
+    sess.pending.push({ id: "live99", ord: 2_100_000_099, kind: "user", text: "queued msg", ts: Date.now() / 1000 });
+    sess.queue.push(sess.pending[0]);
+    sess.sent.set("live99", { text: "queued msg" });
+    store.savePending();
+    expect(existsSync(join(state, "pending.json"))).toBe(true);
+    sess.pending = [];
+    sess.queue = [];
+    sess.sent.clear();
+    store.restorePending();
+    expect(sess.pending.some((p) => p.id === "live99")).toBe(true);
+    expect(sess.queue.length).toBe(1);
+  });
+});

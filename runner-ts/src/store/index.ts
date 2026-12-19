@@ -217,6 +217,7 @@ export function claudeSessionOf(toolUseId: string, projectsDir: string = CLAUDE_
 export interface StoreOptions {
   agyDir?: string;
   stateDir?: string;
+  artifactsDir?: string;
   events?: Events;
   telemetry?: Telemetry;
   sandboxBackend?: Backend;
@@ -321,6 +322,7 @@ export class Store {
         emit: (type, data) => this.events.emit(type, data),
       },
       this.stateDir,
+      opts.artifactsDir,
     );
 
     this.pools = new EnginePools(
