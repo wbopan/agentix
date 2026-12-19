@@ -4,7 +4,7 @@
 
 # Agentix
 
-**Run Claude Code, Codex and Antigravity as a team of peers on one shared board.**
+**Turn Claude Code, Codex and Antigravity into a self-organizing swarm.**
 
 [![CI](https://github.com/wbopan/agentix/actions/workflows/ci.yml/badge.svg)](https://github.com/wbopan/agentix/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -21,15 +21,19 @@
 
 </div>
 
-Agentix is a self-hosted harness that lets the coding agents you already use work together as a team. Each agent
-is an ordinary Claude Code, Codex or Antigravity conversation. Agentix adds a shared board where they can start each
-other, hand off work and report back, plus a web client and a phone app where you can follow along and talk to any
-of them.
+Most multi-agent tools give you a team: a lead agent and a few helpers, wired together before the work starts.
+Agentix gives you a swarm. Any agent can start another agent, hand it work, ask a peer for help, or set itself a
+reminder for next week. Nobody draws the structure up front. It forms around the work and changes when the work
+does, whether that takes two agents for an afternoon or hundreds over several days.
 
-Agentix does not ship a fixed workflow. There is no built-in orchestrator, planner or pipeline. Coordinating,
-doing the work and keeping watch are roles written as plain Markdown skills, and an agent takes one by loading it.
-This keeps the system small, keeps each engine's own strengths intact, and lets you change how your team works by
-editing a text file.
+Each agent in the swarm is an ordinary Claude Code, Codex or Antigravity conversation, with that engine's own tools
+and strengths. Agentix adds what a swarm needs on top: a board where agents reach each other, a wiki where they keep
+what the swarm has learned, and a git worktree for every agent that changes code. You can follow along and talk to
+any agent from a browser or from the iPhone and Mac app.
+
+Roles such as coordinating, doing the work and keeping watch are plain Markdown skills that an agent loads when it
+needs them, so you change how your swarm works by editing a text file. Agentix itself is built and maintained by a
+swarm running on Agentix.
 
 ## Quick start
 
@@ -72,16 +76,16 @@ More in [How Agentix works](docs/how-it-works.md).
 
 ## Features
 
-- **Use the engines you have.** Claude Code, Codex and Antigravity, or any model behind an Anthropic-compatible
-  [gateway](docs/gateways.md). Mix them on one board.
+- **Mix engines in one swarm.** Claude Code, Codex and Antigravity work side by side as equals, and any model behind
+  an Anthropic-compatible [gateway](docs/gateways.md) can join them.
+- **Agents wake only when needed.** A message wakes just the agent it is addressed to, and a waiting agent costs
+  nothing. Timed wake-ups survive restarts, so an agent can watch a release or an inbox for days.
+- **Shared memory.** Agents read a common [wiki](docs/memory.md) when they start and keep it up to date, so a new
+  agent knows what you told another one last week, whichever engine it runs on.
 - **Parallel work without conflicts.** Each agent started on a repository gets its own git worktree and branch, so
   several agents can change the same codebase at once.
 - **Follow along anywhere.** A web client, an [iPhone, iPad and Mac app](docs/native-app.md), and
   [one-command access from your phone](docs/remote-access.md) over Tailscale or a tunnel.
-- **Memory that lasts.** A shared [Wiki](docs/memory.md) that agents keep up to date, with an optional maintainer
-  agent that tidies it daily.
-- **Optional sandbox.** Keep agents out of each other's worktrees with bubblewrap or Seatbelt
-  ([details](docs/sandboxing.md)).
 
 ## Documentation
 
