@@ -11484,7 +11484,8 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     await wait(450);
 
     // 1. Multi-line draft grows composer -> user taps Send -> composerSent + animated dock shrink (no settled) + optimistic user bubble
-    // Sample frame-by-frame to verify smooth multi-frame height unfold & scroll glide (no 0ms 1-frame teleport!).
+    // Deterministically hold `growHeight` WAAPI at 25% (~50% eased height) so headless low-Hz rAF displays
+    // still verify genuine mid-flight height unfold & scroll tracking (fails on any 0ms teleport or skipped growHeight).
     window.SwarmChat.receive({ type: "dock", height: 444, keyboard: 300, panel: [10, 370, 134], duration: 0.32 });
     await wait(40);
     const startY = Math.round(window.scrollY);
@@ -11494,21 +11495,27 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
       type: "patch", sessionId: "exp-send-scroll", state: "idle", working: false,
       upsert: [{ id: "local-send-1", ord: 3000000001, kind: "user", live: true, local: "sending", ts: nowSec, text: "刚发的这条消息必须自动顶到输入框上面\n第二行测试\n第三行拉开明显高度方便采样中间帧" }],
     });
-    const sendSamples = [];
-    const sampleEnd = performance.now() + 450;
-    while (performance.now() < sampleEnd) {
-      await new Promise((r) => requestAnimationFrame(r));
-      const el1 = document.querySelector('[data-block-id="local-send-1"]');
-      if (el1) {
-        sendSamples.push({
-          h: Math.round(el1.getBoundingClientRect().height),
-          y: Math.round(window.scrollY),
-          anim: el1.getAnimations().length,
-        });
-      }
+    await new Promise((r) => requestAnimationFrame(r));
+    const el1 = document.querySelector('[data-block-id="local-send-1"]');
+    const growAnim = el1 ? el1.getAnimations()[0] : null;
+    const animDur = growAnim ? Number(growAnim.effect.getComputedTiming().duration) || 0 : 0;
+    let midH = 0;
+    let midY = startY;
+    if (growAnim && animDur > 0) {
+      growAnim.pause();
+      growAnim.currentTime = animDur * 0.25;
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      midH = Math.round(el1.getBoundingClientRect().height);
+      midY = Math.round(window.scrollY);
+      growAnim.play();
+      await Promise.allSettled([growAnim.finished]);
     }
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    await wait(120);
     const composerTop = window.innerHeight - 420;
-    const r1 = document.querySelector('[data-block-id="local-send-1"]')?.getBoundingClientRect();
+    const r1 = el1 ? el1.getBoundingClientRect() : null;
+    const finalH = r1 ? Math.round(r1.height) : 0;
+    const finalY = Math.round(window.scrollY);
 
     // 2. Slight near-bottom upward jitter (35px, unpinning stickToBottom) -> user still visually at bottom and taps Send
     window.dispatchEvent(new WheelEvent("wheel", { deltaY: -35 }));
@@ -11524,17 +11531,14 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     await wait(450);
     const r2 = document.querySelector('[data-block-id="local-send-2"]')?.getBoundingClientRect();
     const dist = Math.round(document.documentElement.scrollHeight - (window.scrollY + window.innerHeight));
-    const finalH = sendSamples.length ? sendSamples[sendSamples.length - 1].h : 0;
-    const finalY = sendSamples.length ? sendSamples[sendSamples.length - 1].y : 0;
-    const midHeightFrames = sendSamples.filter((s) => s.h > 4 && s.h < finalH - 4).length;
-    const midScrollFrames = sendSamples.filter((s) => s.y > startY + 2 && s.y < finalY - 2).length;
     return {
       composerTop,
       startY,
+      animDur,
+      midH,
+      midY,
       finalH,
       finalY,
-      midHeightFrames,
-      midScrollFrames,
       b1Top: r1 ? Math.round(r1.top) : -1,
       b1Bottom: r1 ? Math.round(r1.bottom) : 9999,
       stickyAfterJitter,
@@ -11545,8 +11549,10 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   }, { look, members, nowSec });
   assert(sendScrollAudit.b1Top >= 0 && sendScrollAudit.b1Bottom <= sendScrollAudit.composerTop,
     `sent user bubble #1 fell behind composer: ${JSON.stringify(sendScrollAudit)}`);
-  assert(sendScrollAudit.midHeightFrames >= 2 && sendScrollAudit.midScrollFrames >= 2,
-    `bottom send to idle chat must glide across multiple frames instead of 0ms teleporting: ${JSON.stringify(sendScrollAudit)}`);
+  assert(sendScrollAudit.animDur >= 200 &&
+    sendScrollAudit.midH > 4 && sendScrollAudit.midH < sendScrollAudit.finalH - 4 &&
+    sendScrollAudit.midY > sendScrollAudit.startY + 2 && sendScrollAudit.midY < sendScrollAudit.finalY - 2,
+    `bottom send to idle chat must glide smoothly via growHeight instead of 0ms teleporting: ${JSON.stringify(sendScrollAudit)}`);
   assert(sendScrollAudit.stickyAfterJitter === false && sendScrollAudit.b2Top >= 0 &&
     sendScrollAudit.b2Bottom <= sendScrollAudit.composerTop && sendScrollAudit.dist <= 2,
     `sent user bubble #2 after near-bottom jitter failed to scroll into view: ${JSON.stringify(sendScrollAudit)}`);

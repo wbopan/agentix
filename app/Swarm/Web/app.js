@@ -5881,7 +5881,7 @@
     const parts = partitionItems(appState.itemsOrder);
     const pendingItems = parts.pendingItems;
     const transcriptItems = holdOlder(parts.transcriptItems, preservePrepend, forceScrollBottom);
-    if (renderPendingTray(pendingItems, rawAnimate)) {
+    if (renderPendingTray(pendingItems, rawAnimate && !tailEntranceOnly)) {
       composer.syncHeight();
     }
 
@@ -5982,6 +5982,9 @@
     const animate = tailEntranceOnly
       ? (rawAnimate && tailAnimatedIds.size > 0)
       : (rawAnimate && substantiveLeaving < 3 && enteringCount < 6);
+    // On a same-session snapshot refresh (`tailEntranceOnly`), ONLY newly appended tail blocks animate
+    // in; in-place updates, live-area diffs, top-eviction pinning, and block removals settle immediately.
+    const patchAnimate = animate && !tailEntranceOnly;
     // Finishing a turn can retire many rows at once, including hidden meta
     // blocks. This is a single fold, even above the bulk replacement limit.
     const fold = new Set();
@@ -6084,14 +6087,14 @@
       } else {
         if (entry.sig !== sig) {
           if (entry.el.classList.contains("user-in")) entry.el.classList.remove("user-in");
-          if (animate && !tailEntranceOnly && block.type === "card" && entry.el.isConnected) {
+          if (patchAnimate && block.type === "card" && entry.el.isConnected) {
             const oldCard = entry.el.querySelector(".icard");
             const fromRect = oldCard ? oldCard.getBoundingClientRect() : null;
             const fromRadius = oldCard ? getComputedStyle(oldCard).borderRadius : "";
             preserveFloor(entry.el.offsetHeight);
             entry.el.innerHTML = renderBlockHtml(block, ctx);
             if (fromRect && fromRect.height > 0) cardMorphs.push([entry.el, fromRect, fromRadius]);
-          } else if (animate && !tailEntranceOnly && text === null && entry.el.isConnected) {
+          } else if (patchAnimate && text === null && entry.el.isConnected) {
             const from = entry.el.offsetHeight;
             preserveFloor(from);
             entry.el.innerHTML = renderBlockHtml(block, ctx);
@@ -6119,7 +6122,7 @@
       } else {
         cursor = skipStale(cursor.nextElementSibling);
       }
-      if (block.type === "live") liveArea.update(entry.el, block, animate);
+      if (block.type === "live") liveArea.update(entry.el, block, patchAnimate);
       if (block.type === "user") watchUserClamp(entry.el, newUserTexts);
     }
     // Before anything measures the new blocks' heights (growHeight below), so a long message grows
@@ -6135,7 +6138,7 @@
       // page was pulled back, an instant jump on every new message. A dropped block at the top
       // stays where it is (it is still a real, older message) until older messages load or the
       // chat changes.
-      if (!fold.has(id) && !preservePrepend && (entry.kept || (animate && keptAtTop(entry.el)))) {
+      if (!fold.has(id) && !preservePrepend && (entry.kept || (patchAnimate && keptAtTop(entry.el)))) {
         entry.kept = true;
         entry.el.classList.add("kept");
         continue;
@@ -6151,7 +6154,7 @@
         liveArea.cleanup(entry.el);
         if (entry.el.parentNode === blocksSlot) blocksSlot.appendChild(entry.el);
       }
-      leave(entry.el, animate && !preservePrepend && !entry.el.classList.contains("meta-host") && !anchorAbove(entry.el, onScreen));
+      leave(entry.el, patchAnimate && !preservePrepend && !entry.el.classList.contains("meta-host") && !anchorAbove(entry.el, onScreen));
     }
     if (folding.length) foldCommentary(folding);
     for (const [el, from, delayMs] of grown) growHeight(el, from, true, delayMs || 0);
