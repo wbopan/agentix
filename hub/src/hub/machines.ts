@@ -114,7 +114,7 @@ export async function askAll<T = Row>(h: Hub, method: string, path: string, sent
 /** `POST /v1/telemetry` is stored here; the reads add every online machine's own events (src/telemetry.ts). */
 export async function telemetryApi(h: Hub, request: Request, parts: string[], url: URL): Promise<Response> {
   if (request.method === "POST" && parts.length === 1) {
-    return json({ stored: h.telemetry.add(await request.json().catch(() => ({}))) });
+    return json({ stored: h.telemetry.add(await objectOf(request)) });
   }
   if (request.method === "GET" && parts.length === 1) {
     const answers = await askAll(h, "GET", url.pathname + url.search);

@@ -1,5 +1,6 @@
 // Files an agent linked and a conversation's artifacts: from the machine that has them, else from R2.
 
+import type { Row } from "../board";
 import type { Hub } from "./hub";
 import { artifactDirPrefixes, artifactKeys, hardenFileHeaders, mimeOf } from "../fspage";
 import { json, objectOf, withMachine } from "./base";
@@ -76,7 +77,7 @@ export async function fileFromR2(h: Hub, url: URL, rangeHdr: string | null): Pro
     });
     hardenFileHeaders(headers, { htmlScripts: false, attachHtml: true, attachSvg: true });
     if (rangeOpt && obj.range) {
-      const r: any = obj.range;
+      const r = obj.range as { offset?: number; length?: number; suffix?: number };
       const start = typeof r.offset === "number" ? r.offset : Math.max(0, obj.size - (r.suffix ?? 0));
       const len = typeof r.length === "number" ? r.length : (obj.size - start);
       headers.set("Content-Range", `bytes ${start}-${Math.max(start, start + len - 1)}/${obj.size}`);
@@ -216,12 +217,12 @@ export async function sessionArtifacts(h: Hub, request: Request, id: string, par
   if (request.method === "POST" && parts[2] === "artifacts" && parts.length >= 5 && parts[parts.length - 1] === "feedback") {
     const rawBody = await request.arrayBuffer();
     let action = "";
-    try { action = String((JSON.parse(new TextDecoder().decode(rawBody) || "{}") as any).action ?? "").trim().toLowerCase(); } catch { /* runner validates */ }
+    try { action = String((JSON.parse(new TextDecoder().decode(rawBody) || "{}") as Row | null)?.action ?? "").trim().toLowerCase(); } catch { /* runner validates */ }
     const response = await sessions.one(h, new Request(request.url, { method: request.method, headers: request.headers, body: rawBody }), id, url, copied);
     if (response.ok && action === "proceed") {
       const text = await response.text();
       try {
-        const res: any = JSON.parse(text);
+        const res = JSON.parse(text) as Row | null;
         if (res?.ok) {
           const relPath = typeof res?.artifact?.relPath === "string" ? res.artifact.relPath : parts.slice(3, -1).join("/");
           h.artifacts.approve(id, relPath, Number(res?.artifact?.approvedAt) || undefined, Number(res?.artifact?.mtime) || 0);

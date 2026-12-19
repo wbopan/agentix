@@ -141,7 +141,7 @@ export class Mirror {
     sql.exec(SCHEMA);
   }
 
-  private all(query: string, ...bindings: any[]): Row[] { return this.sql.exec(query, ...bindings).toArray(); }
+  private all(query: string, ...bindings: unknown[]): Row[] { return this.sql.exec(query, ...bindings).toArray(); }
 
   /** What is stored of a machine, for the uplink to skip conversations that have not changed. */
   manifest(machine: string): Record<string, string> {
@@ -312,7 +312,7 @@ export class Mirror {
     for (const r of titled) {
       const sid = String(r.id || "");
       if (!sid || excludeIds?.has(sid)) continue;
-      let sum: any;
+      let sum: Row;
       try { sum = JSON.parse(String(r.summary || "{}")); } catch { continue; }
       const title = typeof sum.title === "string" ? sum.title.trim() : "";
       if (!title || !terms.every((t) => title.toLowerCase().includes(t))) continue;
@@ -336,7 +336,7 @@ export class Mirror {
     for (const r of rows) {
       const sid = String(r.session || "");
       if (!sid || seen.has(sid) || excludeIds?.has(sid)) continue;
-      let item: any;
+      let item: Row | null;
       try { item = JSON.parse(String(r.body || "{}")); } catch { continue; }
       if (!item) continue;
       let combined = "";
