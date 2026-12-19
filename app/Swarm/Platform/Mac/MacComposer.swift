@@ -95,7 +95,9 @@ final class ComposerView: NSView {
     var text: String { state.text }
     var isRecording: Bool { state.voicePhase != .idle }
 
-    /// The panel's frame in `ComposerView` coordinates (top-left origin for `ChatWebHost` / `ModelPicker`).
+    override var isFlipped: Bool { true }
+
+    /// The panel's frame in `ComposerView` coordinates (top-left origin, matching `WKWebView`).
     var panelFrame: CGRect {
         let col = column
         let h = panelOnlyHeight
@@ -190,7 +192,7 @@ final class ComposerView: NSView {
 
     func focus(caret: Int? = nil, quiet: Bool = false) {
         guard state.voicePhase == .idle, !config.readOnly, config.screen != .none else { return }
-        let apply = { [weak self] in
+        let apply: @MainActor @Sendable () -> Void = { [weak self] in
             guard let self, let tv = self.state.textView, let win = tv.window else { return }
             if win.firstResponder !== tv { win.makeFirstResponder(tv) }
             let length = (tv.string as NSString).length
@@ -394,21 +396,22 @@ final class ComposerView: NSView {
         let col = column
         let bottomPad = bottomPadding(safeBottom: 0)
         let stackH = contentHeight
+        let stackTop = max(0, bounds.height - bottomPad - stackH)
         panelHost.isHidden = config.screen == .none
-        panelHost.frame = CGRect(x: col.x, y: bottomPad, width: col.width, height: stackH)
+        panelHost.frame = CGRect(x: col.x, y: stackTop, width: col.width, height: stackH)
 
         let showDown = page.below != nil && agentLook != nil && config.screen == .chat && !isHidden
         downHost.isHidden = !showDown
         if showDown {
             let side: CGFloat = 28
             let x = col.x + col.width - side - 6
-            let y = bottomPad + stackH + 10
+            let y = max(0, stackTop - 10 - side)
             downHost.frame = CGRect(x: x, y: y, width: side, height: side)
         }
 
         if let comp = state.completion, !comp.items.isEmpty, !isHidden {
             let h = min(220, CGFloat(comp.items.count) * 38 + 10)
-            let y = bottomPad + stackH + 8
+            let y = max(0, stackTop - 8 - h)
             completionHost.isHidden = false
             completionHost.frame = CGRect(x: col.x, y: y, width: col.width, height: h)
         } else {
@@ -609,7 +612,15 @@ final class ComposerView: NSView {
     }
 
     private func pasteImages() -> Bool {
-        guard !config.readOnly, Pasteboard.hasImage else { return false }
+        guard !config.readOnly else { return false }
+        if let urls = NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            Task { @MainActor [weak self] in
+                let files = await ImagePrep.files(urls)
+                self?.addFiles(files)
+            }
+            return true
+        }
+        guard Pasteboard.hasImage else { return false }
         let images = (NSPasteboard.general.readObjects(forClasses: [NSImage.self], options: nil) as? [NSImage]) ?? []
         guard !images.isEmpty else { return false }
         Task { @MainActor [weak self] in

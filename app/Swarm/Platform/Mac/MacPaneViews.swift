@@ -147,10 +147,14 @@ struct WindowTopSafeAreaObserver: NSViewRepresentable {
     final class ObserverView: NSView {
         var onChange: ((CGFloat) -> Void)?
         private var lastReported: CGFloat = -1
-        private var observers: [NSObjectProtocol] = []
+        private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
+
+        deinit {
+            observers.forEach(NotificationCenter.default.removeObserver)
+        }
 
         static func topInset(of window: NSWindow) -> CGFloat {
-            max(0, window.frame.height - window.contentLayoutRect.height)
+            max(0, window.frame.height - window.contentLayoutRect.maxY)
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }

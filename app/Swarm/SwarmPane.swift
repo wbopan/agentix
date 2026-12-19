@@ -687,7 +687,7 @@ final class ResizeHandleUIView: UIView {
         super.init(frame: frame)
         isUserInteractionEnabled = true
         isOpaque = false
-        // Guaranteed non-zero 8-bit alpha (1/255 = 0.004) so Catalyst / CoreAnimation hit-testing
+        // Guaranteed non-zero 8-bit alpha (1/255 = 0.004) so CoreAnimation hit-testing
         // never treats the strip as transparent click-through over an underlying WKWebView.
         backgroundColor = UIColor(white: 0.5, alpha: 0.004)
 
@@ -727,8 +727,8 @@ enum ResizeCursor {
     static func set(_ resize: Bool) {}
 }
 
-/// Tracks the window's true top safe area (status bar on iPhone and iPadOS, macOS titlebar height on Mac
-/// Catalyst) so `SwarmPane`, `PaneSafariBar`, `MemberPane`, `PhoneMemberPane` and closed `PaneSidebarToggle` stay
+/// Tracks the window's true top safe area (status bar on iPhone and iPadOS) so `SwarmPane`,
+/// `PaneSafariBar`, `MemberPane`, `PhoneMemberPane` and closed `PaneSidebarToggle` stay
 /// aligned across windowed, fullscreen, Split View, and Stage Manager configurations.
 struct WindowTopSafeAreaObserver: UIViewRepresentable {
     let onChange: (CGFloat) -> Void
@@ -850,7 +850,7 @@ struct SwarmPane: View {
 
     private var artifactTopPadding: CGFloat {
 #if os(macOS)
-        // SwarmPane ignores top safe area on Mac Catalyst, so ArtifactWebView sits at y = 0 and
+        // SwarmPane ignores top safe area on macOS, so ArtifactWebView sits at y = 0 and
         // already receives `env(safe-area-inset-top) == topSafeInset` (~52pt windowed, 0 fullscreen).
         // Subtracting `topSafeInset` directly avoids queuing a stale pre-attach inset in `ChatWebHost`.
         max(0, effectiveBarHeight + 6 - topSafeInset)

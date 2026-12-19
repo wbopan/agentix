@@ -35,7 +35,9 @@ final class PageWebHost {
         config.userContentController.add(handler, name: "page")
         webView = WKWebView(frame: .zero, configuration: config)
         BugReport.watch(webView, name: page)
-#if os(iOS)
+#if os(macOS)
+        webView.wantsLayer = true
+#else
         webView.semanticContentAttribute = .forceLeftToRight
         webView.isOpaque = false
         webView.backgroundColor = .clear
@@ -418,8 +420,6 @@ struct ChannelRow: Hashable {
 /// Channels: every agent as one force-directed graph and the picked channel's posts as a timeline
 /// (`Web/channels.html`). The channel is picked from a native menu, All Channels ("") first; wide
 /// windows run the page up under the toolbar, so its graph card reaches the top (DESIGN.md "Dividers").
-/// Mac Catalyst drops toolbar items here, so on the Mac the menu is the header capsule laid over the
-/// titlebar, as a chat's header is (build 386 had no way to change the channel on the Mac).
 struct ChannelsView: View {
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav

@@ -87,7 +87,9 @@ extension BugReport {
     /// The window's content as the app draws it (its layer tree, 1x for a wide window). Web views
     /// come out blank here and are pasted in afterwards (`pastePages`).
     private static func screenshot(_ window: NSWindow) -> NSImage? {
-        guard let view = window.contentView, let layer = view.layer, view.bounds.width > 0, view.bounds.height > 0 else { return nil }
+        guard let view = window.contentView, view.bounds.width > 0, view.bounds.height > 0 else { return nil }
+        if view.layer == nil { view.wantsLayer = true }
+        guard let layer = view.layer else { return nil }
         let scale = view.bounds.width > 1400 ? 1 : min(window.backingScaleFactor, 2)
         let width = Int(view.bounds.width * scale), height = Int(view.bounds.height * scale)
         guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,

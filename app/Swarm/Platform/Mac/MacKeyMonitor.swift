@@ -5,7 +5,11 @@ import AppKit
 /// needs keys before the focused view sees them, and stops after.
 @MainActor
 final class MacKeyMonitor {
-    private var token: Any?
+    private nonisolated(unsafe) var token: Any?
+
+    deinit {
+        if let token { NSEvent.removeMonitor(token) }
+    }
 
     var isRunning: Bool { token != nil }
 

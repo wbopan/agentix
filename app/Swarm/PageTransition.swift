@@ -39,6 +39,7 @@ enum PageTransition {
 
     /// Fades new content in from nothing.
     static func arrive(_ view: NSView) {
+        view.wantsLayer = true
         if PlatformApp.reduceMotion {
             view.alphaValue = 1
             return

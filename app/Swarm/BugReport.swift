@@ -416,7 +416,7 @@ enum BugReport {
     }
 
     /// The window as it shows, including any active `.sheet` / `.fullScreenCover` (compositing a
-    /// separate Catalyst modal `UIWindow` if UIKit hosted the active sheet outside `window`).
+    /// separate modal `UIWindow` if UIKit hosted the active sheet outside `window`).
     /// (The window server's picture of it, `MotionProbe.windowImage`, came back as an empty frame
     /// with only the traffic lights on the user's Mac, 2026-12-02.) A wide Mac window is taken at 1x.
     private static func screenshot(window: UIWindow?, topPresented: UIViewController?) -> UIImage? {

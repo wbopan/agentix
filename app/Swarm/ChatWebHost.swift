@@ -16,7 +16,7 @@ import UniformTypeIdentifiers
 import WebKit
 import CryptoKit
 
-/// Whether an external hardware keyboard is currently attached (always true on Mac Catalyst).
+/// Whether an external hardware keyboard is currently attached (always true on macOS).
 @MainActor
 enum HardwareKeyboard {
     static var isConnected: Bool {
@@ -487,7 +487,7 @@ enum WebAction: Sendable {
 final class SwarmWebView: WKWebView {
     /// True when the user has a non-empty text selection inside a chat message (synced from JS).
     var canReplySelection = false
-    /// Invoked when the user picks "Reply" from the native iOS edit menu or Mac Catalyst context menu.
+    /// Invoked when the user picks "Reply" from the native iOS edit menu or macOS context menu.
     var onReplySelection: (() -> Void)?
     /// The selected agent turn's own actions (Copy Message, View Markdown, steps), synced from JS with
     /// the selection and added to the same menu; a pick goes back to the page by id.
@@ -834,6 +834,7 @@ final class ChatWebHost {
         BugReport.watch(webView, name: mode ?? "chat")
 #if os(macOS)
         // Links get the system menu on right click; the page asks for its own menus.
+        webView.wantsLayer = true
         webView.allowsLinkPreview = false
         webView.underPageBackgroundColor = .clear
 #else
@@ -1057,7 +1058,7 @@ final class ChatWebHost {
         }
         currentVoiceSessionID = sessionId
         if isPromoted { composer?.promote(to: sessionId) }
-        var next = ComposerConfig(screen: .chat, sessionId: sessionId, readOnly: readOnly, readOnlyText: readOnlyText,
+        let next = ComposerConfig(screen: .chat, sessionId: sessionId, readOnly: readOnly, readOnlyText: readOnlyText,
                                   working: working, chip: chip, hasModels: !models.isEmpty)
         configureComposer(next, draft: isPromoted || composerConfig.sessionId == sessionId ? nil : draft)
         composer?.setMembers(peers.map { ($0.label, $0.name, $0.session) })

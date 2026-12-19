@@ -672,9 +672,8 @@ enum ModelPickerPresenter {
         host.sizingOptions = []
         popover.contentViewController = host
         popover.contentSize = CGSize(width: width, height: min(preferred, max(room, ui(200))))
-        // The rect is in the page's coordinates (top left origin).
-        var anchor = CGRect(x: rect.minX, y: rect.minY - 8, width: width, height: rect.height + 16)
-        if !view.isFlipped { anchor.origin.y = view.bounds.height - anchor.maxY }
+        // `rect` is already in `view`'s own coordinates (`composer.convert(rect, to: webView)`).
+        let anchor = CGRect(x: rect.minX, y: rect.minY - 8, width: width, height: rect.height + 16)
         popover.show(relativeTo: anchor, of: view, preferredEdge: view.isFlipped ? .minY : .maxY)
         shown = popover
     }
