@@ -58,13 +58,18 @@ enum Trace {
         case let f as CGFloat: return Double(f).isFinite ? (Double(f) * 10).rounded() / 10 : 0
         case let r as CGRect: return [r.minX, r.minY, r.width, r.height].map { ($0 * 10).rounded() / 10 }
         case let s as CGSize: return [s.width, s.height]
+#if os(iOS)
         case let i as UIEdgeInsets: return [i.top, i.left, i.bottom, i.right]
+#else
+        case let i as NSEdgeInsets: return [i.top, i.left, i.bottom, i.right]
+#endif
         case let a as [Any]: return a.map(jsonSafe)
         case let m as [String: Any]: return m.mapValues(jsonSafe)
         default: return String(describing: v)
         }
     }
 
+#if os(iOS)
     /// Every touch and key press the app gets, at the one place they all pass (`UIWindow.sendEvent`): what was hit
     /// and when. Moves and hovers are left out; the pages record their own detail (`trace.js`).
     @MainActor private static func watchInput() {
@@ -137,6 +142,55 @@ enum Trace {
             }
         }
     }
+#else
+    /// Every click and key press the app gets (a local event monitor): what was hit and when.
+    /// Moves and hovers are left out; the pages record their own detail (`trace.js`).
+    @MainActor private static var inputMonitor: Any?
+
+    /// System events no single screen owns: the app's life cycle and memory pressure.
+    @MainActor static func start() {
+        if inputMonitor == nil {
+            inputMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown, .keyDown]) { event in
+                MainActor.assumeIsolated { input(event) }
+                return event
+            }
+        }
+        let center = NotificationCenter.default
+        let plain: [(Notification.Name, String)] = [
+            (NSApplication.didBecomeActiveNotification, "app_active"),
+            (NSApplication.willResignActiveNotification, "app_resign"),
+            (NSApplication.didHideNotification, "app_background"),
+            (NSApplication.didUnhideNotification, "app_foreground"),
+            (PlatformApp.didReceiveMemoryWarning, "memory_warning"),
+        ]
+        for (name, kind) in plain {
+            center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                Trace.log(kind, kind == "memory_warning" ? ["footprint_mb": BugReport.footprintMB()] : [:])
+            }
+        }
+    }
+
+    @MainActor private static func input(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown, .leftMouseUp, .rightMouseDown:
+            let p = event.locationInWindow
+            var data: [String: Any] = ["phase": event.type == .leftMouseUp ? "ended" : "began",
+                                       "x": Int(p.x), "y": Int(p.y), "type": "pointer"]
+            if event.type != .leftMouseUp {
+                if let hit = event.window?.contentView?.hitTest(p) { data["view"] = String(describing: type(of: hit)) }
+                if event.clickCount > 1 { data["taps"] = event.clickCount }
+            }
+            Trace.log("touch", data)
+        case .keyDown:
+            let chars = event.charactersIgnoringModifiers ?? ""
+            let named = chars.count != 1 || event.modifierFlags.contains(.command) || event.modifierFlags.contains(.control)
+            Trace.log("native_key", ["key": named ? chars : "char", "code": Int(event.keyCode),
+                                     "mods": Int(event.modifierFlags.rawValue & 0x1F0000)])
+        default:
+            break
+        }
+    }
+#endif
 }
 
 // MARK: Report
@@ -151,9 +205,9 @@ final class BugDraft: Identifiable {
     /// off-thread thumbnail arrives (DESIGN.md: nothing moves without a reason).
     let imageAspect: CGFloat?
     /// Downsampled preview thumbnail shown in the sheet (never the full 2560px bitmap).
-    var previewImage: UIImage?
+    var previewImage: PlatformImage?
     /// Full-resolution image kept only for upload, updated if `fillBlankPages` pastes web snapshots.
-    @ObservationIgnored var fullImage: UIImage?
+    @ObservationIgnored var fullImage: PlatformImage?
     /// Kept out of `@Observable` tracking: typing in `BugNoteField` never invalidates `BugReportSheet.body`.
     @ObservationIgnored var note = ""
     var sending = false
@@ -163,7 +217,7 @@ final class BugDraft: Identifiable {
     @ObservationIgnored var web: [[String: Any]] = []
     @ObservationIgnored var webReady: Task<Void, Never>?
 
-    init(t: Double, image: UIImage?, app: [[String: Any]], context: [String: Any]) {
+    init(t: Double, image: PlatformImage?, app: [[String: Any]], context: [String: Any]) {
         self.t = t
         self.fullImage = image
         if let s = image?.size, s.width > 0, s.height > 0 {
@@ -187,6 +241,16 @@ enum BugReport {
         webViews.setObject(name as NSString, forKey: webView)
     }
 
+    /// The pages being watched, and the name each was watched under.
+    static func watchedWebViews() -> [WKWebView] {
+        webViews.keyEnumerator().allObjects.compactMap { $0 as? WKWebView }
+    }
+
+    static func watchedName(_ webView: WKWebView) -> String {
+        webViews.object(forKey: webView).map(String.init) ?? "page"
+    }
+
+#if os(iOS)
     static func keyWindow() -> UIWindow? {
         contentWindow()
     }
@@ -248,6 +312,7 @@ enum BugReport {
         }
         return top
     }
+#endif
 
     nonisolated static func footprintMB() -> Double {
         var info = task_vm_info_data_t()
@@ -258,6 +323,7 @@ enum BugReport {
         return kr == KERN_SUCCESS ? (Double(info.phys_footprint) / 1_048_576 * 10).rounded() / 10 : 0
     }
 
+#if os(iOS)
     /// Takes the picture and the logs now, then opens the sheet above whatever is on screen.
     static func begin(model: AppModel, nav: Nav?) {
         guard model.bugDraft == nil, !BugReportPresenter.shared.isActive else { return }
@@ -422,6 +488,7 @@ enum BugReport {
             }
         }.value
     }
+#endif
 
     /// Whether `rect` (in points) of `cg` is a single color: drawn down to 12x12 pixels, every channel within 4.
     nonisolated private static func isFlat(_ cg: CGImage, scale s: CGFloat, rect: CGRect) -> Bool {
@@ -453,7 +520,7 @@ enum BugReport {
         let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
         var body: [String: Any] = [
             "t": draft.t, "device": Telemetry.device, "build": build, "note": draft.note,
-            "system": UIDevice.current.systemVersion, "context": draft.context, "app": draft.app, "web": draft.web,
+            "system": ProcessInfo.processInfo.operatingSystemVersionString, "context": draft.context, "app": draft.app, "web": draft.web,
         ]
         do {
             if let image = draft.fullImage {
@@ -479,13 +546,12 @@ enum BugReport {
     }
 }
 
+#if os(iOS)
 extension UIWindow {
     /// Swapped with `sendEvent(_:)` by `Trace.watchInput`: calling it calls the original.
     @objc dynamic func swarmTracedSendEvent(_ event: UIEvent) {
         Trace.input(event, in: self)
-#if os(iOS)
         TranscriptTap.handle(event, in: self)
-#endif
         swarmTracedSendEvent(event)
     }
 }
@@ -494,6 +560,7 @@ extension UIResponder {
     nonisolated(unsafe) static var swarmFound: UIResponder?
     @objc func swarmReportFirstResponder() { UIResponder.swarmFound = self }
 }
+#endif
 
 // MARK: Shake
 
@@ -562,9 +629,43 @@ final class ShakeMonitor {
 
 // MARK: Sheet
 
+#if os(macOS)
+/// The note: the system text editor, the cursor already in it. Voice dictation appends through
+/// `syncVersion`; typing only writes the draft.
+private struct BugNoteField: View {
+    let draft: BugDraft
+    let syncVersion: Int
+    let onSubmit: () -> Void
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextEditor(text: $text)
+            .font(.system(size: ui(17)))
+            .scrollContentBackground(.hidden)
+            .focused($focused)
+            .overlay(alignment: .topLeading) {
+                if text.isEmpty {
+                    Text("What happened")
+                        .font(.system(size: ui(17)))
+                        .foregroundStyle(.placeholder)
+                        .padding(.leading, 5)
+                        .allowsHitTesting(false)
+                }
+            }
+            .accessibilityLabel("What happened")
+            .onAppear {
+                text = draft.note
+                focused = true
+            }
+            .onChange(of: text) { _, value in draft.note = value }
+            .onChange(of: syncVersion) { _, _ in text = draft.note }
+    }
+}
+#else
 /// Native `UITextView` for the bug report note: keeps typing and Chinese IME completely inside UIKit
 /// instead of SwiftUI `Form`'s self-sizing `TextField(..., axis:.vertical)` cell, which caused 300–440 ms
-/// main-thread hangs on Mac Catalyst while typing.
+/// main-thread hangs while typing.
 private final class BugNoteTextView: UITextView {
     var onSubmit: (() -> Void)?
     let placeholderLabel: UILabel = {
@@ -575,7 +676,6 @@ private final class BugNoteTextView: UITextView {
         l.translatesAutoresizingMaskIntoConstraints = false
         return l
     }()
-    private var didAutoFocus = false
 
     override init(frame: CGRect, textContainer: NSTextContainer?) {
         super.init(frame: frame, textContainer: textContainer)
@@ -601,16 +701,6 @@ private final class BugNoteTextView: UITextView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-#if os(macOS)
-        // The cursor waits in the field where typing needs no on-screen keyboard (DESIGN.md).
-        if window != nil, !didAutoFocus {
-            didAutoFocus = true
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.window != nil, !self.isFirstResponder else { return }
-                self.becomeFirstResponder()
-            }
-        }
-#endif
     }
 
     override var keyCommands: [UIKeyCommand]? {
@@ -670,16 +760,17 @@ private struct BugNoteField: UIViewRepresentable {
         }
     }
 }
+#endif
 
 private struct BugReportPreview: View {
-    let image: UIImage?
+    let image: PlatformImage?
     let aspect: CGFloat
 
     var body: some View {
         ZStack {
             Color.clear.aspectRatio(aspect, contentMode: .fit)
             if let image {
-                Image(uiImage: image)
+                Image(platformImage: image)
                     .resizable()
                     .scaledToFit()
                     .transition(.arrive)
@@ -857,7 +948,6 @@ private final class BugReportHostViewController: UIViewController {
         return top.preferredStatusBarStyle
     }
 }
-#endif
 
 private final class BugReportHostingController: UIHostingController<AnyView> {
     var onDidDisappear: (@MainActor () -> Void)?
@@ -875,16 +965,12 @@ private final class BugReportHostingController: UIHostingController<AnyView> {
     }
 }
 
-/// Presents `BugReportSheet` above whatever screen or modal is active on iPhone, iPad, and Mac
-/// Catalyst, and guarantees `model.bugDraft` and `ShakeMonitor` never get stuck on any close or
-/// failure path.
-///
-/// - **iPhone & iPad**: hosts the sheet inside a dedicated `BugReportOverlayWindow` at
-///   `UIWindow.Level.normal + 1` (above every modal, below keyboard / IME / edit menus), then tears
-///   the window down completely on dismiss and restores key focus to the previous window.
-/// - **Mac Catalyst**: walks the key window's `presentedViewController` chain to the outermost
-///   presentable controller and presents a native macOS sheet (`NSWindow` with `sheetParent`),
-///   waiting out in-flight transitions or clearing transient popovers/alerts (after screenshot).
+/// Presents `BugReportSheet` above whatever screen or modal is active on iPhone and iPad, and
+/// guarantees `model.bugDraft` and `ShakeMonitor` never get stuck on any close or failure path:
+/// hosts the sheet inside a dedicated `BugReportOverlayWindow` at `UIWindow.Level.normal + 1`
+/// (above every modal, below keyboard / IME / edit menus), then tears the window down completely
+/// on dismiss and restores key focus to the previous window. The Mac has its own presenter
+/// (`Platform/Mac/MacBugReport.swift`).
 @MainActor
 final class BugReportPresenter: NSObject, UIAdaptivePresentationControllerDelegate {
     static let shared = BugReportPresenter()
@@ -894,10 +980,8 @@ final class BugReportPresenter: NSObject, UIAdaptivePresentationControllerDelega
     private weak var model: AppModel?
     private var hostingController: BugReportHostingController?
     private var retryTask: Task<Void, Never>?
-#if os(iOS)
     private var overlayWindow: BugReportOverlayWindow?
     private weak var previousKeyWindow: UIWindow?
-#endif
 
     var isActive: Bool { state.isActive }
 
@@ -917,11 +1001,7 @@ final class BugReportPresenter: NSObject, UIAdaptivePresentationControllerDelega
         self.model = model
         syncShakeMonitor()
 
-#if os(iOS)
         presentInOverlayWindow(draft: draft, model: model, sourceWindow: sourceWindow)
-#else
-        attemptCatalystPresent(draftID: draft.id, sourceWindow: sourceWindow, isRetry: false)
-#endif
     }
 
     func dismiss(draftID: UUID?) {
@@ -965,7 +1045,6 @@ final class BugReportPresenter: NSObject, UIAdaptivePresentationControllerDelega
         Prefs.userInterfaceStyle(UserDefaults.standard.string(forKey: Prefs.appearance) ?? "system")
     }
 
-#if os(iOS)
     private func presentInOverlayWindow(draft: BugDraft, model: AppModel, sourceWindow: UIWindow?) {
         let targetWindow = sourceWindow ?? BugReport.contentWindow()
         let scene = targetWindow?.windowScene
@@ -1012,121 +1091,6 @@ final class BugReportPresenter: NSObject, UIAdaptivePresentationControllerDelega
             abortPresentation(draftID: draftID)
         }
     }
-#else
-    private func attemptCatalystPresent(draftID: UUID, sourceWindow: UIWindow?, isRetry: Bool) {
-        if isRetry {
-            guard case .waitingForTransition(let id, _) = state.phase, id == draftID else { return }
-        } else {
-            guard case .presenting(let id) = state.phase, id == draftID else { return }
-        }
-        retryTask?.cancel()
-        retryTask = nil
-
-        let targetWindow = sourceWindow ?? BugReport.contentWindow()
-        guard let root = targetWindow?.rootViewController else {
-            abortPresentation(draftID: draftID)
-            return
-        }
-
-        var chainVCs: [UIViewController] = [root]
-        while let next = chainVCs.last?.presentedViewController {
-            chainVCs.append(next)
-        }
-        let nodes = chainVCs.enumerated().map { idx, vc in
-            PresentedControllerNode(
-                id: idx,
-                isBeingPresented: vc.isBeingPresented,
-                isBeingDismissed: vc.isBeingDismissed,
-                isTransientOverlay: isTransientOverlay(vc),
-                hasViewInWindow: vc.viewIfLoaded?.window != nil
-            )
-        }
-
-        switch BugReportPresenterResolver.resolve(chain: nodes) {
-        case .unavailable:
-            abortPresentation(draftID: draftID)
-
-        case .waitForTransition(let nodeID):
-            scheduleTransitionRetry(draftID: draftID, coordinator: chainVCs[nodeID].transitionCoordinator, sourceWindow: targetWindow)
-
-        case .dismissTransientThenPresent(_, let hostID):
-            switch state.deferForTransition(draftID: draftID) {
-            case .retry:
-                let host = chainVCs[hostID]
-                armFallbackRetry(draftID: draftID, sourceWindow: targetWindow)
-                host.dismiss(animated: false) { [weak self, weak targetWindow] in
-                    self?.attemptCatalystPresent(draftID: draftID, sourceWindow: targetWindow, isRetry: true)
-                }
-            case .abort:
-                abortPresentation(draftID: draftID)
-            case .ignore:
-                return
-            }
-
-        case .presentOn(let nodeID):
-            let presenter = chainVCs[nodeID]
-            if case .waitingForTransition = state.phase {
-                _ = state.beginPresentingAfterWait(draftID: draftID)
-            }
-            guard let draft = activeDraft, draft.id == draftID, let model else {
-                abortPresentation(draftID: draftID)
-                return
-            }
-
-            let hostingVC = makeHostingController(draft: draft, model: model)
-            hostingVC.modalPresentationStyle = .formSheet
-            hostingVC.preferredContentSize = CGSize(width: 560, height: 600)
-            hostingVC.presentationController?.delegate = self
-            self.hostingController = hostingVC
-
-            presenter.present(hostingVC, animated: true) { [weak self, weak hostingVC] in
-                guard let self, let hostingVC else { return }
-                self.handlePresentCompletion(draftID: draftID, hostingVC: hostingVC)
-            }
-            if hostingVC.presentingViewController == nil {
-                self.hostingController = nil
-                scheduleTransitionRetry(draftID: draftID, coordinator: presenter.transitionCoordinator, sourceWindow: targetWindow)
-            }
-        }
-    }
-
-    private func scheduleTransitionRetry(
-        draftID: UUID,
-        coordinator: (any UIViewControllerTransitionCoordinator)?,
-        sourceWindow: UIWindow?
-    ) {
-        switch state.deferForTransition(draftID: draftID) {
-        case .abort:
-            abortPresentation(draftID: draftID)
-        case .ignore:
-            return
-        case .retry:
-            if let coordinator {
-                coordinator.animate(alongsideTransition: nil) { [weak self, weak sourceWindow] _ in
-                    self?.attemptCatalystPresent(draftID: draftID, sourceWindow: sourceWindow, isRetry: true)
-                }
-            }
-            armFallbackRetry(draftID: draftID, sourceWindow: sourceWindow)
-        }
-    }
-
-    private func armFallbackRetry(draftID: UUID, sourceWindow: UIWindow?) {
-        let delayMs = Int((BugReportPresentationPolicy.transitionRetryDelay * 1000).rounded())
-        retryTask?.cancel()
-        retryTask = Task { @MainActor [weak self, weak sourceWindow] in
-            try? await Task.sleep(for: .milliseconds(delayMs))
-            guard !Task.isCancelled else { return }
-            self?.attemptCatalystPresent(draftID: draftID, sourceWindow: sourceWindow, isRetry: true)
-        }
-    }
-
-    private func isTransientOverlay(_ vc: UIViewController) -> Bool {
-        if vc is UIAlertController || vc is UIActivityViewController { return true }
-        if vc.modalPresentationStyle == .popover { return true }
-        let name = String(describing: type(of: vc))
-        return name.contains("ContextMenu")
-    }
-#endif
 
     private func handlePresentCompletion(draftID: UUID, hostingVC: BugReportHostingController) {
         guard self.hostingController === hostingVC else { return }
@@ -1168,7 +1132,6 @@ final class BugReportPresenter: NSObject, UIAdaptivePresentationControllerDelega
         hostingController?.onDidDisappear = nil
         hostingController = nil
         activeDraft = nil
-#if os(iOS)
         if let window = overlayWindow {
             window.isHidden = true
             window.rootViewController = nil
@@ -1178,7 +1141,6 @@ final class BugReportPresenter: NSObject, UIAdaptivePresentationControllerDelega
             prev.makeKey()
         }
         previousKeyWindow = nil
-#endif
         if let draftID {
             if model?.bugDraft?.id == draftID { model?.bugDraft = nil }
         } else {
@@ -1188,11 +1150,10 @@ final class BugReportPresenter: NSObject, UIAdaptivePresentationControllerDelega
     }
 
     private func syncShakeMonitor() {
-#if os(iOS)
         ShakeMonitor.shared.paused = state.isShakePaused
-#endif
     }
 }
+#endif
 
 /// Keeps `BugReportPresenter` in sync with external `model.bugDraft` changes without attaching a
 /// SwiftUI `.sheet` to `RootView` (which was blocked by any active modal/fullScreenCover,

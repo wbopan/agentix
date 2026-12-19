@@ -1,11 +1,12 @@
 import AgentixCore
 import AVFoundation
 import AVKit
-import QuickLook
 import SwiftUI
 #if os(macOS)
 import AppKit
+import QuickLookUI
 #else
+import QuickLook
 import UIKit
 #endif
 
@@ -15,7 +16,8 @@ import UIKit
 //   (`index.html?mode=artifact`, `setFile` / `fileCommand`), reusing SwarmMarkdown + KaTeX + Mermaid.
 // - Images -> native `ZoomableImageView` with copy/share.
 // - Audio & Video -> native `AVPlayerViewController` streaming via `/v1/fs` with HTTP Range support.
-// - Office / iWork / RTF / EPUB -> native `QLPreviewController` (embedded on iOS/iPadOS, modal sheet on Mac).
+// - Office / iWork / RTF / EPUB -> native Quick Look, embedded (`QLPreviewController` on iOS,
+//   `QLPreviewView` on the Mac).
 // - Other binaries -> metadata card + system Share.
 
 // MARK: - Shared File Viewer State (connects FileViewerView <-> FileCapsule & Quick Action Button)
@@ -31,7 +33,7 @@ final class FileViewerController {
     var isDir: Bool = false
     var activeMember: String? = nil
     var copyableText: String? = nil
-    var copyableImage: UIImage? = nil
+    var copyableImage: PlatformImage? = nil
     var shareLoading: Bool = false
 
     @ObservationIgnored var onCommand: ((String) -> Void)?
@@ -152,9 +154,13 @@ struct FileViewerView: View {
                 .environment(model)
                 .sheetSize()
         }
+#if os(macOS)
+        .background(SharePicker(item: shareSheetBinding))
+#else
         .sheet(item: shareSheetBinding) { item in
             ActivityShareSheet(url: item.url)
         }
+#endif
     }
 
     private var shareSheetBinding: Binding<ShareURLItem?> {
@@ -453,6 +459,22 @@ private struct ShareURLItem: Identifiable {
     let url: URL
 }
 
+#if os(macOS)
+/// The Mac's share menu for a file, shown from the view it is attached to when `item` is set.
+private struct SharePicker: NSViewRepresentable {
+    @Binding var item: ShareURLItem?
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        guard let url = item?.url else { return }
+        DispatchQueue.main.async {
+            item = nil
+            NSSharingServicePicker(items: [url]).show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+        }
+    }
+}
+#else
 private struct ActivityShareSheet: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context: Context) -> UIActivityViewController {
@@ -460,6 +482,7 @@ private struct ActivityShareSheet: UIViewControllerRepresentable {
     }
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
+#endif
 
 // MARK: - Image View
 
@@ -472,7 +495,7 @@ private struct FileImageView: View {
     var controller: FileViewerController?
     var onShareURL: (URL) -> Void
 
-    @State private var image: UIImage?
+    @State private var image: PlatformImage?
     @State private var rawData: Data?
     @State private var error: String?
 
@@ -609,6 +632,22 @@ private struct FileMediaView: View {
     }
 }
 
+#if os(macOS)
+private struct AVPlayerHostView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.player = player
+        view.allowsPictureInPicturePlayback = true
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
+    }
+}
+#else
 private struct AVPlayerHostView: UIViewControllerRepresentable {
     let player: AVPlayer
 
@@ -626,6 +665,8 @@ private struct AVPlayerHostView: UIViewControllerRepresentable {
     }
 }
 
+#endif
+
 // MARK: - Native QuickLook Preview (Office / iWork / RTF / EPUB)
 
 private struct FileQuickLookView: View {
@@ -639,51 +680,15 @@ private struct FileQuickLookView: View {
     @State private var localURL: URL?
     @State private var fileSize: Int = 0
     @State private var error: String?
-    @State private var showModalPreview = false
 
     var body: some View {
         ZStack {
             Color.paper
             if let localURL {
-#if os(macOS)
-                VStack(spacing: 14) {
-                    Image(systemName: ref.symbolName)
-                        .font(.system(size: 40, weight: .light))
-                        .foregroundStyle(Color.accentColor)
-                    Text(ref.name)
-                        .font(.headline)
-                        .multilineTextAlignment(.center)
-                    if fileSize > 0 {
-                        Text(ByteCountFormatter.string(fromByteCount: Int64(fileSize), countStyle: .file))
-                            .font(.subheadline)
-                            .foregroundStyle(Color.ink2)
-                    }
-                    HStack(spacing: 10) {
-                        Button {
-                            showModalPreview = true
-                        } label: {
-                            Label("Quick Look", systemImage: "eye")
-                        }
-                        .buttonStyle(.borderedProminent)
-
-                        ShareLink(item: localURL) {
-                            Label("Share", systemImage: "square.and.arrow.up")
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                }
-                .padding(32)
-                .padding(.top, topPadding)
-                .sheet(isPresented: $showModalPreview) {
-                    QuickLookHostView(url: localURL)
-                        .sheetSize()
-                }
-#else
                 QuickLookHostView(url: localURL)
                     .padding(.top, topPadding)
                     .ignoresSafeArea(.container, edges: .bottom)
                     .transition(.arrive)
-#endif
             } else if let error {
                 VStack(spacing: 12) {
                     ContentUnavailableView("Couldn't preview file", systemImage: ref.symbolName, description: Text(error))
@@ -717,6 +722,21 @@ private struct FileQuickLookView: View {
     }
 }
 
+#if os(macOS)
+private struct QuickLookHostView: NSViewRepresentable {
+    let url: URL
+
+    func makeNSView(context: Context) -> QLPreviewView {
+        let view = QLPreviewView(frame: .zero, style: .normal) ?? QLPreviewView()
+        view.previewItem = url as NSURL
+        return view
+    }
+
+    func updateNSView(_ view: QLPreviewView, context: Context) {
+        if (view.previewItem as? NSURL) as URL? != url { view.previewItem = url as NSURL }
+    }
+}
+#else
 private struct QuickLookHostView: UIViewControllerRepresentable {
     let url: URL
 
@@ -744,6 +764,8 @@ private struct QuickLookHostView: UIViewControllerRepresentable {
         }
     }
 }
+
+#endif
 
 // MARK: - Binary Fallback View
 
