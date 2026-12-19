@@ -158,12 +158,15 @@ enum ImagePrep {
 
 #if os(macOS)
     private static func hasAlpha(_ image: CGImage) -> Bool {
-        let alpha: CGImageAlphaInfo? = image.alphaInfo
+        hasAlpha(image.alphaInfo)
+    }
 #else
     private static func hasAlpha(_ image: UIImage) -> Bool {
-        let alpha = image.cgImage?.alphaInfo
+        image.cgImage.map { hasAlpha($0.alphaInfo) } ?? false
+    }
 #endif
-        guard let alpha else { return false }
+
+    private static func hasAlpha(_ alpha: CGImageAlphaInfo) -> Bool {
         switch alpha {
         case .first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly: return true
         default: return false
