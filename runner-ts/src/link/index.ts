@@ -397,7 +397,7 @@ export class Link {
     let wsOpts: WebSocket.ClientOptions = { headers, handshakeTimeout: 20_000, maxPayload: 64 * 1024 * 1024 };
     if (proxy) {
       const sock = await connectViaProxy(proxy, u.hostname, port, secure);
-      wsOpts = { ...wsOpts, createConnection: () => sock } as any;
+      wsOpts = { ...wsOpts, createConnection: () => sock } as unknown as WebSocket.ClientOptions;
     }
 
     return new Promise((resolve, reject) => {

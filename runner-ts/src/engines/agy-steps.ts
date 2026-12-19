@@ -137,7 +137,7 @@ export function stepItems(
     let name = call.str(2);
     if (name === "mcp" || !name) name = m.str(133, 2, 6) || name || "tool";
     if (name === "ask_question") limit = DETAIL_FULL;
-    let args: Record<string, any> = {};
+    let args: Record<string, unknown> = {};
     try {
       const parsed = JSON.parse(call.str(3) || "{}");
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed;

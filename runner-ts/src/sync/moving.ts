@@ -243,7 +243,7 @@ export function safeRel(name: string, prefix: string): string | null {
 
 // Claude Code -----------------------------------------------------------------------------------------------------------
 
-export type Meta = Record<string, any>;
+export type Meta = Record<string, unknown>;
 
 /** The archive of one conversation: its transcript file, its folder (if any) and `meta`. */
 export function pack(transcript: string, folder: string | null | undefined, meta: Meta): Buffer {

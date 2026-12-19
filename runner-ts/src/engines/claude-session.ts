@@ -121,7 +121,7 @@ export class ClaudeSession extends JsonlSession {
   protected mediaIndices = new Map<number, number[]>();
   private subStamp: string | null = null;
   private subStampRaw: Array<[string, number, number]> = [];
-  private agentFilesCache: { stamp: string | null; metas: Map<string, Record<string, any>>; mtimes: Map<string, number> } | null = null;
+  private agentFilesCache: { stamp: string | null; metas: Map<string, Record<string, unknown>>; mtimes: Map<string, number> } | null = null;
   protected agents = new Map<string, AgentRec>();
   private bgTasks = new Map<string, Item>();
   private bgChanged = false;
@@ -164,31 +164,32 @@ export class ClaudeSession extends JsonlSession {
     this.agentFilesCache = null;
   }
 
-  protected static userBlocks(m: Record<string, any>): Item[] {
+  protected static userBlocks(m: Record<string, unknown>): Item[] {
     let content: unknown;
     if (m.type === "attachment") {
-      const a = m.attachment;
+      const a = m.attachment && typeof m.attachment === "object" ? (m.attachment as Record<string, unknown>) : null;
+      const origin = a?.origin && typeof a.origin === "object" ? (a.origin as { kind?: unknown }) : null;
       if (
         !(
           a &&
-          typeof a === "object" &&
           a.type === "queued_command" &&
           a.humanTurn === true &&
           a.commandMode === "prompt" &&
-          a.origin?.kind === "human"
+          origin?.kind === "human"
         )
       ) {
         return [];
       }
       content = a.prompt;
     } else {
-      content = m.message?.content;
+      const msg = m.message && typeof m.message === "object" ? (m.message as { content?: unknown }) : null;
+      content = msg?.content;
     }
     if (typeof content === "string") return [{ type: "text", text: content }];
-    return Array.isArray(content) ? content : [];
+    return Array.isArray(content) ? (content as Item[]) : [];
   }
 
-  protected userLine(m: Record<string, any>, ts: number, at: number, changed: Set<number>): void {
+  protected userLine(m: Record<string, unknown>, ts: number, at: number, changed: Set<number>): void {
     const blocks = ClaudeSession.userBlocks(m);
     if (!blocks.length) return;
     const steer = m.type === "attachment";
@@ -237,7 +238,8 @@ export class ClaudeSession extends JsonlSession {
     reports.forEach((t, i) => {
       if (!subFlags[i] && this.bgReport(t)) this.bgChanged = true;
     });
-    if (reports.length && !subFlags.some(Boolean) && m.origin?.kind === "task-notification") {
+    const originObj = m.origin && typeof m.origin === "object" ? (m.origin as { kind?: unknown }) : null;
+    if (reports.length && !subFlags.some(Boolean) && originObj?.kind === "task-notification") {
       this.closeTools();
       const sIdx = this.addStep(14, 3, [{ id: `s${this.idx + 1}`, kind: "wake", text: "", source: "task" }], ts);
       this.lines.set(sIdx, at);
@@ -277,8 +279,8 @@ export class ClaudeSession extends JsonlSession {
     }
   }
 
-  private assistantLine(m: Record<string, any>, ts: number, changed: Set<number>): void {
-    const msg = m.message ?? {};
+  private assistantLine(m: Record<string, unknown>, ts: number, changed: Set<number>): void {
+    const msg = (m.message && typeof m.message === "object" ? m.message : {}) as { content?: unknown; stop_reason?: unknown };
     const content = Array.isArray(msg.content) ? msg.content : [];
     if (m.isApiErrorMessage) {
       const text = claudeResultText(content) || "Error";
@@ -348,11 +350,12 @@ export class ClaudeSession extends JsonlSession {
       const raw = data.subarray(pos, lineEnd).toString("utf8");
       pos = lineEnd + 1;
       if (!raw.trim()) continue;
-      let m: Record<string, any>;
-      try { m = JSON.parse(raw); } catch { continue; }
+      let m: Record<string, unknown>;
+      try { m = JSON.parse(raw) as Record<string, unknown>; } catch { continue; }
       const t = m.type;
       if (t === "ai-title" || t === "custom-title") {
-        this.titleFromFile = m.customTitle || m.aiTitle || this.titleFromFile;
+        const title = (typeof m.customTitle === "string" && m.customTitle) || (typeof m.aiTitle === "string" && m.aiTitle) || "";
+        this.titleFromFile = title || this.titleFromFile;
         continue;
       }
       if (m.isSidechain && !this.sidechain) continue;
@@ -361,7 +364,7 @@ export class ClaudeSession extends JsonlSession {
       else if (t === "assistant") this.assistantLine(m, ts, changed);
       else if (t === "system" && m.subtype === "compact_boundary") {
         const nextIdx = this.idx + 1;
-        const cm = m.compactMetadata && typeof m.compactMetadata === "object" ? m.compactMetadata : {};
+        const cm = (m.compactMetadata && typeof m.compactMetadata === "object" ? m.compactMetadata : {}) as { trigger?: unknown; preTokens?: unknown };
         const meta: Record<string, unknown> = {};
         if (cm.trigger === "auto" || cm.trigger === "manual") meta.trigger = cm.trigger;
         if (typeof cm.preTokens === "number" && cm.preTokens > 0) meta.pre_tokens = cm.preTokens;
@@ -424,15 +427,15 @@ export class ClaudeSession extends JsonlSession {
     }
   }
 
-  private agentFiles(): { metas: Map<string, Record<string, any>>; mtimes: Map<string, number> } {
+  private agentFiles(): { metas: Map<string, Record<string, unknown>>; mtimes: Map<string, number> } {
     if (this.agentFilesCache && this.agentFilesCache.stamp === this.subStamp) return this.agentFilesCache;
     const dir = this.subDir();
-    const metas = new Map<string, Record<string, any>>();
+    const metas = new Map<string, Record<string, unknown>>();
     const mtimes = new Map<string, number>();
     for (const [name, mtime] of this.subStampRaw) {
       if (name.endsWith(".meta.json")) {
         const aid = name.slice("agent-".length, -".meta.json".length);
-        const data = readJson<Record<string, any> | null>(join(dir, name), null);
+        const data = readJson<Record<string, unknown> | null>(join(dir, name), null);
         if (data) metas.set(aid, data);
       } else if (name.endsWith(".jsonl")) {
         mtimes.set(name.slice("agent-".length, -".jsonl".length), mtime);
@@ -460,7 +463,7 @@ export class ClaudeSession extends JsonlSession {
       while (grew) {
         grew = false;
         for (const [aid, m] of metas) {
-          if (!under.has(aid) && under.has(m.parentAgentId)) { under.add(aid); grew = true; }
+          if (!under.has(aid) && typeof m.parentAgentId === "string" && under.has(m.parentAgentId)) { under.add(aid); grew = true; }
         }
       }
       const files = [...under].filter((a) => mtimes.has(a));
@@ -520,8 +523,8 @@ export class ClaudeSession extends JsonlSession {
     const lines = tailBuf.toString("utf8").split("\n");
     for (let i = lines.length - 1; i >= 0; i--) {
       if (!lines[i].trim()) continue;
-      let m: Record<string, any>;
-      try { m = JSON.parse(lines[i]); } catch { continue; }
+      let m: { type?: unknown; message?: { content?: unknown } };
+      try { m = JSON.parse(lines[i]) as typeof m; } catch { continue; }
       if (m.type !== "assistant") continue;
       const content = Array.isArray(m.message?.content) ? m.message.content : [];
       for (let j = content.length - 1; j >= 0; j--) {
@@ -548,11 +551,11 @@ export class ClaudeSession extends JsonlSession {
     return [count, lastLine || null];
   }
 
-  private agentResult(tid: string, use: Record<string, any>, content: unknown, ts: number): void {
+  private agentResult(tid: string, use: Record<string, unknown>, content: unknown, ts: number): void {
     const text = Array.isArray(content) ? claudeResultText(content) : String(content || "");
     const m = /agentId: ?([\w-]+)/.exec(text);
     if (!m) return;
-    const args = use.input ?? {};
+    const args = (use.input && typeof use.input === "object" ? use.input : {}) as Record<string, unknown>;
     const name = String(args.description || args.subagent_type || "Subagent").trim().slice(0, 60);
     const bg = text.includes("Async agent launched");
     const old = this.agents.get(m[1]);
@@ -578,9 +581,9 @@ export class ClaudeSession extends JsonlSession {
     return true;
   }
 
-  private bgResult(use: Record<string, any>, content: unknown, useResult: unknown, stepIdx: number, ts: number, isError: boolean): void {
+  private bgResult(use: Record<string, unknown>, content: unknown, useResult: unknown, stepIdx: number, ts: number, isError: boolean): void {
     const name = String(use.name || "");
-    const args = use.input ?? {};
+    const args = (use.input && typeof use.input === "object" ? use.input : {}) as Record<string, unknown>;
     if (["TaskStop", "KillShell", "KillBash"].includes(name)) {
       const tid = String(args.task_id || args.shell_id || args.id || "").trim();
       if (tid && this.bgTasks.delete(tid)) this.bgChanged = true;
@@ -589,8 +592,9 @@ export class ClaudeSession extends JsonlSession {
     if (isError || (name !== "Bash" && name !== "Monitor")) return;
     let tid: string | null = null;
     if (useResult && typeof useResult === "object") {
-      const ur = useResult as Record<string, any>;
-      tid = ur.backgroundTaskId || (name === "Monitor" ? ur.taskId : null) || null;
+      const ur = useResult as Record<string, unknown>;
+      const rawTid = ur.backgroundTaskId || (name === "Monitor" ? ur.taskId : null);
+      tid = rawTid ? String(rawTid) : null;
     }
     if (!tid) {
       const text = (Array.isArray(content) ? claudeResultText(content) : String(content || "")).trimStart();
@@ -760,7 +764,7 @@ export class ClaudeSubagent extends ClaudeSession {
   private subagentName(): string {
     const a = this.parent.getAgentRec(this.agentId);
     if (a) return a.name;
-    const meta = readJson<Record<string, any> | null>(join(this.parent.subDir(), `agent-${this.agentId}.meta.json`), null);
+    const meta = readJson<Record<string, unknown> | null>(join(this.parent.subDir(), `agent-${this.agentId}.meta.json`), null);
     if (meta) return String(meta.description || meta.agentType || "Subagent").slice(0, 60);
     return "Subagent";
   }
@@ -773,7 +777,7 @@ export class ClaudeSubagent extends ClaudeSession {
     return dirname(this.dbPath);
   }
 
-  protected override userLine(m: Record<string, any>, ts: number, at: number, changed: Set<number>): void {
+  protected override userLine(m: Record<string, unknown>, ts: number, at: number, changed: Set<number>): void {
     const first = !this.steps.size;
     super.userLine(m, ts, at, changed);
     if (first && this.steps.size) {

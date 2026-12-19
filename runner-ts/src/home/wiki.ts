@@ -92,7 +92,9 @@ export function formatSessionContext(engine: WikiEngine, files: ResidentFiles | 
 
 const snapDir = (state: string) => join(state, "wiki-snapshots");
 
-function writeIndex(dir: string, index: Record<string, any>): void {
+interface SnapIndexEntry { sha?: string; at?: number; engine?: string }
+
+function writeIndex(dir: string, index: Record<string, SnapIndexEntry>): void {
   const ids = Object.keys(index);
   let evicted = false;
   if (ids.length > SNAPSHOT_MAX_SESSIONS) {
@@ -102,7 +104,7 @@ function writeIndex(dir: string, index: Record<string, any>): void {
   }
   writeAtomic(join(dir, "sessions.json"), JSON.stringify(index));
   if (evicted) {
-    const live = new Set(Object.values(index).map((v: any) => v?.sha).filter(Boolean));
+    const live = new Set(Object.values(index).map((v) => v?.sha).filter(Boolean));
     for (const f of readdirSync(dir)) {
       if (f.endsWith(".json") && f !== "sessions.json" && !live.has(f.slice(0, -5))) { try { unlinkSync(join(dir, f)); } catch { /* gone */ } }
     }
@@ -127,15 +129,16 @@ export function pinSessionResident(state: string, sessionId: string, engine: Wik
     sha = createHash("sha256").update(raw).digest("hex");
     if (!isFile(join(dir, `${sha}.json`))) writeAtomic(join(dir, `${sha}.json`), raw);
   }
-  const index = readObject(join(dir, "sessions.json"));
+  const index = readObject(join(dir, "sessions.json")) as Record<string, SnapIndexEntry>;
   index[sessionId] = { sha, engine, at: Math.floor(Date.now() / 1000) };
   writeIndex(dir, index);
 }
 
 export function loadSessionResident(home: string, engine: WikiEngine, sessionId: string, state = STATE): ResidentFiles {
   if (state && sessionId) {
-    const entry = readObject(join(snapDir(state), "sessions.json"))[sessionId];
-    if (entry && typeof entry === "object" && entry.engine === engine) {
+    const rawEntry = readObject(join(snapDir(state), "sessions.json"))[sessionId];
+    const entry = rawEntry && typeof rawEntry === "object" ? (rawEntry as SnapIndexEntry) : null;
+    if (entry && entry.engine === engine) {
       const sha = String(entry.sha || "");
       if (!sha) return {};
       try {
@@ -181,8 +184,9 @@ async function git(root: string, ...args: string[]): Promise<string> {
   try {
     const { stdout } = await run("git", ["--literal-pathspecs", "-c", "core.quotePath=false", ...args], { cwd: root, timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
     return stdout;
-  } catch (e: any) {
-    throw new WikiError(`Wiki git ${args[0]} failed: ${String(e.stderr ?? e.message).slice(0, 300)}`);
+  } catch (e: unknown) {
+    const err = e as { stderr?: unknown; message?: unknown };
+    throw new WikiError(`Wiki git ${args[0]} failed: ${String(err?.stderr ?? err?.message ?? e).slice(0, 300)}`);
   }
 }
 
@@ -202,14 +206,15 @@ async function files(root: string) {
 
 let writing: Promise<unknown> = Promise.resolve();
 
-async function edit(root: string, body: Record<string, any>) {
-  const name = body.path;
+async function edit(root: string, body: Record<string, unknown>) {
+  const name = typeof body.path === "string" ? body.path : "";
   const path = checkedPath(root, name);
   const current = existsSync(path) ? fileInfo(name, readFileSync(path)) : null;
   if (body.if_version !== (current ? current.sha : "new")) throw new WikiConflict("Wiki file changed since it was opened");
   if (!("content" in body)) throw new WikiError("Missing content");
-  let content = body.content;
-  if (content !== null && (typeof content !== "string" || !content.trim())) throw new WikiError("Expected non-empty text or explicit null");
+  const rawContent = body.content;
+  if (rawContent !== null && (typeof rawContent !== "string" || !rawContent.trim())) throw new WikiError("Expected non-empty text or explicit null");
+  let content: string | null = rawContent === null ? null : rawContent;
   if (content && !content.endsWith("\n")) content += "\n";
   if ((RESIDENT as readonly string[]).includes(name) && content !== null) content = residentText(content);
   if (content === (current ? current.content : null)) return current;
@@ -241,7 +246,7 @@ async function changes(root: string) {
       const lines = nl < 0 ? "" : section.slice(nl + 1);
       const m = /^a\/(.+) b\/\1$/.exec(header);
       if (!m || !m[1].endsWith(".md") || m[1].startsWith(".")) continue;
-      const status = lines.startsWith("new file mode") ? "added" : lines.startsWith("deleted file mode") ? "removed" : "modified";
+      const status: "added" | "removed" | "modified" = lines.startsWith("new file mode") ? "added" : lines.startsWith("deleted file mode") ? "removed" : "modified";
       const start = lines.indexOf("\n@@ ");
       let patch = start >= 0 ? lines.slice(start + 1) : "";
       if (patch.endsWith("\n")) patch = patch.slice(0, -1);
@@ -254,7 +259,7 @@ async function changes(root: string) {
 
 const born = async (root: string) => { try { await run("git", ["rev-parse", "--verify", "-q", "HEAD"], { cwd: root }); return true; } catch { return false; } };
 
-export async function wikiApi(action: string, body: Record<string, any> = {}, query = new URLSearchParams(), home = HOME): Promise<unknown> {
+export async function wikiApi(action: string, body: Record<string, unknown> = {}, query = new URLSearchParams(), home = HOME): Promise<unknown> {
   const root = wikiRoot(home);
   if (!isDir(root)) throw new WikiError("No Git Wiki at ~/personal-wiki on this machine");
   if (action === "files") return { files: await files(root) };
@@ -266,7 +271,7 @@ export async function wikiApi(action: string, body: Record<string, any> = {}, qu
   if (action === "timeline") {
     const days = Math.max(1, Math.min(Number.parseInt(query.get("days") || "60", 10) || 60, 365));
     const commits = (await born(root)) ? (await changes(root)).reverse() : [];
-    return build(commits as any, await files(root), day(new Date().toISOString()), days);
+    return build(commits, await files(root), day(new Date().toISOString()), days);
   }
   if (action === "status") {
     const b = await born(root);

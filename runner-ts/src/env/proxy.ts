@@ -54,7 +54,7 @@ function connectTunnel(proxy: URL, targetHost: string, targetPort: number, signa
     const proxyPort = Number(proxy.port) || (proxy.protocol === "https:" ? 443 : 80);
     const sock: net.Socket =
       proxy.protocol === "https:"
-        ? tls.connect({ host: proxy.hostname, port: proxyPort, servername: proxy.hostname })
+        ? tls.connect({ host: proxy.hostname, port: proxyPort, servername: net.isIP(proxy.hostname) ? undefined : proxy.hostname })
         : net.connect({ host: proxy.hostname, port: proxyPort });
     let done = false;
     const finish = (err: Error | null) => {
@@ -74,6 +74,7 @@ function connectTunnel(proxy: URL, targetHost: string, targetPort: number, signa
       signal.addEventListener("abort", onAbort, { once: true });
     }
     sock.on("error", (e) => finish(e));
+    sock.once("close", () => finish(new Error("proxy closed connection before CONNECT completed")));
     const onConnect = () => {
       const auth = proxyAuthHeader(proxy);
       const lines = [
@@ -139,22 +140,36 @@ async function sendProxied(target: URL, proxy: URL, init: RequestInit, redirects
   if (target.protocol === "https:") {
     const port = Number(target.port) || 443;
     const tunnel = await connectTunnel(proxy, target.hostname, port, signal);
-    const tlsSock = tls.connect({ socket: tunnel, servername: target.hostname });
+    const tlsSock = tls.connect({ socket: tunnel, servername: net.isIP(target.hostname) ? undefined : target.hostname });
     res = await new Promise<http.IncomingMessage>((resolve, reject) => {
-      const req = https.request(
+      let settled = false;
+      const fail = (e: Error) => {
+        if (settled) return;
+        settled = true;
+        tlsSock.destroy();
+        reject(e);
+      };
+      tlsSock.once("error", fail);
+      // Use http.request with our already-established TLSSocket (and omit `agent`, because `agent: false`
+      // makes Node construct a fresh Agent that ignores `options.createConnection` and dials target directly).
+      // Send `connection: "close"` so the single-use CONNECT tunnel closes cleanly instead of lingering in globalAgent.
+      const req = http.request(
         {
           host: target.hostname,
           port,
           path: `${target.pathname}${target.search}`,
           method,
-          headers: { host: target.host, ...headers },
+          headers: { connection: "close", ...headers, host: target.host },
           createConnection: () => tlsSock,
-          agent: false,
           signal: signal ?? undefined,
         },
-        resolve,
+        (r) => {
+          if (settled) return;
+          settled = true;
+          resolve(r);
+        },
       );
-      req.on("error", (e) => { tlsSock.destroy(); reject(e); });
+      req.on("error", fail);
       if (bodyBuf !== null) req.write(bodyBuf);
       req.end();
     });
@@ -189,6 +204,7 @@ async function sendProxied(target: URL, proxy: URL, init: RequestInit, redirects
     res.on("end", () => resolve());
     res.on("error", reject);
   });
+  if (target.protocol === "https:") res.socket?.destroy();
 
   const status = res.statusCode ?? 502;
   const respHeaders = new Headers();

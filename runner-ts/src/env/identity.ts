@@ -25,7 +25,7 @@ export function boardMcpUrl(configs: string[] = []): string {
   const env = (process.env.AGENTIX_MCP_URL || "").trim();
   if (env) return env;
   for (const path of [...configs, ...(overlay.boardMcpConfigs || [])]) {
-    const cfg = readJson<any>(path, null)?.mcpServers?.agentix;
+    const cfg = readJson<{ mcpServers?: { agentix?: { url?: unknown } } } | null>(path, null)?.mcpServers?.agentix;
     if (cfg && typeof cfg === "object" && cfg.url) return String(cfg.url);
   }
   const key = runnerKey();

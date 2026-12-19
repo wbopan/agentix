@@ -71,8 +71,9 @@ export const GATEWAY_HOME = join(HOME, ".claude-gateway");
 
 /** Where Claude Code installed one of the deployment's plugins (the newest entry of installed_plugins.json). */
 export function claudePluginRoot(name: string): string {
-  const entries = readJson<any>(join(HOME, ".claude", "plugins", "installed_plugins.json"), {})?.plugins?.[`${name}@${marketplace()}`] || [];
-  const paths = entries.map((e: any) => e?.installPath).filter(Boolean);
+  const doc = readJson<{ plugins?: Record<string, Array<{ installPath?: string }>> }>(join(HOME, ".claude", "plugins", "installed_plugins.json"), {});
+  const entries = doc?.plugins?.[`${name}@${marketplace()}`] || [];
+  const paths = entries.map((e) => e?.installPath).filter((p): p is string => Boolean(p));
   const last = paths.at(-1);
   return last && existsSync(last) ? last : "";
 }
@@ -132,8 +133,9 @@ export function claudeMcpServers(): Record<string, unknown>[] {
 function gatewayMcpServers(): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
   for (const plugin of overlay.gatewayPlugins || []) {
-    const servers = readJson<any>(join(claudePluginRoot(plugin), ".mcp.json"), {})?.mcpServers || {};
-    for (const [name, cfg] of Object.entries<any>(servers)) {
+    const doc = readJson<{ mcpServers?: Record<string, { url?: string; type?: string; headers?: Record<string, string> }> }>(join(claudePluginRoot(plugin), ".mcp.json"), {});
+    const servers = doc?.mcpServers || {};
+    for (const [name, cfg] of Object.entries(servers)) {
       if (cfg && cfg.url && (cfg.type ?? "http") === "http") {
         out.push({ type: "http", name, url: cfg.url, headers: Object.entries(cfg.headers || {}).map(([k, v]) => ({ name: k, value: v })) });
       }
@@ -217,7 +219,13 @@ export function claudeConfigOptions(model?: string | null) {
   return opts;
 }
 
-const optsById = (configOptions: unknown) => Object.fromEntries((Array.isArray(configOptions) ? configOptions : []).filter((o) => o && typeof o === "object").map((o: any) => [o.id, o]));
+interface AcpConfigOpt { id?: string; currentValue?: string; options?: Array<{ value?: string; name?: string }> }
+const optsById = (configOptions: unknown): Record<string, AcpConfigOpt> =>
+  Object.fromEntries(
+    (Array.isArray(configOptions) ? configOptions : [])
+      .filter((o): o is AcpConfigOpt => Boolean(o && typeof o === "object" && typeof (o as AcpConfigOpt).id === "string"))
+      .map((o) => [o.id!, o]),
+  );
 
 /** The app's model id once Claude Code reports these config options. */
 export function claudeModelAfter(current: string, configOptions: unknown): string {
@@ -225,7 +233,7 @@ export function claudeModelAfter(current: string, configOptions: unknown): strin
   const value = o.model?.currentValue;
   if (!value || value === "default") return current;
   if (CLAUDE_NO_EFFORT.test(value)) return value;
-  let effort = o.effort?.currentValue;
+  let effort = o.effort?.currentValue || "";
   if (!CLAUDE_EFFORTS.includes(effort)) effort = splitModel(current)[1] || "high";
   return modelId(value, effort);
 }
@@ -234,18 +242,20 @@ export function claudeModelAfter(current: string, configOptions: unknown): strin
 export function claudeModels(configOptions: unknown): [{ id: string; name: string }[], string | null] {
   const o = optsById(configOptions);
   const model = o.model || {}, effort = o.effort || {};
-  const efforts = (effort.options || []).map((e: any) => e?.value).filter((v: string) => CLAUDE_EFFORTS.includes(v));
+  const efforts = (effort.options || []).map((e) => String(e?.value ?? "")).filter((v) => CLAUDE_EFFORTS.includes(v));
   const effs = efforts.length ? efforts : CLAUDE_EFFORTS;
   const out: { id: string; name: string }[] = [];
   for (const m of model.options || []) {
-    const value = m?.value, name = m?.name || m?.value;
+    const value = m?.value;
     if (!value || value === "default" || value.startsWith("claude-")) continue;
+    const name = m?.name || value;
     if (CLAUDE_NO_EFFORT.test(value)) out.push({ id: value, name });
     else for (const e of effs) out.push({ id: modelId(value, e), name: `${name} (${e[0].toUpperCase()}${e.slice(1)})` });
   }
   if (out.length) for (const [value, name] of CLAUDE_PINNED) if (out.every((m) => m.id !== value)) out.push({ id: value, name });
   const cur = model.currentValue;
-  const curEffort = CLAUDE_EFFORTS.includes(effort.currentValue) ? effort.currentValue : "high";
+  const rawEff = effort.currentValue || "";
+  const curEffort = CLAUDE_EFFORTS.includes(rawEff) ? rawEff : "high";
   return [out, cur ? (CLAUDE_NO_EFFORT.test(cur) ? cur : modelId(cur, curEffort)) : null];
 }
 

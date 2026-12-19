@@ -25,7 +25,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
-type Json = Record<string, any>;
+type Json = Record<string, unknown>;
+const asObj = (v: unknown): Json => (v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : {});
+const asStr = (v: unknown): string => (typeof v === "string" ? v : "");
 interface Call { gen: number; cid: unknown; method: string; params: Json; started: number }
 
 export interface HostOptions {
@@ -116,18 +118,18 @@ export class EngineHost {
       this.asks.set(msg.id, line);
       this.toClient(line);
     } else if ("method" in msg) {
-      if (msg.method === "session/update") this.trackUpdate(msg.params || {});
+      if (msg.method === "session/update") this.trackUpdate(asObj(msg.params));
       this.toClient(line);
-    } else if ("id" in msg) {
+    } else if ("id" in msg && typeof msg.id === "number") {
       const call = this.calls.get(msg.id);
       if (!call) return;
       this.calls.delete(msg.id);
-      if ("result" in msg) this.track(call.method, call.params, msg.result);
+      if ("result" in msg) this.track(call.method, call.params, asObj(msg.result));
       if (call.gen === this.gen) {
         msg.id = call.cid;
         this.toClient(JSON.stringify(msg));
       } else if (call.method === "session/prompt") {
-        const sid = call.params.sessionId;
+        const sid = asStr(call.params.sessionId);
         if (sid && !(sid in this.activePrompts())) {
           const ev: Json = { agyhost_event: "prompt_done", sessionId: sid };
           if ("error" in msg) ev.error = msg.error;
@@ -141,7 +143,7 @@ export class EngineHost {
     const out: Record<string, number> = {};
     for (const c of this.calls.values()) {
       if (c.method !== "session/prompt") continue;
-      const sid = c.params.sessionId;
+      const sid = asStr(c.params.sessionId);
       if (sid) out[sid] = sid in out ? Math.min(out[sid], c.started) : c.started;
     }
     return out;
@@ -149,28 +151,29 @@ export class EngineHost {
 
   private track(method: string, params: Json, result: Json | null): void {
     const r = result || {};
-    const sid = params.sessionId;
+    const sid = asStr(params.sessionId);
+    const newSid = asStr(r.sessionId);
     if (method === "initialize") this.init = r;
-    else if (method === "session/new" && r.sessionId) { this.sessions[r.sessionId] = r; this.touched.add(r.sessionId); }
+    else if (method === "session/new" && newSid) { this.sessions[newSid] = r; this.touched.add(newSid); }
     else if ((method === "session/load" || method === "session/resume") && sid) { this.sessions[sid] = r; this.touched.add(sid); }
     else if (method === "session/close" && sid) delete this.sessions[sid];
-    else if (method === "session/set_model" && sid in this.sessions) {
+    else if (method === "session/set_model" && sid && sid in this.sessions) {
       const s = this.sessions[sid];
-      this.sessions[sid] = { ...s, models: { ...(s.models || {}), currentModelId: params.modelId } };
-    } else if (method === "session/set_config_option" && sid in this.sessions && r.configOptions) {
+      this.sessions[sid] = { ...s, models: { ...asObj(s.models), currentModelId: params.modelId } };
+    } else if (method === "session/set_config_option" && sid && sid in this.sessions && r.configOptions) {
       this.sessions[sid] = { ...this.sessions[sid], configOptions: r.configOptions };
     }
   }
 
   private trackUpdate(params: Json): void {
-    const sid = params.sessionId;
-    if (!(sid in this.sessions)) return;
-    const u = params.update || {};
+    const sid = asStr(params.sessionId);
+    if (!sid || !(sid in this.sessions)) return;
+    const u = asObj(params.update);
     if (u.sessionUpdate === "config_option_update" && u.configOptions) {
       this.sessions[sid] = { ...this.sessions[sid], configOptions: u.configOptions };
     } else if (u.sessionUpdate === "current_model_update" && u.modelId) {
       const s = this.sessions[sid];
-      this.sessions[sid] = { ...s, models: { ...(s.models || {}), currentModelId: u.modelId } };
+      this.sessions[sid] = { ...s, models: { ...asObj(s.models), currentModelId: u.modelId } };
     }
   }
 
@@ -222,7 +225,7 @@ export class EngineHost {
       if (!msg || typeof msg !== "object") return;
       if ("method" in msg && "id" in msg) {
         const id = ++this.nextId;
-        this.calls.set(id, { gen, cid: msg.id, method: msg.method, params: msg.params || {}, started: Date.now() / 1000 });
+        this.calls.set(id, { gen, cid: msg.id, method: asStr(msg.method), params: asObj(msg.params), started: Date.now() / 1000 });
         msg.id = id;
         line = JSON.stringify(msg);
       } else if ("id" in msg) {

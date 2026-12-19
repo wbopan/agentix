@@ -211,7 +211,7 @@ export function agyConversations(dirs: string[]): string[] {
 
 export const stem = (path: string) => basename(path, extname(path));
 export const round2 = (x: number) => Math.round(x * 100) / 100;
-const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 // ---- inventory ---------------------------------------------------------------------------------------------------
 
@@ -233,8 +233,8 @@ function skillDescription(path: string): string {
   return m ? m[1]!.trim().replace(/^"+|"+$/g, "") : "";
 }
 
-function mcpServers(pluginsDir: string, name: string): Record<string, any> {
-  const doc = readJson<any>(join(pluginsDir, name, "mcp_config.json"), {});
+function mcpServers(pluginsDir: string, name: string): Record<string, unknown> {
+  const doc = readJson<unknown>(join(pluginsDir, name, "mcp_config.json"), {});
   return isObj(doc) && isObj(doc.mcpServers) ? doc.mcpServers : {};
 }
 
@@ -249,7 +249,12 @@ export function mcpOf(name: string, pluginsDir = pluginPlaces().pluginsDir): [st
 /** Extra HTTP headers configured for a plugin's MCP server, or {}. */
 export function mcpHeadersOf(name: string, pluginsDir = pluginPlaces().pluginsDir): Record<string, string> {
   for (const conf of Object.values(mcpServers(pluginsDir, name))) {
-    if (isObj(conf) && conf.url) return isObj(conf.headers) ? { ...conf.headers } : {};
+    if (isObj(conf) && conf.url) {
+      if (!isObj(conf.headers)) return {};
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(conf.headers)) out[k] = String(v);
+      return out;
+    }
   }
   return {};
 }
@@ -271,14 +276,14 @@ export interface PluginInfo {
 
 /** Every installed plugin. */
 export function inventory(enabled: Record<string, boolean> = {}, places = pluginPlaces()): PluginInfo[] {
-  const hooksDoc = readJson<any>(places.hooksFile, {});
-  const hooks: Record<string, any> = isObj(hooksDoc) ? hooksDoc : {};
+  const hooksDoc = readJson<unknown>(places.hooksFile, {});
+  const hooks: Record<string, unknown> = isObj(hooksDoc) ? hooksDoc : {};
   const out: PluginInfo[] = [];
   for (const name of listNames(places.pluginsDir)) {
     const root = join(places.pluginsDir, name);
     if (!existsSync(join(root, "plugin.json"))) continue;
-    const metaDoc = readJson<any>(join(root, "plugin.json"), {});
-    const meta: Record<string, any> = isObj(metaDoc) ? metaDoc : {};
+    const metaDoc = readJson<unknown>(join(root, "plugin.json"), {});
+    const meta: Record<string, unknown> = isObj(metaDoc) ? metaDoc : {};
     const skills: PluginInfo["skills"] = [];
     const clis: string[] = [];
     for (const skill of listNames(join(root, "skills"))) {
@@ -299,9 +304,9 @@ export function inventory(enabled: Record<string, boolean> = {}, places = plugin
     if (!server) server = Object.keys(mcpServers(places.pluginsDir, name))[0] ?? null; // a local (stdio) server: listed, not checked
     out.push({
       name,
-      display: meta.displayName || name,
-      version: meta.version || "",
-      description: meta.description || "",
+      display: String(meta.displayName || name),
+      version: String(meta.version || ""),
+      description: String(meta.description || ""),
       enabled: enabled[name] ?? true,
       server,
       checkable: !!url,
@@ -334,7 +339,7 @@ export class Mcp {
 
   constructor(readonly url: string, readonly timeoutMs = 45_000, readonly headers: Record<string, string> = {}) {}
 
-  private async post(payload: Record<string, unknown>): Promise<Record<string, any> | null> {
+  private async post(payload: Record<string, unknown>): Promise<Record<string, unknown> | null> {
     const headers: Record<string, string> = {
       "Content-Type": "application/json", Accept: "application/json, text/event-stream", "User-Agent": UA,
       "MCP-Protocol-Version": "2025-06-18", ...this.headers,
@@ -347,7 +352,7 @@ export class Mcp {
         let text = (await r.text()).slice(0, 2000).trim();
         try {
           const doc = JSON.parse(text);
-          if (isObj(doc)) text = doc.title || (isObj(doc.error) ? doc.error.message : doc.error ? undefined : undefined) || text;
+          if (isObj(doc)) text = String(doc.title || (isObj(doc.error) ? doc.error.message : undefined) || text);
         } catch { /* not JSON */ }
         throw new McpError(`HTTP ${r.status} ${String(text).slice(0, 200)}`);
       }
@@ -383,7 +388,7 @@ export class Mcp {
     throw new McpError(`no answer to ${payload.method}`);
   }
 
-  async call(method: string, params: Record<string, unknown> = {}): Promise<Record<string, any>> {
+  async call(method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
     this.seq += 1;
     return (await this.post({ jsonrpc: "2.0", id: this.seq, method, params }))!;
   }
@@ -396,9 +401,9 @@ export class Mcp {
   }
 }
 
-export function resultText(result: Record<string, any>): string {
+export function resultText(result: Record<string, unknown>): string {
   const content = Array.isArray(result.content) ? result.content : [];
-  return content.filter((c: any) => isObj(c) && c.type === "text").map((c: any) => c.text || "").join("\n").trim();
+  return content.filter((c): c is Record<string, unknown> => isObj(c) && c.type === "text").map((c) => String(c.text || "")).join("\n").trim();
 }
 
 export interface Probe {
@@ -427,7 +432,7 @@ export async function probe(name: string, canaries: Canaries = overlay.canaries 
     await c.open();
     const listed = await c.call("tools/list");
     out.tools = (Array.isArray(listed.tools) ? listed.tools : []).filter(isObj)
-      .map((t: any) => ({ name: t.name ?? null, description: String(t.description || "").trim() }));
+      .map((t) => ({ name: typeof t.name === "string" ? t.name : "", description: String(t.description || "").trim() }));
     if (canaryTool) {
       const [tool, args, check] = canary!;
       if (!out.tools!.some((t) => t.name === tool)) throw new McpError(`${tool} is not offered`);
@@ -484,7 +489,7 @@ export function pluginOfServer(server: string, byServer: Map<string, string>): s
 
 function contentText(content: unknown): string {
   if (typeof content === "string") return content;
-  if (Array.isArray(content)) return content.filter((b) => isObj(b) && b.type === "text").map((b: any) => String(b.text || "")).join("\n");
+  if (Array.isArray(content)) return content.filter((b): b is Record<string, unknown> => isObj(b) && b.type === "text").map((b) => String(b.text || "")).join("\n");
   return "";
 }
 
@@ -573,8 +578,8 @@ export class PluginStats {
     this.conn = null;
   }
 
-  private all(sql: string, ...params: any[]): Record<string, any>[] {
-    return this.db().prepare(sql).all(...params) as Record<string, any>[];
+  private all<T = Record<string, unknown>>(sql: string, ...params: Array<string | number | null | Uint8Array>): T[] {
+    return this.db().prepare(sql).all(...params) as T[];
   }
 
   private tx(fn: () => void): void {
@@ -626,7 +631,7 @@ export class PluginStats {
       let rows: { idx: number; status: number; step_payload: unknown }[];
       try {
         rows = withReadOnlyDb(path, (db) => db.prepare(
-          "SELECT idx, status, step_payload FROM steps WHERE step_type = 132 AND idx >= ? ORDER BY idx").all(start) as any);
+          "SELECT idx, status, step_payload FROM steps WHERE step_type = 132 AND idx >= ? ORDER BY idx").all(start) as { idx: number; status: number; step_payload: unknown }[]);
       } catch {
         continue;
       }
@@ -661,20 +666,21 @@ export class PluginStats {
       try {
         offset = await readLines(path, start, (raw, at) => {
           if (!raw.includes('"tool_use')) return;
-          let m: any;
+          let m: unknown;
           try { m = JSON.parse(raw.toString("utf8")); } catch { return; }
           const content = isObj(m) && isObj(m.message) ? m.message.content : null;
           if (!Array.isArray(content)) return;
+          const mObj = m as Record<string, unknown>;
           content.forEach((b: unknown, i: number) => {
             if (!isObj(b)) return;
             if (b.type === "tool_use" && String(b.name || "").startsWith("mcp__")) {
-              const parts = splitMax(b.name, "__", 2);
+              const parts = splitMax(String(b.name || ""), "__", 2);
               const plugin = parts.length === 3 ? pluginOfServer(parts[1]!, byServer) : null;
-              if (plugin) open.set(b.id ?? null, [at * 16 + Math.min(i, 15), at, isoSeconds(m.timestamp), plugin, parts[2]!]);
+              if (plugin) open.set(b.id ?? null, [at * 16 + Math.min(i, 15), at, isoSeconds(mObj.timestamp), plugin, parts[2]!]);
             } else if (b.type === "tool_result" && open.has(b.tool_use_id ?? null)) {
               const [idx, , t0, plugin, tool] = open.get(b.tool_use_id ?? null)!;
               open.delete(b.tool_use_id ?? null);
-              const t1 = isoSeconds(m.timestamp);
+              const t1 = isoSeconds(mObj.timestamp);
               const text = contentText(b.content);
               let sizeText = text;
               // Claude Code keeps a result too large for the context in a file and says so; the call itself worked.
@@ -710,20 +716,22 @@ export class PluginStats {
       try {
         offset = await readLines(path, start, (raw, at) => {
           if (!raw.includes('"McpToolCall"')) return;
-          let m: any;
+          let m: unknown;
           try { m = JSON.parse(raw.toString("utf8")); } catch { return; }
           const p = isObj(m) ? m.payload : null;
           const item = isObj(p) && p.type === "item_completed" ? p.item : null;
           if (!isObj(item) || item.type !== "McpToolCall") return;
           const plugin = pluginOfServer(String(item.server || ""), byServer);
           if (!plugin) return;
-          const result: Record<string, any> = isObj(item.result) ? item.result : {};
+          const result: Record<string, unknown> = isObj(item.result) ? item.result : {};
           const text = contentText(result.content);
           const ok = item.status === "completed" && !result.isError && !item.error && !ERROR_TEXT.test(text);
-          const t0 = p.started_at_ms, t1 = p.completed_at_ms;
+          const pObj = p as Record<string, unknown>;
+          const t0 = typeof pObj.started_at_ms === "number" ? pObj.started_at_ms : 0;
+          const t1 = typeof pObj.completed_at_ms === "number" ? pObj.completed_at_ms : 0;
           const d = isObj(item.duration) ? item.duration : null;
-          const secs = d ? round2((d.secs ?? 0) + (d.nanos ?? 0) / 1e9) : t0 && t1 && t1 >= t0 ? round2((t1 - t0) / 1000) : null;
-          const ts = t0 || t1 ? (t0 || t1) / 1000 : isoSeconds(m.timestamp) || mtime;
+          const secs = d ? round2((Number(d.secs) || 0) + (Number(d.nanos) || 0) / 1e9) : t0 && t1 && t1 >= t0 ? round2((t1 - t0) / 1000) : null;
+          const ts = t0 || t1 ? (t0 || t1) / 1000 : isoSeconds((m as Record<string, unknown>).timestamp) || mtime;
           out.push([conv, at, ts, plugin, String(item.tool || ""), secs, ok ? 1 : 0, tokensOf(text)]);
         });
       } catch {
@@ -753,7 +761,7 @@ export class PluginStats {
   private changed(paths: string[]): [string, number, number][] {
     const cutoff = now() - SCAN_DAYS * 86400;
     const seen = new Map<string, [number, number]>();
-    for (const r of this.all("SELECT path, mtime, next_idx FROM scanned")) seen.set(r.path, [r.mtime, r.next_idx]);
+    for (const r of this.all<{ path: string; mtime: number; next_idx: number }>("SELECT path, mtime, next_idx FROM scanned")) seen.set(r.path, [r.mtime, r.next_idx]);
     const out: [string, number, number][] = [];
     for (const path of paths) {
       const mtime = fileMtime(path);
@@ -801,7 +809,7 @@ export class PluginStats {
   due(): string[] {
     const t = now();
     const last = new Map<string, number>();
-    for (const r of this.all("SELECT plugin, MAX(ts) AS ts FROM checks GROUP BY plugin")) last.set(r.plugin, r.ts);
+    for (const r of this.all<{ plugin: string; ts: number }>("SELECT plugin, MAX(ts) AS ts FROM checks GROUP BY plugin")) last.set(r.plugin, r.ts);
     const canaries = this.canaries();
     return inventory(this.enabled(), this.places)
       .filter((p) => mcpOf(p.name, this.places.pluginsDir)[1] && p.enabled)
@@ -864,25 +872,25 @@ export class PluginStats {
     const t = now();
     const since = t - 7 * 86400, day = t - 86400;
     const days = dayStarts(7);
-    const usage = new Map<string, Record<string, any>>();
-    for (const r of this.all("SELECT plugin, COUNT(*) AS n, SUM(1 - ok) AS fails FROM calls WHERE ts >= ? GROUP BY plugin", since)) usage.set(r.plugin, r);
+    const usage = new Map<string, { plugin: string; n: number; fails: number }>();
+    for (const r of this.all<{ plugin: string; n: number; fails: number }>("SELECT plugin, COUNT(*) AS n, SUM(1 - ok) AS fails FROM calls WHERE ts >= ? GROUP BY plugin", since)) usage.set(r.plugin, r);
     const daily = new Map<string, number[]>();
-    for (const r of this.all("SELECT plugin, ts FROM calls WHERE ts >= ?", days[0]!)) {
+    for (const r of this.all<{ plugin: string; ts: number }>("SELECT plugin, ts FROM calls WHERE ts >= ?", days[0]!)) {
       let d = daily.get(r.plugin);
       if (!d) daily.set(r.plugin, (d = days.map(() => 0)));
       d[days.filter((s) => r.ts >= s).length - 1]! += 1;
     }
     const counts = new Map<string, number>();
-    for (const r of this.all("SELECT plugin, tools FROM toolsets")) counts.set(r.plugin, (JSON.parse(r.tools || "[]") as unknown[]).length);
+    for (const r of this.all<{ plugin: string; tools: string }>("SELECT plugin, tools FROM toolsets")) counts.set(r.plugin, (JSON.parse(r.tools || "[]") as unknown[]).length);
     const strips = new Map<string, boolean[]>();
-    for (const r of this.all("SELECT plugin, ts, ok FROM checks WHERE ts >= ? ORDER BY ts", day)) {
+    for (const r of this.all<{ plugin: string; ts: number; ok: number }>("SELECT plugin, ts, ok FROM checks WHERE ts >= ? ORDER BY ts", day)) {
       let s = strips.get(r.plugin);
       if (!s) strips.set(r.plugin, (s = []));
       s.push(!!r.ok);
     }
     const last = new Map<string, CheckJson>();
     for (const r of this.all("SELECT c.* FROM checks c JOIN (SELECT plugin, MAX(ts) ts FROM checks GROUP BY plugin) m "
-      + "ON c.plugin = m.plugin AND c.ts = m.ts")) last.set(r.plugin, checkJson(r));
+      + "ON c.plugin = m.plugin AND c.ts = m.ts")) last.set(String(r.plugin), checkJson(r));
     const out: PluginInfo[] = [];
     for (const p of inventory(this.enabled(), this.places)) {
       if (only && p.name !== only) continue;
@@ -911,7 +919,7 @@ export class PluginStats {
       }
     }
     const out: Record<string, Record<string, number>> = {};
-    for (const r of this.all("SELECT conv, plugin, COUNT(*) AS n FROM calls WHERE ts >= ? GROUP BY conv, plugin", since)) {
+    for (const r of this.all<{ conv: string; plugin: string; n: number }>("SELECT conv, plugin, COUNT(*) AS n FROM calls WHERE ts >= ? GROUP BY conv, plugin", since)) {
       const d = (out[parent.get(r.conv) ?? r.conv] ??= {});
       d[r.plugin] = (d[r.plugin] ?? 0) + r.n;
     }
@@ -931,13 +939,13 @@ export class PluginStats {
     if (!p) throw new UnknownPlugin(name);
     const t = now();
     const since = t - days * 86400;
-    const ts = this.all("SELECT tools FROM toolsets WHERE plugin = ?", name)[0];
+    const ts = this.all<{ tools: string }>("SELECT tools FROM toolsets WHERE plugin = ?", name)[0];
     const listed: { name: string; description: string }[] = ts ? JSON.parse(ts.tools) : [];
-    const rows = this.all("SELECT tool, ts, secs, ok, tokens FROM calls WHERE plugin = ? AND ts >= ?", name, since);
+    const rows = this.all<{ tool: string; ts: number; secs: number | null; ok: number; tokens: number }>("SELECT tool, ts, secs, ok, tokens FROM calls WHERE plugin = ? AND ts >= ?", name, since);
     const checks = this.all("SELECT * FROM checks WHERE plugin = ? AND ts >= ? ORDER BY ts", name, t - 86400);
     const lastCalls = new Map<string, number>();
-    for (const r of this.all("SELECT tool, MAX(ts) AS ts FROM calls WHERE plugin = ? GROUP BY tool", name)) lastCalls.set(r.tool, r.ts);
-    const by = new Map<string, Record<string, any>[]>();
+    for (const r of this.all<{ tool: string; ts: number }>("SELECT tool, MAX(ts) AS ts FROM calls WHERE plugin = ? GROUP BY tool", name)) lastCalls.set(r.tool, r.ts);
+    const by = new Map<string, Array<{ tool: string; ts: number; secs: number | null; ok: number; tokens: number }>>();
     for (const r of rows) {
       let l = by.get(r.tool);
       if (!l) by.set(r.tool, (l = []));
@@ -971,8 +979,15 @@ export class UnknownPlugin extends Error {
   constructor(readonly plugin: string) { super(`unknown plugin: ${plugin}`); }
 }
 
-function checkJson(r: Record<string, any>): CheckJson {
-  return { ts: r.ts, ok: !!r.ok, secs: r.secs, tool: r.tool, text: r.text, error: r.error };
+function checkJson(r: Record<string, unknown>): CheckJson {
+  return {
+    ts: Number(r.ts) || 0,
+    ok: !!r.ok,
+    secs: typeof r.secs === "number" ? r.secs : 0,
+    tool: String(r.tool || ""),
+    text: String(r.text || ""),
+    error: String(r.error || ""),
+  };
 }
 
 function isDir(p: string): boolean {

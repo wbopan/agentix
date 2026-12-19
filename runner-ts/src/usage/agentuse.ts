@@ -162,7 +162,7 @@ export class AgentUse {
   private open(): DatabaseSync {
     if (this.db) return this.db;
     mkdirSync(dirname(this.path), { recursive: true });
-    const db = new DatabaseSync(this.path, { timeout: 10_000 } as any);
+    const db = new DatabaseSync(this.path, { timeout: 10_000 } as ConstructorParameters<typeof DatabaseSync>[1]);
     db.exec(SCHEMA);
     this.db = db;
     return db;
@@ -172,7 +172,7 @@ export class AgentUse {
     const cutoff = Date.now() / 1000 - SCAN_DAYS * 86400;
     const db = this.open();
     const seen = new Map<string, [number, number, string | null]>();
-    for (const r of db.prepare("SELECT path, mtime, next_idx, model FROM scanned").all() as any[]) {
+    for (const r of db.prepare("SELECT path, mtime, next_idx, model FROM scanned").all() as Array<{ path: unknown; mtime: unknown; next_idx: unknown; model: unknown }>) {
       seen.set(String(r.path), [Number(r.mtime), Number(r.next_idx), r.model ? String(r.model) : null]);
     }
     const out: Array<[string, number, number, string | null]> = [];
@@ -216,19 +216,19 @@ export class AgentUse {
         : basename(p, extname(p));
       const { ok, lines, offset } = readNewLines(p, start);
       if (!ok) continue;
-      const calls = new Map<string, [Record<string, any>, string | null, number]>();
+      const calls = new Map<string, [Record<string, unknown>, string | null, number]>();
       for (const raw of lines) {
         if (!raw.includes('"usage"') || !raw.includes('"assistant"')) continue;
-        let m: any;
-        try { m = JSON.parse(raw.toString("utf8")); } catch { continue; }
+        let m: { message?: { id?: unknown; model?: unknown; usage?: Record<string, unknown> }; timestamp?: unknown };
+        try { m = JSON.parse(raw.toString("utf8")) as typeof m; } catch { continue; }
         const msg = m && typeof m === "object" ? m.message : null;
         const u = msg && typeof msg === "object" ? msg.usage : null;
-        if (!u || typeof u !== "object" || !msg.id || msg.model === "<synthetic>") continue;
+        if (!u || typeof u !== "object" || !msg?.id || msg.model === "<synthetic>") continue;
         calls.set(String(msg.id), [u, msg.model ? String(msg.model) : null, whenSec(m.timestamp) ?? mtime]);
       }
       const rows: Array<[string, number | bigint, number, string, number]> = [];
       for (const [mid, [u, model, ts]] of calls) {
-        const wrote = u.cache_creation && typeof u.cache_creation === "object" ? u.cache_creation : null;
+        const wrote = u.cache_creation && typeof u.cache_creation === "object" ? (u.cache_creation as Record<string, unknown>) : null;
         const w1h = Number(wrote?.ephemeral_1h_input_tokens || 0);
         const w5m = wrote
           ? Number(wrote.ephemeral_5m_input_tokens || 0)
@@ -260,8 +260,8 @@ export class AgentUse {
       const rows: Array<[string, number | bigint, number, string, number]> = [];
       for (const raw of lines) {
         if (!raw.includes('"turn_context"') && !raw.includes('"token_count"')) continue;
-        let m: any;
-        try { m = JSON.parse(raw.toString("utf8")); } catch { continue; }
+        let m: { type?: unknown; payload?: { model?: unknown; type?: unknown; info?: { last_token_usage?: Record<string, unknown>; total_token_usage?: Record<string, unknown> } }; timestamp?: unknown };
+        try { m = JSON.parse(raw.toString("utf8")) as typeof m; } catch { continue; }
         const payload = m && typeof m === "object" && m.payload && typeof m.payload === "object" ? m.payload : {};
         if (m.type === "turn_context") {
           if (payload.model) model = String(payload.model);

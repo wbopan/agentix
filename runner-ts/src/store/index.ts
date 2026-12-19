@@ -878,14 +878,14 @@ export class Store {
 
   // ---- Organize & subagent notifications --------------------------------------------------
 
-  organize(s: Session, body: Record<string, any>): boolean {
+  organize(s: Session, body: Record<string, unknown>): boolean {
     const mine = (this.org.sessions[s.id] ??= {});
     for (const key of ["title", "shape", "color"] as const) {
       if (key in body) {
         let val = body[key];
         if (typeof val === "string") val = val.trim();
         if (val == null || val === "") delete mine[key];
-        else mine[key] = val;
+        else mine[key] = String(val);
       }
     }
     this.saveOrg();
@@ -959,7 +959,7 @@ export class Store {
     sid: string,
     blob: Buffer,
     opts?: { cwd?: string | null; engine?: string | null; agent?: string | null; restore?: boolean },
-  ): Promise<Record<string, any>> {
+  ): Promise<Record<string, unknown>> {
     return importConversation(this, sid, blob, opts);
   }
 

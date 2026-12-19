@@ -3,7 +3,8 @@
     "hub/src/board/base.ts": 1,
     "hub/src/feed.ts": 1,
     "hub/src/plugins.ts": 2,
-    "frontend/src/pages/state.ts": 1
+    "frontend/src/pages/state.ts": 1,
+    "runner-ts/src/transcript/shape.ts": 1
   },
   "reflection": {
     "app/Swarm/BugReport.swift": 3,

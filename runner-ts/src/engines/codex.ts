@@ -72,14 +72,14 @@ const gatewayRefreshAt = new Map<string, number>();
 
 function tokenExpiry(authPath: string): number {
   try {
-    const tok = String(readJson<any>(authPath, {})?.tokens?.access_token || "");
+    const tok = String(readJson<{ tokens?: { access_token?: string } }>(authPath, {})?.tokens?.access_token || "");
     const part = tok.split(".")[1];
     if (!part) return 0;
     return Number(JSON.parse(Buffer.from(part, "base64url").toString("utf8")).exp) || 0;
   } catch { return 0; }
 }
-const localAccessToken = (authPath: string) => String(readJson<any>(authPath, {})?.tokens?.access_token || "").trim();
-const llmKey = () => String(readJson<any>(join(STATE, "llm.json"), {})?.api_key || "").trim();
+const localAccessToken = (authPath: string) => String(readJson<{ tokens?: { access_token?: string } }>(authPath, {})?.tokens?.access_token || "").trim();
+const llmKey = () => String(readJson<{ api_key?: string }>(join(STATE, "llm.json"), {})?.api_key || "").trim();
 const gatewayUrl = (acc: Account) => acc.auth.gateway_url || overlay.codexGatewayUrl || "";
 
 /** Makes sure a gateway-token account has a fresh auth.json (refresh_token ""). True when one is there. */
@@ -92,11 +92,11 @@ export async function syncGatewayToken(acc: Account | null, force = false): Prom
   }
   const key = llmKey(), url = gatewayUrl(acc);
   if (!key || !url) return false;
-  let data: any;
+  let data: { access_token?: string; id_token?: string; account_id?: string } | null = null;
   try {
     const r = await fetch(url, { headers: { Authorization: `Bearer ${key}`, "User-Agent": "agentix-runner" }, signal: AbortSignal.timeout(20_000) });
     if (!r.ok) return existsSync(authPath);
-    data = await r.json();
+    data = (await r.json()) as { access_token?: string; id_token?: string; account_id?: string };
   } catch { return existsSync(authPath); }
   const access = String(data?.access_token || "").trim();
   if (!access) return existsSync(authPath);
@@ -228,12 +228,12 @@ const effortsFor = (slug: string) => MODEL_EFFORTS[splitModel(slug)[0].toLowerCa
 export function codexCachedEfforts(codexHome?: string): Record<string, string[]> {
   const roots = codexHome ? [codexHome] : [...new Set([...codexAccounts().map((a) => a.auth.dir).filter(Boolean) as string[], CODEX_SHARED])];
   for (const root of roots) {
-    const data = readJson<any>(join(root, "models_cache.json"), null);
+    const data = readJson<{ models?: Array<{ slug?: string; supported_reasoning_levels?: Array<{ effort?: string }> }> } | null>(join(root, "models_cache.json"), null);
     if (!data) continue;
     const out: Record<string, string[]> = {};
     for (const m of data.models || []) {
       const slug = String(m?.slug || "").trim().toLowerCase();
-      const levels = [...new Set((m?.supported_reasoning_levels || []).map((l: any) => String(l?.effort || "").trim().toLowerCase()).filter(Boolean))] as string[];
+      const levels = [...new Set((m?.supported_reasoning_levels || []).map((l) => String(l?.effort || "").trim().toLowerCase()).filter(Boolean))];
       if (slug && levels.length) out[slug] = levels;
     }
     if (Object.keys(out).length) return out;
@@ -261,17 +261,23 @@ export function codexCuratedModels(available?: string[] | null, perModel?: Recor
   return out.length ? out : list(false);
 }
 
-const optsById = (configOptions: unknown) => Object.fromEntries((Array.isArray(configOptions) ? configOptions : []).filter((o) => o && typeof o === "object").map((o: any) => [o.id, o]));
+interface AcpConfigOpt { id?: string; currentValue?: string; options?: Array<{ value?: string; name?: string }> }
+const optsById = (configOptions: unknown): Record<string, AcpConfigOpt> =>
+  Object.fromEntries(
+    (Array.isArray(configOptions) ? configOptions : [])
+      .filter((o): o is AcpConfigOpt => Boolean(o && typeof o === "object" && typeof (o as AcpConfigOpt).id === "string"))
+      .map((o) => [o.id!, o]),
+  );
 
 /** codex-acp configOptions as the curated list and the current `model@effort`, offering only efforts Codex accepts. */
 export function codexModels(configOptions?: unknown, codexHome?: string): [{ id: string; name: string }[], string] {
   const o = optsById(configOptions);
   const model = o.model || {}, eff = o.reasoning_effort || {};
-  const avail = (model.options || []).map((m: any) => m?.value).filter(Boolean);
+  const avail = (model.options || []).map((m) => m?.value).filter((v): v is string => Boolean(v));
   const curModel = model.currentValue;
-  let curEff = eff.currentValue;
+  let curEff = eff.currentValue || "";
   const perModel = codexCachedEfforts(codexHome);
-  const live = [...new Set((eff.options || []).map((e: any) => String(e?.value ?? "").trim().toLowerCase()).filter(Boolean))] as string[];
+  const live = [...new Set((eff.options || []).map((e) => String(e?.value ?? "").trim().toLowerCase()).filter(Boolean))];
   if (curModel && live.length) perModel[String(curModel).trim().toLowerCase()] = live;
   const listed = codexCuratedModels(avail.length ? avail : null, Object.keys(perModel).length ? perModel : undefined);
   if (!CODEX_EFFORTS.includes(curEff)) curEff = "high";
@@ -282,7 +288,7 @@ export function codexModelAfter(current: string, configOptions: unknown): string
   const o = optsById(configOptions);
   const value = o.model?.currentValue;
   if (!value) return current;
-  let eff = o.reasoning_effort?.currentValue;
+  let eff = o.reasoning_effort?.currentValue || "";
   if (!CODEX_EFFORTS.includes(eff)) eff = splitModel(current)[1] || "high";
   return modelId(value, eff);
 }

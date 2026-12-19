@@ -18,7 +18,8 @@ export const ITEM_MAX_CHARS = 900_000;
 export function stampOf(store: Store, s: Session): string {
   const parts: string[] = [];
   const dbPath = s.dbPath || null;
-  const candidates = [dbPath, dbPath ? `${dbPath}-wal` : null, (s as any).filePath || null];
+  const filePath = "filePath" in s && typeof (s as { filePath?: unknown }).filePath === "string" ? (s as { filePath: string }).filePath : null;
+  const candidates = [dbPath, dbPath ? `${dbPath}-wal` : null, filePath];
   for (const p of candidates) {
     if (!p) {
       parts.push("-");
@@ -98,8 +99,8 @@ export async function runUplink(
         continue;
       }
       s.readDb();
-      const detail: Record<string, any> = s.detail();
-      const summary: Record<string, any> = s.summary();
+      const detail: Record<string, unknown> = s.detail();
+      const summary: Record<string, unknown> = s.summary();
       const rawItems: Item[] = Array.isArray(detail.items) ? detail.items : [];
       delete detail.items;
       if (!summary.updated) {

@@ -360,7 +360,7 @@ export class EngineProcess {
     c.send({ jsonrpc: "2.0", method, params });
   }
 
-  async call(method: string, params: Record<string, any>, opts: { timeoutMs?: number; ready?: boolean } = {}): Promise<any> {
+  async call<T = Record<string, unknown>>(method: string, params: Record<string, unknown>, opts: { timeoutMs?: number; ready?: boolean } = {}): Promise<T> {
     const c = opts.ready === false ? this.liveConn(method) : await this.whenReady(method);
     let newWikiFiles: ResidentFiles | null = null;
     let callParams = params;
@@ -400,7 +400,7 @@ export class EngineProcess {
       this.listener.telemetry?.("acp_error", { session: sid, ms: (now() - t0) * 1000, method, error: "timed out" });
       throw new AcpError(`${method} timed out`);
     }
-    if (method === "session/prompt" && sid) delete this.activePrompts[sid];
+    if (method === "session/prompt" && typeof sid === "string" && sid) delete this.activePrompts[sid];
     const ms = (now() - t0) * 1000;
     if (msg.error) {
       const error = msg.error.message || JSON.stringify(msg.error);
@@ -419,7 +419,7 @@ export class EngineProcess {
         }
       }
     }
-    return result;
+    return result as T;
   }
 }
 
