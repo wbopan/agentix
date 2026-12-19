@@ -218,12 +218,13 @@ extension Color {
 extension Look {
     /// A badge as an image `size` points square: an @id inside a line of text, and the sender's
     /// picture on a notification.
-    @MainActor
 #if os(macOS)
+    @MainActor
     func image(size: CGFloat, scale: CGFloat, dark: Bool = false) -> NSImage? {
         renderer(size: size, scale: scale, dark: dark).nsImage
     }
 #else
+    @MainActor
     func image(size: CGFloat, scale: CGFloat, dark: Bool = false) -> UIImage? {
         renderer(size: size, scale: scale, dark: dark).uiImage
     }

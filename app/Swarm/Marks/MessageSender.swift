@@ -33,8 +33,8 @@ struct MessageSender: Equatable, Sendable {
     }
 
     /// The sender's picture: the badge filling the square, which the system crops round.
-    @MainActor
 #if os(macOS)
+    @MainActor
     func avatar(side: CGFloat = 120) -> NSImage? {
         let mark = look.image(size: side, scale: 3, dark: false)
         let tint = NSColor(Badge.colors(look.hex, dark: false).tint)
@@ -47,6 +47,7 @@ struct MessageSender: Equatable, Sendable {
         }
     }
 #else
+    @MainActor
     func avatar(side: CGFloat = 120) -> UIImage? {
         let mark = look.image(size: side, scale: 3, dark: false)
         let format = UIGraphicsImageRendererFormat()

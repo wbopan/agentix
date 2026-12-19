@@ -27,7 +27,7 @@ struct SplitDetail<Content: View>: View {
     @State private var overlayDrag: CGFloat = 0
     @State private var isDraggingOverlay = false
     /// Window top safe area: status bar on iPadOS (excluding `NavigationSplitView`'s detail bar)
-    /// and macOS titlebar height (~52pt windowed, 0pt fullscreen) on Mac Catalyst.
+    /// and the Mac window's titlebar and toolbar height (~52pt windowed, 0pt fullscreen).
     @State private var windowTopInset: CGFloat = WindowTopSafeAreaObserver.initialTopInset
 
     private var paneTopSafeInset: CGFloat {
@@ -35,7 +35,7 @@ struct SplitDetail<Content: View>: View {
     }
 
     /// Top inset inside `PaneSafariBar`:
-    /// - Mac Catalyst: vertically centers the 32pt bar inside the ~52pt window titlebar (`topPad = 10`,
+    /// - Mac: vertically centers the 32pt bar inside the ~52pt window titlebar (`topPad = 10`,
     ///   `midY = 26pt`) while staying comfortable in fullscreen (`windowTopInset == 0`).
     /// - iPadOS: places 44pt Liquid Glass buttons at `midY = 54pt` when `window.safeAreaInsets.top == 32pt`,
     ///   matching native toolbar buttons at 0.0pt error.
@@ -340,7 +340,7 @@ struct SplitDetail<Content: View>: View {
                 if active, nav.threeColumns != now { nav.threeColumns = now }
             }
 
-            .gesture(
+            .drawerPan(
                 DrawerPanGesture(
                     mode: .trailingOverlay(
                         isOpen: over && visible,
@@ -376,6 +376,7 @@ struct SplitDetail<Content: View>: View {
     }
 }
 
+#if os(iOS)
 /// Native UIKit split-pane resize strip straddling the 1pt divider above adjacent `WKWebView`s and
 /// `ScrollView`s. Mounts `ResizeHandleUIView` directly above SwiftUI's `HostingView` (synced from a
 /// transparent SwiftUI layout anchor) so SwiftUI's display-list hit-tester never creates a center
@@ -720,18 +721,10 @@ final class ResizeHandleUIView: UIView {
     }
 }
 
-/// The Mac's left-right resize pointer over the pane's edge. UIKit's `UIPointerInteraction` covers
-/// iPadOS, and on Mac Catalyst this additionally reinforces AppKit's `NSCursor.resizeLeftRightCursor`.
+/// iPadOS shows the resize pointer through `UIPointerInteraction`; nothing more to set.
 @MainActor
 enum ResizeCursor {
-    static func set(_ resize: Bool) {
-#if os(macOS)
-        guard let cls = NSClassFromString("NSCursor") as? NSObject.Type else { return }
-        let name = resize ? "resizeLeftRightCursor" : "arrowCursor"
-        guard let cursor = cls.perform(NSSelectorFromString(name))?.takeUnretainedValue() as? NSObject else { return }
-        cursor.perform(NSSelectorFromString("set"))
-#endif
-    }
+    static func set(_ resize: Bool) {}
 }
 
 /// Tracks the window's true top safe area (status bar on iPhone and iPadOS, macOS titlebar height on Mac
@@ -749,11 +742,7 @@ struct WindowTopSafeAreaObserver: UIViewRepresentable {
                 if top > 0 { return top }
             }
         }
-#if os(macOS)
-        return 52
-#else
         return 24
-#endif
     }
 
     func makeUIView(context: Context) -> ObserverView {
@@ -783,9 +772,8 @@ struct WindowTopSafeAreaObserver: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             report()
-            // On Mac Catalyst, `UIWindow.safeAreaInsets.top` updates to the titlebar height (~52pt)
-            // on the first layout pass after the toolbar attaches, without firing `safeAreaInsetsDidChange`
-            // on subviews whose ancestor already consumed the bar inset.
+            // `UIWindow.safeAreaInsets.top` can update on the first layout pass after a bar attaches,
+            // without firing `safeAreaInsetsDidChange` on subviews whose ancestor already consumed it.
             DispatchQueue.main.async { [weak self] in
                 self?.report()
             }
@@ -812,6 +800,7 @@ struct WindowTopSafeAreaObserver: UIViewRepresentable {
         }
     }
 }
+#endif
 
 /// Which part of the right side a `SwarmPane` is: the only pane, or one of two columns
 /// (agent beside content) when the window has room for three.

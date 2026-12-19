@@ -1245,7 +1245,7 @@ struct RootView: View {
                         }
                     }
                     .background(Color.paper)
-                    .gesture(
+                    .drawerPan(
                         DrawerPanGesture(
                             mode: .dual(
                                 drawer: nav.drawer,
