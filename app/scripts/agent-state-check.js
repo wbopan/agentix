@@ -529,7 +529,7 @@ if (bad) process.exit(1);
 
 let swiftc = null;
 try { swiftc = execFileSync("which", ["swiftc"], { encoding: "utf8" }).trim(); } catch (_) {}
-if (!swiftc) { console.log("agent states tests: skipped (no swiftc)"); process.exit(0); }
+if (!swiftc || process.platform !== "darwin") { console.log(`agent states tests: skipped (${!swiftc ? "no swiftc" : "non-macOS"})`); process.exit(0); }
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agent-states-"));
 fs.copyFileSync(path.join(__dirname, "agent-states-tests.swift"), path.join(tmp, "main.swift"));
 const bin = path.join(tmp, "t");
