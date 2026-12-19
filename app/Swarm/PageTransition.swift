@@ -14,6 +14,43 @@ import UIKit
 /// The old content is a still picture laid over its place, so it can fade while the views under it
 /// are already the new ones. The new content shows on its own signal: a page's `painted` or
 /// `arrived` (`ChatWebHost.swap`, `PageWebHost`), a view's data.
+#if os(macOS)
+@MainActor
+enum PageTransition {
+    /// A still picture of what `view` shows now, laid over it. The Mac takes none: a web view's
+    /// content is drawn outside the app's layers, so the caller hides the view and fades the new
+    /// content in instead (`arrive`).
+    static func cover(_ view: NSView, bottom: CGFloat = 0) -> NSView? { nil }
+
+    /// Fades a picture of the old content out and takes it away.
+    static func leave(_ cover: NSView) {
+        if PlatformApp.reduceMotion {
+            cover.removeFromSuperview()
+            return
+        }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = Motion.leaveTime
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            cover.animator().alphaValue = 0
+        } completionHandler: {
+            cover.removeFromSuperview()
+        }
+    }
+
+    /// Fades new content in from nothing.
+    static func arrive(_ view: NSView) {
+        if PlatformApp.reduceMotion {
+            view.alphaValue = 1
+            return
+        }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = Motion.arriveTime
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            view.animator().alphaValue = 1
+        }
+    }
+}
+#else
 @MainActor
 enum PageTransition {
     /// A still picture of what `view` shows now, laid over it. Nil when it shows nothing.
@@ -62,6 +99,7 @@ enum PageTransition {
         }
     }
 }
+#endif
 
 extension AnyTransition {
     /// Native content that has just become ready fades in (under `.animation(Motion.arrive, value:)`);
@@ -121,8 +159,16 @@ extension View {
     /// The strip under the bar at the top is left out of the picture (the top safe area, or `top`
     /// for a bar the area draws itself): the bar is not part of the swap, and an old title fading
     /// under the new one reads as a smear.
+    ///
+    /// The Mac swaps at once: its web views draw outside the app's layers, so there is no picture of
+    /// the old content to fade.
+    @ViewBuilder
     func fadeSwap<Key: Equatable>(_ key: Key, top: CGFloat = 0) -> some View {
+#if os(macOS)
+        self
+#else
         overlay { SwapFade(key: key, top: top).ignoresSafeArea().allowsHitTesting(false) }
+#endif
     }
 }
 
@@ -136,6 +182,7 @@ private struct ReducedMotionAnimationModifier<V: Equatable>: ViewModifier {
     }
 }
 
+#if os(iOS)
 private struct SwapFade<Key: Equatable>: UIViewRepresentable {
     let key: Key
     let top: CGFloat
@@ -180,3 +227,4 @@ final class SwapFadeView: UIView {
         PageTransition.leave(picture)
     }
 }
+#endif

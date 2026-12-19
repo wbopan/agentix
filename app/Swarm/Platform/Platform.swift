@@ -298,6 +298,14 @@ extension View {
 }
 
 #if os(macOS)
+extension NSView {
+    /// The view's opacity under its UIKit name, for the hosts shared with iOS (web views, covers).
+    var alpha: CGFloat {
+        get { alphaValue }
+        set { alphaValue = newValue }
+    }
+}
+
 /// The iOS semantic colour names, so shared views write `Color(.secondaryLabel)` on both platforms.
 extension NSColor {
     static var label: NSColor { .labelColor }

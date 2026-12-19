@@ -17,6 +17,15 @@ final class MotionProbe: NSObject {
     static let shared = MotionProbe()
     static var enabled: Bool { UserDefaults.standard.bool(forKey: "motionProbe") }
 
+#if os(macOS)
+    /// The Mac records no frames: it has no keyboard to follow and its window shots need screen
+    /// recording. The page's lines still reach the log (`log`, `pageScript`).
+    weak var keyboardDock: NSView?
+    private(set) var hits = 0
+    func watch(_ view: NSView) {}
+    func capture(_ label: String, count: Int = 36) {}
+
+#else
     weak var keyboardDock: UIView?
     private var link: CADisplayLink?
     private let views = NSHashTable<UIView>.weakObjects()
@@ -52,14 +61,9 @@ final class MotionProbe: NSObject {
               let window = views.allObjects.first(where: { $0.window != nil })?.window else { return }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 0.5
-        var image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
+        let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
             window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
         }
-#if os(macOS)
-        // `drawHierarchy` leaves snapshot views (the page transition's pictures) blank: on the Mac
-        // take the window as the window server shows it.
-        if let shown = Self.windowImage() { image = UIImage(cgImage: shown) }
-#endif
         if let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("motion-frames") {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -71,27 +75,6 @@ final class MotionProbe: NSObject {
         shots = s.left > 0 ? s : nil
     }
 
-#if os(macOS)
-    /// This app's largest window as composited on screen (an app may read its own windows without
-    /// the screen recording permission). The calls are not in the Catalyst SDK, hence `dlsym`.
-    static func windowImage() -> CGImage? {
-        typealias List = @convention(c) (UInt32, UInt32) -> Unmanaged<CFArray>?
-        typealias Shot = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
-        guard let handle = dlopen(nil, RTLD_NOW),
-              let listSym = dlsym(handle, "CGWindowListCopyWindowInfo"),
-              let shotSym = dlsym(handle, "CGWindowListCreateImage") else { return nil }
-        let list = unsafeBitCast(listSym, to: List.self), shot = unsafeBitCast(shotSym, to: Shot.self)
-        guard let info = list(1, 0)?.takeRetainedValue() as? [[String: Any]] else { return nil }
-        let pid = Int(getpid())
-        let own = info.filter { ($0["kCGWindowOwnerPID"] as? Int) == pid && ($0["kCGWindowLayer"] as? Int) == 0 }
-        let area: ([String: Any]) -> CGFloat = { w in
-            let b = w["kCGWindowBounds"] as? [String: CGFloat] ?? [:]
-            return (b["Width"] ?? 0) * (b["Height"] ?? 0)
-        }
-        guard let id = own.max(by: { area($0) < area($1) })?["kCGWindowNumber"] as? UInt32 else { return nil }
-        return shot(.null, 8, id, 1 | 16)?.takeRetainedValue()
-    }
-#endif
 
     private var second = (start: 0.0, frames: 0)
 
@@ -190,6 +173,7 @@ final class MotionProbe: NSObject {
             }
         }
     }
+#endif
 
     /// Appends to `Caches/motion-probe.log` (NSLog does not reach a file when the app is opened by
     /// `open`) and to the system log.

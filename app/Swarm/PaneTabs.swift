@@ -31,7 +31,7 @@ final class WebTab: Identifiable {
     /// The page as it last looked on screen, shown over the web view while it comes back (a
     /// re-attached page repaints, a dropped or cold page loads) so switching chats never shows a
     /// white or half-loaded pane. Kept on disk so it also covers the first load after a relaunch.
-    private(set) var shot: UIImage?
+    private(set) var shot: PlatformImage?
     @ObservationIgnored private var shotLoaded = false
     /// Where the page was scrolled when `shot` was taken, restored after a cold load.
     @ObservationIgnored var scrollY: Double = 0
@@ -42,8 +42,8 @@ final class WebTab: Identifiable {
     @ObservationIgnored var hiddenSince: Date?
     static let staleAfter: TimeInterval = 300
 
-    private static let shotCache: NSCache<NSUUID, UIImage> = {
-        let cache = NSCache<NSUUID, UIImage>()
+    private static let shotCache: NSCache<NSUUID, PlatformImage> = {
+        let cache = NSCache<NSUUID, PlatformImage>()
         cache.countLimit = 24
         return cache
     }()
@@ -57,7 +57,7 @@ final class WebTab: Identifiable {
     }
 
     /// The decoded snapshot in memory (never performs synchronous disk I/O during SwiftUI body evaluation).
-    var snapshot: UIImage? {
+    var snapshot: PlatformImage? {
         shot ?? Self.shotCache.object(forKey: id as NSUUID)
     }
 
@@ -598,10 +598,23 @@ struct PageView: View {
     }
 }
 
+#if os(macOS)
+/// SwiftUI's `WebView`, clipped to the pane under its bar.
+private struct PinnedWebView: View {
+    let page: WebPage
+    let backForward: Bool
+
+    var body: some View {
+        WebView(page)
+            .webViewBackForwardNavigationGestures(backForward ? .enabled : .disabled)
+            .clipped()
+    }
+}
+#else
 /// Hosts SwiftUI's `WebView` inside a child `UIHostingController` whose container safe area is
-/// stripped (`safeAreaRegions =.keyboard`). Without this, iOS/macOS 26 `WebView` expands upward
-/// across the adjacent window titlebar safe area on Mac Catalyst when `.padding(.top, effectiveBarHeight)`
-/// lands on `window.safeAreaInsets.top`, burying sticky page headers under `PaneSafariBar`.
+/// stripped (`safeAreaRegions =.keyboard`). Without this, `WebView` expands upward across the
+/// window's top safe area when `.padding(.top, effectiveBarHeight)` lands on
+/// `window.safeAreaInsets.top`, burying sticky page headers under `PaneSafariBar`.
 private struct PinnedWebView: UIViewControllerRepresentable {
     let page: WebPage
     let backForward: Bool
@@ -639,6 +652,7 @@ private struct PinnedWebView: UIViewControllerRepresentable {
         hc.rootView = root
     }
 }
+#endif
 
 // MARK: - iPhone: Desktop Cover Host & the drawer's web page
 

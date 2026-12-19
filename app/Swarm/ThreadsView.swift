@@ -427,13 +427,13 @@ private struct PinRowChrome: ViewModifier {
         .contextMenu {
             if !editing { AgentMenu(id: surface.id) }
         }
-        .background {
 #if os(macOS)
-            if !searching { surface }
+        .modifier(MacPinDragTarget(surface: surface, enabled: !searching))
 #else
+        .background {
             if editing && !searching { surface }
-#endif
         }
+#endif
         .overlay {
             if let drop = surface.drag.preview {
                 switch drop.marker {
@@ -460,7 +460,7 @@ private struct PinRowChrome: ViewModifier {
     }
 }
 
-/// Top-right reorder toggle on iOS / iPadOS (`arrow.up.arrow.down` -> `Done`); Mac Catalyst drags rows directly.
+/// Top-right reorder toggle on iOS / iPadOS (`arrow.up.arrow.down` -> `Done`); the Mac drags rows directly.
 private struct ReorderBarChrome: ViewModifier {
     let canReorder: Bool
     let isEditing: Bool

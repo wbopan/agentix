@@ -35,6 +35,7 @@ final class PageWebHost {
         config.userContentController.add(handler, name: "page")
         webView = WKWebView(frame: .zero, configuration: config)
         BugReport.watch(webView, name: page)
+#if os(iOS)
         webView.semanticContentAttribute = .forceLeftToRight
         webView.isOpaque = false
         webView.backgroundColor = .clear
@@ -45,6 +46,7 @@ final class PageWebHost {
         webView.scrollView.showsHorizontalScrollIndicator = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
+#endif
         // Hidden until the page has painted, then it fades in (DESIGN.md "Page transitions").
         webView.alpha = 0
 #if DEBUG
@@ -79,25 +81,25 @@ final class PageWebHost {
     }
 
 #if os(macOS)
-    /// The trackpad's pinch, which Catalyst keeps from the page: passed on as `Page.pinch(phase, scale,
-    /// x, y)` (the Channels graph zooms with it, the user 2026-12-03).
+    /// The trackpad's pinch, passed on as `Page.pinch(phase, scale, x, y)` (the Channels graph zooms
+    /// with it, the user 2026-12-03). The point is in the page's coordinates (top left origin).
     func passPinch() {
-        let pinch = UIPinchGestureRecognizer(target: pinchTarget, action: #selector(PinchTarget.pinched(_:)))
-        pinch.delegate = pinchTarget
+        let pinch = NSMagnificationGestureRecognizer(target: pinchTarget, action: #selector(PinchTarget.pinched(_:)))
         pinchTarget.host = self
         webView.addGestureRecognizer(pinch)
     }
     @ObservationIgnored private let pinchTarget = PinchTarget()
 
-    fileprivate func pinched(_ g: UIPinchGestureRecognizer) {
+    fileprivate func pinched(_ g: NSMagnificationGestureRecognizer) {
         let phase: String
         switch g.state {
         case .began: phase = "began"
         case .changed: phase = "changed"
         default: phase = "ended"
         }
-        let at = g.location(in: webView)
-        run("Page.pinch(\(Self.literal(phase)), \(Double(g.scale)), \(Double(at.x)), \(Double(at.y)))")
+        var at = g.location(in: webView)
+        if !webView.isFlipped { at.y = webView.bounds.height - at.y }
+        run("Page.pinch(\(Self.literal(phase)), \(Double(1 + g.magnification)), \(Double(at.x)), \(Double(at.y)))")
     }
 #endif
 
@@ -209,10 +211,9 @@ final class PageWebHost {
 
 /// Holds the host weakly: the content controller keeps its message handlers alive.
 #if os(macOS)
-private final class PinchTarget: NSObject, UIGestureRecognizerDelegate {
+private final class PinchTarget: NSObject {
     weak var host: PageWebHost?
-    @objc func pinched(_ g: UIPinchGestureRecognizer) { MainActor.assumeIsolated { host?.pinched(g) } }
-    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    @objc func pinched(_ g: NSMagnificationGestureRecognizer) { MainActor.assumeIsolated { host?.pinched(g) } }
 }
 #endif
 
@@ -225,23 +226,33 @@ private final class PageMessageProxy: NSObject, WKScriptMessageHandler {
     }
 }
 
+#if os(macOS)
+struct PageWebView: NSViewRepresentable {
+    let host: PageWebHost
+
+    func makeNSView(context: Context) -> WKWebView { host.webView }
+    func updateNSView(_ nsView: WKWebView, context: Context) {}
+}
+#else
 struct PageWebView: UIViewRepresentable {
     let host: PageWebHost
 
     func makeUIView(context: Context) -> WKWebView { host.webView }
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
+#endif
 
 /// What the pages' web content paints under the header, so the bar and the page meet without a seam.
 extension Color {
-    static let pageList = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.118, alpha: 1) : .white })
-    static let pageGroup = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .black : UIColor(red: 0.949, green: 0.949, blue: 0.969, alpha: 1) })
+    static let pageList = Color(platform: .dynamic(light: .white, dark: PlatformColor(white: 0.118, alpha: 1)))
+    static let pageGroup = Color(platform: .dynamic(light: PlatformColor(red: 0.949, green: 0.949, blue: 0.969, alpha: 1), dark: .black))
     /// The Environment page's canvas under its tiles and lists (`--t-canvas` in pages.css).
-    static let toolsCanvas = Color(uiColor: UIColor {
-        let dark = $0.userInterfaceStyle == .dark
-        if isMac { return dark ? UIColor(red: 0.118, green: 0.118, blue: 0.118, alpha: 1) : UIColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 1) }
-        return dark ? .black : UIColor(red: 0.949, green: 0.949, blue: 0.969, alpha: 1)
-    })
+#if os(macOS)
+    static let toolsCanvas = Color(platform: .dynamic(light: PlatformColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 1),
+                                                      dark: PlatformColor(red: 0.118, green: 0.118, blue: 0.118, alpha: 1)))
+#else
+    static let toolsCanvas = Color(platform: .dynamic(light: PlatformColor(red: 0.949, green: 0.949, blue: 0.969, alpha: 1), dark: .black))
+#endif
 }
 
 /// A page's title, and on iPhone the button that brings out the chat list, or Back from a detail.
@@ -478,7 +489,9 @@ struct ChannelsView: View {
         .onAppear {
             let h = host ?? PageWebHost(page: "channels", file: "channels.html")
             // No band under the toolbar: the card runs up under it (DESIGN.md "Dividers").
+#if os(iOS)
             h.webView.scrollView.topEdgeEffect.isHidden = true
+#endif
 #if os(macOS)
             h.passPinch()
 #endif

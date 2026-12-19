@@ -13,7 +13,7 @@ struct MediaPreviewSheet: View {
 
     let urls: [String]
     @State private var index: Int
-    @State private var images: [Int: UIImage] = [:]
+    @State private var images: [Int: PlatformImage] = [:]
     @State private var failed = Set<Int>()
     @State private var copied = false
 
@@ -23,7 +23,7 @@ struct MediaPreviewSheet: View {
         _index = State(initialValue: clamped)
     }
 
-    private var currentImage: UIImage? { images[index] }
+    private var currentImage: PlatformImage? { images[index] }
 
     private var currentTitle: String {
         guard urls.indices.contains(index) else { return "Image" }
@@ -154,7 +154,7 @@ struct MediaPreviewSheet: View {
 #endif
     }
 
-    private func copy(_ image: UIImage) {
+    private func copy(_ image: PlatformImage) {
         Pasteboard.copy(image)
         withAnimation(Motion.quick) { copied = true }
         Task {
@@ -180,6 +180,7 @@ struct MediaPreviewSheet: View {
     }
 }
 
+#if os(iOS)
 /// `UIScrollView`-backed zoomable image with pinch-to-zoom and double-tap zoom.
 struct ZoomableImageView: UIViewRepresentable {
     let image: UIImage
@@ -249,3 +250,4 @@ struct ZoomableImageView: UIViewRepresentable {
         }
     }
 }
+#endif
