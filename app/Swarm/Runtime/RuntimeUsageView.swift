@@ -116,7 +116,7 @@ struct RuntimeUsageView: View {
                     engineSplitBar(positive, total: total)
                     agentTableCard(positive, total: total)
                 }
-            } else if let err = store.agentUsageError {
+            } else if let err = store.agentUsageErrors[store.usageDays] {
                 emptyAgentCard(err, isError: true)
             } else {
                 RuntimeLoadingState()

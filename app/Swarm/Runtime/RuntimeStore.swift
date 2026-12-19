@@ -11,7 +11,7 @@ final class RuntimeStore {
     var usageError: String?
     var usageDays = 1
     var agentUsage: [Int: [RuntimeAgentUsage]] = [:]
-    var agentUsageError: String?
+    var agentUsageErrors: [Int: String] = [:]
     var showAllAgents = false
 
     // Plugins
@@ -38,10 +38,19 @@ final class RuntimeStore {
     var editingRepos = false
     var addingRepo = false
     var editingSecrets = false
+    @ObservationIgnored private var envSaveTail: Task<Void, Never>?
 
     // Transient feedback
     var toastMessage: String?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
+
+    func resetTransientUI() {
+        editingRepos = false
+        addingRepo = false
+        editingSecrets = false
+        pluginSearchActive = false
+        pluginQuery = ""
+    }
 
     func showToast(_ message: String) {
         toastTask?.cancel()
@@ -76,9 +85,9 @@ final class RuntimeStore {
         do {
             let r: RuntimeAgentUsageResponse = try await api.get("/v1/usage/agents?days=\(days)", timeout: 30)
             agentUsage[days] = r.agents
-            agentUsageError = nil
+            agentUsageErrors[days] = nil
         } catch {
-            if agentUsage[days] == nil { agentUsageError = error.localizedDescription }
+            if agentUsage[days] == nil { agentUsageErrors[days] = error.localizedDescription }
         }
     }
 
@@ -132,7 +141,7 @@ final class RuntimeStore {
         defer { checkingPlugins.remove(name) }
         let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
         do {
-            let data = try await api.post("/v1/plugins/\(encoded)/check", [:], timeout: 60)
+            let data = try await api.post("/v1/plugins/\(encoded)/check", [:], timeout: 120)
             let decoder = JSONDecoder()
             decoder.keyDecodingStrategy = .convertFromSnakeCase
             let resp = try decoder.decode(RuntimePluginCheckResponse.self, from: data)
@@ -156,21 +165,26 @@ final class RuntimeStore {
         }
     }
 
+    private func runCheck(_ name: String, base: String, token: String) async {
+        await runCheck(name, api: API(base: base, token: token))
+    }
+
     func runAllChecks(api: API) async {
         let targets = (plugins ?? []).filter { $0.enabled && $0.isServer && $0.isCheckable }.map(\.name)
-        let tasks = targets.map { name in
-            Task { [weak self] in
-                await self?.runCheck(name, api: api)
+        let base = api.base
+        let token = api.token
+        await withTaskGroup(of: Void.self) { group in
+            for name in targets {
+                group.addTask { [weak self] in
+                    await self?.runCheck(name, base: base, token: token)
+                }
             }
-        }
-        for task in tasks {
-            await task.value
         }
     }
 
     func setPluginEnabled(_ name: String, on: Bool, api: API) async {
-        guard let idx = plugins?.firstIndex(where: { $0.name == name }) else { return }
-        plugins?[idx].enabled = on
+        guard let initialIdx = plugins?.firstIndex(where: { $0.name == name }) else { return }
+        plugins?[initialIdx].enabled = on
         pluginDetails[name]?.enabled = on
 
         if envConfig?.hasEnvPlugin(name) == true {
@@ -186,7 +200,9 @@ final class RuntimeStore {
                 body["plugins"] = .array(updated)
             }
             if !ok {
-                plugins?[idx].enabled = !on
+                if let currentIdx = plugins?.firstIndex(where: { $0.name == name }) {
+                    plugins?[currentIdx].enabled = !on
+                }
                 pluginDetails[name]?.enabled = !on
             }
             return
@@ -199,11 +215,15 @@ final class RuntimeStore {
             decoder.keyDecodingStrategy = .convertFromSnakeCase
             if let resp = try? decoder.decode(RuntimePluginToggleResponse.self, from: data),
                let updated = resp.plugin {
-                plugins?[idx] = updated
+                if let currentIdx = plugins?.firstIndex(where: { $0.name == name }) {
+                    plugins?[currentIdx] = updated
+                }
                 pluginDetails[name]?.enabled = updated.enabled
             }
         } catch {
-            plugins?[idx].enabled = !on
+            if let currentIdx = plugins?.firstIndex(where: { $0.name == name }) {
+                plugins?[currentIdx].enabled = !on
+            }
             pluginDetails[name]?.enabled = !on
             showToast(error.localizedDescription)
         }
@@ -272,7 +292,8 @@ final class RuntimeStore {
             if envConfig == nil { envError = error.localizedDescription }
         }
 
-        if let statusMap: [String: RuntimeMachineEnvStatus] = try? await api.get("/v1/configs/environment/status", timeout: 20) {
+        if let statusData = try? await api.data("/v1/configs/environment/status", timeout: 20) {
+            let statusMap = RuntimeEnvStatus.decodeMap(from: statusData)
             let named = envConfig?.field("machine") ?? ""
             if !named.isEmpty, let matched = statusMap[named] {
                 envStatus = RuntimeEnvStatus(machine: named, status: matched)
@@ -285,30 +306,41 @@ final class RuntimeStore {
         applyEnvPluginStates()
     }
 
+    /// Serializes writes to `/v1/configs/environment` so rapid edits/toggles apply sequentially on
+    /// top of the latest committed version instead of colliding with HTTP 409.
     @discardableResult
-    func saveEnv(api: API, mutate: (inout [String: JSONValue]) -> Void) async -> Bool {
-        guard let before = envConfig else { return false }
-        var next = before
-        mutate(&next.body)
-        envConfig = next
+    func saveEnv(api: API, mutate: @escaping @MainActor @Sendable (inout [String: JSONValue]) -> Void) async -> Bool {
+        let prev = envSaveTail
+        let base = api.base
+        let token = api.token
+        let op = Task<Bool, Never> { @MainActor [weak self] in
+            if let prev { await prev.value }
+            guard let self, let before = self.envConfig else { return false }
+            var next = before
+            mutate(&next.body)
+            self.envConfig = next
 
-        let payload: [String: Any] = [
-            "version": before.version,
-            "body": JSONValue.object(next.body).anyObject,
-        ]
-        do {
-            let data = try await api.put("/v1/configs/environment", payload, timeout: 30)
-            if let updated = try? RuntimeEnvConfig(from: data), updated.version > 0 {
-                envConfig = updated
+            let reqAPI = API(base: base, token: token)
+            let payload: [String: Any] = [
+                "version": before.version,
+                "body": JSONValue.object(next.body).anyObject,
+            ]
+            do {
+                let data = try await reqAPI.put("/v1/configs/environment", payload, timeout: 30)
+                if let updated = try? RuntimeEnvConfig(from: data), updated.version > 0 {
+                    self.envConfig = updated
+                }
+                self.applyEnvPluginStates()
+                return true
+            } catch {
+                self.envConfig = before
+                self.showToast(error.localizedDescription)
+                await self.loadEnv(api: reqAPI)
+                return false
             }
-            applyEnvPluginStates()
-            return true
-        } catch {
-            envConfig = before
-            showToast(error.localizedDescription)
-            await loadEnv(api: api)
-            return false
         }
+        envSaveTail = Task { _ = await op.value }
+        return await op.value
     }
 
     func addRepo(_ raw: String, api: API) async {

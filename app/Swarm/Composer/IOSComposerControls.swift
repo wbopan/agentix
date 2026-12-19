@@ -251,22 +251,7 @@ final class ModelChipButton: UIControl {
     }
 
     static func shortTitle(_ raw: String) -> String {
-        var t = raw.replacingOccurrences(of: "^Claude ", with: "", options: [.regularExpression, .caseInsensitive])
-        if let r = t.range(of: "^(?:GPT[- ]|Gemini )(\\d+(?:\\.\\d+)?) (.+)$", options: [.regularExpression, .caseInsensitive]) {
-            let parts = t[r].split(separator: " ", maxSplits: 1)
-            if parts.count == 2 {
-                let version = parts[0].replacingOccurrences(of: "^(GPT[- ]|Gemini)", with: "", options: [.regularExpression, .caseInsensitive])
-                let rest = String(parts[1])
-                let v = version.isEmpty ? String(rest.split(separator: " ").first ?? "") : version
-                let name = version.isEmpty ? rest.split(separator: " ").dropFirst().joined(separator: " ") : rest
-                t = name + " " + v
-            }
-        }
-        if let r = t.range(of: "^Orchestrator \\(?([^()]+)\\)?$", options: .regularExpression) {
-            t = "Orch. " + t[r].replacingOccurrences(of: "^Orchestrator \\(?", with: "", options: .regularExpression)
-                .replacingOccurrences(of: "\\)$", with: "", options: .regularExpression)
-        }
-        return t
+        ComposerTextHelpers.shortModelTitle(raw)
     }
 
     override init(frame: CGRect) {

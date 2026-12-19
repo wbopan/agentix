@@ -1655,25 +1655,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         return ("", raw)
     }
 
-    static func needsSpace(_ left: String, _ right: String) -> Bool {
-        guard let l = left.last, let r = right.first else { return false }
-        let noAfter: Set<Character> = ["(", "[", "{", "\"", "'", "“", "‘", "（", "【", "《", "「", "『"]
-        let noBefore: Set<Character> = [".", ",", "!", "?", ";", ":", ")", "]", "}", "\"", "'", "”", "’", "）", "】", "》", "」", "』", "、", "。", "！", "？", "，", "；", "："]
-        if l.isWhitespace || noAfter.contains(l) || r.isWhitespace || noBefore.contains(r) { return false }
-        if isCJK(l) || isCJK(r) { return false }
-        return true
-    }
-
-    private static func isCJK(_ c: Character) -> Bool {
-        guard let v = c.unicodeScalars.first?.value else { return false }
-        return (0x4E00...0x9FFF).contains(v) || (0x3000...0x303F).contains(v) || (0xFF00...0xFFEF).contains(v)
-    }
-
     static func insertVoiceText(_ before: String, _ after: String, _ voiceText: String) -> (text: String, caret: Int) {
-        let v = voiceText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !v.isEmpty else { return (before + after, (before as NSString).length) }
-        let head = before + (needsSpace(before, v) ? " " : "") + v
-        return (head + (needsSpace(v, after) ? " " : "") + after, (head as NSString).length)
+        ComposerTextHelpers.insertVoiceText(before, after, voiceText)
     }
 
     /// Events from `VoiceInputController` and `VoiceDrafts` (`kind`: level, partial, finalizing, final,...).

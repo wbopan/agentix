@@ -8,6 +8,8 @@ struct EnvironmentView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @AppStorage("environmentTab") private var tab = "usage"
     @State private var store = RuntimeStore()
+    @State private var checkAllTask: Task<Void, Never>?
+    @State private var refreshToken = 0
 
     private var compact: Bool { sizeClass == .compact }
 
@@ -94,7 +96,8 @@ struct EnvironmentView: View {
                             }
                         }
                         Button("Run All Checks", systemImage: "arrow.clockwise") {
-                            Task { await store.runAllChecks(api: model.api) }
+                            checkAllTask?.cancel()
+                            checkAllTask = Task { await store.runAllChecks(api: model.api) }
                         }
                     } else if tab == "settings" {
                         Button("Add Repository", systemImage: "plus") {
@@ -102,20 +105,28 @@ struct EnvironmentView: View {
                         }
                     } else {
                         Button("Refresh", systemImage: "arrow.clockwise") {
-                            Task { await refreshCurrentTab() }
+                            refreshToken += 1
                         }
                     }
                 }
             }
         }
         .onAppear {
-            if let v = UserDefaults.standard.string(forKey: "envTab") { tab = v }
+            if let v = UserDefaults.standard.string(forKey: "envTab"), tab != v { tab = v }
             if tab == "repos" { tab = "settings" }
-            Task { await loadForTab(tab) }
         }
-        .onChange(of: tab) { _, next in
+        .onChange(of: tab) { _, _ in
+            store.resetTransientUI()
             if compact { store.selectedPlugin = nil }
-            Task { await loadForTab(next) }
+            checkAllTask?.cancel()
+            checkAllTask = nil
+        }
+        .onDisappear {
+            checkAllTask?.cancel()
+            checkAllTask = nil
+        }
+        .task(id: "\(tab)#\(refreshToken)") {
+            await loadForTab(tab)
         }
     }
 
@@ -124,29 +135,15 @@ struct EnvironmentView: View {
         switch current {
         case "plugins":
             await store.loadPlugins(api: api)
-            if store.envConfig == nil { await store.loadEnv(api: api) }
+            if !Task.isCancelled, store.envConfig == nil { await store.loadEnv(api: api) }
         case "processes":
             await store.loadProcesses(api: api)
         case "settings":
             await store.loadEnv(api: api)
-            if store.plugins == nil { await store.loadPlugins(api: api) }
+            if !Task.isCancelled, store.plugins == nil { await store.loadPlugins(api: api) }
         default:
             await store.loadUsage(api: api)
-            if store.plugins == nil { await store.loadPlugins(api: api) }
-        }
-    }
-
-    private func refreshCurrentTab() async {
-        let api = model.api
-        switch tab {
-        case "plugins":
-            await store.loadPlugins(api: api)
-        case "processes":
-            await store.loadProcesses(api: api)
-        case "settings":
-            await store.loadEnv(api: api)
-        default:
-            await store.loadUsage(api: api)
+            if !Task.isCancelled, store.plugins == nil { await store.loadPlugins(api: api) }
         }
     }
 }

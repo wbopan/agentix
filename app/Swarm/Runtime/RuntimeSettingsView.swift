@@ -132,6 +132,7 @@ struct RuntimeSettingsView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
+                .onAppear { secretFieldFocused = true }
             }
         }
     }
@@ -217,7 +218,7 @@ struct RuntimeSettingsView: View {
             if isErr { return RuntimeFormat.cloneError(status.error) }
             if status.state == "missing" { return "Not cloned yet" }
             let branch = repo.branch ?? status.branch ?? "main"
-            let wt = status.worktrees?.count ?? 0
+            let wt = status.worktreeCount
             return wt > 0 ? "\(branch), \(wt) \(wt == 1 ? "worktree" : "worktrees")" : branch
         }()
 
@@ -385,7 +386,6 @@ struct RuntimeSettingsView: View {
             extra: {
                 Button(store.editingSecrets ? "Done" : "Edit") {
                     withAnimation(Motion.quick) { store.editingSecrets.toggle() }
-                    if store.editingSecrets { secretFieldFocused = true }
                 }
                 .buttonStyle(.plain)
                 .font(.caption.weight(.medium))
@@ -450,6 +450,7 @@ struct RuntimeSettingsView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
+                .onAppear { secretFieldFocused = true }
             }
         }
     }
@@ -480,34 +481,46 @@ private struct EditableFieldRow: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        HStack(spacing: 12) {
-            RuntimeSquareIcon(symbol: symbol, tint: tint, size: iconSize)
-            Text(label)
-                .font(.subheadline)
-                .foregroundStyle(.primary)
-            Spacer(minLength: 12)
+        Group {
             if editing {
-                TextField("Not set", text: $draft)
-                    .textFieldStyle(.plain)
-                    .multilineTextAlignment(.trailing)
-                    .noAutocapitalization()
-                    .focused($focused)
-                    .frame(maxWidth: 260)
-                    .onSubmit { commit() }
-                    .onChange(of: focused) { _, isFocused in
-                        if !isFocused, editing { commit() }
-                    }
+                HStack(spacing: 12) {
+                    RuntimeSquareIcon(symbol: symbol, tint: tint, size: iconSize)
+                    Text(label)
+                        .font(.subheadline)
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 12)
+                    TextField("Not set", text: $draft)
+                        .textFieldStyle(.plain)
+                        .multilineTextAlignment(.trailing)
+                        .noAutocapitalization()
+                        .focused($focused)
+                        .frame(maxWidth: 260)
+                        .onAppear { focused = true }
+                        .onSubmit { commit() }
+                        .onChange(of: focused) { _, isFocused in
+                            if !isFocused, editing { commit() }
+                        }
+#if os(macOS)
+                        .onExitCommand { editing = false }
+#endif
+                }
             } else {
                 Button {
                     draft = value
                     editing = true
-                    focused = true
                 } label: {
-                    Text(value.isEmpty ? "Not set" : value)
-                        .font(.subheadline)
-                        .foregroundStyle(value.isEmpty ? Color(.tertiaryLabel) : Color.ink2)
-                        .lineLimit(1)
-                        .contentShape(.rect)
+                    HStack(spacing: 12) {
+                        RuntimeSquareIcon(symbol: symbol, tint: tint, size: iconSize)
+                        Text(label)
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 12)
+                        Text(value.isEmpty ? "Not set" : value)
+                            .font(.subheadline)
+                            .foregroundStyle(value.isEmpty ? Color(.tertiaryLabel) : Color.ink2)
+                            .lineLimit(1)
+                    }
+                    .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
             }

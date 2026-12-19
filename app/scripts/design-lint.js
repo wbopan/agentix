@@ -169,7 +169,7 @@ const jsFiles = [
 // beside it, as paths under root.
 const core = path.join(root, "../Packages/AgentixCore/Sources/AgentixCore");
 const swiftFiles = fs.existsSync(root)
-  ? fs.readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".swift") && !f.startsWith("Web"))
+  ? fs.readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".swift") && f !== "Web" && !f.startsWith("Web" + path.sep))
       .concat(opts.root || !fs.existsSync(core) ? [] : fs.readdirSync(core).filter((f) => f.endsWith(".swift"))
         .map((f) => path.relative(root, path.join(core, f))))
   : [];

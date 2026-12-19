@@ -421,6 +421,8 @@ if (bad) process.exit(1);
 // keeps its own fill apart from the panel on every device.
 {
   const src = fs.readFileSync(swiftPath("Composer.swift"), "utf8");
+  const controlsSrc = fs.readFileSync(swiftPath("Composer/IOSComposerControls.swift"), "utf8");
+  const composerAll = src + "\n" + controlsSrc;
   const modelSrc = fs.readFileSync(swiftPath("ComposerModel.swift"), "utf8");
   const macSrc = ["MacComposer.swift", "MacComposerState.swift", "MacComposerViews.swift", "MacComposerTextField.swift"]
     .map((f) => fs.readFileSync(path.join(dir, "Platform/Mac", f), "utf8"))
@@ -449,7 +451,7 @@ if (bad) process.exit(1);
     problems.push("Composer.swift: the field keeps one ComposerFill.field on every device, at rest and recording");
   }
   // Neutral light grays (the user picked option B, 2026-12-16): no system fills on the composer's chrome.
-  if (/\.(tertiary|quaternary|secondary)?[sS]ystemFill\b/.test(src.replace(/\/\/[^\n]*/g, "")) ||
+  if (/\.(tertiary|quaternary|secondary)?[sS]ystemFill\b/.test(composerAll.replace(/\/\/[^\n]*/g, "")) ||
       !/static let field = PlatformColor\.dynamic\(light: PlatformColor\.black\.withAlphaComponent\(0\.035\), dark: PlatformColor\.white\.withAlphaComponent\(0\.07\)\)/.test(modelSrc) ||
       !/static let control = PlatformColor\.dynamic\(light: PlatformColor\.black\.withAlphaComponent\(0\.05\), dark: PlatformColor\.white\.withAlphaComponent\(0\.1\)\)/.test(modelSrc)) {
     problems.push("ComposerModel.swift: the composer's grays are ComposerFill (neutral 3.5%/5% black, 7%/10% white), never a system fill");
@@ -457,7 +459,7 @@ if (bad) process.exit(1);
   if (!/glass\.isInteractive = interactive/.test(src) || !/updateGlassPress\(\)/.test(src.slice(src.indexOf("func textViewDidBeginEditing"), src.indexOf("func textViewDidBeginEditing") + 200))) {
     problems.push("Composer.swift: the panel's glass must be interactive while the text has no focus");
   }
-  if (/\.systemBackground\b/.test(src.replace(/\/\/[^\n]*/g, ""))) {
+  if (/\.systemBackground\b/.test(composerAll.replace(/\/\/[^\n]*/g, ""))) {
     problems.push("Composer.swift: no .systemBackground glyphs on the glass (it drew Stop as an empty circle); use ComposerActionButton.onLabel");
   }
   // One text style for the draft (the user: dictating changed the text's size and
@@ -505,10 +507,14 @@ if (bad) process.exit(1);
   }
   const hostSrc = fs.readFileSync(swiftPath("ChatWebHost.swift"), "utf8")
     + "\n" + fs.readFileSync(swiftPath("WebHost/IOSChatWebHost.swift"), "utf8");
-  const syncCoversStart = hostSrc.indexOf("private func syncComposerCovers(");
-  const syncCoversSrc = hostSrc.slice(syncCoversStart, syncCoversStart + 900);
-  if (/next\s*!=\s*sentCovers\s*\|\|\s*animated\s*!=\s*nil/.test(syncCoversSrc)) {
-    problems.push("ChatWebHost.swift: syncComposerCovers must not bypass dedup on bare animated != nil (use keyboardMoving || settled)");
+  const syncCoversStart = hostSrc.indexOf("func syncComposerCovers(");
+  if (syncCoversStart < 0) {
+    problems.push("ChatWebHost.swift: syncComposerCovers(_:) not found");
+  } else {
+    const syncCoversSrc = hostSrc.slice(syncCoversStart, syncCoversStart + 900);
+    if (/next\s*!=\s*sentCovers\s*\|\|\s*animated\s*!=\s*nil/.test(syncCoversSrc)) {
+      problems.push("ChatWebHost.swift: syncComposerCovers must not bypass dedup on bare animated != nil (use keyboardMoving || settled)");
+    }
   }
   if (problems.length) {
     console.error("composer chrome check FAILED:\n  " + problems.join("\n  "));
@@ -625,7 +631,7 @@ if (bad) process.exit(1);
 // hacks (`NSClassFromString`, `UINSWindow`, `UINSMouseEventTranslator`, `NSTitlebarContainerView`).
 {
   const allSwarmSwift = fs.readdirSync(dir, { recursive: true })
-    .filter((f) => f.endsWith(".swift") && !f.startsWith("Web"));
+    .filter((f) => f.endsWith(".swift") && f !== "Web" && !f.startsWith("Web" + path.sep));
   const problems = [];
   for (const rel of allSwarmSwift) {
     const file = path.join(dir, rel);

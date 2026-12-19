@@ -378,9 +378,9 @@ struct RuntimeEnvConfig: Sendable {
     func field(_ key: String) -> String {
         let parts = key.split(separator: ".", maxSplits: 1).map(String.init)
         guard let first = parts.first else { return "" }
-        if parts.count == 1 { return body[first]?.stringValue ?? "" }
+        if parts.count == 1 { return body[first]?.scalarStringValue ?? "" }
         guard case .object(let sub) = body[first] else { return "" }
-        return sub[parts[1]]?.stringValue ?? ""
+        return sub[parts[1]]?.scalarStringValue ?? ""
     }
 
     mutating func setField(_ key: String, value: String) {
@@ -451,7 +451,25 @@ struct RuntimeRepoStatus: Decodable, Hashable, Sendable {
     var error: String?
     var branch: String?
     var head: String?
-    var worktrees: [String]?
+    var worktreeCount: Int
+
+    private enum CodingKeys: String, CodingKey {
+        case state, progress, error, branch, head, worktrees
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        state = try? c.decodeIfPresent(String.self, forKey: .state)
+        progress = try? c.decodeIfPresent(Double.self, forKey: .progress)
+        error = try? c.decodeIfPresent(String.self, forKey: .error)
+        branch = try? c.decodeIfPresent(String.self, forKey: .branch)
+        head = try? c.decodeIfPresent(String.self, forKey: .head)
+        if let list = try? c.decodeIfPresent([JSONValue].self, forKey: .worktrees) {
+            worktreeCount = list.count
+        } else {
+            worktreeCount = 0
+        }
+    }
 }
 
 struct RuntimeSecretStatus: Decodable, Hashable, Sendable {
@@ -475,12 +493,42 @@ struct RuntimeMachineEnvStatus: Decodable, Hashable, Sendable {
 struct RuntimeEnvStatus: Hashable, Sendable {
     var machine: String
     var status: RuntimeMachineEnvStatus
+
+    /// Decodes `/v1/configs/environment/status` per machine so one malformed stale machine entry
+    /// never drops the remaining machines' status.
+    static func decodeMap(from data: Data) -> [String: RuntimeMachineEnvStatus] {
+        guard let root = try? JSONDecoder().decode(JSONValue.self, from: data),
+              case .object(let map) = root else { return [:] }
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        var out: [String: RuntimeMachineEnvStatus] = [:]
+        for (machine, value) in map {
+            guard case .object = value,
+                  let encoded = try? encoder.encode(value),
+                  let parsed = try? decoder.decode(RuntimeMachineEnvStatus.self, from: encoded) else { continue }
+            out[machine] = parsed
+        }
+        return out
+    }
 }
 
 extension JSONValue {
     var stringValue: String? {
         if case .string(let s) = self { return s }
         return nil
+    }
+
+    /// Formats any scalar (`string`, `int`, `double`, `bool`) for display in Settings fields.
+    var scalarStringValue: String? {
+        switch self {
+        case .string(let s): return s
+        case .int(let n): return String(n)
+        case .double(let d):
+            return d.rounded() == d ? String(Int64(d)) : String(d)
+        case .bool(let b): return b ? "true" : "false"
+        default: return nil
+        }
     }
 }
 
@@ -489,6 +537,7 @@ extension JSONValue {
 enum RuntimeFormat {
     static func share(_ fraction: Double) -> String {
         let clamped = max(0, min(1, fraction))
+        if clamped > 0 && clamped < 0.005 { return "<1%" }
         return "\(Int((clamped * 100).rounded()))%"
     }
 

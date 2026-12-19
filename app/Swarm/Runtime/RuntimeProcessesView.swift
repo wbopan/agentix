@@ -50,7 +50,7 @@ struct RuntimeProcessesView: View {
                     .foregroundStyle(Color.ink2)
                 Spacer()
                 if all.count > 1 {
-                    Picker("Machine", selection: Binding(
+                    let machinePicker = Picker("Machine", selection: Binding(
                         get: { store.selectedMachine ?? m.machine },
                         set: { store.selectedMachine = $0 }
                     )) {
@@ -58,8 +58,11 @@ struct RuntimeProcessesView: View {
                             Text(item.machine).tag(item.machine)
                         }
                     }
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    if compact && all.count > 2 {
+                        machinePicker.pickerStyle(.menu)
+                    } else {
+                        machinePicker.pickerStyle(.segmented).fixedSize()
+                    }
                 }
             }
             .padding(.horizontal, 4)

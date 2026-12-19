@@ -129,7 +129,6 @@ final class PageWebHost {
             var launch: [String: String] = [:]
             if let v = d.string(forKey: "memoryFile") { launch["file"] = v }
             if let v = d.string(forKey: "memoryDays") { launch["days"] = v }
-            if let v = d.string(forKey: "plugin") { launch["plugin"] = v }
             launch.merge(launchExtra) { _, new in new }
             let opts: [String: Any] = ["page": page, "tab": tab, "theme": theme, "platform": isMac ? "mac" : "ios", "launch": launch, "top": Double(top)]
             let json = (try? JSONSerialization.data(withJSONObject: opts)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
