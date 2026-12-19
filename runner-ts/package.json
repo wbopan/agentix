@@ -4,13 +4,17 @@
   "private": true,
   "description": "The machine runner on Node 22: drives the engines over ACP, keeps conversations, links to the hub.",
   "type": "module",
-  "bin": { "agentix-runner": "dist/runner.mjs" },
+  "bin": {
+    "agentix-runner": "dist/runner.mjs"
+  },
   "scripts": {
     "check": "tsc --noEmit && vitest run",
     "test": "vitest run",
-    "build": "esbuild src/main.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/runner.mjs --banner:js=\"import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);\" --log-level=warning"
+    "build": "node scripts/build.mjs"
   },
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "dependencies": {
     "@agentix/protocol": "*",
     "ws": "^8.23.2"
