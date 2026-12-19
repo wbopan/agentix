@@ -14,5 +14,6 @@ This is a **public, English-default** open-source repository.
   - `skills/`: role skill templates (`agentix`, `orchestrate`, `worker`, `monitor`, `memory-maintainer`, `swarm-maintainer`).
   - `home/`: standing instruction templates (`AGENTS.md`, `PRINCIPLES.md`, `MEMORY-RULES.md`) and Wiki seed files.
   - `agentix`: single-command launcher (`./agentix up|down|status`).
-  - `docs/`: user documentation linked from `README.md`. Keep the README short and put details here.
-- **Verification**: run the test suite for every area you touch before opening a PR, and keep changes minimal and well-tested.
+  - `docs/`: user documentation linked from `README.md`. The README says what Agentix is, how to start it and what it offers. Mechanisms, options and reference tables belong here.
+- **Verification**: run the test suite for every area you touch before opening a PR, and keep changes minimal and well-tested. CI runs a core subset of the runner tests, so run the full runner suite locally when you change `runner/`.
+- **Pull requests**: one focused change per PR, with an imperative English commit subject. Update `docs/` in the same PR when users would notice the change. Changes to `skills/` or `home/` change how every agent behaves, so describe the behavior before and after.

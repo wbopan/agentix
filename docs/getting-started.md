@@ -1,6 +1,6 @@
 # Getting started
 
-This page takes you from a fresh clone to a small team of agents working on a repository.
+This page takes you from a fresh clone to your first agents working together on a repository.
 
 ## 1. Install the requirements
 
