@@ -23,8 +23,9 @@ export type CallerMeta = z.infer<typeof CallerMeta>;
 
 export const ToolsCallParams = z.looseObject({
   name: z.string(),
-  arguments: z.record(z.string(), z.unknown()).optional(),
-  _meta: CallerMeta.optional(),
+  arguments: z.record(z.string(), z.unknown()).nullish(),
+  /** Read leniently: who calls is worked out from `CallerMeta` keys, other keys pass through. */
+  _meta: z.record(z.string(), z.unknown()).optional(),
 });
 export type ToolsCallParams = z.infer<typeof ToolsCallParams>;
 

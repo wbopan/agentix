@@ -60,8 +60,8 @@ export function carry(h: Hub, socket: WebSocket, method: string, path: string, c
   });
 }
 
-/** Follows a machine's stream of changes from where h object last stopped on it (src/events.ts). The runner
- *  sends it undeflated: one deflate stream would not outlive h object's hibernation between two changes. */
+/** Follows a machine's stream of changes from where this object last stopped on it (src/events.ts). The runner
+ *  sends it undeflated: one deflate stream would not outlive this object's hibernation between two changes. */
 export function follow(h: Hub, ws: WebSocket): void {
   const machine = h.ctx.getTags(ws)[0];
   const state = (ws.deserializeAttachment() as RunnerState | null) ?? {};

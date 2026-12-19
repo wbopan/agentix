@@ -7,7 +7,7 @@
 // says neither (claude.ai, ChatGPT) is known by its MCP session. A conversation the board does not know yet becomes a
 // top-level agent on its first call.
 
-import type { WhoseAnswer } from "@agentix/protocol";
+import { ClientInfo, JsonRpcRequest, ToolsCallParams, issueText, type WhoseAnswer } from "@agentix/protocol";
 import { Hub } from "./hub";
 import { Refusal, type Row, type UserRecyclePlan } from "../board";
 import { instructions, tools } from "../prompts";
@@ -16,12 +16,19 @@ import { json } from "./base";
 import * as machines from "./machines";
 import * as sessions from "./sessions";
 
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
 export async function plugin(h: Hub, request: Request): Promise<Response> {
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
-  const message = (await request.json()) as { id?: unknown; method: string; params?: any };
+  const parsed = JsonRpcRequest.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) {
+    return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: `invalid request: ${issueText(parsed.error)}` } }, { status: 400 });
+  }
+  const message = parsed.data;
+  const params = message.params ?? {};
   let session = request.headers.get("Mcp-Session-Id") ?? "";
   if (message.id === undefined || message.id === null) return new Response(null, { status: 202 });
-  const meta: Record<string, unknown> = { ...(message.params?._meta ?? {}) };
+  const meta: Record<string, unknown> = { ...(isRecord(params._meta) ? params._meta : {}) };
   const hdrSession = request.headers.get("X-Agentix-Session")?.trim();
   if (hdrSession && !meta["agentix/session_id"]) meta["agentix/session_id"] = hdrSession;
   const hdrNonce = request.headers.get("X-Agentix-Nonce")?.trim();
@@ -30,7 +37,7 @@ export async function plugin(h: Hub, request: Request): Promise<Response> {
   if (message.method === "initialize") {
     session = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
     headers["Mcp-Session-Id"] = session;
-    const info = message.params?.clientInfo ?? {};
+    const info = ClientInfo.catch({}).parse(params.clientInfo ?? {});
     h.ctx.storage.sql.exec("INSERT OR REPLACE INTO mcp_sessions (id, agent, client, title, created) VALUES (?, NULL, ?, ?, ?)",
       session, String(info.name ?? ""), String(info.title ?? ""), Date.now());
   }
@@ -39,31 +46,36 @@ export async function plugin(h: Hub, request: Request): Promise<Response> {
   switch (message.method) {
     case "initialize":
       return reply({
-        protocolVersion: message.params?.protocolVersion ?? "2025-06-18",
+        protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18",
         capabilities: { tools: {} },
         serverInfo: { name: "agentix", version: "2" },
-        instructions: instructions(me ? (me as any) : null, h.board.explicitMessagingFor(me ? (me as any) : null)),
+        instructions: instructions(me ? { name: String(me.name) } : null, h.board.explicitMessagingFor(me ?? null)),
       });
     case "ping":
       return reply({});
     case "tools/list":
-      return reply({ tools: tools(h.board.explicitMessagingFor(me ? (me as any) : null)) });
+      return reply({ tools: tools(h.board.explicitMessagingFor(me ?? null)) });
     case "tools/call": {
       if (!me) {
         const conversation = String(meta["antigravity.google/conversation_id"] ?? meta["agentix/session_id"] ?? "");
         const text = conversation && h.board.isRetired(conversation)
           ? "This conversation was retired when its agent moved or recycled to a new one: it is no longer on the board. Stop here."
-          : "The board could not tell who is calling: h client gives no conversation id and keeps no MCP session.";
+          : "The board could not tell who is calling: this client gives no conversation id and keeps no MCP session.";
         return reply({ content: [{ type: "text", text }], isError: true });
       }
-      const callArgs = message.params?.arguments ?? {};
-      const result = message.params?.name === "settings"
+      const call = ToolsCallParams.safeParse(params);
+      if (!call.success) {
+        return Response.json({ jsonrpc: "2.0", id: message.id, error: { code: -32602, message: `invalid params: ${issueText(call.error)}` } }, { headers });
+      }
+      const name = call.data.name;
+      const callArgs = call.data.arguments ?? {};
+      const result = name === "settings"
         ? await settings(h, callArgs)
-        : message.params?.name === "configs"
-          ? configsTool(h, String((me as any).name ?? "agent"), callArgs)
-          : message.params?.name === "update" && (callArgs.recycle === true || callArgs.recycle === "true")
-            ? await updateWithRecycle(h, me as Row, callArgs)
-            : h.board.call(me, message.params?.name, callArgs);
+        : name === "configs"
+          ? configsTool(h, String(me.name ?? "agent"), callArgs)
+          : name === "update" && (callArgs.recycle === true || callArgs.recycle === "true")
+            ? await updateWithRecycle(h, me, callArgs)
+            : h.board.call(me, name, callArgs);
       const payload: Record<string, unknown> = { content: [{ type: "text", text: result.text }], isError: result.isError };
       if ("_meta" in result && result._meta && !result.isError) payload._meta = result._meta;
       return reply(payload);
@@ -156,10 +168,10 @@ export async function settings(h: Hub, args: Record<string, any>): Promise<{ tex
 
 /** The agent making an MCP call to the plugin's address, made one when its conversation is new to the board. `act`:
  *  the call does something, so a client known only by its MCP session becomes an agent too. */
-export async function caller(h: Hub, meta: Record<string, unknown>, session: string, act: boolean): Promise<Record<string, any> | undefined> {
+export async function caller(h: Hub, meta: Record<string, unknown>, session: string, act: boolean): Promise<Row | undefined> {
   const sql = h.ctx.storage.sql;
   const bound = session ? sql.exec("SELECT agent, client, title FROM mcp_sessions WHERE id = ?", session).toArray()[0] : undefined;
-  const bind = (a: Record<string, any> | undefined) => {
+  const bind = (a: Row | undefined) => {
     if (a && session) sql.exec("UPDATE mcp_sessions SET agent = ? WHERE id = ?", a.name, session);
     return a;
   };
@@ -197,7 +209,7 @@ export async function caller(h: Hub, meta: Record<string, unknown>, session: str
     // (cloud-cleanup's posts #21 and #27 went out as the strays bezud and supum, 2026-12-05): look for up to 10 s.
     const found = await retried(() => adoptConversation(h, { tool_use_id: toolUse }, act), held || !act ? [] : Hub.TOOL_USE_RETRY);
     if (found) return bind(found);
-    // A call made alongside h one, in the same MCP session, may have found the conversation meanwhile: keep that
+    // A call made alongside this one, in the same MCP session, may have found the conversation meanwhile: keep that
     // rather than binding the session to a new outside agent.
     const now = session ? sql.exec("SELECT agent FROM mcp_sessions WHERE id = ?", session).toArray()[0] : undefined;
     const peer = now?.agent ? h.board.agent(String(now.agent)) : undefined;
@@ -213,9 +225,9 @@ export async function caller(h: Hub, meta: Record<string, unknown>, session: str
   return bind(h.board.agent(made.name));
 }
 
-/** Asks the machines whose conversation h is (by its id, or by a tool call in it) and puts it on the board, as
+/** Asks the machines whose conversation this is (by its id, or by a tool call in it) and puts it on the board, as
  *  the agent a runner started it for or (`create`) a new top-level agent. */
-export async function adoptConversation(h: Hub, ask: { conversation_id?: string; tool_use_id?: string; nonce?: string }, create: boolean, fallback?: string): Promise<Record<string, any> | undefined> {
+export async function adoptConversation(h: Hub, ask: { conversation_id?: string; tool_use_id?: string; nonce?: string }, create: boolean, fallback?: string): Promise<Row | undefined> {
   const found = await whose(h, ask);
   const sid = found?.session_id ?? fallback;
   if (!sid) return undefined;

@@ -1,6 +1,17 @@
-// What the hub's parts share: JSON answers, the feed sockets' tag, a runner socket's state, the answering machine.
+// What the hub's parts share: JSON answers and bodies, the feed sockets' tag, a runner socket's state, the answering
+// machine.
+
+import { parseOr, type z } from "@agentix/protocol";
+import { refuse } from "../board";
 
 export const json = (body: unknown, status = 200) => Response.json(body, { status });
+
+/** A request's JSON body read with its protocol schema: one that does not fit is refused (400 with the reason). An
+ *  empty or unreadable body reads as `{}`. */
+export async function bodyOf<S extends z.ZodType>(request: Request, schema: S): Promise<z.output<S>> {
+  const raw: unknown = await request.json().catch(() => undefined);
+  return parseOr(schema, raw ?? {}, refuse);
+}
 /** The channels page asks to show the person's own posts with ?person=1. */
 export const showsPerson = (url: URL) => url.searchParams.get("person") === "1";
 
@@ -29,7 +40,7 @@ export interface RunnerState {
 /** The answer with the machine that gave it in `X-Agentix-Machine`: the app opens a conversation's localhost and
  *  `file://` links on that machine. */
 export function withMachine(response: Response, machine: string): Response {
-  if (response.status === 101 || (response as any).webSocket) return response;
+  if (response.status === 101 || (response as Response & { webSocket?: unknown }).webSocket) return response;
   const headers = new Headers(response.headers);
   headers.set("X-Agentix-Machine", machine);
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });

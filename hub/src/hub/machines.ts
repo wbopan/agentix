@@ -11,8 +11,8 @@ import { mergeUsage, USAGE_CACHE_MS } from "../usage";
 import { FEED, json, type RunnerState } from "./base";
 import * as relay from "./relay";
 
-/** The app's stream of changes (`GET /v1/events?since=&boot=`), every machine's in h object's numbering. The
- *  Worker holds the app's request (src/feed.ts) and takes the stream over a WebSocket h object accepts as
+/** The app's stream of changes (`GET /v1/events?since=&boot=`), every machine's in this object's numbering. The
+ *  Worker holds the app's request (src/feed.ts) and takes the stream over a WebSocket this object accepts as
  *  hibernatable, so nothing stays open in here: what was missed since `since` first, then each change as it comes. */
 /** The config files (src/configs.ts): `GET /v1/configs` lists them (`?export=1` with their bodies), `GET` and
  *  `PUT /v1/configs/<name>` ({body, version?}) read and write one, `/history` its earlier versions, and
@@ -188,7 +188,7 @@ export async function pluginsApi(h: Hub, request: Request, parts: string[], url:
   return json({ error: "not found" }, 404);
 }
 
-/** A bug report from the app: what h object saw in the same seconds is added, and a machine that stays on saves
+/** A bug report from the app: what this object saw in the same seconds is added, and a machine that stays on saves
  *  it all in its runner's reports folder (no longer the main machine: 2026-12-03); the board posts it in `app-bugs`
  *  to bug-watch with the path as `machine:path`. */
 export async function report(h: Hub, request: Request, url: URL, copied: () => Response): Promise<Response> {

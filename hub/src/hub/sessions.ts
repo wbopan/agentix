@@ -360,7 +360,7 @@ export async function executeSessionRecycle(
   }
 }
 
-/** Fetches a single retired predecessor session page via `one(h)` (online runner or offline Mirror).
+/** Fetches a single retired predecessor session page via `one()` (online runner or offline Mirror).
  *  Uses an isolated offline fallback so a missing predecessor NEVER falls back to the parent session's Mirror page. */
 export async function fetchLineagePage(
   h: Hub,
@@ -657,7 +657,7 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
       }
       return json({ ok: true, recycled_to: targetSid, agent: targetAgent }, redirResp.status);
     };
-    // P0-1: If a recycle for h session is already in flight, wait for it and route into the new session.
+    // P0-1: If a recycle for this session is already in flight, wait for it and route into the new session.
     let skipAutoRecycle = false;
     const inFlight = h.userRecycleInFlight.get(id);
     if (inFlight) {
@@ -819,7 +819,7 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
         const machine = h.ctx.getTags(socket)[0];
         h.found.set(id, machine);
         // A conversation's detail is a snapshot at the runner's number: the app keeps the changes the stream brought
-        // while it loaded that are numbered after it, in h object's numbering.
+        // while it loaded that are numbered after it, in this object's numbering.
         if (request.method === "GET" && response.ok && /^\/v1\/sessions\/[^/]+$/.test(url.pathname)) {
           const detail: any = await response.json();
           if (typeof detail.seq === "number") detail.seq = h.events.number(machine, detail.seq);

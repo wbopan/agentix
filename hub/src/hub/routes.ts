@@ -1,10 +1,11 @@
 // The routes: the app's /v1 API, the board's /api, the runners' /sync uplink and the app's stream of changes.
 
+import { api as wire } from "@agentix/protocol";
 import type { Hub } from "./hub";
 import { ManualRecycleError, Refusal, type UserRecyclePlan } from "../board";
 import { channelOf, say } from "../text";
 import { mergeAgents } from "../usage";
-import { FEED, json, showsPerson } from "./base";
+import { FEED, bodyOf, json, showsPerson } from "./base";
 import * as fileserve from "./fileserve";
 import * as machines from "./machines";
 import * as relay from "./relay";
@@ -342,14 +343,14 @@ export async function sync(h: Hub, request: Request, parts: string[], url: URL):
   const machine = url.searchParams.get("machine") ?? "";
   if (request.method === "GET" && parts[0] === "manifest") return json({ stamps: h.mirror.manifest(machine), counts: h.mirror.counts(machine) });
   if (request.method === "GET" && parts[0] === "census") return json(h.mirror.census());
-  if (request.method === "POST" && parts[0] === "session") return json(h.mirror.push(await request.json()));
-  if (request.method === "POST" && parts[0] === "agent") return json(h.board.adopt(machine, (await request.json()) as any));
+  if (request.method === "POST" && parts[0] === "session") return json(h.mirror.push(await bodyOf(request, wire.SyncSession)));
+  if (request.method === "POST" && parts[0] === "agent") return json(h.board.adopt(machine, await bodyOf(request, wire.SyncAgent)));
   if (request.method === "GET" && parts[0] === "shared") return json({ files: h.shared.manifest() });
   if (request.method === "POST" && parts[0] === "shared") {
-    const body: any = await request.json();
+    const body = await bodyOf(request, wire.SyncShared);
     if (body.get) return json({ files: h.shared.get(body.get) });
     h.shared.put(body.put ?? {}, body.gone ?? []);
-    // The other machines fetch what h one changed.
+    // The other machines fetch what this one changed.
     for (const ws of h.runners()) {
       if (h.ctx.getTags(ws)[0] !== machine) {
         try { ws.send(JSON.stringify({ type: "shared" })); } catch { /* gone */ }
@@ -358,8 +359,8 @@ export async function sync(h: Hub, request: Request, parts: string[], url: URL):
     return json({ ok: true });
   }
   if (request.method === "POST" && parts[0] === "push") {
-    const pushBody = (await request.json()) as any;
-    if (pushBody?.push_type === "alert" && pushBody?.session && !h.board.notifiableBySession(String(pushBody.session))) {
+    const pushBody = await bodyOf(request, wire.SyncPush);
+    if (pushBody.push_type === "alert" && pushBody.session && !h.board.notifiableBySession(pushBody.session)) {
       const badge = h.pusher.badge(machine, pushBody.badge);
       h.trace("push_suppressed_unpinned", { machine, session: pushBody.session });
       return json({ sent: 0, devices: 0, suppressed: true, badge });

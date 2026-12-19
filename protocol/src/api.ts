@@ -74,20 +74,39 @@ export const SyncAgent = z.looseObject({
 });
 export type SyncAgent = z.infer<typeof SyncAgent>;
 
+/** A shared file as runners send it: the hash of its bytes, the bytes in base64, whether it is executable. */
+export const SharedFile = z.object({ hash: z.string(), body: z.string(), exec: z.boolean() });
+export type SharedFile = z.infer<typeof SharedFile>;
+
 /** `POST /sync/shared`: read some shared files (`get`) or write and delete some (`put`, `gone`). */
 export const SyncShared = z.looseObject({
   get: z.array(z.string()).optional(),
-  put: z.record(z.string(), z.unknown()).optional(),
+  put: z.record(z.string(), SharedFile).optional(),
   gone: z.array(z.string()).optional(),
 });
+export type SyncShared = z.infer<typeof SyncShared>;
 
 /** `POST /sync/push`: a notification a runner hands over for the devices. */
 export const SyncPush = z.looseObject({
   push_type: z.enum(["alert", "background"]),
   priority: z.string().optional(),
   collapse_id: z.string().nullable().optional(),
-  payload: z.record(z.string(), z.unknown()),
-  session: z.string().optional(),
+  payload: z.record(z.string(), z.unknown()).optional(),
+  /** The conversation an alert is about (null when the runner has none), which decides whether it may notify. */
+  session: z.string().nullish(),
   badge: z.number().nullable().optional(),
 });
 export type SyncPush = z.infer<typeof SyncPush>;
+
+/** `POST /sync/session`: a run of one conversation's items for the hub's mirror (`first` replaces what it had,
+ *  `stamp` is set with the last run so a conversation cut short is pushed again). */
+export const SyncSession = z.looseObject({
+  machine: z.string(),
+  id: z.string(),
+  summary: z.record(z.string(), z.unknown()),
+  detail: z.record(z.string(), z.unknown()),
+  stamp: z.string(),
+  first: z.boolean(),
+  items: z.array(z.record(z.string(), z.unknown())),
+});
+export type SyncSession = z.infer<typeof SyncSession>;
