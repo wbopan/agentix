@@ -25,7 +25,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
     return json({ error: say("机器离线", "machine offline") }, 503);
   };
   if (request.method === "POST" && parts.length === 2 && parts[0] === "pins" && parts[1] === "reorder") {
-    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const body = await bodyOf(request, wire.PinsReorder);
     const res = h.board.reorderPins(body.host ?? "toplevel", body.order ?? []);
     return json({ ok: true, ...res });
   }
@@ -41,7 +41,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   // agent switches account on its runner, which refuses another engine family.
   if (request.method === "POST" && parts[0] === "sessions" && parts[1] && parts.length === 3 && parts[2] === "engine") {
     const sid = parts[1];
-    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const body = await bodyOf(request, wire.SessionEngine);
     const engine = String(body.engine ?? "").trim(), model = String(body.model ?? "").trim();
     if (!engine || !model) return json({ error: "engine and model are required" }, 400);
     const a = h.board.bySession(sid);
@@ -54,7 +54,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   }
   if (request.method === "POST" && parts[0] === "sessions" && parts[1] && parts.length === 3 && parts[2] === "recycle") {
     const sid = parts[1];
-    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const body = await bodyOf(request, wire.SessionRecycle);
     const resolvedSid = h.board.bySession(sid)?.session_id ?? h.board.agent(sid)?.session_id;
     const inFlight = h.userRecycleInFlight.get(sid)
       ?? (resolvedSid && String(resolvedSid) !== sid ? h.userRecycleInFlight.get(String(resolvedSid)) : undefined);
@@ -94,7 +94,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   }
   if (request.method === "POST" && parts[0] === "sessions" && parts[1] && parts.length === 3 && parts[2] === "kill") {
     const sid = parts[1];
-    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const body = await bodyOf(request, wire.SessionKill);
     const a = h.board.bySession(sid) ?? h.board.agent(sid);
     const res = a ? h.board.kill(a) : { ok: true, cleared: { subs: 0, later: 0, inbox: 0 } };
     const unpin = body.unpin === true;
@@ -167,7 +167,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
     return json(answer);
   }
   if (parts.length === 1 && parts[0] === "control" && (request.method === "GET" || request.method === "POST")) {
-    const body = request.method === "POST" ? ((await request.json().catch(() => ({}))) as Record<string, unknown>) : undefined;
+    const body = request.method === "POST" ? (await bodyOf(request, wire.ControlChange)) : undefined;
     return machines.control(h, body);
   }
   // Telemetry, usage, bug reports and the Tools page's numbers need no main machine (2026-12-03, nomain-telemetry).
@@ -196,7 +196,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   // Push device tokens live in swarmd (`push.ts`); runners hand pushes here via /sync/push.
   if (parts[0] === "devices" && parts[1] === "push") {
     if (request.method === "POST" && parts.length === 2) {
-      h.pusher.register((await request.json().catch(() => ({}))) as Record<string, unknown>);
+      h.pusher.register(await bodyOf(request, wire.PushDevice));
       return json({ ok: true });
     }
     if (request.method === "DELETE" && parts.length === 3) {
