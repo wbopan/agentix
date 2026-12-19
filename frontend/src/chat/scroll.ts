@@ -1,0 +1,774 @@
+// Explicit scroll anchoring, floor spacer, visual viewport sync, dock height sync, arrival reveal,
+// back-to-bottom navigation state, composer state sync, and drag-and-drop file forwarding.
+import { L as LBase } from "./format";
+import type { FoldAnchor, PinState } from "./motion";
+import type { AppState, DockState, ProgressRow } from "./types";
+
+export interface ScrollDeps {
+  root: HTMLElement;
+  composerMask: HTMLElement | null;
+  pendingTray: HTMLElement | null;
+  dropRing: HTMLElement | null;
+  appState: AppState;
+  reduceMotion: MediaQueryList;
+  postToSwift: (msg: Record<string, unknown>) => void;
+  getTranscriptEl: () => HTMLElement | null;
+  getActiveHeightAnims: () => number;
+  visiblePinAnchors: (fromBottom: boolean) => HTMLElement[];
+  setUserClampHeight: (vh: number) => void;
+  syncPendingScrollable: () => void;
+  dismissLiveCard: () => void;
+  onReaderScrollUpNearTop: () => void;
+}
+
+export function createScrollController(deps: ScrollDeps) {
+  const { root, composerMask, pendingTray, dropRing, appState, reduceMotion, postToSwift } = deps;
+  const L = (en: string, zh: string) => LBase(appState.lang, en, zh);
+
+  let stickToBottom = true;
+  let isAutoScrolling = false;
+  let touching = false;
+  let touchMoved = false;
+  let releasedAt = 0;
+  let lastNativeScroll = 0;
+  let viewportBusyUntil = 0;
+  let lastScrollY = 0;
+  let lastReaderScroll = -1e9;
+  let ownScrollY = -1;
+  let lastWheel = -1e9;
+  let wheelPending = false;
+  let lastScrollKey = -1e9;
+
+  const glideMs = 80;
+  const jumpMs = 240;
+  const jumpK = 4;
+  const jumpNorm = 1 - Math.exp(-jumpK);
+  interface BottomJump { start: number; end: number; gap: number; force: boolean }
+  let bottomJump: BottomJump | null = null;
+
+  let pin: PinState | null = null;
+  let foldAnchor: FoldAnchor | null = null;
+  let floorEl: HTMLDivElement | null = null;
+  let floorTotal = 0;
+  let floorKeepUntil = 0;
+  let sendFollowUntil = 0;
+  let floorLastN = -1;
+  let floorSteadyAt = 0;
+  let floorEasing = false;
+  let floorGiving = false;
+  let inRenderChat = false;
+
+  let arriveUntil = 0;
+  let arriveOk = 0;
+  let snapUntil = 0;
+  let fromPlaceholder = false;
+
+  let loopRaf = 0;
+  let loopLast = 0;
+  let loopUntil = 0;
+  let loopContent = 0;
+
+  let belowUnread = false;
+  let lastTailKey = "";
+  let navSyncRaf = 0;
+
+  const dockState: DockState = { covers: 0, keyboard: 0, panel: null, mask: 0 };
+  let dockReported = -1;
+  let dockGrowth = 0;
+  let lastViewportWidth = window.innerWidth;
+  let lastVvHeight = 0;
+  let lastKbOpen = false;
+
+  function distanceFromBottom(): number {
+    const doc = document.documentElement;
+    return Math.max(0, doc.scrollHeight - (window.scrollY + window.innerHeight));
+  }
+
+  function readerScrolling(now: number): boolean {
+    return touching || now - lastReaderScroll < 160 ||
+      (releasedAt > 0 && (now - releasedAt < 120 || now - lastNativeScroll < 160));
+  }
+
+  function settling(now: number): boolean {
+    return now < viewportBusyUntil || readerScrolling(now);
+  }
+
+  function setScroll(y: number, smooth?: boolean): void {
+    isAutoScrolling = true;
+    window.scrollTo({ left: 0, top: y, behavior: smooth ? "smooth" : "auto" });
+    lastScrollY = ownScrollY = window.scrollY;
+    requestAnimationFrame(() => { isAutoScrolling = false; });
+  }
+
+  const topFade = (() => {
+    const el = document.createElement("div");
+    el.id = "top-fade";
+    el.className = "top-fade";
+    el.setAttribute("aria-hidden", "true");
+    document.body.appendChild(el);
+    return el;
+  })();
+
+  function syncTopFade(): void {
+    topFade.classList.toggle("on", appState.screen === "chat" && window.scrollY > 4);
+  }
+
+  const safeProbe = document.createElement("div");
+  safeProbe.setAttribute("aria-hidden", "true");
+  safeProbe.style.cssText = "position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none;padding-top:calc(var(--inset-top) + var(--safe-top));padding-bottom:calc(var(--inset-bottom) + var(--safe-bottom));";
+  document.body.appendChild(safeProbe);
+
+  function getSafeTop(): number {
+    return parseFloat(getComputedStyle(safeProbe).paddingTop) || 0;
+  }
+  function getSafeBottom(): number {
+    return parseFloat(getComputedStyle(safeProbe).paddingBottom) || 0;
+  }
+
+  function hasHardwareKeyboard(): boolean {
+    return appState.platform === "mac" || appState.hardwareKeyboard;
+  }
+
+  function setHardwareKeyboard(connected: boolean): void {
+    const next = Boolean(connected);
+    document.documentElement.dataset.hwKeyboard = next ? "1" : "0";
+    appState.hardwareKeyboard = next;
+  }
+
+  function tellTrace(): void {
+    if (window.SwarmTrace && window.SwarmTrace.spacer) {
+      window.SwarmTrace.spacer(floorGiving, floorEasing, floorHeight);
+    }
+  }
+
+  function setFloorEasing(on: boolean): void {
+    floorEasing = on;
+    if (on) floorGiving = true;
+    tellTrace();
+  }
+
+  function floorHeight(): number {
+    return floorEl && floorEl.parentNode === root ? floorEl.offsetHeight : 0;
+  }
+
+  function contentHeight(): number {
+    const height = appState.screen === "chat" ? root.offsetHeight : document.documentElement.scrollHeight;
+    return height - floorHeight();
+  }
+
+  function setFloor(h: number): void {
+    h = Math.max(0, Math.round(h));
+    const was = floorHeight();
+    if (h === was) return;
+    if (h < was && !floorGiving) { floorGiving = true; tellTrace(); }
+    if (!floorEl) {
+      floorEl = document.createElement("div");
+      floorEl.setAttribute("aria-hidden", "true");
+    }
+    if (floorEl.parentNode !== root) root.appendChild(floorEl);
+    floorEl.style.height = `${h}px`;
+  }
+  tellTrace();
+
+  function preserveFloor(delta: number): void {
+    if (appState.screen !== "chat" || reduceMotion.matches || !(delta > 0.5)) return;
+    if (!inRenderChat) floorTotal = Math.max(floorTotal, contentHeight());
+    setFloor(floorHeight() + delta);
+  }
+
+  function pinBlock(): void {
+    pin = null;
+    if (appState.screen !== "chat" || !deps.getTranscriptEl()) return;
+    const anchors = deps.visiblePinAnchors(stickToBottom);
+    if (anchors.length) {
+      const y = window.scrollY;
+      pin = { anchors: anchors.map((el) => ({ el, top: el.getBoundingClientRect().top + y })), y };
+    }
+  }
+
+  function holdPin(now: number, lost: boolean): void {
+    if (!pin || touching || (settling(now) && !lost)) return;
+    const anchor = pin.anchors.find((a) => a.el.isConnected && !a.el.classList.contains("leaving") && !a.el.classList.contains("kept"));
+    if (!anchor) return;
+    const top = anchor.el.getBoundingClientRect().top;
+    const moved = stickToBottom && foldAnchor?.el === anchor.el
+      ? top + window.scrollY - foldAnchor.top - pin.y
+      : top + window.scrollY - anchor.top;
+    const short = pin.y + moved - (document.documentElement.scrollHeight - window.innerHeight);
+    if (short > 0.5 && floorHeight() > 0) { floorTotal += short; setFloor(floorTotal - contentHeight()); }
+    const want = Math.max(0, Math.min(pin.y + moved, document.documentElement.scrollHeight - window.innerHeight));
+    if (Math.abs(want - window.scrollY) >= 0.5) setScroll(want);
+  }
+
+  function holdFloor(now: number): boolean {
+    const n = contentHeight();
+    if (Math.abs(n - floorLastN) > 0.5) {
+      floorLastN = n;
+      floorSteadyAt = now;
+      floorEasing = false;
+      floorGiving = false;
+      tellTrace();
+    }
+    if (appState.screen !== "chat" || reduceMotion.matches || n >= floorTotal ||
+        floorTotal <= document.documentElement.clientHeight) {
+      floorTotal = n;
+      setFloor(0);
+      return false;
+    }
+    const wanted = floorTotal;
+    floorTotal = Math.min(floorTotal, n + window.innerHeight * 0.6);
+    const keepY = pin ? Math.max(pin.y, window.scrollY) : window.scrollY;
+    floorTotal = Math.min(floorTotal, Math.max(n, keepY + window.innerHeight));
+    if (floorTotal < wanted - 0.5 && !floorGiving) { floorGiving = true; tellTrace(); }
+    const lost = floorTotal - n > floorHeight() + 0.5;
+    setFloor(floorTotal - n);
+    return lost;
+  }
+
+  function easeFloor(now: number): void {
+    const h = floorHeight();
+    if (h <= 0 || appState.screen !== "chat" || reduceMotion.matches) return;
+    if (appState.working || arriveUntil || now < snapUntil || now < floorKeepUntil) return;
+    if (document.querySelector<HTMLElement>(".leaving")) { floorSteadyAt = now; return; }
+    if (now - floorSteadyAt < 400 || settling(now)) return;
+    const n = contentHeight();
+    floorTotal = Math.max(n, floorTotal - Math.max(2, Math.min(18, h * 0.12)));
+    if (!floorEasing) setFloorEasing(true);
+    setFloor(floorTotal - n);
+    const end = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    if (window.scrollY > end + 0.5) setScroll(end);
+    pinBlock();
+  }
+
+  function stabilize(): void {
+    if (appState.screen !== "chat") { pin = null; return; }
+    const now = performance.now();
+    holdPin(now, holdFloor(now));
+    pinBlock();
+  }
+
+  function reportArrival(sessionId: string | null): void {
+    if (appState.screen !== "chat" || appState.sessionId !== sessionId) return;
+    postToSwift({ action: "arrived", sessionId, loading: appState.loading && !appState.itemsMap.size });
+  }
+
+  function arrive(): void {
+    if (reduceMotion.matches) {
+      const id = appState.sessionId;
+      requestAnimationFrame(() => reportArrival(id));
+      return;
+    }
+    snapUntil = performance.now() + 800;
+    arriveUntil = performance.now() + (appState.refreshing ? 500 : appState.loading ? 1000 : 300);
+    arriveOk = 0;
+    root.classList.add("arriving");
+    followBottom(300);
+  }
+
+  function arrived(): void {
+    if (!arriveUntil) return;
+    arriveUntil = 0;
+    root.classList.remove("arriving");
+    reportArrival(appState.sessionId);
+  }
+
+  function scrollToBottom(smooth: boolean): void {
+    floorTotal = 0;
+    setFloor(0);
+    floorTotal = contentHeight();
+    stickToBottom = true;
+    bottomJump = null;
+    if (smooth) {
+      lastReaderScroll = -1e9;
+      lastWheel = -1e9;
+      lastScrollKey = -1e9;
+      wheelPending = false;
+      releasedAt = 0;
+      const end = floorTotal - window.innerHeight;
+      const jump: BottomJump = bottomJump = { start: performance.now(), end, gap: end - window.scrollY, force: false };
+      if (loopRaf) cancelAnimationFrame(loopRaf);
+      loopRaf = 0;
+      followBottom();
+      window.setTimeout(() => {
+        if (bottomJump === jump) {
+          jump.force = true;
+          followNow(loopContent);
+        }
+      }, jumpMs + 16);
+    } else {
+      setScroll(Math.max(0, document.documentElement.scrollHeight - window.innerHeight));
+    }
+    pinBlock();
+  }
+
+  function followBottom(holdMs?: number): void {
+    if (reduceMotion.matches) {
+      if (stickToBottom) scrollToBottom(false);
+      return;
+    }
+    loopUntil = Math.max(loopUntil, performance.now() + (holdMs || 0));
+    if (!loopRaf) {
+      loopLast = performance.now();
+      loopContent = contentHeight();
+      loopRaf = requestAnimationFrame(scrollFrame);
+    }
+  }
+
+  function followNow(before: number): void {
+    if (reduceMotion.matches) { scrollToBottom(false); return; }
+    if (loopRaf) cancelAnimationFrame(loopRaf);
+    else { loopLast = performance.now(); loopContent = before; }
+    scrollFrame(performance.now());
+  }
+
+  function scrollFrame(now: number): void {
+    loopRaf = 0;
+    if (appState.screen !== "chat") { bottomJump = null; pin = null; arrived(); return; }
+    if (arriveUntil) {
+      const target = Math.max(0, contentHeight() - window.innerHeight);
+      if (!stickToBottom || now > arriveUntil) arrived();
+      else if (appState.refreshing || (appState.loading && !appState.itemsMap.size)) {
+        arriveOk = 0;
+        if (Math.abs(window.scrollY - target) >= 1) setScroll(target);
+      } else if (Math.abs(window.scrollY - target) < 1) {
+        if (++arriveOk >= 2) arrived();
+      } else {
+        arriveOk = 0;
+        setScroll(target);
+      }
+    }
+    const dt = Math.min(250, Math.max(0, now - loopLast));
+    loopLast = now;
+    holdPin(now, holdFloor(now));
+    easeFloor(now);
+    let gliding = false;
+    if (!stickToBottom || settling(now)) bottomJump = null;
+    else {
+      releasedAt = 0;
+      const target = Math.max(0, contentHeight() - window.innerHeight);
+      const y = window.scrollY;
+      const d = target - y;
+      const grew = loopContent ? Math.max(0, contentHeight() - loopContent) : 0;
+      const dockGrew = dockGrowth;
+      dockGrowth = 0;
+      const activeAnims = deps.getActiveHeightAnims();
+      const trackGrew = Math.max(dockGrew, activeAnims > 0 || grew <= 24 ? grew : 0);
+      const nonDockJump = Math.max(0, grew - dockGrew);
+      if (!bottomJump && nonDockJump > 24 && activeAnims === 0 && now >= snapUntil && d >= 2) {
+        const jump: BottomJump = bottomJump = { start: performance.now(), end: target, gap: d, force: false };
+        window.setTimeout(() => {
+          if (bottomJump === jump) {
+            jump.force = true;
+            followNow(loopContent);
+          }
+        }, jumpMs + 16);
+      }
+      let jumpStep = 0;
+      if (bottomJump) {
+        const { start, gap, end, force } = bottomJump;
+        const p = Math.min(1, Math.max(0, (performance.now() - start) / jumpMs));
+        if (force || p >= 1 || Math.min(target, end) - y < 2) {
+          jumpStep = Math.max(0, target - y);
+          bottomJump = null;
+        } else {
+          const remain = 1 - (1 - Math.exp(-jumpK * p)) / jumpNorm;
+          jumpStep = end - gap * remain - y;
+        }
+      }
+      if (d >= 0.5) {
+        setScroll(d < 2 || now < snapUntil ? target : y + Math.min(d, Math.max(1, trackGrew, jumpStep, d * (1 - Math.exp(-dt / glideMs)))));
+        gliding = true;
+      }
+    }
+    pinBlock();
+    loopContent = contentHeight();
+    if (gliding || arriveUntil || now < loopUntil || (stickToBottom && settling(now)) ||
+        (floorHeight() > 0 && !appState.working)) {
+      loopRaf = requestAnimationFrame(scrollFrame);
+    }
+  }
+
+  // ---- Composer state & dock sync ------------------------------------------
+  const composerState: {
+    canContinue: boolean;
+    stopping: boolean;
+    progress: { count: string; expanded: boolean; wide: boolean } | null;
+    history: string[];
+    homeActive: boolean;
+    below: string | null;
+  } = { canContinue: false, stopping: false, progress: null, history: [], homeActive: false, below: null };
+  let composerStateKey = "";
+  let composerStateQueued = false;
+
+  function userHistory(): string[] {
+    const out: string[] = [];
+    for (let i = appState.itemsOrder.length - 1; i >= 0 && out.length < 50; i -= 1) {
+      const it = appState.itemsOrder[i];
+      if (it.kind !== "user" || !it.text) continue;
+      const t = String(it.text).trim();
+      if (!t || (out.length && out[out.length - 1] === t)) continue;
+      out.push(t);
+    }
+    return out;
+  }
+
+  function pushComposerState(): void {
+    if (composerStateQueued) return;
+    composerStateQueued = true;
+    queueMicrotask(() => {
+      composerStateQueued = false;
+      composerState.history = appState.screen === "chat" ? userHistory() : [];
+      composerState.homeActive = appState.screen === "home" && (appState.home.active || []).length > 0;
+      const key = JSON.stringify(composerState);
+      if (key === composerStateKey) return;
+      composerStateKey = key;
+      postToSwift({ action: "composerState", ...composerState });
+    });
+  }
+
+  function trayHeight(): number {
+    return pendingTray && !pendingTray.hidden ? Math.ceil(pendingTray.getBoundingClientRect().height) + 8 : 0;
+  }
+
+  function syncDock(duration?: number): void {
+    const rootStyle = document.documentElement.style;
+    const covers = dockState.covers;
+    const h = covers > 0 ? Math.round(covers + trayHeight()) : 0;
+    rootStyle.setProperty("--dock-dur", `${Math.max(0, Math.round((duration || 0) * 1000))}ms`);
+    rootStyle.setProperty("--native-dock", `${covers}px`);
+    rootStyle.setProperty("--dock-float", `${h}px`);
+    rootStyle.setProperty("--kb-offset", `${dockState.keyboard}px`);
+    if (dockState.panel) {
+      const [x, w, ph] = dockState.panel;
+      rootStyle.setProperty("--panel-x", `${x}px`);
+      rootStyle.setProperty("--panel-w", `${w}px`);
+      const mask = covers > 0 ? Math.max(0, covers - ph / 2) : 0;
+      rootStyle.setProperty("--composer-mask-height", `${mask}px`);
+      rootStyle.setProperty("--composer-mask-fade", `${Math.min(mask, ph / 2)}px`);
+      if (composerMask) composerMask.hidden = mask <= 0;
+    }
+    if (h === dockReported) return;
+    if (appState.screen === "chat" && dockReported >= 0 && h > dockReported + 0.5) {
+      dockGrowth += h - dockReported;
+    }
+    if (appState.screen === "chat" && dockReported >= 0 && h < dockReported - 0.5 && performance.now() > floorKeepUntil) {
+      floorTotal = Math.max(contentHeight() - (dockReported - h), floorTotal - (dockReported - h));
+    }
+    dockReported = h;
+    rootStyle.setProperty("--dock-height", `${h}px`);
+    if (appState.screen !== "chat") return;
+    stabilize();
+    followBottom(120);
+  }
+
+  function receiveDock(msg: Record<string, unknown>): void {
+    const prevKeyboard = dockState.keyboard;
+    dockState.covers = Math.max(0, Number(msg.height) || 0);
+    dockState.keyboard = Math.max(0, Number(msg.keyboard) || 0);
+    if (Array.isArray(msg.panel) && msg.panel.length >= 3) {
+      dockState.panel = msg.panel.map((v) => Number(v) || 0);
+    }
+    const kbOpen = dockState.keyboard > 0;
+    const kbChanged = Math.abs(dockState.keyboard - prevKeyboard) > 0.5;
+    if (kbOpen !== lastKbOpen) {
+      lastKbOpen = kbOpen;
+      document.documentElement.classList.toggle("keyboard-open", kbOpen);
+    }
+    const duration = Number(msg.duration) || 0;
+    if (msg.settled) {
+      viewportBusyUntil = 0;
+    } else if (duration > 0 && (msg.keyboardMoving === true || (msg.keyboardMoving !== false && kbChanged))) {
+      if (!touchMoved) releasedAt = 0;
+      viewportBusyUntil = performance.now() + duration * 1000 + 1000;
+    }
+    syncDock(duration);
+    if (msg.settled && appState.screen === "chat") followBottom(120);
+    if (kbOpen) deps.dismissLiveCard();
+  }
+
+  const composer = {
+    setCanContinue(on: boolean) { composerState.canContinue = Boolean(on); pushComposerState(); },
+    setStopping(on: boolean) { composerState.stopping = Boolean(on); pushComposerState(); },
+    setBelow(badge: string | null) { composerState.below = badge == null ? null : String(badge); pushComposerState(); },
+    setProgress(steps: ProgressRow[] | null | undefined, expanded: boolean, hasProgress = false) {
+      const count = steps?.length
+        ? `${steps.filter((r) => r.step.status === "completed").length}/${steps.length}`
+        : hasProgress ? L("Progress", "进度") : "";
+      composerState.progress = steps ? { count, expanded: Boolean(expanded), wide: steps.length >= 10 } : null;
+      pushComposerState();
+    },
+    insertQuote(text: string, opts: { focus?: boolean; unique?: boolean } = {}) {
+      if (appState.screen !== "chat" || appState.readOnly) return;
+      postToSwift({ action: "composerQuote", text: String(text || ""), focus: opts.focus !== false, unique: Boolean(opts.unique) });
+    },
+    syncHeight: () => syncDock(),
+  };
+
+  function belowBadge(): string {
+    const st = appState.look && appState.look.state ? String(appState.look.state) : "";
+    if (appState.question || st === "asking") return "waiting";
+    if (belowUnread) return "unread";
+    if (appState.working) return "working";
+    return "";
+  }
+
+  function hideChatNav(): void {
+    belowUnread = false;
+    lastTailKey = "";
+    composer.setBelow(null);
+    composer.setCanContinue(false);
+  }
+
+  function syncBackBottom(): void {
+    if (appState.screen !== "chat" || !deps.getTranscriptEl()) {
+      belowUnread = false;
+      composer.setBelow(null);
+      return;
+    }
+    const dist = distanceFromBottom();
+    if (stickToBottom || dist <= 60) belowUnread = false;
+    composer.setBelow(!stickToBottom && dist > 120 ? belowBadge() : null);
+  }
+
+  function scheduleNavSync(): void {
+    if (navSyncRaf) return;
+    navSyncRaf = requestAnimationFrame(() => {
+      navSyncRaf = 0;
+      if (appState.screen !== "chat") return;
+      syncBackBottom();
+    });
+  }
+
+  function markUserSending(): void {
+    const now = performance.now();
+    floorKeepUntil = now + 900;
+    if (appState.screen === "chat" && (stickToBottom || distanceFromBottom() <= 120)) {
+      stickToBottom = true;
+      belowUnread = false;
+      lastReaderScroll = -1e9;
+      releasedAt = 0;
+      sendFollowUntil = now + 1500;
+      syncBackBottom();
+    }
+  }
+
+  function continueTurn(): void {
+    if (appState.screen !== "chat" || appState.readOnly || appState.working) return;
+    markUserSending();
+    composer.setCanContinue(false);
+    postToSwift({ action: "send", sessionId: appState.sessionId, text: L("Continue", "继续"), mode: "steer", attachments: [] });
+  }
+
+  function syncVisualViewport(): void {
+    const vv = window.visualViewport;
+    const vw = window.innerWidth;
+    const vh = vv ? vv.height : window.innerHeight;
+    const widthChanged = Math.abs(vw - lastViewportWidth) > 20;
+    if (widthChanged) {
+      lastViewportWidth = vw;
+      if (appState.screen === "chat") { floorGiving = true; floorTotal = contentHeight(); setFloor(0); }
+    }
+    deps.setUserClampHeight(vh);
+    const vhPx = Math.round(vh);
+    const heightChanged = vhPx !== lastVvHeight;
+    if (heightChanged) {
+      lastVvHeight = vhPx;
+      document.documentElement.style.setProperty("--vv-height", `${vhPx}px`);
+    }
+    if (widthChanged || heightChanged) {
+      deps.syncPendingScrollable();
+      syncDock();
+      if (appState.screen === "chat" && stickToBottom) followBottom();
+    }
+  }
+
+  // ---- Window & ResizeObserver listeners -----------------------------------
+  window.addEventListener("resize", () => {
+    syncVisualViewport();
+    if (appState.screen === "chat") {
+      followBottom(120);
+      syncBackBottom();
+    }
+  });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", syncVisualViewport);
+    window.visualViewport.addEventListener("scroll", syncVisualViewport);
+  }
+
+  window.addEventListener("touchstart", () => { touching = true; touchMoved = false; }, { passive: true });
+  window.addEventListener("touchmove", () => { touchMoved = true; }, { passive: true });
+  const untouch = () => {
+    touching = false;
+    lastNativeScroll = performance.now();
+    releasedAt = !touchMoved && lastNativeScroll < viewportBusyUntil ? 0 : lastNativeScroll;
+    if (appState.screen === "chat") followBottom();
+  };
+  window.addEventListener("touchend", untouch, { passive: true });
+  window.addEventListener("touchcancel", untouch, { passive: true });
+
+  function readerGoesUp(): void {
+    if (appState.screen !== "chat" || (distanceFromBottom() <= 0 && window.scrollY <= 0)) return;
+    stickToBottom = false;
+  }
+
+  window.addEventListener("wheel", (e) => {
+    lastWheel = lastReaderScroll = performance.now();
+    if (e.deltaY < 0) readerGoesUp();
+    const start = lastWheel;
+    wheelPending = true;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (lastWheel === start) wheelPending = false;
+    }));
+  }, { passive: true });
+
+  window.addEventListener("keydown", (e) => {
+    const typing = (e.target as HTMLElement | null)?.closest?.("input, textarea, [contenteditable]");
+    if (!/^(PageUp|PageDown|Home|End|ArrowUp|ArrowDown| )$/.test(e.key) || typing) return;
+    lastScrollKey = lastReaderScroll = performance.now();
+    if (/^(PageUp|Home|ArrowUp)$/.test(e.key) || (e.key === " " && e.shiftKey)) readerGoesUp();
+  }, true);
+
+  window.addEventListener("scroll", () => {
+    const y = window.scrollY;
+    const now = performance.now();
+    const own = isAutoScrolling && Math.abs(y - ownScrollY) < 1;
+    const reader = !own && (touching || releasedAt > 0 || wheelPending || now - lastWheel < 300 || now - lastScrollKey < 600 ||
+      now - lastReaderScroll < 160);
+    if (reader) {
+      wheelPending = false;
+      if (touching || releasedAt > 0) lastNativeScroll = now;
+      else lastReaderScroll = now;
+      const end = document.documentElement.scrollHeight - window.innerHeight;
+      if (y < lastScrollY - 0.5 && y < end - 1) stickToBottom = false;
+      else if (distanceFromBottom() <= 60) stickToBottom = true;
+      if (pin) pin.y = y;
+      else pinBlock();
+      if (floorEasing) setFloorEasing(false);
+      if (floorHeight() > 0) holdFloor(now);
+      if (appState.screen === "chat" && appState.hasOlder && !stickToBottom) {
+        deps.onReaderScrollUpNearTop();
+      }
+    } else if (!own && appState.screen === "chat") {
+      followBottom(120);
+    }
+    lastScrollY = y;
+    scheduleNavSync();
+  }, { passive: true });
+
+  const contentObserver = new ResizeObserver(() => {
+    if (appState.screen !== "chat") return;
+    if (deps.getActiveHeightAnims() > 0) {
+      followBottom(120);
+      return;
+    }
+    stabilize();
+    const now = performance.now();
+    if (stickToBottom && !settling(now) && now < snapUntil) {
+      const target = Math.max(0, contentHeight() - window.innerHeight);
+      if (target - window.scrollY >= 0.5) { setScroll(target); pinBlock(); }
+    }
+    followBottom(120);
+  });
+  contentObserver.observe(root, { box: "border-box" });
+  if (pendingTray) new ResizeObserver(() => syncDock()).observe(pendingTray);
+
+  // Drag-and-drop files anywhere on the page -> composer
+  if (dropRing) {
+    let dragDepth = 0;
+    const hasFiles = (e: DragEvent) => Boolean(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"));
+    const canDrop = () => appState.screen !== "none" && !appState.readOnly;
+    window.addEventListener("dragenter", (e) => {
+      if (!hasFiles(e) || !canDrop()) return;
+      dragDepth += 1;
+      window.SwarmMotion?.present(dropRing, true, "fade");
+    });
+    window.addEventListener("dragover", (e) => { if (hasFiles(e) && canDrop()) e.preventDefault(); });
+    const resetDrag = () => { dragDepth = 0; window.SwarmMotion?.present(dropRing, false, "fade"); };
+    window.addEventListener("dragleave", (e) => {
+      if (e.relatedTarget == null) { resetDrag(); return; }
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) window.SwarmMotion?.present(dropRing, false, "fade");
+    });
+    window.addEventListener("dragend", resetDrag);
+    window.addEventListener("blur", resetDrag);
+    window.addEventListener("drop", (e) => {
+      resetDrag();
+      if (!hasFiles(e) || !canDrop()) return;
+      e.preventDefault();
+      const files = Array.from(e.dataTransfer!.files || []).slice(0, 10);
+      Promise.all(files.map((f) => new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({ name: f.name, mime: f.type || "application/octet-stream", data: String(reader.result).replace(/^data:[^,]*,/, "") });
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(f);
+      }))).then((list) => {
+        const out = list.filter(Boolean);
+        if (out.length) postToSwift({ action: "composerFiles", files: out });
+      });
+    });
+  }
+
+  return {
+    composer,
+    dockState,
+    distanceFromBottom,
+    scrollToBottom,
+    settling,
+    setScroll,
+    syncTopFade,
+    getSafeTop,
+    getSafeBottom,
+    hasHardwareKeyboard,
+    setHardwareKeyboard,
+    syncVisualViewport,
+    pinBlock,
+    floorHeight,
+    contentHeight,
+    setFloor,
+    preserveFloor,
+    holdFloor,
+    stabilize,
+    arrive,
+    followBottom,
+    followNow,
+    syncDock,
+    receiveDock,
+    pushComposerState,
+    hideChatNav,
+    syncBackBottom,
+    scheduleNavSync,
+    markUserSending,
+    continueTurn,
+    triggerSendJump(end: number, gap: number) {
+      const jump: BottomJump = bottomJump = { start: performance.now(), end, gap, force: false };
+      window.setTimeout(() => {
+        if (bottomJump === jump) {
+          jump.force = true;
+          followNow(loopContent);
+        }
+      }, jumpMs + 16);
+    },
+    isStickToBottom: () => stickToBottom,
+    setStickToBottom: (v: boolean) => { stickToBottom = v; },
+    isAutoScrolling: () => isAutoScrolling,
+    isLoopActive: () => Boolean(loopRaf),
+    isFloorEasing: () => floorEasing,
+    getFloorTotal: () => floorTotal,
+    setFloorTotal: (v: number) => { floorTotal = v; },
+    getPin: () => pin,
+    getFoldAnchor: () => foldAnchor,
+    setFoldAnchor: (a: FoldAnchor | null) => { foldAnchor = a; },
+    setInRenderChat: (v: boolean) => { inRenderChat = v; },
+    getSendFollowUntil: () => sendFollowUntil,
+    setSendFollowUntil: (v: number) => { sendFollowUntil = v; },
+    setSnapUntil: (v: number) => { snapUntil = v; },
+    getFromPlaceholder: () => fromPlaceholder,
+    setFromPlaceholder: (v: boolean) => { fromPlaceholder = v; },
+    isKbOpen: () => lastKbOpen,
+    getLastTailKey: () => lastTailKey,
+    setLastTailKey: (k: string) => { lastTailKey = k; },
+    setBelowUnread: (v: boolean) => { belowUnread = v; },
+  };
+}
+
+export type ScrollController = ReturnType<typeof createScrollController>;

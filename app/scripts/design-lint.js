@@ -423,7 +423,7 @@ for (const name of jsFiles) {
   const NOT_BEFORE = "A-Za-z0-9_@./&#-";
   for (const [name, dir, reads, wanted] of [
     ["Web/app.js", web, "AGENT_ID_RE", [`/(^|[^${NOT_BEFORE}])(\`?)@(${ID})\\2/g`, `/@(${ID})/y`]],
-    ["chat/app.tsx", frontendSrc, "AGENT_ID_RE", [`/(^|[^${NOT_BEFORE}])(\`?)@(${ID})\\2/g`, `/@(${ID})/y`]],
+    ["chat/agents.ts", frontendSrc, "AGENT_ID_RE", [`/(^|[^${NOT_BEFORE}])(\`?)@(${ID})\\2/g`, `/@(${ID})/y`]],
     ["Web/markdown.js", web, "api.mention", [`/(^|[^${NOT_BEFORE}])@(${ID})/g`, `/^@(${ID})$/`]],
     ["markdown/render.ts", frontendSrc, "settings.mention", [`/(^|[^${NOT_BEFORE}])@(${ID})/g`, `/^@(${ID})$/`]],
     ["AppModel.swift", root, "agentIDPattern", [`(?<![${NOT_BEFORE}])(\`?)@(${ID})\\1`]],
@@ -581,9 +581,9 @@ if (fs.existsSync(tokensPath) && fs.existsSync(themePath)) {
       const lines = readLines(file);
       let owner = "";
       lines.forEach((l, i) => {
-        const fn = /^\s*function (\w+)\(/.exec(l);
+        const fn = /^\s*(?:export\s+)?function (\w+)\(/.exec(l);
         if (fn) owner = fn[1];
-        if (/class=\\?"progress-(?:title|chip)/.test(l) && !((base === "app.js" || base === "app.tsx") && owner === "progressRowHtml"))
+        if (/class=\\?"progress-(?:title|chip)/.test(l) && !((base === "app.js" || base === "phases.ts") && owner === "progressRowHtml"))
           report(file, i + 1, l, "a second progress renderer: draw steps with progressRowHtml (the Overview's card), not your own");
       });
     }

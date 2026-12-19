@@ -1,8 +1,0 @@
-{
-  // The chat page's controller, ported from app.js: strict, except that parameters and bags it has not
-  // typed yet are any. New chat code is typed like the rest of src/.
-  "extends": "./tsconfig.json",
-  "compilerOptions": { "noImplicitAny": false },
-  "include": ["src/chat", "src/markdown", "src/shared"],
-  "exclude": []
-}

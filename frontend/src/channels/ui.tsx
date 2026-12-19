@@ -38,6 +38,7 @@ function body(text: string, looksVer: number) {
   if (bodyCacheLooks !== looksVer) {
     bodyCache.clear();
     bodyCacheLooks = looksVer;
+    SwarmMarkdown.contextKey = String(looksVer);
   }
   let html = bodyCache.get(text);
   if (html === undefined) {

@@ -1,0 +1,298 @@
+// Explicit WAAPI box morphing, height growth, and leaving/folding block orchestration.
+import type { AppState } from "./types";
+
+export interface PinAnchor {
+  el: HTMLElement;
+  top: number;
+}
+
+export interface PinState {
+  anchors: PinAnchor[];
+  y: number;
+}
+
+export interface FoldAnchor {
+  el: HTMLElement;
+  top: number;
+}
+
+export const TEXT_FADE_MS = 220;
+
+export function skipLeaving(el: Element | null): HTMLElement | null {
+  let cur = el as HTMLElement | null;
+  while (cur && (cur.classList.contains("leaving") || cur.classList.contains("kept"))) {
+    cur = cur.nextElementSibling as HTMLElement | null;
+  }
+  return cur;
+}
+
+export function keptAtTop(el: HTMLElement): boolean {
+  if (!el.isConnected || el.getBoundingClientRect().bottom > 0) return false;
+  for (let p = el.previousElementSibling; p; p = p.previousElementSibling) {
+    if (!p.classList.contains("kept")) return false;
+  }
+  return true;
+}
+
+export function gapAbove(el: HTMLElement): number {
+  const parent = el.parentElement;
+  return el.previousElementSibling && parent ? parseFloat(getComputedStyle(parent).rowGap) || 0 : 0;
+}
+
+export function anchorAbove(el: HTMLElement, anchor: HTMLElement | null): boolean {
+  return Boolean(anchor && (el.compareDocumentPosition(anchor) & Node.DOCUMENT_POSITION_FOLLOWING));
+}
+
+export function syncAnimStart(anim: Animation | null | undefined): void {
+  if (anim) window.SwarmMotion?.syncStart(anim);
+}
+
+export interface MotionDeps {
+  appState: AppState;
+  reduceMotion: MediaQueryList;
+  getTranscriptEl: () => HTMLElement | null;
+  isStickToBottom: () => boolean;
+  getPin: () => PinState | null;
+  setFoldAnchor: (a: FoldAnchor | null) => void;
+  getFoldAnchor: () => FoldAnchor | null;
+  preserveFloor: (delta: number) => void;
+  getFloorHeight: () => number;
+  setFloor: (h: number) => void;
+  getFloorTotal: () => number;
+  setFloorTotal: (h: number) => void;
+  contentHeight: () => number;
+  holdFloor: (now: number) => boolean;
+  stabilize: () => void;
+  followBottom: (holdMs?: number) => void;
+  onRemoveElement: (el: HTMLElement) => void;
+}
+
+export function createMotionController(deps: MotionDeps) {
+  let activeHeightAnims = 0;
+
+  function visiblePinAnchors(fromBottom: boolean): HTMLElement[] {
+    const transcriptEl = deps.getTranscriptEl();
+    if (!transcriptEl) return [];
+    const slot = transcriptEl.querySelector<HTMLElement>("[data-slot='blocks']");
+    if (!slot) return [];
+    const out: HTMLElement[] = [];
+    if (fromBottom) {
+      for (let el = slot.lastElementChild as HTMLElement | null; el && out.length < 6; el = el.previousElementSibling as HTMLElement | null) {
+        if (el.classList.contains("leaving") || el.classList.contains("kept") || el.classList.contains("meta-host") ||
+            el.dataset.blockId === "live" || el.dataset.blockType === "source") continue;
+        if (el.getBoundingClientRect().top < window.innerHeight) out.push(el);
+      }
+    } else {
+      for (const child of Array.from(slot.children)) {
+        const el = child as HTMLElement;
+        if (out.length >= 6) break;
+        if (el.classList.contains("leaving") || el.classList.contains("kept") || el.classList.contains("meta-host")) continue;
+        if (el.getBoundingClientRect().bottom > 0) out.push(el);
+      }
+    }
+    return out;
+  }
+
+  function unpinFirstBlock(): void {
+    const pin = deps.getPin();
+    if (!pin || pin.anchors.length < 2) return;
+    const transcriptEl = deps.getTranscriptEl();
+    const slot = transcriptEl && transcriptEl.querySelector<HTMLElement>("[data-slot='blocks']");
+    let top = slot && (slot.firstElementChild as HTMLElement | null);
+    while (top && (top.classList.contains("leaving") || top.classList.contains("kept") || top.classList.contains("meta-host"))) {
+      top = top.nextElementSibling as HTMLElement | null;
+    }
+    if (top && pin.anchors[0].el === top) pin.anchors.shift();
+  }
+
+  function firstVisibleBlock(): HTMLElement | null {
+    return visiblePinAnchors(false)[0] || null;
+  }
+
+  function removeEl(el: HTMLElement): void {
+    deps.onRemoveElement(el);
+    if (el.isConnected) el.remove();
+  }
+
+  function trackHeightAnim(anim: Animation | null | undefined, maxMs?: number): void {
+    if (!anim) return;
+    activeHeightAnims += 1;
+    let ended = false;
+    const finish = () => {
+      if (ended) return;
+      ended = true;
+      activeHeightAnims = Math.max(0, activeHeightAnims - 1);
+    };
+    anim.addEventListener("finish", finish, { once: true });
+    anim.addEventListener("cancel", finish, { once: true });
+    window.setTimeout(finish, (maxMs || 320) + 120);
+  }
+
+  function animateBoxFrom(
+    el: HTMLElement,
+    beforeRect: DOMRect | { width: number; height: number },
+    beforeRadius: string,
+    opts: Record<string, unknown> = {},
+  ): Animation | null {
+    if (!window.SwarmMotion) return null;
+    const userBefore = opts.onBeforeAnimate as ((f: DOMRect, t: DOMRect) => void) | undefined;
+    const userTrack = opts.onTrack as ((a: Animation, d: number) => void) | undefined;
+    return window.SwarmMotion.morphFrom(el, beforeRect, beforeRadius, {
+      ...opts,
+      onBeforeAnimate(fromR: DOMRect, toR: DOMRect) {
+        if (toR.height < fromR.height - 1) deps.preserveFloor(fromR.height - toR.height);
+        if (userBefore) userBefore(fromR, toR);
+      },
+      onTrack(anim: Animation, dur: number) {
+        trackHeightAnim(anim, dur);
+        deps.followBottom(dur + 80);
+        if (userTrack) userTrack(anim, dur);
+      },
+    });
+  }
+
+  function morphBox(el: HTMLElement | null, mutate: () => void, opts: Record<string, unknown> = {}): Animation | null {
+    if (!el || !el.isConnected || deps.reduceMotion.matches || document.hidden || !window.SwarmMotion) {
+      mutate();
+      return null;
+    }
+    window.SwarmMotion.cancelMorph(el);
+    const beforeRect = el.getBoundingClientRect();
+    const beforeRadius = getComputedStyle(el).borderRadius;
+    mutate();
+    return animateBoxFrom(el, beforeRect, beforeRadius, opts);
+  }
+
+  function growHeight(el: HTMLElement, from: number, inGap: boolean, delayMs = 0): Animation | undefined {
+    if (deps.reduceMotion.matches || document.hidden || !el.isConnected) return undefined;
+    const to = el.offsetHeight;
+    if (Math.abs(to - from) < 2) return undefined;
+    let frames: Keyframe[] = [{ height: `${from}px` }, { height: `${to}px` }];
+    if (from === 0) {
+      const cs = getComputedStyle(el);
+      const gap = inGap ? gapAbove(el) : 0;
+      frames = [
+        { height: "0px", paddingTop: "0px", paddingBottom: "0px", marginTop: `${-gap}px` },
+        { height: `${to}px`, paddingTop: cs.paddingTop, paddingBottom: cs.paddingBottom, marginTop: cs.marginTop },
+      ];
+    }
+    for (const frame of frames) (frame as Record<string, unknown>).overflow = "hidden";
+    const duration = !inGap ? TEXT_FADE_MS : from === 0 ? 280 : 240;
+    const opts: KeyframeAnimationOptions = {
+      duration,
+      easing: from === 0 ? "cubic-bezier(.22, 1, .36, 1)" : "cubic-bezier(.2, .8, .2, 1)",
+    };
+    if (delayMs > 0) {
+      opts.delay = delayMs;
+      opts.fill = "backwards";
+    }
+    const a = el.animate(frames, opts);
+    syncAnimStart(a);
+    trackHeightAnim(a, duration + delayMs);
+    deps.followBottom(duration + 80 + delayMs);
+    return a;
+  }
+
+  function foldCommentary(rows: HTMLElement[]): void {
+    const parent = rows[0].parentElement;
+    const gap = parent ? parseFloat(getComputedStyle(parent).rowGap) || 0 : 0;
+    const sizes: [HTMLElement, number, number][] = rows.map((el) => [el, el.getBoundingClientRect().height, el.nextElementSibling ? gap : 0]);
+    const joins: HTMLElement[] = [];
+    for (const [el, height, after] of sizes) {
+      el.inert = true;
+      el.classList.remove("fade-in");
+      for (const a of el.getAnimations()) a.cancel();
+      el.style.setProperty("--fold-height", `${height}px`);
+      el.style.setProperty("--fold-gap", `${-after}px`);
+      el.classList.add("leaving", "folding");
+    }
+    const answer = deps.isStickToBottom() ? visiblePinAnchors(true)[0] : null;
+    const fixed: FoldAnchor | null = answer && answer.dataset.blockType === "agent"
+      ? { el: answer, top: answer.getBoundingClientRect().top }
+      : null;
+    deps.setFoldAnchor(fixed);
+    for (const el of rows) {
+      const prev = el.previousElementSibling as HTMLElement | null;
+      if (prev?.dataset.blockType !== "user") continue;
+      const next = skipLeaving(el);
+      if (next?.querySelector(":scope > .block-user:not(.with-time)")) {
+        prev.classList.add("joins-next");
+        next.classList.add("joins-prev");
+        joins.push(prev, next);
+      }
+    }
+    Promise.allSettled(rows.flatMap((el) => el.getAnimations().map((a) => a.finished))).then(() => {
+      if (deps.getFoldAnchor() === fixed) deps.setFoldAnchor(null);
+      if (!rows[0].isConnected) return;
+      for (const el of rows) removeEl(el);
+      for (const el of joins) el.classList.remove("joins-next", "joins-prev");
+      deps.stabilize();
+    });
+    deps.followBottom(300);
+  }
+
+  function crossfadeOut(el: HTMLElement): void {
+    const top = el.offsetTop;
+    deps.setFloorTotal(Math.max(deps.getFloorTotal(), deps.contentHeight()));
+    if (deps.isStickToBottom() && deps.appState.screen === "chat") {
+      deps.setFloor(deps.getFloorHeight() + el.offsetHeight + gapAbove(el));
+    }
+    el.inert = true;
+    el.classList.remove("fade-in", "user-in", "bubble-pop");
+    el.classList.add("leaving");
+    el.style.position = "absolute";
+    el.style.left = "0";
+    el.style.right = "0";
+    el.style.top = `${top}px`;
+    el.style.zIndex = "1";
+    deps.holdFloor(performance.now());
+    const a = el.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(-6px)" }],
+      { duration: 240, easing: "cubic-bezier(.4, 0, .2, 1)", fill: "forwards" });
+    const done = () => removeEl(el);
+    a.onfinish = a.oncancel = done;
+    window.setTimeout(done, 300);
+    deps.followBottom(300);
+  }
+
+  function leave(el: HTMLElement, animated: boolean): void {
+    if (!animated || !el.isConnected || deps.reduceMotion.matches) {
+      if (el.isConnected) deps.preserveFloor(el.offsetHeight + gapAbove(el));
+      removeEl(el);
+      return;
+    }
+    if (deps.isStickToBottom() && deps.appState.screen === "chat") {
+      crossfadeOut(el);
+      return;
+    }
+    el.inert = true;
+    el.classList.remove("fade-in", "user-in", "bubble-pop");
+    el.classList.add("leaving");
+    el.style.height = `${el.offsetHeight}px`;
+    el.getBoundingClientRect();
+    el.style.height = "0px";
+    el.style.paddingTop = el.style.paddingBottom = "0px";
+    el.style.borderTopWidth = el.style.borderBottomWidth = "0px";
+    el.style.marginTop = `${-gapAbove(el)}px`;
+    el.style.opacity = "0";
+    window.setTimeout(() => {
+      if (el.isConnected) deps.preserveFloor(el.offsetHeight + gapAbove(el));
+      removeEl(el);
+      if (deps.appState.screen === "chat") deps.stabilize();
+    }, 260);
+    deps.followBottom(300);
+  }
+
+  return {
+    getActiveHeightAnims: () => activeHeightAnims,
+    visiblePinAnchors,
+    unpinFirstBlock,
+    firstVisibleBlock,
+    trackHeightAnim,
+    animateBoxFrom,
+    morphBox,
+    growHeight,
+    foldCommentary,
+    crossfadeOut,
+    leave,
+  };
+}

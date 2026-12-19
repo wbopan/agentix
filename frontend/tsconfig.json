@@ -12,6 +12,5 @@
     "skipLibCheck": true,
     "types": []
   },
-  "include": ["src"],
-  "exclude": ["src/chat"]
+  "include": ["src"]
 }
