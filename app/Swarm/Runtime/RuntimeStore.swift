@@ -161,6 +161,7 @@ final class RuntimeStore {
                 }
             }
         } catch {
+            guard !Task.isCancelled, (error as? URLError)?.code != .cancelled else { return }
             showToast(error.localizedDescription)
         }
     }

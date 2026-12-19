@@ -132,7 +132,6 @@ struct RuntimeSettingsView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .onAppear { secretFieldFocused = true }
             }
         }
     }

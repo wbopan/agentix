@@ -525,7 +525,8 @@ extension JSONValue {
         case .string(let s): return s
         case .int(let n): return String(n)
         case .double(let d):
-            return d.rounded() == d ? String(Int64(d)) : String(d)
+            if let exact = Int64(exactly: d) { return String(exact) }
+            return String(d)
         case .bool(let b): return b ? "true" : "false"
         default: return nil
         }
