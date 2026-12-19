@@ -1,3 +1,4 @@
+import AgentixCore
 import Foundation
 #if !targetEnvironment(macCatalyst)
 import GameController

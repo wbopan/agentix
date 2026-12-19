@@ -1,3 +1,4 @@
+import AgentixCore
 import Foundation
 
 /// Every voice recording is written to disk while it is captured (16 kHz mono Int16 PCM) and stays there

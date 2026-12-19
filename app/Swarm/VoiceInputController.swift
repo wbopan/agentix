@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import AgentixCore
 import Foundation
 import Observation
 import UIKit

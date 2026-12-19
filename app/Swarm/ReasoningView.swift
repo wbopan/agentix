@@ -1,3 +1,4 @@
+import AgentixCore
 import Charts
 import SwiftUI
 import UIKit

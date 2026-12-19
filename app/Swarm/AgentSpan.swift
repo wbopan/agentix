@@ -1,3 +1,4 @@
+import AgentixCore
 import SwiftUI
 
 // An agent named on screen is one component everywhere (DESIGN.md "Agent span"):

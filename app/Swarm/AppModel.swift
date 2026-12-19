@@ -1,7 +1,8 @@
+import AgentixCore
 import Foundation
+import Network
 import Observation
 import UIKit
-import Network
 
 /// Everything the app shows, kept current from swarmd and the runner's event stream.
 @MainActor

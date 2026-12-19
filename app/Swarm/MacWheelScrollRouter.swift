@@ -1,4 +1,5 @@
 #if targetEnvironment(macCatalyst)
+import AgentixCore
 import ObjectiveC.runtime
 import UIKit
 import WebKit

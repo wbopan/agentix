@@ -1,3 +1,4 @@
+import AgentixCore
 import SwiftUI
 
 /// A conversation's header: one quiet plain label in the toolbar's row (the bar's principal item

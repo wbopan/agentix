@@ -1,3 +1,4 @@
+import AgentixCore
 import CoreText
 import Observation
 import SwiftUI

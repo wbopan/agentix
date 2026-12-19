@@ -1,3 +1,4 @@
+import AgentixCore
 import Foundation
 
 /// One conversation as swarmd / the runner lists it.

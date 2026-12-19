@@ -599,14 +599,14 @@ How to build it (use these, do not write another):
  key window's outermost presentable controller on Mac Catalyst (with `Help > Report a Bug` / ⇧⌘B enabled
  even in `MacSettingsWindow`). The screenshot is captured before presentation (never pasting occluded
  background web views over an active modal); one field, a mic for a voice note, Cancel and Send. Nothing in
- the app advertises it. `scripts/bug-report-presentation-tests.swift` tests the presenter state machine and
+ the app advertises it. `BugReportPresentationTests` (AgentixCore) tests the presenter state machine and
  chain resolution.
  The shake has to be deliberate: the app reads the
  accelerometer itself (`ShakeMonitor`, 30 Hz, only while the app is active and no report sheet is open) instead
  of UIKit's `.motionShake`, and `ShakeDetector` fires only on three swings of 2 g or more in alternating directions
  within 0.8 s. A knock, walking, a slow sway or a gentle wobble never opens it; it listens only 1 s after the app
  becomes active or the sheet closes, and stays quiet 2 s after a shake. No proximity sensor (turning it on blanks
- the screen). `scripts/shake-detector-tests.swift` holds these cases.
+ the screen). `ShakeDetectorTests` (AgentixCore) holds these cases.
 - **Usage shows what can run out** (the user picked A, 2026-12-02): only the limits that actually bind lead
  (Claude: week and Fable week; Antigravity: Gemini week). The runner marks them (`key`), the app never
  decides. Shown on Runtime > Usage since 2026-12-15.
@@ -666,7 +666,7 @@ How to build it (use these, do not write another):
  mouse/iPad trackpad never hijacks non-empty input or uses `setPointerCapture`).
  The hold starts on the native panel's deadline even without a move or lift. A swipe before
  activation scrolls the draft (`ComposerHoldGesture`, zones in `VoiceZone.swift`, tested by
- `scripts/voice-zone-tests.swift`), which locks transcript scroll and suppresses `DrawerPanGesture`
+ `VoiceZoneTests` (AgentixCore)), which locks transcript scroll and suppresses `DrawerPanGesture`
  while held. On touch alone the
  stop button (or left-snap hold release) ends recording without focusing the field (no keyboard), and tapping trailing space after the text places the caret at the end; a tap on the field during recording ends it and
  goes on to edit. With a keyboard (Mac, or a keyboard attached) Enter, ⌘D and the
@@ -709,7 +709,7 @@ How to build it (use these, do not write another):
  start of its words) comes first; within the same match, what is near comes first: commands on the
  agent at the left of the field, then agents pinned in the chat list, then its own group, then
  everything else; recent use lifts a row by one step at most. Rules and tests in
- `Swarm/PaletteRank.swift` only, never weights elsewhere.
+ `Packages/AgentixCore/Sources/AgentixCore/PaletteRank.swift` only, never weights elsewhere.
 - **Agent order**: the composer's @, command center @ (⌘O) and Overview use
  `AgentOrder.Priority`. Show the focused agent's own working/asking workers, then its workers with
  output in the last 10 minutes, then other working/asking agents and other recent workers. Within
@@ -727,8 +727,8 @@ How to build it (use these, do not write another):
  into an old token keep an open one but never pop one up, so links, paths and addresses stay quiet. No match hides the menu and Return sends; picking replaces only the trigger and query.
 - **Copy ID copies the agent's board id as a mention**, `@workspace`, ready to paste into a message
 ; an id that already starts with `@` is never doubled. Every entry (agent menu,
- ⇧⌘C, command center, menu bar) copies `AgentFacts.copyableBoardID` (`Swarm/BoardID.swift`, tested
- by `scripts/board-id-tests.swift`), never its own `"@" + id`. A conversation that is not on the
+ ⇧⌘C, command center, menu bar) copies `AgentFacts.copyableBoardID` (`Packages/AgentixCore/Sources/AgentixCore/BoardID.swift`, tested
+ by `BoardIDTests` (AgentixCore)), never its own `"@" + id`. A conversation that is not on the
  board has no Copy ID. Nothing copies a conversation id.
 - **Edge swipes**: a sideways
  swipe starting within 56 pt of either side (`Space.edgeSwipe`) opens Chats (left) or the right

@@ -1,3 +1,4 @@
+import AgentixCore
 import SwiftUI
 
 /// Choosing a conversation's or a member's badge: its color and glyph. A popover on iPad and the

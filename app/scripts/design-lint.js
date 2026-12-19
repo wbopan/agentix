@@ -169,9 +169,13 @@ const jsFiles = [
     ? fs.readdirSync(frontendSrc, { recursive: true }).filter((f) => /\.tsx?$/.test(f)).map((f) => path.relative(web, path.join(frontendSrc, f)))
     : []),
 ];
-// Swarm/ and its folders (Marks/ is compiled into the notification extension too), as paths under root.
+// Swarm/ and its folders (Marks/ is compiled into the notification extension too), and the core package
+// beside it, as paths under root.
+const core = path.join(root, "../Packages/AgentixCore/Sources/AgentixCore");
 const swiftFiles = fs.existsSync(root)
   ? fs.readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".swift") && !f.startsWith("Web"))
+      .concat(opts.root || !fs.existsSync(core) ? [] : fs.readdirSync(core).filter((f) => f.endsWith(".swift"))
+        .map((f) => path.relative(root, path.join(core, f))))
   : [];
 
 for (const name of cssFiles.filter((f) => f !== "tokens.css")) {

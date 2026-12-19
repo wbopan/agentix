@@ -1,3 +1,4 @@
+import AgentixCore
 import Foundation
 
 /// An agent on the board, as swarmd's `GET /api/agents` lists it (flat model, no parent/archived).

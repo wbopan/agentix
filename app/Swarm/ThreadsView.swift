@@ -1,3 +1,4 @@
+import AgentixCore
 import SwiftUI
 
 /// Pure manual-ordered 2-level pin tree sidebar (RFC flat-agent-model):

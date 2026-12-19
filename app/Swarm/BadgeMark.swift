@@ -1,3 +1,4 @@
+import AgentixCore
 import SwiftUI
 
 /// One badge, `size` points square (`Badge` in Marks.swift). It never moves; `AgentIcon` puts the
