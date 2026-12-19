@@ -5025,9 +5025,14 @@
         const prev = el.querySelector(".live-area");
         if (prev && prev.querySelector(".live-shell") && prev.querySelector(".live-capsule-body") && prev.querySelector(".live-card")) {
           prev.querySelector(".live-pane").replaceChildren();
-          prev.querySelector(".live-capsule-body").replaceChildren();
           prev.classList.add("no-card");
-          prev.classList.remove("collapsed", "working-capsule", "waiting-capsule");
+          prev.classList.remove("collapsed");
+          // Keep the running capsule & shimmer phase intact across same-turn opener transitions;
+          // `render()` will smoothly collapse to rest if `block.rest` is true.
+          if (block.rest) {
+            prev.querySelector(".live-capsule-body").replaceChildren();
+            prev.classList.remove("working-capsule", "waiting-capsule");
+          }
           st.look = oldLook;
         } else {
           el.innerHTML = `<div class="live-area paned no-card">` +
@@ -5289,6 +5294,37 @@
       }
     },
 
+    setCapsuleContent(slot, iconHtml, textHtml) {
+      let icoEl = slot.querySelector(":scope > .live-capsule-ico");
+      let textEl = slot.querySelector(":scope > .live-capsule-text");
+      if (!icoEl || !textEl) {
+        slot.replaceChildren();
+        icoEl = document.createElement("span");
+        icoEl.className = "live-capsule-ico";
+        icoEl.setAttribute("aria-hidden", "true");
+        textEl = document.createElement("span");
+        textEl.className = "live-capsule-text";
+        slot.append(icoEl, textEl);
+      }
+      if (iconHtml) {
+        icoEl.hidden = false;
+        if (icoEl.dataset.iconHtml !== iconHtml) {
+          icoEl.innerHTML = iconHtml;
+          icoEl.dataset.iconHtml = iconHtml;
+        }
+      } else {
+        icoEl.hidden = true;
+        if (icoEl.dataset.iconHtml) {
+          icoEl.replaceChildren();
+          icoEl.dataset.iconHtml = "";
+        }
+      }
+      if (textEl.dataset.textHtml !== textHtml) {
+        textEl.innerHTML = textHtml;
+        textEl.dataset.textHtml = textHtml;
+      }
+    },
+
     renderCapsule(st, all, terminal, waitInfo) {
       const slot = st.el.querySelector(".live-capsule-body");
       if (!slot) return;
@@ -5300,8 +5336,7 @@
         slot.classList.remove("live-error", "live-quiet");
         slot.classList.add("running");
         delete slot.dataset.elapsed;
-        slot.innerHTML = `<span class="live-capsule-ico" aria-hidden="true">${iconHtml}</span>` +
-          `<span class="live-capsule-text">${waitInfo.html}</span>`;
+        this.setCapsuleContent(slot, iconHtml, waitInfo.html);
         return;
       }
       let iconHtml = "";
@@ -5348,8 +5383,7 @@
       slot.classList.toggle("live-error", isErr);
       slot.classList.toggle("live-quiet", isQuiet);
       slot.classList.toggle("running", isRunning);
-      slot.innerHTML = (iconHtml ? `<span class="live-capsule-ico" aria-hidden="true">${iconHtml}</span>` : "") +
-        `<span class="live-capsule-text">${agentTextHtml(text)}</span>`;
+      this.setCapsuleContent(slot, iconHtml, agentTextHtml(text));
     },
 
     render(st, motion) {
@@ -5403,9 +5437,10 @@
           const originRect = { width: headH, height: headH };
           animateBoxFrom(shell, originRect, `${headH / 2}px`, { duration: 260 });
           if (capsuleBody) {
-            capsuleBody.classList.remove("morph-in");
-            void capsuleBody.offsetWidth;
-            capsuleBody.classList.add("morph-in");
+            // Use WAAPI opacity fade instead of toggling CSS `animation` class so `live-capsule-shimmer`
+            // never gets overridden or restarted.
+            const fade = capsuleBody.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "cubic-bezier(.2, .8, .2, 1)" });
+            syncAnimStart(fade);
           }
         } else if (prevMode === "capsule" && nextMode === "rest" && beforeRect && beforeRect.width > 44) {
           const restH = Math.max(32, Math.round(shell.getBoundingClientRect().height || beforeRect.height || 40));
@@ -5425,9 +5460,8 @@
           }
           const capText = capsuleBody && capsuleBody.querySelector(".live-capsule-text");
           if (capText) {
-            capText.classList.remove("morph-in");
-            void capText.offsetWidth;
-            capText.classList.add("morph-in");
+            const fade = capText.animate([{ opacity: 0.35 }, { opacity: 1 }], { duration: 180, easing: "cubic-bezier(.2, .8, .2, 1)" });
+            syncAnimStart(fade);
           }
         }
       }

@@ -12348,7 +12348,7 @@ async function runUnifiedMotionTest(browser, baseUrl) {
     await waitRaf();
     await waitRaf();
 
-    // A. Live capsule rest -> capsule -> rest morph
+    // A. Live capsule rest -> capsule -> phrase update (shimmer continuity) -> rest morph
     window.SwarmChat.receive({
       type: "patch",
       sessionId: "mot-1",
@@ -12361,8 +12361,44 @@ async function runUnifiedMotionTest(browser, baseUrl) {
     });
     await waitRaf();
     const shell = document.querySelector(".live-shell");
+    const capBody = document.querySelector(".live-capsule-body");
+    const icoBefore = capBody && capBody.querySelector(".live-capsule-ico");
+    const textBefore = capBody && capBody.querySelector(".live-capsule-text");
+    const shimmerBefore = capBody ? capBody.getAnimations().find((a) => a.animationName === "live-capsule-shimmer") : null;
+    const csCap = capBody ? getComputedStyle(capBody) : null;
+    const maskSize = csCap ? (csCap.maskSize || csCap.webkitMaskSize || "") : "";
+    const maskRepeat = csCap ? (csCap.maskRepeat || csCap.webkitMaskRepeat || "") : "";
+    const kf = shimmerBefore && shimmerBefore.effect ? shimmerBefore.effect.getKeyframes() : [];
+    const kfStart = kf[0] ? (kf[0].maskPosition || kf[0].webkitMaskPosition || "") : "";
+    const kfEnd = kf.length > 1 ? (kf[kf.length - 1].maskPosition || kf[kf.length - 1].webkitMaskPosition || "") : "";
     const openAnims = shell ? shell.getAnimations().length : 0;
     const capWidth = shell ? shell.getBoundingClientRect().width : 0;
+
+    if (shell) await Promise.allSettled(shell.getAnimations().map((a) => a.finished));
+    const shimmerTimeBefore = shimmerBefore ? Number(shimmerBefore.currentTime || 0) : -1;
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Phrase update while still working: must update child nodes in place and keep the exact same shimmer animation phase
+    window.SwarmChat.receive({
+      type: "patch",
+      sessionId: "mot-1",
+      working: true,
+      upsert: [
+        { id: "t1", ord: 3, kind: "tool", role: "tool", status: "done", ts: 1700000111,
+          tool: { name: "read_file", status: "done", running: false, verb: "Read", summary: "motion.js", done: "Read motion.js" } },
+        { id: "t2", ord: 4, kind: "tool", role: "tool", status: "running", ts: 1700000111.5,
+          tool: { name: "run_command", status: "running", running: true, verb: "Run", summary: "Test nh exec and venv python paths", doing: "Test nh exec and venv python paths" } },
+      ],
+      remove: [],
+    });
+    await waitRaf();
+    const icoAfter = capBody && capBody.querySelector(".live-capsule-ico");
+    const textAfter = capBody && capBody.querySelector(".live-capsule-text");
+    const shimmerAfter = capBody ? capBody.getAnimations().find((a) => a.animationName === "live-capsule-shimmer") : null;
+    const shimmerSameAnim = Boolean(shimmerBefore && shimmerAfter && shimmerBefore === shimmerAfter);
+    const shimmerTimeAfter = shimmerAfter ? Number(shimmerAfter.currentTime || 0) : -1;
+    const shimmerSameNodes = Boolean(icoBefore && icoBefore === icoAfter && textBefore && textBefore === textAfter);
+    const shimmerHasMorphInClass = Boolean(capBody && capBody.classList.contains("morph-in"));
 
     if (shell) await Promise.allSettled(shell.getAnimations().map((a) => a.finished));
     window.SwarmChat.receive({
@@ -12370,8 +12406,8 @@ async function runUnifiedMotionTest(browser, baseUrl) {
       sessionId: "mot-1",
       working: false,
       upsert: [
-        { id: "t1", ord: 3, kind: "tool", role: "tool", status: "done", ts: 1700000112,
-          tool: { name: "read_file", status: "done", running: false, verb: "Read", summary: "motion.js", done: "Read motion.js" } },
+        { id: "t2", ord: 4, kind: "tool", role: "tool", status: "done", ts: 1700000112,
+          tool: { name: "run_command", status: "done", running: false, verb: "Run", summary: "Test nh exec and venv python paths", done: "Tested nh exec and venv python paths" } },
       ],
       remove: [],
     });
@@ -12424,6 +12460,8 @@ async function runUnifiedMotionTest(browser, baseUrl) {
 
     return {
       openAnims, capWidth, closeAnims,
+      maskSize, maskRepeat, kfStart, kfEnd,
+      shimmerSameAnim, shimmerTimeBefore, shimmerTimeAfter, shimmerSameNodes, shimmerHasMorphInClass,
       qEnterAnims, qHasPop, qExitGhostAnims, qHiddenImmediate,
       clampAnims,
       connEnterAnims, connHiddenImmediate, connExitGhosts,
@@ -12432,6 +12470,16 @@ async function runUnifiedMotionTest(browser, baseUrl) {
   });
 
   assert(chatRes.openAnims > 0 && chatRes.capWidth > 44, `chat capsule rest->capsule must morph: ${JSON.stringify(chatRes)}`);
+  assert(
+    chatRes.maskSize.startsWith("300%") && chatRes.maskRepeat.includes("repeat") &&
+    chatRes.kfStart.startsWith("100%") && chatRes.kfEnd.startsWith("-50%"),
+    `capsule shimmer must travel one exact 300% tile period (100% -> -50%) for seamless loop wrap: ${JSON.stringify(chatRes)}`
+  );
+  assert(
+    chatRes.shimmerSameAnim && chatRes.shimmerSameNodes && !chatRes.shimmerHasMorphInClass &&
+    chatRes.shimmerTimeAfter > chatRes.shimmerTimeBefore,
+    `capsule phrase update must preserve child nodes and continuous shimmer phase: ${JSON.stringify(chatRes)}`
+  );
   assert(chatRes.closeAnims > 0, `chat capsule->rest collapse must morph cleanly: ${JSON.stringify(chatRes)}`);
   assert(chatRes.qEnterAnims > 0 && chatRes.qHasPop, `chat question card must animate in: ${JSON.stringify(chatRes)}`);
   assert(chatRes.qHiddenImmediate && chatRes.qExitGhostAnims > 0, `chat question card dismiss must hide immediately with exit ghost: ${JSON.stringify(chatRes)}`);

@@ -1631,18 +1631,37 @@ html[data-platform="mac"] .md blockquote { margin: 8px 0 9px; }
   margin: 8px 0;
 }
 
-/* Shimmer while running */
+/* Shimmer while running: 300% tile width travelling 100% -> -50% shifts by exactly one full
+   period (3x element width), keeping 0% and 100% identical with the highlight fully off-text. */
 .shimmer {
-  background: linear-gradient(90deg, var(--ink2) 0%, var(--ink) 45%, var(--ink2) 90%);
-  background-size: 200% 100%;
+  background: linear-gradient(
+    105deg,
+    var(--ink2) 0%,
+    var(--ink2) 38%,
+    var(--ink) 50%,
+    var(--ink2) 62%,
+    var(--ink2) 100%
+  );
+  background-size: 300% 100%;
+  background-repeat: repeat;
+  background-position: 100% 0;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: swarm-shimmer 1.6s linear infinite;
+  animation: swarm-shimmer 2.2s linear infinite; /* design-lint: allow (continuous shimmer wave) */
 }
 @keyframes swarm-shimmer {
   0% { background-position: 100% 0; }
-  100% { background-position: -100% 0; }
+  100% { background-position: -50% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shimmer {
+    background: none;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+    color: var(--ink2);
+    animation: none;
+  }
 }
 
 /* ---- Member Reference & Board Card ---- */
@@ -3653,17 +3672,36 @@ html[data-platform="mac"] .live-area.waiting-capsule .live-shell {
 }
 .live-area.working-capsule .live-capsule-body.running,
 .live-area.waiting-capsule .live-capsule-body.running {
-  -webkit-mask-image: linear-gradient(105deg, rgba(0, 0, 0, 0.44) 0%, rgba(0, 0, 0, 0.44) 30%, #000 48%, rgba(0, 0, 0, 0.44) 66%, rgba(0, 0, 0, 0.44) 100%);
-  mask-image: linear-gradient(105deg, rgba(0, 0, 0, 0.44) 0%, rgba(0, 0, 0, 0.44) 30%, #000 48%, rgba(0, 0, 0, 0.44) 66%, rgba(0, 0, 0, 0.44) 100%);
-  -webkit-mask-size: 240% 100%;
-  mask-size: 240% 100%;
+  /* 300% tile travelling 100% -> -50% shifts by exactly one full tile period (3x element width).
+     At both 0% and 100%, the [38%, 62%] highlight band sits fully off-text ([-0.86W, -0.14W] and
+     [+2.14W, +2.86W]), so loop wrap is mathematically and visually seamless at any text width. */
+  -webkit-mask-image: linear-gradient(
+    105deg,
+    rgba(0, 0, 0, 0.44) 0%,
+    rgba(0, 0, 0, 0.44) 38%,
+    #000 50%,
+    rgba(0, 0, 0, 0.44) 62%,
+    rgba(0, 0, 0, 0.44) 100%
+  );
+  mask-image: linear-gradient(
+    105deg,
+    rgba(0, 0, 0, 0.44) 0%,
+    rgba(0, 0, 0, 0.44) 38%,
+    #000 50%,
+    rgba(0, 0, 0, 0.44) 62%,
+    rgba(0, 0, 0, 0.44) 100%
+  );
+  -webkit-mask-size: 300% 100%;
+  mask-size: 300% 100%;
+  -webkit-mask-repeat: repeat;
+  mask-repeat: repeat;
   -webkit-mask-position: 100% 0;
   mask-position: 100% 0;
-  animation: live-capsule-shimmer 1.8s linear infinite; /* design-lint: allow (continuous shimmer wave) */
+  animation: live-capsule-shimmer 2.2s linear infinite; /* design-lint: allow (continuous shimmer wave) */
 }
 @keyframes live-capsule-shimmer {
   0% { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
-  100% { -webkit-mask-position: -100% 0; mask-position: -100% 0; }
+  100% { -webkit-mask-position: -50% 0; mask-position: -50% 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .live-area.working-capsule .live-capsule-body.running,
