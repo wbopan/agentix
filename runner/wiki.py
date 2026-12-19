@@ -15,7 +15,14 @@ from urllib.parse import parse_qs
 import render
 import shared
 
-INFRA = Path(__file__).resolve().parents[3]
+def _find_policy_root():
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        if (parent / "plugins/memory/skills/memory/scripts/claude_filter.py").is_file():
+            return parent
+    return here.parents[min(3, len(here.parents) - 1)]
+
+INFRA = _find_policy_root()
 HOME_TEMPLATES = Path(__file__).resolve().parents[1] / "home"  # MEMORY-RULES.md and wiki/, the seed of a new Wiki (templates)
 RESIDENT = ("profile.md", "preferences.md", "MEMORY.md", "recent.md")
 RULES = "MEMORY-RULES.md"  # How working agents read and write the Wiki, loaded like PRINCIPLES.md
