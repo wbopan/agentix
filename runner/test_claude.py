@@ -128,6 +128,142 @@ class ClaudeTranscriptTest(unittest.TestCase):
                 self.assertEqual(visible(), ["one", "two", "reply"])
                 self.assertFalse(self.s.pending)
 
+    def test_merged_native_steers_split_into_separate_steps_and_retire_pending(self):
+        self.s.turn = self.s.loaded = True
+        with mock.patch.object(runner, "STATE", self.tmp.name), mock.patch.object(runner, "steering", return_value=True):
+            store = runner.Store()
+            accepted = threading.Event()
+            store.wake = lambda: accepted.set() if not self.s.sent else None
+            with mock.patch.object(runner, "STORE", store), mock.patch.object(runner.CLAUDE, "ready_for", return_value=True), \
+                    mock.patch.object(store, "rpc") as rpc:
+                rpc.return_value.call.return_value = {"outcome": "injected"}
+                for text, mid in (("first steer", "chan#10"), ("second steer", "chan#11")):
+                    accepted.clear()
+                    store.send(self.s, text, message_id=mid)
+                    self.assertTrue(accepted.wait(2))
+                # Claude Code drains both queued steers at turn end into one user record with mergedSendUuids.
+                self.write(line(
+                    type="user",
+                    timestamp="2026-12-19T12:02:34.313Z",
+                    mergedSendUuids=["uuid-second"],
+                    message={
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": "first steer\n\n<sent-at>2026-12-19 20:02 (Asia/Shanghai), Mac, message_id: chan#10</sent-at>\n<agentix-reminder>Only send_message reaches the user.</agentix-reminder>\n",
+                            },
+                            {
+                                "type": "text",
+                                "text": "second steer\n\n<sent-at>2026-12-19 20:02 (Asia/Shanghai), Mac, message_id: chan#11</sent-at>\n<agentix-reminder>Only send_message reaches the user.</agentix-reminder>",
+                            },
+                        ],
+                    },
+                ))
+                self.s.read_db()
+                items = sorted(self.s.chat_items(), key=lambda i: i["ord"])
+                self.assertEqual(self.s.user_steps, 2)
+                self.assertFalse(self.s.pending)
+                self.assertEqual([i["text"] for i in items], ["first steer", "second steer"])
+                self.assertEqual([i.get("message_id") for i in items], ["chan#10", "chan#11"])
+                self.assertEqual([i.get("turn_start") for i in items], [None, False])
+                self.assertFalse(any(i.get("live") for i in items))
+
+        reopened = runner.ClaudeSession(self.s.id, self.cwd)
+        reopened.read_db()
+        r_items = sorted(reopened.chat_items(), key=lambda i: i["ord"])
+        self.assertEqual(reopened.user_steps, 2)
+        self.assertEqual([i["text"] for i in r_items], ["first steer", "second steer"])
+        self.assertEqual([i.get("message_id") for i in r_items], ["chan#10", "chan#11"])
+        self.assertEqual([i.get("turn_start") for i in r_items], [None, False])
+
+    def test_merged_steers_variants_media_and_quoted_sent_at(self):
+        # 1) Merged sends with voice-recording + non-image attachment on first send, without message_id.
+        self.write(line(
+            type="user",
+            timestamp="2026-12-19T12:03:00.000Z",
+            mergedSendUuids=["u2"],
+            message={
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "voice one\n\n<sent-at>2026-12-19 20:03 (Asia/Shanghai), iPhone</sent-at>\n"},
+                    {"type": "text", "text": "Attachment spec.pdf saved to /tmp/spec.pdf"},
+                    {"type": "text", "text": "voice two\n\n<voice-recording>audio</voice-recording>\n\n<sent-at>2026-12-19 20:03 (Asia/Shanghai), iPhone</sent-at>"},
+                ],
+            },
+        ))
+        # 2) Multi-block <sent-at> record without mergedSendUuids, each send carrying its own image.
+        self.write(line(
+            type="user",
+            timestamp="2026-12-19T12:03:10.000Z",
+            message={
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "pic one\n\n<sent-at>2026-12-19 20:03 (Asia/Shanghai), Mac, message_id: chan#20</sent-at>\n"},
+                    {"type": "image", "source": {"data": "YWJj", "media_type": "image/png"}},
+                    {"type": "text", "text": "pic two\n\n<sent-at>2026-12-19 20:03 (Asia/Shanghai), Mac, message_id: chan#21</sent-at>"},
+                    {"type": "image", "source": {"data": "ZGVm", "media_type": "image/jpeg"}},
+                ],
+            },
+        ))
+        # 3) Single normal message quoting <sent-at> in body must NOT be split.
+        self.write(line(
+            type="user",
+            timestamp="2026-12-19T12:03:20.000Z",
+            message={
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "See <sent-at>2026-12-19 10:00 (Asia/Shanghai)</sent-at> in logs\n\n<sent-at>2026-12-19 20:03 (Asia/Shanghai), Mac, message_id: chan#22</sent-at>"},
+                ],
+            },
+        ))
+        # 4) Merged sends concatenated into a single string.
+        self.write(line(
+            type="user",
+            timestamp="2026-12-19T12:03:30.000Z",
+            mergedSendUuids=["u4"],
+            message={
+                "role": "user",
+                "content": "alpha\n\n<sent-at>2026-12-19 20:03 (Asia/Shanghai), Mac, message_id: chan#23</sent-at>\nbeta\n\n<sent-at>2026-12-19 20:03 (Asia/Shanghai), Mac, message_id: chan#24</sent-at>",
+            },
+        ))
+        self.s.read_db()
+        items = sorted(self.s.db_items, key=lambda i: i["ord"])
+        self.assertEqual([i["text"] for i in items], [
+            "voice one\n\nAttachment spec.pdf saved to /tmp/spec.pdf",
+            "voice two",
+            "pic one",
+            "pic two",
+            "See\n\nin logs",
+            "alpha",
+            "beta",
+        ])
+        self.assertEqual([i.get("message_id") for i in items], [None, None, "chan#20", "chan#21", "chan#22", "chan#23", "chan#24"])
+        self.assertEqual(self.s.user_steps, 7)
+        # Each split image step serves its own image bytes, not the first image in the JSONL line.
+        step_pic1 = int(items[2]["id"][1:])
+        step_pic2 = int(items[3]["id"][1:])
+        self.assertEqual(self.s.media_bytes(step_pic1, 0), (b"abc", "image/png"))
+        self.assertEqual(self.s.media_bytes(step_pic2, 0), (b"def", "image/jpeg"))
+
+    def test_pending_retired_by_message_id_even_if_user_steps_lags(self):
+        self.s.turn = True
+        self.write(line(
+            type="user",
+            timestamp="2026-12-19T12:04:00.000Z",
+            message={"role": "user", "content": [{"type": "text", "text": "saved\n\n<sent-at>2026-12-19 20:04 (Asia/Shanghai), Mac, message_id: chan#42</sent-at>"}]},
+        ))
+        self.s.read_db()
+        self.assertEqual(self.s.user_steps, 1)
+        self.s.pending = [
+            {"id": "live1", "ord": 2050000001, "kind": "user", "text": "saved", "ts": runner.now(), "live": True, "base": 5, "message_id": "chan#42"},
+            {"id": "live2", "ord": 2050000002, "kind": "user", "text": "still waiting", "ts": runner.now(), "live": True, "base": 6, "message_id": "chan#43"},
+        ]
+        items = self.s.chat_items()
+        self.assertEqual([i["text"] for i in items if i["kind"] == "user"], ["saved", "still waiting"])
+        self.assertEqual([p["id"] for p in self.s.pending], ["live2"])
+        self.assertTrue(self.s._has_unqueued_user())
+
     def test_text_block_preceding_tool_and_multipart_final(self):
         self.write(user("check"), line(type="assistant", message={"role": "assistant", "stop_reason": "tool_use",
                    "content": [{"type": "text", "text": "Checking"}]}))

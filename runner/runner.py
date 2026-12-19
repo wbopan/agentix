@@ -4603,7 +4603,7 @@ class Session:
                 if pb is not None and self.planner_done > pb:
                     return False
                 return True
-            return self.user_steps <= p["base"] and (
+            return not self._pending_committed(p) and (
                 self.turn or now() - p["ts"] < 30 or (p.get("restored") and self.working)
             )
 
@@ -4694,9 +4694,23 @@ class Session:
             return not self.stopped_at > self.last_send
         return False
 
+    def _saved_message_ids(self):
+        cached = getattr(self, "_saved_mids_cache", None)
+        if cached is not None and cached[0] is self.db_items:
+            return cached[1]
+        mids = {it["message_id"] for it in self.db_items if it.get("message_id")}
+        self._saved_mids_cache = (self.db_items, mids)
+        return mids
+
+    def _pending_committed(self, p):
+        if self.user_steps > p.get("base", -1):
+            return True
+        mid = p.get("message_id")
+        return bool(mid and mid in self._saved_message_ids())
+
     def _has_unqueued_user(self):
         in_q = {id(q) for q in self.queue}
-        return any(p.get("kind") == "user" and not p.get("queued") and id(p) not in in_q and self.user_steps <= p.get("base", -1)
+        return any(p.get("kind") == "user" and not p.get("queued") and id(p) not in in_q and not self._pending_committed(p)
                    for p in self.pending)
 
     @property
@@ -5090,7 +5104,7 @@ class Session:
                 return False
         return self.busy and not any(
             p.get("kind") == "user" and not p.get("behind") and not p.get("queued")
-            and self.user_steps <= p.get("base", -1) for p in self.pending
+            and not self._pending_committed(p) for p in self.pending
         )
 
     def _explicit_db_cutoff(self):
@@ -5705,6 +5719,67 @@ CLAUDE_NO_EFFORT = re.compile(r"haiku|^claude-opus-5$", re.I)
 CLAUDE_PINNED = (("claude-opus-5", "Opus 5"),)
 CLAUDE_HIDDEN_USER = re.compile(r"\A\s*<(command-name|command-message|local-command-stdout|local-command-caveat|"
                                 r"system-reminder|bash-input|bash-stdout|task-notification)>")
+CLAUDE_ATTACHMENT_TEXT = re.compile(r"\AAttachment .+ saved to /\S+")
+CLAUDE_SENT_AT_END = re.compile(r"<sent-at>[^<]*</sent-at>(?:\s*<agentix-reminder>.*?</agentix-reminder>)?\s*\Z", re.S)
+CLAUDE_SENT_AT_BOUNDARY = re.compile(r"<sent-at>[^<]*</sent-at>(?:\s*<agentix-reminder>.*?</agentix-reminder>)?", re.S)
+
+
+def _has_runner_sent_at(text):
+    if not text or "<sent-at>" not in text:
+        return False
+    body = LEADING_HANDOFF.sub("", text, count=1) if "<agentix-handoff>" in text else text
+    return bool(CLAUDE_SENT_AT_END.search(body))
+
+
+def _split_claude_user_groups(visible_blocks, merged=False):
+    """Split a Claude JSONL user/attachment record's content blocks into per-message `(texts, media)`
+    groups when Claude Code merged multiple queued/steered sends into one transcript record
+    (`mergedSendUuids` or multiple `<sent-at>`-terminated text blocks)."""
+    sent_at_blocks = sum(1 for blk in visible_blocks if blk[0] == "text" and _has_runner_sent_at(blk[1]))
+    if not (merged or sent_at_blocks >= 2):
+        texts = [blk[1] for blk in visible_blocks if blk[0] == "text"]
+        media = [blk[1:] for blk in visible_blocks if blk[0] == "image"]
+        return [(texts, media)] if (texts or media) else []
+
+    groups = []
+    cur_texts, cur_media = [], []
+    for blk in visible_blocks:
+        if blk[0] == "text":
+            t = blk[1]
+            is_attachment = (not _has_runner_sent_at(t)) and bool(CLAUDE_ATTACHMENT_TEXT.match(t))
+            starts_new = (not is_attachment) if merged else _has_runner_sent_at(t)
+            if starts_new and (cur_texts or cur_media):
+                groups.append((cur_texts, cur_media))
+                cur_texts, cur_media = [], []
+            cur_texts.append(t)
+        else:
+            cur_media.append(blk[1:])
+    if cur_texts or cur_media:
+        groups.append((cur_texts, cur_media))
+
+    # Fallback if Claude Code ever concatenated multiple merged text prompts into a single text block.
+    if merged and len(groups) == 1 and len(groups[0][0]) == 1 and not groups[0][1]:
+        txt = groups[0][0][0]
+        if "<sent-at>" in txt:
+            prefix_end = 0
+            if "<agentix-handoff>" in txt:
+                hm = LEADING_HANDOFF.match(txt)
+                if hm:
+                    prefix_end = hm.end()
+            matches = list(CLAUDE_SENT_AT_BOUNDARY.finditer(txt, prefix_end))
+            if len(matches) >= 2:
+                parts, pos = [], 0
+                for mo in matches:
+                    chunk = txt[pos:mo.end()].strip()
+                    if chunk:
+                        parts.append(chunk)
+                    pos = mo.end()
+                tail = txt[pos:].strip()
+                if tail:
+                    parts.append(tail)
+                if len(parts) >= 2:
+                    return [([p], []) for p in parts]
+    return groups
 # Claude Code's own tools whose card in the app is agy's: the question card and the checklist.
 CLAUDE_AS_AGY = {"AskUserQuestion": "ask_question", "TodoWrite": "update_steps"}
 CLAUDE_TODO_STATUS = {"pending": "pending", "in_progress": "in_progress", "completed": "done"}
@@ -5899,6 +5974,7 @@ class ClaudeSession(Session):
         self._idx = 0
         self._tools = {}  # tool_use id -> step idx
         self._lines = {}  # step idx -> byte offset of its line (images of a message are read from there)
+        self._media_indices = {}  # step idx -> image block indices within its JSONL line
         self._title = None
         self._sub_stamp = None  # subagent files as last read (see _subagents)
         self._agent_files_cache = None
@@ -5931,6 +6007,7 @@ class ClaudeSession(Session):
         self._offset = self._idx = 0
         self._tools.clear()
         self._lines.clear()
+        self._media_indices.clear()
         self._agents.clear()
         self._bg_tasks.clear()
         self._bg_changed = False
@@ -5986,7 +6063,9 @@ class ClaudeSession(Session):
         if not blocks:
             return
         steer = m.get("type") == "attachment"
-        texts, media = [], []
+        merged = bool(m.get("mergedSendUuids"))
+        texts, visible_blocks = [], []
+        img_idx = 0
         for b in blocks:
             if not isinstance(b, dict):
                 continue
@@ -6008,14 +6087,18 @@ class ClaudeSession(Session):
                 self._steps_ver += 1
                 changed.add(idx)
             elif b.get("type") == "text":
-                texts.append(b.get("text") or "")
+                t = b.get("text") or ""
+                texts.append(t)
+                if not CLAUDE_HIDDEN_USER.match(t):
+                    visible_blocks.append(("text", t))
             elif b.get("type") == "image":
                 src = b.get("source") or {}
                 try:
                     meta = image_meta(base64.b64decode(src.get("data") or ""))
                 except (binascii.Error, ValueError):
                     meta = {}
-                media.append((src.get("media_type") or "image/png", meta))
+                visible_blocks.append(("image", img_idx, src.get("media_type") or "image/png", meta))
+                img_idx += 1
         if m.get("isMeta") or m.get("isCompactSummary") or m.get("isVisibleInTranscriptOnly"):
             return
         reports = [t for t in texts if t.lstrip().startswith("<task-notification>")]
@@ -6027,31 +6110,35 @@ class ClaudeSession(Session):
             # A background command or monitor of its own reported while the agent was idle: that started this turn.
             self._close_tools()
             changed.add(self._step(14, 3, [{"id": "s%d" % (self._idx + 1), "kind": "wake", "text": "", "source": "task"}], ts, at))
-        raw_text = "\n".join(t for t in texts if not CLAUDE_HIDDEN_USER.match(t)).strip()
-        message_id = messaging.extract_sent_at_message_id(raw_text)
-        text = strip_hidden_blocks(raw_text)
-        if text.startswith("[Request interrupted by user"):
-            return
-        if not text and not media:
-            return
-        if not media and _is_compact_command(text):
-            return
-        idx = self._idx + 1
-        item = {"id": "s%d" % idx, "kind": "user", "text": text}
-        if message_id:
-            item["message_id"] = message_id
-        if steer:
-            # A steer can leave a running command in the background.
-            item["turn_start"] = False
-        else:
-            self._close_tools()
-        if media:
-            base = "/v1/sessions/%s/media/s%d" % (quote(self.id, safe=""), idx)
-            item["media"] = [{"id": "s%d-%d" % (idx, i), "name": "image-%d.%s" % (i + 1, mime_ext(mt)), "mime": mt,
-                              "url": "%s/%d" % (base, i), "thumbUrl": "%s/%d" % (base, i), **meta}
-                             for i, (mt, meta) in enumerate(media)]
-            item["attachments"] = [x["name"] for x in item["media"]]
-        changed.add(self._step(14, 3, board_input(item, self.id), ts, at))
+        emitted = 0
+        for g_texts, g_media in _split_claude_user_groups(visible_blocks, merged=merged):
+            raw_text = "\n".join(g_texts).strip()
+            message_id = messaging.extract_sent_at_message_id(raw_text)
+            text = strip_hidden_blocks(raw_text)
+            if text.startswith("[Request interrupted by user"):
+                continue
+            if not text and not g_media:
+                continue
+            if not g_media and _is_compact_command(text):
+                continue
+            if not steer and emitted == 0:
+                self._close_tools()
+            idx = self._idx + 1
+            item = {"id": "s%d" % idx, "kind": "user", "text": text}
+            if message_id:
+                item["message_id"] = message_id
+            if steer or emitted > 0:
+                # A steer (or additional send merged into the same turn) does not open a new turn.
+                item["turn_start"] = False
+            if g_media:
+                base = "/v1/sessions/%s/media/s%d" % (quote(self.id, safe=""), idx)
+                item["media"] = [{"id": "s%d-%d" % (idx, i), "name": "image-%d.%s" % (i + 1, mime_ext(mt)), "mime": mt,
+                                  "url": "%s/%d" % (base, i), "thumbUrl": "%s/%d" % (base, i), **meta}
+                                 for i, (_, mt, meta) in enumerate(g_media)]
+                item["attachments"] = [x["name"] for x in item["media"]]
+                self._media_indices[idx] = [img_i for img_i, _, _ in g_media]
+            changed.add(self._step(14, 3, board_input(item, self.id), ts, at))
+            emitted += 1
 
     def _assistant_line(self, m, ts, changed):
         msg = m.get("message") or {}
@@ -6552,9 +6639,16 @@ class ClaudeSession(Session):
             f.seek(at)
             m = json.loads(f.readline())
         images = [b for b in self._user_blocks(m) if isinstance(b, dict) and b.get("type") == "image"]
-        if media_idx < 0 or media_idx >= len(images):
+        indices = self._media_indices.get(step_idx)
+        if indices is not None:
+            if media_idx < 0 or media_idx >= len(indices):
+                raise KeyError("media")
+            actual = indices[media_idx]
+        else:
+            actual = media_idx
+        if actual < 0 or actual >= len(images):
             raise KeyError("media")
-        src = images[media_idx].get("source") or {}
+        src = images[actual].get("source") or {}
         data = base64.b64decode(src.get("data") or "")
         return data, src.get("media_type") or sniff_mime(data)
 
@@ -8460,7 +8554,7 @@ class Store:
                     continue
                 for d in items:
                     prompt = d.pop("_queue", None) if "_queue" in d else False
-                    if prompt is False and s.user_steps > d.get("base", -1):
+                    if prompt is False and s._pending_committed(d):
                         continue  # the file holds it now
                     if any(p.get("id") == d.get("id") for p in s.pending):
                         continue
@@ -10126,7 +10220,8 @@ class Store:
                 item["behind"] = True
                 item["turn_start"] = False
                 if s.source == "claude":
-                    # Each injected prompt gets its own transcript record. One
+                    # Each injected prompt becomes its own user step (either its own
+                    # record or split from a merged `mergedSendUuids` record). One
                     # arriving must not retire the next one's placeholder too.
                     for p in s.pending:
                         if p["kind"] == "user" and p not in s.queue:
