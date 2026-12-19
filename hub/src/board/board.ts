@@ -90,24 +90,15 @@ export class Board {
     const t = text.trim();
     return !t || t.startsWith("New posts for you") || t.startsWith("[agentix]") || t.startsWith("[System check]");
   }
-  machineMessagingVersion(machine: string): number {
+  /** A version number the machine's runner announced in its hello (`caps`), 0 when absent. */
+  private machineCap(machine: string, key: string): number {
     const raw = this.one("SELECT caps FROM machines WHERE name = ?", machine)?.caps;
     if (!raw) return 0;
-    try { return Number(JSON.parse(String(raw)).messaging) || 0; } catch { return 0; }
+    try { return Number(JSON.parse(String(raw))[key]) || 0; } catch { return 0; }
   }
-  private machineRecycleVersion(machine: string): number {
-    const raw = this.one("SELECT caps FROM machines WHERE name = ?", machine)?.caps;
-    if (!raw) return 0;
-    try { return Number(JSON.parse(String(raw)).recycle) || 0; } catch { return 0; }
-  }
-  machineSupportsRecycle(machine: string, minVersion = 1): boolean {
-    return this.machineRecycleVersion(machine) >= minVersion;
-  }
-  machineSupportsMessageId(machine: string): boolean {
-    const raw = this.one("SELECT caps FROM machines WHERE name = ?", machine)?.caps;
-    if (!raw) return false;
-    try { return Number(JSON.parse(String(raw)).message_id) >= 2; } catch { return false; }
-  }
+  machineMessagingVersion(machine: string): number { return this.machineCap(machine, "messaging"); }
+  machineSupportsRecycle(machine: string, minVersion = 1): boolean { return this.machineCap(machine, "recycle") >= minVersion; }
+  machineSupportsMessageId(machine: string): boolean { return this.machineCap(machine, "message_id") >= 2; }
   retireSession(session: string, machine: string, agent: string): void {
     this.sql.exec(
       "INSERT OR REPLACE INTO retired (session, machine, at, agent) VALUES (?, ?, ?, ?)",
