@@ -6600,7 +6600,7 @@
     return el.previousElementSibling && el.parentNode ? parseFloat(getComputedStyle(el.parentNode).rowGap) || 0 : 0;
   }
   function growHeight(el, from, inGap, delayMs = 0) {
-    if (reduceMotion.matches || !el.isConnected) return;
+    if (reduceMotion.matches || document.hidden || !el.isConnected) return;
     const to = el.offsetHeight;
     if (Math.abs(to - from) < 2) return;
     let frames = [{ height: `${from}px` }, { height: `${to}px` }];

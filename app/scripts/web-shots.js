@@ -7817,10 +7817,17 @@ async function runTurnGapTest(browser, baseUrl) {
   // separation) plus the 7 px the last bubble's tail takes under it, the paragraph gap below it.
   assert(gaps.within.every((g) => g === gaps.within[0]) && gaps.around[0] === 26 + 7 && gaps.around[1] === gaps.within[0],
     `paragraph gaps within turns and around the source line: ${JSON.stringify(gaps)}`);
+  const waitSettled = () => page.evaluate(async () => {
+    const slot = document.querySelector("[data-slot='blocks']");
+    if (slot) {
+      await Promise.allSettled(slot.getAnimations({ subtree: true }).map((a) => a.finished));
+    }
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
   // Two of the user's messages in a row cluster 4 px apart, like Messages.
   items.push({ id: "u8", ord: 8, kind: "user", ts: T + 8, text: "one" }, { id: "u9", ord: 9, kind: "user", ts: T + 9, text: "two" });
   await page.evaluate((m) => window.SwarmChat.receive(m), { type: "setSession", sessionId: "gap", title: "T", state: "idle", items });
-  await page.waitForTimeout(300);
+  await waitSettled();
   const pair = await page.evaluate(() => {
     const b = [...document.querySelectorAll(".block-user")].slice(-2).map((e) => e.getBoundingClientRect());
     return Math.round(b[1].top - b[0].bottom);
@@ -7831,7 +7838,7 @@ async function runTurnGapTest(browser, baseUrl) {
   assert(await page.locator(".turn-source.turn-time").count() === 0, "no bare time arc between messages a second apart");
   items.push(agent("a10", 900 + 9, "Fifteen minutes later."), agent("a11", 900 + 10, "Right after."));
   await page.evaluate((m) => window.SwarmChat.receive(m), { type: "setSession", sessionId: "gap", title: "T", state: "idle", items });
-  await page.waitForTimeout(300);
+  await waitSettled();
   assert(await page.locator(".turn-source.turn-time").count() === 0, "no bare left-aligned .turn-source.turn-time arc");
   const daySeps = await page.evaluate(() => [...document.querySelectorAll(".time-sep")].map((e) => e.textContent));
   assert(daySeps.length === 2 && /\d\d:\d\d$/.test(daySeps[0]) && /^\d\d:\d\d$/.test(daySeps[1]),
