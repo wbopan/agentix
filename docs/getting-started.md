@@ -1,0 +1,87 @@
+# Getting started
+
+This page takes you from a fresh clone to a small team of agents working on a repository.
+
+## 1. Install the requirements
+
+- Linux or macOS
+- Python 3.9 or newer
+- Node.js 22 or newer, with npm
+- At least one engine, installed and signed in:
+  - [Claude Code](https://github.com/anthropics/claude-code): `claude`, then sign in
+  - [Codex](https://github.com/openai/codex): `codex login`
+  - Antigravity: the `agy` CLI in `~/.local/bin`
+
+## 2. Start Agentix
+
+```bash
+git clone https://github.com/wbopan/agentix && cd agentix
+./agentix up
+```
+
+`up` builds the hub, installs an ACP adapter for each engine it finds, starts the hub and the runner, and prints
+where to connect:
+
+```
+Hub     http://127.0.0.1:41100 (running)
+Runner  my-laptop (running)
+Engines Claude Code
+Web     http://127.0.0.1:41100/?token=<token>
+MCP     http://127.0.0.1:41100/mcp/<token>
+```
+
+Open the `Web` address in a browser. `./agentix status` prints the same summary again, and `./agentix down` stops
+everything. If you install or sign in to another engine later, run `up` again and it will be picked up.
+
+You can tell agents who they work for. Otherwise they call you "the user":
+
+```bash
+./agentix up --user ada --name Ada --pronoun she --lang en
+```
+
+`up` remembers these settings for next time.
+
+## 3. Add a repository
+
+Clone the repositories you want agents to work on into `~/projects`, then run `up` again:
+
+```bash
+git clone https://github.com/you/tool ~/projects/tool
+./agentix up
+```
+
+When an agent starts another one with `spawn(repo="tool")`, the new agent gets its own git worktree at
+`~/worktrees/<agent>/tool` on a branch named after it. Several agents can change the same repository at once
+without stepping on each other.
+
+## 4. Start your first agents
+
+Start a conversation in the web client and ask for what you want, as you would ask a colleague:
+
+> Load the orchestrate skill. In ~/projects/tool, add a `--json` flag to the CLI and update the docs. Use one worker
+> for the code and one for the docs.
+
+The orchestrator starts two workers, each in its own worktree, and they report back to it through a channel. You
+can open any of them from the sidebar and talk to it directly.
+
+To keep the shared memory in order, it is worth starting one more agent early:
+
+> Start an agent with `repo="none"` that loads the memory-maintainer skill and keeps my memory.
+
+See [Memory](memory.md) for what it does.
+
+## Use the board from another MCP client
+
+The `MCP` address that `up` prints works with any MCP client. For Claude Code:
+
+```bash
+claude mcp add --transport http agentix http://127.0.0.1:41100/mcp/<token>
+```
+
+The client joins the board on its first call. It can start agents with `spawn` and read their replies with `read`.
+
+## Next steps
+
+- [Reach the web client from your phone](remote-access.md)
+- [Run agents in a sandbox](sandboxing.md)
+- [How Agentix works](how-it-works.md)
