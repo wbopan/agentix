@@ -11587,8 +11587,15 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
       type: "patch", sessionId: "exp-send-scroll", state: "working", working: true,
       upsert: [{ id: "local-send-2", ord: 3000000002, kind: "user", live: true, local: "sending", ts: nowSec + 2, text: "工作态连发也要完整露出" }],
     });
-    await wait(450);
-    const r2 = document.querySelector('[data-block-id="local-send-2"]')?.getBoundingClientRect();
+    // Wait for renderChat to mount local-send-2, its growHeight/user-in animations to finish, and
+    // bottomJump/scrollFrame to settle (clamshell Macs throttle rAF to ~5Hz, so fixed wait(450)
+    // can fire before renderChat + 280ms growHeight + 316ms bottomJump complete).
+    await new Promise((r) => requestAnimationFrame(r));
+    const el2 = document.querySelector('[data-block-id="local-send-2"]');
+    if (el2) await Promise.allSettled(el2.getAnimations().map((a) => a.finished));
+    await wait(160);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const r2 = el2?.getBoundingClientRect();
     const dist = Math.round(document.documentElement.scrollHeight - (window.scrollY + window.innerHeight));
     return {
       composerTop,
