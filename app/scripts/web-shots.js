@@ -12369,8 +12369,9 @@ async function runUnifiedMotionTest(browser, baseUrl) {
     const maskSize = csCap ? (csCap.maskSize || csCap.webkitMaskSize || "") : "";
     const maskRepeat = csCap ? (csCap.maskRepeat || csCap.webkitMaskRepeat || "") : "";
     const kf = shimmerBefore && shimmerBefore.effect ? shimmerBefore.effect.getKeyframes() : [];
-    const kfStart = kf[0] ? (kf[0].maskPosition || kf[0].webkitMaskPosition || "") : "";
-    const kfEnd = kf.length > 1 ? (kf[kf.length - 1].maskPosition || kf[kf.length - 1].webkitMaskPosition || "") : "";
+    const pickPos = (frame) => frame ? (frame.maskPositionX || frame.webkitMaskPositionX || frame.maskPosition || frame.webkitMaskPosition || "") : "";
+    const kfStart = pickPos(kf[0]);
+    const kfEnd = kf.length > 1 ? pickPos(kf[kf.length - 1]) : "";
     const openAnims = shell ? shell.getAnimations().length : 0;
     const capWidth = shell ? shell.getBoundingClientRect().width : 0;
 
