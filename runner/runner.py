@@ -1408,16 +1408,26 @@ class Acp:
             if self.handing_off():
                 raise AcpDetached("%s handed to the next runner" % method)
             raise AcpError("agy is not ready")
+        new_wiki_files = None
         if method in ("session/new", "session/load", "session/resume") and self.kind in ("agy", "claude"):
             # Gateway hosts already load their own unfiltered Wiki via gateway_home.
             gateway = self.kind == "claude" and claude_gateway(claude_account_find(self.account))
-            context = {} if gateway else wiki.session_context(Path(HOME), self.kind)
+            if gateway:
+                context = {}
+            elif method == "session/new":
+                home_path = Path(HOME)
+                if (home_path / "personal-wiki/.git").is_dir():
+                    new_wiki_files = wiki.resident_files(home_path, self.kind)
+                    context = wiki.format_session_context(self.kind, new_wiki_files)
+                else:
+                    context = {}
+            else:
+                # Freeze resident Wiki across session/load and session/resume so mid-session Wiki
+                # updates do not mutate systemPrompt and invalidate the prompt cache prefix.
+                # New sessions (including Recycles) pick up the latest Wiki via session/new.
+                context = wiki.session_context(Path(HOME), self.kind, session_id=params.get("sessionId"), state_dir=STATE)
             if context and self.kind == "agy" and not self.agy_append:
                 raise ValueError("Antigravity ACP does not support appending Wiki context")
-            if context and self.kind == "claude" and method == "session/resume":
-                # Claude Code otherwise reuses the first system prompt until compaction,
-                # ignoring even a changed ACP append. Keep new sessions on native defaults.
-                params["_meta"]["claudeCode"]["options"]["extraArgs"]["system-prompt-snapshot"] = "off"
             params = {**params, **context}
         slot = [threading.Event(), None]
         with self.lock:
@@ -1461,7 +1471,15 @@ class Acp:
             raise AcpError(error)
         if ms > 3000 and method != "session/prompt":  # a prompt's time is in the prompt event
             TELEMETRY.record("acp_slow", session=sid, ms=ms, method=method)
-        return msg.get("result")
+        result = msg.get("result")
+        if method == "session/new" and new_wiki_files is not None:
+            new_sid = (result or {}).get("sessionId") if isinstance(result, dict) else None
+            if new_sid:
+                try:
+                    wiki.pin_session_resident(STATE, new_sid, self.kind, new_wiki_files)
+                except OSError as e:
+                    log("wiki snapshot pin failed", new_sid, e)
+        return result
 
 
 # The sandbox engine processes run in (runner/sandbox.py), chosen with `agentix up --sandbox`; set in main().
@@ -9461,7 +9479,8 @@ class Store:
                         params["_meta"] = claude_session_meta(compact_val, model=want or s.effective_model)
                     elif s.source == "codex":
                         params["configOptions"] = codex_engine.codex_config_options(want)
-                        sp = codex_engine.codex_system_prompt()
+                        codex_wiki = wiki.load_session_resident(Path(codex_engine.HOME), "codex", s.id, state_dir=STATE)
+                        sp = codex_engine.codex_system_prompt(resident=codex_wiki)
                         if sp:
                             params["systemPrompt"] = sp
                     else:
@@ -9902,13 +9921,20 @@ class Store:
             "mcpServers": codex_engine.codex_mcp_servers(nonce=nonce),
             "configOptions": codex_engine.codex_config_options(want),
         }
-        sp = codex_engine.codex_system_prompt()
+        codex_home = Path(codex_engine.HOME)
+        codex_wiki = wiki.resident_files(codex_home, "codex") if (codex_home / "personal-wiki/.git").is_dir() else None
+        sp = codex_engine.codex_system_prompt(resident=codex_wiki if codex_wiki is not None else {})
         if sp:
             params["systemPrompt"] = sp
         result = acp.call("session/new", params, timeout=120) or {}
         if result.get("skippedMcpServers"):
             log("codex session/new skippedMcpServers", result.get("sessionId"), result.get("skippedMcpServers"))
         sid = result["sessionId"]
+        if codex_wiki is not None:
+            try:
+                wiki.pin_session_resident(STATE, sid, "codex", codex_wiki)
+            except OSError as e:
+                log("wiki snapshot pin failed", sid, e)
         with self.lock:
             self.codex_nonces[nonce] = sid
         self.mark_board(sid, agent)

@@ -1364,7 +1364,7 @@ export class Board {
       const msgIds = direct.map((d) => String(d.message_id || "").trim()).filter(Boolean);
       directMessageId = msgIds.length ? msgIds[msgIds.length - 1] : "";
       turnSource = directIsSystem ? "self" : "person";
-      const idleMs = Number(a.last_idle_at) > 0 ? this.now() - Number(a.last_idle_at) : 0;
+      const idleMs = this.idleDurationMs(a, this.now());
       if (
         !directIsSystem
         && !text.trimStart().startsWith("/")
@@ -1472,7 +1472,7 @@ export class Board {
           ? RECYCLE_IDLE_CLAUDE_MS
           : RECYCLE_IDLE_DEFAULT_MS);
       const ctxMin = isUserWake ? RECYCLE_USER_CTX_MIN : RECYCLE_CTX_MIN;
-      const idleMs = Number(a.last_idle_at) > 0 ? now - Number(a.last_idle_at) : 0;
+      const idleMs = this.idleDurationMs(a, now);
       if (
         !ablation.has("fresh")
         && a.session_id
@@ -1694,6 +1694,19 @@ export class Board {
     return { agent: String(a.name), sessionId: String(a.session_id) };
   }
 
+  /** Idle duration in ms for cold-session recycle eligibility. Uses `last_idle_at` when set,
+   *  falling back to `stopped_at` or the latest recorded step timestamp so dormant/migrated
+   *  agents with `last_idle_at = 0` do not miss recycling on their first wake. */
+  private idleDurationMs(a: Row, now: number): number {
+    let idleAt = Number(a.last_idle_at) || 0;
+    if (idleAt <= 0) idleAt = Number(a.stopped_at) || 0;
+    if (idleAt <= 0 && a.name) {
+      const lastStep = this.one("SELECT ts FROM steps WHERE agent = ? ORDER BY step DESC LIMIT 1", a.name);
+      idleAt = Number(lastStep?.ts) || 0;
+    }
+    return idleAt > 0 && now > idleAt ? now - idleAt : 0;
+  }
+
   /** Evaluates whether a direct App/Web message to `sessionId` should auto-recycle after a long cold gap. */
   planUserRecycle(sessionId: string, text: string, hasAttachments = false): UserRecyclePlan | null {
     if (ablation.has("fresh")) return null;
@@ -1706,7 +1719,7 @@ export class Board {
     if (a.working || this.userRecycling.has(name)) return null;
     if (Number(a.local_busy) || String(a.turn_outcome || "") === "held") return null;
     if (!this.machineSupportsRecycle(String(a.machine), 2)) return null;
-    const idleMs = Number(a.last_idle_at) > 0 ? this.now() - Number(a.last_idle_at) : 0;
+    const idleMs = this.idleDurationMs(a, this.now());
     if (idleMs < RECYCLE_USER_IDLE_MS || Number(a.context_used) < RECYCLE_USER_CTX_MIN) return null;
     const nextExplicit = this.explicitMessagingEnabled() && this.machineMessagingVersion(String(a.machine)) >= 2
       ? true
