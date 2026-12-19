@@ -675,7 +675,7 @@ describe("idle cold-session recycle", () => {
     // Inject a role skill so manual recycle preserves Role requirement.
     t.board.step("ops", "tool", "Skill", "agentix:worker", "sk-1");
 
-    // 0 idle time and 12k tokens (far below 150k/2h auto threshold): manual recycle still succeeds!
+    // 0 idle time and 12k tokens (far below 180k/45m auto threshold): manual recycle still succeeds!
     const barePlan = t.board.planManualRecycle("s-ops-1", { initiator: "user" });
     expect(barePlan.agent).toBe("ops");
     expect(barePlan.oldSid).toBe("s-ops-1");

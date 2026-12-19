@@ -70,7 +70,7 @@ fresh session).
   original. Otherwise close the turn with `no_reply_needed`.
 - Before nudging a quiet peer, check `agents` and `read_conversation`. If a peer's turn failed or its machine stopped,
   send it one post asking it to pick the work back up. To give an idle peer more work, `post` to it rather than
-  spawning a duplicate; it keeps its history and workspace (a peer wake after ~1h idle on a large session automatically
+  spawning a duplicate; it keeps its history and workspace (a peer wake after 45m idle on a large session (>=180k tokens) automatically
   recycles into a fresh session with recent dialogue and board state, so include key refs or paths in your post).
 - For long multi-track work, start one peer with "Load the monitor skill ({{prefix}}monitor) before anything else."
   to keep tracks moving, and `update(agent, kill=true)` it when the work is done. Unpin finished peers with

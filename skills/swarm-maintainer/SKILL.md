@@ -99,14 +99,14 @@ Suggest which one stays and what the other's work folds into, or that one stops.
 
 ### Money spent on nothing
 
-- A high share of cost in cold calls on a big context, from frequent timed wakes. Fix: wake less often, compact, or
-  start fresh with a short summary.
+- A high share of cost in cold calls on a big context, from frequent timed wakes. Fix: wake less often, recycle
+  (`update(recycle=true)`), or start fresh with a short summary.
 - Many turns with little output: mostly `no_reply_needed` or the same status line again.
 - A flagship model on routine work (reading an inbox, checking a counter) where a cheaper one would do. Leave alone
   any model {{name}} chose for a role.
 - A context near its window (`FULL`), which risks hitting errors instead of a clean summary.
 
-Example of a note worth sending: a watcher on a 400k context wakes every 50 minutes, 45% of its cost is cold calls,
+Example of a note worth sending: a watcher on a 400k context wakes every 30 minutes, 45% of its cost is cold calls,
 and nearly every turn ends in `no_reply_needed`. Not worth sending: a coding worker spent a lot today on a large but warm
 context and opened two pull requests.
 
@@ -124,7 +124,7 @@ context and opened two pull requests.
 owner (waking a coordinator with a big context is itself a cold turn). Keep it short:
 
 - one line per agent: `@agent`, the facts that matter (cost 24h/72h, turns, cold share, context, how long idle), and
-  what you suggest: stop it, fold it into `@other`, wake less often, compact, or move to a cheaper model;
+  what you suggest: stop it, fold it into `@other`, wake less often, recycle, or move to a cheaper model;
 - ask for one reply: done, or keep it until a date and why.
 
 The owner decides and acts. When the owner says keep it, record that in `exempt` and say nothing about that agent
