@@ -1,7 +1,7 @@
 // Agent Detail (the Unified Trace Studio on a wide window, Status and Steps tabs on a narrow one):
 // what it shows, and what it reads from the hub. Drawn by AgentDetail.tsx.
 import { apiCamel } from "./hub";
-import { changed, S, type DetailState } from "./store";
+import { changed, S, type DetailState, type ShellItem, type ShellSessionInfo } from "./store";
 
 const fresh = (): DetailState => ({
   open: false, sessionId: "", tab: "status", info: null, expandedId: "", showAllSubs: false,
@@ -18,7 +18,7 @@ export async function openAgentDetail(sid: string | null | undefined, tab: "stat
   Object.assign(d, { open: true, sessionId: sid, tab, expandedId: "", showAllSubs: false, showTriggers: false });
   changed();
   try {
-    const info = await apiCamel("GET", `/v1/sessions/${encodeURIComponent(sid)}/info`);
+    const info = await apiCamel<ShellSessionInfo>("GET", `/v1/sessions/${encodeURIComponent(sid)}/info`);
     if (d.open && d.sessionId === sid) { d.info = info; changed(); }
   } catch (_) { /* the detail shows what the chat has */ }
 }
@@ -41,7 +41,7 @@ export async function expandStep(itemId: string, wide: boolean) {
   changed();
   if (d.expandedId && !d.fullItems.has(itemId) && d.sessionId) {
     try {
-      const r = await apiCamel("GET", `/v1/sessions/${encodeURIComponent(d.sessionId)}/items/${encodeURIComponent(itemId)}`);
+      const r = await apiCamel<{ item?: ShellItem }>("GET", `/v1/sessions/${encodeURIComponent(d.sessionId)}/items/${encodeURIComponent(itemId)}`);
       if (r && r.item) { d.fullItems.set(itemId, r.item); changed(); }
     } catch (_) { /* the short form stays */ }
   }
@@ -60,7 +60,7 @@ export const CATS: [string, string, string][] = [
 ];
 export const CAT_COLOR: Record<string, string> = Object.fromEntries([...CATS.map(([k, , c]) => [k, c]), ["wake", "#6E6E73"]]);
 
-export function classify(it: any): string {
+export function classify(it: ShellItem | null | undefined): string {
   if (!it) return "file";
   const k = it.kind;
   if (k === "user") return "user";
@@ -81,7 +81,7 @@ export function classify(it: any): string {
   return "wake";
 }
 
-export function bodyText(it: any): string {
+export function bodyText(it: ShellItem | null | undefined): string {
   if (!it) return "";
   if (it.kind === "user") return it.text || "";
   if (it.kind === "inbox" || it.kind === "wake") {

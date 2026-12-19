@@ -1,19 +1,20 @@
 // Mermaid diagrams, drawn once the page shows them: the bundled vendor/mermaid.min.js loads on first
 // use (offline), themed to match the page, one render at a time.
+import type { MermaidGlobal } from "../chat/globals";
+
 const MERMAID_SUPPORTED = /^(?:flowchart|graph|sequenceDiagram|stateDiagram(?:-v2)?|classDiagram|erDiagram|xychart-beta)\b/i;
-let mermaidLoadPromise: Promise<any> | null = null;
+let mermaidLoadPromise: Promise<MermaidGlobal> | null = null;
 let mermaidInitializedTheme: string | null = null;
 let mermaidSeq = 0;
 
-function loadMermaid(): Promise<any> {
-  const w = window as any;
-  if (w.mermaid && typeof w.mermaid.render === "function") return Promise.resolve(w.mermaid);
+function loadMermaid(): Promise<MermaidGlobal> {
+  if (window.mermaid && typeof window.mermaid.render === "function") return Promise.resolve(window.mermaid);
   if (mermaidLoadPromise) return mermaidLoadPromise;
   mermaidLoadPromise = new Promise((resolve, reject) => {
     const s = document.createElement("script");
     s.src = "vendor/mermaid.min.js";
     s.async = true;
-    s.onload = () => (w.mermaid ? resolve(w.mermaid) : reject(new Error("mermaid global missing")));
+    s.onload = () => (window.mermaid ? resolve(window.mermaid) : reject(new Error("mermaid global missing")));
     s.onerror = () => {
       mermaidLoadPromise = null;
       reject(new Error("failed to load vendor/mermaid.min.js"));
@@ -144,7 +145,7 @@ export function renderMermaid(container: Element | null, theme: string, onRender
   for (const el of targets) el.dataset.mermaidBusy = theme;
 
   mermaidQueue = mermaidQueue.then(async () => {
-    let mermaid: any;
+    let mermaid: MermaidGlobal;
     try {
       mermaid = await loadMermaid();
     } catch (_) {

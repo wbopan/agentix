@@ -6,7 +6,26 @@ import { camel } from "../shared/hub-data";
 import { openChat, sessionMeta, serializeItem, toChat } from "./chat";
 import { loadList, refreshList } from "./data";
 import { renderDetailIfOpen } from "./detail";
-import { changed, S } from "./store";
+import { changed, S, type ShellItem, type ShellSession } from "./store";
+
+interface FeedFrame {
+  h?: number;
+  e?: string;
+}
+
+interface StreamEvent {
+  type?: string;
+  seq?: number;
+  boot?: string;
+  session?: string;
+  id?: string;
+  remove?: string[];
+  upsert?: ShellItem[];
+  state?: ShellSession;
+  progress?: Record<string, unknown> | null;
+  liveSummary?: Record<string, unknown> | null;
+  artifacts?: Record<string, unknown>[];
+}
 
 let stream: WebSocket | null = null;
 let pinger = 0;
@@ -40,8 +59,8 @@ export function connect() {
   let pending = "";
   ws.onmessage = (m) => {
     if (typeof m.data !== "string" || m.data === "pong") return;
-    let frame: any;
-    try { frame = JSON.parse(m.data); } catch (_) { return; }
+    let frame: FeedFrame;
+    try { frame = JSON.parse(m.data) as FeedFrame; } catch (_) { return; }
     if (frame.h !== undefined) {
       if (frame.h === 200) reconnectDelay = 1000;
       return void setConnection(frame.h === 200 ? "" : "Reconnecting");
@@ -52,9 +71,9 @@ export function connect() {
     for (const block of blocks) {
       const data = block.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).replace(/^ /, "")).join("\n");
       if (!data) continue;
-      let ev: any;
+      let ev: unknown;
       try { ev = JSON.parse(data); } catch (_) { continue; }
-      event(camel(ev));
+      event(camel<StreamEvent>(ev));
     }
   };
   ws.onopen = () => {
@@ -72,8 +91,8 @@ export function connect() {
 
 function setConnection(text: string) { if (S.chat) toChat({ type: "patch", sessionId: S.chat.id, connection: text }); }
 
-function event(e: any) {
-  if (e.type !== "reset" && e.seq > S.seq) S.seq = e.seq;
+function event(e: StreamEvent) {
+  if (e.type !== "reset" && typeof e.seq === "number" && e.seq > S.seq) S.seq = e.seq;
   const chat = S.chat;
   const here = chat && (e.session || e.id) === chat.id;
   switch (e.type) {

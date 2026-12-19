@@ -28,7 +28,11 @@ interface BadgeData {
   groups: Record<string, string[]>;
 }
 
-const data: BadgeData = (window as any).BADGE_DATA || { palette: [], glyphs: {}, groups: {} };
+const data: BadgeData = {
+  palette: window.BADGE_DATA?.palette || [],
+  glyphs: window.BADGE_DATA?.glyphs || {},
+  groups: window.BADGE_DATA?.groups || {},
+};
 const PAL = data.palette;
 const FALLBACK = "asterisk";
 const r2 = (v: number) => Math.round(v * 100) / 100;

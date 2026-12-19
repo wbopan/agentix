@@ -128,7 +128,7 @@ function CodeView({ text, lang, msg, s, actions }: { text: string; lang: string;
   const lines = useMemo(() => {
     const cleanText = lang === "log" ? stripAnsi(text) : String(text || "");
     const normalized = cleanText.replace(/\r\n?/g, "\n");
-    const out: string[] = (window as any).SwarmMarkdown.highlightLines(normalized, lang);
+    const out: string[] = window.SwarmMarkdown.highlightLines(normalized, lang);
     if (out.length > 1 && out[out.length - 1] === "") out.pop();
     return out;
   }, [text, lang]);
@@ -167,7 +167,7 @@ function CodeView({ text, lang, msg, s, actions }: { text: string; lang: string;
 
 function MarkdownView({ msg }: { msg: FileMessage }) {
   const html = useMemo(() => {
-    const md = (window as any).SwarmMarkdown;
+    const md = window.SwarmMarkdown;
     const prevBase = md.fileBaseDir;
     const prevMachine = md.fileMachine;
     md.fileBaseDir = msg.path ? dirOf(msg.path) : "";

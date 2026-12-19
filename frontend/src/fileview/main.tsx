@@ -12,12 +12,12 @@ if (rootEl) {
   let scrollMarkedOnPaint = false;
 
   const postToSwift = (msg: Record<string, unknown>) => {
-    const kit = (window as any).SwarmChat?.kit;
+    const kit = window.SwarmChat?.kit;
     if (kit?.postToSwift) kit.postToSwift(msg);
-    else (window as any).webkit?.messageHandlers?.swarm?.postMessage(msg);
+    else window.webkit?.messageHandlers?.swarm?.postMessage(msg);
   };
   const hydrateRich = (el: HTMLElement) => {
-    const kit = (window as any).SwarmChat?.kit;
+    const kit = window.SwarmChat?.kit;
     if (kit?.hydrateRichContent) kit.hydrateRichContent(el);
   };
 
@@ -292,8 +292,8 @@ if (rootEl) {
         const ext = extOf(msg.name || msg.path);
         const raw = ext === "jsonc" ? stripJsonc(msg.text || "") : (msg.text || "");
         state.jsonData = JSON.parse(raw);
-      } catch (e: any) {
-        state.jsonError = e?.message || "Parse error";
+      } catch (e: unknown) {
+        state.jsonError = (e instanceof Error ? e.message : String(e)) || "Parse error";
         state.mode = "source";
       }
     } else if (state.viewKind === "jsonl") {
@@ -374,7 +374,7 @@ if (rootEl) {
     }
   });
 
-  (window as any).SwarmFileView = {
+  window.SwarmFileView = {
     set,
     command,
     clear,

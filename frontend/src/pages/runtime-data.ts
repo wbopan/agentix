@@ -11,7 +11,7 @@ export const pluginPath = (name: string) => "/v1/plugins/" + encodeURIComponent(
 export const pluginOf = (name: string | null) => (S.plugins || []).find((x) => x.name === name);
 export async function loadPlugins() {
   try {
-    S.plugins = (await get("/v1/plugins/overview")).plugins || [];
+    S.plugins = (await get<{ plugins?: Any[] }>("/v1/plugins/overview")).plugins || [];
     S.plugError = null;
     applyEnvPlugins();
   } catch (e) { S.plugError = (e as Error).message; }
@@ -28,7 +28,7 @@ export async function runCheck(name: string) {
   S.checking.add(name);
   render();
   try {
-    const r = await api("POST", `${pluginPath(name)}/check`, {});
+    const r = await api<{ check?: Any }>("POST", `${pluginPath(name)}/check`, {});
     const p = pluginOf(name);
     if (p && r && r.check) { p.check = r.check; p.recent = [...(p.recent || []), r.check.ok]; }
     const d = S.details[name];
@@ -55,7 +55,7 @@ export async function setEnabled(name: string, on: boolean) {
     return;
   }
   try {
-    const r = await api("POST", pluginPath(name), { enabled: on });
+    const r = await api<{ plugin?: Any }>("POST", pluginPath(name), { enabled: on });
     if (r && r.plugin) Object.assign(p, r.plugin);
   } catch (e) {
     p.enabled = !on;
@@ -106,7 +106,7 @@ export async function loadEnv() {
   }
   // `/status` is each machine's last report: the one named in the file, else the newest.
   try {
-    const all = (await get(`${ENV}/status`)) || {};
+    const all = (await get<Record<string, Any>>(`${ENV}/status`)) || {};
     const named = envBody().machine;
     const key = all[named] ? named : Object.keys(all).sort((a, b) => (all[b].reported_at || 0) - (all[a].reported_at || 0))[0];
     S.envStatus = key ? Object.assign({ machine: key }, all[key]) : null;
@@ -124,7 +124,7 @@ export async function saveEnv(change: (body: Any) => void, quiet?: boolean) {
   S.env = Object.assign({}, before, { body });
   if (!quiet) render();
   try {
-    const r = await api("PUT", ENV, { body, version: before.version });
+    const r = await api<{ version?: number; body?: Any }>("PUT", ENV, { body, version: before.version });
     if (r && r.version != null) S.env = r;
   } catch (e) {
     S.env = before;

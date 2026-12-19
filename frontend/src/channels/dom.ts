@@ -31,6 +31,4 @@ export function bump(...parts: Part[]) {
   flush(() => { for (const fn of listeners) fn(); });
 }
 
-export const motion = () => (window as any).SwarmMotion as
-  | { present(el: Element, open: boolean, variant?: string): void; reveal(el: Element, delay?: number, opts?: object): void; swap(el: Element): void }
-  | undefined;
+export const motion = () => window.SwarmMotion;

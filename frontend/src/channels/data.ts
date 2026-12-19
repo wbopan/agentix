@@ -1,7 +1,8 @@
 // What the Channels page shows: the channels over the days in view, their posts, the agents' pin
 // groups and looks, and the graph settings the user keeps (localStorage "channels.graph").
+import type { ChannelsView } from "@agentix/protocol";
 import type { Badge as BadgeApi } from "../shared/badge";
-const Badge: typeof BadgeApi = (window as any).Badge;
+const Badge: typeof BadgeApi = window.Badge;
 import { esc, pad } from "../shared/html";
 import { call, get, post } from "../shared/page-bridge";
 
@@ -135,7 +136,7 @@ const bySize = (list: Channel[] | undefined) => (list || []).filter((c) => c.nam
 export async function loadChannels(): Promise<boolean> {
   const hours = C.hours;
   const person = C.person;
-  const d = await get(`/api/channels?hours=${hours}${person ? "&person=1" : ""}`);
+  const d = await get<ChannelsView>(`/api/channels?hours=${hours}${person ? "&person=1" : ""}`);
   if (hours !== C.hours || person !== C.person) return false;
   S.now = Number(d.now) || 0;
   S.since = S.now > 0 ? S.now - hours * 3600000 : 0;

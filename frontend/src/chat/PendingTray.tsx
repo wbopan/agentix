@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { pendingContentKey, pendingKind, splitLeadingQuote } from "./format";
+import type { ChatItem, MediaAttachment } from "./types";
 
 export interface PendingTrayHelpers {
   sym: (name: string, size?: number) => string;
@@ -12,7 +13,7 @@ export interface PendingTrayHelpers {
 
 interface PendingCardEntry {
   key: string;
-  item: any;
+  item: ChatItem;
   animateIn: boolean;
 }
 
@@ -29,17 +30,17 @@ function PendingCard({ entry, helpers }: { entry: PendingCardEntry; helpers: Pen
     return () => window.clearTimeout(t);
   }, [animateIn]);
 
-  const media: any[] = Array.isArray(item.media) ? item.media : [];
+  const media: MediaAttachment[] = Array.isArray(item.media) ? item.media : [];
   const images = media.filter((m) => (m.mime || "").toLowerCase().startsWith("image/") || m.isImage);
   const nonImgMedia = media.filter((m) => !images.includes(m));
   const mediaNames = new Set(media.map((m) => m.name));
   const extraFiles: string[] = (Array.isArray(item.attachments) ? item.attachments : []).filter((n: string) => !mediaNames.has(n));
-  const fileChips = [...nonImgMedia.map((m) => m.name), ...extraFiles];
+  const fileChips = [...nonImgMedia.map((m) => m.name || ""), ...extraFiles].filter(Boolean);
   const parsed = item.text ? splitLeadingQuote(item.text) : { quote: "", body: "" };
 
   const shown = images.slice(0, 4);
   const extra = images.length - shown.length;
-  const fullUrls = images.map((m) => helpers.resolveMediaUrl(m.url || m.thumbUrl));
+  const fullUrls = images.map((m) => helpers.resolveMediaUrl(m.url || m.thumbUrl || ""));
 
   return (
     <div ref={ref} className={`pending-card glass is-${kind}`} data-pending-id={item.id} data-pending-state={kind}>
@@ -57,7 +58,7 @@ function PendingCard({ entry, helpers }: { entry: PendingCardEntry; helpers: Pen
             {images.length > 0 ? (
               <div className="pending-media" data-media-urls={JSON.stringify(fullUrls)}>
                 {shown.map((m, idx) => {
-                  const thumb = helpers.resolveMediaUrl(m.thumbUrl || m.url);
+                  const thumb = helpers.resolveMediaUrl(m.thumbUrl || m.url || "");
                   return (
                     <button key={idx} className="pending-media-tile" type="button" data-media-idx={idx} aria-label={m.name || "Image"}>
                       <img src={thumb} alt={m.name || "Image"} loading="lazy" />
@@ -158,7 +159,7 @@ export class PendingTrayController {
     return true;
   }
 
-  render(items: any[], animate: boolean, helpers: PendingTrayHelpers, reduceMotion: boolean): boolean {
+  render(items: ChatItem[], animate: boolean, helpers: PendingTrayHelpers, reduceMotion: boolean): boolean {
     if (!this.trayEl) return false;
     if (!items.length) return this.clear();
 

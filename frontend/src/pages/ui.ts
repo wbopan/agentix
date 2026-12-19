@@ -46,7 +46,7 @@ interface Motion {
   swap(el: Element): void;
   reveal(el: Element, delay: number, opts?: { duration?: number }): void;
 }
-export const motion = (): Motion | undefined => (window as any).SwarmMotion;
+export const motion = (): Motion | undefined => window.SwarmMotion;
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 export function toast(text: string) {

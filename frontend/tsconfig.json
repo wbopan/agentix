@@ -10,7 +10,12 @@
     "isolatedModules": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
-    "types": []
+    "types": [],
+    "baseUrl": ".",
+    "paths": {
+      "@agentix/protocol": ["../protocol/src/index.ts"],
+      "@agentix/protocol/*": ["../protocol/src/*"]
+    }
   },
   "include": ["src"]
 }

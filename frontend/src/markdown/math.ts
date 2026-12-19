@@ -11,7 +11,8 @@ export function renderMath(tex: string, display: boolean): string {
   let html = cache.get(key);
   if (html === undefined) {
     try {
-      html = (globalThis as any).katex.renderToString(tex, { displayMode: display, throwOnError: false, strict: "ignore", maxExpand: 500 }) as string;
+      const katexApi = (globalThis as { katex?: { renderToString(s: string, o?: Record<string, unknown>): string } }).katex;
+      html = katexApi!.renderToString(tex, { displayMode: display, throwOnError: false, strict: "ignore", maxExpand: 500 });
     } catch (_) {
       html = `<code>${escapeHtml(tex)}</code>`;
     }

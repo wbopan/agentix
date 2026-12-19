@@ -1,5 +1,10 @@
 // Theme tokens, sandboxed generative UI (<agent-embed>) iframe host, carousel navigation, and rich hydration.
 import { sameOriginFetchUrl } from "./format";
+import type { ToolArtifact } from "./types";
+
+interface CarouselElement extends HTMLElement {
+  carouselTarget?: number | null;
+}
 
 export interface ThemeHostDeps {
   getTheme: () => string;
@@ -14,7 +19,7 @@ export interface ThemeHostDeps {
   pinBlock: () => void;
   stabilize: () => void;
   followBottom: (ms: number) => void;
-  findSessionArtifact: (relPath: string) => any;
+  findSessionArtifact: (relPath: string) => ToolArtifact | null;
 }
 
 const EMBED_CSP =
@@ -189,7 +194,7 @@ export function createThemeAndRichHost(deps: ThemeHostDeps) {
 
   function syncThemeDependents() {
     broadcastThemeToEmbeds();
-    (window as any).SwarmMarkdown.renderMermaid(deps.getRoot(), effectiveTheme(), () => {
+    window.SwarmMarkdown.renderMermaid(deps.getRoot(), effectiveTheme(), () => {
       if (deps.getScreen() === "chat") {
         deps.stabilize();
         deps.followBottom(120);
@@ -255,7 +260,7 @@ export function createThemeAndRichHost(deps: ThemeHostDeps) {
       const embedId = registerEmbed(frame, "inline", rawUrl);
       wrap.dataset.embedBound = embedId;
 
-      const overrideMap = (window as any).__swarmEmbedContent;
+      const overrideMap = window.__swarmEmbedContent;
       const inlineOverride = overrideMap && (overrideMap[relPath] || overrideMap[rawUrl]);
       const loadPromise = typeof inlineOverride === "string"
         ? Promise.resolve(inlineOverride)
@@ -281,10 +286,10 @@ export function createThemeAndRichHost(deps: ThemeHostDeps) {
     }
   }
 
-  function applyCarouselNavState(carousel: any, idx: number, count: number) {
+  function applyCarouselNavState(carousel: CarouselElement, idx: number, count: number) {
     carousel.dataset.carouselIdx = String(idx);
-    const prev = carousel.querySelector('[data-carousel-dir="-1"]');
-    const next = carousel.querySelector('[data-carousel-dir="1"]');
+    const prev = carousel.querySelector<HTMLButtonElement>('[data-carousel-dir="-1"]');
+    const next = carousel.querySelector<HTMLButtonElement>('[data-carousel-dir="1"]');
     if (prev) prev.disabled = idx <= 0;
     if (next) next.disabled = idx >= count - 1;
     carousel.querySelectorAll(".md-carousel-dot").forEach((dot: Element, i: number) => {
@@ -294,13 +299,13 @@ export function createThemeAndRichHost(deps: ThemeHostDeps) {
     });
   }
 
-  function goToSlide(carousel: any, track: HTMLElement, idx: number, count: number) {
+  function goToSlide(carousel: CarouselElement, track: HTMLElement, idx: number, count: number) {
     applyCarouselNavState(carousel, idx, count);
     carousel.carouselTarget = idx;
     track.scrollTo({ left: idx * track.clientWidth, behavior: deps.isReduceMotion() ? "auto" : "smooth" });
   }
 
-  function syncCarouselNav(carousel: any) {
+  function syncCarouselNav(carousel: CarouselElement) {
     const track = carousel.querySelector(".md-carousel-track") as HTMLElement | null;
     if (!track) return;
     const width = track.clientWidth || 1;
@@ -316,7 +321,7 @@ export function createThemeAndRichHost(deps: ThemeHostDeps) {
 
   function hydrateCarousels(container: Element | null) {
     if (!container) return;
-    for (const carousel of container.querySelectorAll<HTMLElement>(".md-carousel")) {
+    for (const carousel of container.querySelectorAll<CarouselElement>(".md-carousel")) {
       const track = carousel.querySelector<HTMLElement>(".md-carousel-track");
       if (!track || track.dataset.carouselBound) continue;
       track.dataset.carouselBound = "1";
@@ -325,7 +330,7 @@ export function createThemeAndRichHost(deps: ThemeHostDeps) {
         if (raf) return;
         raf = requestAnimationFrame(() => { raf = 0; syncCarouselNav(carousel); });
       }, { passive: true });
-      const handBack = () => { (carousel as any).carouselTarget = null; };
+      const handBack = () => { carousel.carouselTarget = null; };
       track.addEventListener("pointerdown", handBack, { passive: true });
       track.addEventListener("wheel", handBack, { passive: true });
       syncCarouselNav(carousel);
@@ -337,7 +342,7 @@ export function createThemeAndRichHost(deps: ThemeHostDeps) {
     if (container.querySelector(".md-carousel")) hydrateCarousels(container);
     if (container.querySelector(".agent-embed:not([data-embed-bound])")) hydrateEmbeds(container);
     if (container.querySelector(".md-mermaid:not(.is-rendered)")) {
-      (window as any).SwarmMarkdown.renderMermaid(container, effectiveTheme(), () => {
+      window.SwarmMarkdown.renderMermaid(container, effectiveTheme(), () => {
         if (deps.getScreen() === "chat") {
           deps.stabilize();
           deps.followBottom(120);

@@ -75,12 +75,12 @@ export async function triggerDream() {
 export async function loadMemory() {
   try {
     const [f, t, g, st] = await Promise.all([
-      get("/v1/memory/files"),
-      get("/v1/memory/timeline?days=60").catch(() => ({ days: [{ day: todayKey(), size: 0, commits: 0, added: 0, changed: 0 }], items: [], born: {}, pending: 0 })),
-      get("/v1/instructions").catch((e) => ({ error: e.message })),
-      get("/v1/memory/status").catch((e) => ({ __err: e.message })),
+      get<{ files?: Any[] }>("/v1/memory/files"),
+      get<Any>("/v1/memory/timeline?days=60").catch(() => ({ days: [{ day: todayKey(), size: 0, commits: 0, added: 0, changed: 0 }], items: [], born: {}, pending: 0 })),
+      get<Any>("/v1/instructions").catch((e) => ({ error: e.message })),
+      get<Any>("/v1/memory/status").catch((e) => ({ __err: e.message })),
     ]);
-    S.files = onlyCounted(f.files).sort((a, b) => a.path.localeCompare(b.path));
+    S.files = onlyCounted(f.files || []).sort((a, b) => a.path.localeCompare(b.path));
     setInstructions(g);
     setTimeline(t);
     if (st && st.__err) setStatus(null, st.__err); else setStatus(st, null);
@@ -137,11 +137,11 @@ function applyFile(path: string, file: Any) {
   S.files.sort((a, b) => a.path.localeCompare(b.path));
 }
 async function reloadFiles() {
-  try { S.files = onlyCounted((await get("/v1/memory/files")).files); } catch (_) { /* ignore */ }
+  try { S.files = onlyCounted((await get<{ files?: Any[] }>("/v1/memory/files")).files || []); } catch (_) { /* ignore */ }
 }
 export async function writeFile(path: string, content: string | null, version: string) {
   try {
-    const r = await api("POST", "/v1/memory/write", { path, content, if_version: version });
+    const r = await api<{ file?: Any }>("POST", "/v1/memory/write", { path, content, if_version: version });
     applyFile(path, r && r.file);
     render();
     reloadTimeline();
@@ -178,7 +178,7 @@ export async function saveFileDraft(path: string) {
   d.state = "saving";
   bump();
   try {
-    const r = await api("POST", "/v1/memory/write", { path, content: text, if_version: f.sha });
+    const r = await api<{ file?: Any }>("POST", "/v1/memory/write", { path, content: text, if_version: f.sha });
     applyFile(path, r && r.file);
     if (d.text === text) { d.text = null; d.state = "saved"; } else d.state = "editing";
     bump();
@@ -260,7 +260,7 @@ async function refreshInstr(key: string) {
   const x = S.instr[key];
   if (!x || x.draft != null || x.state === "saving") return;
   try {
-    const r = await get(`/v1/instructions?target=${encodeURIComponent(key)}`);
+    const r = await get<Any>(`/v1/instructions?target=${encodeURIComponent(key)}`);
     if (!r || r.key !== key) return;
     const now = S.instr[key];
     if (!now || now.draft != null || now.state === "saving") return;
@@ -292,7 +292,7 @@ export async function saveInstr(key: string) {
   x.state = "saving";
   bump();
   try {
-    const r = await api("POST", `/v1/instructions?target=${encodeURIComponent(key)}`, { target: key, text });
+    const r = await api<Any>("POST", `/v1/instructions?target=${encodeURIComponent(key)}`, { target: key, text });
     if (r && r.key && r.key !== key) throw new Error("Saved to the wrong file");
     x.text = r && typeof r.text === "string" ? r.text : text;
     if (x.draft === text) { x.draft = null; x.state = "saved"; } else x.state = "editing";
@@ -314,7 +314,7 @@ export async function createRule() {
   if (!raw) return;
   const engines = (nr && nr.engines && nr.engines.length) ? nr.engines : ["claude", "codex", "gemini"];
   try {
-    const r = await api("POST", "/v1/instructions", { action: "create", name: raw, engines });
+    const r = await api<Any>("POST", "/v1/instructions", { action: "create", name: raw, engines });
     if (r && Array.isArray(r.list)) applyRuleList(r.list);
     S.newRule = null;
     const createdKey = r && r.item && r.item.key;
@@ -326,7 +326,7 @@ export async function createRule() {
 }
 export async function deleteRuleItem(key: string) {
   try {
-    const r = await api("DELETE", `/v1/instructions?target=${encodeURIComponent(key)}`);
+    const r = await api<Any>("DELETE", `/v1/instructions?target=${encodeURIComponent(key)}`);
     delete S.instr[key];
     if (r && Array.isArray(r.list)) applyRuleList(r.list);
     else S.rules = S.rules.filter((x) => x.key !== key);

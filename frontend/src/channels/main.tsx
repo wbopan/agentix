@@ -25,7 +25,7 @@ setFlush(flushSync);
 attachGraph();
 attachSync();
 
-(window as any).Page = {
+window.Page = {
   reply,
   init(o: { platform?: string; theme?: string; top?: number; launch?: { channel?: string } }) {
     S.platform = o.platform || "ios";

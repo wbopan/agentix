@@ -1,11 +1,22 @@
 // Pure formatting, StepText, board communication parsing, time/day separators, explicit messaging
 // normalization, and artifact/quote helpers shared across the chat frontend.
+import type { AttachedOutput, BoardPost, ChatItem, MemberLook, RawBoardPost, ToolInfo } from "./types";
 
 export type Lang = "en" | "zh";
 
+type StepLike = Partial<ChatItem>;
+
+export interface CardButtonSpec {
+  id?: string;
+  label?: string;
+  done_label?: string;
+  doneLabel?: string;
+  style?: string;
+}
+
 export const L = (lang: Lang, en: string, zh: string) => (lang === "zh" ? zh : en);
 
-export function stepWaits(item: any): boolean {
+export function stepWaits(item: StepLike): boolean {
   if (typeof item.waits === "boolean") return item.waits;
   const t = item.tool;
   if (!t) return false;
@@ -13,18 +24,18 @@ export function stepWaits(item: any): boolean {
 }
 
 // The step as an English verb phrase, written by the runner: `doing` while it runs, `done` once finished.
-export function stepLine(item: any, running: boolean): string {
+export function stepLine(item: StepLike, running: boolean): string {
   if (item.kind === "thought") return stepSummary(item);
-  const t = item.tool || {};
+  const t: ToolInfo = item.tool || {};
   const said = running ? t.doing : t.done;
   if (said) return said;
   return [t.verb || t.name || item.title || "Tool", t.summary || item.detail || ""].filter(Boolean).join(" ");
 }
 
 // A step row sets its first word (the verb) apart from the rest.
-export function stepParts(item: any, running: boolean): [string, string] {
+export function stepParts(item: StepLike, running: boolean): [string, string] {
   if (item.kind === "thought") return ["Thought", stepSummary(item)];
-  const t = item.tool || {};
+  const t: ToolInfo = item.tool || {};
   if (Array.isArray(t.act) && t.act.length === 2) return [t.act[running ? 0 : 1], t.detail || ""];
   const line = stepLine(item, running);
   const i = line.indexOf(" ");
@@ -50,7 +61,7 @@ export function thoughtSections(text: unknown): string[] {
   return sections;
 }
 
-export function stepSummary(item: any): string {
+export function stepSummary(item: StepLike): string {
   if (item.kind === "thought") {
     const first = String(item.text || "").split("\n")[0] || "";
     return first.replace(/\*\*/g, "");
@@ -59,21 +70,21 @@ export function stepSummary(item: any): string {
 }
 
 const SUBAGENT_TOOLS = ["invoke_subagent", "Agent", "Task", "spawn_agent", "spawnAgent", "collaboration.spawn_agent"];
-export function subagentCall(item: any): boolean {
+export function subagentCall(item: StepLike): boolean {
   return Boolean(item.kind === "tool" && item.tool && SUBAGENT_TOOLS.includes(String(item.tool.name || "").split("/").pop()!));
 }
 
-export function isPendingLook(look: any): boolean {
+export function isPendingLook(look: MemberLook | null | undefined): boolean {
   return Boolean(look && look.pending && !look.shape);
 }
 
-export function lookSig(look: any): string {
+export function lookSig(look: MemberLook | null | undefined): string {
   if (!look) return "";
   if (look.shape) return `${look.shape}/${look.color}`;
   return look.pending ? "pending" : "";
 }
 
-export function stepIcon(item: any): string {
+export function stepIcon(item: StepLike): string {
   if (item.icon) return item.icon;
   if (item.kind === "thought") return "lightbulb";
   return (item.tool && item.tool.icon) || "build";
@@ -83,7 +94,7 @@ export function stepIcon(item: any): string {
 
 const BOARD_TOOLS = ["post_message", "read_board", "swarm"];
 
-export function boardToolName(item: any): string {
+export function boardToolName(item: StepLike): string {
   if (item.kind !== "tool" || !item.tool) return "";
   const name = String(item.tool.name || "").split("/").pop() || "";
   return BOARD_TOOLS.includes(name) ? name : "";
@@ -104,27 +115,30 @@ export function seqIn(text: unknown): number | null {
   return m ? Number(m[1]) : null;
 }
 
-export function boardPosts(item: any): any[] {
-  const t = item.tool || {};
+export function boardPosts(item: ChatItem): BoardPost[] {
+  const t: ToolInfo = item.tool || {};
   const name = boardToolName(item);
   if (t.status === "failed" || t.status === "canceled") return [];
   if (name === "post_message") {
     if (!t.post) return [];
-    return [{ id: item.id, dir: "out", title: t.title || "", text: t.post, to: mentionsIn(t.post), seq: seqIn(t.summary), ts: item.ts }];
+    const seq = seqIn(t.summary);
+    return [{ id: item.id, dir: "out", title: t.title || "", text: t.post, to: mentionsIn(t.post), seq: seq ?? undefined, ts: item.ts }];
   }
   if (name === "read_board") {
-    return (t.posts || []).map((p: any, i: number) => ({
+    return (t.posts || []).map((p: RawBoardPost, i: number) => ({
       id: `${item.id}-${i}`, dir: "in", agent: p.agent, title: p.title || "", text: p.text || "",
       seq: p.seq, done: Boolean(p.done), ts: item.ts,
     }));
   }
   if (name === "swarm" && t.member) {
-    return [{ id: item.id, dir: "spawn", agent: t.member, title: t.title || "", text: t.post || "", seq: seqIn(t.summary), ts: item.ts }];
+    const agent = typeof t.member === "string" ? t.member : String(t.member.name || t.member.id || "");
+    const seq = seqIn(t.summary);
+    return [{ id: item.id, dir: "spawn", agent, title: t.title || "", text: t.post || "", seq: seq ?? undefined, ts: item.ts }];
   }
   return [];
 }
 
-export function boardBody(post: any): string {
+export function boardBody(post: BoardPost): string {
   let text = String(post.text || "");
   const names = post.dir === "out" ? (post.to || []) : [];
   text = text.replace(/^(?:@[\w.#-]+[ \t]*)+/, (m) => {
@@ -225,8 +239,8 @@ export function stripVoiceRecording(text: string): string {
     : text.replace(/\s*<voice-recording>[\s\S]*?<\/voice-recording>\s*/g, "\n\n").trim();
 }
 
-export function normalizeItem(raw: any): any {
-  const item = Object.assign({}, raw);
+export function normalizeItem(raw: Record<string, unknown>): ChatItem {
+  const item = Object.assign({ id: "", ord: 0, kind: "", ts: 0, text: "" }, raw) as ChatItem;
   if (typeof item.ord !== "number") item.ord = 0;
   if (item.kind === "user" && typeof item.text === "string") item.text = stripVoiceRecording(item.text);
   if ((item.kind === "agent" || item.kind === "commentary") && NET_NOTICE_RE.test(String(item.text || ""))) item.kind = "error";
@@ -249,8 +263,8 @@ export function parseCardPress(text: unknown): { label: string; actionId: string
   return { label: m[1], actionId: m[2], msgId: m[3] };
 }
 
-export function normalizeUserMsg(tool: any) {
-  const raw = tool && tool.msg && typeof tool.msg === "object" ? tool.msg : {};
+export function normalizeUserMsg(tool: ToolInfo | undefined) {
+  const raw: Record<string, unknown> = tool && tool.msg && typeof tool.msg === "object" ? tool.msg : {};
   const ids = Array.isArray(raw.ids) ? raw.ids.map(String).filter(Boolean) : [];
   const headId = String(raw.head_id || raw.headId || ids[0] || "");
   const bubbles = Array.isArray(raw.bubbles)
@@ -261,32 +275,40 @@ export function normalizeUserMsg(tool: any) {
   const qrRaw = raw.suggested_replies || raw.suggestedReplies;
   const suggestedReplies = Array.isArray(qrRaw) ? qrRaw.map((s: unknown) => String(s || "").trim()).filter(Boolean).slice(0, 3) : [];
   const outRaw = raw.attached_outputs || raw.attachedOutputs;
-  const attachedOutputs = Array.isArray(outRaw)
-    ? outRaw.filter((o: any) => o && (o.kind === "file" || o.kind === "link") && o.ref).slice(0, 6)
+  const attachedOutputs: AttachedOutput[] = Array.isArray(outRaw)
+    ? outRaw.filter((o: unknown): o is AttachedOutput => {
+        if (!o || typeof o !== "object") return false;
+        const rec = o as Record<string, unknown>;
+        return (rec.kind === "file" || rec.kind === "link") && Boolean(rec.ref);
+      }).slice(0, 6)
     : [];
-  const card = raw.card && typeof raw.card === "object" && Array.isArray(raw.card.blocks) && raw.card.blocks.length
-    ? raw.card
-    : null;
+  const rawCard = raw.card && typeof raw.card === "object" ? (raw.card as Record<string, unknown>) : null;
+  const card = rawCard && Array.isArray(rawCard.blocks) && rawCard.blocks.length ? rawCard : null;
   const cardDesign = raw.card_design && typeof raw.card_design === "object"
-    ? raw.card_design
-    : (raw.cardDesign && typeof raw.cardDesign === "object" ? raw.cardDesign : null);
+    ? (raw.card_design as Record<string, unknown>)
+    : (raw.cardDesign && typeof raw.cardDesign === "object" ? (raw.cardDesign as Record<string, unknown>) : null);
   const lastMessage = Boolean(raw.last_message ?? raw.lastMessage);
   const notify = raw.notify !== false;
   return { ids, headId, bubbles, refs, suggestedReplies, attachedOutputs, card, cardDesign, lastMessage, notify };
 }
 
-export function cardHeaderText(card: any): string {
+export function cardHeaderText(card: Record<string, unknown> | null | undefined): string {
   if (!card || !Array.isArray(card.blocks)) return "";
-  const h = card.blocks.find((b: any) => b && b.type === "header" && typeof b.text === "string");
-  return h ? h.text.trim() : "";
+  const h = (card.blocks as Record<string, unknown>[]).find((b) => b && b.type === "header" && typeof b.text === "string");
+  return h && typeof h.text === "string" ? h.text.trim() : "";
 }
 
-export function findCardButton(card: any, actionId: string, cardDesign: any, lang: Lang): any {
+export function findCardButton(
+  card: Record<string, unknown> | null | undefined,
+  actionId: string,
+  cardDesign: Record<string, unknown> | null | undefined,
+  lang: Lang,
+): CardButtonSpec | null {
   if (!actionId) return null;
   if (card && Array.isArray(card.blocks)) {
-    for (const b of card.blocks) {
+    for (const b of card.blocks as Record<string, unknown>[]) {
       if (!b || b.type !== "actions" || !Array.isArray(b.elements)) continue;
-      for (const el of b.elements) {
+      for (const el of b.elements as CardButtonSpec[]) {
         if (el && String(el.id || "") === actionId) return el;
       }
     }
@@ -297,7 +319,7 @@ export function findCardButton(card: any, actionId: string, cardDesign: any, lan
       return { id: "dismiss", label: dismissLbl, done_label: L(lang, "Deferred", "已暂缓"), style: "default" };
     }
     if (Array.isArray(cardDesign.options)) {
-      for (const opt of cardDesign.options) {
+      for (const opt of cardDesign.options as Record<string, unknown>[]) {
         if (!opt || typeof opt !== "object") continue;
         const oid = String(opt.id || opt.value || opt.key || "").trim();
         if (oid && oid === actionId) {
@@ -310,19 +332,19 @@ export function findCardButton(card: any, actionId: string, cardDesign: any, lan
   return null;
 }
 
-export function isExplicitSilentTool(it: any): boolean {
+export function isExplicitSilentTool(it: StepLike | null | undefined): boolean {
   return Boolean(it && it.kind === "tool" && it.tool && it.tool.name === "no_reply_needed" && it.tool.status === "done");
 }
 
-export function isExplicitUserMsgTool(it: any): boolean {
+export function isExplicitUserMsgTool(it: StepLike | null | undefined): boolean {
   return Boolean(it && it.kind === "tool" && it.tool && it.tool.name === "user_message" && it.tool.status === "done");
 }
 
-export function isExplicitUpdateTool(it: any): boolean {
+export function isExplicitUpdateTool(it: StepLike | null | undefined): boolean {
   return Boolean(it && it.kind === "tool" && it.tool && it.tool.name === "update_message" && it.tool.status === "done");
 }
 
-export function isExplicitMessagingTool(it: any): boolean {
+export function isExplicitMessagingTool(it: StepLike | null | undefined): boolean {
   return isExplicitUserMsgTool(it) || isExplicitSilentTool(it) || isExplicitUpdateTool(it);
 }
 
@@ -376,7 +398,7 @@ export function squash(text: unknown): string {
   return String(text || "").replace(/\s+/g, " ").trim();
 }
 
-export function isPendingUserItem(item: any): boolean {
+export function isPendingUserItem(item: StepLike | null | undefined): boolean {
   return Boolean(
     item &&
     item.kind === "user" &&
@@ -384,20 +406,20 @@ export function isPendingUserItem(item: any): boolean {
   );
 }
 
-export function pendingKind(item: any): "failed" | "queued" | "sending" {
+export function pendingKind(item: StepLike): "failed" | "queued" | "sending" {
   if (item.local === "failed") return "failed";
   if (item.queued) return "queued";
   return "sending";
 }
 
-export function userAttachmentCount(item: any): number {
+export function userAttachmentCount(item: StepLike): number {
   const media = Array.isArray(item.media) ? item.media : [];
-  const names = new Set(media.map((m: any) => m.name));
+  const names = new Set(media.map((m) => m.name));
   const extra = (Array.isArray(item.attachments) ? item.attachments : []).filter((n: string) => !names.has(n));
   return media.length + extra.length;
 }
 
-export function pendingContentKey(item: any): string {
+export function pendingContentKey(item: StepLike): string {
   return `${squash(item.text)}|${userAttachmentCount(item)}`;
 }
 
@@ -458,7 +480,7 @@ export function fileOutputSub(ref: unknown): string {
   return dir ? `${kindLabel} / ${dir}` : kindLabel;
 }
 
-export function parseCardTimestampMs(obj: any): number {
+export function parseCardTimestampMs(obj: Record<string, unknown> | null | undefined): number {
   if (!obj || typeof obj !== "object") return 0;
   if (typeof obj.timestamp === "number" && Number.isFinite(obj.timestamp)) {
     return obj.timestamp > 1e12 ? obj.timestamp : obj.timestamp * 1000;

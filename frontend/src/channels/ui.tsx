@@ -4,7 +4,7 @@
 import { memo, useState, useSyncExternalStore } from "react";
 import { esc } from "../shared/html";
 import type { SwarmMarkdown as SwarmMarkdownApi } from "../markdown";
-const SwarmMarkdown: typeof SwarmMarkdownApi = (window as any).SwarmMarkdown;
+const SwarmMarkdown: typeof SwarmMarkdownApi = window.SwarmMarkdown;
 import { C, chip, clock, dayLabel, look, rangeOf, RANGES, recips, S, type Post } from "./data";
 import { els, motion, subscribe, version } from "./dom";
 import { zoomButton } from "./graph";

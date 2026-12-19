@@ -1,5 +1,6 @@
 // Shared HTML/glyph utilities, agent mention resolution, user text rendering, board formatting,
 // and persistent image dimension caching for the chat page.
+import type { Atom } from "../markdown/source";
 import { boardBody, boardWho, FENCE_RE, mentionsIn, sameOriginFetchUrl } from "./format";
 import type { AgentRef, AppState, BoardPost, MediaAttachment, MemberLook } from "./types";
 
@@ -229,7 +230,7 @@ export interface AgentHelpers {
   relevantMembersKey: (text: string | undefined, requireBacktick: boolean) => string;
   memberChipHtml: (name: string, extraClass?: string, subagent?: boolean) => string;
   boardWhoHtml: (post: BoardPost) => string;
-  renderUserSegment: (src: string, atom: RegExp | false, allowSlash: boolean) => string;
+  renderUserSegment: (src: string, atom: Atom | false, allowSlash: boolean) => string;
   userTextHtml: (text: string | undefined, brief?: boolean, id?: string) => string;
   loadAgentLabels: (tries?: number) => void;
   agentLabelsMissed: () => void;
@@ -404,14 +405,14 @@ export function createAgentHelpers(deps: {
     },
   });
 
-  const BRIEF_AGENT_ATOM = Object.assign(/@([A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?)|\[([^\]\n]+)\]\(conversation:\/\/([A-Za-z0-9_-]+)\/?\)/y, {
+  const BRIEF_AGENT_ATOM: Atom = Object.assign(/@([A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?)|\[([^\]\n]+)\]\(conversation:\/\/([A-Za-z0-9_-]+)\/?\)/y, {
     html(m: RegExpExecArray): string {
-      if (m[3]) return window.SwarmMarkdown.conversationLink(m[3], esc(m[2]));
-      return window.SwarmMarkdown.mention(m[1]) || MENTION_ATOM.html(m);
+      if (m[3]) return window.SwarmMarkdown.conversationLink?.(m[3], esc(m[2])) || esc(m[0]);
+      return window.SwarmMarkdown.mention?.(m[1]) || MENTION_ATOM.html(m);
     },
   });
 
-  function renderUserSegment(src: string, atom: RegExp | false, allowSlash: boolean): string {
+  function renderUserSegment(src: string, atom: Atom | false, allowSlash: boolean): string {
     const html = window.SwarmMarkdown.renderSource(src, atom || undefined);
     return allowSlash ? html.replace(/^\/([A-Za-z0-9][\w:.-]*)/, (all: string) => `<span class="slash-chip">${all}</span>`) : html;
   }

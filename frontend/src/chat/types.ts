@@ -28,6 +28,15 @@ export interface ToolArtifact {
   requestFeedback?: boolean;
   approved?: boolean;
   updatedAt?: string | number;
+  mtime?: string | number;
+}
+
+export interface RawBoardPost {
+  agent?: string;
+  title?: string;
+  text?: string;
+  seq?: number;
+  done?: boolean;
 }
 
 export interface ToolInfo {
@@ -36,6 +45,9 @@ export interface ToolInfo {
   icon?: string;
   act?: string[];
   verb?: string;
+  doing?: string;
+  done?: string;
+  summary?: string;
   detail?: string;
   secs?: number;
   args?: string;
@@ -43,7 +55,10 @@ export interface ToolInfo {
   msg?: Record<string, unknown>;
   steps?: ToolStep[];
   artifact?: ToolArtifact;
-  member?: Record<string, unknown>;
+  member?: Record<string, unknown> | string;
+  title?: string;
+  post?: string;
+  posts?: RawBoardPost[];
   running?: boolean;
 }
 
@@ -53,6 +68,11 @@ export interface ChatItem {
   kind: string;
   ts: number;
   text: string;
+  waits?: boolean;
+  icon?: string;
+  title?: string;
+  detail?: string;
+  act?: string;
   cite?: string;
   sender?: string;
   source?: string;
@@ -86,6 +106,7 @@ export interface MemberLook {
   shape?: string;
   color?: string;
   hollow?: boolean;
+  pending?: boolean;
   state?: string;
   pose?: string;
 }
