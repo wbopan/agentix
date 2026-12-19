@@ -8713,6 +8713,34 @@ class LiveTailDuplicateRegressionTest(unittest.TestCase):
         self.assertAlmostEqual(t72["cacheHit24h"], 240000 / 303000, places=3)
         self.assertEqual(len(t72["compactions"]), 1)
         self.assertEqual(len(t72["contextSeries"]), 3)
+        # Fine-grained 15-minute (288 buckets across 72h) and 5-minute (72 buckets across 6h) spend arrays + callDots.
+        self.assertEqual(t72["fineBucketSeconds"], 900)
+        self.assertEqual(t72["fineStart"] % 900, 0)
+        self.assertEqual(len(t72["spend15m"]), 288)
+        self.assertEqual(len(t72["calls15m"]), 288)
+        self.assertEqual(sum(t72["calls15m"]), 3)
+        self.assertAlmostEqual(sum(t72["spend15m"]), t72["spend72h"], places=4)
+        self.assertEqual(t72["spend5mStart"] % 300, 0)
+        self.assertEqual(len(t72["spend5m"]), 72)
+        self.assertEqual(len(t72["calls5m"]), 72)
+        self.assertGreaterEqual(sum(t72["calls5m"]), 1)
+        self.assertIsInstance(t72["callDots"], list)
+        self.assertGreaterEqual(len(t72["callDots"]), 2)
+        self.assertTrue(any(d["cat"] == "user" for d in t72["callDots"]))
+        # Direct categorization check across all 7 timeline dot types.
+        dot_now = runner.time.time()
+        sample_items = [
+            {"kind": "user", "ts": dot_now - 600},
+            {"kind": "inbox", "ts": dot_now - 540, "sender": "lead"},
+            {"kind": "agent", "ts": dot_now - 480},
+            {"kind": "thought", "ts": dot_now - 420},
+            {"kind": "tool", "ts": dot_now - 360, "tool": {"name": "run_command", "icon": "terminal"}},
+            {"kind": "tool", "ts": dot_now - 300, "tool": {"name": "read_file", "icon": "description"}},
+            {"kind": "tool", "ts": dot_now - 240, "tool": {"name": "agentix_post"}},
+            {"kind": "tool", "ts": dot_now - 180, "tool": {"name": "run_command", "status": "failed"}},
+        ]
+        dots = runner._build_call_dots(sample_items, dot_now - 3600, dot_now)
+        self.assertEqual([d["cat"] for d in dots], ["user", "wake", "message", "thought", "shell", "file", "board", "error"])
 
     def test_activity_48h_wakes_and_context_series(self):
         now = runner.time.time()

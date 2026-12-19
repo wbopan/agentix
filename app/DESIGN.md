@@ -155,46 +155,44 @@ Use these; do not draw another version. Names are where the one implementation l
   in `AgentMenu.items` shared by chat list rows, Overview card context menu and interacted-agent
   rows; add items in `AgentMenu.items`, never a per-place variant). Web pages ask for a native menu
   through `NativeMenu`. `.modifier(QuietMenu())` for a menu that looks like its label.
-- **Two-Tab On-Demand Agent Detail (`AgentScanCard` + `AgentStepsListView` + `AgentCardSheet`, 2026-12-19 Option A + Mac Option M2):**
+- **On-Demand Agent Detail & Unified Trace Studio (`AgentCardSheet`, `UnifiedTraceStudioView`, `TrajectoryTimelineView`, `TraceExplorerView`, `TraceItemReader`, 2026-12-19 Proposal A):**
   strictly on-demand debug/runtime inspector occupying zero permanent space in Main Chat or Overview
-  (removed from `PaneOverviewView` so Overview stays purely work/deliverables/sub-threads).
-  Presented as a native sheet everywhere (retiring the anchored `AgentCardPresenter` popover):
-  - **iPhone & compact iPad**: generous native bottom sheet (`.fraction(0.86)` on `Status` for
-    ample vertical room, `.large` on `Steps`, `.presentationDragIndicator(.visible)`).
-  - **Mac Catalyst & regular iPad (Option M2)**: centered wide desktop sheet (`840 × 620 pt` on Mac,
-    `.presentationSizing(.page)` on iPad) with a 2-column `Status` view and a Master-Detail `Steps`
-    split. Tapping `.live-avatar` opens `Status`; tapping the working or background-wait capsule body
-    opens `Steps`.
-  - **Tab 1 — `Status` (`AgentScanCard`, Option A):** calm Apple cold-neutral monochrome layout with
-    minimal legends and generous vertical spacing:
-    - Header: tappable 40 pt (Mac 36 pt) `AgentIcon` (Change Avatar), tappable name (Rename) + model
-      and live state subtitle, right-aligned 24h metered API-equivalent cost (`timeline72h.spend24h`,
-      falling back to `cost48h`) and cache hit rate.
-    - **Scrollable Synchronized Timeline (`Last 24h`, scrollable left to `72h`)**: clock-hour-aligned
-      horizontal `ScrollView` anchored at `Now` (`defaultScrollAnchor(.trailing)`), stacking the
-      monochrome Context accumulation curve (`0 → max`) above 72 hourly API-equivalent USD spend bars
-      (peak hour in the 24h window highlighted in primary ink with inline `$X.XX (N%)` readout; tap
-      any hour to inspect exact window cost, share %, and call count) above a 4 pt wake micro-rail
-      (System Blue = the user's wakes only; graphite = Peer; soft slate = Timer/System) and clean
-      6-hour local wall-clock ticks. Continuous vertical **Recycle** (`R`, solid teal) and
-      **Compact** (`C`, dashed orange) cuts span both tracks with tiny top badges and zero legend bars.
-    - `Context`: slim monochrome 4-step tonal bar (`Msg`, `Tools`, `Think`, `Other`) with a single
-      quiet plain-text breakdown caption (no colored legend squares).
-    - `Active & Upcoming`: grouped list showing live running background tasks, upcoming scheduled
-      check-ins (`triggers.scheduledWakes` with clock time and countdown), and active channel
-      subscriptions (`triggers.subscriptions`, folding >3 subscriptions behind an expandable `+N more`
-      row), or a calm single-row `Passive only` empty state when all three are empty.
-    - Footer: sticky hairline + 4 borderless neutral capsules (`Pin`/`Unpin`, `Recycle`, `Copy ID`,
-      and `Archive` right-aligned in quiet red ink).
-  - **Tab 2 — `Steps` (`AgentStepsListView`):** chronological full-conversation trace across the
-    current session and retired lineage (`Load earlier turns` via `model.loadOlder`), live-tailing
-    when working, with filter chips (`All`, `Tools`, `Thinking`, `Messages`), context-reset dividers,
-    turn trigger cards, 1 px timeline rail, and active checklist card. On iPhone, tapping a tool or
-    thought pushes `StepDetail`; on Mac Catalyst & regular iPad (Option M2), `Steps` renders a
-    side-by-side Master-Detail split with `StepDetail(embedded: true)` on the right.
-  - **Web shell parity (`web/shell.js` + `web/shell.css`):** centered 840 px wide modal sheet on
-    desktop (tall bottom sheet on mobile) with matching 2-column `Status` (scrollable 24h→72h SVG +
-    `Active & Upcoming` with >3 subscription folding) and Master-Detail `Steps`.
+  (removed from `PaneOverviewView` so Overview stays purely work/deliverables/sub-threads):
+  - **Mac Catalyst & regular iPad (Unified Trace Studio, Proposal A):** window-adaptive large
+    desktop sheet (`1140–1380 × 720–880 pt`, ~85–90% of the Mac window, enforced via
+    `.presentationSizing(.fitted)` + `MacSheetSizeBridge` `preferredContentSize` so UIKit never
+    clamps to a narrow formSheet). Presents one cohesive trace studio without splitting telemetry
+    and steps across tabs:
+    - **Header:** tappable `AgentIcon` (Change Avatar), tappable name (Rename) + live ticking
+      running-step pill (`TimelineView`), model & context subtitle, right-aligned 24h metered spend
+      and cache hit rate, timeline collapse toggle, on-demand `Triggers` popover (`Context`
+      breakdown + `Active & Upcoming` background tasks, scheduled check-ins, and foldable channel
+      subscriptions), capsule actions (`Pin`/`Unpin`, `Recycle`, `Copy ID`, `Archive`), and `×`.
+    - **Collapsible Trajectory & Spend Band:** `6h / 24h / 72h` window and `5m / 15m / 1h` spend
+      granularity (`15m` default, horizontally scrollable across 72h anchored at `Now`), aligning
+      3 tracks on one clock axis: Context accumulation curve (`0 → max`), 6-row categorized
+      **Call-Dot strip** (`User` in System Blue only, `Reply` green, `Shell` orange, `File` teal,
+      `Board` indigo, `Think` graphite, `Error` red; tapping a time slot jumps the Turn list below
+      to that timestamp), and fine-grained USD spend bars with inline peak `$ (N%) HH:MM–HH:MM`
+      readout and continuous vertical `R` (Recycle) / `C` (Compaction) cuts.
+    - **Full-Width Trace Toolbar:** instant search (`⌘F`, hit count + `↑`/`↓` match navigation),
+      multi-select category filter chips (`All`, `User`, `Replies`, `Shell`, `Files`, `Board`,
+      `Think`, `Errors`) with live counts, `Fold turns` / `Expand`, and `Live` auto-follow toggle.
+    - **Master-Detail Split:** left column renders visually distinct bordered collapsible Turn
+      cards (left accent edge, trigger badge, colored dot fingerprint, fold chevron, live animating
+      running row with `NativeSpinner`, live ticking duration, and streaming command/detail tail);
+      right column renders `TraceItemReader` showing **100% untruncated content** for every item
+      kind (User messages, Board posts/wakes, Agent replies, Thoughts, Tool request/response, and
+      Errors) with trigger context, Turn summary, Prev/Next stepping, Copy, and a clickable live
+      footer strip when inspecting earlier steps while working.
+  - **iPhone & compact iPad:** keeps the crisp two-tab native bottom sheet (`Status` `.fraction(0.86)`
+    | `Steps` `.large`) upgraded with `5m / 15m / 1h` spend + call dots on `Status`, and Search,
+    multi-select filters, collapsible Turn cards, live ticking step, and full untruncated
+    `TraceItemReader` navigation on `Steps`.
+  - **Web shell parity (`web/shell.js` + `web/shell.css`):** desktop (`>= 900px`) mirrors the large
+    `1260 × 824 px` Unified Trace Studio (collapsible 15m/5m SVG timeline + call dots, Triggers
+    drawer, search, multi-select filters, collapsible turns, and full-content reader); mobile keeps
+    the two-tab bottom sheet.
 - Avatars: `AgentIcon` / `BadgeMark`. A badge is a tinted disc with a two-tone line glyph
   that says what the agent does (63 glyphs in four groups: build, research, team, life), no face.
   The glyph is drawn in the palette's mid tone (`fill`) under round-capped
