@@ -211,9 +211,10 @@ final class PageWebHost {
 
 /// Holds the host weakly: the content controller keeps its message handlers alive.
 #if os(macOS)
+@MainActor
 private final class PinchTarget: NSObject {
     weak var host: PageWebHost?
-    @objc func pinched(_ g: NSMagnificationGestureRecognizer) { MainActor.assumeIsolated { host?.pinched(g) } }
+    @objc func pinched(_ g: NSMagnificationGestureRecognizer) { host?.pinched(g) }
 }
 #endif
 

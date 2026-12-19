@@ -2889,9 +2889,6 @@ private final class ComposerQuotePill: UIView {
         label.isUserInteractionEnabled = false
         addSubview(label)
 
-#if targetEnvironment(macCatalyst)
-        dismissButton.preferredBehavioralStyle = .pad
-#endif
         dismissButton.setImage(UIImage(systemName: "xmark",
                                        withConfiguration: UIImage.SymbolConfiguration(pointSize: m.quoteDismiss, weight: .semibold)),
                                for: .normal)
