@@ -115,7 +115,7 @@ struct MediaPreviewSheet: View {
                             .keyboardShortcut("c", modifiers: .command)
                             .accessibilityLabel("Copy image")
 
-                            ShareLink(item: Image(uiImage: img), preview: SharePreview(currentTitle, image: Image(uiImage: img))) {
+                            ShareLink(item: Image(platformImage: img), preview: SharePreview(currentTitle, image: Image(platformImage: img))) {
                                 RoundIcon(symbol: "square.and.arrow.up")
                             }
                             .buttonBorderShape(.circle)
@@ -155,7 +155,7 @@ struct MediaPreviewSheet: View {
     }
 
     private func copy(_ image: UIImage) {
-        UIPasteboard.general.image = image
+        Pasteboard.copy(image)
         withAnimation(Motion.quick) { copied = true }
         Task {
             try? await Task.sleep(for: .milliseconds(1200))
@@ -170,7 +170,7 @@ struct MediaPreviewSheet: View {
             return
         }
         let decoded = await Task.detached(priority: .userInitiated) {
-            UIImage(data: data)?.preparingForDisplay()
+            PlatformImage.decoded(data)
         }.value
         if let decoded {
             images[i] = decoded

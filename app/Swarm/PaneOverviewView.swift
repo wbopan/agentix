@@ -770,7 +770,7 @@ private struct OverviewWebpageRow: View {
                     Label("Open in Browser", systemImage: "arrow.up.right.square")
                 }
                 Button {
-                    UIPasteboard.general.url = url
+                    Pasteboard.copy(url)
                 } label: {
                     Label("Copy Link", systemImage: "link")
                 }
@@ -1024,13 +1024,13 @@ struct SwarmAsyncImage: View {
     let path: String
     var contentMode: ContentMode = .fit
 
-    @State private var image: UIImage?
+    @State private var image: PlatformImage?
     @State private var failed = false
 
     var body: some View {
         Group {
             if let image {
-                Image(uiImage: image)
+                Image(platformImage: image)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
                     .transition(.arrive)
@@ -1055,7 +1055,7 @@ struct SwarmAsyncImage: View {
             return
         }
         let decoded = await Task.detached(priority: .userInitiated) {
-            UIImage(data: data)?.preparingForDisplay()
+            PlatformImage.decoded(data)
         }.value
         if let decoded {
             image = decoded

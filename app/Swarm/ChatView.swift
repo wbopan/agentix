@@ -193,14 +193,11 @@ struct ChatView: View {
                 .ignoresSafeArea(.container, edges: [.top, .bottom])
                 .ignoresSafeArea(.keyboard, edges: .bottom)
                 .overlay(alignment: .top) { TopEdgeBlur(depth: headerRoom + 28) }
-#if os(macOS)
-                .overlay(alignment: .top) { header }
-#endif
                 .navigationTitle(title)
                 .inlineNavigationTitle()
                 .toolbar { toolbar }
 #if os(macOS)
-                // The header below names the chat; the bar keeps only its buttons.
+                // The header in the toolbar's middle names the chat; no window title beside it.
                 .toolbar(removing: .title)
 #endif
                 // No bar fill or separator: `TopEdgeBlur` is the header's background.
@@ -220,23 +217,6 @@ struct ChatView: View {
     /// What the live area's avatar shows, as in the chat list and the swarm's views.
     private var headerState: AgentState? { model.agentState(sessionID) }
 
-#if os(macOS)
-    /// On the Mac the header label sits centred in the toolbar's row, laid out from the top of the
-    /// safe area (the bottom of the toolbar), between the bar's round buttons on either side. On
-    /// iPhone and iPad it is the toolbar's principal item instead (`toolbar`).
-    private var header: some View {
-        ChatHeader(title: title)
-            .frame(maxWidth: 360)
-            // Clear of the bar's round buttons (16 + 44.7 pt) by the gap the bar itself leaves
-            // between two buttons.
-            .padding(.horizontal, ChatHeader.sideInset)
-            .padding(.top, -ChatHeader.lift)
-            .frame(maxWidth: .infinity)
-            // A chat list tap opens the chat inside the drawer's animation: without this the old and
-            // new names cross-fade for a few frames ("Acme" over "Design").
-            .transaction(value: sessionID) { $0.animation = nil }
-    }
-#endif
 
     private func toggleMembers() {
         nav.togglePane()
@@ -844,14 +824,12 @@ struct ChatView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-#if os(iOS)
         ToolbarItem(placement: .principal) {
             ChatHeader(title: title)
                 .frame(maxWidth: 360)
                 .transaction(value: sessionID) { $0.animation = nil }
         }
         .sharedBackgroundVisibility(.hidden)
-#endif
         if nav.hasDrawer {
             ToolbarItem(placement: .barLeading) {
                 Button { nav.toggle() } label: { RoundIcon(glyph: .chats) }

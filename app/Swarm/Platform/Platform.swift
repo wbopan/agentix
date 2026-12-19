@@ -54,6 +54,16 @@ enum Pasteboard {
 
     static func copy(_ text: String) { string = text }
 
+    /// Copies a link (as a URL and as its text).
+    static func copy(_ url: URL) {
+#if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects([url as NSURL, url.absoluteString as NSString])
+#else
+        UIPasteboard.general.url = url
+#endif
+    }
+
     /// Copies an image (screenshots, previews).
     static func copy(_ image: PlatformImage) {
 #if os(macOS)
@@ -212,6 +222,15 @@ extension PlatformImage {
 #endif
     }
 
+    /// An image from file bytes, decoded ahead of drawing where the platform can.
+    nonisolated static func decoded(_ data: Data) -> PlatformImage? {
+#if os(macOS)
+        NSImage(data: data)
+#else
+        UIImage(data: data)?.preparingForDisplay()
+#endif
+    }
+
     /// Pixel size (points times scale).
     var pixelSize: CGSize {
 #if os(macOS)
@@ -292,6 +311,8 @@ extension NSColor {
     static let secondarySystemBackground = NSColor.dynamic(light: NSColor(rgb: 0xF2F2F7), dark: NSColor(rgb: 0x2C2C2E))
     static let systemFill = NSColor.dynamic(light: NSColor(rgb: 0x787880, alpha: 0.2), dark: NSColor(rgb: 0x787880, alpha: 0.36))
     static let tertiarySystemFill = NSColor.dynamic(light: NSColor(rgb: 0x767680, alpha: 0.12), dark: NSColor(rgb: 0x767680, alpha: 0.24))
+    /// iOS's fourth gray (charts' quiet bars).
+    static let systemGray4 = NSColor.dynamic(light: NSColor(rgb: 0xD1D1D6), dark: NSColor(rgb: 0x3A3A3C))
     static let quaternarySystemFill = NSColor.dynamic(light: NSColor(rgb: 0x747480, alpha: 0.08), dark: NSColor(rgb: 0x767680, alpha: 0.18))
 }
 #endif

@@ -456,8 +456,8 @@ struct TurnStatsView: View {
 
     static let firstColor = Color.blue.opacity(0.4)
     static let streamColor = Color.blue
-    static let otherColor = Color(.systemGray4)
-    static let cachedColor = Color(.systemGray4)
+    static let otherColor = Color(platform: .systemGray4)
+    static let cachedColor = Color(platform: .systemGray4)
     static let inputColor = Color.teal
     static let outputColor = Color.green
 

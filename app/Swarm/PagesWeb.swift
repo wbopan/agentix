@@ -338,20 +338,6 @@ struct EnvironmentView: View {
         .pickerStyle(.segmented)
     }
 
-#if os(macOS)
-    /// Mac Catalyst drops `.principal` toolbar items inside `NavigationSplitView`'s detail column,
-    /// so place the segmented control centred in the titlebar row (like `ChatHeader`) and route
-    /// clicks in the titlebar band through `MacTitlebarHitRouter`.
-    private var macHeader: some View {
-        sections
-            .fixedSize()
-            .macTitlebarInteractive()
-            .frame(height: ChatHeader.height)
-            .padding(.horizontal, ChatHeader.sideInset)
-            .padding(.top, -ChatHeader.lift)
-            .frame(maxWidth: .infinity)
-    }
-#endif
 
     var body: some View {
         let pushed = host?.detailTitle != nil
@@ -371,13 +357,6 @@ struct EnvironmentView: View {
                     sections.padding(.horizontal, 16).padding(.bottom, 10)
                 }
             }
-#if os(macOS)
-            .overlay(alignment: .top) {
-                if !compact && !pushed {
-                    macHeader
-                }
-            }
-#endif
             .background(Color.toolsCanvas)
             .modifier(PageChrome(title: host?.detailTitle ?? "Runtime", back: pushed ? { host?.command("back") } : nil))
 #if os(macOS)
@@ -385,11 +364,9 @@ struct EnvironmentView: View {
 #endif
             .toolbar {
                 if !pushed {
-#if os(iOS)
                     if !compact {
                         ToolbarItem(placement: .principal) { sections.fixedSize() }
                     }
-#endif
                     ToolbarItemGroup(placement: .primaryAction) {
                         if tab == "plugins" {
                             Button("Search Plugins", systemImage: "magnifyingglass") { host?.command("search") }
@@ -495,10 +472,8 @@ struct ChannelsView: View {
         .navigationBarBackgroundHidden()
         .toolbar {
             // Wide windows pick the channel from the page's own list (top left); the iPhone has no
-            // room for it and picks from this menu. Mac Catalyst drops `.principal` items.
-#if os(iOS)
+            // room for it and picks from this menu.
             if !wide { ToolbarItem(placement: .principal) { menu } }
-#endif
         }
         .onAppear {
             let h = host ?? PageWebHost(page: "channels", file: "channels.html")

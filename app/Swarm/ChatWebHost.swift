@@ -1471,7 +1471,7 @@ final class ChatWebHost {
             }
             items += [
                 UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { _ in
-                    UIPasteboard.general.url = url
+                    Pasteboard.copy(url)
                 },
                 UIAction(title: "Share…", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
                     self?.share(url)

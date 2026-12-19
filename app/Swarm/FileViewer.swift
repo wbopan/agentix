@@ -521,7 +521,7 @@ private struct FileImageView: View {
         do {
             let data = try await model.api.data(ref.rawPath, timeout: 120)
             let decoded = await Task.detached(priority: .userInitiated) {
-                UIImage(data: data)?.preparingForDisplay()
+                PlatformImage.decoded(data)
             }.value
             guard let decoded else { throw CocoaError(.fileReadCorruptFile) }
             rawData = data
@@ -880,7 +880,7 @@ struct FileCapsule: View {
                 }
             } else if let image = controller?.copyableImage {
                 Button {
-                    UIPasteboard.general.image = image
+                    Pasteboard.copy(image)
                 } label: {
                     Label("Copy Image", systemImage: "photo.on.rectangle")
                 }
@@ -956,10 +956,6 @@ struct FileQuickActionButton: View {
             .glassControl(.circle)
         }
         .buttonStyle(.plain)
-        .macBarAction(active: titlebarInteractive, help: controller.quickActionLabel) {
-            controller.triggerQuickAction()
-        }
-        .macTitlebarInteractive(active: titlebarInteractive)
         .help(controller.quickActionLabel)
         .accessibilityLabel(controller.quickActionLabel)
     }

@@ -3181,60 +3181,18 @@ struct AgentCardSheet: View {
     }
 }
 
-// MARK: - Window-Adaptive Large Sheet Sizing (Mac Catalyst & Regular iPad)
+// MARK: - Window-Adaptive Large Sheet Sizing (Mac & Regular iPad)
 
+#if os(macOS)
+/// The Mac's Agent Detail sheet: most of the window it opens over, within limits.
 @MainActor
 private func desktopStudioTargetSize() -> CGSize {
-    let winBounds = UIApplication.shared.connectedScenes
-        .compactMap { $0 as? UIWindowScene }
-        .flatMap { $0.windows }
-        .first(where: { $0.isKeyWindow })?.bounds ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-    let targetW = min(max(1140, winBounds.width - 112), 1380)
-    let targetH = min(max(720, winBounds.height - 72), 880)
+    let win = (NSApp.keyWindow ?? NSApp.mainWindow)?.contentLayoutRect.size ?? CGSize(width: 1440, height: 900)
+    let targetW = min(max(1140, win.width - 112), 1380)
+    let targetH = min(max(720, win.height - 72), 880)
     return CGSize(width: targetW.rounded(), height: targetH.rounded())
 }
-
-/// Ensures UIKit on Mac Catalyst honors our large workspace sheet size instead of clamping to a
-/// narrow default `formSheet` preferredContentSize.
-private struct MacSheetSizeBridge: UIViewControllerRepresentable {
-    let size: CGSize
-
-    func makeUIViewController(context: Context) -> SizingVC {
-        let vc = SizingVC()
-        vc.targetSize = size
-        return vc
-    }
-
-    func updateUIViewController(_ vc: SizingVC, context: Context) {
-        vc.targetSize = size
-        vc.applySize()
-    }
-
-    final class SizingVC: UIViewController {
-        var targetSize: CGSize = CGSize(width: 1260, height: 824)
-
-        override func viewWillAppear(_ animated: Bool) {
-            super.viewWillAppear(animated)
-            applySize()
-        }
-
-        override func didMove(toParent parent: UIViewController?) {
-            super.didMove(toParent: parent)
-            applySize()
-        }
-
-        func applySize() {
-            var cursor: UIViewController? = parent
-            while let vc = cursor {
-                if vc.presentingViewController != nil {
-                    vc.preferredContentSize = targetSize
-                    break
-                }
-                cursor = vc.parent
-            }
-        }
-    }
-}
+#endif
 
 private struct AgentDetailSheetSizing: ViewModifier {
     let isWideDesktop: Bool
@@ -3246,7 +3204,6 @@ private struct AgentDetailSheetSizing: ViewModifier {
         let target = desktopStudioTargetSize()
         content
             .frame(minWidth: 1120, idealWidth: target.width, minHeight: 700, idealHeight: target.height)
-            .background(MacSheetSizeBridge(size: target))
             .presentationSizing(.fitted)
 #else
         if isWideDesktop {

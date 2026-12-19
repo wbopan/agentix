@@ -72,7 +72,7 @@ final class WebTab: Identifiable {
         let file = shotFile
         let tabID = id
         Task.detached(priority: .userInitiated) { [weak self] in
-            guard let data = try? Data(contentsOf: file), let image = UIImage(data: data) else { return }
+            guard let data = try? Data(contentsOf: file), let image = PlatformImage(data: data) else { return }
             await MainActor.run {
                 Self.shotCache.setObject(image, forKey: tabID as NSUUID)
                 guard let self, self.shot == nil else { return }
@@ -533,7 +533,7 @@ struct PageView: View {
             .overlay(alignment: .top) {
                 if covered, let shot = tab.snapshot {
                     GeometryReader { geo in
-                        Image(uiImage: shot)
+                        Image(platformImage: shot)
                             .resizable()
                             .scaledToFill()
                             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
@@ -697,7 +697,7 @@ struct PhoneWebPage: View {
                                 Label("Open in Browser", systemImage: "arrow.up.right.square")
                             }
                             Button {
-                                UIPasteboard.general.url = url
+                                Pasteboard.copy(url)
                             } label: {
                                 Label("Copy Link", systemImage: "link")
                             }
