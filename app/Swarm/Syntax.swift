@@ -1,3 +1,4 @@
+import AgentixCore
 import SwiftUI
 
 /// The same small highlighter the page uses (`Web/markdown.js`), for the native code blocks:

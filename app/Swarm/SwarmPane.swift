@@ -1,3 +1,4 @@
+import AgentixCore
 import SwiftUI
 
 // iPad and Mac: a two-level right pane beside any conversation.

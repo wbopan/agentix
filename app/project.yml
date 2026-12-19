@@ -5,6 +5,9 @@ options:
     iOS: "27.0"
   createIntermediateGroups: true
   developmentLanguage: en
+packages:
+  AgentixCore:
+    path: Packages/AgentixCore
 settings:
   base:
     CODE_SIGN_STYLE: Automatic
@@ -17,6 +20,8 @@ targets:
   Swarm:
     type: application
     platform: iOS
+    dependencies:
+      - package: AgentixCore
     sources:
       - path: Swarm
         excludes: ["Info.plist", "Web", "*.entitlements"]

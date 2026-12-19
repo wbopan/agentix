@@ -1,3 +1,4 @@
+import AgentixCore
 import Foundation
 import ObjectiveC
 import SwiftUI

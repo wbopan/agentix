@@ -1,19 +1,20 @@
 #!/usr/bin/env node
-// Every agent mark reads one state: AppModel.agentState (rules in Swarm/AgentStates.swift). This
+// Every agent mark reads one state: AppModel.agentState (rules in Packages/AgentixCore/Sources/AgentixCore/AgentStates.swift). This
 // fails when a view or a page payload works a state out of a member row or a session summary on
 // its own again, which is how the same agent ended up working in one place and idle in another.
 // It also checks that every place names an agent by its label, never its id (see NAME_RULES).
-// With swiftc on PATH (the build Mac), it also runs scripts/agent-states-tests.swift and
-// scripts/palette-rank-tests.swift.
+// The Swift unit tests live in Packages/AgentixCore and run with `swift test`.
 //
 //   node app/scripts/agent-state-check.js
 "use strict";
 const fs = require("fs");
 const path = require("path");
-const os = require("os");
-const { execFileSync } = require("child_process");
 
 const dir = path.resolve(__dirname, "../Swarm");
+// The app's Swift sources: the app target and its platform-neutral core package.
+const swiftDirs = [dir, path.resolve(__dirname, "../Packages/AgentixCore/Sources/AgentixCore")];
+const swiftNames = () => swiftDirs.flatMap((d) => fs.readdirSync(d).filter((f) => f.endsWith(".swift")));
+const swiftPath = (name) => swiftDirs.map((d) => path.join(d, name)).find((p) => fs.existsSync(p)) || path.join(dir, name);
 // Where state may be read from the raw copies: the store and its feeders, and structural uses
 // (a member that is gone: archived in the menu, laid out gray in Looks).
 const ALLOWED = new Set(["AgentStates.swift", "AppModel.swift", "Models.swift", "API.swift"]);
@@ -26,9 +27,9 @@ const RULES = [
   [/state:\s*nil\b/, "draw an agent without its state"],
 ];
 const problems = [];
-for (const f of fs.readdirSync(dir).filter((f) => f.endsWith(".swift"))) {
+for (const f of swiftNames()) {
   if (ALLOWED.has(f)) continue;
-  fs.readFileSync(path.join(dir, f), "utf8").split("\n").forEach((line, i) => {
+  fs.readFileSync(swiftPath(f), "utf8").split("\n").forEach((line, i) => {
     if (/^\s*\/\//.test(line)) return;
     for (const [re, why] of RULES) if (re.test(line)) problems.push(`${f}:${i + 1}: ${why}\n    ${line.trim()}`);
   });
@@ -55,9 +56,9 @@ const WEB_NAME_RULES = [
   [/labelLines\(nm\b/, "size a map label from the id: use the member's label"],
 ];
 const nameProblems = [];
-for (const f of fs.readdirSync(dir).filter((f) => f.endsWith(".swift"))) {
+for (const f of swiftNames()) {
   if (f === "Models.swift" || f === "AppModel.swift") continue;
-  fs.readFileSync(path.join(dir, f), "utf8").split("\n").forEach((line, i) => {
+  fs.readFileSync(swiftPath(f), "utf8").split("\n").forEach((line, i) => {
     if (/^\s*\/\//.test(line)) return;
     for (const [re, why] of NAME_RULES) if (re.test(line)) nameProblems.push(`${f}:${i + 1}: ${why}\n    ${line.trim()}`);
   });
@@ -86,7 +87,7 @@ console.log("agent name lint: PASSED");
 
 // Keyboard shortcuts (Swarm/Shortcuts.swift): no duplicate keybindings, and the user's decided bindings stay intact.
 {
-  const src = fs.readFileSync(path.join(dir, "Shortcuts.swift"), "utf8");
+  const src = fs.readFileSync(swiftPath("Shortcuts.swift"), "utf8");
   const bindings = new Map();
   const seenKeys = new Map();
   const keyProblems = [];
@@ -123,8 +124,8 @@ console.log("agent name lint: PASSED");
 
 // Every Copy ID goes through AgentFacts.copyableBoardID: nothing puts a raw board id on the pasteboard.
 let bad = false;
-for (const f of fs.readdirSync(dir).filter((f) => f.endsWith(".swift"))) {
-  fs.readFileSync(path.join(dir, f), "utf8").split("\n").forEach((line, i) => {
+for (const f of swiftNames()) {
+  fs.readFileSync(swiftPath(f), "utf8").split("\n").forEach((line, i) => {
     if (/Pasteboard/.test(line) && /\bboardID\(|boardIDs\[/.test(line)) {
       console.error(`${f}:${i + 1}: Copy ID must copy copyableBoardID (the @ mention), not the raw board id`);
       bad = true;
@@ -136,16 +137,16 @@ if (bad) process.exit(1);
 // Pure 2-level Pin tree sidebar (flat-agent-model RFC): no Pinned/Recent/Section/Archived headers,
 // and top-level pinned hosts with children fold from their row via RowFold / FoldControl.
 {
-  const tv = fs.readFileSync(path.join(dir, "ThreadsView.swift"), "utf8");
+  const tv = fs.readFileSync(swiftPath("ThreadsView.swift"), "utf8");
   const foldProblems = [];
   if (/\bfoldable\(\s*"Archived"/.test(tv)) foldProblems.push("Archived foldable section must not exist in flat pin sidebar");
   for (const t of ["Pinned", "Recent"]) if (new RegExp(`titled\\("${t}"`).test(tv)) foldProblems.push(`${t} section header must not exist in flat pin sidebar`);
   if (!/fold:[^\n]*RowFold\(/.test(tv)) foldProblems.push("a top-level pinned host with children lost its RowFold");
   for (const file of ["AgentMenu.swift", "Shortcuts.swift"]) {
-    const src = fs.readFileSync(path.join(dir, file), "utf8");
+    const src = fs.readFileSync(swiftPath(file), "utf8");
     if (!src.includes("model.togglePin(id, pinned:")) foldProblems.push(file + ": Pin must use the shared default placement");
   }
-  const api = fs.readFileSync(path.join(dir, "API.swift"), "utf8");
+  const api = fs.readFileSync(swiftPath("API.swift"), "utf8");
   if (!api.includes('["pin_default": true]')) foldProblems.push("Pin must request the current creator group from the hub");
   if (foldProblems.length) {
     console.error("sidebar fold check FAILED:\n  " + foldProblems.join("\n  "));
@@ -157,8 +158,8 @@ if (bad) process.exit(1);
 // WKWebView scroll-indicator left-flash guards: pin LTR semantics, disable automatic
 // scroll-indicator insets, skip zero-width adoption frames, and suppress vertical indicators during swaps.
 {
-  const hostSrc = fs.readFileSync(path.join(dir, "ChatWebHost.swift"), "utf8");
-  const pagesSrc = fs.readFileSync(path.join(dir, "PagesWeb.swift"), "utf8");
+  const hostSrc = fs.readFileSync(swiftPath("ChatWebHost.swift"), "utf8");
+  const pagesSrc = fs.readFileSync(swiftPath("PagesWeb.swift"), "utf8");
   const indexHtml = fs.readFileSync(path.join(dir, "Web", "index.html"), "utf8");
   const scrollProblems = [];
   if (!/scroll\.semanticContentAttribute\s*=\s*\.forceLeftToRight/.test(hostSrc)) {
@@ -199,9 +200,9 @@ if (bad) process.exit(1);
       .filter((line) => !/^\s*\/\//.test(line))
       .map((line) => line.replace(/(^|[^:\\])\/\/.*$/, "$1"))
       .join("\n");
-  const membersSrc = stripComments(fs.readFileSync(path.join(dir, "MembersView.swift"), "utf8"));
-  const artifactSrc = stripComments(fs.readFileSync(path.join(dir, "ArtifactPaneView.swift"), "utf8"));
-  const fileSrc = stripComments(fs.readFileSync(path.join(dir, "FileViewer.swift"), "utf8"));
+  const membersSrc = stripComments(fs.readFileSync(swiftPath("MembersView.swift"), "utf8"));
+  const artifactSrc = stripComments(fs.readFileSync(swiftPath("ArtifactPaneView.swift"), "utf8"));
+  const fileSrc = stripComments(fs.readFileSync(swiftPath("FileViewer.swift"), "utf8"));
   const drawerProblems = [];
 
   if (/\.clipped\s*\(\s*\)/.test(membersSrc)) {
@@ -247,8 +248,8 @@ if (bad) process.exit(1);
 // never via a RootView SwiftUI `.sheet(item: $model.bugDraft)`, and Help > Report a Bug
 // must stay enabled even when no chat window Nav is focused (e.g. MacSettingsWindow).
 {
-  const bugSrc = fs.readFileSync(path.join(dir, "BugReport.swift"), "utf8");
-  const shortcutsSrc = fs.readFileSync(path.join(dir, "Shortcuts.swift"), "utf8");
+  const bugSrc = fs.readFileSync(swiftPath("BugReport.swift"), "utf8");
+  const shortcutsSrc = fs.readFileSync(swiftPath("Shortcuts.swift"), "utf8");
   const bugProblems = [];
 
   if (/\.sheet\s*\(\s*item:\s*\$model\.bugDraft\b/.test(bugSrc)) {
@@ -276,9 +277,9 @@ if (bad) process.exit(1);
 // 2. AppModel.runCreate writes boardIDs[s.id] from created.agent before appending/opening the real session.
 // 3. ChatView sends ChatWebHost.pendingLook (not a hashed new-* badge) while AppModel.isPendingNew(sessionID).
 {
-  const apiSrc = fs.readFileSync(path.join(dir, "API.swift"), "utf8");
-  const modelSrc = fs.readFileSync(path.join(dir, "AppModel.swift"), "utf8");
-  const chatSrc = fs.readFileSync(path.join(dir, "ChatView.swift"), "utf8");
+  const apiSrc = fs.readFileSync(swiftPath("API.swift"), "utf8");
+  const modelSrc = fs.readFileSync(swiftPath("AppModel.swift"), "utf8");
+  const chatSrc = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
   const avatarProblems = [];
   if (!/struct\s+CreatedSession\s*:\s*Decodable/.test(apiSrc) || !/var\s+agent\s*:\s*String\?/.test(apiSrc)) {
     avatarProblems.push("API.swift: create() must decode CreatedSession with optional `agent` board id");
@@ -304,8 +305,8 @@ if (bad) process.exit(1);
 // with content-fitted detent + `.large` and `.presentationDragIndicator(.visible)`), never as a
 // phone popover; follow-up modal actions (Rename, Change Avatar, Archive) run in `.sheet`'s onDismiss.
 {
-  const cardSrc = fs.readFileSync(path.join(dir, "AgentScanCard.swift"), "utf8");
-  const chatSrc = fs.readFileSync(path.join(dir, "ChatView.swift"), "utf8");
+  const cardSrc = fs.readFileSync(swiftPath("AgentScanCard.swift"), "utf8");
+  const chatSrc = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
   const cardProblems = [];
 
   if (!/struct\s+AgentCardSheet\s*:\s*View/.test(cardSrc)) {
@@ -334,7 +335,7 @@ if (bad) process.exit(1);
 
 // Agent navigation depends on where the user tapped, never on peer membership.
 {
-  const source = name => fs.readFileSync(path.join(dir, name + ".swift"), "utf8");
+  const source = name => fs.readFileSync(swiftPath(name + ".swift"), "utf8");
   const problems = [];
   for (const file of ["CommandCenter", "Shortcuts", "PagesWeb", "ThreadsView"]) {
     if (/\b(?:openMember|openBeside)\(/.test(source(file))) problems.push(file + " opens a global result in the pane");
@@ -349,7 +350,7 @@ if (bad) process.exit(1);
 
 // SwiftUI can deliver the transcript watch before the parent changes session.
 {
-  const chat = fs.readFileSync(path.join(dir, "ChatView.swift"), "utf8");
+  const chat = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
   const sync = chat.slice(chat.indexOf("private func syncHost"), chat.indexOf("private func runSyncHost"));
   if (!sync.includes("guard trackedVisibleID == sessionID") || chat.includes("model.shownItems") ||
       chat.includes("|| prependedOlder")) {
@@ -362,7 +363,7 @@ if (bad) process.exit(1);
 // in `buildIndex` only (never per key in `rows`/`body`), the caret's `selection` lives in
 // `PaletteField` (not on the list's view), and agent state is read per row in `RowView`.
 {
-  const cc = fs.readFileSync(path.join(dir, "CommandCenter.swift"), "utf8")
+  const cc = fs.readFileSync(swiftPath("CommandCenter.swift"), "utf8")
     .split("\n")
     .filter((line) => !/^\s*\/\//.test(line))
     .map((line) => line.replace(/(^|[^:\\])\/\/.*$/, "$1"))
@@ -402,7 +403,7 @@ if (bad) process.exit(1);
 // UIButton.Configuration in the fixed 68×38 frame drew the "1" over the checklist), and the field
 // keeps its own fill apart from the panel on every device.
 {
-  const src = fs.readFileSync(path.join(dir, "Composer.swift"), "utf8");
+  const src = fs.readFileSync(swiftPath("Composer.swift"), "utf8");
   const problems = [];
   if (!/private let progressButton = ProgressCapsule\(\)/.test(src) || !/final class ProgressCapsule: UIControl/.test(src)) {
     problems.push("Composer.swift: progressButton must be the hand-laid ProgressCapsule, not a configured UIButton");
@@ -420,7 +421,7 @@ if (bad) process.exit(1);
   }
   // UIKit's tokenizer makes a CFStringTokenizer per question, and each one reloads MeCab for Chinese
   //: ComposerWords makes one and only hands it new text.
-  const wordsPath = path.join(dir, "ComposerWords.swift");
+  const wordsPath = swiftPath("ComposerWords.swift");
   const words = fs.existsSync(wordsPath) ? fs.readFileSync(wordsPath, "utf8") : "";
   if ((words.match(/CFStringTokenizerCreate\(/g) || []).length !== 1 ||
       !/private let tokenizer = CFStringTokenizerCreate\(/.test(words) || !words.includes("CFStringTokenizerSetString(")) {
@@ -497,7 +498,7 @@ if (bad) process.exit(1);
       !/quotePill\.frame\.contains\(/.test(src)) {
     problems.push("Composer.swift: single embedded reply quote must live in ComposerQuotePill, laid out with setUnscaledFrame in layoutPanel and excluded from holdRecognizer");
   }
-  const hostSrc = fs.readFileSync(path.join(dir, "ChatWebHost.swift"), "utf8");
+  const hostSrc = fs.readFileSync(swiftPath("ChatWebHost.swift"), "utf8");
   const syncCoversStart = hostSrc.indexOf("private func syncComposerCovers(");
   const syncCoversSrc = hostSrc.slice(syncCoversStart, syncCoversStart + 900);
   if (/next\s*!=\s*sentCovers\s*\|\|\s*animated\s*!=\s*nil/.test(syncCoversSrc)) {
@@ -514,7 +515,7 @@ if (bad) process.exit(1);
 // render below `PaneSafariBar`, and register their backing WKWebView with `BugReport.watch`
 //.
 {
-  const tabs = fs.readFileSync(path.join(dir, "PaneTabs.swift"), "utf8");
+  const tabs = fs.readFileSync(swiftPath("PaneTabs.swift"), "utf8");
   const problems = [];
   if (!/PinnedWebView\(page:\s*page,\s*backForward:\s*nav\.split\)/.test(tabs)) {
     problems.push("PaneTabs.swift: PageView must host WebView via PinnedWebView so it does not bleed upward under PaneSafariBar");
@@ -535,7 +536,7 @@ if (bad) process.exit(1);
 // Media & Quick Look preview sheets must scale with the presenting Mac window via PresentationSizing
 // rather than pinning to a narrow fixed form sheet (e.g. 640x680 on a 2560px monitor).
 {
-  const theme = fs.readFileSync(path.join(dir, "Theme.swift"), "utf8");
+  const theme = fs.readFileSync(swiftPath("Theme.swift"), "utf8");
   const problems = [];
   if (!/struct LargeSheetSizing:\s*PresentationSizing/.test(theme)) {
     problems.push("Theme.swift: missing LargeSheetSizing: PresentationSizing for window-proportional Mac preview sheets");
@@ -565,8 +566,8 @@ if (bad) process.exit(1);
 // while `_showPane` is still false, swallowing `SplitDetail`'s invalidation and leaving the pane
 // permanently stuck closed.
 {
-  const appSrc = fs.readFileSync(path.join(dir, "SwarmApp.swift"), "utf8");
-  const paneSrc = fs.readFileSync(path.join(dir, "SwarmPane.swift"), "utf8");
+  const appSrc = fs.readFileSync(swiftPath("SwarmApp.swift"), "utf8");
+  const paneSrc = fs.readFileSync(swiftPath("SwarmPane.swift"), "utf8");
   const problems = [];
   if (!/private\(set\)\s+var\s+showPane\s*=\s*true/.test(appSrc)) {
     problems.push("SwarmApp.swift: Nav.showPane must be private(set) so all writes route through setShowPane(_:animated:)");
@@ -599,8 +600,8 @@ if (bad) process.exit(1);
 // The page reads behind/held and the send times off your message: serializeItem must pass them on
 //.
 {
-  const host = fs.readFileSync(path.join(dir, "ChatWebHost.swift"), "utf8");
-  const models = fs.readFileSync(path.join(dir, "Models.swift"), "utf8");
+  const host = fs.readFileSync(swiftPath("ChatWebHost.swift"), "utf8");
+  const models = fs.readFileSync(swiftPath("Models.swift"), "utf8");
   const problems = [];
   if (!/out\.merge\(item\.sendPhaseFields\)/.test(host)) problems.push("ChatWebHost.serializeItem must merge item.sendPhaseFields");
   for (const k of ["behind", "held"]) {
@@ -613,163 +614,3 @@ if (bad) process.exit(1);
   }
   console.log("send phase bridge lint: PASSED");
 }
-
-let swiftc = null;
-try { swiftc = execFileSync("which", ["swiftc"], { encoding: "utf8" }).trim(); } catch (_) {}
-if (!swiftc || process.platform !== "darwin") { console.log(`agent states tests: skipped (${!swiftc ? "no swiftc" : "non-macOS"})`); process.exit(0); }
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agent-states-"));
-fs.copyFileSync(path.join(__dirname, "agent-states-tests.swift"), path.join(tmp, "main.swift"));
-const bin = path.join(tmp, "t");
-execFileSync(swiftc, ["-o", bin, path.join(dir, "AgentStates.swift"), path.join(dir, "Models.swift"), path.join(tmp, "main.swift")], { stdio: "inherit" });
-execFileSync(bin, { stdio: "inherit" });
-
-// The command center's order (Swarm/PaletteRank.swift).
-const rankTmp = fs.mkdtempSync(path.join(os.tmpdir(), "palette-rank-"));
-fs.copyFileSync(path.join(__dirname, "palette-rank-tests.swift"), path.join(rankTmp, "main.swift"));
-const rankBin = path.join(rankTmp, "t");
-execFileSync(swiftc, ["-o", rankBin, path.join(dir, "PaletteRank.swift"), path.join(dir, "Fuzzy.swift"), path.join(dir, "AgentOrder.swift"), path.join(dir, "Models.swift"), path.join(dir, "RecentUse.swift"), path.join(rankTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(rankBin, { stdio: "inherit" });
-
-// Your message never shows twice once its saved copy lands (SessionDetail.dropEchoes).
-const echoTmp = fs.mkdtempSync(path.join(os.tmpdir(), "echo-"));
-fs.copyFileSync(path.join(__dirname, "echo-tests.swift"), path.join(echoTmp, "main.swift"));
-const echoBin = path.join(echoTmp, "t");
-execFileSync(swiftc, ["-o", echoBin, path.join(dir, "Models.swift"), path.join(echoTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(echoBin, { stdio: "inherit" });
-
-// What the send card reads off your message reaches the page.
-const phaseTmp = fs.mkdtempSync(path.join(os.tmpdir(), "send-phase-"));
-fs.copyFileSync(path.join(__dirname, "send-phase-tests.swift"), path.join(phaseTmp, "main.swift"));
-const phaseBin = path.join(phaseTmp, "t");
-execFileSync(swiftc, ["-o", phaseBin, path.join(dir, "Models.swift"), path.join(phaseTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(phaseBin, { stdio: "inherit" });
-
-// What Copy ID copies: the board id as a mention, never "@@" (Swarm/BoardID.swift).
-const boardIdTmp = fs.mkdtempSync(path.join(os.tmpdir(), "board-id-"));
-fs.copyFileSync(path.join(__dirname, "board-id-tests.swift"), path.join(boardIdTmp, "main.swift"));
-const boardIdBin = path.join(boardIdTmp, "t");
-execFileSync(swiftc, ["-o", boardIdBin, path.join(dir, "BoardID.swift"), path.join(boardIdTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(boardIdBin, { stdio: "inherit" });
-
-// Swarm ownership & main-column vs pane routing (Swarm/SwarmRouting.swift).
-const routingTmp = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-routing-"));
-fs.copyFileSync(path.join(__dirname, "swarm-routing-tests.swift"), path.join(routingTmp, "main.swift"));
-const routingBin = path.join(routingTmp, "t");
-execFileSync(swiftc, ["-o", routingBin, path.join(dir, "SwarmRouting.swift"), path.join(dir, "Models.swift"), path.join(routingTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(routingBin, { stdio: "inherit" });
-
-// Where a web pane loads from and what it shows back (Swarm/PageRoute.swift): a file:// page through
-// swarmd's /__fs, a localhost page through the ports site.
-const pageTmp = fs.mkdtempSync(path.join(os.tmpdir(), "page-route-"));
-fs.copyFileSync(path.join(__dirname, "page-route-tests.swift"), path.join(pageTmp, "main.swift"));
-const pageBin = path.join(pageTmp, "t");
-execFileSync(swiftc, ["-o", pageBin, path.join(dir, "PageRoute.swift"), path.join(pageTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(pageBin, { stdio: "inherit" });
-
-// Where a tapped link opens: viewer or system browser (Swarm/LinkRoute.swift).
-const linkTmp = fs.mkdtempSync(path.join(os.tmpdir(), "link-route-"));
-fs.copyFileSync(path.join(__dirname, "link-route-tests.swift"), path.join(linkTmp, "main.swift"));
-const linkBin = path.join(linkTmp, "t");
-execFileSync(swiftc, ["-o", linkBin, path.join(dir, "LinkRoute.swift"), path.join(linkTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(linkBin, { stdio: "inherit" });
-
-// SSE sequence watermarks & batching (Swarm/StreamSync.swift).
-const streamTmp = fs.mkdtempSync(path.join(os.tmpdir(), "stream-sync-"));
-fs.copyFileSync(path.join(__dirname, "stream-sync-tests.swift"), path.join(streamTmp, "main.swift"));
-const streamBin = path.join(streamTmp, "t");
-execFileSync(swiftc, ["-o", streamBin, path.join(dir, "StreamSync.swift"), path.join(streamTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(streamBin, { stdio: "inherit" });
-
-// Overview Agents list ordering & unified worker/subagent inclusion (Swarm/AgentOrder.swift).
-const orderTmp = fs.mkdtempSync(path.join(os.tmpdir(), "agent-order-"));
-fs.copyFileSync(path.join(__dirname, "agent-order-tests.swift"), path.join(orderTmp, "main.swift"));
-const orderBin = path.join(orderTmp, "t");
-execFileSync(swiftc, ["-o", orderBin, path.join(dir, "AgentOrder.swift"), path.join(dir, "RecentUse.swift"), path.join(dir, "Models.swift"), path.join(orderTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(orderBin, { stdio: "inherit" });
-
-// Settings' runner data: a view going away never cancels the shared request, concurrent loads join,
-// cancellations are never shown as errors.
-const fetchTmp = fs.mkdtempSync(path.join(os.tmpdir(), "shared-fetch-"));
-fs.copyFileSync(path.join(__dirname, "shared-fetch-tests.swift"), path.join(fetchTmp, "main.swift"));
-const fetchBin = path.join(fetchTmp, "t");
-execFileSync(swiftc, ["-swift-version", "6", "-o", fetchBin, path.join(dir, "SharedFetch.swift"), path.join(fetchTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(fetchBin, { stdio: "inherit" });
-
-// Only a deliberate back-and-forth shake opens a bug report, never a pocket, a knock or walking
-//.
-const shakeTmp = fs.mkdtempSync(path.join(os.tmpdir(), "shake-detector-"));
-fs.copyFileSync(path.join(__dirname, "shake-detector-tests.swift"), path.join(shakeTmp, "main.swift"));
-const shakeBin = path.join(shakeTmp, "t");
-execFileSync(swiftc, ["-swift-version", "6", "-o", shakeBin, path.join(dir, "ShakeDetector.swift"), path.join(shakeTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(shakeBin, { stdio: "inherit" });
-
-// Hold to talk: the three targets of a held finger, with hysteresis (Swarm/VoiceZone.swift).
-const voiceZoneTmp = fs.mkdtempSync(path.join(os.tmpdir(), "voice-zone-"));
-fs.copyFileSync(path.join(__dirname, "voice-zone-tests.swift"), path.join(voiceZoneTmp, "main.swift"));
-const voiceZoneBin = path.join(voiceZoneTmp, "t");
-execFileSync(swiftc, ["-swift-version", "6", "-o", voiceZoneBin, path.join(dir, "VoiceZone.swift"), path.join(voiceZoneTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(voiceZoneBin, { stdio: "inherit" });
-
-// What folds in the chat list and where the highlight goes.
-const foldsTmp = fs.mkdtempSync(path.join(os.tmpdir(), "sidebar-folds-"));
-fs.copyFileSync(path.join(__dirname, "sidebar-folds-tests.swift"), path.join(foldsTmp, "main.swift"));
-const foldsBin = path.join(foldsTmp, "t");
-execFileSync(swiftc, ["-o", foldsBin, path.join(dir, "SidebarFolds.swift"), path.join(foldsTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(foldsBin, { stdio: "inherit" });
-
-
-// WKWebView scroll-indicator suppression across zero-width mounts, page swaps, and drawer slides.
-const scrollIndTmp = fs.mkdtempSync(path.join(os.tmpdir(), "scroll-indicator-"));
-fs.copyFileSync(path.join(__dirname, "scroll-indicator-tests.swift"), path.join(scrollIndTmp, "main.swift"));
-const scrollIndBin = path.join(scrollIndTmp, "t");
-execFileSync(swiftc, ["-swift-version", "6", "-o", scrollIndBin, path.join(dir, "ScrollIndicatorPolicy.swift"), path.join(scrollIndTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(scrollIndBin, { stdio: "inherit" });
-
-// Top-level BugReportPresenter policy, controller-chain resolution, and anti-stuck state machine.
-const bugPresTmp = fs.mkdtempSync(path.join(os.tmpdir(), "bug-report-presentation-"));
-fs.copyFileSync(path.join(__dirname, "bug-report-presentation-tests.swift"), path.join(bugPresTmp, "main.swift"));
-const bugPresBin = path.join(bugPresTmp, "t");
-execFileSync(swiftc, ["-swift-version", "6", "-o", bugPresBin, path.join(dir, "BugReportPresentation.swift"), path.join(bugPresTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(bugPresBin, { stdio: "inherit" });
-
-// Settings > Usage draws one row per real account: same-named accounts never share an id.
-const usageAccTmp = fs.mkdtempSync(path.join(os.tmpdir(), "usage-account-"));
-fs.copyFileSync(path.join(__dirname, "usage-account-tests.swift"), path.join(usageAccTmp, "main.swift"));
-const usageAccBin = path.join(usageAccTmp, "t");
-execFileSync(swiftc, ["-o", usageAccBin, path.join(dir, "Models.swift"), path.join(usageAccTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(usageAccBin, { stdio: "inherit" });
-
-// Catalyst composer word boundaries: one reused tokenizer answers as UIKit's did.
-const wordsTmp = fs.mkdtempSync(path.join(os.tmpdir(), "composer-words-"));
-fs.copyFileSync(path.join(__dirname, "composer-words-tests.swift"), path.join(wordsTmp, "main.swift"));
-const wordsBin = path.join(wordsTmp, "t");
-execFileSync(swiftc, ["-swift-version", "6", "-o", wordsBin, path.join(dir, "ComposerWords.swift"), path.join(wordsTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(wordsBin, { stdio: "inherit" });
-
-// @ and / tokens anywhere in the draft, and Return by the keys held on the press.
-const triggerTmp = fs.mkdtempSync(path.join(os.tmpdir(), "composer-trigger-"));
-fs.copyFileSync(path.join(__dirname, "composer-trigger-tests.swift"), path.join(triggerTmp, "main.swift"));
-const triggerBin = path.join(triggerTmp, "t");
-execFileSync(swiftc, ["-swift-version", "6", "-o", triggerBin, path.join(dir, "ComposerTrigger.swift"), path.join(dir, "ReturnPress.swift"), path.join(triggerTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(triggerBin, { stdio: "inherit" });
-
-// Single embedded reply quote normalization, preview, Markdown serialization and draft round-trip.
-const quoteTmp = fs.mkdtempSync(path.join(os.tmpdir(), "composer-quote-"));
-fs.copyFileSync(path.join(__dirname, "composer-quote-tests.swift"), path.join(quoteTmp, "main.swift"));
-const quoteBin = path.join(quoteTmp, "t");
-execFileSync(swiftc, ["-swift-version", "6", "-o", quoteBin, path.join(dir, "ComposerQuote.swift"), path.join(quoteTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(quoteBin, { stdio: "inherit" });
-
-// Anti-snapback optimistic sidebar/session mutations & failure rollback (Swarm/OptimisticMutations.swift).
-const optTmp = fs.mkdtempSync(path.join(os.tmpdir(), "optimistic-mutations-"));
-fs.copyFileSync(path.join(__dirname, "optimistic-mutations-tests.swift"), path.join(optTmp, "main.swift"));
-const optBin = path.join(optTmp, "t");
-execFileSync(swiftc, ["-swift-version", "6", "-o", optBin, path.join(dir, "Models.swift"), path.join(dir, "OptimisticMutations.swift"), path.join(optTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(optBin, { stdio: "inherit" });
-
-// Outgoing message auto-retry backoff & duplicate-delivery guard.
-const retryTmp = fs.mkdtempSync(path.join(os.tmpdir(), "send-retry-"));
-fs.copyFileSync(path.join(__dirname, "send-retry-tests.swift"), path.join(retryTmp, "main.swift"));
-const retryBin = path.join(retryTmp, "t");
-execFileSync(swiftc, ["-swift-version", "6", "-o", retryBin, path.join(dir, "SendRetry.swift"), path.join(retryTmp, "main.swift")], { stdio: "inherit" });
-execFileSync(retryBin, { stdio: "inherit" });

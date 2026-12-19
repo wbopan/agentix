@@ -1,3 +1,4 @@
+import AgentixCore
 import SwiftUI
 
 /// iPhone full-width right drawer: a push stack of pages over the Overview (`Nav.phoneStack`).

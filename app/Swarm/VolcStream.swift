@@ -1,3 +1,4 @@
+import AgentixCore
 import Foundation
 
 /// Where and how the device streams voice to Volcengine itself (Seed ASR 2.0), with no runner in between.

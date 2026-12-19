@@ -1,3 +1,4 @@
+import AgentixCore
 #if targetEnvironment(macCatalyst)
 import ObjectiveC.runtime
 #endif

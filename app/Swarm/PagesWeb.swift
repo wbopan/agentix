@@ -1,3 +1,4 @@
+import AgentixCore
 import SwiftUI
 import WebKit
 

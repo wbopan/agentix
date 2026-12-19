@@ -1,3 +1,4 @@
+import AgentixCore
 import SwiftUI
 import WebKit
 
@@ -11,7 +12,7 @@ import WebKit
 // (`a port-proxy service`). A `file://` address (an HTML, PDF or SVG file) opens the same
 // way but through swarmd's `/__fs/open` instead, which reads it from the runner on the machine that has
 // the file (`node`, which swarmd names when the app asks for it). Both addresses are worked out in
-// Swarm/PageRoute.swift.
+// Packages/AgentixCore/Sources/AgentixCore/PageRoute.swift.
 
 @Observable @MainActor
 final class WebTab: Identifiable {

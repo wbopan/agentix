@@ -1,3 +1,4 @@
+import AgentixCore
 import Darwin
 import Foundation
 import MetricKit
