@@ -87,6 +87,7 @@ between the two files.
  Mac web scale and Composer/Theme parity.
 - A literal that has to stay (a duration paired with a JavaScript timer, a frame-by-frame level)
  carries `design-lint: allow (reason)` on its line.
+- **Native SwiftUI unified motion helpers (`PageTransition.swift`):** state/content swaps (loading → ready, tab/pane switches, inline errors, status badges) use `.animatedSwap(_:animation:)` (default `Motion.arrive`), and stable-identity list mutations (sidebar pins, folds, search hits) use `.animatedList(_:animation:)` (default `Motion.standard`). Both automatically honor `accessibilityReduceMotion`, as do `PageTransition.leave` and `PageTransition.arrive`. `design-lint.js` rejects bare `withAnimation { ... }` without a `Motion.*` token and unstable `UUID()` inside `.id(...)`.
 
 ## Components
 

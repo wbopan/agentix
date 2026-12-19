@@ -48,8 +48,10 @@ struct PaneSidebarToggle: View {
                             .frame(width: 8, height: 8)
                             .overlay(Circle().stroke(Color.paper, lineWidth: 1.5))
                             .offset(x: -1, y: 1)
+                            .transition(.scale(scale: 0.4).combined(with: .opacity))
                     }
                 }
+                .animatedSwap(statusColor, animation: Motion.pop)
         }
         .buttonStyle(.plain)
         .modifier(GlassSurfaceModifier(darkSurface: darkSurface))

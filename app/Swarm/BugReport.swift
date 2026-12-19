@@ -677,8 +677,10 @@ private struct BugReportPreview: View {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
+                    .transition(.arrive)
             }
         }
+        .animatedSwap(image != nil)
         .frame(maxHeight: 300)
         .clipShape(.rect(cornerRadius: Corner.tile))
         .overlay(RoundedRectangle(cornerRadius: Corner.tile).stroke(Color(.separator), lineWidth: 0.5))
@@ -720,16 +722,21 @@ struct BugReportSheet: View {
                         }
                         .buttonStyle(.plain)
                         .hitArea(Circle())
+                        .animatedSwap(recording, animation: Motion.quick)
                         .accessibilityLabel(recording ? "Stop Recording" : "Voice Note")
                     }
                     if recording, !heard.isEmpty {
                         Text(heard).foregroundStyle(.secondary)
+                            .transition(.opacity)
                     }
                 }
                 if let error = draft.error {
                     Section { Text(error).font(.footnote).foregroundStyle(.red) }
+                        .transition(.opacity)
                 }
             }
+            .animatedSwap(recording, animation: Motion.quick)
+            .animatedSwap(draft.error != nil, animation: Motion.quick)
             .navigationTitle("Report a Bug")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -738,13 +745,16 @@ struct BugReportSheet: View {
                         .keyboardShortcut(.cancelAction)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    if draft.sending {
-                        ProgressView()
-                    } else {
-                        Button("Send") { submit() }
-                            .keyboardShortcut(.return, modifiers: .command)
-                            .disabled(recording)
+                    Group {
+                        if draft.sending {
+                            ProgressView()
+                        } else {
+                            Button("Send") { submit() }
+                                .keyboardShortcut(.return, modifiers: .command)
+                                .disabled(recording)
+                        }
                     }
+                    .animatedSwap(draft.sending, animation: Motion.quick)
                 }
             }
         }

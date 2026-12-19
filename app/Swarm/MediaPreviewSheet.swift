@@ -81,16 +81,19 @@ struct MediaPreviewSheet: View {
                 if showsNavArrows, urls.count > 1 {
                     HStack {
                         if index > 0 {
-                            navArrow("chevron.left") { withAnimation { index -= 1 } }
+                            navArrow("chevron.left") { withAnimation(Motion.standard) { index -= 1 } }
                                 .accessibilityLabel("Previous image")
+                                .transition(.opacity)
                         }
                         Spacer()
                         if index + 1 < urls.count {
-                            navArrow("chevron.right") { withAnimation { index += 1 } }
+                            navArrow("chevron.right") { withAnimation(Motion.standard) { index += 1 } }
                                 .accessibilityLabel("Next image")
+                                .transition(.opacity)
                         }
                     }
                     .padding(.horizontal, 16)
+                    .animatedSwap(index, animation: Motion.quick)
                 }
             }
             .navigationTitle(currentTitle)
@@ -101,6 +104,7 @@ struct MediaPreviewSheet: View {
                         HStack(spacing: 12) {
                             Button { copy(img) } label: {
                                 RoundIcon(symbol: copied ? "checkmark" : "doc.on.doc")
+                                    .animatedSwap(copied, animation: Motion.quick)
                             }
                             .buttonBorderShape(.circle)
                             .keyboardShortcut("c", modifiers: .command)
@@ -121,9 +125,9 @@ struct MediaPreviewSheet: View {
             }
             .background {
                 Group {
-                    Button("Previous") { if index > 0 { index -= 1 } }
+                    Button("Previous") { if index > 0 { withAnimation(Motion.standard) { index -= 1 } } }
                         .keyboardShortcut(.leftArrow, modifiers: [])
-                    Button("Next") { if index + 1 < urls.count { index += 1 } }
+                    Button("Next") { if index + 1 < urls.count { withAnimation(Motion.standard) { index += 1 } } }
                         .keyboardShortcut(.rightArrow, modifiers: [])
                 }
                 .hidden()
@@ -147,10 +151,10 @@ struct MediaPreviewSheet: View {
 
     private func copy(_ image: UIImage) {
         UIPasteboard.general.image = image
-        copied = true
+        withAnimation(Motion.quick) { copied = true }
         Task {
             try? await Task.sleep(for: .milliseconds(1200))
-            copied = false
+            withAnimation(Motion.quick) { copied = false }
         }
     }
 

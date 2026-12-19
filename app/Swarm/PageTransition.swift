@@ -34,6 +34,10 @@ enum PageTransition {
 
     /// Fades a picture of the old content out and takes it away.
     static func leave(_ cover: UIView) {
+        if UIAccessibility.isReduceMotionEnabled {
+            cover.removeFromSuperview()
+            return
+        }
         UIView.animate(withDuration: Motion.leaveTime, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
             cover.alpha = 0
         } completion: { _ in
@@ -43,6 +47,10 @@ enum PageTransition {
 
     /// Fades new content in from nothing.
     static func arrive(_ view: UIView) {
+        if UIAccessibility.isReduceMotionEnabled {
+            view.alpha = 1
+            return
+        }
         UIView.animate(withDuration: Motion.arriveTime, delay: 0,
                        options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
             view.alpha = 1
@@ -75,6 +83,19 @@ struct WaitSpinner: View {
 }
 
 extension View {
+    /// Animates a state or content swap (loading -> ready, tab switches, status indicators,
+    /// inline errors) using a shared `Motion` token and automatically disables motion when the
+    /// user enables Reduce Motion.
+    func animatedSwap<V: Equatable>(_ value: V, animation: Animation = Motion.arrive) -> some View {
+        modifier(ReducedMotionAnimationModifier(value: value, animation: animation))
+    }
+
+    /// Animates stable-identity list mutations (row inserts, removals, reorders, folds, and
+    /// search sections) using `Motion.standard` while honoring Reduce Motion.
+    func animatedList<V: Equatable>(_ value: V, animation: Animation = Motion.standard) -> some View {
+        modifier(ReducedMotionAnimationModifier(value: value, animation: animation))
+    }
+
     /// Overlay rather than hide the WKWebViews: both must keep painting frames.
     func splitCover(_ pending: String?) -> some View {
         overlay {
@@ -97,6 +118,16 @@ extension View {
     /// under the new one reads as a smear.
     func fadeSwap<Key: Equatable>(_ key: Key, top: CGFloat = 0) -> some View {
         overlay { SwapFade(key: key, top: top).ignoresSafeArea().allowsHitTesting(false) }
+    }
+}
+
+private struct ReducedMotionAnimationModifier<V: Equatable>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let value: V
+    let animation: Animation
+
+    func body(content: Content) -> some View {
+        content.animation(reduceMotion ? nil : animation, value: value)
     }
 }
 

@@ -166,7 +166,7 @@ enum Cmd {
             nav.toggle()
         } else {
             let hide = nav.keys.columns == .all || (nav.keys.columns == .automatic && nav.keys.sidebarVisible)
-            withAnimation { nav.keys.columns = hide ? .detailOnly : .all }
+            withAnimation(Motion.slow) { nav.keys.columns = hide ? .detailOnly : .all }
         }
         return nil
     }

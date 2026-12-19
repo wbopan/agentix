@@ -242,6 +242,10 @@ for (const name of swiftFiles) {
         if (+m[1] >= 4) report(file, i + 1, line, `cornerRadius ${m[1]}: use Corner.*`);
       if (/\.(easeOut|easeIn|easeInOut|snappy|smooth|bouncy|spring|interactiveSpring)\((duration|response):\s*[\d.]*[1-9]/.test(line))
         report(file, i + 1, line, "animation with its own timing: use Motion.*");
+      if (/\bwithAnimation\s*\{/.test(stripInlineComment(line, "swift")))
+        report(file, i + 1, line, "bare withAnimation { ... }: pass an explicit Motion.* token (DESIGN.md)");
+      if (/\.id\([^)]*\bUUID\(\)/.test(stripInlineComment(line, "swift")))
+        report(file, i + 1, line, "unstable UUID() inside .id(...): use a stable domain identity so SwiftUI transitions do not tear down views");
       if (/\bColor\((white|red|hue):\s*[\d.]/.test(line))
         report(file, i + 1, line, "color literal: use a system color or a named Color in Theme.swift");
       if (/\.glassEffect\(|\.(ultraThin|thin|regular|thick|ultraThick)Material\b/.test(line))
