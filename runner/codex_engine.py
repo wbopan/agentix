@@ -342,9 +342,10 @@ def _strip_frontmatter(text):
     return _FRONTMATTER_RE.sub("", str(text or ""), count=1).strip()
 
 
-def codex_system_prompt(home=None):
+def codex_system_prompt(home=None, resident=None):
     """Read ~/PRINCIPLES.md, ~/.codex/CODEX.md, and ~/.codex/rules/**/*.md into an ACP
-    `systemPrompt` append payload (deduplicated by realpath, frontmatter stripped)."""
+    `systemPrompt` append payload (deduplicated by realpath, frontmatter stripped).
+    When `resident` is supplied, uses that pinned resident Wiki dict instead of re-reading live Wiki files."""
     h = home or HOME
     blocks = []
     seen = set()
@@ -367,9 +368,13 @@ def codex_system_prompt(home=None):
     _append_file(os.path.join(h, "PRINCIPLES.md"))
     _append_file(os.path.join(h, ".codex", "CODEX.md"))
     # Managed Wiki links also live in the rule tree. Reserve their real paths
-    # so aliases cannot deliver the same background twice.
+    # so aliases cannot deliver the same background twice or leak live edits on resume.
     root = Path(h) / "personal-wiki"
-    resident = wiki.resident_files(Path(h), "codex") if (root / ".git").is_dir() else {}
+    has_wiki = (root / ".git").is_dir()
+    if resident is None:
+        resident = wiki.resident_files(Path(h), "codex") if has_wiki else {}
+    if has_wiki:
+        seen.update(os.path.realpath(root / name) for name in wiki.RESIDENT)
     seen.update(os.path.realpath(root / name) for name in resident)
     rules_dir = os.path.join(h, ".codex", "rules")
     if os.path.isdir(rules_dir):

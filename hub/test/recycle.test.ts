@@ -801,4 +801,53 @@ describe("idle cold-session recycle", () => {
     expect(byName.subscribe.description).toContain("45m");
     expect(byName.subscribe.description).toContain("65m");
   });
+
+  it("falls back to stopped_at or latest step ts when last_idle_at is 0 (dormant/migrated agents)", () => {
+    const t = setup();
+    seedAgent(t, "peer", "codex/gpt-6.3-astra@high", "s-peer-1", 10_000);
+    // 1. Dormant agent with last_idle_at = 0 and stopped_at = 0, but an old recorded step:
+    seedAgent(t, "dormant", "antigravity/gemini-4-neon-high", "s-dormant-1", RECYCLE_CTX_MIN + 80_000);
+    t.board.step("dormant", "assistant", null, "finished yesterday", "a-1");
+    t.sql.exec("UPDATE agents SET last_idle_at = 0, stopped_at = 0 WHERE name = 'dormant'");
+    t.tick(RECYCLE_IDLE_DEFAULT_MS + 60_000);
+    const b1 = t.sent.length;
+
+    t.call("peer", "post", { channel: "peer", title: "Morning wake", text: "Time to check.", to: ["dormant"] });
+    const send1 = t.sent.slice(b1).find((m) => m.type === "send" && m.agent === "dormant");
+    expect(send1).toBeTruthy();
+    expect(send1.recycle_from).toBe("s-dormant-1");
+
+    // 2. Direct user recycle also falls back to stopped_at when last_idle_at is 0:
+    seedAgent(t, "stopped-old", "antigravity/gemini-4-neon-high", "s-stop-1", RECYCLE_USER_CTX_MIN + 20_000);
+    const stopTs = t.now();
+    t.sql.exec("UPDATE agents SET last_idle_at = 0, stopped_at = ? WHERE name = 'stopped-old'", stopTs);
+    t.tick(RECYCLE_USER_IDLE_MS + 60_000);
+    const plan = t.board.planUserRecycle("s-stop-1", "hello after long sleep");
+    expect(plan).not.toBeNull();
+    expect(plan!.oldSid).toBe("s-stop-1");
+
+    // 3. Agent with last_idle_at = 0 and a RECENT step (< threshold) must NOT falsely recycle:
+    seedAgent(t, "recent", "antigravity/gemini-4-neon-high", "s-recent-1", RECYCLE_CTX_MIN + 50_000);
+    t.board.step("recent", "assistant", null, "just finished", "a-1");
+    t.sql.exec("UPDATE agents SET last_idle_at = 0, stopped_at = 0 WHERE name = 'recent'");
+    t.tick(10 * 60_000);
+    const b3 = t.sent.length;
+    t.call("peer", "post", { channel: "peer", title: "Quick ping", text: "Still hot.", to: ["recent"] });
+    const send3 = t.sent.slice(b3).find((m) => m.type === "send" && m.agent === "recent");
+    expect(send3).toBeTruthy();
+    expect(send3.session_id).toBe("s-recent-1");
+    expect(send3.recycle_from).toBeUndefined();
+
+    // 4. Agent with last_idle_at = 0, stopped_at = 0, and zero steps must NOT falsely recycle:
+    seedAgent(t, "empty", "antigravity/gemini-4-neon-high", "s-empty-1", RECYCLE_CTX_MIN + 50_000);
+    t.sql.exec("DELETE FROM steps WHERE agent = 'empty'");
+    t.sql.exec("UPDATE agents SET last_idle_at = 0, stopped_at = 0 WHERE name = 'empty'");
+    t.tick(RECYCLE_IDLE_DEFAULT_MS + 60_000);
+    const b4 = t.sent.length;
+    t.call("peer", "post", { channel: "peer", title: "Wake", text: "No prior step timestamps.", to: ["empty"] });
+    const send4 = t.sent.slice(b4).find((m) => m.type === "send" && m.agent === "empty");
+    expect(send4).toBeTruthy();
+    expect(send4.session_id).toBe("s-empty-1");
+    expect(send4.recycle_from).toBeUndefined();
+  });
 });

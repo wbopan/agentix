@@ -163,6 +163,113 @@ class GitWikiTest(test_runner._SwarmdHTTPTestBase):
         self.assertEqual(self.call("GET", "status")["mode"], "git")
         self.call("POST", "dream", {}, 400)
 
+    def test_session_wiki_prefix_frozen_across_load_and_resume(self):
+        self.setup_cli()
+        state_dir = Path(self.root) / "snap-state"
+        (self.db / "recent.md").write_text("---\ntrigger: always_on\n---\n\nRECENT-V1\n")
+
+        # Pin v1 for all three engines on session creation.
+        for eng, sid in (("agy", "s-agy-1"), ("claude", "s-claude-1"), ("codex", "s-codex-1")):
+            live = wiki.resident_files(self.home, eng)
+            wiki.pin_session_resident(state_dir, sid, eng, live)
+
+        # Mutate resident Wiki on disk (simulating daily Dream / memory-maintainer update).
+        (self.db / "recent.md").write_text("---\ntrigger: always_on\n---\n\nRECENT-V2\n")
+        (self.db / "MEMORY.md").write_text("---\ntrigger: always_on\n---\n\nMEMORY-V2\n")
+
+        # Existing sessions MUST keep exact v1 prefix on session/load and session/resume.
+        agy_reload = json.dumps(wiki.session_context(self.home, "agy", session_id="s-agy-1", state_dir=state_dir))
+        self.assertIn("RECENT-V1", agy_reload)
+        self.assertNotIn("RECENT-V2", agy_reload)
+        self.assertNotIn("MEMORY-V2", agy_reload)
+
+        claude_resume = json.dumps(wiki.session_context(self.home, "claude", session_id="s-claude-1", state_dir=state_dir))
+        self.assertIn("RECENT-V1", claude_resume)
+        self.assertNotIn("RECENT-V2", claude_resume)
+
+        codex_pinned = wiki.load_session_resident(self.home, "codex", "s-codex-1", state_dir=state_dir)
+        codex_prompt = json.dumps(codex_engine.codex_system_prompt(str(self.home), resident=codex_pinned))
+        self.assertIn("RECENT-V1", codex_prompt)
+        self.assertNotIn("RECENT-V2", codex_prompt)
+        self.assertNotIn("MEMORY-V2", codex_prompt)
+
+        # Brand-new sessions (including after Recycle) MUST receive v2.
+        agy_new = json.dumps(wiki.session_context(self.home, "agy"))
+        self.assertIn("RECENT-V2", agy_new)
+        self.assertIn("MEMORY-V2", agy_new)
+        self.assertNotIn("RECENT-V1", agy_new)
+
+        # Legacy session without a prior snapshot falls back to live v2 and pins it for subsequent reloads.
+        legacy_first = json.dumps(wiki.session_context(self.home, "agy", session_id="s-legacy", state_dir=state_dir))
+        self.assertIn("RECENT-V2", legacy_first)
+        (self.db / "recent.md").write_text("---\ntrigger: always_on\n---\n\nRECENT-V3\n")
+        legacy_second = json.dumps(wiki.session_context(self.home, "agy", session_id="s-legacy", state_dir=state_dir))
+        self.assertIn("RECENT-V2", legacy_second)
+        self.assertNotIn("RECENT-V3", legacy_second)
+
+    def test_acp_call_freezes_wiki_on_load_and_keeps_claude_native_snapshot(self):
+        self.setup_cli()
+        state_dir = Path(self.root) / "acp-state"
+        (self.db / "recent.md").write_text("---\ntrigger: always_on\n---\n\nWIKI-V1\n")
+
+        def make_fake_acp(kind, next_ids):
+            acp = object.__new__(runner.Acp)
+            acp.kind = kind
+            acp.account = kind
+            acp.agy_append = True
+            acp.lock = runner.threading.Lock()
+            acp.next_id = 0
+            acp.pending = {}
+            acp.active_prompts = {}
+            acp.ready = runner.threading.Event()
+            acp.ready.set()
+            acp.handing_off = lambda: False
+            sent = []
+
+            def fake_send(payload):
+                sent.append(payload)
+                rid = payload["id"]
+                method = payload["method"]
+                res = {"sessionId": next_ids.pop(0)} if method == "session/new" else {}
+                slot = acp.pending[rid]
+                slot[1] = {"jsonrpc": "2.0", "id": rid, "result": res}
+                slot[0].set()
+
+            acp._send = fake_send
+            return acp, sent
+
+        with mock.patch.object(runner, "STATE", str(state_dir)), \
+                mock.patch.object(runner, "claude_gateway", return_value=False), \
+                mock.patch.object(runner, "claude_account_find", return_value=None):
+            # 1. Antigravity: session/new pins V1; after Wiki edit to V2, session/load sends V1, new session/new sends V2.
+            agy, agy_sent = make_fake_acp("agy", ["agy-s1", "agy-s2"])
+            acp_res = agy.call("session/new", {"cwd": str(self.home), "mcpServers": []})
+            self.assertEqual(acp_res["sessionId"], "agy-s1")
+            self.assertIn("WIKI-V1", json.dumps(agy_sent[-1]["params"]))
+
+            (self.db / "recent.md").write_text("---\ntrigger: always_on\n---\n\nWIKI-V2\n")
+            agy.call("session/load", {"sessionId": "agy-s1", "cwd": str(self.home), "mcpServers": []})
+            load_text = json.dumps(agy_sent[-1]["params"])
+            self.assertIn("WIKI-V1", load_text)
+            self.assertNotIn("WIKI-V2", load_text)
+
+            acp_res2 = agy.call("session/new", {"cwd": str(self.home), "mcpServers": []})
+            self.assertEqual(acp_res2["sessionId"], "agy-s2")
+            self.assertIn("WIKI-V2", json.dumps(agy_sent[-1]["params"]))
+
+            # 2. Claude: session/new pins V2; after edit to V3, session/resume sends V2 and does NOT disable native snapshot.
+            claude, claude_sent = make_fake_acp("claude", ["cl-s1"])
+            claude.call("session/new", {"cwd": str(self.home), "mcpServers": [], "_meta": {"claudeCode": {"options": {"extraArgs": {}}}}})
+            self.assertIn("WIKI-V2", json.dumps(claude_sent[-1]["params"]))
+
+            (self.db / "recent.md").write_text("---\ntrigger: always_on\n---\n\nWIKI-V3\n")
+            resume_params = {"sessionId": "cl-s1", "cwd": str(self.home), "mcpServers": [], "_meta": {"claudeCode": {"options": {"extraArgs": {}}}}}
+            claude.call("session/resume", resume_params)
+            sent_params = claude_sent[-1]["params"]
+            self.assertIn("WIKI-V2", json.dumps(sent_params))
+            self.assertNotIn("WIKI-V3", json.dumps(sent_params))
+            self.assertNotIn("system-prompt-snapshot", sent_params["_meta"]["claudeCode"]["options"]["extraArgs"])
+
 
 if __name__ == "__main__":
     unittest.main()
