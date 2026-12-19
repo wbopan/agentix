@@ -62,11 +62,20 @@ for (const f of fs.readdirSync(dir).filter((f) => f.endsWith(".swift"))) {
     for (const [re, why] of NAME_RULES) if (re.test(line)) nameProblems.push(`${f}:${i + 1}: ${why}\n    ${line.trim()}`);
   });
 }
+// The pages' scripts: Web/*.js written by hand and the TypeScript in frontend/src that builds the rest
+// (bundles generated from it are not read).
 const web = path.join(dir, "Web");
-for (const f of fs.readdirSync(web).filter((f) => f.endsWith(".js"))) {
-  fs.readFileSync(path.join(web, f), "utf8").split("\n").forEach((line, i) => {
+const frontendSrc = path.resolve(dir, "../../frontend/src");
+const webSources = [
+  ...fs.readdirSync(web).filter((f) => f.endsWith(".js")).map((f) => path.join(web, f))
+    .filter((f) => !fs.readFileSync(f, "utf8").startsWith("// Generated from frontend/src")),
+  ...(fs.existsSync(frontendSrc) ? fs.readdirSync(frontendSrc, { recursive: true }).filter((f) => /\.tsx?$/.test(f)).map((f) => path.join(frontendSrc, f)) : []),
+];
+for (const file of webSources) {
+  const rel = path.relative(path.resolve(dir, "../.."), file);
+  fs.readFileSync(file, "utf8").split("\n").forEach((line, i) => {
     if (/^\s*\/\//.test(line)) return;
-    for (const [re, why] of WEB_NAME_RULES) if (re.test(line)) nameProblems.push(`Web/${f}:${i + 1}: ${why}\n    ${line.trim()}`);
+    for (const [re, why] of WEB_NAME_RULES) if (re.test(line)) nameProblems.push(`${rel}:${i + 1}: ${why}\n    ${line.trim()}`);
   });
 }
 if (nameProblems.length) {

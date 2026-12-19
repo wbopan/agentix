@@ -1,0 +1,1213 @@
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "./fixtures";
+import { assert, webkitPage, sendDock } from "./helpers";
+
+test("window", async ({ browser, baseURL }) => {
+  await runWindowTest(browser, baseURL);
+});
+test("bottom layout", async ({ browser, baseURL }) => {
+  await runBottomLayoutTest(browser, baseURL);
+});
+test("overscroll dock @gate", async ({ browser, baseURL }) => {
+  await runOverscrollDockTest(browser, baseURL);
+});
+test("keyboard motion @gate", async ({ browser, baseURL }) => {
+  await runKeyboardMotionTest(browser, baseURL);
+});
+test("collapse jump @gate", async ({ browser, baseURL }, testInfo) => {
+  await runCollapseJumpTest(browser, baseURL, testInfo.outputDir);
+});
+test("floor spacer @gate", async ({ browser, baseURL }) => {
+  await runFloorSpacerTest(browser, baseURL);
+});
+test("older autoload @gate", async ({ browser, baseURL }) => {
+  await runOlderAutoloadTest(browser, baseURL);
+});
+test("wheel", async ({ browser, baseURL }) => {
+  await runWheelTest(browser, baseURL);
+});
+
+// The app shows the last 80 items: a new item at the bottom also drops the first one. That must
+// animate like any new item and keep the bottom, not render as "older messages loaded above".
+async function runWindowTest(browser, baseUrl) {
+  const page = await browser.newPage({ viewport: { width: 393, height: 852 }, colorScheme: "light" });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  await page.goto(`${baseUrl}/index.html?demo=chat&platform=ios`, { waitUntil: "networkidle" });
+  await sendDock(page);
+  await page.waitForTimeout(300);
+  const r = await page.evaluate(async () => {
+    const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+    const items = [];
+    for (let i = 0; i < 80; i += 1) items.push({ id: `w${i}`, ord: 1000 + i, kind: i % 2 ? "agent" : "user", text: `Message ${i} with some words to wrap the line.` });
+    window.SwarmChat.receive({ type: "setSession", sessionId: "win", title: "Window", items });
+    await wait(300);
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    await wait(200);
+    const samples = [];
+    let on = true;
+    // Each frame as painted (see runStreamingTest): what the new item grows by in a frame is
+    // scrolled at once (build 271), so the reader sees the end of the conversation stay put.
+    const probe = document.body.appendChild(document.createElement("div"));
+    probe.style.cssText = "position:fixed;left:0;top:0;height:1px;width:1px;pointer-events:none";
+    const lastShown = () => [...document.querySelectorAll("[data-slot='blocks'] > [data-block-id]:not(.leaving):not(.kept)")].pop();
+    const ro = new ResizeObserver(() => {
+      const end = lastShown();
+      samples.push({ y: window.scrollY, h: document.documentElement.scrollHeight, max: document.documentElement.scrollHeight - window.innerHeight, end: end ? end.getBoundingClientRect().bottom : 0 });
+    });
+    ro.observe(probe);
+    const tick = () => { probe.style.width = probe.style.width === "1px" ? "2px" : "1px"; if (on) requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+    window.SwarmChat.receive({ type: "patch", sessionId: "win", remove: ["w0"], upsert: [{ id: "w80", ord: 1080, kind: "user", text: "A new prompt at the bottom." }] });
+    await wait(40);
+    const el = document.querySelector('[data-block-id="w80"]');
+    const animated = Boolean(el && el.getAnimations().length);
+    await wait(600);
+    on = false;
+    ro.disconnect();
+    probe.remove();
+    let maxStep = 0;
+    let shrink = 0;
+    for (let i = 1; i < samples.length; i += 1) {
+      maxStep = Math.max(maxStep, Math.abs(samples[i].end - samples[i - 1].end));
+      shrink = Math.max(shrink, samples[i - 1].h - samples[i].h);
+    }
+    const last = samples[samples.length - 1];
+    const kept = document.querySelectorAll('[data-block-id="w0"].kept').length;
+    // Sending a three-line prompt: the composer shrinks back to one line, and the transcript must
+    // not drop by that height in one frame. The app's `dock` for the three lines, then the send.
+    const dock = (height) => window.SwarmChat.receive({ type: "dock", height, keyboard: 0, panel: [16, innerWidth - 32, height - 8] });
+    dock(168);
+    await wait(400);
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    await wait(300);
+    const lastBlock = () => [...document.querySelectorAll("[data-slot='blocks'] > div")].filter((e) => !e.classList.contains("kept")).pop();
+    const ref = lastBlock();
+    const tops = [];
+    on = true;
+    const tick2 = () => { tops.push(ref.getBoundingClientRect().top); if (on) requestAnimationFrame(tick2); };
+    requestAnimationFrame(tick2);
+    window.SwarmChat.receive({ type: "composerSent" });
+    dock(120);
+    await wait(500);
+    on = false;
+    let sendStep = 0;
+    for (let i = 1; i < tops.length; i += 1) sendStep = Math.max(sendStep, Math.abs(tops[i] - tops[i - 1]));
+    return { animated, maxStep, shrink, kept, sendStep, gap: last.max - last.y };
+  });
+  assert(r.shrink <= 0, `the page got ${r.shrink}px shorter above the reader when the window moved on`);
+  assert(r.kept === 1, "the dropped first block stays in place");
+  assert(r.sendStep < 20, `sending moved the transcript ${r.sendStep}px in one frame`);
+  assert(r.animated, "a new item that moves the window on still grows in");
+  assert(r.maxStep < 48, `the conversation's end moved ${r.maxStep}px on screen in one frame when the window moved on`);
+  assert(Math.abs(r.gap) <= 1, `bottom kept after the window moved (gap ${r.gap})`);
+  assert(errors.length === 0, errors.join("\n"));
+  await page.close();
+  console.log(`window test: PASSED (max end step ${r.maxStep.toFixed(1)}px, send step ${r.sendStep.toFixed(1)}px)`);
+}
+
+// At the bottom of a chat on an iPhone, the last line keeps clear of the composer.
+async function runBottomLayoutTest(browser, baseUrl) {
+  const page = await browser.newPage({ viewport: { width: 393, height: 852 }, colorScheme: "light" });
+  await page.goto(`${baseUrl}/index.html?demo=chat&platform=ios`, { waitUntil: "networkidle" });
+  await page.evaluate(() => { document.documentElement.style.setProperty("--safe-top", "116px"); document.documentElement.style.setProperty("--safe-bottom", "34px"); });
+  await sendDock(page, { height: 120 });
+  await page.waitForTimeout(400);
+  const r = await page.evaluate(async () => {
+    const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    await wait(400);
+    const dock = document.getElementById("composer-dock");
+    window.dispatchEvent(new Event("touchstart"));
+    window.scrollTo(0, 0);
+    await wait(30);
+    window.dispatchEvent(new Event("touchend"));
+    await wait(300);
+    return { dockHeight: dock.getBoundingClientRect().height,
+      dockVar: getComputedStyle(document.documentElement).getPropertyValue("--dock-height"),
+      rootPad: parseFloat(getComputedStyle(document.getElementById("root")).paddingBottom) };
+  });
+  assert(Math.abs(parseFloat(r.dockVar) - r.dockHeight) < 1, `--dock-height ${r.dockVar} must follow the dock's height ${r.dockHeight} (the composer and the queued messages above it)`);
+  assert(r.rootPad >= r.dockHeight + 16, `transcript bottom padding ${r.rootPad} must clear the composer (${r.dockHeight})`);
+  // A pull past the bottom springs back natively: after the finger lifts, the follower leaves the
+  // page alone while it still scrolls by itself, then glides to the bottom once it is still.
+  const rel = await page.evaluate(async () => {
+    const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+    const frame = () => new Promise((res) => requestAnimationFrame(res));
+    const max = () => document.documentElement.scrollHeight - window.innerHeight;
+    window.scrollTo(0, max());
+    await wait(300);
+    window.dispatchEvent(new Event("touchstart"));
+    window.dispatchEvent(new Event("touchend"));
+    const grow = document.createElement("div");
+    grow.style.height = "1px";
+    document.getElementById("root").appendChild(grow);
+    let moved = 0;
+    const until = performance.now() + 300;
+    while (performance.now() < until) {
+      const want = max() - 30;
+      window.scrollTo(0, want);
+      grow.style.height = `${parseFloat(grow.style.height) + 2}px`;
+      await frame();
+      await frame();
+      moved = Math.max(moved, Math.abs(window.scrollY - want));
+    }
+    await wait(900);
+    const left = max() - window.scrollY;
+    grow.remove();
+    return { moved, left };
+  });
+  assert(rel.moved < 1, `follower must not fight the page while it settles after a touch (moved ${rel.moved}px)`);
+  assert(rel.left < 1, `follower must reach the bottom once the page is still (${rel.left}px left)`);
+  console.log("bottom layout test: PASSED");
+  await page.close();
+}
+
+// 到底后继续滚: on a Mac, scrolling on past the bottom rubber-bands the page. WebKit then
+// reports the overshoot as both the scroll position and visualViewport.offsetTop while it keeps fixed
+// boxes on screen itself, so --vv-top must leave it out or the dock (what hangs above the native
+// composer, whose foot is the window's) sinks below the window.
+// Chromium has no rubber band: the page gets a stand-in visualViewport and scroll position.
+async function runOverscrollDockTest(browser, baseUrl) {
+  const page = await browser.newPage({ viewport: { width: 1140, height: 640 }, colorScheme: "light" });
+  await page.addInitScript(() => {
+    const fake = new EventTarget();
+    fake.offsetTop = 0;
+    fake.offsetLeft = 0;
+    fake.pageTop = 0;
+    fake.pageLeft = 0;
+    fake.scale = 1;
+    Object.defineProperty(fake, "width", { get: () => window.innerWidth });
+    Object.defineProperty(fake, "height", { get: () => window.innerHeight });
+    Object.defineProperty(window, "visualViewport", { get: () => fake, configurable: true });
+    window.__fakeVV = fake;
+  });
+  await page.goto(`${baseUrl}/index.html?demo=chat&platform=mac`, { waitUntil: "networkidle" });
+  await sendDock(page);
+  await page.waitForTimeout(400);
+  const r = await page.evaluate(async () => {
+    const frames = async (n) => { for (let i = 0; i < n; i++) await new Promise((res) => requestAnimationFrame(res)); };
+    const se = document.scrollingElement;
+    const vv = window.__fakeVV;
+    window.scrollTo(0, se.scrollHeight);
+    await frames(10);
+    const max = se.scrollHeight - window.innerHeight;
+    const dock = document.getElementById("composer-dock");
+    const vvTop = () => getComputedStyle(document.documentElement).getPropertyValue("--vv-top").trim() || "0px";
+    const sinks = [];
+    for (const over of [30, 104, 60, 0]) {
+      Object.defineProperty(se, "scrollTop", { get: () => max + over, configurable: true });
+      vv.offsetTop = over;
+      vv.dispatchEvent(new Event("scroll"));
+      await frames(3);
+      sinks.push({ over, below: dock.getBoundingClientRect().bottom - window.innerHeight, vvTop: vvTop() });
+    }
+    delete se.scrollTop;
+    vv.offsetTop = 60;
+    document.dispatchEvent(new FocusEvent("focusin"));
+    await frames(3);
+    const reveal = vvTop();
+    vv.offsetTop = 0;
+    vv.dispatchEvent(new Event("scroll"));
+    await frames(3);
+    return { max, sinks, reveal, after: vvTop() };
+  });
+  assert(r.max > 0, `the demo chat must scroll (max ${r.max})`);
+  for (const s of r.sinks) {
+    assert(s.below <= 0.5, `scrolled ${s.over}px past the bottom, the composer must stay in the window (sank ${s.below}px, --vv-top ${s.vvTop})`);
+  }
+  assert(r.reveal === "60px", `a focus reveal inside the page must still be compensated (--vv-top ${r.reveal})`);
+  assert(r.after === "0px", `--vv-top must return to 0 (${r.after})`);
+  console.log("overscroll dock test: PASSED");
+  await page.close();
+}
+
+// The keyboard, as the native composer reports it (`dock` with `keyboard` > 0 and the animation's
+// `duration`): the page never resizes for it. The transcript's padding (--dock-height) changes at
+// once, the page does not scroll by itself while the keyboard moves (the app moves a pinned chat's
+// scroll offset in the keyboard's own animation), and afterwards a pinned chat's end sits just above
+// the composer while a reader stays where they were.
+async function runKeyboardMotionTest(browser, baseUrl) {
+  const KB = 336;
+  const REST = 120;
+  const page = await webkitPage(browser, { viewport: { width: 402, height: 874 }, hasTouch: true });
+  await page.goto(`${baseUrl}/index.html?demo=chat&platform=ios`, { waitUntil: "networkidle" });
+  await page.evaluate(() => {
+    window.SwarmChat.receive({ type: "init", platform: "ios", phone: true });
+  });
+  await sendDock(page, { height: REST });
+  await page.waitForTimeout(900);
+  const sample = () => page.evaluate(async () => {
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const blocks = document.querySelectorAll("[data-slot='blocks'] > [data-block-id]");
+    const last = [...blocks].reverse().find((el) => el.getBoundingClientRect().height > 0);
+    const bottom = last.getBoundingClientRect().bottom;
+    const st = window.SwarmChat.getState();
+    return {
+      y: scrollY, end: document.documentElement.scrollHeight - innerHeight, bottom,
+      sticky: st.stickToBottom, kbOpen: st.kbOpen,
+      gap: innerHeight - st.dock.covers - bottom,
+      pad: parseFloat(getComputedStyle(document.getElementById("root")).paddingBottom),
+    };
+  });
+  const start = await sample();
+  assert(start.y > 600 && start.sticky && start.end === start.y && start.bottom > 0, `expected a long chat, y=${start.y}`);
+  // Native keyboard snapshots only include the web view. The transcript needs
+  // its own paper behind the ink even when the surrounding host is transparent.
+  const checkPaper = async (p) => {
+    const backdrop = await p.locator("#root").evaluate((root) => ({
+      actual: getComputedStyle(root).backgroundColor,
+      // Standalone previews put --paper on the body in both appearances.
+      paper: getComputedStyle(document.body).backgroundColor,
+    }));
+    assert(backdrop.actual === backdrop.paper && backdrop.paper.startsWith("rgb("),
+      `iOS keyboard snapshot missing paper: ${JSON.stringify(backdrop)}`);
+  };
+  await checkPaper(page);
+  const failures = [];
+  for (const reading of [false, true]) {
+    if (reading) {
+      await page.mouse.move(180, 300);
+      await page.mouse.wheel(0, -550);
+      await page.waitForTimeout(350);
+    }
+    const before = await sample();
+    if (reading) assert(!before.sticky && before.y < start.y - 400, "reader must be away from the end");
+    for (const open of [true, false]) {
+      // The keyboard moves for 300 ms: every frame of it the page must keep its own scroll position
+      // (short of the browser clamping it to a page that got shorter), and the padding is final at once.
+      const during = await page.evaluate(async ({ open, KB, REST }) => {
+        const y0 = scrollY;
+        const padOf = () => parseFloat(getComputedStyle(document.getElementById("root")).paddingBottom);
+        const pad0 = padOf();
+        window.SwarmChat.receive({ type: "dock", height: open ? REST + KB : REST, keyboard: open ? KB : 0,
+          duration: 0.3, panel: [16, innerWidth - 32, 112] });
+        const padDelta = padOf() - pad0;
+        const kbClass = document.documentElement.classList.contains("keyboard-open");
+        let moved = 0;
+        const t0 = performance.now();
+        while (performance.now() - t0 < 300) {
+          await new Promise((r) => requestAnimationFrame(r));
+          const end = document.documentElement.scrollHeight - innerHeight;
+          moved = Math.max(moved, Math.abs(scrollY - Math.min(y0, end)));
+        }
+        return { padDelta, kbClass, moved };
+      }, { open, KB, REST });
+      if (Math.abs(during.padDelta - (open ? KB : -KB)) > 0.5 || during.kbClass !== open || during.moved > 0.5) {
+        failures.push({ reading, open, during: true, ...during });
+      }
+      // The app moves a pinned chat with the keyboard (the native scroll offset); a reader stays put.
+      // Then it says the move is over (ChatWebHost `settled`).
+      if (!reading) await page.evaluate((dy) => window.scrollBy(0, dy), open ? KB : 0);
+      await sendDock(page, { height: open ? REST + KB : REST, keyboard: open ? KB : 0, settled: true });
+      await page.waitForTimeout(500);
+      const rest = await sample();
+      const delta = reading ? rest.bottom - before.bottom : rest.gap - before.gap;
+      if (Math.abs(delta) > 2 || rest.sticky === reading || rest.kbOpen !== open) {
+        failures.push({ reading, open, settled: true, delta, rest, before });
+      }
+    }
+  }
+  await page.close();
+  assert(!failures.length, `keyboard detached from transcript: ${JSON.stringify(failures)}`);
+
+  // Reopen a short running chat as the keyboard comes up: its rows stay between the top bar and the
+  // composer, both while the keyboard moves and once it is up.
+  const short = await webkitPage(browser, { viewport: { width: 402, height: 874 }, hasTouch: true, colorScheme: "dark" });
+  await short.goto(`${baseUrl}/index.html?demo=none&platform=ios`, { waitUntil: "networkidle" });
+  await short.evaluate(() => {
+    const send = window.SwarmChat.receive;
+    send({ type: "init", platform: "ios", phone: true });
+    send({ type: "inset", top: 116 });
+    send({ type: "setSession", sessionId: "short-working", working: true,
+      look: { shape: "cercle", color: "#2F4B9C", pose: "working" },
+      items: [
+        { id: "u", ord: 1, kind: "user", text: "Check the files", turnStart: true },
+        { id: "a", ord: 2, kind: "commentary", text: "Checking files now" },
+        { id: "s", ord: 3, kind: "user", text: "Include the archive", turnStart: false },
+        { id: "b", ord: 4, kind: "commentary", text: "Reading the archive" },
+        { id: "t", ord: 5, kind: "tool", tool: { name: "exec_command", status: "running" } },
+      ] });
+  });
+  await sendDock(short, { height: REST });
+  await short.waitForTimeout(450);
+  await checkPaper(short);
+  await sendDock(short, { height: REST + KB, keyboard: KB, duration: 0.3 });
+  await short.waitForTimeout(120);
+  const visible = () => short.evaluate(() => {
+    const top = innerHeight - window.SwarmChat.getState().dock.covers;
+    const shell = document.querySelector(".live-area .live-shell");
+    const sr = shell ? shell.getBoundingClientRect() : null;
+    const bodies = [...document.querySelectorAll(".agent-body")].map((el) => {
+      const r = el.getBoundingClientRect();
+      return r.top >= 116 && r.bottom <= top;
+    });
+    return {
+      bodies,
+      cardVisible: Boolean(sr && sr.top >= 116 && sr.bottom <= top + 2),
+      cardBottomGap: sr ? Math.round(top - sr.bottom) : null,
+    };
+  });
+  const during = await visible();
+  await short.waitForTimeout(180);
+  await sendDock(short, { height: REST + KB, keyboard: KB, settled: true });
+  await short.waitForTimeout(360);
+  const after = await visible();
+  assert(during.bodies.length === 2 && during.bodies.every(Boolean) && after.cardVisible,
+    `running chat stays between top bar and keyboard: ${JSON.stringify({ during, after })}`);
+  await short.close();
+
+  // iPhone Home rides up with the composer as the keyboard comes (--kb-offset), stays below the top
+  // bar, and comes back to the same place when it goes down.
+  const home = await webkitPage(browser, { viewport: { width: 402, height: 874 } });
+  await home.goto(`${baseUrl}/index.html?demo=home&platform=ios`, { waitUntil: "networkidle" });
+  await home.evaluate(() => {
+    window.SwarmChat.receive({ type: "init", platform: "ios", phone: true });
+    window.SwarmChat.receive({ type: "inset", top: 116 });
+    window.SwarmChat.receive({ type: "setHome", active: [
+      { id: "one", title: "First chat", preview: "One", working: true },
+      { id: "two", title: "Second chat", preview: "Two", working: true },
+    ] });
+  });
+  await sendDock(home, { height: REST });
+  await home.waitForTimeout(450);
+  const title = () => home.evaluate(async () => {
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return document.querySelector(".home-title").getBoundingClientRect().top;
+  });
+  const down = await title();
+  await sendDock(home, { height: REST + KB, keyboard: KB, duration: 0.3 });
+  await home.waitForTimeout(450);
+  const up = await title();
+  assert(up < down - 40 && up >= 116, `Home must ride up with the keyboard and stay below the top bar: ${JSON.stringify({ down, up })}`);
+  await sendDock(home, { height: REST, keyboard: 0, duration: 0.3 });
+  await home.waitForTimeout(450);
+  const back = await title();
+  assert(Math.abs(back - down) < 1, `Home drifted after keyboard dismissal: ${JSON.stringify({ down, up, back })}`);
+  await home.close();
+  console.log("keyboard motion test: PASSED");
+}
+
+// Live work / progress card collapsing at turn end (including silent timer/board wakes where the
+// orphan .turn-source folds away alongside the card, tall progress cards, same-session resyncs,
+// and readers scrolled near the bottom) must never drop scrollY, shrink scrollHeight, drift the
+// last message on screen, or record a SwarmTrace scroll_jump / page_shrink.
+async function runCollapseJumpTest(browser, baseUrl, outDir) {
+  const page = await webkitPage(browser, { viewport: { width: 1140, height: 1410 }, deviceScaleFactor: 2 });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  await page.goto(`${baseUrl}/index.html?demo=none&platform=mac`, { waitUntil: "networkidle" });
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty("--safe-top", "52px");
+    document.documentElement.style.setProperty("--vp-w", "1140px");
+    document.documentElement.style.setProperty("--vp-h", "1410px");
+  });
+
+  // Anchor timestamps to local midday so the 60-minute history never accidentally straddles midnight
+  // (00:00–01:00) and injects an unintended "Today" separator onto the collapsing turn; cross-midnight
+  // collapse is covered explicitly in its own case below.
+  const noon = new Date();
+  noon.setHours(12, 0, 0, 0);
+  const baseSec = Math.floor(noon.getTime() / 1000);
+  const today0Sec = Math.floor(new Date(noon.getFullYear(), noon.getMonth(), noon.getDate(), 0, 0, 0, 0).getTime() / 1000);
+
+  // `opts.stillWorking`: the turn is still working when the case ends, so the spacer must stay.
+  const runCase = (name, setup, trigger, donePred, opts = {}) => page.evaluate(async ({ setupStr, triggerStr, doneStr, stillWorking, baseSec, today0Sec }) => {
+    const afterFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+    const waitUntil = async (pred, label, timeoutMs = 4000) => {
+      const deadline = performance.now() + timeoutMs;
+      while (performance.now() < deadline) {
+        if (pred()) return;
+        await afterFrame();
+      }
+      throw new Error(`Timed out waiting for ${label}`);
+    };
+    const waitSettled = async (readyPred) => {
+      let lastScrollAt = performance.now();
+      const bump = () => { lastScrollAt = performance.now(); };
+      window.addEventListener("scroll", bump, { passive: true });
+      try {
+        await waitUntil(() => !document.getElementById("root").classList.contains("arriving") && (!readyPred || readyPred()), "setup ready");
+        let prevY = -1, prevSH = -1, stable = 0;
+        const deadline = performance.now() + 4000;
+        while (performance.now() < deadline) {
+          await afterFrame();
+          const y = Math.round(window.scrollY);
+          const sh = document.documentElement.scrollHeight;
+          const arriving = document.getElementById("root").classList.contains("arriving");
+          if (!arriving && y === prevY && sh === prevSH) stable += 1;
+          else { stable = 0; prevY = y; prevSH = sh; }
+          // Wait past SwarmTrace's 100ms scroll debounce so session-switch scrolls flush before t0.
+          if (stable >= 3 && performance.now() - lastScrollAt >= 160) break;
+        }
+        await afterFrame();
+      } finally {
+        window.removeEventListener("scroll", bump);
+      }
+    };
+    const helpers = { afterFrame, waitUntil, waitSettled, base: baseSec, today0: today0Sec };
+    const setupFn = eval(`(${setupStr})`);
+    const triggerFn = eval(`(${triggerStr})`);
+    const doneFn = eval(`(${doneStr})`);
+    const anchorId = await setupFn(helpers);
+    await waitSettled(() => Boolean(document.querySelector(`[data-block-id="${anchorId}"]`)));
+
+    const anchor = document.querySelector(`[data-block-id="${anchorId}"]`);
+    const yBefore = window.scrollY;
+    const topBefore = anchor.getBoundingClientRect().top;
+    const beforeTrace = window.SwarmTrace ? JSON.parse(window.SwarmTrace.dump(60)).events || [] : [];
+    const lastBeforeT = beforeTrace.length ? beforeTrace[beforeTrace.length - 1].t : 0;
+    const t0 = Math.max(Date.now() / 1000, lastBeforeT + 0.001);
+
+    const painted = [];
+    const scrollEvents = [];
+    const easing = () => Boolean(window.SwarmChat.getState().floorEasing);
+    let lastEventAt = performance.now();
+    const onScroll = () => {
+      lastEventAt = performance.now();
+      scrollEvents.push({ y: Math.round(window.scrollY), easing: easing() });
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    let stop = false;
+    const frame = () => {
+      setTimeout(() => {
+        painted.push({
+          y: Math.round(window.scrollY),
+          sh: document.documentElement.scrollHeight,
+          top: Math.round(anchor.getBoundingClientRect().top),
+          easing: easing(),
+        });
+        if (!stop) requestAnimationFrame(frame);
+      }, 0);
+    };
+    requestAnimationFrame(frame);
+
+    await triggerFn(helpers);
+    await waitUntil(() => doneFn() && document.querySelectorAll(".leaving").length === 0, "collapse transition end");
+    // Through the collapse itself nothing on screen may move. What comes after it is the turn's
+    // spacer easing away, measured on its own below.
+    const doneFrames = painted.length;
+    // Hold for 4 stable frames and past SwarmTrace's 100ms scroll debounce so any real jump is logged.
+    let prevY = -1, prevSH = -1, stable = 0;
+    const settleStart = performance.now();
+    const settleDeadline = settleStart + 3000;
+    while (performance.now() < settleDeadline) {
+      await afterFrame();
+      const y = Math.round(window.scrollY);
+      const sh = document.documentElement.scrollHeight;
+      if (y === prevY && sh === prevSH) stable += 1;
+      else { stable = 0; prevY = y; prevSH = sh; }
+      if (stable >= 4 && performance.now() - Math.max(settleStart, lastEventAt) >= 160) break;
+    }
+    // Then wait out the spacer easing away (it starts 400 ms after the content last changed), with
+    // the frames still being measured: a turn that is over leaves no blank space behind it.
+    // `easeFloor` steps per animation frame, and headless Chromium rAF can run ~150 ms/frame on a
+    // busy Mac, so 20+ ease frames (e.g. tall card + day separator) need headroom beyond 3 s.
+    const spacer = () => document.querySelector("#root > div[aria-hidden='true']:last-child");
+    if (!stillWorking) await waitUntil(() => !spacer() || spacer().offsetHeight === 0, "the spacer to ease away", 8000);
+    await afterFrame();
+    stop = true;
+    window.removeEventListener("scroll", onScroll);
+
+    const trace = window.SwarmTrace ? JSON.parse(window.SwarmTrace.dump(10)) : { events: [] };
+    const badTrace = (trace.events || []).filter((e) => e.t >= t0 && (e.kind === "scroll_jump" || e.kind === "page_shrink"));
+    // The page says which frames are the ease's own (getState.floorEasing): the collapse's
+    // frames are the ones before both the transition's end and the first frame of the ease, so a
+    // slow machine cannot blame the ease's first step on the collapse.
+    const firstEase = painted.findIndex((p) => p.easing);
+    const collapseFrames = firstEase >= 0 ? Math.min(doneFrames, firstEase) : doneFrames;
+    const collapsed = painted.slice(0, collapseFrames);
+    const ys = collapsed.map((p) => p.y);
+    const tops = collapsed.map((p) => p.top);
+    // How far the page's end ever came up past the bottom of the screen: the spacer may give back
+    // what is below the screen (nothing visible moves), never what is on it.
+    const over = Math.max(...painted.map((p) => p.y + window.innerHeight - p.sh));
+    // The ease afterwards: the most the anchor moved in one frame, and what is left under the turn.
+    let easeStep = 0;
+    for (let i = Math.max(1, collapseFrames); i < painted.length; i += 1) {
+      easeStep = Math.max(easeStep, Math.abs(painted[i].top - painted[i - 1].top));
+    }
+    const floorEl = document.querySelector("#root > div[aria-hidden='true']:last-child");
+    const floorEnd = floorEl ? floorEl.offsetHeight : 0;
+    return {
+      yBefore: Math.round(yBefore),
+      yEnd: Math.round(window.scrollY),
+      yDrop: Math.round(yBefore - Math.min(...ys)),
+      topDrift: Math.max(...tops.map((t) => Math.abs(t - Math.round(topBefore)))),
+      over: Math.round(over),
+      scrollEventDrop: scrollEvents.some((e) => !e.easing)
+        ? Math.round(yBefore - Math.min(...scrollEvents.filter((e) => !e.easing).map((e) => e.y)))
+        : 0,
+      easeStep: Math.round(easeStep),
+      floorEnd,
+      blankEnd: Math.round(window.scrollY + window.innerHeight - (document.documentElement.scrollHeight - floorEnd)),
+      badTrace,
+    };
+  }, { setupStr: setup.toString(), triggerStr: trigger.toString(), doneStr: donePred.toString(), stillWorking: Boolean(opts.stillWorking), baseSec, today0Sec }).then((r) => {
+    assert(r.yBefore > 500, `${name}: chat must scroll (yBefore=${r.yBefore})`);
+    assert(r.yDrop <= 1, `${name}: scrollY dropped ${r.yDrop}px (${JSON.stringify(r)})`);
+    assert(r.topDrift <= 1, `${name}: anchor drifted ${r.topDrift}px (${JSON.stringify(r)})`);
+    assert(r.over <= 1, `${name}: the page's end came up ${r.over}px past the screen (${JSON.stringify(r)})`);
+    assert(r.scrollEventDrop <= 1, `${name}: scroll event clamped by ${r.scrollEventDrop}px (${JSON.stringify(r)})`);
+    assert(r.badTrace.length === 0, `${name}: SwarmTrace recorded jump/shrink: ${JSON.stringify(r.badTrace)}`);
+    // Once the turn is over the spacer gives the room back, smoothly and completely.
+    if (opts.stillWorking) return;
+    assert(r.easeStep <= 20, `${name}: the spacer eased away in one jump of ${r.easeStep}px (${JSON.stringify(r)})`);
+    assert(r.floorEnd === 0, `${name}: ${r.floorEnd}px of spacer left under the finished turn (${JSON.stringify(r)})`);
+    assert(r.blankEnd <= 1, `${name}: ${r.blankEnd}px of blank left under the finished turn (${JSON.stringify(r)})`);
+  });
+
+  // 1. Exact: silent timer wake ends (working -> false, NO_REPLY, orphan .turn-source folds).
+  await runCase("silent-wake-collapse",
+    async ({ base: now }) => {
+      const items = [];
+      let ord = 1;
+      for (let i = 0; i < 30; i += 1) {
+        items.push({ id: `u${i}`, ord: ord++, kind: "user", ts: now - 3600 + i * 60, text: `Check ${i}` });
+        items.push({ id: `a${i}`, ord: ord++, kind: "agent", ts: now - 3590 + i * 60, text: `Reply ${i}: 巡检平稳，推理 8/8 全绿。` });
+      }
+      items.push({ id: "w1", ord: ord++, kind: "wake", ts: now - 5, source: "timer" });
+      items.push({ id: "t1", ord: ord++, kind: "tool", ts: now - 4, tool: { name: "run_command", act: ["Running", "Ran"], detail: "patrol", status: "done" } });
+      window.SwarmChat.receive({
+        type: "setSession", sessionId: "cj-1", title: "cj-1", state: "working", working: true,
+        look: { shape: "cercle", color: "#5E6AD2", state: "working", pose: "" },
+        items,
+      });
+      return "a29";
+    },
+    async ({ base: now }) => {
+      window.SwarmChat.receive({
+        type: "patch", sessionId: "cj-1", state: "idle", working: false,
+        backgroundTasks: [{ id: "bg1", label: "12:52 patrol", status: "running" }],
+        upsert: [
+          { id: "t2", ord: 200, kind: "tool", ts: now - 1, tool: { name: "schedule", act: ["Scheduling", "Scheduled"], detail: "12:52", status: "done" } },
+          { id: "nr1", ord: 201, kind: "agent", ts: now, text: "NO_REPLY" },
+        ],
+      });
+    },
+    () => !window.SwarmChat.getState().working && Boolean(document.querySelector(".live-area.rest"))
+  );
+  if (outDir) {
+    fs.mkdirSync(outDir, { recursive: true });
+    await page.screenshot({ path: path.join(outDir, "collapse-jump-after-mac.png") });
+  }
+
+  // 2. Tall 8-step progress card collapsing on silent timer wake (197px+ -> 44px / rest-progress).
+  await runCase("silent-wake-progress-collapse",
+    async ({ base: now }) => {
+      const items = [];
+      let ord = 1;
+      for (let i = 0; i < 30; i += 1) {
+        items.push({ id: `u${i}`, ord: ord++, kind: "user", ts: now - 3600 + i * 60, text: `Check ${i}` });
+        items.push({ id: `a${i}`, ord: ord++, kind: "agent", ts: now - 3590 + i * 60, text: `Reply ${i}: status ok.` });
+      }
+      items.push({ id: "tp0", ord: ord++, kind: "tool", ts: now - 20, tool: { name: "progress_step", act: ["Updating progress", "Updated progress"], detail: "v4", status: "done" } });
+      items.push({ id: "w1", ord: ord++, kind: "wake", ts: now - 5, source: "timer" });
+      items.push({ id: "t1", ord: ord++, kind: "tool", ts: now - 4, tool: { name: "run_command", act: ["Running", "Ran"], detail: "patrol", status: "done" } });
+      const progress = { groups: [{ title: "Sprint", steps: Array.from({ length: 8 }, (_, i) => ({ id: `p${i}`, title: `Step ${i + 1}`, status: i < 4 ? "completed" : "working" })) }] };
+      window.SwarmChat.receive({
+        type: "setSession", sessionId: "cj-2", title: "cj-2", state: "working", working: true, progress,
+        look: { shape: "cercle", color: "#5E6AD2", state: "working", pose: "" },
+        items,
+      });
+      return "a29";
+    },
+    async ({ base: now }) => {
+      window.SwarmChat.receive({
+        type: "patch", sessionId: "cj-2", state: "idle", working: false,
+        upsert: [{ id: "nr2", ord: 201, kind: "agent", ts: now, text: "NO_REPLY" }],
+      });
+    },
+    () => !window.SwarmChat.getState().working
+  );
+
+  // 2b. Explicit cross-midnight variant of case 2: history ends yesterday (23:15–23:44)
+  // while the silent wake lands today (00:15), so w1 carries a "Today" day separator that folds away too.
+  await runCase("cross-midnight-silent-wake-progress-collapse",
+    async ({ today0 }) => {
+      const now = today0 + 900; // today 00:15
+      const items = [];
+      let ord = 1;
+      for (let i = 0; i < 30; i += 1) {
+        items.push({ id: `u${i}`, ord: ord++, kind: "user", ts: now - 3600 + i * 60, text: `Check ${i}` });
+        items.push({ id: `a${i}`, ord: ord++, kind: "agent", ts: now - 3590 + i * 60, text: `Reply ${i}: status ok.` });
+      }
+      items.push({ id: "tp0", ord: ord++, kind: "tool", ts: now - 20, tool: { name: "progress_step", act: ["Updating progress", "Updated progress"], detail: "v4", status: "done" } });
+      items.push({ id: "w1", ord: ord++, kind: "wake", ts: now - 5, source: "timer" });
+      items.push({ id: "t1", ord: ord++, kind: "tool", ts: now - 4, tool: { name: "run_command", act: ["Running", "Ran"], detail: "patrol", status: "done" } });
+      const progress = { groups: [{ title: "Sprint", steps: Array.from({ length: 8 }, (_, i) => ({ id: `p${i}`, title: `Step ${i + 1}`, status: i < 4 ? "completed" : "working" })) }] };
+      window.SwarmChat.receive({
+        type: "setSession", sessionId: "cj-2b", title: "cj-2b", state: "working", working: true, progress,
+        look: { shape: "cercle", color: "#5E6AD2", state: "working", pose: "" },
+        items,
+      });
+      return "a29";
+    },
+    async ({ today0 }) => {
+      const now = today0 + 900;
+      window.SwarmChat.receive({
+        type: "patch", sessionId: "cj-2b", state: "idle", working: false,
+        upsert: [{ id: "nr2b", ord: 201, kind: "agent", ts: now, text: "NO_REPLY" }],
+      });
+    },
+    () => !window.SwarmChat.getState().working
+  );
+
+  // 3. Same-session setSession resync (which calls scrollToBottom) followed by collapse.
+  await runCase("resync-then-collapse",
+    async ({ waitSettled, base: now }) => {
+      const items = [];
+      let ord = 1;
+      for (let i = 0; i < 30; i += 1) {
+        items.push({ id: `u${i}`, ord: ord++, kind: "user", ts: now - 3600 + i * 60, text: `Msg ${i}` });
+        items.push({ id: `a${i}`, ord: ord++, kind: "agent", ts: now - 3590 + i * 60, text: `Reply ${i}: text.` });
+      }
+      items.push({ id: "u30", ord: ord++, kind: "user", ts: now - 10, text: "Run check" });
+      items.push({ id: "t1", ord: ord++, kind: "tool", ts: now - 5, tool: { name: "run_command", act: ["Running", "Ran"], detail: "check", status: "done" } });
+      const msg = {
+        type: "setSession", sessionId: "cj-3", title: "cj-3", state: "working", working: true,
+        look: { shape: "cercle", color: "#5E6AD2", state: "working", pose: "" },
+        items,
+      };
+      window.SwarmChat.receive(msg);
+      await waitSettled(() => Boolean(document.querySelector('[data-block-id="u30"]')));
+      window.SwarmChat.receive(msg);
+      return "u30";
+    },
+    async ({ base: now }) => {
+      window.SwarmChat.receive({
+        type: "patch", sessionId: "cj-3", state: "idle", working: false,
+        upsert: [{ id: "nr3", ord: 200, kind: "agent", ts: now, text: "NO_REPLY" }],
+      });
+    },
+    () => !window.SwarmChat.getState().working && Boolean(document.querySelector(".live-area.rest"))
+  );
+
+  // 4. Reader scrolled slightly above bottom (stickToBottom === false, within collapse delta of end).
+  await runCase("near-bottom-unpinned-collapse",
+    async ({ waitSettled, waitUntil, base: now }) => {
+      const items = [];
+      let ord = 1;
+      for (let i = 0; i < 30; i += 1) {
+        items.push({ id: `u${i}`, ord: ord++, kind: "user", ts: now - 3600 + i * 60, text: `Msg ${i}` });
+        items.push({ id: `a${i}`, ord: ord++, kind: "agent", ts: now - 3590 + i * 60, text: `Reply ${i}: text.` });
+      }
+      items.push({ id: "w1", ord: ord++, kind: "wake", ts: now - 5, source: "timer" });
+      items.push({ id: "t1", ord: ord++, kind: "tool", ts: now - 4, tool: { name: "run_command", act: ["Running", "Ran"], detail: "check", status: "done" } });
+      window.SwarmChat.receive({
+        type: "setSession", sessionId: "cj-4", title: "cj-4", state: "working", working: true,
+        look: { shape: "cercle", color: "#5E6AD2", state: "working", pose: "" },
+        items,
+      });
+      await waitSettled(() => Boolean(document.querySelector('[data-block-id="a29"]')));
+      window.dispatchEvent(new WheelEvent("wheel", { deltaY: -25 }));
+      window.scrollTo(0, window.scrollY - 25);
+      await waitUntil(() => !window.SwarmChat.getState().stickToBottom, "unpinned scroll");
+      return "a29";
+    },
+    async ({ base: now }) => {
+      window.SwarmChat.receive({
+        type: "patch", sessionId: "cj-4", state: "idle", working: false,
+        upsert: [{ id: "nr4", ord: 200, kind: "agent", ts: now, text: "NO_REPLY" }],
+      });
+    },
+    () => !window.SwarmChat.getState().working && Boolean(document.querySelector(".live-area.rest"))
+  );
+
+  // 5. Progress list shrinking while working (8 steps -> 2 steps) never clamps or shrinks the page.
+  await runCase("progress-shrink-while-working",
+    async ({ base: now }) => {
+      const items = [];
+      let ord = 1;
+      for (let i = 0; i < 30; i += 1) {
+        items.push({ id: `u${i}`, ord: ord++, kind: "user", ts: now - 3600 + i * 60, text: `Msg ${i}` });
+        items.push({ id: `a${i}`, ord: ord++, kind: "agent", ts: now - 3590 + i * 60, text: `Reply ${i}: text.` });
+      }
+      items.push({ id: "u30", ord: ord++, kind: "user", ts: now - 10, text: "Track" });
+      items.push({ id: "tp1", ord: ord++, kind: "tool", ts: now - 5, tool: { name: "progress_step", act: ["Updating progress", "Updated progress"], detail: "8 steps", status: "done" } });
+      const progress8 = { groups: [{ title: "Big", steps: Array.from({ length: 8 }, (_, i) => ({ id: `p${i}`, title: `Step ${i + 1}`, status: i < 2 ? "completed" : "pending" })) }] };
+      window.SwarmChat.receive({
+        type: "setSession", sessionId: "cj-5", title: "cj-5", state: "working", working: true, progress: progress8,
+        look: { shape: "cercle", color: "#5E6AD2", state: "working", pose: "" },
+        items,
+      });
+      return "u30";
+    },
+    async ({ base: now }) => {
+      const progress2 = { groups: [{ title: "Small", steps: [{ id: "q0", title: "Step 1", status: "working" }, { id: "q1", title: "Step 2", status: "pending" }] }] };
+      window.SwarmChat.receive({
+        type: "patch", sessionId: "cj-5", state: "working", working: true, progress: progress2,
+        upsert: [{ id: "tp2", ord: 200, kind: "tool", ts: now, tool: { name: "progress", act: ["Updating progress", "Updated progress"], detail: "2 steps", status: "done" } }],
+      });
+    },
+    () => document.querySelectorAll(".live-pane .live-row:not(.leaving)").length === 2,
+    { stillWorking: true }
+  );
+
+  // 6. Working with 2-step progress -> rest-progress snug shrink, then all completed + visible reply -> bare rest.
+  await runCase("working-to-rest-progress-shrink",
+    async ({ base: now }) => {
+      const items = [];
+      let ord = 1;
+      for (let i = 0; i < 30; i += 1) {
+        items.push({ id: `u${i}`, ord: ord++, kind: "user", ts: now - 3600 + i * 60, text: `Msg ${i}` });
+        items.push({ id: `a${i}`, ord: ord++, kind: "agent", ts: now - 3590 + i * 60, text: `Reply ${i}: text.` });
+      }
+      items.push({ id: "w1", ord: ord++, kind: "wake", ts: now - 8, source: "timer" });
+      items.push({ id: "tp1", ord: ord++, kind: "tool", ts: now - 5, tool: { name: "progress_step", act: ["Updating progress", "Updated progress"], detail: "2 steps", status: "done" } });
+      const progress2 = { groups: [{ title: "Track", steps: [{ id: "p0", title: "Step 1", status: "completed" }, { id: "p1", title: "Step 2", status: "working" }] }] };
+      window.SwarmChat.receive({
+        type: "setSession", sessionId: "cj-6", title: "cj-6", state: "working", working: true, progress: progress2,
+        look: { shape: "cercle", color: "#5E6AD2", state: "working", pose: "" },
+        items,
+      });
+      return "a29";
+    },
+    async ({ base: now }) => {
+      window.SwarmChat.receive({
+        type: "patch", sessionId: "cj-6", state: "idle", working: false,
+        upsert: [{ id: "nr6", ord: 200, kind: "agent", ts: now, text: "NO_REPLY" }],
+      });
+    },
+    () => !window.SwarmChat.getState().working && Boolean(document.querySelector(".live-area.rest-progress"))
+  );
+
+  // The flight recorder tells the spacer handing room back from the conversation getting shorter by
+  // the spacer's height when the page's size arrives, not by a flag that later work in the same frame
+  // may already have reset (build 449 gate: a 25px cut below the screen was logged as page_shrink).
+  const tracePage = await browser.newPage({ viewport: { width: 600, height: 800 } });
+  await tracePage.setContent('<main id="root"><div id="block" style="height:300px"></div><div id="fake" style="height:100px"></div></main>');
+  await tracePage.addScriptTag({ url: `${baseUrl}/trace.js` });
+  const traceKinds = await tracePage.evaluate(async () => {
+    const frames = (n) => new Promise((res) => {
+      const step = () => (n-- <= 0 ? res() : requestAnimationFrame(step));
+      requestAnimationFrame(step);
+    });
+    const fake = document.getElementById("fake");
+    window.SwarmTrace.spacer(false, false, () => fake.offsetHeight);
+    await frames(3);
+    const t0 = Date.now() / 1000;
+    fake.style.height = "75px"; // the spacer gives 25px back, with the giving flag already off
+    await frames(3);
+    const t1 = Date.now() / 1000;
+    document.getElementById("block").style.height = "270px"; // the conversation itself gets 30px shorter
+    await frames(3);
+    const events = JSON.parse(window.SwarmTrace.dump(10)).events || [];
+    const kindIn = (a, b) => events.filter((e) => e.t >= a && (b === undefined || e.t < b) && /^page_/.test(e.kind)).map((e) => e.kind);
+    return { spacerCut: kindIn(t0, t1), contentCut: kindIn(t1) };
+  });
+  await tracePage.close();
+  assert(traceKinds.spacerCut.join() === "page_eased", `trace: a spacer-only cut must read as page_eased ${JSON.stringify(traceKinds)}`);
+  assert(traceKinds.contentCut.join() === "page_shrink", `trace: content getting shorter must read as page_shrink ${JSON.stringify(traceKinds)}`);
+
+  assert(errors.length === 0, errors.join("\n"));
+  await page.close();
+  console.log("collapse jump test: PASSED");
+}
+
+async function runFloorSpacerTest(browser, baseUrl) {
+  const page = await webkitPage(browser, { viewport: { width: 1140, height: 1410 }, deviceScaleFactor: 2 });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  await page.goto(`${baseUrl}/index.html?demo=none&platform=mac`, { waitUntil: "networkidle" });
+  await page.addStyleTag({ content: "*{scrollbar-width:none}" });
+  await sendDock(page);
+
+  const helpers = () => page.evaluate(() => {
+    window.__fs = {
+      afterFrame: () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0))),
+      floor: () => {
+        const el = document.querySelector("#root > div[aria-hidden='true']:last-child");
+        return el ? el.offsetHeight : 0;
+      },
+      content: () => document.documentElement.scrollHeight - window.__fs.floor(),
+      // The blank between the conversation's end and the bottom of the screen.
+      blank: () => Math.round(window.scrollY + window.innerHeight - window.__fs.content()),
+      settle: async (ms) => {
+        const end = performance.now() + ms;
+        while (performance.now() < end) await window.__fs.afterFrame();
+      },
+    };
+  });
+
+  // Anchor timestamps to local midday so the 60-minute history never straddles midnight (00:00–01:00).
+  const noon = new Date();
+  noon.setHours(12, 0, 0, 0);
+  const baseSec = Math.floor(noon.getTime() / 1000);
+
+  // A tall turn: 30 exchanges, a work card with an 8-step progress list, then the turn ends silently.
+  const longTurn = (sessionId, state) => page.evaluate(({ sessionId, state, now }) => {
+    const items = [];
+    let ord = 1;
+    for (let i = 0; i < 30; i += 1) {
+      items.push({ id: `u${i}`, ord: ord++, kind: "user", ts: now - 3600 + i * 60, text: `Check ${i}` });
+      items.push({ id: `a${i}`, ord: ord++, kind: "agent", ts: now - 3590 + i * 60, text: `Reply ${i}: 巡检平稳，推理 8/8 全绿，下一轮 12:52。` });
+    }
+    items.push({ id: "tp0", ord: ord++, kind: "tool", ts: now - 20, tool: { name: "progress_step", act: ["Updating progress", "Updated progress"], detail: "v4", status: "done" } });
+    items.push({ id: "w1", ord: ord++, kind: "wake", ts: now - 5, source: "timer" });
+    items.push({ id: "t1", ord: ord++, kind: "tool", ts: now - 4, tool: { name: "run_command", act: ["Running", "Ran"], detail: "patrol", status: "done" } });
+    const progress = { groups: [{ title: "Sprint", steps: Array.from({ length: 8 }, (_, i) => ({ id: `p${i}`, title: `Step ${i + 1}`, status: i < 4 ? "completed" : "working" })) }] };
+    window.SwarmChat.receive({
+      type: "setSession", sessionId, title: sessionId, state, working: state === "working", progress,
+      look: { shape: "cercle", color: "#5E6AD2", state: state === "working" ? "working" : "waiting", pose: "" },
+      items,
+    });
+  }, { sessionId, state, now: baseSec });
+
+  // 1. The window (or the pane) gets wider: text reflows shorter and must not leave blank space.
+  await helpers();
+  await longTurn("fs-1", "idle");
+  await page.waitForTimeout(700);
+  await page.evaluate(() => window.__fs.settle(400));
+  await page.setViewportSize({ width: 1500, height: 1410 });
+  await page.evaluate(() => window.__fs.settle(700));
+  let r = await page.evaluate(() => ({ floor: window.__fs.floor(), blank: window.__fs.blank() }));
+  assert(r.floor === 0 && r.blank <= 1, `a wider window must leave no blank space: ${JSON.stringify(r)}`);
+  await page.setViewportSize({ width: 1140, height: 1410 });
+  await page.evaluate(() => window.__fs.settle(700));
+  r = await page.evaluate(() => ({ floor: window.__fs.floor(), blank: window.__fs.blank() }));
+  assert(r.floor === 0 && r.blank <= 1, `a narrower window must leave no blank space: ${JSON.stringify(r)}`);
+
+  // 2. A spacer standing while the turn works: scrolling up cuts away what is below the screen
+  // without moving anything on it, and coming back down lands on the conversation's end.
+  await longTurn("fs-2", "working");
+  await page.waitForTimeout(700);
+  r = await page.evaluate(async (baseSec) => {
+    const { afterFrame, settle, floor, blank, content } = window.__fs;
+    await settle(400);
+    // Progress changes no longer shrink the footer. Exercise the same spacer
+    // invariant with a reply that contracts in place (e.g. update_message) while the turn works.
+    window.SwarmChat.receive({ type: "patch", sessionId: "fs-2",
+      upsert: [{ id: "text", ord: 490, kind: "agent", text: "Working on it.\n\n".repeat(5) }] });
+    await settle(900);
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "fs-2", state: "working", working: true,
+      progress: { groups: [{ title: "Sprint", steps: [{ id: "q0", title: "Step 1", status: "working" }] }] },
+      upsert: [{ id: "text", ord: 490, kind: "agent", text: "Done." }, { id: "tp1", ord: 500, kind: "tool", ts: baseSec, tool: { name: "progress", act: ["Updating progress", "Updated progress"], detail: "1 step", status: "done" } }],
+    });
+    await settle(700);
+    const held = floor();
+    const anchor = document.querySelector('[data-block-id="a29"]');
+    const topBefore = anchor.getBoundingClientRect().top;
+    // The reader goes up 300px (a trackpad, as the Mac sends it: the move, then the wheel event).
+    // What is on screen may only move by what the reader scrolled: the spacer being cut away below
+    // the screen moves nothing (the drift is the anchor's move plus the scroll's, which cancel out).
+    let drift = 0;
+    for (let i = 0; i < 10; i += 1) {
+      const top0 = anchor.getBoundingClientRect().top;
+      const y0 = window.scrollY;
+      window.scrollTo(0, y0 - 30);
+      window.dispatchEvent(new WheelEvent("wheel", { deltaY: -30 }));
+      await afterFrame();
+      drift = Math.max(drift, Math.abs((anchor.getBoundingClientRect().top - top0) + (window.scrollY - y0)));
+    }
+    await settle(400);
+    const upFloor = floor();
+    // Back down to the end: the conversation's end, not a blank page.
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    await settle(400);
+    return { held, drift: Math.round(drift), upFloor, backBlank: blank(), end: Math.round(document.documentElement.scrollHeight - content()) };
+  }, baseSec);
+  assert(r.held > 40, `the contracting reply's room must be held while the turn works (${r.held}px)`);
+  assert(r.drift <= 1, `cutting the spacer moved what is on screen by ${r.drift}px (${JSON.stringify(r)})`);
+  assert(r.upFloor === 0, `scrolling up must cut the spacer away at once (${r.upFloor}px left)`);
+  assert(r.backBlank <= 1 && r.end <= 1, `scrolling back down must land on the conversation's end: ${JSON.stringify(r)}`);
+
+  // 3. The (native) draft box grows and shrinks back at idle: no blank space stays under the turn.
+  await longTurn("fs-3", "idle");
+  await page.waitForTimeout(700);
+  r = await page.evaluate(async () => {
+    const { settle, floor, blank } = window.__fs;
+    await settle(400);
+    // The app's `dock`: four more lines in the draft, then back to one.
+    const dock = (height) => window.SwarmChat.receive({ type: "dock", height, keyboard: 0, panel: [16, innerWidth - 32, height - 8] });
+    dock(208);
+    await settle(700);
+    const grown = floor();
+    dock(120);
+    await settle(900);
+    return { grown, floor: floor(), blank: blank() };
+  });
+  assert(r.grown === 0, `typing a draft must not leave a spacer (${r.grown}px)`);
+  assert(r.floor === 0 && r.blank <= 1, `a draft box shrinking back must leave no blank space: ${JSON.stringify(r)}`);
+
+  assert(errors.length === 0, errors.join("\n"));
+  await page.close();
+  console.log("floor spacer test: PASSED");
+}
+
+// (Mac build 414): 385pt of blank stood between the resting avatar and the composer.
+// The spacer that keeps a turn from jumping (see runCollapseJumpTest) must never become blank space
+// the reader is left with: a width reflow and a draft box give their room straight back, scrolling
+// up cuts away what is below the screen (nothing visible moves, and coming back down lands on the
+// conversation's end), and a turn that has finished eases the rest away.
+// Earlier messages load by themselves when the reader scrolls up near the top, and the text being
+// read never moves when they go in above it (, iPhone build 425: a long conversation only
+// had the button, which sat under the drawer's top bar). Older items that arrive while the finger is
+// still down wait until the page settles; a request that brings nothing for 8 s shows the button.
+async function runOlderAutoloadTest(browser, baseUrl) {
+  const page = await webkitPage(browser, { viewport: { width: 393, height: 852 }, colorScheme: "light" });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  await page.goto(`${baseUrl}/index.html?demo=none&platform=ios`, { waitUntil: "networkidle" });
+  const r = await page.evaluate(async () => {
+    const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+    const frame = () => new Promise((res) => requestAnimationFrame(() => res()));
+    const PARA = "A paragraph long enough to wrap over several lines on an iPhone screen, so that a page of them is many screens tall.";
+    const page = (from, n) => Array.from({ length: n }, (_, i) => ({
+      id: `o${from + i}`, ord: from + i, kind: (from + i) % 2 ? "agent" : "user", ts: 1763700000 + from + i, text: `${from + i}. ${PARA}` }));
+    const loads = () => (window.__swarmSent || []).filter((m) => m.action === "loadOlder").length;
+    const slot = () => document.querySelector("[data-slot='earlier']");
+    window.__swarmSent = [];
+    window.SwarmChat.receive({ type: "setSession", sessionId: "older-auto", state: "idle", hasOlder: true, items: page(1000, 40) });
+    await wait(400);
+    const out = { startLoads: loads(), startState: slot().dataset.state, slotH: slot().offsetHeight };
+    // The reader drags up through the middle: nothing loads yet.
+    window.dispatchEvent(new Event("touchstart"));
+    const drag = async (to) => {
+      for (let i = 0; i < 30 && Math.abs(window.scrollY - to) > 1; i += 1) {
+        window.scrollTo(0, window.scrollY + Math.max(-400, Math.min(400, to - window.scrollY)));
+        await frame();
+      }
+    };
+    await drag(Math.round(document.documentElement.scrollHeight / 2));
+    out.midLoads = loads();
+    // Near the top: one request, however many scroll events follow while it is out.
+    await drag(300);
+    await drag(250);
+    await drag(200);
+    out.nearLoads = loads();
+    out.loadingState = slot().dataset.state;
+    out.loadingSlotH = slot().offsetHeight;
+    out.spin = getComputedStyle(slot().querySelector(".spinner")).animationName;
+    // The older page arrives while the finger is still down: it waits, nothing on screen moves.
+    // The block in the middle of the screen, looked up again each time (a render may replace it).
+    const midId = () => {
+      const cy = window.innerHeight / 2;
+      for (const dy of [0, -24, 24, -48, 48]) {
+        const el = document.elementFromPoint(200, cy + dy);
+        const b = el && el.closest("[data-block-id]");
+        if (b) return b.dataset.blockId;
+      }
+      return null;
+    };
+    const topOf = (id) => document.querySelector(`[data-block-id="${id}"]`).getBoundingClientRect().top;
+    const anchorId = midId();
+    const top0 = topOf(anchorId);
+    out.anchorId = anchorId;
+    window.SwarmChat.receive({ type: "patch", sessionId: "older-auto", upsert: page(920, 80) });
+    await frame(); await frame();
+    out.heldInDom = !!document.querySelector('[data-block-id="o990"]');
+    out.heldMove = topOf(anchorId) - top0;
+    // The finger lifts and the page settles: the older page goes in above, the anchor stays put.
+    window.dispatchEvent(new Event("touchend"));
+    await wait(600);
+    out.releasedInDom = !!document.querySelector('[data-block-id="o990"]');
+    out.releasedMove = topOf(anchorId) - top0;
+    out.releasedScrollY = window.scrollY;
+    // A trackpad or wheel scroll up to the top: the next page loads and goes in without a jump.
+    const wheelTo = async (to) => {
+      for (let i = 0; i < 40 && window.scrollY > to + 1; i += 1) {
+        window.scrollTo(0, Math.max(to, window.scrollY - 300));
+        window.dispatchEvent(new WheelEvent("wheel", { deltaY: -300 }));
+        await frame();
+      }
+    };
+    await wheelTo(150);
+    out.wheelLoads = loads();
+    await wait(300);
+    const anchor2 = midId();
+    const top2 = topOf(anchor2);
+    window.SwarmChat.receive({ type: "patch", sessionId: "older-auto", upsert: page(840, 80) });
+    await wait(300);
+    out.wheelInDom = !!document.querySelector('[data-block-id="o850"]');
+    out.wheelMove = topOf(anchor2) - top2;
+    // A request that brings nothing: after 8 s the button shows in the same slot, and nothing more is asked.
+    await wait(200);
+    await wheelTo(100);
+    out.stuckLoads = loads();
+    const realNow = Date.now;
+    Date.now = () => realNow() + 9000;
+    window.scrollTo(0, window.scrollY - 20);
+    window.dispatchEvent(new WheelEvent("wheel", { deltaY: -20 }));
+    await frame(); await frame();
+    window.scrollTo(0, window.scrollY - 20);
+    window.dispatchEvent(new WheelEvent("wheel", { deltaY: -20 }));
+    await frame(); await frame();
+    out.timeoutState = slot().dataset.state;
+    out.timeoutLoads = loads();
+    out.timeoutSlotH = slot().offsetHeight;
+    await wait(300);
+    window.scrollTo(0, 0);
+    await wait(300);
+    const btn = slot().querySelector(".earlier-btn").getBoundingClientRect();
+    const padTop = parseFloat(getComputedStyle(document.getElementById("root")).paddingTop);
+    out.btnTop = btn.top;
+    out.btnVisible = getComputedStyle(slot().querySelector(".earlier-btn")).visibility === "visible";
+    out.padTop = padTop;
+    slot().querySelector(".earlier-btn").click();
+    out.clickLoads = loads();
+    out.clickState = slot().dataset.state;
+    Date.now = realNow;
+
+    //: an 8 s timeout resets waitingFor and auto-retries with bounded backoff (max 2 retries),
+    // stopping cleanly once exhausted until the user taps the button or a page arrives.
+    let offset = 0;
+    Date.now = () => realNow() + offset;
+    window.__swarmSent = [];
+    const retryLoads = () => (window.__swarmSent || []).filter((m) => m.action === "loadOlder").length;
+    window.SwarmChat.receive({
+      type: "setSession",
+      sessionId: "older-retry",
+      state: "idle",
+      hasOlder: true,
+      items: [{ id: "r1", ord: 100, kind: "user", ts: 1763700100, text: "short prompt" }],
+    });
+    await frame();
+    out.retryInit = retryLoads();
+    // 1st request times out (>8 s): waitingFor clears, button shows during 2 s backoff, no immediate fire.
+    offset = 9000;
+    window.SwarmChat.receive({ type: "patch", sessionId: "older-retry", upsert: [{ id: "r2", ord: 101, kind: "thought", ts: 1763700109, text: "step 1" }] });
+    await frame();
+    out.retryTimeout1Loads = retryLoads();
+    out.retryTimeout1State = slot().dataset.state;
+    // Past 2 s backoff: auto-retry #1 fires.
+    offset = 12000;
+    window.SwarmChat.receive({ type: "patch", sessionId: "older-retry", upsert: [{ id: "r3", ord: 102, kind: "thought", ts: 1763700112, text: "step 2" }] });
+    await frame();
+    out.retry1Loads = retryLoads();
+    out.retry1State = slot().dataset.state;
+    // Auto-retry #1 also times out (>8 s): enters 4 s backoff.
+    offset = 21000;
+    window.SwarmChat.receive({ type: "patch", sessionId: "older-retry", upsert: [{ id: "r4", ord: 103, kind: "thought", ts: 1763700121, text: "step 3" }] });
+    await frame();
+    out.retryTimeout2Loads = retryLoads();
+    out.retryTimeout2State = slot().dataset.state;
+    // Past 4 s backoff: auto-retry #2 fires.
+    offset = 26000;
+    window.SwarmChat.receive({ type: "patch", sessionId: "older-retry", upsert: [{ id: "r5", ord: 104, kind: "thought", ts: 1763700126, text: "step 4" }] });
+    await frame();
+    out.retry2Loads = retryLoads();
+    // Auto-retry #2 times out (>8 s): budget exhausted, stays on button even far in the future.
+    offset = 35000;
+    window.SwarmChat.receive({ type: "patch", sessionId: "older-retry", upsert: [{ id: "r6", ord: 105, kind: "thought", ts: 1763700135, text: "step 5" }] });
+    await frame();
+    offset = 65000;
+    window.SwarmChat.receive({ type: "patch", sessionId: "older-retry", upsert: [{ id: "r7", ord: 106, kind: "thought", ts: 1763700165, text: "step 6" }] });
+    await frame();
+    out.retryExhaustedLoads = retryLoads();
+    out.retryExhaustedState = slot().dataset.state;
+    // Manual tap resets retry budget and fires immediately.
+    slot().querySelector(".earlier-btn").click();
+    out.retryManualLoads = retryLoads();
+    out.retryManualState = slot().dataset.state;
+    Date.now = realNow;
+    return out;
+  });
+  console.log(`older autoload: ${JSON.stringify(r)}`);
+  assert(r.startLoads === 0 && r.startState === "button", `a long conversation at its end asks for nothing: ${JSON.stringify(r)}`);
+  assert(r.midLoads === 0, `scrolling through the middle loads nothing: ${r.midLoads}`);
+  assert(r.nearLoads === 1 && r.loadingState === "load", `near the top one request goes out and the spinner waits: ${JSON.stringify(r)}`);
+  assert(r.spin === "apple-spin", `the waiting spinner spins: ${r.spin}`);
+  assert(r.loadingSlotH === r.slotH && r.timeoutSlotH === r.slotH, `the slot keeps its height: ${r.slotH}/${r.loadingSlotH}/${r.timeoutSlotH}`);
+  assert(!r.heldInDom && Math.abs(r.heldMove) < 1, `older items wait while the finger is down: inDom=${r.heldInDom} moved ${r.heldMove}`);
+  assert(r.releasedInDom && Math.abs(r.releasedMove) < 1, `released older items keep the text in place: inDom=${r.releasedInDom} moved ${r.releasedMove}`);
+  assert(r.wheelLoads === 2, `the wheel near the top loads the next page: ${r.wheelLoads}`);
+  assert(r.wheelInDom && Math.abs(r.wheelMove) < 1, `a page after the wheel keeps the text in place: inDom=${r.wheelInDom} moved ${r.wheelMove}`);
+  assert(r.stuckLoads === 3 && r.timeoutLoads === 3 && r.timeoutState === "button", `a request that brings nothing shows the button and stops asking: ${JSON.stringify(r)}`);
+  assert(r.btnVisible && r.btnTop >= r.padTop - 1, `the button sits below the top inset: top ${r.btnTop}, inset ${r.padTop}`);
+  assert(r.clickLoads === 4 && r.clickState === "load", `the button asks again: ${r.clickLoads} ${r.clickState}`);
+  assert(
+    r.retryInit === 1 && r.retryTimeout1Loads === 1 && r.retryTimeout1State === "button" &&
+    r.retry1Loads === 2 && r.retry1State === "load" &&
+    r.retryTimeout2Loads === 2 && r.retryTimeout2State === "button" &&
+    r.retry2Loads === 3 &&
+    r.retryExhaustedLoads === 3 && r.retryExhaustedState === "button" &&
+    r.retryManualLoads === 4 && r.retryManualState === "load",
+    `older timeout recovery bounded auto-retry failed: ${JSON.stringify(r)}`,
+  );
+  assert(errors.length === 0, `older autoload errors:\n${errors.join("\n")}`);
+  await page.close();
+}
+
+// Mac trackpad and wheel while an answer streams in at the bottom. Mac Catalyst's WKWebView moves its
+// native scroll view first; the page gets the wheel event and then the scroll event frames later, and
+// the momentum after the fingers lift comes without wheel events. Build 50 kept following the bottom
+// through all of it and put the old position back: scrolling up barely moved and shook. Emulated here
+// in that order: move, then the wheel event, then (from Chromium) the scroll event.
+async function runWheelTest(browser, baseUrl) {
+  const page = await webkitPage(browser, { viewport: { width: 1024, height: 768 }, colorScheme: "light" });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  await page.goto(`${baseUrl}/index.html?demo=chat&platform=mac`, { waitUntil: "networkidle" });
+  await page.waitForTimeout(300);
+  const r = await page.evaluate(async () => {
+    const send = (m) => window.SwarmChat.receive(Object.assign({ type: "patch", sessionId: "demo-chat-1" }, m));
+    const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+    const frame = () => new Promise((res) => requestAnimationFrame(() => res()));
+    const PARA = "Lighthouses guided ships past reefs and headlands for centuries, first with open fires and later with lamps and lenses. ";
+    const TEXT = Array.from({ length: 40 }, (_, i) => `${i + 1}. ${PARA.repeat(2)}`).join("\n\n");
+    send({ state: "working", upsert: [{ id: "u899", ord: 899, kind: "user", text: "Tell me about lighthouses." }] });
+    let n = 0;
+    let streaming = true;
+    (async () => {
+      while (streaming && n < TEXT.length) {
+        n = Math.min(TEXT.length, n + 12);
+        send({ upsert: [{ id: "live900", ord: 900, kind: "agent", live: true, text: TEXT.slice(0, n) }] });
+        await wait(60);
+      }
+    })();
+    await wait(1500);
+    const max = () => document.documentElement.scrollHeight - window.innerHeight;
+    const atBottomBefore = max() - window.scrollY;
+    // Where the reader is, measured on the content: the scroll position less the top of the user's
+    // message. Content added above it (the Earlier messages button showing once the demo's request
+    // for older items times out after 8 s) moves the scroll position with it, so what is on screen
+    // stays put; that is not the reader's scroll, nor a pull.
+    const at = () => -document.querySelector('[data-block-id="u899"]').getBoundingClientRect().top;
+    const start = at();
+    // Trackpad: 12 small steps up, each a native move followed by its wheel event.
+    let expect = start;
+    let pulledDown = 0;
+    let last = at();
+    const watch = () => { if (at() > last + 1) pulledDown = Math.max(pulledDown, at() - last); last = at(); };
+    for (let i = 0; i < 12; i += 1) {
+      window.scrollTo(0, window.scrollY - 6);
+      expect -= 6;
+      window.dispatchEvent(new WheelEvent("wheel", { deltaY: -6 }));
+      last = at();
+      await frame();
+      watch();
+    }
+    // Momentum: native moves only.
+    for (let i = 0; i < 10; i += 1) {
+      window.scrollTo(0, window.scrollY - 4);
+      expect -= 4;
+      last = at();
+      await frame();
+      watch();
+    }
+    for (let i = 0; i < 60; i += 1) { await frame(); watch(); }
+    const afterUp = at();
+    // Back down to the end with the wheel: the bottom is followed again.
+    for (let i = 0; i < 40 && max() - window.scrollY > 2; i += 1) {
+      window.scrollTo(0, Math.min(max(), window.scrollY + 40));
+      window.dispatchEvent(new WheelEvent("wheel", { deltaY: 40 }));
+      await frame();
+    }
+    await wait(600);
+    streaming = false;
+    await wait(1000);
+    const gapAfter = max() - window.scrollY;
+    return { atBottomBefore, start, expect, afterUp, pulledDown, gapAfter };
+  });
+  console.log(`wheel mac: moved up ${(r.start - r.afterUp).toFixed(0)}px of ${(r.start - r.expect).toFixed(0)}, pulled down ${r.pulledDown.toFixed(0)}px, bottom gap after ${r.gapAfter.toFixed(0)}px`);
+  assert(r.atBottomBefore <= 30, `wheel: not following the bottom before scrolling (gap ${r.atBottomBefore})`);
+  assert(Math.abs(r.afterUp - r.expect) <= 2, `wheel: scrolled to ${r.afterUp}, expected ${r.expect}`);
+  assert(r.pulledDown <= 1, `wheel: pulled back down ${r.pulledDown}px while the reader scrolled up`);
+  assert(r.gapAfter <= 2, `wheel: back at the end the bottom must be followed again (gap ${r.gapAfter})`);
+  assert(errors.length === 0, `Wheel test errors:\n${errors.join("\n")}`);
+  await page.close();
+}
+

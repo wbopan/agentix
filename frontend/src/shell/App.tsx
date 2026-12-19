@@ -1,0 +1,265 @@
+// The web client's shell: the agents, Channels and the Wiki on the left (a drawer on a phone), the page
+// on the right (the app's own pages, in frames), and the composer under a chat.
+import { Fragment, useEffect, useLayoutEffect, useRef, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import type { Badge as BadgeApi } from "../shared/badge";
+const Badge: typeof BadgeApi = (window as any).Badge;
+import { plain } from "../shared/hub-data";
+import { AgentDetail } from "./AgentDetail";
+import { NEW_CHOICE, recycle, send, setModel, toChat } from "./chat";
+import { pageOf, PAGES } from "./host";
+import { lookOf, stateOf } from "./looks";
+import { composeQuoted, previewQuote } from "./quote";
+import { changed, getDraft, routeChat, S, setDraft, touch, useShell } from "./store";
+
+const Icon = ({ children }: { children: ReactNode }) => <svg viewBox="0 0 24 24" aria-hidden="true">{children}</svg>;
+const Mark = ({ html, className }: { html: string; className: string }) => <span className={className} dangerouslySetInnerHTML={{ __html: html }} />;
+
+function AgentRow({ conv, child }: { conv: string; child: boolean }) {
+  const s = S.sessions.get(conv);
+  if (!s) return null;
+  const on = S.route.name === "chat" && S.route.id === conv;
+  return (
+    <a className={`row agent${child ? " child" : ""}${on ? " on" : ""}`} href={`#/chat/${encodeURIComponent(conv)}`}>
+      <Mark className="row-mark" html={Badge.svg(lookOf(conv), 26)} />
+      <span className="row-text">
+        <span className="row-title">{plain(s.title) || S.agents[conv] || "Untitled"}</span>
+        <span className="row-sub">{plain(s.preview)}</span>
+      </span>
+    </a>
+  );
+}
+
+function Agents() {
+  const rows: ReactNode[] = [];
+  const seen = new Set<string>();
+  for (const p of S.pins) {
+    rows.push(<AgentRow key={p.session} conv={p.session} child={false} />);
+    seen.add(p.session);
+    for (const c of p.children || []) { rows.push(<AgentRow key={c.session} conv={c.session} child />); seen.add(c.session); }
+  }
+  // Pinned conversations the pin list did not name yet (it comes with the next list).
+  for (const conv of S.sessions.keys()) if (!seen.has(conv)) rows.push(<AgentRow key={conv} conv={conv} child={false} />);
+  // Every badge's corner: what its agent is doing.
+  useEffect(() => {
+    Badge.setMembers([...S.sessions.values()].map((s) => ({ ...lookOf(s.id), state: stateOf(s) === "idle" ? "still" : stateOf(s) })));
+  });
+  return <div id="agents">{rows}</div>;
+}
+
+function Side() {
+  const r = S.route.name;
+  return (
+    <aside id="side" aria-label="Navigation">
+      <div className="brand">
+        <span className="brand-name">Agentix</span>
+        <a className="icon-btn" id="new-chat" href="#/new" aria-label="New chat"><Icon><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></Icon></a>
+      </div>
+      <nav className="side-scroll">
+        <a className={`row${r === "channels" ? " on" : ""}`} href="#/channels" data-route="channels">
+          <span className="row-sym"><Icon><path d="M9 3 7 21M17 3l-2 18M4 8.5h17M3 15.5h17" /></Icon></span>
+          <span className="row-text"><span className="row-title">Channels</span></span>
+        </a>
+        <a className={`row${r === "wiki" ? " on" : ""}`} href="#/wiki" data-route="wiki">
+          <span className="row-sym"><Icon><path d="M5 4.5h9.5a2 2 0 0 1 2 2v13H7a2 2 0 0 1-2-2Z" /><path d="M5 17.5a2 2 0 0 1 2-2h9.5" /></Icon></span>
+          <span className="row-text"><span className="row-title">Wiki</span></span>
+        </a>
+        <div className="side-head">Agents</div>
+        <Agents />
+      </nav>
+    </aside>
+  );
+}
+
+// The board agent a conversation is, when it is one (only those recycle).
+const isBoardAgent = (id: string) => !!(S.agents[id] || S.board.some((b) => b.session_id === id));
+
+function Bar() {
+  const r = S.route;
+  let mark = "", title: string, sub = "";
+  if (r.name === "chat") {
+    const s = S.sessions.get(r.id) || (S.chat && S.chat.id === r.id ? S.chat.state : null);
+    mark = Badge.svg(lookOf(r.id), 28);
+    title = plain(s && s.title) || "Conversation";
+    sub = (s && s.cwd) || "";
+  } else title = r.name === "channels" ? "Channels" : r.name === "wiki" ? "Wiki" : "New Chat";
+  useEffect(() => { document.title = r.name === "new" ? "Agentix" : `${title} - Agentix`; });
+  const chat = routeChat();
+  const working = !!(chat && chat.state.working);
+  const readOnly = !!(chat && (chat.state.canSend === false || chat.state.subagent));
+  return (
+    <header id="bar">
+      <button className="icon-btn" id="menu" type="button" aria-label="Show navigation" onClick={() => { S.drawer = true; changed(); }}>
+        <Icon><path d="M4 7h16M4 12h16M4 17h16" /></Icon>
+      </button>
+      <span id="bar-mark" dangerouslySetInnerHTML={{ __html: mark }} />
+      <span className="bar-text"><span id="bar-title">{title}</span><span id="bar-sub">{sub.replace(/^\/(?:home|Users)\/[^/]+/, "~")}</span></span>
+      <button className="icon-btn" id="recycle" type="button" aria-label="Recycle context" title="Recycle context"
+        hidden={!(r.name === "chat" && isBoardAgent(r.id) && !readOnly)} disabled={S.sending || working} onClick={() => recycle()}>
+        <Icon><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" /></Icon>
+      </button>
+    </header>
+  );
+}
+
+function Frames() {
+  const page = pageOf(S.route);
+  return (
+    <div id="frames">
+      {[...S.frames.entries()].map(([name, f]) => (
+        <iframe key={name} src={PAGES[name]} title={name} hidden={name !== page} ref={(el) => { f.el = el; }} />
+      ))}
+    </div>
+  );
+}
+
+interface Option { value: string; label: string }
+interface Group { group: string; items: Option[] }
+
+/** The model menu: on New Chat every engine and its models, in a chat its own engine's models. */
+function modelMenu(): { groups: Group[]; value: string } {
+  const r = S.route;
+  const chat = routeChat();
+  if (r.name === "new") {
+    const engines: any[] = (S.meta && S.meta.engines) || [];
+    const groups = engines.map((e) => {
+      const models = e.models && e.models.length ? e.models : [{ id: "", name: e.name }];
+      return { group: e.name, items: models.map((m: any) => ({ value: `${e.id}|${m.id}`, label: m.name })) };
+    });
+    const saved = localStorage.getItem(NEW_CHOICE) || "";
+    const all = groups.flatMap((g) => g.items.map((i: Option) => i.value));
+    const first = engines.map((e) => `${e.id}|${e.model || (e.models && e.models[0] ? e.models[0].id : "")}`).find((v) => all.includes(v));
+    return { groups, value: all.includes(saved) ? saved : first || all[0] || "" };
+  }
+  if (chat) {
+    const models: any[] = chat.state.models || [];
+    const groups: Group[] = models.length ? [{ group: "", items: models.map((m) => ({ value: m.id, label: m.name })) }] : [];
+    const value = chat.state.model || "";
+    if (value && !models.some((m) => m.id === value)) groups.unshift({ group: "", items: [{ value, label: value }] });
+    return { groups, value };
+  }
+  return { groups: [], value: "" };
+}
+
+function Composer() {
+  const r = S.route;
+  const chat = routeChat();
+  const { text: draft, quote: pendingQuote } = getDraft(r);
+  const area = useRef<HTMLTextAreaElement>(null);
+  const { groups, value } = modelMenu();
+  const label = groups.flatMap((g) => g.items).find((i) => i.value === value)?.label || "";
+  const working = !!(chat && chat.state.working);
+  const readOnly = !!(chat && (chat.state.canSend === false || chat.state.subagent));
+  const lastFocusTick = useRef(S.quoteFocusTick);
+
+  // The field grows with its text, up to 40% of the window.
+  useLayoutEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, Math.round(window.innerHeight * 0.4))}px`;
+  }, [draft, pendingQuote]);
+
+  useEffect(() => {
+    if (S.quoteFocusTick !== lastFocusTick.current) {
+      lastFocusTick.current = S.quoteFocusTick;
+      area.current?.focus();
+    }
+  }, [S.quoteFocusTick]);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = draft.trim();
+    if (!trimmed) return;
+    const prevDraft = draft;
+    const prevQuote = pendingQuote;
+    const payload = prevQuote ? composeQuoted(prevQuote, trimmed) : prevDraft;
+    const targetRoute = r;
+    setDraft({ text: "", quote: null }, targetRoute);
+    toChat({ type: "composerSent" });
+    // A message that did not go out comes back to the field, unless something new was typed.
+    if (!(await send(payload, false, value))) {
+      const cur = getDraft(targetRoute);
+      setDraft({ text: cur.text || prevDraft, quote: cur.quote ?? prevQuote }, targetRoute);
+    }
+  };
+  const keyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || touch()) return;
+    e.preventDefault();
+    e.currentTarget.form?.requestSubmit();
+  };
+  const pick = (v: string) => {
+    if (r.name === "new") { localStorage.setItem(NEW_CHOICE, v); changed(); }
+    else setModel(v);
+  };
+
+  return (
+    <form id="composer" hidden={pageOf(r) !== "chat"} autoComplete="off" onSubmit={submit}>
+      <div className="composer-box">
+        <div className="composer-field">
+          {pendingQuote ? (
+            <div className="composer-quote" role="note" aria-label="Quoted message">
+              <span className="composer-quote-ico" aria-hidden="true">
+                <Icon><polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></Icon>
+              </span>
+              <span className="composer-quote-text">{previewQuote(pendingQuote)}</span>
+              <button className="composer-quote-clear" type="button" aria-label="Remove quote"
+                onClick={() => setDraft({ quote: null }, r)}>×</button>
+            </div>
+          ) : null}
+          <textarea id="draft" ref={area} rows={1} aria-label="Message" value={draft} disabled={readOnly}
+            placeholder={readOnly ? "This conversation takes no messages" : r.name === "new" ? "What are we working on?" : "Ask anything"}
+            onChange={(e) => setDraft({ text: e.target.value }, r)} onKeyDown={keyDown} />
+        </div>
+        <div className="composer-row">
+          <label className="model-pick" hidden={!groups.length}>
+            <span id="model-name">{label}</span>
+            <select id="model" aria-label="Model" value={value} onChange={(e) => pick(e.target.value)}>
+              {groups.map((g, i) => {
+                const options = g.items.map((o) => <option key={o.value} value={o.value}>{o.label}</option>);
+                return g.group ? <optgroup key={g.group} label={g.group}>{options}</optgroup> : <Fragment key={i}>{options}</Fragment>;
+              })}
+            </select>
+          </label>
+          <span className="composer-note" id="composer-note" role="status">{S.note}</span>
+          <button className="round-btn" id="stop" type="button" aria-label="Stop" hidden={!working} onClick={() => toChat({ type: "command", name: "stop" })}>
+            <Icon><rect x="7" y="7" width="10" height="10" rx="2" /></Icon>
+          </button>
+          <button className="round-btn send" id="send" type="submit" aria-label="Send" disabled={S.sending || !draft.trim() || readOnly}>
+            <Icon><path d="M12 19V5M6 11l6-6 6 6" /></Icon>
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+function Lightbox() {
+  if (!S.lightbox) return null;
+  const close = () => { S.lightbox = ""; changed(); };
+  return createPortal(
+    <div id="lightbox" role="dialog" aria-modal="true" onClick={(e) => { if (e.target === e.currentTarget) close(); }}>
+      <button type="button" className="lightbox-close" aria-label="Close" onClick={close}>×</button>
+      <img alt="" src={S.lightbox} />
+    </div>,
+    document.body,
+  );
+}
+
+export function App() {
+  useShell();
+  useEffect(() => { document.body.classList.toggle("drawer-open", S.drawer); });
+  return (
+    <>
+      <Side />
+      <div id="scrim" hidden={!S.drawer} onClick={() => { S.drawer = false; changed(); }} />
+      <main id="main">
+        <Bar />
+        <Frames />
+        <Composer />
+      </main>
+      <AgentDetail />
+      <Lightbox />
+    </>
+  );
+}

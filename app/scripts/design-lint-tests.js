@@ -171,7 +171,7 @@ const cases = [
   {
     name: "blocks avatar badge markup outside badge.js",
     files: { "ios/Swarm/Web/app.js": 'const h = `<i class="badge-ask"></i>`;\n' },
-    expect: /avatar badge markup outside badge\.js/,
+    expect: /avatar badge markup outside the badge module/,
   },
   {
     name: "allows avatar badge markup inside badge.js",

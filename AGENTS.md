@@ -10,6 +10,7 @@ This is a **public, English-default** open-source repository.
   - `hub/`: the board server (TypeScript, Node SQLite host and optional Cloudflare Workers host). Run `cd hub && npm run check`.
   - `runner/`: the local machine runner managing engines over ACP, worktrees, optional sandboxing, and the shared Git Wiki (Python standard library). Run `cd runner && python3 -m unittest discover -p "test_*.py"`.
   - `web/`: the browser shell served by `hub/`.
+  - `frontend/`: TypeScript sources of the web views and the browser shell, built with esbuild into `app/Swarm/Web/` and `web/` (built files are committed), plus their Playwright specs. Run `cd frontend && npm run check && npm run build -- --check && npx playwright test`.
   - `app/`: the native iPhone, iPad, and Mac Catalyst app (`Swarm/`, `Swarm/Web/` shared with `web/`, `project.yml`, `DESIGN.md`). Run `cd app && node scripts/design-lint.js && node scripts/design-lint-tests.js && node scripts/agent-state-check.js && node scripts/markdown-cases.js`.
   - `skills/`: role skill templates (`agentix`, `orchestrate`, `worker`, `monitor`, `memory-maintainer`, `swarm-maintainer`).
   - `home/`: standing instruction templates (`AGENTS.md`, `PRINCIPLES.md`, `MEMORY-RULES.md`) and Wiki seed files.

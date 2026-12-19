@@ -1,0 +1,269 @@
+// Agent Detail: the Unified Trace Studio on a wide window (timeline, triggers drawer, the turns and a
+// reader for the selected step), Status and Steps tabs on a narrow one.
+import { createPortal } from "react-dom";
+import { plain } from "../shared/hub-data";
+import { loadOlder } from "./chat";
+import { bodyText, CAT_COLOR, CATS, classify, clockOf, closeAgentDetail, detail, expandStep, relCountdown, shortMoney, shortTok } from "./detail";
+import { changed, S, type Chat } from "./store";
+import { TimelineBand } from "./Timeline";
+
+function Triggers({ st, info }: { st: any; info: any }) {
+  const d = detail();
+  const bgTasks: any[] = Array.isArray(st.backgroundTasks) ? st.backgroundTasks : [];
+  const wakes: any[] = info?.triggers && Array.isArray(info.triggers.scheduledWakes) ? info.triggers.scheduledWakes : [];
+  const subs: any[] = info?.triggers && Array.isArray(info.triggers.subscriptions) ? info.triggers.subscriptions : [];
+  const shownSubs = d.showAllSubs ? subs : subs.slice(0, 3);
+  const hiddenSubs = Math.max(0, subs.length - shownSubs.length);
+  if (!bgTasks.length && !wakes.length && !subs.length) {
+    return <div className="ad-quiet"><b>Passive only</b><span>No scheduled check-ins, subscriptions, or background tasks</span></div>;
+  }
+  const toggleSubs = () => { d.showAllSubs = !d.showAllSubs; changed(); };
+  return (
+    <div className="ad-tgroup">
+      {bgTasks.map((bg, i) => (
+        <div key={`bg${i}`} className="ad-trow"><div className="ad-tmain"><b>{bg.title || "Background task"}</b><span>Background task</span></div><div className="ad-tright live">Running</div></div>
+      ))}
+      {wakes.map((w, i) => (
+        <div key={`w${i}`} className="ad-trow">
+          <div className="ad-tmain"><b>{w.title || "Scheduled check-in"}</b><span>{w.selfWake ? `Check-in in #${w.channel}` : `Check-in from @${w.sender}`}</span></div>
+          <div className="ad-tright"><b>{clockOf(w.at)}</b><span>{relCountdown(w.at)}</span></div>
+        </div>
+      ))}
+      {shownSubs.map((s, i) => (
+        <div key={`s${i}`} className="ad-trow">
+          <div className="ad-tmain"><b>{`${s.channel === "*" ? "All channels" : `#${s.channel}`} ${s.sender ? `from @${s.sender}` : "all posts"}`}</b><span>{s.once ? "One-shot subscription" : "Persistent subscription"}</span></div>
+          <div className="ad-tright"><span className="ad-pill">{s.once ? "Once" : "Always"}</span></div>
+        </div>
+      ))}
+      {hiddenSubs > 0 ? (
+        <button type="button" className="ad-trow ad-tbtn" onClick={toggleSubs}><div className="ad-tmain"><b>+{hiddenSubs} more subscriptions</b><span>Show all {subs.length} channel listeners</span></div></button>
+      ) : d.showAllSubs && subs.length > 3 ? (
+        <button type="button" className="ad-trow ad-tbtn" onClick={toggleSubs}><div className="ad-tmain"><span>Show fewer subscriptions</span></div></button>
+      ) : null}
+    </div>
+  );
+}
+
+interface Turn { kind: "turn"; id: string; num: number; opener: any; steps: any[]; all: any[]; isRunning: boolean }
+type Entry = Turn | { kind: "event"; item: any };
+
+const OPENERS = ["user", "inbox", "wake"];
+const STEPS = ["tool", "thought", "agent", "commentary", "error"];
+// Users' messages and wakes count together.
+const bucket = (it: any) => { const c = classify(it); return c === "wake" ? "user" : c; };
+
+function Trace({ chat, st, wide }: { chat: Chat | null; st: any; wide: boolean }) {
+  const d = detail();
+  const items = chat ? [...chat.items.values()].sort((a, b) => (a.ord || 0) - (b.ord || 0)) : [];
+  const q = d.search.trim().toLowerCase();
+  const totals: Record<string, number> = {};
+  for (const it of items) {
+    if (![...OPENERS, ...STEPS].includes(it.kind)) continue;
+    totals[bucket(it)] = (totals[bucket(it)] || 0) + 1;
+  }
+  const totalAll = Object.values(totals).reduce((a, b) => a + b, 0);
+  const matches = (it: any) => {
+    if (d.filters.size && !d.filters.has(bucket(it))) return false;
+    if (q) return `${bodyText(it)} ${it.sender || ""} ${(it.tool && it.tool.name) || ""}`.toLowerCase().includes(q);
+    return true;
+  };
+
+  // The items as turns: what opened each one, then its steps.
+  const entries: Entry[] = [];
+  const visibleFlat: any[] = [];
+  let opener: any = null, steps: any[] = [], turnNum = 0;
+  const flush = (isLatest: boolean) => {
+    const all = [...(opener ? [opener] : []), ...steps];
+    if (all.length) {
+      turnNum += 1;
+      const vis = all.filter(matches);
+      if (vis.length) {
+        entries.push({ kind: "turn", id: (opener && opener.id) || all[0].id || `t-${turnNum}`, num: turnNum, opener, steps: vis, all, isRunning: isLatest && !!st.working });
+        visibleFlat.push(...vis);
+      }
+    }
+    opener = null; steps = [];
+  };
+  for (const it of items) {
+    if (it.kind === "event" && ["compacted", "recycled", "moved"].includes(it.event || "")) { flush(false); entries.push({ kind: "event", item: it }); continue; }
+    if (OPENERS.includes(it.kind)) { if (opener || steps.length) flush(false); opener = it; continue; }
+    if (STEPS.includes(it.kind)) steps.push(it);
+  }
+  flush(true);
+
+  // A wide window always reads one step: the latest one when none is picked.
+  if (wide && (!d.expandedId || !visibleFlat.some((x) => x.id === d.expandedId)) && visibleFlat.length) {
+    d.expandedId = visibleFlat[visibleFlat.length - 1].id;
+  }
+
+  const toggleFilter = (k: string) => {
+    if (k === "all") d.filters.clear();
+    else if (d.filters.has(k)) d.filters.delete(k);
+    else d.filters.add(k);
+    changed();
+  };
+  const turnIds = entries.filter((e): e is Turn => e.kind === "turn").map((e) => e.id);
+  const foldAll = () => {
+    const allFolded = turnIds.length > 0 && turnIds.every((id) => d.collapsedTurns.has(id));
+    d.collapsedTurns = allFolded ? new Set() : new Set(turnIds);
+    changed();
+  };
+  const toggleTurn = (id: string) => {
+    if (d.collapsedTurns.has(id)) d.collapsedTurns.delete(id);
+    else d.collapsedTurns.add(id);
+    changed();
+  };
+
+  const toolbar = (
+    <div className="ad-toolbar">
+      <input type="search" className="ad-search" value={d.search} placeholder="Search messages, tools, output" onChange={(e) => { d.search = e.target.value; changed(); }} />
+      <div className="ad-filters">
+        <button type="button" className={`ad-chip${!d.filters.size ? " active" : ""}`} onClick={() => toggleFilter("all")}>All <b>{totalAll}</b></button>
+        {CATS.map(([k, lbl, col]) => {
+          const n = totals[k] || 0;
+          const on = d.filters.has(k);
+          if (!n && !on) return null;
+          return <button key={k} type="button" className={`ad-chip${on ? " active-sub" : ""}${k === "error" ? " err" : ""}`} onClick={() => toggleFilter(k)}><i style={{ background: col }} />{lbl} <b>{n}</b></button>;
+        })}
+      </div>
+      <button type="button" className="ad-tact" onClick={foldAll}>Fold turns</button>
+      <button type="button" className={`ad-tact${st.working && d.autoFollow ? " live" : ""}`} onClick={() => { d.autoFollow = !d.autoFollow; changed(); }}>Live</button>
+    </div>
+  );
+
+  const list = (
+    <>
+      {chat && chat.hasOlder ? <div className="ad-older-wrap"><button type="button" className="ad-older" onClick={() => loadOlder()}>Load earlier turns</button></div> : null}
+      <div className="ad-turns">
+        {entries.map((e) => {
+          if (e.kind === "event") {
+            const it = e.item;
+            return <div key={`ev-${it.id}`} className="ad-event">{`${it.event === "compacted" ? "Context compacted" : it.event === "recycled" ? "Context recycled" : it.text || "Session moved"} ${clockOf(it.ts)}`}</div>;
+          }
+          const folded = !q && d.collapsedTurns.has(e.id);
+          const isUser = e.opener && (e.opener.kind === "user" || !!(e.opener.cite && e.opener.cite.trim()));
+          const badge = isUser ? "You" : e.opener && e.opener.sender ? `@${e.opener.sender}` : e.opener && e.opener.source === "timer" ? "Timer" : "System";
+          const prev = plain(bodyText(e.opener || e.steps[0])).slice(0, 120) || `Turn #${e.num}`;
+          return (
+            <div key={e.id} className={`ad-turn${isUser ? " user" : ""}${e.isRunning ? " live" : ""}${folded ? " folded" : ""}`} data-ad-turn={e.id}>
+              <button type="button" className="ad-turn-head" onClick={() => toggleTurn(e.id)}>
+                <span className="ad-chev">{folded ? "▸" : "▾"}</span><span className="ad-tnum">#{e.num}</span>
+                <span className={`ad-tbadge${isUser ? " user" : ""}`}>{badge}</span>
+                <span className="ad-tprev">{prev}</span>
+                <span className="ad-tmeta">{clockOf((e.opener || e.steps[0]).ts)}</span>
+              </button>
+              {folded ? <div className="ad-tfold">{e.all.length} steps</div> : (
+                <div className="ad-turn-steps">
+                  {e.steps.map((it) => {
+                    const cat = classify(it);
+                    const isRunning = e.isRunning && it.kind === "tool" && it.tool && it.tool.status === "running";
+                    const selected = d.expandedId === it.id;
+                    const line = plain(bodyText(it)).slice(0, 160) || (it.tool && it.tool.name) || it.kind;
+                    const meta = isRunning ? "running" : it.tool && it.tool.secs ? `${Number(it.tool.secs).toFixed(1)}s` : clockOf(it.ts);
+                    return (
+                      <div key={it.id} className={`ad-step${cat === "error" ? " err" : ""}${selected ? " selected" : ""}${isRunning ? " running" : ""}`} onClick={() => expandStep(it.id, wide)}>
+                        <div className="ad-step-line">
+                          <span className="ad-step-l"><i className="ad-dot" style={{ background: CAT_COLOR[cat] || "#8E8E93" }} /><span className="ad-step-title">{line}</span></span>
+                          <span className="ad-step-meta">{meta}</span>
+                        </div>
+                        {!wide && selected ? <pre className="ad-step-pre">{bodyText(d.fullItems.get(it.id) || it).slice(0, 8000)}</pre> : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
+        {!entries.length ? <div className="ad-empty">{q ? "No matching steps" : "No steps yet"}</div> : null}
+      </div>
+    </>
+  );
+
+  if (!wide) return <>{toolbar}<div className="ad-mobile-scroll">{list}</div></>;
+  const sel = visibleFlat.find((x) => x.id === d.expandedId);
+  const full = sel ? d.fullItems.get(sel.id) || sel : null;
+  let reader = <div className="ad-empty">Select a message or step</div>;
+  if (full) {
+    const col = CAT_COLOR[classify(full)] || "#8E8E93";
+    const text = bodyText(full);
+    reader = (
+      <>
+        <div className="ad-reader-head">
+          <span className="ad-reader-pill" style={{ color: col }}><i className="ad-dot" style={{ background: col }} />{full.tool && full.tool.name ? full.tool.name : full.kind}</span>
+          <span className="ad-reader-meta">{`${clockOf(full.ts)} ${text.length} chars`}</span>
+        </div>
+        <pre className="ad-step-pre ad-pane-pre">{text}</pre>
+      </>
+    );
+  }
+  return <>{toolbar}<div className="ad-steps-split"><div className="ad-steps-col">{list}</div><div className="ad-detail-col">{reader}</div></div></>;
+}
+
+export function AgentDetail() {
+  const d = S.detail;
+  if (!d) return null;
+  const chat = S.chat && S.chat.id === d.sessionId ? S.chat : null;
+  const st = (chat && chat.state) || S.sessions.get(d.sessionId) || {};
+  const info = d.info;
+  const t72 = info && info.timeline72h;
+  const c48 = info && info.cost48h;
+  const ctx = info && info.context;
+  const modelLabel = (info && (info.modelName || info.model)) || st.model || "";
+  const stateLabel = st.waitingOnYou ? "Asking" : st.working ? "Working" : "Idle";
+  const cost = t72 ? shortMoney(t72.spend24h, t72.estimated) : c48 ? shortMoney(c48.total, c48.estimated) : "–";
+  const wide = window.matchMedia("(min-width: 900px)").matches;
+  const items = chat ? [...chat.items.values()] : [];
+  const setTab = (tab: "status" | "steps") => { d.tab = tab; changed(); };
+
+  let body;
+  if (wide) {
+    body = (
+      <div className="ad-body ad-studio">
+        {d.timelineOpen ? <TimelineBand t72={t72} ctx={ctx} items={items} /> : null}
+        {d.showTriggers ? <div className="ad-triggers-drawer"><div className="ad-sec-hdr"><span>Active &amp; Upcoming</span></div><Triggers st={st} info={info} /></div> : null}
+        <Trace chat={chat} st={st} wide />
+      </div>
+    );
+  } else if (d.tab === "status") {
+    const ctxPct = ctx && ctx.max > 0 ? Math.min(100, Math.round((ctx.used / ctx.max) * 100)) : 0;
+    body = (
+      <div className="ad-body">
+        <div className="ad-status-wrap">
+          <TimelineBand t72={t72} ctx={ctx} items={items} />
+          <div className="ad-sec"><div className="ad-sec-hdr"><span>Context</span><b>{ctx ? `${shortTok(ctx.used)} / ${shortTok(ctx.max)}` : "–"}</b></div><div className="ad-bar"><div className="ad-bar-fill" style={{ width: `${ctxPct}%` }} /></div></div>
+          <div className="ad-sec"><div className="ad-sec-hdr"><span>Active &amp; Upcoming</span></div><Triggers st={st} info={info} /></div>
+        </div>
+      </div>
+    );
+  } else {
+    body = <div className="ad-body"><Trace chat={chat} st={st} wide={false} /></div>;
+  }
+
+  return createPortal(
+    <div id="agent-detail-modal" hidden={!d.open}>
+      <div className="ad-scrim" onClick={closeAgentDetail} />
+      <div className="ad-sheet" role="dialog" aria-modal="true" aria-label="Agent Detail">
+        <div className="ad-head">
+          <div className="ad-title-wrap">
+            <span className="ad-title">{plain(st.title) || d.sessionId}</span>
+            <span className="ad-sub">{[modelLabel, stateLabel, ctx && ctx.max ? `Ctx ${shortTok(ctx.used)} / ${shortTok(ctx.max)}` : ""].filter(Boolean).join("  ")}</span>
+          </div>
+          <div className="ad-tabs" role="tablist">
+            {(["status", "steps"] as const).map((t) => (
+              <button key={t} type="button" className={`ad-tab${d.tab === t ? " active" : ""}`} role="tab" aria-selected={d.tab === t ? "true" : "false"} onClick={() => setTab(t)}>{t === "status" ? "Status" : "Steps"}</button>
+            ))}
+          </div>
+          <div className="ad-head-right">
+            <span className="ad-head-cost">{cost}</span>
+            <button type="button" className="ad-hbtn" onClick={() => { d.timelineOpen = !d.timelineOpen; changed(); }}>Timeline</button>
+            <button type="button" className="ad-hbtn" onClick={() => { d.showTriggers = !d.showTriggers; changed(); }}>Triggers</button>
+            <button type="button" className="ad-close" aria-label="Close" onClick={closeAgentDetail}>&times;</button>
+          </div>
+        </div>
+        {d.open ? body : null}
+      </div>
+    </div>,
+    document.body,
+  );
+}

@@ -426,21 +426,19 @@ describe("web/shell.js reconnect and previewImage safety", () => {
     const env = bootShell();
     await env.flushMicrotasks();
     const host = env.sandbox.window.AgentixHost;
+    host.attachFrame("chat", env.fakeChatWin);
 
-    // Trigger chat frame creation and send previewImage messages.
+    // Send previewImage messages from the chat frame.
     host.receive("swarm", { action: "previewImage", urls: ["https://hub.example/v1/fs/evil.html"], index: 0 }, env.fakeChatWin);
     expect(env.openedWindows).toEqual([]);
-    expect(env.elements.get("lightbox")).toBeUndefined();
+    expect(host.getState().lightbox).toBe("");
 
     host.receive("swarm", { action: "previewImage", urls: ["javascript:alert(1)"], index: 0 }, env.fakeChatWin);
     expect(env.openedWindows).toEqual([]);
-    expect(env.elements.get("lightbox")).toBeUndefined();
+    expect(host.getState().lightbox).toBe("");
 
     host.receive("swarm", { action: "previewImage", urls: ["https://hub.example/v1/fs/diagram.svg"], index: 0 }, env.fakeChatWin);
     expect(env.openedWindows).toEqual([]);
-    const box = env.elements.get("lightbox");
-    expect(box).toBeDefined();
-    expect(box.hidden).toBe(false);
-    expect(box._img.src).toBe("https://hub.example/v1/fs/diagram.svg");
+    expect(host.getState().lightbox).toBe("https://hub.example/v1/fs/diagram.svg");
   });
 });
