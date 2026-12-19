@@ -176,6 +176,9 @@ export abstract class JsonlSession extends Session {
   protected openTools = new Map<string, number>();
   protected titleFromFile: string | null = null;
 
+  /** The title actually present in the JSONL transcript file (null when untitled). */
+  get rawTitle(): string | null { return this.titleFromFile; }
+
   constructor(sid: string, source: "claude" | "codex", bridge: SessionHostBridge) {
     super(sid, source, bridge);
   }

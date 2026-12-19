@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { type EngineProcess } from "../acp/engine";
-import { agyPoolKey, STALE_HOST_WAIT_MS } from "../acp/pool";
+import { agyPoolKey, fileMtimeSec, STALE_HOST_WAIT_MS } from "../acp/pool";
 import { AcpDetached, AcpError } from "../acp/rpc";
 import { agyFind, agyMcpServers } from "../engines/agy";
 import {
@@ -45,6 +45,7 @@ import { log, sleep } from "../env/log";
 import { DEFAULT_WORKSPACE, expandHome, HOME, STATE, UPLOADS } from "../env/paths";
 import { hasWiki, loadSessionResident, pinSessionResident, residentFiles } from "../home/wiki";
 import { ensureSessionWorktree, isWorktreeCwd } from "../home/worktrees";
+import { overlay } from "../overlay";
 import { agySteers, steering } from "../plugins/settings";
 import { rememberAuthor } from "../transcript/board";
 import * as messaging from "../transcript/messaging";
@@ -364,17 +365,13 @@ export function onAcpNotify(store: Store, method: string, params: Record<string,
   const s = store.sessions.get(params.sessionId);
   if (!s || s.loading || s.compacting) return;
 
-  let emitNoticeSid: string | null = null;
-  let emitNoticeSnap: unknown = null;
   let retryHandled = false;
-
   if (s.source === "codex" && kind === "session_info_update") {
     const nextAttempt = ((s as any)._retryCount || 0) + 1;
     const msg = codexRetryNotice(update, nextAttempt);
     if (msg) {
       (s as any)._retryCount = nextAttempt;
-      emitNoticeSnap = store.setNotice(s.id, msg);
-      emitNoticeSid = s.id;
+      store.setNotice(s.id, msg);
       s.dirty = true;
       retryHandled = true;
     }
@@ -419,12 +416,12 @@ export function onAcpNotify(store: Store, method: string, params: Record<string,
     if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
       if (text) {
         (s as any)._retryCount = 0;
-        if (store.clearNotice(s.id)) { emitNoticeSid = s.id; emitNoticeSnap = { turn_id: "", entries: [] }; }
+        store.clearNotice(s.id);
         s.chunk(kind === "agent_message_chunk" ? "agent" : "thought", text);
       }
     } else if (kind === "tool_call" || kind === "tool_call_update") {
       (s as any)._retryCount = 0;
-      if (store.clearNotice(s.id)) { emitNoticeSid = s.id; emitNoticeSnap = { turn_id: "", entries: [] }; }
+      store.clearNotice(s.id);
       if (s.tailOpen || s.tail.length) s.dirty = true;
       s.tailOpen = false;
       const maxStep = s.steps.size ? Math.max(...s.steps.keys()) : -1;
@@ -449,7 +446,6 @@ export function onAcpNotify(store: Store, method: string, params: Record<string,
       }
     }
   }
-  if (emitNoticeSid) store.events.emit("live_summary", { session: emitNoticeSid, live_summary: emitNoticeSnap });
 }
 
 export async function onAcpRequest(store: Store, method: string, params: Record<string, any>): Promise<unknown> {
@@ -832,7 +828,8 @@ export function sendMessage(store: Store, s: Session, opts: SendOptions): Item |
 
   let stamped = opts.text;
   if (!opts.by && !opts.text.trimStart().startsWith("/")) {
-    const stamp = messaging.formatSentAt(store.now(), "Asia/Shanghai", opts.device || "", opts.messageId || "");
+    const tz = process.env.TZ || overlay.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const stamp = messaging.formatSentAt(store.now(), tz, opts.device || "", opts.messageId || "");
     const tailMeta = store.usesExplicitMessaging(s.id) ? `${stamp}\n${messaging.USER_MESSAGE_REMINDER}` : stamp;
     stamped = opts.text ? `${opts.text}\n\n${tailMeta}` : tailMeta;
   }
@@ -1253,8 +1250,11 @@ export async function runPromptLoop(
         const acc = codexAccount(aid);
         const recovered = await recoverGatewayAuth(acc);
         const acp = await store.acpOf(s);
+        const authPath = join(acc?.auth.dir || CODEX_SHARED, "auth.json");
+        const curAuthMtime = fileMtimeSec(authPath);
+        const hostStale = Boolean(curAuthMtime && acp.hello?.codex_auth_mtime && curAuthMtime > acp.hello.codex_auth_mtime);
         let restarted = false;
-        if (recovered && !acp.stopped) {
+        if ((recovered || hostStale) && !acp.stopped) {
           const otherBusy = [...store.sessions.values()].some(
             (o) => o !== s && o.source === "codex" && (o.account || "codex") === aid && (o.inflight > 0 || o.turn),
           );
@@ -1366,9 +1366,7 @@ function promptDone(store: Store, s: Session, items: Item[], lastError: string |
     s.dirty = true;
   }
   (s as any)._retryCount = 0;
-  if (store.clearNotice(s.id)) {
-    store.events.emit("live_summary", { session: s.id, live_summary: { turn_id: "", entries: [] } });
-  }
+  store.clearNotice(s.id);
   store.wake();
   if (turnFinishedIdle && s.source === "cli" && store.pools.agyPinned.has(s.id)) store.pools.drainAgy();
   if (turnFinishedIdle && s.source === "cli" && !lastError && lastStop !== "cancelled") {

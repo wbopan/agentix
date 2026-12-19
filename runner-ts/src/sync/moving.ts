@@ -166,7 +166,14 @@ export function untar(buf: Buffer): TarMember[] {
     const type = String.fromCharCode(h[156] || 0x30);
     let size = number(h, 124, 12);
     const ext = { ...globals, ...pending };
-    if (ext.size !== undefined && !"xgLK".includes(type)) size = Number(ext.size);
+    if (ext.size !== undefined && !"xgLK".includes(type)) {
+      const parsed = Number(ext.size);
+      if (!Number.isSafeInteger(parsed) || parsed < 0) throw new Error("invalid tar PAX size");
+      size = parsed;
+    }
+    if (!Number.isSafeInteger(size) || size < 0 || at + BLOCK + size > buf.length) {
+      throw new Error("truncated tar archive");
+    }
     const data = buf.subarray(at + BLOCK, at + BLOCK + size);
     at += BLOCK + Math.ceil(size / BLOCK) * BLOCK;
     if (type === "x") { pending = { ...pending, ...paxRecords(data) }; continue; }
@@ -191,8 +198,10 @@ export function untar(buf: Buffer): TarMember[] {
   return members;
 }
 
+export const DEFAULT_GZIP_MAX_BYTES = 256 * 1024 * 1024;
 export const tarGzip = (entries: TarEntry[]): Buffer => gzipSync(tar(entries), { level: 6 });
-export const untarGzip = (blob: Uint8Array): TarMember[] => untar(gunzipSync(blob));
+export const untarGzip = (blob: Uint8Array, maxOutputLength = DEFAULT_GZIP_MAX_BYTES): TarMember[] =>
+  untar(gunzipSync(blob, { maxOutputLength }));
 
 /** The regular files of an archive by name (the last of a name wins, as with Python's tarfile). */
 function files(blob: Uint8Array): Map<string, TarMember> {

@@ -21,6 +21,7 @@ import { basename, dirname, join, normalize, relative, sep } from "node:path";
 import { writeAtomic } from "../env/fsx";
 import { log } from "../env/log";
 import { HOME, STATE, tildePath } from "../env/paths";
+import { ValidationError } from "../store/errors";
 
 export const INSTRUCTIONS_MAX = 24_000;
 export const CLAUDE_INSTRUCTIONS_MAX = 200_000;
@@ -97,18 +98,18 @@ export function defaultInstructionPaths(
 
 export function splitRule(text: string): [string[], string, string] {
   const m = FRONTMATTER_RE.exec(text);
-  if (!m) return [[], "none", text];
+  if (!m) return [[], "", text];
   const lines = m[1].split("\n");
-  let trigger = "manual";
+  let trigger = "";
   for (const line of lines) {
     const idx = line.indexOf(":");
     if (idx < 0) continue;
     if (line.slice(0, idx).trim() === "trigger") {
-      trigger = line.slice(idx + 1).trim();
+      trigger = line.slice(idx + 1).trim().replace(/^["']|["']$/g, "");
       break;
     }
   }
-  return [lines, trigger, text.slice(m[0].length)];
+  return [lines, trigger, text.slice(m[0].length).replace(/^\n+/, "")];
 }
 
 function safeReal(p: string): string {
@@ -207,7 +208,11 @@ function deriveRuleMeta(
 
 function walkMdFiles(dir: string): string[] {
   const out: string[] = [];
+  const visited = new Set<string>();
   const walk = (cur: string) => {
+    const real = safeReal(cur);
+    if (visited.has(real)) return;
+    visited.add(real);
     let entries: string[];
     try { entries = readdirSync(cur).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase())); } catch { return; }
     for (const name of entries) {
@@ -407,7 +412,7 @@ export function getInstructions(cfg: InstructionPaths, target?: string | null): 
 
 export function createInstructionRule(body: Record<string, unknown>, cfg: InstructionPaths): { item: InstructionRule; list: InstructionRule[] } {
   const rawName = body.name;
-  if (typeof rawName !== "string" || !rawName.trim()) throw new Error("rule name is required");
+  if (typeof rawName !== "string" || !rawName.trim()) throw new ValidationError("rule name is required");
   const [name, geminiPath] = rulePath(rawName, cfg.rulesDir);
   let engines: string[];
   if (body.engines === undefined || body.engines === null) {
@@ -415,27 +420,27 @@ export function createInstructionRule(body: Record<string, unknown>, cfg: Instru
   } else if (Array.isArray(body.engines)) {
     engines = [...new Set(body.engines.map((e) => String(e).trim().toLowerCase()).filter(Boolean))].sort();
   } else {
-    throw new Error("engines must be a list");
+    throw new ValidationError("engines must be a list");
   }
   if (!engines.length || engines.some((e) => !["claude", "codex", "gemini"].includes(e))) {
-    throw new Error("engines must contain claude, codex and/or gemini");
+    throw new ValidationError("engines must contain claude, codex and/or gemini");
   }
   const rawText = body.text;
-  if (rawText !== undefined && rawText !== null && typeof rawText !== "string") throw new Error("text must be a string");
+  if (rawText !== undefined && rawText !== null && typeof rawText !== "string") throw new ValidationError("text must be a string");
   const stem = name.toLowerCase().endsWith(".md") ? name.slice(0, -3) : name;
   const pretty = stem.split(/[-_]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(" ") || stem;
 
   const lexists = (p: string) => { try { lstatSync(p); return true; } catch { return false; } };
   let key: string;
   if (engines.includes("gemini")) {
-    if (lexists(geminiPath)) throw new Error(`${name} already exists`);
+    if (lexists(geminiPath)) throw new ValidationError(`${name} already exists`);
     const claudeLink = join(cfg.claudeRulesDir, name);
-    if (engines.includes("claude") && lexists(claudeLink)) throw new Error(`${name} already exists in Claude rules`);
+    if (engines.includes("claude") && lexists(claudeLink)) throw new ValidationError(`${name} already exists in Claude rules`);
     const codexLink = join(cfg.codexRulesDir, name);
-    if (engines.includes("codex") && lexists(codexLink)) throw new Error(`${name} already exists in Codex rules`);
+    if (engines.includes("codex") && lexists(codexLink)) throw new ValidationError(`${name} already exists in Codex rules`);
     let text = rawText === undefined || rawText === null ? `---\ntrigger: always_on\n---\n\n# ${pretty}\n\n` : rawText.replace(/\r\n/g, "\n");
     if (!FRONTMATTER_RE.test(text)) text = `---\ntrigger: always_on\n---\n\n${text}`;
-    if (Buffer.byteLength(text, "utf8") > INSTRUCTIONS_MAX) throw new Error(`instructions are longer than ${INSTRUCTIONS_MAX} bytes`);
+    if (Buffer.byteLength(text, "utf8") > INSTRUCTIONS_MAX) throw new ValidationError(`instructions are longer than ${INSTRUCTIONS_MAX} bytes`);
     writeAtomic(geminiPath, text, 0o644);
     try { chmodSync(geminiPath, 0o644); } catch { /* ignore */ }
     if (engines.includes("claude")) { mkdirSync(cfg.claudeRulesDir, { recursive: true }); symlinkSync(safeReal(geminiPath), claudeLink); }
@@ -443,20 +448,20 @@ export function createInstructionRule(body: Record<string, unknown>, cfg: Instru
     key = `rule:${name}`;
   } else if (engines.includes("claude")) {
     const [, claudePath] = nestedRulePath(name, cfg.claudeRulesDir, "claude");
-    if (lexists(claudePath)) throw new Error(`${name} already exists`);
+    if (lexists(claudePath)) throw new ValidationError(`${name} already exists`);
     const codexLink = join(cfg.codexRulesDir, name);
-    if (engines.includes("codex") && lexists(codexLink)) throw new Error(`${name} already exists in Codex rules`);
+    if (engines.includes("codex") && lexists(codexLink)) throw new ValidationError(`${name} already exists in Codex rules`);
     const text = rawText === undefined || rawText === null ? `# ${pretty}\n\n` : rawText.replace(/\r\n/g, "\n");
-    if (Buffer.byteLength(text, "utf8") > CLAUDE_INSTRUCTIONS_MAX) throw new Error(`instructions are longer than ${CLAUDE_INSTRUCTIONS_MAX} bytes`);
+    if (Buffer.byteLength(text, "utf8") > CLAUDE_INSTRUCTIONS_MAX) throw new ValidationError(`instructions are longer than ${CLAUDE_INSTRUCTIONS_MAX} bytes`);
     writeAtomic(claudePath, text, 0o644);
     try { chmodSync(claudePath, 0o644); } catch { /* ignore */ }
     if (engines.includes("codex")) { mkdirSync(cfg.codexRulesDir, { recursive: true }); symlinkSync(safeReal(claudePath), codexLink); }
     key = `claude-rule:${name}`;
   } else {
     const [, codexPath] = nestedRulePath(name, cfg.codexRulesDir, "codex");
-    if (lexists(codexPath)) throw new Error(`${name} already exists`);
+    if (lexists(codexPath)) throw new ValidationError(`${name} already exists`);
     const text = rawText === undefined || rawText === null ? `# ${pretty}\n\n` : rawText.replace(/\r\n/g, "\n");
-    if (Buffer.byteLength(text, "utf8") > CLAUDE_INSTRUCTIONS_MAX) throw new Error(`instructions are longer than ${CLAUDE_INSTRUCTIONS_MAX} bytes`);
+    if (Buffer.byteLength(text, "utf8") > CLAUDE_INSTRUCTIONS_MAX) throw new ValidationError(`instructions are longer than ${CLAUDE_INSTRUCTIONS_MAX} bytes`);
     writeAtomic(codexPath, text, 0o644);
     try { chmodSync(codexPath, 0o644); } catch { /* ignore */ }
     key = `codex-rule:${name}`;
@@ -522,22 +527,27 @@ export function writeInstructions(
   body: Record<string, unknown>,
   cfg: InstructionPaths,
   target?: string | null,
-): InstructionRule | { item: InstructionRule; list: InstructionRule[] } {
-  if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("body must be a JSON object");
-  if (body.create) return createInstructionRule(body, cfg);
+): InstructionRule | { item: InstructionRule; list: InstructionRule[] } | { deleted: string; list: InstructionRule[] } {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new ValidationError("body must be a JSON object");
+  if (body.action === "create" || body.create) return createInstructionRule(body, cfg);
+  if (body.action === "delete") {
+    const delTarget = target !== undefined && target !== null ? target : body.target;
+    if (typeof delTarget !== "string" || !delTarget.trim()) throw new ValidationError("target is required");
+    return deleteInstructionRule(delTarget, cfg);
+  }
   const rawTarget = target !== undefined && target !== null ? target : body.target;
-  if (rawTarget !== undefined && rawTarget !== null && typeof rawTarget !== "string") throw new Error("target must be a string");
+  if (rawTarget !== undefined && rawTarget !== null && typeof rawTarget !== "string") throw new ValidationError("target must be a string");
   const rawName = (rawTarget || "gemini").trim();
   const low = rawName.toLowerCase();
   const name = ["agentix", "principles", "gemini", "claude", "codex"].includes(low) ? low : rawName;
   const existing = scanGroundTruthRules(cfg).find((it) => it.key === name);
-  if (existing && !existing.editable) throw new Error(`this rule is read-only: ${name}`);
+  if (existing && !existing.editable) throw new ValidationError(`this rule is read-only: ${name}`);
   const path = existing ? existing._abs : instructionFile(name, cfg);
-  if (typeof body.text !== "string") throw new Error("text must be a string");
+  if (typeof body.text !== "string") throw new ValidationError("text must be a string");
   const text = body.text.replace(/\r\n/g, "\n");
   const hasGemini = Boolean(existing?.engines.includes("gemini")) || name === "agentix" || name === "principles" || name === "gemini" || name.startsWith("rule:");
   const limit = hasGemini ? INSTRUCTIONS_MAX : CLAUDE_INSTRUCTIONS_MAX;
-  if (Buffer.byteLength(text, "utf8") > limit) throw new Error(`instructions are longer than ${limit} bytes`);
+  if (Buffer.byteLength(text, "utf8") > limit) throw new ValidationError(`instructions are longer than ${limit} bytes`);
   if (!text.trim()) {
     try { unlinkSync(path); } catch { /* ignore */ }
   } else {

@@ -78,21 +78,29 @@ export class EngineHost {
   run(): Promise<number> {
     try { unlinkSync(this.o.socketPath); } catch { /* not there */ }
     const server = createServer((conn) => this.accept(conn));
-    server.listen(this.o.socketPath, () => { try { chmodSync(this.o.socketPath, 0o600); } catch { /* best effort */ } });
-    const backend = this.env.AGENTIX_SANDBOX || "direct";
-    const cmd = this.isAgy && backend !== "direct" && this.o.sandboxPrefix ? [...this.o.sandboxPrefix(backend), ...this.cmd] : this.cmd;
-    const cwd = existsSync(this.o.cwd) && statSync(this.o.cwd).isDirectory() ? this.o.cwd : this.home;
-    const proc = spawn(cmd[0], cmd.slice(1), { cwd, env: this.env, stdio: ["pipe", "pipe", "ignore"] });
-    this.proc = proc;
-    proc.stdin!.on("error", () => { /* the engine is gone; its exit ends the host */ });
-    createInterface({ input: proc.stdout!, crlfDelay: Infinity }).on("line", (line) => this.fromEngine(line));
     return new Promise((resolve) => {
+      let finished = false;
+      let proc: ChildProcess | null = null;
       const finish = (code: number) => {
+        if (finished) return;
+        finished = true;
         try { unlinkSync(this.o.socketPath); } catch { /* gone */ }
         if (this.client) this.drop(this.client);
-        server.close();
+        try { server.close(); } catch { /* ignore */ }
+        if (proc && proc.exitCode === null && proc.signalCode === null) {
+          try { proc.kill("SIGTERM"); } catch { /* ignore */ }
+        }
         resolve(code);
       };
+      server.on("error", () => finish(1));
+      server.listen(this.o.socketPath, () => { try { chmodSync(this.o.socketPath, 0o600); } catch { /* best effort */ } });
+      const backend = this.env.AGENTIX_SANDBOX || "direct";
+      const cmd = this.isAgy && backend !== "direct" && this.o.sandboxPrefix ? [...this.o.sandboxPrefix(backend), ...this.cmd] : this.cmd;
+      const cwd = existsSync(this.o.cwd) && statSync(this.o.cwd).isDirectory() ? this.o.cwd : this.home;
+      proc = spawn(cmd[0], cmd.slice(1), { cwd, env: this.env, stdio: ["pipe", "pipe", "ignore"] });
+      this.proc = proc;
+      proc.stdin!.on("error", () => { /* the engine is gone; its exit ends the host */ });
+      createInterface({ input: proc.stdout!, crlfDelay: Infinity }).on("line", (line) => this.fromEngine(line));
       proc.on("exit", (code, signal) => finish(code ?? (signal ? 128 : 1)));
       proc.on("error", () => finish(127));
     });

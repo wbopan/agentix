@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, extname, join, relative, sep } from "node:path";
-import { readJson, writeAtomic, writeJsonAtomic } from "../env/fsx";
+import { readJson, realpathLoose, writeAtomic, writeJsonAtomic } from "../env/fsx";
 import { hubAddress, machineName, runnerKey } from "../env/identity";
 import { log as baseLog } from "../env/log";
 import { ARTIFACTS, expandHome, STATE } from "../env/paths";
@@ -57,7 +57,7 @@ interface VersionEntry {
   fingerprint?: string | null;
   sha256?: string;
   size?: number;
-  mtime_ns?: string;
+  mtime_ns?: number | string;
   mtime?: number;
 }
 
@@ -78,16 +78,15 @@ function artifactContentType(p: string): string {
   return ARTIFACT_MIME[ext] ?? "application/octet-stream";
 }
 
-function safeArtifactTarget(root: string, rel: string): string | null {
+export function safeArtifactTarget(root: string, rel: string): string | null {
   const segs = rel.split("/");
   if (segs.length < 2 || !validScope(segs[0])) return null;
   for (const seg of segs.slice(1)) {
     if (!seg || seg === "." || seg === ".." || seg.includes("/") || seg.includes("\\") || seg.includes("\0")) return null;
   }
-  const realRoot = realpathSync(root);
+  const realRoot = realpathLoose(root);
   const candidate = join(realRoot, ...segs);
-  let resolved: string;
-  try { resolved = existsSync(candidate) ? realpathSync(candidate) : candidate; } catch { resolved = candidate; }
+  const resolved = realpathLoose(candidate);
   if (resolved === realRoot || !resolved.startsWith(realRoot + sep)) return null;
   return resolved;
 }
@@ -112,7 +111,7 @@ function walkFilesSorted(dir: string): string[] {
 }
 
 export function filesKey(path: string): string {
-  return "files" + realpathSync(expandHome(path));
+  return "files" + realpathLoose(expandHome(path));
 }
 
 export function folderFingerprint(folder: string, only?: Iterable<string> | null): string {
@@ -323,7 +322,7 @@ export class R2State {
 
       for (const { rel, full, st } of this.iterArtifactFiles(scope)) {
         const vkey = `artifacts/${rel}`;
-        const mtimeNs = String(statSync(full, { bigint: true }).mtimeNs);
+        const mtimeNs = Number(statSync(full, { bigint: true }).mtimeNs);
         if (st.size > ARTIFACT_MAX_BYTES) {
           oversized.add(vkey);
           log("artifacts skip (>50MB):", rel, st.size);
@@ -331,14 +330,14 @@ export class R2State {
         }
         seen.add(vkey);
         const known = this.versions[vkey] ?? {};
-        if (known.sha256 && known.size === st.size && known.mtime_ns === mtimeNs) continue;
+        if (known.sha256 && known.size === st.size && Number(known.mtime_ns) === mtimeNs) continue;
         let data: Buffer;
         let stNow: ReturnType<typeof statSync>;
-        let mtimeNsNow: string;
+        let mtimeNsNow: number;
         try {
           data = readFileSync(full);
           stNow = statSync(full);
-          mtimeNsNow = String(statSync(full, { bigint: true }).mtimeNs);
+          mtimeNsNow = Number(statSync(full, { bigint: true }).mtimeNs);
         } catch { continue; }
         if (data.length > ARTIFACT_MAX_BYTES) {
           oversized.add(vkey);
@@ -386,68 +385,73 @@ export class R2State {
     return next;
   }
 
-  private async restoreArtifacts(): Promise<number> {
-    let taken = 0;
-    try {
-      if (!this.enabled) return 0;
-      let items: Array<{ key?: string; sha256?: string; mtime?: number; uploaded?: number }>;
+  private restoreArtifacts(): Promise<number> {
+    const run = async (): Promise<number> => {
+      let taken = 0;
       try {
-        const res = await this.artifactsRequest("GET", "");
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = (await res.json()) as { items?: typeof items };
-        items = data.items ?? [];
-      } catch (e) {
-        log("could not list artifacts R2:", e);
-        return 0;
-      }
-      mkdirSync(this.artifactsRoot, { recursive: true });
-      for (const item of items) {
-        const key = String(item.key || "");
-        const remoteSha = String(item.sha256 || "").toLowerCase();
-        const remoteMtime = Number(item.mtime || item.uploaded || 0);
-        const target = safeArtifactTarget(this.artifactsRoot, key);
-        if (!target) continue;
-        const vkey = `artifacts/${key}`;
+        if (!this.enabled) return 0;
+        let items: Array<{ key?: string; sha256?: string; mtime?: number; uploaded?: number }>;
         try {
-          if (existsSync(target) && statSync(target).isFile()) {
-            const st = statSync(target);
-            const mtimeNs = String(statSync(target, { bigint: true }).mtimeNs);
-            const known = this.versions[vkey] ?? {};
-            const localSha =
-              known.sha256 && known.size === st.size && known.mtime_ns === mtimeNs
-                ? known.sha256
-                : createHash("sha256").update(readFileSync(target)).digest("hex");
-            if (remoteSha && localSha === remoteSha) {
-              this.versions[vkey] = { sha256: localSha, size: st.size, mtime_ns: mtimeNs, mtime: st.mtimeMs / 1000 };
-              this.saveVersions();
-              continue;
-            }
-            if (remoteMtime > 0 && st.mtimeMs / 1000 > remoteMtime + 1.0) continue;
-          }
-          const res = await this.artifactsRequest("GET", key);
+          const res = await this.artifactsRequest("GET", "");
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const blob = Buffer.from(await res.arrayBuffer());
-          if (existsSync(target) && statSync(target).isFile()) {
-            const stNow = statSync(target);
-            if (remoteMtime > 0 && stNow.mtimeMs / 1000 > remoteMtime + 1.0) continue;
-          }
-          writeAtomic(target, blob);
-          if (remoteMtime > 0) utimesSync(target, remoteMtime, remoteMtime);
-          const stAfter = statSync(target);
-          const mtimeNsAfter = String(statSync(target, { bigint: true }).mtimeNs);
-          const sha = remoteSha || createHash("sha256").update(blob).digest("hex");
-          this.versions[vkey] = { sha256: sha, size: stAfter.size, mtime_ns: mtimeNsAfter, mtime: stAfter.mtimeMs / 1000 };
-          this.saveVersions();
-          taken++;
+          const data = (await res.json()) as { items?: typeof items };
+          items = data.items ?? [];
         } catch (e) {
-          log("artifacts restore failed", key, String(e));
+          log("could not list artifacts R2:", e);
+          return 0;
         }
+        mkdirSync(this.artifactsRoot, { recursive: true });
+        for (const item of items) {
+          const key = String(item.key || "");
+          const remoteSha = String(item.sha256 || "").toLowerCase();
+          const remoteMtime = Number(item.mtime || item.uploaded || 0);
+          const target = safeArtifactTarget(this.artifactsRoot, key);
+          if (!target) continue;
+          const vkey = `artifacts/${key}`;
+          try {
+            if (existsSync(target) && statSync(target).isFile()) {
+              const st = statSync(target);
+              const mtimeNs = Number(statSync(target, { bigint: true }).mtimeNs);
+              const known = this.versions[vkey] ?? {};
+              const localSha =
+                known.sha256 && known.size === st.size && Number(known.mtime_ns) === mtimeNs
+                  ? known.sha256
+                  : createHash("sha256").update(readFileSync(target)).digest("hex");
+              if (remoteSha && localSha === remoteSha) {
+                this.versions[vkey] = { sha256: localSha, size: st.size, mtime_ns: mtimeNs, mtime: st.mtimeMs / 1000 };
+                this.saveVersions();
+                continue;
+              }
+              if (remoteMtime > 0 && st.mtimeMs / 1000 > remoteMtime + 1.0) continue;
+            }
+            const res = await this.artifactsRequest("GET", key);
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const blob = Buffer.from(await res.arrayBuffer());
+            if (existsSync(target) && statSync(target).isFile()) {
+              const stNow = statSync(target);
+              if (remoteMtime > 0 && stNow.mtimeMs / 1000 > remoteMtime + 1.0) continue;
+            }
+            writeAtomic(target, blob);
+            if (remoteMtime > 0) utimesSync(target, remoteMtime, remoteMtime);
+            const stAfter = statSync(target);
+            const mtimeNsAfter = Number(statSync(target, { bigint: true }).mtimeNs);
+            const sha = remoteSha || createHash("sha256").update(blob).digest("hex");
+            this.versions[vkey] = { sha256: sha, size: stAfter.size, mtime_ns: mtimeNsAfter, mtime: stAfter.mtimeMs / 1000 };
+            this.saveVersions();
+            taken++;
+          } catch (e) {
+            log("artifacts restore failed", key, String(e));
+          }
+        }
+        if (taken) log("restored", taken, "artifact files of", items.length, "from R2");
+        return taken;
+      } finally {
+        this.artifactsRestoreInProgress = false;
       }
-      if (taken) log("restored", taken, "artifact files of", items.length, "from R2");
-      return taken;
-    } finally {
-      this.artifactsRestoreInProgress = false;
-    }
+    };
+    const next = this.artifactsSyncChain.then(run, run);
+    this.artifactsSyncChain = next.catch(() => undefined);
+    return next;
   }
 
   private enqueue(job: StateJob): void {

@@ -32,8 +32,9 @@ function whenSec(stamp: unknown): number | null {
   return Number.isFinite(ms) ? ms / 1000 : null;
 }
 
-function stableKey(text: string): number {
-  return Number.parseInt(createHash("md5").update(text).digest("hex").slice(0, 13), 16);
+function stableKey(text: string): bigint {
+  // Match Python agentuse.py: int(hashlib.md5(text.encode()).hexdigest()[:15], 16)
+  return BigInt("0x" + createHash("md5").update(text).digest("hex").slice(0, 15));
 }
 
 export function dayStart(days: number): number {
@@ -108,16 +109,17 @@ function listClaudeJsonl(root: string): string[] {
   return out;
 }
 
-function readNewLines(path: string, start: number): { lines: Buffer[]; offset: number } {
+function readNewLines(path: string, start: number): { ok: boolean; lines: Buffer[]; offset: number } {
   const lines: Buffer[] = [];
   let offset = start;
   let fd: number;
-  try { fd = openSync(path, "r"); } catch { return { lines, offset }; }
+  try { fd = openSync(path, "r"); } catch { return { ok: false, lines, offset }; }
   try {
     const st = statSync(path);
-    if (st.size <= start) return { lines, offset: st.size };
-    const buf = Buffer.alloc(st.size - start);
-    const n = readSync(fd, buf, 0, buf.length, start);
+    const readFrom = st.size < start ? 0 : start;
+    if (st.size === readFrom) return { ok: true, lines, offset: readFrom };
+    const buf = Buffer.alloc(st.size - readFrom);
+    const n = readSync(fd, buf, 0, buf.length, readFrom);
     const slice = buf.subarray(0, n);
     let pos = 0;
     while (pos < slice.length) {
@@ -126,17 +128,22 @@ function readNewLines(path: string, start: number): { lines: Buffer[]; offset: n
       lines.push(slice.subarray(pos, nl + 1));
       pos = nl + 1;
     }
-    offset = start + pos;
-  } catch { /* unreadable */ }
-  finally {
+    offset = readFrom + pos;
+    return { ok: true, lines, offset };
+  } catch {
+    return { ok: false, lines: [], offset: start };
+  } finally {
     try { closeSync(fd); } catch { /* ignore */ }
   }
-  return { lines, offset };
 }
 
-function canonicalJson(obj: Record<string, unknown>): string {
-  const keys = Object.keys(obj).sort();
-  return "{" + keys.map((k) => `${JSON.stringify(k)}:${JSON.stringify(obj[k])}`).join(",") + "}";
+/** Match Python `json.dumps(obj, sort_keys=True)` spacing (", " and ": ") for identical MD5 keys across runners. */
+export function canonicalJson(val: unknown): string {
+  if (val === null || typeof val !== "object") return JSON.stringify(val);
+  if (Array.isArray(val)) return "[" + val.map((v) => canonicalJson(v)).join(", ") + "]";
+  const rec = val as Record<string, unknown>;
+  const keys = Object.keys(rec).sort();
+  return "{" + keys.map((k) => `${JSON.stringify(k)}: ${canonicalJson(rec[k])}`).join(", ") + "}";
 }
 
 export class AgentUse {
@@ -171,7 +178,7 @@ export class AgentUse {
     const out: Array<[string, number, number, string | null]> = [];
     for (const p of paths) {
       let mtime: number;
-      try { mtime = statSync(p).mtimeMs / 1000; } catch { continue; }
+      try { mtime = Number(statSync(p, { bigint: true }).mtimeNs) / 1e9; } catch { continue; }
       const old = seen.get(p);
       if (mtime < cutoff || (old && Math.abs(old[0] - mtime) < 1e-6)) continue;
       out.push([p, mtime, old ? old[1] : 0, old ? old[2] : null]);
@@ -183,7 +190,7 @@ export class AgentUse {
     path: string,
     mtime: number,
     nextIdx: number,
-    rows: Array<[string, number, number, string, number]>,
+    rows: Array<[string, number | bigint, number, string, number]>,
     model: string | null = null,
   ): void {
     const db = this.open();
@@ -207,7 +214,8 @@ export class AgentUse {
       const conv = parts[parts.length - 2] === "subagents"
         ? parts[parts.length - 3]
         : basename(p, extname(p));
-      const { lines, offset } = readNewLines(p, start);
+      const { ok, lines, offset } = readNewLines(p, start);
+      if (!ok) continue;
       const calls = new Map<string, [Record<string, any>, string | null, number]>();
       for (const raw of lines) {
         if (!raw.includes('"usage"') || !raw.includes('"assistant"')) continue;
@@ -218,7 +226,7 @@ export class AgentUse {
         if (!u || typeof u !== "object" || !msg.id || msg.model === "<synthetic>") continue;
         calls.set(String(msg.id), [u, msg.model ? String(msg.model) : null, whenSec(m.timestamp) ?? mtime]);
       }
-      const rows: Array<[string, number, number, string, number]> = [];
+      const rows: Array<[string, number | bigint, number, string, number]> = [];
       for (const [mid, [u, model, ts]] of calls) {
         const wrote = u.cache_creation && typeof u.cache_creation === "object" ? u.cache_creation : null;
         const w1h = Number(wrote?.ephemeral_1h_input_tokens || 0);
@@ -247,8 +255,9 @@ export class AgentUse {
       const found = UUID_RE.exec(stem);
       const conv = found ? found[1] : stem;
       let model = initModel || CODEX_DEFAULT;
-      const { lines, offset } = readNewLines(p, start);
-      const rows: Array<[string, number, number, string, number]> = [];
+      const { ok, lines, offset } = readNewLines(p, start);
+      if (!ok) continue;
+      const rows: Array<[string, number | bigint, number, string, number]> = [];
       for (const raw of lines) {
         if (!raw.includes('"turn_context"') && !raw.includes('"token_count"')) continue;
         let m: any;

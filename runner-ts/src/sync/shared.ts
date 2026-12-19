@@ -215,7 +215,12 @@ export class Shared {
     this.home = opts.home ?? HOME;
     this.stateDir = opts.state ?? STATE;
     this.path = join(this.stateDir, "shared.json");
-    this.hubOpts = { hub: opts.hub, config: opts.config ?? (opts.home ? join(opts.home, ".config", "agentix") : CONFIG) };
+    this.hubOpts = {
+      hub: opts.hub,
+      key: opts.key,
+      machine: opts.machine,
+      config: opts.config ?? (opts.home ? join(opts.home, ".config", "agentix") : CONFIG),
+    };
     this.state = readObject(this.path) as Record<string, Entry>;
   }
 

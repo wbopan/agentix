@@ -551,6 +551,12 @@ export async function enforceQuotaGuard(
   opts: { minWeekly?: number | null; min5h?: number | null; live?: boolean; runnerUrl?: string; realHome?: string; agyBin?: string } = {},
 ): Promise<QuotaRow | null> {
   if (opts.minWeekly == null && opts.min5h == null) return null;
+  if (opts.minWeekly != null && !Number.isFinite(opts.minWeekly)) {
+    throw new QuotaGuardError(`Quota guard (fail-closed): invalid minWeekly threshold: ${opts.minWeekly}`);
+  }
+  if (opts.min5h != null && !Number.isFinite(opts.min5h)) {
+    throw new QuotaGuardError(`Quota guard (fail-closed): invalid min5h threshold: ${opts.min5h}`);
+  }
   const q = await checkQuota(acc, { live: opts.live, runnerUrl: opts.runnerUrl, realHome: opts.realHome, agyBin: opts.agyBin });
   const who = `${acc.id} (${acc.slot}, ${acc.email || "no-email"})`;
   if (q.error) throw new QuotaGuardError(`Quota guard (fail-closed): failed to query quota for ${who}: ${q.error}`);
@@ -731,6 +737,7 @@ export async function runHeadless(opts: RunHeadlessOptions): Promise<{
 
   if (acc.engine === "codex") {
     const binary = opts.codexBin || codexCliBin();
+    if (!binary) throw new HeadlessError("codex binary not found on PATH");
     const cacheRoot = join(rh, ".cache", "agentix-headless");
     mkdirSync(cacheRoot, { recursive: true, mode: 0o700 });
     const tmpDir = mkdtempSync(join(cacheRoot, "codex-"));

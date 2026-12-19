@@ -310,15 +310,49 @@ export function tagsFromPs(plain: string, withEnv: string): Map<number, string> 
   };
   parse(plain, (pid, cmd) => commands.set(pid, cmd));
   const found = new Map<number, string>();
-  const re = new RegExp(`(?:^| )${RUN_TAG}=(\\S*)`);
+  // Require token boundary and strictly safe run-id characters so env values with spaces cannot spoof tags.
+  const re = new RegExp(`(?:^| )${RUN_TAG}=([A-Za-z0-9._-]+)(?: |$)`);
   parse(withEnv, (pid, full) => {
     const cmd = commands.get(pid);
     if (cmd === undefined || !full.startsWith(cmd)) return; // gone or replaced between the two listings
-    const m = re.exec(full.slice(cmd.length));
+    const envTail = full.slice(cmd.length);
+    if (envTail && !envTail.startsWith(" ")) return;
+    const m = re.exec(envTail);
     if (m) found.set(pid, m[1]);
   });
   return found;
 }
+
+const MAC_SYSCTL_TAGS_PY = `
+import ctypes, json, os, sys
+libc = ctypes.CDLL("/usr/lib/libc.dylib")
+CTL_KERN, KERN_PROCARGS2 = 1, 49
+tag = (sys.argv[1] + "=").encode()
+out = {}
+for pid in map(int, sys.argv[2:]):
+    mib = (ctypes.c_int * 3)(CTL_KERN, KERN_PROCARGS2, pid)
+    sz = ctypes.c_size_t(0)
+    if libc.sysctl(mib, 3, None, ctypes.byref(sz), None, 0) != 0 or sz.value < 4:
+        continue
+    buf = ctypes.create_string_buffer(sz.value)
+    if libc.sysctl(mib, 3, buf, ctypes.byref(sz), None, 0) != 0:
+        continue
+    raw = buf.raw[:sz.value]
+    argc = int.from_bytes(raw[:4], sys.byteorder)
+    i = 4
+    while i < len(raw) and raw[i] != 0: i += 1
+    while i < len(raw) and raw[i] == 0: i += 1
+    for _ in range(argc):
+        while i < len(raw) and raw[i] != 0: i += 1
+        i += 1
+    for item in raw[i:].split(b"\\x00"):
+        if not item:
+            continue
+        if item.startswith(tag):
+            out[str(pid)] = item[len(tag):].decode("utf-8", "replace")
+            break
+print(json.dumps(out))
+`;
 
 /** {pid: run id} of every process whose environment (not its arguments) carries a run tag. */
 export async function tagged(): Promise<Map<number, string>> {
@@ -335,6 +369,21 @@ export async function tagged(): Promise<Map<number, string>> {
       }
     }
     return found;
+  }
+  if (process.platform === "darwin") {
+    const uid = String(process.getuid!());
+    const pidText = await run("ps", ["-u", uid, "-o", "pid="], 30_000);
+    const pids = pidText.split(/\s+/).filter((s) => /^\d+$/.test(s) && Number(s) !== me);
+    if (pids.length) {
+      const raw = await run("python3", ["-c", MAC_SYSCTL_TAGS_PY, RUN_TAG, ...pids], 30_000);
+      if (raw.trim().startsWith("{")) {
+        try {
+          const parsed = JSON.parse(raw) as Record<string, string>;
+          for (const [k, v] of Object.entries(parsed)) found.set(Number(k), String(v));
+          return found;
+        } catch { /* fall back to ps */ }
+      }
+    }
   }
   // macOS: ps reads what sysctl KERN_PROCARGS2 holds (exec path, argv, envp).
   const plain = await run("ps", ["-axww", "-o", "pid=,command="], 10_000);
@@ -620,7 +669,12 @@ export async function reclaim(o: ReclaimOptions = {}): Promise<ReclaimReport> {
         const size = sizeOf(d);
         if (!dryRun) {
           if (await isBusy(path)) break;
-          rmSync(d, { recursive: true, force: true });
+          try {
+            rmSync(d, { recursive: true, force: true });
+          } catch (e) {
+            report.errors.push({ path: d, error: String((e as Error)?.message ?? e) });
+            continue;
+          }
         }
         report.deps.push({ path: d, bytes: size });
       }
@@ -642,7 +696,12 @@ export async function reclaim(o: ReclaimOptions = {}): Promise<ReclaimReport> {
     const size = sizeOf(full);
     if (!dryRun) {
       if ((await liveKeys()).has(key)) continue;
-      rmSync(full, { recursive: true, force: true });
+      try {
+        rmSync(full, { recursive: true, force: true });
+      } catch (e) {
+        report.errors.push({ path: full, error: String((e as Error)?.message ?? e) });
+        continue;
+      }
     }
     report.deps.push({ path: full, bytes: size });
   }

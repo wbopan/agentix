@@ -6,8 +6,20 @@
 import { spawn, ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { agyHome } from "../engines/agy";
+import { claudeAccount, claudeFind, claudeGateway } from "../engines/claude";
+import { CODEX_SHARED, codexAccount } from "../engines/codex";
 import { shuttingDown } from "../env/lifecycle";
 import { log, now, sleep } from "../env/log";
+import { HOME, STATE } from "../env/paths";
+import {
+  formatSessionContext,
+  hasWiki,
+  pinSessionResident,
+  residentFiles,
+  sessionContext,
+  type ResidentFiles,
+} from "../home/wiki";
 import { AcpDetached, AcpError, dial, HostHello, RpcConnection } from "./rpc";
 
 export type EngineKind = "agy" | "claude" | "codex";
@@ -19,6 +31,9 @@ export interface EngineSpec {
   /** Engine id of the account (antigravity, claude-code-2, codex ...). */
   account: string;
   socketPath: string;
+  /** Optional overrides for Wiki/snapshot lookup (defaults to HOME / STATE). */
+  home?: string;
+  stateDir?: string;
   /** argv of the host process, env and cwd to start it with. */
   spawnHost(): { argv: string[]; env: NodeJS.ProcessEnv; cwd: string };
   /** After `initialize` on a freshly started engine (agy signs in and waits for its startup). */
@@ -45,16 +60,36 @@ function serialize<T>(kind: EngineKind, fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-class Gate {
-  private p!: Promise<void>;
-  private open_!: () => void;
+export class Gate {
+  private p: Promise<void> | null = null;
+  private open_: (() => void) | null = null;
   isOpen = false;
   constructor() { this.reset(); }
-  reset() { this.isOpen = false; this.p = new Promise((r) => { this.open_ = r; }); }
-  open() { this.isOpen = true; this.open_(); }
+  reset() {
+    // Keep the existing unresolved promise if already closed so waiters are never orphaned.
+    if (!this.isOpen && this.p) return;
+    this.isOpen = false;
+    this.p = new Promise((r) => { this.open_ = r; });
+  }
+  open() {
+    this.isOpen = true;
+    const fn = this.open_;
+    this.open_ = null;
+    fn?.();
+  }
   wait(ms: number): Promise<boolean> {
     if (this.isOpen) return Promise.resolve(true);
-    return Promise.race([this.p.then(() => true), sleep(ms).then(() => this.isOpen)]);
+    const p = this.p!;
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const t = setTimeout(() => {
+        if (!settled) { settled = true; resolve(this.isOpen); }
+      }, ms);
+      t.unref?.();
+      void p.then(() => {
+        if (!settled) { settled = true; clearTimeout(t); resolve(true); }
+      });
+    });
   }
 }
 
@@ -276,6 +311,21 @@ export class EngineProcess {
     try { this.listener.notify(this, method, params); } catch (e) { log("acp message failed", e); }
   }
 
+  /** True when an adopted/running host does not match the current sandbox mode or account config. */
+  wrongAccount(expectedSandbox = "direct"): boolean {
+    if (!this.ready.isOpen || !this.hello) return false;
+    if ((this.hello.sandbox || "direct") !== expectedSandbox) return true;
+    if (this.kind === "claude") {
+      return (this.hello.account_dir || "") !== (claudeAccount(this.account).auth.dir || "");
+    }
+    if (this.kind === "codex") {
+      const acc = codexAccount(this.account);
+      const wantHome = acc?.auth.dir || CODEX_SHARED;
+      return (Boolean(this.hello.codex_home) && this.hello.codex_home !== wantHome) || !this.hello.codex_mcp_override;
+    }
+    return Boolean(this.hello.home) && this.hello.home !== agyHome(this.account);
+  }
+
   /** The load result of a conversation the engine had loaded when we connected (once). */
   async takeAdopted(sid: string): Promise<any> {
     if (this.handingOff()) throw new AcpDetached("the runner is letting go of agy");
@@ -311,9 +361,34 @@ export class EngineProcess {
 
   async call(method: string, params: Record<string, any>, opts: { timeoutMs?: number; ready?: boolean } = {}): Promise<any> {
     const c = opts.ready === false ? this.liveConn(method) : await this.whenReady(method);
+    let newWikiFiles: ResidentFiles | null = null;
+    let callParams = params;
+    const wikiHome = this.spec.home ?? HOME;
+    const wikiState = this.spec.stateDir ?? STATE;
+    if ((method === "session/new" || method === "session/load" || method === "session/resume") && (this.kind === "agy" || this.kind === "claude")) {
+      // Gateway hosts already load their own unfiltered Wiki via gateway_home.
+      const gateway = this.kind === "claude" && Boolean(claudeGateway(claudeFind(this.account)));
+      let context: Record<string, unknown> = {};
+      if (!gateway) {
+        if (method === "session/new") {
+          if (hasWiki(wikiHome)) {
+            newWikiFiles = residentFiles(wikiHome, this.kind);
+            context = formatSessionContext(this.kind, newWikiFiles);
+          }
+        } else {
+          // Freeze resident Wiki across session/load and session/resume so mid-session Wiki
+          // updates do not mutate systemPrompt and invalidate the prompt cache prefix.
+          context = sessionContext(wikiHome, this.kind, typeof params?.sessionId === "string" ? params.sessionId : null, wikiState);
+        }
+      }
+      if (Object.keys(context).length > 0 && this.kind === "agy" && !this.agyAppend) {
+        throw new Error("Antigravity ACP does not support appending Wiki context");
+      }
+      callParams = { ...params, ...context };
+    }
     const t0 = now();
-    const sid = params?.sessionId;
-    const msg = await c.request(method, params, opts.timeoutMs ?? 600_000);
+    const sid = callParams?.sessionId;
+    const msg = await c.request(method, callParams, opts.timeoutMs ?? 600_000);
     if (msg.detached || this.handingOff()) throw new AcpDetached(`${method} handed to the next runner`);
     if (msg.closed) throw new AcpError("agy restarted");
     if (msg.sendError) {
@@ -332,7 +407,18 @@ export class EngineProcess {
       throw new AcpError(error);
     }
     if (ms > 3000 && method !== "session/prompt") this.listener.telemetry?.("acp_slow", { session: sid, ms, method });
-    return msg.result;
+    const result = msg.result;
+    if (method === "session/new" && newWikiFiles !== null && result && typeof result === "object") {
+      const newSid = (result as Record<string, unknown>).sessionId;
+      if (typeof newSid === "string" && newSid) {
+        try {
+          pinSessionResident(wikiState, newSid, this.kind, newWikiFiles);
+        } catch (e) {
+          log("wiki snapshot pin failed", newSid, e);
+        }
+      }
+    }
+    return result;
   }
 }
 

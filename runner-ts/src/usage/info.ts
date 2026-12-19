@@ -4,61 +4,13 @@
 
 import { readFileSync } from "node:fs";
 import { QUIET_TOOLS } from "../engines/agy-steps";
-import { CODEX_PRICE_NAMES, CODEX_PRICES, codexInfo } from "../engines/codex-rollout";
+import { codexInfo } from "../engines/codex-rollout";
 import { agyCallContextUsed, agyGeneratorMetadata, agyTrajectorySteps } from "../engines/sqlite";
 import { type Session } from "../transcript/session";
 import { STEP_TYPE_CHECKPOINT, type Item } from "../transcript/shape";
+import { Cost, PRICES, priceKey, unitCost } from "./cost";
 
-export const PRICES: Record<string, readonly [number, number, number, number, number]> = {
-  "claude-opus-5-5": [4.0, 5.0, 8.0, 0.20, 20.0],
-  "claude-opus-5": [5.0, 6.25, 10.0, 0.50, 25.0],
-  "claude-sonnet-5-5": [2.0, 2.50, 4.0, 0.10, 10.0],
-  "claude-haiku-5-5": [0.10, 0.125, 0.20, 0.01, 0.50],
-  "claude-fable-5-2": [8.0, 10.0, 16.0, 0.20, 40.0],
-  "gemini-4-neon": [3.0, 3.0, 3.0, 0.15, 15.0],
-  "gemini-4-carbon": [4.0, 4.0, 4.0, 0.20, 20.0],
-  "gemini-4-hydrogen": [1.5, 1.5, 1.5, 0.075, 7.5],
-  "gemini-4-argon": [4.0, 4.0, 4.0, 0.20, 20.0],
-  ...CODEX_PRICES,
-};
-
-const HAIKU_LONG: readonly [number, number, number, number, number] = [0.50, 0.625, 1.0, 0.05, 2.50];
-const HAIKU_LONG_FROM = 100_000;
-const FAST_FACTOR = 2.0;
-
-const PRICE_ALIASES: Record<string, string> = {
-  sonnet: "claude-sonnet-5-5",
-  opus: "claude-opus-5-5",
-  haiku: "claude-haiku-5-5",
-  fable: "claude-fable-5-2",
-  "claude-sonnet": "claude-sonnet-5-5",
-  "claude-opus": "claude-opus-5-5",
-  "claude-haiku": "claude-haiku-5-5",
-  "claude-fable": "claude-fable-5-2",
-  "gemini-pro-orchestrator": "gemini-4-carbon",
-  "gemini-pro-orchestrator-neon": "gemini-4-neon",
-  "gemini-pro-orchestrator-argon": "gemini-4-argon",
-};
-
-const PRICE_NAMES: Record<string, string> = {
-  "claude-opus-5-5": "Claude Opus 5.5",
-  "claude-opus-5": "Claude Opus 5",
-  "claude-sonnet-5-5": "Claude Sonnet 5.5",
-  "claude-haiku-5-5": "Claude Haiku 5.5",
-  "claude-fable-5-2": "Claude Fable 5.2",
-  "gemini-4-neon": "Gemini 4 Neon",
-  "gemini-4-carbon": "Gemini 4 Carbon",
-  "gemini-4-hydrogen": "Gemini 4 Hydrogen",
-  "gemini-4-argon": "Gemini 4 Argon",
-  ...CODEX_PRICE_NAMES,
-};
-
-const COST_NAMES: Record<string, string> = {
-  input: "New Input",
-  cache_write: "Cache Write",
-  cache_read: "Cache Read",
-  output: "Output",
-};
+export { Cost, PRICES, priceKey };
 
 const CONTEXT_GROUPS: Record<string, string> = {
   TOKEN_TYPE_SYSTEM_PROMPT: "system",
@@ -113,92 +65,12 @@ export function stampOf(text: unknown): number | null {
   return Number.isFinite(ms) ? ms / 1000 : null;
 }
 
-export function priceKey(model: unknown): string {
-  let s = String(model || "").toLowerCase().replace(/\[1m\]/g, "");
-  s = (s.split("/").pop() || "").split("@")[0];
-  s = s.replace(/[^a-z0-9.]+/g, "-").replace(/\./g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
-  s = s.replace(/-(low|medium|high|xhigh|max)$/, "");
-  return PRICE_ALIASES[s] ?? s;
-}
-
-export class Cost {
-  fallback: string;
-  byModel = new Map<string, { name: string; amount: number; estimated: boolean }>();
-  byKind: Record<string, number> = { input: 0, cache_write: 0, cache_read: 0, output: 0 };
-  estimated = false;
-  calls = 0;
-
-  constructor(fallback: string) {
-    this.fallback = fallback;
-  }
-
-  add(
-    model: unknown,
-    opts: { input?: number; cacheWrite?: number; cacheWrite1h?: number; cacheRead?: number; output?: number; fast?: boolean } = {},
-  ): void {
-    const input = opts.input || 0;
-    const cacheWrite = opts.cacheWrite || 0;
-    const cacheWrite1h = opts.cacheWrite1h || 0;
-    const cacheRead = opts.cacheRead || 0;
-    const output = opts.output || 0;
-    let key = priceKey(model);
-    const known = key in PRICES;
-    const name = known ? PRICE_NAMES[key] ?? key : String(model || "").trim() || "Unknown model";
-    if (!known) {
-      this.estimated = true;
-      key = this.fallback;
-    }
-    let rates = PRICES[key];
-    if (key === "claude-haiku-5-5" && input + cacheWrite + cacheWrite1h + cacheRead > HAIKU_LONG_FROM) {
-      rates = HAIKU_LONG;
-    }
-    if (opts.fast) {
-      rates = [rates[0] * FAST_FACTOR, rates[1] * FAST_FACTOR, rates[2] * FAST_FACTOR, rates[3] * FAST_FACTOR, rates[4] * FAST_FACTOR];
-    }
-    const [rIn, r5m, r1h, rRead, rOut] = rates;
-    const parts = {
-      input: input * rIn,
-      cache_write: cacheWrite * r5m + cacheWrite1h * r1h,
-      cache_read: cacheRead * rRead,
-      output: output * rOut,
-    };
-    const spent = (parts.input + parts.cache_write + parts.cache_read + parts.output) / 1_000_000;
-    if (spent <= 0) return;
-    this.calls++;
-    const row = this.byModel.get(name) ?? { name, amount: 0, estimated: !known };
-    row.amount += spent;
-    this.byModel.set(name, row);
-    for (const [k, v] of Object.entries(parts)) this.byKind[k] += v / 1_000_000;
-  }
-
-  totalRaw(): number {
-    let s = 0;
-    for (const m of this.byModel.values()) s += m.amount;
-    return s;
-  }
-
-  result(): Record<string, any> | null {
-    if (!this.calls) return null;
-    const models = [...this.byModel.values()].sort((a, b) => b.amount - a.amount);
-    const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
-    return {
-      total: round6(models.reduce((s, m) => s + m.amount, 0)),
-      estimated: this.estimated,
-      models: models.filter((m) => m.amount > 0).map((m) => ({ name: m.name, amount: round6(m.amount), estimated: m.estimated })),
-      groups: Object.keys(COST_NAMES)
-        .filter((k) => this.byKind[k] > 0)
-        .map((k) => ({ key: k, name: COST_NAMES[k], amount: round6(this.byKind[k]) })),
-    };
-  }
-}
-
 export function callUnitCost(
   model: unknown,
   fallback: string,
   opts: { inp?: number; cacheWrite?: number; cacheWrite1h?: number; cacheRead?: number; out?: number; fast?: boolean } = {},
 ): number {
-  const c = new Cost(fallback);
-  c.add(model, {
+  return unitCost(model, fallback, {
     input: opts.inp,
     cacheWrite: opts.cacheWrite,
     cacheWrite1h: opts.cacheWrite1h,
@@ -206,8 +78,6 @@ export function callUnitCost(
     output: opts.out,
     fast: opts.fast,
   });
-  const res = c.result();
-  return res ? Math.round(res.total * 1e5) / 1e5 : 0;
 }
 
 const pct = (arr: number[], q: number) => (arr.length ? arr[Math.min(arr.length - 1, Math.floor(arr.length * q))] : null);

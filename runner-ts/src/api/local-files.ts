@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { extname, join, basename, dirname } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { expandHome, isMac, UPLOADS } from "../env/paths";
+import { ValidationError } from "../store/errors";
 import { untar, untarGzip } from "../sync/moving";
 import { cleanFilename, validSid } from "../transcript/text";
 
@@ -292,6 +293,8 @@ function safeArchiveMember(name: string): string | null {
   if (!norm) return null;
   const parts = norm.split("/").filter(Boolean);
   if (!parts.length || parts.some((p) => p === "." || p === "..")) return null;
+  // Reject members starting with '-' to prevent CLI option injection into external tools like GNU tar.
+  if (parts[0].startsWith("-")) return null;
   return parts.join("/");
 }
 
@@ -331,15 +334,21 @@ function readZipDirectory(buf: Buffer): ZipEntry[] {
   return out;
 }
 
+const ARCHIVE_INFLATE_MAX = 32 * 1024 * 1024;
+
 function extractZipEntry(buf: Buffer, entry: ZipEntry): Buffer {
   const off = entry.localOffset;
-  if (buf.readUInt32LE(off) !== 0x04034b50) throw new Error("corrupt zip entry");
+  if (off + 30 > buf.length || buf.readUInt32LE(off) !== 0x04034b50) throw new Error("corrupt zip entry");
   const nameLen = buf.readUInt16LE(off + 26);
   const extraLen = buf.readUInt16LE(off + 28);
   const dataStart = off + 30 + nameLen + extraLen;
+  if (dataStart + entry.compressedSize > buf.length) throw new Error("corrupt zip entry bounds");
   const raw = buf.subarray(dataStart, dataStart + entry.compressedSize);
-  if (entry.method === 0) return raw;
-  if (entry.method === 8) return inflateRawSync(raw);
+  if (entry.method === 0) {
+    if (raw.length > ARCHIVE_INFLATE_MAX) throw new Error("archive member exceeds maximum size");
+    return raw;
+  }
+  if (entry.method === 8) return inflateRawSync(raw, { maxOutputLength: ARCHIVE_INFLATE_MAX });
   throw new Error(`unsupported zip compression method ${entry.method}`);
 }
 
@@ -353,7 +362,7 @@ export function archiveInfo(raw: string, member?: string | null): Record<string,
 
   if (member) {
     const target = safeArchiveMember(member);
-    if (!target) throw new Error("invalid archive member");
+    if (!target) throw new ValidationError("invalid archive member");
     let data: Buffer;
     let size: number;
     if (isZip) {
@@ -364,13 +373,14 @@ export function archiveInfo(raw: string, member?: string | null): Record<string,
       size = entry.size;
     } else if (isPlainTar || isGzTar) {
       const buf = readFileSync(p);
-      const members = isGzTar ? untarGzip(buf) : untar(buf);
+      const members = isGzTar ? untarGzip(buf, ARCHIVE_INFLATE_MAX) : untar(buf);
       const hit = members.find((m) => m.type === "0" && safeArchiveMember(m.name) === target);
       if (!hit) throw new FileNotFoundError(target);
       data = hit.data;
       size = hit.data.length;
     } else {
-      data = execFileSync("tar", ["-xOf", p, target], { maxBuffer: LOCAL_FILE_MAX + 65536 });
+      if (p.startsWith("-")) throw new Error("invalid archive path");
+      data = execFileSync("tar", ["-xOf", p, "--", target], { maxBuffer: LOCAL_FILE_MAX + 65536 });
       size = data.length;
     }
     const truncated = data.length > LOCAL_FILE_MAX;
@@ -411,7 +421,7 @@ export function archiveInfo(raw: string, member?: string | null): Record<string,
     }
   } else if (isPlainTar || isGzTar) {
     const buf = readFileSync(p);
-    const members = isGzTar ? untarGzip(buf) : untar(buf);
+    const members = isGzTar ? untarGzip(buf, ARCHIVE_INFLATE_MAX) : untar(buf);
     for (const m of members) {
       const clean = safeArchiveMember(m.name);
       if (!clean || basename(clean) === ".DS_Store") continue;
@@ -426,7 +436,8 @@ export function archiveInfo(raw: string, member?: string | null): Record<string,
       });
     }
   } else {
-    const out = execFileSync("tar", ["-tvf", p], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+    if (p.startsWith("-")) throw new Error("invalid archive path");
+    const out = execFileSync("tar", ["-tvf", p, "--"], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
     for (const line of out.split("\n")) {
       const m = /^([d-])\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+(.*)$/.exec(line.trim());
       if (!m) continue;

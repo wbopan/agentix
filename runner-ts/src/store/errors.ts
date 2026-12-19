@@ -23,3 +23,7 @@ export class NotFoundError extends Error {
 export class BodyTooLargeError extends Error {
   constructor(msg = "request body too large") { super(msg); }
 }
+
+export class ValidationError extends Error {
+  constructor(msg = "invalid request") { super(msg); }
+}

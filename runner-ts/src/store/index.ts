@@ -826,7 +826,7 @@ export class Store {
     for (const sid of Object.keys(this.claude)) {
       const s = this.get(sid) as ClaudeSession;
       const meta: Record<string, any> = {};
-      if (s.title) meta.title = s.title;
+      if (s.rawTitle) meta.title = s.rawTitle;
       if (s.cwd) meta.cwd = s.cwd;
       if (JSON.stringify(meta) !== JSON.stringify(s.meta)) {
         s.meta = meta;
@@ -837,7 +837,7 @@ export class Store {
     for (const sid of Object.keys(this.codex)) {
       const s = this.get(sid) as CodexSession;
       const meta: Record<string, any> = {};
-      if (s.title) meta.title = s.title;
+      if (s.rawTitle) meta.title = s.rawTitle;
       if (s.cwd) meta.cwd = s.cwd;
       if (JSON.stringify(meta) !== JSON.stringify(s.meta)) {
         s.meta = meta;

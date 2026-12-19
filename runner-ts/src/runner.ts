@@ -16,11 +16,14 @@ import { beginShutdown, shuttingDown } from "./env/lifecycle";
 import { acquireRunnerLock } from "./env/lock";
 import { log, now as nowSec, sleep, STARTED } from "./env/log";
 import { AGY_CLI, HOME, PORT, STATE } from "./env/paths";
+import { installEnvProxyFetch } from "./env/proxy";
 import { Link, startLink } from "./link/index";
+import { loadOverlay } from "./overlay";
 import { PluginStats } from "./plugins/pluginstats";
 import { pluginsEnabled, settleQueuedMessages } from "./plugins/settings";
 import { sandboxBackend, type Backend } from "./sandbox/index";
 import { Store } from "./store/index";
+import { servicesHalt } from "./sync/services";
 import { hubRequest, start as startShared } from "./sync/shared";
 import { r2State } from "./sync/state";
 import { AgentUse } from "./usage/agentuse";
@@ -66,6 +69,8 @@ async function bindHttpWithRetry(router: Router, port: number, timeoutMs = 3000)
 }
 
 export async function startRunner(opts: StartRunnerOptions = {}): Promise<RunnerInstance> {
+  installEnvProxyFetch();
+  await loadOverlay();
   const port = opts.port ?? PORT;
   const stateDir = opts.stateDir ?? STATE;
   const agyDir = opts.agyDir ?? AGY_CLI;
@@ -138,6 +143,7 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
         warmAgyUsage();
       }
       store.startReleaseLoop();
+      store.pools.startUpdater();
     }
   }
 
@@ -148,16 +154,19 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
   }
 
   if (!readOnly) {
+    if (existsSync(join(HOME, ".config", "agentix", "runner.key")) || Boolean(opts.runnerKey)) {
+      store.notifications.pushViaSwarmd = true;
+    }
     if (!opts.disableR2) {
-      r2State.beforeExit.push(() => {
+      r2State.beforeExit.push(async () => {
         for (const acc of claudeAccounts()) {
           if (!claudeGateway(acc) && !acc.auth.token_file && acc.auth.dir && existsSync(acc.auth.dir)) {
-            void r2State.saveFolder(acc.auth.dir).catch((e) => log("claude oauth save failed", acc.id, e));
+            try { await r2State.saveFolder(acc.auth.dir); } catch (e) { log("claude oauth save failed", acc.id, e); }
           }
         }
         for (const acc of codexAccounts()) {
           if (acc.auth.kind === "codex-oauth-dir" && acc.auth.dir && existsSync(acc.auth.dir)) {
-            void r2State.saveFolder(acc.auth.dir, ["auth.json"]).catch((e) => log("codex oauth save failed", acc.id, e));
+            try { await r2State.saveFolder(acc.auth.dir, ["auth.json"]); } catch (e) { log("codex oauth save failed", acc.id, e); }
           }
         }
       });
@@ -207,10 +216,14 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
     try { store.savePending(); } catch { /* ignore */ }
     try { store.telemetry.close(); } catch { /* ignore */ }
 
+    if (full) {
+      await servicesHalt(true);
+    }
+
     if (r2State.enabled && !opts.disableR2) {
       if (full) {
-        r2State.runBeforeExit();
-        await r2State.flush(90);
+        await r2State.runBeforeExit();
+        await r2State.flush(90_000);
       } else {
         r2State.abortWaits();
         r2State.markInPlaceRestart();

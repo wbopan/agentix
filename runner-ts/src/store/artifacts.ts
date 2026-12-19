@@ -113,9 +113,8 @@ export class ArtifactsManager {
   private validateRelParts(relParts: string[]): string[] {
     if (!relParts.length) throw new ForbiddenError("empty path");
     const cleaned: string[] = [];
-    for (const rawSeg of relParts) {
-      let seg = rawSeg;
-      try { seg = decodeURIComponent(rawSeg); } catch { /* keep */ }
+    for (const seg of relParts) {
+      // Router already percent-decoded URL segments; never double-decode.
       if (!seg || seg === "." || seg === ".." || seg.includes("/") || seg.includes("\\") || seg.includes("\0")) {
         throw new ForbiddenError("invalid path segment");
       }

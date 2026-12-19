@@ -913,6 +913,7 @@ export class Link {
     const errors = new Map<string, string>();
     const started = performance.now() / 1000;
     let rested = 0;
+    let restStart: number | null = null;
     let said: [string, string] | null = null;
     let skipUser = opts.skipUser ?? null;
     let page: Record<string, any> = { items: [], working: false };
@@ -925,6 +926,7 @@ export class Link {
       s.readDb();
       page = s.page(40, null)[0];
       const items: Item[] = Array.isArray(page.items) ? page.items : [];
+      let emittedThisPass = false;
       for (const item of items) {
         const text = stepText(item);
         if (!seen.has(item.id) && said && said[0] === item.kind && said[1] === text) {
@@ -949,6 +951,7 @@ export class Link {
             };
             if (role === "user" && item.message_id) step.message_id = item.message_id;
             emit(step);
+            emittedThisPass = true;
             said = [item.kind, text];
             if (item.kind === "error") errors.set(item.id, text);
             seen.set(item.id, text);
@@ -957,7 +960,19 @@ export class Link {
           seen.set(item.id, text);
         }
       }
-      rested = !page.working && performance.now() / 1000 - started > 5 ? rested + 1 : 0;
+      const nowMono = performance.now() / 1000;
+      if (!page.working && nowMono - started > 5) {
+        if (restStart === null || emittedThisPass) {
+          restStart = nowMono;
+          rested = 1;
+        } else {
+          // Require 3 consecutive quiet seconds (matching Python's 3x 1s sleep loop), not 3 rapid event wakes.
+          rested = 1 + Math.floor(nowMono - restStart);
+        }
+      } else {
+        restStart = null;
+        rested = 0;
+      }
     }
 
     const items: Item[] = Array.isArray(page.items) ? page.items : [];
@@ -1140,7 +1155,7 @@ export class Link {
         const page = s.page(40, null)[0];
         for (const it of (page.items || []) as Item[]) seen.set(it.id, stepText(it));
         const eng = m.engine || "";
-        const isClaude = eng === "claude-code" || eng.startsWith("claude-code-");
+        const isClaude = eng === "claude-code" || eng.startsWith("claude-");
         const isCodex = eng === "codex" || eng.startsWith("codex-");
         const isAgy = eng === "antigravity" || eng.startsWith("antigravity-");
         const def = isClaude ? "claude-code" : isCodex ? "codex" : "antigravity";
@@ -1213,8 +1228,14 @@ export class Link {
     while ((this.turns.size || this.own.size) && performance.now() < deadline) {
       await sleep(2000);
     }
-    if (this.enableServices) servicesHalt(true);
-    if (this.enableR2) await r2State.flush(Math.max(10, (deadline - performance.now()) / 1000 + 30));
+    this.store.pools.detachAll();
+    try { this.store.savePending(); } catch { /* ignore */ }
+    try { this.store.telemetry.close(); } catch { /* ignore */ }
+    if (this.enableServices) await servicesHalt(true);
+    if (this.enableR2) {
+      await r2State.runBeforeExit();
+      await r2State.flush(Math.max(10_000, deadline - performance.now() + 30_000));
+    }
     this.sendMessage({ type: "handed_off" });
     await sleep(5000);
     log("handed off: exiting");

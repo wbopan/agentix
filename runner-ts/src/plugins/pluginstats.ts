@@ -20,10 +20,14 @@ import { mkdirSync } from "node:fs";
 import { basename, dirname, extname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate as yieldLoop } from "node:timers/promises";
+import { Msg, pb as decodeProto } from "../engines/agy-proto";
+import { withDb as withReadOnlyDb } from "../engines/sqlite";
 import { readJson } from "../env/fsx";
 import { logger, now, sleep } from "../env/log";
 import { AGY_CLI, HOME, STATE } from "../env/paths";
 import { overlay } from "../overlay";
+
+export { decodeProto, Msg, withReadOnlyDb };
 
 const log = logger("pluginstats");
 
@@ -78,126 +82,6 @@ export function tokensOf(text: string): number {
     if ((c >= 0x3000 && c <= 0x9fff) || (c >= 0xac00 && c <= 0xd7af) || (c >= 0xff00 && c <= 0xffef)) cjk++;
   }
   return cjk + Math.floor((chars - cjk + 3) / 4);
-}
-
-// ---- shared readers (also used by usage/agentuse.ts) -------------------------------------------------------------
-
-/** Lenient access to a protobuf message (runner.py `Msg`): missing or malformed parts read as empty. Each message is
- * decoded once; a field's first value and the message inside it are kept for the next lookup. Varints are numbers,
- * exact up to 2^53. */
-export class Msg {
-  readonly fields: [number, number | Uint8Array][];
-  private first: Map<number, number | Uint8Array> | null = null;
-  private kids: Map<number, Msg> | null = null;
-
-  constructor(data: unknown) {
-    let fields: [number, number | Uint8Array][] = [];
-    if (data instanceof Uint8Array) {
-      try { fields = decodeProto(data); } catch { fields = []; }
-    }
-    this.fields = fields;
-  }
-
-  all(n: number): (number | Uint8Array)[] { return this.fields.filter(([f]) => f === n).map(([, v]) => v); }
-
-  raw(n: number): number | Uint8Array | undefined {
-    if (!this.first) {
-      this.first = new Map();
-      for (let i = this.fields.length - 1; i >= 0; i--) this.first.set(this.fields[i]![0], this.fields[i]![1]);
-    }
-    return this.first.get(n);
-  }
-
-  msg(...path: number[]): Msg {
-    let m: Msg = this;
-    for (const n of path) {
-      if (!m.kids) m.kids = new Map();
-      let sub = m.kids.get(n);
-      if (!sub) m.kids.set(n, (sub = new Msg(m.raw(n))));
-      m = sub;
-    }
-    return m;
-  }
-
-  msgs(n: number): Msg[] { return this.all(n).map((v) => new Msg(v)); }
-
-  str(...path: number[]): string {
-    const v = this.msg(...path.slice(0, -1)).raw(path.at(-1)!);
-    return v instanceof Uint8Array ? Buffer.from(v.buffer, v.byteOffset, v.byteLength).toString("utf8") : "";
-  }
-
-  int(...path: number[]): number {
-    const v = this.msg(...path.slice(0, -1)).raw(path.at(-1)!);
-    return typeof v === "number" ? v : 0;
-  }
-}
-
-function varint(data: Uint8Array, i: number): [number, number] {
-  let v = 0, mul = 1;
-  for (;;) {
-    if (i >= data.length) throw new RangeError("truncated");
-    const c = data[i++]!;
-    v += (c & 0x7f) * mul;
-    if (c < 0x80) return [v, i];
-    mul *= 128;
-  }
-}
-
-/** One protobuf message as [(field, value)]; a value is a number (varint) or bytes (length-delimited, fixed). */
-export function decodeProto(data: Uint8Array): [number, number | Uint8Array][] {
-  const out: [number, number | Uint8Array][] = [];
-  let i = 0;
-  const n = data.length;
-  while (i < n) {
-    let key: number;
-    [key, i] = varint(data, i);
-    const wire = key % 8;
-    let v: number | Uint8Array;
-    if (wire === 2) {
-      let size: number;
-      [size, i] = varint(data, i);
-      if (i + size > n) throw new RangeError("truncated");
-      v = data.subarray(i, i + size);
-      i += size;
-    } else if (wire === 0) {
-      [v, i] = varint(data, i);
-    } else if (wire === 1) {
-      v = data.subarray(i, i + 8);
-      i += 8;
-    } else if (wire === 5) {
-      v = data.subarray(i, i + 4);
-      i += 4;
-    } else {
-      throw new RangeError(`wire type ${wire}`);
-    }
-    out.push([Math.floor(key / 8), v]);
-  }
-  return out;
-}
-
-/** Run fn on a conversation database, read only (runner.py `with_db`). A file that cannot be opened normally (an
- * unrecovered -wal on a read-only file) is opened immutable; a locked or busy file is not, since that would hide
- * recent writes. */
-export function withReadOnlyDb<T>(path: string, fn: (db: DatabaseSync) => T): T {
-  let first: unknown;
-  try {
-    const db = new DatabaseSync(path, { readOnly: true });
-    try {
-      db.exec("PRAGMA busy_timeout = 2000");
-      return fn(db);
-    } finally {
-      db.close();
-    }
-  } catch (e) {
-    if (/locked|busy/i.test(String((e as Error)?.message ?? e))) throw e;
-    first = e;
-  }
-  try {
-    const db = new DatabaseSync(`file:${path}?mode=ro&immutable=1`, { readOnly: true });
-    try { return fn(db); } finally { db.close(); }
-  } catch {
-    throw first;
-  }
 }
 
 /** A file's mtime exactly as Python's os.path.getmtime gives it, so `scanned.mtime` written by either runner

@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join, normalize, sep } from "node:path";
+import { realpathLoose } from "./fsx";
 
 export function realHome(env: NodeJS.ProcessEnv = process.env): string {
   let pwDir: string | undefined;
@@ -49,8 +50,9 @@ export function tildePath(p: string): string {
  * 108 on Linux), else a short directory under the temp folder keyed by `state`. Same rule as the Python runner, so
  * both find the same sockets. */
 export function socketRoot(state = STATE): string {
-  if (Buffer.byteLength(state) <= 60) return state;
-  const tag = createHash("sha256").update(state).digest("hex").slice(0, 12);
+  const real = realpathLoose(state);
+  if (Buffer.byteLength(real) <= 60) return real;
+  const tag = createHash("sha256").update(real).digest("hex").slice(0, 12);
   const root = join(tmpdir(), `agx-${tag}`);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   return root;

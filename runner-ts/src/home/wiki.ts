@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { build, day } from "../../../runner/timeline-core";
+import { build, day } from "./timeline-core";
 import { readObject, writeAtomic } from "../env/fsx";
 import { HOME, STATE } from "../env/paths";
 import { overlay } from "../overlay";

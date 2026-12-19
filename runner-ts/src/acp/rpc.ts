@@ -107,14 +107,16 @@ export class RpcConnection {
   }
 
   /** Sends a request; resolves with the raw answer message ({result} or {error}), or {detached: true} when the
-   * connection ends first. */
+   * connection ends first. A non-positive `timeoutMs` (e.g. 0) waits without a timeout. */
   request(method: string, params: unknown, timeoutMs: number): Promise<any> {
     const id = ++this.nextId;
     return new Promise((resolve) => {
-      const t = setTimeout(() => { this.pending.delete(id); resolve({ timedOut: true }); }, timeoutMs);
-      this.pending.set(id, { resolve: (m) => { clearTimeout(t); resolve(m); } });
+      const t = timeoutMs > 0
+        ? setTimeout(() => { this.pending.delete(id); resolve({ timedOut: true }); }, timeoutMs)
+        : null;
+      this.pending.set(id, { resolve: (m) => { if (t) clearTimeout(t); resolve(m); } });
       try { this.send({ jsonrpc: "2.0", id, method, params }); } catch (e) {
-        clearTimeout(t);
+        if (t) clearTimeout(t);
         this.pending.delete(id);
         resolve({ sendError: String((e as Error).message) });
       }

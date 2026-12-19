@@ -108,7 +108,7 @@ export class Cost {
   estimated = false;
   calls = 0;
 
-  constructor(readonly fallback: string) {}
+  constructor(public fallback: string) {}
 
   add(model: unknown, t: CallTokens = {}): void {
     const input = t.input ?? 0, cacheWrite = t.cacheWrite ?? 0, cacheWrite1h = t.cacheWrite1h ?? 0;
@@ -138,6 +138,12 @@ export class Cost {
     if (!row) this.byModel.set(name, (row = { name, amount: 0, estimated: !known }));
     row.amount += spent;
     for (const k of Object.keys(parts) as CostKind[]) this.byKind[k] += parts[k] / 1_000_000;
+  }
+
+  totalRaw(): number {
+    let s = 0;
+    for (const m of this.byModel.values()) s += m.amount;
+    return s;
   }
 
   /** null when nothing was priced, so the app shows a dash instead of a confident $0.00. */

@@ -104,7 +104,17 @@ interface AgentRec {
   reported: number;
 }
 
+const SUB_COUNTS_MAX = 500;
 const subCountsCache = new Map<string, [number, number, string | null]>();
+function setSubCountsCache(key: string, value: [number, number, string | null]): void {
+  if (subCountsCache.has(key)) subCountsCache.delete(key);
+  subCountsCache.set(key, value);
+  while (subCountsCache.size > SUB_COUNTS_MAX) {
+    const oldest = subCountsCache.keys().next().value;
+    if (oldest === undefined) break;
+    subCountsCache.delete(oldest);
+  }
+}
 
 export class ClaudeSession extends JsonlSession {
   protected lines = new Map<number, number>();
@@ -494,7 +504,7 @@ export class ClaudeSession extends JsonlSession {
           count = all.match(SUB_TOOL_USE)?.length ?? 0;
         }
         if (!want) {
-          subCountsCache.set(path, [size, count, seen && seen[0] === size ? seen[2] : null]);
+          setSubCountsCache(path, [size, count, seen && seen[0] === size ? seen[2] : null]);
           return [count, null];
         }
         const start = Math.max(0, size - 65536);
@@ -520,7 +530,7 @@ export class ClaudeSession extends JsonlSession {
         if (b.type === "tool_use") {
           const t = claudeTool(String(b.name || "tool"), b.input ?? {}, null);
           lastLine = clipText(String(t.doing || t.summary || t.name), 160);
-          subCountsCache.set(path, [size, count, lastLine]);
+          setSubCountsCache(path, [size, count, lastLine]);
           return [count, lastLine];
         }
         if (b.type === "thinking" || b.type === "text") {
@@ -528,13 +538,13 @@ export class ClaudeSession extends JsonlSession {
           const text = firstLine.split(/\s+/).filter(Boolean).join(" ");
           if (text) {
             lastLine = clipText(text, 160);
-            subCountsCache.set(path, [size, count, lastLine]);
+            setSubCountsCache(path, [size, count, lastLine]);
             return [count, lastLine];
           }
         }
       }
     }
-    subCountsCache.set(path, [size, count, lastLine]);
+    setSubCountsCache(path, [size, count, lastLine]);
     return [count, lastLine || null];
   }
 

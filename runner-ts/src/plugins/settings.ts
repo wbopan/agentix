@@ -15,10 +15,12 @@ import {
   instructionFile,
   nestedRulePath,
   scanGroundTruthRules,
+  splitRule,
   writeInstructions,
   type InstructionPaths,
 } from "../home/instructions";
 import { overlay } from "../overlay";
+import { ValidationError } from "../store/errors";
 import { boardLinks } from "../transcript/board";
 
 export const SETTINGS_FILE = join(AGY_CLI, "settings.json");
@@ -220,7 +222,7 @@ export function writeSettings(
     if (!d) continue;
     let value: unknown = raw;
     if (d.options) {
-      if (!d.options.some((o) => o.value === value)) throw new Error(`${key}: unknown value ${JSON.stringify(value)}`);
+      if (!d.options.some((o) => o.value === value)) throw new ValidationError(`${key}: unknown value ${JSON.stringify(value)}`);
     } else {
       value = Boolean(value);
     }
@@ -275,7 +277,8 @@ export function getControl(cfg: InstructionPaths, store?: SettingsStoreView): { 
   }
   for (const it of scanGroundTruthRules(cfg)) {
     if (it.key.startsWith("rule:")) {
-      rows.push({ key: it.key, group: "Instructions", label: `Antigravity rule (${it.trigger})`, value: it.text });
+      const [, trigger, body] = splitRule(it.text);
+      rows.push({ key: it.key, group: "Instructions", label: `Antigravity rule (${trigger || it.trigger || "manual"})`, value: body });
     } else if (it.key.startsWith("claude-rule:")) {
       rows.push({ key: it.key, group: "Instructions", label: `Claude rule (${it.path})`, value: it.text });
     } else if (it.key.startsWith("codex-rule:")) {
@@ -295,7 +298,7 @@ export function writeControl(
   if (key === "defaultModel") {
     const ids = (store?.models ?? []).map((m) => m.id);
     if (typeof value !== "string" || !ids.includes(value)) {
-      throw new Error(`defaultModel must be one of ${ids.join(", ")}`);
+      throw new ValidationError(`defaultModel must be one of ${ids.join(", ")}`);
     }
     writeSettings({ [key]: value }, { store });
   } else if (SETTINGS.some((d) => d.key === key)) {
@@ -325,7 +328,14 @@ export function writeControl(
       deleteInstructionRule(normKey, cfg);
       return { key: normKey, value: null };
     }
-    const rec = writeInstructions({ text: value }, cfg, normKey) as { key: string };
+    let textToWrite = value;
+    if (prefix === "rule" && !/^---\r?\n/.test(textToWrite)) {
+      const existing = scanGroundTruthRules(cfg).find((it) => it.key === normKey);
+      const [headerLines] = existing ? splitRule(existing.text) : [[]];
+      const fm = headerLines.length ? headerLines.join("\n") : "trigger: always_on";
+      textToWrite = `---\n${fm}\n---\n\n${textToWrite.replace(/^\r?\n+/, "")}`;
+    }
+    const rec = writeInstructions({ text: textToWrite }, cfg, normKey) as { key: string };
     key = rec.key;
   } else {
     throw new PluginNotFoundError(key);

@@ -75,8 +75,7 @@ in this package; this includes owner-specific background-command titles that `ru
 Dead (no caller in hub, app, web, skills or the launcher): `GET /v1/health`, `GET /v1/telemetry` and
 `/v1/telemetry/summary` (only reached by a hub fan-out nobody calls), `Session._is_explicit_messaging`,
 `Events.since`, `ClaudePool.ready`, `ClaudePool.WORKTREE_IDLE`, `accounts.engine_family_of`, the `agentix_posts`
-alias, the dead `cancel_first` branch of `drain_idle_queues`, `POST /v1/instructions` `action: delete` and `create`
-alias.
+alias, the dead `cancel_first` branch of `drain_idle_queues`.
 
 Legacy:
 - the old `rules()` family (`rule:<name>` keys go through the instruction scanner that already covers them)

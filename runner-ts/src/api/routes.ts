@@ -6,7 +6,7 @@ import { basename, join } from "node:path";
 import { AcpDetached, AcpError } from "../acp/rpc";
 import { shuttingDown } from "../env/lifecycle";
 import { log, now as nowSec, RECENT, remember } from "../env/log";
-import { UPLOADS } from "../env/paths";
+import { HOME, STATE, UPLOADS } from "../env/paths";
 import { snapshot as processesSnapshot } from "../env/processes";
 import {
   defaultInstructionPaths,
@@ -15,7 +15,7 @@ import {
   RuleNotFoundError,
   writeInstructions,
 } from "../home/instructions";
-import { wikiApi, WikiConflict } from "../home/wiki";
+import { wikiApi, WikiConflict, WikiError } from "../home/wiki";
 import { iconPath as pluginIconPath, PluginStats, UnknownPlugin } from "../plugins/pluginstats";
 import {
   asrDirectConfig,
@@ -23,6 +23,7 @@ import {
   getControl,
   getSettings,
   PluginNotFoundError,
+  pluginsEnabled,
   saveReport,
   setPlugin,
   steering,
@@ -33,8 +34,9 @@ import {
   type AsrStoreView,
   type SettingsStoreView,
 } from "../plugins/settings";
-import { BusyError, ConflictError, ForbiddenError, NotFoundError, ReadOnlyError } from "../store/errors";
+import { BodyTooLargeError, BusyError, ConflictError, ForbiddenError, NotFoundError, ReadOnlyError, ValidationError } from "../store/errors";
 import { type Store } from "../store/index";
+import { nudge as nudgeShared } from "../sync/shared";
 import { sniffMime, validSid, withinDir } from "../transcript/text";
 import { AgentUse, dayStart } from "../usage/agentuse";
 import { sessionCalls, sessionInfo, turnStats } from "../usage/info";
@@ -154,9 +156,16 @@ export function buildRouter(deps: RouteDeps): Router {
     get board() { return store.board; },
   };
 
-  const instPaths = () => defaultInstructionPaths();
+  const instPaths = () =>
+    defaultInstructionPaths(
+      HOME,
+      STATE,
+      () => Object.entries(pluginsEnabled()).filter(([, en]) => en).map(([n]) => n),
+      () => nudgeShared(),
+    );
 
   router.onError = (e: unknown, req: ApiRequest): ApiResponse => {
+    if (e instanceof BodyTooLargeError) return json(413, { error: e.message });
     if (e instanceof ForbiddenError) return json(403, { error: e.message });
     if (e instanceof NotFoundError || e instanceof FileNotFoundError || e instanceof PluginNotFoundError || e instanceof RuleNotFoundError || e instanceof UnknownPlugin) {
       return json(404, { error: "not found" });
@@ -166,7 +175,7 @@ export function buildRouter(deps: RouteDeps): Router {
     if (e instanceof BusyError) return json(503, { error: e.message });
     if (e instanceof AcpDetached) return json(503, { error: e.message });
     if (e instanceof AcpError) return json(502, { error: e.message });
-    if (e instanceof RangeError || e instanceof SyntaxError || e instanceof TypeError) {
+    if (e instanceof ValidationError || e instanceof WikiError || e instanceof RangeError || e instanceof SyntaxError || e instanceof TypeError) {
       return json(400, { error: e.message });
     }
     const err = e as any;

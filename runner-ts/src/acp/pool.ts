@@ -5,9 +5,9 @@ import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { agyAccount, agyBin, agyBinary, agyFind, agyHome, agySocket, agySocketAccount, agySocketDir, agySocketFresh, agySpec } from "../engines/agy";
+import { agyAccount, agyBin, agyBinary, agyFind, agyHome, agySocket, agySocketAccount, agySocketDir, agySocketFresh, agySpec, sameBinary } from "../engines/agy";
 import { claudeAccount, claudeAccounts, claudeExecutable, claudeFind, claudeSocket, claudeSpec } from "../engines/claude";
-import { codexAccount, codexAccounts, codexEnv, codexFind, codexSocket, codexSpec } from "../engines/codex";
+import { CODEX_SHARED, codexAccount, codexAccounts, codexEnv, codexFind, codexSocket, codexSpec } from "../engines/codex";
 import { baseEnv } from "../engines/common";
 import { shuttingDown } from "../env/lifecycle";
 import { log, now } from "../env/log";
@@ -120,8 +120,12 @@ export class EnginePools {
     private readonly opts: { sandbox?: "bwrap" | "seatbelt" | "direct"; hostScript?: string } = {},
   ) {}
 
+  private get backend(): "bwrap" | "seatbelt" | "direct" {
+    return this.opts.sandbox ?? "direct";
+  }
+
   private hostOpts() {
-    const backend = this.opts.sandbox ?? "direct";
+    const backend = this.backend;
     return {
       sandboxEnv: (kind: "agy" | "claude" | "codex", env: NodeJS.ProcessEnv) => sandboxedEnv(backend, kind, env),
     };
@@ -180,7 +184,8 @@ export class EnginePools {
       throw new AcpError(`Antigravity account ${aid} is not configured on this machine; refusing to fall back to default`);
     }
     let a = this.agyByKey.get(k);
-    if (!a) {
+    if (a && a.handingOff()) return a;
+    if (!a || a.stopped) {
       if (shuttingDown()) throw new AcpDetached("the runner is shutting down");
       const spec = agySpec(realFolder, aid, { ...this.hostOpts(), socketPath: opts.socketPath });
       a = new EngineProcess(spec, this.listener, { adopted: opts.adopted });
@@ -265,7 +270,7 @@ export class EnginePools {
 
   agyStale(): boolean {
     const disk = agyBinary();
-    return disk !== null && this.agyProcs().some((a) => a.binary && (a.binary[0] !== disk[0] || a.binary[1] !== disk[1]));
+    return disk !== null && this.agyProcs().some((a) => a.binary && !sameBinary(a.binary, disk));
   }
 
   restartAllAgy(): void {
@@ -307,7 +312,8 @@ export class EnginePools {
     }
     const aid = hit ? hit.slot : claudeAccount(null).slot;
     let a = this.claudeByAccount.get(aid);
-    if (!a) {
+    if (a && a.handingOff()) return a;
+    if (!a || a.stopped) {
       if (shuttingDown()) throw new AcpDetached("the runner is shutting down");
       const spec = claudeSpec(aid, this.hostOpts());
       a = new EngineProcess(spec, this.listener, { adopted });
@@ -326,21 +332,39 @@ export class EnginePools {
 
   // ---- Codex pool ------------------------------------------------------------------------------------------------
 
+  private codexStarting = new Map<string, Promise<EngineProcess>>();
+
   async getCodex(account?: string | null, adopted = false): Promise<EngineProcess> {
     const hit = codexFind(account);
     if (!hit && account) throw new AcpError(`Codex account ${account} is not configured on this machine`);
     const aid = hit ? hit.slot : codexAccount(null)?.slot ?? "codex";
-    let a = this.codexByAccount.get(aid);
-    if (!a) {
-      if (shuttingDown()) throw new AcpDetached("the runner is shutting down");
+    const existing = this.codexByAccount.get(aid);
+    if (existing && (existing.handingOff() || !existing.stopped)) {
+      existing.used = now();
+      return existing;
+    }
+    const inflight = this.codexStarting.get(aid);
+    if (inflight) {
+      const proc = await inflight;
+      proc.used = now();
+      return proc;
+    }
+    if (shuttingDown()) throw new AcpDetached("the runner is shutting down");
+    const creating = (async () => {
       const env = await codexEnv(aid);
       const spec = codexSpec(aid, { ...this.hostOpts(), env });
-      a = new EngineProcess(spec, this.listener, { adopted });
-      this.codexByAccount.set(aid, a);
-      a.start();
+      const proc = new EngineProcess(spec, this.listener, { adopted });
+      this.codexByAccount.set(aid, proc);
+      proc.start();
+      proc.used = now();
+      return proc;
+    })();
+    this.codexStarting.set(aid, creating);
+    try {
+      return await creating;
+    } finally {
+      if (this.codexStarting.get(aid) === creating) this.codexStarting.delete(aid);
     }
-    a.used = now();
-    return a;
   }
 
   codexHostSync(account?: string | null): EngineProcess | null {
@@ -380,7 +404,12 @@ export class EnginePools {
       entries.sort((a, b) => b.started - a.started);
       const [aid, folder] = splitAgyKey(k);
       const primary = entries[0];
-      this.getAgy(folder, { adopted: true, account: aid, socketPath: primary.path });
+      const host = this.getAgy(folder, { adopted: true, account: aid, socketPath: primary.path });
+      if ((primary.hello.sandbox || "direct") !== this.backend && !Object.keys(primary.hello.active_prompts || {}).length) {
+        log("adopted idle agy host has mismatched sandbox, restarting", k, primary.hello.sandbox || "direct", "->", this.backend);
+        if (primary.hello.host) { try { process.kill(primary.hello.host, "SIGTERM"); } catch { /* ignore */ } }
+        host.restart();
+      }
       const primarySids = new Set(Object.keys(primary.hello.sessions || {}));
       for (const extra of entries.slice(1)) {
         if (shuttingDown()) break;
@@ -399,16 +428,28 @@ export class EnginePools {
     // 2. Claude sockets
     for (const acc of claudeAccounts()) {
       const sp = claudeSocket(acc.slot);
-      if (existsSync(sp) && (await probeSocketHello(sp))) {
-        this.getClaude(acc.slot, true);
+      const hello = existsSync(sp) ? await probeSocketHello(sp) : null;
+      if (hello) {
+        const host = this.getClaude(acc.slot, true);
+        if ((hello.sandbox || "direct") !== this.backend && !Object.keys(hello.active_prompts || {}).length) {
+          log("adopted idle claude host has mismatched sandbox, restarting", acc.slot, hello.sandbox || "direct", "->", this.backend);
+          if (hello.host) { try { process.kill(hello.host, "SIGTERM"); } catch { /* ignore */ } }
+          host.restart();
+        }
       }
     }
 
     // 3. Codex sockets
     for (const acc of codexAccounts()) {
       const sp = codexSocket(acc.slot);
-      if (existsSync(sp) && (await probeSocketHello(sp))) {
-        await this.getCodex(acc.slot, true);
+      const hello = existsSync(sp) ? await probeSocketHello(sp) : null;
+      if (hello) {
+        const host = await this.getCodex(acc.slot, true);
+        if ((hello.sandbox || "direct") !== this.backend && !Object.keys(hello.active_prompts || {}).length) {
+          log("adopted idle codex host has mismatched sandbox, restarting", acc.slot, hello.sandbox || "direct", "->", this.backend);
+          if (hello.host) { try { process.kill(hello.host, "SIGTERM"); } catch { /* ignore */ } }
+          host.restart();
+        }
       }
     }
   }
@@ -461,9 +502,8 @@ export class EnginePools {
       const wsReal = splitAgyKey(agyPoolKey(DEFAULT_WORKSPACE))[1];
       for (const [k, a] of [...this.agyByKey.entries()]) {
         const [, folder] = splitAgyKey(k);
-        const wantHome = agyHome(a.account);
-        if (!a.stopped && a.hello?.home && a.hello.home !== wantHome && this.cb.folderIdle(k, 120)) {
-          log("agy acp on another account, restarting", k, a.hello.home, "->", wantHome);
+        if (!a.stopped && a.wrongAccount(this.backend) && this.cb.folderIdle(k, 120)) {
+          log("agy acp sandbox/account mismatch, restarting", k, a.hello?.sandbox || "direct", "->", this.backend, a.hello?.home || "", "->", agyHome(a.account));
           this.cb.telemetry?.("agy_account_restart", { account: a.account });
           a.restart();
           continue;
@@ -489,8 +529,14 @@ export class EnginePools {
       }
       this.drainAgy();
 
-      // Reap idle Claude & Codex hosts
+      // Reap mismatched or idle Claude & Codex hosts
       for (const [aid, a] of [...this.claudeByAccount.entries()]) {
+        if (!a.stopped && a.wrongAccount(this.backend) && this.cb.claudeIdle(120, aid)) {
+          log("claude acp sandbox/account mismatch, restarting", aid, a.hello?.sandbox || "direct", a.hello?.account_dir || "default");
+          this.cb.telemetry?.("claude_account_restart", { account: aid });
+          a.restart();
+          continue;
+        }
         if (now() - a.used >= AGY_IDLE_SEC && this.cb.claudeIdle(AGY_IDLE_SEC, aid)) {
           log("claude acp idle, stopping", aid);
           this.claudeByAccount.delete(aid);
@@ -498,6 +544,22 @@ export class EnginePools {
         }
       }
       for (const [aid, a] of [...this.codexByAccount.entries()]) {
+        if (!a.stopped && a.wrongAccount(this.backend) && this.cb.codexIdle(120, aid)) {
+          log("codex acp sandbox/account mismatch, restarting", aid, a.hello?.sandbox || "direct", a.hello?.codex_home || "default");
+          a.restart();
+          continue;
+        }
+        if (!a.stopped && a.hello?.codex_auth_mtime && this.cb.codexIdle(10, aid)) {
+          const accCur = codexAccount(aid);
+          const authP = join(accCur?.auth.dir || CODEX_SHARED, "auth.json");
+          const curM = fileMtimeSec(authP);
+          if (curM && curM > a.hello.codex_auth_mtime) {
+            log("codex auth.json refreshed, restarting idle host", aid);
+            a.hello.codex_auth_mtime = curM;
+            a.restart();
+            continue;
+          }
+        }
         if (now() - a.used >= AGY_IDLE_SEC && this.cb.codexIdle(AGY_IDLE_SEC, aid)) {
           log("codex acp idle, stopping", aid);
           this.codexByAccount.delete(aid);

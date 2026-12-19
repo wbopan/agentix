@@ -12,6 +12,7 @@ import { hubCall } from "../sync/shared";
 import * as messaging from "../transcript/messaging";
 import { type Session } from "../transcript/session";
 import { DONE, type Item } from "../transcript/shape";
+import { ValidationError } from "./errors";
 
 export const TURN_DEBOUNCE_FAST = 0.5;
 export const TURN_DEBOUNCE_SLOW = 2.0;
@@ -185,7 +186,7 @@ export class NotificationManager {
   }
 
   updatePresence(deviceId: unknown, activeSession: unknown, active: boolean): { ok: true; ttl: number } {
-    if (typeof deviceId !== "string" || !deviceId.trim()) throw new Error("device_id is required");
+    if (typeof deviceId !== "string" || !deviceId.trim()) throw new ValidationError("device_id is required");
     const did = deviceId.trim().slice(0, 128);
     const sess = typeof activeSession === "string" ? activeSession.trim() : "";
     const t = this.host.now();

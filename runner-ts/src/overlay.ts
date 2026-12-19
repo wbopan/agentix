@@ -1,6 +1,7 @@
 // A deployment's own additions, kept out of this package: an ES module named by $AGENTIX_RUNNER_OVERLAY whose default
 // export is an Overlay. Everything is optional; without an overlay the runner has its public defaults.
 
+import { pathToFileURL } from "node:url";
 import { log } from "./env/log";
 
 export type RowFormatter = (args: Record<string, any>, helpers?: any) => [[string, string] | string, string];
@@ -38,15 +39,31 @@ export interface Overlay {
 }
 
 export let overlay: Overlay = {};
+let loadedPath: string | null = null;
 
 export async function loadOverlay(path = process.env.AGENTIX_RUNNER_OVERLAY): Promise<Overlay> {
-  if (!path) return overlay;
+  if (!path) {
+    if (loadedPath !== null) {
+      overlay = {};
+      loadedPath = null;
+    }
+    return overlay;
+  }
+  if (loadedPath === path) return overlay;
   try {
-    const mod = await import(path);
+    const spec = path.startsWith("file://") ? path : pathToFileURL(path).href;
+    const mod = await import(spec);
     overlay = (mod.default ?? mod) as Overlay;
+    loadedPath = path;
     log("overlay:", path);
   } catch (e) {
     log("overlay failed to load:", path, e);
   }
   return overlay;
+}
+
+/** Reset overlay state (for tests). */
+export function resetOverlay(): void {
+  overlay = {};
+  loadedPath = null;
 }

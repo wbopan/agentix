@@ -3,6 +3,7 @@
 
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { constants as osConstants } from "node:os";
 import { join } from "node:path";
 import {
   AccountError,
@@ -231,7 +232,19 @@ async function cmdRun(args: string[]): Promise<number> {
     | "json"
     | "stream-json";
 
+  const parseNum = (raw: string | null, flag: string, integer = false): number | null => {
+    if (raw == null) return null;
+    const v = integer ? Number.parseInt(raw, 10) : Number.parseFloat(raw);
+    if (!Number.isFinite(v) || (integer && !/^\s*-?\d+\s*$/.test(raw))) {
+      throw new HeadlessError(`invalid numeric value for ${flag}: ${raw}`);
+    }
+    return v;
+  };
+
   try {
+    const timeout = parseNum(timeoutStr, "--timeout", true) ?? DEFAULT_TIMEOUT;
+    const minWeekly = parseNum(minWeeklyStr, "--min-weekly");
+    const min5h = parseNum(min5hStr, "--min-5h");
     const res = await runHeadless({
       account,
       prompt,
@@ -239,10 +252,10 @@ async function cmdRun(args: string[]): Promise<number> {
       model,
       effort,
       cwd,
-      timeout: timeoutStr ? Number.parseInt(timeoutStr, 10) : DEFAULT_TIMEOUT,
+      timeout,
       outputFormat: fmt,
-      minWeekly: minWeeklyStr != null ? Number.parseFloat(minWeeklyStr) : null,
-      min5h: min5hStr != null ? Number.parseFloat(min5hStr) : null,
+      minWeekly,
+      min5h,
       quotaLive,
       mcpConfig,
       withSkills,
@@ -318,7 +331,9 @@ async function cmdExec(args: string[]): Promise<number> {
     if (acc.auth.token_file) env.CLAUDE_CODE_OAUTH_TOKEN = readFileSync(acc.auth.token_file, "utf8").trim();
   }
   const r = spawnSync(binary, finalArgs, { env, stdio: "inherit" });
-  return r.status ?? 1;
+  if (r.status !== null) return r.status;
+  if (r.signal) return 128 + ((osConstants.signals as Record<string, number>)[r.signal] ?? 0);
+  return 1;
 }
 
 async function cmdGuard(engineName: string, rawArgs: string[]): Promise<number> {

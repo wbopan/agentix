@@ -5,13 +5,17 @@ import { basename } from "node:path";
 import { acctCli } from "./cli/acct";
 import { machineName } from "./env/identity";
 import { HOME } from "./env/paths";
+import { installEnvProxyFetch } from "./env/proxy";
 import { installHome, personOf } from "./home/home";
 import { runUplink } from "./link/uplink";
+import { loadOverlay } from "./overlay";
 import { runRunner } from "./runner";
 import { sandboxCli } from "./sandbox/cli";
 import { Store } from "./store/index";
 
 async function main(): Promise<void> {
+  installEnvProxyFetch();
+  await loadOverlay();
   const prog = basename(process.argv[1] || "runner");
   const args = process.argv.slice(2);
 
@@ -53,13 +57,17 @@ async function main(): Promise<void> {
       const i = rest.indexOf(name);
       return i >= 0 && i + 1 < rest.length ? rest[i + 1] : undefined;
     };
+    const ablateRaw = (getFlag("--ablate") || "").trim().toLowerCase();
+    const ablateSet = new Set(ablateRaw ? ablateRaw.split(",").map((s) => s.trim()).filter(Boolean) : []);
+    const wikiOn = !ablateSet.has("no-wiki") && !ablateSet.has("wiki") && !ablateSet.has("both") && !rest.includes("--no-wiki");
+    const skillsOn = !ablateSet.has("no-skills") && !ablateSet.has("skills") && !ablateSet.has("both") && !rest.includes("--no-skills");
     const person = personOf(
-      getFlag("--user") || "user",
+      getFlag("--id") || getFlag("--user") || "user",
       getFlag("--name") || "the user",
       (getFlag("--pronoun") as any) || "they",
       getFlag("--lang") || "",
     );
-    installHome(getFlag("--home") || HOME, person);
+    installHome(getFlag("--home") || HOME, person, { wikiOn, skillsOn });
     process.exit(0);
   }
 

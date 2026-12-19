@@ -2,8 +2,8 @@
 // half a file behind.
 
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 
 export function readText(path: string, fallback = ""): string {
   try { return readFileSync(path, "utf8"); } catch { return fallback; }
@@ -31,8 +31,26 @@ export function writeAtomic(path: string, data: string | Uint8Array, mode?: numb
   }
 }
 
+/** Resolve symlinks along the deepest existing ancestor of `p`, even if `p` itself does not exist yet. */
+export function realpathLoose(p: string): string {
+  const abs = resolve(p);
+  const missing: string[] = [];
+  let cur = abs;
+  for (;;) {
+    try {
+      const real = realpathSync(cur);
+      return missing.length ? join(real, ...missing.reverse()) : real;
+    } catch {
+      const parent = dirname(cur);
+      if (parent === cur) return abs;
+      missing.push(basename(cur));
+      cur = parent;
+    }
+  }
+}
+
 /** JSON as Python's `json.dump(..., ensure_ascii=False)` wrote it: compact separators with a space after `,` and `:`
  * do not matter to readers, so plain JSON.stringify is used, indented when asked. */
-export function writeJsonAtomic(path: string, value: unknown, indent?: number): void {
-  writeAtomic(path, JSON.stringify(value, null, indent) + (indent ? "\n" : ""));
+export function writeJsonAtomic(path: string, value: unknown, indent?: number, mode?: number): void {
+  writeAtomic(path, JSON.stringify(value, null, indent) + (indent ? "\n" : ""), mode);
 }

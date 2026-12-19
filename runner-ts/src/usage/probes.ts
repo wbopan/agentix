@@ -70,7 +70,7 @@ function loadAgyCache(): void {
 
 function saveAgyCache(): void {
   try {
-    writeJsonAtomic(AGY_USAGE_CACHE, Object.fromEntries(agyCache.entries()));
+    writeJsonAtomic(AGY_USAGE_CACHE, Object.fromEntries(agyCache.entries()), undefined, 0o600);
   } catch { /* ignore */ }
 }
 
@@ -168,10 +168,10 @@ export function antigravityAccountRow(
 
 function startAgyRefresh(acc: Account): Promise<void> | null {
   loadAgyCache();
-  const aid = acc.id;
+  const aid = acc.slot || acc.id;
   const email = acc.email || "";
   const nowSec = Date.now() / 1000;
-  const cached = agyCache.get(aid);
+  const cached = agyCache.get(aid) ?? agyCache.get(acc.id);
   if (cached?.groups && (!email || cached.email === "" || cached.email === email) && nowSec - cached.at < AGY_USAGE_TTL) {
     return null;
   }
@@ -181,9 +181,9 @@ function startAgyRefresh(acc: Account): Promise<void> | null {
 
   const job = (async () => {
     try {
-      const agy = await agyUsage(aid);
-      const [plan, signedIn] = email ? [null, ""] : await agyStatus(aid);
-      const prev = agyCache.get(aid);
+      const agy = await agyUsage(acc.id);
+      const [plan, signedIn] = email ? [null, ""] : await agyStatus(acc.id);
+      const prev = agyCache.get(aid) ?? agyCache.get(acc.id);
       agyCache.set(aid, {
         at: Date.now() / 1000,
         groups: agy.groups,
@@ -194,7 +194,7 @@ function startAgyRefresh(acc: Account): Promise<void> | null {
       });
       saveAgyCache();
     } catch (e) {
-      const prev = agyCache.get(aid);
+      const prev = agyCache.get(aid) ?? agyCache.get(acc.id);
       agyCache.set(aid, {
         at: prev?.at || 0,
         groups: prev?.groups || null,
@@ -218,8 +218,9 @@ export function warmAgyUsage(): void {
 
 function agyRowFromCache(acc: Account): Record<string, unknown> {
   loadAgyCache();
-  const cached = agyCache.get(acc.id);
-  const inflight = agyInflight.has(acc.id);
+  const key = acc.slot || acc.id;
+  const cached = agyCache.get(key) ?? agyCache.get(acc.id);
+  const inflight = agyInflight.has(key);
   if (cached?.groups) {
     const stale = Boolean(cached.error || inflight || Date.now() / 1000 - cached.at >= AGY_USAGE_TTL);
     const row = antigravityAccountRow(cached.groups, {
@@ -260,6 +261,7 @@ interface ClaudeUsageCacheEntry {
 
 let claudeCacheLoaded = false;
 const claudeCache = new Map<string, ClaudeUsageCacheEntry>();
+const claudeInflight = new Map<string, Promise<Record<string, unknown>>>();
 const claudeRenewState = new Map<string, { at: number; ok: boolean | null; promise: Promise<boolean> }>();
 
 function loadClaudeCache(): void {
@@ -273,7 +275,7 @@ function loadClaudeCache(): void {
 
 function saveClaudeCache(): void {
   try {
-    writeJsonAtomic(CLAUDE_USAGE_CACHE, Object.fromEntries(claudeCache.entries()));
+    writeJsonAtomic(CLAUDE_USAGE_CACHE, Object.fromEntries(claudeCache.entries()), undefined, 0o600);
   } catch { /* ignore */ }
 }
 
@@ -392,7 +394,7 @@ export async function claudeUsageFetch(
   creds: Record<string, any>,
   error: string | null = null,
 ): Promise<Record<string, unknown>> {
-  const aid = acc.id;
+  const aid = acc.slot || acc.id;
   const access = String(creds.accessToken || "");
   const subType = String(creds.subscriptionType || "");
   const plan = CLAUDE_PLANS[String(creds.rateLimitTier || "")] || (subType ? subType[0].toUpperCase() + subType.slice(1) : null);
@@ -428,7 +430,7 @@ export async function claudeUsageFetch(
 
   loadClaudeCache();
   const nowSec = Date.now() / 1000;
-  let cached = claudeCache.get(aid);
+  let cached = claudeCache.get(aid) ?? claudeCache.get(acc.id);
   if (!cached || cached.token_fp !== fp) cached = undefined;
   const lastGood = cached?.data && Array.isArray((cached.data as any).limits) && (cached.data as any).limits.length ? cached.data : null;
   const lastAt = lastGood && cached ? cached.at : 0;
@@ -438,51 +440,61 @@ export async function claudeUsageFetch(
     return { ...base, error: cached.error || "Claude usage unavailable" };
   }
 
-  try {
-    const res = await fetch("https://api.anthropic.com/api/oauth/usage", {
-      headers: {
-        Authorization: `Bearer ${access}`,
-        "anthropic-beta": "oauth-2025-04-20",
-        "User-Agent": "claude-code/agentix-runner",
-      },
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!res.ok) {
-      const now2 = Date.now() / 1000;
-      const err = `Claude usage answered ${res.status}`;
-      let wait = 300;
-      let transient = false;
-      if (res.status === 429) {
-        const ra = retryAfterSeconds(res.headers.get("retry-after"));
-        wait = Math.max(CLAUDE_USAGE_429_MIN, Math.min(ra ?? CLAUDE_USAGE_429_MIN, CLAUDE_USAGE_429_MAX));
-        transient = true;
-      } else if (res.status === 403) {
-        wait = CLAUDE_USAGE_429_MAX;
-      } else if (res.status === 401) {
-        wait = 60;
-      } else if (res.status >= 500) {
-        wait = 120;
-        transient = true;
+  const inflight = claudeInflight.get(aid);
+  if (inflight) return inflight;
+
+  let job!: Promise<Record<string, unknown>>;
+  job = (async (): Promise<Record<string, unknown>> => {
+    try {
+      const res = await fetch("https://api.anthropic.com/api/oauth/usage", {
+        headers: {
+          Authorization: `Bearer ${access}`,
+          "anthropic-beta": "oauth-2025-04-20",
+          "User-Agent": "claude-code/agentix-runner",
+        },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) {
+        const now2 = Date.now() / 1000;
+        const err = `Claude usage answered ${res.status}`;
+        let wait = 300;
+        let transient = false;
+        if (res.status === 429) {
+          const ra = retryAfterSeconds(res.headers.get("retry-after"));
+          wait = Math.max(CLAUDE_USAGE_429_MIN, Math.min(ra ?? CLAUDE_USAGE_429_MIN, CLAUDE_USAGE_429_MAX));
+          transient = true;
+        } else if (res.status === 403) {
+          wait = CLAUDE_USAGE_429_MAX;
+        } else if (res.status === 401) {
+          wait = 60;
+        } else if (res.status >= 500) {
+          wait = 120;
+          transient = true;
+        }
+        claudeCache.set(aid, { token_fp: fp, at: lastAt, data: lastGood, retry_at: now2 + wait, error: err, transient });
+        saveClaudeCache();
+        if (transient && lastGood) return snapshot(lastGood, lastAt, true);
+        return { ...base, error: err };
       }
-      claudeCache.set(aid, { token_fp: fp, at: lastAt, data: lastGood, retry_at: now2 + wait, error: err, transient });
+      const limits = claudeLimits((await res.json()) as Record<string, any>);
+      const now2 = Date.now() / 1000;
+      const data = { ...base, limits };
+      claudeCache.set(aid, { token_fp: fp, at: now2, data, retry_at: 0, error: null, transient: false });
       saveClaudeCache();
-      if (transient && lastGood) return snapshot(lastGood, lastAt, true);
+      return snapshot(data, now2);
+    } catch (e) {
+      const now2 = Date.now() / 1000;
+      const err = `Claude usage unreachable: ${e instanceof Error ? e.message : e}`;
+      claudeCache.set(aid, { token_fp: fp, at: lastAt, data: lastGood, retry_at: now2 + 120, error: err, transient: true });
+      saveClaudeCache();
+      if (lastGood) return snapshot(lastGood, lastAt, true);
       return { ...base, error: err };
+    } finally {
+      if (claudeInflight.get(aid) === job) claudeInflight.delete(aid);
     }
-    const limits = claudeLimits((await res.json()) as Record<string, any>);
-    const now2 = Date.now() / 1000;
-    const data = { ...base, limits };
-    claudeCache.set(aid, { token_fp: fp, at: now2, data, retry_at: 0, error: null, transient: false });
-    saveClaudeCache();
-    return snapshot(data, now2);
-  } catch (e) {
-    const now2 = Date.now() / 1000;
-    const err = `Claude usage unreachable: ${e instanceof Error ? e.message : e}`;
-    claudeCache.set(aid, { token_fp: fp, at: lastAt, data: lastGood, retry_at: now2 + 120, error: err, transient: true });
-    saveClaudeCache();
-    if (lastGood) return snapshot(lastGood, lastAt, true);
-    return { ...base, error: err };
-  }
+  })();
+  claudeInflight.set(aid, job);
+  return job;
 }
 
 function claudeTokenFromAcc(acc: Account): string {

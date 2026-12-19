@@ -95,7 +95,7 @@ export class Supervisor {
   readonly state: R2State;
 
   upSince: number | null = null;
-  downSince: number | null = Date.now();
+  downSince: number | null = performance.now();
   active = false;
   shutdown = false;
   procs = new Map<string, ProcRec>();
@@ -104,6 +104,8 @@ export class Supervisor {
   private timer: ReturnType<typeof setInterval> | null = null;
   private tickBusy = false;
   private saveBusy = false;
+  private saveChain: Promise<void> = Promise.resolve();
+  private haltShutdownPromise: Promise<void> | null = null;
 
   constructor(opts: {
     configPath?: string;
@@ -146,12 +148,12 @@ export class Supervisor {
 
   connected(): void {
     if (this.shutdown) return;
-    this.upSince = Date.now();
+    this.upSince = performance.now();
     this.downSince = null;
   }
 
   disconnected(): void {
-    if (this.downSince === null) this.downSince = Date.now();
+    if (this.downSince === null) this.downSince = performance.now();
     this.upSince = null;
   }
 
@@ -229,22 +231,26 @@ export class Supervisor {
     try { unlinkSync(join(this.dir, `${name}.pid`)); } catch { /* ignore */ }
   }
 
-  private async saveFolders(specs: Record<string, ServiceSpec>): Promise<void> {
-    if (this.saveBusy) return;
-    this.saveBusy = true;
-    try {
-      const folders = [...new Set(Object.values(specs).map((s) => s.state).filter((x): x is string => Boolean(x)))].sort();
-      for (const folder of folders) {
-        try {
-          if (await this.state.saveFolder(folder)) log("kept", folder, "in R2");
-        } catch (e) {
-          log("could not keep", folder, String(e));
+  private saveFolders(specs: Record<string, ServiceSpec>, force = false): Promise<void> {
+    if (!force && this.saveBusy) return Promise.resolve();
+    const run = this.saveChain.then(async () => {
+      this.saveBusy = true;
+      try {
+        const folders = [...new Set(Object.values(specs).map((s) => s.state).filter((x): x is string => Boolean(x)))].sort();
+        for (const folder of folders) {
+          try {
+            if (await this.state.saveFolder(folder)) log("kept", folder, "in R2");
+          } catch (e) {
+            log("could not keep", folder, String(e));
+          }
         }
+        this.lastSave = performance.now();
+      } finally {
+        this.saveBusy = false;
       }
-      this.lastSave = Date.now();
-    } finally {
-      this.saveBusy = false;
-    }
+    });
+    this.saveChain = run.catch(() => undefined);
+    return run;
   }
 
   private isDriveMounted(mountDir: string): boolean {
@@ -288,15 +294,15 @@ export class Supervisor {
     }
 
     log("flushing and unmounting drive:", normMount);
-    const deadline = Date.now() + Math.max(timeoutMs, 1000);
+    const deadline = performance.now() + Math.max(timeoutMs, 1000);
     const syncBin = which("sync");
     if (syncBin) {
       try { execFileSync(syncBin, [], { timeout: 5000 }); } catch { /* ignore */ }
     }
     if (pid !== null) {
       try { process.kill(pid, "SIGTERM"); } catch { /* ignore */ }
-      const graceUntil = Math.min(deadline, Date.now() + Math.min(timeoutMs * 0.7, 20_000));
-      while (Date.now() < graceUntil) {
+      const graceUntil = Math.min(deadline, performance.now() + Math.min(timeoutMs * 0.7, 20_000));
+      while (performance.now() < graceUntil) {
         if (startedAt(pid) !== started && !this.isDriveMounted(normMount)) break;
         await sleep(200);
       }
@@ -306,9 +312,9 @@ export class Supervisor {
       if (unmountBin) {
         const base = basename(unmountBin);
         const args = base.startsWith("fusermount") ? ["-u", normMount] : [normMount];
-        try { execFileSync(unmountBin, args, { timeout: Math.max(5000, deadline - Date.now()) }); } catch { /* ignore */ }
-        const waitUntil = Math.min(deadline, Date.now() + 3000);
-        while (Date.now() < waitUntil && this.isDriveMounted(normMount)) await sleep(200);
+        try { execFileSync(unmountBin, args, { timeout: Math.max(5000, deadline - performance.now()) }); } catch { /* ignore */ }
+        const waitUntil = Math.min(deadline, performance.now() + 3000);
+        while (performance.now() < waitUntil && this.isDriveMounted(normMount)) await sleep(200);
         if (this.isDriveMounted(normMount)) {
           const lazyArgs = base.startsWith("fusermount") ? ["-u", "-z", normMount] : ["-l", normMount];
           try { execFileSync(unmountBin, lazyArgs, { timeout: 5000 }); } catch { /* ignore */ }
@@ -316,7 +322,7 @@ export class Supervisor {
       }
     }
     if (pid !== null) {
-      while (Date.now() < deadline && startedAt(pid) === started) await sleep(200);
+      while (performance.now() < deadline && startedAt(pid) === started) await sleep(200);
     }
     if (pidMatches && (pid === null || startedAt(pid) !== started)) {
       try { unlinkSync(this.drivePidPath); } catch { /* ignore */ }
@@ -349,22 +355,30 @@ export class Supervisor {
   }
 
   async halt(shutdown = false): Promise<void> {
-    this.active = false;
-    this.upSince = null;
+    if (shutdown && this.haltShutdownPromise) return this.haltShutdownPromise;
+    const doHalt = async (): Promise<void> => {
+      this.active = false;
+      this.upSince = null;
+      if (shutdown) {
+        this.shutdown = true;
+        if (this.timer) { clearInterval(this.timer); this.timer = null; }
+      }
+      for (const name of [...this.procs.keys()]) await this.stopService(name);
+      await this.saveFolders(this.configured(), true);
+      try { await this.unmountDrive(); } catch (e) { log("could not unmount drive:", String(e)); }
+    };
     if (shutdown) {
-      this.shutdown = true;
-      if (this.timer) { clearInterval(this.timer); this.timer = null; }
+      this.haltShutdownPromise = doHalt();
+      return this.haltShutdownPromise;
     }
-    for (const name of [...this.procs.keys()]) await this.stopService(name);
-    await this.saveFolders(this.configured());
-    try { await this.unmountDrive(); } catch (e) { log("could not unmount drive:", String(e)); }
+    return doHalt();
   }
 
   async tick(): Promise<void> {
     if (this.shutdown || this.tickBusy) return;
     this.tickBusy = true;
     try {
-      const now = Date.now();
+      const now = performance.now();
       const specs = this.configured();
       if (!this.active && this.upSince !== null && now - this.upSince >= this.startAfterMs && Object.keys(specs).length) {
         this.active = true;
@@ -377,11 +391,14 @@ export class Supervisor {
       if (!this.active || this.shutdown) return;
 
       for (const name of [...this.procs.keys()]) {
+        if (this.shutdown) return;
         if (!(name in specs) || specs[name].command !== this.procs.get(name)!.command) {
           await this.stopService(name);
         }
       }
+      if (!this.active || this.shutdown) return;
       for (const [name, spec] of Object.entries(specs)) {
+        if (this.shutdown || !this.active) return;
         const rec = this.procs.get(name);
         if (this.alive(name)) {
           if (rec && Date.now() / 1000 - rec.since > 600) rec.fails = 0;
@@ -396,7 +413,7 @@ export class Supervisor {
         if (rec && now < rec.next) continue;
         this.startService(name, spec);
       }
-      if (now - this.lastSave >= this.saveEveryMs) {
+      if (!this.shutdown && this.active && now - this.lastSave >= this.saveEveryMs) {
         void this.saveFolders(specs);
       }
     } finally {
