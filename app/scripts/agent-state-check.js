@@ -483,6 +483,11 @@ if (bad) process.exit(1);
   if (!/#if targetEnvironment\(macCatalyst\)[\s\S]*?textView\.layoutManager\.allowsNonContiguousLayout\s*=\s*false[\s\S]*?#endif/.test(src)) {
     problems.push("Composer.swift: Mac Catalyst TextKit 1 textView must set layoutManager.allowsNonContiguousLayout = false so keystrokes do not emit mid-edit layout-hole contentSize dips");
   }
+  if (!/private let quotePill = ComposerQuotePill\(\)/.test(src) ||
+      !/Self\.setUnscaledFrame\(quotePill,/.test(panelLayout) ||
+      !/quotePill\.frame\.contains\(/.test(src)) {
+    problems.push("Composer.swift: single embedded reply quote must live in ComposerQuotePill, laid out with setUnscaledFrame in layoutPanel and excluded from holdRecognizer");
+  }
   const hostSrc = fs.readFileSync(path.join(dir, "ChatWebHost.swift"), "utf8");
   const syncCoversStart = hostSrc.indexOf("private func syncComposerCovers(");
   const syncCoversSrc = hostSrc.slice(syncCoversStart, syncCoversStart + 900);
@@ -699,6 +704,13 @@ fs.copyFileSync(path.join(__dirname, "composer-trigger-tests.swift"), path.join(
 const triggerBin = path.join(triggerTmp, "t");
 execFileSync(swiftc, ["-swift-version", "6", "-o", triggerBin, path.join(dir, "ComposerTrigger.swift"), path.join(dir, "ReturnPress.swift"), path.join(triggerTmp, "main.swift")], { stdio: "inherit" });
 execFileSync(triggerBin, { stdio: "inherit" });
+
+// Single embedded reply quote normalization, preview, Markdown serialization and draft round-trip.
+const quoteTmp = fs.mkdtempSync(path.join(os.tmpdir(), "composer-quote-"));
+fs.copyFileSync(path.join(__dirname, "composer-quote-tests.swift"), path.join(quoteTmp, "main.swift"));
+const quoteBin = path.join(quoteTmp, "t");
+execFileSync(swiftc, ["-swift-version", "6", "-o", quoteBin, path.join(dir, "ComposerQuote.swift"), path.join(quoteTmp, "main.swift")], { stdio: "inherit" });
+execFileSync(quoteBin, { stdio: "inherit" });
 
 // Anti-snapback optimistic sidebar/session mutations & failure rollback (Swarm/OptimisticMutations.swift).
 const optTmp = fs.mkdtempSync(path.join(os.tmpdir(), "optimistic-mutations-"));
