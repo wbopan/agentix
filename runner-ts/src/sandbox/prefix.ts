@@ -4,10 +4,12 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** dist/runner.mjs next to the running bundle (agyhost.mjs and runner.mjs ship together). */
-export function runnerBundle(): string {
-  return join(dirname(fileURLToPath(import.meta.url)), "runner.mjs");
-}
+/** The folder holding runner.mjs and agyhost.mjs (they ship together); tests running from source name it with
+ * AGENTIX_RUNNER_DIST. */
+export const distDir = () => process.env.AGENTIX_RUNNER_DIST || dirname(fileURLToPath(import.meta.url));
+export const runnerBundle = () => join(distDir(), "runner.mjs");
+/** argv that starts an engine host: `node agyhost.mjs`. */
+export const hostCommand = () => [process.execPath, join(distDir(), "agyhost.mjs")];
 
 export function sandboxPrefix(backend: string): string[] {
   if (backend === "direct") return [];
