@@ -3,6 +3,11 @@
 // 2. Structured tools format by universal data shapes (file, N/M, @agent, #channel, URL).
 // 3. Raw shell/code uses standard POSIX prefix unwrapping + common Unix/dev primitives.
 import { stepParts, thoughtSections } from "./format";
+import type { ChatItem, PhaseEntry } from "./types";
+
+type CapsuleInput =
+  | Partial<ChatItem>
+  | Partial<PhaseEntry>;
 
 const POSIX_GIT_SUB = "(?:status|diff|log|fetch|pull|push|commit|checkout|switch|rebase|merge|branch|show|stash|add|worktree|clone|reset|cherry-pick|-C)";
 const POSIX_START = new RegExp(
@@ -117,7 +122,7 @@ export function summarizeShellCapsule(raw: unknown, host: string): string {
   return `Run command${onHost}`;
 }
 
-export function capsuleThoughtPhrase(item: any): string {
+export function capsuleThoughtPhrase(item: CapsuleInput | null | undefined): string {
   const secs = thoughtSections(item && item.text);
   const latest = secs.length ? secs[secs.length - 1] : String((item && item.text) || "");
   const first = latest.split("\n")[0].trim();
@@ -131,7 +136,7 @@ export function capsuleThoughtPhrase(item: any): string {
   return "Thinking";
 }
 
-export function capsulePhrase(item: any, running: boolean): string {
+export function capsulePhrase(item: CapsuleInput | null | undefined, running: boolean): string {
   if (!item) return "Working";
   if (item.kind === "thought") return capsuleThoughtPhrase(item);
   if (item.kind === "phase") return String(item.act || item.text || "Working");

@@ -5,7 +5,7 @@ import { useLayoutEffect, useRef } from "react";
 import { S, type Any } from "./state";
 import { entryText, fileAt, inRange, isEntry, rangeItems, saveEditorNow, scheduleFileSave, scheduleSave } from "./wiki-data";
 
-const CM: Any = (window as any).WikiCM;
+const CM: Any = window.WikiCM;
 const refreshDecoEffect = CM ? CM.StateEffect.define() : null;
 const lineDecos = new Map<string, Any>();
 const lineDeco = (cls: string) => {

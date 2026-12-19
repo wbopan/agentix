@@ -2,6 +2,7 @@
 // each opened by /bridge.js): bridge.js hands what a page posts to `AgentixHost.receive`, and asks
 // `AgentixHost.complete` for what the app answers at its own addresses. Same messages as
 // ChatWebHost.swift (`swarm`) and PagesWeb.swift (`page`).
+import type { bridge } from "@agentix/protocol";
 import { chatInit, loadOlder, openChat, openHome, send, stop, toChat } from "./chat";
 import { loadBoard } from "./data";
 import { openAgentDetail } from "./detail";
@@ -52,24 +53,24 @@ function show() {
 const frameOf = (win: Window): [PageName, Frame] | undefined =>
   [...S.frames.entries()].find(([, f]) => (f.el && f.el.contentWindow === win) || f.win === win);
 
-function receive(handler: string, msg: any, win: Window) {
+function receive(handler: string, msg: unknown, win: Window) {
   const found = frameOf(win);
-  if (!found || !msg) return;
+  if (!found || !msg || typeof msg !== "object") return;
   const [name, f] = found;
   f.win = win;
-  if (handler === "swarm") chatMessage(f, msg);
-  else pageMessage(name, f, msg);
+  if (handler === "swarm") chatMessage(f, msg as bridge.SwarmAction);
+  else pageMessage(name, f, msg as bridge.PageOp);
 }
 
 const copy = (text: string) => { navigator.clipboard?.writeText(text).catch(() => {}); };
 const openConversation = (id: string) => { location.hash = `#/chat/${encodeURIComponent(id)}`; };
 
-function chatMessage(f: Frame, m: any) {
+function chatMessage(f: Frame, m: bridge.SwarmAction) {
   switch (m.action) {
     case "ready":
       f.ready = true;
-      f.win.SwarmChat.receive(chatInit());
-      f.win.SwarmChat.receive({ type: "inset", top: 0, bottom: 0 });
+      f.win?.SwarmChat?.receive(chatInit());
+      f.win?.SwarmChat?.receive({ type: "inset", top: 0, bottom: 0 });
       if (S.route.name === "chat" || S.route.name === "new") show();
       break;
     case "stop": stop(); break;
@@ -86,19 +87,19 @@ function chatMessage(f: Frame, m: any) {
   }
 }
 
-function pageMessage(name: PageName, f: Frame, m: any) {
+function pageMessage(name: PageName, f: Frame, m: bridge.PageOp) {
   switch (m.op) {
     case "ready":
       f.ready = true;
-      f.win.Page.init({ page: name === "wiki" ? "memory" : "channels", platform: platform(), launch: {}, top: 0 });
+      f.win?.Page?.init({ page: name === "wiki" ? "memory" : "channels", platform: platform(), launch: {}, top: 0 });
       break;
     case "api": {
       const asDataURL = Boolean(m.body && m.body.as === "dataURL");
-      pageApi(m.method || "GET", m.path, asDataURL ? undefined : m.body, asDataURL).then(([status, text]) => f.win.Page.reply(m.id, status, text));
+      pageApi(m.method || "GET", m.path, asDataURL ? undefined : m.body, asDataURL).then(([status, text]) => f.win?.Page?.reply(m.id, status, text));
       break;
     }
     case "looks":
-      loadBoard().then(() => f.win.Page.reply(m.id, 200, JSON.stringify(looksFor(m.ids || []))));
+      loadBoard().then(() => f.win?.Page?.reply(m.id, 200, JSON.stringify(looksFor(m.ids || []))));
       break;
     case "copy": if (m.text) copy(m.text); break;
     case "open": if (m.conversation) openConversation(m.conversation); break;
@@ -133,7 +134,8 @@ function openLightbox(raw: unknown) {
 }
 
 export function installHost() {
-  (window as any).AgentixHost = {
+  window.AgentixHost = {
+    post: receive,
     receive,
     complete,
     attachFrame: (name: PageName, win: Window) => { frameFor(name).win = win; },
@@ -144,7 +146,7 @@ export function installHost() {
 // The chat page learns the window's size class again when it changes.
 export function reinitChat() {
   const f = S.frames.get("chat");
-  if (f && f.ready) f.win.SwarmChat.receive(chatInit());
+  if (f && f.ready) f.win?.SwarmChat?.receive(chatInit());
 }
 
 export { toChat };

@@ -1,16 +1,31 @@
 // The transcript page (/app/index.html in the chat frame): the shell hands it what ChatWebHost.swift
 // would (`SwarmChat.receive`), and sends what the composer and the page ask for to the hub.
+import type { MediaAttachment } from "../chat/types";
 import { camel, plain } from "../shared/hub-data";
 import { loadList, refreshList } from "./data";
 import { renderDetailIfOpen } from "./detail";
 import { api, apiCamel } from "./hub";
 import { lookOf } from "./looks";
-import { changed, narrow, S, touch, type Chat } from "./store";
+import { changed, narrow, S, touch, type Chat, type ShellItem, type ShellSession } from "./store";
+
+interface SessionPageResponse {
+  seq?: number;
+  hasOlder?: boolean;
+  oldestId?: string | null;
+  session?: ShellSession;
+}
+
+interface RecycleResponse {
+  recycledTo?: string;
+  agent?: string;
+  session?: Record<string, unknown>;
+  item?: ShellItem;
+}
 
 // To the transcript, once its page is up.
 export const toChat = (msg: Record<string, unknown>) => {
   const f = S.frames.get("chat");
-  if (f && f.ready) f.win.SwarmChat.receive(msg);
+  if (f && f.ready) f.win?.SwarmChat?.receive(msg);
 };
 
 export const platform = () => (narrow() ? "ios" : "mac");
@@ -19,8 +34,8 @@ export const chatInit = () => ({ type: "init", platform: platform(), lang: chatL
 
 // The app's `Item` for the page (`ChatWebHost.serializeItem`).
 const media = (u: unknown) => (typeof u === "string" && u.startsWith("/") ? location.origin + u : u);
-export function serializeItem(raw: any) {
-  const it = camel(raw);
+export function serializeItem(raw: unknown): Record<string, unknown> {
+  const it = camel<ShellItem>(raw);
   const kind = it.kind;
   const role = kind === "user" ? "user" : kind === "agent" || kind === "commentary" ? "assistant" : kind === "tool" || kind === "thought" ? "tool" : "system";
   let status = "done";
@@ -35,7 +50,7 @@ export function serializeItem(raw: any) {
     if (timer >= 0) text = `Timer "${text.slice(0, timer)}" went off`;
     else if (text.endsWith(" finished")) text = `Background task "${text.slice(0, -9)}" finished`;
   }
-  const out: any = { ...it, role, status, text, live: !!it.live, queued: !!it.queued };
+  const out: Record<string, unknown> = { ...it, role, status, text, live: !!it.live, queued: !!it.queued };
   if (kind === "inbox" && it.title) out.postTitle = it.title;
   if (kind === "tool" || kind === "thought") {
     const t = it.tool || {};
@@ -43,15 +58,16 @@ export function serializeItem(raw: any) {
     out.waits = ["Waiting", "Timed", "Scheduled"].includes(t.verb || "");
   }
   if (it.tool) {
-    out.tool = { ...it.tool, running: it.tool.status === "running" };
+    const toolOut: Record<string, unknown> = { ...it.tool, running: it.tool.status === "running" };
     if (it.tool.member) out.member = it.tool.member;
-    if (it.tool.artifact && it.tool.artifact.url) out.tool.artifact = { ...it.tool.artifact, url: media(it.tool.artifact.url) };
+    if (it.tool.artifact && it.tool.artifact.url) toolOut.artifact = { ...it.tool.artifact, url: media(it.tool.artifact.url) };
+    out.tool = toolOut;
   }
-  if (Array.isArray(it.media)) out.media = it.media.map((x: any) => ({ ...x, url: media(x.url), thumbUrl: x.thumbUrl ? media(x.thumbUrl) : undefined }));
+  if (Array.isArray(it.media)) out.media = it.media.map((x: MediaAttachment) => ({ ...x, url: media(x.url), thumbUrl: x.thumbUrl ? media(x.thumbUrl) : undefined }));
   return out;
 }
 
-export function sessionMeta(st: any) {
+export function sessionMeta(st: ShellSession) {
   return {
     title: plain(st.title),
     working: !!st.working,
@@ -59,7 +75,7 @@ export function sessionMeta(st: any) {
     question: st.question || null,
     readOnly: st.canSend === false || !!st.subagent,
     model: st.model || "",
-    models: (st.models || []).map((m: any) => ({ id: m.id, name: m.name })),
+    models: (st.models || []).map((m) => ({ id: m.id, name: m.name })),
     engine: st.engine || "",
     backgroundTasks: st.backgroundTasks || [],
     look: lookOf(st.id),
@@ -78,9 +94,9 @@ export async function openChat(id: string, again?: boolean) {
   toChat({ type: "setSession", sessionId: id, items: [], loading: true, ...sessionMeta(chat.state) });
   changed();
   try {
-    const d = await apiCamel("GET", `/v1/sessions/${encodeURIComponent(id)}?limit=80`);
+    const d = await apiCamel<SessionPageResponse>("GET", `/v1/sessions/${encodeURIComponent(id)}?limit=80`);
     if (S.chat !== chat) return;
-    const s = d.session || {};
+    const s: Partial<ShellSession> = d.session || {};
     chat.seq = d.seq || 0;
     chat.state = { ...chat.state, ...s, items: undefined };
     chat.hasOlder = !!d.hasOlder;
@@ -105,7 +121,7 @@ export async function loadOlder() {
   chat.loadingOlder = true;
   try {
     const before = chat.oldestId || [...chat.items.values()].sort((a, b) => a.ord - b.ord)[0]?.id;
-    const d = await apiCamel("GET", `/v1/sessions/${encodeURIComponent(chat.id)}?limit=80&before=${encodeURIComponent(before || "")}`);
+    const d = await apiCamel<SessionPageResponse>("GET", `/v1/sessions/${encodeURIComponent(chat.id)}?limit=80&before=${encodeURIComponent(before || "")}`);
     if (S.chat !== chat) return;
     const older = (d.session && d.session.items) || [];
     for (const it of older) chat.items.set(it.id, it);
@@ -136,9 +152,10 @@ function flashNote(text: string) {
 }
 
 // The conversation `to` that a recycle moved this one to: the shell follows it there.
-function followRecycle(from: string, d: any) {
+function followRecycle(from: string, d: RecycleResponse) {
+  if (!d.recycledTo) return;
   if (d.session) {
-    const s = camel(d.session);
+    const s = camel<ShellSession>(d.session);
     S.sessions.delete(from);
     S.sessions.set(s.id, s);
   }
@@ -160,20 +177,20 @@ export async function send(text: string, queue: boolean, pick?: string): Promise
   try {
     if (r.name === "new") {
       const [engine, model] = (pick || "|").split("|");
-      const body: any = { text, device: "Web" };
+      const body: Record<string, unknown> = { text, device: "Web" };
       if (engine) body.engine = engine;
       if (model) body.model = model;
       S.homeError = null;
-      const d = await api("POST", "/v1/sessions", body);
-      const s = camel(d.session);
+      const d = await api<{ session?: Record<string, unknown>; agent?: string }>("POST", "/v1/sessions", body);
+      const s = camel<ShellSession>(d.session);
       S.sessions.set(s.id, s);
       if (d.agent) S.agents[s.id] = d.agent;
       location.hash = `#/chat/${encodeURIComponent(s.id)}`;
       refreshList();
     } else if (r.name === "chat") {
-      const body: any = { text, device: "Web" };
+      const body: Record<string, unknown> = { text, device: "Web" };
       if (queue) body.invert = true;
-      const d = await apiCamel("POST", `/v1/sessions/${encodeURIComponent(r.id)}/messages`, body, { "X-Agentix-Recycle": "1" });
+      const d = await apiCamel<RecycleResponse>("POST", `/v1/sessions/${encodeURIComponent(r.id)}/messages`, body, { "X-Agentix-Recycle": "1" });
       if (d && d.recycledTo && d.recycledTo !== r.id) {
         followRecycle(r.id, d);
         return true;
@@ -202,7 +219,7 @@ export async function recycle() {
   S.note = "";
   changed();
   try {
-    const d = await apiCamel("POST", `/v1/sessions/${encodeURIComponent(r.id)}/recycle`, { device: "Web" });
+    const d = await apiCamel<RecycleResponse>("POST", `/v1/sessions/${encodeURIComponent(r.id)}/recycle`, { device: "Web" });
     if (d && d.recycledTo && d.recycledTo !== r.id) followRecycle(r.id, d);
   } catch (e) {
     S.note = (e as Error).message;

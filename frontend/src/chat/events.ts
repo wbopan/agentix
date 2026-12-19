@@ -4,7 +4,7 @@ import type { LiveAreaController } from "./live";
 import type { createMotionController } from "./motion";
 import type { ScrollController } from "./scroll";
 import { HOVER_CHECK_SVG, HOVER_COPY_SVG } from "./TranscriptBlocks";
-import type { AppState, BoardPost, CardReceipt } from "./types";
+import type { AppState, BoardPost, CardReceipt, ChatBlock } from "./types";
 
 export interface EventsDeps {
   root: HTMLElement;
@@ -27,9 +27,9 @@ export interface EventsDeps {
   postToSwift: (msg: Record<string, unknown>) => void;
   openLiveAvatarMenu: (el: HTMLElement, tab: string) => void;
   extractMessageText: (el: HTMLElement) => string;
-  turnOfMessage: (el: HTMLElement) => { md?: string } | null;
+  turnOfMessage: (el: HTMLElement) => ChatBlock | null;
   applyQuoteReply: (text?: string) => void;
-  showContextMenu: (x: number, y: number, text: string, sel: string, turn: { md?: string } | null) => void;
+  showContextMenu: (x: number, y: number, text: string, sel: string, turn: ChatBlock | null) => void;
 }
 
 interface ArmedButton extends HTMLElement {

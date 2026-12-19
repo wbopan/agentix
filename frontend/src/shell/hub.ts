@@ -3,24 +3,27 @@ import { camel } from "../shared/hub-data";
 
 export interface HttpError extends Error { status?: number }
 
-export async function api<T = any>(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<T> {
+export async function api<T = unknown>(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<T> {
   const headers = { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(extraHeaders || {}) };
   const r = await fetch(path, { method, credentials: "same-origin", headers, body: body === undefined ? undefined : JSON.stringify(body) });
   // The cookie went (signed out elsewhere, or the key changed): the sign-in page.
   if (r.status === 401) { location.reload(); throw new Error("Signed out"); }
   const text = await r.text();
-  let data: any = null;
+  let data: unknown = null;
   try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
   if (!r.ok) {
-    const e: HttpError = new Error((data && data.error) || (typeof data === "string" && data.trim()) || `HTTP ${r.status}`);
+    const errMsg = data && typeof data === "object" && "error" in data && typeof (data as { error?: unknown }).error === "string"
+      ? (data as { error: string }).error
+      : (typeof data === "string" && data.trim()) || `HTTP ${r.status}`;
+    const e: HttpError = new Error(errMsg);
     e.status = r.status;
     throw e;
   }
-  return data;
+  return data as T;
 }
 
 // The same, with the answer in camelCase.
-export const apiCamel = async <T = any>(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>) =>
+export const apiCamel = async <T = unknown>(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>) =>
   camel<T>(await api(method, path, body, extraHeaders));
 
 // A page's request, answered to the page as the app would: [status, body text]. A file wanted `as`

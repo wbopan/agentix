@@ -3,7 +3,7 @@
 // The hub writes snake_case; the pages read what the app decodes, camelCase. Structured explicit-message
 // payloads (`tool.msg`) are kept verbatim so card/block keys stay canonical.
 const camelKey = (k: string) => k.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
-export function camel<T = any>(v: unknown): T {
+export function camel<T = unknown>(v: unknown): T {
   if (Array.isArray(v)) return v.map(camel) as T;
   if (!v || typeof v !== "object") return v as T;
   const out: Record<string, unknown> = {};

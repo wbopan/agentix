@@ -27,7 +27,7 @@ export const settings: MarkdownSettings = {
 };
 
 // Where the hub's files load from: the app's own scheme, or the site itself when the web client hosts the page.
-export const apiBase = (): string => (globalThis as any).window?.AGENTIX_API || "swarm://api";
+export const apiBase = (): string => (typeof window !== "undefined" && window.AGENTIX_API) || "swarm://api";
 
 const ESC: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 export function escapeHtml(value: unknown): string {

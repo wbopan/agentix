@@ -1,16 +1,104 @@
 // The shell's state: what it read from the hub, where it is, and the open chat. Plain objects changed in
 // place by the modules that own them (hub reads, the change stream, the host protocol), which then call
 // `changed()`; React reads them through `useShell()`.
+import type { AgentRecord, PinTree, Triggers } from "@agentix/protocol";
 import { useSyncExternalStore } from "react";
+import type { ChatItem } from "../chat/types";
 import { normalizeQuote } from "./quote";
 
 export type Route = { name: "new" | "channels" | "wiki" } | { name: "chat"; id: string };
 export type PageName = "chat" | "channels" | "wiki";
 
+export interface ShellModelOption {
+  id: string;
+  name: string;
+}
+
+export interface ShellEngineMeta {
+  id: string;
+  name: string;
+  model?: string;
+  models?: ShellModelOption[];
+}
+
+export interface ShellMeta {
+  engines?: ShellEngineMeta[];
+}
+
+export interface ShellBackgroundTask {
+  title?: string;
+  [key: string]: unknown;
+}
+
+export interface ShellSession {
+  id: string;
+  title?: string;
+  cwd?: string;
+  preview?: string;
+  working?: boolean;
+  waitingOnYou?: boolean;
+  canSend?: boolean;
+  subagent?: boolean;
+  model?: string;
+  models?: ShellModelOption[];
+  engine?: string;
+  question?: Record<string, unknown> | null;
+  shape?: string | null;
+  color?: string | null;
+  pin?: string;
+  updated?: number;
+  unreadAt?: number;
+  readAt?: number;
+  backgroundTasks?: ShellBackgroundTask[];
+  artifacts?: Record<string, unknown>[];
+  progress?: Record<string, unknown> | null;
+  liveSummary?: Record<string, unknown> | null;
+  items?: ShellItem[];
+}
+
+export type ShellItem = ChatItem & {
+  tool?: ChatItem["tool"] & { command?: string };
+  [key: string]: unknown;
+};
+
+export interface Timeline72h {
+  start?: number;
+  end?: number;
+  fineStart?: number;
+  fineBucketSeconds?: number;
+  spend5mStart?: number;
+  spend5m?: number[];
+  spend15m?: number[];
+  hourlySpend?: number[];
+  spend24h?: number;
+  workingSeconds24h?: number;
+  estimated?: boolean;
+  contextSeries?: [number, number][];
+  recycles?: number[];
+  compactions?: number[];
+  callDots?: { ts: number; cat: string; n?: number }[];
+}
+
+export interface ContextUsage {
+  used: number;
+  max: number;
+}
+
+export interface ShellSessionInfo {
+  model?: string;
+  modelName?: string;
+  timeline72h?: Timeline72h;
+  cost48h?: { total: number; estimated?: boolean };
+  context?: ContextUsage;
+  triggers?: Triggers;
+}
+
+export type PinEntry = PinTree["toplevel"][number];
+
 export interface Chat {
   id: string;
-  items: Map<string, any>;
-  state: any;
+  items: Map<string, ShellItem>;
+  state: ShellSession;
   hasOlder: boolean;
   oldestId: string | null;
   loaded: boolean;
@@ -18,11 +106,11 @@ export interface Chat {
   seq: number;
 }
 
-export interface Frame { el: HTMLIFrameElement | null; ready: boolean; win: any }
+export interface Frame { el: HTMLIFrameElement | null; ready: boolean; win: Window | null }
 
 export interface DetailState {
-  open: boolean; sessionId: string; tab: "status" | "steps"; info: any; expandedId: string; showAllSubs: boolean;
-  fullItems: Map<string, any>; windowHrs: number; granSec: number; timelineOpen: boolean; showTriggers: boolean;
+  open: boolean; sessionId: string; tab: "status" | "steps"; info: ShellSessionInfo | null; expandedId: string; showAllSubs: boolean;
+  fullItems: Map<string, ShellItem>; windowHrs: number; granSec: number; timelineOpen: boolean; showTriggers: boolean;
   search: string; filters: Set<string>; collapsedTurns: Set<string>; autoFollow: boolean;
 }
 
@@ -31,12 +119,12 @@ export interface DraftEntry { text: string; quote: string | null }
 export const S = {
   boot: "",
   seq: 0,
-  sessions: new Map<string, any>(),
-  pins: [] as any[],
+  sessions: new Map<string, ShellSession>(),
+  pins: [] as PinEntry[],
   agents: {} as Record<string, string>,
-  board: [] as any[],
+  board: [] as AgentRecord[],
   boardAt: 0,
-  meta: null as any,
+  meta: null as ShellMeta | null,
   person: null as { id: string; name: string; lang?: string } | null,
   route: { name: "new" } as Route,
   chat: null as Chat | null,

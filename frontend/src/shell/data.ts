@@ -1,12 +1,21 @@
 // The conversation list and the board, read from the hub.
+import type { AgentRecord } from "@agentix/protocol";
 import { apiCamel, api } from "./hub";
-import { changed, S } from "./store";
+import { changed, S, type PinEntry, type ShellSession } from "./store";
+
+interface SessionsResponse {
+  boot?: string;
+  seq?: number;
+  sessions?: ShellSession[];
+  pins?: { toplevel?: PinEntry[] };
+  agents?: Record<string, string>;
+}
 
 export async function loadList() {
-  const d = await apiCamel("GET", "/v1/sessions");
+  const d = await apiCamel<SessionsResponse>("GET", "/v1/sessions");
   S.boot = d.boot || S.boot;
   S.seq = Math.max(S.seq, d.seq || 0);
-  S.sessions = new Map((d.sessions || []).map((s: any) => [s.id, s]));
+  S.sessions = new Map((d.sessions || []).map((s) => [s.id, s]));
   S.pins = (d.pins && d.pins.toplevel) || [];
   S.agents = d.agents || {};
   await loadBoard();
@@ -17,7 +26,7 @@ export async function loadList() {
 export async function loadBoard(force?: boolean) {
   if (!force && Date.now() - S.boardAt < 30000) return;
   S.boardAt = Date.now();
-  try { S.board = (await api("GET", "/api/agents")) || []; } catch (_) { /* marks fall back to ids */ }
+  try { S.board = (await api<AgentRecord[]>("GET", "/api/agents")) || []; } catch (_) { /* marks fall back to ids */ }
 }
 
 let listTimer = 0;

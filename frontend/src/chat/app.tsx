@@ -618,8 +618,8 @@ import "../fileview/main";
           }
         }
         if (hasUpsert) {
-          for (const raw of msg.upsert as unknown[]) {
-            const it = normalizeItem(raw) as ChatItem;
+          for (const raw of msg.upsert as Record<string, unknown>[]) {
+            const it = normalizeItem(raw);
             appState.itemsMap.set(it.id, it);
             if (!itemSeenBatch.has(it.id)) itemSeenBatch.set(it.id, patchBatch);
           }

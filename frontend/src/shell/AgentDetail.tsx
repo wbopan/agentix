@@ -4,14 +4,14 @@ import { createPortal } from "react-dom";
 import { plain } from "../shared/hub-data";
 import { loadOlder } from "./chat";
 import { bodyText, CAT_COLOR, CATS, classify, clockOf, closeAgentDetail, detail, expandStep, relCountdown, shortMoney, shortTok } from "./detail";
-import { changed, S, type Chat } from "./store";
+import { changed, S, type Chat, type ShellItem, type ShellSession, type ShellSessionInfo } from "./store";
 import { TimelineBand } from "./Timeline";
 
-function Triggers({ st, info }: { st: any; info: any }) {
+function Triggers({ st, info }: { st: Partial<ShellSession>; info: ShellSessionInfo | null }) {
   const d = detail();
-  const bgTasks: any[] = Array.isArray(st.backgroundTasks) ? st.backgroundTasks : [];
-  const wakes: any[] = info?.triggers && Array.isArray(info.triggers.scheduledWakes) ? info.triggers.scheduledWakes : [];
-  const subs: any[] = info?.triggers && Array.isArray(info.triggers.subscriptions) ? info.triggers.subscriptions : [];
+  const bgTasks = Array.isArray(st.backgroundTasks) ? st.backgroundTasks : [];
+  const wakes = info?.triggers && Array.isArray(info.triggers.scheduledWakes) ? info.triggers.scheduledWakes : [];
+  const subs = info?.triggers && Array.isArray(info.triggers.subscriptions) ? info.triggers.subscriptions : [];
   const shownSubs = d.showAllSubs ? subs : subs.slice(0, 3);
   const hiddenSubs = Math.max(0, subs.length - shownSubs.length);
   if (!bgTasks.length && !wakes.length && !subs.length) {
@@ -44,15 +44,15 @@ function Triggers({ st, info }: { st: any; info: any }) {
   );
 }
 
-interface Turn { kind: "turn"; id: string; num: number; opener: any; steps: any[]; all: any[]; isRunning: boolean }
-type Entry = Turn | { kind: "event"; item: any };
+interface Turn { kind: "turn"; id: string; num: number; opener: ShellItem | null; steps: ShellItem[]; all: ShellItem[]; isRunning: boolean }
+type Entry = Turn | { kind: "event"; item: ShellItem };
 
 const OPENERS = ["user", "inbox", "wake"];
 const STEPS = ["tool", "thought", "agent", "commentary", "error"];
 // Users' messages and wakes count together.
-const bucket = (it: any) => { const c = classify(it); return c === "wake" ? "user" : c; };
+const bucket = (it: ShellItem) => { const c = classify(it); return c === "wake" ? "user" : c; };
 
-function Trace({ chat, st, wide }: { chat: Chat | null; st: any; wide: boolean }) {
+function Trace({ chat, st, wide }: { chat: Chat | null; st: Partial<ShellSession>; wide: boolean }) {
   const d = detail();
   const items = chat ? [...chat.items.values()].sort((a, b) => (a.ord || 0) - (b.ord || 0)) : [];
   const q = d.search.trim().toLowerCase();
@@ -62,7 +62,7 @@ function Trace({ chat, st, wide }: { chat: Chat | null; st: any; wide: boolean }
     totals[bucket(it)] = (totals[bucket(it)] || 0) + 1;
   }
   const totalAll = Object.values(totals).reduce((a, b) => a + b, 0);
-  const matches = (it: any) => {
+  const matches = (it: ShellItem) => {
     if (d.filters.size && !d.filters.has(bucket(it))) return false;
     if (q) return `${bodyText(it)} ${it.sender || ""} ${(it.tool && it.tool.name) || ""}`.toLowerCase().includes(q);
     return true;
@@ -70,8 +70,8 @@ function Trace({ chat, st, wide }: { chat: Chat | null; st: any; wide: boolean }
 
   // The items as turns: what opened each one, then its steps.
   const entries: Entry[] = [];
-  const visibleFlat: any[] = [];
-  let opener: any = null, steps: any[] = [], turnNum = 0;
+  const visibleFlat: ShellItem[] = [];
+  let opener: ShellItem | null = null, steps: ShellItem[] = [], turnNum = 0;
   const flush = (isLatest: boolean) => {
     const all = [...(opener ? [opener] : []), ...steps];
     if (all.length) {
@@ -204,14 +204,14 @@ export function AgentDetail() {
   const d = S.detail;
   if (!d) return null;
   const chat = S.chat && S.chat.id === d.sessionId ? S.chat : null;
-  const st = (chat && chat.state) || S.sessions.get(d.sessionId) || {};
+  const st: Partial<ShellSession> = (chat && chat.state) || S.sessions.get(d.sessionId) || {};
   const info = d.info;
   const t72 = info && info.timeline72h;
   const c48 = info && info.cost48h;
   const ctx = info && info.context;
   const modelLabel = (info && (info.modelName || info.model)) || st.model || "";
   const stateLabel = st.waitingOnYou ? "Asking" : st.working ? "Working" : "Idle";
-  const cost = t72 ? shortMoney(t72.spend24h, t72.estimated) : c48 ? shortMoney(c48.total, c48.estimated) : "–";
+  const cost = t72 ? shortMoney(t72.spend24h || 0, t72.estimated) : c48 ? shortMoney(c48.total, c48.estimated) : "–";
   const wide = window.matchMedia("(min-width: 900px)").matches;
   const items = chat ? [...chat.items.values()] : [];
   const setTab = (tab: "status" | "steps") => { d.tab = tab; changed(); };

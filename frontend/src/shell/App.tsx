@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Badge as BadgeApi } from "../shared/badge";
-const Badge: typeof BadgeApi = (window as any).Badge;
+const Badge: typeof BadgeApi = window.Badge;
 import { plain } from "../shared/hub-data";
 import { AgentDetail } from "./AgentDetail";
 import { NEW_CHOICE, recycle, send, setModel, toChat } from "./chat";
@@ -121,10 +121,10 @@ function modelMenu(): { groups: Group[]; value: string } {
   const r = S.route;
   const chat = routeChat();
   if (r.name === "new") {
-    const engines: any[] = (S.meta && S.meta.engines) || [];
+    const engines = (S.meta && S.meta.engines) || [];
     const groups = engines.map((e) => {
       const models = e.models && e.models.length ? e.models : [{ id: "", name: e.name }];
-      return { group: e.name, items: models.map((m: any) => ({ value: `${e.id}|${m.id}`, label: m.name })) };
+      return { group: e.name, items: models.map((m) => ({ value: `${e.id}|${m.id}`, label: m.name })) };
     });
     const saved = localStorage.getItem(NEW_CHOICE) || "";
     const all = groups.flatMap((g) => g.items.map((i: Option) => i.value));
@@ -132,7 +132,7 @@ function modelMenu(): { groups: Group[]; value: string } {
     return { groups, value: all.includes(saved) ? saved : first || all[0] || "" };
   }
   if (chat) {
-    const models: any[] = chat.state.models || [];
+    const models = chat.state.models || [];
     const groups: Group[] = models.length ? [{ group: "", items: models.map((m) => ({ value: m.id, label: m.name })) }] : [];
     const value = chat.state.model || "";
     if (value && !models.some((m) => m.id === value)) groups.unshift({ group: "", items: [{ value, label: value }] });

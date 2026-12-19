@@ -554,20 +554,20 @@ export function LiveQuestionCard({
 
   const buildAnswers = (): Record<string, string | string[]> | null => {
     const answers: Record<string, string | string[]> = {};
-    let any = false;
+    let hasAny = false;
     for (const it of qs) {
       const picks = selected[it.key] || [];
       if (picks.length) {
-        any = true;
+        hasAny = true;
         answers[it.key] = it.multi ? picks.slice() : picks[0];
       }
       const freeKey = it.other || (!(it.options || []).length ? it.key : "");
       if (freeKey) {
         const v = (typed[freeKey] || "").trim();
-        if (v) { answers[freeKey] = v; any = true; }
+        if (v) { answers[freeKey] = v; hasAny = true; }
       }
     }
-    return any ? answers : null;
+    return hasAny ? answers : null;
   };
 
   const snapshotRows = (decline: boolean): { title: string; answer: string }[] => {

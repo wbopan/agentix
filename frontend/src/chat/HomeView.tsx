@@ -26,14 +26,14 @@ export function HomeView({ active, error, renderStateGlyph, agentTextHtml }: Hom
 
   useEffect(() => {
     if (active.length > 0 && !hadActive.current && activeRef.current) {
-      (window as any).SwarmMotion?.reveal(activeRef.current, 0, { duration: 220 });
+      window.SwarmMotion?.reveal?.(activeRef.current, 0, { duration: 220 });
     }
     hadActive.current = active.length > 0;
   }, [active.length > 0]);
 
   useEffect(() => {
     if (error && !hadError.current && errorRef.current) {
-      (window as any).SwarmMotion?.reveal(errorRef.current, 0, { duration: 200 });
+      window.SwarmMotion?.reveal?.(errorRef.current, 0, { duration: 200 });
     }
     hadError.current = Boolean(error);
   }, [Boolean(error)]);

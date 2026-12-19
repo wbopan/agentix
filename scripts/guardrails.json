@@ -2,7 +2,8 @@
   "any": {
     "hub/src/board/base.ts": 1,
     "hub/src/feed.ts": 1,
-    "hub/src/plugins.ts": 2
+    "hub/src/plugins.ts": 2,
+    "frontend/src/pages/state.ts": 1
   },
   "reflection": {
     "app/Swarm/BugReport.swift": 3,

@@ -2,13 +2,13 @@
 // kind as dots, and spend per slot with the peak labeled; recycles (R) and compactions (C) as lines.
 import { useLayoutEffect, useRef } from "react";
 import { CAT_COLOR, CATS, classify, clockOf, detail, shortMoney, shortSpan } from "./detail";
-import { changed } from "./store";
+import { changed, type ContextUsage, type ShellItem, type Timeline72h } from "./store";
 
-function TimelineSvg({ t72, ctxMax, liveItems }: { t72: any; ctxMax: number; liveItems: any[] }) {
+function TimelineSvg({ t72, ctxMax, liveItems }: { t72: Timeline72h; ctxMax: number; liveItems: ShellItem[] }) {
   const d = detail();
   const use5m = d.granSec === 300 && Array.isArray(t72.spend5m) && t72.spend5m.length;
   const use15m = (d.granSec === 900 || d.granSec === 300) && !use5m && Array.isArray(t72.spend15m) && t72.spend15m.length;
-  const spend: number[] = use5m ? t72.spend5m : use15m ? t72.spend15m : Array.isArray(t72.hourlySpend) ? t72.hourlySpend : [];
+  const spend: number[] = use5m ? t72.spend5m! : use15m ? t72.spend15m! : Array.isArray(t72.hourlySpend) ? t72.hourlySpend : [];
   const bucketSec = use5m ? 300 : use15m ? Number(t72.fineBucketSeconds) || 900 : 3600;
   const start = use5m ? Number(t72.spend5mStart) : use15m ? Number(t72.fineStart) : Number(t72.start);
   const end = Math.max(start + bucketSec * 4, Number(t72.end) || Date.now() / 1000);
@@ -22,8 +22,8 @@ function TimelineSvg({ t72, ctxMax, liveItems }: { t72: any; ctxMax: number; liv
   const slotW = bucketSec * pxPerSec;
 
   const pts: [number, number][] = (Array.isArray(t72.contextSeries) ? t72.contextSeries : [])
-    .filter((p: any) => Array.isArray(p) && p.length >= 2 && p[1] > 0)
-    .sort((a: number[], b: number[]) => a[0] - b[0]);
+    .filter((p): p is [number, number] => Array.isArray(p) && p.length >= 2 && p[1] > 0)
+    .sort((a, b) => a[0] - b[0]);
   const ceiling = Math.max(Number(ctxMax) || 0, ...pts.map((p) => p[1]), 1);
   const recs: number[] = (Array.isArray(t72.recycles) ? t72.recycles : []).slice().sort((a: number, b: number) => a - b);
   const comps: number[] = (Array.isArray(t72.compactions) ? t72.compactions : []).slice().sort((a: number, b: number) => a - b);
@@ -121,7 +121,7 @@ function TimelineSvg({ t72, ctxMax, liveItems }: { t72: any; ctxMax: number; liv
   );
 }
 
-export function TimelineBand({ t72, ctx, items }: { t72: any; ctx: any; items: any[] }) {
+export function TimelineBand({ t72, ctx, items }: { t72: Timeline72h | null | undefined; ctx: ContextUsage | null | undefined; items: ShellItem[] }) {
   const d = detail();
   const scroller = useRef<HTMLDivElement>(null);
   // The latest slot in view.
@@ -155,9 +155,9 @@ export function TimelineBand({ t72, ctx, items }: { t72: any; ctx: any; items: a
             {CATS.map(([k, lbl, col]) => <span key={k} className="ad-dk"><i style={{ background: col }} />{lbl}</span>)}
           </div>
         </div>
-        <span className="ad-tl-meta">{shortSpan(t72.workingSeconds24h)} active</span>
+        <span className="ad-tl-meta">{shortSpan(t72.workingSeconds24h || 0)} active</span>
       </div>
-      <div className="ad-chart-scroll" ref={scroller}><TimelineSvg t72={t72} ctxMax={ctx && ctx.max} liveItems={items} /></div>
+      <div className="ad-chart-scroll" ref={scroller}><TimelineSvg t72={t72} ctxMax={(ctx && ctx.max) || 0} liveItems={items} /></div>
     </div>
   );
 }

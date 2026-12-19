@@ -1,13 +1,27 @@
 // Selection floating Reply pill, message context menu, swipe-to-quote (touch & trackpad),
 // rich selection copy (preserving KaTeX TeX and agent chip names), and transcript keyboard shortcuts.
 import { formatSpan, splitLeadingQuote } from "./format";
+import type { ChatBlock, MemberLook } from "./types";
+
+interface SwipeState {
+  hit: { el: HTMLElement; kind: string };
+  x0: number;
+  y0: number;
+  touch: boolean;
+  engaged: boolean;
+  armed: boolean;
+  scroller: boolean;
+  targets: HTMLElement[];
+  rect: DOMRect | null;
+  wheelX: number;
+}
 
 export interface GestureDeps {
   root: HTMLElement;
   dock: HTMLElement | null;
   selectionReplyBtn: HTMLElement | null;
   msgContextMenu: HTMLElement | null;
-  nativeHandler: any;
+  nativeHandler: { postMessage(msg: unknown): void } | null;
   esc: (s: unknown) => string;
   sym: (name: string, size?: number) => string;
   postToSwift: (msg: Record<string, unknown>) => void;
@@ -15,12 +29,12 @@ export interface GestureDeps {
   getPlatform: () => string;
   isReadOnly: () => boolean;
   getSessionId: () => string | null;
-  getLook: () => any;
+  getLook: () => MemberLook | null;
   getSafeTop: () => number;
   getSafeBottom: () => number;
   syncTopFade: () => void;
   isAutoScrolling: () => boolean;
-  getLastBlocks: () => any[];
+  getLastBlocks: () => ChatBlock[];
   metaClock: (ts: number) => string;
   insertQuote: (text: string, opts?: { focus?: boolean; unique?: boolean }) => void;
   dismissLiveCard: () => void;
@@ -53,7 +67,7 @@ export function plainText(nodeOrFragment: Node): string {
   box.className = "md";
   box.style.cssText = "position:fixed;left:-10000px;top:0;width:600px;white-space:normal";
   box.append(nodeOrFragment);
-  (window as any).SwarmMarkdown.mathToTex(box);
+  window.SwarmMarkdown.mathToTex(box);
   for (const ref of box.querySelectorAll<HTMLElement>(".member-ref")) {
     const name = ref.querySelector<HTMLElement>(".member-ref-name");
     ref.replaceWith(document.createTextNode(name ? (name.textContent || "") : (ref.textContent || "")));
@@ -72,10 +86,10 @@ export function createGestureController(deps: GestureDeps) {
   let selectionRaf = 0;
   let activeContextText = "";
   let activeContextCode = "";
-  let activeContextTurn: any = null;
+  let activeContextTurn: ChatBlock | null = null;
   let contextMenuScrollY = 0;
   let lastPointerType = "";
-  let selectionTurn: any = null;
+  let selectionTurn: ChatBlock | null = null;
 
   document.addEventListener("pointerdown", (e) => {
     if (e && e.pointerType) lastPointerType = e.pointerType;
@@ -183,7 +197,7 @@ export function createGestureController(deps: GestureDeps) {
 
   function hideContextMenu() {
     if (!msgContextMenu) return;
-    (window as any).SwarmMotion?.present(msgContextMenu, false, "pop");
+    window.SwarmMotion?.present?.(msgContextMenu, false, "pop");
     msgContextMenu.innerHTML = "";
     activeContextText = "";
     activeContextCode = "";
@@ -287,14 +301,15 @@ export function createGestureController(deps: GestureDeps) {
     return trimSelectionText(plainText(clone));
   }
 
-  function showContextMenu(x: number, y: number, text: string, codeText: string, turn: any) {
+  function showContextMenu(x: number, y: number, text: string, codeText: string, turn: ChatBlock | null) {
     if (!msgContextMenu || (!text && !codeText && !turn)) return;
     activeContextText = text || "";
     activeContextCode = codeText || "";
     activeContextTurn = turn || null;
     const items: string[] = [];
     if (turn && turn.ts) {
-      const took = turn.secs >= 1 ? `, took ${formatSpan(turn.secs)}` : "";
+      const secs = turn.secs || 0;
+      const took = secs >= 1 ? `, took ${formatSpan(secs)}` : "";
       items.push(`<div class="pop-item pop-meta" role="presentation">${sym("schedule", 16)}<span class="pop-item-label">${esc(deps.metaClock(turn.ts) + took)}</span></div>`);
     }
     if (text && deps.getScreen() === "chat" && !deps.isReadOnly()) {
@@ -327,13 +342,16 @@ export function createGestureController(deps: GestureDeps) {
       if (turn && turn.steps) add("reasoning", `${turn.steps} step${turn.steps === 1 ? "" : "s"}`, "list.bullet");
       if (!actions.length) return;
       let title: string | undefined;
-      if (turn && turn.ts) title = deps.metaClock(turn.ts) + (turn.secs >= 1 ? `, took ${formatSpan(turn.secs)}` : "");
+      if (turn && turn.ts) {
+        const secs = turn.secs || 0;
+        title = deps.metaClock(turn.ts) + (secs >= 1 ? `, took ${formatSpan(secs)}` : "");
+      }
       hideSelectionPill();
       postToSwift({ action: "menu", menu: "message", rect: { x: Math.round(x), y: Math.round(y), w: 1, h: 1 }, title, items: actions });
       return;
     }
     msgContextMenu.innerHTML = items.join("");
-    (window as any).SwarmMotion?.present(msgContextMenu, true, "pop");
+    window.SwarmMotion?.present?.(msgContextMenu, true, "pop");
     contextMenuScrollY = window.scrollY;
     hideSelectionPill();
 
@@ -368,8 +386,9 @@ export function createGestureController(deps: GestureDeps) {
   document.body.append(swipeMark);
 
   function swipeBlockAt(target: EventTarget | null) {
-    const t = target as any;
-    const el: HTMLElement | null = t && typeof t.closest === "function" ? t : t?.parentElement || null;
+    const el: HTMLElement | null = target instanceof HTMLElement
+      ? target
+      : (target instanceof Node ? target.parentElement : null);
     if (!el || deps.getScreen() !== "chat" || deps.isReadOnly()) return null;
     if (el.closest("a, button, input, textarea, [contenteditable], .member-ref, [data-open-member], .user-quote-toggle, details > summary")) return null;
     const bubble = el.closest<HTMLElement>(".block-user .user-bubble, .inbox-card");
@@ -426,7 +445,7 @@ export function createGestureController(deps: GestureDeps) {
     return false;
   }
 
-  let swipe: any = null;
+  let swipe: SwipeState | null = null;
   let wheelQuiet = 0;
   let fingersDown = false;
   let wheelCoasting = false;
@@ -443,6 +462,7 @@ export function createGestureController(deps: GestureDeps) {
       if (armed) postToSwift({ action: "haptic", style: "light" });
     }
     const r = swipe.rect;
+    if (!r) return;
     const p = Math.min(1, shown / SWIPE_QUOTE_AT);
     swipeMark.hidden = false;
     swipeMark.style.left = `${Math.round(r.right - 14 - Math.min(shown, SWIPE_QUOTE_AT) / 2)}px`;
@@ -456,7 +476,7 @@ export function createGestureController(deps: GestureDeps) {
     const s = swipe;
     swipe = null;
     if (!s) return;
-    if (s.engaged) (window as any).SwarmTrace?.log("swipe", { end: s.touch ? "touch" : fingersDown ? "fingers down" : "wheel", armed: s.armed, quote: Boolean(commit && s.armed) });
+    if (s.engaged) window.SwarmTrace?.log?.("swipe", { end: s.touch ? "touch" : fingersDown ? "fingers down" : "wheel", armed: s.armed, quote: Boolean(commit && s.armed) });
     if (s.engaged) {
       for (const t of s.targets) {
         t.classList.add("swipe-back");
@@ -486,7 +506,7 @@ export function createGestureController(deps: GestureDeps) {
     swipe = {
       hit, x0: x, y0: y, touch, engaged: false, armed: false,
       scroller: swipeScrollerWants(tEl?.closest ? tEl : tEl?.parentElement || null),
-      targets: swipeTargets(hit), rect: null,
+      targets: swipeTargets(hit), rect: null, wheelX: 0,
     };
   }
 
@@ -533,7 +553,7 @@ export function createGestureController(deps: GestureDeps) {
   }
 
   function trackpad(state: string) {
-    (window as any).SwarmTrace?.log("trackpad", { state, swipe: swipe && !swipe.touch ? Math.round(-swipe.wheelX) : undefined });
+    window.SwarmTrace?.log?.("trackpad", { state, swipe: swipe && !swipe.touch ? Math.round(-swipe.wheelX) : undefined });
     fingersDown = state === "down";
     if (state === "down") { clearTimeout(wheelQuiet); wheelCoasting = false; return; }
     if (swipe && !swipe.touch) swipeEnd(true);
@@ -549,16 +569,18 @@ export function createGestureController(deps: GestureDeps) {
       quietThen(() => { wheelCoasting = false; });
       return;
     }
-    if (!swipe) {
+    let cur: SwipeState | null = swipe;
+    if (!cur) {
       if (!horizontal || e.deltaX <= 0) return;
       swipeBegin(e.target, 0, 0, false);
-      if (!swipe) return;
-      swipe.wheelX = 0;
+      cur = swipe;
+      if (!cur) return;
+      cur.wheelX = 0;
       if (!swipeDecide(-11, 0)) return;
-    } else if (swipe.touch) return;
+    } else if (cur.touch) return;
     if (e.cancelable) e.preventDefault();
-    swipe.wheelX = Math.max(-(SWIPE_QUOTE_AT + 4 * SWIPE_WHEEL_OVER), Math.min(0, swipe.wheelX - e.deltaX));
-    swipeMove(swipe.wheelX);
+    cur.wheelX = Math.max(-(SWIPE_QUOTE_AT + 4 * SWIPE_WHEEL_OVER), Math.min(0, cur.wheelX - e.deltaX));
+    swipeMove(cur.wheelX);
     if (fingersDown) clearTimeout(wheelQuiet);
     else quietThen(() => swipeEnd(true));
   }, { passive: false });
@@ -654,7 +676,7 @@ export function createGestureController(deps: GestureDeps) {
     return el?.closest?.(".live-avatar") || null;
   }
 
-  function openLiveAvatarMenu(target: any, tab = "status") {
+  function openLiveAvatarMenu(target: Element | null, tab = "status") {
     const avatar = target?.closest
       ? (target.closest(".live-avatar") || target.closest(".live-shell")?.querySelector(".live-avatar"))
       : target;
