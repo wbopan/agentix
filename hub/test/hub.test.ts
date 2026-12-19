@@ -2,6 +2,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { Hub } from "../src/hub";
+import * as mcp from "../src/hub/mcp";
 import { person, setPerson } from "../src/text";
 
 if (typeof (globalThis as any).WebSocketRequestResponsePair === "undefined") {
@@ -432,13 +433,13 @@ describe("Hub /v1/usage", () => {
     expect(requests.some((r) => r.method === "GET" && r.path === "/v1/instructions?target=agentix")).toBe(true);
 
     // MCP `settings` read with canonical `instructions:gemini` key.
-    const readGemini: any = await (hub as any).settings({ key: "instructions:gemini" });
+    const readGemini: any = await mcp.settings(hub, { key: "instructions:gemini" });
     expect(readGemini.isError).toBe(false);
     expect(readGemini.text).toContain("instructions:gemini");
     expect(readGemini.text).toContain("gemini style");
 
     // MCP `settings` write to `instructions:agentix` keeps `"true"` as a string (not JSON-parsed to boolean).
-    const writeAgentix: any = await (hub as any).settings({ key: "instructions:agentix", value: "true" });
+    const writeAgentix: any = await mcp.settings(hub, { key: "instructions:agentix", value: "true" });
     expect(writeAgentix.isError).toBe(false);
     expect(stored.agentix).toBe("true");
     expect(typeof stored.agentix).toBe("string");

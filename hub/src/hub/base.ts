@@ -1,0 +1,36 @@
+// What the hub's parts share: JSON answers, the feed sockets' tag, a runner socket's state, the answering machine.
+
+export const json = (body: unknown, status = 200) => Response.json(body, { status });
+/** The channels page asks to show the person's own posts with ?person=1. */
+export const showsPerson = (url: URL) => url.searchParams.get("person") === "1";
+
+/** The tag of the sockets the Worker opens for the app's streams of changes (src/feed.ts). */
+export const FEED = "feed";
+/** WebSocket.READY_STATE_OPEN / WebSocket.OPEN (1 in both Cloudflare Workers and Node). */
+export const WS_OPEN = 1;
+
+
+/** What a runner's socket carries across hibernation: whether the machine stays on, and the id of the runner request
+ *  whose stream of changes this object follows (src/events.ts). */
+export interface RunnerState {
+  /** False after WebSocket upgrade until `hello` + `follow(ws)` finish; undefined on legacy pre-deploy sockets. */
+  ready?: boolean;
+  always_on?: boolean;
+  events?: number;
+  /** The machine new conversations start on (the cloud runtime's hello says so; its name is its own config). */
+  default?: boolean;
+  /** Started by swarmd when the default machine was gone (a Cloudflare Container): it gives way to the usual one. */
+  on_demand?: boolean;
+  /** When it was asked to give way (ms): it finishes its turns, saves its state and leaves; nothing new goes to it. */
+  handoff?: number;
+}
+
+
+/** The answer with the machine that gave it in `X-Agentix-Machine`: the app opens a conversation's localhost and
+ *  `file://` links on that machine. */
+export function withMachine(response: Response, machine: string): Response {
+  if (response.status === 101 || (response as any).webSocket) return response;
+  const headers = new Headers(response.headers);
+  headers.set("X-Agentix-Machine", machine);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}

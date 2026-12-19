@@ -1,0 +1,406 @@
+// The Hub Durable Object: one SQLite database, the runners' WebSockets, the MCP endpoint and the app's API. Its
+// routes and helpers live beside it: routes.ts (/v1, /api, /sync), sessions.ts (conversations), fileserve.ts (files
+// and artifacts), machines.ts (asking every runner), mcp.ts (the agentix MCP endpoint), relay.ts (HTTP over a socket).
+
+import { Artifacts } from "../artifacts";
+import { Board, Refusal } from "../board";
+import { Mirror } from "../mirror";
+import { Shared } from "../shared";
+import { AppState } from "../appstate";
+import { Pusher } from "../push";
+import { EventLog } from "../events";
+import { Configs, type ConfigFile } from "../configs";
+import { say, setPersonFrom } from "../text";
+import { Telemetry } from "../telemetry";
+import { type UsagePayload } from "../usage";
+import { FEED, json, WS_OPEN, type RunnerState } from "./base";
+import * as machines from "./machines";
+import * as mcp from "./mcp";
+import * as relay from "./relay";
+import * as routes from "./routes";
+
+/** A runner pings every 20 s; one silent for longer than this is gone, even if its socket never said so. */
+const SILENT_MS = 70_000;
+
+
+/** How long an instance handing off may take before the usual one takes the machine anyway. */
+const HANDOFF_MS = 15 * 60_000;
+
+/** How long the default machine may be gone before swarmd starts it on demand. */
+const FALLBACK_MS = 3 * 60_000;
+
+export class Hub implements DurableObject {
+  board: Board;
+  mirror!: Mirror;
+  shared!: Shared;
+  appStateStore?: AppState;
+
+  pusherStore?: Pusher;
+
+  /** The devices and the notifications sent to them (src/push.ts). */
+  get pusher(): Pusher {
+    return (this.pusherStore ??= new Pusher(this.ctx.storage.sql as any, this.env.APNS, (kind, data) => {
+      this.trace(kind, data);
+      console.log(kind, JSON.stringify(data));
+    }, this.env.APNS_TOPIC));
+  }
+
+  telemetryStore?: Telemetry;
+
+  /** The app's telemetry (src/telemetry.ts). */
+  get telemetry(): Telemetry {
+    return (this.telemetryStore ??= new Telemetry(this.ctx.storage.sql as any));
+  }
+
+  configsStore?: Configs;
+
+  /** The named configuration files (src/configs.ts). */
+  get configs(): Configs {
+    return (this.configsStore ??= new Configs(this.ctx.storage.sql as any));
+  }
+
+  /** Emits a Hub-originated event into the unified stream and pushes it to all open app feeds. */
+  broadcastEvent(event: Record<string, unknown>): void {
+    const text = this.events.emit(event);
+    for (const feed of this.ctx.getWebSockets(FEED)) {
+      try { feed.send(JSON.stringify({ e: text })); } catch { /* the Worker left */ }
+    }
+  }
+
+  /** A config file changed: the runners re-read it, the app's open pages are told. */
+  configChanged(file: ConfigFile): void {
+    for (const ws of this.runners()) {
+      try { ws.send(JSON.stringify({ type: "config", name: file.name, version: file.version })); } catch { /* gone */ }
+    }
+    this.broadcastEvent({ type: "config", name: file.name, version: file.version, by: file.by });
+  }
+
+  eventsStore?: EventLog;
+  /** Each machine's stream of changes as it arrives, decoded (a character may be split between two pieces). */
+  decoders = new Map<string, TextDecoder>();
+
+  /** Every machine's changes, numbered here for the app (src/events.ts). */
+  get events(): EventLog {
+    return (this.eventsStore ??= new EventLog(this.ctx.storage.sql as any));
+  }
+
+  /** The app's shared settings (src/appstate.ts). */
+  get appState(): AppState {
+    return (this.appStateStore ??= new AppState(this.ctx.storage.sql as any));
+  }
+
+  artifactsStore?: Artifacts;
+
+  /** Offline Overview artifacts from R2 and approval state in DO SQLite (src/artifacts.ts). */
+  get artifacts(): Artifacts {
+    return (this.artifactsStore ??= new Artifacts(this.ctx.storage.sql as any, this.env.STATE));
+  }
+
+  private environmentRepos(): string[] {
+    const body = this.configs.get("environment")?.body;
+    const list = Array.isArray(body?.repos) ? body.repos : [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of list) {
+      if (!entry || typeof entry !== "object") continue;
+      const rec = entry as Record<string, unknown>;
+      const rawName = typeof rec.name === "string" && rec.name.trim()
+        ? rec.name.trim()
+        : typeof rec.url === "string"
+          ? (rec.url.replace(/\/+$/, "").split("/").pop() ?? "").replace(/\.git$/, "")
+          : "";
+      if (!rawName || rawName.toLowerCase() === "none" || seen.has(rawName)) continue;
+      seen.add(rawName);
+      out.push(rawName);
+    }
+    return out;
+  }
+
+  constructor(readonly ctx: DurableObjectState, readonly env: { APNS?: string; CLOUD?: DurableObjectNamespace; STATE?: R2Bucket; PERSON?: string; APNS_TOPIC?: string; EXPLICIT_MESSAGING?: string } = {}) {
+    // PERSON is "<id>/<name>/<pronoun>/<lang>", the person the board works for (src/text.ts).
+    setPersonFrom(env.PERSON);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    this.board = new Board(ctx.storage.sql as any, {
+      connected: (machine) => this.taking(machine).length > 0,
+      defaultMachine: () => this.appState.defaultMachine(),
+      repos: () => this.environmentRepos(),
+      send: (machine, message) => {
+        const sockets = this.taking(machine);
+        if (!sockets.length) return false;
+        try {
+          sockets[sockets.length - 1].send(JSON.stringify(message));
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      alarm: (at) => {
+        ctx.storage.getAlarm().then((set) => (set === null || at < set ? ctx.storage.setAlarm(at) : undefined));
+      },
+      onPinsChanged: () => {
+        this.broadcastEvent({ type: "pins" });
+      },
+    }, Date.now, { explicitMessaging: env.EXPLICIT_MESSAGING === "1" });
+  }
+
+  /** True when a WebSocket is still open (accepts test mocks that omit readyState). */
+  private isOpen(ws: WebSocket): boolean {
+    return ws.readyState === undefined || ws.readyState === WS_OPEN;
+  }
+
+  /** True once a runner socket is open AND has completed `hello` + `follow` (legacy sockets without `ready` stay ready). */
+  private isReady(ws: WebSocket): boolean {
+    return this.isOpen(ws) && this.state(ws).ready !== false;
+  }
+
+  /** The runners' sockets; the app's feeds (tag FEED) and pre-hello half-open sockets are excluded. */
+  runners(): WebSocket[] {
+    return this.ctx.getWebSockets().filter((ws) => this.ctx.getTags(ws)[0] !== FEED && this.isReady(ws));
+  }
+
+  /** A machine's runner socket, unless it is closing/closed, still pre-hello, or has gone silent: closing/silent sockets are ended here. */
+  live(machine: string | undefined): WebSocket | undefined {
+    if (!machine) return undefined;
+    const sockets = this.ctx.getWebSockets(machine);
+    for (let i = sockets.length - 1; i >= 0; i--) {
+      const ws = sockets[i];
+      if (!this.isOpen(ws)) {
+        this.ended(ws);
+        continue;
+      }
+      if (this.state(ws).ready === false) continue;
+      const last = this.ctx.getWebSocketAutoResponseTimestamp(ws);
+      if (last && Date.now() - last.getTime() > SILENT_MS) {
+        this.trace("runner_silent", { machine, ms: Date.now() - last.getTime() });
+        try { ws.close(1011, "silent"); } catch { /* gone */ }
+        this.webSocketClose(ws);
+        continue;
+      }
+      return ws;
+    }
+    return undefined;
+  }
+
+  /** A machine to answer what any machine can (a folder listing, a file nobody named): a connected server that
+   *  stays on (its runner's hello says `always_on`), else any connected machine. */
+  mainSocket(): WebSocket | undefined {
+    const names = [...new Set([...this.mirror.machines(), ...this.runners().map((ws) => this.ctx.getTags(ws)[0])])];
+    const sockets = names.map((name) => this.live(name)).filter((ws): ws is WebSocket => !!ws);
+    const alwaysOn = (ws: WebSocket) => Boolean((ws.deserializeAttachment() as RunnerState | null)?.always_on);
+    return sockets.find(alwaysOn) ?? sockets[0];
+  }
+
+  /** The machine a new conversation starts on: the default cloud machine while it is online (including its on-demand
+   *  fallback), else the last machine a conversation started on, else the online one with the fewest agents working. */
+  newSocket(): WebSocket | undefined {
+    const fixed = this.runners().find((ws) => this.state(ws).default && !this.state(ws).handoff && this.live(this.ctx.getTags(ws)[0]) === ws);
+    if (fixed) return fixed;
+    const def = this.live(this.appState.defaultMachine());
+    if (def && !this.state(def).handoff) return def;
+    const last = this.live(this.appState.lastMachine());
+    if (last) return last;
+    for (const name of this.board.topMachines()) {
+      const ws = this.ctx.getWebSockets(name).length ? this.live(name) : undefined;
+      if (ws) return ws;
+    }
+    const busy = this.board.busy();
+    const sockets = [...new Set(this.runners().map((ws) => this.ctx.getTags(ws)[0]))].sort()
+      .map((name) => this.live(name)).filter((ws): ws is WebSocket => !!ws);
+    const load = (ws: WebSocket) => busy[this.ctx.getTags(ws)[0]] ?? 0;
+    return sockets.reduce<WebSocket | undefined>((best, ws) => (!best || load(ws) < load(best) ? ws : best), undefined);
+  }
+
+  /** The last minutes of what this object saw (requests carried to the runners, runners and the app's streams coming
+   *  and going), in memory only: a bug report from the app (`POST /v1/reports`) takes the seconds around it. */
+  recent: Record<string, unknown>[] = [];
+  usageCache?: { at: number; payload: UsagePayload };
+  usageInFlight?: Promise<Response>;
+  boardLiveCache = new Map<string, { at: number; data: any }>();
+  boardLiveAt = 0;
+  boardLiveInFlight?: Promise<[string, any][]>;
+
+  trace(kind: string, data: Record<string, unknown> = {}): void {
+    this.recent.push({ t: Date.now() / 1000, kind, ...data });
+    if (this.recent.length > 2000) this.recent.splice(0, this.recent.length - 1500);
+  }
+
+  /** Posts written for later whose time has come. */
+  async alarm(): Promise<void> {
+    let next = this.board.due();
+    const fallback = this.appState.fallbackAt();
+    if (fallback !== undefined) {
+      if (Date.now() >= fallback) await this.fallback();
+      else next = next === null ? fallback : Math.min(next, fallback);
+    }
+    if (next !== null) await this.ctx.storage.setAlarm(next);
+  }
+
+  /** The default machine has been gone for FALLBACK_MS: the same runtime starts as a Cloudflare Container (the
+   *  CLOUD binding; it connects with `?on_demand=1` under the same name) and gives way when the usual one is back. */
+  private async fallback(): Promise<void> {
+    this.appState.setFallbackAt(undefined);
+    const machine = this.appState.defaultMachine();
+    if (!machine || this.live(machine)) return;
+    if (!this.env.CLOUD) return this.trace("fallback_unavailable", { machine });
+    this.trace("fallback_start", { machine });
+    try {
+      await (this.env.CLOUD.get(this.env.CLOUD.idFromName(machine)) as unknown as { start(): Promise<unknown> }).start();
+    } catch (e) {
+      this.trace("fallback_failed", { machine, error: String(e) });
+    }
+  }
+
+  /** A runner socket's attachment. */
+  private state(ws: WebSocket): RunnerState {
+    return (ws.deserializeAttachment?.() as RunnerState | null) ?? {};
+  }
+
+  /** A machine's sockets that take new work: ready (post-hello), open, and not handing off. */
+  private taking(machine: string): WebSocket[] {
+    return this.ctx.getWebSockets(machine).filter((ws) => this.isReady(ws) && !this.state(ws).handoff);
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    this.mirror ??= new Mirror(this.ctx.storage.sql as any);
+    this.shared ??= new Shared(this.ctx.storage.sql as any);
+    this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS mcp_sessions (id TEXT PRIMARY KEY, agent TEXT, client TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL)");
+    const url = new URL(request.url);
+    const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    try {
+      if (parts[0] === "exec" && parts.length === 2 && parts[1]) {
+        if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return json({ error: "websocket upgrade required" }, 400);
+        return this.accept(parts[1], url.searchParams.get("on_demand") === "1");
+      }
+      if (parts[0] === "mcp" && parts.length === 1) return await mcp.plugin(this, request);
+      if (parts[0] === "api") return await routes.api(this, request, parts.slice(1), url);
+      if (parts[0] === "sync") return await routes.sync(this, request, parts.slice(1), url);
+      if (parts[0] === "v1") return await routes.v1(this, request, parts.slice(1), url);
+    } catch (error) {
+      if (error instanceof Refusal) return json({ error: error.message }, 400);
+      throw error;
+    }
+    return json({ error: "not found" }, 404);
+  }
+
+  // Runners --------------------------------------------------------------------------------------
+
+  private accept(machine: string, onDemand = false): Response {
+    this.trace("runner_connect", { machine, replaced: this.ctx.getWebSockets(machine).length, on_demand: onDemand });
+    // One instance of a machine runs turns at a time. The one started on demand gives way to the usual one: it is
+    // asked to hand off (finish its turns, save its state) and the usual one, refused meanwhile, gets in on a later try.
+    const running = this.live(machine);
+    if (running && !this.state(running).handoff) {
+      const was = this.state(running);
+      if (onDemand && !was.on_demand) return new Response("the machine is running elsewhere\n", { status: 409 });
+      if (!onDemand && was.on_demand) {
+        let asked = false;
+        try {
+          running.serializeAttachment({ ...was, handoff: Date.now() } satisfies RunnerState);
+          running.send(JSON.stringify({ type: "handoff" }));
+          asked = true;
+        } catch {
+          this.webSocketClose(running);
+        }
+        if (asked) {
+          this.trace("handoff_asked", { machine });
+          return new Response("handing off, try again\n", { status: 409 });
+        }
+      }
+    } else if (running && !onDemand && Date.now() - this.state(running).handoff! < HANDOFF_MS) {
+      // Still handing off: asked again, in case the first ask was lost.
+      try { running.send(JSON.stringify({ type: "handoff" })); } catch { /* gone */ }
+      return new Response("handing off, try again\n", { status: 409 });
+    }
+    // A runner that restarts connects again before its old socket is seen to close, and `webSocketClose` does not
+    // come for a socket closed from here whose other end is already gone. So what the old socket was answering is
+    // ended here, or the app waited 45 s on it (2026-11-30, about ten restarts an hour that day).
+    for (const old of this.ctx.getWebSockets(machine)) {
+      this.ended(old);
+      try { old.close(1000, "replaced"); } catch { /* already closed */ }
+    }
+    const pair = new WebSocketPair();
+    this.ctx.acceptWebSocket(pair[1], [machine]);
+    // Do not treat the newly accepted socket as routable (`live`/`taking`) until the runner sends `hello`
+    // and `follow(ws)` starts its event stream, avoiding tunneling app requests into a half-open socket.
+    try {
+      pair[1].serializeAttachment({ ready: false, on_demand: onDemand } satisfies RunnerState);
+    } catch { /* test mocks without serializeAttachment */ }
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): void {
+    if (typeof data !== "string") return;
+    const [machine] = this.ctx.getTags(ws);
+    if (machine === FEED) return;
+    const message = JSON.parse(data);
+    if (typeof message.type === "string" && message.type.startsWith("http_")) relay.tunneled(this, ws, message);
+    else if (message.type === "whose_answer") mcp.answered(this, machine, message);
+    else {
+      if (message.type === "handed_off") {
+        // The instance started on demand saved its state and leaves; the usual one gets in on its next try.
+        this.trace("handed_off", { machine });
+        try { ws.close(1000, "handed off"); } catch { /* gone */ }
+        this.webSocketClose(ws);
+        return;
+      }
+      if (message.type === "hello") {
+        this.trace("runner_hello", { machine, busy: (message.busy ?? []).length, always_on: Boolean(message.always_on), default: Boolean(message.default), on_demand: Boolean(message.on_demand) });
+        this.usageCache = undefined;
+        ws.serializeAttachment({ ready: false, always_on: Boolean(message.always_on), default: Boolean(message.default), on_demand: Boolean(message.on_demand) } satisfies RunnerState);
+        if (message.default) this.appState.setDefaultMachine(machine);
+        // A machine that was away while shared settings changed takes them again.
+        this.ctx.waitUntil(machines.giveShared(this, ws));
+        // Its changes are followed again from where they stopped, then mark the socket ready for routing.
+        relay.follow(this, ws);
+        ws.serializeAttachment({ ...this.state(ws), ready: true } satisfies RunnerState);
+      }
+      this.board.receive(machine, message);
+    }
+  }
+
+  webSocketClose(ws: WebSocket): void {
+    try { ws.close(); } catch { /* already closed */ }
+    if (this.ctx.getTags(ws)[0] === FEED) return this.trace("feed_close", { feeds: this.ctx.getWebSockets(FEED).length });
+    this.trace("runner_close", { machine: this.ctx.getTags(ws)[0] });
+    this.ended(ws);
+    // The default machine left: if it is still gone in a few minutes, it is started on demand (alarm()).
+    if (this.ctx.getTags(ws)[0] === this.appState.defaultMachine()) {
+      const at = Date.now() + FALLBACK_MS;
+      this.appState.setFallbackAt(at);
+      this.ctx.waitUntil(this.ctx.storage.getAlarm().then((set) => (set === null || at < set ? this.ctx.storage.setAlarm(at) : undefined)));
+    }
+  }
+
+  /** What the machine on `ws` was still answering ends here, so the app asks again on the next connection. */
+  private ended(ws: WebSocket): void {
+    for (const [id, tunnel] of this.tunnels) {
+      if (tunnel.socket !== ws) continue;
+      this.tunnels.delete(id);
+      relay.fail(this, tunnel, say("机器离线", "machine offline"), 503);
+    }
+  }
+
+  webSocketError(ws: WebSocket): void {
+    this.webSocketClose(ws);
+  }
+
+  // The app's /v1 API: the runner's own, carried to the machine that runs it ---------------------------
+
+  tunnels = new Map<number, { socket: WebSocket; answered: boolean; head: (response: Response, z?: boolean) => void; body: ReadableStreamDefaultController<Uint8Array> | null }>();
+  /** Starts somewhere new each time this object starts (it hibernates now): a runner still finishing an answer from
+   *  before sends its last pieces under the old number, and with numbers from 0 again they ended or filled a new
+   *  request's answer (a cut 200 the app could not read, 2026-12-02). */
+  tunnelId = Date.now() * 1000 + Math.floor(Math.random() * 1000);
+
+  /** Which machine answered for a conversation last time: a new one is not on the board or copied here yet. */
+  found = new Map<string, string>();
+  /** In-flight user-message recycles keyed by old session_id so concurrent messages wait and follow to newSid. */
+  userRecycleInFlight = new Map<string, Promise<{ newSid: string; agent: string } | null>>();
+
+  /** How long a Claude Code call that names only its tool call waits for the transcript to show it (ms between looks). */
+  static TOOL_USE_RETRY = [500, 1500, 3000, 5000];
+
+  asks = new Map<number, (answer: any) => void>();
+  askId = 0;
+
+}

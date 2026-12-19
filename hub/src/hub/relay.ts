@@ -1,0 +1,127 @@
+// HTTP over a runner's WebSocket: the app's requests carried to a machine, and the machine's stream of changes followed.
+
+import type { Hub } from "./hub";
+import { FEED, json, type RunnerState } from "./base";
+
+/** A runner's message about a request it answers; `z` marks a deflated answer (on its head and each piece of body). */
+export type Tunneled = { type: string; id: number; status?: number; headers?: Record<string, string>; data?: string; error?: string; z?: number };
+
+export function toBase64(bytes: Uint8Array): string {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(text);
+}
+
+
+/** One request made to a machine's runner; the answer streams back as it arrives. */
+export function carry(h: Hub, socket: WebSocket, method: string, path: string, contentType: string | null, sent: Uint8Array, copied: () => Response, range: string | null = null): Promise<Response> {
+  const id = ++h.tunnelId;
+  const started = Date.now();
+  const machine = h.ctx.getTags(socket)[0];
+  const traced = !path.startsWith("/v1/telemetry");
+  const size = 256 * 1024;
+  const chunks = Math.ceil(sent.length / size);
+  try {
+    socket.send(JSON.stringify({ type: "http", id, method, path, content_type: contentType, chunks, z: 1, ...(range ? { range } : {}) }));
+    for (let i = 0; i < chunks; i++) socket.send(JSON.stringify({ type: "http_data", id, data: toBase64(sent.subarray(i * size, (i + 1) * size)) }));
+  } catch {
+    h.webSocketClose(socket);
+    return Promise.resolve(copied());
+  }
+  return new Promise<Response>((resolve) => {
+    const tunnel = { socket, answered: false, head: (_: Response, _z?: boolean) => {}, body: null as ReadableStreamDefaultController<Uint8Array> | null };
+    const stream = new ReadableStream<Uint8Array>({
+      start: (controller) => { tunnel.body = controller; },
+      cancel: () => {
+        h.tunnels.delete(id);
+        try { socket.send(JSON.stringify({ type: "http_abort", id })); } catch { /* the runner is gone too */ }
+      },
+    });
+    // A connection that died without closing swallows the request. A read that gets no answer gives up on it
+    // and lets the runner dial again; anything else may rightly take minutes (starting an engine).
+    const silent = method !== "GET" ? undefined : setTimeout(() => {
+      h.trace("no_answer", { machine, method, path: path.slice(0, 160) });
+      h.tunnels.delete(id);
+      resolve(copied());
+      try { socket.close(1011, "no answer"); } catch { /* gone */ }
+      h.webSocketClose(socket);
+    }, 45_000);
+    tunnel.head = (response, z) => {
+      if (tunnel.answered) return;
+      tunnel.answered = true;
+      clearTimeout(silent);
+      if (traced) h.trace("v1", { machine, method, path: path.slice(0, 160), status: response.status, ms: Date.now() - started });
+      // A runner that was asked to (`z` on the request) sends the answer deflated: it is inflated here.
+      const body = z ? stream.pipeThrough(new DecompressionStream("deflate-raw")) : stream;
+      resolve(new Response(response.status === 204 || response.status === 304 ? null : body, response));
+    };
+    h.tunnels.set(id, tunnel);
+  });
+}
+
+/** Follows a machine's stream of changes from where h object last stopped on it (src/events.ts). The runner
+ *  sends it undeflated: one deflate stream would not outlive h object's hibernation between two changes. */
+export function follow(h: Hub, ws: WebSocket): void {
+  const machine = h.ctx.getTags(ws)[0];
+  const state = (ws.deserializeAttachment() as RunnerState | null) ?? {};
+  if (state.events !== undefined) try { ws.send(JSON.stringify({ type: "http_abort", id: state.events })); } catch { /* gone */ }
+  h.events.ended(machine);
+  h.decoders.delete(machine);
+  const id = 1e9 + Math.floor(Math.random() * 2 ** 50);
+  try {
+    ws.send(JSON.stringify({ type: "http", id, method: "GET", path: h.events.path(machine), content_type: null, chunks: 0 }));
+    ws.serializeAttachment({ ...state, events: id } satisfies RunnerState);
+  } catch { /* gone */ }
+}
+
+/** A piece of a machine's stream of changes: numbered and passed to every app watching. */
+export function followed(h: Hub, ws: WebSocket, m: Tunneled): void {
+  const machine = h.ctx.getTags(ws)[0];
+  if (m.type === "http_body") {
+    let decoder = h.decoders.get(machine);
+    if (!decoder) h.decoders.set(machine, (decoder = new TextDecoder()));
+    const text = h.events.take(machine, decoder.decode(Uint8Array.from(atob(m.data!), (c) => c.charCodeAt(0)), { stream: true })).join("");
+    if (!text) return;
+    for (const feed of h.ctx.getWebSockets(FEED)) {
+      try { feed.send(JSON.stringify({ e: text })); } catch { /* the Worker left */ }
+    }
+  } else if (m.type === "http_head" && m.status !== 200) {
+    h.trace("follow_failed", { machine, status: m.status });
+  } else if (m.type === "http_end") {
+    // The runner ends its stream every 10 minutes; a failed one is asked again a little later.
+    if (m.error) h.trace("follow_failed", { machine, error: m.error });
+    setTimeout(() => {
+      if (h.ctx.getWebSockets(machine).pop() === ws && (ws.deserializeAttachment() as RunnerState | null)?.events === m.id) follow(h, ws);
+    }, m.error ? 5000 : 1000);
+  }
+}
+
+export function tunneled(h: Hub, ws: WebSocket, m: Tunneled): void {
+  const tunnel = h.tunnels.get(m.id);
+  if (!tunnel) {
+    if ((ws.deserializeAttachment() as RunnerState | null)?.events === m.id) followed(h, ws, m);
+    return;
+  }
+  if (m.type === "http_head") tunnel.head(new Response(null, { status: m.status, headers: m.headers }), !!m.z);
+  else if (m.type === "http_body") tunnel.body?.enqueue(Uint8Array.from(atob(m.data!), (c) => c.charCodeAt(0)));
+  else if (m.type === "http_end") {
+    h.tunnels.delete(m.id);
+    if (m.error) fail(h, tunnel, m.error, 502);
+    else try { tunnel.body?.close(); } catch { /* the app already left */ }
+  }
+}
+
+/** A request that cannot be answered in full. Before its status went out it gets an error status; after, its body
+ *  is broken off as an error, never closed as if complete: a closed body ended a 200 halfway, and the app read the
+ *  cut JSON as "isn't in the correct format" (96 chats a day failed to open, 2026-12-02, each time the runner's
+ *  link dropped or a read failed mid-answer). */
+export function fail(h: Hub, tunnel: { answered: boolean; head: (r: Response, z?: boolean) => void; body: ReadableStreamDefaultController<Uint8Array> | null }, error: string, status: number): void {
+  if (!tunnel.answered) {
+    tunnel.head(json({ error }, status));
+    try { tunnel.body?.close(); } catch { /* the app already left */ }
+  } else {
+    try { tunnel.body?.error(new Error(error)); } catch { /* the app already left */ }
+  }
+}
+
+// The uplink: a machine's own conversations, copied here ----------------------------------------

@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { Board } from "../src/board";
 import { Hub } from "../src/hub";
+import * as sessions from "../src/hub/sessions";
 import { Mirror } from "../src/mirror";
 import { RESERVED, uniqueName } from "../src/text";
 
@@ -618,7 +619,7 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
     slowMode = true;
 
     // Call liveBoard with a short 25ms wait: must fall back to last valid snapshot (Inventory 1) instead of [].
-    const staleAnswers: any[] = await (hub as any).liveBoard(25);
+    const staleAnswers: any[] = await sessions.liveBoard(hub, 25);
     expect(boardCalls).toBe(2);
     expect(staleAnswers).toHaveLength(1);
     expect(staleAnswers[0][1].subagents["S-HOST"][0].title).toBe("Inventory 1");
