@@ -1498,7 +1498,7 @@ private struct AgentStepsListView: View {
             let visibleSteps = curSteps.filter(matchesFilter)
             let includeForOpener = (filter == .all || filter == .messages) && curOpener != nil
             if includeForOpener || !visibleSteps.isEmpty {
-                let turnID = curOpener?.id ?? visibleSteps.first?.id ?? UUID().uuidString
+                let turnID = curOpener?.id ?? visibleSteps.first?.id ?? "turn-\(out.count)"
                 out.append(.turn(TraceTurn(
                     id: turnID,
                     opener: curOpener,
@@ -1562,6 +1562,7 @@ private struct AgentStepsListView: View {
                 .frame(width: ui(376))
                 .frame(maxHeight: .infinity)
                 .background(Color(.secondarySystemBackground).opacity(0.55))
+                .animatedSwap(selectedStep?.id, animation: Motion.quick)
             }
             .onAppear {
                 if selectedStep == nil {
@@ -2121,20 +2122,23 @@ struct AgentCardSheet: View {
                     .padding(.bottom, 4)
                 }
 
-                if tab == .status {
-                    AgentScanCard(
-                        id: id,
-                        look: look,
-                        state: state,
-                        wideLayout: isWideDesktop,
-                        dismissAndRun: { action in
-                            scheduleAfterDismiss(action)
-                            dismiss()
-                        }
-                    )
-                } else {
-                    AgentStepsListView(id: id, splitMode: isWideDesktop)
+                Group {
+                    if tab == .status {
+                        AgentScanCard(
+                            id: id,
+                            look: look,
+                            state: state,
+                            wideLayout: isWideDesktop,
+                            dismissAndRun: { action in
+                                scheduleAfterDismiss(action)
+                                dismiss()
+                            }
+                        )
+                    } else {
+                        AgentStepsListView(id: id, splitMode: isWideDesktop)
+                    }
                 }
+                .animatedSwap(tab, animation: Motion.quick)
             }
             .background(Color.paper)
             .navigationBarBackButtonHidden(true)
