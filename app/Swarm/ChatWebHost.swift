@@ -89,6 +89,36 @@ enum ImagePrep {
         return nil
     }
 
+#if os(macOS)
+    static func normalize(data: Data, name: String, mime: String) -> Attachment? {
+        let effectiveMIME = mime.hasPrefix("image/") ? mime : (sniffMIME(data) ?? mime)
+        if effectiveMIME.hasPrefix("image/") {
+            // Decoded, turned upright and scaled down in one pass (ImageIO).
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let pixelW = props[kCGImagePropertyPixelWidth] as? CGFloat,
+                  let pixelH = props[kCGImagePropertyPixelHeight] as? CGFloat,
+                  pixelW > 0, pixelH > 0 else { return nil }
+            let longEdge = max(pixelW, pixelH)
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: min(longEdge, maxLongEdge),
+            ]
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+            let rep = NSBitmapImageRep(cgImage: image)
+            let keepAlpha = effectiveMIME == "image/png" && hasAlpha(image)
+            if keepAlpha, let png = rep.representation(using: .png, properties: [:]), png.count <= pngKeepLimit {
+                return Attachment(name: replaceExtension(name, with: "png"), mime: "image/png", data: png)
+            }
+            guard let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: jpegQuality]),
+                  jpeg.count <= maxFileBytes else { return nil }
+            return Attachment(name: replaceExtension(name, with: "jpg"), mime: "image/jpeg", data: jpeg)
+        }
+        guard data.count <= maxFileBytes else { return nil }
+        return Attachment(name: name, mime: effectiveMIME, data: data)
+    }
+#else
     static func normalize(data: Data, name: String, mime: String) -> Attachment? {
         let effectiveMIME = mime.hasPrefix("image/") ? mime : (sniffMIME(data) ?? mime)
         if effectiveMIME.hasPrefix("image/") {
@@ -118,6 +148,7 @@ enum ImagePrep {
         guard data.count <= maxFileBytes else { return nil }
         return Attachment(name: name, mime: effectiveMIME, data: data)
     }
+#endif
 
     static func normalizeAsync(data: Data, name: String, mime: String) async -> Attachment? {
         await Task.detached(priority: .userInitiated) {
@@ -125,8 +156,14 @@ enum ImagePrep {
         }.value
     }
 
+#if os(macOS)
+    private static func hasAlpha(_ image: CGImage) -> Bool {
+        let alpha: CGImageAlphaInfo? = image.alphaInfo
+#else
     private static func hasAlpha(_ image: UIImage) -> Bool {
-        guard let alpha = image.cgImage?.alphaInfo else { return false }
+        let alpha = image.cgImage?.alphaInfo
+#endif
+        guard let alpha else { return false }
         switch alpha {
         case .first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly: return true
         default: return false
@@ -525,6 +562,50 @@ final class SwarmWebView: WKWebView {
     }
 #endif
 
+#if os(macOS)
+    /// WebKit keeps first responder on its own subviews, so check whether the window's first
+    /// responder is in this page or in the composer laid over it.
+    var containsFirstResponder: Bool {
+        guard let responder = window?.firstResponder as? NSView else { return false }
+        return responder.isDescendant(of: self) || composer.map { responder.isDescendant(of: $0) } == true
+    }
+
+    @discardableResult
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { onInteraction?() }
+        return ok
+    }
+
+    /// A click anywhere on the page (the transcript, not only the composer) picks this page for
+    /// shortcuts, and ends editing in the composer as a click outside a text field does.
+    override func mouseDown(with event: NSEvent) {
+        onInteraction?()
+        if composer?.isEditing == true { composer?.blur() }
+        super.mouseDown(with: event)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        onInteraction?()
+        super.scrollWheel(with: event)
+    }
+
+    /// The page's right-click menu gets Reply for a selection, and the selected turn's own actions.
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        guard canReplySelection else { return }
+        var items: [NSMenuItem] = [MenuAction.item("Reply", symbol: "arrowshape.turn.up.left") { [weak self] in
+            self?.onReplySelection?()
+        }]
+        for action in selectionActions {
+            items.append(MenuAction.item(action.title, symbol: action.icon) { [weak self] in
+                self?.onSelectionAction?(action.id)
+            })
+        }
+        menu.insertItem(.separator(), at: 0)
+        for item in items.reversed() { menu.insertItem(item, at: 0) }
+    }
+#else
     /// WebKit keeps first responder on its inner content view, so check the whole subtree, and the
     /// composer laid over the page.
     var containsFirstResponder: Bool {
@@ -595,6 +676,7 @@ final class SwarmWebView: WKWebView {
         guard let id = (sender as? UICommand)?.propertyList as? String else { return }
         onSelectionAction?(id)
     }
+#endif
 
 #if os(iOS)
     override var inputAccessoryView: UIView? { nil }
@@ -738,8 +820,20 @@ final class ChatWebHost {
                                                                     forMainFrameOnly: true))
         }
 
+#if os(macOS)
+        // The page leaves its background clear for the native paper behind it on iOS; a Mac web view
+        // draws its own, so the page paints the paper itself.
+        config.userContentController.addUserScript(WKUserScript(
+            source: "document.documentElement.style.background = 'var(--paper)';",
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+#endif
         webView = SwarmWebView(frame: .zero, configuration: config)
         BugReport.watch(webView, name: mode ?? "chat")
+#if os(macOS)
+        // Links get the system menu on right click; the page asks for its own menus.
+        webView.allowsLinkPreview = false
+        webView.underPageBackgroundColor = .clear
+#else
         // Pin LTR semantics explicitly so UIKit never lays out scroll indicators on the left edge.
         webView.semanticContentAttribute = .forceLeftToRight
         // Links get the system menu on long press (iOS) and right click (Mac); `Bridge` builds it
@@ -781,6 +875,7 @@ final class ChatWebHost {
         contentSizeObservation = scroll.observe(\.contentSize) { [weak self] scroll, _ in
             MainActor.assumeIsolated { self?.returnLentInset(scroll) }
         }
+#endif
         webView.composer = composer
 #if os(iOS)
         webView.suppressFormAccessoryBar()
@@ -800,7 +895,9 @@ final class ChatWebHost {
         webView.onBoundsChange = { [weak self] size in
             self?.handleWebViewBoundsChange(size)
         }
-        composer?.lockedScroll = scroll
+#if os(iOS)
+        composer?.lockedScroll = webView.scrollView
+#endif
         composer?.apiProvider = { [weak self] in self?.apiProvider?() }
         composer?.onEvent = { [weak self] event in self?.handleComposer(event) }
         bridge.host = self
@@ -1012,7 +1109,7 @@ final class ChatWebHost {
     private var swapMark = 0
     private var swapPending = false
     /// A still picture of the old content, over the web view until the page has taken the new one.
-    private var swapCover: UIView?
+    private var swapCover: PlatformView?
     /// A chat shown from nothing waits for its transcript (`arrived`), so it fades in whole.
     private var swapAwaitsArrived = false
 
@@ -1104,6 +1201,7 @@ final class ChatWebHost {
     }
 
     private func applyVerticalScrollIndicatorVisibility(_ show: Bool) {
+#if os(iOS)
         let scroll = webView.scrollView
         if scroll.semanticContentAttribute != .forceLeftToRight {
             scroll.semanticContentAttribute = .forceLeftToRight
@@ -1118,6 +1216,7 @@ final class ChatWebHost {
             }
             scroll.showsVerticalScrollIndicator = show
         }
+#endif
     }
 
     private func scheduleVerticalScrollIndicatorRestore(after delay: Double) {
@@ -1404,6 +1503,7 @@ final class ChatWebHost {
         sendOrQueue(msg)
     }
 
+#if os(iOS)
     /// The keyboard came up or went down: the end of a pinned chat rides with the composer in the
     /// keyboard's own animation. Going up, the scroll view lends the room the page's padding has not
     /// grown by yet, so the offset is never cut short; it gives it back once the page caught up.
@@ -1530,6 +1630,7 @@ final class ChatWebHost {
         }
         top.present(sheet, animated: true)
     }
+#endif
 
     func sendCommand(_ name: String, payload: Any? = nil) {
         if let composer {
@@ -2449,6 +2550,7 @@ final class ChatWebHost {
 private final class Bridge: NSObject, WKURLSchemeHandler, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
     weak var host: ChatWebHost?
 
+#if os(iOS)
     func webView(_ webView: WKWebView, contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
                  completionHandler: @escaping @MainActor (UIContextMenuConfiguration?) -> Void) {
         guard let url = elementInfo.linkURL, let host else {
@@ -2457,6 +2559,7 @@ private final class Bridge: NSObject, WKURLSchemeHandler, WKScriptMessageHandler
         }
         completionHandler(host.linkMenu(for: url))
     }
+#endif
     private var loading = Set<ObjectIdentifier>()
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
@@ -2765,6 +2868,7 @@ enum TranscriptTap {
 }
 #endif
 
+#if os(iOS)
 final class HostContainerView: UIView {
     weak var hostWebView: SwarmWebView?
     private weak var composer: ComposerView?
@@ -2897,13 +3001,9 @@ final class HostContainerView: UIView {
     /// foot: a web view 34 pt shorter cut its pinned end short of the bottom, so the chat no longer
     /// counted as pinned and stayed behind the rising composer.
     private var footGap: CGFloat {
-#if os(macOS)
-        return 0
-#else
         guard Idiom.isPhone, let window else { return 0 }
         let gap = window.bounds.maxY - convert(bounds, to: window).maxY
         return gap > 0.5 && gap <= window.safeAreaInsets.bottom + 0.5 ? gap : 0
-#endif
     }
 
     private var keyboardAnimationSeq = 0
@@ -2992,3 +3092,4 @@ struct ChatWebView: UIViewRepresentable {
         uiView.release()
     }
 }
+#endif

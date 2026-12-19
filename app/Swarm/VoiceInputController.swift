@@ -335,121 +335,43 @@ private enum CoreAudioInputHAL {
     }
 }
 
-/// Presents a native AppKit `NSMenu` at the cursor when right-clicking the Mac composer mic button.
+/// Presents the microphone menu at the pointer (a right click on the Mac composer's mic button).
 @MainActor
 enum MacVoiceInputMenu {
-    private static var activeTarget: MenuTarget?
-
-    @MainActor
     private final class MenuTarget: NSObject {
-        @objc func selectInput(_ sender: AnyObject) {
-            let sel = NSSelectorFromString("representedObject")
-            guard sender.responds(to: sel),
-                  let raw = sender.perform(sel)?.takeUnretainedValue() as? String else { return }
-            VoiceInputDeviceManager.shared.select(uid: raw)
+        @objc func selectInput(_ sender: NSMenuItem) {
+            guard let uid = sender.representedObject as? String else { return }
+            MainActor.assumeIsolated { VoiceInputDeviceManager.shared.select(uid: uid) }
         }
     }
 
     static func present() {
         let manager = VoiceInputDeviceManager.shared
         manager.refresh()
-
-        guard let menuClass = NSClassFromString("NSMenu") as? NSObject.Type,
-              let itemClass = NSClassFromString("NSMenuItem") as? NSObject.Type,
-              let eventClass = NSClassFromString("NSEvent") as? NSObject.Type else { return }
-
-        let allocSel = NSSelectorFromString("alloc")
-        let initMenuSel = NSSelectorFromString("initWithTitle:")
-        let addItemSel = NSSelectorFromString("addItem:")
-        let popUpSel = NSSelectorFromString("popUpMenuPositioningItem:atLocation:inView:")
-        let initItemSel = NSSelectorFromString("initWithTitle:action:keyEquivalent:")
-        let setTargetSel = NSSelectorFromString("setTarget:")
-        let setRepObjSel = NSSelectorFromString("setRepresentedObject:")
-        let setStateSel = NSSelectorFromString("setState:")
-        let setImageSel = NSSelectorFromString("setImage:")
-        let separatorSel = NSSelectorFromString("separatorItem")
-        let mouseLocSel = NSSelectorFromString("mouseLocation")
-
-        guard let allocMenuMethod = class_getClassMethod(menuClass, allocSel),
-              let initMenuMethod = class_getInstanceMethod(menuClass, initMenuSel),
-              let addItemMethod = class_getInstanceMethod(menuClass, addItemSel),
-              let popUpMethod = class_getInstanceMethod(menuClass, popUpSel),
-              let allocItemMethod = class_getClassMethod(itemClass, allocSel),
-              let initItemMethod = class_getInstanceMethod(itemClass, initItemSel),
-              let setTargetMethod = class_getInstanceMethod(itemClass, setTargetSel),
-              let setRepObjMethod = class_getInstanceMethod(itemClass, setRepObjSel),
-              let setStateMethod = class_getInstanceMethod(itemClass, setStateSel),
-              let setImageMethod = class_getInstanceMethod(itemClass, setImageSel),
-              let separatorMethod = class_getClassMethod(itemClass, separatorSel),
-              let mouseLocMethod = class_getClassMethod(eventClass, mouseLocSel) else { return }
-
-        typealias AllocFn = @convention(c) (AnyClass, Selector) -> Unmanaged<AnyObject>
-        typealias InitMenuFn = @convention(c) (Unmanaged<AnyObject>, Selector, NSString) -> Unmanaged<AnyObject>
-        typealias AddItemFn = @convention(c) (AnyObject, Selector, AnyObject) -> Void
-        typealias PopUpFn = @convention(c) (AnyObject, Selector, AnyObject?, CGPoint, AnyObject?) -> Bool
-        typealias InitItemFn = @convention(c) (Unmanaged<AnyObject>, Selector, NSString, Selector?, NSString) -> Unmanaged<AnyObject>
-        typealias SetObjFn = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
-        typealias SetStateFn = @convention(c) (AnyObject, Selector, Int) -> Void
-        typealias SeparatorFn = @convention(c) (AnyClass, Selector) -> Unmanaged<AnyObject>
-        typealias MouseLocFn = @convention(c) (AnyClass, Selector) -> CGPoint
-        typealias SystemSymbolFn = @convention(c) (AnyClass, Selector, NSString, NSString?) -> Unmanaged<AnyObject>?
-
-        let allocMenu = unsafeBitCast(method_getImplementation(allocMenuMethod), to: AllocFn.self)
-        let initMenu = unsafeBitCast(method_getImplementation(initMenuMethod), to: InitMenuFn.self)
-        let addItem = unsafeBitCast(method_getImplementation(addItemMethod), to: AddItemFn.self)
-        let popUp = unsafeBitCast(method_getImplementation(popUpMethod), to: PopUpFn.self)
-        let allocItem = unsafeBitCast(method_getImplementation(allocItemMethod), to: AllocFn.self)
-        let initItem = unsafeBitCast(method_getImplementation(initItemMethod), to: InitItemFn.self)
-        let setTarget = unsafeBitCast(method_getImplementation(setTargetMethod), to: SetObjFn.self)
-        let setRepObj = unsafeBitCast(method_getImplementation(setRepObjMethod), to: SetObjFn.self)
-        let setState = unsafeBitCast(method_getImplementation(setStateMethod), to: SetStateFn.self)
-        let setImage = unsafeBitCast(method_getImplementation(setImageMethod), to: SetObjFn.self)
-        let makeSeparator = unsafeBitCast(method_getImplementation(separatorMethod), to: SeparatorFn.self)
-        let mouseLocation = unsafeBitCast(method_getImplementation(mouseLocMethod), to: MouseLocFn.self)
-
-        var micSymbolImage: AnyObject?
-        if let imageClass = NSClassFromString("NSImage") as? NSObject.Type {
-            let symSel = NSSelectorFromString("imageWithSystemSymbolName:accessibilityDescription:")
-            if let symMethod = class_getClassMethod(imageClass, symSel) {
-                let makeSym = unsafeBitCast(method_getImplementation(symMethod), to: SystemSymbolFn.self)
-                micSymbolImage = makeSym(imageClass, symSel, "mic" as NSString, nil)?.takeUnretainedValue()
-            }
-        }
-
-        let menu = initMenu(allocMenu(menuClass, allocSel), initMenuSel, "" as NSString).takeRetainedValue()
+        let menu = NSMenu(title: "")
         let target = MenuTarget()
-        activeTarget = target
-        let pickSel = #selector(MenuTarget.selectInput(_:))
         let selected = manager.effectiveSelectedUID
+        let mic = NSImage(systemSymbolName: "mic", accessibilityDescription: nil)
 
         func appendOption(title: String, uid: String, checked: Bool) {
-            let item = initItem(
-                allocItem(itemClass, allocSel),
-                initItemSel,
-                title as NSString,
-                pickSel,
-                "" as NSString
-            ).takeRetainedValue()
-            setTarget(item, setTargetSel, target)
-            setRepObj(item, setRepObjSel, uid as NSString)
-            setState(item, setStateSel, checked ? 1 : 0)
-            if let micSymbolImage {
-                setImage(item, setImageSel, micSymbolImage)
-            }
-            addItem(menu, addItemSel, item)
+            let item = NSMenuItem(title: title, action: #selector(MenuTarget.selectInput(_:)), keyEquivalent: "")
+            item.target = target
+            item.representedObject = uid
+            item.state = checked ? .on : .off
+            item.image = mic
+            menu.addItem(item)
         }
 
         appendOption(title: VoiceInputDeviceManager.defaultOptionTitle, uid: "", checked: selected.isEmpty)
         if !manager.devices.isEmpty {
-            let sep = makeSeparator(itemClass, separatorSel).takeUnretainedValue()
-            addItem(menu, addItemSel, sep)
+            menu.addItem(.separator())
             for device in manager.devices {
                 appendOption(title: device.name, uid: device.uid, checked: selected == device.uid)
             }
         }
-
-        let point = mouseLocation(eventClass, mouseLocSel)
-        _ = popUp(menu, popUpSel, nil, point, nil)
+        withExtendedLifetime(target) {
+            _ = menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        }
     }
 }
 #endif
