@@ -3,7 +3,7 @@
 
 import { log } from "./env/log";
 
-export type RowFormatter = (args: Record<string, any>) => [[string, string] | string, string];
+export type RowFormatter = (args: Record<string, any>, helpers?: any) => [[string, string] | string, string];
 export interface Overlay {
   /** Tool rows of the deployment's own plugins: tool name -> formatter. */
   toolRows?: Record<string, RowFormatter>;
@@ -30,8 +30,9 @@ export interface Overlay {
   person?: Record<string, string>;
   asrHotwords?: string[];
   asrVocab?: string[];
-  /** Background-command titles for commands only this deployment runs: f(command) -> title or null. */
-  commandTitle?: (command: string) => string | null;
+  /** Background-command titles for commands only this deployment runs: f(program basename, its arguments) ->
+   *  title, or null to fall back to the generic rules. */
+  commandTitle?: (program: string, args: string[]) => string | null;
   /** What Claude Code conversations may see of a resident Wiki file. */
   filterClaudeWiki?: (name: string, text: string) => string;
 }
