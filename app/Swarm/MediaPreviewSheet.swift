@@ -65,6 +65,22 @@ struct MediaPreviewSheet: View {
                 if urls.isEmpty {
                     ContentUnavailableView("Couldn't load image", systemImage: "photo")
                 } else {
+#if os(macOS)
+                    if urls.indices.contains(index) {
+                        let url = urls[index]
+                        ZStack {
+                            if let img = images[index] {
+                                ZoomableImageView(image: img)
+                            } else if failed.contains(index) {
+                                ContentUnavailableView("Couldn't load image", systemImage: "photo")
+                            } else {
+                                ProgressView()
+                            }
+                        }
+                        .id(index)
+                        .task(id: url) { await load(index: index, url: url) }
+                    }
+#else
                     TabView(selection: $index) {
                         ForEach(Array(urls.enumerated()), id: \.offset) { i, url in
                             ZStack {
@@ -81,6 +97,7 @@ struct MediaPreviewSheet: View {
                         }
                     }
                     .tabViewStyle(.page(indexDisplayMode: urls.count > 1 ? .automatic : .never))
+#endif
                 }
 
                 if showsNavArrows, urls.count > 1 {
