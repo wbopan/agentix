@@ -1,14 +1,70 @@
-export {};
-// Entry of dist/runner.mjs.
-// The experimental warning of node:sqlite is noise in the runner's log; anything else still prints.
-process.removeAllListeners("warning");
-process.on("warning", (w) => { if (w.name !== "ExperimentalWarning") process.stderr.write(`${w.name}: ${w.message}\n`); });
+#!/usr/bin/env node
+// Single entrypoint for the Agentix Node 22 runner bundle (`dist/runner.mjs`).
+// Dispatches subcommands (`sandbox`, `acct`, `headless`, `uplink`, `home`) or starts the runner daemon.
 
-const [cmd, ...args] = process.argv.slice(2);
-if (cmd === "sandbox") {
-  const { sandboxCli } = await import("./sandbox/cli");
-  process.exit(await sandboxCli(args));
-} else {
-  const { runRunner } = await import("./runner");
+import { basename } from "node:path";
+import { acctCli } from "./cli/acct";
+import { machineName } from "./env/identity";
+import { HOME } from "./env/paths";
+import { installHome, personOf } from "./home/home";
+import { runUplink } from "./link/uplink";
+import { runRunner } from "./runner";
+import { sandboxCli } from "./sandbox/cli";
+import { Store } from "./store/index";
+
+async function main(): Promise<void> {
+  const prog = basename(process.argv[1] || "runner");
+  const args = process.argv.slice(2);
+
+  if (prog === "agentix-headless") {
+    process.exit(await acctCli(["run", ...args]));
+  }
+  if (prog === "agentix-acct") {
+    process.exit(await acctCli(args));
+  }
+
+  const cmd = args[0];
+  if (cmd === "sandbox") {
+    process.exit(await sandboxCli(args.slice(1)));
+  }
+  if (cmd === "acct") {
+    process.exit(await acctCli(args.slice(1)));
+  }
+  if (cmd === "headless") {
+    process.exit(await acctCli(["run", ...args.slice(1)]));
+  }
+  if (cmd === "uplink") {
+    const rest = args.slice(1);
+    const dry = rest.includes("--dry");
+    const machine = rest.find((a) => !a.startsWith("-")) || machineName();
+    if (!machine) {
+      process.stderr.write("usage: runner uplink <machine> [--dry]\n");
+      process.exit(2);
+    }
+    const store = new Store({ readOnly: true });
+    store.catalog();
+    store.artifacts.scanAll();
+    const res = await runUplink(store, machine, { dry });
+    console.log("done", JSON.stringify(res));
+    process.exit(0);
+  }
+  if (cmd === "home") {
+    const rest = args.slice(1);
+    const getFlag = (name: string) => {
+      const i = rest.indexOf(name);
+      return i >= 0 && i + 1 < rest.length ? rest[i + 1] : undefined;
+    };
+    const person = personOf(
+      getFlag("--user") || "user",
+      getFlag("--name") || "the user",
+      (getFlag("--pronoun") as any) || "they",
+      getFlag("--lang") || "",
+    );
+    installHome(getFlag("--home") || HOME, person);
+    process.exit(0);
+  }
+
   await runRunner();
 }
+
+void main();

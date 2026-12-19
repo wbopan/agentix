@@ -1,0 +1,172 @@
+// In-process mirror of changed conversations to the hub (/sync/manifest, /sync/session).
+// Port of runner/uplink.py — runs in-process against the live Store (no subprocess re-importing runner).
+
+import { statSync } from "node:fs";
+import { join } from "node:path";
+import { crc32 } from "node:zlib";
+import { readJson, writeJsonAtomic } from "../env/fsx";
+import { log } from "../env/log";
+import { STATE } from "../env/paths";
+import { type Store } from "../store/index";
+import { hubCall } from "../sync/shared";
+import { type Session } from "../transcript/session";
+import { type Item } from "../transcript/shape";
+
+export const CHUNK_CHARS = 1_500_000;
+export const ITEM_MAX_CHARS = 900_000;
+
+export function stampOf(store: Store, s: Session): string {
+  const parts: string[] = [];
+  const dbPath = s.dbPath || null;
+  const candidates = [dbPath, dbPath ? `${dbPath}-wal` : null, (s as any).filePath || null];
+  for (const p of candidates) {
+    if (!p) {
+      parts.push("-");
+      continue;
+    }
+    try {
+      const st = statSync(p);
+      parts.push(st.size ? `${Math.trunc(st.mtimeMs / 1000)}:${st.size}` : "-");
+    } catch {
+      parts.push("-");
+    }
+  }
+  const visualMine: Record<string, unknown> = {};
+  for (const k of ["color", "shape", "title"] as const) {
+    if (s.mine && k in s.mine) visualMine[k] = s.mine[k];
+  }
+  const notifyTail = store.notifications.notifyFields(s.id, 0).slice(1);
+  return `chat-v2:${parts.join("|")}|${JSON.stringify([visualMine, notifyTail])}`;
+}
+
+export function toSend(
+  items: Array<[Item, number]>,
+  before: Record<string, number> | undefined,
+  held: number | undefined,
+): { items: Item[]; first: boolean; digests: Record<string, number> } {
+  const digests: Record<string, number> = {};
+  for (const [it, d] of items) digests[String(it.id)] = d;
+  if (
+    before &&
+    held === Object.keys(before).length &&
+    Object.keys(before).every((k) => k in digests)
+  ) {
+    return {
+      items: items.filter(([it, d]) => before[String(it.id)] !== d).map(([it]) => it),
+      first: false,
+      digests,
+    };
+  }
+  return { items: items.map(([it]) => it), first: true, digests };
+}
+
+export interface UplinkResult {
+  pushed: number;
+  whole: number;
+  skipped: number;
+  items: number;
+  characters: number;
+  cut: number;
+  failed: number;
+}
+
+export async function runUplink(
+  store: Store,
+  machine: string,
+  opts: { dry?: boolean; stateDir?: string; hubUrl?: string; token?: string } = {},
+): Promise<UplinkResult> {
+  const dry = Boolean(opts.dry);
+  const sentPath = join(opts.stateDir ?? STATE, "uplink-sent.json");
+  const hubOpts = { hub: opts.hubUrl, key: opts.token, timeoutMs: 120_000, retries: 4 };
+
+  const manifest: { stamps?: Record<string, string>; counts?: Record<string, number> } = dry
+    ? { stamps: {}, counts: {} }
+    : await hubCall("/sync/manifest", undefined, { ...hubOpts, method: "GET" });
+  const have = manifest.stamps || {};
+  const counts = manifest.counts || {};
+  const sent: Record<string, Record<string, number>> = readJson(sentPath, {}) || {};
+
+  const sessions = [...store.sessions.values()].sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  const total: UplinkResult = { pushed: 0, whole: 0, skipped: 0, items: 0, characters: 0, cut: 0, failed: 0 };
+
+  for (let n = 0; n < sessions.length; n += 1) {
+    const s = sessions[n];
+    try {
+      const stamp = stampOf(store, s);
+      if (have[s.id] === stamp) {
+        total.skipped += 1;
+        continue;
+      }
+      s.readDb();
+      const detail: Record<string, any> = s.detail();
+      const summary: Record<string, any> = s.summary();
+      const rawItems: Item[] = Array.isArray(detail.items) ? detail.items : [];
+      delete detail.items;
+      if (!summary.updated) {
+        const maxTs = rawItems.reduce((m, it) => Math.max(m, Number(it.ts) || 0), 0);
+        summary.updated = detail.updated = maxTs;
+      }
+      const hashed: Array<[Item, number]> = [];
+      for (let it of rawItems) {
+        let text = JSON.stringify(it);
+        if (text.length > ITEM_MAX_CHARS) {
+          total.cut += 1;
+          const slim: Item = {};
+          for (const k of ["id", "ord", "ts", "kind"]) if (k in it) slim[k] = it[k];
+          slim.text = `(too long to store in hub: ${text.length} chars)`;
+          it = slim;
+          text = JSON.stringify(it);
+        }
+        hashed.push([it, crc32(Buffer.from(text, "utf8")) >>> 0]);
+      }
+      const { items, first, digests } = toSend(hashed, sent[s.id], counts[s.id]);
+      const runs: Item[][] = [];
+      let run: Item[] = [];
+      let size = 0;
+      for (const it of items) {
+        const text = JSON.stringify(it);
+        if (run.length && size + text.length > CHUNK_CHARS) {
+          runs.push(run);
+          run = [];
+          size = 0;
+        }
+        run.push(it);
+        size += text.length;
+        total.characters += text.length;
+      }
+      runs.push(run);
+      total.items += items.length;
+      if (!dry) {
+        for (let i = 0; i < runs.length; i += 1) {
+          const last = i === runs.length - 1;
+          await hubCall(
+            "/sync/session",
+            {
+              machine,
+              id: s.id,
+              summary,
+              detail,
+              stamp: last ? stamp : "",
+              first: first && i === 0,
+              items: runs[i],
+            },
+            { ...hubOpts, method: "POST" },
+          );
+        }
+        sent[s.id] = digests;
+      }
+      total.pushed += 1;
+      total.whole += first ? 1 : 0;
+    } catch (e) {
+      total.failed += 1;
+      log("uplink failed", s.id, e);
+    }
+    if (!dry && n % 25 === 24) {
+      try { writeJsonAtomic(sentPath, sent); } catch { /* ignore */ }
+    }
+  }
+  if (!dry) {
+    try { writeJsonAtomic(sentPath, sent); } catch { /* ignore */ }
+  }
+  return total;
+}
