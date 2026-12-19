@@ -1,0 +1,26 @@
+{
+  "name": "agentix-frontend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.chat.json",
+    "test": "playwright test",
+    "gate": "playwright test --grep @gate"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.0"
+  },
+  "dependencies": {
+    "highlight.js": "^11.13.0",
+    "markdown-it": "^15.1.1",
+    "markdown-it-cjk-friendly": "^3.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  }
+}

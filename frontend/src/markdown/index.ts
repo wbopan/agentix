@@ -1,0 +1,23 @@
+// SwarmMarkdown: what the pages render agents' Markdown with. Its settings (mention, sessionId, ...)
+// are fields the pages set on it.
+import { highlight, highlightLines } from "./highlight";
+import { brainMediaUrl, parseBrainPath, safeUrl } from "./links";
+import { mathToTex } from "./math";
+import { renderMermaid } from "./mermaid";
+import { render } from "./render";
+import { escapeHtml, settings } from "./settings";
+import { renderSource } from "./source";
+
+export const SwarmMarkdown = Object.assign(settings, {
+  render,
+  renderSource,
+  highlight,
+  highlightLines,
+  escapeHtml,
+  mathToTex,
+  parseBrainPath,
+  brainMediaUrl,
+  safeUrl,
+  renderMermaid,
+});
+export type SwarmMarkdownApi = typeof SwarmMarkdown;

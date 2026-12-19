@@ -1,0 +1,145 @@
+// The shell as the app's native side for the app's own pages, which it loads in frames (/app/*.html,
+// each opened by /bridge.js): bridge.js hands what a page posts to `AgentixHost.receive`, and asks
+// `AgentixHost.complete` for what the app answers at its own addresses. Same messages as
+// ChatWebHost.swift (`swarm`) and PagesWeb.swift (`page`).
+import { chatInit, loadOlder, openChat, openHome, send, stop, toChat } from "./chat";
+import { loadBoard } from "./data";
+import { openAgentDetail } from "./detail";
+import { api, pageApi } from "./hub";
+import { agentLabels, looksFor } from "./looks";
+import { changed, S, setPendingQuote, type Frame, type PageName, type Route } from "./store";
+import { platform } from "./chat";
+
+export const PAGES: Record<PageName, string> = { chat: "/app/index.html", channels: "/app/channels.html", wiki: "/app/pages.html" };
+
+// The frame for a page, created (and so loaded) the first time it is shown.
+export function frameFor(name: PageName): Frame {
+  let f = S.frames.get(name);
+  if (!f) {
+    f = { el: null, ready: false, win: null };
+    S.frames.set(name, f);
+  }
+  return f;
+}
+
+export const pageOf = (r: Route): PageName => (r.name === "channels" ? "channels" : r.name === "wiki" ? "wiki" : "chat");
+
+// ---- Routes: #/chat/<id>, #/new, #/channels, #/wiki ---------------------------------------------
+
+function parseRoute(): Route {
+  const m = location.hash.match(/^#\/(chat|new|channels|wiki)(?:\/(.+))?$/);
+  if (!m) return { name: "new" };
+  if (m[1] === "chat") return m[2] ? { name: "chat", id: decodeURIComponent(m[2]) } : { name: "new" };
+  return { name: m[1] as "new" | "channels" | "wiki" };
+}
+
+export function go() {
+  S.route = parseRoute();
+  S.drawer = false;
+  const frame = frameFor(pageOf(S.route));
+  if (frame.ready) show();
+  changed();
+}
+
+function show() {
+  const r = S.route;
+  if (r.name === "chat") openChat(r.id);
+  else if (r.name === "new") openHome();
+}
+
+// ---- What a page posts --------------------------------------------------------------------------
+
+const frameOf = (win: Window): [PageName, Frame] | undefined =>
+  [...S.frames.entries()].find(([, f]) => f.el && f.el.contentWindow === win);
+
+function receive(handler: string, msg: any, win: Window) {
+  const found = frameOf(win);
+  if (!found || !msg) return;
+  const [name, f] = found;
+  f.win = win;
+  if (handler === "swarm") chatMessage(f, msg);
+  else pageMessage(name, f, msg);
+}
+
+const copy = (text: string) => { navigator.clipboard?.writeText(text).catch(() => {}); };
+const openConversation = (id: string) => { location.hash = `#/chat/${encodeURIComponent(id)}`; };
+
+function chatMessage(f: Frame, m: any) {
+  switch (m.action) {
+    case "ready":
+      f.ready = true;
+      f.win.SwarmChat.receive(chatInit());
+      f.win.SwarmChat.receive({ type: "inset", top: 0, bottom: 0 });
+      if (S.route.name === "chat" || S.route.name === "new") show();
+      break;
+    case "stop": stop(); break;
+    case "send": if (m.text) send(m.text, m.mode === "queue"); break;
+    case "loadOlder": loadOlder(); break;
+    case "retryLoad": if (S.chat) openChat(S.chat.id, true); break;
+    case "answer": if (S.chat) api("POST", `/v1/requests/${encodeURIComponent(m.questionId)}`, JSON.parse(m.payload || "{}")).catch(() => {}); break;
+    case "openSession": case "openMember": if (m.sessionId) openConversation(m.sessionId); break;
+    case "agentMenu": openAgentDetail(m.sessionId || (S.chat && S.chat.id), m.tab === "steps" ? "steps" : "status"); break;
+    case "composerQuote": if (m.text) setPendingQuote(String(m.text), m.focus !== false); break;
+    case "copyText": if (m.text) copy(m.text); break;
+    case "previewImage": if (m.urls && m.urls.length) openLightbox(m.urls[m.index || 0]); break;
+    default: break; // haptics, telemetry, selection and the native composer's state have no web side
+  }
+}
+
+function pageMessage(name: PageName, f: Frame, m: any) {
+  switch (m.op) {
+    case "ready":
+      f.ready = true;
+      f.win.Page.init({ page: name === "wiki" ? "memory" : "channels", platform: platform(), launch: {}, top: 0 });
+      break;
+    case "api": {
+      const asDataURL = Boolean(m.body && m.body.as === "dataURL");
+      pageApi(m.method || "GET", m.path, asDataURL ? undefined : m.body, asDataURL).then(([status, text]) => f.win.Page.reply(m.id, status, text));
+      break;
+    }
+    case "looks":
+      loadBoard().then(() => f.win.Page.reply(m.id, 200, JSON.stringify(looksFor(m.ids || []))));
+      break;
+    case "copy": if (m.text) copy(m.text); break;
+    case "open": if (m.conversation) openConversation(m.conversation); break;
+    default: break;
+  }
+}
+
+/** What the app answers at its own addresses (bridge.js `SwarmDemoComplete`). */
+async function complete(path: string) {
+  if (!String(path).startsWith("/v1/agent-labels")) return null;
+  await loadBoard();
+  return agentLabels();
+}
+
+// ---- Images a page shows full size --------------------------------------------------------------
+
+// Only an image, never a same-origin page or SVG opened in its place.
+function safeImageUrl(raw: unknown): string {
+  if (typeof raw !== "string" || !raw.trim()) return "";
+  let u: URL;
+  try { u = new URL(raw, location.href); } catch (_) { return ""; }
+  if (u.protocol === "data:") return /^data:image\/(?:png|jpe?g|gif|webp|avif);/i.test(raw) ? raw : "";
+  if (u.protocol !== "http:" && u.protocol !== "https:" && u.protocol !== "blob:") return "";
+  if (/\.(?:html?|xhtml|xml)(?:$|\?|#)/i.test(u.pathname)) return "";
+  return u.href;
+}
+function openLightbox(raw: unknown) {
+  const href = safeImageUrl(raw);
+  if (!href) return;
+  S.lightbox = href;
+  changed();
+}
+
+export function installHost() {
+  (window as any).AgentixHost = { receive, complete };
+}
+
+// The chat page learns the window's size class again when it changes.
+export function reinitChat() {
+  const f = S.frames.get("chat");
+  if (f && f.ready) f.win.SwarmChat.receive(chatInit());
+}
+
+export { toChat };

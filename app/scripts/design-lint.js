@@ -159,7 +159,16 @@ const checkUiCopy = (file, lang) => {
 };
 
 const cssFiles = fs.existsSync(web) ? fs.readdirSync(web).filter((f) => f.endsWith(".css")) : [];
-const jsFiles = fs.existsSync(web) ? fs.readdirSync(web).filter((f) => f.endsWith(".js")) : [];
+// The pages' scripts: Web/*.js written by hand, and the TypeScript in frontend/src that builds the rest
+// (those bundles start with GENERATED and are not read). Names are relative to Web/.
+const GENERATED = "// Generated from frontend/src";
+const frontendSrc = opts.frontendSrc !== undefined ? opts.frontendSrc : (swarmRoot ? path.join(swarmRoot, "frontend", "src") : "");
+const jsFiles = [
+  ...(fs.existsSync(web) ? fs.readdirSync(web).filter((f) => f.endsWith(".js") && !fs.readFileSync(path.join(web, f), "utf8").startsWith(GENERATED)) : []),
+  ...(frontendSrc && fs.existsSync(frontendSrc)
+    ? fs.readdirSync(frontendSrc, { recursive: true }).filter((f) => /\.tsx?$/.test(f)).map((f) => path.relative(web, path.join(frontendSrc, f)))
+    : []),
+];
 // Swarm/ and its folders (Marks/ is compiled into the notification extension too), as paths under root.
 const swiftFiles = fs.existsSync(root)
   ? fs.readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".swift") && !f.startsWith("Web"))
@@ -359,15 +368,15 @@ for (const name of jsFiles) {
   const file = path.join(web, name);
   readLines(file).forEach((line, i) => {
     if (line.includes("design-lint: allow") || /^\s*\/\//.test(line)) return;
-    if (name !== "badge-data.js" && name !== "badge.js") {
+    if (!["badge-data.js", "badge.js", "badge.ts"].includes(path.basename(name))) {
       const m = /metroColor|IconPalette|#9A3550|#215B8B|#39429E/i.exec(line);
       if (m) report(file, i + 1, line, `\`${m[0]}\`: the page never makes an agent's badge; draw the shape/color the app sent (members, agentLooks)`);
     }
     if (/<(?:rect|line)\b[^>]*transform="rotate\(/.test(line)) {
       report(file, i + 1, line, "hand-drawn SVG spinner spokes: use <span class=\"spinner\"> from Web/tokens.css");
     }
-    if (name !== "badge.js" && /class="[^"]*\bbadge-(?:spin|ask|corner)\b/.test(line)) {
-      report(file, i + 1, line, "avatar badge markup outside badge.js: render via Badge.svg(...) in Web/badge.js");
+    if (!["badge.js", "badge.ts"].includes(path.basename(name)) && /class="[^"]*\bbadge-(?:spin|ask|corner)\b/.test(line)) {
+      report(file, i + 1, line, "avatar badge markup outside the badge module: render via Badge.svg(...) (frontend/src/shared/badge.ts)");
     }
   });
   checkUiCopy(file, "js");
@@ -410,9 +419,12 @@ for (const name of jsFiles) {
   const NOT_BEFORE = "A-Za-z0-9_@./&#-";
   for (const [name, dir, reads, wanted] of [
     ["Web/app.js", web, "AGENT_ID_RE", [`/(^|[^${NOT_BEFORE}])(\`?)@(${ID})\\2/g`, `/@(${ID})/y`]],
+    ["chat/app.tsx", frontendSrc, "AGENT_ID_RE", [`/(^|[^${NOT_BEFORE}])(\`?)@(${ID})\\2/g`, `/@(${ID})/y`]],
     ["Web/markdown.js", web, "api.mention", [`/(^|[^${NOT_BEFORE}])@(${ID})/g`, `/^@(${ID})$/`]],
+    ["markdown/render.ts", frontendSrc, "settings.mention", [`/(^|[^${NOT_BEFORE}])@(${ID})/g`, `/^@(${ID})$/`]],
     ["AppModel.swift", root, "agentIDPattern", [`(?<![${NOT_BEFORE}])(\`?)@(${ID})\\1`]],
   ]) {
+    if (!dir) continue;
     const file = path.join(dir, name.replace("Web/", ""));
     if (!fs.existsSync(file)) continue;
     const body = fs.readFileSync(file, "utf8");
@@ -427,9 +439,12 @@ for (const name of jsFiles) {
 // content-visibility, the channel list ranks by recent posts and shows no times, and lanes never
 // scroll up or down.
 {
-  const js = path.join(web, "channels.js"), css = path.join(web, "channels.css");
-  if (fs.existsSync(js) && fs.existsSync(css)) {
-    const j = fs.readFileSync(js, "utf8"), c = fs.readFileSync(css, "utf8");
+  const chSrc = frontendSrc && fs.existsSync(path.join(frontendSrc, "channels", "data.ts"))
+    ? path.join(frontendSrc, "channels", "data.ts")
+    : path.join(web, "channels.js");
+  const css = path.join(web, "channels.css");
+  if (fs.existsSync(chSrc) && fs.existsSync(css)) {
+    const j = fs.readFileSync(chSrc, "utf8"), c = fs.readFileSync(css, "utf8");
     if (/#seqsvg[^{]*\{[^}]*transition/.test(c)) problems.push("Web/channels.css: a transition on the sequence diagram's shapes: they repaint the whole diagram (DESIGN.md \"Channels page\", Performance)");
     if (!/\.post\s*\{[^}]*content-visibility:\s*auto/.test(c)) problems.push("Web/channels.css: .post lost content-visibility: auto (thousands of posts stall the page)");
     if (!/#seqscroll\s*\{[^}]*overflow-y:\s*hidden/.test(c)) problems.push("Web/channels.css: the diagram's lanes scroll up and down again; the user wanted them fixed (16:20)");
@@ -556,14 +571,16 @@ if (fs.existsSync(tokensPath) && fs.existsSync(themePath)) {
     }
     if (!/StepGlyph\(step: step, size: StepRow.glyph\)/.test(line))
       problems.push("progress: draw the native step's state with StepGlyph");
-    for (const f of fs.readdirSync(web).filter((n) => n.endsWith(".js"))) {
-      const lines = readLines(path.join(web, f));
+    for (const f of jsFiles) {
+      const file = path.join(web, f);
+      const base = path.basename(f);
+      const lines = readLines(file);
       let owner = "";
       lines.forEach((l, i) => {
         const fn = /^\s*function (\w+)\(/.exec(l);
         if (fn) owner = fn[1];
-        if (/class=\\?"progress-(?:title|chip)/.test(l) && !(f === "app.js" && owner === "progressRowHtml"))
-          report(path.join(web, f), i + 1, l, "a second progress renderer: draw steps with progressRowHtml (the Overview's card), not your own");
+        if (/class=\\?"progress-(?:title|chip)/.test(l) && !((base === "app.js" || base === "app.tsx") && owner === "progressRowHtml"))
+          report(file, i + 1, l, "a second progress renderer: draw steps with progressRowHtml (the Overview's card), not your own");
       });
     }
   }

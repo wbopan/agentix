@@ -25,7 +25,15 @@
     const tl = document.timeline.currentTime;
     const lag = performance.now() - tl;
     if (lag > 4 && lag < 120) {
-      try { anim.startTime = tl + lag; } catch (_) {}
+      try {
+        anim.startTime = tl + lag;
+        // A start in the future leaves the animation in its before phase for this frame: without a
+        // backwards fill the element paints its end state first (a block grown in from 0 showed at
+        // full height for one frame, then collapsed).
+        const effect = anim.effect;
+        const fill = effect && effect.getTiming ? effect.getTiming().fill : "";
+        if (fill === "none" || fill === "auto") effect.updateTiming({ fill: "backwards" });
+      } catch (_) {}
     }
   }
 

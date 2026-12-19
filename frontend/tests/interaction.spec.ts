@@ -1,0 +1,771 @@
+import path from "node:path";
+import { test } from "./fixtures";
+import { assert, webkitPage, sendDock, sendCommand, solidPng } from "./helpers";
+
+test("interaction", async ({ browser, baseURL }) => {
+  await runInteractionTests(browser, baseURL);
+});
+test("code block", async ({ browser, baseURL }) => {
+  await runCodeBlockTest(browser, baseURL);
+});
+test("blank resync", async ({ browser, baseURL }) => {
+  await runBlankResyncTest(browser, baseURL);
+});
+test("image box", async ({ browser, baseURL }, testInfo) => {
+  await runImageBoxTest(browser, baseURL, testInfo.outputDir);
+});
+
+async function runInteractionTests(browser, baseUrl) {
+  const page = await browser.newPage({
+    viewport: { width: 980, height: 720 },
+    colorScheme: "light",
+    deviceScaleFactor: 2,
+  });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(`console.error: ${m.text()}`);
+  });
+
+  await page.goto(`${baseUrl}/index.html?demo=chat&platform=mac`, { waitUntil: "networkidle" });
+  await page.waitForTimeout(200);
+
+  await sendDock(page);
+
+  // 3. A finished turn's steps button and a running turn's live area open the Reasoning sheet for
+  //    that turn, and no step folds open in the transcript.
+  // No line under a finished turn: its steps are in the message menu.
+  assert(await page.locator(".meta-host .turn-meta, .turn-meta-steps").count() === 0, "no footer line under a finished turn");
+  await page.evaluate(() => { window.__swarmSent = []; });
+  await page.locator(".agent-body").last().click({ button: "right" });
+  await page.click('#msg-context-menu [data-ctx-action="reasoning"]');
+  let reasoned = await page.evaluate(() => window.__swarmSent.filter((m) => m.action === "openReasoning").map((m) => m.fromId));
+  assert(reasoned.length === 1 && reasoned[0], `the menu's steps item opens the turn: ${JSON.stringify(reasoned)}`);
+  await page.evaluate(() => {
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "demo-chat-1", state: "working",
+      upsert: [
+        { id: "u-live", ord: 9, kind: "user", text: "Go" },
+        { id: "t-live", ord: 9.5, kind: "tool", tool: { name: "read_file", status: "running", icon: "description", act: ["Read", "Read"], detail: "app.js" } },
+      ],
+    });
+  });
+  await page.waitForTimeout(150);
+  await page.evaluate(() => { window.__swarmSent = []; });
+  await sendCommand(page, "toggleProgress");
+  await page.locator(".live-card .live-row").first().click();
+  await sendCommand(page, "toggleProgress");
+  reasoned = await page.evaluate(() => window.__swarmSent.filter((m) => m.action === "openReasoning").map((m) => m.fromId));
+  assert(reasoned.join() === "t-live", `the live area opens the running turn: ${JSON.stringify(reasoned)}`);
+
+  // 4. Smart sticky bottom scroll: scrolling up prevents auto-scroll yank & keeps the reader's place
+  await page.evaluate(() => {
+    const items = [];
+    for (let i = 20; i < 45; i += 1) {
+      items.push({ id: `pad-${i}`, ord: i, kind: "agent", text: `Paragraph ${i}\n\nLine two of message ${i} to ensure scrollable height.` });
+    }
+    window.SwarmChat.receive({ type: "patch", sessionId: "demo-chat-1", upsert: items });
+  });
+  await page.waitForTimeout(120);
+
+  // A finger scrolls (the page only lets go of the bottom for the reader, not for any scroll).
+  await page.evaluate(() => { window.dispatchEvent(new Event("touchstart")); window.scrollTo(0, 0); });
+  await page.waitForTimeout(30);
+  await page.evaluate(() => window.dispatchEvent(new Event("touchend")));
+  await page.waitForTimeout(120);
+  const yBefore = await page.evaluate(() => window.scrollY);
+  assert(yBefore === 0, "Scrolled to top");
+  assert(await page.locator("#scroll-bottom").count() === 0, "No jump-to-bottom button");
+
+  await page.evaluate(() => {
+    window.SwarmChat.receive({
+      type: "patch",
+      sessionId: "demo-chat-1",
+      upsert: [{ id: "pad-46", ord: 46, kind: "agent", live: true, text: "Another streamed chunk while user reads history." }],
+    });
+  });
+  await page.waitForTimeout(120);
+  const yAfter = await page.evaluate(() => window.scrollY);
+  assert(yAfter === 0, `Patch must not yank scroll when user scrolled up (scrollY=${yAfter})`);
+
+  // Scrolling back to the end re-sticks to bottom
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("touchstart"));
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    window.dispatchEvent(new Event("touchend"));
+  });
+  await page.waitForFunction(
+    () => Math.max(0, document.documentElement.scrollHeight - (window.scrollY + window.innerHeight)) <= 60,
+    null,
+    { timeout: 3000 }
+  );
+
+  // 5. Code copy button emits copyText action
+  await page.locator("[data-copy-code]").first().click();
+  const copies = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "copyText"));
+  assert(copies.length === 1 && copies[0].text.includes("_setUseSystemAppearance"), "Code copy sends copyText");
+
+  // 6. Native typography, selectability, and cursor invariants
+  const styles = await page.evaluate(() => {
+    const cs = (sel) => getComputedStyle(document.querySelector(sel));
+    const body = cs("body");
+    const btn = cs("[data-copy-code]");
+    const agent = cs(".agent-body");
+    const user = cs(".user-text");
+    const codeHead = cs(".md-code-head");
+    return {
+      bodySelect: body.userSelect,
+      btnSelect: btn.userSelect,
+      btnCursor: btn.cursor,
+      agentSelect: agent.userSelect,
+      agentCursor: agent.cursor,
+      userSelect: user.userSelect,
+      codeHeadSelect: codeHead.userSelect,
+    };
+  });
+  assert(styles.bodySelect === "none", `body userSelect should be none (got ${styles.bodySelect})`);
+  assert(styles.btnSelect === "none", `button userSelect should be none (got ${styles.btnSelect})`);
+  assert(styles.btnCursor === "default", `button cursor should be default (got ${styles.btnCursor})`);
+  assert(styles.agentSelect === "text", `agent-body userSelect should be text (got ${styles.agentSelect})`);
+  assert(styles.agentCursor === "text", `agent-body cursor should be text (got ${styles.agentCursor})`);
+  assert(styles.userSelect === "text", `user-text userSelect should be text (got ${styles.userSelect})`);
+  assert(styles.codeHeadSelect === "none", `md-code-head userSelect should be none (got ${styles.codeHeadSelect})`);
+
+  // 8. Selection floating Reply pill, quote to the composer, a sent quote's bubble, & right-click Reply
+  await page.goto(`${baseUrl}/index.html?demo=chat&platform=mac`, { waitUntil: "networkidle" });
+  await sendDock(page);
+  await page.waitForTimeout(200);
+  await page.evaluate(() => { window.__swarmSent = []; });
+
+  // Select text inside a visible agent element (scroll as a reader first so Build 47 scroll anchoring keeps it in view)
+  await page.evaluate(() => {
+    const bodies = document.querySelectorAll(".agent-body");
+    const p = bodies[bodies.length - 1].querySelector("p");
+    window.dispatchEvent(new Event("wheel"));
+    p.scrollIntoView({ block: "center" });
+  });
+  await page.waitForTimeout(80);
+  await page.evaluate(() => {
+    const bodies = document.querySelectorAll(".agent-body");
+    const p = bodies[bodies.length - 1].querySelector("p");
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await page.waitForSelector("#selection-reply.visible", { timeout: 3000 });
+  const pillBox = await page.locator("#selection-reply").boundingBox();
+  assert(pillBox && pillBox.x >= 0 && pillBox.y >= 0 && pillBox.x + pillBox.width <= 980,
+    `Selection Reply pill out of viewport: ${JSON.stringify(pillBox)}`);
+
+  // Click floating Reply pill -> the quote goes to the composer (focused), the selection clears
+  const quotes = () => page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "composerQuote"));
+  await page.click("#selection-reply");
+  const quoted = await quotes();
+  assert(quoted.length === 1 && quoted[0].focus === true && /Liquid Glass/.test(quoted[0].text) && !quoted[0].text.startsWith(">"),
+    `Expected the selection as one composerQuote, got ${JSON.stringify(quoted)}`);
+  const selectionCollapsed = await page.evaluate(() => window.getSelection().isCollapsed);
+  assert(selectionCollapsed, "Selection should clear after clicking Reply");
+
+  // A sent quoted message -> the leading "> " quote detaches into the gray pill above the bubble
+  // (gestures.spec "user bubble"), and the bubble holds only the reply
+  const sentQuote = `> ${quoted[0].text.split("\n")[0]}\nLooks crisp!`;
+  await page.evaluate((sentText) => {
+    window.SwarmChat.receive({
+      type: "patch",
+      sessionId: "demo-chat-1",
+      upsert: [{ id: "s-quoted-1", ord: 100, kind: "user", text: sentText }],
+    });
+  }, sentQuote);
+  await page.waitForSelector('[data-block-id="s-quoted-1"] .user-quote-pill', { timeout: 3000 });
+  await page.waitForTimeout(100);
+  const sentBubble = await page.evaluate(() => {
+    const b = document.querySelector('[data-block-id="s-quoted-1"] .block-user');
+    return {
+      quote: b?.querySelector(".user-quote-pill .user-quote-body")?.textContent || "",
+      body: b?.querySelector(".user-text")?.textContent || "",
+    };
+  });
+  assert(sentBubble.quote.includes("Liquid Glass") && !sentBubble.quote.startsWith(">") && sentBubble.body === "Looks crisp!",
+    `Expected the quote in the pill and the reply in the bubble, got ${JSON.stringify(sentBubble)}`);
+
+  // Right-click message bubble -> Liquid Glass context menu with Reply -> quotes what the message said
+  await page.locator(".block-user .user-text").last().click({ button: "right" });
+  await page.waitForSelector("#msg-context-menu:not([hidden])", { timeout: 3000 });
+  await page.click('#msg-context-menu [data-ctx-action="reply"]');
+  const ctxQuote = (await quotes()).at(-1);
+  assert((await quotes()).length === 2 && ctxQuote.text === "Looks crisp!" && ctxQuote.focus === true,
+    `Context menu Reply quoted the clicked message: ${JSON.stringify(ctxQuote)}`);
+
+  // 9. iOS Home (393px): no overflow, and an empty Home is one screen tall
+  await page.setViewportSize({ width: 393, height: 852 });
+  await page.goto(`${baseUrl}/index.html?demo=home&platform=ios`, { waitUntil: "networkidle" });
+  await sendDock(page);
+  await page.waitForTimeout(150);
+  const iosHomeOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+  assert(!iosHomeOverflow, "iOS Home 393px must not overflow horizontally");
+  // With an iPhone's safe areas (transparent nav bar on top, home indicator below) an empty Home is exactly one screen tall.
+  await page.evaluate(() => { document.documentElement.style.setProperty("--safe-top", "116px"); document.documentElement.style.setProperty("--safe-bottom", "34px"); });
+  await page.waitForTimeout(150);
+  const homeFit = await page.evaluate(() => ({ sh: document.documentElement.scrollHeight, ih: window.innerHeight }));
+  assert(homeFit.sh === homeFit.ih, `Empty iOS Home must not scroll: scrollHeight ${homeFit.sh} vs viewport ${homeFit.ih}`);
+  // 12. A transcript shorter than two screens loads earlier messages by itself; a long one waits for the button.
+  await page.setViewportSize({ width: 393, height: 852 });
+  await page.goto(`${baseUrl}/index.html?demo=chat&platform=ios`, { waitUntil: "networkidle" });
+  await page.waitForTimeout(150);
+  const fill = async (count, text) => page.evaluate(({ count, text }) => {
+    window.__swarmSent = [];
+    const items = [];
+    for (let i = 0; i < count; i++) items.push({ id: `f${count}-${i}`, ord: i + 1, kind: i % 2 ? "agent" : "user", ts: 1763700000 + i, text });
+    window.SwarmChat.receive({ type: "setSession", sessionId: `fill-${count}`, state: "idle", hasOlder: true, items });
+    const slot = document.querySelector("[data-slot='earlier']");
+    return { loads: window.__swarmSent.filter((m) => m.action === "loadOlder").length,
+      button: !slot.hidden && slot.dataset.state === "button" };
+  }, { count, text });
+  const shortFill = await fill(3, "short");
+  assert(shortFill.loads === 1 && !shortFill.button, `Short transcript loads older itself, no button: ${JSON.stringify(shortFill)}`);
+  const longFill = await fill(40, "A paragraph long enough to wrap over several lines on an iPhone screen, so forty of them fill many screens.");
+  assert(longFill.loads === 0 && longFill.button, `Long transcript keeps the button: ${JSON.stringify(longFill)}`);
+
+  // 13. A member's @id links to that member; inline code stays literal, a member's name in it too.
+  await page.evaluate(() => {
+    window.__swarmSent = [];
+    window.SwarmChat.receive({ type: "setSession", sessionId: "refs", state: "idle", hasOlder: false,
+      members: [{ name: "train-eval", conversation: "conv-train", state: "idle" }],
+      items: [{ id: "r1", ord: 1, kind: "agent", ts: 1763700000, text: "Ask @train-eval (`train-eval`) about `foo.py`." }] });
+  });
+  await page.waitForTimeout(100);
+  const refs = await page.evaluate(() => ({
+    links: [...document.querySelectorAll(".agent-body .member-ref .member-ref-name")].map((e) => e.textContent),
+    codes: [...document.querySelectorAll(".agent-body code")].map((e) => e.textContent),
+    idleSpins: document.querySelectorAll(".agent-body .member-ref .spinner").length,
+  }));
+  assert(refs.links.join() === "train-eval" && refs.codes.join() === "train-eval,foo.py" && refs.idleSpins === 0, `Member refs: ${JSON.stringify(refs)}`);
+  await page.click(".agent-body .member-ref");
+  const opened = await page.evaluate(() => window.__swarmSent.filter((m) => m.action === "openMember").map((m) => m.sessionId));
+  assert(opened.join() === "conv-train", `Tapping a member ref opens it: ${opened}`);
+
+  // 13b. [name](conversation://<id>) (agy's worker link) shows as that member and opens it.
+  await page.evaluate(() => {
+    window.__swarmSent = [];
+    window.SwarmChat.receive({ type: "setSession", sessionId: "conv-links", state: "idle", hasOlder: false,
+      members: [{ name: "sandbox-quota-guard", conversation: "e0f189e9-8cc2-4508-8b28-0ac612a406a5", state: "idle", icon: "shield" }],
+      items: [{ id: "c1", ord: 1, kind: "agent", ts: 1763700000,
+        text: "Started [sandbox-quota-guard](conversation://e0f189e9-8cc2-4508-8b28-0ac612a406a5) and [old](conversation://abc-123). See [docs](https://example.com)." }] });
+  });
+  await page.waitForTimeout(100);
+  const convRefs = await page.evaluate(() => ({
+    names: [...document.querySelectorAll(".agent-body .member-ref .member-ref-name")].map((e) => e.textContent),
+    icons: document.querySelectorAll(".agent-body .member-ref .member-ref-icon").length,
+    raw: document.querySelector(".agent-body").textContent.includes("conversation://"),
+    links: [...document.querySelectorAll(".agent-body a[href]")].map((a) => a.getAttribute("href")),
+    callout: getComputedStyle(document.querySelector(".agent-body a[href]")).webkitTouchCallout || "default",
+  }));
+  assert(convRefs.names.join() === "sandbox-quota-guard,old" && convRefs.icons === 2 && !convRefs.raw
+    && convRefs.links.join() === "https://example.com" && convRefs.callout !== "none", `Conversation links: ${JSON.stringify(convRefs)}`);
+  // Copying text across agent chips gives each agent's name as plain text.
+  const chipCopy = await page.evaluate(() => {
+    const r = document.createRange();
+    r.selectNodeContents(document.querySelector(".agent-body p"));
+    const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    const dt = new DataTransfer();
+    document.dispatchEvent(new ClipboardEvent("copy", { clipboardData: dt, bubbles: true, cancelable: true }));
+    s.removeAllRanges();
+    return dt.getData("text/plain");
+  });
+  assert(chipCopy === "Started sandbox-quota-guard and old. See docs.", `Copy across agent chips: ${JSON.stringify(chipCopy)}`);
+  await page.click(".agent-body .member-ref");
+  const convOpened = await page.evaluate(() => window.__swarmSent.filter((m) => m.action === "openMember").map((m) => m.sessionId));
+  assert(convOpened.join() === "e0f189e9-8cc2-4508-8b28-0ac612a406a5", `Tapping a conversation link opens it: ${convOpened}`);
+
+  // 13c. An answer 15+ minutes after the message before it gets a centered .time-sep clock (no bare
+  // left-aligned .turn-source.turn-time); a quick one (< 15m) gets none.
+  const agentSeps = await page.evaluate(() => {
+    const d0 = new Date();
+    d0.setHours(11, 0, 0, 0);
+    const t0 = Math.floor(d0.getTime() / 1000);
+    window.SwarmChat.receive({ type: "setSession", sessionId: "agent-gap", state: "idle", hasOlder: false,
+      items: [
+        { id: "g0", ord: 1, kind: "user", ts: t0, text: "go" },
+        { id: "g1", ord: 2, kind: "agent", ts: t0 + 60, text: "First answer." },
+        { id: "g2", ord: 3, kind: "tool", ts: t0 + 120, tool: { name: "read_file", verb: "Read", icon: "description", summary: "a.txt", status: "done" } },
+        { id: "g3", ord: 4, kind: "agent", ts: t0 + 300, text: "Quick follow-up." },
+        { id: "g4", ord: 5, kind: "agent", ts: t0 + 300 + 20 * 60, text: "Much later." },
+      ] });
+    return {
+      left: document.querySelectorAll(".turn-source.turn-time").length,
+      centered: [...document.querySelectorAll("[data-block-id]")].filter((el) => el.querySelector(".time-sep"))
+        .map((el) => ({ sep: el.querySelector(".time-sep").textContent, body: (el.querySelector(".agent-body") || {}).textContent || "user" })),
+    };
+  });
+  assert(agentSeps.left === 0, `No bare left-aligned .turn-source.turn-time: ${JSON.stringify(agentSeps)}`);
+  assert(agentSeps.centered.length === 1 && agentSeps.centered[0].body === "Much later." && /^\d\d:\d\d$/.test(agentSeps.centered[0].sep),
+    `Centered HH:MM separator only over the 20m-late answer: ${JSON.stringify(agentSeps)}`);
+
+  // 14. A thought followed by a step stays above it; the thought going on now shows.
+  const thoughtRows = async (items) => page.evaluate((items) => {
+    window.SwarmChat.receive({ type: "setSession", sessionId: `think-${items.length}`, state: "working", working: true, hasOlder: false, items });
+    const text = (document.querySelector(".live-area .live-pane:not(.live-pane-out)") || {}).textContent || "";
+    return text.includes("Mid-run") + "/" + text.includes("right now");
+  }, items);
+  const tool = (id, ord) => ({ id, ord, kind: "tool", ts: 1763700000 + ord, tool: { name: "read_file", verb: "Read", icon: "description", summary: "a.txt", status: "done" } });
+  const base = [{ id: "u", ord: 1, kind: "user", ts: 1763700000, text: "go" }, tool("t1", 2),
+    { id: "th1", ord: 3, kind: "thought", ts: 1763700003, text: "Mid-run thought" }, tool("t2", 4)];
+  const midOnly = await thoughtRows(base);
+  assert(midOnly === "true/false", `A thought stays above the step that follows it (got ${midOnly})`);
+  const withNow = await thoughtRows(base.concat([{ id: "th2", ord: 5, kind: "thought", ts: 1763700005, text: "Thinking right now" }]));
+  assert(withNow.endsWith("/true"), `The current thought shows (got ${withNow})`);
+
+  // 11. A wide Markdown table stays a table: it fits the Mac's reading column; on an iPhone it
+  // scrolls smoothly sideways inside its own box without collapsing any column, and the page
+  // itself never scrolls sideways.
+  const wideTable = "| 模型 | 总步数 | 重复遍数 | 强退率 | 单步风险 | 同题配对 | 备注 |\n|---|---:|---:|---:|---:|---|---|\n| 永竞 2ep（`417477`） | 641 | **2.0 遍** | **9.1%** (3/33) | 0.46 | `+0.032`（反超） | 这是一段很长的没有空格的中文备注说明文字用来验证窄屏下不会变成几百像素不换行的单行长条 |\n";
+  for (const [platform, width, scrolls] of [["ios", 393, true], ["mac", 980, false]]) {
+    await page.setViewportSize({ width, height: 852 });
+    await page.goto(`${baseUrl}/index.html?demo=chat&platform=${platform}`, { waitUntil: "networkidle" });
+    await page.waitForTimeout(150);
+    await page.evaluate((text) => SwarmChat.receive({ type: "patch", sessionId: SwarmChat.getState().sessionId,
+      upsert: [{ id: "wide-table", ord: 99999999, kind: "agent", ts: 1763709999, text }] }), wideTable);
+    await page.waitForTimeout(150);
+    const t = await page.evaluate(() => {
+      const wrap = [...document.querySelectorAll(".md-table-wrap")].pop();
+      wrap.scrollIntoView();
+      const ths = [...wrap.querySelectorAll("th")];
+      const tds = [...wrap.querySelectorAll("tbody tr:first-child td")];
+      const first = tds[0];
+      const last = tds[tds.length - 1];
+      const maxScroll = Math.max(0, wrap.scrollWidth - wrap.clientWidth);
+      wrap.scrollLeft = maxScroll;
+      const scrolledRight = last.getBoundingClientRect().right <= wrap.getBoundingClientRect().right + 2;
+      wrap.scrollLeft = 0;
+      return { overflow: wrap.scrollWidth - wrap.clientWidth, page: document.documentElement.scrollWidth - window.innerWidth,
+        header: getComputedStyle(wrap.querySelector("thead")).display, headLines: ths.map((th) => Math.round(th.getBoundingClientRect().height)),
+        firstW: Math.round(first.getBoundingClientRect().width), lastCellW: Math.round(last.getBoundingClientRect().width),
+        minColW: Math.min(...tds.map((td) => Math.round(td.getBoundingClientRect().width))), scrolledRight };
+    });
+    assert(t.header === "table-header-group", `${platform} ${width}px: table keeps its header row`);
+    assert(t.page <= 0, `${platform} ${width}px: page scrolls sideways by ${t.page}px`);
+    assert(new Set(t.headLines).size === 1, `${platform} ${width}px: header cells keep one line (${t.headLines})`);
+    assert(t.minColW >= 55 && t.firstW >= 95, `${platform} ${width}px: no column collapses (${JSON.stringify(t)})`);
+    if (scrolls) {
+      assert(t.overflow > 0 && t.scrolledRight, `${platform} ${width}px: table scrolls cleanly to reveal last column ${JSON.stringify(t)}`);
+      assert(t.lastCellW <= 265, `${platform} ${width}px: Chinese cell wraps instead of stretching (${t.lastCellW}px)`);
+    } else assert(t.overflow <= 0, `${platform} ${width}px: table scrolls sideways by ${t.overflow}px`);
+  }
+
+  // 15. Link safety (no swarm:/data:/blob:/relative / links) & single-escaped & query strings
+  await page.setViewportSize({ width: 393, height: 852 });
+  await page.goto(`${baseUrl}/index.html?demo=chat&platform=ios`, { waitUntil: "networkidle" });
+  await page.waitForTimeout(120);
+  const linkCheck = await page.evaluate(() => {
+    const md = [
+      "Safe: [Query](https://example.com/path?a=1&b=2&c=3) and https://example.com/bare?x=1&y=2.",
+      "Blocked: [Rel](/README.md) [Swarm](swarm://app/index.html) [Data](data:text/html,hi) [Blob](blob:https://x/1) [JS](javascript:alert(1))",
+      "Img: ![ok](https://example.com/i.png?w=10&h=20)",
+      "- [x] https://example.com/super/long/unbroken/task/item/url/that/must/wrap/cleanly/without/horizontal/overflow/at/393px",
+    ].join("\n\n");
+    window.SwarmChat.receive({
+      type: "setSession",
+      sessionId: "link-safety",
+      state: "idle",
+      items: [
+        { id: "m1", ord: 1, kind: "agent", text: md },
+        { id: "f1", ord: 2, kind: "error", text: "Error: https://example.com/very/long/unbroken/error/detail/without/any/spaces/at/all/1234567890" },
+        { id: "t3", ord: 3, kind: "agent", text: "| File | Status | Note |\n|---|---|---|\n| /Users/ada/Projects/infra/apps/swarm/ios/Swarm/ChatWebHost.swift | Updated | Fixed WebView bridge lifecycle and safe-area clamping |" },
+      ],
+    });
+    const links = [...document.querySelectorAll(".agent-body a")].map((a) => ({
+      href: a.getAttribute("href"),
+      text: a.textContent,
+    }));
+    const img = document.querySelector(".agent-body img");
+    const bodyText = document.querySelector(".agent-body").textContent;
+    const tWrap = document.querySelector(".md-table-wrap");
+    const firstTd = tWrap.querySelector("td");
+    return {
+      links,
+      imgSrc: img ? img.getAttribute("src") : null,
+      bodyText,
+      pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+      col1Width: Math.round(firstTd.getBoundingClientRect().width),
+      col1CellOverflow: Math.max(0, firstTd.scrollWidth - firstTd.clientWidth),
+    };
+  });
+  assert(linkCheck.links.length === 3, `Only https links become <a> (got ${JSON.stringify(linkCheck.links)})`);
+  assert(linkCheck.links[0].href === "https://example.com/path?a=1&b=2&c=3", `Markdown link & uncorrupted: ${linkCheck.links[0].href}`);
+  assert(linkCheck.links[1].href === "https://example.com/bare?x=1&y=2", `Bare link & uncorrupted: ${linkCheck.links[1].href}`);
+  assert(linkCheck.imgSrc === "https://example.com/i.png?w=10&h=20", `Img src & uncorrupted: ${linkCheck.imgSrc}`);
+  assert(linkCheck.bodyText.includes("Rel") && linkCheck.bodyText.includes("Swarm") && linkCheck.bodyText.includes("Data") && linkCheck.bodyText.includes("Blob"),
+    "Blocked links keep readable label text");
+  assert(linkCheck.pageOverflow <= 0, `Long task/error URLs must not overflow 393px (got ${linkCheck.pageOverflow}px)`);
+  assert(linkCheck.col1Width >= 120 && linkCheck.col1Width <= 265 && linkCheck.col1CellOverflow <= 1,
+    `3-col table long path wraps cleanly inside capped cell (got width=${linkCheck.col1Width}px, overflow=${linkCheck.col1CellOverflow}px)`);
+
+  // 17. Document-level layered Esc (even when focus is on a button), IME Escape guard, dragDepth reset
+  await page.setViewportSize({ width: 980, height: 720 });
+  await page.goto(`${baseUrl}/index.html?demo=chat&platform=mac`, { waitUntil: "networkidle" });
+  await page.waitForTimeout(150);
+  await page.evaluate(() => {
+    window.__swarmSent = [];
+    window.SwarmChat.receive({
+      type: "patch",
+      sessionId: "demo-chat-1",
+      working: true,
+      target: { id: "w1", name: "worker-1" },
+    });
+    window.SwarmChat.receive({ type: "command", name: "replySelection", payload: "quoted line" });
+  });
+  // A selection + open context menu
+  await page.locator(".block-user .user-text").first().click({ button: "right" });
+  await page.waitForSelector("#msg-context-menu:not([hidden])");
+  const keys = () => page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "composerKey").map((m) => m.key));
+
+  // Esc 1: closes msgContextMenu
+  await page.keyboard.press("Escape");
+  assert(await page.locator("#msg-context-menu").isHidden(), "Esc 1 closes msgContextMenu");
+  // Esc 2: clears the selection the right-click made (if any); the next one is the composer's
+  if (await page.evaluate(() => !window.getSelection().isCollapsed)) await page.keyboard.press("Escape");
+  assert(await page.evaluate(() => window.getSelection().isCollapsed), "Esc clears the selection");
+  assert((await keys()).length === 0, "Esc that closed the page's own menu or selection stays on the page");
+  // Then Escape and Enter belong to the composer: the page hands them to the app, and never stops by itself
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Enter");
+  assert(JSON.stringify(await keys()) === '["escape","enter"]', `Escape and Enter go to the composer: ${JSON.stringify(await keys())}`);
+  assert((await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "stop").length)) === 0, "Escape does not stop the agent from the page");
+  // A page button with the focus keeps its own keys
+  await page.locator("[data-copy-code]").first().focus();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Enter");
+  assert((await keys()).length === 2, `a focused page button keeps Escape and Enter: ${JSON.stringify(await keys())}`);
+  await page.evaluate(() => document.activeElement.blur());
+
+  // dragDepth reset on dragleave(relatedTarget==null) and window.blur
+  const dragReset = await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(["x"], "a.txt", { type: "text/plain" }));
+    window.dispatchEvent(new DragEvent("dragenter", { dataTransfer: dt }));
+    window.dispatchEvent(new DragEvent("dragenter", { dataTransfer: dt }));
+    const shown = !document.getElementById("drop-ring").hidden;
+    window.dispatchEvent(new DragEvent("dragleave", { relatedTarget: null }));
+    const hiddenAfterLeave = document.getElementById("drop-ring").hidden;
+    window.dispatchEvent(new DragEvent("dragenter", { dataTransfer: dt }));
+    window.dispatchEvent(new Event("blur"));
+    const hiddenAfterBlur = document.getElementById("drop-ring").hidden;
+    return { shown, hiddenAfterLeave, hiddenAfterBlur };
+  });
+  assert(dragReset.shown && dragReset.hiddenAfterLeave && dragReset.hiddenAfterBlur, `dragDepth reset failed: ${JSON.stringify(dragReset)}`);
+  // Files dropped anywhere on the page go to the composer (`composerFiles`).
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(["hello"], "note.txt", { type: "text/plain" }));
+    window.dispatchEvent(new DragEvent("dragenter", { dataTransfer: dt }));
+    window.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, cancelable: true }));
+  });
+  await page.waitForFunction(() => (window.__swarmSent || []).some((m) => m.action === "composerFiles"), null, { timeout: 2000 });
+  const dropped = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "composerFiles").map((m) => m.files));
+  assert(dropped.length === 1 && dropped[0].length === 1 && dropped[0][0].name === "note.txt" && dropped[0][0].mime === "text/plain" &&
+    dropped[0][0].data === Buffer.from("hello").toString("base64") && await page.locator("#drop-ring").isHidden(),
+    `a dropped file goes to the composer once: ${JSON.stringify(dropped)}`);
+
+  // 18. Right-click message B while message A is selected targets B + Copy Code on code blocks + safe-top clamping
+  await page.evaluate(() => {
+    window.__swarmSent = [];
+    document.documentElement.style.setProperty("--safe-top", "88px");
+    window.SwarmChat.receive({
+      type: "setSession",
+      sessionId: "ctx-test",
+      state: "idle",
+      items: [
+        { id: "uA", ord: 1, kind: "user", text: "Message Alpha" },
+        { id: "uB", ord: 2, kind: "user", text: "Message Beta" },
+        { id: "aC", ord: 3, kind: "agent", text: "Snippet:\n\n```js\nconst answer = 42;\n```" },
+      ],
+    });
+  });
+  await page.waitForTimeout(100);
+  // Select text in Message Alpha
+  await page.evaluate(() => {
+    const a = document.querySelectorAll(".block-user .user-text")[0];
+    const range = document.createRange();
+    range.selectNodeContents(a);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  // Right-click Message Beta -> clears Alpha selection, quotes Beta
+  await page.locator(".block-user .user-text").nth(1).click({ button: "right" });
+  await page.waitForSelector("#msg-context-menu:not([hidden])");
+  await page.click('#msg-context-menu [data-ctx-action="reply"]');
+  const betaQuote = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "composerQuote").pop());
+  assert(betaQuote && betaQuote.text === "Message Beta", `Right-click B while A selected must target B: ${JSON.stringify(betaQuote)}`);
+  // Right-click code block -> Copy Code copies only the code
+  await page.locator(".md-code pre").first().click({ button: "right" });
+  await page.waitForSelector('#msg-context-menu [data-ctx-action="copy-code"]');
+  await page.click('#msg-context-menu [data-ctx-action="copy-code"]');
+  const copiedCode = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "copyText").pop()?.text);
+  assert(copiedCode && copiedCode.trim() === "const answer = 42;", `Copy Code copied wrong text: ${JSON.stringify(copiedCode)}`);
+  // Safe-top clamping for context menu & drop-ring
+  const safeTopCheck = await page.evaluate(() => {
+    const u = document.querySelector(".block-user .user-text");
+    u.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 10 }));
+    const ctxTop = document.getElementById("msg-context-menu").getBoundingClientRect().top;
+    const ring = document.getElementById("drop-ring");
+    ring.hidden = false;
+    const ringTop = ring.getBoundingClientRect().top;
+    ring.hidden = true;
+    return { ctxTop, ringTop };
+  });
+  assert(safeTopCheck.ctxTop >= 96 && safeTopCheck.ringTop >= 94, `Safe-top violated: ${JSON.stringify(safeTopCheck)}`);
+
+  // 19. Couldn't load empty state Retry button
+  await page.evaluate(() => {
+    window.__swarmSent = [];
+    window.SwarmChat.receive({ type: "setSession", sessionId: "err-1", error: "Connection timed out", items: [] });
+  });
+  await page.waitForSelector("[data-retry-load]");
+  await page.click("[data-retry-load]");
+  const retryLoads = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "retryLoad"));
+  assert(retryLoads.length === 1, "Retry button must post {action: 'retryLoad'}");
+
+  // 21. Native iOS selection pill suppression + perf.js visibilitychange filtering
+  const nativePage = await browser.newPage({ viewport: { width: 393, height: 852 }, colorScheme: "light" });
+  await nativePage.addInitScript(() => {
+    window.__nativeSent = [];
+    window.webkit = { messageHandlers: { swarm: { postMessage(m) { window.__nativeSent.push(m); } } } };
+  });
+  await nativePage.goto(`${baseUrl}/index.html?demo=none&platform=ios`, { waitUntil: "networkidle" });
+  await nativePage.evaluate(() => {
+    window.SwarmChat.receive({ type: "init", platform: "ios" });
+    window.SwarmChat.receive({
+      type: "setSession",
+      sessionId: "ios-native",
+      state: "idle",
+      // The agent's text is not selectable on a touch screen (a long press opens its menu); yours is.
+      items: [{ id: "u1", ord: 1, kind: "user", text: "Native iOS selection test text." }],
+    });
+    const p = document.querySelector(".user-text");
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await nativePage.waitForTimeout(100);
+  const nativeSel = await nativePage.evaluate(() => ({
+    pillHidden: document.getElementById("selection-reply").hidden,
+    notifiedSwift: window.__nativeSent.some((m) => m.action === "selectionState" && m.canReply === true),
+  }));
+  assert(nativeSel.pillHidden && nativeSel.notifiedSwift, `Native iOS must hide web selection pill while notifying Swift: ${JSON.stringify(nativeSel)}`);
+
+  // The keyboard is what the app says (`dock`): a shorter viewport is a layout change (the pane
+  // under its tab row), never a keyboard.
+  await nativePage.evaluate(() => {
+    window.SwarmChat.receive({ type: "init", platform: "ios", phone: false });
+    window.SwarmChat.receive({
+      type: "setSession",
+      sessionId: "ios-kb",
+      state: "idle",
+      items: [{ id: "u1", ord: 1, kind: "user", text: "hi" }],
+    });
+  });
+  await sendDock(nativePage);
+  const fullSize = nativePage.viewportSize();
+  await nativePage.setViewportSize({ width: fullSize.width, height: fullSize.height - 160 });
+  await nativePage.waitForTimeout(150);
+  assert(!(await nativePage.evaluate(() => document.documentElement.classList.contains("keyboard-open") || window.SwarmChat.getState().kbOpen)),
+    "A shorter viewport must not count as a keyboard");
+  await nativePage.setViewportSize(fullSize);
+  await nativePage.waitForTimeout(150);
+
+  // 22. The keyboard going down always zeroes --kb-offset and puts the mask back on the composer's
+  // midline at the foot of the page, even when WKWebView's visualViewport lags behind (e.g. a 134px
+  // stale gap after an interactive or IME dismiss).
+  const nativeKbDismiss = await nativePage.evaluate(async () => {
+    const waitFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const dock = (height, keyboard) => window.SwarmChat.receive({ type: "dock", height, keyboard, panel: [16, innerWidth - 32, 112] });
+    const read = () => {
+      const mask = document.getElementById("composer-mask").getBoundingClientRect();
+      const covers = window.SwarmChat.getState().dock.covers;
+      return {
+        kbOpen: document.documentElement.classList.contains("keyboard-open"),
+        kbOffset: getComputedStyle(document.documentElement).getPropertyValue("--kb-offset").trim(),
+        maskBottomGap: Math.round(window.innerHeight - mask.bottom),
+        // The mask fades the transcript out from the panel's midline down.
+        maskTopDiff: Math.abs(mask.top - (window.innerHeight - covers + 112 / 2)),
+      };
+    };
+    // Simulate a lagging WKWebView visualViewport whose height trails innerHeight by 134px.
+    const fakeVvListeners = new Map();
+    const fakeVv = {
+      width: window.innerWidth,
+      height: window.innerHeight - 134,
+      offsetTop: 0,
+      addEventListener(type, fn) {
+        if (!fakeVvListeners.has(type)) fakeVvListeners.set(type, new Set());
+        fakeVvListeners.get(type).add(fn);
+      },
+      dispatch(type) {
+        for (const fn of (fakeVvListeners.get(type) || [])) fn();
+      },
+    };
+    const origVvDesc = Object.getOwnPropertyDescriptor(window, "visualViewport");
+    Object.defineProperty(window, "visualViewport", { configurable: true, get: () => fakeVv });
+    try {
+      window.SwarmChat.receive({ type: "init", platform: "ios", phone: false });
+      window.dispatchEvent(new Event("resize"));
+      await waitFrame();
+      const afterInit = read();
+      dock(120 + 336, 336);
+      await waitFrame();
+      const whileOpen = read();
+      dock(120, 0);
+      window.dispatchEvent(new Event("resize"));
+      await waitFrame();
+      const afterDismiss = read();
+      return { afterInit, whileOpen, afterDismiss };
+    } finally {
+      if (origVvDesc) Object.defineProperty(window, "visualViewport", origVvDesc);
+      else delete window.visualViewport;
+    }
+  });
+  const atRest = (r) => !r.kbOpen && r.kbOffset === "0px" && Math.abs(r.maskBottomGap) <= 1 && r.maskTopDiff <= 1;
+  assert(atRest(nativeKbDismiss.afterInit), `A lagging visualViewport must not count as a keyboard: ${JSON.stringify(nativeKbDismiss.afterInit)}`);
+  assert(nativeKbDismiss.whileOpen.kbOpen && nativeKbDismiss.whileOpen.kbOffset === "336px" && nativeKbDismiss.whileOpen.maskTopDiff <= 1,
+    `The keyboard comes from the dock message: ${JSON.stringify(nativeKbDismiss.whileOpen)}`);
+  assert(atRest(nativeKbDismiss.afterDismiss),
+    `The keyboard going down returns the mask to the foot even with a stale visualViewport: ${JSON.stringify(nativeKbDismiss.afterDismiss)}`);
+
+  // perf.js filters timings across visibilitychange
+  const perfVis = await nativePage.evaluate(async () => {
+    window.__nativeSent = [];
+    window.SwarmChat.receive({ type: "patch", sessionId: "ios-kb", upsert: [{ id: "p2", ord: 2, kind: "agent", text: "test" }] });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await new Promise((r) => setTimeout(r, 120));
+    const telemetry = window.__nativeSent.filter((m) => m.action === "telemetry").flatMap((m) => m.events || []);
+    return telemetry.filter((e) => e.kind === "render").length;
+  });
+  assert(perfVis === 0, `perf.js must drop render timings across visibilitychange (got ${perfVis})`);
+  await nativePage.close();
+
+  await page.close();
+  assert(errors.length === 0, `Interaction test errors:\n${errors.join("\n")}`);
+  console.log("interaction tests: ALL PASSED");
+}
+
+async function runCodeBlockTest(browser, baseUrl) {
+  const page = await browser.newPage({ viewport: { width: 393, height: 852 }, colorScheme: "light" });
+  await page.goto(`${baseUrl}/index.html?demo=chat&platform=ios`, { waitUntil: "networkidle" });
+  await page.waitForTimeout(400);
+  const r = await page.evaluate(() => {
+    const blocks = [...document.querySelectorAll(".md-code")];
+    const pres = blocks.map((b) => b.querySelector("pre"));
+    return {
+      blocks: blocks.length,
+      overflow: Math.max(...pres.map((p) => p.scrollWidth - p.clientWidth)),
+      wide: Math.max(...blocks.map((b) => b.getBoundingClientRect().right)),
+      pageWidth: document.documentElement.clientWidth,
+      bodyOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      copies: document.querySelectorAll(".md-code [data-copy-code]").length,
+      tokens: document.querySelectorAll(".md-code .tok-kw, .md-code .tok-str, .md-code .tok-com").length,
+      lines: pres.map((p) => p.getBoundingClientRect().height),
+    };
+  });
+  assert(r.blocks >= 2, `the demo transcript needs code blocks to check (${r.blocks})`);
+  assert(r.overflow <= 1, `code must wrap, not scroll sideways (${r.overflow}px of overflow)`);
+  assert(r.wide <= r.pageWidth + 1, `a code block must stay inside the page (${r.wide} > ${r.pageWidth})`);
+  assert(r.bodyOverflow <= 1, `the page must not scroll sideways (${r.bodyOverflow}px)`);
+  assert(r.copies === r.blocks, `every code block keeps its copy button (${r.copies} of ${r.blocks})`);
+  assert(r.tokens > 0, "code is highlighted");
+  console.log(`code block test: PASSED (${r.blocks} blocks, no sideways scroll)`);
+  await page.close();
+}
+
+// Board runs: a failed call never renders as a post, so a worker whose first `add` failed and
+// was tried again shows once, not twice.
+// A working chat that a same-session resync shortens by thousands of points must never end up
+// scrolled into the spacer: build 109 showed an empty chat until another chat was opened.
+async function runBlankResyncTest(browser, baseUrl) {
+  const page = await webkitPage(browser, { viewport: { width: 1100, height: 900 } });
+  await page.goto(`${baseUrl}/index.html?demo=none&platform=mac`);
+  await page.waitForFunction(() => window.SwarmChat);
+  const para = Array.from({ length: 4 }, (_, i) => `段落 ${i}：这是一段很长的回复文本，用来撑高页面。`.repeat(3)).join("\n\n");
+  const items = [];
+  for (let o = 1; o <= 80; o += 1) {
+    items.push(o % 2 ? { id: `u${o}`, ord: o, kind: "user", ts: 1795660000 + o * 10, text: `继续 ${o}` }
+      : { id: `a${o}`, ord: o, kind: "agent", ts: 1795660005 + o * 10, text: para });
+  }
+  const session = (its) => ({ type: "setSession", sessionId: "blank", title: "T", state: "working", hasOlder: true, items: its });
+  const measure = () => page.evaluate(() => {
+    const floor = document.querySelector("#root > div[aria-hidden='true']:last-child");
+    const content = document.documentElement.scrollHeight - (floor ? floor.offsetHeight : 0);
+    const shown = [...document.querySelectorAll("[data-slot='blocks'] > div")].filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.height > 0 && r.bottom > 0 && r.top < innerHeight;
+    }).length;
+    return { blank: Math.round(scrollY + innerHeight - content), floor: floor ? floor.offsetHeight : 0, shown };
+  });
+  await page.evaluate((m) => window.SwarmChat.receive(m), session(items));
+  await page.waitForTimeout(500);
+  for (const its of [items.slice(0, 40), items.slice(0, 40), items.slice(0, 41)]) {
+    await page.evaluate((m) => window.SwarmChat.receive(m), session(its));
+    await page.waitForTimeout(500);
+    const m = await measure();
+    assert(m.shown > 0 && m.blank < 450, `resync left the chat blank: ${JSON.stringify(m)}`);
+    assert(m.floor <= 900 * 0.4 + 1, `spacer taller than 40% of the screen: ${JSON.stringify(m)}`);
+  }
+  await page.close();
+  console.log("blank resync test: PASSED");
+}
+
+async function runImageBoxTest(browser, baseUrl, outDir) {
+  for (const scheme of ["light", "dark"]) {
+    const page = await webkitPage(browser, { viewport: { width: 393, height: 852 }, colorScheme: scheme });
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const shapes = { "tall.png": [1206, 1370], "wide.png": [1600, 900], "small.png": [120, 90] };
+    await page.route("**/slow/*.png", async (route) => {
+      await gate;
+      const name = route.request().url().split("/").pop();
+      const [w, h] = shapes[name];
+      await route.fulfill({ status: 200, contentType: "image/png", body: solidPng(w, h) });
+    });
+    await page.goto(`${baseUrl}/index.html?demo=none&platform=ios&theme=${scheme}`);
+    await page.waitForFunction(() => window.SwarmChat);
+    const items = [];
+    Object.entries(shapes).forEach(([name, [w, h]], i) => {
+      items.push({ id: `u${i}`, ord: i * 2 + 1, kind: "user", ts: 1795660000 + i * 20, text: `图 ${name}`,
+        media: [{ id: `m${i}`, name, mime: "image/png", url: `slow/${name}`, thumbUrl: `slow/${name}`, w, h }] });
+      items.push({ id: `a${i}`, ord: i * 2 + 2, kind: "agent", ts: 1795660010 + i * 20, text: "收到。".repeat(30) });
+    });
+    await page.evaluate((m) => window.SwarmChat.receive(m),
+      { type: "setSession", sessionId: "img", title: "T", state: "idle", items });
+    await page.waitForTimeout(400);
+    const measure = () => page.evaluate(() => ({
+      height: document.documentElement.scrollHeight,
+      tiles: [...document.querySelectorAll(".user-media-tile")].map((t) => {
+        const r = t.getBoundingClientRect();
+        return [Math.round(r.width), Math.round(r.height)];
+      }),
+      loaded: [...document.querySelectorAll(".user-media-tile img")].filter((i) => i.complete && i.naturalWidth > 0).length,
+    }));
+    const before = await measure();
+    assert(before.loaded === 0, `pictures must still be loading for this test (${before.loaded})`);
+    release();
+    await page.waitForFunction(() => [...document.querySelectorAll(".user-media-tile img")].every((i) => i.complete && i.naturalWidth > 0));
+    await page.waitForTimeout(200);
+    const after = await measure();
+    assert(JSON.stringify(before.tiles) === JSON.stringify([[229, 260], [280, 158], [120, 90]]),
+      `boxes take the picture's shape before it loads: ${JSON.stringify(before.tiles)}`);
+    assert(JSON.stringify(before.tiles) === JSON.stringify(after.tiles),
+      `boxes keep their size when the picture comes: ${JSON.stringify(before.tiles)} -> ${JSON.stringify(after.tiles)}`);
+    assert(before.height === after.height, `the conversation keeps its length: ${before.height} -> ${after.height}`);
+    if (outDir) await page.screenshot({ path: path.join(outDir, `image-box-${scheme}.png`) });
+    await page.close();
+  }
+  console.log("image box test: PASSED (sized before loading, same length after)");
+}
+

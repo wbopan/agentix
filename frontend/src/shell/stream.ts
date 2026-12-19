@@ -1,0 +1,111 @@
+// The change stream (/v1/events), taken as the hub's own feed socket rather than the app's event
+// stream: a cloudflared quick tunnel holds an event stream back until it ends, a WebSocket gets
+// through. The hub sends {"h": status} and then {"e": text}, whole `data:` events (hub/src/feed.ts);
+// "ping" is answered by the hub without waking it and keeps tunnels open.
+import { camel } from "../shared/hub-data";
+import { openChat, sessionMeta, serializeItem, toChat } from "./chat";
+import { loadList, refreshList } from "./data";
+import { renderDetailIfOpen } from "./detail";
+import { changed, S } from "./store";
+
+let stream: WebSocket | null = null;
+let pinger = 0;
+let reconnectTimer = 0;
+let reconnectDelay = 1000;
+
+function scheduleReconnect() {
+  if (reconnectTimer || stream) return;
+  const wait = reconnectDelay;
+  reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+  reconnectTimer = window.setTimeout(() => {
+    reconnectTimer = 0;
+    loadList()
+      .then(() => {
+        setConnection("");
+        connect();
+        if (S.chat) openChat(S.chat.id, true);
+      })
+      .catch(() => scheduleReconnect());
+  }, wait);
+}
+
+export function connect() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = 0;
+  if (stream) stream.close();
+  clearInterval(pinger);
+  const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${scheme}//${location.host}/v1/events?since=${S.seq}&boot=${encodeURIComponent(S.boot)}`);
+  stream = ws;
+  let pending = "";
+  ws.onmessage = (m) => {
+    if (typeof m.data !== "string" || m.data === "pong") return;
+    let frame: any;
+    try { frame = JSON.parse(m.data); } catch (_) { return; }
+    if (frame.h !== undefined) {
+      if (frame.h === 200) reconnectDelay = 1000;
+      return void setConnection(frame.h === 200 ? "" : "Reconnecting");
+    }
+    if (typeof frame.e !== "string") return;
+    const blocks = (pending + frame.e).split("\n\n");
+    pending = blocks.pop() || "";
+    for (const block of blocks) {
+      const data = block.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).replace(/^ /, "")).join("\n");
+      if (!data) continue;
+      let ev: any;
+      try { ev = JSON.parse(data); } catch (_) { continue; }
+      event(camel(ev));
+    }
+  };
+  ws.onopen = () => {
+    reconnectDelay = 1000;
+    pinger = window.setInterval(() => { try { ws.send("ping"); } catch (_) { /* closing */ } }, 25000);
+  };
+  ws.onclose = () => {
+    if (stream !== ws) return;
+    clearInterval(pinger);
+    stream = null;
+    setConnection("Reconnecting");
+    scheduleReconnect();
+  };
+}
+
+function setConnection(text: string) { if (S.chat) toChat({ type: "patch", sessionId: S.chat.id, connection: text }); }
+
+function event(e: any) {
+  if (e.type !== "reset" && e.seq > S.seq) S.seq = e.seq;
+  const chat = S.chat;
+  const here = chat && (e.session || e.id) === chat.id;
+  switch (e.type) {
+    case "reset":
+      if (e.boot) S.boot = e.boot;
+      refreshList();
+      if (chat) setTimeout(() => openChat(chat.id, true), 400);
+      break;
+    case "list": case "pins": refreshList(); break;
+    case "items":
+      if (!here || (e.seq && e.seq <= chat!.seq)) break;
+      for (const id of e.remove || []) chat!.items.delete(id);
+      for (const it of e.upsert || []) chat!.items.set(it.id, it);
+      toChat({ type: "patch", sessionId: chat!.id, upsert: (e.upsert || []).map(serializeItem), remove: e.remove || [] });
+      renderDetailIfOpen();
+      break;
+    case "state": {
+      const st = e.state;
+      if (!st) break;
+      const prev = S.sessions.get(st.id);
+      if (prev) { S.sessions.set(st.id, { ...prev, ...st }); changed(); }
+      else if (st.pin && st.pin !== "none") refreshList();
+      if (chat && st.id === chat.id && !(e.seq && e.seq <= chat.seq)) {
+        chat.state = { ...chat.state, ...st, models: st.models || chat.state.models };
+        toChat({ type: "patch", sessionId: chat.id, ...sessionMeta(chat.state) });
+        changed();
+      }
+      break;
+    }
+    case "progress": if (here) toChat({ type: "patch", sessionId: chat!.id, progress: e.progress || null }); break;
+    case "liveSummary": if (here) toChat({ type: "patch", sessionId: chat!.id, liveSummary: e.liveSummary || null }); break;
+    case "artifacts": if (here) toChat({ type: "patch", sessionId: chat!.id, artifacts: e.artifacts || [] }); break;
+    default: break;
+  }
+}

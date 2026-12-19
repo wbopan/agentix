@@ -1,0 +1,594 @@
+// React 19 components for Interactive Block-kit Cards, Attached Outputs, Quick Replies,
+// Question Cards, Answered Cards, and Inline Artifact Cards.
+import { Fragment, type CSSProperties, type ReactNode } from "react";
+import { flushSync } from "react-dom";
+import { createRoot, type Root } from "react-dom/client";
+import {
+  artifactIcon, fileOutputSub, findCardButton, formatCardCountdown, formatCardRelative,
+  formatClock, L, parseCardTimestampMs, type Lang,
+} from "./format";
+
+export interface CardRenderCtx {
+  lang: Lang;
+  agentTextHtml: (text: string, opts?: { interactive?: boolean }) => string;
+  sym: (name: string, size?: number) => string;
+  resolveMediaUrl: (url: string) => string;
+  cachedImgDims: (url: string) => { w: number; h: number } | null;
+  attSingleBox: (w: number, h: number) => { w: number; h: number } | null;
+  localCardChoices: Map<string, string>;
+}
+
+const ATT_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|heic|heif|avif)(?:[?#].*)?$/i;
+
+const CheckSvg = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <circle cx="8" cy="8" r="7" fill="currentColor" opacity=".16" />
+    <path d="M5 8.2L7.1 10.3L11.2 5.8" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+const ClockSvg = () => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.4" />
+    <path d="M8 4.8V8.2L10.3 9.6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+const FileSvg = () => (
+  <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+    <path d="M5 2.5h6.5L15.5 6.5V17.5H5V2.5Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+    <path d="M11.5 2.5V6.5H15.5M7.5 10.5H13M7.5 13.5H11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+  </svg>
+);
+const LinkSvg = () => (
+  <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+    <path d="M8.5 11.5L11.5 8.5M7 13.5l-1.5 1.5a2.8 2.8 0 0 1-4-4L3 9.5M13 6.5l1.5-1.5a2.8 2.8 0 0 1 4 4L17 10.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+  </svg>
+);
+const ChevSvg = () => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+function outputImageUrl(o: any, resolveMediaUrl: (u: string) => string): string {
+  const ref = String(o?.ref || "").trim();
+  if (!ref) return "";
+  const isImg = o.kind === "image" || ATT_IMAGE_EXT_RE.test(ref);
+  if (!isImg) return "";
+  if (/^(https?:|swarm:|blob:|data:image\/)/i.test(ref)) return ref;
+  const raw = ref.startsWith("/") ? `file://${ref}` : ref;
+  const md = (window as any).SwarmMarkdown;
+  const resolved = md?.safeUrl ? md.safeUrl(raw, "img") : "";
+  return resolved ? resolveMediaUrl(resolved) : "";
+}
+
+function CardTime({ spec, lang }: { spec: any; lang: Lang }) {
+  const ms = parseCardTimestampMs(spec);
+  if (!ms) return null;
+  const style = String(spec.style || spec.mode || "clock").toLowerCase();
+  if (style === "countdown") {
+    return (
+      <span className="icard-time countdown" data-countdown-ts={ms}>
+        <ClockSvg />
+        <span>{formatCardCountdown(ms, lang)}</span>
+      </span>
+    );
+  }
+  const label = style === "relative" ? formatCardRelative(ms, lang) : formatClock(ms / 1000);
+  return <span className={`icard-time${style === "relative" ? " relative" : ""}`}><span>{label}</span></span>;
+}
+
+function CardAccessory({ acc, answeredTone, ctx }: { acc: any; answeredTone: string; ctx: CardRenderCtx }) {
+  if (!acc || typeof acc !== "object") return null;
+  if (acc.type === "badge") {
+    let tone = ["neutral", "positive", "negative", "attention"].includes(acc.tone) ? acc.tone : "neutral";
+    let text = String(acc.text || "").trim();
+    if (answeredTone && tone === "attention") {
+      tone = answeredTone === "danger" ? "negative" : "positive";
+      text = answeredTone === "danger" ? L(ctx.lang, "Declined", "已退回") : L(ctx.lang, "Confirmed", "已确认");
+    }
+    if (!text) return null;
+    return <span className={`icard-badge ${tone}`} dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(text, { interactive: false }) }} />;
+  }
+  if (acc.type === "time") return <CardTime spec={acc} lang={ctx.lang} />;
+  return null;
+}
+
+export function InteractiveCard({ block, ctx }: { block: any; ctx: CardRenderCtx }) {
+  const card = block.card || {};
+  const blocks: any[] = Array.isArray(card.blocks) ? card.blocks.slice(0, 12) : [];
+  const design = block.cardDesign && typeof block.cardDesign === "object" ? block.cardDesign : {};
+  const layout = String(design.layout || "").toLowerCase();
+  const accent = String(design.accent || design.theme || "").toLowerCase();
+  const isDecision = layout === "decision" || accent === "warn" || accent === "attention" || accent === "warm";
+
+  const receipt = block.receipt || null;
+  const matchedBtn = receipt ? findCardButton(card, receipt.actionId, design, ctx.lang) : null;
+  const answeredStyle = receipt ? (receipt.style || (matchedBtn && matchedBtn.style) || "default") : "";
+  const answeredLabel = receipt ? (receipt.doneLabel || (matchedBtn && (matchedBtn.done_label || matchedBtn.doneLabel)) || receipt.label) : "";
+
+  const bodyParts: ReactNode[] = [];
+  const tailParts: ReactNode[] = [];
+  let seenActions = false;
+
+  blocks.forEach((b, idx) => {
+    if (!b || typeof b !== "object") return;
+    const type = String(b.type || "");
+    if (type === "header") {
+      const acc = b.accessory ? <CardAccessory acc={b.accessory} answeredTone={answeredStyle} ctx={ctx} /> : null;
+      bodyParts.push(
+        <div key={idx} className="icard-header">
+          <div className="icard-title" dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(String(b.text || "")) }} />
+          {acc ? <div className="icard-acc">{acc}</div> : null}
+        </div>,
+      );
+    } else if (type === "section") {
+      const acc = b.accessory ? <CardAccessory acc={b.accessory} answeredTone={answeredStyle} ctx={ctx} /> : null;
+      bodyParts.push(
+        <div key={idx} className="icard-section">
+          <div className="icard-section-body md" dangerouslySetInnerHTML={{ __html: (window as any).SwarmMarkdown.render(String(b.text || "")) }} />
+          {acc ? <div className="icard-acc">{acc}</div> : null}
+        </div>,
+      );
+    } else if (type === "fields") {
+      const list: any[] = Array.isArray(b.fields) ? b.fields.slice(0, 10) : [];
+      if (list.length) {
+        bodyParts.push(
+          <div key={idx} className="icard-fields">
+            {list.map((f, fi) => {
+              const k = String(f && (f.label ?? f.key ?? f.title) || "");
+              const v = String(f && (f.value ?? f.text) || "");
+              return (
+                <div key={fi} className="icard-field">
+                  <span className="icard-field-k">{k}</span>
+                  <span className="icard-field-v" dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(v) }} />
+                </div>
+              );
+            })}
+          </div>,
+        );
+      }
+    } else if (type === "columns") {
+      const cols: any[] = Array.isArray(b.columns) ? b.columns.slice(0, 3) : [];
+      if (cols.length >= 2) {
+        bodyParts.push(
+          <div key={idx} className={`icard-columns cols-${cols.length}`}>
+            {cols.map((c, ci) => {
+              const lbl = String(c && (c.label ?? c.title) || "");
+              const val = String(c && (c.value ?? c.text) || "");
+              const cap = String(c && (c.caption ?? c.sub) || "");
+              return (
+                <div key={ci} className="icard-col">
+                  <span className="icard-col-lbl">{lbl}</span>
+                  <span className="icard-col-val">{val}</span>
+                  {cap ? <span className="icard-col-cap">{cap}</span> : null}
+                </div>
+              );
+            })}
+          </div>,
+        );
+      }
+    } else if (type === "table") {
+      const headers: any[] = Array.isArray(b.headers) ? b.headers.slice(0, 5) : [];
+      const rows: any[] = Array.isArray(b.rows) ? b.rows.slice(0, 10) : [];
+      if (headers.length) {
+        bodyParts.push(
+          <div key={idx} className="icard-table-wrap">
+            <table className="icard-table">
+              <thead><tr>{headers.map((h, hi) => <th key={hi}>{String(h ?? "")}</th>)}</tr></thead>
+              <tbody>
+                {rows.map((r, ri) => (
+                  <tr key={ri}>
+                    {(Array.isArray(r) ? r.slice(0, headers.length) : []).map((cell: any, ci: number) => (
+                      <td key={ci}>{String(cell ?? "")}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>,
+        );
+      }
+    } else if (type === "progress") {
+      const rawVal = Number(b.value ?? b.current ?? b.percent ?? 0);
+      const rawMax = Number(b.max ?? b.total ?? 100);
+      const max = Number.isFinite(rawMax) && rawMax > 0 ? rawMax : 100;
+      const pct = Math.max(0, Math.min(100, Math.round((Number.isFinite(rawVal) ? rawVal : 0) / max * 100)));
+      const lbl = String(b.label || "").trim();
+      bodyParts.push(
+        <div key={idx} className="icard-progress">
+          <div className="icard-progress-head">
+            <span className="icard-progress-lbl">{lbl || `${pct}%`}</span>
+            <span className="icard-progress-val">{pct}%</span>
+          </div>
+          <div className="icard-progress-track">
+            <div className={`icard-progress-fill${pct >= 100 ? " done" : ""}`} style={{ width: `${pct}%` }} />
+          </div>
+        </div>,
+      );
+    } else if (type === "route") {
+      const legs: any[] = Array.isArray(b.legs) ? b.legs.slice(0, 4) : [];
+      if (legs.length) {
+        const carrier = String(b.carrier || b.operator || "").trim();
+        const price = String(b.price || b.fare || "").trim();
+        const hasDate = legs.some((l) => l && String(l.date || "").trim());
+        const legEls = legs.map((l: any, li: number) => {
+          const date = String(l?.date || "").trim();
+          const from = String(l?.from || l?.origin || l?.place || "").trim();
+          const to = String(l?.to || l?.destination || "").trim();
+          const dep = String(l?.dep || l?.time || l?.depart || "").trim();
+          const arr = String(l?.arr || l?.arrive || l?.end_time || "").trim();
+          const dur = String(l?.duration || "").trim();
+          const meta = String(l?.meta || "").trim();
+          const stopsList = Array.isArray(l?.stops) ? l.stops.map((s: any) => String(s || "").trim()).filter(Boolean) : [];
+          const stopCount = stopsList.length || (Number.isFinite(Number(l?.stops)) ? Math.max(0, Math.min(3, Number(l.stops))) : 0);
+          const stopNote = stopsList.length
+            ? L(ctx.lang, `${stopsList.length} ${stopsList.length === 1 ? "stop" : "stops"}: ${stopsList.join(", ")}`, `${stopsList.length} 站：${stopsList.join("、")}`)
+            : meta;
+          if (!from && !to) return null;
+          const dateLines = date.split("\n");
+          return (
+            <div key={li} className={`icard-route-leg${hasDate ? "" : " no-date"}`}>
+              {hasDate ? (
+                <div className="icard-route-date">
+                  {dateLines.map((dl, di) => <Fragment key={di}>{di > 0 ? <br /> : null}{dl}</Fragment>)}
+                </div>
+              ) : null}
+              <div className="icard-route-end">
+                {dep ? <div className="icard-route-time">{dep}</div> : null}
+                <div className="icard-route-place">{from}</div>
+              </div>
+              <div className="icard-route-mid">
+                <div className="icard-route-rail">
+                  <div className="icard-route-dots">
+                    <span className="icard-route-dot" />
+                    {Array.from({ length: Math.min(stopCount, 3) }, (_, s) => <span key={s} className="icard-route-dot stop" />)}
+                    <span className="icard-route-dot" />
+                  </div>
+                </div>
+                {dur ? <div className="icard-route-dur">{dur}</div> : null}
+                {stopNote ? <div className="icard-route-meta">{stopNote}</div> : null}
+              </div>
+              <div className="icard-route-end right">
+                {arr ? <div className="icard-route-time">{arr}</div> : null}
+                <div className="icard-route-place">{to}</div>
+              </div>
+            </div>
+          );
+        }).filter(Boolean);
+        if (legEls.length) {
+          bodyParts.push(
+            <div key={idx} className="icard-route">
+              {carrier || price ? (
+                <div className="icard-route-top">
+                  <span className="icard-route-carrier">{carrier}</span>
+                  <span className="icard-route-price">{price}</span>
+                </div>
+              ) : null}
+              {legEls}
+            </div>,
+          );
+        }
+      }
+    } else if (type === "time") {
+      const ms = parseCardTimestampMs(b);
+      if (ms) {
+        const lbl = String(b.label || "").trim();
+        bodyParts.push(
+          <div key={idx} className="icard-time-row">
+            {lbl ? <span className="icard-time-label">{lbl}</span> : null}
+            <CardTime spec={b} lang={ctx.lang} />
+          </div>,
+        );
+      }
+    } else if (type === "divider") {
+      bodyParts.push(<div key={idx} className="icard-divider" />);
+    } else if (type === "context") {
+      const ctxText = String(b.text || "").trim();
+      if (ctxText) {
+        const el = <div key={idx} className="icard-context" dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(ctxText) }} />;
+        (seenActions ? tailParts : bodyParts).push(el);
+      }
+    } else if (type === "actions") {
+      seenActions = true;
+      if (receipt) {
+        const toneCls = answeredStyle === "primary" ? " tone-primary" : answeredStyle === "danger" ? " tone-danger" : "";
+        const clock = formatClock(receipt.ts || block.item.ts);
+        tailParts.push(
+          <div key={idx} className={`icard-receipt${toneCls}`}>
+            <span className="icard-receipt-left"><CheckSvg /><span>{answeredLabel}</span></span>
+            {clock ? <span className="icard-receipt-time">{clock}</span> : null}
+          </div>,
+        );
+      } else {
+        const els: any[] = Array.isArray(b.elements) ? b.elements.slice(0, 4) : [];
+        if (els.length) {
+          tailParts.push(
+            <div key={idx} className="icard-actions">
+              {els.map((el, ei) => {
+                const bid = String(el.id || "");
+                const lbl = String(el.label || "");
+                const doneLbl = String(el.done_label || el.doneLabel || lbl);
+                const style = ["default", "primary", "danger"].includes(el.style) ? el.style : "default";
+                return (
+                  <button key={bid || ei} className={`icard-btn ${style}`} type="button"
+                    data-icard-msg={block.msgId} data-icard-action={bid} data-icard-label={lbl} data-icard-done={doneLbl} data-icard-style={style}>
+                    {lbl}
+                  </button>
+                );
+              })}
+            </div>,
+          );
+        }
+      }
+    }
+  });
+
+  // Duet-style card_design choice options
+  const designOpts: any[] = Array.isArray(design.options) ? design.options.filter((o: any) => o && typeof o === "object") : [];
+  if (designOpts.length && !receipt) {
+    const pickDefault = String(design.pick_button_id || design.pick || "");
+    const normOpts = designOpts.map((o, i) => ({
+      id: String(o.button_id || o.button || o.id || `opt_${i + 1}`),
+      label: String(o.label || o.title || o.text || ""),
+      note: String(o.line || o.note || "").trim(),
+      tradeoff: String(o.tradeoff || o.callout || "").trim(),
+    })).filter((o) => o.label);
+    if (normOpts.length) {
+      const savedId = ctx.localCardChoices.get(block.msgId);
+      const active = normOpts.find((o) => o.id === savedId) || normOpts.find((o) => o.id === pickDefault) || normOpts[0];
+      if (active.note) bodyParts.push(<div key="d-sub" className="icard-sub" dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(active.note) }} />);
+      if (active.tradeoff) {
+        bodyParts.push(
+          <div key="d-trade" className="icard-callout">
+            <strong>{L(ctx.lang, "Trade-off", "取舍")}</strong>
+            <span style={{ display: "contents" }} dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(active.tradeoff) }} />
+          </div>,
+        );
+      }
+      bodyParts.push(
+        <div key="d-radios" className="icard-radios" role="radiogroup">
+          {normOpts.map((o) => (
+            <button key={o.id} className="icard-radio" type="button" role="radio"
+              aria-checked={o.id === active.id ? "true" : "false"}
+              data-icard-choice-msg={block.msgId} data-icard-choice-id={o.id}
+              data-opt-label={o.label} data-opt-note={o.note} data-opt-tradeoff={o.tradeoff}>
+              <span className="icard-radio-ring" />
+              <span dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(o.label, { interactive: false }) }} />
+            </button>
+          ))}
+        </div>,
+      );
+      if (!seenActions) {
+        const confirmLbl = String(design.confirm_label || L(ctx.lang, "Confirm", "就这个"));
+        const dismissLbl = String(design.dismiss_label || L(ctx.lang, "Later", "稍后再说"));
+        tailParts.push(
+          <div key="d-acts" className="icard-actions">
+            <button className="icard-btn quiet" type="button" data-icard-msg={block.msgId} data-icard-action="dismiss"
+              data-icard-label={dismissLbl} data-icard-done={L(ctx.lang, "Deferred", "已暂缓")} data-icard-style="default">{dismissLbl}</button>
+            <button className="icard-btn primary" type="button" data-icard-msg={block.msgId} data-icard-action={active.id}
+              data-icard-label={active.label} data-icard-done={L(ctx.lang, `Selected ${active.label}`, `已选择 ${active.label}`)} data-icard-style="primary">{confirmLbl}</button>
+          </div>,
+        );
+      }
+    }
+  } else if (designOpts.length && receipt && !seenActions) {
+    const toneCls = answeredStyle === "primary" ? " tone-primary" : answeredStyle === "danger" ? " tone-danger" : "";
+    const clock = formatClock(receipt.ts || block.item.ts);
+    tailParts.push(
+      <div key="d-rcpt" className={`icard-receipt${toneCls}`}>
+        <span className="icard-receipt-left"><CheckSvg /><span>{answeredLabel}</span></span>
+        {clock ? <span className="icard-receipt-time">{clock}</span> : null}
+      </div>,
+    );
+  }
+
+  return (
+    <div className={`icard${isDecision ? " decision" : ""}${receipt ? " is-answered" : ""}`} data-card-msg={block.msgId}>
+      {bodyParts.length ? <div className="icard-body">{bodyParts}</div> : null}
+      {tailParts}
+    </div>
+  );
+}
+
+export function AttachedOutputs({ block, ctx }: { block: any; ctx: CardRenderCtx }) {
+  const list: any[] = Array.isArray(block.outputs) ? block.outputs : [];
+  if (!list.length) return null;
+  const imgs: { url: string; title: string; hasTitle: boolean; ref: string; w: number; h: number }[] = [];
+  const others: any[] = [];
+  for (const o of list) {
+    const imgUrl = outputImageUrl(o, ctx.resolveMediaUrl);
+    if (imgUrl) {
+      const ref = String(o.ref || "").trim();
+      const base = ref.split(/[?#]/)[0].split("/").filter(Boolean).pop() || "Image";
+      imgs.push({
+        url: imgUrl,
+        title: String(o.title || "").trim() || base,
+        hasTitle: Boolean(String(o.title || "").trim()),
+        ref,
+        w: Number(o.w) || 0,
+        h: Number(o.h) || 0,
+      });
+    } else {
+      others.push(o);
+    }
+  }
+  return (
+    <>
+      {imgs.length ? (
+        <div className={`att-media-group ${imgs.length === 1 ? "single" : "grid"}`} data-att-media-urls={JSON.stringify(imgs.map((x) => x.url))}>
+          {imgs.map((im, idx) => {
+            const dims = imgs.length === 1 ? (im.w > 0 && im.h > 0 ? { w: im.w, h: im.h } : ctx.cachedImgDims(im.url)) : null;
+            const box = dims ? ctx.attSingleBox(dims.w, dims.h) : null;
+            const tileStyle: CSSProperties | undefined = box ? { width: `min(${box.w}px, 100%)` } : undefined;
+            const imgStyle: CSSProperties | undefined = box ? { aspectRatio: `${box.w} / ${box.h}` } : undefined;
+            return (
+              <button key={idx} className={`att-media-tile${box ? " sized" : ""}`} type="button" data-att-media-idx={idx} aria-label={im.title} style={tileStyle}>
+                <img src={im.url} alt={im.title} loading="lazy" data-att-img="1" style={imgStyle} />
+                {im.hasTitle ? <span className="att-media-cap" dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(im.title, { interactive: false }) }} /> : null}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+      {others.length ? (
+        <div className="att-outputs">
+          {others.map((o, idx) => {
+            const kind = o.kind === "link" ? "link" : "file";
+            const ref = String(o.ref || "").trim();
+            let title = String(o.title || "").trim();
+            let sub = ref;
+            if (kind === "file") {
+              const base = ref.split("/").filter(Boolean).pop() || ref;
+              if (!title) title = base;
+              sub = fileOutputSub(ref);
+              return (
+                <button key={idx} className="att-output-row is-file" type="button" data-open-file-path={ref}>
+                  <span className="att-output-ico"><FileSvg /></span>
+                  <span className="att-output-text">
+                    <span className="att-output-title" dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(title, { interactive: false }) }} />
+                    <span className="att-output-sub">{sub}</span>
+                  </span>
+                  <span className="att-output-chev"><ChevSvg /></span>
+                </button>
+              );
+            }
+            try {
+              const u = new URL(ref);
+              sub = u.host + (u.pathname && u.pathname !== "/" ? u.pathname : "");
+              if (!title) title = u.host;
+            } catch (_) {
+              if (!title) title = ref;
+            }
+            return (
+              <a key={idx} className="att-output-row is-link" href={ref} target="_blank" rel="noopener noreferrer">
+                <span className="att-output-ico"><LinkSvg /></span>
+                <span className="att-output-text">
+                  <span className="att-output-title" dangerouslySetInnerHTML={{ __html: ctx.agentTextHtml(title, { interactive: false }) }} />
+                  <span className="att-output-sub">{sub}</span>
+                </span>
+                <span className="att-output-chev"><ChevSvg /></span>
+              </a>
+            );
+          })}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+export function QuickReplies({ block }: { block: any }) {
+  const list: string[] = Array.isArray(block.replies) ? block.replies : [];
+  if (!list.length) return null;
+  return (
+    <div className="qr-row">
+      {list.map((r, i) => (
+        <button key={i} className="qr-chip" type="button" data-quick-reply={r} data-quick-reply-key={block.key || ""}>
+          {r}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function AnsweredCard({ rows }: { rows: { title: string; answer: string }[] }) {
+  return (
+    <div className="question-card answered">
+      {rows.map((r, i) => (
+        <div key={i} className="question-item">
+          {r.title ? <div className="question-title">{r.title}</div> : null}
+          <div className={`question-answer${r.answer ? "" : " empty"}`}>{r.answer || "No answer"}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const RECOMMENDED_RE = /^\s*\(recommended\)\s*/i;
+
+export function LiveQuestionCard({ q, sym }: { q: any; sym: (name: string, size?: number) => string }) {
+  const qs: any[] = q.questions || [];
+  if (!qs.length) {
+    return (
+      <div className="question-card live">
+        <div className="question-title">{q.title || ""}</div>
+        <div className="question-options inline">
+          {(q.options || []).map((o: any, idx: number) => (
+            <button key={idx} className={`question-btn${idx === 0 ? " primary" : ""}`} type="button"
+              data-answer-q={q.id} data-answer-v={o.id || o.value || o.name || ""}>
+              {o.name || o.label || "OK"}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="question-card live" data-q-card={q.id}>
+      {qs.map((it: any, qi: number) => {
+        const opts: any[] = it.options || [];
+        const free = it.other || (!opts.length ? it.key : null);
+        return (
+          <div key={it.key || qi} className="question-item">
+            <div className="question-title">{it.title || ""}</div>
+            {opts.length ? (
+              <div className="question-options">
+                {opts.map((o: any, oi: number) => {
+                  const name = String(o.name || o.id || "").replace(RECOMMENDED_RE, "");
+                  return (
+                    <button key={o.id || oi} className="question-opt" type="button" aria-pressed="false"
+                      data-q-key={it.key} data-q-opt={o.id} data-q-multi={it.multi ? "1" : undefined}>
+                      <span className="question-mark" dangerouslySetInnerHTML={{ __html: sym(it.multi ? "check_box_outline_blank" : "radio_button_unchecked", 20) }} />
+                      <span className="question-opt-name">
+                        {name}
+                        {o.recommended ? <span className="question-rec">Recommended</span> : null}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+            {free ? <textarea className="question-other" rows={1} data-q-text={free} placeholder={opts.length ? "Other" : "Answer"} /> : null}
+          </div>
+        );
+      })}
+      <div className="question-actions">
+        <button className="question-btn" type="button" data-q-skip={q.id}>Skip</button>
+        <button className="question-btn primary" type="button" data-q-submit={q.id} disabled>Submit</button>
+      </div>
+    </div>
+  );
+}
+
+export function ArtifactCard({ block, sessionId, sym }: { block: any; sessionId: string; sym: (name: string, size?: number) => string }) {
+  const art = block.artifact;
+  if (!art) return null;
+  const needsReview = Boolean(art.requestFeedback) && !art.approved;
+  const icon = artifactIcon(art.kind);
+  return (
+    <button className="artifact-card" type="button"
+      data-open-artifact-conv={art.sessionId || sessionId || ""}
+      data-open-artifact-path={art.relPath}
+      data-open-artifact-url={art.url || ""}>
+      <span className="artifact-card-icon" dangerouslySetInnerHTML={{ __html: sym(icon, 18) }} />
+      <span className="artifact-card-name">{art.name}</span>
+      {needsReview ? (
+        <span className="artifact-card-review"><span className="artifact-review-dot" /><span>Review</span></span>
+      ) : null}
+      <span className="artifact-card-chev" dangerouslySetInnerHTML={{ __html: sym("chevron_right", 18) }} />
+    </button>
+  );
+}
+
+// Synchronous React-to-HTML helper using one reusable detached root (avoids bundling react-dom/server).
+let scratchEl: HTMLDivElement | null = null;
+let scratchRoot: Root | null = null;
+export function renderReactToHtml(node: ReactNode): string {
+  if (!scratchEl) {
+    scratchEl = document.createElement("div");
+    scratchRoot = createRoot(scratchEl);
+  }
+  flushSync(() => {
+    scratchRoot!.render(node);
+  });
+  return scratchEl.innerHTML;
+}
