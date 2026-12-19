@@ -156,6 +156,9 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
   if (!readOnly) {
     if (existsSync(join(HOME, ".config", "agentix", "runner.key")) || Boolean(opts.runnerKey)) {
       store.notifications.pushViaSwarmd = true;
+      if (opts.hubUrl) store.notifications.pushHub = opts.hubUrl;
+      if (opts.runnerKey) store.notifications.pushKey = opts.runnerKey;
+      if (opts.machine) store.notifications.pushMachine = opts.machine;
     }
     if (!opts.disableR2) {
       r2State.beforeExit.push(async () => {
@@ -209,7 +212,7 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
 
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
-      (server as any).closeAllConnections?.();
+      (server as Server & { closeAllConnections?: () => void }).closeAllConnections?.();
     });
 
     store.pools.detachAll();
@@ -240,8 +243,8 @@ export async function runRunner(): Promise<void> {
   let inst: RunnerInstance;
   try {
     inst = await startRunner();
-  } catch (e: any) {
-    log("runner startup failed:", e?.message || e);
+  } catch (e: unknown) {
+    log("runner startup failed:", e instanceof Error ? e.message : e);
     process.exit(1);
   }
 

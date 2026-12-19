@@ -448,9 +448,9 @@ export async function sweep(match: (tag: string) => boolean = () => true): Promi
  * SIGTERM, SIGINT and SIGHUP are passed on, and bwrap's --die-with-parent ends the run if this process is killed.
  * With Seatbelt, which has no process boundary, whatever of the run is left once the engine has exited is killed,
  * also what left its process group. */
-export async function runSandboxed(argv: string[], backend: string, cwd: string = process.cwd()): Promise<number> {
+export async function runSandboxed(argv: string[], backend: string, cwd: string = process.cwd(), h?: string): Promise<number> {
   const runId = `${process.pid}.${randomBytes(6).toString("hex")}`;
-  const wrapped = wrap(argv, backend, cwd, runId);
+  const wrapped = wrap(argv, backend, cwd, runId, h);
   const env = backend === "seatbelt" ? { ...process.env, [RUN_TAG]: runId } : process.env;
   const child = spawn(wrapped[0], wrapped.slice(1), { stdio: "inherit", env });
   const forward = (sig: NodeJS.Signals) => { try { child.kill(sig); } catch { /* gone */ } };

@@ -1,0 +1,164 @@
+// Environment reconciliation, bootstrap script resolution, step text formatting, and fallback engine catalog for Link.
+// Extracted from link/index.ts to keep modules cohesive and under 1,000 LOC.
+
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { join, sep } from "node:path";
+import { type EngineInfo, type HubMessage } from "@agentix/protocol";
+import { log } from "../env/log";
+import { expandHome, HOME } from "../env/paths";
+import { BusyError } from "../store/errors";
+import { type EngineMetaEntry } from "../store/persist";
+import * as messaging from "../transcript/messaging";
+import { type Item } from "../transcript/shape";
+
+export class HaltedError extends Error {}
+
+export class RecycleBusyError extends BusyError {
+  constructor(
+    message: string,
+    readonly working: boolean,
+    readonly held: boolean,
+  ) {
+    super(message);
+  }
+}
+
+export interface TurnState {
+  sessionId: string | null;
+  recycleFrom: string | null;
+  fromWatch: boolean;
+  adopted: boolean;
+  cancelled: boolean;
+}
+
+export interface PendingTunnelReq {
+  head: Extract<HubMessage, { type: "http" }>;
+  chunks: Buffer[];
+  left: number;
+}
+
+export function wsUrl(httpBase: string): string {
+  return httpBase.replace(/^https:\/\//, "wss://").replace(/^http:\/\//, "ws://");
+}
+
+export const BOOTSTRAP_PATH = "/opt/agentix/bootstrap.py";
+
+export const FALLBACK_ENGINES: Record<string, { models: string[]; default: string; family: string }> = {
+  antigravity: { models: ["gemini-4-neon-high", "gemini-4-neon-low"], default: "gemini-4-neon-high", family: "antigravity" },
+  "claude-code": { models: ["default", "opus", "sonnet", "haiku"], default: "default", family: "claude-code" },
+  codex: { models: ["gpt-6.3-astra@high", "gpt-6.2-sol@high", "gpt-6.1-terra@high", "gpt-6-luna@high"], default: "gpt-6.3-astra@high", family: "codex" },
+};
+
+export function stepText(item: Item): string {
+  if (item.kind === "commentary") return "";
+  if (item.kind !== "tool") return String(item.text || "");
+  const tool = item.tool || {};
+  if (tool.name === "user_message") {
+    const text = messaging.userMessageText(item);
+    if (text) return text;
+  }
+  return (["name", "summary", "detail"] as const)
+    .map((k) => (tool[k] ? String(tool[k]) : ""))
+    .filter(Boolean)
+    .join("\n");
+}
+
+export function bootstrapScript(): string {
+  const repoScript = join(HOME, "projects", "infra", "apps", "swarm", "runtime", "bootstrap.py");
+  if (existsSync(repoScript)) return repoScript;
+  return BOOTSTRAP_PATH;
+}
+
+export function resolveTurnCwd(rawPath: string, instance: string, repo?: string): string {
+  const rawCwd = expandHome(rawPath || "");
+  const worktreesPrefix = join(HOME, "worktrees") + sep;
+  const isWorktreeTarget = Boolean(repo) || rawCwd.startsWith(worktreesPrefix);
+  if (isWorktreeTarget) return rawCwd;
+  if (instance && !existsSync(rawCwd)) {
+    const ws = join(HOME, "workspace");
+    mkdirSync(ws, { recursive: true });
+    return ws;
+  }
+  mkdirSync(rawCwd, { recursive: true });
+  try { return realpathSync(rawCwd); } catch { return rawCwd; }
+}
+
+export function postEngineFor(eng: string): string | null {
+  if (eng === "claude-code") return "claude";
+  if (
+    eng === "claude" ||
+    eng === "codex" ||
+    eng.startsWith("claude-") ||
+    eng.startsWith("codex-") ||
+    eng.startsWith("antigravity-")
+  ) {
+    return eng;
+  }
+  return null;
+}
+
+export function buildOfferedEngines(unified: EngineMetaEntry[]): Record<string, EngineInfo> {
+  const found: Record<string, EngineInfo> = {};
+  const hasAgy = existsSync(join(HOME, ".local", "bin", "agy"));
+  const hasClaude = existsSync(join(HOME, ".local", "bin", "claude"));
+  const hasCodex =
+    existsSync(join(HOME, ".local", "share", "agentix", "codex-acp", "node_modules", ".bin", "codex-acp")) ||
+    existsSync(join(HOME, ".local", "bin", "codex"));
+
+  const extra = (eng: EngineMetaEntry): Record<string, unknown> => {
+    const ex: Record<string, unknown> = {};
+    if (eng.family) ex.family = eng.family;
+    if (eng.account_id) ex.account_id = eng.account_id;
+    if (eng.email) ex.email = eng.email;
+    if (eng.name) ex.label = eng.name;
+    return ex;
+  };
+
+  for (const eng of unified) {
+    const eid = String(eng.id || "");
+    if (!eid) continue;
+    let fam = String(eng.family || "").trim().toLowerCase();
+    if (!fam) {
+      fam = eid.startsWith("claude") ? "claude-code" : eid.startsWith("codex") ? "codex" : "antigravity";
+    }
+    const modelsRaw = Array.isArray(eng.models) ? eng.models : [];
+    const listed = modelsRaw.map((m) => String((m as Record<string, unknown>)?.id || "")).filter(Boolean);
+    if (listed.length) {
+      found[eid] = { models: listed, default: eng.model || listed[0], ...extra(eng) } as EngineInfo;
+    } else if (fam === "antigravity" && hasAgy) {
+      found[eid] = { ...FALLBACK_ENGINES.antigravity, ...extra(eng) } as EngineInfo;
+    } else if (fam === "claude-code" && hasClaude) {
+      found[eid] = { ...FALLBACK_ENGINES["claude-code"], ...extra(eng) } as EngineInfo;
+    } else if (fam === "codex" && hasCodex) {
+      found[eid] = { ...FALLBACK_ENGINES.codex, ...extra(eng) } as EngineInfo;
+    }
+  }
+  return found;
+}
+
+export function runBootstrapRefresh(version: number | null): Promise<void> {
+  const python = existsSync("/usr/bin/python3") ? "/usr/bin/python3" : "python3";
+  const script = bootstrapScript();
+  return new Promise<void>((resolve) => {
+    const proc = spawn(python, [script, "--refresh"], { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    proc.stdout.on("data", (d) => { out += d; });
+    proc.stderr.on("data", (d) => { err += d; });
+    const timer = setTimeout(() => { proc.kill("SIGKILL"); }, 900_000);
+    proc.on("close", (code) => {
+      clearTimeout(timer);
+      const lines = (out || err).trim().split("\n").filter(Boolean);
+      const last = lines[lines.length - 1] || "ok";
+      if (code) log(`environment reconcile v${version} failed (${code}):`, last);
+      else log(`environment reconcile v${version}:`, last);
+      resolve();
+    });
+    proc.on("error", (e) => {
+      clearTimeout(timer);
+      log(`environment reconcile v${version} failed:`, e);
+      resolve();
+    });
+  });
+}

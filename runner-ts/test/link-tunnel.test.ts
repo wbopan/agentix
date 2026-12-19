@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -202,7 +202,7 @@ describe("headless & acct CLI guards", () => {
       agyTmp,
       { realHome: fakeHome },
     );
-    expect(join(agyTmp, ".gemini", "antigravity-cli", "antigravity-oauth-token")).toBeTruthy();
+    expect(existsSync(join(agyTmp, ".gemini", "antigravity-cli", "antigravity-oauth-token"))).toBe(true);
 
     const codexTmp = makeTemp();
     await buildTempCodexHome(
@@ -210,7 +210,7 @@ describe("headless & acct CLI guards", () => {
       codexTmp,
       { realHome: fakeHome },
     );
-    expect(join(codexTmp, "config.toml")).toBeTruthy();
+    expect(existsSync(join(codexTmp, "config.toml"))).toBe(true);
 
     // Guard blocks bare `claude -p`
     const prevAllow = process.env.AGENTIX_ALLOW_RAW_EXEC;

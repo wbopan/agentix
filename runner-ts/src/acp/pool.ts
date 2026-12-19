@@ -284,7 +284,7 @@ export class EnginePools {
   agyCommands(sid?: string | null, folder?: string | null): unknown[] {
     const clean = (raw: unknown[]) =>
       raw
-        .filter((c): c is Record<string, any> => Boolean(c && typeof c === "object" && (c as any).name))
+        .filter((c): c is { name: unknown; description?: unknown } => Boolean(c && typeof c === "object" && "name" in c && (c as { name?: unknown }).name))
         .map((c) => ({ name: String(c.name), description: String(c.description || "") }));
     if (sid) {
       const host = this.agyHostFor(sid);
@@ -477,8 +477,8 @@ export class EnginePools {
               const { stdout, stderr } = await execFileAsync(bin, ["update"], { env: baseEnv(), timeout: 600_000 });
               const lines = (stdout + "\n" + stderr).trim().split("\n").filter(Boolean);
               log(`${label} update:`, lines[lines.length - 1] || "ok");
-            } catch (e: any) {
-              log(`${label} update failed:`, String(e.message || e).slice(0, 200));
+            } catch (e: unknown) {
+              log(`${label} update failed:`, String(e instanceof Error ? e.message : e).slice(0, 200));
             }
           }
         }

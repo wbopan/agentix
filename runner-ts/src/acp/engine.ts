@@ -41,8 +41,8 @@ export interface EngineSpec {
 }
 
 export interface EngineListener {
-  notify(engine: EngineProcess, method: string, params: any): void;
-  request(engine: EngineProcess, method: string, params: any): Promise<unknown>;
+  notify(engine: EngineProcess, method: string, params: Record<string, unknown>): void;
+  request(engine: EngineProcess, method: string, params: Record<string, unknown>): Promise<unknown>;
   /** A prompt a previous runner sent finished while nobody was connected. */
   promptDone(engine: EngineProcess, sessionId: string, error?: unknown): void;
   /** The engine died and is being started again (not on hand-off). */
@@ -106,12 +106,12 @@ export class EngineProcess {
   private hostProc: ChildProcess | null = null;
   private conn: RpcConnection | null = null;
   /** Conversation id -> load result, for ones the engine had loaded before we connected (taken once). */
-  adopted: Record<string, any> = {};
+  adopted: Record<string, Record<string, unknown>> = {};
   /** Conversation id -> start time of prompts a previous runner sent that are still running. */
   activePrompts: Record<string, number> = {};
   readonly ready = new Gate();
   generation = 0;
-  caps: Record<string, any> = {};
+  caps: Record<string, unknown> = {};
   /** Whether agy can append to the system prompt (`_meta.antigravity.systemPrompt.append`). */
   agyAppend: unknown = undefined;
   binary: [number, number] | null = null;
@@ -282,9 +282,10 @@ export class EngineProcess {
           return conn;
         }
       }
-      const capabilities = (init as any)?.agentCapabilities || {};
-      this.caps = capabilities.promptCapabilities || {};
-      this.agyAppend = capabilities._meta?.antigravity?.systemPrompt?.append;
+      const capabilities = ((init as Record<string, unknown> | null)?.agentCapabilities as Record<string, unknown> | undefined) || {};
+      this.caps = (capabilities.promptCapabilities as Record<string, unknown> | undefined) || {};
+      const metaAgy = (capabilities._meta as Record<string, Record<string, Record<string, unknown>>> | undefined)?.antigravity;
+      this.agyAppend = metaAgy?.systemPrompt?.append;
       log(this.kind, "acp ready in", this.cwd, "generation", this.generation);
       this.listener.telemetry?.("agy_ready", { ms: (now() - t0) * 1000, generation: this.generation });
       this.ready.open();
@@ -292,21 +293,21 @@ export class EngineProcess {
     });
   }
 
-  private onHostEvent(ev: Record<string, any>): void {
+  private onHostEvent(ev: Record<string, unknown>): void {
     if (ev.agyhost_event === "replaced") { this.replaced = true; this.stopped = true; return; }
     if (this.handingOff()) return;
-    if (ev.agyhost_event === "prompt_done" && ev.sessionId) {
+    if (ev.agyhost_event === "prompt_done" && typeof ev.sessionId === "string" && ev.sessionId) {
       delete this.activePrompts[ev.sessionId];
       this.listener.promptDone(this, ev.sessionId, ev.error);
     }
   }
 
-  private onNotify(method: string, params: any): void {
+  private onNotify(method: string, params: Record<string, unknown>): void {
     if (this.handingOff()) return;
-    const u = params?.update || {};
+    const u = (params?.update as Record<string, unknown> | undefined) || {};
     if (u.sessionUpdate === "available_commands_update") {
       const cmds = Array.isArray(u.availableCommands) ? u.availableCommands : [];
-      if (params.sessionId) this.sessionCommands[params.sessionId] = cmds;
+      if (typeof params.sessionId === "string" && params.sessionId) this.sessionCommands[params.sessionId] = cmds;
     }
     try { this.listener.notify(this, method, params); } catch (e) { log("acp message failed", e); }
   }
@@ -327,7 +328,7 @@ export class EngineProcess {
   }
 
   /** The load result of a conversation the engine had loaded when we connected (once). */
-  async takeAdopted(sid: string): Promise<any> {
+  async takeAdopted(sid: string): Promise<Record<string, unknown> | undefined> {
     if (this.handingOff()) throw new AcpDetached("the runner is letting go of agy");
     await this.ready.wait(120_000);
     if (this.handingOff()) throw new AcpDetached("the runner is letting go of agy");

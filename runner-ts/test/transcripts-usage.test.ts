@@ -196,8 +196,8 @@ describe("cost pricing & 72h timeline", () => {
 
     const now = Date.now() / 1000;
     const records = [
-      { at: now - 3600, model: "claude-opus-5-5", input: 5000, output: 1000, cached: 20000, ms: 2000, ttft_ms: 400 },
-      { at: now - 600, model: "claude-opus-5-5", input: 4000, output: 800, cached: 15000, ms: 1500, ttft_ms: 300 },
+      { at: now - 3600, model: "claude-opus-5-5", input: 5000, output: 1000, cached: 20000, streaming: 2.0, ttft: 0.4 },
+      { at: now - 600, model: "claude-opus-5-5", input: 4000, output: 800, cached: 15000, streaming: 1.5, ttft: 0.3 },
     ];
     const tl = timeline72h(records, { end: now }, now, "claude-opus-5-5");
     expect(tl.hourlySpend.length).toBe(72);
@@ -205,5 +205,9 @@ describe("cost pricing & 72h timeline", () => {
     const perf = perfSummary(records);
     expect(perf).not.toBeNull();
     expect(perf!.sampleCalls).toBe(2);
+    expect(perf!.ttftAvg).toBe(0.35);
+    expect(perf!.ttftP50).toBe(0.4);
+    expect(perf!.decode).toBeGreaterThan(500);
+    expect(perf!.prefill).toBeGreaterThan(10_000);
   });
 });

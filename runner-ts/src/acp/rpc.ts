@@ -13,8 +13,8 @@ export interface HostHello {
   cwd?: string;
   binary?: [number, number] | null;
   started?: number;
-  init?: Record<string, any> | null;
-  sessions?: Record<string, Record<string, any>>;
+  init?: Record<string, unknown> | null;
+  sessions?: Record<string, Record<string, unknown>>;
   touched?: string[];
   active_prompts?: Record<string, number>;
   account_dir?: string;
@@ -25,16 +25,26 @@ export interface HostHello {
   sandbox?: string;
 }
 
-export interface RpcHandlers {
-  /** A notification from the engine (session/update ...). */
-  notify(method: string, params: any): void;
-  /** A request from the engine (a permission prompt, a question); the result is sent back. */
-  request(method: string, params: any): Promise<unknown>;
-  /** A host event: {"agyhost_event": "replaced" | "prompt_done", ...}. */
-  hostEvent(event: Record<string, any>): void;
+export interface RpcResponse {
+  id?: number;
+  result?: unknown;
+  error?: { code?: number; message?: string; data?: unknown };
+  detached?: boolean;
+  closed?: boolean;
+  timedOut?: boolean;
+  sendError?: string;
 }
 
-type Pending = { resolve: (m: any) => void };
+export interface RpcHandlers {
+  /** A notification from the engine (session/update ...). */
+  notify(method: string, params: Record<string, unknown>): void;
+  /** A request from the engine (a permission prompt, a question); the result is sent back. */
+  request(method: string, params: Record<string, unknown>): Promise<unknown>;
+  /** A host event: {"agyhost_event": "replaced" | "prompt_done", ...}. */
+  hostEvent(event: Record<string, unknown>): void;
+}
+
+type Pending = { resolve: (m: RpcResponse) => void };
 
 /** Connects to a host socket; resolves null when nothing listens there. */
 export function dial(path: string, timeoutMs = 2000): Promise<Socket | null> {
@@ -59,11 +69,11 @@ export class RpcConnection {
     let first = true;
     const rl = createInterface({ input: sock, crlfDelay: Infinity });
     rl.on("line", (line) => {
-      let msg: any;
+      let msg: unknown;
       try { msg = JSON.parse(line); } catch { return; }
       if (first) {
         first = false;
-        const hello = msg?.agyhost;
+        const hello = (msg as Record<string, unknown> | null)?.agyhost as HostHello | undefined;
         if (!hello?.pid) { noHello(new AcpError("agyhost sent no hello")); sock.destroy(); return; }
         gotHello(hello);
         return;
@@ -85,19 +95,20 @@ export class RpcConnection {
 
   get isClosed() { return this.closedFlag; }
 
-  private dispatch(msg: any): void {
-    if (!msg || typeof msg !== "object") return;
+  private dispatch(raw: unknown): void {
+    if (!raw || typeof raw !== "object") return;
+    const msg = raw as Record<string, unknown>;
     if (msg.agyhost_event) { this.h.hostEvent(msg); return; }
     if ("method" in msg && "id" in msg) {
-      this.h.request(msg.method, msg.params || {}).then(
+      this.h.request(String(msg.method), (msg.params as Record<string, unknown>) || {}).then(
         (result) => this.send({ jsonrpc: "2.0", id: msg.id, result }),
-        (e) => this.send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: String(e?.message ?? e) } }),
+        (e: unknown) => this.send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: e instanceof Error ? e.message : String(e) } }),
       ).catch(() => { /* connection gone */ });
     } else if ("method" in msg) {
-      this.h.notify(msg.method, msg.params || {});
-    } else if ("id" in msg) {
+      this.h.notify(String(msg.method), (msg.params as Record<string, unknown>) || {});
+    } else if ("id" in msg && typeof msg.id === "number") {
       const p = this.pending.get(msg.id);
-      if (p) { this.pending.delete(msg.id); p.resolve(msg); }
+      if (p) { this.pending.delete(msg.id); p.resolve(msg as RpcResponse); }
     }
   }
 
@@ -108,7 +119,7 @@ export class RpcConnection {
 
   /** Sends a request; resolves with the raw answer message ({result} or {error}), or {detached: true} when the
    * connection ends first. A non-positive `timeoutMs` (e.g. 0) waits without a timeout. */
-  request(method: string, params: unknown, timeoutMs: number): Promise<any> {
+  request(method: string, params: unknown, timeoutMs: number): Promise<RpcResponse> {
     const id = ++this.nextId;
     return new Promise((resolve) => {
       const t = timeoutMs > 0

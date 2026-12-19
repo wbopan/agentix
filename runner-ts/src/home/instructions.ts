@@ -511,8 +511,8 @@ export function deleteInstructionRule(target: string, cfg: InstructionPaths): { 
     const dst = join(trash, `${stamp}-${basename(real)}`);
     try {
       renameSync(real, dst);
-    } catch (e: any) {
-      if (e?.code !== "EXDEV") throw e;
+    } catch (e: unknown) {
+      if ((e as NodeJS.ErrnoException)?.code !== "EXDEV") throw e;
       copyFileSync(real, dst);
       unlinkSync(real);
     }

@@ -2,13 +2,10 @@
 // Single-threaded port of runner/runner.py Session: drops the load_db/apply_db lock split and applies PR #26
 // (idle sessions with background tasks stay pose="idle").
 
-import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { Msg } from "../engines/agy-proto";
-import { QUIET_TOOLS, stepItems } from "../engines/agy-steps";
-import { agyGeneratorMetadata, agyTrajectorySteps, withDb, withDbInfo } from "../engines/sqlite";
-import { log } from "../env/log";
+import { QUIET_TOOLS } from "../engines/agy-steps";
 import { AGY_CLI } from "../env/paths";
+import { fetchAgyTtft, loadAgyFullItem, loadAgyMediaBytes, readAgySessionDb, stableJson } from "./agy-loader";
 import { boardInput } from "./board";
 import * as messaging from "./messaging";
 import {
@@ -18,19 +15,17 @@ import {
   explicitCutoffIndex,
   isNoReply,
   resolveModelId,
-  retriedErrors,
   selectPageItems,
   silentTurnSteps,
   sortedIdx,
   stripNoReplyLines,
-  taskWakeSteps,
   type Item,
   type Step,
   type Steps,
   type StreamState,
 } from "./shape";
 import { toolBgTitle } from "./shell";
-import { checklistProgress, itemFallbackLabel, short, slimItem, sniffMime, stripCliHints, withinDir } from "./text";
+import { checklistProgress, itemFallbackLabel, short, slimItem, stripCliHints } from "./text";
 
 export const LIVE_STREAM_ORD = 2_000_000_000;
 export const ANSWERED_AFTER = 10;
@@ -76,24 +71,6 @@ export interface SessionHostBridge {
   wake(): void;
 }
 
-function stableJson(v: unknown): string {
-  if (v === null || typeof v !== "object") return JSON.stringify(v);
-  if (Array.isArray(v)) return "[" + v.map(stableJson).join(",") + "]";
-  const keys = Object.keys(v as Record<string, unknown>).sort();
-  return "{" + keys.map((k) => JSON.stringify(k) + ":" + stableJson((v as Record<string, unknown>)[k])).join(",") + "}";
-}
-
-function parseSeconds(text: unknown): number {
-  const n = Number.parseFloat(String(text || "0").replace(/s$/, ""));
-  return Number.isFinite(n) ? n : 0;
-}
-
-function stampOf(text: unknown): number | null {
-  if (typeof text !== "string" || !text) return null;
-  const ms = Date.parse(text);
-  return Number.isFinite(ms) ? ms / 1000 : null;
-}
-
 export class Session {
   readonly id: string;
   source: string;
@@ -106,14 +83,14 @@ export class Session {
   stepTimes = new Map<number, number>();
   retriedSteps = new Set<number>();
   dbItems: Item[] = [];
-  protected stepsVer = 0;
+  stepsVer = 0;
   private stepsCache: { items: Item[]; steps: Steps; size: number; ver: number; val: [Set<number>, number[], number, number[]] } | null = null;
   private foldedTranscript: { items: Item[]; key: string; ids: Set<string> } | null = null;
   private savedMidsCache: { items: Item[]; mids: Set<string> } | null = null;
 
   dbStamp: unknown = null;
   updated = 0;
-  protected plannerFinishedAt: number | null = null;
+  plannerFinishedAt: number | null = null;
   plannerDone = -1;
   openPlanner = new Set<string>();
   dbSlimSnap = new Map<string, string>();
@@ -209,200 +186,7 @@ export class Session {
   // ---- Reading Antigravity SQLite DB -----------------------------------------------------------------------------
 
   readDb(): boolean {
-    const path = this.dbPath;
-    const stamp: Array<[number, number] | null> = [];
-    let changed = 0;
-    for (const p of [path, `${path}-wal`]) {
-      try {
-        const st = statSync(p);
-        stamp.push([st.mtimeMs / 1000, st.size]);
-        if (st.size) changed = Math.max(changed, st.mtimeMs / 1000);
-      } catch {
-        stamp.push(null);
-      }
-    }
-    const stampKey = JSON.stringify(stamp);
-    if (stampKey === this.dbStamp) return false;
-
-    if (stamp[0] === null) {
-      const had = this.dbStamp !== null && (this.dbItems.length > 0 || this.steps.size > 0);
-      this.dbStamp = stampKey;
-      if (!had) return false;
-      this.steps.clear();
-      this.stepTimes.clear();
-      this.retriedSteps.clear();
-      this.waveStepBase = -1;
-      this.dbItems = [];
-      this.stepsVer++;
-      this.dbSlimSnap.clear();
-      this.lastStep = null;
-      this.plannerFinishedAt = null;
-      this.running = false;
-      this.dirty = true;
-      return true;
-    }
-
-    let heads: Array<{ idx: number; step_type: number; status: number; sz: number }>;
-    const rows = new Map<number, Uint8Array>();
-    let usedImmutable = false;
-    try {
-      const [res, imm] = withDbInfo(path, (db) => {
-        const hs = db
-          .prepare("SELECT idx, step_type, status, length(step_payload) AS sz FROM steps ORDER BY idx")
-          .all() as Array<{ idx: number; step_type: number; status: number; sz: number }>;
-        const want = hs
-          .filter((h) => {
-            const prev = this.steps.get(h.idx);
-            return !prev || prev.kind !== h.step_type || prev.status !== h.status || prev.size !== (h.sz || 0);
-          })
-          .map((h) => h.idx);
-        const fetched = new Map<number, Uint8Array>();
-        for (let i = 0; i < want.length; i += 200) {
-          const part = want.slice(i, i + 200);
-          const q = `SELECT idx, step_payload FROM steps WHERE idx IN (${part.map(() => "?").join(",")})`;
-          for (const r of db.prepare(q).all(...part) as Array<{ idx: number; step_payload?: Uint8Array }>) {
-            fetched.set(r.idx, r.step_payload ?? new Uint8Array(0));
-          }
-        }
-        return { hs, fetched };
-      });
-      heads = res.hs;
-      for (const [k, v] of res.fetched) rows.set(k, v);
-      usedImmutable = imm;
-    } catch {
-      return false;
-    }
-
-    const hadSteps = this.steps.size > 0;
-    if (usedImmutable && hadSteps) {
-      const headIds = new Set(heads.map((h) => h.idx));
-      for (const idx of this.steps.keys()) if (!headIds.has(idx)) return false;
-      for (const h of heads) {
-        const prev = this.steps.get(h.idx);
-        if (prev && ((DONE.has(prev.status) && !DONE.has(h.status)) || (h.sz || 0) < prev.size)) return false;
-      }
-    }
-
-    const firstRead = this.dbStamp === null;
-    let plannerFinishedAt: number | null = null;
-    if (heads.length) {
-      const lastH = heads[heads.length - 1];
-      if (lastH.step_type === 15 && DONE.has(lastH.status) && !rows.has(lastH.idx) && lastH.idx === this.plannerDone) {
-        plannerFinishedAt = this.plannerFinishedAt;
-      }
-    }
-
-    for (const h of heads) {
-      const payload = rows.get(h.idx);
-      if (payload === undefined) continue;
-      if (h.step_type === 17 && !this.steps.has(h.idx) && !firstRead) {
-        const txt = Buffer.from(payload).toString("latin1");
-        const ascii = (txt.match(/[\x20-\x7e]{12,}/g) ?? []).slice(0, 3).join(" ").slice(0, 300);
-        this.bridge.recordTelemetry("run_error", {
-          session: this.id,
-          step: h.idx,
-          interrupted: txt.includes("stream was interrupted"),
-          text: ascii,
-        });
-      }
-      const m = new Msg(payload);
-      this.stepTimes.set(h.idx, Math.max(m.int(5, 1, 1), m.int(5, 8, 1)));
-      if (h.idx === heads[heads.length - 1].idx && h.step_type === 15 && DONE.has(h.status)) {
-        const end = m.msg(5, 8);
-        plannerFinishedAt = end.int(1) ? end.int(1) + end.int(2) / 1e9 : changed;
-      }
-      let items: Item[] = [];
-      try { items = stepItems(h.idx, h.step_type, h.status, m, false, this.id); } catch { items = []; }
-      this.steps.set(h.idx, { kind: h.step_type, status: h.status, size: h.sz || 0, items });
-    }
-
-    const prevCount = this.steps.size;
-    if (!usedImmutable) {
-      const headIds = new Set(heads.map((h) => h.idx));
-      for (const idx of [...this.steps.keys()]) {
-        if (!headIds.has(idx)) {
-          this.steps.delete(idx);
-          this.stepTimes.delete(idx);
-        }
-      }
-    }
-
-    const order = sortedIdx(this.steps);
-    const retried = retriedErrors(this.steps);
-    const taskWakes = taskWakeSteps(this.steps);
-    const dbItems: Item[] = [];
-    for (const idx of order) {
-      if (retried.has(idx)) continue;
-      const step = this.steps.get(idx)!;
-      for (const it of step.items) {
-        if (taskWakes.has(idx)) {
-          const wake: Item = { id: it.id, kind: "wake", text: "", source: "task" };
-          if ("ts" in it) wake.ts = it.ts;
-          if ("ord" in it) wake.ord = it.ord;
-          dbItems.push(wake);
-        } else if ("_task_wake" in it) {
-          const { _task_wake: _, ...rest } = it;
-          dbItems.push(rest);
-        } else {
-          dbItems.push(it);
-        }
-      }
-    }
-
-    const fresh = new Set<string>();
-    for (const idx of rows.keys()) {
-      for (const it of this.steps.get(idx)?.items ?? []) fresh.add(it.id);
-    }
-    for (const idx of taskWakes) {
-      for (const it of this.steps.get(idx)?.items ?? []) fresh.add(it.id);
-    }
-    for (const it of dbItems) {
-      const other = it.sender ? this.bridge.sessions.get(it.sender) : undefined;
-      if (other) {
-        it.sender = other.title;
-        fresh.add(it.id);
-      }
-    }
-
-    const nextSnap = new Map<string, string>();
-    for (const it of dbItems) {
-      const prev = fresh.has(it.id) ? undefined : this.dbSlimSnap.get(it.id);
-      nextSnap.set(it.id, prev ?? stableJson(slimItem(it)));
-    }
-
-    const keepStamp = Boolean(usedImmutable && hadSteps && stamp[1] && stamp[1][1]);
-    if (!keepStamp) this.dbStamp = stampKey;
-    if (rows.size > 0 || this.steps.size !== prevCount || !this.steps.size) {
-      this.updated = usedImmutable ? Math.max(this.updated, changed) : changed;
-    }
-    this.plannerFinishedAt = plannerFinishedAt;
-    this.retriedSteps = retried;
-    this.dbItems = dbItems;
-    this.stepsVer++;
-    this.dbSlimSnap = nextSnap;
-
-    for (const [idx, out] of this.ttft) {
-      for (const it of this.steps.get(idx)?.items ?? []) {
-        let mutated = false;
-        for (const [k, v] of Object.entries(out)) {
-          if (it[k] !== v) { it[k] = v; mutated = true; }
-        }
-        if (mutated) this.dbSlimSnap.set(it.id, stableJson(slimItem(it)));
-      }
-    }
-
-    this.plannerDone = heads.reduce((max, h) => (h.step_type === 15 && DONE.has(h.status) ? Math.max(max, h.idx) : max), -1);
-    this.openPlanner = new Set(heads.filter((h) => h.step_type === 15 && !DONE.has(h.status)).map((h) => `s${h.idx}`));
-    this.userSteps = heads.filter((h) => h.step_type === 14).length;
-    const toolName = (idx: number) => {
-      const its = this.steps.get(idx)?.items;
-      return its?.length && its[0].kind === "tool" ? String(its[0].tool?.name || "") || null : null;
-    };
-    this.lastStep = heads.length ? [heads[heads.length - 1].step_type, heads[heads.length - 1].status, toolName(heads[heads.length - 1].idx)] : null;
-    this.running = heads.slice(-12).some((h) => !DONE.has(h.status) && !QUIET_TOOLS.has(toolName(h.idx) || ""));
-    this.wantTtft(heads);
-    this.dirty = true;
-    return true;
+    return readAgySessionDb(this, (heads) => this.wantTtft(heads));
   }
 
   protected wantTtft(heads: Array<{ idx: number; step_type: number; status: number }>): void {
@@ -415,107 +199,15 @@ export class Session {
     const reply = heads.find((h) => h.idx > user! && h.step_type === 15);
     if (!reply || !DONE.has(reply.status)) return;
     this.ttftAsked.add(user);
-    queueMicrotask(() => this.fetchTtft(user!, reply.idx));
-  }
-
-  private fetchTtft(user: number, reply: number): void {
-    try {
-      const calls = agyGeneratorMetadata(this.dbPath);
-      const steps = agyTrajectorySteps(this.dbPath);
-      const call = calls.find((c) => c.stepIndices.includes(reply));
-      const ttftRaw = call?.chatModel?.timeToFirstToken;
-      if (!ttftRaw) return;
-      const created = (i: number) => stampOf(steps[i]?.metadata?.createdAt);
-      const out: Record<string, unknown> = { ttft: Math.round(parseSeconds(ttftRaw) * 1000) / 1000 };
-      const took = created(user);
-      const asked = created(reply);
-      if (took && took - this.lastSend > 0 && took - this.lastSend < 3600) {
-        out.pendingSecs = Math.round((took - this.lastSend) * 1000) / 1000;
-      }
-      if (took && asked && asked >= took) out.prepSecs = Math.round((asked - took) * 1000) / 1000;
-      const st = this.lastStart;
-      if (st && st.at >= this.lastSend - 1 && (!took || st.at <= took)) {
-        out.startSecs = st.secs;
-        out.startKind = st.kind;
-      }
-      this.bridge.recordTelemetry("ttft", {
-        session: this.id,
-        step: reply,
-        ms: Number(out.ttft) * 1000,
-        pending: out.pendingSecs,
-        prep: out.prepSecs,
-      });
-      this.ttft.set(user, out);
-      for (const it of this.steps.get(user)?.items ?? []) {
-        Object.assign(it, out);
-        this.dbSlimSnap.set(it.id, stableJson(slimItem(it)));
-      }
-      this.dirty = true;
-      this.bridge.wake();
-    } catch (e) {
-      log("ttft failed", this.id, e);
-    }
+    queueMicrotask(() => fetchAgyTtft(this, user!, reply.idx));
   }
 
   fullItem(itemId: string): Item | null {
-    const m = /^s(\d+)/.exec(itemId || "");
-    if (!m) return null;
-    try {
-      const row = withDb(
-        this.dbPath,
-        (db) => db.prepare("SELECT idx, step_type, status, step_payload FROM steps WHERE idx = ?").get(Number(m[1])) as
-          | { idx: number; step_type: number; status: number; step_payload?: Uint8Array }
-          | undefined,
-      );
-      if (!row) return null;
-      const it = stepItems(row.idx, row.step_type, row.status, row.step_payload ?? new Uint8Array(0), true, this.id).find(
-        (x) => x.id === itemId,
-      );
-      if (!it) return null;
-      if ("_task_wake" in it) {
-        const { _task_wake: _, ...rest } = it;
-        return rest;
-      }
-      return it;
-    } catch {
-      return null;
-    }
+    return loadAgyFullItem(this, itemId);
   }
 
   mediaBytes(stepIdx: number, mediaIdx: number, thumb = false): [Buffer, string] {
-    let row: { step_payload?: Uint8Array } | undefined;
-    try {
-      row = withDb(
-        this.dbPath,
-        (db) => db.prepare("SELECT step_payload FROM steps WHERE idx = ? AND step_type = 14").get(stepIdx) as { step_payload?: Uint8Array } | undefined,
-      );
-    } catch {
-      row = undefined;
-    }
-    if (!row) throw new Error("step not found");
-    const medias = new Msg(row.step_payload ?? new Uint8Array(0)).msg(19).msgs(9);
-    if (mediaIdx < 0 || mediaIdx >= medias.length) throw new Error("media not found");
-    const mm = medias[mediaIdx];
-    const declaredMime = mm.str(1).trim();
-    const rawThumb = mm.raw(6);
-    const thumbBytes = rawThumb instanceof Uint8Array ? Buffer.from(rawThumb) : Buffer.alloc(0);
-    const rawInline = mm.raw(2);
-    const inlineBytes = rawInline instanceof Uint8Array ? Buffer.from(rawInline) : Buffer.alloc(0);
-    const diskPath = mm.str(5).trim();
-    if (thumb && thumbBytes.length) return [thumbBytes, sniffMime(thumbBytes, declaredMime || "application/octet-stream")];
-    if (diskPath) {
-      const allowedRoot = join(this.bridge.agyDir || AGY_CLI, "brain", this.id, ".user_uploaded");
-      const safe = withinDir(allowedRoot, diskPath);
-      if (safe && existsSync(safe)) {
-        try {
-          const data = readFileSync(safe);
-          return [data, declaredMime || sniffMime(data)];
-        } catch { /* fall through */ }
-      }
-    }
-    if (inlineBytes.length) return [inlineBytes, declaredMime || sniffMime(inlineBytes)];
-    if (thumbBytes.length) return [thumbBytes, sniffMime(thumbBytes, declaredMime || "application/octet-stream")];
-    throw new Error("media not found");
+    return loadAgyMediaBytes(this, stepIdx, mediaIdx, thumb);
   }
 
   // ---- Transcript assembly ---------------------------------------------------------------------------------------

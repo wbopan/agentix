@@ -1,0 +1,348 @@
+// Session catalog scanning, file reads, and pending message persistence.
+// Extracted from store/index.ts to keep modules cohesive and under 1,000 LOC.
+
+import { closeSync, openSync, readdirSync, readFileSync, readSync, rmdirSync, statSync, unlinkSync } from "node:fs";
+import { basename, join } from "node:path";
+import { Msg } from "../engines/agy-proto";
+import { CLAUDE_PROJECTS } from "../engines/claude";
+import { ClaudeSession } from "../engines/claude-session";
+import { CodexSession } from "../engines/codex-session";
+import { type Session } from "../transcript/session";
+import { withDb } from "../engines/sqlite";
+import { readJson, writeJsonAtomic } from "../env/fsx";
+import { log } from "../env/log";
+import { HOME, UPLOADS } from "../env/paths";
+import { type Item } from "../transcript/shape";
+import { type Store } from "./index";
+
+export const UPLOADS_MAX_AGE_SEC = 7 * 86400;
+
+function fileStamp(path: string): string | null {
+  try {
+    const st = statSync(path);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return null;
+  }
+}
+
+export function subagentRole(raw: unknown): string | null {
+  return new Msg(raw).msg(17, 8).str(2) || null;
+}
+
+export function readAnnotation(path: string): Record<string, string> {
+  let text: string;
+  try { text = readFileSync(path, "utf8"); } catch { return {}; }
+  const out: Record<string, string> = {};
+  const m = /(?<![a-z_])title:\s*"((?:[^"\\]|\\.)*)"/.exec(text);
+  if (m) {
+    try { out.title = JSON.parse(`"${m[1]}"`); } catch { out.title = m[1]; }
+  }
+  return out;
+}
+
+export function boardCwd(cwd: string | null | undefined): string {
+  const c = cwd || HOME;
+  if (c === HOME || c.startsWith(HOME + "/")) return "~" + c.slice(HOME.length);
+  return c;
+}
+
+export function cleanupUploads(root: string = UPLOADS, maxAgeSec: number = UPLOADS_MAX_AGE_SEC): number {
+  const cutoff = Date.now() - maxAgeSec * 1000;
+  let removed = 0;
+  let entries;
+  try { entries = readdirSync(root, { withFileTypes: true }); } catch { return 0; }
+  for (const entry of entries) {
+    const full = join(root, entry.name);
+    try {
+      if (entry.isDirectory() && !entry.isSymbolicLink()) {
+        let empty = true;
+        for (const sub of readdirSync(full, { withFileTypes: true })) {
+          const sp = join(full, sub.name);
+          try {
+            if (sub.isFile() && !sub.isSymbolicLink() && statSync(sp).mtimeMs < cutoff) {
+              unlinkSync(sp);
+              removed += 1;
+            } else {
+              empty = false;
+            }
+          } catch { empty = false; }
+        }
+        if (empty) {
+          try { rmdirSync(full); } catch { /* not empty */ }
+        }
+      } else if (entry.isFile() && !entry.isSymbolicLink() && statSync(full).mtimeMs < cutoff) {
+        unlinkSync(full);
+        removed += 1;
+      }
+    } catch { /* skip */ }
+  }
+  return removed;
+}
+
+export function claudeSessionOf(toolUseId: string, projectsDir: string = CLAUDE_PROJECTS): string | null {
+  const needle = Buffer.from(toolUseId, "utf8");
+  const cutoff = Date.now() - 900_000;
+  const files: Array<[number, string]> = [];
+  let dirs;
+  try { dirs = readdirSync(projectsDir, { withFileTypes: true }); } catch { return null; }
+  for (const d of dirs) {
+    if (!d.isDirectory()) continue;
+    const sub = join(projectsDir, d.name);
+    let entries;
+    try { entries = readdirSync(sub, { withFileTypes: true }); } catch { continue; }
+    for (const e of entries) {
+      if (!e.isFile() || !e.name.endsWith(".jsonl")) continue;
+      const p = join(sub, e.name);
+      try {
+        const mtime = statSync(p).mtimeMs;
+        if (mtime >= cutoff) files.push([mtime, p]);
+      } catch { /* skip */ }
+    }
+  }
+  files.sort((a, b) => b[0] - a[0]);
+  for (const [, p] of files) {
+    let fd: number | null = null;
+    try {
+      const size = statSync(p).size;
+      const start = Math.max(0, size - (1 << 20));
+      const len = size - start;
+      fd = openSync(p, "r");
+      const buf = Buffer.alloc(len);
+      const n = readSync(fd, buf, 0, len, start);
+      if (buf.subarray(0, n).includes(needle)) {
+        return basename(p, ".jsonl");
+      }
+    } catch { /* skip */ }
+    finally {
+      if (fd !== null) { try { closeSync(fd); } catch { /* ignore */ } }
+    }
+  }
+  return null;
+}
+
+export function runCatalog(store: Store): void {
+  const found = new Map<string, string>();
+  const convDir = join(store.agyDir, "conversations");
+  try {
+    for (const name of readdirSync(convDir)) {
+      if (name.endsWith(".db")) found.set(name.slice(0, -3), "cli");
+    }
+  } catch { /* no agy dir */ }
+
+  const info = new Map<string, Record<string, unknown>>();
+  const sumPath = join(store.agyDir, "conversation_summaries.db");
+  const stamp = `${fileStamp(sumPath) ?? ""}|${fileStamp(`${sumPath}-wal`) ?? ""}`;
+  if (!fileStamp(sumPath)) {
+    store.summaryCache.delete(sumPath);
+  } else {
+    let rows: Array<Record<string, unknown>> | null = null;
+    const cached = store.summaryCache.get(sumPath);
+    if (cached && cached.stamp === stamp) {
+      rows = cached.rows;
+    } else {
+      try {
+        rows = withDb(sumPath, (db) => {
+          const raw = db
+            .prepare(
+              "select conversation_id, title, workspace_uris, agent_name, parent_conversation_id, step_count, app_data_dir, raw_summary from conversation_summaries",
+            )
+            .all() as Array<Record<string, unknown>>;
+          return raw.map((r) => ({
+            sid: String(r.conversation_id || ""),
+            title: r.title ?? null,
+            uris: r.workspace_uris ?? null,
+            agent: r.agent_name ?? null,
+            parent: r.parent_conversation_id ?? null,
+            steps: r.step_count ?? null,
+            role: subagentRole(r.raw_summary),
+          }));
+        });
+        store.summaryCache.set(sumPath, { stamp, rows });
+      } catch (e) {
+        log("summaries unreadable", e);
+      }
+    }
+    if (rows) {
+      for (const r of rows) {
+        let cwd: string | null = null;
+        try {
+          const parsed = JSON.parse(String(r.uris || "[]"));
+          const uri = Array.isArray(parsed) ? parsed[0] : null;
+          if (typeof uri === "string" && uri.startsWith("file://")) cwd = uri.slice("file://".length);
+        } catch { /* ignore */ }
+        info.set(String(r.sid), {
+          title: r.title,
+          cwd,
+          agent: r.agent,
+          role: r.role,
+          parent: r.parent,
+          steps: r.steps,
+        });
+      }
+    }
+  }
+
+  const notes = new Map<string, Record<string, string>>();
+  const liveAnn = new Set<string>();
+  for (const sid of found.keys()) {
+    const annPath = join(store.agyDir, "annotations", `${sid}.pbtxt`);
+    liveAnn.add(annPath);
+    const astamp = fileStamp(annPath);
+    if (!astamp) {
+      store.annCache.delete(annPath);
+      continue;
+    }
+    const cached = store.annCache.get(annPath);
+    let note: Record<string, string>;
+    if (cached && cached.stamp === astamp) {
+      note = cached.note;
+    } else {
+      note = readAnnotation(annPath);
+      store.annCache.set(annPath, { stamp: astamp, note });
+    }
+    if (Object.keys(note).length) notes.set(sid, note);
+  }
+  for (const p of [...store.annCache.keys()]) {
+    if (!liveAnn.has(p)) store.annCache.delete(p);
+  }
+
+  const children = new Map<string, string[]>();
+  for (const sid of Object.keys(store.claude)) {
+    const s = store.get(sid) as ClaudeSession;
+    const meta: Record<string, unknown> = {};
+    if (s.rawTitle) meta.title = s.rawTitle;
+    if (s.cwd) meta.cwd = s.cwd;
+    if (JSON.stringify(meta) !== JSON.stringify(s.meta)) {
+      s.meta = meta;
+      s.dirty = true;
+    }
+    found.set(sid, "claude");
+  }
+  for (const sid of Object.keys(store.codex)) {
+    const s = store.get(sid) as CodexSession;
+    const meta: Record<string, unknown> = {};
+    if (s.rawTitle) meta.title = s.rawTitle;
+    if (s.cwd) meta.cwd = s.cwd;
+    if (JSON.stringify(meta) !== JSON.stringify(s.meta)) {
+      s.meta = meta;
+      s.dirty = true;
+    }
+    found.set(sid, "codex");
+  }
+  for (const [sid, source] of found) {
+    if (source === "claude" || source === "codex") continue;
+    const s = store.get(sid, source);
+    const meta: Record<string, unknown> = { ...(info.get(sid) || {}) };
+    const note = notes.get(sid);
+    if (note) {
+      for (const [k, v] of Object.entries(note)) if (v) meta[k] = v;
+    }
+    if (JSON.stringify(meta) !== JSON.stringify(s.meta)) {
+      s.meta = meta;
+      s.dirty = true;
+    }
+    if (typeof meta.parent === "string" && meta.parent) {
+      const list = children.get(meta.parent) || [];
+      list.push(sid);
+      children.set(meta.parent, list);
+    }
+  }
+  for (const [sid, s] of [...store.sessions.entries()]) {
+    if (
+      !found.has(sid) &&
+      s.dbStamp != null &&
+      !s.turn &&
+      s.pending.length === 0 &&
+      s.source !== "claude" &&
+      s.source !== "codex"
+    ) {
+      store.sessions.delete(sid);
+      store.notifications.clearPending(sid);
+    }
+  }
+  store.children.clear();
+  for (const [k, v] of children) store.children.set(k, v);
+}
+
+export function saveStorePending(store: Store): void {
+  const out: Record<string, Item[]> = {};
+  for (const s of store.sessions.values()) {
+    const inQ = new Set<Item>(s.queue);
+    const keep: Item[] = [];
+    for (const p of s.pending) {
+      if (p.kind !== "user") continue;
+      const d: Item = {};
+      for (const [k, v] of Object.entries(p)) if (k !== "restored") d[k] = v;
+      if (inQ.has(p)) d._queue = s.sent.get(p.id);
+      keep.push(d);
+    }
+    if (keep.length) out[s.id] = keep;
+  }
+  const blob = JSON.stringify(out);
+  if (blob === store.pendingSaved) return;
+  try {
+    writeJsonAtomic(store.stateFile("pending.json"), out);
+    store.pendingSaved = blob;
+  } catch (e) {
+    log("pending save failed", e);
+  }
+}
+
+export function restoreStorePending(store: Store): void {
+  const data = readJson<Record<string, Item[]>>(store.stateFile("pending.json"), {});
+  if (!data || typeof data !== "object") return;
+  for (const [sid, items] of Object.entries(data)) {
+    const s = store.sessions.get(sid);
+    if (!s || !Array.isArray(items)) continue;
+    for (const raw of items) {
+      const d: Item = { ...raw };
+      const hasQueue = "_queue" in d;
+      const prompt = hasQueue ? d._queue : false;
+      delete d._queue;
+      if (prompt === false && s.pendingCommitted(d)) continue;
+      if (s.pending.some((p) => p.id === d.id)) continue;
+      if (prompt === null || prompt === undefined) continue;
+      d.restored = true;
+      if (prompt !== false) {
+        s.sent.set(d.id, prompt);
+        s.queue.push(d);
+      }
+      s.pending.push(d);
+      const num = Number.parseInt(String(d.id || "").slice(4), 10);
+      if (Number.isFinite(num)) store.bumpLiveSeq(num);
+      s.dirty = true;
+    }
+  }
+}
+
+export function emitStoreSubagents(store: Store, quiet = false): void {
+  const cur = new Map<string, string>();
+  for (const [parent, kids] of store.children) {
+    const active = kids
+      .map((cid) => store.sessions.get(cid))
+      .filter((cs): cs is Session => !!cs && (cs.busy || !!cs.question))
+      .map((cs) => [cs.id, cs.busy, !!cs.question, cs.pose])
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    if (active.length) cur.set(parent, JSON.stringify(active));
+  }
+  for (const [sid, s] of store.sessions) {
+    if ((s instanceof ClaudeSession || s instanceof CodexSession) && s.hasSubagents) {
+      const live = s.liveSubagents();
+      if (live.length) {
+        const snap = live
+          .map((x) => [x.conversation || x.name || "", x.doing || "", x.steps || 0])
+          .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+        cur.set(sid, (cur.get(sid) || "") + JSON.stringify(snap));
+      }
+    }
+  }
+  for (const sid of new Set([...store.subagentSnapsSent.keys(), ...cur.keys()])) {
+    if (store.subagentSnapsSent.get(sid) !== cur.get(sid)) {
+      if (cur.has(sid)) store.subagentSnapsSent.set(sid, cur.get(sid)!);
+      else store.subagentSnapsSent.delete(sid);
+      const s = store.sessions.get(sid);
+      if (s) s.sendState(quiet);
+    }
+  }
+}

@@ -98,10 +98,34 @@ describe("sandbox", () => {
     expect(rep.deps.length).toBeGreaterThan(0);
   });
 
-  it("executes a real command under bwrap when available", async () => {
+  it("executes a real command under bwrap and enforces filesystem/worktree isolation", async () => {
     if (!available("bwrap")) return;
-    const code = await runSandboxed(["/bin/true"], "bwrap", process.cwd());
-    expect(code).toBe(0);
+    const fakeHome = makeTemp();
+    const wtA = join(fakeHome, "worktrees", "agent-a", "repo");
+    const wtB = join(fakeHome, "worktrees", "agent-b", "repo");
+    mkdirSync(wtA, { recursive: true });
+    mkdirSync(wtB, { recursive: true });
+    writeFileSync(join(wtB, "secret.txt"), "private-b");
+    mkdirSync(join(fakeHome, ".config", "agentix"), { recursive: true });
+    writeFileSync(join(fakeHome, ".config", "agentix", "sandbox"), "bwrap\n");
+
+    // 1. Inside agent-a's worktree, writing to own worktree succeeds.
+    const ownOk = await runSandboxed(["/bin/sh", "-c", "echo ok > own.txt"], "bwrap", wtA, fakeHome);
+    expect(ownOk).toBe(0);
+    expect(existsSync(join(wtA, "own.txt"))).toBe(true);
+
+    // 2. Sibling worktree (agent-b) is hidden by tmpfs overlay — cannot be read!
+    const siblingRead = await runSandboxed(["/bin/cat", join(wtB, "secret.txt")], "bwrap", wtA, fakeHome);
+    expect(siblingRead).not.toBe(0);
+
+    // 3. Protected ~/.config/agentix/sandbox switch is read-only — writes fail!
+    const protectedWrite = await runSandboxed(
+      ["/bin/sh", "-c", `echo direct > "${join(fakeHome, ".config", "agentix", "sandbox")}"`],
+      "bwrap",
+      wtA,
+      fakeHome,
+    );
+    expect(protectedWrite).not.toBe(0);
   });
 });
 

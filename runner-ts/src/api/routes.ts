@@ -178,7 +178,7 @@ export function buildRouter(deps: RouteDeps): Router {
     if (e instanceof ValidationError || e instanceof WikiError || e instanceof RangeError || e instanceof SyntaxError || e instanceof TypeError) {
       return json(400, { error: e.message });
     }
-    const err = e as any;
+    const err = e as { code?: string; message?: string };
     if (err?.code === "ENOENT") return json(404, { error: "not found" });
     if (err?.code === "EACCES" || err?.code === "EPERM") return json(403, { error: String(err.message || err) });
     log(req.method, req.url, "failed", e);

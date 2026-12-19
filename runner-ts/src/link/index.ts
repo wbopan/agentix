@@ -2,19 +2,15 @@
 // Port of runner/link.py using `ws` + `@agentix/protocol`, calling Store and Router directly in-process
 // (eliminating the loopback 127.0.0.1 HTTP hop and 1s/2s HTTP polling).
 
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync } from "node:fs";
-import { connect as netConnect } from "node:net";
-import { join, sep } from "node:path";
-import { connect as tlsConnect } from "node:tls";
-import { createDeflateRaw, constants as zlibConstants, type DeflateRaw } from "node:zlib";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import WebSocket from "ws";
-import { type HubMessage, type RunnerMessage } from "@agentix/protocol";
+import { type EngineInfo, type HubMessage, type RunnerMessage } from "@agentix/protocol";
 import { type Router } from "../api/router";
 import { hubAddress, machineName, runnerKey } from "../env/identity";
 import { shuttingDown } from "../env/lifecycle";
 import { log, sleep } from "../env/log";
-import { expandHome, HOME, STATE } from "../env/paths";
+import { HOME, STATE } from "../env/paths";
 import { type RunnerEvent } from "../events";
 import { BusyError } from "../store/errors";
 import { type Store } from "../store/index";
@@ -24,138 +20,25 @@ import { r2State } from "../sync/state";
 import * as messaging from "../transcript/messaging";
 import { type Item } from "../transcript/shape";
 import { sessionInfo } from "../usage/info";
+import {
+  BOOTSTRAP_PATH,
+  buildOfferedEngines,
+  HaltedError,
+  postEngineFor,
+  RecycleBusyError,
+  resolveTurnCwd,
+  runBootstrapRefresh,
+  stepText,
+  wsUrl,
+  type PendingTunnelReq,
+  type TurnState,
+} from "./env-ops";
+import { connectViaProxy, proxyFor, runTunnelRequest } from "./tunnel";
 import { runUplink } from "./uplink";
 
-const BOOTSTRAP_PATH = "/opt/agentix/bootstrap.py";
+export { stepText };
+
 const STEP_LIMIT = 200_000;
-const SSE_BATCH_MS = 500;
-const KEEPALIVE_RE = /^(?:(?::|retry:)[^\n]*\n)+\n/gm;
-const KEEP_HEADERS = new Set([
-  "content-type",
-  "cache-control",
-  "content-disposition",
-  "etag",
-  "last-modified",
-  "accept-ranges",
-  "content-range",
-  "content-length",
-  "location",
-]);
-
-const FALLBACK_ENGINES: Record<string, { models: string[]; default: string; family: string }> = {
-  antigravity: { models: ["gemini-4-neon-high", "gemini-4-neon-low"], default: "gemini-4-neon-high", family: "antigravity" },
-  "claude-code": { models: ["default", "opus", "sonnet", "haiku"], default: "default", family: "claude-code" },
-  codex: { models: ["gpt-6.3-astra@high", "gpt-6.2-sol@high", "gpt-6.1-terra@high", "gpt-6-luna@high"], default: "gpt-6.3-astra@high", family: "codex" },
-};
-
-class HaltedError extends Error {}
-
-class RecycleBusyError extends BusyError {
-  constructor(
-    message: string,
-    readonly working: boolean,
-    readonly held: boolean,
-  ) {
-    super(message);
-  }
-}
-
-interface TurnState {
-  sessionId: string | null;
-  recycleFrom: string | null;
-  fromWatch: boolean;
-  adopted: boolean;
-  cancelled: boolean;
-}
-
-interface PendingTunnelReq {
-  head: Extract<HubMessage, { type: "http" }>;
-  chunks: Buffer[];
-  left: number;
-}
-
-export function stepText(item: Item): string {
-  if (item.kind === "commentary") return "";
-  if (item.kind !== "tool") return String(item.text || "");
-  const tool = item.tool || {};
-  if (tool.name === "user_message") {
-    const text = messaging.userMessageText(item);
-    if (text) return text;
-  }
-  return (["name", "summary", "detail"] as const)
-    .map((k) => (tool[k] ? String(tool[k]) : ""))
-    .filter(Boolean)
-    .join("\n");
-}
-
-function proxyFor(host: string): { host: string; port: number } | null {
-  const raw = process.env.https_proxy || process.env.HTTPS_PROXY;
-  if (!raw) return null;
-  const noProxy = (process.env.no_proxy || process.env.NO_PROXY || "").split(",");
-  for (const item of noProxy) {
-    const entry = item.trim().replace(/^\.+/, "");
-    if (entry && (host === entry || host.endsWith("." + entry))) return null;
-  }
-  try {
-    const u = new URL(raw.includes("://") ? raw : `http://${raw}`);
-    return { host: u.hostname, port: Number(u.port) || 8080 };
-  } catch {
-    return null;
-  }
-}
-
-function connectViaProxy(proxy: { host: string; port: number }, targetHost: string, targetPort: number, secure: boolean): Promise<import("node:stream").Duplex> {
-  return new Promise((resolve, reject) => {
-    const sock = netConnect(proxy.port, proxy.host);
-    const timer = setTimeout(() => {
-      sock.destroy(new Error("proxy CONNECT timed out"));
-    }, 20_000);
-    let head = Buffer.alloc(0);
-    const onErr = (e: Error) => {
-      clearTimeout(timer);
-      reject(e);
-    };
-    sock.once("error", onErr);
-    sock.once("connect", () => {
-      sock.write(`CONNECT ${targetHost}:${targetPort} HTTP/1.1\r\nHost: ${targetHost}:${targetPort}\r\n\r\n`);
-    });
-    const onData = (chunk: Buffer) => {
-      head = Buffer.concat([head, chunk]);
-      const idx = head.indexOf("\r\n\r\n");
-      if (idx < 0) return;
-      sock.off("data", onData);
-      sock.off("error", onErr);
-      clearTimeout(timer);
-      const statusLine = head.subarray(0, head.indexOf("\r\n")).toString("latin1");
-      if (!(`${statusLine} `).includes(" 200 ")) {
-        sock.destroy();
-        reject(new Error(`proxy refused: ${statusLine}`));
-        return;
-      }
-      if (secure) {
-        const tlsSock = tlsConnect({ socket: sock, servername: targetHost });
-        tlsSock.once("error", reject);
-        tlsSock.once("secureConnect", () => {
-          tlsSock.off("error", reject);
-          resolve(tlsSock);
-        });
-      } else {
-        resolve(sock);
-      }
-    };
-    sock.on("data", onData);
-  });
-}
-
-function wsUrl(httpBase: string): string {
-  return httpBase.replace(/^https:\/\//, "wss://").replace(/^http:\/\//, "ws://");
-}
-
-function bootstrapScript(): string {
-  const repoScript = join(HOME, "projects", "infra", "apps", "swarm", "runtime", "bootstrap.py");
-  if (existsSync(repoScript)) return repoScript;
-  return BOOTSTRAP_PATH;
-}
 
 export interface LinkOptions {
   machine?: string;
@@ -186,7 +69,7 @@ export class Link {
   private lastEnded = new Map<string, number>();
   private pendingReqs = new Map<number, PendingTunnelReq>();
   private carrying = new Map<number, AbortController>();
-  private offered: Record<string, any> = {};
+  private offered: Record<string, EngineInfo> = {};
 
   private haltedFlag = false;
   private handingOff = false;
@@ -279,43 +162,8 @@ export class Link {
 
   // ---- Engines & Hello --------------------------------------------------------------------
 
-  engines(): Record<string, any> {
-    const unified = this.store.allEnginesMeta();
-    const found: Record<string, any> = {};
-    const hasAgy = existsSync(join(HOME, ".local", "bin", "agy"));
-    const hasClaude = existsSync(join(HOME, ".local", "bin", "claude"));
-    const hasCodex =
-      existsSync(join(HOME, ".local", "share", "agentix", "codex-acp", "node_modules", ".bin", "codex-acp")) ||
-      existsSync(join(HOME, ".local", "bin", "codex"));
-
-    const extra = (eng: Record<string, any>) => {
-      const ex: Record<string, unknown> = {};
-      for (const k of ["family", "account_id", "email", "name"]) {
-        if (eng[k]) ex[k === "name" ? "label" : k] = eng[k];
-      }
-      return ex;
-    };
-
-    for (const eng of unified) {
-      const eid = String(eng.id || "");
-      if (!eid) continue;
-      let fam = String(eng.family || "").trim().toLowerCase();
-      if (!fam) {
-        fam = eid.startsWith("claude") ? "claude-code" : eid.startsWith("codex") ? "codex" : "antigravity";
-      }
-      const modelsRaw = Array.isArray(eng.models) ? eng.models : [];
-      const listed = modelsRaw.map((m: any) => String(m.id || "")).filter(Boolean);
-      if (listed.length) {
-        found[eid] = { models: listed, default: eng.model || listed[0], ...extra(eng) };
-      } else if (fam === "antigravity" && hasAgy) {
-        found[eid] = { ...FALLBACK_ENGINES.antigravity, ...extra(eng) };
-      } else if (fam === "claude-code" && hasClaude) {
-        found[eid] = { ...FALLBACK_ENGINES["claude-code"], ...extra(eng) };
-      } else if (fam === "codex" && hasCodex) {
-        found[eid] = { ...FALLBACK_ENGINES.codex, ...extra(eng) };
-      }
-    }
-    return found;
+  engines(): Record<string, EngineInfo> {
+    return buildOfferedEngines(this.store.allEnginesMeta());
   }
 
   private async adoptWorking(): Promise<string[] | null> {
@@ -511,10 +359,11 @@ export class Link {
         log("connection to hub lost:", reason);
         if (this.enableServices) servicesDisconnected();
         needCatchUp = true;
-      } catch (e: any) {
+      } catch (e: unknown) {
         if (this.halted) break;
-        if (String(e?.message || e).includes("409")) needCatchUp = true;
-        log("hub unreachable:", String(e?.message || e));
+        const emsg = e instanceof Error ? e.message : String(e);
+        if (emsg.includes("409")) needCatchUp = true;
+        log("hub unreachable:", emsg);
         if (this.enableServices) servicesDisconnected();
       } finally {
         this.swarmdRecycle = false;
@@ -600,8 +449,8 @@ export class Link {
             this.offered = cur;
             ws.send(JSON.stringify({ type: "engines", engines: cur }));
           }
-        } catch (e: any) {
-          finish(`send ping failed: ${e?.message || e}`);
+        } catch (e: unknown) {
+          finish(`send ping failed: ${e instanceof Error ? e.message : e}`);
         }
       }, 20_000);
       this.pingTimer.unref?.();
@@ -664,7 +513,7 @@ export class Link {
         return;
       case "names":
         this.swarmdRecycle = Boolean(m.caps?.recycle);
-        this.store.boardDirectory(m as any);
+        this.store.boardDirectory(m as unknown as Record<string, unknown>);
         void this.syncBoardState();
         return;
       case "organize": {
@@ -738,149 +587,25 @@ export class Link {
 
   // ---- In-process HTTP Tunnel (zero loopback!) --------------------------------------------
 
-  private async carryTunnel(m: Extract<HubMessage, { type: "http" }>, body: Buffer): Promise<void> {
-    if (this.halted) return;
-    const ac = new AbortController();
-    this.carrying.set(m.id, ac);
-
-    let isUserRecycle = false;
-    if (m.method === "POST" && m.path === "/v1/sessions" && body.length) {
-      try {
-        const parsed = JSON.parse(body.toString("utf8"));
-        isUserRecycle = Boolean(parsed && typeof parsed === "object" && parsed.recycle_from);
-      } catch { /* ignore */ }
-    }
-
-    const headers: Record<string, string | undefined> = {};
-    if (body.length) headers["content-type"] = m.content_type || "application/json";
-    if (m.range) headers.range = String(m.range);
-
-    const useDeflate = Boolean(m.z);
-    let deflate: DeflateRaw | null = null;
-    const sendCompressed = async (chunk: Buffer, syncFlush: boolean) => {
-      if (!chunk.length || ac.signal.aborted || this.halted) return;
-      if (!useDeflate) {
-        this.sendMessage({ type: "http_body", id: m.id, data: chunk.toString("base64") });
-        return;
-      }
-      if (!deflate) deflate = createDeflateRaw({ level: 6 });
-      const out = await deflateChunk(deflate, chunk, syncFlush);
-      if (out.length && !ac.signal.aborted && !this.halted) {
-        this.sendMessage({ type: "http_body", id: m.id, data: out.toString("base64"), z: 1 });
-      }
-    };
-
-    try {
-      const res = await this.router.handle({
-        method: m.method,
-        url: m.path,
-        headers,
-        body,
-        signal: ac.signal,
-      });
-      if (ac.signal.aborted || this.halted) return;
-
-      const filteredHeaders: Record<string, string> = {};
-      for (const [k, v] of Object.entries(res.headers)) {
-        if (KEEP_HEADERS.has(k.toLowerCase())) filteredHeaders[k] = v;
-      }
-      this.sendMessage({
-        type: "http_head",
-        id: m.id,
-        status: res.status,
-        headers: filteredHeaders,
-        ...(useDeflate ? { z: 1 } : {}),
-      });
-
-      const isSse = Object.entries(res.headers).some(
-        ([k, v]) => k.toLowerCase() === "content-type" && v.startsWith("text/event-stream"),
-      );
-
-      let recycleRespBody: Buffer | null = null;
-      if (Buffer.isBuffer(res.body)) {
-        if (isUserRecycle && res.status === 200) recycleRespBody = res.body;
-        const CHUNK = 256 * 1024;
-        for (let off = 0; off < res.body.length && !ac.signal.aborted && !this.halted; off += CHUNK) {
-          await sendCompressed(res.body.subarray(off, Math.min(res.body.length, off + CHUNK)), false);
-        }
-      } else if (isSse) {
-        await this.pourSse(res.body, ac.signal, (data) => sendCompressed(data, true));
-      } else {
-        for await (const chunk of res.body) {
-          if (ac.signal.aborted || this.halted) break;
-          await sendCompressed(chunk, false);
-        }
-      }
-
-      if (deflate && !ac.signal.aborted && !this.halted) {
-        const tail = await deflateFinish(deflate);
-        if (tail.length && !ac.signal.aborted && !this.halted) {
-          this.sendMessage({ type: "http_body", id: m.id, data: tail.toString("base64"), z: 1 });
-        }
-      }
-
-      if (!ac.signal.aborted && !this.halted) {
-        this.sendMessage({ type: "http_end", id: m.id });
-        // Immediately adopt a hub-initiated user-recycle session right AFTER queuing http_end (WS FIFO).
-        if (recycleRespBody) {
-          try {
-            const made = JSON.parse(recycleRespBody.toString("utf8"));
-            const newSid = made?.session?.id;
-            if (typeof newSid === "string" && newSid) this.ensureOwnTurn(newSid, null, false);
-          } catch { /* ignore */ }
-        }
-      }
-    } catch (e: any) {
-      if (!ac.signal.aborted && !this.halted) {
-        this.sendMessage({ type: "http_end", id: m.id, error: `runner: ${e?.message || e}` });
-      }
-    } finally {
-      const d = deflate as DeflateRaw | null;
-      if (d) { try { d.destroy(); } catch { /* ignore */ } }
-      this.carrying.delete(m.id);
-    }
-  }
-
-  private async pourSse(
-    stream: AsyncIterable<Buffer>,
-    signal: AbortSignal,
-    send: (data: Buffer) => Promise<void>,
-  ): Promise<void> {
-    let pending: Buffer[] = [];
-    let timer: NodeJS.Timeout | null = null;
-    let flushing: Promise<void> = Promise.resolve();
-
-    const flush = () => {
-      if (timer) { clearTimeout(timer); timer = null; }
-      if (!pending.length) return;
-      const merged = Buffer.concat(pending).toString("utf8").replace(KEEPALIVE_RE, "");
-      pending = [];
-      if (merged && !signal.aborted && !this.halted) {
-        flushing = flushing.then(() => send(Buffer.from(merged, "utf8")));
-      }
-    };
-
-    try {
-      for await (const chunk of stream) {
-        if (signal.aborted || this.halted) break;
-        if (!chunk.length) continue;
-        pending.push(chunk);
-        if (!timer) {
-          timer = setTimeout(flush, SSE_BATCH_MS);
-          timer.unref?.();
-        }
-      }
-    } finally {
-      flush();
-      await flushing;
-    }
+  private carryTunnel(m: Extract<HubMessage, { type: "http" }>, body: Buffer): Promise<void> {
+    return runTunnelRequest(
+      {
+        router: this.router,
+        carrying: this.carrying,
+        isHalted: () => this.halted,
+        sendMessage: (msg) => this.sendMessage(msg),
+        adoptRecycledSession: (sid) => this.ensureOwnTurn(sid, null, false),
+      },
+      m,
+      body,
+    );
   }
 
   // ---- Whose ------------------------------------------------------------------------------
 
   private handleWhose(m: Extract<HubMessage, { type: "whose" }>): void {
     if (this.halted) return;
-    let answer: Record<string, any> = {};
+    let answer: Record<string, unknown> = {};
     try {
       answer = this.store.whose(m.conversation_id ?? null, m.tool_use_id ?? null, m.nonce ?? null);
       const sid = answer.session_id ? String(answer.session_id) : null;
@@ -896,7 +621,7 @@ export class Link {
     } catch (e) {
       log("whose failed", e);
     }
-    const payload: Record<string, any> = { type: "whose_answer", id: m.id };
+    const payload: Record<string, unknown> = { type: "whose_answer", id: m.id };
     for (const [k, v] of Object.entries(answer)) if (v) payload[k] = v;
     this.sendMessage(payload as RunnerMessage);
   }
@@ -916,7 +641,7 @@ export class Link {
     let restStart: number | null = null;
     let said: [string, string] | null = null;
     let skipUser = opts.skipUser ?? null;
-    let page: Record<string, any> = { items: [], working: false };
+    let page: Record<string, unknown> = { items: [], working: false };
 
     while (rested < 3) {
       if (this.halted) throw new HaltedError();
@@ -986,7 +711,7 @@ export class Link {
       if (this.halted || !this.swarmdRecycle) return;
       try {
         const info = sessionInfo(this.store.get(sid));
-        const used = (info.context as any)?.used;
+        const used = (info.context as { used?: unknown } | undefined)?.used;
         if (typeof used === "number" && used >= 0 && !this.halted && this.swarmdRecycle) {
           this.sendMessage({ type: "session_context", session_id: sid, context_used: Math.trunc(used) });
         }
@@ -1073,31 +798,11 @@ export class Link {
   // ---- Board turns (hub `send`) -----------------------------------------------------------
 
   private resolveTurnCwd(rawPath: string, repo?: string): string {
-    const rawCwd = expandHome(rawPath || "");
-    const worktreesPrefix = join(HOME, "worktrees") + sep;
-    const isWorktreeTarget = Boolean(repo) || rawCwd.startsWith(worktreesPrefix);
-    if (isWorktreeTarget) return rawCwd;
-    if (this.instance && !existsSync(rawCwd)) {
-      const ws = join(HOME, "workspace");
-      mkdirSync(ws, { recursive: true });
-      return ws;
-    }
-    mkdirSync(rawCwd, { recursive: true });
-    try { return realpathSync(rawCwd); } catch { return rawCwd; }
+    return resolveTurnCwd(rawPath, this.instance, repo);
   }
 
   private postEngineFor(eng: string): string | null {
-    if (eng === "claude-code") return "claude";
-    if (
-      eng === "claude" ||
-      eng === "codex" ||
-      eng.startsWith("claude-") ||
-      eng.startsWith("codex-") ||
-      eng.startsWith("antigravity-")
-    ) {
-      return eng;
-    }
-    return null;
+    return postEngineFor(eng);
   }
 
   private async runBoardTurn(m: Extract<HubMessage, { type: "send" }>, turn: TurnState): Promise<void> {
@@ -1196,10 +901,10 @@ export class Link {
         stop = "cancelled";
         error = null;
       }
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (e instanceof HaltedError || this.halted) return;
       stop = "error";
-      error = e?.message || String(e);
+      error = e instanceof Error ? e.message : String(e);
       undelivered = e instanceof BusyError && !handed;
       given = given && !undelivered;
       log("turn failed", m.agent, e);
@@ -1257,30 +962,7 @@ export class Link {
   private async reconcileLoop(): Promise<void> {
     try {
       for (;;) {
-        const version = this.reconcileVersion;
-        const python = existsSync("/usr/bin/python3") ? "/usr/bin/python3" : "python3";
-        const script = bootstrapScript();
-        await new Promise<void>((resolve) => {
-          const proc = spawn(python, [script, "--refresh"], { stdio: ["ignore", "pipe", "pipe"] });
-          let out = "";
-          let err = "";
-          proc.stdout.on("data", (d) => { out += d; });
-          proc.stderr.on("data", (d) => { err += d; });
-          const timer = setTimeout(() => { proc.kill("SIGKILL"); }, 900_000);
-          proc.on("close", (code) => {
-            clearTimeout(timer);
-            const lines = (out || err).trim().split("\n").filter(Boolean);
-            const last = lines[lines.length - 1] || "ok";
-            if (code) log(`environment reconcile v${version} failed (${code}):`, last);
-            else log(`environment reconcile v${version}:`, last);
-            resolve();
-          });
-          proc.on("error", (e) => {
-            clearTimeout(timer);
-            log(`environment reconcile v${version} failed:`, e);
-            resolve();
-          });
-        });
+        await runBootstrapRefresh(this.reconcileVersion);
         if (this.reconcilePending) {
           this.reconcilePending = false;
           continue;
@@ -1291,42 +973,6 @@ export class Link {
       this.reconcileRunning = false;
     }
   }
-}
-
-function deflateChunk(d: DeflateRaw, data: Buffer, syncFlush: boolean): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const out: Buffer[] = [];
-    const onData = (c: Buffer) => out.push(c);
-    const onErr = (e: Error) => {
-      d.off("data", onData);
-      reject(e);
-    };
-    d.on("data", onData);
-    d.once("error", onErr);
-    d.write(data, () => {
-      if (syncFlush) {
-        d.flush(zlibConstants.Z_SYNC_FLUSH, () => {
-          d.off("data", onData);
-          d.off("error", onErr);
-          resolve(Buffer.concat(out));
-        });
-      } else {
-        d.off("data", onData);
-        d.off("error", onErr);
-        resolve(Buffer.concat(out));
-      }
-    });
-  });
-}
-
-function deflateFinish(d: DeflateRaw): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const out: Buffer[] = [];
-    d.on("data", (c: Buffer) => out.push(c));
-    d.once("error", reject);
-    d.once("end", () => resolve(Buffer.concat(out)));
-    d.end();
-  });
 }
 
 export function startLink(store: Store, router: Router, opts: LinkOptions = {}): Link | null {
