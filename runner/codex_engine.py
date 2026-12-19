@@ -321,19 +321,6 @@ def codex_config_options(model=None):
     return opts
 
 
-def codex_auto_compact_limit(compact_at, model=None, default_compact_at=500_000):
-    """Safely cap per-agent compact_at to 80% of the active Codex model's context window."""
-    try:
-        target = int(compact_at) if compact_at else default_compact_at
-    except (TypeError, ValueError):
-        target = default_compact_at
-    if target <= 0:
-        target = default_compact_at
-    window = codex_model_window(model or CODEX_DEFAULT_MODEL)
-    cap = int(window * 0.8)
-    return max(64_000, min(target, cap))
-
-
 _FRONTMATTER_RE = re.compile(r"\A---\r?\n.*?\r?\n---(?:\r?\n|\Z)", re.DOTALL)
 
 
@@ -568,7 +555,7 @@ def _runtime_tz(home=None):
     return "Asia/Taipei"
 
 
-def codex_env(account_id=None, base_env=None, dotenv=None, compact_at=None, model=None):
+def codex_env(account_id=None, base_env=None, dotenv=None):
     """Build scrubbed environment for a Codex ACP host: never passes OPENAI_API_KEY/OPENAI_BASE_URL."""
     acc = account_id if isinstance(account_id, dict) else codex_account_by_id(account_id)
     if acc is not None:
@@ -601,10 +588,7 @@ def codex_env(account_id=None, base_env=None, dotenv=None, compact_at=None, mode
         "tools.update_plan.enabled": True,
     }
     # Never cap the whole shared Codex host to 217.6K (which would halve 500K models like
-    # gpt-6.2-sol / gpt-6.1-terra); let Codex use each model's native window unless an explicit
-    # per-process compact_at override is supplied.
-    if compact_at:
-        cfg["model_auto_compact_token_limit"] = codex_auto_compact_limit(compact_at, model=model)
+    # gpt-6.2-sol / gpt-6.1-terra); let Codex use each model's native auto-compact window.
     env["CODEX_CONFIG"] = json.dumps(cfg)
     return env
 

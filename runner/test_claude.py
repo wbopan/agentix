@@ -1387,68 +1387,23 @@ class ClaudeResumeModelTest(unittest.TestCase):
         self.assertIn({"configId": "model", "value": "claude-opus-5"}, resume["configOptions"])
         self.assertFalse(any(o.get("configId") == "effort" for o in resume["configOptions"]))
 
-    def test_claude_compact_at_extra_args_and_reload_on_change(self):
-        # Default (unset) passes unified 500k default via extraArgs.
+    def test_claude_fixed_autocompact_extra_args_and_small_window_cap(self):
+        # 1M Claude models always pass fixed 500k --autocompact via extraArgs on session/new and session/resume.
         s0 = self.store.new_claude_session("", self.cwd, model="sonnet@high", engine="claude-code")
         new0 = next(p for m, p in self.calls if m == "session/new")
         self.assertEqual(new0["_meta"]["claudeCode"]["options"]["extraArgs"], {"autocompact": "500000"})
-        self.assertEqual(self.store.compact_at_of(s0.id), 500000)
 
-        # Explicit compact_at within [350k, 800k] passes native --autocompact <tokens> via extraArgs.
         self.calls.clear()
-        s1 = self.store.new_claude_session("", self.cwd, model="sonnet@medium", engine="claude-code", compact_at=400000)
-        new1 = next(p for m, p in self.calls if m == "session/new")
-        self.assertEqual(new1["_meta"]["claudeCode"]["options"]["extraArgs"], {"autocompact": "400000"})
-        self.assertEqual(self.store.compact_at_of(s1.id), 400000)
+        s0.loaded = False
+        self.store.ensure_loaded(s0)
+        resume0 = next(p for m, p in self.calls if m == "session/resume")
+        self.assertEqual(resume0["_meta"]["claudeCode"]["options"]["extraArgs"], {"autocompact": "500000"})
 
-        # Out-of-range values clamp into [350k, 800k]; 0 resets to default 500k.
-        self.assertEqual(
-            runner.claude_session_meta(50000)["claudeCode"]["options"]["extraArgs"],
-            {"autocompact": "350000"},
-        )
-        self.assertEqual(
-            runner.claude_session_meta(150000)["claudeCode"]["options"]["extraArgs"],
-            {"autocompact": "350000"},
-        )
-        self.assertEqual(
-            runner.claude_session_meta(1200000)["claudeCode"]["options"]["extraArgs"],
-            {"autocompact": "800000"},
-        )
-        self.assertEqual(
-            runner.claude_session_meta(0)["claudeCode"]["options"]["extraArgs"],
-            {"autocompact": "500000"},
-        )
-
-        # Smaller-window model (haiku, 200k window) safely caps threshold to int(window * 0.8) = 160000.
+        # Smaller-window model (haiku, 200k window) safely caps fixed 500k threshold to int(window * 0.8) = 160000.
         self.calls.clear()
-        s_haiku = self.store.new_claude_session("", self.cwd, model="haiku", engine="claude-code", compact_at=500000)
+        self.store.new_claude_session("", self.cwd, model="haiku", engine="claude-code")
         new_h = next(p for m, p in self.calls if m == "session/new")
         self.assertEqual(new_h["_meta"]["claudeCode"]["options"]["extraArgs"], {"autocompact": "160000"})
-        self.assertEqual(self.store.compact_at_of(s_haiku.id), 500000)
-
-        # Updating compact_at via board_directory while idle closes the session so next ensure_loaded resumes with new value.
-        self.calls.clear()
-        self.store.board_directory({"agents": {"w1": {"session": s1.id, "compact_at": 650000}}})
-        self.assertFalse(s1.loaded)
-        self.assertTrue(any(m == "session/close" and p.get("sessionId") == s1.id for m, p in self.calls))
-        self.calls.clear()
-        self.store.ensure_loaded(s1)
-        resume1 = next(p for m, p in self.calls if m == "session/resume")
-        self.assertEqual(resume1["_meta"]["claudeCode"]["options"]["extraArgs"], {"autocompact": "650000"})
-
-        # Updating compact_at to 0 while in a turn does not interrupt; marks stale and re-resumes at default 500k when idle.
-        self.calls.clear()
-        s1.turn = True
-        self.store.set_compact_at(s1.id, 0)
-        self.assertTrue(s1.loaded)
-        self.assertTrue(s1._compact_at_stale)
-        self.assertEqual(self.calls, [])
-        s1.turn = False
-        self.store.ensure_loaded(s1)
-        self.assertTrue(any(m == "session/close" and p.get("sessionId") == s1.id for m, p in self.calls))
-        resume2 = next(p for m, p in self.calls if m == "session/resume")
-        self.assertEqual(resume2["_meta"]["claudeCode"]["options"]["extraArgs"], {"autocompact": "500000"})
-        self.assertFalse(s1._compact_at_stale)
 
 
 

@@ -1052,7 +1052,7 @@ class Link:
                     eng if (eng in ("claude", "codex") or eng.startswith(("claude-", "codex-", "antigravity-"))) else None)
                 payload = {"text": send_text, "cwd": cwd, "model": m["model"], "agent": m["agent"],
                            "engine": post_eng, "by": m.get("by"), "recycle_from": recycle_from}
-                for k in ("title", "repo", "compact_at", "message_id"):
+                for k in ("title", "repo", "message_id"):
                     if m.get(k):
                         payload[k] = m[k]
                 try:
@@ -1086,8 +1086,6 @@ class Link:
                     ask("POST", "/v1/sessions/%s/model" % sid, body)
                 given = True
                 msg_payload = {"text": send_text, "agent": m["agent"], "by": m.get("by")}
-                if "compact_at" in m:
-                    msg_payload["compact_at"] = m["compact_at"]
                 if m.get("message_id"):
                     msg_payload["message_id"] = m["message_id"]
                 ask("POST", "/v1/sessions/%s/messages" % sid, msg_payload)
@@ -1115,7 +1113,7 @@ class Link:
                     eng if (eng in ("claude", "codex") or eng.startswith(("claude-", "codex-", "antigravity-"))) else None)
                 payload = {"text": send_text, "cwd": cwd, "model": m["model"], "agent": m["agent"],
                            "engine": post_eng, "by": m.get("by")}
-                for k in ("title", "repo", "compact_at", "message_id"):
+                for k in ("title", "repo", "message_id"):
                     if m.get(k):
                         payload[k] = m[k]
                 made = ask("POST", "/v1/sessions", payload)

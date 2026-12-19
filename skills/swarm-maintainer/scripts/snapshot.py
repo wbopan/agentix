@@ -8,7 +8,7 @@
                                             accounts with a quota) in the state file
 
 It reads the runner's own records and never changes them: usage.db (every model call's metered cost), board.json
-(conversation -> agent name, pending wakes, compact_at), the engine maps (claude.json, agy.json, codex.json: which
+(conversation -> agent name, pending wakes), the engine maps (claude.json, agy.json, codex.json: which
 account a conversation runs on), telemetry.db (turns and turn errors), plugins.db (board posts and spawns) and the
 runner on 127.0.0.1 (quota per account,
 each conversation's calls with tokens, its current context). Only this machine's conversations are covered.
@@ -85,7 +85,6 @@ class World:
         self.label = board.get("labels", {})                      # agent name -> display name
         self.wakes = board.get("wakes", {})                       # conversation -> next wake (epoch)
         self.wake_title = board.get("wake_titles", {})
-        self.compact_at = board.get("compact_at", {})
         self.pinned = board.get("pinned", {})
         self.claude, self.agy, self.codex = load("claude.json", {}), load("agy.json", {}), load("codex.json", {})
         sessions = get("/v1/sessions")
@@ -298,8 +297,6 @@ def top(w, n, state):
             tags.append("%d conversations" % len(a["convs"]))
         if conv in w.wakes:
             tags.append("wake %s" % when(w.wakes[conv], w.now))
-        if conv in w.compact_at:
-            tags.append("compact_at %s" % ktok(w.compact_at[conv]))
         if s.get("working"):
             tags.append("working")
         if key in exempt:
@@ -327,10 +324,9 @@ def wakes(w, state):
     for conv, at in sorted(w.wakes.items(), key=lambda kv: kv[1]):
         a = agents.get(w.key(conv)) or {"c24": 0.0, "convs": [conv]}
         late = "  OVERDUE" if at < w.now - 900 else ""
-        print("- %s at %s%s: %s | 24h %s over %d turns | %s, ctx %s%s" % (
+        print("- %s at %s%s: %s | 24h %s over %d turns | %s, ctx %s" % (
             w.who(conv), when(at, w.now), late, (w.wake_title.get(conv) or "")[:60], money(a["c24"]),
-            w.turns_of(a["convs"]), w.slot(conv, w.engine(conv)), context(w, conv),
-            ", compact_at %s" % ktok(w.compact_at[conv]) if conv in w.compact_at else ""))
+            w.turns_of(a["convs"]), w.slot(conv, w.engine(conv)), context(w, conv)))
     before = state.get("watchers") or []
     now_names = {w.name.get(c, c) for c in w.wakes}
     dropped = [x for x in before if x not in now_names]
@@ -393,9 +389,9 @@ def agent(w, wanted):
             continue
         ncold, share, peak, out = efficiency(calls)
         print("## %s (%s) conversation %s" % (w.who(conv), w.label.get(wanted, ""), conv))
-        print("%s/%s, created %s, last activity %s ago, context %s of %s, compact_at %s" % (
+        print("%s/%s, created %s, last activity %s ago, context %s of %s" % (
             w.slot(conv, engine), w.model(conv, engine), when(info.get("created"), w.now), ago(s.get("updated"), w.now),
-            ktok(ctx.get("used") or 0), ktok(ctx.get("max") or 0), ktok(w.compact_at.get(conv, 0))))
+            ktok(ctx.get("used") or 0), ktok(ctx.get("max") or 0)))
         print("cost 24h %s, 72h %s; %d calls/72h, %d turns/24h; cold %d calls = %d%% of cost; peak ctx %s; output %s"
               % (money(c24), money(c72), n, w.turns.get(conv, 0), ncold, round(share * 100), ktok(peak), ktok(out)))
         if conv in w.wakes:

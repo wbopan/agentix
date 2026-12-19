@@ -5656,9 +5656,7 @@ def all_engines_meta():
 # a resume keeps the mode its transcript last had.
 CLAUDE_MODE = [{"configId": "mode", "value": "bypassPermissions"}]
 CLAUDE_AUTOCOMPACT_MIN = 100000  # Claude CLI refuses --autocompact values below 100k tokens
-COMPACT_AT_MIN = 350000  # minimum allowed per-agent auto-compact threshold (aligned with swarmd)
-DEFAULT_COMPACT_AT = 500000  # unified default auto-compact window (500k) for both Claude Code and Antigravity
-COMPACT_AT_MAX = 800000  # maximum allowed per-agent auto-compact threshold (aligned with swarmd)
+DEFAULT_COMPACT_AT = 500000  # fixed active auto-compact threshold (500k) for Claude Code and Antigravity
 AUTO_COMPACT_SETTLE = 6.0  # seconds after turn end before Antigravity idle auto-compact runs
 AUTO_COMPACT_COOLDOWN = 1800.0  # minimum seconds between Antigravity auto-compacts for one session
 AUTO_COMPACT_FAIL_COOLDOWN = 3600.0  # backoff when /compact fails or produces no compaction
@@ -5666,20 +5664,6 @@ AUTO_COMPACT_TIMEOUT = 120  # seconds to wait for ACP session/prompt("/compact")
 STEP_TYPE_CHECKPOINT = 23  # agy CORTEX_STEP_TYPE_CHECKPOINT (written by /compact with <summary>)
 STEP_STATUS_DONE = 3
 STEP_STATUS_CLEARED = 5
-
-
-def _normalize_compact_at(value):
-    """Normalize per-agent compact_at token threshold: 0/empty/None maps to DEFAULT_COMPACT_AT (500k);
-    positive values are clamped into [COMPACT_AT_MIN, COMPACT_AT_MAX] (350k-800k)."""
-    if value is None or value == "" or value is False:
-        return DEFAULT_COMPACT_AT
-    try:
-        n = int(value)
-    except (TypeError, ValueError):
-        return DEFAULT_COMPACT_AT
-    if n <= 0:
-        return DEFAULT_COMPACT_AT
-    return min(COMPACT_AT_MAX, max(COMPACT_AT_MIN, n))
 
 
 def _claude_model_window(model):
@@ -5692,18 +5676,17 @@ def _claude_model_window(model):
 
 def _cap_compact_threshold(threshold, window=0):
     """Cap threshold to int(window * 0.8) when the model's actual context window is smaller than threshold."""
-    norm = _normalize_compact_at(threshold)
-    if window and window > 0 and window < norm:
+    if window and window > 0 and window < threshold:
         return int(window * 0.8)
-    return norm
+    return threshold
 
 
-def claude_session_meta(compact_at=None, model=None, window=None):
+def claude_session_meta(model=None, window=None):
     """Build `_meta` for claude-agent-acp (`session/new` and `session/resume`).
-    Always passes native `--autocompact <tokens>` via `extraArgs` (default 500000, clamped to
-    [350000, 800000], and safely capped to int(window * 0.8) for smaller-window models)."""
+    Always passes native `--autocompact <tokens>` via `extraArgs` (fixed 500k, safely capped
+    to int(window * 0.8) for smaller-window models such as Haiku 200k)."""
     win = _claude_model_window(model) if window is None else window
-    tokens = _cap_compact_threshold(compact_at, win)
+    tokens = _cap_compact_threshold(DEFAULT_COMPACT_AT, win)
     if win and win > 0:
         tokens = max(CLAUDE_AUTOCOMPACT_MIN, tokens)
     opts = {
@@ -5911,8 +5894,6 @@ class ClaudeSession(Session):
         if model and claude_split_model(model)[0] != "default":
             self.model = model
         self.pending_model = None
-        self._loaded_compact_at = None
-        self._compact_at_stale = False
         self._path = None
         self._offset = 0
         self._idx = 0
@@ -7431,7 +7412,6 @@ class Store:
         self.board_labels = {}  # board agent name -> the name the app shows for it, the text of those links
         self.board_wakes = {}  # conversation id -> unix seconds of earliest scheduled board wake
         self.board_wake_titles = {}  # conversation id -> title of earliest scheduled board wake
-        self.board_compact_at = {}  # conversation id -> per-agent auto-compact token threshold
         self.board_notify = {}  # conversation id -> bool (pinned & unfolded push eligibility from swarmd)
         self.board_explicit = set()  # conversation ids with session-level explicit messaging enabled
         self.board_explicit_origin = set()  # conversation ids created under explicit messaging (cutoff fixed at 0)
@@ -7445,12 +7425,6 @@ class Store:
             self.board_labels = saved.get("labels") or {}
             self.board_wakes = saved.get("wakes") or {}
             self.board_wake_titles = saved.get("wake_titles") or {}
-            self.board_compact_at = {
-                k: int(v) for k, v in (saved.get("compact_at") or {}).items()
-                if isinstance(v, (int, float))
-                and COMPACT_AT_MIN <= int(v) <= COMPACT_AT_MAX
-                and int(v) != DEFAULT_COMPACT_AT
-            }
             self.board_notify = {
                 k: bool(v) for k, v in (saved.get("notify") or {}).items()
                 if isinstance(k, str)
@@ -8782,7 +8756,6 @@ class Store:
             _atomic_write_json(BOARD_SESSIONS, {"agents": self.board, "names": self.board_names,
                                                 "labels": self.board_labels, "wakes": self.board_wakes,
                                                 "wake_titles": self.board_wake_titles,
-                                                "compact_at": self.board_compact_at,
                                                 "notify": self.board_notify,
                                                 "explicit": sorted(getattr(self, "board_explicit", ())),
                                                 "explicit_origin": sorted(getattr(self, "board_explicit_origin", ())),
@@ -8956,67 +8929,6 @@ class Store:
         return {"session_id": sid, "cwd": board_cwd(s.effective_cwd or s.cwd), "engine": eng,
                 "model": s.model or "", "agent": agent}
 
-    def compact_at_of(self, sid):
-        """Per-agent auto-compact token threshold for `sid` (defaults to DEFAULT_COMPACT_AT = 500k)."""
-        with self.lock:
-            return _normalize_compact_at(self.board_compact_at.get(sid))
-
-    def _close_claude_for_compact_at(self, s):
-        """Close a loaded Claude Code ACP session so the next turn resumes with updated `--autocompact`."""
-        with self.lock:
-            if s.source != "claude" or not s.loaded:
-                s._compact_at_stale = False
-                return False
-            old_aid = getattr(s, "account", "claude-code")
-            s.loaded = False
-            s._compact_at_stale = False
-            s.dirty = True
-        acp = CLAUDE.by_account.get(old_aid)
-        if acp and not acp.stopped and acp.ready.is_set():
-            with acp.lock:
-                acp.adopted.pop(s.id, None)
-            try:
-                acp.call("session/close", {"sessionId": s.id}, timeout=10)
-            except (AcpError, OSError) as e:
-                log("claude session/close for compact_at failed", s.id, old_aid, e)
-        return True
-
-    def _apply_claude_compact_at_change(self, s, new_val):
-        if s is None or s.source != "claude":
-            return
-        with self.lock:
-            if not s.loaded:
-                s._compact_at_stale = False
-                return
-            if getattr(s, "_loaded_compact_at", None) == new_val:
-                s._compact_at_stale = False
-                return
-            if self._in_turn(s):
-                s._compact_at_stale = True
-                return
-        self._close_claude_for_compact_at(s)
-
-    def set_compact_at(self, sid, compact_at):
-        """Update per-agent auto-compact threshold for `sid`; restarts idle Claude session on change."""
-        if not sid:
-            return DEFAULT_COMPACT_AT
-        val = _normalize_compact_at(compact_at)
-        s = None
-        changed = False
-        with self.lock:
-            old = _normalize_compact_at(self.board_compact_at.get(sid))
-            if old != val:
-                changed = True
-                if val != DEFAULT_COMPACT_AT:
-                    self.board_compact_at[sid] = val
-                else:
-                    self.board_compact_at.pop(sid, None)
-                self._save_board_sessions()
-            s = self.sessions.get(sid)
-        if changed and s is not None and s.source == "claude":
-            self._apply_claude_compact_at_change(s, val)
-        return val
-
     def uses_explicit_messaging(self, sid=None):
         """Session-level explicit messaging gate: defaults False until frontend ships and rollout is enabled."""
         if os.environ.get("AGENTIX_EXPLICIT_MESSAGING") == "1":
@@ -9032,9 +8944,9 @@ class Store:
         return bool(self.board_explicit_default)
 
     def board_directory(self, body):
-        """Every board agent's conversation, display name, earliest scheduled wake and auto-compact
-        threshold, from swarmd (on hello and when any changes): an @name an agent writes links to
-        that agent wherever it is, and an upcoming wake shows beside the resting avatar."""
+        """Every board agent's conversation, display name, and earliest scheduled wake, from swarmd
+        (on hello and when any changes): an @name an agent writes links to that agent wherever it is,
+        and an upcoming wake shows beside the resting avatar."""
         agents = body.get("agents") or {}
         names = {n: a["session"] for n, a in agents.items() if isinstance(a, dict) and a.get("session")}
         labels = {n: a["label"] for n, a in agents.items() if isinstance(a, dict) and a.get("label")}
@@ -9042,7 +8954,6 @@ class Store:
                  if isinstance(a, dict) and a.get("session") and isinstance(a.get("wake"), (int, float))}
         wake_titles = {a["session"]: str(a["wake_title"]).strip() for a in agents.values()
                        if isinstance(a, dict) and a.get("session") and isinstance(a.get("wake_title"), str) and a["wake_title"].strip()}
-        compact_at = {}
         notify = {}
         explicit_sids = set()
         explicit_default = bool(body.get("explicit_messaging_default")) if "explicit_messaging_default" in body else self.board_explicit_default
@@ -9050,10 +8961,6 @@ class Store:
             if isinstance(a, dict):
                 if a.get("session"):
                     sid = a["session"]
-                    if isinstance(a.get("compact_at"), (int, float)):
-                        norm = _normalize_compact_at(a["compact_at"])
-                        if norm != DEFAULT_COMPACT_AT:
-                            compact_at[sid] = norm
                     if "notify" in a:
                         notify[sid] = bool(a["notify"])
                     if a.get("explicit_messaging"):
@@ -9066,7 +8973,7 @@ class Store:
         if (not self._board_save_pending and not self._look_save_pending
                 and names == self.board_names and labels == self.board_labels
                 and wakes == self.board_wakes and wake_titles == self.board_wake_titles
-                and compact_at == self.board_compact_at and notify == self.board_notify
+                and notify == self.board_notify
                 and merged_explicit == self.board_explicit
                 and merged_explicit_origin == self.board_explicit_origin
                 and explicit_default == self.board_explicit_default):
@@ -9074,14 +8981,10 @@ class Store:
         changed_wakes = {sid for sid in set(self.board_wakes) | set(wakes) | set(self.board_wake_titles) | set(wake_titles)
                          if self.board_wakes.get(sid) != wakes.get(sid) or self.board_wake_titles.get(sid) != wake_titles.get(sid)}
         changed_explicit = (merged_explicit ^ self.board_explicit) | (merged_explicit_origin ^ self.board_explicit_origin)
-        changed_compact = {sid: _normalize_compact_at(compact_at.get(sid)) for sid in set(self.board_compact_at) | set(compact_at)
-                           if _normalize_compact_at(self.board_compact_at.get(sid)) != _normalize_compact_at(compact_at.get(sid))}
-        claude_to_update = []
         with self.lock:
             self._carry_looks_locked(names)
             self.board_names, self.board_labels, self.board_wakes = names, labels, wakes
             self.board_wake_titles = wake_titles
-            self.board_compact_at = compact_at
             self.board_notify = notify
             self.board_explicit = merged_explicit
             self.board_explicit_origin = merged_explicit_origin
@@ -9095,12 +8998,6 @@ class Store:
                     list_dirty = True
             if list_dirty:
                 self._emit_list_locked()
-            for sid, val in changed_compact.items():
-                s = self.sessions.get(sid)
-                if s is not None and s.source == "claude":
-                    claude_to_update.append((s, val))
-        for s, val in claude_to_update:
-            self._apply_claude_compact_at_change(s, val)
         if changed_wakes or changed_explicit:
             self.wake()
 
@@ -9426,17 +9323,12 @@ class Store:
                 break
             time.sleep(0.1)
         with self.lock:
-            stale_claude = s.source == "claude" and s.loaded and getattr(s, "_compact_at_stale", False) and not s.inflight
-        if stale_claude:
-            self._close_claude_for_compact_at(s)
-        with self.lock:
             if s.loaded:
                 return
             mine = not s.loading
             s.loading = True
         if mine:
             loaded_ok = adopted = False
-            compact_val = self.compact_at_of(s.id) if s.source == "claude" else 0
             # Heal a missing ~/worktrees/<agent>/<repo> BEFORE choosing/starting the ACP host so
             # Antigravity, Claude Code and Codex transparently find the exact original worktree path.
             healed_cwd = None
@@ -9476,7 +9368,7 @@ class Store:
                     method = "session/resume" if s.source in ("claude", "codex") else "session/load"
                     if s.source == "claude":
                         params["configOptions"] = claude_config_options(want)
-                        params["_meta"] = claude_session_meta(compact_val, model=want or s.effective_model)
+                        params["_meta"] = claude_session_meta(model=want or s.effective_model)
                     elif s.source == "codex":
                         params["configOptions"] = codex_engine.codex_config_options(want)
                         codex_wiki = wiki.load_session_resident(Path(codex_engine.HOME), "codex", s.id, state_dir=STATE)
@@ -9497,9 +9389,6 @@ class Store:
                         acp.started_offline = False
                 if s.source == "claude":
                     s.pending_model = None
-                    if not adopted:
-                        s._loaded_compact_at = compact_val
-                    s._compact_at_stale = False
                     if want:
                         if current != want:
                             self._apply_claude_model(s, want)
@@ -9847,7 +9736,7 @@ class Store:
                 self.save_org()
 
     def new_claude_session(self, text, cwd, model=None, attachments=None, agent=None, by=None, engine=None,
-                           title=None, compact_at=None, device=None, message_id=None):
+                           title=None, device=None, message_id=None):
         """A new Claude Code conversation on the chosen account (defaults to claude-code)."""
         cwd = os.path.realpath(cwd or HOME)
         hit = claude_account_find(engine)
@@ -9857,18 +9746,15 @@ class Store:
         want = model or (self.claude_default if self.claude_default and claude_split_model(self.claude_default)[0] != "default" else None)
         if claude_gateway(hit):
             want = gateway_model(want)
-        compact_val = _normalize_compact_at(compact_at)
         acp = CLAUDE.get(aid)
         result = acp.call("session/new", {"cwd": cwd, "mcpServers": account_mcp_servers(aid),
                                           "configOptions": claude_config_options(want),
-                                          "_meta": claude_session_meta(compact_val, model=want)},
+                                          "_meta": claude_session_meta(model=want)},
                           timeout=120) or {}
         sid = result["sessionId"]
         self.mark_board(sid, agent)
         if getattr(self, "board_explicit_default", False):
             self.mark_explicit(sid)
-        if compact_val != DEFAULT_COMPACT_AT:
-            self.set_compact_at(sid, compact_val)
         t = now()
         with self.lock:
             entry = {"cwd": cwd, "created": t}
@@ -9881,7 +9767,6 @@ class Store:
             s = self.sessions[sid] = ClaudeSession(sid, cwd, account=aid, model=want)
             s.loaded = True
             s.bind_loaded_host(acp)
-            s._loaded_compact_at = compact_val
             s.updated = t
             self._record_initial_title_locked(sid, title)
             self._mark_user_activity_locked(s, ts=t)
@@ -9905,7 +9790,7 @@ class Store:
         return s
 
     def new_codex_session(self, text, cwd, model=None, attachments=None, agent=None, by=None, engine=None,
-                          title=None, compact_at=None, device=None, message_id=None):
+                          title=None, device=None, message_id=None):
         """A new Codex (ChatGPT subscription) conversation on the chosen account."""
         cwd = os.path.realpath(cwd or HOME)
         hit = codex_engine.codex_account_find(engine)
@@ -9913,7 +9798,6 @@ class Store:
             raise AcpError("Codex account %s is not configured on this machine" % engine)
         aid = hit["id"]
         want = model or self.codex_default or codex_engine.CODEX_DEFAULT_MODEL
-        compact_val = _normalize_compact_at(compact_at)
         nonce = uuid.uuid4().hex
         acp = CODEX.get(aid)
         params = {
@@ -9940,8 +9824,6 @@ class Store:
         self.mark_board(sid, agent)
         if getattr(self, "board_explicit_default", False):
             self.mark_explicit(sid)
-        if compact_val != DEFAULT_COMPACT_AT:
-            self.set_compact_at(sid, compact_val)
         t = now()
         with self.lock:
             entry = {"cwd": cwd, "created": t, "nonce": nonce}
@@ -9979,7 +9861,7 @@ class Store:
         return s
 
     def new_session(self, text, cwd, model=None, attachments=None, engine=None, agent=None, by=None,
-                    title=None, repo=None, compact_at=None, device=None, message_id=None):
+                    title=None, repo=None, device=None, message_id=None):
         """`agent` names the board agent swarmd started this conversation for; without it the conversation becomes a
         peer agent of its own."""
         cwd = _expand_home(cwd or HOME)  # the app names a folder on another machine as ~/path
@@ -9993,10 +9875,10 @@ class Store:
             raise ValueError("Directory does not exist: %s" % cwd)
         if engine and (engine == "claude" or engine.startswith("claude-")):
             return self.new_claude_session(text, cwd, model, attachments, agent, by, engine=engine,
-                                           title=title, compact_at=compact_at, device=device, message_id=message_id)
+                                           title=title, device=device, message_id=message_id)
         if engine and (engine == "codex" or engine.startswith("codex-")):
             return self.new_codex_session(text, cwd, model, attachments, agent, by, engine=engine,
-                                          title=title, compact_at=compact_at, device=device, message_id=message_id)
+                                          title=title, device=device, message_id=message_id)
         hit = agyaccount.find(engine)
         if hit is None:
             raise AcpError("Antigravity account %s is not configured on this machine" % engine)
@@ -10019,8 +9901,6 @@ class Store:
         self.mark_board(sid, agent)
         if getattr(self, "board_explicit_default", False):
             self.mark_explicit(sid)
-        if _normalize_compact_at(compact_at) != DEFAULT_COMPACT_AT:
-            self.set_compact_at(sid, compact_at)
         t = now()
         with self.lock:
             s = self.sessions[sid] = Session(sid, "cli")
@@ -10052,9 +9932,8 @@ class Store:
                     # fast instead of silently running the wrong model (app-bugs#378).
                     with self.lock:
                         self.sessions.pop(sid, None)
-                        if sid in self.board or sid in self.board_compact_at or sid in getattr(self, "board_explicit", ()):
+                        if sid in self.board or sid in getattr(self, "board_explicit", ()):
                             self.board.pop(sid, None)
-                            self.board_compact_at.pop(sid, None)
                             if hasattr(self, "board_explicit"):
                                 self.board_explicit.discard(sid)
                             if hasattr(self, "board_explicit_origin"):
@@ -10076,9 +9955,8 @@ class Store:
                 acp.started_offline = True
             with self.lock:
                 self.sessions.pop(sid, None)
-                if sid in self.board or sid in self.board_compact_at or sid in getattr(self, "board_explicit", ()):
+                if sid in self.board or sid in getattr(self, "board_explicit", ()):
                     self.board.pop(sid, None)
-                    self.board_compact_at.pop(sid, None)
                     if hasattr(self, "board_explicit"):
                         self.board_explicit.discard(sid)
                     if hasattr(self, "board_explicit_origin"):
@@ -10385,8 +10263,6 @@ class Store:
             while items:
                 while getattr(s, "compacting", False):
                     time.sleep(0.25)
-                if s.source == "claude" and s.loaded and getattr(s, "_compact_at_stale", False) and not s.inflight:
-                    self._close_claude_for_compact_at(s)
                 if not s.loaded:
                     # The app shows this wait as its own line: starting agy for the folder (no process
                     # ready yet) or loading the conversation into the running one.
@@ -10785,40 +10661,31 @@ class Store:
         self.wake()
         if turn_finished_idle and s.source == "cli" and s.id in ACP.pinned:
             ACP.drain()
-        if turn_finished_idle and s.source in ("cli", "codex") and not last_error and last_stop != "cancelled":
+        if turn_finished_idle and s.source == "cli" and not last_error and last_stop != "cancelled":
             self._maybe_schedule_auto_compact(s)
 
     def _maybe_schedule_auto_compact(self, s):
-        """Schedule a single idle-time auto-compact check for an Antigravity conversation (default
-        500k) or a Codex conversation with an explicit per-agent `compact_at` override."""
-        if s is None or s.source not in ("cli", "codex"):
+        """Schedule a single idle-time auto-compact check for an Antigravity conversation (fixed 500k)."""
+        if s is None or s.source != "cli":
             return False
         with self.lock:
-            raw_override = self.board_compact_at.get(s.id)
-            if s.source == "codex" and not raw_override:
-                return False
-            threshold = _normalize_compact_at(raw_override)
-            if threshold <= 0 or s.compacting or s._compact_scheduled:
+            if s.compacting or s._compact_scheduled:
                 return False
             if time.monotonic() < s._compact_cooldown_until:
                 return False
             if s.user_steps <= s._compact_last_user_steps and s.planner_done <= s._compact_last_planner_done:
                 return False
             s._compact_scheduled = True
-        threading.Thread(target=self._run_auto_compact, args=(s, threshold), daemon=True).start()
+        threading.Thread(target=self._run_auto_compact, args=(s, DEFAULT_COMPACT_AT), daemon=True).start()
         return True
 
     def _context_usage_for_compact(self, s):
-        if s.source == "codex":
-            info = codex_engine.codex_info(s.db_path, s.effective_model)
-            ctx = (info or {}).get("context") or {}
-            return int(ctx.get("used") or 0), int(ctx.get("max") or codex_engine.codex_model_window(s.effective_model))
         return _agy_context_usage(s)
 
-    def _run_auto_compact(self, s, threshold):
-        """After an Antigravity or explicitly-capped Codex turn rests, check context.used against
-        `compact_at` and silently issue one ACP `/compact` if exceeded. Guards against re-entry,
-        concurrent work, loops when `/compact` fails, and false notifications/NO_REPLY alerts to the user."""
+    def _run_auto_compact(self, s, threshold=DEFAULT_COMPACT_AT):
+        """After an Antigravity turn rests, check context.used against the fixed 500k threshold
+        (capped to 80% of smaller model windows) and silently issue one ACP `/compact` if exceeded.
+        Guards against re-entry, concurrent work, loops when `/compact` fails, and false alerts."""
         scheduled_cleared = False
         compacting_set = False
         try:
@@ -10829,15 +10696,8 @@ class Store:
             with self.lock:
                 s._compact_scheduled = False
                 scheduled_cleared = True
-                raw_override = self.board_compact_at.get(s.id)
-                if s.source == "codex" and not raw_override:
-                    return False
-                cur_threshold = _normalize_compact_at(raw_override)
-                if cur_threshold <= 0:
-                    return False
-                threshold = cur_threshold
                 now_mono = time.monotonic()
-                if (s.source not in ("cli", "codex") or s.compacting or s.loading
+                if (s.source != "cli" or s.compacting or s.loading
                         or self._in_turn(s) or s.working or s.busy or s.question
                         or not s.loaded):
                     return False
@@ -10854,15 +10714,8 @@ class Store:
 
             # Phase 3: re-check idle state under the lock before marking compacting and sending /compact.
             with self.lock:
-                raw_override = self.board_compact_at.get(s.id)
-                if s.source == "codex" and not raw_override:
-                    return False
-                cur_threshold = _normalize_compact_at(raw_override)
-                effective_threshold = _cap_compact_threshold(cur_threshold, window)
-                if cur_threshold <= 0 or used < effective_threshold:
-                    return False
                 now_mono = time.monotonic()
-                if (s.source not in ("cli", "codex") or s.compacting or s.loading
+                if (s.source != "cli" or s.compacting or s.loading
                         or self._in_turn(s) or s.working or s.busy or s.question
                         or not s.loaded):
                     return False
@@ -10877,7 +10730,7 @@ class Store:
 
             log("auto-compact triggered for", s.id,
                 "used=%d threshold=%d" % (used, effective_threshold)
-                + (" (capped from %d for window=%d)" % (cur_threshold, window) if effective_threshold != cur_threshold else ""))
+                + (" (capped from %d for window=%d)" % (threshold, window) if effective_threshold != threshold else ""))
             failed = False
             try:
                 self.rpc(s).call("session/prompt", {
@@ -15859,7 +15712,7 @@ class Handler(BaseHTTPRequestHandler):
                 s = STORE.new_session((body.get("text") or "").strip(), body.get("cwd"), body.get("model"),
                                       body.get("attachments"), body.get("engine"), body.get("agent"),
                                       body.get("by"), title=body.get("title"),
-                                      repo=body.get("repo"), compact_at=body.get("compact_at"),
+                                      repo=body.get("repo"),
                                       device=device, message_id=body.get("message_id"))
                 with STORE.lock:
                     sent_item = next((dict(p) for p in reversed(s.pending) if p.get("kind") == "user"), None)
@@ -15879,8 +15732,6 @@ class Handler(BaseHTTPRequestHandler):
                 s = STORE.get(unquote(parts[2]))
                 if parts[3] == "messages":
                     STORE.mark_board(s.id, body.get("agent"))
-                    if "compact_at" in body:
-                        STORE.set_compact_at(s.id, body.get("compact_at"))
                     if (not body.get("agent") and s.id not in STORE.board and s.source in ("cli", "claude", "codex")
                             and not s.subagent_of and not os.environ.get("RUNNER_NO_AGY")):
                         eng = (getattr(s, "account", "claude-code") if s.source == "claude"

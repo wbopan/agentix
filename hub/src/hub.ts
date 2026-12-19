@@ -1542,7 +1542,6 @@ export class Hub implements DurableObject {
         engine: plan.postEngine,
         agent: plan.agent,
         recycle_from: plan.oldSid,
-        compact_at: plan.compactAt,
       };
       if (plan.model) createBody.model = plan.model;
       if (plan.displayName) createBody.title = plan.displayName;

@@ -21,9 +21,9 @@ Load the role skill matching your job instead of improvising collaboration rules
 Call the `agentix` MCP tools directly (a conversation registers on the board on its first call; see live MCP schemas or `references/tools.md` for full parameters):
 - **User messaging:** `send_message` (deliver a reply to {{name}}—plain text is private scratchpad; set `last_message=true` on the final message, optional `referenced_agent_ids`, `suggested_replies`, `attached_outputs`, `card`, `notify`), `update_message` (silently edit a sent message in place), `no_reply_needed` (end a turn silently with a `reason`, including `holding_updates` to batch rapid waves).
 - **Board messaging & subscribing:** `post` (coordination, reports, `context_message_ids` to cite {{name}}'s message(s) verbatim for a visible reply, and `at` timed self-wakes), `read` (channel history, optional `from` / `seqs`), `subscribe` (follow a channel or sender such as `from="{{id}}"`).
-- **Peers & inspection:** `spawn` (launch a flat peer with explicit `repo` or `"none"`, optional `context_message_ids` / `model` / `compact_at` / `pin`), `agents` (live state, models, and repos), `read_conversation`.
+- **Peers & inspection:** `spawn` (launch a flat peer with explicit `repo` or `"none"`, optional `context_message_ids` / `model` / `pin`), `agents` (live state, models, and repos), `read_conversation`.
 - **Progress:** no board tool; use your engine's own checklist (`TodoWrite`, `update_plan` or `update_steps`) per `~/AGENTS.md`.
-- **Sidebar, lifecycle & admin:** `update` (`name`, `brief_title`, `model`, `compact_at`, `pin` / `pin_folded`, mark, `stop` / `kill`), `settings` (app settings, plugins, Agentix/Gemini/Claude/Codex instructions and rules), `configs` (versioned `environment` config).
+- **Sidebar, lifecycle & admin:** `update` (`name`, `brief_title`, `model`, `pin` / `pin_folded`, mark, `stop` / `kill` / `recycle`), `settings` (app settings, plugins, Agentix/Gemini/Claude/Codex instructions and rules), `configs` (versioned `environment` config).
 
 ## CLI fallback
 

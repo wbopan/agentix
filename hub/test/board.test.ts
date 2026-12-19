@@ -66,12 +66,13 @@ describe("text", () => {
     expect(byName.update.inputSchema.properties).not.toHaveProperty("repo");
     expect(byName.update.description).not.toContain("cwd");
     expect(byName.agents.description).not.toContain("`cwd`");
-    for (const kept of ["model", "name", "brief_title", "pin", "pin_folded", "stop", "kill", "shape", "color", "compact_at"]) {
+    for (const kept of ["model", "name", "brief_title", "pin", "pin_folded", "stop", "kill", "recycle", "shape", "color"]) {
       expect(byName.update.inputSchema.properties).toHaveProperty(kept);
     }
-    for (const removed of ["under", "archive", "section"]) {
+    for (const removed of ["under", "archive", "section", "compact_at"]) {
       expect(byName.update.inputSchema.properties).not.toHaveProperty(removed);
     }
+    expect(byName.spawn.inputSchema.properties).not.toHaveProperty("compact_at");
   });
 });
 
@@ -1517,91 +1518,37 @@ describe("auto-resume on restart", () => {
     expect(paged).toMatch(/More posts follow: read again with since=\d+\./);
   });
 
-  it("per-agent compact_at validates, persists, and syncs via update, spawn, send and runner hello", () => {
+  it("removes per-agent compact_at from tool schemas, refuses legacy compact_at arguments, and omits it from names/send", () => {
     const t = setup();
     t.board.start({ name: "lead", text: "go", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "L1" });
     t.board.receive("mac", { type: "turn_end", agent: "lead", turn: 1, stop: "end_turn" });
 
-    // Tool prompt descriptions enforce the 350k-800k range and omit old low examples.
     const byName = Object.fromEntries(tools().map((tool) => [tool.name, tool]));
-    for (const toolName of ["spawn", "update"]) {
-      const desc = String((byName[toolName].inputSchema.properties as any).compact_at.description);
-      expect(desc).toContain("350000");
-      expect(desc).toContain("800000");
-      expect(desc).not.toMatch(/\b(100000|120000|150000|180000|200000|220000)\b/);
-    }
+    expect(byName.spawn.inputSchema.properties).not.toHaveProperty("compact_at");
+    expect(byName.update.inputSchema.properties).not.toHaveProperty("compact_at");
 
-    // Refuses values outside [350k, 800k] or non-integers.
-    const tooSmall = t.call("lead", "update", { compact_at: 150_000 });
-    expect(tooSmall.isError).toBe(true);
-    expect(tooSmall.text).toMatch(/between 350000 and 800000/);
-    expect(t.call("lead", "update", { compact_at: 349_999 }).isError).toBe(true);
-    const tooLarge = t.call("lead", "update", { compact_at: 800_001 });
-    expect(tooLarge.isError).toBe(true);
-    expect(tooLarge.text).toMatch(/between 350000 and 800000/);
-    expect(t.call("lead", "update", { compact_at: -1 }).isError).toBe(true);
-    expect(t.call("lead", "update", { compact_at: "abc" }).isError).toBe(true);
-
-    // Update lead compact_at within [350k, 800k] and verify record + names sync.
-    t.named.length = 0;
     const up = t.call("lead", "update", { compact_at: 650_000 });
-    expect(up.isError).toBe(false);
-    expect(up.text).toContain("compact_at 650000 tokens");
-    expect(up.text).toContain("compact_at 650000");
-    expect(t.named.at(-1)?.agents?.lead?.compact_at).toBe(650_000);
+    expect(up.isError).toBe(true);
+    expect(up.text).toMatch(/fixed at 500k/);
 
-    // Spawn worker without compact_at defaults to 500000 (500k) on both engines.
-    t.sent.length = 0;
-    const spDef = t.call("lead", "spawn", {
-      id: "default-w", name: "DefaultW", brief_title: "work", channel: "default-w",
-      brief: "do default work", repo: "none",
-    });
-    expect(spDef.isError).toBe(false);
-    expect(t.board.agent("default-w")?.compact_at).toBe(500_000);
-    const defaultSend = t.sent.find((m: any) => m.type === "send" && m.agent === "default-w");
-    expect(defaultSend?.compact_at).toBe(500_000);
-
-    // Spawn worker with shorthand "350k" compact_at and verify first send carries 350000.
-    t.sent.length = 0;
-    const sp = t.call("lead", "spawn", {
+    const spBad = t.call("lead", "spawn", {
       id: "watcher", name: "Watcher", brief_title: "watch", channel: "watch",
-      brief: "watch things", repo: "none", compact_at: "350k",
+      brief: "watch things", repo: "none", compact_at: 400_000,
     });
-    expect(sp.isError).toBe(false);
-    const spawnSend = t.sent.find((m: any) => m.type === "send" && m.agent === "watcher");
-    expect(spawnSend?.compact_at).toBe(350_000);
-    t.board.receive("mac", { type: "session", agent: "watcher", session_id: "W1" });
-    t.board.receive("mac", { type: "turn_end", agent: "watcher", turn: 1, stop: "end_turn" });
+    expect(spBad.isError).toBe(true);
+    expect(spBad.text).toMatch(/fixed at 500k/);
 
-    // Boundary 800k is accepted.
-    const maxUp = t.call("lead", "update", { agent: "default-w", compact_at: "800K" });
-    expect(maxUp.isError).toBe(false);
-    expect(t.board.agent("default-w")?.compact_at).toBe(800_000);
-
-    // Runner hello syncs compact_at in names.
-    t.named.length = 0;
-    t.board.receive("mac", {
-      type: "hello", home: "~", busy: [], own: [],
-      engines: { "claude-code": { models: ["opus", "sonnet", "haiku"], default: "opus" } },
-    });
-    expect(t.named.at(-1)?.agents?.lead?.compact_at).toBe(650_000);
-    expect(t.named.at(-1)?.agents?.watcher?.compact_at).toBe(350_000);
-
-    // Resetting compact_at with 0 restores default 500000 (omitted from compact names directory).
-    t.named.length = 0;
-    const cleared = t.call("lead", "update", { agent: "watcher", compact_at: 0 });
-    expect(cleared.isError).toBe(false);
-    expect(cleared.text).toContain("compact_at reset to default (500000 tokens)");
-    expect(cleared.text).not.toContain("compact_at 350000");
-    expect(t.board.agent("watcher")?.compact_at).toBe(500_000);
-    expect(t.named.at(-1)?.agents?.watcher?.compact_at).toBeUndefined();
-
-    // Subsequent send carries compact_at: 500000 for reset agent.
     t.sent.length = 0;
-    t.call("lead", "post", { channel: "watch", title: "ping", text: "hi", to: ["watcher"] });
-    const nextSend = t.sent.find((m: any) => m.type === "send" && m.agent === "watcher");
-    expect(nextSend?.compact_at).toBe(500_000);
+    const spOk = t.call("lead", "spawn", {
+      id: "worker", name: "Worker", brief_title: "work", channel: "work",
+      brief: "do work", repo: "none",
+    });
+    expect(spOk.isError).toBe(false);
+    const send = t.sent.find((m: any) => m.type === "send" && m.agent === "worker");
+    expect(send).toBeTruthy();
+    expect(send.compact_at).toBeUndefined();
+    expect(t.named.at(-1)?.agents?.lead?.compact_at).toBeUndefined();
   });
 
   it("replaces forward with context_message_ids on post/spawn and marks core tools eager for Antigravity", () => {

@@ -23,8 +23,10 @@ agent, is a failure too.
   a one-hour cache that each turn renews; Antigravity and Codex keep theirs for minutes, so their scheduled wakes are
   nearly always cold. A cold turn pays for the whole context again: on a 300k-token conversation that is dollars for a
   turn that only calls `no_reply_needed`.
-- **Contexts only shrink at `compact_at`.** Until a conversation reaches it (`agents` shows it when set), every turn
-  carries everything said so far. A long-lived watcher grows without limit unless it is restarted or compacted.
+- **Contexts shrink on idle recycle (45m / 180k) or active compaction (fixed 500k).** Active conversations carry
+  everything said so far until they hit 500k auto-compaction, or until an idle gap of 45 minutes with >=180k tokens
+  triggers an automatic fresh-session recycle. A watcher waking more often than every 45 minutes grows until 500k
+  unless it is restarted or manually recycled (`update(recycle=true)`).
 - **Models are `<account>/<model>`.** Agents on one account share its quota. An account with no quota of its own is
   marked `[free]` in the snapshot. When an account runs out, its agents fail or get moved, and the next account fills
   up faster.
@@ -102,8 +104,7 @@ Suggest which one stays and what the other's work folds into, or that one stops.
 - Many turns with little output: mostly `no_reply_needed` or the same status line again.
 - A flagship model on routine work (reading an inbox, checking a counter) where a cheaper one would do. Leave alone
   any model {{name}} chose for a role.
-- A context near its window (`FULL`), or a `compact_at` above the model's window, which ends in errors, not a
-  summary.
+- A context near its window (`FULL`), which risks hitting errors instead of a clean summary.
 
 Example of a note worth sending: a watcher on a 400k context wakes every 50 minutes, 45% of its cost is cold calls,
 and nearly every turn ends in `no_reply_needed`. Not worth sending: a coding worker spent a lot today on a large but warm
@@ -142,7 +143,7 @@ Give the facts and one recommendation each. This is the only time a scheduled wa
 
 ## Boundaries
 
-- You look and you write notes. You do not stop, kill, unpin, switch models of, change the `compact_at` of, or post
+- You look and you write notes. You do not stop, kill, unpin, switch models of, recycle, or post
   work to other agents, and you do not edit code, settings or the shared memory. Only {{name}} telling you directly
   can widen this.
 - Keep yourself cheap: one wake a day, the snapshot rather than raw data, few drill-downs. If you appear in your own

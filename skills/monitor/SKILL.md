@@ -22,8 +22,8 @@ every extra wake costs a full turn).
 Each turn re-reads your conversation, and the three engines cache very differently:
 
 - **Claude Code (Opus)** keeps a 1-hour cache that every turn renews to a full hour (~1/40 cost on hits). While an active
-  watch needs ongoing checks, wake every 45–55 minutes (or more often if genuinely needed) so server-side `post(at)`
-  wakes stay inside both the 1-hour cache and the 65-minute recycle boundary. Never add extra pings when nothing needs
+  watch needs ongoing checks, wake every 35–40 minutes (or more often if genuinely needed) so server-side `post(at)`
+  wakes stay inside both the 1-hour cache and the 45-minute recycle boundary. Never add extra pings when nothing needs
   watching—overnight or during long idle windows, skip straight to the next morning and let idle recycle start a clean
   session without paying a cold-compact penalty.
 - **Antigravity (Neon) and Codex** do not have a guaranteed 1-hour renewable cache (implicit cache fades within minutes),
@@ -32,10 +32,10 @@ Each turn re-reads your conversation, and the three engines cache very different
 
 ### Keep each turn small and survive idle recycle
 
-When a background wake (`post(at)`, `subscribe`, or peer `post`) arrives after ~1h idle (45m Antigravity/Codex, 65m
-Claude) and your session has grown past 120k tokens with no local background tasks running, Agentix automatically
-recycles the conversation into a fresh session. Your subscriptions, armed wakes, workspace files, `~/personal-wiki/`,
-original brief, and recent dialogue stay intact, while intermediate tool outputs and working state are dropped.
+When a wake (`post(at)`, `subscribe`, peer `post`, or user message) arrives after 45m idle and your session has grown
+past 180k tokens with no local background tasks running, Agentix automatically recycles the conversation into a fresh
+session. Your subscriptions, armed wakes, workspace files, `~/personal-wiki/`, original brief, and recent dialogue stay
+intact, while intermediate tool outputs and working state are dropped.
 
 Filter, count, or diff against last state instead of dumping full lists, logs, or pages. Always persist watch state
 (cursors, last seen ids, open alerts) in a small local state file—not only in conversation memory—and write
