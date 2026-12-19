@@ -49,7 +49,13 @@ public struct PresentedControllerNode: Equatable, Sendable {
         isBeingPresented || isBeingDismissed
     }
 
-    public init(id: Int, isBeingPresented: Bool, isBeingDismissed: Bool, isTransientOverlay: Bool, hasViewInWindow: Bool) {
+    public init(
+        id: Int,
+        isBeingPresented: Bool,
+        isBeingDismissed: Bool,
+        isTransientOverlay: Bool,
+        hasViewInWindow: Bool
+    ) {
         self.id = id
         self.isBeingPresented = isBeingPresented
         self.isBeingDismissed = isBeingDismissed

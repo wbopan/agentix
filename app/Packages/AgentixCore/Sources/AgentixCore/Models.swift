@@ -58,7 +58,30 @@ public struct SessionSummary: Codable, Identifiable, Hashable, Sendable {
         return (cwd as NSString).lastPathComponent
     }
 
-    public init(id: String, title: String, cwd: String? = nil, source: String? = nil, working: Bool, pose: String? = nil, waitingOnYou: Bool, pin: String? = nil, pinOrder: Double? = nil, pinFolded: Bool? = nil, hasSubs: Bool? = nil, nextWake: Double? = nil, updated: Double, sortAt: Double? = nil, unreadAt: Double? = nil, readAt: Double? = nil, preview: String, model: String? = nil, subagents: Int? = nil, shape: String? = nil, color: String? = nil, subagent: Bool? = nil) {
+    public init(
+        id: String,
+        title: String,
+        cwd: String? = nil,
+        source: String? = nil,
+        working: Bool,
+        pose: String? = nil,
+        waitingOnYou: Bool,
+        pin: String? = nil,
+        pinOrder: Double? = nil,
+        pinFolded: Bool? = nil,
+        hasSubs: Bool? = nil,
+        nextWake: Double? = nil,
+        updated: Double,
+        sortAt: Double? = nil,
+        unreadAt: Double? = nil,
+        readAt: Double? = nil,
+        preview: String,
+        model: String? = nil,
+        subagents: Int? = nil,
+        shape: String? = nil,
+        color: String? = nil,
+        subagent: Bool? = nil
+    ) {
         self.id = id
         self.title = title
         self.cwd = cwd
@@ -108,7 +131,15 @@ public struct ToolArtifact: Codable, Hashable, Sendable {
     public var requestFeedback: Bool?
     public var url: String?
 
-    public init(name: String? = nil, relPath: String? = nil, kind: String? = nil, summary: String? = nil, userFacing: Bool? = nil, requestFeedback: Bool? = nil, url: String? = nil) {
+    public init(
+        name: String? = nil,
+        relPath: String? = nil,
+        kind: String? = nil,
+        summary: String? = nil,
+        userFacing: Bool? = nil,
+        requestFeedback: Bool? = nil,
+        url: String? = nil
+    ) {
         self.name = name
         self.relPath = relPath
         self.kind = kind
@@ -198,7 +229,28 @@ public struct ToolInfo: Codable, Hashable, Sendable {
 
     public var running: Bool { status == "running" }
 
-    public init(name: String? = nil, status: String? = nil, verb: String? = nil, icon: String? = nil, summary: String? = nil, doing: String? = nil, done: String? = nil, act: [String]? = nil, detail: String? = nil, command: String? = nil, cwd: String? = nil, output: String? = nil, exit: Int? = nil, args: String? = nil, post: String? = nil, posts: [BoardReadPost]? = nil, member: String? = nil, secs: Double? = nil, artifact: ToolArtifact? = nil, msg: JSONValue? = nil) {
+    public init(
+        name: String? = nil,
+        status: String? = nil,
+        verb: String? = nil,
+        icon: String? = nil,
+        summary: String? = nil,
+        doing: String? = nil,
+        done: String? = nil,
+        act: [String]? = nil,
+        detail: String? = nil,
+        command: String? = nil,
+        cwd: String? = nil,
+        output: String? = nil,
+        exit: Int? = nil,
+        args: String? = nil,
+        post: String? = nil,
+        posts: [BoardReadPost]? = nil,
+        member: String? = nil,
+        secs: Double? = nil,
+        artifact: ToolArtifact? = nil,
+        msg: JSONValue? = nil
+    ) {
         self.name = name
         self.status = status
         self.verb = verb
@@ -252,7 +304,16 @@ public struct MediaItem: Codable, Identifiable, Hashable, Sendable {
 
     public var isImage: Bool { mime.hasPrefix("image/") }
 
-    public init(id: String, name: String, mime: String, url: String, thumbUrl: String? = nil, w: Int? = nil, h: Int? = nil, key: String? = nil) {
+    public init(
+        id: String,
+        name: String,
+        mime: String,
+        url: String,
+        thumbUrl: String? = nil,
+        w: Int? = nil,
+        h: Int? = nil,
+        key: String? = nil
+    ) {
         self.id = id
         self.name = name
         self.mime = mime
@@ -351,7 +412,36 @@ public struct Item: Codable, Identifiable, Hashable, Sendable {
         return ""
     }
 
-    public init(id: String, ord: Double, kind: String, text: String? = nil, ts: Double? = nil, live: Bool? = nil, queued: Bool? = nil, turnStart: Bool? = nil, sender: String? = nil, subagent: Bool? = nil, seq: Int? = nil, channel: String? = nil, title: String? = nil, source: String? = nil, brief: Bool? = nil, cite: String? = nil, citeRef: String? = nil, attachments: [String]? = nil, media: [MediaItem]? = nil, tool: ToolInfo? = nil, local: String? = nil, ttft: Double? = nil, pendingSecs: Double? = nil, prepSecs: Double? = nil, behind: Bool? = nil, held: Bool? = nil, event: String? = nil, meta: JSONValue? = nil) {
+    public init(
+        id: String,
+        ord: Double,
+        kind: String,
+        text: String? = nil,
+        ts: Double? = nil,
+        live: Bool? = nil,
+        queued: Bool? = nil,
+        turnStart: Bool? = nil,
+        sender: String? = nil,
+        subagent: Bool? = nil,
+        seq: Int? = nil,
+        channel: String? = nil,
+        title: String? = nil,
+        source: String? = nil,
+        brief: Bool? = nil,
+        cite: String? = nil,
+        citeRef: String? = nil,
+        attachments: [String]? = nil,
+        media: [MediaItem]? = nil,
+        tool: ToolInfo? = nil,
+        local: String? = nil,
+        ttft: Double? = nil,
+        pendingSecs: Double? = nil,
+        prepSecs: Double? = nil,
+        behind: Bool? = nil,
+        held: Bool? = nil,
+        event: String? = nil,
+        meta: JSONValue? = nil
+    ) {
         self.id = id
         self.ord = ord
         self.kind = kind
@@ -474,7 +564,26 @@ public struct PeerAgent: Codable, Identifiable, Hashable, Sendable {
         return since ?? 0
     }
 
-    public init(name: String, displayName: String? = nil, briefTitle: String? = nil, session: String? = nil, state: String, pose: String? = nil, shape: String? = nil, color: String? = nil, lastTs: Double? = nil, spawnedBy: String? = nil, lastWork: Double? = nil, direct: Bool? = nil, subagent: Bool? = nil, parent: String? = nil, parentConversation: String? = nil, steps: Int? = nil, since: Double? = nil, activity: String? = nil) {
+    public init(
+        name: String,
+        displayName: String? = nil,
+        briefTitle: String? = nil,
+        session: String? = nil,
+        state: String,
+        pose: String? = nil,
+        shape: String? = nil,
+        color: String? = nil,
+        lastTs: Double? = nil,
+        spawnedBy: String? = nil,
+        lastWork: Double? = nil,
+        direct: Bool? = nil,
+        subagent: Bool? = nil,
+        parent: String? = nil,
+        parentConversation: String? = nil,
+        steps: Int? = nil,
+        since: Double? = nil,
+        activity: String? = nil
+    ) {
         self.name = name
         self.displayName = displayName
         self.briefTitle = briefTitle
@@ -720,7 +829,14 @@ public struct BackgroundTask: Codable, Identifiable, Hashable, Sendable {
     public var stepId: String? = nil
     public var conversation: String? = nil
 
-    public init(id: String, kind: String? = nil, title: String, since: Double? = nil, stepId: String? = nil, conversation: String? = nil) {
+    public init(
+        id: String,
+        kind: String? = nil,
+        title: String,
+        since: Double? = nil,
+        stepId: String? = nil,
+        conversation: String? = nil
+    ) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -780,7 +896,38 @@ public struct SessionState: Codable, Hashable, Sendable {
                        subagent: subagent)
     }
 
-    public init(id: String, title: String, cwd: String? = nil, source: String? = nil, swarm: String? = nil, working: Bool, pose: String? = nil, waitingOnYou: Bool, pin: String? = nil, pinOrder: Double? = nil, pinFolded: Bool? = nil, hasSubs: Bool? = nil, updated: Double, sortAt: Double? = nil, unreadAt: Double? = nil, readAt: Double? = nil, preview: String, model: String? = nil, subagents: Int? = nil, shape: String? = nil, color: String? = nil, models: [ModelInfo]? = nil, account: String? = nil, question: Question? = nil, canSend: Bool? = nil, offline: Bool? = nil, subagent: Bool? = nil, nextWake: Double? = nil, nextWakeTitle: String? = nil, backgroundTasks: [BackgroundTask]? = nil) {
+    public init(
+        id: String,
+        title: String,
+        cwd: String? = nil,
+        source: String? = nil,
+        swarm: String? = nil,
+        working: Bool,
+        pose: String? = nil,
+        waitingOnYou: Bool,
+        pin: String? = nil,
+        pinOrder: Double? = nil,
+        pinFolded: Bool? = nil,
+        hasSubs: Bool? = nil,
+        updated: Double,
+        sortAt: Double? = nil,
+        unreadAt: Double? = nil,
+        readAt: Double? = nil,
+        preview: String,
+        model: String? = nil,
+        subagents: Int? = nil,
+        shape: String? = nil,
+        color: String? = nil,
+        models: [ModelInfo]? = nil,
+        account: String? = nil,
+        question: Question? = nil,
+        canSend: Bool? = nil,
+        offline: Bool? = nil,
+        subagent: Bool? = nil,
+        nextWake: Double? = nil,
+        nextWakeTitle: String? = nil,
+        backgroundTasks: [BackgroundTask]? = nil
+    ) {
         self.id = id
         self.title = title
         self.cwd = cwd
@@ -954,7 +1101,15 @@ public struct SessionDetail: Sendable, Equatable {
         self.oldestId = oldestId ?? items.first(where: { $0.local == nil })?.id ?? items.first?.id
     }
 
-    public init(state: SessionState, items: [Item], artifacts: [ArtifactSummary] = [], progress: WorkProgress? = nil, liveSummary: LiveSummary? = nil, hasOlder: Bool = false, oldestId: String? = nil) {
+    public init(
+        state: SessionState,
+        items: [Item],
+        artifacts: [ArtifactSummary] = [],
+        progress: WorkProgress? = nil,
+        liveSummary: LiveSummary? = nil,
+        hasOlder: Bool = false,
+        oldestId: String? = nil
+    ) {
         self.state = state
         self.items = items
         self.artifacts = artifacts
@@ -1002,7 +1157,15 @@ public struct EngineAccount: Codable, Identifiable, Hashable, Sendable {
         return id == "codex" || id.hasPrefix("codex-")
     }
 
-    public init(id: String, family: String? = nil, accountId: String? = nil, name: String, email: String? = nil, models: [ModelInfo], model: String? = nil) {
+    public init(
+        id: String,
+        family: String? = nil,
+        accountId: String? = nil,
+        name: String,
+        email: String? = nil,
+        models: [ModelInfo],
+        model: String? = nil
+    ) {
         self.id = id
         self.family = family
         self.accountId = accountId
@@ -1064,7 +1227,16 @@ public struct Meta: Codable, Sendable {
         return codexEngines ?? []
     }
 
-    public init(models: [ModelInfo], model: String? = nil, engines: [EngineAccount]? = nil, claudeEngines: [EngineAccount]? = nil, agyEngines: [EngineAccount]? = nil, codexEngines: [EngineAccount]? = nil, machine: String? = nil, steering: Bool? = nil) {
+    public init(
+        models: [ModelInfo],
+        model: String? = nil,
+        engines: [EngineAccount]? = nil,
+        claudeEngines: [EngineAccount]? = nil,
+        agyEngines: [EngineAccount]? = nil,
+        codexEngines: [EngineAccount]? = nil,
+        machine: String? = nil,
+        steering: Bool? = nil
+    ) {
         self.models = models
         self.model = model
         self.engines = engines
@@ -1222,7 +1394,21 @@ public struct ServerEvent: Decodable, Sendable {
     public var progress: WorkProgress?
     public var liveSummary: LiveSummary?
 
-    public init(type: String? = nil, seq: Int? = nil, boot: String? = nil, session: String? = nil, upsert: [Item]? = nil, remove: [String]? = nil, state: SessionState? = nil, id: String? = nil, title: String? = nil, peers: [PeerAgent]? = nil, artifacts: [ArtifactSummary]? = nil, progress: WorkProgress? = nil, liveSummary: LiveSummary? = nil) {
+    public init(
+        type: String? = nil,
+        seq: Int? = nil,
+        boot: String? = nil,
+        session: String? = nil,
+        upsert: [Item]? = nil,
+        remove: [String]? = nil,
+        state: SessionState? = nil,
+        id: String? = nil,
+        title: String? = nil,
+        peers: [PeerAgent]? = nil,
+        artifacts: [ArtifactSummary]? = nil,
+        progress: WorkProgress? = nil,
+        liveSummary: LiveSummary? = nil
+    ) {
         self.type = type
         self.seq = seq
         self.boot = boot
@@ -1404,7 +1590,17 @@ public struct UsageAccount: Codable, Identifiable, Hashable, Sendable {
         return "other:\(low(name) ?? "")"
     }
 
-    public init(name: String, plan: String? = nil, limits: [UsageLimit], note: String? = nil, error: String? = nil, slot: String? = nil, email: String? = nil, kind: String? = nil, accountId: String? = nil) {
+    public init(
+        name: String,
+        plan: String? = nil,
+        limits: [UsageLimit],
+        note: String? = nil,
+        error: String? = nil,
+        slot: String? = nil,
+        email: String? = nil,
+        kind: String? = nil,
+        accountId: String? = nil
+    ) {
         self.name = name
         self.plan = plan
         self.limits = limits
@@ -1493,7 +1689,12 @@ public struct TurnStats: Codable, Sendable {
         public var firstToken: Double?
         public var working: Double?
 
-        public init(pending: Double? = nil, preparing: Double? = nil, firstToken: Double? = nil, working: Double? = nil) {
+        public init(
+            pending: Double? = nil,
+            preparing: Double? = nil,
+            firstToken: Double? = nil,
+            working: Double? = nil
+        ) {
             self.pending = pending
             self.preparing = preparing
             self.firstToken = firstToken
@@ -1514,7 +1715,18 @@ public struct TurnStats: Codable, Sendable {
         public var decode: Int?
         public var id: Int { step }
 
-        public init(step: Int, model: String? = nil, ttft: Double? = nil, streaming: Double? = nil, input: Int, cached: Int, output: Int, thinking: Int, prefill: Int? = nil, decode: Int? = nil) {
+        public init(
+            step: Int,
+            model: String? = nil,
+            ttft: Double? = nil,
+            streaming: Double? = nil,
+            input: Int,
+            cached: Int,
+            output: Int,
+            thinking: Int,
+            prefill: Int? = nil,
+            decode: Int? = nil
+        ) {
             self.step = step
             self.model = model
             self.ttft = ttft
@@ -1637,7 +1849,18 @@ public struct SessionInfo: Codable, Sendable {
         /// 24 × 2-hour USD spend buckets across `[start, end]`, oldest first.
         public var buckets: [Double]
 
-        public init(start: Double, end: Double, total: Double, estimated: Bool, calls: Int, cacheHit: Double? = nil, tokens: Tokens? = nil, models: [Cost.Model], groups: [Cost.Group], buckets: [Double]) {
+        public init(
+            start: Double,
+            end: Double,
+            total: Double,
+            estimated: Bool,
+            calls: Int,
+            cacheHit: Double? = nil,
+            tokens: Tokens? = nil,
+            models: [Cost.Model],
+            groups: [Cost.Group],
+            buckets: [Double]
+        ) {
             self.start = start
             self.end = end
             self.total = total
@@ -1703,7 +1926,16 @@ public struct SessionInfo: Codable, Sendable {
         /// Downsampled `[tsUnix, contextTokens]` points across `[start, end]`.
         public var contextSeries: [[Double]]?
 
-        public init(start: Double, end: Double, workingSeconds: Double, intervals: [[Double]], compactions: [Double]? = nil, recycles: [Double]? = nil, wakes: [Wake]? = nil, contextSeries: [[Double]]? = nil) {
+        public init(
+            start: Double,
+            end: Double,
+            workingSeconds: Double,
+            intervals: [[Double]],
+            compactions: [Double]? = nil,
+            recycles: [Double]? = nil,
+            wakes: [Wake]? = nil,
+            contextSeries: [[Double]]? = nil
+        ) {
             self.start = start
             self.end = end
             self.workingSeconds = workingSeconds
@@ -1765,7 +1997,32 @@ public struct SessionInfo: Codable, Sendable {
         public var wakes: [Activity48h.Wake]?
         public var contextSeries: [[Double]]?
 
-        public init(start: Double, end: Double, bucketSeconds: Double, hourlySpend: [Double], hourlyCalls: [Int]? = nil, fineStart: Double? = nil, fineBucketSeconds: Double? = nil, spend15m: [Double]? = nil, calls15m: [Int]? = nil, spend5mStart: Double? = nil, spend5m: [Double]? = nil, calls5m: [Int]? = nil, callDots: [CallDot]? = nil, spend24h: Double, spend72h: Double, estimated: Bool, cacheHit24h: Double? = nil, workingSeconds24h: Double, workingSeconds72h: Double, intervals: [[Double]], compactions: [Double]? = nil, recycles: [Double]? = nil, wakes: [Activity48h.Wake]? = nil, contextSeries: [[Double]]? = nil) {
+        public init(
+            start: Double,
+            end: Double,
+            bucketSeconds: Double,
+            hourlySpend: [Double],
+            hourlyCalls: [Int]? = nil,
+            fineStart: Double? = nil,
+            fineBucketSeconds: Double? = nil,
+            spend15m: [Double]? = nil,
+            calls15m: [Int]? = nil,
+            spend5mStart: Double? = nil,
+            spend5m: [Double]? = nil,
+            calls5m: [Int]? = nil,
+            callDots: [CallDot]? = nil,
+            spend24h: Double,
+            spend72h: Double,
+            estimated: Bool,
+            cacheHit24h: Double? = nil,
+            workingSeconds24h: Double,
+            workingSeconds72h: Double,
+            intervals: [[Double]],
+            compactions: [Double]? = nil,
+            recycles: [Double]? = nil,
+            wakes: [Activity48h.Wake]? = nil,
+            contextSeries: [[Double]]? = nil
+        ) {
             self.start = start
             self.end = end
             self.bucketSeconds = bucketSeconds
@@ -1849,7 +2106,18 @@ public struct SessionInfo: Codable, Sendable {
         public var avgNew: Int?
         public var avgOutput: Int?
 
-        public init(sampleCalls: Int, ttftP50: Double? = nil, ttftAvg: Double? = nil, ttftP95: Double? = nil, decode: Int? = nil, decodeP50: Int? = nil, prefill: Int? = nil, avgInput: Int? = nil, avgNew: Int? = nil, avgOutput: Int? = nil) {
+        public init(
+            sampleCalls: Int,
+            ttftP50: Double? = nil,
+            ttftAvg: Double? = nil,
+            ttftP95: Double? = nil,
+            decode: Int? = nil,
+            decodeP50: Int? = nil,
+            prefill: Int? = nil,
+            avgInput: Int? = nil,
+            avgNew: Int? = nil,
+            avgOutput: Int? = nil
+        ) {
             self.sampleCalls = sampleCalls
             self.ttftP50 = ttftP50
             self.ttftAvg = ttftAvg
@@ -1884,7 +2152,28 @@ public struct SessionInfo: Codable, Sendable {
     public var triggers: Triggers?
     public var perf: Perf?
 
-    public init(id: String, title: String? = nil, cwd: String? = nil, source: String? = nil, model: String? = nil, modelName: String? = nil, created: Double? = nil, updated: Double? = nil, messages: Int, steps: Int, calls: Int? = nil, tokens: Tokens? = nil, context: Context? = nil, time: Time? = nil, cost: Cost? = nil, cost48h: Cost48h? = nil, activity48h: Activity48h? = nil, timeline72h: Timeline72h? = nil, triggers: Triggers? = nil, perf: Perf? = nil) {
+    public init(
+        id: String,
+        title: String? = nil,
+        cwd: String? = nil,
+        source: String? = nil,
+        model: String? = nil,
+        modelName: String? = nil,
+        created: Double? = nil,
+        updated: Double? = nil,
+        messages: Int,
+        steps: Int,
+        calls: Int? = nil,
+        tokens: Tokens? = nil,
+        context: Context? = nil,
+        time: Time? = nil,
+        cost: Cost? = nil,
+        cost48h: Cost48h? = nil,
+        activity48h: Activity48h? = nil,
+        timeline72h: Timeline72h? = nil,
+        triggers: Triggers? = nil,
+        perf: Perf? = nil
+    ) {
         self.id = id
         self.title = title
         self.cwd = cwd

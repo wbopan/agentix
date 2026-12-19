@@ -96,7 +96,13 @@ public struct FileRef: Hashable, Codable, Sendable {
         case path, lineStart, lineEnd, machine, forceSource
     }
 
-    public init(path: String, lineStart: Int? = nil, lineEnd: Int? = nil, machine: String? = nil, forceSource: Bool = false) {
+    public init(
+        path: String,
+        lineStart: Int? = nil,
+        lineEnd: Int? = nil,
+        machine: String? = nil,
+        forceSource: Bool = false
+    ) {
         self.path = path
         self.lineStart = lineStart
         self.lineEnd = lineEnd
@@ -175,7 +181,26 @@ public struct LocalFile: Decodable, Sendable {
         case lineStart = "line_start"
     }
 
-    public init(path: String, name: String, size: Int, truncated: Bool, text: String, binary: Bool? = nil, isDir: Bool? = nil, archive: Bool? = nil, entries: [FileEntry]? = nil, entriesTruncated: Bool? = nil, offset: Int? = nil, nextOffset: Int? = nil, hasPrev: Bool? = nil, hasMore: Bool? = nil, lineStart: Int? = nil, source: String? = nil, modified: String? = nil, mime: String? = nil) {
+    public init(
+        path: String,
+        name: String,
+        size: Int,
+        truncated: Bool,
+        text: String,
+        binary: Bool? = nil,
+        isDir: Bool? = nil,
+        archive: Bool? = nil,
+        entries: [FileEntry]? = nil,
+        entriesTruncated: Bool? = nil,
+        offset: Int? = nil,
+        nextOffset: Int? = nil,
+        hasPrev: Bool? = nil,
+        hasMore: Bool? = nil,
+        lineStart: Int? = nil,
+        source: String? = nil,
+        modified: String? = nil,
+        mime: String? = nil
+    ) {
         self.path = path
         self.name = name
         self.size = size
@@ -217,7 +242,20 @@ public struct ArchiveResponse: Decodable, Sendable {
         case entriesTruncated = "entries_truncated"
     }
 
-    public init(path: String, name: String, size: Int, archive: Bool? = nil, archivePath: String? = nil, member: String? = nil, mime: String? = nil, binary: Bool? = nil, truncated: Bool? = nil, text: String? = nil, entries: [FileEntry]? = nil, entriesTruncated: Bool? = nil) {
+    public init(
+        path: String,
+        name: String,
+        size: Int,
+        archive: Bool? = nil,
+        archivePath: String? = nil,
+        member: String? = nil,
+        mime: String? = nil,
+        binary: Bool? = nil,
+        truncated: Bool? = nil,
+        text: String? = nil,
+        entries: [FileEntry]? = nil,
+        entriesTruncated: Bool? = nil
+    ) {
         self.path = path
         self.name = name
         self.size = size

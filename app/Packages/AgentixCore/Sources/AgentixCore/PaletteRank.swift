@@ -82,7 +82,12 @@ public enum PaletteRank {
         /// A web page or remote desktop is on screen in the pane.
         public var pageOnScreen = false
 
-        public init(target: String? = nil, pinned: Set<String> = [], peers: Set<String> = [], pageOnScreen: Bool = false) {
+        public init(
+            target: String? = nil,
+            pinned: Set<String> = [],
+            peers: Set<String> = [],
+            pageOnScreen: Bool = false
+        ) {
             self.target = target
             self.pinned = pinned
             self.peers = peers
@@ -122,7 +127,13 @@ public enum PaletteRank {
         public var uses = 0
         public var priority: AgentOrder.Priority = .init(now: 0)
 
-        public init(texts: [String], extra: [String] = [], relation: Relation, uses: Int = 0, priority: AgentOrder.Priority = .init(now: 0)) {
+        public init(
+            texts: [String],
+            extra: [String] = [],
+            relation: Relation,
+            uses: Int = 0,
+            priority: AgentOrder.Priority = .init(now: 0)
+        ) {
             self.texts = texts
             self.extra = extra
             self.relation = relation
