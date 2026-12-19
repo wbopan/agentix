@@ -181,15 +181,32 @@ export function decodeGenMetadata(data: Uint8Array): GenMetadataRecord {
   return { stepIndices: pbPackedInts(m.all(2)), chatModel };
 }
 
-export function agyCallContextUsed(chatModel: Record<string, any> | null | undefined): number {
+export interface AgyTrajectoryStep {
+  type?: string;
+  metadata?: {
+    createdAt?: string;
+    viewableAt?: string;
+    finishedGeneratingAt?: string;
+    completedAt?: string;
+    startedAt?: string;
+    executionId?: string;
+    source?: string;
+    toolCall?: { name: string };
+    [k: string]: unknown;
+  };
+  plannerResponse?: { thinkingDuration?: string };
+}
+
+export function agyCallContextUsed(chatModel: Record<string, unknown> | null | undefined): number {
   if (!chatModel || typeof chatModel !== "object") return 0;
-  const u = chatModel.usage ?? {};
+  const u = (chatModel.usage ?? {}) as Record<string, unknown>;
   const real =
     (Number(u.inputTokens) || 0) +
     (Number(u.cacheReadTokens) || 0) +
     (Number(u.cacheWriteTokens ?? u.cacheCreationTokens) || 0);
   if (real > 0) return real;
-  const win = chatModel.chatStartMetadata?.contextWindowMetadata ?? {};
+  const startMeta = chatModel.chatStartMetadata as { contextWindowMetadata?: { estimatedTokensUsed?: unknown } } | undefined;
+  const win = startMeta?.contextWindowMetadata ?? {};
   return Number(win.estimatedTokensUsed) || 0;
 }
 
@@ -204,7 +221,7 @@ export function agyGeneratorMetadata(dbPath: string | null | undefined, lastOnly
   }
 }
 
-export function agyTrajectorySteps(dbPath: string | null | undefined): Array<Record<string, any>> {
+export function agyTrajectorySteps(dbPath: string | null | undefined): AgyTrajectoryStep[] {
   if (!dbPath || !existsSync(dbPath)) return [];
   try {
     const rows = withDb(
@@ -218,7 +235,7 @@ export function agyTrajectorySteps(dbPath: string | null | undefined): Array<Rec
     );
     if (!rows.length) return [];
     const maxIdx = Math.max(0, rows[rows.length - 1].idx + 1);
-    const out: Array<Record<string, any>> = Array.from({ length: maxIdx }, () => ({}));
+    const out: AgyTrajectoryStep[] = Array.from({ length: maxIdx }, () => ({}));
     for (const r of rows) {
       if (r.idx < 0) continue;
       const md = new Msg(r.metadata ?? new Uint8Array(0));

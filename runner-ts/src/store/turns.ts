@@ -18,7 +18,6 @@ import {
   claudeModels,
   claudeSessionMeta,
   CLAUDE_NO_EFFORT,
-  DEFAULT_COMPACT_AT,
   gatewayModel,
   gatewayModels,
 } from "../engines/claude";
@@ -36,7 +35,6 @@ import {
 } from "../engines/codex";
 import { CodexSession } from "../engines/codex-session";
 import { splitModel } from "../engines/common";
-import { agyContextUsage } from "../engines/sqlite";
 import { shuttingDown } from "../env/lifecycle";
 import { log, sleep } from "../env/log";
 import { DEFAULT_WORKSPACE, HOME, STATE } from "../env/paths";
@@ -61,6 +59,7 @@ import {
   TRANSIENT_404_HEAL_TEXT,
   type Item,
 } from "../transcript/shape";
+import { scheduleAutoCompact } from "./auto-compact";
 import { BusyError, NotFoundError, ReadOnlyError } from "./errors";
 import { type Store } from "./index";
 import {
@@ -76,21 +75,14 @@ import {
 
 export { cancelSession, drainIdleQueues, newSession, popQueue, sendMessage, setModel, type NewSessionOpts, type SendOptions };
 
-const AUTO_COMPACT_SETTLE_MS = 2000;
-const AUTO_COMPACT_TIMEOUT_MS = 180_000;
-const AUTO_COMPACT_COOLDOWN_SEC = 1800;
-const AUTO_COMPACT_FAIL_COOLDOWN_SEC = 3600;
 const CODEX_RETRY_CATEGORIES = new Set(["rate_limited", "provider_error", "transport_lost", "server_overloaded"]);
 
-function capCompactThreshold(threshold: number, window = 0): number {
-  return window > 0 && window < threshold ? Math.trunc(window * 0.8) : threshold;
-}
-
-function codexRetryNotice(update: Record<string, any>, attempt = 1): string | null {
+function codexRetryNotice(update: Record<string, unknown>, attempt = 1): string | null {
   const meta = update._meta;
   if (!meta || typeof meta !== "object") return null;
-  const cm = meta.codex && typeof meta.codex === "object" ? meta.codex : {};
-  const jm = meta.jetbrains && typeof meta.jetbrains === "object" ? meta.jetbrains : {};
+  const metaObj = meta as Record<string, unknown>;
+  const cm = (metaObj.codex && typeof metaObj.codex === "object" ? metaObj.codex : {}) as Record<string, unknown>;
+  const jm = (metaObj.jetbrains && typeof metaObj.jetbrains === "object" ? metaObj.jetbrains : {}) as Record<string, unknown>;
   const cat = String(cm.errorCategory || jm.category || "").trim().toLowerCase();
   const status = String(cm.status || cm.state || "").trim().toLowerCase();
   const rawMsg = String(cm.message || jm.message || update.title || "").trim();
@@ -110,7 +102,7 @@ function codexRetryNotice(update: Record<string, any>, attempt = 1): string | nu
   return n <= 1 ? "OpenAI request error, retrying automatically" : `OpenAI request error, retry ${n}`;
 }
 
-export function applyModelsFromResult(store: Store, s: Session, result: Record<string, any>, updateModel = true): string | null {
+export function applyModelsFromResult(store: Store, s: Session, result: Record<string, unknown>, updateModel = true): string | null {
   if (s.source === "claude" && claudeGateway(claudeAccount(s.account))) {
     s.models = gatewayModels(claudeAccount(s.account));
     const [, current] = claudeModels(result.configOptions);
@@ -145,10 +137,13 @@ export function applyModelsFromResult(store: Store, s: Session, result: Record<s
     s.dirty = true;
     return current;
   }
-  const models = result.models ?? {};
+  const models = (result.models && typeof result.models === "object" ? result.models : {}) as {
+    availableModels?: Array<{ modelId?: string; name?: string }>;
+    currentModelId?: string;
+  };
   if (Array.isArray(models.availableModels) && models.availableModels.length) {
-    if (s.loadedHost && (s.loadedHost as any).startedOffline) (s.loadedHost as any).startedOffline = false;
-    s.models = models.availableModels.map((m: Record<string, any>) => ({ id: m.modelId, name: m.name }));
+    if (s.loadedHost && s.loadedHost.startedOffline) s.loadedHost.startedOffline = false;
+    s.models = models.availableModels.map((m) => ({ id: m.modelId, name: m.name }));
     if (JSON.stringify(s.models) !== JSON.stringify(store.models)) {
       store.models = s.models;
       store.defaultModel = store.defaultModel || models.currentModelId || null;
@@ -271,7 +266,7 @@ export async function ensureLoaded(store: Store, s: Session): Promise<void> {
           mkdirSync(DEFAULT_WORKSPACE, { recursive: true });
           loadCwd = DEFAULT_WORKSPACE;
         }
-        const params: Record<string, any> = { sessionId: s.id, cwd: loadCwd, mcpServers: mcp };
+        const params: Record<string, unknown> = { sessionId: s.id, cwd: loadCwd, mcpServers: mcp };
         const method = s.source === "claude" || s.source === "codex" ? "session/resume" : "session/load";
         if (s.source === "claude") {
           params.configOptions = claudeConfigOptions(want);
@@ -290,9 +285,10 @@ export async function ensureLoaded(store: Store, s: Session): Promise<void> {
           log("codex session/resume skippedMcpServers", s.id, result.skippedMcpServers);
         }
       }
-      const resObj = (result ?? {}) as Record<string, any>;
+      const resObj = (result ?? {}) as Record<string, unknown>;
       const current = applyModelsFromResult(store, s, resObj, s.source !== "claude" && s.source !== "codex" ? true : !want);
-      if (s.source === "cli" && resObj.models?.availableModels?.length) acp.startedOffline = false;
+      const resModels = resObj.models && typeof resObj.models === "object" ? (resObj.models as { availableModels?: unknown[] }) : null;
+      if (s.source === "cli" && Array.isArray(resModels?.availableModels) && resModels.availableModels.length) acp.startedOffline = false;
       if (s.source === "claude") {
         s.pendingModel = null;
         if (want) {
@@ -361,19 +357,20 @@ export async function ensureLoaded(store: Store, s: Session): Promise<void> {
   await p;
 }
 
-export function onAcpNotify(store: Store, method: string, params: Record<string, any>): void {
+export function onAcpNotify(store: Store, method: string, params: Record<string, unknown>): void {
   if (method !== "session/update") return;
-  const update = params.update ?? {};
-  const kind = update.sessionUpdate;
-  const s = store.sessions.get(params.sessionId);
+  const update = (params.update && typeof params.update === "object" ? params.update : {}) as Record<string, unknown>;
+  const kind = typeof update.sessionUpdate === "string" ? update.sessionUpdate : "";
+  const sid = typeof params.sessionId === "string" ? params.sessionId : "";
+  const s = store.sessions.get(sid);
   if (!s || s.loading || s.compacting) return;
 
   let retryHandled = false;
   if (s.source === "codex" && kind === "session_info_update") {
-    const nextAttempt = ((s as any)._retryCount || 0) + 1;
+    const nextAttempt = s.retryCount + 1;
     const msg = codexRetryNotice(update, nextAttempt);
     if (msg) {
-      (s as any)._retryCount = nextAttempt;
+      s.retryCount = nextAttempt;
       store.setNotice(s.id, msg);
       s.dirty = true;
       retryHandled = true;
@@ -418,19 +415,19 @@ export function onAcpNotify(store: Store, method: string, params: Record<string,
     }
     if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
       if (text) {
-        (s as any)._retryCount = 0;
+        s.retryCount = 0;
         store.clearNotice(s.id);
         s.chunk(kind === "agent_message_chunk" ? "agent" : "thought", text);
       }
     } else if (kind === "tool_call" || kind === "tool_call_update") {
-      (s as any)._retryCount = 0;
+      s.retryCount = 0;
       store.clearNotice(s.id);
       if (s.tailOpen || s.tail.length) s.dirty = true;
       s.tailOpen = false;
       const maxStep = s.steps.size ? Math.max(...s.steps.keys()) : -1;
       s.waveStepBase = Math.max(s.waveStepBase, maxStep);
       if (s instanceof CodexSession && s.noteSubagentUpdate(update)) s.dirty = true;
-    } else if (kind === "current_model_update" && update.modelId) {
+    } else if (kind === "current_model_update" && typeof update.modelId === "string" && update.modelId) {
       s.model = update.modelId;
       s.dirty = true;
     } else if (kind === "config_option_update" && s.source === "claude") {
@@ -451,24 +448,25 @@ export function onAcpNotify(store: Store, method: string, params: Record<string,
   }
 }
 
-export async function onAcpRequest(store: Store, method: string, params: Record<string, any>): Promise<unknown> {
+export async function onAcpRequest(store: Store, method: string, params: Record<string, unknown>): Promise<unknown> {
   if (method === "elicitation/create") return elicit(store, params);
   if (method !== "session/request_permission") throw new Error(`unsupported: ${method}`);
-  const options = Array.isArray(params.options) ? params.options : [];
-  const allow = options.filter((o: any) => String(o?.kind || "").startsWith("allow"));
+  const rawOptions = Array.isArray(params.options) ? params.options : [];
+  const options = rawOptions.filter((o): o is { kind?: string; optionId?: string; name?: string } => Boolean(o && typeof o === "object"));
+  const allow = options.filter((o) => String(o.kind || "").startsWith("allow"));
   if (allow.length) {
-    const pick = allow.find((o: any) => o.kind === "allow_always") ?? allow[0];
+    const pick = allow.find((o) => o.kind === "allow_always") ?? allow[0];
     return { outcome: { outcome: "selected", optionId: pick.optionId } };
   }
-  const call = params.toolCall ?? {};
+  const call = (params.toolCall && typeof params.toolCall === "object" ? params.toolCall : {}) as { title?: string; content?: unknown };
   const title = call.title || textOf(call.content || []) || "Response needed";
-  const opts = options.map((o: any) => ({ id: o.optionId, name: o.name }));
-  const ans = await askQuestion(store, params.sessionId, { title, options: opts });
+  const opts = options.map((o) => ({ id: o.optionId, name: o.name }));
+  const ans = await askQuestion(store, String(params.sessionId || ""), { title, options: opts });
   if (!ans || !ans.option) return { outcome: { outcome: "cancelled" } };
   return { outcome: { outcome: "selected", optionId: ans.option } };
 }
 
-async function elicit(store: Store, params: Record<string, any>): Promise<Record<string, unknown>> {
+async function elicit(store: Store, params: Record<string, unknown>): Promise<Record<string, unknown>> {
   const questions = formQuestions(params.requestedSchema ?? {});
   let title = String(params.message || "");
   if (questions.length === 1 && title && (String(questions[0].key).startsWith("question_") || questions[0].title === questions[0].key)) {
@@ -476,7 +474,7 @@ async function elicit(store: Store, params: Record<string, any>): Promise<Record
   } else if (questions.length === 1 && questions[0].title) {
     title = String(questions[0].title);
   }
-  const ans = await askQuestion(store, params.sessionId, {
+  const ans = await askQuestion(store, String(params.sessionId || ""), {
     title: title || "Response needed",
     options: [],
     questions,
@@ -668,10 +666,10 @@ export async function runPromptLoop(
         let overlapping = 0;
         try {
           let acp = await store.acpOf(s);
-          let result: Record<string, any>;
+          let result: { stopReason?: string };
           try {
             await ensureAgyModelBeforePrompt(store, s, acp);
-            result = (await acp.call("session/prompt", { sessionId: s.id, prompt }, { timeoutMs: 0 })) || {};
+            result = ((await acp.call("session/prompt", { sessionId: s.id, prompt }, { timeoutMs: 0 })) || {}) as { stopReason?: string };
           } catch (e) {
             if (!(e instanceof AcpError)) throw e;
             const msg = e.message;
@@ -684,7 +682,7 @@ export async function runPromptLoop(
             await ensureLoaded(store, s);
             acp = await store.acpOf(s);
             await ensureAgyModelBeforePrompt(store, s, acp);
-            result = (await acp.call("session/prompt", { sessionId: s.id, prompt }, { timeoutMs: 0 })) || {};
+            result = ((await acp.call("session/prompt", { sessionId: s.id, prompt }, { timeoutMs: 0 })) || {}) as { stopReason?: string };
           }
           stop = result.stopReason ?? null;
           if (stop !== null && stop !== "end_turn" && stop !== "cancelled") error = stop;
@@ -906,90 +904,11 @@ function promptDone(store: Store, s: Session, items: Item[], lastError: string |
     }
     s.dirty = true;
   }
-  (s as any)._retryCount = 0;
+  s.retryCount = 0;
   store.clearNotice(s.id);
   store.wake();
   if (turnFinishedIdle && s.source === "cli" && store.pools.agyPinned.has(s.id)) store.pools.drainAgy();
   if (turnFinishedIdle && s.source === "cli" && !lastError && lastStop !== "cancelled") {
     scheduleAutoCompact(store, s);
-  }
-}
-
-function scheduleAutoCompact(store: Store, s: Session): void {
-  if (s.source !== "cli" || s.compacting || s.compactScheduled) return;
-  const nowMono = performance.now() / 1000;
-  if (nowMono < s.compactCooldownUntil) return;
-  if (s.userSteps <= s.compactLastUserSteps && s.plannerDone <= s.compactLastPlannerDone) return;
-  s.compactScheduled = true;
-  void runAutoCompact(store, s, DEFAULT_COMPACT_AT);
-}
-
-async function runAutoCompact(store: Store, s: Session, threshold = DEFAULT_COMPACT_AT): Promise<boolean> {
-  let scheduledCleared = false;
-  let compactingSet = false;
-  try {
-    await sleep(AUTO_COMPACT_SETTLE_MS);
-    s.compactScheduled = false;
-    scheduledCleared = true;
-    const nowMono = performance.now() / 1000;
-    if (s.source !== "cli" || s.compacting || s.loading || store.inTurn(s) || s.working || s.busy || s.question || !s.loaded) return false;
-    if (nowMono < s.compactCooldownUntil) return false;
-    if (s.userSteps <= s.compactLastUserSteps && s.plannerDone <= s.compactLastPlannerDone) return false;
-
-    const [used, window] = agyContextUsage(s.dbPath);
-    const effective = capCompactThreshold(threshold, window);
-    if (used < effective) return false;
-
-    s.compacting = true;
-    compactingSet = true;
-    const preMaxStep = s.steps.size ? Math.max(...s.steps.keys()) : 0;
-    let preCleared = 0;
-    for (const step of s.steps.values()) if (step.status === STEP_STATUS_CLEARED) preCleared++;
-    log("auto-compact triggered for", s.id, `used=${used} threshold=${effective}`);
-
-    let failed = false;
-    try {
-      const acp = await store.acpOf(s);
-      await acp.call("session/prompt", { sessionId: s.id, prompt: [{ type: "text", text: "/compact" }] }, { timeoutMs: AUTO_COMPACT_TIMEOUT_MS });
-    } catch (e) {
-      if (e instanceof AcpDetached) return false;
-      failed = true;
-      log("auto-compact failed for", s.id, e);
-    }
-
-    s.readDb();
-    const newSteps = [...s.steps.keys()].filter((idx) => idx > preMaxStep);
-    const checkpoints = newSteps.filter((idx) => {
-      const st = s.steps.get(idx)!;
-      return st.kind === STEP_TYPE_CHECKPOINT && (st.status === STEP_STATUS_DONE || st.status === STEP_STATUS_CLEARED);
-    });
-    let postCleared = 0;
-    for (const step of s.steps.values()) if (step.status === STEP_STATUS_CLEARED) postCleared++;
-    const dbCompacted = checkpoints.length > 0 || postCleared > preCleared;
-    const [postUsed] = !failed && !dbCompacted ? agyContextUsage(s.dbPath) : [0, 0];
-    const ineffective = !failed && !dbCompacted && !(postUsed > 0 && postUsed < Math.trunc(used * 0.9));
-    const cooldown = failed || ineffective ? AUTO_COMPACT_FAIL_COOLDOWN_SEC : AUTO_COMPACT_COOLDOWN_SEC;
-
-    if (newSteps.length) {
-      for (const idx of newSteps) s.compactSteps.add(idx);
-      const st = store.notifications.sessionState(s.id, s.updated);
-      st.notified_step = Math.max(st.notified_step, Math.max(...newSteps));
-      store.notifications.save();
-    }
-    const doneMono = performance.now() / 1000;
-    s.compactLastAt = doneMono;
-    s.compactCooldownUntil = doneMono + cooldown;
-    s.compactLastUserSteps = s.userSteps;
-    s.compactLastPlannerDone = s.plannerDone;
-    s.tail = [];
-    s.tailOpen = false;
-    s.dirty = true;
-    return !failed;
-  } finally {
-    if (!scheduledCleared) s.compactScheduled = false;
-    if (compactingSet) {
-      s.compacting = false;
-      if (s.queue.length) store.wake();
-    }
   }
 }

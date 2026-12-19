@@ -59,15 +59,28 @@ async function main(): Promise<void> {
     };
     const ablateRaw = (getFlag("--ablate") || "").trim().toLowerCase();
     const ablateSet = new Set(ablateRaw ? ablateRaw.split(",").map((s) => s.trim()).filter(Boolean) : []);
-    const wikiOn = !ablateSet.has("no-wiki") && !ablateSet.has("wiki") && !ablateSet.has("both") && !rest.includes("--no-wiki");
-    const skillsOn = !ablateSet.has("no-skills") && !ablateSet.has("skills") && !ablateSet.has("both") && !rest.includes("--no-skills");
+    const wikiOn =
+      !ablateSet.has("nowiki") &&
+      !ablateSet.has("no-wiki") &&
+      !ablateSet.has("wiki") &&
+      !ablateSet.has("both") &&
+      !rest.includes("--no-wiki");
+    const skillsOn =
+      !ablateSet.has("noskills") &&
+      !ablateSet.has("no-skills") &&
+      !ablateSet.has("skills") &&
+      !ablateSet.has("both") &&
+      !rest.includes("--no-skills");
+    const rawPronoun = getFlag("--pronoun") || "they";
+    const pronoun = rawPronoun === "he" || rawPronoun === "she" || rawPronoun === "they" ? rawPronoun : "they";
     const person = personOf(
       getFlag("--id") || getFlag("--user") || "user",
       getFlag("--name") || "the user",
-      (getFlag("--pronoun") as any) || "they",
+      pronoun,
       getFlag("--lang") || "",
     );
-    installHome(getFlag("--home") || HOME, person, { wikiOn, skillsOn });
+    const notes = installHome(getFlag("--home") || HOME, person, { wikiOn, skillsOn });
+    for (const note of notes) console.log(note);
     process.exit(0);
   }
 

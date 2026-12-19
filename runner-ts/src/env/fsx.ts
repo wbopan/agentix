@@ -14,9 +14,9 @@ export function readJson<T = unknown>(path: string, fallback: T): T {
 }
 
 /** A plain object read from JSON, or `{}`. */
-export function readObject(path: string): Record<string, any> {
+export function readObject(path: string): Record<string, unknown> {
   const v = readJson<unknown>(path, {});
-  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, any>) : {};
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 }
 
 export function writeAtomic(path: string, data: string | Uint8Array, mode?: number): void {

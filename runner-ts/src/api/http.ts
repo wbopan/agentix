@@ -35,11 +35,11 @@ export function bytes(status: number, data: Buffer, contentType: string, extra: 
 }
 
 /** The request body as a JSON object, `{}` when empty or not an object. */
-export function bodyObject(req: ApiRequest): Record<string, any> {
+export function bodyObject(req: ApiRequest): Record<string, unknown> {
   if (!req.body.length) return {};
   try {
     const v = JSON.parse(req.body.toString("utf8"));
-    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
   } catch { return {}; }
 }
 

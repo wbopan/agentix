@@ -40,7 +40,7 @@ export function claudeTool(
 ): Item {
   let name = rawName;
   const limit = full || name === "AskUserQuestion" ? DETAIL_FULL : DETAIL_SHORT;
-  let args: Record<string, any> = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? { ...(rawArgs as Record<string, any>) } : {};
+  let args: Record<string, unknown> = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? { ...(rawArgs as Record<string, unknown>) } : {};
   let board = boardCall(name, args);
   let given = args;
   if (board) {
@@ -105,18 +105,19 @@ export function claudeTool(
   }
 
   if (name === "AskUserQuestion") {
-    const answers = useResult && typeof useResult === "object" ? (useResult as Record<string, any>).answers : null;
+    const answers = useResult && typeof useResult === "object" ? (useResult as Record<string, unknown>).answers : null;
     if (answers && typeof answers === "object") {
+      const ansMap = answers as Record<string, unknown>;
       const qs = Array.isArray(args.questions) ? args.questions : [];
       tool.output = qs
-        .filter((q): q is Record<string, any> => Boolean(q && typeof q === "object"))
-        .map((q, i) => `A${i + 1}: ${answers[q.question] ?? ""}`)
+        .filter((q): q is Record<string, unknown> => Boolean(q && typeof q === "object"))
+        .map((q, i) => `A${i + 1}: ${ansMap[String(q.question ?? "")] ?? ""}`)
         .join("\n");
     }
   }
   if (name === "TodoWrite") {
     const steps = (Array.isArray(args.todos) ? args.todos : [])
-      .filter((t): t is Record<string, any> => Boolean(t && typeof t === "object"))
+      .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === "object"))
       .map((t) => ({
         title: String(t.content || t.activeForm || "").split(/\s+/).filter(Boolean).join(" "),
         status: CLAUDE_TODO_STATUS[String(t.status || "")] ?? "pending",
@@ -129,7 +130,7 @@ export function claudeTool(
   }
   if (name === "update_plan") {
     const steps = (Array.isArray(args.plan) ? args.plan : [])
-      .filter((t): t is Record<string, any> => Boolean(t && typeof t === "object"))
+      .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === "object"))
       .map((t) => ({
         title: String(t.step || "").split(/\s+/).filter(Boolean).join(" "),
         status: CLAUDE_TODO_STATUS[String(t.status || "")] ?? "pending",

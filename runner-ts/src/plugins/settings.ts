@@ -166,8 +166,9 @@ export function setPlugin(name: string, enabled: boolean, pluginsDir = PLUGINS_D
   if (!existsSync(join(pluginsDir, clean, "plugin.json"))) throw new PluginNotFoundError(name);
   try {
     execFileSync(agyBin(), ["plugin", enabled ? "enable" : "disable", name], { encoding: "utf8", timeout: 30_000 });
-  } catch (e: any) {
-    throw new Error(String(e.stderr || e.stdout || e.message).trim().slice(0, 200));
+  } catch (e: unknown) {
+    const err = e as { stderr?: unknown; stdout?: unknown; message?: unknown };
+    throw new Error(String(err?.stderr || err?.stdout || err?.message || e).trim().slice(0, 200));
   }
   log("plugin", name, enabled ? "enabled" : "disabled");
 }
@@ -179,7 +180,7 @@ export function agyVersion(): string {
 }
 
 export interface SettingsStoreView {
-  models?: Array<Record<string, any>> | null;
+  models?: Array<Record<string, unknown>> | null;
   defaultModel?: string;
   setDefaultModel?: (model: string) => void;
   onAppPrefsChanged?: () => void;
@@ -481,13 +482,13 @@ export interface AsrSessionView {
   title?: string | null;
   effectiveCwd?: string | null;
   effectiveModel?: string | null;
-  models?: Array<Record<string, any>> | null;
+  models?: Array<Record<string, unknown>> | null;
   dbItems?: Array<{ kind?: string; text?: string }>;
 }
 
 export interface AsrStoreView {
   sessions: Map<string, AsrSessionView>;
-  models?: Array<Record<string, any>> | null;
+  models?: Array<Record<string, unknown>> | null;
   board?: Map<string, string>;
 }
 

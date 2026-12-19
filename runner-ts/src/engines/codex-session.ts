@@ -14,8 +14,8 @@ const CODEX_HIDDEN_USER = /^\s*(?:<INSTRUCTIONS>|<environment_context>|<permissi
 const SUB_TERMINAL = new Set(["completed", "failed", "errored", "interrupted", "cancelled", "canceled", "shutdown", "not_found"]);
 const SUB_IDLE = 15 * 60;
 
-function codexParseArgs(raw: unknown): Record<string, any> {
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw as Record<string, any>;
+function codexParseArgs(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw as Record<string, unknown>;
   if (typeof raw === "string") {
     try {
       const parsed = JSON.parse(raw);
@@ -111,15 +111,15 @@ export class CodexSession extends JsonlSession {
     return super.addStep(kind, status, items, ts);
   }
 
-  private applyRecord(rec: Record<string, any>, ts: number, changed: Set<number>): void {
+  private applyRecord(rec: Record<string, unknown>, ts: number, changed: Set<number>): void {
     const typ = rec.type;
-    const payload = rec.payload && typeof rec.payload === "object" ? rec.payload : {};
+    const payload = (rec.payload && typeof rec.payload === "object" ? rec.payload : {}) as Record<string, unknown>;
     if (typ === "session_meta") {
-      if (payload.cwd && !this.cwd) this.cwd = payload.cwd;
+      if (typeof payload.cwd === "string" && payload.cwd && !this.cwd) this.cwd = payload.cwd;
       return;
     }
     if (typ === "turn_context") {
-      if (payload.cwd) this.cwd = payload.cwd;
+      if (typeof payload.cwd === "string" && payload.cwd) this.cwd = payload.cwd;
       return;
     }
     if (typ === "event_msg") {
@@ -157,7 +157,7 @@ export class CodexSession extends JsonlSession {
         const errObj = payload.error;
         if (errObj) {
           this.closeTools(5);
-          const errMsg = typeof errObj === "object" ? String(errObj.message || "").trim() : String(errObj).trim();
+          const errMsg = typeof errObj === "object" ? String((errObj as { message?: unknown }).message || "").trim() : String(errObj).trim();
           if (errMsg) changed.add(this.addStep(17, 5, [{ id: `s${this.idx + 1}e`, kind: "error", text: errMsg }], ts));
         }
       }
@@ -170,8 +170,8 @@ export class CodexSession extends JsonlSession {
       const role = payload.role;
       const content = Array.isArray(payload.content) ? payload.content : [];
       const texts = content
-        .filter((c: any) => c && typeof c === "object" && ["input_text", "output_text", "text"].includes(c.type) && c.text)
-        .map((c: any) => String(c.text));
+        .filter((c): c is { type?: unknown; text?: unknown } => Boolean(c && typeof c === "object" && ["input_text", "output_text", "text"].includes(String((c as { type?: unknown }).type)) && (c as { text?: unknown }).text))
+        .map((c) => String(c.text));
       const joined = texts.join("\n").trim();
       if (role === "assistant") {
         const text = stripNoReplyLines(stripCliHints(joined));
@@ -193,8 +193,8 @@ export class CodexSession extends JsonlSession {
       }
     } else if (rtype === "reasoning") {
       const text = (Array.isArray(payload.summary) ? payload.summary : [])
-        .filter((s: any) => s && typeof s === "object" && s.text)
-        .map((s: any) => String(s.text).trim())
+        .filter((s): s is { text?: unknown } => Boolean(s && typeof s === "object" && (s as { text?: unknown }).text))
+        .map((s) => String(s.text).trim())
         .filter(Boolean)
         .join("\n");
       if (text) changed.add(this.addStep(15, 3, [{ id: `s${this.idx + 1}t`, kind: "thought", text }], ts));
@@ -219,8 +219,9 @@ export class CodexSession extends JsonlSession {
       let isErr = Boolean(payload.is_error || payload.isError);
       const checkErrObj = (o: unknown) => {
         if (!o || typeof o !== "object") return false;
-        const d = o as Record<string, any>;
-        const ec = d.metadata?.exit_code;
+        const d = o as Record<string, unknown>;
+        const md = d.metadata && typeof d.metadata === "object" ? (d.metadata as { exit_code?: unknown }) : null;
+        const ec = md?.exit_code;
         return d.isError === true || d.is_error === true || d.success === false || (typeof ec === "number" && ec !== 0) || Boolean(d.error);
       };
       if (typeof rawOut === "object" && checkErrObj(rawOut)) isErr = true;
@@ -238,7 +239,8 @@ export class CodexSession extends JsonlSession {
       changed.add(stepIdx);
       this.noteSubagentToolResult(cid, stepIdx, use.name, use.input, outText, ts);
     } else if (rtype === "web_search_call") {
-      const q = String(payload.action?.query || "");
+      const action = payload.action && typeof payload.action === "object" ? (payload.action as { query?: unknown }) : null;
+      const q = String(action?.query || "");
       const args = q ? { query: q } : {};
       const status = payload.status === "completed" ? 3 : 1;
       const item: Item = {
@@ -272,21 +274,22 @@ export class CodexSession extends JsonlSession {
     });
   }
 
-  private noteSubagentToolResult(cid: string, stepIdx: number, name: string, args: Record<string, any>, outText: string, ts: number): void {
+  private noteSubagentToolResult(cid: string, stepIdx: number, name: string, args: Record<string, unknown>, outText: string, ts: number): void {
     const base = name.startsWith("collaboration.") ? name.slice("collaboration.".length) : name;
-    let parsed: Record<string, any> | null = null;
+    let parsed: Record<string, unknown> | null = null;
     if (outText.trimStart().startsWith("{")) {
-      try { parsed = JSON.parse(outText); } catch { parsed = null; }
+      try { parsed = JSON.parse(outText) as Record<string, unknown>; } catch { parsed = null; }
     }
     if (base === "spawn_agent" || base === "spawnAgent") {
       const taskPath = String(args?.task_name || "").trim();
       let msg = String(args?.message || args?.prompt || "").trim();
       if (msg.startsWith("gAAAAA")) msg = "";
-      const label = taskPath.split("/").pop() || args?.role || args?.description || msg;
+      const label = taskPath.split("/").pop() || String(args?.role || args?.description || msg);
       const tids: string[] = [];
       if (parsed) {
         for (const k of ["agent_id", "thread_id", "session_id", "id"]) {
-          if (typeof parsed[k] === "string" && parsed[k].trim()) tids.push(parsed[k].trim());
+          const v = parsed[k];
+          if (typeof v === "string" && v.trim()) tids.push(v.trim());
         }
         if (Array.isArray(parsed.receiver_thread_ids)) {
           for (const x of parsed.receiver_thread_ids) if (x) tids.push(String(x).trim());
@@ -306,20 +309,21 @@ export class CodexSession extends JsonlSession {
     } else if (base === "close_agent" || base === "interrupt_agent") {
       const tid = String(args?.id || args?.agent_id || args?.thread_id || "").trim();
       if (tid && this.agents.has(tid)) this.agents.get(tid)!.live = false;
-    } else if (base === "wait_agent" && parsed && typeof parsed.status === "object") {
-      for (const [tid, stVal] of Object.entries(parsed.status as Record<string, any>)) {
+    } else if (base === "wait_agent" && parsed && parsed.status && typeof parsed.status === "object") {
+      for (const [tid, stVal] of Object.entries(parsed.status as Record<string, unknown>)) {
         const rec = this.agents.get(tid);
         if (!rec) continue;
-        const stStr = (stVal && typeof stVal === "object" ? String(stVal.status || "") : String(stVal || "")).trim().toLowerCase();
-        if (!stStr || SUB_TERMINAL.has(stStr) || (stVal && typeof stVal === "object" && ("completed" in stVal || "errored" in stVal || "shutdown" in stVal))) {
+        const stObj = stVal && typeof stVal === "object" ? (stVal as Record<string, unknown>) : null;
+        const stStr = (stObj ? String(stObj.status || "") : String(stVal || "")).trim().toLowerCase();
+        if (!stStr || SUB_TERMINAL.has(stStr) || (stObj && ("completed" in stObj || "errored" in stObj || "shutdown" in stObj))) {
           rec.live = false;
         }
       }
     }
   }
 
-  noteSubagentUpdate(update: Record<string, any>): boolean {
-    const inp = (update.rawInput && typeof update.rawInput === "object" ? update.rawInput : update.input && typeof update.input === "object" ? update.input : null) as Record<string, any> | null;
+  noteSubagentUpdate(update: Record<string, unknown>): boolean {
+    const inp = (update.rawInput && typeof update.rawInput === "object" ? update.rawInput : update.input && typeof update.input === "object" ? update.input : null) as Record<string, unknown> | null;
     if (!inp) return false;
     let changed = false;
     if (typeof inp.agentThreadId === "string") {
@@ -331,7 +335,7 @@ export class CodexSession extends JsonlSession {
       changed = true;
     }
     const rids = Array.isArray(inp.receiverThreadIds) ? inp.receiverThreadIds.map(String).filter(Boolean) : [];
-    const states = inp.agentsStates && typeof inp.agentsStates === "object" ? (inp.agentsStates as Record<string, any>) : {};
+    const states = inp.agentsStates && typeof inp.agentsStates === "object" ? (inp.agentsStates as Record<string, { status?: unknown }>) : {};
     const prompt = String(inp.prompt || "");
     for (const tid of new Set([...rids, ...Object.keys(states)])) {
       const stStr = String(states[tid]?.status || "").trim().toLowerCase();
@@ -375,10 +379,10 @@ export class CodexSession extends JsonlSession {
     const lines = tailText.split("\n");
     for (let i = lines.length - 1; i >= 0; i--) {
       if (!lines[i].trim()) continue;
-      let rec: Record<string, any>;
-      try { rec = JSON.parse(lines[i]); } catch { continue; }
+      let rec: Record<string, unknown>;
+      try { rec = JSON.parse(lines[i]) as Record<string, unknown>; } catch { continue; }
       const typ = rec.type;
-      const pl = rec.payload && typeof rec.payload === "object" ? rec.payload : {};
+      const pl = (rec.payload && typeof rec.payload === "object" ? rec.payload : {}) as Record<string, unknown>;
       if (done === null && typ === "event_msg") {
         if (pl.type === "task_complete" || pl.type === "turn_aborted") done = true;
         else if (pl.type === "task_started") done = false;
@@ -537,8 +541,8 @@ export class CodexSession extends JsonlSession {
       }
       for (const raw of data.subarray(0, end).toString("utf8").split("\n")) {
         if (!raw.trim()) continue;
-        let rec: Record<string, any>;
-        try { rec = JSON.parse(raw); } catch { continue; }
+        let rec: Record<string, unknown>;
+        try { rec = JSON.parse(raw) as Record<string, unknown>; } catch { continue; }
         const ts = isoSeconds(rec.timestamp);
         this.applyRecord(rec, ts, changed);
         if (ts) this.updated = Math.max(this.updated, ts);

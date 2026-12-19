@@ -25,7 +25,7 @@ export class Telemetry {
   private open(): DatabaseSync {
     if (this.db) return this.db;
     mkdirSync(dirname(this.path), { recursive: true });
-    const db = new DatabaseSync(this.path, { timeout: 5000 } as any);
+    const db = new DatabaseSync(this.path, { timeout: 5000 } as ConstructorParameters<typeof DatabaseSync>[1]);
     const av = db.prepare("pragma auto_vacuum").get() as { auto_vacuum: number } | undefined;
     if (av?.auto_vacuum !== 2) {
       db.exec("pragma auto_vacuum=INCREMENTAL");

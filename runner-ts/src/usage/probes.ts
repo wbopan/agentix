@@ -46,9 +46,25 @@ export function isoTime(text: unknown): number | null {
 
 // ---- Antigravity usage -----------------------------------------------------------------------------------------
 
+interface AgyUsageBucket {
+  id?: unknown;
+  window?: unknown;
+  remaining?: unknown;
+  reset?: number | null;
+  disabled?: boolean;
+  [k: string]: unknown;
+}
+
+interface AgyUsageGroup {
+  name?: unknown;
+  models?: string;
+  buckets?: AgyUsageBucket[];
+  [k: string]: unknown;
+}
+
 interface AgyUsageCacheEntry {
   at: number;
-  groups: Array<Record<string, any>> | null;
+  groups: AgyUsageGroup[] | null;
   email: string;
   plan: string | null;
   retry_at: number;
@@ -74,19 +90,21 @@ function saveAgyCache(): void {
   } catch { /* ignore */ }
 }
 
-export function parseAgyUsage(rawText: string): { groups: Array<Record<string, any>>; note: string } {
-  let doc: Record<string, any>;
-  try { doc = JSON.parse(rawText); } catch (e) { throw new Error(`invalid agy usage output: ${e}`); }
+export function parseAgyUsage(rawText: string): { groups: AgyUsageGroup[]; note: string } {
+  let doc: { status?: unknown; error?: unknown; command?: { data?: { groups?: unknown[]; description?: unknown } } };
+  try { doc = JSON.parse(rawText) as typeof doc; } catch (e) { throw new Error(`invalid agy usage output: ${e}`); }
   if (!doc || typeof doc !== "object" || doc.status !== "SUCCESS") {
     throw new Error(String(doc?.error || "agy usage failed"));
   }
   const data = doc.command?.data ?? {};
-  const groups = (Array.isArray(data.groups) ? data.groups : []).map((g: Record<string, any>) => {
-    const buckets = (Array.isArray(g.buckets) ? g.buckets : []).map((b: Record<string, any>) => {
+  const groups: AgyUsageGroup[] = (Array.isArray(data.groups) ? data.groups : []).map((rawG) => {
+    const g = (rawG && typeof rawG === "object" ? rawG : {}) as Record<string, unknown>;
+    const buckets: AgyUsageBucket[] = (Array.isArray(g.buckets) ? g.buckets : []).map((rawB) => {
+      const b = (rawB && typeof rawB === "object" ? rawB : {}) as Record<string, unknown>;
       const ts = isoTime(b.reset_time ?? b.resetTime);
       const reset = ts !== null && ts === Math.trunc(ts) ? Math.trunc(ts) : ts;
       const rem = b.remaining_fraction ?? b.remainingFraction ?? 0;
-      const bucket: Record<string, unknown> = { id: b.id ?? b.bucketId, window: b.window, remaining: rem, reset };
+      const bucket: AgyUsageBucket = { id: b.id ?? b.bucketId, window: b.window, remaining: rem, reset };
       if (b.disabled) bucket.disabled = true;
       return bucket;
     });
@@ -97,7 +115,7 @@ export function parseAgyUsage(rawText: string): { groups: Array<Record<string, a
   return { groups, note: String(data.description || "") };
 }
 
-export async function agyUsage(account?: string | null): Promise<{ groups: Array<Record<string, any>>; note: string }> {
+export async function agyUsage(account?: string | null): Promise<{ groups: AgyUsageGroup[]; note: string }> {
   const { stdout } = await execFileAsync(agyBin(), ["usage", "--json"], {
     cwd: HOME,
     env: agyEnv(account, baseEnv()),
@@ -122,7 +140,7 @@ export async function agyStatus(account?: string | null): Promise<[string | null
 }
 
 export function antigravityAccountRow(
-  groups: Array<Record<string, any>>,
+  groups: AgyUsageGroup[],
   opts: { plan?: string | null; name?: string; email?: string; accountId?: string; slot?: string } = {},
 ): Record<string, unknown> {
   const limits: Array<Record<string, unknown>> = [];
@@ -288,7 +306,7 @@ function retryAfterSeconds(header: string | null): number | null {
   return Number.isFinite(ms) ? Math.max(0, (ms - Date.now()) / 1000) : null;
 }
 
-export async function claudeCredentials(secureDir?: string | null): Promise<Record<string, any>> {
+export async function claudeCredentials(secureDir?: string | null): Promise<Record<string, unknown>> {
   let raw = "";
   if (isMac) {
     try {
@@ -304,9 +322,11 @@ export async function claudeCredentials(secureDir?: string | null): Promise<Reco
   try { return JSON.parse(raw)?.claudeAiOauth ?? {}; } catch { return {}; }
 }
 
-export function claudeLimits(data: Record<string, any>): Array<Record<string, unknown>> {
+export function claudeLimits(data: Record<string, unknown>): Array<Record<string, unknown>> {
   const limits: Array<Record<string, unknown>> = [];
-  for (const l of Array.isArray(data.limits) ? data.limits : []) {
+  for (const rawL of Array.isArray(data.limits) ? data.limits : []) {
+    if (!rawL || typeof rawL !== "object") continue;
+    const l = rawL as { kind?: unknown; percent_precise?: unknown; percent?: unknown; scope?: { model?: { display_name?: string } }; group?: unknown; resets_at?: unknown };
     const kind = String(l.kind || "");
     const used = l.percent_precise ?? l.percent;
     if (used === undefined || used === null) continue;
@@ -324,7 +344,7 @@ export function claudeLimits(data: Record<string, any>): Array<Record<string, un
     });
   }
   if (!limits.some((l) => l.title === "5 Hours")) {
-    const five = data.five_hour;
+    const five = data.five_hour && typeof data.five_hour === "object" ? (data.five_hour as { utilization?: unknown; resets_at?: unknown }) : null;
     if (five && five.utilization !== undefined && five.utilization !== null) {
       limits.push({
         id: "five_hour",
@@ -341,7 +361,7 @@ export function claudeLimits(data: Record<string, any>): Array<Record<string, un
   return limits;
 }
 
-export function claudeLoginExpired(creds: Record<string, any>): boolean {
+export function claudeLoginExpired(creds: Record<string, unknown>): boolean {
   const exp = Number(creds.expiresAt);
   return Number.isFinite(exp) && exp > 0 && exp / 1000 <= Date.now() / 1000;
 }
@@ -355,8 +375,9 @@ async function claudeRenewLogin(acc: Account, staleAccess: string): Promise<bool
       ["-p", "/usage", "--no-session-persistence", "--strict-mcp-config", "--output-format", "json"],
       { cwd: HOME, env, timeout: 90_000 },
     );
-  } catch (e: any) {
-    detail = e.code !== undefined ? `exit ${e.code}` : String(e.message || e);
+  } catch (e: unknown) {
+    const err = e as { code?: unknown; message?: unknown };
+    detail = err?.code !== undefined ? `exit ${err.code}` : String(err?.message || e);
   }
   const fresh = String((await claudeCredentials(acc.auth.dir)).accessToken || "");
   const ok = Boolean(fresh) && fresh !== staleAccess;
@@ -391,7 +412,7 @@ async function claudeRenew(acc: Account, staleAccess: string): Promise<boolean |
 
 export async function claudeUsageFetch(
   acc: Account,
-  creds: Record<string, any>,
+  creds: Record<string, unknown>,
   error: string | null = null,
 ): Promise<Record<string, unknown>> {
   const aid = acc.slot || acc.id;
@@ -432,7 +453,8 @@ export async function claudeUsageFetch(
   const nowSec = Date.now() / 1000;
   let cached = claudeCache.get(aid) ?? claudeCache.get(acc.id);
   if (!cached || cached.token_fp !== fp) cached = undefined;
-  const lastGood = cached?.data && Array.isArray((cached.data as any).limits) && (cached.data as any).limits.length ? cached.data : null;
+  const cachedLimits = cached?.data && typeof cached.data === "object" ? (cached.data as { limits?: unknown }).limits : null;
+  const lastGood = cached?.data && Array.isArray(cachedLimits) && cachedLimits.length ? cached.data : null;
   const lastAt = lastGood && cached ? cached.at : 0;
   if (lastGood && nowSec - lastAt < CLAUDE_USAGE_TTL) return snapshot(lastGood, lastAt);
   if (cached && nowSec < cached.retry_at) {
@@ -476,7 +498,7 @@ export async function claudeUsageFetch(
         if (transient && lastGood) return snapshot(lastGood, lastAt, true);
         return { ...base, error: err };
       }
-      const limits = claudeLimits((await res.json()) as Record<string, any>);
+      const limits = claudeLimits((await res.json()) as Record<string, unknown>);
       const now2 = Date.now() / 1000;
       const data = { ...base, limits };
       claudeCache.set(aid, { token_fp: fp, at: now2, data, retry_at: 0, error: null, transient: false });
@@ -554,7 +576,7 @@ export async function codexAccountUsage(acc: Account, timeoutMs = 15_000): Promi
     limits: [],
     note: acc.email || "",
   };
-  const raw = readJson<Record<string, any> | null>(authPath, null);
+  const raw = readJson<{ tokens?: { access_token?: unknown; account_id?: unknown } } | null>(authPath, null);
   if (!raw) return { ...baseRow, error: "Codex is not signed in" };
   const tokens = raw.tokens && typeof raw.tokens === "object" ? raw.tokens : {};
   const access = String(tokens.access_token || "").trim();
@@ -577,7 +599,7 @@ export async function codexAccountUsage(acc: Account, timeoutMs = 15_000): Promi
     });
     if (res.status === 401 && acc.auth.kind === "codex-gateway-token") {
       if (await syncGatewayToken(acc, true)) {
-        const refreshed = readJson<Record<string, any> | null>(authPath, null);
+        const refreshed = readJson<{ tokens?: { access_token?: unknown } } | null>(authPath, null);
         const tok2 = String(refreshed?.tokens?.access_token || "");
         res = await fetch("https://chatgpt.com/backend-api/wham/usage", {
           headers: makeHeaders(tok2),
@@ -596,7 +618,7 @@ export async function codexAccountUsage(acc: Account, timeoutMs = 15_000): Promi
       codexCache.set(aid, { at: nowSec, backoffUntil: nowSec + (res.status === 429 ? 600 : 60), row });
       return row;
     }
-    const data = (await res.json()) as Record<string, any>;
+    const data = (await res.json()) as Record<string, unknown>;
     const [plan, limits] = parseCodexUsage(data);
     const row = { ...baseRow, plan, limits, updated: Math.trunc(nowSec) };
     codexCache.set(aid, { at: nowSec, backoffUntil: 0, row });

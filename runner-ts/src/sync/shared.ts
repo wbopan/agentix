@@ -88,7 +88,7 @@ export interface HubCallOptions extends HubOptions {
 
 /** One call to the hub's /sync/<path> about this machine, JSON in and out. Every module that talks to the hub's sync
  * API goes through here. A failed attempt is tried again `retries` times, 3 s, 6 s, ... apart. */
-export async function hubCall<T = any>(path: string, body?: unknown, opts: HubCallOptions = {}): Promise<T> {
+export async function hubCall<T = unknown>(path: string, body?: unknown, opts: HubCallOptions = {}): Promise<T> {
   const machine = opts.machine ?? credentials(opts.config).machine;
   const cleanPath = path.replace(/^\/+/, "");
   const full = `/sync/${cleanPath}${cleanPath.includes("?") ? "&" : "?"}machine=${quote(machine)}`;
@@ -224,8 +224,8 @@ export class Shared {
     this.state = readObject(this.path) as Record<string, Entry>;
   }
 
-  private call(body?: unknown): Promise<any> {
-    return hubCall("shared", body, this.hubOpts);
+  private call<T = Record<string, unknown>>(body?: unknown): Promise<T> {
+    return hubCall<T>("shared", body, this.hubOpts);
   }
 
   save(): void {
@@ -325,7 +325,7 @@ export class Shared {
   }
 
   async sync(): Promise<void> {
-    const rawRemote: Record<string, string> = (await this.call()).files;
+    const rawRemote: Record<string, string> = (await this.call<{ files: Record<string, string> }>()).files;
     // The hub has nothing (the first machine, or its store was emptied): this machine's files go up.
     if (!rawRemote || !Object.keys(rawRemote).length) this.state = {};
     const remote = new Map(Object.entries(rawRemote ?? {}).filter(([p]) => !isExcluded(p)));
@@ -344,7 +344,7 @@ export class Shared {
       }
     }
     for (let i = 0; i < fetch.length; i += 40) {
-      const files: Remote = (await this.call({ get: fetch.slice(i, i + 40) })).files;
+      const files: Remote = (await this.call<{ files: Remote }>({ get: fetch.slice(i, i + 40) })).files;
       for (const [path, file] of Object.entries(files)) {
         await this.write(path, Buffer.from(file.body, "base64"), file.exec);
         await this.agree(path, file.hash);

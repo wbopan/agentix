@@ -40,7 +40,9 @@ export const promptKey = (text: string) => createHash("sha1").update(String(text
 function authoredMap() {
   if (!authored) {
     const raw = readObject(authoredPath);
-    authored = Object.fromEntries(Object.entries(raw).filter(([, v]) => v && typeof v === "object" && !Array.isArray(v))) as any;
+    authored = Object.fromEntries(
+      Object.entries(raw).filter(([, v]) => v && typeof v === "object" && !Array.isArray(v)),
+    ) as Record<string, Record<string, string>>;
   }
   return authored!;
 }
@@ -65,20 +67,22 @@ export const authorOf = (sid: string | null | undefined, text: string) => (sid ?
 const BOARD_LINK = /\(conversation:\/\/([a-z0-9][a-z0-9-]*)\)|(?<![A-Za-z0-9_/`\[@])@([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)/g;
 const CODE_SPAN = /```[\s\S]*?(?:```|$)|`[^`\n]*`/g;
 
-function boardLink(whole: string, conv: string | undefined, name: string | undefined): string {
+function boardLink(whole: string, ...args: unknown[]): string {
+  const conv = typeof args[0] === "string" ? args[0] : undefined;
+  const name = typeof args[1] === "string" ? args[1] : undefined;
   if (conv) return `(conversation://${directory.names[conv] ?? conv})`;
-  const sid = directory.names[name!];
-  return sid ? `[${directory.labels[name!] || name}](conversation://${sid})` : whole;
+  const sid = name ? directory.names[name] : undefined;
+  return sid && name ? `[${directory.labels[name] || name}](conversation://${sid})` : whole;
 }
 
 /** `text` with every @id of a board agent as a link to its conversation, outside code. */
 export function boardLinks(text: string): string {
   let out = "", last = 0;
   for (const m of text.matchAll(CODE_SPAN)) {
-    out += text.slice(last, m.index).replace(BOARD_LINK, boardLink as any) + m[0];
+    out += text.slice(last, m.index).replace(BOARD_LINK, boardLink) + m[0];
     last = m.index! + m[0].length;
   }
-  return out + text.slice(last).replace(BOARD_LINK, boardLink as any);
+  return out + text.slice(last).replace(BOARD_LINK, boardLink);
 }
 
 // Posts in the hub's Markdown ---------------------------------------------------------------------------------------
@@ -141,23 +145,27 @@ export function mdPosts(text: string): Post[] {
 
 /** A board tool call as [agentix tool, the arguments the agent gave it]; null for any other tool. agy calls the
  * board's plugin through call_mcp_tool. */
-export function boardArgs(name: string, args: any): [string, Record<string, any>] | null {
+export function boardArgs(name: string, args: unknown): [string, Record<string, unknown>] | null {
   let tool: string;
-  if (name === "call_mcp_tool" && String(args?.ServerName ?? "").includes("agentix")) {
-    tool = String(args.ToolName ?? "");
-    args = args.Arguments;
-    if (typeof args === "string") { try { args = JSON.parse(args); } catch { args = {}; } }
+  let parsedArgs: unknown = args;
+  const argObj = args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : null;
+  if (name === "call_mcp_tool" && String(argObj?.ServerName ?? "").includes("agentix")) {
+    tool = String(argObj?.ToolName ?? "");
+    parsedArgs = argObj?.Arguments;
+    if (typeof parsedArgs === "string") { try { parsedArgs = JSON.parse(parsedArgs); } catch { parsedArgs = {}; } }
   } else {
     const m = AGENTIX_TOOL.exec(name || "");
     if (!m) return null;
     tool = m[1];
   }
-  const a = args && typeof args === "object" && !Array.isArray(args) ? Object.fromEntries(Object.entries(args).filter(([k]) => k !== "toolSummary")) : {};
+  const a = parsedArgs && typeof parsedArgs === "object" && !Array.isArray(parsedArgs)
+    ? Object.fromEntries(Object.entries(parsedArgs as Record<string, unknown>).filter(([k]) => k !== "toolSummary"))
+    : {};
   return [tool, a];
 }
 
 /** A board tool call as [tool, the swarm tool the app draws it as, that tool's arguments]; null for other tools. */
-export function boardCall(name: string, rawArgs: any): [string, string, Record<string, any>] | null {
+export function boardCall(name: string, rawArgs: unknown): [string, string, Record<string, unknown>] | null {
   const called = boardArgs(name, rawArgs);
   if (!called) return null;
   const [tool, args] = called;
@@ -201,7 +209,7 @@ export const BOARD_POST_MAX = 1200;
 
 /** What a board tool's result adds to its row: the posts a read returned, the id a spawned agent got, and the title
  * of a post or of a spawned agent's brief. */
-export function boardResult(tool: string, shown: Record<string, any>, args: Record<string, any>, output: string, limit = BOARD_POST_MAX): void {
+export function boardResult(tool: string, shown: Record<string, unknown>, args: Record<string, unknown>, output: string, limit = BOARD_POST_MAX): void {
   if (tool === "send_message") { shown.msg = messaging.buildUserMessagePayload(args, output, resolveBoardAgent); return; }
   if (tool === "update_message") { shown.msg = messaging.buildUpdateMessagePayload(args); return; }
   if (tool === "no_reply_needed") { shown.msg = messaging.buildNoReplyPayload(args); return; }
@@ -221,10 +229,10 @@ export const postSource = (p: Post) => (p.from && p.to?.length === 1 && p.to[0] 
 /** A conversation's input as the transcript shows it. Only what the user wrote stays a user message; the posts a
  * board agent was woken with are messages from their senders, the runner's own notices are inbox notes from the
  * system, and standing instructions are not shown. */
-export function boardInput(item: Record<string, any>, sid?: string | null): Record<string, any>[] {
+export function boardInput(item: Record<string, unknown>, sid?: string | null): Record<string, unknown>[] {
   let by = item.by;
   if ("by" in item) { const { by: _, ...rest } = item; item = rest; }
-  let text: string = item.text || "";
+  let text = typeof item.text === "string" ? item.text : "";
   if (INSTRUCTIONS_TAGS.some((t) => text.includes(t))) text = text.replace(INSTRUCTIONS, "\n\n").trim();
   by = by || authorOf(sid, text);
   if (by === "runner" || text.startsWith(RUNNER_NOTE) || text.startsWith("[System check]")) {

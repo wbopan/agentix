@@ -295,10 +295,11 @@ export interface CodexUsageLimit {
   key: boolean;
 }
 
-export function parseCodexUsage(data: Record<string, any>): [string | null, CodexUsageLimit[]] {
+interface CodexRateWindow { used_percent?: number | null; limit_window_seconds?: number; reset_at?: number | null }
+export function parseCodexUsage(data: Record<string, unknown>): [string | null, CodexUsageLimit[]] {
   const planRaw = String(data.plan_type || "").trim().toLowerCase();
   const plan = CODEX_PLANS[planRaw] || (planRaw ? planRaw[0].toUpperCase() + planRaw.slice(1) : null);
-  const rl = data.rate_limit && typeof data.rate_limit === "object" ? data.rate_limit : {};
+  const rl = (data.rate_limit && typeof data.rate_limit === "object" ? data.rate_limit : {}) as Record<string, CodexRateWindow | undefined>;
   const limits: CodexUsageLimit[] = [];
   for (const slot of ["primary_window", "secondary_window"] as const) {
     const win = rl[slot];
@@ -340,7 +341,7 @@ export function parseCodexUsage(data: Record<string, any>): [string | null, Code
 export function codexInfo(
   path: string | null | undefined,
   model?: string | null,
-): { info: Record<string, any> | null; calls: Array<Record<string, any>> } {
+): { info: Record<string, unknown> | null; calls: Array<Record<string, unknown>> } {
   const raw = readRolloutBytes(path);
   if (!raw.length) return { info: null, calls: [] };
   let curModel = splitModel(model || CODEX_DEFAULT_MODEL)[0];
@@ -348,13 +349,13 @@ export function codexInfo(
   let totalIn = 0, totalCached = 0, totalOut = 0, totalReasoning = 0;
   let lastUsed = 0, calls = 0, runs = 0;
   let turnStart = 0, activeSecs = 0, prevTs = 0;
-  const callRecords: Array<Record<string, any>> = [];
+  const callRecords: Array<Record<string, unknown>> = [];
   let prevTotJson = "";
 
   for (const line of raw.toString("utf8").split("\n")) {
     if (!line.trim()) continue;
-    let obj: Record<string, any>;
-    try { obj = JSON.parse(line); } catch { continue; }
+    let obj: { timestamp?: unknown; type?: unknown; payload?: Record<string, unknown> };
+    try { obj = JSON.parse(line) as typeof obj; } catch { continue; }
     const ts = isoSeconds(obj.timestamp);
     const typ = obj.type;
     const payload = obj.payload && typeof obj.payload === "object" ? obj.payload : {};
@@ -372,10 +373,10 @@ export function codexInfo(
         if (ts && turnStart && ts - turnStart >= 0 && ts - turnStart < 1800) activeSecs += ts - turnStart;
         turnStart = 0;
       } else if (ev === "token_count") {
-        const info = payload.info && typeof payload.info === "object" ? payload.info : {};
+        const info = (payload.info && typeof payload.info === "object" ? payload.info : {}) as Record<string, unknown>;
         if (info.model_context_window) window = Number(info.model_context_window);
-        const lastU = info.last_token_usage && typeof info.last_token_usage === "object" ? info.last_token_usage : null;
-        const totU = info.total_token_usage && typeof info.total_token_usage === "object" ? info.total_token_usage : null;
+        const lastU = info.last_token_usage && typeof info.last_token_usage === "object" ? (info.last_token_usage as Record<string, unknown>) : null;
+        const totU = info.total_token_usage && typeof info.total_token_usage === "object" ? (info.total_token_usage as Record<string, unknown>) : null;
         const totJson = totU ? JSON.stringify(totU) : "";
         if (totJson && totJson === prevTotJson) continue;
         prevTotJson = totJson;

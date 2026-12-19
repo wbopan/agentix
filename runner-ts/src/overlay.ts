@@ -4,14 +4,15 @@
 import { pathToFileURL } from "node:url";
 import { log } from "./env/log";
 
-export type RowFormatter = (args: Record<string, any>, helpers?: any) => [[string, string] | string, string];
+export type RowHelpers = Record<string, unknown>;
+export type RowFormatter = (args: Record<string, unknown>, helpers?: RowHelpers) => [[string, string] | string, string];
 export interface Overlay {
   /** Tool rows of the deployment's own plugins: tool name -> formatter. */
   toolRows?: Record<string, RowFormatter>;
   /** Tools whose result names what the arguments only number: tool name -> f(output) -> detail. */
   rowsFromOutput?: Record<string, (output: string) => string>;
   /** Tools whose arguments are rewritten with what the output names. */
-  argsFromOutput?: Record<string, (args: Record<string, any>, output: string) => Record<string, any>>;
+  argsFromOutput?: Record<string, (args: Record<string, unknown>, output: string) => Record<string, unknown>>;
   /** Plugin names whose tools read as theirs. */
   plugins?: string[];
   /** Plugin health checks: plugin -> [tool or null for tools/list, args, check(output) -> error or null, seconds]. */

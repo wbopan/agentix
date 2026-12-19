@@ -127,10 +127,10 @@ export function withinDir(root: string, path: string): string | null {
   return null;
 }
 
-export function itemFallbackLabel(item: Record<string, any>): string {
-  const media = item.media || [];
+export function itemFallbackLabel(item: Record<string, unknown>): string {
+  const media = Array.isArray(item.media) ? item.media : [];
   if (media.length) return media.length === 1 ? "Image" : `${media.length} images`;
-  const atts = item.attachments || [];
+  const atts = Array.isArray(item.attachments) ? item.attachments : [];
   if (atts.length) return atts.length === 1 ? "Attachment" : `${atts.length} attachments`;
   return "";
 }
@@ -203,9 +203,10 @@ export function checklistSteps(raw: unknown): { title: string; status: string }[
   const out: { title: string; status: string }[] = [];
   for (const st of Array.isArray(raw) ? raw : []) {
     if (!st || typeof st !== "object") continue;
-    const title = String((st as any).title ?? "").split(/\s+/).filter(Boolean).join(" ");
+    const rec = st as Record<string, unknown>;
+    const title = String(rec.title ?? "").split(/\s+/).filter(Boolean).join(" ");
     if (!title) continue;
-    const status = String((st as any).status ?? "").toLowerCase();
+    const status = String(rec.status ?? "").toLowerCase();
     out.push({ title: clipText(title, 160), status: CHECKLIST_STATUSES.includes(status) ? status : "pending" });
   }
   return out.slice(0, 20);
@@ -214,12 +215,13 @@ export function checklistSteps(raw: unknown): { title: string; status: string }[
 const AS_PROGRESS: Record<string, string> = { pending: "pending", in_progress: "working", done: "completed", skipped: "cancelled", failed: "cancelled" };
 /** The latest checklist in `items` in the app's progress shape (agy's update_steps, Claude Code's TodoWrite, Codex's
  * update_plan, read from the transcript so it survives restarts and moves), or null. */
-export function checklistProgress(items: Record<string, any>[]): Record<string, unknown> | null {
+export function checklistProgress(items: Record<string, unknown>[]): Record<string, unknown> | null {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
-    const steps = it.kind === "tool" && it.tool?.steps;
+    const tool = it.kind === "tool" && it.tool && typeof it.tool === "object" ? (it.tool as Record<string, unknown>) : null;
+    const steps = Array.isArray(tool?.steps) ? (tool.steps as Array<{ title?: unknown; status?: unknown }>) : null;
     if (steps && steps.length) {
-      return { updated: it.ts, groups: [{ steps: steps.map((st: any, k: number) => ({ id: `c${k}`, title: st.title, status: AS_PROGRESS[st.status] ?? "pending" })) }] };
+      return { updated: it.ts, groups: [{ steps: steps.map((st, k) => ({ id: `c${k}`, title: st.title, status: AS_PROGRESS[String(st.status ?? "")] ?? "pending" })) }] };
     }
   }
   return null;
@@ -227,15 +229,16 @@ export function checklistProgress(items: Record<string, any>[]): Record<string, 
 
 const SLIM_TOOL_KEYS = ["name", "status", "verb", "icon", "summary", "doing", "done", "act", "detail", "member", "post", "title", "posts", "artifact", "steps", "path", "msg"];
 /** An item without its large detail-only fields, for fast transcript pages. */
-export function slimItem(item: Record<string, any>): Record<string, any> {
+export function slimItem(item: Record<string, unknown>): Record<string, unknown> {
   if (item.kind === "tool") {
     const tool = item.tool;
     if (!tool || typeof tool !== "object") return { ...item };
+    const tObj = tool as Record<string, unknown>;
     // An answered question shows as a card: it needs the questions and the answers.
-    const keys = tool.name === "ask_question" ? [...SLIM_TOOL_KEYS, "args", "output"] : SLIM_TOOL_KEYS;
-    return { ...item, tool: Object.fromEntries(keys.filter((k) => k in tool).map((k) => [k, tool[k]])) };
+    const keys = tObj.name === "ask_question" ? [...SLIM_TOOL_KEYS, "args", "output"] : SLIM_TOOL_KEYS;
+    return { ...item, tool: Object.fromEntries(keys.filter((k) => k in tObj).map((k) => [k, tObj[k]])) };
   }
-  if (item.kind === "thought" && !item.live) return { ...item, text: slimThought(item.text || "") };
+  if (item.kind === "thought" && !item.live) return { ...item, text: slimThought(typeof item.text === "string" ? item.text : "") };
   if (item.kind === "note" && "_task_wake" in item) { const { _task_wake: _, ...rest } = item; return rest; }
   return item;
 }

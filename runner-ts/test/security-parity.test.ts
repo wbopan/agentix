@@ -1,7 +1,9 @@
 // Security and cross-runner parity tests covering P0-6, P0-7, P0-8, P1-3, P1-10..P1-17.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
+import * as net from "node:net";
 import {
   chmodSync,
   existsSync,
@@ -15,9 +17,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { deflateRawSync, gzipSync } from "node:zlib";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, inject, it } from "vitest";
 import { archiveInfo } from "../src/api/local-files";
 import { buildRouter } from "../src/api/routes";
 import { acctCli } from "../src/cli/acct";
@@ -335,5 +337,121 @@ describe("setupWiki, env proxy fetch, cross-runner usage.db & socketRoot parity,
 
     const rc = await acctCli(["run", "--account", "claude-code", "--min-weekly", "not-a-number", "hi"]);
     expect(rc).toBe(2);
+  });
+
+  it("proxyFetch() tunnels HTTPS requests via HTTP CONNECT with Proxy-Authorization and rejects failed CONNECT (P1-3)", async () => {
+    const dir = makeTemp("agx-https-proxy-");
+    const keyPath = join(dir, "key.pem");
+    const certPath = join(dir, "cert.pem");
+    execFileSync(
+      "openssl",
+      [
+        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+        "-nodes", "-keyout", keyPath, "-out", certPath, "-days", "1",
+        "-subj", "/CN=proxy.example.test",
+      ],
+      { stdio: "pipe" },
+    );
+
+    const httpsSrv = createHttpsServer(
+      { key: readFileSync(keyPath), cert: readFileSync(certPath) },
+      (req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, path: req.url, host: req.headers.host }));
+      },
+    );
+    await new Promise<void>((r) => httpsSrv.listen(0, "127.0.0.1", () => r()));
+    const httpsPort = (httpsSrv.address() as { port: number }).port;
+
+    const connectTargets: Array<{ url: string; auth: string }> = [];
+    const openSocks = new Set<{ destroy(): void }>();
+    let rejectConnect = false;
+    const proxySrv = createServer((_req, res) => {
+      res.writeHead(405);
+      res.end();
+    });
+    proxySrv.on("connect", (req, clientSock, head) => {
+      openSocks.add(clientSock);
+      clientSock.once("close", () => openSocks.delete(clientSock));
+      connectTargets.push({ url: req.url || "", auth: String(req.headers["proxy-authorization"] || "") });
+      if (rejectConnect) {
+        clientSock.end("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
+        return;
+      }
+      const upstream = net.connect(httpsPort, "127.0.0.1", () => {
+        openSocks.add(upstream);
+        upstream.once("close", () => openSocks.delete(upstream));
+        clientSock.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head.length) upstream.write(head);
+        upstream.pipe(clientSock);
+        clientSock.pipe(upstream);
+      });
+      upstream.on("error", () => clientSock.destroy());
+      clientSock.on("error", () => upstream.destroy());
+    });
+    await new Promise<void>((r) => proxySrv.listen(0, "127.0.0.1", () => r()));
+    const proxyPort = (proxySrv.address() as { port: number }).port;
+
+    const prevHttps = process.env.https_proxy;
+    const prevNo = process.env.no_proxy;
+    const prevTls = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    process.env.https_proxy = `http://alice:secret@127.0.0.1:${proxyPort}`;
+    process.env.no_proxy = "localhost,127.0.0.1";
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+    try {
+      const resp = await proxyFetch(`https://proxy.example.test:${httpsPort}/secure?v=1`);
+      expect(resp.status).toBe(200);
+      const data = (await resp.json()) as { ok: boolean; path: string };
+      expect(data.ok).toBe(true);
+      expect(data.path).toBe("/secure?v=1");
+      expect(connectTargets.length).toBe(1);
+      expect(connectTargets[0].url).toBe(`proxy.example.test:${httpsPort}`);
+      expect(connectTargets[0].auth).toBe(`Basic ${Buffer.from("alice:secret").toString("base64")}`);
+
+      rejectConnect = true;
+      await expect(proxyFetch(`https://proxy.example.test:${httpsPort}/denied`)).rejects.toThrow(/407/);
+    } finally {
+      if (prevHttps === undefined) delete process.env.https_proxy; else process.env.https_proxy = prevHttps;
+      if (prevNo === undefined) delete process.env.no_proxy; else process.env.no_proxy = prevNo;
+      if (prevTls === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED; else process.env.NODE_TLS_REJECT_UNAUTHORIZED = prevTls;
+      for (const s of openSocks) s.destroy();
+      proxySrv.closeAllConnections();
+      httpsSrv.closeAllConnections();
+      await new Promise<void>((r) => proxySrv.close(() => r()));
+      await new Promise<void>((r) => httpsSrv.close(() => r()));
+    }
+  });
+
+  it("runner.mjs home CLI honors --ablate nowiki,noskills and prints notes when a symlink target is blocked", () => {
+    const dist = inject("dist" as never) as string;
+    const bundle = join(dist, "runner.mjs");
+    const fakeHome = makeTemp("agx-home-ablate-");
+    // Place a regular file where ~/.claude/rules/agentix.md symlink would go so installHome returns a note.
+    mkdirSync(join(fakeHome, ".claude", "rules"), { recursive: true });
+    writeFileSync(join(fakeHome, ".claude", "rules", "agentix.md"), "# user custom rule\n");
+
+    const r = spawnSync(
+      process.execPath,
+      [
+        bundle,
+        "home",
+        "--home", fakeHome,
+        "--id", "ada",
+        "--name", "Ada",
+        "--pronoun", "she",
+        "--lang", "English",
+        "--ablate", "nowiki,noskills",
+      ],
+      { env: { ...process.env, HOME: fakeHome, AGENTIX_REPO_ROOT: resolve(__dirname, "../..") }, encoding: "utf8", timeout: 15_000 },
+    );
+    expect(r.status).toBe(0);
+    // nowiki: ~/personal-wiki must NOT be created and ~/AGENTS.md omits MEMORY-RULES.md lines
+    expect(existsSync(join(fakeHome, "personal-wiki"))).toBe(false);
+    expect(readFileSync(join(fakeHome, "AGENTS.md"), "utf8")).not.toContain("MEMORY-RULES.md");
+    // noskills: role skills (orchestrate, worker, monitor) must NOT be installed
+    expect(existsSync(join(fakeHome, ".claude", "skills", "worker"))).toBe(false);
+    expect(existsSync(join(fakeHome, ".claude", "skills", "orchestrate"))).toBe(false);
+    // Notes returned by installHome are printed to stdout
+    expect(r.stdout).toContain("agentix.md");
   });
 });

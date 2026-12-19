@@ -101,12 +101,41 @@ function claudeWaits(name: unknown): boolean {
   return s.split("__").pop() === "wait" || s === "ScheduleWakeup";
 }
 
-function claudeContext(lines: Array<Record<string, any>>, used: number) {
+interface ClaudeContentBlock {
+  type?: string;
+  text?: string;
+  thinking?: string;
+  name?: string;
+  input?: unknown;
+  id?: string;
+  tool_use_id?: string;
+  content?: unknown;
+}
+
+interface ClaudeUsageObj {
+  input_tokens?: number;
+  cache_creation_input_tokens?: number;
+  cache_read_input_tokens?: number;
+  output_tokens?: number;
+  speed?: string;
+  cache_creation?: { ephemeral_1h_input_tokens?: number; ephemeral_5m_input_tokens?: number };
+}
+
+interface ClaudeLine {
+  type?: string;
+  subtype?: string;
+  isSidechain?: boolean;
+  isCompactSummary?: boolean;
+  timestamp?: unknown;
+  message?: { id?: string; model?: string; usage?: ClaudeUsageObj; content?: string | ClaudeContentBlock[] };
+}
+
+function claudeContext(lines: ClaudeLine[], used: number) {
   let start = 0;
   for (let i = 0; i < lines.length; i++) if (lines[i].isCompactSummary) start = i;
   const chars: Record<string, number> = { summary: 0, user: 0, thinking: 0, replies: 0, results: 0 };
   let base: number | null = null;
-  const size = (b: Record<string, any>): number => {
+  const size = (b: ClaudeContentBlock): number => {
     const t = b.type;
     if (t === "image") return 5000;
     if (t === "text") return String(b.text || "").length;
@@ -114,7 +143,7 @@ function claudeContext(lines: Array<Record<string, any>>, used: number) {
     if (t === "tool_use") return String(b.name || "").length + JSON.stringify(b.input ?? {}).length;
     if (t === "tool_result") {
       if (typeof b.content === "string") return b.content.length;
-      if (Array.isArray(b.content)) return b.content.filter((x) => x && typeof x === "object").reduce((s, x) => s + size(x), 0);
+      if (Array.isArray(b.content)) return b.content.filter((x): x is ClaudeContentBlock => Boolean(x && typeof x === "object")).reduce((s, x) => s + size(x), 0);
     }
     return 0;
   };
@@ -148,17 +177,17 @@ function claudeContext(lines: Array<Record<string, any>>, used: number) {
   return groups.filter((g) => g.tokens > 0);
 }
 
-export function claudeInfo(path: string, model?: string | null): { info: Record<string, any>; calls: Array<Record<string, any>> } {
-  let lines: Array<Record<string, any>>;
+export function claudeInfo(path: string, model?: string | null): { info: Record<string, unknown>; calls: Array<Record<string, unknown>> } {
+  let lines: ClaudeLine[];
   try {
     lines = readFileSync(path, "utf8")
       .split("\n")
       .filter((l) => l.trim())
-      .map((l) => JSON.parse(l));
+      .map((l) => JSON.parse(l) as ClaudeLine);
   } catch {
     return { info: {}, calls: [] };
   }
-  const calls = new Map<string, { usage: Record<string, any>; model: string; start: number | null; first: number | null; last: number | null }>();
+  const calls = new Map<string, { usage: ClaudeUsageObj; model: string; start: number | null; first: number | null; last: number | null }>();
   const order: string[] = [];
   const waits = new Set<string>();
   let prev: number | null = null;
@@ -180,7 +209,7 @@ export function claudeInfo(path: string, model?: string | null): { info: Record<
       if (!mid || !msg.usage) continue;
       let c = calls.get(mid);
       if (!c) {
-        c = { usage: msg.usage, model: msg.model, start: prev, first: ts, last: ts };
+        c = { usage: msg.usage, model: msg.model || "", start: prev, first: ts, last: ts };
         calls.set(mid, c);
         order.push(mid);
       } else {
@@ -194,9 +223,9 @@ export function claudeInfo(path: string, model?: string | null): { info: Record<
       prevKind = "assistant";
     } else {
       const content = Array.isArray(msg.content) ? msg.content : [];
-      const results = content.filter((b: any) => b && typeof b === "object" && b.type === "tool_result");
+      const results = content.filter((b): b is ClaudeContentBlock => Boolean(b && typeof b === "object" && b.type === "tool_result"));
       const isResult = results.length > 0;
-      const waited = isResult && results.every((b: any) => waits.has(String(b.tool_use_id)));
+      const waited = isResult && results.every((b) => waits.has(String(b.tool_use_id)));
       if (isResult && !waited && prevKind === "assistant" && ts && prev && ts - prev >= 0 && ts - prev < 1800) {
         parts.tools += ts - prev;
       }
@@ -209,7 +238,7 @@ export function claudeInfo(path: string, model?: string | null): { info: Record<
 
   const total = { input: 0, cached: 0, output: 0, thinking: 0 };
   const cost = new Cost("claude-opus-5-5");
-  const callRecords: Array<Record<string, any>> = [];
+  const callRecords: Array<Record<string, unknown>> = [];
   for (const mid of order) {
     const c = calls.get(mid)!;
     const u = c.usage;
@@ -259,7 +288,7 @@ export function claudeInfo(path: string, model?: string | null): { info: Record<
   const used = (Number(last.input_tokens) || 0) + (Number(last.cache_creation_input_tokens) || 0) + (Number(last.cache_read_input_tokens) || 0);
   const window = (model || "").includes("[1m]") || used > 200_000 ? 1_000_000 : 200_000;
   const spent = parts.first_token + parts.output + parts.tools;
-  const result: Record<string, any> = {
+  const result: Record<string, unknown> = {
     calls: order.length,
     tokens: total,
     model_name: calls.get(order[order.length - 1])!.model,
@@ -307,7 +336,17 @@ function calibrateContextParts(parts: Record<string, number>, used: number): Rec
   return Object.fromEntries(Object.entries(floored).filter(([, v]) => v > 0));
 }
 
-export function contextParts(calls: Array<Record<string, any>>) {
+interface AgyContextGroup { type?: string; numTokens?: number; children?: Array<{ name?: string; numTokens?: number }> }
+interface AgyCallLike {
+  stepIndices?: number[];
+  chatModel?: {
+    usage?: { thinkingOutputTokens?: number; [k: string]: unknown };
+    chatStartMetadata?: { contextWindowMetadata?: { maxContextTokens?: number; tokenBreakdown?: { groups?: AgyContextGroup[] } } };
+    [k: string]: unknown;
+  };
+}
+
+export function contextParts(calls: AgyCallLike[]) {
   if (!calls.length) return { used: 0, max: 0, groups: [] };
   const lastModel = calls[calls.length - 1].chatModel ?? {};
   const win = lastModel.chatStartMetadata?.contextWindowMetadata ?? {};
@@ -321,7 +360,7 @@ export function contextParts(calls: Array<Record<string, any>>) {
   for (const g of win.tokenBreakdown?.groups ?? []) {
     const n = Number(g.numTokens) || 0;
     if (g.type !== "TOKEN_TYPE_CHAT_MESSAGES") {
-      add(CONTEXT_GROUPS[g.type] ?? "other", n);
+      add(CONTEXT_GROUPS[String(g.type || "")] ?? "other", n);
       continue;
     }
     let childSum = 0;
@@ -353,18 +392,19 @@ export function contextParts(calls: Array<Record<string, any>>) {
   };
 }
 
-export function timeParts(steps: Array<Record<string, any>>) {
+export function timeParts(steps: Array<{ type?: string; metadata?: Record<string, unknown>; plannerResponse?: { thinkingDuration?: string } }>) {
   const runs = new Map<string, Array<[number, number, boolean]>>();
   const tools: Array<[number, number]> = [];
   const parts: Record<string, number> = { first_token: 0, thinking: 0, output: 0, tools: 0, retries: 0, other: 0 };
   for (const st of steps) {
     const md = st.metadata ?? {};
     const created = stampOf(md.createdAt);
-    const run = md.executionId;
+    const run = typeof md.executionId === "string" ? md.executionId : "";
     if (created === null || !run) continue;
     let done = stampOf(md.completedAt) ?? stampOf(md.finishedGeneratingAt) ?? created;
     const start = stampOf(md.startedAt);
-    if (QUIET_TOOLS.has(String(md.toolCall?.name || ""))) done = Math.min(done, start ?? created);
+    const tc = md.toolCall && typeof md.toolCall === "object" ? (md.toolCall as { name?: unknown }) : null;
+    if (QUIET_TOOLS.has(String(tc?.name || ""))) done = Math.min(done, start ?? created);
     const kind = String(st.type || "");
     const arr = runs.get(run) ?? [];
     arr.push([created, Math.max(created, done), kind === "CORTEX_STEP_TYPE_ERROR_MESSAGE"]);
@@ -425,7 +465,7 @@ export function turnStats(s: Session, step: number) {
     if (kinds[i] === "CORTEX_STEP_TYPE_USER_INPUT") { end = i; break; }
   }
   const md = (i: number, key: string) => stampOf(steps[i]?.metadata?.[key]);
-  const outCalls: Array<Record<string, any>> = [];
+  const outCalls: Array<{ step: number; at: number | null; model: unknown; ttft: number | null; streaming: number | null; input: number; cached: number; output: number; thinking: number; prefill: number | null; decode: number | null }> = [];
   for (const c of calls) {
     const idx = c.stepIndices;
     if (!idx.length || !(idx[0] > user && idx[0] < end)) continue;
@@ -480,7 +520,7 @@ function buildInfoAndCalls(s: Session, nowTs?: number, agentId?: string | null) 
       if (ts) stepCompactions.push(Number(ts));
     }
   }
-  const out: Record<string, any> = {
+  const out: Record<string, unknown> = {
     id: s.id,
     title: s.title,
     cwd: s.effectiveCwd,
@@ -494,8 +534,10 @@ function buildInfoAndCalls(s: Session, nowTs?: number, agentId?: string | null) 
   out.steps = items.filter((i) => i.kind === "tool").length;
   const endTs = nowTs ?? Date.now() / 1000;
   const start72 = timeline72hStart(endTs);
-  const act: Record<string, any> = activity48h(items, { nowTs: endTs, compactions: stepCompactions, agentId: resolvedAgentId });
-  const act72: Record<string, any> = activity48h(items, { nowTs: endTs, compactions: stepCompactions, agentId: resolvedAgentId, startTs: start72 });
+  const act: Record<string, unknown> = activity48h(items, { nowTs: endTs, compactions: stepCompactions, agentId: resolvedAgentId });
+  const act72: Record<string, unknown> = activity48h(items, { nowTs: endTs, compactions: stepCompactions, agentId: resolvedAgentId, startTs: start72 });
+  const actStart = Number(act.start) || 0;
+  const actEnd = Number(act.end) || endTs;
   out.activity48h = act;
 
   if (s.source === "claude") {
@@ -503,12 +545,12 @@ function buildInfoAndCalls(s: Session, nowTs?: number, agentId?: string | null) 
     const cCompacts = cinfo._compactions as number[] | undefined;
     delete cinfo._compactions;
     if (cCompacts?.length) {
-      act.compactions = dedupEventTimestamps([...stepCompactions, ...cCompacts], act.start, act.end);
+      act.compactions = dedupEventTimestamps([...stepCompactions, ...cCompacts], actStart, actEnd);
       act72.compactions = dedupEventTimestamps([...stepCompactions, ...cCompacts], start72, endTs);
     }
-    act.contextSeries = contextSeries(cRecords, act.start, act.end);
+    act.contextSeries = contextSeries(cRecords, actStart, actEnd);
     Object.assign(out, cinfo);
-    out.cost48h = cost48h(cRecords, act.start, act.end, "claude-opus-5-5");
+    out.cost48h = cost48h(cRecords, actStart, actEnd, "claude-opus-5-5");
     out.timeline72h = timeline72h(cRecords, act72, endTs, "claude-opus-5-5", items);
     return { out, items, calls: cRecords };
   }
@@ -521,8 +563,9 @@ function buildInfoAndCalls(s: Session, nowTs?: number, agentId?: string | null) 
         const cInp = Number(rec.input) || 0;
         const cRead = Number(rec.cached ?? rec.cache_read) || 0;
         const cOut = Number(rec.output) || 0;
-        cost.add(rec.model, { input: cInp, cacheRead: cRead, output: cOut });
-        rec.cost = callUnitCost(rec.model, "gpt-6-3-astra", { inp: cInp, cacheRead: cRead, out: cOut });
+        const mName = typeof rec.model === "string" ? rec.model : null;
+        cost.add(mName, { input: cInp, cacheRead: cRead, output: cOut });
+        rec.cost = callUnitCost(mName, "gpt-6-3-astra", { inp: cInp, cacheRead: cRead, out: cOut });
         rec._fallback = "gpt-6-3-astra";
         rec._raw_in = cInp;
       }
@@ -530,8 +573,8 @@ function buildInfoAndCalls(s: Session, nowTs?: number, agentId?: string | null) 
       xinfo.perf = perfSummary(xRecords);
       Object.assign(out, xinfo);
     }
-    act.contextSeries = contextSeries(xRecords, act.start, act.end);
-    out.cost48h = cost48h(xRecords, act.start, act.end, "gpt-6-3-astra");
+    act.contextSeries = contextSeries(xRecords, actStart, actEnd);
+    out.cost48h = cost48h(xRecords, actStart, actEnd, "gpt-6-3-astra");
     out.timeline72h = timeline72h(xRecords, act72, endTs, "gpt-6-3-astra", items);
     return { out, items, calls: xRecords };
   }
@@ -539,14 +582,14 @@ function buildInfoAndCalls(s: Session, nowTs?: number, agentId?: string | null) 
   const calls = agyGeneratorMetadata(s.dbPath);
   if (!calls.length) {
     act.contextSeries = [];
-    out.cost48h = cost48h([], act.start, act.end, "gemini-4-neon");
+    out.cost48h = cost48h([], actStart, actEnd, "gemini-4-neon");
     out.timeline72h = timeline72h([], act72, endTs, "gemini-4-neon", items);
     return { out, items, calls: [] };
   }
   const total = { input: 0, cached: 0, output: 0, thinking: 0 };
   let name: string | null = null;
   const cost = new Cost("gemini-4-neon");
-  const callRecords: Array<Record<string, any>> = [];
+  const callRecords: Array<Record<string, unknown>> = [];
   for (const c of calls) {
     const m = c.chatModel;
     const u = m.usage ?? {};
@@ -598,7 +641,7 @@ function buildInfoAndCalls(s: Session, nowTs?: number, agentId?: string | null) 
       .map((st) => stampOf(st.metadata?.createdAt))
       .filter((t): t is number => t !== null);
     if (trajCompacts.length) {
-      act.compactions = dedupEventTimestamps([...stepCompactions, ...trajCompacts], act.start, act.end);
+      act.compactions = dedupEventTimestamps([...stepCompactions, ...trajCompacts], actStart, actEnd);
       act72.compactions = dedupEventTimestamps([...stepCompactions, ...trajCompacts], start72, endTs);
     }
     for (const rec of callRecords) {
@@ -611,8 +654,8 @@ function buildInfoAndCalls(s: Session, nowTs?: number, agentId?: string | null) 
       if (typeof si === "number" && s.stepTimes.has(si)) rec.at = s.stepTimes.get(si);
     }
   }
-  act.contextSeries = contextSeries(callRecords, act.start, act.end);
-  out.cost48h = cost48h(callRecords, act.start, act.end, "gemini-4-neon");
+  act.contextSeries = contextSeries(callRecords, actStart, actEnd);
+  out.cost48h = cost48h(callRecords, actStart, actEnd, "gemini-4-neon");
   out.timeline72h = timeline72h(callRecords, act72, endTs, "gemini-4-neon", items);
   return { out, items, calls: callRecords };
 }
@@ -632,14 +675,24 @@ export function sessionCalls(s: Session) {
   };
 }
 
+interface ActivitySlice {
+  start: number;
+  end: number;
+  intervals?: Array<[number, number]>;
+  compactions?: number[];
+  wakes?: Array<{ ts: number; kind: string } | [number, string]>;
+  workingSeconds?: number;
+  contextSeries?: unknown;
+}
+
 export function sessionInfo(s: Session, alsoIds?: string[] | null) {
   const nowTs = Date.now() / 1000;
   const { out, items: curItems, calls: allCalls } = buildInfoAndCalls(s, nowTs);
   if (!alsoIds?.length) return out;
   const currentAgentId = s.bridge.board.get(s.id) || null;
   const seen = new Set([s.id]);
-  const act = out.activity48h;
-  const t72 = out.timeline72h ?? {};
+  const act = out.activity48h as ActivitySlice;
+  const t72 = (out.timeline72h ?? {}) as Partial<ActivitySlice>;
   const allIntervals = [...(act.intervals ?? [])];
   const allCompactions = [...(act.compactions ?? [])];
   const allWakes = [...(act.wakes ?? [])];
@@ -657,8 +710,8 @@ export function sessionInfo(s: Session, alsoIds?: string[] | null) {
     if (!prevS) continue;
     try {
       const prev = buildInfoAndCalls(prevS, nowTs, currentAgentId);
-      const pa = prev.out.activity48h ?? {};
-      const pt = prev.out.timeline72h ?? {};
+      const pa = (prev.out.activity48h ?? {}) as Partial<ActivitySlice>;
+      const pt = (prev.out.timeline72h ?? {}) as Partial<ActivitySlice>;
       allIntervals.push(...(pa.intervals ?? []));
       allCompactions.push(...(pa.compactions ?? []));
       allWakes.push(...(pa.wakes ?? []));

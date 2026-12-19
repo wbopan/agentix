@@ -125,8 +125,8 @@ async function* sseStream(
         since = headSeq;
       }
     }
-  } catch (e: any) {
-    ended = e?.name || "Error";
+  } catch (e: unknown) {
+    ended = e instanceof Error ? e.name : "Error";
   } finally {
     store.telemetry.record("sse_end", { ms: (nowSec() - start) * 1000, ended, events: sent });
   }
@@ -472,6 +472,7 @@ export function buildRouter(deps: RouteDeps): Router {
   });
 
   router.post("/v1/sessions", async ({ req }) => {
+    const optStr = (v: unknown): string | null => (typeof v === "string" ? v : null);
     const body = bodyObject(req);
     const recycleFrom = String(body.recycle_from || "").trim() || null;
     if (recycleFrom) {
@@ -481,16 +482,16 @@ export function buildRouter(deps: RouteDeps): Router {
     const device = String(body.device || req.headers["x-agentix-device"] || "").trim() || null;
     const s = await store.newSession({
       text: String(body.text || "").trim(),
-      cwd: body.cwd ?? null,
-      model: body.model ?? null,
+      cwd: optStr(body.cwd),
+      model: optStr(body.model),
       attachments: Array.isArray(body.attachments) ? body.attachments : null,
-      engine: body.engine ?? null,
-      agent: body.agent ?? null,
-      by: body.by ?? null,
-      title: body.title ?? null,
-      repo: body.repo ?? null,
+      engine: optStr(body.engine),
+      agent: optStr(body.agent),
+      by: optStr(body.by),
+      title: optStr(body.title),
+      repo: optStr(body.repo),
       device,
-      messageId: body.message_id ?? null,
+      messageId: optStr(body.message_id),
     });
     const sentItem = [...s.pending].reverse().find((p) => p.kind === "user");
     const res: Record<string, unknown> = { session: s.summary() };
@@ -507,13 +508,13 @@ export function buildRouter(deps: RouteDeps): Router {
   router.post("/v1/sessions/:id/notifications/dismiss", ({ req, params }) => {
     const body = bodyObject(req);
     const s = store.get(params.id);
-    return json(200, store.notifications.dismissNotifications(s, body.device_id ?? null));
+    return json(200, store.notifications.dismissNotifications(s, typeof body.device_id === "string" ? body.device_id : null));
   });
 
   router.post("/v1/sessions/:id/messages", ({ req, params }) => {
     const body = bodyObject(req);
     const s = store.get(params.id);
-    store.markBoard(s.id, body.agent ?? null);
+    store.markBoard(s.id, typeof body.agent === "string" ? body.agent : null);
     if (
       !body.agent &&
       !store.board.has(s.id) &&
@@ -537,9 +538,9 @@ export function buildRouter(deps: RouteDeps): Router {
       text,
       attachments,
       invert: Boolean(body.invert),
-      by: body.by ?? null,
+      by: typeof body.by === "string" ? body.by : null,
       device,
-      messageId: body.message_id ?? null,
+      messageId: typeof body.message_id === "string" ? body.message_id : null,
     });
     return json(202, { ok: true, item });
   });
@@ -556,7 +557,7 @@ export function buildRouter(deps: RouteDeps): Router {
   router.post("/v1/sessions/:id/read", ({ req, params }) => {
     const body = bodyObject(req);
     const s = store.get(params.id);
-    return json(200, store.notifications.markRead(s, body.device_id ?? null));
+    return json(200, store.notifications.markRead(s, typeof body.device_id === "string" ? body.device_id : null));
   });
 
   router.post("/v1/sessions/:id/organize", ({ req, params }) => {
@@ -571,7 +572,12 @@ export function buildRouter(deps: RouteDeps): Router {
 
   router.post("/v1/sessions/:id/model", async ({ req, params }) => {
     const body = bodyObject(req);
-    await store.setModel(store.get(params.id), body.model ?? null, body.engine ?? null, Boolean(body.lazy));
+    await store.setModel(
+      store.get(params.id),
+      typeof body.model === "string" ? body.model : null,
+      typeof body.engine === "string" ? body.engine : null,
+      Boolean(body.lazy),
+    );
     return json(200, { ok: true });
   });
 
@@ -607,7 +613,7 @@ export function buildRouter(deps: RouteDeps): Router {
 
   router.post("/v1/control", ({ req }) => {
     const body = bodyObject(req);
-    return json(200, writeControl(body.key, body.value, instPaths(), settingsView));
+    return json(200, writeControl(typeof body.key === "string" ? body.key : "", body.value, instPaths(), settingsView));
   });
 
   router.post("/v1/settings", ({ req }) => {

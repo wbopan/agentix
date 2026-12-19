@@ -86,7 +86,7 @@ function isoFromEpoch(ts: unknown): string | null {
 
 export function extractPctSummary(
   engine: string,
-  limits: Array<Record<string, any>>,
+  limits: Array<Record<string, unknown>>,
 ): [number | null, number | null, string | null, string | null] {
   let weeklyPct: number | null = null;
   let weeklyReset: string | null = null;
@@ -124,7 +124,7 @@ export function extractPctSummary(
   return [weeklyPct, fivePct, weeklyReset, fiveReset];
 }
 
-function matchRunnerUsageRow(acc: Account, rows: Array<Record<string, any>>): Record<string, any> | null {
+function matchRunnerUsageRow(acc: Account, rows: Array<Record<string, unknown>>): Record<string, unknown> | null {
   const wantId = acc.id.toLowerCase();
   const wantSlot = acc.slot.toLowerCase();
   const wantKind = acc.engine === "antigravity" ? "antigravity" : acc.engine === "codex" ? "codex" : "claude";
@@ -145,15 +145,15 @@ function matchRunnerUsageRow(acc: Account, rows: Array<Record<string, any>>): Re
   return null;
 }
 
-async function fetchRunnerUsage(runnerUrl?: string, timeoutMs = 8000): Promise<Array<Record<string, any>> | null> {
+async function fetchRunnerUsage(runnerUrl?: string, timeoutMs = 8000): Promise<Array<Record<string, unknown>> | null> {
   const base = (runnerUrl || DEFAULT_RUNNER_URL).replace(/\/+$/, "");
   const res = await fetch(`${base}/v1/usage`, {
     headers: { "User-Agent": "agentix-acct" },
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) return null;
-  const data: any = await res.json();
-  return Array.isArray(data?.accounts) ? data.accounts : null;
+  const data = (await res.json()) as { accounts?: unknown };
+  return Array.isArray(data?.accounts) ? (data.accounts as Array<Record<string, unknown>>) : null;
 }
 
 export function buildTempAgyHome(
@@ -235,15 +235,19 @@ export async function buildTempCodexHome(
 
   const lines = ['forced_login_method = "chatgpt"', 'cli_auth_credentials_store = "file"', "", "[features]", "memories = false", ""];
   if (opts.mcpConfig) {
-    let rawMcp: any;
+    let rawMcp: unknown;
     try {
       rawMcp = JSON.parse(existsSync(opts.mcpConfig) ? readFileSync(opts.mcpConfig, "utf8") : String(opts.mcpConfig));
-    } catch (e: any) {
-      throw new HeadlessError(`Failed to parse Codex headless --mcp-config: ${e?.message || e}`);
+    } catch (e: unknown) {
+      throw new HeadlessError(`Failed to parse Codex headless --mcp-config: ${e instanceof Error ? e.message : String(e)}`);
     }
-    const servers = rawMcp && typeof rawMcp === "object" ? rawMcp.mcpServers || {} : {};
-    for (const [name, cfg] of Object.entries<any>(servers)) {
-      if (!cfg || typeof cfg !== "object") continue;
+    const serversObj =
+      rawMcp && typeof rawMcp === "object" && (rawMcp as { mcpServers?: unknown }).mcpServers && typeof (rawMcp as { mcpServers?: unknown }).mcpServers === "object"
+        ? ((rawMcp as { mcpServers: Record<string, unknown> }).mcpServers)
+        : {};
+    for (const [name, rawCfg] of Object.entries(serversObj)) {
+      if (!rawCfg || typeof rawCfg !== "object") continue;
+      const cfg = rawCfg as { url?: unknown; command?: unknown; args?: unknown };
       if (cfg.url) {
         lines.push(`[mcp_servers.${JSON.stringify(name)}]`);
         lines.push(`url = ${JSON.stringify(String(cfg.url))}`);
@@ -288,7 +292,7 @@ export interface QuotaRow {
   five_hour_remaining_pct: number | null;
   weekly_reset_at: string | null;
   five_hour_reset_at: string | null;
-  limits: Array<Record<string, any>>;
+  limits: Array<Record<string, unknown>>;
   error: string | null;
 }
 
@@ -305,7 +309,7 @@ async function liveAgyQuota(acc: Account, rh = realHome(), agyBin?: string, time
     }
     const payload = JSON.parse(r.stdout);
     const groups = payload?.command?.data?.groups || [];
-    const limits: Array<Record<string, any>> = [];
+    const limits: Array<Record<string, unknown>> = [];
     for (const g of groups) {
       const gname = String(g.name || "");
       const gemini = gname.toLowerCase().includes("gemini");
@@ -373,8 +377,11 @@ async function liveClaudeQuota(acc: Account, rh = realHome(), timeoutMs = 15_000
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new HeadlessError(`Claude usage HTTP ${res.status}`);
-  const data: any = await res.json();
-  const limits: Array<Record<string, any>> = [];
+  const data = (await res.json()) as {
+    limits?: Array<{ kind?: unknown; percent_precise?: number; percent?: number; scope?: { model?: { display_name?: string } }; group?: string; resets_at?: string }>;
+    five_hour?: { utilization?: number | null; resets_at?: string };
+  };
+  const limits: Array<Record<string, unknown>> = [];
   for (const l of data.limits || []) {
     const kind = String(l.kind || "");
     const used = l.percent_precise ?? l.percent;
@@ -432,8 +439,8 @@ async function liveCodexQuota(acc: Account, rh = realHome(), timeoutMs = 15_000)
     try { await syncGatewayToken(acc, false); } catch { /* ignore */ }
   }
   const authPath = acc.auth.dir ? join(acc.auth.dir, "auth.json") : join(rh, ".codex", "auth.json");
-  let raw: any = {};
-  try { raw = JSON.parse(readFileSync(authPath, "utf8")); } catch { /* ignore */ }
+  let raw: { tokens?: { access_token?: unknown; account_id?: unknown } } = {};
+  try { raw = JSON.parse(readFileSync(authPath, "utf8")) as typeof raw; } catch { /* ignore */ }
   const tokens = raw?.tokens && typeof raw.tokens === "object" ? raw.tokens : {};
   const access = String(tokens.access_token || "").trim();
   const accountId = String(tokens.account_id || "").trim();
@@ -450,9 +457,10 @@ async function liveCodexQuota(acc: Account, rh = realHome(), timeoutMs = 15_000)
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new HeadlessError(`Codex usage HTTP ${res.status}`);
-  const data: any = await res.json();
+  const data = (await res.json()) as Record<string, unknown>;
   const [plan, limits] = parseCodexUsage(data);
-  const [w, f, wr, fr] = extractPctSummary("codex", limits);
+  const limitRows = limits as unknown as Array<Record<string, unknown>>;
+  const [w, f, wr, fr] = extractPctSummary("codex", limitRows);
   return {
     id: acc.id,
     engine: acc.engine,
@@ -466,14 +474,14 @@ async function liveCodexQuota(acc: Account, rh = realHome(), timeoutMs = 15_000)
     five_hour_remaining_pct: f,
     weekly_reset_at: wr,
     five_hour_reset_at: fr,
-    limits,
+    limits: limitRows,
     error: null,
   };
 }
 
 export async function checkQuota(
   acc: Account,
-  opts: { live?: boolean; runnerUrl?: string; realHome?: string; agyBin?: string; runnerRows?: Array<Record<string, any>> | null } = {},
+  opts: { live?: boolean; runnerUrl?: string; realHome?: string; agyBin?: string; runnerRows?: Array<Record<string, unknown>> | null } = {},
 ): Promise<QuotaRow> {
   if (!opts.live) {
     try {
@@ -481,7 +489,7 @@ export async function checkQuota(
       if (Array.isArray(rows)) {
         const hit = matchRunnerUsageRow(acc, rows);
         if (hit) {
-          const limits = Array.isArray(hit.limits) ? hit.limits : [];
+          const limits = Array.isArray(hit.limits) ? (hit.limits as Array<Record<string, unknown>>) : [];
           const [w, f, wr, fr] = extractPctSummary(acc.engine, limits);
           return {
             id: acc.id,
@@ -489,7 +497,7 @@ export async function checkQuota(
             slot: acc.slot,
             label: acc.label,
             email: acc.email || String(hit.email || ""),
-            plan: hit.plan ?? null,
+            plan: typeof hit.plan === "string" ? hit.plan : null,
             source: "runner",
             stale: Boolean(hit.stale),
             weekly_remaining_pct: w,
@@ -497,7 +505,7 @@ export async function checkQuota(
             weekly_reset_at: wr,
             five_hour_reset_at: fr,
             limits,
-            error: hit.error ?? null,
+            error: typeof hit.error === "string" ? hit.error : null,
           };
         }
       }
@@ -507,7 +515,7 @@ export async function checkQuota(
     if (acc.engine === "antigravity") return await liveAgyQuota(acc, opts.realHome, opts.agyBin);
     if (acc.engine === "codex") return await liveCodexQuota(acc, opts.realHome);
     return await liveClaudeQuota(acc, opts.realHome);
-  } catch (e: any) {
+  } catch (e: unknown) {
     return {
       id: acc.id,
       engine: acc.engine,
@@ -522,7 +530,7 @@ export async function checkQuota(
       weekly_reset_at: null,
       five_hour_reset_at: null,
       limits: [],
-      error: e?.message || String(e),
+      error: e instanceof Error ? e.message : String(e),
     };
   }
 }
@@ -535,7 +543,7 @@ export async function checkAllQuotas(
     const eng = normalizeEngine(opts.engine);
     items = items.filter((a) => a.engine === eng);
   }
-  let rows: Array<Record<string, any>> | null = null;
+  let rows: Array<Record<string, unknown>> | null = null;
   if (!opts.live) {
     try { rows = await fetchRunnerUsage(opts.runnerUrl); } catch { rows = null; }
   }
@@ -581,23 +589,23 @@ export async function enforceQuotaGuard(
   return q;
 }
 
-function parseAgyStreamResult(stdout: string): Record<string, any> | null {
+function parseAgyStreamResult(stdout: string): Record<string, unknown> | null {
   for (const line of stdout.split("\n").reverse()) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     try {
-      const ev = JSON.parse(trimmed);
+      const ev = JSON.parse(trimmed) as { event?: unknown; result?: unknown };
       if (ev && typeof ev === "object" && ev.event === "result" && ev.result && typeof ev.result === "object") {
-        return ev.result;
+        return ev.result as Record<string, unknown>;
       }
     } catch { /* next */ }
   }
   return null;
 }
 
-function parseCodexJsonlResult(stdout: string): { text: string; usage: unknown; events: Array<Record<string, any>> } {
+function parseCodexJsonlResult(stdout: string): { text: string; usage: unknown; events: Array<Record<string, unknown>> } {
   let lastText = "";
-  const events: Array<Record<string, any>> = [];
+  const events: Array<Record<string, unknown>> = [];
   let usage: unknown = null;
   for (const line of stdout.split("\n")) {
     const trimmed = line.trim();
@@ -648,7 +656,7 @@ export async function runHeadless(opts: RunHeadlessOptions): Promise<{
   returncode: number;
   text: string;
   raw: string;
-  json: Record<string, any>;
+  json: Record<string, unknown>;
   stderr: string;
   account: Record<string, string>;
   quota: QuotaRow | null;
@@ -711,7 +719,7 @@ export async function runHeadless(opts: RunHeadlessOptions): Promise<{
         timeout: (timeoutS + 30) * 1000,
         maxBuffer: 64 * 1024 * 1024,
       });
-      if (r.error && (r.error as any).code === "ETIMEDOUT") {
+      if (r.error && (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
         throw new HeadlessError(`Antigravity headless timed out after ${timeoutS}s (account=${acc.id})`);
       }
       const stdout = r.stdout || "";
@@ -772,7 +780,7 @@ export async function runHeadless(opts: RunHeadlessOptions): Promise<{
         timeout: timeoutS * 1000,
         maxBuffer: 64 * 1024 * 1024,
       });
-      if (r.error && (r.error as any).code === "ETIMEDOUT") {
+      if (r.error && (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
         throw new HeadlessError(`Codex headless timed out after ${timeoutS}s (account=${acc.id})`);
       }
       const stdout = r.stdout || "";
@@ -797,8 +805,8 @@ export async function runHeadless(opts: RunHeadlessOptions): Promise<{
   if (acc.auth.dir) env.CLAUDE_SECURESTORAGE_CONFIG_DIR = acc.auth.dir;
   if (acc.auth.token_file) {
     let tok: string;
-    try { tok = readFileSync(acc.auth.token_file, "utf8").trim(); } catch (e: any) {
-      throw new HeadlessError(`Claude Code account ${acc.id} failed to read token file: ${e?.message || e}`);
+    try { tok = readFileSync(acc.auth.token_file, "utf8").trim(); } catch (e: unknown) {
+      throw new HeadlessError(`Claude Code account ${acc.id} failed to read token file: ${e instanceof Error ? e.message : String(e)}`);
     }
     if (!tok) throw new HeadlessError(`Claude Code account ${acc.id} token file is empty`);
     env.CLAUDE_CODE_OAUTH_TOKEN = tok;
@@ -828,11 +836,11 @@ export async function runHeadless(opts: RunHeadlessOptions): Promise<{
     timeout: timeoutS * 1000,
     maxBuffer: 64 * 1024 * 1024,
   });
-  if (r.error && (r.error as any).code === "ETIMEDOUT") {
+  if (r.error && (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
     throw new HeadlessError(`Claude Code headless timed out after ${timeoutS}s (account=${acc.id})`);
   }
   const stdout = r.stdout || "";
-  let parsed: Record<string, any> | null = null;
+  let parsed: Record<string, unknown> | null = null;
   if (claudeFmt === "json") {
     try {
       const p = JSON.parse(stdout);

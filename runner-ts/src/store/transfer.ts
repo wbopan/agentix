@@ -153,7 +153,7 @@ export async function exportConversation(store: Store, s: Session): Promise<Buff
       : s.source === "codex"
         ? entry.account || "codex"
         : entry.account || "claude-code";
-  const meta: Record<string, any> = {
+  const meta: Record<string, unknown> = {
     session_id: s.id,
     cwd: realCwd,
     created: entry.created || store.now(),
@@ -195,10 +195,15 @@ export async function importConversation(
   sid: string,
   blob: Buffer,
   opts: { cwd?: string | null; engine?: string | null; agent?: string | null; restore?: boolean } = {},
-): Promise<Record<string, any>> {
+): Promise<Record<string, unknown>> {
   if (!validSid(sid)) throw new Error("bad conversation id");
   const meta = readMeta(blob);
-  const rawCwd = expandHome(opts.cwd || meta.cwd || HOME);
+  const metaCwd = typeof meta.cwd === "string" ? meta.cwd : "";
+  const metaAgent = typeof meta.agent === "string" ? meta.agent : undefined;
+  const metaAccount = typeof meta.account === "string" ? meta.account : undefined;
+  const metaModel = typeof meta.model === "string" ? meta.model : undefined;
+  const metaCreated = typeof meta.created === "number" ? meta.created : undefined;
+  const rawCwd = expandHome(opts.cwd || metaCwd || HOME);
   let cwd = rawCwd;
   try { cwd = realpathSync(rawCwd); } catch { /* may not exist yet */ }
   const restore = Boolean(opts.restore);
@@ -208,14 +213,14 @@ export async function importConversation(
   }
 
   const adopt = () => {
-    const agent = opts.agent || meta.agent;
-    const org = meta.org && typeof meta.org === "object" ? meta.org : {};
+    const agent = opts.agent || metaAgent;
+    const org = meta.org && typeof meta.org === "object" ? (meta.org as Record<string, unknown>) : {};
     if (Object.keys(org).length || !restore) {
       store.org.sessions[sid] = { ...(store.org.sessions[sid] ?? {}), ...org };
       store.saveOrg();
     }
     if (meta.notify && typeof meta.notify === "object" && Object.keys(meta.notify).length) {
-      store.notifications.sessionsMeta[sid] = meta.notify;
+      store.notifications.sessionsMeta[sid] = meta.notify as typeof store.notifications.sessionsMeta[string];
       store.notifications.save();
     }
     const sess = store.sessions.get(sid);
@@ -238,7 +243,7 @@ export async function importConversation(
         .find((a) => a.hostPid === mPid && a.alive() && Math.abs((a.started || 0) - mStarted) < 2.0);
       if (liveOwner && prevLastHost === mPid && agyDbStepCount(dbPath) >= Number(meta.db_steps || 0)) {
         log("skipping redundant R2 restore of own live agy host", sid, "host_pid", mPid);
-        const wantAcc = opts.engine || meta.account;
+        const wantAcc = opts.engine || metaAccount;
         store.setAgyAccount(sid, wantAcc && agyFind(wantAcc) ? wantAcc : AGY_DEFAULT);
         adopt();
         return meta;
@@ -267,7 +272,7 @@ export async function importConversation(
         a.staleSessions.add(sid);
       }
     }
-    const wantAcc = opts.engine || meta.account;
+    const wantAcc = opts.engine || metaAccount;
     store.setAgyAccount(sid, wantAcc && agyFind(wantAcc) ? wantAcc : AGY_DEFAULT);
     store.sessions.delete(sid);
     adopt();
@@ -278,13 +283,13 @@ export async function importConversation(
     const wtRestore = restore && isWorktreeCwd(cwd);
     if (restore && !existsSync(cwd) && !wtRestore) cwd = HOME;
     if (!wtRestore) mkdirSync(cwd, { recursive: true });
-    const acc = codexAccount(opts.engine || meta.account);
+    const acc = codexAccount(opts.engine || metaAccount);
     const aid = acc?.slot || "codex";
     const codexHome = acc?.auth.dir || CODEX_SHARED;
     unpackCodex(blob, join(codexHome, "sessions"), sid, cwd);
-    const entry: Record<string, any> = { cwd, created: meta.created || store.now() };
+    const entry: { cwd: string; created: number; account?: string; model?: string } = { cwd, created: metaCreated || store.now() };
     if (aid !== "codex") entry.account = aid;
-    if (meta.model) entry.model = meta.model;
+    if (metaModel) entry.model = metaModel;
     store.codex[sid] = entry;
     store.saveCodexSessions();
     const old = store.sessions.get(sid);
@@ -298,11 +303,11 @@ export async function importConversation(
   const wtRestore = restore && isWorktreeCwd(cwd);
   if (restore && !existsSync(cwd) && !wtRestore) cwd = HOME;
   if (!wtRestore) mkdirSync(cwd, { recursive: true });
-  const aid = claudeAccount(opts.engine || meta.account).slot;
+  const aid = claudeAccount(opts.engine || metaAccount).slot;
   unpack(blob, claudeProjectDir(cwd), sid, cwd);
-  const entry: Record<string, any> = { cwd, created: meta.created || store.now() };
+  const entry: { cwd: string; created: number; account?: string; model?: string } = { cwd, created: metaCreated || store.now() };
   if (aid !== "claude-code") entry.account = aid;
-  if (meta.model && splitModel(meta.model)[0] !== "default") entry.model = meta.model;
+  if (metaModel && splitModel(metaModel)[0] !== "default") entry.model = metaModel;
   store.claude[sid] = entry;
   store.saveClaudeSessions();
   const old = store.sessions.get(sid);

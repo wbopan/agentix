@@ -75,7 +75,7 @@ export class ArtifactsManager {
   }
 
   private loadApprovals(): void {
-    const data = readJson<Record<string, any> | null>(this.statePath, null);
+    const data = readJson<{ approvals?: Record<string, Record<string, { mtime: number; approvedAt: number }>> } | null>(this.statePath, null);
     this.approvals = data && typeof data.approvals === "object" && data.approvals ? data.approvals : {};
   }
 
@@ -325,7 +325,7 @@ export class ArtifactsManager {
       if (st.size > BRAIN_MAX_BYTES) continue;
       const mtime = st.mtimeMs / 1000;
       const rel = info.rel;
-      let fileMeta: Record<string, any> = {};
+      let fileMeta: { summary?: string; updatedAt?: string; userFacing?: boolean; requestFeedback?: boolean } = {};
       const metaPath = `${safe}.metadata.json`;
       if (existsSync(metaPath)) {
         const parsed = parseArtifactMetadata(readJson(metaPath, null));

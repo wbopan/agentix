@@ -119,7 +119,7 @@ describe("transcript readers (Claude, Codex, Agy) & PR #26 idle pose", () => {
 
     const info = claudeInfo(jsonl);
     expect(info.calls.length).toBe(1);
-    expect(info.info.context.used).toBeGreaterThan(0);
+    expect((info.info.context as { used: number }).used).toBeGreaterThan(0);
 
     const sInfo = sessionInfo(sess);
     expect((sInfo.context as any).used).toBeGreaterThan(0);

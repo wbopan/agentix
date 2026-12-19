@@ -66,17 +66,17 @@ export function scrubEngineEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Pro
 
 const slug = (t: unknown) => String(t ?? "").trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
 
-function handle(entry: Record<string, any>, auth: Auth, slot: string): string {
+function handle(entry: Record<string, unknown>, auth: Auth, slot: string): string {
   const email = String(entry.email ?? "").trim().toLowerCase();
   if (email.includes("@")) { const local = slug(email.split("@", 1)[0]); if (local) return local; }
   for (const key of ["home", "dir"] as const) {
-    const val = (auth as any)[key] || entry[key];
+    const val = (key === "home" ? auth.home : auth.dir) || entry[key];
     if (val) { const b = slug(basename(String(val).replace(/\/+$/, ""))); if (b) return b; }
   }
   return slug(slot) || "default";
 }
 
-function canonicalId(engine: Family, rawId: string, entry: Record<string, any>, auth: Auth, slot: string, used: Set<string>): string {
+function canonicalId(engine: Family, rawId: string, entry: Record<string, unknown>, auth: Auth, slot: string, used: Set<string>): string {
   let base: string;
   if (rawId && rawId.includes(":")) base = rawId.trim();
   else if (rawId && !rawId.startsWith(PREFIX[engine] + ":")) base = `${PREFIX[engine]}:${slug(rawId) || handle(entry, auth, slot)}`;
@@ -89,46 +89,48 @@ function canonicalId(engine: Family, rawId: string, entry: Record<string, any>, 
 
 const expand = (p: unknown) => expandHome(String(p));
 
-export function gatewayFields(raw: Record<string, any>): Auth {
+export function gatewayFields(raw: Record<string, unknown>): Auth {
   const out: Auth = { kind: GATEWAY_KIND };
-  for (const key of ["base_url", "key_env", "model", "context"] as const) {
-    if (raw[key] !== undefined && raw[key] !== null && raw[key] !== "") (out as any)[key] = key === "context" ? Math.trunc(Number(raw[key])) : String(raw[key]);
-  }
+  if (raw.base_url !== undefined && raw.base_url !== null && raw.base_url !== "") out.base_url = String(raw.base_url);
+  if (raw.key_env !== undefined && raw.key_env !== null && raw.key_env !== "") out.key_env = String(raw.key_env);
+  if (raw.model !== undefined && raw.model !== null && raw.model !== "") out.model = String(raw.model);
+  if (raw.context !== undefined && raw.context !== null && raw.context !== "") out.context = Math.trunc(Number(raw.context));
   return out;
 }
 
 /** One entry of accounts.json or of an older per-engine file. */
 export function normalizeEntry(raw: unknown, defaultEngine: string | null, used: Set<string>, firstForEngine: boolean): Account | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const r = raw as Record<string, any>;
+  const r = raw as Record<string, unknown>;
   let slot = String(r.slot ?? "").trim();
   const rawId = String(r.id ?? "").trim();
-  const engine = normalizeEngine(r.engine || defaultEngine || slot || rawId) as Family;
+  const engine = normalizeEngine(String(r.engine || defaultEngine || slot || rawId)) as Family;
   if (!["antigravity", "claude-code", "codex"].includes(engine)) return null;
   // In the older files `id` is the slot (antigravity, antigravity-2, claude-code ...).
   if (!slot) slot = rawId && !rawId.includes(":") ? rawId : engine;
   const explicitId = rawId.includes(":") || r.slot ? rawId : "";
-  const ra = r.auth && typeof r.auth === "object" ? r.auth : {};
+  const ra = (r.auth && typeof r.auth === "object" ? r.auth : {}) as Record<string, unknown>;
   let auth: Auth;
   if (engine === "antigravity") {
-    auth = { kind: ra.kind || "agy-oauth-home" };
+    auth = { kind: String(ra.kind || "agy-oauth-home") };
     const home = ra.home || r.home;
     if (home) auth.home = expand(home);
     if (ra.op_item || r.item) auth.op_item = String(ra.op_item || r.item);
   } else if (engine === "codex") {
     const dir = ra.dir || r.dir;
     const gurl = ra.gateway_url || r.gateway_url;
-    auth = { kind: ra.kind || r.auth_kind || (gurl ? "codex-gateway-token" : "codex-oauth-dir") };
+    auth = { kind: String(ra.kind || r.auth_kind || (gurl ? "codex-gateway-token" : "codex-oauth-dir")) };
     if (dir) auth.dir = expand(dir);
     if (gurl) auth.gateway_url = String(gurl);
   } else {
     const tokenFile = ra.token_file || r.token_file;
     const dir = ra.dir || r.dir;
-    const gateway = ra.kind === GATEWAY_KIND ? ra : r.gateway;
-    if (gateway && typeof gateway === "object" && gateway.base_url && gateway.model) auth = gatewayFields(gateway);
-    else if (tokenFile) auth = { kind: ra.kind || "claude-token-file", token_file: expand(tokenFile) };
-    else if (dir) auth = { kind: ra.kind || "claude-oauth-dir", dir: expand(dir) };
-    else auth = { kind: ra.kind || "claude-keychain" };
+    const gatewayRaw = ra.kind === GATEWAY_KIND ? ra : r.gateway;
+    const gateway = gatewayRaw && typeof gatewayRaw === "object" ? (gatewayRaw as Record<string, unknown>) : null;
+    if (gateway && gateway.base_url && gateway.model) auth = gatewayFields(gateway);
+    else if (tokenFile) auth = { kind: String(ra.kind || "claude-token-file"), token_file: expand(tokenFile) };
+    else if (dir) auth = { kind: String(ra.kind || "claude-oauth-dir"), dir: expand(dir) };
+    else auth = { kind: String(ra.kind || "claude-keychain") };
     if (ra.op_item || r.item) auth.op_item = String(ra.op_item || r.item);
   }
   return {
@@ -163,8 +165,11 @@ export function loadAccounts(o: AccountFiles = {}): Account[] {
   if (cache?.key === key) return cache.accounts.map((a) => ({ ...a, auth: { ...a.auth } }));
   const used = new Set<string>();
   const out: Account[] = [];
-  let raw: any = readJson(unified, null);
-  if (raw && !Array.isArray(raw) && Array.isArray(raw.accounts)) raw = raw.accounts;
+  const parsed = readJson<unknown>(unified, null);
+  const raw =
+    parsed && typeof parsed === "object" && !Array.isArray(parsed) && Array.isArray((parsed as { accounts?: unknown }).accounts)
+      ? (parsed as { accounts: unknown[] }).accounts
+      : parsed;
   if (Array.isArray(raw) && raw.length) {
     const seen = new Set<string>();
     for (const entry of raw) {

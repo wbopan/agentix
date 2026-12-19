@@ -36,7 +36,12 @@ export function acquireRunnerLock(port: number, timeoutS = 3, state = STATE): Pr
     let out = "";
     child.stdout!.on("data", (d) => {
       out += d;
-      if (out.includes("ok\n")) { child.stdout!.removeAllListeners("data"); child.unref(); (child.stdout as any).unref?.(); resolve(child); }
+      if (out.includes("ok\n")) {
+        child.stdout!.removeAllListeners("data");
+        child.unref();
+        (child.stdout as (NodeJS.ReadableStream & { unref?: () => void }) | null)?.unref?.();
+        resolve(child);
+      }
     });
     child.on("exit", () => resolve(null));
     child.on("error", () => resolve(null));

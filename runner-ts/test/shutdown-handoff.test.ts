@@ -194,11 +194,48 @@ describe("shutdown, R2 flush, services serialization, and Link follow/gateway sw
     expect(setModelArgs).toEqual(["opus@high", "claude-deepseek"]);
 
     store.setModel = origSetModel;
+
+    // Verify P1-4: Link.follow() requires 3 consecutive quiet seconds after the 5s start window,
+    // NOT 3 rapid event-loop wakes during a burst of session events.
+    const burstSid = "00000000-0000-4000-8000-000000000556";
+    store.claude[burstSid] = { cwd: dir, created: Date.now() / 1000, account: "claude-code" };
+    const origSend = store.send.bind(store);
+    store.send = (sess, opts) => ({ id: "p-burst", kind: "user", text: opts.text, step: 1, ts: Date.now() / 1000 });
+    const tStart = Date.now();
+    client.send(JSON.stringify({
+      type: "send",
+      agent: "burst-agent",
+      turn: "t-burst",
+      session_id: burstSid,
+      engine: "claude-code",
+      cwd: dir,
+      text: "burst check",
+    }));
+
+    // Wait past the 5s initial follow window, then fire 8 rapid session events 40ms apart (320ms total).
+    // Under the old bug, 3 rapid wakes finished follow() in ~120ms (<5.5s). Monotonic 3s rest must hold until >= ~7.0s!
+    await new Promise((r) => setTimeout(r, 5150));
+    expect(received.some((m) => m.type === "turn_end" && m.turn === "t-burst")).toBe(false);
+    for (let i = 0; i < 8; i++) {
+      store.events.emit("session", { session: burstSid });
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    // Right after the 8-event burst (~5.5s), follow() must STILL be open!
+    expect(received.some((m) => m.type === "turn_end" && m.turn === "t-burst")).toBe(false);
+    // Wait for genuine quiet rest to complete and emit turn_end.
+    for (let i = 0; i < 120 && !received.some((m) => m.type === "turn_end" && m.turn === "t-burst"); i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const elapsed = Date.now() - tStart;
+    expect(received.some((m) => m.type === "turn_end" && m.turn === "t-burst")).toBe(true);
+    expect(elapsed).toBeGreaterThanOrEqual(7000);
+
+    store.send = origSend;
     link.halt();
     await runP.catch(() => undefined);
     wss.close();
     store.telemetry.close();
-  });
+  }, 15_000);
 
   // Kept last because startRunner().shutdown() flips the process-wide shutdown AbortController.
   it("startRunner() starts on an isolated ephemeral port and shuts down cleanly on SIGUSR1 (in-place) without touching 41120", async () => {

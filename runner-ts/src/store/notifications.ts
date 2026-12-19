@@ -109,10 +109,10 @@ export class NotificationManager {
   }
 
   load(): void {
-    const raw = readJson<Record<string, any> | null>(this.statePath, null);
+    const raw = readJson<{ sessions?: Record<string, Record<string, unknown>> } | null>(this.statePath, null);
     const cleaned: Record<string, NotifyEntry> = {};
     if (raw && typeof raw.sessions === "object" && raw.sessions) {
-      for (const [sid, entry] of Object.entries(raw.sessions as Record<string, any>)) {
+      for (const [sid, entry] of Object.entries(raw.sessions)) {
         if (!entry || typeof entry !== "object") continue;
         cleaned[sid] = {
           notified_step: Math.trunc(Number(entry.notified_step) || 0),
@@ -321,9 +321,9 @@ export class NotificationManager {
   }
 
   private latestNotifiableStep(s: Session): [number, number, Item, number] | null {
-    const [silentBase, descIdx] = (s as any).stepsMeta() as [Set<number>, number[], number, number[]];
+    const [silentBase, descIdx] = s.stepsMeta();
     const silent = s.compactSteps.size ? new Set([...silentBase, ...s.compactSteps]) : silentBase;
-    const folded = (s as any).commentary() as Set<string>;
+    const folded = s.commentary();
     for (const idx of descIdx) {
       const step = s.steps.get(idx)!;
       if (step.kind === 132 && DONE.has(step.status) && !silent.has(idx)) {
@@ -350,9 +350,9 @@ export class NotificationManager {
   }
 
   private backfillSortAt(s: Session): number {
-    const [silentBase, descIdx] = (s as any).stepsMeta() as [Set<number>, number[], number, number[]];
+    const [silentBase, descIdx] = s.stepsMeta();
     const silent = s.compactSteps.size ? new Set([...silentBase, ...s.compactSteps]) : silentBase;
-    const folded = (s as any).commentary() as Set<string>;
+    const folded = s.commentary();
     for (const idx of descIdx) {
       const step = s.steps.get(idx)!;
       if (step.kind === 14) {
@@ -499,7 +499,7 @@ export class NotificationManager {
     for (const s of this.host.sessions.values()) {
       if (s.prevTurn && !s.turn) s.turnDroppedAt = nowMono;
       s.prevTurn = Boolean(s.turn);
-      const maxUserStep = ((s as any).stepsMeta() as [Set<number>, number[], number, number[]])[2];
+      const maxUserStep = s.stepsMeta()[2];
       const notifiable = this.pushesTurns(s);
       const latest = this.latestNotifiableStep(s);
 

@@ -38,6 +38,24 @@ export interface AcpHostView {
   readonly stopped: boolean;
   readonly generation: number;
   readonly activePrompts: Map<string, number>;
+  startedOffline?: boolean;
+}
+
+export interface SessionMeta {
+  title?: string;
+  cwd?: string;
+  parent?: string;
+  model?: string;
+  created?: number;
+  [k: string]: unknown;
+}
+
+export interface OrgSessionEntry {
+  title?: string;
+  shape?: string;
+  color?: string;
+  model?: string;
+  [k: string]: unknown;
 }
 
 export interface SessionHostBridge {
@@ -58,7 +76,7 @@ export interface SessionHostBridge {
   readonly codexModels: Item[] | null;
   readonly codexDefault: string | null;
   nextLiveSeq(): number;
-  orgSession(sid: string): Record<string, any>;
+  orgSession(sid: string): OrgSessionEntry;
   setOrgModel(sid: string, model: string): void;
   acpKey(sid: string): string;
   agyAccountOf(sid: string): string;
@@ -76,7 +94,8 @@ export class Session {
   source: string;
   readonly bridge: SessionHostBridge;
 
-  meta: Record<string, any> = {};
+  meta: SessionMeta = {};
+  retryCount = 0;
   cwd: string | null = null;
   account = "antigravity";
   steps: Steps = new Map();
@@ -164,7 +183,7 @@ export class Session {
     return this.bridge.now();
   }
 
-  get mine(): Record<string, any> {
+  get mine(): OrgSessionEntry {
     return this.bridge.orgSession(this.id);
   }
 
@@ -462,7 +481,7 @@ export class Session {
 
   private static readonly AGY_BG_TOOLS = new Set(["run_command", "run_workflow", "invoke_subagent"]);
 
-  protected stepsMeta(): [Set<number>, number[], number, number[]] {
+  stepsMeta(): [Set<number>, number[], number, number[]] {
     const c = this.stepsCache;
     if (c && c.items === this.dbItems && c.steps === this.steps && c.size === this.steps.size && c.ver === this.stepsVer) {
       return c.val;
@@ -661,7 +680,7 @@ export class Session {
     );
   }
 
-  protected commentary(): Set<string> {
+  commentary(): Set<string> {
     const active = this.awaitingReply();
     const sessionFlag = this.bridge.boardExplicit.has(this.id);
     const originFlag = this.bridge.boardExplicitOrigin.has(this.id);

@@ -41,6 +41,8 @@ const ROLES = new Set(["orchestrate", "worker", "monitor", "swarm-maintainer"]);
 const MEMORY_LINE = /MEMORY-RULES|personal-wiki|memory-maintainer/;
 
 export function repoRoot(): string {
+  const fromEnv = (process.env.AGENTIX_REPO_ROOT || "").trim();
+  if (fromEnv && existsSync(join(fromEnv, "home", "AGENTS.md")) && existsSync(join(fromEnv, "skills"))) return fromEnv;
   const here = dirname(fileURLToPath(import.meta.url));
   // Works from both runner-ts/src/home/ and runner-ts/dist/
   for (const rel of ["../../..", "../.."]) {

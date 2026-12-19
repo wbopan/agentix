@@ -198,7 +198,7 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
   store.sessions.set(sid, s);
   store.recordInitialTitle(sid, opts.title);
   store.notifications.markUserActivity(s, t);
-  applyModelsFromResult(store, s, result as Record<string, any>);
+  applyModelsFromResult(store, s, result as Record<string, unknown>);
 
   const resModels = result.models as { availableModels?: unknown[] } | undefined;
   const available = Boolean(resModels?.availableModels?.length);

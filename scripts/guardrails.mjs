@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Ratchets CI holds the code to (scripts/guardrails.json keeps the ceilings):
 //
-//   any         explicit `any` in hub/, protocol/ and frontend/ TypeScript: no file may have more than its ceiling, new files none.
+//   any         explicit `any` in hub/, protocol/, frontend/ and runner-ts/ TypeScript: no file may have more than its ceiling, new files none.
 //   reflection  Objective-C runtime reflection in any Swift under app/ (private classes and selectors looked up by name,
 //               swizzled methods): no file may have more than its ceiling, new files none.
-//   lines       hub/, protocol/ and frontend/ TypeScript files stay under a line limit; a file already over it may not grow.
+//   lines       hub/, protocol/, frontend/ and runner-ts/ TypeScript files stay under a line limit; a file already over it may not grow.
 //
 //   node scripts/guardrails.mjs            check, and say where a ceiling can come down
 //   node scripts/guardrails.mjs --update   write the current counts as the new ceilings (lowering is the point;
@@ -38,9 +38,9 @@ const REFLECTION = new RegExp([
 ].join("|"), "g");
 
 const RULES = {
-  any: { dirs: ["hub/src", "protocol/src", "frontend/src"], ext: [".ts", ".tsx"], count: (text) => (strip(text, { strings: true }).match(ANY) ?? []).length },
+  any: { dirs: ["hub/src", "protocol/src", "frontend/src", "runner-ts/src"], ext: [".ts", ".tsx"], count: (text) => (strip(text, { strings: true }).match(ANY) ?? []).length },
   reflection: { dirs: ["app"], ext: [".swift"], count: (text) => (strip(text, { strings: false }).match(REFLECTION) ?? []).length },
-  lines: { dirs: ["hub/src", "protocol/src", "frontend/src"], ext: [".ts", ".tsx"], count: (text) => text.split("\n").length, limit: 1000 },
+  lines: { dirs: ["hub/src", "protocol/src", "frontend/src", "runner-ts/src"], ext: [".ts", ".tsx"], count: (text) => text.split("\n").length, limit: 1000 },
 };
 
 /** Drops `//` and block comments (so prose that mentions a pattern does not count) and, with `strings`, the contents
