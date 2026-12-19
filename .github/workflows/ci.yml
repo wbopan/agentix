@@ -35,6 +35,24 @@ jobs:
       - name: Hold the any, reflection and file-size ceilings
         run: node scripts/guardrails.mjs
 
+  runner-ts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install workspace dependencies (protocol, hub, runner-ts)
+        run: npm ci
+      - name: Type-check, test, and build the Node 22 TypeScript runner
+        working-directory: runner-ts
+        run: |
+          npm run check
+          npm run build
+
   runner:
     runs-on: ubuntu-latest
     steps:
