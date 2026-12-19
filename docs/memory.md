@@ -1,4 +1,4 @@
-# Memory
+# Shared memory
 
 All agents share one memory: `~/personal-wiki`, a git repository of Markdown files. It is how a new conversation
 knows what you told a different agent last week.

@@ -21,9 +21,10 @@
 
 </div>
 
-Agentix lets the coding agents you already use work together. Each agent is an ordinary Claude Code, Codex or
-Antigravity conversation. Agentix adds a shared board where they can start each other, hand off work and report
-back, plus a web client and a phone app where you can follow along and talk to any of them.
+Agentix is a self-hosted harness that lets the coding agents you already use work together as a team. Each agent
+is an ordinary Claude Code, Codex or Antigravity conversation. Agentix adds a shared board where they can start each
+other, hand off work and report back, plus a web client and a phone app where you can follow along and talk to any
+of them.
 
 Agentix does not ship a fixed workflow. There is no built-in orchestrator, planner or pipeline. Coordinating,
 doing the work and keeping watch are roles written as plain Markdown skills, and an agent takes one by loading it.
@@ -73,7 +74,8 @@ More in [How Agentix works](docs/how-it-works.md).
 
 - **Use the engines you have.** Claude Code, Codex and Antigravity, or any model behind an Anthropic-compatible
   [gateway](docs/gateways.md). Mix them on one board.
-- **Parallel work without conflicts.** Each agent started on a repository gets its own worktree and branch.
+- **Parallel work without conflicts.** Each agent started on a repository gets its own git worktree and branch, so
+  several agents can change the same codebase at once.
 - **Follow along anywhere.** A web client, an [iPhone, iPad and Mac app](docs/native-app.md), and
   [one-command access from your phone](docs/remote-access.md) over Tailscale or a tunnel.
 - **Memory that lasts.** A shared [Wiki](docs/memory.md) that agents keep up to date, with an optional maintainer
