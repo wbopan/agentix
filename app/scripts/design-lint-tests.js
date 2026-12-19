@@ -335,6 +335,21 @@ const cases = [
     },
     expectCount: 0,
   },
+  {
+    name: "blocks bare withAnimation without a Motion token",
+    files: { "ios/Swarm/Sheet.swift": "Button(\"Next\") { withAnimation { index += 1 } }\n" },
+    expect: /bare withAnimation/,
+  },
+  {
+    name: "blocks unstable UUID() inside SwiftUI .id(...)",
+    files: { "ios/Swarm/List.swift": "RowView().id(UUID())\n" },
+    expect: /unstable UUID\(\) inside \.id/,
+  },
+  {
+    name: "allows Motion tokens and stable identities in SwiftUI",
+    files: { "ios/Swarm/Sheet.swift": "Button(\"Next\") { withAnimation(Motion.standard) { index += 1 } }\nRowView().id(row.id)\n" },
+    expectCount: 0,
+  },
 ];
 
 for (const tc of cases) {

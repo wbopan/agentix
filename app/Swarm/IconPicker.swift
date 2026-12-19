@@ -47,16 +47,20 @@ struct IconPicker: View {
     private var header: some View {
         HStack(spacing: 12) {
             AgentIcon(look: shown, size: 40)
+                .animatedSwap(shown, animation: Motion.quick)
             Text(name).font(.ui(size: 17, weight: .semibold)).lineLimit(1)
             Spacer(minLength: 8)
             if isCustom {
                 Button("Automatic") {
-                    shape = nil
-                    hex = nil
+                    withAnimation(Motion.quick) {
+                        shape = nil
+                        hex = nil
+                    }
                     save(["shape": NSNull(), "color": NSNull()])
                     dismiss()
                 }
                 .font(.ui(size: 15, weight: .semibold))
+                .transition(.opacity)
             }
             if showClose {
                 Button { dismiss() } label: {
@@ -74,6 +78,7 @@ struct IconPicker: View {
         .padding(.horizontal, 16)
         .padding(.top, 18)
         .padding(.bottom, 8)
+        .animatedSwap(isCustom, animation: Motion.quick)
     }
 
     private func row<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
@@ -90,7 +95,7 @@ struct IconPicker: View {
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 5), spacing: 6) {
             ForEach(Badge.palette, id: \.name) { c in
                 Button {
-                    hex = c.ink
+                    withAnimation(Motion.quick) { hex = c.ink }
                     save(["color": c.ink])
                 } label: {
                     Circle().fill(Color(hex: c.fill)).frame(width: 26, height: 26)
@@ -104,6 +109,7 @@ struct IconPicker: View {
                 .accessibilityAddTraits(selected == c.name ? .isSelected : [])
             }
         }
+        .animatedSwap(selected, animation: Motion.quick)
     }
 
     private func glyphs(_ names: [String]) -> some View {
@@ -119,7 +125,7 @@ struct IconPicker: View {
                                      pick: @escaping (String) -> Void) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 50), spacing: 2)], alignment: .leading, spacing: 2) {
             ForEach(names, id: \.self) { n in
-                Button { pick(n) } label: {
+                Button { withAnimation(Motion.quick) { pick(n) } } label: {
                     mark(n)
                         .frame(maxWidth: .infinity, minHeight: 50)
                         .background(n == selected ? Color(.tertiarySystemFill) : .clear, in: .rect(cornerRadius: Corner.tile))
@@ -130,6 +136,7 @@ struct IconPicker: View {
                 .accessibilityAddTraits(n == selected ? .isSelected : [])
             }
         }
+        .animatedSwap(selected, animation: Motion.quick)
     }
 
     private func save(_ change: [String: Any]) {

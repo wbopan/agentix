@@ -225,6 +225,7 @@ struct SettingsPaneContent: View {
             SettingsSection {
                 Text(error).font(.footnote).foregroundStyle(.red)
             }
+            .transition(.opacity)
         }
     }
 
@@ -262,25 +263,31 @@ private struct GeneralPane: View {
                 voiceInputs.refresh()
             }
         }
-        if let config = data.config.value {
-            let settings = config.settings
-            let model = settings.filter { $0.key == "defaultModel" }
-            let choices = settings.filter { $0.key != "defaultModel" && $0.options != nil }
-            let switches = settings.filter { $0.options == nil }
-            if !model.isEmpty {
-                SettingsSection(footer: "New chats start with this model.") {
-                    ForEach(model) { row($0) }
+        Group {
+            if let config = data.config.value {
+                let settings = config.settings
+                let model = settings.filter { $0.key == "defaultModel" }
+                let choices = settings.filter { $0.key != "defaultModel" && $0.options != nil }
+                let switches = settings.filter { $0.options == nil }
+                if !model.isEmpty {
+                    SettingsSection(footer: "New chats start with this model.") {
+                        ForEach(model) { row($0) }
+                    }
+                    .transition(.arrive)
                 }
+                SettingsSection(header: "Agent", macHeader: false) {
+                    ForEach(choices) { row($0) }
+                }
+                .transition(.arrive)
+                SettingsSection(header: "Permissions", macHeader: false) {
+                    ForEach(switches) { row($0, first: $0.key == switches.first?.key) }
+                }
+                .transition(.arrive)
+            } else {
+                SettingsLoading(error: data.config.error)
             }
-            SettingsSection(header: "Agent", macHeader: false) {
-                ForEach(choices) { row($0) }
-            }
-            SettingsSection(header: "Permissions", macHeader: false) {
-                ForEach(switches) { row($0, first: $0.key == switches.first?.key) }
-            }
-        } else {
-            SettingsLoading(error: data.config.error)
         }
+        .animatedSwap(data.config.value != nil)
     }
 
     @ViewBuilder
@@ -734,13 +741,17 @@ struct MacSettingsWindow: View {
             VStack(alignment: .leading, spacing: 0) {
                 SettingsPaneContent(pane: pane, data: data)
             }
+            .animatedSwap(pane, animation: Motion.quick)
+            .animatedSwap(data.config.error != nil, animation: Motion.quick)
             .padding(.horizontal, 28)
             .padding(.bottom, 16)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         }
         .scrollBounceBehavior(.basedOnSize)
         .background(Color(.systemBackground))
-        .background(SettingsWindowChrome(pane: pane, height: height) { paneID = $0.rawValue })
+        .background(SettingsWindowChrome(pane: pane, height: height) { next in
+            withAnimation(Motion.quick) { paneID = next.rawValue }
+        })
         .task { await data.loadOnce(model) }
         .preferredColorScheme(Prefs.colorScheme(appearance))
         .background {

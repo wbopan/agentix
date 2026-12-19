@@ -190,6 +190,18 @@ struct ThreadsView: View {
 #endif
     }
 
+    private struct ListAnimationSignature: Equatable {
+        let folded: [String]
+        let rows: [String]
+        let agents: [String]
+        let remote: [String]
+        let searching: Bool
+    }
+
+    private enum OverlayState: Equatable {
+        case none, loading, empty, disconnected, searching, noResults
+    }
+
     private var foldStateSignature: [String] {
         model.topLevelPins.filter(\.isFolded).map(\.id)
     }
@@ -202,25 +214,47 @@ struct ThreadsView: View {
         let remoteHits = searchingNow ? contentHits.filter { !shownIDs.contains($0.id) } : []
         let hostOfSelection = selection.flatMap { model.hostSessionID(of: $0) }
         let editing = isReordering
+        let listSig = ListAnimationSignature(
+            folded: foldStateSignature,
+            rows: rows.map(\.id),
+            agents: nameHits.map(\.id),
+            remote: remoteHits.map(\.id),
+            searching: searchingNow
+        )
+        let overlayState: OverlayState = {
+            if !model.loadedOnce, model.lastError == nil { return .loading }
+            if model.loadedOnce, model.sessions.isEmpty, !searchingNow { return .empty }
+            if model.lastError != nil, !model.connected, model.sessions.isEmpty { return .disconnected }
+            if searchingNow, rows.isEmpty, nameHits.isEmpty, remoteHits.isEmpty {
+                return contentSearching ? .searching : .noResults
+            }
+            return .none
+        }()
         listView(rows: rows, agentHits: nameHits, remoteHits: remoteHits, hostOfSelection: hostOfSelection, editing: editing)
             .modifier(ListLook(sidebar: sidebar))
-            .animation(Motion.standard, value: foldStateSignature)
+            .animatedList(listSig)
             .environment(\.defaultMinListRowHeight, 0)
             .environment(\.defaultMinListHeaderHeight, 0)
             .overlay {
-                if !model.loadedOnce, model.lastError == nil {
-                    WaitSpinner()
-                } else if model.loadedOnce, model.sessions.isEmpty, !searchingNow {
-                    ContentUnavailableView("No pinned chats", systemImage: "pin")
-                } else if let e = model.lastError, !model.connected, model.sessions.isEmpty {
-                    ContentUnavailableView("Not connected", systemImage: "network.slash", description: Text(e))
-                } else if searchingNow, rows.isEmpty, nameHits.isEmpty, remoteHits.isEmpty {
-                    if contentSearching {
+                Group {
+                    switch overlayState {
+                    case .loading, .searching:
                         WaitSpinner()
-                    } else {
+                            .transition(.opacity)
+                    case .empty:
+                        ContentUnavailableView("No pinned chats", systemImage: "pin")
+                            .transition(.arrive)
+                    case .disconnected:
+                        ContentUnavailableView("Not connected", systemImage: "network.slash", description: Text(model.lastError ?? ""))
+                            .transition(.arrive)
+                    case .noResults:
                         ContentUnavailableView.search(text: query)
+                            .transition(.arrive)
+                    case .none:
+                        EmptyView()
                     }
                 }
+                .animatedSwap(overlayState)
             }
     }
 
