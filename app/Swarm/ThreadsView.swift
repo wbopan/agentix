@@ -21,14 +21,14 @@ struct ThreadsView: View {
     @Environment(Nav.self) private var nav
     private var selection: String? { nav.current }
     @FocusState private var searching: Bool
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
     @State private var editMode: EditMode = .inactive
     private var isReordering: Bool { editMode.isEditing }
 #else
     private var isReordering: Bool { false }
 #endif
 
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     private static let rowSide: CGFloat = -2.5
 #else
     private static let rowSide: CGFloat = 0
@@ -129,7 +129,7 @@ struct ThreadsView: View {
                 if count < 2 { exitReordering(animated: true) }
             }
             .navigationTitle("Chats")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .refreshable { try? await model.refreshList() }
             .modifier(ReorderBarChrome(canReorder: !searchingNow && rows.count >= 2, isEditing: isReordering, toggle: toggleReordering))
             .modifier(FootChrome(sidebar: sidebar, newChat: newChat))
@@ -139,7 +139,7 @@ struct ThreadsView: View {
     }
 
     private func toggleReordering() {
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
         withAnimation(Motion.standard) {
             let next = !editMode.isEditing
             editMode = next ? .active : .inactive
@@ -150,7 +150,7 @@ struct ThreadsView: View {
 
     private func exitReordering(animated: Bool) {
         drag.reset()
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
         guard editMode.isEditing || nav.keys.reorderingSidebar else { return }
         if animated {
             withAnimation(Motion.standard) {
@@ -165,7 +165,7 @@ struct ThreadsView: View {
     }
 
     private func syncReorderingOnAppear(canReorder: Bool) {
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
         guard nav.keys.reorderingSidebar else { return }
         if canReorder {
             editMode = .active
@@ -176,7 +176,7 @@ struct ThreadsView: View {
     }
 
     private func syncReorderingFromNav(_ want: Bool, canReorder: Bool) {
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
         if want && !canReorder {
             nav.keys.reorderingSidebar = false
             if editMode.isEditing {
@@ -390,7 +390,7 @@ struct ThreadsView: View {
                 }
             }
         }
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
         core
             .environment(\.editMode, $editMode)
             .onChange(of: editMode) { _, mode in
@@ -414,7 +414,7 @@ private struct PinRowChrome: ViewModifier {
     func body(content: Content) -> some View {
         HStack(spacing: 0) {
             content
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
             if editing {
                 Image(systemName: "line.3.horizontal")
                     .font(.ui(size: 17, weight: .semibold))
@@ -428,7 +428,7 @@ private struct PinRowChrome: ViewModifier {
             if !editing { AgentMenu(id: surface.id) }
         }
         .background {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
             if !searching { surface }
 #else
             if editing && !searching { surface }
@@ -467,7 +467,7 @@ private struct ReorderBarChrome: ViewModifier {
     let toggle: () -> Void
 
     func body(content: Content) -> some View {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         content
 #else
         content.toolbar {
@@ -496,12 +496,12 @@ private struct ReorderBarChrome: ViewModifier {
 private struct FootChrome: ViewModifier {
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
-    @Environment(\.openWindow) private var openWindow
+    @Environment(\.settingsOpener) private var openWindow
     let sidebar: Bool
     let newChat: () -> Void
 
     func body(content: Content) -> some View {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         fadingFoot(content)
 #else
         if sidebar {
@@ -568,7 +568,7 @@ private struct FootChrome: ViewModifier {
 private struct SidebarFoot: View {
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
-    @Environment(\.openWindow) private var openWindow
+    @Environment(\.settingsOpener) private var openWindow
     let newChat: () -> Void
 
     var body: some View {
@@ -632,7 +632,7 @@ private struct PinnedChildRow: View {
                 rowLabel
             } else {
                 Button(action: open) { rowLabel }
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
                     .buttonStyle(.plain)
 #else
                     .buttonStyle(.borderless)
@@ -647,13 +647,13 @@ private struct PinnedChildRow: View {
                         .frame(width: RowMetrics.workerHeight - 6, height: RowMetrics.workerHeight - 6)
                         .hitArea(.rect)
                 }
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
                 .modifier(QuietMenu())
 #else
                 .menuStyle(.button)
                 .buttonStyle(.borderless)
                 .menuIndicator(.hidden)
-                .hoverEffect(.highlight)
+                .padHoverHighlight()
 #endif
                 .opacity(hovering ? 1 : 0)
                 .allowsHitTesting(hovering)
@@ -729,7 +729,7 @@ private struct PageRow: View {
                 rowLabel
             } else {
                 Button(action: open) { rowLabel }
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
                     .buttonStyle(.plain)
 #else
                     .buttonStyle(.borderless)
@@ -744,7 +744,7 @@ private struct PageRow: View {
 
 /// The sizes of the chat list, one place for both row kinds so their columns line up.
 enum RowMetrics {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     static let icon: CGFloat = 22
     static let workerIcon: CGFloat = 18
     static let height: CGFloat = 36
@@ -785,7 +785,7 @@ private struct FoldChevron: View {
     }
 
     static func shows(expanded: Bool, hovering: Bool) -> Bool {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         hovering || !expanded
 #else
         true
@@ -814,11 +814,11 @@ private struct FoldControl: View {
                 .padding(.trailing, trail)
                 .hitArea(.rect)
         }
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         .buttonStyle(.plain)
 #else
         .buttonStyle(.borderless)
-        .hoverEffect(.highlight)
+        .padHoverHighlight()
 #endif
         .accessibilityLabel(fold.expanded ? "Fold pinned chats" : "Expand pinned chats")
     }
@@ -846,7 +846,7 @@ private struct SectionHeader: View {
         .accessibilityAddTraits(.isHeader)
     }
 
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     private static let sideLeading: CGFloat = -5
     private static let sideTrailing: CGFloat = -9
 #else
@@ -870,7 +870,7 @@ struct SidebarRow<Items: View>: View {
     private var unread: Bool { !selected && model.isUnread(session) }
 
     private var foldTrail: CGFloat {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         0
 #else
         sidebar ? 12 : 10
@@ -901,7 +901,7 @@ struct SidebarRow<Items: View>: View {
             } else {
                 Button(action: open) { rowLabel }
                     .accessibilityValue(model.agentState(session.id) == .asking ? "Waiting on you" : unread ? "Unread" : "")
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
                     .buttonStyle(.plain)
 #else
                     .buttonStyle(.borderless)
@@ -917,13 +917,13 @@ struct SidebarRow<Items: View>: View {
                             .frame(width: RowMetrics.height - 6, height: RowMetrics.height - 6)
                             .hitArea(.rect)
                     }
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
                     .modifier(QuietMenu())
 #else
                     .menuStyle(.button)
                     .buttonStyle(.borderless)
                     .menuIndicator(.hidden)
-                    .hoverEffect(.highlight)
+                    .padHoverHighlight()
 #endif
                     .opacity(hovering ? 1 : 0)
                     .allowsHitTesting(hovering)
@@ -1014,7 +1014,7 @@ private struct SearchHitRow: View {
             .frame(minHeight: RowMetrics.height)
             .hitArea(.rect)
         }
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         .buttonStyle(.plain)
 #else
         .buttonStyle(.borderless)

@@ -1,7 +1,4 @@
 import AgentixCore
-#if targetEnvironment(macCatalyst)
-import ObjectiveC.runtime
-#endif
 import SwiftUI
 
 /// ⌘P / ⇧⌘P / ⌘O: one field for every agent and every command (VS Code's command palette). Without a prefix it
@@ -11,7 +8,7 @@ import SwiftUI
 struct CommandCenter: View {
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
-    @Environment(\.openWindow) private var openWindow
+    @Environment(\.settingsOpener) private var openWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let request: PaletteRequest
     /// The step a key opened it in (⇧⌘R): Esc there closes it instead of going back.
@@ -248,14 +245,14 @@ struct CommandCenter: View {
 #if DEBUG
             typeForPerf()
 #endif
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
             MacPaletteKeyMonitor.shared.start(owner: request.id) { delta in
                 moveStep = delta
                 moveSignal &+= 1
             }
 #endif
         }
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         .onDisappear {
             MacPaletteKeyMonitor.shared.stop(owner: request.id)
         }
@@ -300,7 +297,7 @@ struct CommandCenter: View {
         .background {
             // Esc closes it wherever the focus is.
             Button("Close") { back(closing: true) }.keyboardShortcut(.cancelAction).hidden()
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
             // ⌃N and ⌃P move through every Command Center list on iPadOS/iOS external keyboards.
             if !rows.isEmpty {
                 Button("Next") { move(1, rows) }.keyboardShortcut("n", modifiers: .control).hidden()
@@ -577,79 +574,36 @@ private struct PaletteField: View {
     }
 }
 
-#if targetEnvironment(macCatalyst)
-/// Catches ⌃N and ⌃P at AppKit's local keyDown monitor while CommandCenter is open on Mac Catalyst:
-/// UITextField / Cocoa standard keybindings (`moveDown:` / `moveUp:`) otherwise consume ⌃N and ⌃P
-/// before SwiftUI `.onKeyPress` or `.keyboardShortcut` ever sees them. Allows key
-/// repeat so holding ⌃N / ⌃P steps smoothly through results and sub-step pickers.
+#if os(macOS)
+/// Catches ⌃N and ⌃P before the text field while CommandCenter is open: the field's standard key
+/// bindings (`moveDown:` / `moveUp:`) otherwise consume them before SwiftUI `.onKeyPress` or
+/// `.keyboardShortcut` ever sees them. Allows key repeat so holding ⌃N / ⌃P steps smoothly
+/// through results and sub-step pickers.
 @MainActor
 private final class MacPaletteKeyMonitor {
     static let shared = MacPaletteKeyMonitor()
-    private var token: AnyObject?
+    private let monitor = MacKeyMonitor()
     private var activeOwner: UUID?
-    private var onMove: ((Int) -> Void)?
 
     func start(owner: UUID, _ action: @escaping (Int) -> Void) {
         activeOwner = owner
-        onMove = action
-        guard token == nil,
-              let cls: AnyClass = NSClassFromString("NSEvent") else { return }
-        let addSel = NSSelectorFromString("addLocalMonitorForEventsMatchingMask:handler:")
-        guard let method = class_getClassMethod(cls, addSel) else { return }
-        typealias AddMonitorIMP = @convention(c) (AnyClass, Selector, UInt64, @escaping @convention(block) (AnyObject) -> AnyObject?) -> AnyObject?
-        let imp = unsafeBitCast(method_getImplementation(method), to: AddMonitorIMP.self)
-        let keyDownMask: UInt64 = 1 << 10 // NSEventMaskKeyDown
-        let block: @convention(block) (AnyObject) -> AnyObject? = { event in
-            // Do not intercept while a modal sheet is attached over the key window.
-            if let app = MacApp.shared,
-               let keyWin = app.value(forKey: "keyWindow") as? NSObject,
-               keyWin.value(forKey: "sheetParent") != nil {
-                return event
-            }
-            let code = Self.uint16(event, "keyCode")
-            let mods = Self.uint64(event, "modifierFlags")
-            let chars = (event as? NSObject)?.value(forKey: "charactersIgnoringModifiers") as? String
-            guard let delta = SwarmRouting.paletteControlMove(
-                modifierFlags: mods,
-                charactersIgnoringModifiers: chars,
-                keyCode: code
-            ) else {
-                return event
-            }
-            MainActor.assumeIsolated {
-                Self.shared.onMove?(delta)
-            }
-            return nil
+        monitor.start { event in
+            guard !NSApp.keyWindowIsSheet,
+                  let delta = SwarmRouting.paletteControlMove(
+                      modifierFlags: UInt64(event.modifierFlags.rawValue),
+                      charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+                      keyCode: event.keyCode
+                  )
+            else { return false }
+            action(delta)
+            return true
         }
-        token = imp(cls, addSel, keyDownMask, block)
     }
 
     func stop(owner: UUID) {
         guard activeOwner == owner else { return }
         activeOwner = nil
-        onMove = nil
-        guard let existing = token,
-              let cls: AnyClass = NSClassFromString("NSEvent") else { return }
-        token = nil
-        let remSel = NSSelectorFromString("removeMonitor:")
-        guard let method = class_getClassMethod(cls, remSel) else { return }
-        typealias RemoveMonitorIMP = @convention(c) (AnyClass, Selector, AnyObject) -> Void
-        let imp = unsafeBitCast(method_getImplementation(method), to: RemoveMonitorIMP.self)
-        imp(cls, remSel, existing)
-    }
-
-    private static func uint16(_ obj: AnyObject, _ name: String) -> UInt16 {
-        let sel = NSSelectorFromString(name)
-        guard let cls: AnyClass = object_getClass(obj), let m = class_getInstanceMethod(cls, sel) else { return 0 }
-        typealias F = @convention(c) (AnyObject, Selector) -> UInt16
-        return unsafeBitCast(method_getImplementation(m), to: F.self)(obj, sel)
-    }
-
-    private static func uint64(_ obj: AnyObject, _ name: String) -> UInt64 {
-        let sel = NSSelectorFromString(name)
-        guard let cls: AnyClass = object_getClass(obj), let m = class_getInstanceMethod(cls, sel) else { return 0 }
-        typealias F = @convention(c) (AnyObject, Selector) -> UInt64
-        return unsafeBitCast(method_getImplementation(m), to: F.self)(obj, sel)
+        monitor.stop()
     }
 }
 #endif

@@ -3,7 +3,7 @@ import AgentixCore
 import Foundation
 import Observation
 import UIKit
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
 import AudioToolbox
 import CoreAudio
 import ObjectiveC.runtime
@@ -16,7 +16,7 @@ struct VoiceInputDevice: Identifiable, Hashable, Sendable {
     let name: String
     let isSystemDefault: Bool
     let isVirtual: Bool
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     let deviceID: AudioDeviceID
 #endif
 
@@ -31,7 +31,7 @@ final class VoiceInputDeviceManager {
     nonisolated static let didChangeSelectionNotification = Notification.Name("SwarmVoiceInputDeviceDidChange")
 
     static var defaultOptionTitle: String {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         "System Default"
 #else
         "Automatic"
@@ -51,7 +51,7 @@ final class VoiceInputDeviceManager {
     }
 
     private var routeObserver: NSObjectProtocol?
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     private let listenerQueue = DispatchQueue(label: "dev.agentix.audio-devices")
     private var devicesListener: AudioObjectPropertyListenerBlock?
     private var defaultInputListener: AudioObjectPropertyListenerBlock?
@@ -67,7 +67,7 @@ final class VoiceInputDeviceManager {
         if let routeObserver {
             NotificationCenter.default.removeObserver(routeObserver)
         }
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         if let devicesListener {
             var addr = Self.systemPropertyAddress(kAudioHardwarePropertyDevices)
             AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, listenerQueue, devicesListener)
@@ -92,7 +92,7 @@ final class VoiceInputDeviceManager {
     }
 
     func refresh() {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         devices = CoreAudioInputHAL.listInputDevices()
 #else
         let inputs = AVAudioSession.sharedInstance().availableInputs ?? []
@@ -102,7 +102,7 @@ final class VoiceInputDeviceManager {
 #endif
     }
 
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
     func recordAvailableInputs(_ inputs: [AVAudioSessionPortDescription]) {
         guard !inputs.isEmpty else { return }
         devices = Self.mapIOSInputs(inputs)
@@ -125,7 +125,7 @@ final class VoiceInputDeviceManager {
 #endif
 
     private func installListeners() {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         let block: AudioObjectPropertyListenerBlock = { _, _ in
             Task { @MainActor in
                 VoiceInputDeviceManager.shared.refresh()
@@ -152,7 +152,7 @@ final class VoiceInputDeviceManager {
 #endif
     }
 
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     private nonisolated static func systemPropertyAddress(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(
             mSelector: selector,
@@ -165,7 +165,7 @@ final class VoiceInputDeviceManager {
 
 // MARK: - Mac Catalyst CoreAudio HAL Helpers & Native Context Menu
 
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
 private enum CoreAudioInputHAL {
     static func defaultInputDeviceID() -> AudioDeviceID {
         var addr = AudioObjectPropertyAddress(
@@ -523,7 +523,7 @@ private final class VoicePCMResampler {
         return convertMonoScratch(frames: frames)
     }
 
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     /// Downmixes a CoreAudio HAL `AudioBufferList` into 16 kHz mono Int16 PCM + RMS level.
     func process(bufferList: UnsafePointer<AudioBufferList>, asbd: AudioStreamBasicDescription) -> (pcm: Data, level: Float)? {
         let abl = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: bufferList))
@@ -959,7 +959,7 @@ private final class VoiceAudioCapture: @unchecked Sendable {
     static let levelInterval: TimeInterval = 0.05 // 20 Hz
 
     private struct AudioTeardownBox: @unchecked Sendable {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         let halQueue: DispatchQueue
         let deviceID: AudioDeviceID
         let ioProcID: AudioDeviceIOProcID?
@@ -984,7 +984,7 @@ private final class VoiceAudioCapture: @unchecked Sendable {
     private var onInterrupted: (@Sendable () -> Void)?
     private var observers: [NSObjectProtocol] = []
 
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     private let halQueue = DispatchQueue(label: "dev.agentix.voice-hal")
     private var activeDeviceID: AudioDeviceID = 0
     private var activeIOProcID: AudioDeviceIOProcID?
@@ -1010,7 +1010,7 @@ private final class VoiceAudioCapture: @unchecked Sendable {
         lock.lock()
         let prevObservers = observers
         observers.removeAll()
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         let prevTeardown = AudioTeardownBox(
             halQueue: self.halQueue,
             deviceID: activeDeviceID,
@@ -1047,7 +1047,7 @@ private final class VoiceAudioCapture: @unchecked Sendable {
         // Run blocking AVAudioSession / AVAudioEngine / CoreAudio setup off the main thread so
         // touch-hold tracking and UI updates never stall for 250–300 ms on recording start.
         audioQueue.async { [weak self] in
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
             Self.teardownCoreAudio(
                 halQueue: prevTeardown.halQueue,
                 deviceID: prevTeardown.deviceID,
@@ -1083,7 +1083,7 @@ private final class VoiceAudioCapture: @unchecked Sendable {
                 }
                 let stillIdle = !self.running
                 self.lock.unlock()
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
                 if stillIdle {
                     Self.deactivateAudioSession()
                 }
@@ -1119,7 +1119,7 @@ private final class VoiceAudioCapture: @unchecked Sendable {
         onInterrupted = nil
         let currentObservers = observers
         observers.removeAll()
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         let teardown = AudioTeardownBox(
             halQueue: self.halQueue,
             deviceID: activeDeviceID,
@@ -1146,7 +1146,7 @@ private final class VoiceAudioCapture: @unchecked Sendable {
         // Dispatch engine teardown and AVAudioSession deactivation onto the same serial audioQueue
         // so start/stop never race and main-thread finish/cancel stays non-blocking.
         audioQueue.async { [weak self] in
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
             Self.teardownCoreAudio(
                 halQueue: teardown.halQueue,
                 deviceID: teardown.deviceID,
@@ -1198,7 +1198,7 @@ private final class VoiceAudioCapture: @unchecked Sendable {
             let uid = UserDefaults.standard.string(forKey: Prefs.voiceInputDeviceUID) ?? ""
             self?.updatePreferredDeviceUID(uid)
         })
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
         let session = AVAudioSession.sharedInstance()
         installed.append(center.addObserver(
             forName: AVAudioSession.didBecomeInactiveNotification,
@@ -1263,7 +1263,7 @@ private final class VoiceAudioCapture: @unchecked Sendable {
             }
             self.generation &+= 1
             let expectedGen = self.generation
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
             let oldDev = self.activeDeviceID
             let oldProc = self.activeIOProcID
             let oldAlive = self.aliveListener
@@ -1308,7 +1308,7 @@ private final class VoiceAudioCapture: @unchecked Sendable {
         }
     }
 
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     private static func teardownCoreAudio(
         halQueue: DispatchQueue,
         deviceID: AudioDeviceID,

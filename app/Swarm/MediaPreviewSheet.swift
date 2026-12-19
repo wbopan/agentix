@@ -39,15 +39,15 @@ struct MediaPreviewSheet: View {
     }
 
     private var showsNavArrows: Bool {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         true
 #else
-        UIDevice.current.userInterfaceIdiom == .pad
+        (Idiom.current == .pad)
 #endif
     }
 
     private var arrowSize: CGFloat {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         36
 #else
         44
@@ -98,7 +98,7 @@ struct MediaPreviewSheet: View {
                 }
             }
             .navigationTitle(currentTitle)
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .toolbar {
                 if let img = currentImage {
                     ToolbarItem(placement: .topBarLeading) {
@@ -145,8 +145,8 @@ struct MediaPreviewSheet: View {
                 .glassControl(.circle)
         }
         .buttonStyle(.plain)
-#if !targetEnvironment(macCatalyst)
-        .hoverEffect(.highlight)
+#if os(iOS)
+        .padHoverHighlight()
 #endif
     }
 

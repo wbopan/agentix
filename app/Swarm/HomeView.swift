@@ -51,7 +51,7 @@ struct HomeView: View {
             .ignoresSafeArea(.container, edges: [.top, .bottom])
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .background(Color.paper.ignoresSafeArea())
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .photosPicker(isPresented: $showPhotos, selection: $photos, maxSelectionCount: ImagePrep.maxAttachments, matching: .images)
             .onChange(of: photos) { _, items in
                 guard !items.isEmpty else { return }
@@ -204,10 +204,10 @@ struct HomeView: View {
             model.drafts[""] = text
 
         case .copyText(let text):
-            UIPasteboard.general.string = text
+            Pasteboard.string = text
 
         case .openLink(let url):
-            UIApplication.shared.open(url)
+            PlatformApp.open(url)
 
         case .openModelPicker(let rect):
             ModelPickerPresenter.present(from: host.webView, rect: rect, model: model, target: .home)

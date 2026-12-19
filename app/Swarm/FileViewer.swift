@@ -246,7 +246,7 @@ struct FileViewerView: View {
             case .openFileLink(let path, let lineStart, let lineEnd, _):
                 nav.openFile(FileRef(path: path, lineStart: lineStart, lineEnd: lineEnd, machine: ref.machine), in: scopeID.isEmpty ? nav.active : scopeID)
             case .copyText(let text):
-                UIPasteboard.general.string = text
+                Pasteboard.string = text
             case .fileState(let viewKind, let mode, let canToggle, let wrap, let headings, let source):
                 controller?.viewKind = viewKind
                 controller?.mode = mode
@@ -641,7 +641,7 @@ private struct FileQuickLookView: View {
         ZStack {
             Color.paper
             if let localURL {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
                 VStack(spacing: 14) {
                     Image(systemName: ref.symbolName)
                         .font(.system(size: 40, weight: .light))
@@ -863,14 +863,14 @@ struct FileCapsule: View {
             }
 
             Button {
-                UIPasteboard.general.string = ref.reference
+                Pasteboard.string = ref.reference
             } label: {
                 Label("Copy Path", systemImage: "doc.on.doc")
             }
 
             if let text = controller?.copyableText, !text.isEmpty {
                 Button {
-                    UIPasteboard.general.string = text
+                    Pasteboard.string = text
                 } label: {
                     Label("Copy Content", systemImage: "doc.on.clipboard")
                 }

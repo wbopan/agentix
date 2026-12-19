@@ -24,10 +24,10 @@ final class Telemetry {
     /// The `device` of telemetry and crash batches: the runner stores events as `<device>/<src>`,
     /// so Beta's are `iphone-beta/app`, the simulator's `sim-iphone/app`, and neither mixes with the phone's `iphone/app`.
     static var device: String {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         let base = "mac"
 #else
-        let base = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+        let base = (Idiom.current == .pad) ? "ipad" : "iphone"
 #endif
         let named = isBeta ? base + "-beta" : base
 #if targetEnvironment(simulator)

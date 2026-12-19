@@ -176,7 +176,7 @@ struct PaneOverviewView: View {
                 }
             }
             .background(Color.paper)
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
             .scrollEdgeEffectHidden(true, for: .top)
 #endif
             .iconPicker($picking)
@@ -263,7 +263,7 @@ struct PaneOverviewView: View {
     // Matched to the Composer checklist by design-lint.js.
     private enum StepRow {
         static let glyph: CGFloat = 16
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         static let height: CGFloat = 30
         static let font: CGFloat = 14
         static let mark: CGFloat = 20
@@ -644,7 +644,7 @@ private struct OverviewWebpageRow: View {
     private var isLoading: Bool { tab.isLive && tab.page.isLoading }
 
     private var showInlineClose: Bool {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         hovering
 #else
         true
@@ -731,7 +731,7 @@ private struct OverviewWebpageRow: View {
             .padding(.vertical, 10)
             .background(hovering ? Color.primary.opacity(0.05) : Color.clear)
             .offset(x: swipeOffset)
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 16)
                     .onChanged { value in
@@ -761,7 +761,7 @@ private struct OverviewWebpageRow: View {
         .contextMenu {
             if let url = tab.url {
                 Button {
-                    if let open = tab.browserURL { UIApplication.shared.open(open) }
+                    if let open = tab.browserURL { PlatformApp.open(open) }
                 } label: {
                     Label("Open in Browser", systemImage: "arrow.up.right.square")
                 }
@@ -789,7 +789,7 @@ private struct OverviewDesktopRow: View {
     @State private var swipeOffset: CGFloat = 0
 
     private var showInlineClose: Bool {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         hovering
 #else
         true
@@ -876,7 +876,7 @@ private struct OverviewDesktopRow: View {
             .padding(.vertical, 10)
             .background(hovering ? Color.primary.opacity(0.05) : Color.clear)
             .offset(x: swipeOffset)
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 16)
                     .onChanged { value in

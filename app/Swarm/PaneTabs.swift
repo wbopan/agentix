@@ -192,7 +192,7 @@ final class WebTab: Identifiable {
         var config = WebPage.Configuration()
         if remote {
             config.websiteDataStore = WKWebsiteDataStore(forIdentifier: id)
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
             let platform = "mac"
 #else
             let platform = "ios"
@@ -368,7 +368,7 @@ private struct SavedWeb: Codable {
 extension Nav {
     /// At most this many web pages stay loaded; the rest reload (behind their snapshot) when
     /// picked again. Each chat keeps its own pages, so the pool spans several chats.
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     static let livePages = 10
 #else
     static let livePages = 6
@@ -415,7 +415,7 @@ extension Nav {
     /// right drawer on iPhone, and the system browser only when no conversation scope exists.
     func openWeb(_ url: URL?, in scope: String?, node: String? = nil) {
         if let url, !LinkRoute.opensInApp(url) {
-            UIApplication.shared.open(url)
+            PlatformApp.open(url)
             return
         }
         // A localhost or file:// address is on the machine of the conversation it was linked from.
@@ -428,7 +428,7 @@ extension Nav {
         }
         let node = (node ?? (WebTab.remote(url) != nil ? API.machine(of: scope) : nil)).flatMap { $0.isEmpty ? nil : $0 }
         if scope == nil {
-            if let url = WebTab(url: url, node: node).browserURL { UIApplication.shared.open(url) }
+            if let url = WebTab(url: url, node: node).browserURL { PlatformApp.open(url) }
             return
         }
         if let url, let scope, let existing = tabs(in: scope).first(where: { tab in
@@ -692,7 +692,7 @@ struct PhoneWebPage: View {
                     Menu {
                         if let url = tab.url {
                             Button {
-                                if let open = tab.browserURL { UIApplication.shared.open(open) }
+                                if let open = tab.browserURL { PlatformApp.open(open) }
                             } label: {
                                 Label("Open in Browser", systemImage: "arrow.up.right.square")
                             }

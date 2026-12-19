@@ -19,7 +19,7 @@ private struct TextPrompt: ViewModifier {
     let onOK: () -> Void
 
     func body(content: Content) -> some View {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         content.onChange(of: isPresented) { _, shown in
             guard shown else { return }
             // A later main-actor turn, so a caller that fills `text` in its own onChange is seen.
@@ -43,7 +43,7 @@ private struct TextPrompt: ViewModifier {
     }
 }
 
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
 /// `NSAlert` with an `NSTextField` accessory, reached through the Objective-C runtime because a
 /// Catalyst target cannot import AppKit. Return presses OK, Escape presses Cancel.
 @MainActor

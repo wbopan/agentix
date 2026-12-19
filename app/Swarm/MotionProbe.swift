@@ -51,7 +51,7 @@ final class MotionProbe: NSObject {
         var image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
             window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
         }
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         // `drawHierarchy` leaves snapshot views (the page transition's pictures) blank: on the Mac
         // take the window as the window server shows it.
         if let shown = Self.windowImage() { image = UIImage(cgImage: shown) }
@@ -67,7 +67,7 @@ final class MotionProbe: NSObject {
         shots = s.left > 0 ? s : nil
     }
 
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     /// This app's largest window as composited on screen (an app may read its own windows without
     /// the screen recording permission). The calls are not in the Catalyst SDK, hence `dlsym`.
     static func windowImage() -> CGImage? {

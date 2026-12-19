@@ -176,7 +176,7 @@ struct CopyButton: View {
 
     var body: some View {
         Button {
-            UIPasteboard.general.string = text
+            Pasteboard.string = text
             withAnimation(Motion.quick) { copied = true }
             Task {
                 try? await Task.sleep(for: .seconds(1.4))

@@ -5,8 +5,8 @@ import UIKit
 /// Dismisses any active first responder (e.g. WKWebView composer keyboard) before sliding a drawer open.
 @MainActor
 func dismissKeyboard() {
-#if !targetEnvironment(macCatalyst)
-    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+#if os(iOS)
+    PlatformApp.resignFirstResponder()
 #endif
 }
 

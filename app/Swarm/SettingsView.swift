@@ -1,6 +1,8 @@
 import AgentixCore
 import SwiftUI
+#if os(iOS)
 import UIKit
+#endif
 
 // Settings: on the Mac a window of its own (Swarm > Settings…, ⌘,) with a preferences toolbar
 // of panes and "Label: control" rows; on iPhone and iPad a grouped form in a sheet, one page
@@ -76,6 +78,7 @@ enum Prefs {
         }
     }
 
+#if os(iOS)
     static func userInterfaceStyle(_ value: String) -> UIUserInterfaceStyle {
         switch value {
         case "light": .light
@@ -83,6 +86,7 @@ enum Prefs {
         default: .unspecified
         }
     }
+#endif
 }
 
 /// What the panes read from the runner: agy's settings. The quota lives on Runtime > Usage.
@@ -171,11 +175,11 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .navigationDestination(for: SettingsPane.self) { pane in
                 Form { SettingsPaneContent(pane: pane, data: data) }
                     .navigationTitle(pane.title)
-                    .navigationBarTitleDisplayMode(.inline)
+                    .inlineNavigationTitle()
                     .refreshable { await data.load(model) }
                     .task { await data.loadOnce(model) }
             }
@@ -527,7 +531,7 @@ private extension View {
     }
 }
 
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
 let isMac = true
 #else
 let isMac = false
@@ -695,178 +699,55 @@ private struct MacRow<Control: View>: View {
     }
 }
 
-/// The Mac's own checkbox (a UISwitch in its checkbox style, which carries its title).
-struct Checkbox: UIViewRepresentable {
+/// The Mac's own checkbox, which carries its title.
+struct Checkbox: View {
     let title: String
     @Binding var isOn: Bool
 
-    func makeUIView(context: Context) -> UISwitch {
-        let s = UISwitch()
-        s.preferredStyle = .checkbox
-        s.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .valueChanged)
-        return s
-    }
-
-    func updateUIView(_ s: UISwitch, context: Context) {
-        context.coordinator.isOn = $isOn
-        s.title = title
-        if s.isOn != isOn { s.setOn(isOn, animated: false) }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(isOn: $isOn) }
-
-    @MainActor final class Coordinator: NSObject {
-        var isOn: Binding<Bool>
-        init(isOn: Binding<Bool>) { self.isOn = isOn }
-        @objc func changed(_ s: UISwitch) { isOn.wrappedValue = s.isOn }
+    var body: some View {
+#if os(macOS)
+        Toggle(title, isOn: $isOn).toggleStyle(.checkbox)
+#else
+        Toggle(title, isOn: $isOn)
+#endif
     }
 }
 
 // MARK: The Mac window
 
-#if targetEnvironment(macCatalyst)
-/// The Settings window: a preferences toolbar of panes, the picked pane's rows, and a window
-/// that fits them.
+#if os(macOS)
+/// The Settings window (the app's `Settings` scene): a preferences toolbar of panes, the picked
+/// pane's rows, and a window that fits them.
 struct MacSettingsWindow: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismissWindow) private var dismissWindow
     @State private var data = SettingsData()
     @AppStorage("settingsPane") private var paneID = SettingsPane.general.rawValue
     @AppStorage(Prefs.appearance) private var appearance = "system"
-    @State private var height: CGFloat = 300
-
-    private var pane: SettingsPane { SettingsPane(rawValue: paneID) ?? .general }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                SettingsPaneContent(pane: pane, data: data)
+        TabView(selection: $paneID) {
+            ForEach(SettingsPane.allCases) { pane in
+                VStack(alignment: .leading, spacing: 0) {
+                    SettingsPaneContent(pane: pane, data: data)
+                }
+                .animatedSwap(data.config.error != nil, animation: Motion.quick)
+                .padding(.horizontal, 28)
+                .padding(.bottom, 16)
+                .frame(width: 640, alignment: .topLeading)
+                .tabItem { Label(pane.title, systemImage: pane.symbol) }
+                .tag(pane.rawValue)
             }
-            .animatedSwap(pane, animation: Motion.quick)
-            .animatedSwap(data.config.error != nil, animation: Motion.quick)
-            .padding(.horizontal, 28)
-            .padding(.bottom, 16)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .background(Color(.systemBackground))
-        .background(SettingsWindowChrome(pane: pane, height: height) { next in
-            withAnimation(Motion.quick) { paneID = next.rawValue }
-        })
         .task { await data.loadOnce(model) }
         .preferredColorScheme(Prefs.colorScheme(appearance))
         .background {
-            Button("Close") { dismissWindow(id: "settings") }
+            // The menu bar has no File > Close (⌘W belongs to the chat's subpages): close here.
+            Button("Close") { NSApp.keyWindow?.performClose(nil) }
                 .keyboardShortcut("w", modifiers: .command)
                 .hidden()
-            Button("Close") { dismissWindow(id: "settings") }
+            Button("Close") { NSApp.keyWindow?.performClose(nil) }
                 .keyboardShortcut(.cancelAction)
                 .hidden()
-        }
-    }
-}
-
-/// Puts the preferences toolbar on the window, keeps the title on the picked pane and sizes the
-/// window to the pane.
-private struct SettingsWindowChrome: UIViewRepresentable {
-    let pane: SettingsPane
-    let height: CGFloat
-    let pick: (SettingsPane) -> Void
-
-    static let width: CGFloat = 640
-
-    func makeUIView(context: Context) -> ChromeView {
-        let v = ChromeView()
-        v.coordinator = context.coordinator
-        return v
-    }
-
-    func updateUIView(_ v: ChromeView, context: Context) {
-        context.coordinator.pick = pick
-        context.coordinator.pane = pane
-        context.coordinator.height = height
-        context.coordinator.apply()
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(pane: pane, pick: pick) }
-
-    final class ChromeView: UIView {
-        weak var coordinator: Coordinator?
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            coordinator?.scene = window?.windowScene
-            coordinator?.apply()
-        }
-    }
-
-    @MainActor final class Coordinator: NSObject, NSToolbarDelegate {
-        var pane: SettingsPane
-        var pick: (SettingsPane) -> Void
-        var height: CGFloat = 300
-        weak var scene: UIWindowScene?
-        private var toolbar: NSToolbar?
-        private var lastHeight: CGFloat = 0
-
-        init(pane: SettingsPane, pick: @escaping (SettingsPane) -> Void) {
-            self.pane = pane
-            self.pick = pick
-        }
-
-        func apply() {
-            MacWindowTabbing.apply()
-            guard let scene, let titlebar = scene.titlebar else { return }
-            if toolbar == nil {
-                let t = NSToolbar(identifier: "settings")
-                t.delegate = self
-                t.displayMode = .iconAndLabel
-                t.allowsUserCustomization = false
-                titlebar.toolbar = t
-                titlebar.toolbarStyle = .preference
-                titlebar.titleVisibility = .visible
-                titlebar.separatorStyle = .line
-                toolbar = t
-            }
-            toolbar?.selectedItemIdentifier = NSToolbarItem.Identifier(pane.rawValue)
-            scene.title = pane.title
-            let top = scene.windows.first?.safeAreaInsets.top ?? 0
-            let h = (min(760, max(160, height)) + top).rounded()
-            if abs(h - lastHeight) >= 1 {
-                lastHeight = h
-                let size = CGSize(width: SettingsWindowChrome.width, height: h)
-                scene.sizeRestrictions?.minimumSize = size
-                scene.sizeRestrictions?.maximumSize = size
-                scene.sizeRestrictions?.allowsFullScreen = false
-            }
-        }
-
-        @objc private func select(_ item: NSToolbarItem) {
-            if let p = SettingsPane(rawValue: item.itemIdentifier.rawValue) { pick(p) }
-        }
-
-        nonisolated func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-            SettingsPane.allCases.map { NSToolbarItem.Identifier($0.rawValue) }
-        }
-
-        nonisolated func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-            toolbarDefaultItemIdentifiers(toolbar)
-        }
-
-        nonisolated func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-            toolbarDefaultItemIdentifiers(toolbar)
-        }
-
-        nonisolated func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
-                                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-            MainActor.assumeIsolated {
-                guard let p = SettingsPane(rawValue: id.rawValue) else { return nil }
-                let item = NSToolbarItem(itemIdentifier: id)
-                item.image = UIImage(systemName: p.symbol)
-                item.label = p.title
-                item.toolTip = p.title
-                item.target = self
-                item.action = #selector(select(_:))
-                return item
-            }
         }
     }
 }

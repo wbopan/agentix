@@ -816,7 +816,7 @@ struct MarkdownSourceView: View {
             }
             .background(Color.paper)
             .navigationTitle("Markdown")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
@@ -824,7 +824,7 @@ struct MarkdownSourceView: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button(copied ? "Copied" : "Copy") {
-                        UIPasteboard.general.string = text
+                        Pasteboard.string = text
                         copied = true
                     }
                 }
@@ -838,7 +838,7 @@ extension View {
     /// iPhone and iPad: a sheet that opens at half height. The Mac's sheet has no detents (its
     /// grabber swallowed clicks on the close button).
     @ViewBuilder func halfSheet() -> some View {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         self
 #else
         presentationDetents([.medium, .large]).presentationDragIndicator(.visible)

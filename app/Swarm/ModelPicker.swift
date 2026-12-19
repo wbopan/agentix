@@ -675,7 +675,7 @@ enum ModelPickerPresenter {
         let inset = window?.safeAreaInsets ?? .zero
         let height = window?.bounds.height ?? .infinity
         let room = max(anchor.minY - inset.top, height - inset.bottom - anchor.maxY) - 40
-        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let phone = Idiom.isPhone
         let width = phone ? rect.width : min(rect.width, ui(400))
         let preferred = ui(target == .home ? 398 : 466)
         let panel = ModelPickerPanel(target: target) { box.controller?.dismiss(animated: true) }.environment(model)

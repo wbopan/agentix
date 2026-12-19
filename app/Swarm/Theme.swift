@@ -1,13 +1,8 @@
 import AgentixCore
 import SwiftUI
+#if os(iOS)
 import UIKit
-
-/// The Mac's NSApplication, reached through the runtime since Catalyst has no AppKit import; nil on iOS.
-enum MacApp {
-    static var shared: NSObject? {
-        (NSClassFromString("NSApplication") as? NSObject.Type)?.value(forKey: "sharedApplication") as? NSObject
-    }
-}
+#endif
 
 /// iOS system colors throughout; the only added colors are the badges' own (`Badge.palette`).
 extension Color {
@@ -19,15 +14,9 @@ extension Color {
     static let ink2 = Color(.secondaryLabel)
     static let accentSoft = Color.accentColor.opacity(0.14)
     /// Borderless neutral capsule fill for the Agent Card action dock (calm neutral grays, matching `ComposerFill`).
-    static let pillFill = Color(UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.085) : UIColor(white: 0, alpha: 0.048)
-    })
-    static let pillPressedFill = Color(UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.15) : UIColor(white: 0, alpha: 0.095)
-    })
-    static let cardHairline = Color(UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.09) : UIColor(white: 0, alpha: 0.085)
-    })
+    static let pillFill = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.048), dark: PlatformColor(white: 1, alpha: 0.085)))
+    static let pillPressedFill = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.095), dark: PlatformColor(white: 1, alpha: 0.15)))
+    static let cardHairline = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.085), dark: PlatformColor(white: 1, alpha: 0.09)))
     /// Glass controls over a remote desktop or other dark content: a charcoal tint keeps them legible.
     static let darkGlassTint = Color(white: 0.14).opacity(0.65)
 
@@ -43,33 +32,19 @@ extension Color {
     static let tokRemoved = tok(light: 0xCF222E, dark: 0xFF7B72)
 
     private static func tok(light: Int, dark: Int) -> Color {
-        Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(rgb: dark) : UIColor(rgb: light) })
+        Color(platform: .dynamic(light: PlatformColor(rgb: UInt32(light)), dark: PlatformColor(rgb: UInt32(dark))))
     }
 }
 
-private extension UIColor {
-    convenience init(rgb: Int) {
-        self.init(red: CGFloat((rgb >> 16) & 0xFF) / 255, green: CGFloat((rgb >> 8) & 0xFF) / 255,
-                  blue: CGFloat(rgb & 0xFF) / 255, alpha: 1)
-    }
-}
-
-extension UIColor {
+extension PlatformColor {
     /// Soft mist-blue user bubble palette matching `--user-bg` / `--user-ink` in `Web/app.css`,
     /// reused natively by the send-flight handoff pill.
-    static let userBubbleBg = UIColor { traits in
-        if traits.userInterfaceStyle == .dark {
-#if targetEnvironment(macCatalyst)
-            return UIColor(rgb: 0x1F3654)
+#if os(macOS)
+    static let userBubbleBg = PlatformColor.dynamic(light: PlatformColor(rgb: 0xE5EFFB), dark: PlatformColor(rgb: 0x1F3654))
 #else
-            return UIColor(rgb: 0x182D47)
+    static let userBubbleBg = PlatformColor.dynamic(light: PlatformColor(rgb: 0xE5EFFB), dark: PlatformColor(rgb: 0x182D47))
 #endif
-        }
-        return UIColor(rgb: 0xE5EFFB)
-    }
-    static let userBubbleInk = UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(rgb: 0xF2F6FC) : UIColor(rgb: 0x111827)
-    }
+    static let userBubbleInk = PlatformColor.dynamic(light: PlatformColor(rgb: 0x111827), dark: PlatformColor(rgb: 0xF2F6FC))
 }
 
 /// Design tokens, the native twin of `Web/tokens.css` (same names, same values: change both).
@@ -98,7 +73,7 @@ enum Corner {
     /// The screen's own corner radius (0 on the Mac and when the system does not say), for shapes
     /// that sit in or slide off a screen corner.
     @MainActor static let screen: CGFloat = {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         return 0
 #else
         let key = ["_display", "Corner", "Radius"].joined()
@@ -140,7 +115,10 @@ enum Motion {
     static let surface = Animation.spring(response: 0.32, dampingFraction: 0.84)
     /// Default UIKit spring duration for composer height and dock synchronization.
     static let springDuration: TimeInterval = 0.28
+}
 
+#if os(iOS)
+extension Motion {
     /// UIKit spring helper that respects Reduce Motion.
     @MainActor
     static func springAnimate(
@@ -248,6 +226,7 @@ enum Motion {
         }
     }
 }
+#endif
 
 /// How a surface sliding over another shows it is on top (the iPhone chat card over the Chats
 /// drawer, the right drawer over the chat; DESIGN.md "Drawer depth"). The card itself stays
@@ -256,9 +235,7 @@ enum Motion {
 enum Depth {
     /// The hairline along the sliding edge: a faint dark line in light mode, a faint light one in
     /// dark mode, where a shadow on black does not show.
-    static let edge = Color(UIColor {
-        $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.2) : UIColor(white: 0, alpha: 0.11)
-    })
+    static let edge = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.11), dark: PlatformColor(white: 1, alpha: 0.2)))
     static let edgeWidth: CGFloat = 0.5
     /// A tight shadow just outside the edge, and a softer one that falls a little further toward
     /// the surface underneath (`x` points to it).
@@ -355,7 +332,7 @@ struct Sym: View {
 }
 
 /// A button icon in the top bar. Native SF Symbol `Image`: the system toolbar draws an image-only
-/// button on a round Liquid Glass platter on iOS and at native toolbar metrics on Mac Catalyst.
+/// button on a round Liquid Glass platter on iOS and at native toolbar metrics on the Mac.
 struct RoundIcon: View {
     let symbol: String?
     let glyph: BarGlyph.Kind?
@@ -381,7 +358,7 @@ struct RoundIcon: View {
                 Image(systemName: symbol)
             }
         }
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
         .frame(width: 24, height: 24)
 #endif
     }
@@ -446,9 +423,9 @@ struct BarGlyph: View {
     }
 }
 
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
 /// Sizes media and Quick Look preview sheets to ~90% of the presenting Mac window instead of
-/// Catalyst's narrow default form sheet, while keeping a clean margin inside smaller windows.
+/// the narrow default sheet, while keeping a clean margin inside smaller windows.
 struct LargeSheetSizing: PresentationSizing, Sendable {
     static func targetSize(for windowSize: CGSize) -> CGSize {
         let w = windowSize.width > 1 ? windowSize.width : 1280
@@ -463,11 +440,8 @@ struct LargeSheetSizing: PresentationSizing, Sendable {
 
     func proposedSize(for root: PresentationSizingRoot, context: PresentationSizingContext) -> ProposedViewSize {
         let windowSize = MainActor.assumeIsolated {
-            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            let active = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
-            let win = active?.windows.first(where: \.isKeyWindow)
-                ?? active?.windows.max(by: { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height })
-            return win?.bounds.size ?? .zero
+            let win = NSApp.keyWindow ?? NSApp.mainWindow
+            return win?.contentLayoutRect.size ?? .zero
         }
         let size = Self.targetSize(for: windowSize)
         return ProposedViewSize(width: size.width, height: size.height)
@@ -476,14 +450,14 @@ struct LargeSheetSizing: PresentationSizing, Sendable {
 #endif
 
 extension View {
-    /// A sheet's size for media and file previews: ~90% of the window on Mac Catalyst,
+    /// A sheet's size for media and file previews: ~90% of the window on the Mac,
     /// page-sized on iPad, and standard sheet on iPhone.
     @ViewBuilder
     func sheetSize() -> some View {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         presentationSizing(LargeSheetSizing())
 #else
-        if UIDevice.current.userInterfaceIdiom == .pad {
+        if (Idiom.current == .pad) {
             presentationSizing(.page)
         } else {
             self
@@ -497,7 +471,7 @@ extension Font {
     /// so native sidebars, sheets and controls stay
     /// comfortable alongside the 15 pt Mac transcript while keeping native Apple fonts.
     static func ui(size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default) -> Font {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         .system(size: (size * 0.9).rounded(), weight: weight, design: design)
 #else
         .system(size: size, weight: weight, design: design)
@@ -508,7 +482,7 @@ extension Font {
 /// A size in the iPhone's points, scaled on the Mac like `Font.ui` (0.9×), for icons and controls
 /// that sit beside text.
 func ui(_ size: CGFloat) -> CGFloat {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     (size * 0.9).rounded()
 #else
     size

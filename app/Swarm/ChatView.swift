@@ -176,7 +176,7 @@ struct ChatView: View {
     var body: some View {
         let _ = Perf.count("body.ChatView")
         if inPane {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
             chat
                 .ignoresSafeArea(.container, edges: .bottom)
 #else
@@ -189,18 +189,18 @@ struct ChatView: View {
                 .ignoresSafeArea(.container, edges: [.top, .bottom])
                 .ignoresSafeArea(.keyboard, edges: .bottom)
                 .overlay(alignment: .top) { TopEdgeBlur(depth: headerRoom + 28) }
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
                 .overlay(alignment: .top) { header }
 #endif
                 .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.inline)
+                .inlineNavigationTitle()
                 .toolbar { toolbar }
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
                 // The header below names the chat; the bar keeps only its buttons.
                 .toolbar(removing: .title)
 #endif
                 // No bar fill or separator: `TopEdgeBlur` is the header's background.
-                .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+                .navigationBarBackgroundHidden()
                 .onAppear { host.topInset = headerRoom }
         }
     }
@@ -216,7 +216,7 @@ struct ChatView: View {
     /// What the live area's avatar shows, as in the chat list and the swarm's views.
     private var headerState: AgentState? { model.agentState(sessionID) }
 
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     /// On the Mac the header label sits centred in the toolbar's row, laid out from the top of the
     /// safe area (the bottom of the toolbar), between the bar's round buttons on either side. On
     /// iPhone and iPad it is the toolbar's principal item instead (`toolbar`).
@@ -723,9 +723,9 @@ struct ChatView: View {
 
         case .openStep(let itemId):
             if let item = detail?.items.first(where: { $0.id == itemId }) {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
                 // Resign global first responder so Esc reaches the modal rather than either pane's composer.
-                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                PlatformApp.resignFirstResponder()
                 withAnimation(Motion.quick) { nav.step = StepRef(item: item, sessionID: sessionID) }
 #else
                 selectedStep = item
@@ -733,16 +733,16 @@ struct ChatView: View {
             }
 
         case .openReasoning(let fromId):
-#if targetEnvironment(macCatalyst)
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+#if os(macOS)
+            PlatformApp.resignFirstResponder()
             withAnimation(Motion.quick) { nav.step = StepRef(turnFrom: fromId, sessionID: sessionID) }
 #else
             reasoningTurn = ReasoningTurn(id: fromId)
 #endif
 
         case .openBoardMessage(let message):
-#if targetEnvironment(macCatalyst)
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+#if os(macOS)
+            PlatformApp.resignFirstResponder()
             withAnimation(Motion.quick) { nav.step = StepRef(board: message, sessionID: sessionID) }
 #else
             selectedBoard = message
@@ -769,7 +769,7 @@ struct ChatView: View {
             model.drafts[sid.isEmpty ? sessionID : sid] = text
 
         case .copyText(let text):
-            UIPasteboard.general.string = text
+            Pasteboard.string = text
 
         case .showMarkdown(let text):
             markdown = MarkdownSource(text: text)
@@ -808,7 +808,7 @@ struct ChatView: View {
         case .openAgentMenu(let sid, _, let rawTab):
             let target = (sid?.isEmpty == false ? sid! : sessionID)
             let initialTab: AgentDetailTab = (rawTab == "steps") ? .steps : .status
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            PlatformApp.resignFirstResponder()
             pendingAgentCardAction = nil
             agentCard = AgentCardTarget(id: target, initialTab: initialTab)
 
@@ -840,7 +840,7 @@ struct ChatView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
         ToolbarItem(placement: .principal) {
             ChatHeader(title: title)
                 .frame(maxWidth: 360)

@@ -1323,7 +1323,7 @@ private struct AgentActionDock: View {
 
     private func copyButton(_ copied: String) -> some View {
         dockButton(title: copiedID ? "Copied" : "Copy ID", icon: copiedID ? "checkmark" : "doc.on.doc") {
-            UIPasteboard.general.string = copied
+            Pasteboard.string = copied
             withAnimation(Motion.quick) { copiedID = true }
             Task {
                 try? await Task.sleep(for: .milliseconds(1200))
@@ -1737,7 +1737,7 @@ private struct TraceItemReader: View {
             }
 
             Button {
-                UIPasteboard.general.string = fullText
+                Pasteboard.string = fullText
                 withAnimation(Motion.quick) { copied = true }
                 Task {
                     try? await Task.sleep(for: .milliseconds(1200))
@@ -3024,10 +3024,10 @@ struct AgentCardSheet: View {
     @State private var selectedDetent: PresentationDetent
 
     private var isWideDesktop: Bool {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         true
 #else
-        UIDevice.current.userInterfaceIdiom != .phone && horizontalSizeClass == .regular
+        !Idiom.isPhone && horizontalSizeClass == .regular
 #endif
     }
 
@@ -3115,7 +3115,7 @@ struct AgentCardSheet: View {
             }
             .background(Color.paper)
             .navigationBarBackButtonHidden(true)
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationBarHiddenOnPhone()
             .navigationDestination(for: Item.self) { item in
                 TraceItemReader(
                     item: item,
@@ -3125,7 +3125,7 @@ struct AgentCardSheet: View {
                     embedded: false
                 )
                 .environment(model)
-                .navigationBarTitleDisplayMode(.inline)
+                .inlineNavigationTitle()
                 .toolbar(.visible, for: .navigationBar)
             }
         }
@@ -3238,7 +3238,7 @@ private struct AgentDetailSheetSizing: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         let target = desktopStudioTargetSize()
         content
             .frame(minWidth: 1120, idealWidth: target.width, minHeight: 700, idealHeight: target.height)

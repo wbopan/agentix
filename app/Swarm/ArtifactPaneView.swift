@@ -197,7 +197,7 @@ struct ArtifactPaneView: View {
                     nav.openOverview(for: sessionID, focus: section)
                 }
             case .copyText(let text):
-                UIPasteboard.general.string = text
+                Pasteboard.string = text
             case .openFileLink(let path, let lineStart, let lineEnd, _):
                 nav.openFile(FileRef(path: path, lineStart: lineStart, lineEnd: lineEnd), in: scopeID)
             default:
@@ -321,7 +321,7 @@ struct ArtifactCapsuleMenu: View {
                 Divider()
             }
             Button {
-                UIPasteboard.general.string = copyValue
+                Pasteboard.string = copyValue
             } label: {
                 Label("Copy Link", systemImage: "link")
             }
@@ -418,7 +418,7 @@ struct PhoneArtifactPage: View {
 
                 Menu {
                     Button {
-                        UIPasteboard.general.string = currentArtifact?.url ?? relPath
+                        Pasteboard.string = currentArtifact?.url ?? relPath
                     } label: {
                         Label("Copy Link", systemImage: "link")
                     }

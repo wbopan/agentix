@@ -100,7 +100,7 @@ struct ReasoningView: View {
         .task(id: running) { await loadStats() }
         .navigationTitle("Reasoning")
         .navigationSubtitle(subtitle)
-        .navigationBarTitleDisplayMode(.inline)
+        .inlineNavigationTitle()
         .closeButton()
         .navigationDestination(for: Item.self) { item in
             StepDetail(item: item, sessionID: sessionID)

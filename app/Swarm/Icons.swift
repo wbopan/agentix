@@ -219,7 +219,7 @@ struct BadgeRing: View {
 /// while the agent works, an orange dot when it asks or waits, a blue dot for a reply not yet seen.
 @MainActor
 final class ComposerDownButton: UIControl {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     static let side: CGFloat = 28
 #else
     static let side: CGFloat = 32

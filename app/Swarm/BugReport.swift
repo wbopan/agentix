@@ -4,7 +4,7 @@ import ObjectiveC
 import SwiftUI
 import UIKit
 import WebKit
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
 import CoreMotion
 #endif
 
@@ -96,7 +96,7 @@ enum Trace {
         watchInput()
         // A shake files a bug report (`ShakeMonitor`); iOS would otherwise also offer Undo Typing for the field in focus.
         UIApplication.shared.applicationSupportsShakeToEdit = false
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
         ShakeMonitor.shared.start()
 #endif
         let center = NotificationCenter.default
@@ -210,7 +210,7 @@ enum BugReport {
     }
 
     static func isOverlayWindow(_ window: UIWindow) -> Bool {
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
         return window is BugReportOverlayWindow
 #else
         return false
@@ -479,7 +479,7 @@ extension UIWindow {
     /// Swapped with `sendEvent(_:)` by `Trace.watchInput`: calling it calls the original.
     @objc dynamic func swarmTracedSendEvent(_ event: UIEvent) {
         Trace.input(event, in: self)
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
         TranscriptTap.handle(event, in: self)
 #endif
         swarmTracedSendEvent(event)
@@ -497,7 +497,7 @@ extension Notification.Name {
     static let deviceShaken = Notification.Name("dev.agentix.deviceShaken")
 }
 
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
 /// A deliberate shake opens a bug report on iPhone and iPad (`RootView`; the Mac has ⇧⌘B and the Help menu).
 /// UIKit's `.motionShake` fired on a phone slipped into a pocket, so this reads the
 /// accelerometer at 30 Hz, only while the app is in front and no report sheet is open, and lets
@@ -597,7 +597,7 @@ private final class BugNoteTextView: UITextView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         // The cursor waits in the field where typing needs no on-screen keyboard (DESIGN.md).
         if window != nil, !didAutoFocus {
             didAutoFocus = true
@@ -739,7 +739,7 @@ struct BugReportSheet: View {
             .animatedSwap(recording, animation: Motion.quick)
             .animatedSwap(draft.error != nil, animation: Motion.quick)
             .navigationTitle("Report a Bug")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { close() }
@@ -761,7 +761,7 @@ struct BugReportSheet: View {
         }
         .preferredColorScheme(Prefs.colorScheme(appearance))
         .presentationDetents([.large])
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         .frame(minWidth: 520, minHeight: 560)
 #endif
         .onDisappear {
@@ -827,7 +827,7 @@ struct BugReportSheet: View {
 
 // MARK: Top-level Presenter
 
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
 /// Dedicated transparent overlay window on iPhone & iPad so `BugReportSheet` presents immediately
 /// over any active `.sheet`, `.fullScreenCover`, `UIAlertController`, `UIActivityViewController`,
 /// `QLPreviewController`, or mid-transition modal without colliding with SwiftUI's presentation tree
@@ -890,7 +890,7 @@ final class BugReportPresenter: NSObject, UIAdaptivePresentationControllerDelega
     private weak var model: AppModel?
     private var hostingController: BugReportHostingController?
     private var retryTask: Task<Void, Never>?
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
     private var overlayWindow: BugReportOverlayWindow?
     private weak var previousKeyWindow: UIWindow?
 #endif
@@ -913,7 +913,7 @@ final class BugReportPresenter: NSObject, UIAdaptivePresentationControllerDelega
         self.model = model
         syncShakeMonitor()
 
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
         presentInOverlayWindow(draft: draft, model: model, sourceWindow: sourceWindow)
 #else
         attemptCatalystPresent(draftID: draft.id, sourceWindow: sourceWindow, isRetry: false)
@@ -961,7 +961,7 @@ final class BugReportPresenter: NSObject, UIAdaptivePresentationControllerDelega
         Prefs.userInterfaceStyle(UserDefaults.standard.string(forKey: Prefs.appearance) ?? "system")
     }
 
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
     private func presentInOverlayWindow(draft: BugDraft, model: AppModel, sourceWindow: UIWindow?) {
         let targetWindow = sourceWindow ?? BugReport.contentWindow()
         let scene = targetWindow?.windowScene
@@ -1164,7 +1164,7 @@ final class BugReportPresenter: NSObject, UIAdaptivePresentationControllerDelega
         hostingController?.onDidDisappear = nil
         hostingController = nil
         activeDraft = nil
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
         if let window = overlayWindow {
             window.isHidden = true
             window.rootViewController = nil
@@ -1184,7 +1184,7 @@ final class BugReportPresenter: NSObject, UIAdaptivePresentationControllerDelega
     }
 
     private func syncShakeMonitor() {
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
         ShakeMonitor.shared.paused = state.isShakePaused
 #endif
     }

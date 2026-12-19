@@ -1,7 +1,9 @@
 import AgentixCore
 import GameController
 import SwiftUI
+#if os(iOS)
 import UIKit
+#endif
 
 // Commands: one table of everything the app can do. It feeds the command center (⌘P, ⇧⌘P, ⌘O), the
 // Mac and iPad menu bar and the iPad's ⌘ overlay, the way VS Code's commands carry its keybindings.
@@ -13,7 +15,7 @@ import UIKit
 struct CommandContext {
     let nav: Nav
     let model: AppModel
-    let openWindow: OpenWindowAction?
+    let openWindow: SettingsOpener?
     /// The agent the command acts on.
     let target: String?
 
@@ -297,7 +299,7 @@ enum Cmd {
     }
     static let copyID = make("copyID", "Copy ID", ["复制 ID"], "doc.on.doc", .chats, "c", [.command, .shift],
                              needs: { $0.agent?.copyableBoardID($0.model) != nil }) {
-        UIPasteboard.general.string = $0.agent?.copyableBoardID($0.model)
+        Pasteboard.string = $0.agent?.copyableBoardID($0.model)
         return nil
     }
 
@@ -631,7 +633,7 @@ extension Nav {
 struct SwarmCommands: Commands {
     let model: AppModel
     @FocusedValue(Nav.self) private var nav
-    @Environment(\.openWindow) private var openWindow
+    @Environment(\.settingsOpener) private var openWindow
 
     var body: some Commands {
         // Remove default system groups whose shortcuts collide with Agentix's own:
@@ -643,11 +645,14 @@ struct SwarmCommands: Commands {
         CommandGroup(replacing: .saveItem) {}
         CommandGroup(replacing: .printItem) {}
         CommandGroup(replacing: .textEditing) {}
+#if os(iOS)
+        // The Mac's Settings scene brings its own Settings… (⌘,).
         CommandGroup(replacing: .appSettings) {
             // Not through `item`: Settings opens with no chat window in front too.
             Button("Settings…") { model.openSettings(openWindow) }
                 .keyboardShortcut(",", modifiers: .command)
         }
+#endif
         CommandGroup(replacing: .newItem) {
             item(Cmd.newChat)
             item(Cmd.commandCenter)
@@ -746,7 +751,7 @@ struct KeyboardHost: ViewModifier {
         @Bindable var keys = nav.keys
         content
             .focusedSceneValue(nav)
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
             .sheet(item: Binding(get: { nav.step }, set: { nav.step = $0 })) { step in
                 StepSheet(step: step).environment(model)
             }
@@ -780,7 +785,7 @@ struct KeyboardHost: ViewModifier {
                     .hidden()
                 }
             }
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
             .onChange(of: voiceKeysActive, initial: true) { _, active in
                 if active {
                     MacVoiceKeyMonitor.shared.start(
@@ -868,7 +873,7 @@ struct KeyboardHost: ViewModifier {
         let keys = nav.keys
         var open = keys.picking != nil || keys.renaming != nil || activeActionError != nil
             || model.showSettings || model.bugDraft != nil
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         open = open || nav.step != nil
 #endif
         return open
@@ -890,91 +895,31 @@ struct KeyboardHost: ViewModifier {
     }
 }
 
-#if targetEnvironment(macCatalyst)
-/// Catches unmodified Return / numpad Enter and Escape at AppKit's local keyDown monitor while
-/// voice recording is active: blurring the composer input on voice start makes WKContentView stop
-/// forwarding plain Return and Escape to DOM keydown on Mac Catalyst. Installed only
-/// while recording is active.
+#if os(macOS)
+/// Catches unmodified Return / numpad Enter and Escape before the focused view while voice
+/// recording is active: the composer gave up focus when recording started, so these keys would
+/// otherwise go to whatever view has the focus now. Installed only while recording is active.
 @MainActor
 private final class MacVoiceKeyMonitor {
     static let shared = MacVoiceKeyMonitor()
-    private var token: AnyObject?
-    private var onReturn: (() -> Void)?
-    private var onEscape: (() -> Void)?
+    private let monitor = MacKeyMonitor()
 
     func start(onReturn: @escaping () -> Void, onEscape: @escaping () -> Void) {
-        self.onReturn = onReturn
-        self.onEscape = onEscape
-        guard token == nil,
-              let cls: AnyClass = NSClassFromString("NSEvent") else { return }
-        let addSel = NSSelectorFromString("addLocalMonitorForEventsMatchingMask:handler:")
-        guard let method = class_getClassMethod(cls, addSel) else { return }
-        typealias AddMonitorIMP = @convention(c) (AnyClass, Selector, UInt64, @escaping @convention(block) (AnyObject) -> AnyObject?) -> AnyObject?
-        let imp = unsafeBitCast(method_getImplementation(method), to: AddMonitorIMP.self)
-        let keyDownMask: UInt64 = 1 << 10 // NSEventMaskKeyDown
-        let block: @convention(block) (AnyObject) -> AnyObject? = { event in
-            // Only intercept when no modal sheet is attached over the key window (e.g. BugReportSheet).
-            if let app = MacApp.shared,
-               let keyWin = app.value(forKey: "keyWindow") as? NSObject,
-               keyWin.value(forKey: "sheetParent") != nil {
-                return event
+        monitor.start { event in
+            // A sheet over the window (the bug report, say) keeps its own Return and Escape.
+            guard !NSApp.keyWindowIsSheet, !event.hasEditingModifiers, !event.isARepeat else { return false }
+            if event.isReturn {
+                onReturn()
+                return true
             }
-            let code = Self.uint16(event, "keyCode")
-            let mods = Self.uint64(event, "modifierFlags")
-            let isRepeat = Self.bool(event, "isARepeat")
-            // 36 = Return, 76 = numpad Enter, 53 = Escape; Shift|Control|Option|Command = 0x1E0000.
-            guard (mods & 0x1E0000) == 0, !isRepeat else {
-                return event
+            if event.isEscape {
+                onEscape()
+                return true
             }
-            if code == 36 || code == 76 {
-                MainActor.assumeIsolated {
-                    Self.shared.onReturn?()
-                }
-                return nil
-            }
-            if code == 53 {
-                MainActor.assumeIsolated {
-                    Self.shared.onEscape?()
-                }
-                return nil
-            }
-            return event
+            return false
         }
-        token = imp(cls, addSel, keyDownMask, block)
     }
 
-    func stop() {
-        onReturn = nil
-        onEscape = nil
-        guard let existing = token,
-              let cls: AnyClass = NSClassFromString("NSEvent") else { return }
-        token = nil
-        let remSel = NSSelectorFromString("removeMonitor:")
-        guard let method = class_getClassMethod(cls, remSel) else { return }
-        typealias RemoveMonitorIMP = @convention(c) (AnyClass, Selector, AnyObject) -> Void
-        let imp = unsafeBitCast(method_getImplementation(method), to: RemoveMonitorIMP.self)
-        imp(cls, remSel, existing)
-    }
-
-    private static func uint16(_ obj: AnyObject, _ name: String) -> UInt16 {
-        let sel = NSSelectorFromString(name)
-        guard let cls: AnyClass = object_getClass(obj), let m = class_getInstanceMethod(cls, sel) else { return 0 }
-        typealias F = @convention(c) (AnyObject, Selector) -> UInt16
-        return unsafeBitCast(method_getImplementation(m), to: F.self)(obj, sel)
-    }
-
-    private static func uint64(_ obj: AnyObject, _ name: String) -> UInt64 {
-        let sel = NSSelectorFromString(name)
-        guard let cls: AnyClass = object_getClass(obj), let m = class_getInstanceMethod(cls, sel) else { return 0 }
-        typealias F = @convention(c) (AnyObject, Selector) -> UInt64
-        return unsafeBitCast(method_getImplementation(m), to: F.self)(obj, sel)
-    }
-
-    private static func bool(_ obj: AnyObject, _ name: String) -> Bool {
-        let sel = NSSelectorFromString(name)
-        guard let cls: AnyClass = object_getClass(obj), let m = class_getInstanceMethod(cls, sel) else { return false }
-        typealias F = @convention(c) (AnyObject, Selector) -> ObjCBool
-        return unsafeBitCast(method_getImplementation(m), to: F.self)(obj, sel).boolValue
-    }
+    func stop() { monitor.stop() }
 }
 #endif

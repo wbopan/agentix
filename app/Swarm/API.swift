@@ -286,10 +286,10 @@ struct API {
     }
 
     static var currentDeviceLabel: String {
-        #if targetEnvironment(macCatalyst)
+        #if os(macOS)
         return "Mac"
         #else
-        return UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+        return (Idiom.current == .pad) ? "iPad" : "iPhone"
         #endif
     }
 

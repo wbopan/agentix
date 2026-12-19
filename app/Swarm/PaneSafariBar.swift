@@ -128,7 +128,7 @@ struct PaneSafariBar: View {
     /// 22 in 44.
     static var glyphSize: CGFloat { circleSize / 2 }
 
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     static let circleSize: CGFloat = 32
     static let topPad: CGFloat = 10
     static let bottomPad: CGFloat = 10
@@ -140,7 +140,7 @@ struct PaneSafariBar: View {
     static let topPad: CGFloat = 8
     static let bottomPad: CGFloat = 6
     static var horizontalPad: CGFloat {
-        UIDevice.current.userInterfaceIdiom == .pad ? 16 : 12
+        (Idiom.current == .pad) ? 16 : 12
     }
     static let iconSize: CGFloat = 18.5
     static let labelSize: CGFloat = 15
@@ -148,7 +148,7 @@ struct PaneSafariBar: View {
 
     static var barHeight: CGFloat { barHeight(topPad: topPad) }
     static func barHeight(topPad: CGFloat) -> CGFloat {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         circleSize + topPad * 2
 #else
         circleSize + topPad + bottomPad
@@ -157,7 +157,7 @@ struct PaneSafariBar: View {
 
     private var effectiveTopPad: CGFloat { topPadOverride ?? Self.topPad }
     private var effectiveBottomPad: CGFloat {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         effectiveTopPad
 #else
         Self.bottomPad
@@ -391,7 +391,7 @@ struct SafariAddressCapsule: View {
     @State private var draft = ""
     @FocusState private var focused: Bool
 
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     private let height: CGFloat = 32
     private let fontSize: CGFloat = 12.5
     private let miniButtonSize: CGFloat = 24
@@ -478,7 +478,7 @@ struct SafariAddressCapsule: View {
                         Menu {
                             if let url = tab.url {
                                 Button {
-                                    if let open = tab.browserURL { UIApplication.shared.open(open) }
+                                    if let open = tab.browserURL { PlatformApp.open(open) }
                                 } label: {
                                     Label("Open in Browser", systemImage: "arrow.up.right.square")
                                 }
@@ -618,7 +618,7 @@ extension View {
     /// keeps native window dragging and double-click zoom.
     @ViewBuilder
     func macTitlebarInteractive(active: Bool = true) -> some View {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         background {
             MacTitlebarHitAnchor(active: active)
         }
@@ -638,7 +638,7 @@ extension View {
         allowSecondaryPassthrough: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         background {
             MacBarHitOverlay(
                 active: active,
@@ -653,7 +653,7 @@ extension View {
     }
 }
 
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
 private struct MacBarHitOverlay: UIViewRepresentable {
     let active: Bool
     let help: String?

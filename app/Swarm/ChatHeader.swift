@@ -10,7 +10,7 @@ import SwiftUI
 struct ChatHeader: View {
     let title: String
 
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     static let height: CGFloat = 32
     /// From the top of the title row to the bottom of the toolbar (the top of the safe area).
     static let lift: CGFloat = 42
