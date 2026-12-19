@@ -1,6 +1,10 @@
 import AgentixCore
 import Foundation
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 enum APIError: LocalizedError {
     case status(Int, String)

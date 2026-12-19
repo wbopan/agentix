@@ -1,6 +1,10 @@
 import AgentixCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// The one transition for a large area whose content is replaced (DESIGN.md "Page transitions"):
 /// what was there fades out from the moment of the tap (`Motion.leave`), and what comes fades in

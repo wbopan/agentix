@@ -1,5 +1,9 @@
 import AgentixCore
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import UIKit.UIGestureRecognizerSubclass
 
 // MARK: - Native composer (DESIGN.md "Composer")

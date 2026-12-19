@@ -1,6 +1,10 @@
 import AgentixCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// Dismisses any active first responder (e.g. WKWebView composer keyboard) before sliding a drawer open.
 @MainActor

@@ -1,6 +1,10 @@
 import AgentixCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 // Native SwiftUI Level 1 Overview shared across Mac/iPad right pane and iPhone drawer.
 // Pure work workspace for the current thread (Agent status/stats live in Agent Detail).

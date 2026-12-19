@@ -2,7 +2,11 @@
 import AgentixCore
 import Foundation
 import Observation
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 #if os(macOS)
 import AudioToolbox
 import CoreAudio

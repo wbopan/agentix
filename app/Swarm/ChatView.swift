@@ -1,7 +1,11 @@
 import AgentixCore
 import PhotosUI
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import UniformTypeIdentifiers
 
 /// `-step` opens its step once per launch.

@@ -20,14 +20,19 @@ struct BadgeMark: View {
 /// a tool row, `AppModel.agentText`). Cached per look, size, screen scale and appearance.
 @MainActor
 enum AgentMarkImage {
-    private static var cache: [String: UIImage] = [:]
+    private static var cache: [String: PlatformImage] = [:]
 
-    static func image(_ look: Look, size: CGFloat, dark: Bool? = nil) -> UIImage {
+    static func image(_ look: Look, size: CGFloat, dark: Bool? = nil) -> PlatformImage {
+#if os(macOS)
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let isDark = dark ?? (NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+#else
         let scale = UITraitCollection.current.displayScale > 0 ? UITraitCollection.current.displayScale : 2
         let isDark = dark ?? (UITraitCollection.current.userInterfaceStyle == .dark)
+#endif
         let key = "\(look.shape)/\(look.hex)/\(look.hollow)/\(size)/\(scale)/\(isDark ? 1 : 0)"
         if let hit = cache[key] { return hit }
-        let image = look.image(size: size, scale: scale, dark: isDark) ?? UIImage()
+        let image = look.image(size: size, scale: scale, dark: isDark) ?? PlatformImage()
         if cache.count > 512 { cache.removeAll(keepingCapacity: true) }
         cache[key] = image
         return image

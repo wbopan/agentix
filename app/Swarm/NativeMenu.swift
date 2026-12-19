@@ -1,4 +1,8 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// The page's menus (the composer's + and model menus, a message's menu) drawn by the system: a
 /// `UIMenu`, which Mac Catalyst shows as an `NSMenu`. The page sends the rows and where its button

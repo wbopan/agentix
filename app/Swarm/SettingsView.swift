@@ -1,7 +1,11 @@
 import AgentixCore
 import SwiftUI
 #if os(iOS)
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 #endif
 
 // Settings: on the Mac a window of its own (Swarm > Settings…, ⌘,) with a preferences toolbar

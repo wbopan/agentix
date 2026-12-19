@@ -1,6 +1,10 @@
 import AgentixCore
 import QuartzCore
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import WebKit
 
 /// Self-check for "the page flies in": with `-motionProbe YES` every frame checks each shared web

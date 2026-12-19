@@ -1,6 +1,10 @@
 import AgentixCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// Active tab inside the on-demand Agent Detail sheet (used on compact iPhone; wide Mac/iPad uses
 /// the unified Trace Studio where timeline and steps appear together on one large canvas).

@@ -1,6 +1,10 @@
 import Foundation
 import os
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// Timings and failures the app sees, sent to the runner's `POST /v1/telemetry` in batches and kept
 /// there 15 days (`~/.local/share/agentix/telemetry.db` on the work Mac). Events that cannot be sent
@@ -112,14 +116,14 @@ enum HangWatch {
 
     @MainActor
     static func start() {
-        setActive(UIApplication.shared.applicationState == .active)
-        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+        setActive(PlatformApp.isActive)
+        NotificationCenter.default.addObserver(forName: PlatformApp.didBecomeActive, object: nil, queue: .main) { _ in
             setActive(true)
         }
-        NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
+        NotificationCenter.default.addObserver(forName: PlatformApp.willResignActive, object: nil, queue: .main) { _ in
             setActive(false)
         }
-        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+        NotificationCenter.default.addObserver(forName: PlatformApp.didEnterBackground, object: nil, queue: .main) { _ in
             setActive(false)
         }
     }

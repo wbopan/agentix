@@ -2,7 +2,11 @@ import AgentixCore
 import CoreText
 import Observation
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// Material Symbols Rounded, bundled once as a font in `Web/fonts/` and drawn by name (its ligatures)
 /// in SwiftUI and in the web view alike.
@@ -98,8 +102,22 @@ enum Looks {
 }
 
 
-/// Native Apple radial activity indicator (`UIActivityIndicatorView`, rendered as macOS radial spokes
-/// on Catalyst) with adaptive `.secondaryLabel` color so it stays legible in both light and dark
+#if os(macOS)
+/// The Mac's own small spinner (`NSProgressIndicator`), scaled to `size`.
+struct NativeSpinner: View {
+    var size: CGFloat = 15
+
+    var body: some View {
+        ProgressView()
+            .progressViewStyle(.circular)
+            .controlSize(.small)
+            .scaleEffect(size / 16)
+            .frame(width: size, height: size)
+            .allowsHitTesting(false)
+    }
+}
+#else
+/// Native Apple radial activity indicator (`UIActivityIndicatorView`) with adaptive `.secondaryLabel` color so it stays legible in both light and dark
 /// appearances without inheriting white selection tints or shrinking into an unreadable mini dot.
 @MainActor
 final class SpinnerContainerView: UIView {
@@ -153,6 +171,7 @@ struct NativeSpinner: UIViewRepresentable {
         CGSize(width: size, height: size)
     }
 }
+#endif
 
 /// Every agent's and conversation's badge. The glyph itself never moves:
 /// working (or speaking) has a short arc running round the rim (`BadgeRing`); waiting on the user an
@@ -214,16 +233,13 @@ struct BadgeRing: View {
     }
 }
 
+#if os(iOS)
 /// The way back to the end of the chat: the agent's own badge above the composer's right end while the
 /// reader is away from the end, carrying what waits there as every badge does (`AgentIcon`): the rim arc
 /// while the agent works, an orange dot when it asks or waits, a blue dot for a reply not yet seen.
 @MainActor
 final class ComposerDownButton: UIControl {
-#if os(macOS)
-    static let side: CGFloat = 28
-#else
     static let side: CGFloat = 32
-#endif
     private let host = UIHostingController(rootView: AnyView(EmptyView()))
     private var shown: (Look, String)?
 
@@ -266,3 +282,4 @@ final class ComposerDownButton: UIControl {
         layer.shadowPath = UIBezierPath(ovalIn: bounds).cgPath
     }
 }
+#endif

@@ -1,7 +1,11 @@
 import AgentixCore
 import ObjectiveC.runtime
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import WebKit
 
 // Single-row floating Safari-style top bar for the right pane (iPad and Mac), plus shared

@@ -1,7 +1,11 @@
 import AgentixCore
 import PhotosUI
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import UniformTypeIdentifiers
 
 /// Where the app opens: native top bar plus the shared WebView hosting the new-conversation surface.

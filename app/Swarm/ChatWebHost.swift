@@ -7,7 +7,11 @@ import UIKit.UIGestureRecognizerSubclass
 import ObjectiveC.runtime
 import PhotosUI
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import UniformTypeIdentifiers
 import WebKit
 import CryptoKit
@@ -179,7 +183,7 @@ final class ChatMediaCache {
         bytesCache.totalCostLimit = 64 * 1024 * 1024
         bytesCache.countLimit = 240
         memoryWarningObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+            forName: PlatformApp.didReceiveMemoryWarning, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleMemoryWarning() }
         }

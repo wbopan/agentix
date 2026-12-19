@@ -1,6 +1,10 @@
 import AgentixCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// One agent's menu, the same wherever an agent shows: the live avatar in a conversation
 /// (tap via `NativeMenu`), a row in the chat list, the Overview's scan card

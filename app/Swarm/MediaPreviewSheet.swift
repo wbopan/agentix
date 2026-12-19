@@ -1,6 +1,10 @@
 import AgentixCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// Native full-screen / sheet image viewer opened when tapping any image in the WebView transcript or composer.
 struct MediaPreviewSheet: View {

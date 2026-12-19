@@ -55,7 +55,7 @@ extension AppModel {
         let side = ui(size)
         for run in agentRuns(text, all: all) {
             if let a = run.agent {
-                let mark = Text(Image(uiImage: AgentMarkImage.image(a.look, size: side))).baselineOffset(-side * 0.16)
+                let mark = Text(Image(platformImage: AgentMarkImage.image(a.look, size: side))).baselineOffset(-side * 0.16)
                 let name = Text(verbatim: AgentRef.unbroken(a.name))
                     .foregroundStyle(a.known ? Color.accentColor : Color.ink2)
                 let span = Text("\(mark)\u{2060}\u{00A0}\u{2060}\(name)")

@@ -1,6 +1,10 @@
 import AgentixCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 // Level 2 Artifact subpage (Mac/iPad right pane) and iPhone drawer `PhoneArtifactPage`,
 // sharing `ArtifactWebHost` (`index.html?mode=artifact`), `ArtifactCapsuleMenu`, and the

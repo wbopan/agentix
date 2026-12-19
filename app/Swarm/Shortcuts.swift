@@ -2,7 +2,11 @@ import AgentixCore
 import GameController
 import SwiftUI
 #if os(iOS)
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 #endif
 
 // Commands: one table of everything the app can do. It feeds the command center (⌘P, ⇧⌘P, ⌘O), the

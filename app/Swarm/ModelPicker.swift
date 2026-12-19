@@ -1,6 +1,10 @@
 import AgentixCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 // The model picker (the user picked design C, 2026-12-13): one popover with the engine as a segmented
 // control, the account it runs on with what is left of its plan, the models, and the effort. Every pick

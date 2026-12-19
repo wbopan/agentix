@@ -3,7 +3,11 @@ import AVFoundation
 import AVKit
 import QuickLook
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 // Unified file viewer opened from `file:///…#L14-L18` links (right pane on iPad/Mac, drawer page
 // on iPhone):

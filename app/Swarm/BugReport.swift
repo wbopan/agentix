@@ -2,7 +2,11 @@ import AgentixCore
 import Foundation
 import ObjectiveC
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import WebKit
 #if os(iOS)
 import CoreMotion

@@ -134,6 +134,16 @@ enum PlatformApp {
 #endif
     }()
 
+    /// Memory is short: drop caches. The Mac posts it from the system's memory pressure events.
+    static let didReceiveMemoryWarning: Notification.Name = {
+#if os(macOS)
+        MacMemoryPressure.start()
+        return MacMemoryPressure.warning
+#else
+        return UIApplication.didReceiveMemoryWarningNotification
+#endif
+    }()
+
     static func registerForRemoteNotifications() {
 #if os(macOS)
         NSApplication.shared.registerForRemoteNotifications()
@@ -309,3 +319,20 @@ extension View {
 #endif
     }
 }
+
+#if os(macOS)
+/// Turns the system's memory pressure warnings into a notification, as iOS sends one.
+@MainActor
+private enum MacMemoryPressure {
+    static let warning = Notification.Name("AgentixMemoryWarning")
+    private static var source: DispatchSourceMemoryPressure?
+
+    static func start() {
+        guard source == nil else { return }
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { NotificationCenter.default.post(name: warning, object: nil) }
+        source.resume()
+        self.source = source
+    }
+}
+#endif
