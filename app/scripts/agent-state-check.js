@@ -548,6 +548,45 @@ if (bad) process.exit(1);
   console.log("media preview sheet sizing lint: PASSED");
 }
 
+// SplitDetail right-pane visibility must use declarative `.animation(..., value: visible)` driven
+// via `Nav.setShowPane(_:animated:)` rather than imperative `withAnimation { showPane = ... }`.
+// On Mac Catalyst / SwiftUI, mutating an `@Observable` `showPane` inside `withAnimation` right
+// after an un-animated mutation (`pane = agent`, SSE `model` updates) triggers a synchronous
+// re-entrant `GraphHost.flushTransactions()` inside `ObservationRegistrar.willSet(\.showPane)`
+// while `_showPane` is still false, swallowing `SplitDetail`'s invalidation and leaving the pane
+// permanently stuck closed.
+{
+  const appSrc = fs.readFileSync(path.join(dir, "SwarmApp.swift"), "utf8");
+  const paneSrc = fs.readFileSync(path.join(dir, "SwarmPane.swift"), "utf8");
+  const problems = [];
+  if (!/private\(set\)\s+var\s+showPane\s*=\s*true/.test(appSrc)) {
+    problems.push("SwarmApp.swift: Nav.showPane must be private(set) so all writes route through setShowPane(_:animated:)");
+  }
+  if (!/func\s+setShowPane\(_\s+shown:\s*Bool,\s*animated:\s*Bool\)/.test(appSrc)) {
+    problems.push("SwarmApp.swift: Nav must expose setShowPane(_:animated:)");
+  }
+  if (/withAnimation\([^)]*\)\s*\{[^}]*\b(showPane|setShowPane)\b/.test(appSrc)) {
+    problems.push("SwarmApp.swift: never mutate showPane inside imperative withAnimation (use setShowPane(_:animated:))");
+  }
+  if (/withAnimation\([^)]*\)\s*\{[^}]*\b(showPane|setShowPane)\b/.test(paneSrc)) {
+    problems.push("SwarmPane.swift: never mutate showPane inside imperative withAnimation (use setShowPane(_:animated:))");
+  }
+  const splitBodyStart = paneSrc.indexOf("struct SplitDetail");
+  const geoIdx = paneSrc.indexOf("GeometryReader {", splitBodyStart);
+  const splitHeader = paneSrc.slice(splitBodyStart, geoIdx);
+  if (!/\bnav\.showPane\b/.test(splitHeader)) {
+    problems.push("SwarmPane.swift: SplitDetail.body must read nav.showPane unconditionally before GeometryReader");
+  }
+  if (!/\.animation\(reduceMotion\s*\|\|\s*!nav\.paneTransitionAnimated\s*\?\s*nil\s*:\s*Motion\.slow,\s*value:\s*visible\)/.test(paneSrc)) {
+    problems.push("SwarmPane.swift: SplitDetail must animate right-pane visibility declaratively via .animation(..., value: visible)");
+  }
+  if (problems.length) {
+    console.error("split pane visibility check FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("split pane visibility lint: PASSED");
+}
+
 // The page reads behind/held and the send times off your message: serializeItem must pass them on
 //.
 {

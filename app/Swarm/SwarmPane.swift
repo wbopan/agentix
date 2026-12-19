@@ -78,10 +78,16 @@ struct SplitDetail<Content: View>: View {
 
     var body: some View {
         let _ = Perf.count("body.SplitDetail")
+        // Read `nav` pane visibility/routing unconditionally in `SplitDetail.body` (outside
+        // `GeometryReader` and without short-circuiting `&&`) so SwiftUI always tracks `showPane`.
+        let scopeID = nav.active
+        let isSplit = nav.split
+        let isShown = nav.showPane
+        let currentPane = nav.pane
+        let currentAgentPane = nav.agentPane
+        let canShow = active && isSplit && scopeID != nil
+        let visible = canShow && isShown
         GeometryReader { geo in
-            let scopeID = nav.active
-            let canShow = active && nav.split && scopeID != nil
-            let visible = canShow && nav.showPane
             // On iPad, SplitDetail wraps NavigationSplitView; deduct the side-by-side sidebar (~320pt)
             // when visible on wide screens so the middle conversation never gets squeezed below 320pt.
             let sidebarReserve: CGFloat = {
@@ -99,7 +105,7 @@ struct SplitDetail<Content: View>: View {
                 ?? Nav.paneWidth(forRatio: nav.paneRatio, in: detailSpace)
             // Three columns (main, agent, content) when content was opened beside a worker or the Board
             // and the window has room; otherwise the content stacks over that agent in one pane.
-            let wantsThree = visible && !over && !nav.pane.isAgent && nav.agentPane != nil
+            let wantsThree = visible && !over && !currentPane.isAgent && currentAgentPane != nil
             let three = wantsThree && detailSpace >= Nav.threeColumnMinWidth
             let shares = Nav.columnWidths(main: nav.mainShare, content: nav.contentShare, in: detailSpace)
             let contentWidth = draggingContent ?? shares.content
@@ -123,7 +129,7 @@ struct SplitDetail<Content: View>: View {
 
             let overlayCloseMaxX: CGFloat? = {
                 guard over && visible else { return nil }
-                switch nav.pane {
+                switch currentPane {
                 case .members:
                     return nil
                 case .desktop:
@@ -148,7 +154,7 @@ struct SplitDetail<Content: View>: View {
                         Divider()
                             .ignoresSafeArea()
                             .allowsHitTesting(false)
-                        if three, let agent = nav.agentPane {
+                        if three, let agent = currentAgentPane {
                             SwarmPane(
                                 scopeID: scopeID,
                                 shown: agent,
@@ -167,7 +173,7 @@ struct SplitDetail<Content: View>: View {
                         }
                         SwarmPane(
                             scopeID: scopeID,
-                            shown: nav.pane,
+                            shown: currentPane,
                             column: three ? .content : .single,
                             topSafeInset: paneTopSafeInset,
                             barTopPad: paneBarTopPad,
@@ -266,7 +272,7 @@ struct SplitDetail<Content: View>: View {
                 if over, canShow, let scopeID {
                     SwarmPane(
                         scopeID: scopeID,
-                        shown: nav.pane,
+                        shown: currentPane,
                         topSafeInset: paneTopSafeInset,
                         barTopPad: paneBarTopPad,
                         isFullWidthOverlay: true,
@@ -312,6 +318,8 @@ struct SplitDetail<Content: View>: View {
                     .zIndex(3)
                 }
             }
+            .animation(reduceMotion || !nav.paneTransitionAnimated ? nil : Motion.slow, value: visible)
+            .animation(reduceMotion || isDraggingOverlay ? nil : Motion.slow, value: overlayDrag)
             .background {
                 WindowTopSafeAreaObserver { top in
                     if abs(top - windowTopInset) > 0.5 {
@@ -335,7 +343,7 @@ struct SplitDetail<Content: View>: View {
                 DrawerPanGesture(
                     mode: .trailingOverlay(
                         isOpen: over && visible,
-                        canOpen: over && canShow && !nav.showPane,
+                        canOpen: over && canShow && !isShown,
                         closeMaxX: overlayCloseMaxX
                     ),
                     onBegin: {
@@ -353,17 +361,13 @@ struct SplitDetail<Content: View>: View {
                         var next = nav.showPane
                         if !nav.showPane, tx < 0, passed, vx <= 100 { next = true }
                         else if nav.showPane, tx > 0, passed, vx >= -100 { next = false }
-                        withAnimation(Motion.slow) {
-                            overlayDrag = 0
-                            nav.showPane = next
-                        }
+                        overlayDrag = 0
+                        nav.setShowPane(next, animated: true)
                     },
                     onCancel: {
                         nav.endDrawerDrag()
                         isDraggingOverlay = false
-                        withAnimation(Motion.slow) {
-                            overlayDrag = 0
-                        }
+                        overlayDrag = 0
                     }
                 )
             )

@@ -452,8 +452,10 @@ final class Nav {
             showAgent(.members)
         } else {
             dismissKeyboard()
-            pane = .members
-            withAnimation(Self.slide) { drawer = .swarm }
+            withAnimation(Self.slide) {
+                pane = .members
+                drawer = .swarm
+            }
         }
         if let focus {
             let target = (sessionID?.isEmpty == false ? sessionID! : (active ?? ""))
@@ -532,13 +534,24 @@ final class Nav {
             if split != oldValue { syncPaneHostVisibility() }
         }
     }
-    var showPane = true {
+    /// Whether the latest `showPane` change should animate (`Motion.slow` for user open/close,
+    /// `nil` for chat-switch layout restore). Driving `SplitDetail` declaratively avoids SwiftUI's
+    /// `@Observable` + imperative `withAnimation` re-entrant `willSet` flush that can drop the
+    /// `showPane` invalidation when another property (`pane`, SSE `model`) dirtied the graph first.
+    @ObservationIgnored private(set) var paneTransitionAnimated = false
+
+    private(set) var showPane = true {
         didSet {
             if showPane != oldValue {
                 saveCurrentPaneLayout()
                 syncPaneHostVisibility()
             }
         }
+    }
+
+    func setShowPane(_ shown: Bool, animated: Bool) {
+        paneTransitionAnimated = animated
+        if showPane != shown { showPane = shown }
     }
     var pane: Pane = .members {
         willSet {
@@ -933,6 +946,7 @@ final class Nav {
             if case .web(let id)? = shown { webTabs[id]?.capture() }
         }
         activeLayoutScope = scopeID
+        paneTransitionAnimated = false
         isRestoringLayout = true
         defer { isRestoringLayout = false }
 
@@ -947,7 +961,7 @@ final class Nav {
                 artifactSessionID: saved.artifactSessionID,
                 for: scopeID
             )
-            showPane = saved.showPane && !paneCoversMain
+            setShowPane(saved.showPane && !paneCoversMain, animated: false)
             pane = validated.pane
             agentPane = validated.pane.isAgent ? validated.pane
                 : saved.agentPane.map { validatedAgent($0) }
@@ -960,7 +974,7 @@ final class Nav {
             persistPaneLayouts()
         } else {
             // Unvisited chat: default collapsed until the user opens the pane.
-            showPane = false
+            setShowPane(false, animated: false)
             pane = .members
             agentPane = .members
             artifactSessionID = nil
@@ -1075,7 +1089,7 @@ final class Nav {
         } else {
             pane = agent
         }
-        if !showPane { withAnimation(Motion.slow) { showPane = true } }
+        if !showPane { setShowPane(true, animated: true) }
     }
 
     func openArtifact(_ relPath: String, in sessionID: String) {
@@ -1083,7 +1097,7 @@ final class Nav {
         artifactSessionID = sessionID
         if split {
             pane = .artifact(relPath)
-            showPane = true
+            setShowPane(true, animated: false)
         } else {
             phoneOpen(.artifact(relPath))
         }
@@ -1122,7 +1136,7 @@ final class Nav {
         }
         if split {
             pane = .file(ref)
-            showPane = true
+            setShowPane(true, animated: false)
         } else {
             phoneOpen(.file(ref))
         }
@@ -1131,7 +1145,7 @@ final class Nav {
     func togglePane() {
         if split {
             if showPane { dismissKeyboard() }
-            withAnimation(Motion.slow) { showPane.toggle() }
+            setShowPane(!showPane, animated: true)
         } else {
             let opening = drawer != .swarm
             dismissKeyboard()
@@ -1172,7 +1186,7 @@ final class Nav {
         keys.memberCycle = []
         keys.paneFocused = false
         if split && paneCoversMain && showPane && id == current {
-            withAnimation(Motion.slow) { showPane = false }
+            setShowPane(false, animated: true)
         }
         if id != current { Perf.begin("switch"); RecentUse.note(id) }
         withoutAnimation {
@@ -1189,6 +1203,7 @@ final class Nav {
 
     func openPage(_ p: Page) {
         keys.memberCycle = []
+        paneTransitionAnimated = false
         withoutAnimation {
             if current != nil { activatePaneLayout(for: nil) }
             pendingSplit = nil
@@ -1200,6 +1215,7 @@ final class Nav {
 
     func home() {
         keys.memberCycle = []
+        paneTransitionAnimated = false
         withoutAnimation {
             page = nil
             activatePaneLayout(for: nil)
@@ -1356,7 +1372,7 @@ struct RootView: View {
                 nav.desktopCover = nil
                 nav.pane = .desktop(node)
             }
-            if nav.pane != .members { nav.showPane = true }
+            if nav.pane != .members { nav.setShowPane(true, animated: false) }
         }
     }
 
