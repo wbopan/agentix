@@ -81,19 +81,12 @@ const NO_REPLY_RE = /^[\s`*_]*NO_REPLY/;
 /** Cap non-user subscription wakes per (agent, channel, sender) within a short window to break ping-pong loops. */
 const SUB_LOOP_MAX = 8;
 const SUB_LOOP_WINDOW = 5 * 60_000;
-const COMPACT_AT_MIN = 350_000;
-const COMPACT_AT_DEFAULT = 500_000;
-const COMPACT_AT_MAX = 800_000;
-/** Idle cold-session recycle thresholds: beyond these idle windows the engine's prompt cache has expired,
- *  so retiring the old session and starting fresh with a compact structured handoff avoids cold-reading
- *  hundreds of thousands of stale tokens (and sidesteps Claude Code cold-wake autocompact). */
-export const RECYCLE_IDLE_CLAUDE_MS = 65 * 60_000;
-export const RECYCLE_IDLE_DEFAULT_MS = 45 * 60_000;
-export const RECYCLE_CTX_MIN = 120_000;
-/** Direct user messages and forwards use a wider cold-gap threshold so active human chats stay continuous
- *  while stale long-idle threads still recycle cleanly instead of cold-reading 150k+ expired tokens. */
-export const RECYCLE_USER_IDLE_MS = 120 * 60_000;
-export const RECYCLE_USER_CTX_MIN = 150_000;
+/** Unified cold-session recycle thresholds across all engines and wake sources (background and direct user):
+ *  once an idle session crosses 45 minutes and 180k tokens with no local background tasks running,
+ *  retiring the old session and starting fresh with a compact structured handoff avoids cold-reading
+ *  hundreds of thousands of stale tokens while keeping recycle frequency low. */
+export const RECYCLE_IDLE_MS = 45 * 60_000;
+export const RECYCLE_CTX_MIN = 180_000;
 export const RETIRED_PER_AGENT_MAX = 50;
 const MAX_TURN_TOOLS = 40;
 const MAX_TURN_REPLIES = 6;
@@ -240,33 +233,6 @@ function integer(value: unknown, name: string): number | undefined {
   return Number.isInteger(n) && n >= 0 ? n : refuse(`${name} must be a whole number`);
 }
 
-function effectiveCompactAt(value: unknown): number {
-  const n = Number(value);
-  return Number.isFinite(n) && n >= COMPACT_AT_MIN && n <= COMPACT_AT_MAX ? Math.round(n) : COMPACT_AT_DEFAULT;
-}
-
-function parseCompactAt(value: unknown): number | undefined {
-  if (value === undefined) return undefined;
-  if (value === null || value === "") return COMPACT_AT_DEFAULT;
-  let n: number;
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (!trimmed || trimmed === "0") return COMPACT_AT_DEFAULT;
-    const km = /^(\d+)\s*[kK]$/.exec(trimmed);
-    n = km ? Number(km[1]) * 1000 : Number(trimmed);
-  } else {
-    n = Number(value);
-  }
-  if (!Number.isInteger(n) || n < 0) {
-    refuse(`compact_at must be 0 (default ${COMPACT_AT_DEFAULT}) or a whole number of tokens between ${COMPACT_AT_MIN} and ${COMPACT_AT_MAX}`);
-  }
-  if (n === 0) return COMPACT_AT_DEFAULT;
-  if (n < COMPACT_AT_MIN || n > COMPACT_AT_MAX) {
-    refuse(`compact_at must be 0 (default ${COMPACT_AT_DEFAULT}) or between ${COMPACT_AT_MIN} and ${COMPACT_AT_MAX} tokens (got ${n})`);
-  }
-  return n;
-}
-
 function list(value: unknown): string[] {
   if (value === undefined || value === null) return [];
   return (Array.isArray(value) ? value.map(String) : String(value).split(/[\s,]+/)).filter(Boolean);
@@ -291,7 +257,6 @@ export interface UserRecyclePlan {
   postEngine: string | null;
   repo: string | null;
   displayName: string | null;
-  compactAt: number;
   summary: string;
   handoffText: string;
   wrappedText: string;
@@ -809,10 +774,8 @@ export class Board {
   /** An agent as tools show it: a list item of two lines. */
   record(a: Row, me?: Row): string {
     const last = a.last_post && this.one("SELECT channel, n FROM posts WHERE seq = ?", a.last_post);
-    const compactAt = effectiveCompactAt(a.compact_at);
     const where = [
       `${a.machine}:${a.cwd}`, `${a.engine}/${a.model}`,
-      compactAt !== COMPACT_AT_DEFAULT ? `compact_at ${compactAt}` : "",
       last ? `last post ${this.cite(last, "")}` : "",
       a.session_id ? `conversation ${a.session_id}` : "",
     ].filter(Boolean).join(", ");
@@ -1123,7 +1086,6 @@ export class Board {
     this.sql.exec("UPDATE agents SET taken = NULL WHERE name = ?", a.name);
     const sent = this.link.send(String(a.machine), {
       type: "send", agent: a.name, turn: Number(a.turn) + 1, engine: a.engine, cwd: a.cwd, model: a.model,
-      compact_at: effectiveCompactAt(a.compact_at),
       ...(a.repo ? { repo: a.repo } : {}),
       session_id: a.session_id, text: bounce, by: "board",
     });
@@ -1174,11 +1136,11 @@ export class Board {
     if (a?.session_id) this.link.send(a.machine, { type: "organize", session: a.session_id, title: a.display_name });
   }
 
-  /** Every agent's conversation, display name, earliest scheduled wake, auto-compact threshold, and `notify`
+  /** Every agent's conversation, display name, earliest scheduled wake, and `notify`
    *  eligibility (true iff pinned & unfolded), to one machine or all. */
   names(machine?: string): void {
     const wakes = this.upcomingWakes();
-    const allAgents = this.all("SELECT name, session_id, display_name, compact_at, pin, pin_folded, working, messaging_active FROM agents WHERE session_id IS NOT NULL");
+    const allAgents = this.all("SELECT name, session_id, display_name, pin, pin_folded, working, messaging_active FROM agents WHERE session_id IS NOT NULL");
     // Also fetch any host without a session_id so child notify checks work accurately.
     const topFold = new Map<string, boolean>();
     for (const r of this.all("SELECT name, pin, pin_folded FROM agents WHERE pin = 'toplevel'")) {
@@ -1192,20 +1154,16 @@ export class Board {
       }
       return false;
     };
-    const agents = Object.fromEntries(allAgents.map((a) => {
-      const compactAt = effectiveCompactAt(a.compact_at);
-      return [a.name, {
-        session: a.session_id,
-        label: a.display_name || undefined,
-        wake: wakes.get(a.name)?.at,
-        wake_title: wakes.get(a.name)?.title || undefined,
-        compact_at: compactAt !== COMPACT_AT_DEFAULT ? compactAt : undefined,
-        notify: isNotifiable(a),
-        pinned: (a.pin && a.pin !== "none") || undefined,
-        working: Number(a.working) > 0 || undefined,
-        explicit_messaging: Number(a.messaging_active) === 1 || undefined,
-      }];
-    }));
+    const agents = Object.fromEntries(allAgents.map((a) => [a.name, {
+      session: a.session_id,
+      label: a.display_name || undefined,
+      wake: wakes.get(a.name)?.at,
+      wake_title: wakes.get(a.name)?.title || undefined,
+      notify: isNotifiable(a),
+      pinned: (a.pin && a.pin !== "none") || undefined,
+      working: Number(a.working) > 0 || undefined,
+      explicit_messaging: Number(a.messaging_active) === 1 || undefined,
+    }]));
     const explicitDefault = this.explicitMessagingEnabled();
     for (const m of machine ? [machine] : Object.keys(this.machines())) {
       if (this.link.connected(m)) {
@@ -1373,8 +1331,8 @@ export class Board {
         && this.machineSupportsRecycle(String(a.machine), 2)
         && !Number(a.local_busy)
         && String(a.turn_outcome || "") !== "held"
-        && idleMs >= RECYCLE_USER_IDLE_MS
-        && Number(a.context_used) >= RECYCLE_USER_CTX_MIN
+        && idleMs >= RECYCLE_IDLE_MS
+        && Number(a.context_used) >= RECYCLE_CTX_MIN
       ) {
         triggerRecycle = true;
         wrapRecycleHandoff = true;
@@ -1466,12 +1424,6 @@ export class Board {
       turnSource = hasCitedHuman ? "person" : selfWake ? "self" : (personSubOnly || peerSubOnly) ? "sub" : "board";
       const isBackgroundWake = turnSource === "board" || turnSource === "self" || turnSource === "sub";
       const isUserWake = turnSource === "person";
-      const idleThresholdMs = isUserWake
-        ? RECYCLE_USER_IDLE_MS
-        : (engineFamily(String(a.engine), this.machines()[String(a.machine)]?.engines) === "claude-code"
-          ? RECYCLE_IDLE_CLAUDE_MS
-          : RECYCLE_IDLE_DEFAULT_MS);
-      const ctxMin = isUserWake ? RECYCLE_USER_CTX_MIN : RECYCLE_CTX_MIN;
       const idleMs = this.idleDurationMs(a, now);
       if (
         !ablation.has("fresh")
@@ -1480,8 +1432,8 @@ export class Board {
         && this.machineSupportsRecycle(String(a.machine))
         && !Number(a.local_busy)
         && String(a.turn_outcome || "") !== "held"
-        && idleMs >= idleThresholdMs
-        && Number(a.context_used) >= ctxMin
+        && idleMs >= RECYCLE_IDLE_MS
+        && Number(a.context_used) >= RECYCLE_CTX_MIN
       ) {
         triggerRecycle = true;
         recycleSummary = `Recycled idle conversation ${a.session_id} (${Math.round(Number(a.context_used) / 1000)}k tokens, idle ${Math.round(idleMs / 60_000)}m) to keep context lean.`;
@@ -1528,7 +1480,6 @@ export class Board {
     const startNewSession = fresh || triggerRecycle || !a.session_id;
     const sent = this.link.send(a.machine, {
       type: "send", agent: name, turn: a.turn + 1, engine: a.engine, cwd: a.cwd, model: a.model,
-      compact_at: effectiveCompactAt(a.compact_at),
       ...(a.repo ? { repo: a.repo } : {}),
       session_id: startNewSession ? null : a.session_id, text: sendText,
       ...(directMessageId ? { message_id: directMessageId } : {}),
@@ -1720,7 +1671,7 @@ export class Board {
     if (Number(a.local_busy) || String(a.turn_outcome || "") === "held") return null;
     if (!this.machineSupportsRecycle(String(a.machine), 2)) return null;
     const idleMs = this.idleDurationMs(a, this.now());
-    if (idleMs < RECYCLE_USER_IDLE_MS || Number(a.context_used) < RECYCLE_USER_CTX_MIN) return null;
+    if (idleMs < RECYCLE_IDLE_MS || Number(a.context_used) < RECYCLE_CTX_MIN) return null;
     const nextExplicit = this.explicitMessagingEnabled() && this.machineMessagingVersion(String(a.machine)) >= 2
       ? true
       : Number(a.messaging_active) === 1;
@@ -1739,7 +1690,6 @@ export class Board {
       postEngine: Board.runnerPostEngine(String(a.engine || "")),
       repo: a.repo ? String(a.repo) : null,
       displayName,
-      compactAt: effectiveCompactAt(a.compact_at),
       summary,
       handoffText,
       wrappedText,
@@ -1851,7 +1801,6 @@ export class Board {
       postEngine: Board.runnerPostEngine(String(a.engine || "")),
       repo: a.repo ? String(a.repo) : null,
       displayName,
-      compactAt: effectiveCompactAt(a.compact_at),
       summary,
       handoffText,
       wrappedText,
@@ -1899,7 +1848,7 @@ export class Board {
         companionChanges = firstLine.slice(prefix.length).replace(/\.$/, "");
       }
     }
-    // Re-plan after companion edits so display_name / model / compact_at / look reflect updated values.
+    // Re-plan after companion edits so display_name / model / look reflect updated values.
     try {
       const plan = this.planManualRecycle(String(a.name), { initiator: "peer", requester: String(me.name) });
       return { plan, companionChanges };
@@ -3365,7 +3314,9 @@ export class Board {
       }
       const place = this.defaultPlace(me);
       const model = this.model(args.model, me, place.machine);
-      const compactAt = parseCompactAt(args.compact_at) ?? COMPACT_AT_DEFAULT;
+      if (args.compact_at !== undefined) {
+        refuse("compact_at is no longer configurable; active auto-compaction is fixed at 500k tokens.");
+      }
 
       // Resolve pin target before inserting so invalid pin targets refuse cleanly.
       let pinTarget = "none";
@@ -3378,7 +3329,7 @@ export class Board {
       }
       const cited = this.resolveContextMessages(me, args.context_message_ids, channel);
       const a = this.create(String(args.id), place, model, channel, repo);
-      this.sql.exec("UPDATE agents SET display_name = ?, brief_title = ?, compact_at = ?, spawned_by = ? WHERE name = ?", oneLine(args.name), briefTitle, compactAt, me.name, a.name);
+      this.sql.exec("UPDATE agents SET display_name = ?, brief_title = ?, spawned_by = ? WHERE name = ?", oneLine(args.name), briefTitle, me.name, a.name);
       if (pinTarget !== "none") {
         this.setPin(String(a.name), pinTarget);
       }
@@ -3479,7 +3430,9 @@ export class Board {
       const a = args.agent ? this.existing(args.agent) : me;
       const targetPlace = { machine: a.machine, path: a.cwd };
       const model = args.model !== undefined ? this.model(args.model, a, a.machine) : undefined;
-      const compactAt = parseCompactAt(args.compact_at);
+      if (args.compact_at !== undefined) {
+        refuse("compact_at is no longer configurable; active auto-compaction is fixed at 500k tokens.");
+      }
       const targetModel = model ?? { engine: a.engine, model: a.model };
       const engineChanged = targetModel.engine !== a.engine;
       const machEngines = this.machines()[String(a.machine)]?.engines;
@@ -3509,12 +3462,6 @@ export class Board {
       if (args.brief_title !== undefined) {
         this.sql.exec("UPDATE agents SET brief_title = ? WHERE name = ?", oneLine(args.brief_title), a.name);
         changed.push(`brief title ${oneLine(args.brief_title)}`);
-      }
-      if (compactAt !== undefined) {
-        this.sql.exec("UPDATE agents SET compact_at = ? WHERE name = ?", compactAt, a.name);
-        this.names();
-        const reset = args.compact_at === 0 || args.compact_at === "0" || args.compact_at === "" || args.compact_at === null;
-        changed.push(reset ? `compact_at reset to default (${COMPACT_AT_DEFAULT} tokens)` : `compact_at ${compactAt} tokens`);
       }
       if (model) {
         changed.push(this.applyModel(a, model) === "moved"

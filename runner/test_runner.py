@@ -7840,18 +7840,13 @@ class ZombieWorkingAndErrorTest(_SwarmdHTTPTestBase):
         runner.STORE.board[sid] = "watcher"
         self.addCleanup(lambda: runner.STORE.sessions.pop(sid, None))
         self.addCleanup(lambda: runner.STORE.board.pop(sid, None))
-        self.addCleanup(lambda: runner.STORE.board_compact_at.pop(sid, None))
         self.addCleanup(lambda: runner.STORE.notify_state["sessions"].pop(sid, None))
 
-        # Threshold normalization & small-window runtime cap.
-        self.assertEqual(runner._normalize_compact_at(None), 500000)
-        self.assertEqual(runner._normalize_compact_at(0), 500000)
-        self.assertEqual(runner._normalize_compact_at(150000), 350000)
-        self.assertEqual(runner._normalize_compact_at(400000), 400000)
-        self.assertEqual(runner._normalize_compact_at(950000), 800000)
+        # Fixed 500k threshold & small-window runtime cap.
+        self.assertEqual(runner.DEFAULT_COMPACT_AT, 500000)
         self.assertEqual(runner._cap_compact_threshold(500000, 512000), 500000)
         self.assertEqual(runner._cap_compact_threshold(500000, 200000), 160000)
-        self.assertEqual(runner._cap_compact_threshold(700000, 512000), 409600)
+        self.assertEqual(runner._cap_compact_threshold(500000, 1000000), 500000)
 
         with mock.patch.object(runner, "AUTO_COMPACT_SETTLE", 0), \
              mock.patch.object(runner, "AUTO_COMPACT_COOLDOWN", 1800.0), \
@@ -7861,9 +7856,7 @@ class ZombieWorkingAndErrorTest(_SwarmdHTTPTestBase):
              mock.patch.object(runner.STORE, "_save_notify_state"), \
              mock.patch.object(s, "load_db", side_effect=fake_load_db), \
              mock.patch.object(s, "apply_db", side_effect=fake_apply_db):
-            # 0. Unset compact_at defaults to 500k (does not trigger at 450k).
-            runner.STORE.board_compact_at.pop(sid, None)
-            self.assertEqual(runner.STORE.compact_at_of(sid), 500000)
+            # 0. Fixed 500k threshold does not trigger at 450k.
             with mock.patch.object(runner, "_agy_context_usage", return_value=(450000, 512000)):
                 self.assertFalse(runner.STORE._run_auto_compact(s, 500000))
             self.assertEqual(rpc_calls, [])
@@ -7874,10 +7867,9 @@ class ZombieWorkingAndErrorTest(_SwarmdHTTPTestBase):
             compacting_during_usage_check = []
             def usage_below_check(sess):
                 compacting_during_usage_check.append(sess.compacting)
-                return (300000, 512000)
-            runner.STORE.board_compact_at[sid] = 350000
+                return (450000, 512000)
             with mock.patch.object(runner, "_agy_context_usage", side_effect=usage_below_check):
-                self.assertFalse(runner.STORE._run_auto_compact(s, 350000))
+                self.assertFalse(runner.STORE._run_auto_compact(s, 500000))
             self.assertEqual(compacting_during_usage_check, [False])
             self.assertFalse(s.compacting)
             self.assertEqual(rpc_calls, [])
@@ -7885,9 +7877,9 @@ class ZombieWorkingAndErrorTest(_SwarmdHTTPTestBase):
             def usage_while_turn_starts(sess):
                 compacting_during_usage_check.append(sess.compacting)
                 sess.turn = True  # simulate board message arriving during usage RPC
-                return (420000, 512000)
+                return (505000, 512000)
             with mock.patch.object(runner, "_agy_context_usage", side_effect=usage_while_turn_starts):
-                self.assertFalse(runner.STORE._run_auto_compact(s, 350000))
+                self.assertFalse(runner.STORE._run_auto_compact(s, 500000))
             s.turn = False
             self.assertEqual(compacting_during_usage_check, [False, False])
             self.assertFalse(s.compacting)
@@ -7895,8 +7887,8 @@ class ZombieWorkingAndErrorTest(_SwarmdHTTPTestBase):
 
             # 2. Working session: never interrupts.
             s.turn = True
-            with mock.patch.object(runner, "_agy_context_usage", return_value=(420000, 512000)):
-                self.assertFalse(runner.STORE._run_auto_compact(s, 350000))
+            with mock.patch.object(runner, "_agy_context_usage", return_value=(505000, 512000)):
+                self.assertFalse(runner.STORE._run_auto_compact(s, 500000))
             s.turn = False
             self.assertEqual(rpc_calls, [])
 
@@ -7908,8 +7900,8 @@ class ZombieWorkingAndErrorTest(_SwarmdHTTPTestBase):
                 7: ((23, 3, 112713), []),
             })
             before_mono = runner.time.monotonic()
-            with mock.patch.object(runner, "_agy_context_usage", return_value=(420000, 512000)):
-                self.assertTrue(runner.STORE._run_auto_compact(s, 350000))
+            with mock.patch.object(runner, "_agy_context_usage", return_value=(505000, 512000)):
+                self.assertTrue(runner.STORE._run_auto_compact(s, 500000))
             self.assertEqual(len(rpc_calls), 1)
             self.assertEqual(rpc_calls[0][0], "session/prompt")
             self.assertEqual(rpc_calls[0][1]["prompt"], [{"type": "text", "text": "/compact"}])
@@ -7925,19 +7917,18 @@ class ZombieWorkingAndErrorTest(_SwarmdHTTPTestBase):
             self.assertEqual(notifiable[0], 5)
 
             # 4. Immediate re-invocation blocked by cooldown & progress guard (anti-loop).
-            with mock.patch.object(runner, "_agy_context_usage", return_value=(420000, 512000)):
-                self.assertFalse(runner.STORE._run_auto_compact(s, 350000))
+            with mock.patch.object(runner, "_agy_context_usage", return_value=(505000, 512000)):
+                self.assertFalse(runner.STORE._run_auto_compact(s, 500000))
             self.assertEqual(len(rpc_calls), 1)
 
             # 5. Even after cooldown expires, without new turn progress it does NOT re-trigger.
             s._compact_cooldown_until = 0.0
-            with mock.patch.object(runner, "_agy_context_usage", return_value=(420000, 512000)):
-                self.assertFalse(runner.STORE._run_auto_compact(s, 350000))
+            with mock.patch.object(runner, "_agy_context_usage", return_value=(505000, 512000)):
+                self.assertFalse(runner.STORE._run_auto_compact(s, 500000))
             self.assertEqual(len(rpc_calls), 1)
 
-            # 6. Small-window model (200k) caps default 500k threshold to int(200k * 0.8) = 160k,
+            # 6. Small-window model (200k) caps fixed 500k threshold to int(200k * 0.8) = 160k,
             #    and newly CLEARED steps (status 5) also count as effective compaction.
-            runner.STORE.board_compact_at.pop(sid, None)
             s.user_steps += 1
             s.planner_done = 9
             next_db_plan.append({

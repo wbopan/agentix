@@ -286,14 +286,8 @@ class CodexEngineTests(unittest.TestCase):
         }
         dotenv = {"OPENAI_API_KEY": "sk-v3-from-dotenv", "FOO": "bar"}
         acc = {"id": "codex", "dir": "/tmp/fake-codex-home", "auth_kind": "codex-oauth-dir"}
-        # Default (no compact_at) must NOT inject model_auto_compact_token_limit so 500K models keep full window.
-        env_default = codex_engine.codex_env(acc, base_env=base, dotenv=dotenv)
-        cfg_default = json.loads(env_default["CODEX_CONFIG"])
-        self.assertEqual(cfg_default["forced_login_method"], "chatgpt")
-        self.assertNotIn("model_auto_compact_token_limit", cfg_default)
-        self.assertIs(cfg_default["tools.update_plan.enabled"], True)
-
-        env = codex_engine.codex_env(acc, base_env=base, dotenv=dotenv, compact_at=500_000, model="gpt-6.3-astra@high")
+        # Never inject model_auto_compact_token_limit so 500K Codex models keep their native window.
+        env = codex_engine.codex_env(acc, base_env=base, dotenv=dotenv)
         self.assertNotIn("OPENAI_API_KEY", env)
         self.assertNotIn("OPENAI_BASE_URL", env)
         self.assertNotIn("CODEX_API_KEY", env)
@@ -304,7 +298,8 @@ class CodexEngineTests(unittest.TestCase):
         self.assertEqual(env["FOO"], "bar")
         cfg = json.loads(env["CODEX_CONFIG"])
         self.assertEqual(cfg["forced_login_method"], "chatgpt")
-        self.assertEqual(cfg["model_auto_compact_token_limit"], int(272_000 * 0.8))
+        self.assertNotIn("model_auto_compact_token_limit", cfg)
+        self.assertIs(cfg["tools.update_plan.enabled"], True)
 
     def test_codex_host_requires_mcp_override_and_persists_nonce(self):
         acp = runner.Acp.__new__(runner.Acp)
@@ -612,7 +607,6 @@ class CodexEngineTests(unittest.TestCase):
         st.lock = runner.threading.RLock()
         st.sessions = {}
         st.board = {}
-        st.board_compact_at = {}
         st.agy = {}
         st.org = {"sessions": {}}
         st.default_model = "gemini-4-neon-high"

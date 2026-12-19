@@ -5,10 +5,7 @@ import {
   Board,
   ManualRecycleError,
   RECYCLE_CTX_MIN,
-  RECYCLE_IDLE_CLAUDE_MS,
-  RECYCLE_IDLE_DEFAULT_MS,
-  RECYCLE_USER_CTX_MIN,
-  RECYCLE_USER_IDLE_MS,
+  RECYCLE_IDLE_MS,
   RETIRED_PER_AGENT_MAX,
   parseManualRecycleCommand,
 } from "../src/board";
@@ -93,12 +90,12 @@ describe("idle cold-session recycle", () => {
     const tNew = setup({ recycleCap: 1 });
     expect(tNew.namesMsgs.at(-1).caps).toEqual({ recycle: 1 });
 
-    // Old runner without recycle: 1 cap must NOT receive recycle_from even if idle >= 45m and ctx >= 120k.
+    // Old runner without recycle: 1 cap must NOT receive recycle_from even if idle >= 45m and ctx >= 180k.
     const tOld = setup({ recycleCap: 0 });
     seedAgent(tOld, "lead", "antigravity/gemini-4-neon-high", "s-old-1", 180_000);
     seedAgent(tOld, "peer", "codex/gpt-6.3-astra@high", "s-peer-1", 10_000);
     tOld.call("peer", "post", { channel: "peer", title: "Init", text: "init" });
-    tOld.tick(RECYCLE_IDLE_DEFAULT_MS + 60_000);
+    tOld.tick(RECYCLE_IDLE_MS + 60_000);
     const before = tOld.sent.length;
     tOld.call("peer", "post", { channel: "peer", title: "Ping", text: "hello", to: ["lead"] });
     const send = tOld.sent.slice(before).find((m) => m.type === "send" && m.agent === "lead");
@@ -108,7 +105,7 @@ describe("idle cold-session recycle", () => {
 
   it("recycles Antigravity/Codex via guarded recycle_from handshake, retiring only when new session confirms", () => {
     const t = setup();
-    seedAgent(t, "lead", "antigravity/gemini-4-neon-high", "s-lead-1", 150_000);
+    seedAgent(t, "lead", "antigravity/gemini-4-neon-high", "s-lead-1", 185_000);
     seedAgent(t, "peer", "codex/gpt-6.3-astra@high", "s-peer-1", 40_000);
 
     // Spawn a child peer and arm a subscription + future wake so boardSnapshot has real state to carry.
@@ -127,17 +124,17 @@ describe("idle cold-session recycle", () => {
     }
 
     // Idle 44m (< 45m): must NOT recycle.
-    t.tick(RECYCLE_IDLE_DEFAULT_MS - 60_000);
+    t.tick(RECYCLE_IDLE_MS - 60_000);
     const beforeWarm = t.sent.length;
     t.call("peer", "post", { channel: "ops", title: "Warm ping", text: "Quick update", to: ["lead"] });
     const warmSend = t.sent.slice(beforeWarm).find((m) => m.type === "send" && m.agent === "lead");
     expect(warmSend.session_id).toBe("s-lead-1");
     expect(warmSend.recycle_from).toBeUndefined();
     t.end("lead");
-    t.board.receive("mac", { type: "session_context", session_id: "s-lead-1", context_used: 155_000 });
+    t.board.receive("mac", { type: "session_context", session_id: "s-lead-1", context_used: 195_000 });
 
-    // Idle 46m (>= 45m) with 155k context: sends guarded recycle_from WITHOUT premature cancel or retirement.
-    t.tick(RECYCLE_IDLE_DEFAULT_MS + 60_000);
+    // Idle 46m (>= 45m) with 195k context: sends guarded recycle_from WITHOUT premature cancel or retirement.
+    t.tick(RECYCLE_IDLE_MS + 60_000);
     const beforeCold = t.sent.length;
     t.call("peer", "post", { channel: "ops", title: "Cold ping", text: "Deploy finished on build 42", to: ["lead"] });
     const delta = t.sent.slice(beforeCold).filter((m) => m.agent === "lead");
@@ -178,7 +175,7 @@ describe("idle cold-session recycle", () => {
 
   it("P1-2: detects loaded role skill (orchestrate/monitor/worker) and injects reload requirement in handoff", () => {
     const t = setup();
-    seedAgent(t, "coord", "antigravity/gemini-4-neon-high", "s-coord-1", 160_000);
+    seedAgent(t, "coord", "antigravity/gemini-4-neon-high", "s-coord-1", 190_000);
     seedAgent(t, "peer", "codex/gpt-6.3-astra@high", "s-peer-1", 10_000);
     // Simulate Claude/Antigravity loading the orchestrate skill earlier in the session.
     t.board.step("coord", "tool", "read_file", "read /home/user/.gemini/config/plugins/agentix/skills/orchestrate/SKILL.md", null);
@@ -187,7 +184,7 @@ describe("idle cold-session recycle", () => {
       t.board.step("coord", "assistant", null, `Reply ${i}: ${"b".repeat(1600)}`, null);
     }
     t.call("peer", "post", { channel: "peer", title: "Init", text: "init" });
-    t.tick(RECYCLE_IDLE_DEFAULT_MS + 60_000);
+    t.tick(RECYCLE_IDLE_MS + 60_000);
     const before = t.sent.length;
     t.call("peer", "post", { channel: "peer", title: "Status", text: "Worker finished", to: ["coord"] });
     const send = t.sent.slice(before).find((m) => m.type === "send" && m.agent === "coord");
@@ -195,21 +192,21 @@ describe("idle cold-session recycle", () => {
     expect(send.text).toContain("board-only orchestrator");
 
     // Also works for Claude Code Skill tool call (`monitor`).
-    seedAgent(t, "mon", "claude-code/opus", "s-mon-1", 160_000);
+    seedAgent(t, "mon", "claude-code/opus", "s-mon-1", 190_000);
     t.board.step("mon", "tool", "Skill", "agentix:monitor", null);
-    t.tick(RECYCLE_IDLE_CLAUDE_MS + 60_000);
+    t.tick(RECYCLE_IDLE_MS + 60_000);
     const beforeMon = t.sent.length;
     t.call("peer", "post", { channel: "peer", title: "Ping", text: "check", to: ["mon"] });
     const monSend = t.sent.slice(beforeMon).find((m) => m.type === "send" && m.agent === "mon");
     expect(monSend.text).toContain("Role requirement: load the `monitor` skill before taking any other action");
 
     // P1-A: a worker that edits/reads repo `apps/swarm/skills/orchestrate/SKILL.md` MUST stay `worker` (never misclassified as orchestrator).
-    seedAgent(t, "wk", "antigravity/gemini-4-neon-high", "s-wk-1", 160_000);
+    seedAgent(t, "wk", "antigravity/gemini-4-neon-high", "s-wk-1", 190_000);
     t.board.step("wk", "tool", "Skill", "agentix:worker", null);
     t.board.step("wk", "tool", "edit_file", "apps/swarm/skills/orchestrate/SKILL.md", null);
     t.board.step("wk", "tool", "read_file", "/home/user/worktrees/wk/infra/apps/swarm/skills/orchestrate/SKILL.md", null);
     t.board.step("wk", "tool", "run_command", "git diff apps/swarm/skills/orchestrate/SKILL.md", null);
-    t.tick(RECYCLE_IDLE_DEFAULT_MS + 60_000);
+    t.tick(RECYCLE_IDLE_MS + 60_000);
     const beforeWk = t.sent.length;
     t.call("peer", "post", { channel: "peer", title: "Review", text: "Check PR", to: ["wk"] });
     const wkSend = t.sent.slice(beforeWk).find((m) => m.type === "send" && m.agent === "wk");
@@ -222,7 +219,7 @@ describe("idle cold-session recycle", () => {
     for (let i = 0; i < 460; i++) {
       t.board.step("longlived", "tool", "run_command", `step ${i}`, null);
     }
-    t.tick(RECYCLE_IDLE_DEFAULT_MS + 60_000);
+    t.tick(RECYCLE_IDLE_MS + 60_000);
     const beforeLL = t.sent.length;
     t.call("peer", "post", { channel: "peer", title: "Next", text: "Continue", to: ["longlived"] });
     const llSend = t.sent.slice(beforeLL).find((m) => m.type === "send" && m.agent === "longlived");
@@ -235,7 +232,7 @@ describe("idle cold-session recycle", () => {
     seedAgent(t, "peer", "codex/gpt-6.3-astra@high", "s-peer-1", 10_000);
     t.call("peer", "post", { channel: "peer", title: "Init", text: "init" });
 
-    t.tick(RECYCLE_IDLE_DEFAULT_MS + 60_000);
+    t.tick(RECYCLE_IDLE_MS + 60_000);
     t.call("peer", "post", { channel: "peer", title: "Alert", text: "Disk 90%", to: ["lead"] });
     expect(t.board.agent("lead")!.session_id).toBe("s-lead-1");
 
@@ -255,36 +252,36 @@ describe("idle cold-session recycle", () => {
     expect(followSend.text).toContain("Disk 90%");
   });
 
-  it("uses 65m threshold for Claude Code and triggers on scheduled post(at) self-wake", () => {
+  it("uses unified 45m / 180k threshold for Claude Code as well and triggers on scheduled post(at) self-wake", () => {
     const t = setup();
     seedAgent(t, "watch", "claude-code/opus", "s-watch-1", RECYCLE_CTX_MIN);
     t.call("watch", "post", { channel: "watch", title: "Init", text: "Channel created" });
 
-    // Schedule first wake at 60m (< 65m): stays in hot 1h cache, NO recycle.
-    const t60 = t.now() + 60 * 60_000;
-    t.call("watch", "post", { channel: "watch", title: "Hourly check 1", text: "Check queue", to: ["watch"], at: new Date(t60).toISOString() });
-    t.tick(60 * 60_000 + 5000);
-    const before60 = t.sent.length;
+    // Schedule first wake at 40m (< 45m): stays in warm session, NO recycle.
+    const t40 = t.now() + 40 * 60_000;
+    t.call("watch", "post", { channel: "watch", title: "Check 1", text: "Check queue", to: ["watch"], at: new Date(t40).toISOString() });
+    t.tick(40 * 60_000 + 5000);
+    const before40 = t.sent.length;
     t.board.due();
-    const send60 = t.sent.slice(before60).find((m) => m.type === "send" && m.agent === "watch");
-    expect(send60.session_id).toBe("s-watch-1");
+    const send40 = t.sent.slice(before40).find((m) => m.type === "send" && m.agent === "watch");
+    expect(send40.session_id).toBe("s-watch-1");
     t.end("watch");
     t.board.receive("mac", { type: "session_context", session_id: "s-watch-1", context_used: RECYCLE_CTX_MIN });
 
-    // Schedule next wake at 66m (>= 65m): Claude cache expired, MUST recycle.
-    const t66 = t.now() + RECYCLE_IDLE_CLAUDE_MS + 60_000;
-    t.call("watch", "post", { channel: "watch", title: "Overnight check", text: "Check queue after night", to: ["watch"], at: new Date(t66).toISOString() });
-    t.tick(RECYCLE_IDLE_CLAUDE_MS + 65_000);
-    const before66 = t.sent.length;
+    // Schedule next wake at 46m (>= 45m): unified threshold reached, MUST recycle.
+    const t46 = t.now() + RECYCLE_IDLE_MS + 60_000;
+    t.call("watch", "post", { channel: "watch", title: "Overnight check", text: "Check queue after night", to: ["watch"], at: new Date(t46).toISOString() });
+    t.tick(RECYCLE_IDLE_MS + 65_000);
+    const before46 = t.sent.length;
     t.board.due();
-    const send66 = t.sent.slice(before66).find((m) => m.type === "send" && m.agent === "watch");
-    expect(send66.session_id).toBeNull();
-    expect(send66.recycle_from).toBe("s-watch-1");
-    expect(send66.text).toContain("Recycled idle conversation s-watch-1");
-    expect(send66.text).toContain("Check queue after night");
+    const send46 = t.sent.slice(before46).find((m) => m.type === "send" && m.agent === "watch");
+    expect(send46.session_id).toBeNull();
+    expect(send46.recycle_from).toBe("s-watch-1");
+    expect(send46.text).toContain("Recycled idle conversation s-watch-1");
+    expect(send46.text).toContain("Check queue after night");
   });
 
-  it("recycles on subscription overhear when idle >=45m and context >=120k, but skips below 120k", () => {
+  it("recycles on subscription overhear when idle >=45m and context >=180k, but skips below 180k", () => {
     const t = setup();
     seedAgent(t, "small", "antigravity/gemini-4-neon-high", "s-small-1", RECYCLE_CTX_MIN - 1);
     seedAgent(t, "big", "antigravity/gemini-4-neon-high", "s-big-1", RECYCLE_CTX_MIN);
@@ -294,7 +291,7 @@ describe("idle cold-session recycle", () => {
     t.call("small", "subscribe", { channel: "speaker" });
     t.call("big", "subscribe", { channel: "speaker" });
 
-    t.tick(RECYCLE_IDLE_DEFAULT_MS + 60_000);
+    t.tick(RECYCLE_IDLE_MS + 60_000);
     const before = t.sent.length;
     t.call("speaker", "post", { channel: "speaker", title: "Event", text: "New release cut" });
     const sends = t.sent.slice(before).filter((m) => m.type === "send");
@@ -305,25 +302,25 @@ describe("idle cold-session recycle", () => {
     expect(bigSend.recycle_from).toBe("s-big-1");
   });
 
-  it("recycles direct say() and forward (<cited>) only after the wider user cold gap (>=2h and >=150k), never on slash commands", () => {
+  it("recycles direct say() and cited posts using the unified 45m / 180k threshold, never on slash commands", () => {
     const t = setup();
-    seedAgent(t, "main", "antigravity/gemini-4-neon-high", "s-main-1", 140_000);
+    seedAgent(t, "main", "antigravity/gemini-4-neon-high", "s-main-1", 170_000);
     seedAgent(t, "router", "antigravity/gemini-4-neon-high", "s-router-1", 20_000);
 
-    // 90m idle + 140k ctx (would trigger background recycle, but below user 2h/150k gate) -> stays on s-main-1.
+    // 90m idle + 170k ctx (below unified 180k gate) -> stays on s-main-1.
     t.tick(90 * 60_000);
     let before = t.sent.length;
-    t.board.say("main", "Short gap check");
+    t.board.say("main", "Below 180k check");
     let saySend = t.sent.slice(before).find((m) => m.type === "send" && m.agent === "main");
     expect(saySend.session_id).toBe("s-main-1");
     expect(saySend.recycle_from).toBeUndefined();
     t.end("main");
     t.board.receive("mac", { type: "session_context", session_id: "s-main-1", context_used: 320_000 });
 
-    // Even at 320k ctx, 110m idle (< 2h) must NOT recycle direct say() or forward.
-    t.tick(RECYCLE_USER_IDLE_MS - 10 * 60_000);
+    // Even at 320k ctx, 40m idle (< 45m) must NOT recycle direct say().
+    t.tick(RECYCLE_IDLE_MS - 5 * 60_000);
     before = t.sent.length;
-    t.board.say("main", "Still under 2h");
+    t.board.say("main", "Still under 45m");
     saySend = t.sent.slice(before).find((m) => m.type === "send" && m.agent === "main");
     expect(saySend.session_id).toBe("s-main-1");
     expect(saySend.recycle_from).toBeUndefined();
@@ -340,8 +337,8 @@ describe("idle cold-session recycle", () => {
     t.end("main");
     t.board.receive("mac", { type: "session_context", session_id: "s-main-1", context_used: 320_000 });
 
-    // >= 2h idle + >= 150k ctx -> direct say() recycles with leading <agentix-handoff> wrapper and clean fallback.
-    t.tick(RECYCLE_USER_IDLE_MS + 60_000);
+    // >= 45m idle + >= 180k ctx -> direct say() recycles with leading <agentix-handoff> wrapper and clean fallback.
+    t.tick(RECYCLE_IDLE_MS + 60_000);
     before = t.sent.length;
     t.board.say("main", "Hey, what is the status?");
     saySend = t.sent.slice(before).find((m) => m.type === "send" && m.agent === "main");
@@ -353,13 +350,13 @@ describe("idle cold-session recycle", () => {
     expect(saySend.fallback_text).toBe("Hey, what is the status?");
     t.board.receive("mac", { type: "session", agent: "main", session_id: "s-main-2", recycled_from: "s-main-1" });
     t.end("main");
-    t.board.receive("mac", { type: "session_context", session_id: "s-main-2", context_used: RECYCLE_USER_CTX_MIN });
+    t.board.receive("mac", { type: "session_context", session_id: "s-main-2", context_used: RECYCLE_CTX_MIN });
 
-    // >= 2h idle + >= 150k ctx -> cited post (context_message_ids) also recycles cleanly as user message.
+    // >= 45m idle + >= 180k ctx -> cited post (context_message_ids) also recycles cleanly as user message.
     t.board.say("router", "Please summarize the report.");
     t.end("router");
     const routerHead = t.board.head("router");
-    t.tick(RECYCLE_USER_IDLE_MS + 60_000);
+    t.tick(RECYCLE_IDLE_MS + 60_000);
     before = t.sent.length;
     const citedPost = t.call("router", "post", {
       channel: "main", title: "Summarize report", text: "Handle directly", to: ["main"], context_message_ids: [`router#${routerHead}`],
@@ -377,11 +374,11 @@ describe("idle cold-session recycle", () => {
     seedAgent(t, "chat", "claude-code/opus", "s-chat-1", 180_000);
     seedAgent(t, "peer", "antigravity/gemini-4-neon-high", "s-peer-1", 20_000);
 
-    // Below 2h idle -> null.
-    t.tick(RECYCLE_USER_IDLE_MS - 60_000);
+    // Below 45m idle -> null.
+    t.tick(RECYCLE_IDLE_MS - 60_000);
     expect(t.board.planUserRecycle("s-chat-1", "hello")).toBeNull();
 
-    // Past 2h idle -> slash command still null; normal message returns full plan.
+    // Past 45m idle -> slash command still null; normal message returns full plan.
     t.tick(120_000);
     expect(t.board.planUserRecycle("s-chat-1", "/plan")).toBeNull();
     const plan = t.board.planUserRecycle("s-chat-1", "Continue our discussion");
@@ -427,7 +424,7 @@ describe("idle cold-session recycle", () => {
     t.call("fast", "send_message", { text: "Ready.", last_message: true });
     t.end("fast");
     t.board.receive("mac", { type: "session_context", session_id: "s-fast-1", context_used: 200_000 });
-    t.tick(RECYCLE_USER_IDLE_MS + 60_000);
+    t.tick(RECYCLE_IDLE_MS + 60_000);
 
     const plan = t.board.planUserRecycle("s-fast-1", "Quick check");
     expect(plan).not.toBeNull();
@@ -455,7 +452,7 @@ describe("idle cold-session recycle", () => {
     seedAgent(t, "legacy", "antigravity/gemini-4-neon-high", "s-leg-1", 220_000);
     seedAgent(t, "peer", "antigravity/gemini-4-neon-high", "s-p-1", 20_000);
     t.call("peer", "post", { channel: "peer", title: "Init", text: "init" });
-    t.tick(RECYCLE_USER_IDLE_MS + 60_000);
+    t.tick(RECYCLE_IDLE_MS + 60_000);
 
     // Direct user recycle and say() MUST NOT trigger on recycle=1 runners (would leak <agentix-handoff>).
     expect(t.board.planUserRecycle("s-leg-1", "Hi")).toBeNull();
@@ -468,7 +465,7 @@ describe("idle cold-session recycle", () => {
     t.board.receive("mac", { type: "session_context", session_id: "s-leg-1", context_used: 220_000 });
 
     // Background peer wake STILL recycles on recycle=1 runners.
-    t.tick(RECYCLE_IDLE_DEFAULT_MS + 60_000);
+    t.tick(RECYCLE_IDLE_MS + 60_000);
     const beforePeer = t.sent.length;
     t.call("peer", "post", { channel: "peer", title: "Ping", text: "ping", to: ["legacy"] });
     const peerSend = t.sent.slice(beforePeer).find((m) => m.type === "send" && m.agent === "legacy");
@@ -575,7 +572,7 @@ describe("idle cold-session recycle", () => {
     t.board.step("coord", "tool", "user_message", longReply, "h-s-coord-1:um1");
     t.board.step("coord", "tool", "update_message", "msg_1 updated: final status green", "h-s-coord-1:upd1");
     t.end("coord");
-    t.board.receive("mac", { type: "session_context", session_id: "s-coord-1", context_used: 160_000 });
+    t.board.receive("mac", { type: "session_context", session_id: "s-coord-1", context_used: 190_000 });
 
     t.board.start({ name: "peer", text: "Run build.", cwd: "mac:~/workspace", model: "codex/gpt-6.3-astra@high" });
     t.board.receive("mac", { type: "session", agent: "peer", session_id: "s-peer-1" });
@@ -583,7 +580,7 @@ describe("idle cold-session recycle", () => {
     t.call("peer", "no_reply_needed", { reason: "nothing_to_add" });
     t.end("peer");
 
-    t.tick(RECYCLE_IDLE_DEFAULT_MS + 60_000);
+    t.tick(RECYCLE_IDLE_MS + 60_000);
     const before = t.sent.length;
     t.call("peer", "post", { channel: "peer", title: "Done", text: "Build green", to: ["coord"] });
     const send = t.sent.slice(before).find((m) => m.type === "send" && m.agent === "coord");
@@ -678,7 +675,7 @@ describe("idle cold-session recycle", () => {
     // Inject a role skill so manual recycle preserves Role requirement.
     t.board.step("ops", "tool", "Skill", "agentix:worker", "sk-1");
 
-    // 0 idle time and 12k tokens (far below 150k/2h auto threshold): manual recycle still succeeds!
+    // 0 idle time and 12k tokens (far below 180k/45m auto threshold): manual recycle still succeeds!
     const barePlan = t.board.planManualRecycle("s-ops-1", { initiator: "user" });
     expect(barePlan.agent).toBe("ops");
     expect(barePlan.oldSid).toBe("s-ops-1");
@@ -791,15 +788,16 @@ describe("idle cold-session recycle", () => {
     expect(header3).not.toContain("Role requirement: load the `worker` skill");
   });
 
-  it("documents idle recycle in post, post.at, and subscribe tool schemas", () => {
+  it("documents unified 45m / 180k idle recycle in post, post.at, and subscribe tool schemas", () => {
     const byName = Object.fromEntries(tools(false).map((t) => [t.name, t]));
-    expect(byName.post.description).toContain("120k");
-    expect((byName.post.inputSchema.properties as any).at.description).toContain("120k");
+    expect(byName.post.description).toContain("180k");
+    expect(byName.post.description).toContain("45m");
+    expect((byName.post.inputSchema.properties as any).at.description).toContain("180k");
     expect((byName.post.inputSchema.properties as any).at.description).toContain("45m");
-    expect((byName.post.inputSchema.properties as any).at.description).toContain("65m");
-    expect(byName.subscribe.description).toContain("120k");
+    expect((byName.post.inputSchema.properties as any).at.description).not.toContain("65m");
+    expect(byName.subscribe.description).toContain("180k");
     expect(byName.subscribe.description).toContain("45m");
-    expect(byName.subscribe.description).toContain("65m");
+    expect(byName.subscribe.description).not.toContain("65m");
   });
 
   it("falls back to stopped_at or latest step ts when last_idle_at is 0 (dormant/migrated agents)", () => {
@@ -809,7 +807,7 @@ describe("idle cold-session recycle", () => {
     seedAgent(t, "dormant", "antigravity/gemini-4-neon-high", "s-dormant-1", RECYCLE_CTX_MIN + 80_000);
     t.board.step("dormant", "assistant", null, "finished yesterday", "a-1");
     t.sql.exec("UPDATE agents SET last_idle_at = 0, stopped_at = 0 WHERE name = 'dormant'");
-    t.tick(RECYCLE_IDLE_DEFAULT_MS + 60_000);
+    t.tick(RECYCLE_IDLE_MS + 60_000);
     const b1 = t.sent.length;
 
     t.call("peer", "post", { channel: "peer", title: "Morning wake", text: "Time to check.", to: ["dormant"] });
@@ -818,10 +816,10 @@ describe("idle cold-session recycle", () => {
     expect(send1.recycle_from).toBe("s-dormant-1");
 
     // 2. Direct user recycle also falls back to stopped_at when last_idle_at is 0:
-    seedAgent(t, "stopped-old", "antigravity/gemini-4-neon-high", "s-stop-1", RECYCLE_USER_CTX_MIN + 20_000);
+    seedAgent(t, "stopped-old", "antigravity/gemini-4-neon-high", "s-stop-1", RECYCLE_CTX_MIN + 20_000);
     const stopTs = t.now();
     t.sql.exec("UPDATE agents SET last_idle_at = 0, stopped_at = ? WHERE name = 'stopped-old'", stopTs);
-    t.tick(RECYCLE_USER_IDLE_MS + 60_000);
+    t.tick(RECYCLE_IDLE_MS + 60_000);
     const plan = t.board.planUserRecycle("s-stop-1", "hello after long sleep");
     expect(plan).not.toBeNull();
     expect(plan!.oldSid).toBe("s-stop-1");
@@ -842,7 +840,7 @@ describe("idle cold-session recycle", () => {
     seedAgent(t, "empty", "antigravity/gemini-4-neon-high", "s-empty-1", RECYCLE_CTX_MIN + 50_000);
     t.sql.exec("DELETE FROM steps WHERE agent = 'empty'");
     t.sql.exec("UPDATE agents SET last_idle_at = 0, stopped_at = 0 WHERE name = 'empty'");
-    t.tick(RECYCLE_IDLE_DEFAULT_MS + 60_000);
+    t.tick(RECYCLE_IDLE_MS + 60_000);
     const b4 = t.sent.length;
     t.call("peer", "post", { channel: "peer", title: "Wake", text: "No prior step timestamps.", to: ["empty"] });
     const send4 = t.sent.slice(b4).find((m) => m.type === "send" && m.agent === "empty");

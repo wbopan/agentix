@@ -822,28 +822,6 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(saved, [])
             self.assertEqual(self.link.backlog, [])
 
-    async def test_compact_at_forwarded_on_new_and_existing_session_turns(self):
-        Local.made = None
-        Local.message_posts = []
-        # New session turn carries compact_at in POST /v1/sessions.
-        self.hub.send({
-            "type": "send", "agent": "w1", "turn": 1, "engine": "claude-code", "model": "haiku",
-            "cwd": self.dir.name, "session_id": None, "text": "hello", "compact_at": 400000,
-        })
-        end1, _ = await self.hub.until("turn_end", timeout=15)
-        self.assertEqual(end1["agent"], "w1")
-        self.assertEqual((Local.made or {}).get("compact_at"), 400000)
-
-        # Existing session turn carries compact_at in POST /v1/sessions/<sid>/messages (including 0 to clear).
-        Local.looks = 0
-        self.hub.send({
-            "type": "send", "agent": "w1", "turn": 2, "engine": "claude-code", "model": "haiku",
-            "cwd": self.dir.name, "session_id": "h1", "text": "again", "compact_at": 0,
-        })
-        end2, _ = await self.hub.until("turn_end", timeout=15)
-        self.assertEqual((end2["agent"], end2["turn"]), ("w1", 2))
-        self.assertTrue(any(path == "/v1/sessions/h1/messages" and data.get("compact_at") == 0 for path, data in Local.message_posts))
-
     async def test_codex_engine_forwarded_on_new_and_existing_sessions(self):
         # Regression for app-bugs#378: spawn(..., model="codex/...") sent engine="codex" (or "codex-2")
         # and link.py dropped it to None, causing runner.new_session to silently fall back to Antigravity.
