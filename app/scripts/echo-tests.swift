@@ -159,5 +159,41 @@ d.apply(upsert: [checklist], remove: [])
 check(d.missingUpdate(finished, receivedItems: true, progress: WorkProgress(updated: 1, groups: [])), "lost progress")
 check(!d.missingUpdate(finished, receivedItems: true, progress: WorkProgress(updated: 2, groups: [])), "progress arrived")
 
+// Explicit send_message (`user_message` tool) satisfies preview without triggering a redundant reload.
+var explicitWorking = state()
+explicitWorking.working = true
+explicitWorking.preview = "Question"
+var explicitDone = explicitWorking
+explicitDone.working = false
+explicitDone.preview = "First bubble Second bubble"
+var explicitDetail = SessionDetail(state: explicitWorking, items: [user("e0", "Question", ts: 1, ord: 0)])
+var explicitMsg = makeItem("e1", kind: "tool", ts: 2, ord: 1)
+explicitMsg.tool = ToolInfo(
+    name: "user_message",
+    status: "done",
+    msg: .object(["bubbles": .array([.string("First bubble"), .string("Second bubble")])])
+)
+explicitDetail.apply(upsert: [explicitMsg], remove: [])
+check(!explicitDetail.missingUpdate(explicitDone, receivedItems: true, progress: nil), "explicit user_message bubbles match preview")
+check(!explicitDetail.missingUpdate(explicitDone, receivedItems: false, progress: nil), "explicit user_message idle state needs no reload")
+var explicitMismatch = explicitDone
+explicitMismatch.preview = "Different text"
+check(explicitDetail.missingUpdate(explicitMismatch, receivedItems: true, progress: nil), "mismatched explicit preview still reloads")
+
+var cardOnlyDone = explicitWorking
+cardOnlyDone.working = false
+cardOnlyDone.preview = "Deploy check"
+var cardOnlyMsg = makeItem("e2", kind: "tool", ts: 3, ord: 2)
+cardOnlyMsg.tool = ToolInfo(
+    name: "user_message",
+    status: "done",
+    msg: .object([
+        "bubbles": .array([]),
+        "card": .object(["blocks": .array([.object(["type": .string("header"), "text": .string("Deploy check")])])]),
+    ])
+)
+explicitDetail.apply(upsert: [cardOnlyMsg], remove: [])
+check(!explicitDetail.missingUpdate(cardOnlyDone, receivedItems: true, progress: nil), "explicit card-only user_message matches preview")
+
 print(failures == 0 ? "echo tests: ok" : "echo tests: \(failures) failed")
 exit(failures == 0 ? 0 : 1)

@@ -11625,9 +11625,100 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     await new Promise((r) => requestAnimationFrame(r));
     const cardEl = document.querySelector('.icard');
     const receiptMorphAnims = cardEl ? cardEl.getAnimations().length : 0;
-    const hasReceipt = Boolean(document.querySelector('.icard-receipt'));
+    const receiptElBeforeEcho = document.querySelector('.icard-receipt');
+    const hasReceipt = Boolean(receiptElBeforeEcho);
+    const receiptPrimaryBefore = Boolean(receiptElBeforeEcho && receiptElBeforeEcho.classList.contains("tone-primary"));
+    const receiptLabelBefore = receiptElBeforeEcho ? receiptElBeforeEcho.textContent.trim() : "";
+
+    // Server echo of the button press arrives mid-morph -> must NOT tear down the receipt or double-morph.
+    await wait(30);
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "exp-refresh",
+      upsert: [{
+        id: "live-card-press-1", ord: 4, kind: "user", ts: nowSec - 5, live: true,
+        text: 'Pressed the button "方案 B" (action_id: opt_b) on card msg_rf2.',
+      }],
+    });
+    await raf();
+    const receiptElAfterEcho = document.querySelector('.icard-receipt');
+    const receiptPreservedOnEcho = receiptElAfterEcho === receiptElBeforeEcho;
+    const receiptPrimaryAfter = Boolean(receiptElAfterEcho && receiptElAfterEcho.classList.contains("tone-primary"));
+    const receiptLabelAfter = receiptElAfterEcho ? receiptElAfterEcho.textContent.trim() : "";
     await wait(320);
-    return { oldReplayed, newBlocks, sameRadioNode, radioChecked, radioMorphAnims, hBeforeRadio, hAfterRadio, receiptMorphAnims, hasReceipt };
+
+    // Optimistic send -> rapid server echo (`local: "sending"` -> `live: true`) must NOT strip `.user-in` or rewrite DOM,
+    // AND must smoothly morph `.live-shell` from resting avatar out into `.working-capsule`.
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "exp-refresh",
+      upsert: [{ id: "local-echo-1", ord: 5, kind: "user", ts: nowSec - 2, local: "sending", text: "Verify echo preserves send animation" }],
+    });
+    await new Promise((r) => requestAnimationFrame(r));
+    const liveShell = document.querySelector('.live-shell');
+    const liveRestToCapAnims = liveShell ? liveShell.getAnimations().map((a) => a.effect?.getKeyframes?.() || []) : [];
+    await new Promise((r) => requestAnimationFrame(r));
+    const userWrapBefore = document.querySelector('[data-block-id="local-echo-1"]');
+    const userBubbleBefore = userWrapBefore ? userWrapBefore.querySelector('.user-bubble') : null;
+    const userInBefore = Boolean(userWrapBefore && userWrapBefore.classList.contains("user-in"));
+    await wait(30);
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "exp-refresh",
+      upsert: [{ id: "live-echo-1", ord: 5, kind: "user", ts: nowSec - 2, live: true, text: "Verify echo preserves send animation" }],
+      remove: ["local-echo-1"],
+    });
+    await raf();
+    const userWrapAfter = document.querySelector('[data-block-id="live-echo-1"]');
+    const userBubbleAfter = userWrapAfter ? userWrapAfter.querySelector('.user-bubble') : null;
+    const userInPreservedOnEcho = Boolean(userWrapAfter && userWrapAfter === userWrapBefore &&
+      userBubbleAfter === userBubbleBefore && userWrapAfter.classList.contains("user-in"));
+
+    // Live area working-capsule tool width change -> card expand must morph with clamped borderRadius.
+    await wait(380);
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "exp-refresh", state: "working", working: true,
+      upsert: [{ id: "t-morph-1", ord: 6, kind: "tool", ts: nowSec - 1, tool: { name: "shell", status: "running", title: "Running comprehensive simulator animation check" } }],
+    });
+    await new Promise((r) => requestAnimationFrame(r));
+    const liveWidthMorphCount = liveShell ? liveShell.getAnimations().length : 0;
+    await wait(280);
+    liveShell.click();
+    await new Promise((r) => requestAnimationFrame(r));
+    const liveCapToCardKfs = liveShell ? liveShell.getAnimations().flatMap((a) => a.effect?.getKeyframes?.() || []) : [];
+    const maxRadiusInMorph = liveCapToCardKfs.reduce((m, kf) => Math.max(m, parseFloat(kf.borderRadius) || 0), 0);
+    await wait(320);
+
+    // Explicit multi-bubble + card while working=true, followed 40ms later by working=false (quick-replies):
+    // quick-replies must inherit positive stagger delay so it does not jump ahead of the card above it.
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "exp-refresh",
+      upsert: [{
+        id: "rf-stagger-um", ord: 7, kind: "tool", ts: nowSec,
+        tool: {
+          name: "user_message", status: "done",
+          msg: {
+            ids: ["msg_st1", "msg_st2"], head_id: "msg_st1",
+            bubbles: ["First explicit reply bubble.", "Second explicit reply bubble."],
+            card: { blocks: [{ type: "header", text: "Confirm release" }] },
+            suggested_replies: ["Continue", "Review"],
+            last_message: true,
+          },
+        },
+      }],
+    });
+    await wait(40);
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "exp-refresh", state: "idle", working: false,
+    });
+    await raf();
+    const qrEl = document.querySelector('[data-block-id="rf-stagger-um:qr"]');
+    const qrDelayMs = qrEl ? (parseFloat(qrEl.style.animationDelay || "0") || 0) : -1;
+
+    return {
+      oldReplayed, newBlocks, sameRadioNode, radioChecked, radioMorphAnims, hBeforeRadio, hAfterRadio,
+      receiptMorphAnims, hasReceipt, receiptPrimaryBefore, receiptPrimaryAfter, receiptLabelBefore, receiptLabelAfter, receiptPreservedOnEcho,
+      userInBefore, userInPreservedOnEcho,
+      liveRestToCapCount: liveRestToCapAnims.length, liveWidthMorphCount, maxRadiusInMorph,
+      qrDelayMs,
+    };
   }, { look, members, nowSec });
   assert(refreshAndMorphAudit.oldReplayed === 0,
     `same-session setSession refresh must not replay animations on existing history: ${JSON.stringify(refreshAndMorphAudit)}`);
@@ -11640,6 +11731,16 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     `icard radio click must update DOM in place with smooth height change: ${JSON.stringify(refreshAndMorphAudit)}`);
   assert(refreshAndMorphAudit.hasReceipt && refreshAndMorphAudit.receiptMorphAnims > 0,
     `icard button -> receipt transition must animate card height via morphBox: ${JSON.stringify(refreshAndMorphAudit)}`);
+  assert(refreshAndMorphAudit.receiptPreservedOnEcho && refreshAndMorphAudit.receiptPrimaryBefore &&
+    refreshAndMorphAudit.receiptPrimaryAfter && refreshAndMorphAudit.receiptLabelBefore === refreshAndMorphAudit.receiptLabelAfter,
+    `icard receipt must stay intact without double morph or style loss when press echo arrives: ${JSON.stringify(refreshAndMorphAudit)}`);
+  assert(refreshAndMorphAudit.userInBefore && refreshAndMorphAudit.userInPreservedOnEcho,
+    `server echo replacing local sending user item must not strip .user-in or rewrite DOM: ${JSON.stringify(refreshAndMorphAudit)}`);
+  assert(refreshAndMorphAudit.liveRestToCapCount > 0 && refreshAndMorphAudit.liveWidthMorphCount > 0 &&
+    refreshAndMorphAudit.maxRadiusInMorph > 0 && refreshAndMorphAudit.maxRadiusInMorph <= 24,
+    `liveArea rest->capsule->width->card must morph smoothly with clamped borderRadius (<=24px): ${JSON.stringify(refreshAndMorphAudit)}`);
+  assert(refreshAndMorphAudit.qrDelayMs > 0,
+    `quick-replies arriving on trailing working=false patch must stagger after sibling card: ${JSON.stringify(refreshAndMorphAudit)}`);
 
   // Zero-layout-shift guard for all inline chat images:
   // Single attached_outputs image, 2-image grid, Markdown inline image, and unsized user photo
@@ -12017,6 +12118,13 @@ async function runStatusCardTest(browser, baseUrl) {
       `${cfg.name}: default working state must be 40px fluid shimmering capsule: ${JSON.stringify(capInit)}`);
     const capsuleBg = capInit.shellBg;
 
+    const waitMorph = () => page.evaluate(async () => {
+      const shell = document.querySelector(".live-area .live-shell");
+      if (!shell) return;
+      await Promise.allSettled(shell.getAnimations().map((a) => a.finished));
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    });
+
     // Grow thinking to 3 paragraphs + append inline tool call while collapsed
     await page.evaluate(({ nowSec }) => {
       window.SwarmChat.receive({
@@ -12031,6 +12139,7 @@ async function runStatusCardTest(browser, baseUrl) {
       });
     }, { nowSec });
     await flush();
+    await waitMorph();
     const capLong = await measure();
     assert(capLong.workingCapsule && capLong.shellH === 40 && capLong.capText === "Check how data-platform is set in Web/app.js",
       `${cfg.name}: collapsed capsule keeps full natural summary at 40px: ${JSON.stringify(capLong)}`);
@@ -12061,18 +12170,12 @@ async function runStatusCardTest(browser, baseUrl) {
         window.SwarmChat.receive({ type: "patch", sessionId: "sc-1", working: true, upsert: [item] });
       }, it);
       await flush();
+      if (it.id === "p-em") await waitMorph();
       const mCap = await measure();
       assert(mCap.workingCapsule && mCap.capText === want && mCap.capAnim === "live-capsule-shimmer",
         `${cfg.name}: capsule phrase mismatch for ${it.id}: got ${JSON.stringify(mCap.capText)}, want ${JSON.stringify(want)}`);
       if (it.id === "p-em") shortW = mCap.shellW;
     }
-
-    const waitMorph = () => page.evaluate(async () => {
-      const shell = document.querySelector(".live-area .live-shell");
-      if (!shell) return;
-      await Promise.allSettled(shell.getAnimations().map((a) => a.finished));
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    });
 
     // 2. Tap collapsed capsule -> morphs smoothly into fixed-height Editorial Paper card sharing exact same Paper bg!
     await page.locator(".live-capsule-body").click();
@@ -12189,6 +12292,9 @@ async function runStatusCardTest(browser, baseUrl) {
       });
     }, { look, nowSec });
     await flush();
+    const idleFoldAnimCount = await page.evaluate(() => document.querySelector(".live-area .live-shell")?.getAnimations().length || 0);
+    assert(idleFoldAnimCount > 0, `${cfg.name}: working-card -> idle must morph .live-shell height smoothly`);
+    await waitMorph();
     const idle = await measure();
     assert(!idle.workingCard && !idle.workingCapsule && idle.shellH === 40,
       `${cfg.name}: idle folds cleanly to 40px resting avatar: ${JSON.stringify(idle)}`);
