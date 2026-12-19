@@ -2122,7 +2122,7 @@
       const grew = loopContent ? Math.max(0, contentHeight() - loopContent) : 0;
       const dockGrew = dockGrowth;
       dockGrowth = 0;
-      const trackGrew = activeHeightAnims > 0 || grew <= 24 ? grew : Math.min(grew, dockGrew);
+      const trackGrew = Math.max(dockGrew, activeHeightAnims > 0 || grew <= 24 ? grew : 0);
       const nonDockJump = Math.max(0, grew - dockGrew);
       if (!bottomJump && nonDockJump > 24 && activeHeightAnims === 0 && now >= snapUntil && d >= 2) {
         const jump = bottomJump = { start: performance.now(), end: target, gap: d, force: false };

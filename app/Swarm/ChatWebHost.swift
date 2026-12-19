@@ -1390,7 +1390,7 @@ final class ChatWebHost {
         let panel: [CGFloat] = [half(frame.minX), half(frame.width), half(frame.height)]
         let keyboard = half(owner.keyboardCovers)
         let next = [half(owner.composerCovers), keyboard] + panel
-        guard next != sentCovers || animated != nil || settled else { return }
+        guard next != sentCovers || keyboardMoving || settled else { return }
         sentCovers = next
         var msg: [String: Any] = ["type": "dock", "height": next[0], "keyboard": keyboard, "panel": panel]
         if let animated { msg["duration"] = animated.duration }
