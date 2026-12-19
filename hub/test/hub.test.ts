@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { Hub } from "../src/hub";
 import * as mcp from "../src/hub/mcp";
+import { TOOL_USE_RETRY } from "../src/hub/mcp";
 import { person, setPerson } from "../src/text";
 
 if (typeof (globalThis as any).WebSocketRequestResponsePair === "undefined") {
@@ -467,8 +468,7 @@ describe("Hub MCP caller", () => {
 
   it("a call alongside one that found its conversation keeps that agent instead of making an outside one", async () => {
     const { hub, connectRunner } = makeHub();
-    const saved = Hub.TOOL_USE_RETRY;
-    Hub.TOOL_USE_RETRY = [1, 1, 1, 1];
+    const saved = TOOL_USE_RETRY.splice(0, Infinity, 1, 1, 1, 1);
     try {
       const ws = connectRunner("cloud", { always_on: true, default: true }, () => ({ body: {} }));
       // Claude Code writes parallel tool calls to its transcript one after another: only the first is there yet.
@@ -481,7 +481,7 @@ describe("Hub MCP caller", () => {
       expect(b.json.result.content[0].text).toContain(`@${name} (you)`);
       expect((hub as any).board.list().filter((x: any) => x.machine === "external")).toHaveLength(0);
     } finally {
-      Hub.TOOL_USE_RETRY = saved;
+      TOOL_USE_RETRY.splice(0, Infinity, ...saved);
     }
   });
 

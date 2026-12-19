@@ -4,6 +4,7 @@
 import { parseOr, type WhoseAnswer, type z } from "@agentix/protocol";
 import { refuse, type Row } from "../board";
 import { say } from "../text";
+import type { Hub } from "./hub";
 
 export const json = (body: unknown, status = 200) => Response.json(body, { status });
 /** The answer when no machine that could answer is connected. */
@@ -56,4 +57,11 @@ export function withMachine(response: Response, machine: string): Response {
   const headers = new Headers(response.headers);
   headers.set("X-Agentix-Machine", machine);
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+/** The keys an agent's artifacts are kept under: its board name and the conversation id (path-safe ones only). */
+export function artifactKeysFor(h: Hub, sid: string): string[] {
+  const agent = h.board.bySession(sid);
+  const raw = [agent?.name, sid].filter((k): k is string => typeof k === "string" && /^[A-Za-z0-9._-]+$/.test(k));
+  return [...new Set(raw)];
 }

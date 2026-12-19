@@ -4,8 +4,7 @@ import type { Hub } from "./hub";
 import { ManualRecycleError, parseManualRecycleCommand, type PeerAgent, type ReservedUserChat, type Row, type UserRecyclePlan } from "../board";
 import { isVisiblePageItem } from "../mirror";
 import { say } from "../text";
-import { json, objectOf, offline, withMachine } from "./base";
-import * as fileserve from "./fileserve";
+import { artifactKeysFor, json, objectOf, offline, withMachine } from "./base";
 import * as machines from "./machines";
 import * as relay from "./relay";
 
@@ -501,7 +500,7 @@ export async function sessionDetail(h: Hub, request: Request, sid: string, url: 
   if (!page?.session) return json(page ?? {}, response.status);
 
   if (needsOfflineArtifacts) {
-    const arts = await h.artifacts.listArtifacts(sid, fileserve.artifactKeysFor(h, sid));
+    const arts = await h.artifacts.listArtifacts(sid, artifactKeysFor(h, sid));
     if (arts.length) page.session.artifacts = arts;
   }
 

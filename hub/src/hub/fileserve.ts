@@ -3,15 +3,9 @@
 import type { Row } from "../board";
 import type { Hub } from "./hub";
 import { artifactDirPrefixes, artifactKeys, hardenFileHeaders, mimeOf } from "../fspage";
-import { json, objectOf, withMachine } from "./base";
+import { artifactKeysFor, json, objectOf, withMachine } from "./base";
 import * as relay from "./relay";
 import * as sessions from "./sessions";
-
-export function artifactKeysFor(h: Hub, sid: string): string[] {
-  const agent = h.board.bySession(sid);
-  const raw = [agent?.name, sid].filter((k): k is string => typeof k === "string" && /^[A-Za-z0-9._-]+$/.test(k));
-  return [...new Set(raw)];
-}
 
 /** A file an agent linked (`/v1/file?path=`, `/v1/fs/<path>`, `/v1/archive?path=`) is on the machine the agent
  *  runs on. The app names it (`?machine=`, from the conversation's `X-Agentix-Machine` or a `machine:/path` link)
