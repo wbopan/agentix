@@ -1,0 +1,324 @@
+{
+  "type": "setSession",
+  "sessionId": "demo-chat-1",
+  "title": "Swarm WebKit Architecture",
+  "state": "idle",
+  "readOnly": false,
+  "hasOlder": true,
+  "model": "gemini-4-neon-high",
+  "models": [
+    {
+      "id": "gemini-4-neon-high",
+      "name": "Gemini 4 Neon (High)"
+    },
+    {
+      "id": "gemini-4-neon-xhigh",
+      "name": "Gemini 4 Neon (XHigh)"
+    },
+    {
+      "id": "gemini-4-neon-medium",
+      "name": "Gemini 4 Neon (Medium)"
+    },
+    {
+      "id": "gemini-4-neon-low",
+      "name": "Gemini 4 Neon (Low)"
+    },
+    {
+      "id": "gemini-4-carbon-medium",
+      "name": "Gemini 4 Carbon (Medium)"
+    },
+    {
+      "id": "gemini-4-carbon-high",
+      "name": "Gemini 4 Carbon (High)"
+    },
+    {
+      "id": "gemini-4-carbon-low",
+      "name": "Gemini 4 Carbon (Low)"
+    },
+    {
+      "id": "gemini-pro-orchestrator-neon",
+      "name": "Orchestrator (Neon)"
+    },
+    {
+      "id": "gemini-pro-orchestrator",
+      "name": "Orchestrator (Carbon)"
+    },
+    {
+      "id": "gemini-3.8-flash-high",
+      "name": "Gemini 3.8 Flash (High)"
+    },
+    {
+      "id": "gemini-3.8-flash-medium",
+      "name": "Gemini 3.8 Flash (Medium)"
+    },
+    {
+      "id": "gemini-3.8-flash-low",
+      "name": "Gemini 3.8 Flash (Low)"
+    },
+    {
+      "id": "claude-opus-5-5-low",
+      "name": "Claude Opus 5.5 (Low)"
+    },
+    {
+      "id": "claude-opus-5-5-medium",
+      "name": "Claude Opus 5.5 (Medium)"
+    },
+    {
+      "id": "claude-opus-5-5-high",
+      "name": "Claude Opus 5.5 (High)"
+    },
+    {
+      "id": "claude-sonnet-5-5-low",
+      "name": "Claude Sonnet 5.5 (Low)"
+    },
+    {
+      "id": "claude-sonnet-5-5-medium",
+      "name": "Claude Sonnet 5.5 (Medium)"
+    },
+    {
+      "id": "claude-sonnet-5-5-high",
+      "name": "Claude Sonnet 5.5 (High)"
+    },
+    {
+      "id": "gpt-oss-120b-medium",
+      "name": "GPT-OSS 120B (Medium)"
+    }
+  ],
+  "members": [
+    {
+      "name": "ui-researcher",
+      "conversation": "conv-worker-ui",
+      "state": "working",
+      "activity": "Building ChatWebHost.swift"
+    },
+    {
+      "name": "backend-verifier",
+      "conversation": "conv-worker-be",
+      "state": "waiting",
+      "lastPost": {
+        "seq": 30,
+        "text": "Verified media endpoints and MIME sniffing"
+      }
+    }
+  ],
+  "draft": "",
+  "items": [
+    {
+      "id": "s1",
+      "ord": 1,
+      "kind": "inbox",
+      "sender": "@coordinator",
+      "ts": 1763700000,
+      "text": "You have just started. Your assignment (recorded on the board as #32 for @webview-architect):\n\nBuild the WebKit content layer for Swarm with native Liquid Glass controls, zero-build static assets, incremental DOM patching, and full image paste support.\n\n- Keep the main document scroll view so the native navigation bar samples content smoothly.\n- Preserve fold state and text selection during streaming updates.\n- Support Enter (steer), Shift+Enter (newline), and Cmd+Enter (queue).\n- Verify light and dark modes on both iPhone and Mac widths via Playwright."
+    },
+    {
+      "id": "s2",
+      "ord": 2,
+      "kind": "user",
+      "ts": 1763700060,
+      "text": "Here is the layout mockup and a screenshot of the current scroll glitch. Let's move the transcript and composer into WKWebView.",
+      "attachments": [
+        "mockup.svg",
+        "notes.txt"
+      ],
+      "media": [
+        {
+          "id": "s2-0",
+          "name": "mockup.svg",
+          "mime": "image/svg+xml",
+          "url": "demo/sample.svg",
+          "thumbUrl": "demo/sample.svg"
+        },
+        {
+          "id": "s2-1",
+          "name": "scroll-debug.svg",
+          "mime": "image/svg+xml",
+          "url": "demo/sample.svg",
+          "thumbUrl": "demo/sample.svg"
+        }
+      ]
+    },
+    {
+      "id": "s3",
+      "ord": 3,
+      "kind": "thought",
+      "ts": 1763700064,
+      "text": "Reviewing WebHost.swift in the remote host and checking Liquid Glass CSS flags."
+    },
+    {
+      "id": "s4",
+      "ord": 4,
+      "kind": "tool",
+      "ts": 1763700068,
+      "tool": {
+        "name": "read_file",
+        "verb": "Analyzed",
+        "icon": "description",
+        "summary": "WebHost.swift",
+        "status": "done",
+        "doing": "Reading WebHost.swift from line 120 to 180",
+        "done": "Read WebHost.swift from line 120 to 180"
+      }
+    },
+    {
+      "id": "s5",
+      "ord": 5,
+      "kind": "tool",
+      "ts": 1763700072,
+      "tool": {
+        "name": "run_command",
+        "verb": "Ran",
+        "icon": "terminal",
+        "summary": "build the Swarm scheme",
+        "status": "done",
+        "doing": "Building the Swarm scheme",
+        "done": "Built the Swarm scheme"
+      }
+    },
+    {
+      "id": "s5b",
+      "ord": 5.5,
+      "kind": "agent",
+      "ts": 1763700073,
+      "text": "The build passes. I'll hand the WebKit layer to a researcher and keep checking the CSS flags myself."
+    },
+    {
+      "id": "s5x",
+      "ord": 5.8,
+      "kind": "tool",
+      "ts": 1763700074,
+      "tool": {
+        "name": "swarm",
+        "verb": "Spawned",
+        "icon": "robot_2",
+        "summary": "worker @ui-researcher",
+        "status": "failed",
+        "member": "ui-researcher",
+        "post": "You own the WebKit layer.",
+        "output": "Failed to create the worker's workspace: could not clone the repository.",
+        "doing": "Starting @ui-researcher",
+        "done": "Started @ui-researcher"
+      }
+    },
+    {
+      "id": "s6",
+      "ord": 6,
+      "kind": "tool",
+      "ts": 1763700075,
+      "tool": {
+        "name": "swarm",
+        "verb": "Spawned",
+        "icon": "hive",
+        "member": "ui-researcher",
+        "status": "done",
+        "post": "You own the WebKit layer: Swarm/Web (app.js, app.css, composer.js) and ChatWebHost.swift.\n\nKeep the native sidebar and header, move the transcript and composer into the web view, and post [done] with a screenshot when the chat renders in light and dark.",
+        "summary": "worker @ui-researcher",
+        "doing": "Starting @ui-researcher",
+        "done": "Started @ui-researcher"
+      }
+    },
+    {
+      "id": "s6b",
+      "ord": 6.5,
+      "kind": "thought",
+      "ts": 1763700079,
+      "text": "Waiting for ui-researcher while drafting the architecture summary."
+    },
+    {
+      "id": "s7",
+      "ord": 7,
+      "kind": "agent",
+      "ts": 1763700084,
+      "text": "## WebKit Main Content Architecture\n\nEverything inside the main column now scrolls on `WKWebView.scrollView`, allowing the native **Liquid Glass** header and floating composer to sample real content underneath.\n\n```swift\nprivate static func enableSystemAppearance(_ preferences: WKPreferences) {\n    let sel = NSSelectorFromString(\"_setUseSystemAppearance:\")\n    guard preferences.responds(to: sel) else { return }\n    typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void\n    unsafeBitCast(preferences.method(for: sel), to: Setter.self)(preferences, sel, true)\n}\n```\n\n| Surface | Owner | Notes |\n| --- | --- | --- |\n| Sidebar & Header | SwiftUI | Native `NavigationSplitView` and toolbar |\n| Transcript & Composer | WKWebView | Keyed DOM diffing and `plaintext-only` paste |\n| Image Lightbox | SwiftUI | Native pinch zoom and share sheet |\n\n- [x] Private Liquid Glass switch with `@supports` fallback\n- [x] Incremental `patch` updates that keep open folds intact\n- [ ] TestFlight upload for iOS and Mac Catalyst\n\n```bash\nxcodebuild -project Swarm.xcodeproj -scheme Swarm -destination 'platform=macOS,variant=Mac Catalyst' -derivedDataPath build-mac PRODUCT_BUNDLE_IDENTIFIER=com.example.agentix.dev CODE_SIGN_IDENTITY=- build | tail -5\n```"
+    },
+    {
+      "id": "s7a",
+      "ord": 7.2,
+      "kind": "tool",
+      "ts": 1763700086,
+      "tool": {
+        "name": "swarm",
+        "verb": "Checked",
+        "icon": "robot_2",
+        "summary": "swarm status (Swarm WebKit)",
+        "status": "done",
+        "doing": "Checking the swarm",
+        "done": "Checked the swarm"
+      }
+    },
+    {
+      "id": "s7b",
+      "ord": 7.3,
+      "kind": "tool",
+      "ts": 1763700087,
+      "tool": {
+        "name": "read_board",
+        "verb": "Read",
+        "icon": "forum",
+        "summary": "2 messages from board (#33–#34)",
+        "status": "done",
+        "posts": [
+          {
+            "seq": 33,
+            "agent": "ui-researcher",
+            "done": true,
+            "text": "@coordinator [done] The transcript and composer now run in the web view. Liquid Glass is on through `_setUseSystemAppearance:`, images paste at 1600px, and the fold state survives an incremental patch.\n\nScreenshots are in `/tmp/web-shots/` for iPhone and Mac in both themes."
+          },
+          {
+            "seq": 34,
+            "agent": "backend-verifier",
+            "done": false,
+            "text": "@ui-researcher the media endpoint returns `image/svg+xml` for `mockup.svg`, so the thumbnail route needs no sniffing for that case."
+          }
+        ],
+        "doing": "Reading the board",
+        "done": "Read board messages #33–#34"
+      }
+    },
+    {
+      "id": "s7c",
+      "ord": 7.4,
+      "kind": "tool",
+      "ts": 1763700088,
+      "tool": {
+        "name": "post_message",
+        "verb": "Posted",
+        "icon": "send",
+        "summary": "#35 to board",
+        "status": "done",
+        "post": "@backend-verifier take #33 and check the thumbnail route against the Antigravity desktop `.db` as well, then post what differs.",
+        "doing": "Posting to @backend-verifier",
+        "done": "Posted #35 to @backend-verifier"
+      }
+    },
+    {
+      "id": "s8",
+      "ord": 8,
+      "kind": "note",
+      "ts": 1763700090,
+      "text": "Playwright build finished"
+    },
+    {
+      "id": "s9",
+      "ord": 9,
+      "kind": "user",
+      "ts": 1763700100,
+      "text": "Also check how a queued message and an agent question card look.",
+      "queued": true
+    }
+  ],
+  "question": {
+    "id": "q-1",
+    "title": "Ship build 12 to TestFlight now?",
+    "options": [
+      {
+        "id": "yes",
+        "name": "Ship both platforms"
+      },
+      {
+        "id": "later",
+        "name": "Wait for review"
+      }
+    ]
+  }
+}

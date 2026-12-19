@@ -1,0 +1,50 @@
+{
+  "type": "setSession",
+  "sessionId": "demo-stream-1",
+  "title": "Live Streaming Turn",
+  "state": "working",
+  "readOnly": false,
+  "hasOlder": false,
+  "model": "gemini-4-neon-high",
+  "models": [{"id": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"}, {"id": "gemini-4-neon-xhigh", "name": "Gemini 4 Neon (XHigh)"}, {"id": "gemini-4-neon-medium", "name": "Gemini 4 Neon (Medium)"}, {"id": "gemini-4-neon-low", "name": "Gemini 4 Neon (Low)"}, {"id": "gemini-4-carbon-medium", "name": "Gemini 4 Carbon (Medium)"}, {"id": "gemini-4-carbon-high", "name": "Gemini 4 Carbon (High)"}, {"id": "gemini-4-carbon-low", "name": "Gemini 4 Carbon (Low)"}, {"id": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"}, {"id": "gemini-pro-orchestrator", "name": "Orchestrator (Carbon)"}, {"id": "gemini-3.8-flash-high", "name": "Gemini 3.8 Flash (High)"}, {"id": "gemini-3.8-flash-medium", "name": "Gemini 3.8 Flash (Medium)"}, {"id": "gemini-3.8-flash-low", "name": "Gemini 3.8 Flash (Low)"}, {"id": "claude-opus-5-5-low", "name": "Claude Opus 5.5 (Low)"}, {"id": "claude-opus-5-5-medium", "name": "Claude Opus 5.5 (Medium)"}, {"id": "claude-opus-5-5-high", "name": "Claude Opus 5.5 (High)"}, {"id": "claude-sonnet-5-5-low", "name": "Claude Sonnet 5.5 (Low)"}, {"id": "claude-sonnet-5-5-medium", "name": "Claude Sonnet 5.5 (Medium)"}, {"id": "claude-sonnet-5-5-high", "name": "Claude Sonnet 5.5 (High)"}, {"id": "gpt-oss-120b-medium", "name": "GPT-OSS 120B (Medium)"}],
+  "members": [
+    {
+      "name": "backend-verifier",
+      "conversation": "conv-worker-be",
+      "state": "asking",
+      "activity": "Waiting for confirmation"
+    }
+  ],
+  "items": [
+    {
+      "id": "u1",
+      "ord": 1,
+      "kind": "user",
+      "ts": 1763701000,
+      "text": "Run the Playwright visual regression suite and summarize the diff."
+    },
+    {
+      "id": "t1",
+      "ord": 2,
+      "kind": "tool",
+      "ts": 1763701005,
+      "tool": {
+        "name": "run_command",
+        "verb": "Ran",
+        "icon": "terminal",
+        "summary": "render web screenshots in light and dark",
+        "status": "running",
+        "doing": "Rendering web screenshots in light and dark",
+        "done": "Rendered web screenshots in light and dark"
+      }
+    },
+    {
+      "id": "a1",
+      "ord": 3,
+      "kind": "agent",
+      "ts": 1763701008,
+      "live": true,
+      "text": "Running checks across light and dark themes:\n\n```diff\n- ScrollView { VStack { AnyView(...) } }\n+ ChatWebView(host: webHost)\n```"
+    }
+  ]
+}

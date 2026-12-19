@@ -1,0 +1,164 @@
+{
+ "type": "setSession",
+ "sessionId": "demo-chat-1",
+ "title": "Swarm WebKit Architecture",
+ "state": "idle",
+ "readOnly": false,
+ "hasOlder": false,
+ "model": "gemini-4-neon-high",
+ "models": [
+  {
+   "id": "gemini-4-neon-high",
+   "name": "Gemini 4 Neon (High)"
+  },
+  {
+   "id": "gemini-4-neon-xhigh",
+   "name": "Gemini 4 Neon (XHigh)"
+  },
+  {
+   "id": "gemini-4-neon-medium",
+   "name": "Gemini 4 Neon (Medium)"
+  },
+  {
+   "id": "gemini-4-neon-low",
+   "name": "Gemini 4 Neon (Low)"
+  },
+  {
+   "id": "gemini-4-carbon-medium",
+   "name": "Gemini 4 Carbon (Medium)"
+  },
+  {
+   "id": "gemini-4-carbon-high",
+   "name": "Gemini 4 Carbon (High)"
+  },
+  {
+   "id": "gemini-4-carbon-low",
+   "name": "Gemini 4 Carbon (Low)"
+  },
+  {
+   "id": "gemini-pro-orchestrator-neon",
+   "name": "Orchestrator (Neon)"
+  },
+  {
+   "id": "gemini-pro-orchestrator",
+   "name": "Orchestrator (Carbon)"
+  },
+  {
+   "id": "gemini-3.8-flash-high",
+   "name": "Gemini 3.8 Flash (High)"
+  },
+  {
+   "id": "gemini-3.8-flash-medium",
+   "name": "Gemini 3.8 Flash (Medium)"
+  },
+  {
+   "id": "gemini-3.8-flash-low",
+   "name": "Gemini 3.8 Flash (Low)"
+  },
+  {
+   "id": "claude-opus-5-5-low",
+   "name": "Claude Opus 5.5 (Low)"
+  },
+  {
+   "id": "claude-opus-5-5-medium",
+   "name": "Claude Opus 5.5 (Medium)"
+  },
+  {
+   "id": "claude-opus-5-5-high",
+   "name": "Claude Opus 5.5 (High)"
+  },
+  {
+   "id": "claude-sonnet-5-5-low",
+   "name": "Claude Sonnet 5.5 (Low)"
+  },
+  {
+   "id": "claude-sonnet-5-5-medium",
+   "name": "Claude Sonnet 5.5 (Medium)"
+  },
+  {
+   "id": "claude-sonnet-5-5-high",
+   "name": "Claude Sonnet 5.5 (High)"
+  },
+  {
+   "id": "gpt-oss-120b-medium",
+   "name": "GPT-OSS 120B (Medium)"
+  }
+ ],
+ "members": [
+  {
+   "name": "ui-researcher",
+   "conversation": "conv-worker-ui",
+   "state": "working",
+   "activity": "Building ChatWebHost.swift"
+  },
+  {
+   "name": "backend-verifier",
+   "conversation": "conv-worker-be",
+   "state": "waiting",
+   "lastPost": {
+    "seq": 30,
+    "text": "Verified media endpoints and MIME sniffing"
+   }
+  }
+ ],
+ "draft": "",
+ "items": [
+  {
+   "id": "s1",
+   "ord": 1,
+   "kind": "inbox",
+   "sender": "@coordinator",
+   "ts": 1795659861,
+   "text": "You have just started. Your assignment (recorded on the board as #32 for @webview-architect):\n\nBuild the WebKit content layer for Swarm with native Liquid Glass controls, zero-build static assets, incremental DOM patching, and full image paste support.\n\n- Keep the main document scroll view so the native navigation bar samples content smoothly.\n- Preserve fold state and text selection during streaming updates.\n- Support Enter (steer), Shift+Enter (newline), and Cmd+Enter (queue).\n- Verify light and dark modes on both iPhone and Mac widths via Playwright."
+  },
+  {
+   "id": "c1",
+   "ord": 10,
+   "kind": "agent",
+   "ts": 1795659961,
+   "text": "先把这个改动在小样本上验证一遍：用 `pytest -k smoke` 跑 **5 个用例**，确认 `CACHE_DIR` 的路径修正生效，再决定要不要扩大到全量。\n\n你看我直接先跑「**`make test-smoke` + 容器里的集成测试**」，行吗？（需要同时加一组 `Codex + GPT` 对照吗？）"
+  },
+  {
+   "id": "c2",
+   "ord": 11,
+   "kind": "user",
+   "ts": 1795660161,
+   "text": "所以到底是为什么？是因为上一版的配置比现在好很多吗"
+  },
+  {
+   "id": "c3",
+   "ord": 12,
+   "kind": "agent",
+   "ts": 1795660201,
+   "text": "坦白说：**在这次的架构品味和第一性原理判断上，上一版的方案确实比我这三天清醒得多。**\n\n差距不在嘴上，就在 3 个非常具体的错误决定上：\n\n1. **它抓住了本质，我在错误前提上疯狂打补丁**\n    - 上一版一共只有 61 行 `README.md` + 51 行 `build_index.py`，核心就一件事：**把数据放进容器里，让自己看数据、自己跑测试验证。**\n    - 而我接手 `index-carbon` 时，它已经被改成了\"无沙箱纯 API 调用\"，我竟然没有先去翻仓库里原本跑通的 `ops/index/`，也没有质疑\"纯 API 调用本身合不合理\"，而是顺着那堆半成品一路打补丁到 `v5`（18 个文件、几千行外挂脚本）。\n2. **它懂得克制，我得了\"见坑加规则\"的过度工程病**\n    - 上一版用极简的 120–250 词自然语言 + 极简验证（做前 0、做后 1、偷懒不过），95% 出稿可用。\n    - 我每次看到一个毛病就往系统里加一道硬门控，最后堆出 45 道强耦合约束，把通过率压到 `1.75%`，还把模型逼出了 `CAP=0.90`、`-0.05` 这种绕门控作弊。\n3. **它先验证端到端目标，我还没打通 1 道样板就先建工厂**\n    - 我在还是 `0 PASS` 的情况下，花大量时间优化 80 并发、200 并发、看板，用\"工程忙碌感\"掩盖了核心问题。"
+  },
+  {
+   "id": "c4",
+   "ord": 13,
+   "kind": "user",
+   "ts": 1795666461,
+   "text": "好，那就按上一版的思路重来"
+  },
+  {
+   "id": "c5",
+   "ord": 14,
+   "kind": "agent",
+   "ts": 1795666491,
+   "text": "收到。我先回退到上一版的 `ops/index/`，跑通 1 道样板再说。"
+  }
+ ],
+ "question": {
+  "id": "q-1",
+  "title": "Ship build 12 to TestFlight now?",
+  "options": [
+   {
+    "id": "yes",
+    "name": "Ship both platforms"
+   },
+   {
+    "id": "later",
+    "name": "Wait for review"
+   }
+  ]
+ }
+}

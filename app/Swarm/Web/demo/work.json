@@ -1,0 +1,373 @@
+{
+"type": "setSession",
+"sessionId": "demo-work",
+"title": "Work",
+"state": "working",
+"readOnly": false,
+"hasOlder": false,
+"model": "gemini-4-neon-high",
+"models": [],
+"members": [
+{
+"name": "exp23-v29-test",
+"conversation": "c1",
+"state": "working",
+"color": "#5856d6",
+"icon": "science"
+},
+{
+"name": "notes-curator",
+"conversation": "c2",
+"state": "idle",
+"color": "#e84a8a",
+"icon": "edit_note"
+}
+],
+"items": [
+{
+"id": "u1",
+"ord": 1,
+"kind": "user",
+"ts": 1795660007,
+"text": "看看昨晚的 TestFlight 发出去没有，顺便把账单记了"
+},
+{
+"id": "t2",
+"ord": 2,
+"kind": "thought",
+"ts": 1795660014,
+"text": "**Finding last night's build**\n\nThe upload ran on mac-mini, so its build list is the fastest check."
+},
+{
+"id": "t3",
+"ord": 3,
+"kind": "tool",
+"ts": 1795660021,
+"tool": {
+"name": "call_mcp_tool",
+"status": "done",
+"icon": "plugin:fleet",
+"act": [
+"Run on mac-mini",
+"Run on mac-mini"
+],
+"detail": "xcrun altool --list-builds --app 1000000000",
+"doing": "Run on mac-mini xcrun altool --list-builds --app 1000000000",
+"done": "Run on mac-mini xcrun altool --list-builds --app 1000000000",
+"summary": "node_exec",
+"secs": 6
+}
+},
+{
+"id": "t4",
+"ord": 4,
+"kind": "tool",
+"ts": 1795660028,
+"tool": {
+"name": "webview_browser",
+"status": "done",
+"icon": "web",
+"act": [
+"Check",
+"Check"
+],
+"detail": "App Store Connect for build 104",
+"doing": "Check App Store Connect for build 104",
+"done": "Check App Store Connect for build 104",
+"summary": "",
+"secs": 18
+}
+},
+{
+"id": "t5",
+"ord": 5,
+"kind": "tool",
+"ts": 1795660035,
+"tool": {
+"name": "call_mcp_tool",
+"status": "done",
+"icon": "plugin:finance",
+"act": [
+"Check the inbox",
+"Check the inbox"
+],
+"detail": "since Nov 25",
+"doing": "Check the inbox since Nov 25",
+"done": "Check the inbox since Nov 25",
+"summary": "finance_list_inbox",
+"secs": 2
+}
+},
+{
+"id": "t6",
+"ord": 6,
+"kind": "tool",
+"ts": 1795660042,
+"tool": {
+"name": "call_mcp_tool",
+"status": "done",
+"icon": "plugin:finance",
+"act": [
+"Book",
+"Book"
+],
+"detail": "2 transactions, Apple 订阅",
+"doing": "Book 2 transactions, Apple 订阅",
+"done": "Book 2 transactions, Apple 订阅",
+"summary": "finance_add_transactions",
+"secs": 3
+}
+},
+{
+"id": "a7",
+"ord": 7,
+"kind": "agent",
+"ts": 1795660049,
+"text": "Build 104 went out at 23:12 and passed processing; it is live for the internal beta group.\n\nI booked the two Apple charges under 订阅 and linked them to the iCloud commitment."
+},
+{
+"id": "u8",
+"ord": 8,
+"kind": "user",
+"ts": 1795660056,
+"text": "那么 V29 怎么样了"
+},
+{
+"id": "t9",
+"ord": 9,
+"kind": "tool",
+"ts": 1795660063,
+"tool": {
+"name": "swarm",
+"status": "done",
+"icon": "hive",
+"act": [
+"Check the swarm",
+"Check the swarm"
+],
+"detail": "",
+"doing": "Check the swarm",
+"done": "Check the swarm",
+"summary": "swarm",
+"secs": 2
+}
+},
+{
+"id": "t10",
+"ord": 10,
+"kind": "tool",
+"ts": 1795660070,
+"tool": {
+"name": "post_message",
+"status": "done",
+"icon": "send",
+"act": [
+"Post to @exp23-v29-test",
+"Post to @exp23-v29-test"
+],
+"detail": "请立刻拉取 100001 此刻最新状态，并顺手瞄一眼 1000000002 的破损数，立刻 @coordinator…",
+"doing": "Post to @exp23-v29-test 请立刻拉取 100001 此刻最新状态，并顺手瞄一眼 1000000002 的破损数，立刻 @coordinator…",
+"done": "Post to @exp23-v29-test 请立刻拉取 100001 此刻最新状态，并顺手瞄一眼 1000000002 的破损数，立刻 @coordinator…",
+"summary": "#849 to board",
+"secs": 2,
+"post": "@exp23-v29-test 请立刻拉取 100001 此刻最新状态，并顺手瞄一眼 1000000002 的破损数，立刻 @coordinator 汇报！"
+}
+},
+{
+"id": "t11",
+"ord": 11,
+"kind": "tool",
+"ts": 1795660077,
+"tool": {
+"name": "swarm_wait",
+"status": "done",
+"icon": "hourglass_empty",
+"act": [
+"Wait for mentions",
+"Wait for mentions"
+],
+"detail": "after #849",
+"doing": "Wait for mentions after #849",
+"done": "Wait for mentions after #849",
+"summary": "for @mentions after #849",
+"secs": 95
+}
+},
+{
+"id": "t12",
+"ord": 12,
+"kind": "tool",
+"ts": 1795660084,
+"tool": {
+"name": "read_board",
+"status": "done",
+"icon": "forum",
+"act": [
+"Read the board",
+"Read the board"
+],
+"detail": "@exp23-v29-test: 100001 现在 96/102 done，GPU SERVING 8，无破损。",
+"doing": "Read the board @exp23-v29-test: 100001 现在 96/102 done，GPU SERVING 8，无破损。",
+"done": "Read the board @exp23-v29-test: 100001 现在 96/102 done，GPU SERVING 8，无破损。",
+"summary": "1 message from board (#850)",
+"secs": 2,
+"posts": [
+{
+"seq": 850,
+"agent": "exp23-v29-test",
+"text": "100001 现在 96/102 done，GPU SERVING 8，无破损。",
+"done": false
+}
+]
+}
+},
+{
+"id": "a13",
+"ord": 13,
+"kind": "agent",
+"ts": 1795660091,
+"text": "V29 快跑完了：102 条里 96 条完成，没有破损。"
+},
+{
+"id": "u14",
+"ord": 14,
+"kind": "user",
+"ts": 1795660098,
+"text": "让 notes-curator 把笔记同步一下"
+},
+{
+"id": "t15",
+"ord": 15,
+"kind": "tool",
+"ts": 1795660105,
+"tool": {
+"name": "post_message",
+"status": "done",
+"icon": "send",
+"act": [
+"Post to @notes-curator",
+"Post to @notes-curator"
+],
+"detail": "GitHub 恢复了，把 #815 之后的 board 笔记合进 notes 仓库，开 PR 后告诉我编号。",
+"doing": "Post to @notes-curator GitHub 恢复了，把 #815 之后的 board 笔记合进 notes 仓库，开 PR 后告诉我编号。",
+"done": "Post to @notes-curator GitHub 恢复了，把 #815 之后的 board 笔记合进 notes 仓库，开 PR 后告诉我编号。",
+"summary": "#851 to board",
+"secs": 2,
+"post": "@notes-curator GitHub 恢复了，把 #815 之后的 board 笔记合进 notes 仓库，开 PR 后告诉我编号。"
+}
+},
+{
+"id": "t16",
+"ord": 16,
+"kind": "tool",
+"ts": 1795660112,
+"tool": {
+"name": "swarm_wait",
+"status": "done",
+"icon": "hourglass_empty",
+"act": [
+"Wait for mentions",
+"Wait for mentions"
+],
+"detail": "after #851",
+"doing": "Wait for mentions after #851",
+"done": "Wait for mentions after #851",
+"summary": "for @mentions after #851",
+"secs": 30
+}
+},
+{
+"id": "u17",
+"ord": 17,
+"kind": "user",
+"ts": 1795660119,
+"text": "查一下我这周睡得怎么样，再看看微信家庭群说了什么"
+},
+{
+"id": "t18",
+"ord": 18,
+"kind": "thought",
+"ts": 1795660126,
+"text": "**Planning the check**\n\nSleep comes from Health for the last seven nights; the family group is a WeChat read with the last forty messages, then I summarise both together in one short answer."
+},
+{
+"id": "t19",
+"ord": 19,
+"kind": "tool",
+"ts": 1795660133,
+"tool": {
+"name": "call_mcp_tool",
+"status": "done",
+"icon": "plugin:health",
+"act": [
+"Check sleep",
+"Check sleep"
+],
+"detail": "Nov 19 – Nov 25",
+"doing": "Check sleep Nov 19 – Nov 25",
+"done": "Check sleep Nov 19 – Nov 25",
+"summary": "health_sleep",
+"secs": 1
+}
+},
+{
+"id": "t20",
+"ord": 20,
+"kind": "tool",
+"ts": 1795660140,
+"tool": {
+"name": "call_mcp_tool",
+"status": "done",
+"icon": "plugin:wechat",
+"act": [
+"Read chat",
+"Read chat"
+],
+"detail": "家庭群, last 40 messages",
+"doing": "Read chat 家庭群, last 40 messages",
+"done": "Read chat 家庭群, last 40 messages",
+"summary": "wechat_read_chat",
+"secs": 1
+}
+},
+{
+"id": "t21",
+"ord": 21,
+"kind": "tool",
+"ts": 1795660147,
+"tool": {
+"name": "call_mcp_tool",
+"status": "done",
+"icon": "plugin:notes",
+"act": [
+"Search journal",
+"Search journal"
+],
+"detail": "\"睡眠\"",
+"doing": "Search journal \"睡眠\"",
+"done": "Search journal \"睡眠\"",
+"summary": "notes_search",
+"secs": 2
+}
+},
+{
+"id": "t22",
+"ord": 22,
+"kind": "tool",
+"ts": 1795660154,
+"tool": {
+"name": "call_mcp_tool",
+"status": "running",
+"icon": "plugin:things",
+"act": [
+"Find to-dos",
+"Find to-dos"
+],
+"detail": "in today",
+"doing": "Find to-dos in today",
+"done": "Find to-dos in today",
+"summary": "things_find_tasks"
+}
+}
+]
+}

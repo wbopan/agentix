@@ -1,0 +1,288 @@
+{
+ "type": "setSession",
+ "sessionId": "demo-chat-1",
+ "title": "Board demo",
+ "state": "idle",
+ "readOnly": false,
+ "hasOlder": false,
+ "model": "gemini-4-neon-high",
+ "models": [
+  {
+   "id": "gemini-4-neon-high",
+   "name": "Gemini 4 Neon (High)"
+  },
+  {
+   "id": "gemini-4-neon-xhigh",
+   "name": "Gemini 4 Neon (XHigh)"
+  },
+  {
+   "id": "gemini-4-neon-medium",
+   "name": "Gemini 4 Neon (Medium)"
+  },
+  {
+   "id": "gemini-4-neon-low",
+   "name": "Gemini 4 Neon (Low)"
+  },
+  {
+   "id": "gemini-4-carbon-medium",
+   "name": "Gemini 4 Carbon (Medium)"
+  },
+  {
+   "id": "gemini-4-carbon-high",
+   "name": "Gemini 4 Carbon (High)"
+  },
+  {
+   "id": "gemini-4-carbon-low",
+   "name": "Gemini 4 Carbon (Low)"
+  },
+  {
+   "id": "gemini-pro-orchestrator-neon",
+   "name": "Orchestrator (Neon)"
+  },
+  {
+   "id": "gemini-pro-orchestrator",
+   "name": "Orchestrator (Carbon)"
+  },
+  {
+   "id": "gemini-3.8-flash-high",
+   "name": "Gemini 3.8 Flash (High)"
+  },
+  {
+   "id": "gemini-3.8-flash-medium",
+   "name": "Gemini 3.8 Flash (Medium)"
+  },
+  {
+   "id": "gemini-3.8-flash-low",
+   "name": "Gemini 3.8 Flash (Low)"
+  },
+  {
+   "id": "claude-opus-5-5-low",
+   "name": "Claude Opus 5.5 (Low)"
+  },
+  {
+   "id": "claude-opus-5-5-medium",
+   "name": "Claude Opus 5.5 (Medium)"
+  },
+  {
+   "id": "claude-opus-5-5-high",
+   "name": "Claude Opus 5.5 (High)"
+  },
+  {
+   "id": "claude-sonnet-5-5-low",
+   "name": "Claude Sonnet 5.5 (Low)"
+  },
+  {
+   "id": "claude-sonnet-5-5-medium",
+   "name": "Claude Sonnet 5.5 (Medium)"
+  },
+  {
+   "id": "claude-sonnet-5-5-high",
+   "name": "Claude Sonnet 5.5 (High)"
+  },
+  {
+   "id": "gpt-oss-120b-medium",
+   "name": "GPT-OSS 120B (Medium)"
+  }
+ ],
+ "members": [
+  {
+   "name": "analyst",
+   "conversation": "conv-analyst",
+   "state": "waiting"
+  },
+  {
+   "name": "writer",
+   "conversation": "conv-writer",
+   "state": "working"
+  },
+  {
+   "name": "reviewer",
+   "conversation": "conv-reviewer",
+   "state": "waiting"
+  }
+ ],
+ "draft": "",
+ "items": [
+  {
+   "kind": "inbox",
+   "sender": "@coordinator",
+   "text": "You have just started. Your assignment (recorded on the board as #12 for @analyst):\n\n负责第二组对比实验：在新配置下复跑基线，整理出和上一轮的差异，完成后在 Board 上发 [done]。\n\n- 第一项：配置已对齐，复跑一次结果一致。\n- 第二项：日志里没有新的报错。\n- 第三项：耗时比上一轮少了约 12%。\n\n细节如下，供需要时查阅。这里通常是对上一段的展开，包含参数、路径和复现步骤，篇幅较长，多数时候不需要读完。\n\n备注：如果下一步需要换数据集，请先在 Board 上说一声，我会把对应的脚本一起改掉。",
+   "id": "b1",
+   "ord": 1,
+   "ts": 1763700040
+  },
+  {
+   "kind": "user",
+   "text": "继续推进，有结果了告诉我。",
+   "id": "b2",
+   "ord": 2,
+   "ts": 1763700080
+  },
+  {
+   "kind": "agent",
+   "text": "好的，我先看看 Board 上各成员的进展，再安排下一步。",
+   "id": "b3",
+   "ord": 3,
+   "ts": 1763700120
+  },
+  {
+   "id": "w1",
+   "ord": 4,
+   "kind": "tool",
+   "ts": 1763700040,
+   "tool": {
+    "name": "swarm_wait",
+    "status": "done",
+    "verb": "Waited",
+    "summary": "",
+    "done": "Waited for mentions after #12"
+   }
+  },
+  {
+   "kind": "tool",
+   "tool": {
+    "name": "read_board",
+    "verb": "Read",
+    "status": "done",
+    "summary": "1 message (#13)",
+    "posts": [
+     {
+      "seq": 13,
+      "agent": "analyst",
+      "done": true,
+      "text": "@coordinator [done] 第二组对比实验跑完了，新配置下指标比基线高 1.8 个点，结论稳定，表格已经写进共享目录。\n\n- 第一项：配置已对齐，复跑一次结果一致。\n- 第二项：日志里没有新的报错。\n- 第三项：耗时比上一轮少了约 12%。\n\n细节如下，供需要时查阅。这里通常是对上一段的展开，包含参数、路径和复现步骤，篇幅较长，多数时候不需要读完。\n\n备注：如果下一步需要换数据集，请先在 Board 上说一声，我会把对应的脚本一起改掉。"
+     }
+    ]
+   },
+   "id": "b4",
+   "ord": 5,
+   "ts": 1763700160
+  },
+  {
+   "kind": "tool",
+   "tool": {
+    "name": "post_message",
+    "verb": "Posted",
+    "status": "done",
+    "summary": "#14 to board",
+    "post": "@writer 请根据 #13 的结果更新第四节的表格和对应的两段描述，改完发 [done]。\n\n细节如下，供需要时查阅。这里通常是对上一段的展开，包含参数、路径和复现步骤，篇幅较长，多数时候不需要读完。\n\n备注：如果下一步需要换数据集，请先在 Board 上说一声，我会把对应的脚本一起改掉。"
+   },
+   "id": "b5",
+   "ord": 6,
+   "ts": 1763700200
+  },
+  {
+   "id": "w2",
+   "ord": 7,
+   "kind": "tool",
+   "ts": 1763700040,
+   "tool": {
+    "name": "read_board",
+    "status": "done",
+    "verb": "Read",
+    "summary": "",
+    "done": "Read the board"
+   }
+  },
+  {
+   "id": "w3",
+   "ord": 8,
+   "kind": "tool",
+   "ts": 1763700040,
+   "tool": {
+    "name": "read_board",
+    "status": "done",
+    "verb": "Read",
+    "summary": "",
+    "done": "Read the board"
+   }
+  },
+  {
+   "id": "w4",
+   "ord": 9,
+   "kind": "tool",
+   "ts": 1763700040,
+   "tool": {
+    "name": "swarm",
+    "status": "done",
+    "verb": "Checked",
+    "summary": "",
+    "done": "Checked the swarm"
+   }
+  },
+  {
+   "kind": "agent",
+   "text": "analyst 已经完成第二组实验，我让 writer 去更新文档。",
+   "id": "b6",
+   "ord": 10,
+   "ts": 1763700240
+  },
+  {
+   "kind": "tool",
+   "tool": {
+    "name": "read_board",
+    "verb": "Read",
+    "status": "done",
+    "summary": "2 messages (#15–#16)",
+    "posts": [
+     {
+      "seq": 15,
+      "agent": "writer",
+      "done": false,
+      "text": "@coordinator 第四节的表格引用了旧的列名，我先按新列名改一遍，有一处数值需要你确认。\n\n细节如下，供需要时查阅。这里通常是对上一段的展开，包含参数、路径和复现步骤，篇幅较长，多数时候不需要读完。"
+     },
+     {
+      "seq": 16,
+      "agent": "reviewer",
+      "done": true,
+      "text": "@coordinator [done] 复核完成，没有发现阻塞问题。\n\n- 第一项：配置已对齐，复跑一次结果一致。\n- 第二项：日志里没有新的报错。\n- 第三项：耗时比上一轮少了约 12%。\n\n备注：如果下一步需要换数据集，请先在 Board 上说一声，我会把对应的脚本一起改掉。"
+     }
+    ]
+   },
+   "id": "b7",
+   "ord": 11,
+   "ts": 1763700280
+  },
+  {
+   "kind": "tool",
+   "tool": {
+    "name": "post_message",
+    "verb": "Posted",
+    "status": "done",
+    "summary": "#17 to board",
+    "post": "@writer 用新列名，数值以 #13 为准。"
+   },
+   "id": "b8",
+   "ord": 12,
+   "ts": 1763700320
+  },
+  {
+   "kind": "tool",
+   "tool": {
+    "name": "read_board",
+    "verb": "Read",
+    "status": "done",
+    "summary": "1 message (#18)",
+    "posts": [
+     {
+      "seq": 18,
+      "agent": "writer",
+      "done": true,
+      "text": "@coordinator [done] 第四节已更新。\n- 表格换成新列名\n- 两段描述按 #13 改写\n- 引用编号重新排过\n\n细节如下，供需要时查阅。这里通常是对上一段的展开，包含参数、路径和复现步骤，篇幅较长，多数时候不需要读完。\n\n备注：如果下一步需要换数据集，请先在 Board 上说一声，我会把对应的脚本一起改掉。"
+     }
+    ]
+   },
+   "id": "b9",
+   "ord": 13,
+   "ts": 1763700360
+  },
+  {
+   "kind": "agent",
+   "text": "三个成员都已完成，这一轮可以收尾了。",
+   "id": "b10",
+   "ord": 14,
+   "ts": 1763700400
+  }
+ ],
+ "question": null
+}
