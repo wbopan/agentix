@@ -29,13 +29,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private let panel = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
     private let field = UIView()
     private let quotePill = ComposerQuotePill()
-    // Catalyst's TextKit 2 caret reveal re-typesets the active paragraph on each edit.
-    // Use incremental line layout there, including during marked-text updates.
-#if os(macOS)
-    private let textView = ComposerTextView(usingTextLayoutManager: false)
-#else
     private let textView = ComposerTextView()
-#endif
     private let placeholder = UILabel()
     private let attachmentStrip = UIScrollView()
     private let toolbar = UIView()
@@ -136,9 +130,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         backgroundColor = .clear
         clipsToBounds = false
         build()
-#if os(macOS)
-        ReturnPress.start()
-#endif
     }
 
     @available(*, unavailable)
@@ -156,11 +147,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         zoneWash.alpha = 0
         content.addSubview(zoneWash)
 
-#if os(macOS)
-        // Keep the symbol and capsule inside our fixed-size slots. AppKit otherwise
-        // substitutes a pull-down bezel and a borderless toolbar item.
-        plusButton.preferredBehavioralStyle = .pad
-#endif
         // The field keeps its own subtle fill on the glass, at rest and while recording, on every device.
         field.backgroundColor = ComposerFill.field
         field.layer.cornerRadius = m.radius - m.pad
@@ -187,12 +173,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         textView.alwaysBounceVertical = false
         textView.accessibilityLabel = "Message"
         textView.accessibilityIdentifier = "composer-input"
-#if os(macOS)
-        // TextKit 1's non-contiguous layout opens a temporary layout hole on each edit and
-        // estimates its height without our fixed paragraph lineHeight, dropping
-        // contentSize.height mid-keystroke and snapping back ~2 ms later when the hole fills.
-        textView.layoutManager.allowsNonContiguousLayout = false
-#endif
         applyTextStyle()
         NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: nil)
         field.addSubview(textView)
@@ -267,10 +247,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
         actionButton.addTarget(self, action: #selector(actionTapped), for: .touchUpInside)
         toolbar.addSubview(actionButton)
-#if os(macOS)
-        // A secondary click on the microphone picks the input device (an AppKit menu).
-        actionButton.addInteraction(UIContextMenuInteraction(delegate: self))
-#endif
 
         voiceBar.isHidden = true
         content.addSubview(voiceBar)
@@ -862,11 +838,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// geometry under the caret would drop the edit menu (Paste). Touch only: a click into a text field
     /// does not bounce on the Mac.
     private func updateGlassPress() {
-#if os(macOS)
-        let interactive = false
-#else
         let interactive = !textView.isFirstResponder
-#endif
         guard (panel.effect as? UIGlassEffect)?.isInteractive != interactive else { return }
         let glass = UIGlassEffect(style: .regular)
         glass.isInteractive = interactive
@@ -1976,15 +1948,6 @@ extension UIUserInterfaceIdiom {
 
 // MARK: - Drop files on the composer's chat
 
-#if os(macOS)
-extension ComposerView: UIContextMenuInteractionDelegate {
-    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
-                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        if actionButton.face == .voice { MacVoiceInputMenu.present() }
-        return nil
-    }
-}
-#endif
 
 extension ComposerView: UIDropInteractionDelegate {
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
@@ -2082,87 +2045,9 @@ private final class ComposerHoldGesture: UIGestureRecognizer {
 
 // MARK: - The field
 
-#if os(macOS)
-/// Word boundaries from one tokenizer kept for the draft. On every key Catalyst asks for the words around
-/// the caret (autocorrection and the text input state), and UIKit's own tokenizer makes a new
-/// CFStringTokenizer for each question. For Chinese text each new one loads the MeCab dictionary from disk
-/// again, about half of a key's time in a long Chinese draft.
-/// This keeps one and gives it the text again after an edit. Its answers match UIKit's: the next or previous
-/// edge of a word, as `CFStringTokenizerGoToTokenAtIndex` sees it. Layout directions and the other
-/// granularities still go to UIKit.
-@MainActor
-private final class ComposerTokenizer: UITextInputStringTokenizer {
-    private weak var editor: UITextView?
-    let system: UITextInputTokenizer
-    let words: ComposerWords
-
-    init(_ editor: UITextView, system: UITextInputTokenizer) {
-        self.editor = editor
-        self.system = system
-        self.words = ComposerWords()
-        super.init(textInput: editor)
-        NotificationCenter.default.addObserver(self, selector: #selector(textEdited),
-            name: NSTextStorage.willProcessEditingNotification, object: editor.textStorage)
-    }
-
-    @objc private func textEdited() {
-        words.stale = true
-    }
-
-    /// The caret's offset when the question is about words in the order of the text, and the text is not
-    /// in the middle of an edit.
-    private func offset(_ p: UITextPosition, _ unit: UITextGranularity, _ d: UITextDirection) -> Int? {
-        guard unit == .word, d.rawValue <= UITextStorageDirection.backward.rawValue, let editor,
-              editor.textStorage.editedMask.isEmpty else { return nil }
-        if words.stale { words.set(editor.textStorage.string) }
-        return editor.offset(from: editor.beginningOfDocument, to: p)
-    }
-
-    override func position(from p: UITextPosition, toBoundary unit: UITextGranularity,
-                           inDirection d: UITextDirection) -> UITextPosition? {
-        guard let off = offset(p, unit, d), let editor else {
-            return system.position(from: p, toBoundary: unit, inDirection: d)
-        }
-        let forward = d.rawValue == UITextStorageDirection.forward.rawValue
-        return (forward ? words.forward(off) : words.backward(off))
-            .flatMap { editor.position(from: editor.beginningOfDocument, offset: $0) }
-    }
-
-    override func rangeEnclosingPosition(_ p: UITextPosition, with unit: UITextGranularity,
-                                         inDirection d: UITextDirection) -> UITextRange? {
-        guard let off = offset(p, unit, d), let editor else {
-            return system.rangeEnclosingPosition(p, with: unit, inDirection: d)
-        }
-        let forward = d.rawValue == UITextStorageDirection.forward.rawValue
-        guard let r = forward ? words.enclosingForward(off) : words.enclosingBackward(off),
-              let start = editor.position(from: editor.beginningOfDocument, offset: r.location),
-              let end = editor.position(from: start, offset: r.length) else { return nil }
-        return editor.textRange(from: start, to: end)
-    }
-
-    override func isPosition(_ p: UITextPosition, atBoundary unit: UITextGranularity, inDirection d: UITextDirection) -> Bool {
-        system.isPosition(p, atBoundary: unit, inDirection: d)
-    }
-
-    override func isPosition(_ p: UITextPosition, withinTextUnit unit: UITextGranularity, inDirection d: UITextDirection) -> Bool {
-        system.isPosition(p, withinTextUnit: unit, inDirection: d)
-    }
-}
-#endif
 
 @MainActor
 final class ComposerTextView: UITextView {
-#if os(macOS)
-    private var wordTokenizer: ComposerTokenizer?
-    override var tokenizer: UITextInputTokenizer {
-        let system = super.tokenizer
-        guard window != nil else { return system }
-        if let wordTokenizer, wordTokenizer.system === system { return wordTokenizer }
-        let next = ComposerTokenizer(self, system: system)
-        wordTokenizer = next
-        return next
-    }
-#endif
     weak var owner: ComposerView?
 
     override var contentSize: CGSize {
@@ -2185,24 +2070,12 @@ final class ComposerTextView: UITextView {
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-#if os(macOS)
-        if action == #selector(sendOrPick) { return isFirstResponder && markedTextRange == nil }
-#endif
         if action == #selector(paste(_:)), UIPasteboard.general.hasImages { return true }
         return super.canPerformAction(action, withSender: sender)
     }
 
     override var keyCommands: [UIKeyCommand]? {
         var list = super.keyCommands ?? []
-#if os(macOS)
-        // Catalyst can route Return to the text system before pressesBegan.
-        // Leave Shift-Return and an input method's candidate selection to it.
-        if markedTextRange == nil {
-            let send = UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(sendOrPick))
-            send.wantsPriorityOverSystemBehavior = true
-            list.append(send)
-        }
-#endif
         let queue = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(queueDraft))
         queue.wantsPriorityOverSystemBehavior = true
         list.append(queue)
@@ -2223,14 +2096,6 @@ final class ComposerTextView: UITextView {
 
     @objc private func sendOrPick() {
         guard markedTextRange == nil else { return }
-#if os(macOS)
-        // The command can run after Shift or ⌘ is already up: go by the keys held on the press itself.
-        switch ReturnPress.held {
-        case .lineBreak: insertText("\n"); return
-        case .queue: owner?.submit("queue"); return
-        case .send: break
-        }
-#endif
         if owner?.hasCompletion == true { _ = owner?.completeKey(.pick) }
         else { owner?.submit("steer") }
     }

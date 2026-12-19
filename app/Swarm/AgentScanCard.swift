@@ -1826,7 +1826,7 @@ private struct TraceItemReader: View {
                         .padding(isUserMsg ? 14 : 0)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
-                            isUserMsg ? Color(uiColor: .userBubbleBg) : Color.clear,
+                            isUserMsg ? Color(platform: .userBubbleBg) : Color.clear,
                             in: .rect(cornerRadius: Corner.block)
                         )
                 }
@@ -2523,7 +2523,7 @@ private struct TraceExplorerView: View {
                             .padding(.horizontal, 6.5)
                             .padding(.vertical, 1.5)
                             .background(
-                                turn.isUserTriggered ? Color(uiColor: .userBubbleBg) : (badgeText.hasPrefix("@") ? Color.indigo.opacity(0.12) : Color.pillFill),
+                                turn.isUserTriggered ? Color(platform: .userBubbleBg) : (badgeText.hasPrefix("@") ? Color.indigo.opacity(0.12) : Color.pillFill),
                                 in: Capsule()
                             )
                             .fixedSize()
@@ -2574,7 +2574,7 @@ private struct TraceExplorerView: View {
                 .padding(.vertical, 8)
                 .background(
                     turn.isUserTriggered
-                        ? Color(uiColor: .userBubbleBg).opacity(0.45)
+                        ? Color(platform: .userBubbleBg).opacity(0.45)
                         : Color(.secondarySystemBackground).opacity(0.8)
                 )
                 .contentShape(.rect)
@@ -2685,7 +2685,7 @@ private struct TraceExplorerView: View {
         .background(
             isRunning
                 ? Color.green.opacity(0.08)
-                : (isSelected ? Color.pillFill : (cat == .user ? Color(uiColor: .userBubbleBg).opacity(0.35) : Color.clear)),
+                : (isSelected ? Color.pillFill : (cat == .user ? Color(platform: .userBubbleBg).opacity(0.35) : Color.clear)),
             in: .rect(cornerRadius: Corner.row)
         )
         .overlay(
@@ -3130,7 +3130,9 @@ struct AgentCardSheet: View {
                 )
                 .environment(model)
                 .inlineNavigationTitle()
+#if os(iOS)
                 .toolbar(.visible, for: .navigationBar)
+#endif
             }
         }
         .onChange(of: tab) { _, next in
