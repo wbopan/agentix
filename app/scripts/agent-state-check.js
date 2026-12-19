@@ -518,6 +518,31 @@ if (bad) process.exit(1);
   console.log("web pane lint: PASSED");
 }
 
+// Media & Quick Look preview sheets must scale with the presenting Mac window via PresentationSizing
+// rather than pinning to a narrow fixed form sheet (e.g. 640x680 on a 2560px monitor).
+{
+  const theme = fs.readFileSync(path.join(dir, "Theme.swift"), "utf8");
+  const problems = [];
+  if (!/struct LargeSheetSizing:\s*PresentationSizing/.test(theme)) {
+    problems.push("Theme.swift: missing LargeSheetSizing: PresentationSizing for window-proportional Mac preview sheets");
+  }
+  const sheetFn = theme.slice(theme.indexOf("func sheetSize()"), theme.indexOf("extension Font"));
+  if (!/presentationSizing\(LargeSheetSizing\(\)\)/.test(sheetFn)) {
+    problems.push("Theme.swift: sheetSize() on Mac Catalyst must apply presentationSizing(LargeSheetSizing())");
+  }
+  if (/minWidth:\s*640\b/.test(sheetFn)) {
+    problems.push("Theme.swift: sheetSize() must not pin Mac media previews to a 640pt form sheet");
+  }
+  if (!/presentationSizing\(\.page\)/.test(sheetFn)) {
+    problems.push("Theme.swift: sheetSize() on iPad should apply presentationSizing(.page)");
+  }
+  if (problems.length) {
+    console.error("media preview sheet sizing check FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("media preview sheet sizing lint: PASSED");
+}
+
 // The page reads behind/held and the send times off your message: serializeItem must pass them on
 //.
 {
