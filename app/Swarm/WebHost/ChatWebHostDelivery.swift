@@ -9,6 +9,7 @@ import UIKit
 #endif
 
 extension ChatWebHost {
+#if os(iOS)
     // MARK: Link menu
 
     /// The menu a link in the page gets on long press or right click: open it as a tap would, open it

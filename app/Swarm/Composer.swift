@@ -2108,6 +2108,9 @@ final class ProgressCapsule: UIControl {
 
 /// A round button in the recording bar.
 @MainActor
+/// Embedded single-line reply quote pill nested inside the top of `ComposerView.field`
+/// (DESIGN.md "Composer"): `[↩] <truncated excerpt> [×]`, concentric with `field`.
+@MainActor
 private final class ComposerQuotePill: UIView {
     var onDismiss: (() -> Void)?
 

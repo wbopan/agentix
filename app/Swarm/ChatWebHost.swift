@@ -1201,6 +1201,7 @@ final class ChatWebHost {
         lentInset = nil
         scroll.contentInset.bottom = max(0, scroll.contentInset.bottom - lent.amount)
     }
+#endif
 
     /// Room under the toolbar for the native header laid over the page (`ChatHeader`); kept so a
     /// reloaded page gets it again.

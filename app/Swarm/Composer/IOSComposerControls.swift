@@ -572,8 +572,4 @@ final class CompletionMenu: UIVisualEffectView {
     }
 }
 
-/// Embedded single-line reply quote pill nested inside the top of `ComposerView.field`
-/// (DESIGN.md "Composer"): `[↩] <truncated excerpt> [×]`, concentric with `field`.
-@MainActor
-
 #endif
