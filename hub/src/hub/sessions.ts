@@ -4,7 +4,7 @@ import type { Hub } from "./hub";
 import { ManualRecycleError, parseManualRecycleCommand, type PeerAgent, type ReservedUserChat, type Row, type UserRecyclePlan } from "../board";
 import { isVisiblePageItem } from "../mirror";
 import { say } from "../text";
-import { json, objectOf, withMachine } from "./base";
+import { json, objectOf, offline, withMachine } from "./base";
 import * as fileserve from "./fileserve";
 import * as machines from "./machines";
 import * as relay from "./relay";
@@ -377,7 +377,6 @@ export async function fetchLineagePage(
   subUrl.searchParams.set("limit", String(Math.max(2, limit)));
   if (before) subUrl.searchParams.set("before", before);
   const subReq = new Request(subUrl.toString(), { method: "GET" });
-  const offline = () => json({ error: say("机器离线", "machine offline") }, 503);
   const res = await one(h, subReq, prevSid, subUrl, offline);
   if (!res.ok) {
     await res.body?.cancel();
@@ -554,7 +553,6 @@ export async function historySessionItem(
   subUrl.pathname = `/v1/sessions/${encodeURIComponent(prevSid)}/items/${encodeURIComponent(origId)}`;
   subUrl.search = "";
   const subReq = new Request(subUrl.toString(), { method: "GET" });
-  const offline = () => json({ error: say("机器离线", "machine offline") }, 503);
   const res = await one(h, subReq, prevSid, subUrl, offline);
   if (!res.ok) return res;
   const data = await objectOf(res);

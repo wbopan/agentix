@@ -5,7 +5,7 @@ import type { Hub } from "./hub";
 import { ManualRecycleError, Refusal, refuse, type Row, type UserRecyclePlan } from "../board";
 import { channelOf, say } from "../text";
 import { mergeAgents } from "../usage";
-import { FEED, bodyOf, json, objectOf, showsPerson } from "./base";
+import { bodyOf, FEED, json, objectOf, offline, showsPerson } from "./base";
 import * as fileserve from "./fileserve";
 import * as machines from "./machines";
 import * as relay from "./relay";
@@ -22,7 +22,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
       const page = h.mirror.page(parts[1], limit ? Number(limit) : null, url.searchParams.get("before"));
       if (page) return json(page);
     }
-    return json({ error: say("机器离线", "machine offline") }, 503);
+    return offline();
   };
   if (request.method === "POST" && parts.length === 2 && parts[0] === "pins" && parts[1] === "reorder") {
     const body = await bodyOf(request, wire.PinsReorder);
@@ -247,7 +247,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   }
   // Which conversations have a notification still out, or cleared: each machine knows its own.
   if (request.method === "GET" && parts.length === 2 && parts[0] === "notifications" && parts[1] === "state") {
-    return machines.notificationState(h, url, copied);
+    return machines.notificationState(h, url);
   }
   let sent: Uint8Array = request.body ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array();
   if (request.method === "POST" && parts.length === 1 && parts[0] === "sessions") {

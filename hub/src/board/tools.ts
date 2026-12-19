@@ -569,7 +569,6 @@ export function createTools(b: Board) {
         refuse("recycle must be executed through Hub");
       }
       const a = args.agent ? b.existing(args.agent) : me;
-      const targetPlace = { machine: a.machine, path: a.cwd };
       const model = args.model !== undefined ? b.model(args.model, a, a.machine) : undefined;
       if (args.compact_at !== undefined) {
         refuse("compact_at is no longer configurable; active auto-compaction is fixed at 500k tokens.");

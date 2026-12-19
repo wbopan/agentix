@@ -13,7 +13,6 @@ export async function dropBody(obj: object): Promise<void> {
 }
 
 export const PREVIEW_MAX_BYTES = 16 * 1024 * 1024;
-export const ARTIFACTS_MAX_FILES = 300;
 
 export const ALLOWED_EXT: Record<string, string> = {
   ".md": "text/markdown; charset=utf-8",

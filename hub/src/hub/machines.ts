@@ -9,7 +9,7 @@ import { say } from "../text";
 import { limitOf, mergeEvents, mergeSummaries } from "../telemetry";
 import { keepersFirst, mergeDetail, mergeOverview, type Plugin } from "../plugins";
 import { mergeUsage, USAGE_CACHE_MS } from "../usage";
-import { FEED, bodyOf, json, objectOf, type RunnerState } from "./base";
+import { bodyOf, FEED, json, objectOf, offline, type RunnerState } from "./base";
 import * as relay from "./relay";
 
 /** The app's stream of changes (`GET /v1/events?since=&boot=`), every machine's in this object's numbering. The
@@ -69,16 +69,11 @@ export async function everywhere(h: Hub, main: WebSocket, request: Request, url:
 }
 
 /** Every connected machine's `/v1/notifications/state`, as one: the ids put together, the unread counts added. */
-export async function notificationState(h: Hub, url: URL, copied: () => Response): Promise<Response> {
-  const sockets = [...new Set(h.runners().map((ws) => h.ctx.getTags(ws)[0]))].map((name) => h.live(name)).filter((ws): ws is WebSocket => !!ws);
-  const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000));
-  const answers = await Promise.all(sockets.map((ws) => Promise.race([
-    relay.carry(h, ws, "GET", url.pathname + url.search, null, new Uint8Array(), copied).then(async (r) => (r.ok ? await objectOf(r) : null)).catch(() => null),
-    late,
-  ])));
+export async function notificationState(h: Hub, url: URL): Promise<Response> {
+  const answers = await askAll(h, "GET", url.pathname + url.search);
   const merged: Row = {};
-  for (const answer of answers) {
-    if (!answer) continue;
+  for (const [, answer] of answers) {
+    if (!answer || typeof answer !== "object") continue;
     for (const [key, value] of Object.entries(answer)) {
       if (Array.isArray(value)) merged[key] = [...new Set([...(merged[key] ?? []), ...value])];
       else if (typeof value === "number") merged[key] = (merged[key] ?? 0) + value;
@@ -101,7 +96,6 @@ export function liveRunners(h: Hub): [string, WebSocket][] {
 /** Every online runner's JSON answer to one request, in `liveRunners` order; one that fails or takes over 8 s is
  *  left out. `T` is the answer's shape as the runner gives it (not checked here). */
 export async function askAll<T = Row>(h: Hub, method: string, path: string, sent = new Uint8Array(), type: string | null = null): Promise<[string, T][]> {
-  const offline = () => json({ error: say("机器离线", "machine offline") }, 503);
   const late = () => new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000));
   const answers = await Promise.all(liveRunners(h).map(([name, ws]) => Promise.race([
     relay.carry(h, ws, method, path, type, sent, offline)
@@ -160,7 +154,6 @@ export async function usageApi(h: Hub, copied: () => Response): Promise<Response
  *  stays on; a switch is flipped on every machine. */
 export async function pluginsApi(h: Hub, request: Request, parts: string[], url: URL): Promise<Response> {
   const path = url.pathname + url.search;
-  const none = () => json({ error: say("机器离线", "machine offline") }, 503);
   if (request.method === "GET" && parts.length === 2 && parts[1] === "overview") {
     return json({ plugins: mergeOverview((await askAll(h, "GET", path)).map(([m, a]) => [m, a.plugins ?? []])) });
   }
@@ -168,10 +161,10 @@ export async function pluginsApi(h: Hub, request: Request, parts: string[], url:
     let response: Response | undefined;
     for (const [, ws] of liveRunners(h)) {
       if (response) await response.body?.cancel();
-      response = await relay.carry(h, ws, "GET", path, null, new Uint8Array(), none);
+      response = await relay.carry(h, ws, "GET", path, null, new Uint8Array(), offline);
       if (response.ok) return response;
     }
-    return response ?? none();
+    return response ?? offline();
   }
   if (request.method === "GET" && parts.length === 2) {
     const merged = mergeDetail(await askAll<Plugin>(h, "GET", path));
@@ -179,12 +172,12 @@ export async function pluginsApi(h: Hub, request: Request, parts: string[], url:
   }
   if (request.method === "POST" && parts.length === 3 && parts[2] === "check") {
     const keeper = liveRunners(h)[0];
-    return keeper ? relay.carry(h, keeper[1], "POST", path, request.headers.get("Content-Type"), new Uint8Array(await request.arrayBuffer()), none) : none();
+    return keeper ? relay.carry(h, keeper[1], "POST", path, request.headers.get("Content-Type"), new Uint8Array(await request.arrayBuffer()), offline) : offline();
   }
   if (request.method === "POST" && parts.length === 2) {
     const answers = await askAll(h, "POST", path, new Uint8Array(await request.arrayBuffer()), request.headers.get("Content-Type"));
     const [row] = mergeOverview(answers.map(([m, a]) => [m, a.plugin ? [a.plugin] : []]));
-    return row ? json({ plugin: row }) : none();
+    return row ? json({ plugin: row }) : offline();
   }
   return json({ error: "not found" }, 404);
 }
