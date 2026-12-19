@@ -7845,15 +7845,14 @@
     const bubble = el.closest(".block-user .user-bubble, .inbox-card");
     if (bubble) return { el: bubble, kind: bubble.classList.contains("user-bubble") ? "user" : "inbox" };
     const body = el.closest(".agent-body");
-    if (!body) return null;
+    if (!body || el === body || !body.contains(el)) return null;
     const unit = el.closest(".md-code, .md-mermaid, .md-math, .katex-display, tr, li, h1, h2, h3, h4, h5, h6, p, .md-alert, blockquote");
-    if (unit && body.contains(unit)) {
-      if (unit.classList.contains("katex-display")) return { el: unit.closest(".md-math") || unit, kind: "block" };
-      return { el: unit, kind: unit.tagName === "TR" ? "row" : "block" };
+    if (!unit || unit === body || !body.contains(unit)) return null;
+    if (unit.classList.contains("katex-display")) {
+      const math = unit.closest(".md-math");
+      return { el: math && body.contains(math) ? math : unit, kind: "block" };
     }
-    let top = el;
-    while (top.parentElement && top.parentElement !== body) top = top.parentElement;
-    return top !== body ? { el: top, kind: "block" } : null;
+    return { el: unit, kind: unit.tagName === "TR" ? "row" : "block" };
   }
 
   function swipeQuoteText(hit) {
@@ -7956,7 +7955,7 @@
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed && sel.toString().trim()) return;
     const hit = swipeBlockAt(target);
-    if (!hit) return;
+    if (!hit || !swipeQuoteText(hit)) return;
     swipe = { hit, x0: x, y0: y, touch, engaged: false, armed: false, scroller: swipeScrollerWants(target.closest ? target : target.parentElement),
       targets: swipeTargets(hit), rect: null };
   }
