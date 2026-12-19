@@ -1,14 +1,15 @@
 // Requests every machine answers: telemetry, usage, plugins, settings, bug reports, notification state.
 
 import type { Hub } from "./hub";
+import { api as wire } from "@agentix/protocol";
 import { type Row } from "../board";
 import { AppState } from "../appstate";
 import { Conflict } from "../configs";
 import { say } from "../text";
 import { limitOf, mergeEvents, mergeSummaries } from "../telemetry";
-import { keepersFirst, mergeDetail, mergeOverview } from "../plugins";
+import { keepersFirst, mergeDetail, mergeOverview, type Plugin } from "../plugins";
 import { mergeUsage, USAGE_CACHE_MS } from "../usage";
-import { FEED, json, type RunnerState } from "./base";
+import { FEED, bodyOf, json, objectOf, type RunnerState } from "./base";
 import * as relay from "./relay";
 
 /** The app's stream of changes (`GET /v1/events?since=&boot=`), every machine's in this object's numbering. The
@@ -23,7 +24,7 @@ export async function configsApi(h: Hub, request: Request, parts: string[], url:
     return json(url.searchParams.get("export") ? { configs: h.configs.export() } : { configs: h.configs.list() });
   }
   if (request.method === "POST" && name === "import" && parts.length === 2) {
-    const body: any = await request.json().catch(() => ({}));
+    const body = await bodyOf(request, wire.ConfigImport);
     const changed = h.configs.import(body.configs, "app");
     for (const file of changed) h.configChanged(file);
     return json({ changed: changed.map(({ body: _, ...rest }) => rest) });
@@ -36,7 +37,7 @@ export async function configsApi(h: Hub, request: Request, parts: string[], url:
   if (request.method === "GET" && name && parts[2] === "status") return json(h.configs.status(name));
   if (request.method === "DELETE" && name && parts.length === 2) return json({ deleted: h.configs.delete(name) });
   if (request.method === "PUT" && name && parts.length === 2) {
-    const body: any = await request.json().catch(() => ({}));
+    const body = await bodyOf(request, wire.ConfigPut);
     const before = h.configs.get(name)?.version;
     try {
       const file = h.configs.put(name, body.body, "app", typeof body.version === "number" ? body.version : undefined);
@@ -72,10 +73,10 @@ export async function notificationState(h: Hub, url: URL, copied: () => Response
   const sockets = [...new Set(h.runners().map((ws) => h.ctx.getTags(ws)[0]))].map((name) => h.live(name)).filter((ws): ws is WebSocket => !!ws);
   const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000));
   const answers = await Promise.all(sockets.map((ws) => Promise.race([
-    relay.carry(h, ws, "GET", url.pathname + url.search, null, new Uint8Array(), copied).then(async (r) => (r.ok ? ((await r.json()) as Record<string, any>) : null)).catch(() => null),
+    relay.carry(h, ws, "GET", url.pathname + url.search, null, new Uint8Array(), copied).then(async (r) => (r.ok ? await objectOf(r) : null)).catch(() => null),
     late,
   ])));
-  const merged: Record<string, any> = {};
+  const merged: Row = {};
   for (const answer of answers) {
     if (!answer) continue;
     for (const [key, value] of Object.entries(answer)) {
@@ -98,16 +99,16 @@ export function liveRunners(h: Hub): [string, WebSocket][] {
 }
 
 /** Every online runner's JSON answer to one request, in `liveRunners` order; one that fails or takes over 8 s is
- *  left out. */
-export async function askAll(h: Hub, method: string, path: string, sent = new Uint8Array(), type: string | null = null): Promise<[string, any][]> {
+ *  left out. `T` is the answer's shape as the runner gives it (not checked here). */
+export async function askAll<T = Row>(h: Hub, method: string, path: string, sent = new Uint8Array(), type: string | null = null): Promise<[string, T][]> {
   const offline = () => json({ error: say("机器离线", "machine offline") }, 503);
   const late = () => new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000));
   const answers = await Promise.all(liveRunners(h).map(([name, ws]) => Promise.race([
     relay.carry(h, ws, method, path, type, sent, offline)
-      .then(async (r) => (r.ok ? [name, await r.json()] as [string, any] : (await r.body?.cancel(), null))).catch(() => null),
+      .then(async (r) => (r.ok ? [name, (await r.json()) as T] as [string, T] : (await r.body?.cancel(), null))).catch(() => null),
     late(),
   ])));
-  return answers.filter((a): a is [string, any] => !!a);
+  return answers.filter((a): a is [string, T] => !!a);
 }
 
 /** `POST /v1/telemetry` is stored here; the reads add every online machine's own events (src/telemetry.ts). */
@@ -173,7 +174,7 @@ export async function pluginsApi(h: Hub, request: Request, parts: string[], url:
     return response ?? none();
   }
   if (request.method === "GET" && parts.length === 2) {
-    const merged = mergeDetail(await askAll(h, "GET", path));
+    const merged = mergeDetail(await askAll<Plugin>(h, "GET", path));
     return merged ? json(merged) : json({ error: "not found" }, 404);
   }
   if (request.method === "POST" && parts.length === 3 && parts[2] === "check") {
@@ -195,7 +196,7 @@ export async function report(h: Hub, request: Request, url: URL, copied: () => R
   const keeper = liveRunners(h)[0];
   if (!keeper) return copied();
   const [machine, socket] = keeper;
-  const body: any = JSON.parse(new TextDecoder().decode(new Uint8Array(await request.arrayBuffer())) || "{}");
+  const body: Row = JSON.parse(new TextDecoder().decode(new Uint8Array(await request.arrayBuffer())) || "{}");
   const t = Number(body.t) || Date.now() / 1000;
   const device = String(body.device ?? "app").replace(/[^a-z0-9-]/gi, "").slice(0, 20) || "app";
   // Hong Kong time, as the reports are read.
@@ -210,7 +211,7 @@ export async function report(h: Hub, request: Request, url: URL, copied: () => R
   };
   const response = await relay.carry(h, socket, "POST", url.pathname, "application/json", new TextEncoder().encode(JSON.stringify(body)), copied);
   if (!response.ok) return response;
-  const saved: any = await response.json();
+  const saved = (await response.json()) as Row;
   const note = String(body.note ?? "").trim();
   const ctx = body.context ?? {};
   const lines = [

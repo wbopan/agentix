@@ -1,11 +1,11 @@
 // The routes: the app's /v1 API, the board's /api, the runners' /sync uplink and the app's stream of changes.
 
-import { api as wire } from "@agentix/protocol";
+import { api as wire, parseOr } from "@agentix/protocol";
 import type { Hub } from "./hub";
-import { ManualRecycleError, Refusal, type UserRecyclePlan } from "../board";
+import { ManualRecycleError, Refusal, refuse, type Row, type UserRecyclePlan } from "../board";
 import { channelOf, say } from "../text";
 import { mergeAgents } from "../usage";
-import { FEED, bodyOf, json, showsPerson } from "./base";
+import { FEED, bodyOf, json, objectOf, showsPerson } from "./base";
 import * as fileserve from "./fileserve";
 import * as machines from "./machines";
 import * as relay from "./relay";
@@ -136,7 +136,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
     }
     const response = await sessions.one(h, request, parts[1], forwardUrl, copied);
     if (request.method === "GET" && parts[0] === "sessions" && parts.length === 3 && parts[2] === "info" && response.ok) {
-      const info: any = await response.json().catch(() => null);
+      const info = await objectOf(response);
       if (info) {
         if (info.activity48h && typeof info.activity48h.start === "number" && typeof info.activity48h.end === "number") {
           const startSec = Number(info.activity48h.start);
@@ -212,7 +212,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
     if (targetSock) {
       const r = await relay.carry(h, targetSock, "GET", url.pathname + url.search, null, new Uint8Array(), copied);
       if (r.ok) {
-        const d: any = await r.json().catch(() => null);
+        const d = await objectOf(r);
         if (Array.isArray(d?.commands)) commands = d.commands;
       } else if (!sid) {
         return r;
@@ -265,9 +265,9 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
       h.appState.setLastMachine(machine);
       // Manual App creation (no `agent` param): immediately adopt & pin at `toplevel` tail.
       if (!body.agent) {
-        const made: any = await response.json().catch(() => null);
+        const made = await objectOf(response);
         const sid = typeof made?.session?.id === "string" ? made.session.id : "";
-        if (sid) {
+        if (made && sid) {
           h.found.set(sid, machine);
           const rawEng = typeof body.engine === "string"
             ? body.engine
@@ -296,7 +296,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
     const target = h.newSocket() ?? socket;
     const answer = await carry(target);
     if (!answer.ok) return answer;
-    const meta: any = await answer.json();
+    const meta = (await answer.json()) as Row;
     meta.machine = h.ctx.getTags(target)[0];
     return json(meta);
   }
@@ -309,7 +309,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000));
   const listPath = "/v1/sessions?all=1";
   const answers = await Promise.all(names.map((name, i) => (i === 0 ? carry(socket!, listPath) : Promise.race([carry(online(name)!, listPath), late]))));
-  const lists: any[] = [];
+  const lists: Row[] = [];
   const answered: string[] = [];
   for (const [i, answer] of answers.entries()) {
     if (!answer?.ok) {
@@ -377,7 +377,7 @@ export async function sync(h: Hub, request: Request, parts: string[], url: URL):
 }
 
 export async function api(h: Hub, request: Request, parts: string[], url: URL): Promise<Response> {
-  const body: any = request.method === "POST" ? JSON.parse((await request.text()) || "{}") : null;
+  const body: Row = (request.method === "POST" ? JSON.parse((await request.text()) || "{}") : null) ?? {};
   const route = `${request.method} ${parts[0]}${parts.length > 1 ? "/*" : ""}${parts[2] ? `/${parts[2]}` : ""}`;
   const agent = () => h.board.agent(parts[1]) ?? (() => { throw new Refusal(`no agent named ${parts[1]}`); })();
   switch (route) {
@@ -386,7 +386,7 @@ export async function api(h: Hub, request: Request, parts: string[], url: URL): 
     case "GET agents":
       return json(h.board.list());
     case "POST agents":
-      return json(h.board.start(body));
+      return json(h.board.start(parseOr(wire.AgentStart, body, refuse)));
     case "GET agents/*":
       return json({ ...agent(), state: h.board.state(agent()) });
     case "POST agents/*/move":

@@ -57,9 +57,10 @@ export function parseCiteItems(p: Row): CitedItem[] {
         const valid: CitedItem[] = [];
         for (const it of parsed) {
           if (!it || typeof it !== "object") continue;
-          const from = String((it as any).from ?? "").trim();
-          const ref = String((it as any).ref ?? "").trim();
-          const text = String((it as any).text ?? "").replace(/\r\n?/g, "\n").trim();
+          const item = it as Record<string, unknown>;
+          const from = String(item.from ?? "").trim();
+          const ref = String(item.ref ?? "").trim();
+          const text = String(item.text ?? "").replace(/\r\n?/g, "\n").trim();
           if (from && text) valid.push({ from, ref, text });
         }
         if (valid.length) return valid;

@@ -740,7 +740,7 @@ export class Board {
   }
 
   /** A new conversation started manually by the user: pinned at `toplevel` tail by default. */
-  start(input: { name?: string; text: string; cwd?: string; model: string }): Row {
+  start(input: { name?: string; text: string; cwd?: string; model?: string }): Row {
     const place = this.defaultPlace(null);
     const a = this.create(input.name || this.id(), place, this.model(input.model, null, place.machine), null);
     this.setPin(String(a.name), "toplevel");

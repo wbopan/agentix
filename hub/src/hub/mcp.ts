@@ -12,7 +12,7 @@ import { Hub } from "./hub";
 import { Refusal, type Row, type UserRecyclePlan } from "../board";
 import { instructions, tools } from "../prompts";
 import { person, retried, say } from "../text";
-import { json } from "./base";
+import { json, objectOf, type Whose } from "./base";
 import * as machines from "./machines";
 import * as sessions from "./sessions";
 
@@ -106,7 +106,7 @@ export async function updateWithRecycle(h: Hub, me: Row, args: Row): Promise<{ t
   if (res.kind === "busy") {
     return { text: `${sessions.busyRecycleMessage(h, plan.agent, res.working)}${suffix}`, isError: true };
   }
-  const errBody: any = await res.response.json().catch(() => null);
+  const errBody = await objectOf(res.response);
   const errMsg = typeof errBody?.error === "string" && errBody.error.trim()
     ? errBody.error.trim()
     : `recycle failed (HTTP ${res.response.status})`;
@@ -137,11 +137,11 @@ export function configsTool(h: Hub, agent: string, args: Record<string, unknown>
 }
 
 /** The board's `settings` tool: `/v1/control`, put in words. */
-export async function settings(h: Hub, args: Record<string, any>): Promise<{ text: string; isError: boolean }> {
+export async function settings(h: Hub, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
   const key = typeof args.key === "string" ? args.key.trim() : "";
   const ask = async (body?: Record<string, unknown>) => {
     const response = await machines.control(h, body);
-    const answer: any = await response.json().catch(() => ({}));
+    const answer = (await objectOf(response)) ?? {};
     if (response.status === 404) throw new Error(`there is no setting ${key}; settings() lists them`);
     if (!response.ok) throw new Error(answer.error ?? `HTTP ${response.status}`);
     return answer;
@@ -153,7 +153,7 @@ export async function settings(h: Hub, args: Record<string, any>): Promise<{ tex
       return { text: `Set ${key}.\n\n${settingLine(row, true)}`, isError: false };
     }
     const answer = await ask();
-    const rows: any[] = answer.settings ?? [];
+    const rows: Row[] = answer.settings ?? [];
     const note = answer.offline ? "\n\nNo machine is connected: the agents' settings, plugins and instructions cannot be read now." : "";
     if (key) {
       const row = rows.find((r) => r.key === key);
@@ -248,13 +248,13 @@ export async function adoptConversation(h: Hub, ask: { conversation_id?: string;
 }
 
 /** The first machine that knows the conversation answers; none within four seconds is no answer. */
-export function whose(h: Hub, ask: { conversation_id?: string; tool_use_id?: string; nonce?: string }): Promise<{ machine: string; session_id: string; cwd?: string; engine?: string; model?: string; agent?: string } | undefined> {
+export function whose(h: Hub, ask: { conversation_id?: string; tool_use_id?: string; nonce?: string }): Promise<Whose | undefined> {
   const sockets = h.runners();
   if (!sockets.length) return Promise.resolve(undefined);
   const id = ++h.askId;
   return new Promise((resolve) => {
     let left = sockets.length;
-    const done = (answer: any) => {
+    const done = (answer: Whose | null) => {
       if (!h.asks.has(id)) return;
       if (answer?.session_id || --left <= 0) {
         h.asks.delete(id);
@@ -271,11 +271,11 @@ export function whose(h: Hub, ask: { conversation_id?: string; tool_use_id?: str
 }
 
 export function answered(h: Hub, machine: string, m: WhoseAnswer): void {
-  h.asks.get(m.id)?.(m.session_id ? { ...m, machine } : null);
+  h.asks.get(m.id)?.(m.session_id ? { ...m, machine, session_id: m.session_id } : null);
 }
 
 /** One setting as the settings tool shows it; a long text is cut in the list and given whole when asked for by key. */
-function settingLine(row: any, whole: boolean): string {
+function settingLine(row: Row, whole: boolean): string {
   let value = JSON.stringify(row.value ?? null);
   if (typeof row.value === "string" && !whole && row.value.length > 80) value = `${JSON.stringify(row.value.slice(0, 80).replace(/\s+/g, " "))}… (${row.value.length} characters; settings(key) gives it whole)`;
   const options = row.options ? `; one of ${row.options.map((o: unknown) => JSON.stringify(o)).join(", ")}` : typeof row.value === "boolean" ? "; true or false" : "";

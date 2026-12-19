@@ -2,7 +2,7 @@
 
 import type { Hub } from "./hub";
 import { artifactDirPrefixes, artifactKeys, hardenFileHeaders, mimeOf } from "../fspage";
-import { json, withMachine } from "./base";
+import { json, objectOf, withMachine } from "./base";
 import * as relay from "./relay";
 import * as sessions from "./sessions";
 
@@ -243,7 +243,7 @@ export async function sessionArtifacts(h: Hub, request: Request, id: string, par
     if (!ownerOffline) {
       const response = await sessions.one(h, request, id, url, copied);
       if (response.ok) {
-        const data: any = await response.json().catch(() => null);
+        const data = await objectOf(response);
         if (data && Array.isArray(data.artifacts)) {
           if (!data.artifacts.length && h.env.STATE) {
             const r2Arts = await h.artifacts.listArtifacts(id, keys, h.mirror.sessionItems(id));
@@ -275,7 +275,7 @@ export async function sessionArtifacts(h: Hub, request: Request, id: string, par
     if (!ownerOffline) {
       const response = await sessions.one(h, request, id, url, copied);
       if (response.ok) {
-        const data: any = await response.json().catch(() => null);
+        const data = await objectOf(response);
         if (data?.artifact) h.artifacts.mergeApproval(id, data.artifact);
         return new Response(JSON.stringify(data ?? {}), { status: response.status, statusText: response.statusText, headers: response.headers });
       }

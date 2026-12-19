@@ -56,11 +56,21 @@ export const SessionCreate = z.looseObject({
 export const ControlChange = z.looseObject({ key: z.string().optional(), value: z.unknown().optional() });
 
 /** `PUT /v1/configs/<name>` and `POST /v1/configs/import`. */
-export const ConfigPut = z.looseObject({ body: z.unknown(), version: z.number().optional() });
+export const ConfigPut = z.looseObject({ body: z.unknown().optional(), version: z.number().optional() });
 export const ConfigImport = z.looseObject({ configs: z.record(z.string(), z.unknown()).optional() });
 
 /** `POST /v1/devices/push`: a device's APNs token. */
 export const PushDevice = z.looseObject({ id: z.string().optional(), token: z.string().optional(), platform: z.string().optional(), env: z.string().optional() });
+
+/** `POST /api/agents` (the admin API): start an agent with its first message. */
+export const AgentStart = z.looseObject({
+  name: z.string().optional(),
+  text: z.string({ error: "text is required" }),
+  cwd: z.string().optional(),
+  /** `engine/model` or a model name; absent takes the machine's default. */
+  model: z.string().optional(),
+});
+export type AgentStart = z.infer<typeof AgentStart>;
 
 /** `POST /sync/agent`: a runner puts a conversation on the board (adopt). */
 export const SyncAgent = z.looseObject({

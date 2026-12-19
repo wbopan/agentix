@@ -1,10 +1,16 @@
 // What the hub's parts share: JSON answers and bodies, the feed sockets' tag, a runner socket's state, the answering
 // machine.
 
-import { parseOr, type z } from "@agentix/protocol";
-import { refuse } from "../board";
+import { parseOr, type WhoseAnswer, type z } from "@agentix/protocol";
+import { refuse, type Row } from "../board";
 
 export const json = (body: unknown, status = 200) => Response.json(body, { status });
+
+/** A JSON object from an answer (or a request): `null` when the body is not JSON or not an object. */
+export async function objectOf(body: Request | Response): Promise<Row | null> {
+  const value: unknown = await body.json().catch(() => null);
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Row) : null;
+}
 
 /** A request's JSON body read with its protocol schema: one that does not fit is refused (400 with the reason). An
  *  empty or unreadable body reads as `{}`. */
@@ -14,6 +20,9 @@ export async function bodyOf<S extends z.ZodType>(request: Request, schema: S): 
 }
 /** The channels page asks to show the person's own posts with ?person=1. */
 export const showsPerson = (url: URL) => url.searchParams.get("person") === "1";
+
+/** A machine's answer to `whose`: the conversation a call came from, and the machine that has it. */
+export type Whose = WhoseAnswer & { machine: string; session_id: string };
 
 /** The tag of the sockets the Worker opens for the app's streams of changes (src/feed.ts). */
 export const FEED = "feed";

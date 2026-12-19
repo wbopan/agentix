@@ -4,7 +4,7 @@ import type { Hub } from "./hub";
 import { ManualRecycleError, parseManualRecycleCommand, type PeerAgent, type ReservedUserChat, type Row, type UserRecyclePlan } from "../board";
 import { isVisiblePageItem } from "../mirror";
 import { say } from "../text";
-import { json, withMachine } from "./base";
+import { json, objectOf, withMachine } from "./base";
 import * as fileserve from "./fileserve";
 import * as machines from "./machines";
 import * as relay from "./relay";
@@ -47,7 +47,7 @@ export const BOARD_LIVE_WAIT_MS = 1_500;
 export const BOARD_LIVE_STALE_MAX_MS = 30_000;
 
 /** Builds the sidebar session list from Board's authoritative pin tree, enriched with live runner summaries and Mirror fallback. */
-export function buildSessionList(h: Hub, runnerLists: any[], answered: string[], head: number): Row {
+export function buildSessionList(h: Hub, runnerLists: Row[], answered: string[], head: number): Row {
   const summaryById = new Map<string, Row>();
   for (const list of runnerLists) {
     if (!Array.isArray(list?.sessions)) continue;
@@ -127,13 +127,13 @@ export function buildSessionList(h: Hub, runnerLists: any[], answered: string[],
 
 /** Fetches `/v1/board` across online runners with singleflight dedupe, short fresh cache, and
  *  last-known-good per-machine snapshot fallback so slow runners never clear live subagents. */
-export async function liveBoard(h: Hub, waitMs = BOARD_LIVE_WAIT_MS): Promise<[string, any][]> {
+export async function liveBoard(h: Hub, waitMs = BOARD_LIVE_WAIT_MS): Promise<[string, Row][]> {
   const runners = machines.liveRunners(h);
   if (!runners.length) return [];
   const now = Date.now();
-  const cachedSnapshot = (maxAgeMs: number): [string, any][] => {
+  const cachedSnapshot = (maxAgeMs: number): [string, Row][] => {
     const refNow = Date.now();
-    const out: [string, any][] = [];
+    const out: [string, Row][] = [];
     for (const [name] of runners) {
       const entry = h.boardLiveCache.get(name);
       if (entry && refNow - entry.at <= maxAgeMs) out.push([name, entry.data]);
@@ -169,12 +169,13 @@ export async function liveBoard(h: Hub, waitMs = BOARD_LIVE_WAIT_MS): Promise<[s
   if (res === TIMED_OUT) {
     return cachedSnapshot(BOARD_LIVE_STALE_MAX_MS);
   }
-  const byMachine = new Map<string, any>(res);
-  const merged: [string, any][] = [];
+  const byMachine = new Map<string, Row>(res);
+  const merged: [string, Row][] = [];
   const mergedNow = Date.now();
   for (const [name] of runners) {
-    if (byMachine.has(name)) {
-      merged.push([name, byMachine.get(name)]);
+    const live = byMachine.get(name);
+    if (live) {
+      merged.push([name, live]);
     } else {
       const stale = h.boardLiveCache.get(name);
       if (stale && mergedNow - stale.at <= BOARD_LIVE_STALE_MAX_MS) {
@@ -267,7 +268,7 @@ export async function executeSessionRecycle(
   plan: UserRecyclePlan,
   opts: { attachments?: unknown; device?: string; userText?: string; copied: () => Response },
 ): Promise<
-  | { kind: "ok"; newSid: string; agent: string; session: any; item?: any }
+  | { kind: "ok"; newSid: string; agent: string; session: Row; item?: Row }
   | { kind: "busy"; working: boolean; held: boolean }
   | { kind: "response"; response: Response }
 > {
@@ -313,7 +314,7 @@ export async function executeSessionRecycle(
       opts.copied,
     );
     if (recResp.status === 409) {
-      const errBody: any = await recResp.json().catch(() => null);
+      const errBody = await objectOf(recResp);
       if (errBody?.error === "recycle_busy") {
         if (errBody.held && !errBody.working) h.board.markLocalBusy(plan.agent, true);
         return { kind: "busy", working: Boolean(errBody.working), held: Boolean(errBody.held) };
@@ -321,9 +322,9 @@ export async function executeSessionRecycle(
       return { kind: "response", response: json(errBody ?? { error: "conflict" }, 409) };
     }
     if (recResp.ok) {
-      const made: any = await recResp.json().catch(() => null);
+      const made = await objectOf(recResp);
       const newSid = typeof made?.session?.id === "string" ? made.session.id : "";
-      if (newSid && newSid !== plan.oldSid) {
+      if (made && newSid && newSid !== plan.oldSid) {
         const updated = h.board.commitUserRecycle(plan.agent, plan.oldSid, newSid, plan.summary, plan.turnSource);
         h.board.commitUserChat(reservedChat);
         reservedChat = null;
@@ -382,7 +383,7 @@ export async function fetchLineagePage(
     await res.body?.cancel();
     return null;
   }
-  const page: any = await res.json().catch(() => null);
+  const page = await objectOf(res);
   return page?.session ? page : null;
 }
 
@@ -497,7 +498,7 @@ export async function sessionDetail(h: Hub, request: Request, sid: string, url: 
 
   if (!needsOfflineArtifacts && lineage.length === 0) return response;
 
-  const page: any = await response.json().catch(() => null);
+  const page = await objectOf(response);
   if (!page?.session) return json(page ?? {}, response.status);
 
   if (needsOfflineArtifacts) {
@@ -556,7 +557,7 @@ export async function historySessionItem(
   const offline = () => json({ error: say("机器离线", "machine offline") }, 503);
   const res = await one(h, subReq, prevSid, subUrl, offline);
   if (!res.ok) return res;
-  const data: any = await res.json().catch(() => null);
+  const data = await objectOf(res);
   if (!data?.item) return json(data ?? {}, res.status);
   const mapped = mapHistoryItem(data.item, prevSid, idx + 1);
   const headers = new Headers(res.headers);
@@ -651,7 +652,7 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
       });
       const redirResp = await one(h, redirReq, targetSid, redirUrl, copied);
       if (!redirResp.ok) return redirResp;
-      const payload: any = await redirResp.json().catch(() => null);
+      const payload = await objectOf(redirResp);
       if (payload && typeof payload === "object" && !Array.isArray(payload)) {
         return json({ ...payload, recycled_to: targetSid, agent: targetAgent }, redirResp.status);
       }
@@ -821,7 +822,7 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
         // A conversation's detail is a snapshot at the runner's number: the app keeps the changes the stream brought
         // while it loaded that are numbered after it, in this object's numbering.
         if (request.method === "GET" && response.ok && /^\/v1\/sessions\/[^/]+$/.test(url.pathname)) {
-          const detail: any = await response.json();
+          const detail = (await response.json()) as Row;
           if (typeof detail.seq === "number") detail.seq = h.events.number(machine, detail.seq);
           if (typeof detail.boot === "string") detail.boot = h.events.boot();
           return withMachine(new Response(JSON.stringify(detail), { status: response.status, headers: response.headers }), machine);

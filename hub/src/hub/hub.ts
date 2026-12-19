@@ -4,7 +4,7 @@
 
 import { RunnerMessage, issueText } from "@agentix/protocol";
 import { Artifacts } from "../artifacts";
-import { Board, Refusal } from "../board";
+import { Board, Refusal, type Row } from "../board";
 import { Mirror } from "../mirror";
 import { Shared } from "../shared";
 import { AppState } from "../appstate";
@@ -14,7 +14,7 @@ import { Configs, type ConfigFile } from "../configs";
 import { say, setPersonFrom } from "../text";
 import { Telemetry } from "../telemetry";
 import { type UsagePayload } from "../usage";
-import { FEED, json, WS_OPEN, type RunnerState } from "./base";
+import { FEED, json, WS_OPEN, type RunnerState, type Whose } from "./base";
 import * as machines from "./machines";
 import * as mcp from "./mcp";
 import * as relay from "./relay";
@@ -216,7 +216,7 @@ export class Hub implements DurableObject {
   recent: Record<string, unknown>[] = [];
   usageCache?: { at: number; payload: UsagePayload };
   usageInFlight?: Promise<Response>;
-  boardLiveCache = new Map<string, { at: number; data: any }>();
+  boardLiveCache = new Map<string, { at: number; data: Row }>();
   boardLiveAt = 0;
   boardLiveInFlight?: Promise<[string, any][]>;
 
@@ -408,7 +408,7 @@ export class Hub implements DurableObject {
   /** How long a Claude Code call that names only its tool call waits for the transcript to show it (ms between looks). */
   static TOOL_USE_RETRY = [500, 1500, 3000, 5000];
 
-  asks = new Map<number, (answer: any) => void>();
+  asks = new Map<number, (answer: Whose | null) => void>();
   askId = 0;
 
 }
