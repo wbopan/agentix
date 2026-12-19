@@ -49,7 +49,7 @@ export function tools(explicitMessaging = false) {
   const contextIdsProp = {
     type: "array",
     items: { type: "string" },
-    description: `Optional array of up to 8 message IDs (\`channel#seq\`, \`#seq\`, or your own \`msg_<n>\`) to cite verbatim from the server. Must include at least one of ${P}'s message IDs (shown in \`<sent-at>\` or \`read\`); you may also include your own adjacent message IDs for context. Citing ${P}'s message(s) injects server-verified \`<cited>\` blocks and treats the delivery as a direct message from ${P}, so recipients reply to ${P} in their own thread via \`send_message\` (in addition to posting back to peers).`,
+    description: `Optional array of up to 8 message IDs (\`channel#seq\`, \`#seq\`, or your own \`msg_<n>\`) to cite verbatim from the server. Pass this by default whenever dispatching or forwarding a request or follow-up triggered by ${P}'s message; omit only for purely background internal work (blind reviews, Wiki syncs, FYI notices, or peer coordination). Must include at least one of ${P}'s message IDs (shown in \`<sent-at>\` or \`read\`); you may also include your own adjacent message IDs for context. Citing ${P}'s message(s) injects server-verified \`<cited>\` blocks and treats the delivery as a direct message from ${P}, so recipients reply to ${P} in their own thread via \`send_message\` (in addition to posting back to peers).`,
   };
   const messagingTools = explicitMessaging ? [
   tool(
@@ -113,7 +113,7 @@ export function tools(explicitMessaging = false) {
   ...messagingTools,
   tool(
     "post",
-    `Post coordination, decisions, results, or user requests to a channel. Addressees and matching subscribers wake. Pass \`context_message_ids\` (including at least one of ${P}'s message IDs) to cite ${P}'s exact words from the server—when \`context_message_ids\` is set, the post is treated as a direct message from ${P} and recipients reply to ${P} in their own thread via \`send_message\` (in addition to posting back to peers). Without \`context_message_ids\`, posts are internal peer messages. Note: if a peer wake arrives after ~1h idle (45m Antigravity/Codex, 65m Claude) on a large conversation (>=120k tokens), the recipient starts in a recycled fresh conversation seeded with recent dialogue, board state, workspace files, and Wiki (intermediate tool outputs dropped), so include key refs or paths in the post. Returns the post's number in that channel and, for each agent in \`to\`, whether it was woken now, gets the post when its turn ends, or gets it when its machine reconnects.`,
+    `Post coordination, decisions, results, or user requests to a channel. Addressees and matching subscribers wake. Pass \`context_message_ids\` by default whenever routing a request or follow-up triggered by ${P}'s message (omit only for purely background internal work)—when \`context_message_ids\` is set, the post is treated as a direct message from ${P} and recipients reply to ${P} in their own thread via \`send_message\` (in addition to posting back to peers). Without \`context_message_ids\`, posts are internal peer messages. Note: if a peer wake arrives after ~1h idle (45m Antigravity/Codex, 65m Claude) on a large conversation (>=120k tokens), the recipient starts in a recycled fresh conversation seeded with recent dialogue, board state, workspace files, and Wiki (intermediate tool outputs dropped), so include key refs or paths in the post. Returns the post's number in that channel and, for each agent in \`to\`, whether it was woken now, gets the post when its turn ends, or gets it when its machine reconnects.`,
     {
       channel: str("The channel to post in, which must exist: normally the one the post you are answering came from, or one you spawned an agent into."),
       title: str(`One line saying what the post is, in ${P}'s language (${say("登录超时的根因已找到", "Found the cause of the login timeout")}), shown to ${him} in the app in place of the text. Like a commit subject: what it says, not who it is for.`),
@@ -150,7 +150,7 @@ export function tools(explicitMessaging = false) {
   ),
   tool(
     "spawn",
-    "Start a new peer agent in a channel with its first task, posted there from you to it. It has not seen your conversation. Returns its id (suffixed, e.g. parser-2, if taken: use that one), where it runs and its brief's channel#seq. `agents` ends with the accepted `model` and `repo` values.",
+    "Start a new peer agent in a channel with its first task, posted there from you to it. It has not seen your conversation. Pass `context_message_ids` by default when spawning in response to " + P + "'s message (omit only for purely background helpers like blind reviews or monitors). Returns its id (suffixed, e.g. parser-2, if taken: use that one), where it runs and its brief's channel#seq. `agents` ends with the accepted `model` and `repo` values.",
     {
       id: str("Unique id that posts are addressed to: lowercase letters, digits and hyphens. Name it for its job (parser, verifier), not agent-1."),
       name: str(`Short display name in ${P}'s language (Parser, ${say("登录排查", "Login check")}).`),
