@@ -17,7 +17,9 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const baselineFile = path.join(root, "scripts", "guardrails.json");
 
-const ANY = /:\s*any\b|\bas any\b|<any\b|\bany\[\]|,\s*any\s*>|\bany\s*\|/g;
+// Any standalone `any` left once comments and string contents are gone is a type position (`: any`, `as any`,
+// `[string, any]`, `A | any`, ...); `z.any()` is counted too while property accesses like `Promise.any` are not.
+const ANY = /(?<!\.)\bany\b|\bz\.any\b/g;
 const REFLECTION = new RegExp([
   String.raw`\bNSClassFromString\(`,
   String.raw`\bNSSelectorFromString\(`,
@@ -36,14 +38,47 @@ const REFLECTION = new RegExp([
 ].join("|"), "g");
 
 const RULES = {
-  any: { dirs: ["hub/src", "protocol/src"], ext: [".ts"], count: (text) => (stripComments(text).match(ANY) ?? []).length },
-  reflection: { dirs: ["app"], ext: [".swift"], count: (text) => (stripComments(text).match(REFLECTION) ?? []).length },
+  any: { dirs: ["hub/src", "protocol/src"], ext: [".ts"], count: (text) => (strip(text, { strings: true }).match(ANY) ?? []).length },
+  reflection: { dirs: ["app"], ext: [".swift"], count: (text) => (strip(text, { strings: false }).match(REFLECTION) ?? []).length },
   lines: { dirs: ["hub/src", "protocol/src"], ext: [".ts"], count: (text) => text.split("\n").length, limit: 1000 },
 };
 
-/** Drops `//` line comments and block comments, so prose that mentions a pattern does not count. */
-function stripComments(text) {
-  return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
+/** Drops `//` and block comments (so prose that mentions a pattern does not count) and, with `strings`, the contents
+ *  of string and template literals. Quotes and comment markers inside strings and regex literals are respected; a
+ *  quoted string or regex ends at the end of its line at the latest, so a misread can only confuse that line. */
+function strip(text, { strings }) {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    const next = text[i + 1];
+    if (c === "/" && next === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      out += "\n";
+    } else if (c === "/" && next === "*") {
+      const end = text.indexOf("*/", i + 2);
+      const skipped = text.slice(i, end < 0 ? text.length : end + 2);
+      out += skipped.replace(/[^\n]/g, "");
+      i = end < 0 ? text.length : end + 1;
+    } else if (c === "/" && /[(,=:[!&|?{};]$|^$/.test(out.trimEnd().slice(-1))) {
+      let j = i + 1;
+      let inClass = false;
+      while (j < text.length && text[j] !== "\n" && (inClass || text[j] !== "/")) {
+        if (text[j] === "[") inClass = true;
+        else if (text[j] === "]") inClass = false;
+        j += text[j] === "\\" ? 2 : 1;
+      }
+      out += text.slice(i, j + 1);
+      i = j;
+    } else if (c === '"' || c === "'" || c === "`") {
+      let j = i + 1;
+      while (j < text.length && text[j] !== c && (c === "`" || text[j] !== "\n")) j += text[j] === "\\" ? 2 : 1;
+      out += strings ? c + c : text.slice(i, j + 1);
+      i = j;
+    } else {
+      out += c;
+    }
+  }
+  return out;
 }
 
 function walk(dir, ext) {
