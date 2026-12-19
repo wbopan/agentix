@@ -325,13 +325,35 @@ def normalize_device_label(device):
     return cleaned[:24]
 
 
+_LEADING_HANDOFF_RE = re.compile(r"\A\s*<agentix-handoff>.*?</agentix-handoff>\s*", re.S)
+_SENT_AT_MESSAGE_ID_RE = re.compile(
+    r"<sent-at>[^<]*\bmessage_id:\s*([a-z0-9][a-z0-9-]*#\d+)\s*</sent-at>",
+    re.I,
+)
+
+
+def normalize_post_ref(ref):
+    mid = str(ref or "").strip()
+    return mid.lower() if mid and POST_REF_RE.fullmatch(mid) else ""
+
+
+def extract_sent_at_message_id(text):
+    """Extracts the pre-recorded `channel#seq` message ID embedded inside `<sent-at>`, if present.
+    Ignores any leading `<agentix-handoff>` wrapper and returns the last match (the runner-appended tag)."""
+    if not text or "<sent-at>" not in text:
+        return ""
+    body = _LEADING_HANDOFF_RE.sub("", text, count=1) if "<agentix-handoff>" in text else text
+    matches = _SENT_AT_MESSAGE_ID_RE.findall(body)
+    return matches[-1].lower() if matches else ""
+
+
 def format_sent_at(ts, tz_name="Asia/Shanghai", device="", message_id=""):
     t = datetime.datetime.fromtimestamp(ts, ZoneInfo(tz_name))
     stamp = "%s (%s)" % (t.strftime("%Y-%m-%d %H:%M"), tz_name)
     dev = normalize_device_label(device)
     if dev:
         stamp = "%s, %s" % (stamp, dev)
-    mid = str(message_id or "").strip()
-    if mid and POST_REF_RE.fullmatch(mid):
-        stamp = "%s, message_id: %s" % (stamp, mid.lower())
+    mid = normalize_post_ref(message_id)
+    if mid:
+        stamp = "%s, message_id: %s" % (stamp, mid)
     return "<sent-at>%s</sent-at>" % stamp

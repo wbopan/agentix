@@ -476,17 +476,48 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     expect(t.sent.length).toBe(before3);
     expect(t.board.agent("worker")!.turn_outcome).toBe("not_given");
 
-    // 3. extractSentAtMessageId extracts channel#n from <sent-at> and prevents duplicate posts on step replay.
+    // 3. extractSentAtMessageId extracts channel#n from <sent-at> (ignoring <agentix-handoff> and preferring the last tag)
+    //    and prevents duplicate posts on step replay, including when runner strips <sent-at> and passes m.message_id explicitly.
     const rawUserStep = "帮我查一下线上错误日志\n\n<sent-at>2026-12-18 23:05 (Asia/Shanghai), Mac, message_id: lead#1</sent-at>\n<agentix-reminder>Plain text</agentix-reminder>";
     expect(extractSentAtMessageId(rawUserStep)).toBe("lead#1");
     expect(stripHiddenBlocks(rawUserStep)).toBe("帮我查一下线上错误日志");
+    const handoffWithQuotedSentAt = "<agentix-handoff>\n<sent-at>2026-12-18 01:00 (Asia/Shanghai), Mac, message_id: old#9</sent-at>\n</agentix-handoff>\n\nQuoted <sent-at>2026-12-18 02:00 (Asia/Shanghai), Mac, message_id: fake#2</sent-at>\n\n<sent-at>2026-12-19 07:52 (Asia/Shanghai), iPhone, message_id: lead#1</sent-at>";
+    expect(extractSentAtMessageId(handoffWithQuotedSentAt)).toBe("lead#1");
     const beforeCount = t.board.head("lead");
     t.board.receive("mac", { type: "step", agent: "lead", role: "user", text: rawUserStep, key: "u-dedup-1" });
     expect(t.board.head("lead")).toBe(beforeCount);
 
+    // Real runner path: runner strips <sent-at> from item.text and echoes item.message_id on the step event.
+    // Neither a duplicate post nor a duplicate subscriber wake should occur.
+    t.call("worker", "subscribe", { channel: "lead", from: "ada" });
+    t.sent.length = 0;
+    t.board.receive("mac", {
+      type: "step",
+      agent: "lead",
+      role: "user",
+      text: "帮我查一下线上错误日志",
+      message_id: "lead#1",
+      key: "u-dedup-stripped",
+    });
+    expect(t.board.head("lead")).toBe(beforeCount);
+    expect(t.sent).toHaveLength(0);
+
+    // Cross-channel message_id (even if it exists in another channel) must NOT suppress recording in this agent's channel.
+    const workerReserved = t.board.reserveUserChat(String(t.board.agent("worker")!.session_id), "worker 直发");
+    expect(workerReserved?.ref).toBe("ops#3");
+    t.board.receive("mac", {
+      type: "step",
+      agent: "lead",
+      role: "user",
+      text: "另一条发给 lead 的消息",
+      message_id: workerReserved!.ref,
+      key: "u-dedup-cross-channel",
+    });
+    expect(t.board.head("lead")).toBe(beforeCount + 1);
+
     // A step without a matching pre-recorded message_id still records normally.
     const freshStep = "第二条消息\n\n<sent-at>2026-12-18 23:06 (Asia/Shanghai), Mac</sent-at>";
     t.board.receive("mac", { type: "step", agent: "lead", role: "user", text: freshStep, key: "u-dedup-2" });
-    expect(t.board.head("lead")).toBe(beforeCount + 1);
+    expect(t.board.head("lead")).toBe(beforeCount + 2);
   });
 });

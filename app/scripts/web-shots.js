@@ -11477,15 +11477,29 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     await wait(450);
 
     // 1. Multi-line draft grows composer -> user taps Send -> composerSent + animated dock shrink (no settled) + optimistic user bubble
+    // Sample frame-by-frame to verify smooth multi-frame height unfold & scroll glide (no 0ms 1-frame teleport!).
     window.SwarmChat.receive({ type: "dock", height: 444, keyboard: 300, panel: [10, 370, 134], duration: 0.32 });
     await wait(40);
+    const startY = Math.round(window.scrollY);
     window.SwarmChat.receive({ type: "composerSent" });
     window.SwarmChat.receive({ type: "dock", height: 420, keyboard: 300, panel: [10, 370, 110], duration: 0.32 });
     window.SwarmChat.receive({
       type: "patch", sessionId: "exp-send-scroll", state: "idle", working: false,
-      upsert: [{ id: "local-send-1", ord: 3000000001, kind: "user", live: true, local: "sending", ts: nowSec, text: "刚发的这条消息必须自动顶到输入框上面\n第二行测试" }],
+      upsert: [{ id: "local-send-1", ord: 3000000001, kind: "user", live: true, local: "sending", ts: nowSec, text: "刚发的这条消息必须自动顶到输入框上面\n第二行测试\n第三行拉开明显高度方便采样中间帧" }],
     });
-    await wait(450);
+    const sendSamples = [];
+    const sampleEnd = performance.now() + 450;
+    while (performance.now() < sampleEnd) {
+      await new Promise((r) => requestAnimationFrame(r));
+      const el1 = document.querySelector('[data-block-id="local-send-1"]');
+      if (el1) {
+        sendSamples.push({
+          h: Math.round(el1.getBoundingClientRect().height),
+          y: Math.round(window.scrollY),
+          anim: el1.getAnimations().length,
+        });
+      }
+    }
     const composerTop = window.innerHeight - 420;
     const r1 = document.querySelector('[data-block-id="local-send-1"]')?.getBoundingClientRect();
 
@@ -11503,8 +11517,17 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     await wait(450);
     const r2 = document.querySelector('[data-block-id="local-send-2"]')?.getBoundingClientRect();
     const dist = Math.round(document.documentElement.scrollHeight - (window.scrollY + window.innerHeight));
+    const finalH = sendSamples.length ? sendSamples[sendSamples.length - 1].h : 0;
+    const finalY = sendSamples.length ? sendSamples[sendSamples.length - 1].y : 0;
+    const midHeightFrames = sendSamples.filter((s) => s.h > 4 && s.h < finalH - 4).length;
+    const midScrollFrames = sendSamples.filter((s) => s.y > startY + 2 && s.y < finalY - 2).length;
     return {
       composerTop,
+      startY,
+      finalH,
+      finalY,
+      midHeightFrames,
+      midScrollFrames,
       b1Top: r1 ? Math.round(r1.top) : -1,
       b1Bottom: r1 ? Math.round(r1.bottom) : 9999,
       stickyAfterJitter,
@@ -11515,9 +11538,95 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   }, { look, members, nowSec });
   assert(sendScrollAudit.b1Top >= 0 && sendScrollAudit.b1Bottom <= sendScrollAudit.composerTop,
     `sent user bubble #1 fell behind composer: ${JSON.stringify(sendScrollAudit)}`);
+  assert(sendScrollAudit.midHeightFrames >= 2 && sendScrollAudit.midScrollFrames >= 2,
+    `bottom send to idle chat must glide across multiple frames instead of 0ms teleporting: ${JSON.stringify(sendScrollAudit)}`);
   assert(sendScrollAudit.stickyAfterJitter === false && sendScrollAudit.b2Top >= 0 &&
     sendScrollAudit.b2Bottom <= sendScrollAudit.composerTop && sendScrollAudit.dist <= 2,
     `sent user bubble #2 after near-bottom jitter failed to scroll into view: ${JSON.stringify(sendScrollAudit)}`);
+
+  // Same-session setSession refresh (`refreshedSnapshot`) & interactive card morphBox regressions:
+  // 1. Opening a cached chat and receiving a same-session `setSession` with newly arrived tail bubbles
+  //    must animate ONLY the newly arrived tail sequentially without re-animating history.
+  // 2. Clicking a card choice radio updates in place (same DOM node, no innerHTML teardown);
+  //    clicking an action button morphs card height smoothly into the receipt bar via `morphBox`.
+  const refreshAndMorphAudit = await page.evaluate(async ({ look, members, nowSec }) => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const baseItems = [
+      { id: "rf-u1", ord: 1, kind: "user", ts: nowSec - 120, text: "先查旧记录" },
+      { id: "rf-a1", ord: 2, kind: "agent", ts: nowSec - 110, text: "旧回复一条" },
+    ];
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-refresh", state: "idle", working: false, hasOlder: false, look, members,
+      items: baseItems,
+    });
+    await wait(360);
+    // Same-session full snapshot refresh bringing 2 new bubbles + an interactive choice card
+    const newItems = baseItems.concat([
+      { id: "rf-new-1", ord: 3, kind: "tool", ts: nowSec - 10, tool: {
+        name: "user_message", status: "done",
+        msg: {
+          ids: ["msg_rf1", "msg_rf2"], head_id: "msg_rf1",
+          bubbles: ["离屏期间刚到的第一段消息。", "紧跟着的第二段消息，选个方案吧："],
+          card: { blocks: [{ type: "header", text: "方案确认" }] },
+          card_design: {
+            pick_button_id: "opt_a",
+            options: [
+              { id: "opt_a", label: "方案 A", note: "短说明。", tradeoff: "最稳妥。" },
+              { id: "opt_b", label: "方案 B", note: "这是一段明显更长、会撑高两三行的详细说明文案，用来验证卡片平滑变形高度。", tradeoff: "平滑展开更明显，且保留原 DOM 节点。" },
+            ],
+          },
+          last_message: true,
+        },
+      } },
+    ]);
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-refresh", state: "idle", working: false, hasOlder: false, look, members,
+      items: newItems,
+    });
+    await raf();
+    const oldReplayed = [...document.querySelectorAll('[data-block-id="rf-u1"], [data-block-id="rf-a1"]')]
+      .filter((el) => el.classList.contains("bubble-pop") || el.classList.contains("user-in") || el.classList.contains("fade-in")).length;
+    const newBlocks = [...document.querySelectorAll('[data-slot="blocks"] > [data-block-id^="rf-new-1:"]')].map((el) => ({
+      id: el.dataset.blockId,
+      type: el.dataset.blockType,
+      pop: el.classList.contains("bubble-pop"),
+      delay: parseFloat(el.style.animationDelay || "0") || 0,
+    }));
+
+    await wait(650);
+    // Click second radio option -> must keep the exact same button DOM element (in-place update)
+    const radioB = document.querySelector('.icard-radio[data-icard-choice-id="opt_b"]');
+    const hBeforeRadio = document.querySelector('.icard')?.getBoundingClientRect().height || 0;
+    radioB.click();
+    await new Promise((r) => requestAnimationFrame(r));
+    const sameRadioNode = document.querySelector('.icard-radio[data-icard-choice-id="opt_b"]') === radioB;
+    const radioChecked = radioB.getAttribute("aria-checked") === "true";
+    const radioMorphAnims = document.querySelector('.icard')?.getAnimations().length || 0;
+    await wait(320);
+    const hAfterRadio = document.querySelector('.icard')?.getBoundingClientRect().height || 0;
+
+    // Click confirm button -> card must morph height smoothly into receipt bar
+    const primaryBtn = document.querySelector('.icard-btn.primary');
+    primaryBtn.click();
+    await new Promise((r) => requestAnimationFrame(r));
+    const cardEl = document.querySelector('.icard');
+    const receiptMorphAnims = cardEl ? cardEl.getAnimations().length : 0;
+    const hasReceipt = Boolean(document.querySelector('.icard-receipt'));
+    await wait(320);
+    return { oldReplayed, newBlocks, sameRadioNode, radioChecked, radioMorphAnims, hBeforeRadio, hAfterRadio, receiptMorphAnims, hasReceipt };
+  }, { look, members, nowSec });
+  assert(refreshAndMorphAudit.oldReplayed === 0,
+    `same-session setSession refresh must not replay animations on existing history: ${JSON.stringify(refreshAndMorphAudit)}`);
+  assert(refreshAndMorphAudit.newBlocks.length === 3 && refreshAndMorphAudit.newBlocks.every((b) => b.pop) &&
+    refreshAndMorphAudit.newBlocks[0].delay === 0 &&
+    refreshAndMorphAudit.newBlocks[1].delay > refreshAndMorphAudit.newBlocks[0].delay &&
+    refreshAndMorphAudit.newBlocks[2].delay > refreshAndMorphAudit.newBlocks[1].delay,
+    `same-session setSession refresh must animate newly arrived tail blocks sequentially: ${JSON.stringify(refreshAndMorphAudit.newBlocks)}`);
+  assert(refreshAndMorphAudit.sameRadioNode && refreshAndMorphAudit.radioChecked && refreshAndMorphAudit.hAfterRadio > refreshAndMorphAudit.hBeforeRadio,
+    `icard radio click must update DOM in place with smooth height change: ${JSON.stringify(refreshAndMorphAudit)}`);
+  assert(refreshAndMorphAudit.hasReceipt && refreshAndMorphAudit.receiptMorphAnims > 0,
+    `icard button -> receipt transition must animate card height via morphBox: ${JSON.stringify(refreshAndMorphAudit)}`);
 
   // Zero-layout-shift guard for all inline chat images:
   // Single attached_outputs image, 2-image grid, Markdown inline image, and unsized user photo
@@ -11945,9 +12054,18 @@ async function runStatusCardTest(browser, baseUrl) {
       if (it.id === "p-em") shortW = mCap.shellW;
     }
 
-    // 2. Tap collapsed capsule -> expands into fixed-height Editorial Paper card sharing exact same Paper bg!
+    const waitMorph = () => page.evaluate(async () => {
+      const shell = document.querySelector(".live-area .live-shell");
+      if (!shell) return;
+      await Promise.allSettled(shell.getAnimations().map((a) => a.finished));
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    });
+
+    // 2. Tap collapsed capsule -> morphs smoothly into fixed-height Editorial Paper card sharing exact same Paper bg!
     await page.locator(".live-capsule-body").click();
-    await flush();
+    const expandAnimCount = await page.evaluate(() => document.querySelector(".live-area .live-shell")?.getAnimations().length || 0);
+    assert(expandAnimCount > 0, `${cfg.name}: tapping capsule must morph .live-shell smoothly instead of 0ms snap`);
+    await waitMorph();
     const m2 = await measure();
     assert(m2.workingCard && !m2.workingCapsule && m2.collapseVisible && !m2.hasLiveSource && m2.view === "live" &&
       m2.shellH === cfg.wantH && m2.shellBg === capsuleBg && m2.avLeft >= 10 && m2.avLeft <= 16 && m2.avTop <= 12 &&
@@ -12010,13 +12128,15 @@ async function runStatusCardTest(browser, baseUrl) {
     assert((await measure()).view === "steps", `${cfg.name}: clicking Steps tab jumps directly`);
 
     await page.locator(".live-collapse-btn").click();
-    await flush();
+    const foldAnimCount = await page.evaluate(() => document.querySelector(".live-area .live-shell")?.getAnimations().length || 0);
+    assert(foldAnimCount > 0, `${cfg.name}: collapse button must morph .live-shell smoothly into capsule`);
+    await waitMorph();
     const folded = await measure();
     assert(folded.workingCapsule && !folded.workingCard && folded.shellH === 40,
       `${cfg.name}: collapse button folds expanded card back into 40px capsule: ${JSON.stringify(folded)}`);
 
     await page.locator(".live-capsule-body").click();
-    await flush();
+    await waitMorph();
     const reExpanded = await measure();
     assert(reExpanded.workingCard && !reExpanded.workingCapsule && reExpanded.shellH === cfg.wantH && reExpanded.view === "steps",
       `${cfg.name}: tapping capsule expands back to fixed-height card preserving tab: ${JSON.stringify(reExpanded)}`);
@@ -12036,7 +12156,7 @@ async function runStatusCardTest(browser, baseUrl) {
     assert(noProgCap.workingCapsule && !noProgCap.workingCard && noProgCap.shellH === 40,
       `${cfg.name}: new session starts collapsed as 40px capsule: ${JSON.stringify(noProgCap)}`);
     await page.locator(".live-capsule-body").click();
-    await flush();
+    await waitMorph();
     const noProg1 = await measure();
     assert(noProg1.view === "live" && noProg1.tabs.length === 2 && noProg1.shellH === cfg.wantH,
       `${cfg.name}: without Progress only Live/Steps tabs show: ${JSON.stringify(noProg1)}`);

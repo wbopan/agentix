@@ -2738,7 +2738,7 @@ def board_input(item, sid=None):
         # a turn, so it comes as a System message like swarmd's. As a note it joined the turn before it, and the
         # NO_REPLY that ends its own turn hid the reply that turn had given the user (app-bugs#45, 2026-12-03).
         note = text[len(RUNNER_NOTE):] if text.startswith(RUNNER_NOTE) else text
-        return [dict({k: v for k, v in item.items() if k not in ("media", "attachments")}, kind="inbox", text=note,
+        return [dict({k: v for k, v in item.items() if k not in ("media", "attachments", "message_id")}, kind="inbox", text=note,
                      sender="agentix")]
     if by != "board" and not text.startswith(AGENTIX_WAKE):
         return [dict(item, text=text)] if text != item.get("text") else [item]
@@ -2767,7 +2767,9 @@ def step_items(idx, kind, status, payload, full=False, sid=None):
     limit = DETAIL_FULL if full else DETAIL_SHORT
     if kind == 14:  # the user's message
         u = m.msg(19)
-        text = strip_hidden_blocks(u.str(2).strip())
+        raw_text = u.str(2).strip()
+        message_id = messaging.extract_sent_at_message_id(raw_text)
+        text = strip_hidden_blocks(raw_text)
         media = []
         for i, mm in enumerate(u.msgs(9)):
             disk_path = mm.str(5).strip()
@@ -2805,6 +2807,8 @@ def step_items(idx, kind, status, payload, full=False, sid=None):
         if not media and _is_compact_command(text):
             return []
         item = dict(base, id="s%d" % idx, kind="user", text=text)
+        if message_id:
+            item["message_id"] = message_id
         if media:
             item["media"] = media
             item["attachments"] = [x["name"] for x in media]
@@ -6011,7 +6015,9 @@ class ClaudeSession(Session):
             # A background command or monitor of its own reported while the agent was idle: that started this turn.
             self._close_tools()
             changed.add(self._step(14, 3, [{"id": "s%d" % (self._idx + 1), "kind": "wake", "text": "", "source": "task"}], ts, at))
-        text = strip_hidden_blocks("\n".join(t for t in texts if not CLAUDE_HIDDEN_USER.match(t)).strip())
+        raw_text = "\n".join(t for t in texts if not CLAUDE_HIDDEN_USER.match(t)).strip()
+        message_id = messaging.extract_sent_at_message_id(raw_text)
+        text = strip_hidden_blocks(raw_text)
         if text.startswith("[Request interrupted by user"):
             return
         if not text and not media:
@@ -6020,6 +6026,8 @@ class ClaudeSession(Session):
             return
         idx = self._idx + 1
         item = {"id": "s%d" % idx, "kind": "user", "text": text}
+        if message_id:
+            item["message_id"] = message_id
         if steer:
             # A steer can leave a running command in the background.
             item["turn_start"] = False
@@ -6739,11 +6747,14 @@ class CodexSession(Session):
             elif ev == "user_message":
                 self._has_user_event = True
                 raw_msg = str(payload.get("message") or "")
+                message_id = messaging.extract_sent_at_message_id(raw_msg)
                 text = strip_hidden_blocks(raw_msg).strip()
                 if text and not CODEX_HIDDEN_USER.match(text) and not _is_compact_command(text):
                     self._close_tools()
                     idx = self._idx + 1
                     item = {"id": "s%d" % idx, "kind": "user", "text": text}
+                    if message_id:
+                        item["message_id"] = message_id
                     changed.add(self._step(14, 3, board_input(item, self.id), ts))
             elif ev == "agent_reasoning":
                 text = str(payload.get("text") or "").strip()
@@ -6793,11 +6804,14 @@ class CodexSession(Session):
                         item["phase"] = payload["phase"]
                     changed.add(self._step(15, 3, [item], ts))
             elif role == "user" and not self._has_user_event:
+                message_id = messaging.extract_sent_at_message_id(joined)
                 clean = strip_hidden_blocks(joined).strip()
                 if clean and not CODEX_HIDDEN_USER.match(clean) and not _is_compact_command(clean):
                     self._close_tools()
                     idx = self._idx + 1
                     item = {"id": "s%d" % idx, "kind": "user", "text": clean}
+                    if message_id:
+                        item["message_id"] = message_id
                     changed.add(self._step(14, 3, board_input(item, self.id), ts))
         elif rtype == "reasoning":
             summaries = []
@@ -10182,10 +10196,12 @@ class Store:
             live_id = "live%d" % self.live_seq
             # Below the streaming tail (2000000000+): the message stays the newest bubble until agy
             # takes it in, which is also where its saved copy lands.
+            live_mid = messaging.normalize_post_ref(message_id) if by is None else ""
             item = {"id": live_id, "ord": 2050000000 + self.live_seq, "kind": "user",
                     "text": strip_hidden_blocks(text) if shown is None else shown,
                     "ts": now(), "live": True, "base": s.user_steps, "steer": steer,
-                    **({"by": by} if by else {})}
+                    **({"by": by} if by else {}),
+                    **({"message_id": live_mid} if live_mid else {})}
             # agy takes a message sent into its running turn only at its next step, which can be
             # minutes away while the model writes a long tool call: the app shows it waiting behind
             # that step instead of as stuck on its way (app-bugs#198).

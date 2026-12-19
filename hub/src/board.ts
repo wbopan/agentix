@@ -712,7 +712,7 @@ export class Board {
   machineSupportsMessageId(machine: string): boolean {
     const raw = this.one("SELECT caps FROM machines WHERE name = ?", machine)?.caps;
     if (!raw) return false;
-    try { return Number(JSON.parse(String(raw)).message_id) >= 1; } catch { return false; }
+    try { return Number(JSON.parse(String(raw)).message_id) >= 2; } catch { return false; }
   }
   private retireSession(session: string, machine: string, agent: string): void {
     this.sql.exec(
@@ -1071,13 +1071,15 @@ export class Board {
     this.sql.exec("DELETE FROM posts WHERE seq = ?", reserved.seq);
   }
 
-  /** True if `channel#n` already exists in `posts` as a message authored by `person.id`. */
-  private hasUserPostRef(ref: string): boolean {
+  /** True if `channel#n` already exists in `posts` as a message authored by `person.id` (optionally scoped to a channel). */
+  private hasUserPostRef(ref: string, expectedChannel?: string): boolean {
     const m = /^([a-z0-9][a-z0-9-]*)#(\d+)$/i.exec(ref.trim());
     if (!m || !Number.isSafeInteger(Number(m[2]))) return false;
+    const channel = m[1].toLowerCase();
+    if (expectedChannel && channel !== expectedChannel.toLowerCase()) return false;
     return Boolean(this.one(
       "SELECT 1 FROM posts WHERE channel = ? AND n = ? AND sender = ?",
-      m[1].toLowerCase(), Number(m[2]), person.id,
+      channel, Number(m[2]), person.id,
     ));
   }
 
@@ -2431,9 +2433,11 @@ export class Board {
       const inserted = this.step(a.name, m.role, m.tool ?? null, text, Board.scopeStepKey(m.key, m.session_id ?? a.session_id));
       if (inserted && m.role === "user" && !this.isSystemInput(text)) {
         const cleanUser = stripHiddenBlocks(text);
-        const existingId = extractSentAtMessageId(text);
-        if (cleanUser && !(existingId && this.hasUserPostRef(existingId))) {
-          this.recordChat(person.id, this.chatChannel(a), cleanUser, [a.name], a.name);
+        const explicitId = typeof m.message_id === "string" ? m.message_id.trim() : "";
+        const existingId = explicitId || extractSentAtMessageId(text);
+        const chatChannel = this.chatChannel(a);
+        if (cleanUser && !(existingId && this.hasUserPostRef(existingId, chatChannel))) {
+          this.recordChat(person.id, chatChannel, cleanUser, [a.name], a.name);
         }
         // Slide any held-updates quiet timer forward to 1 min after this user message, capped by holding_max (10 min).
         const holdingDue = Number(a.holding_due) || 0;

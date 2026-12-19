@@ -830,6 +830,120 @@ class ExplicitMessagingSessionTests(unittest.TestCase):
             self.assertNotIn("s6a", ids)
             self.assertIn("s7", ids)
 
+    def test_extract_sent_at_message_id_and_engine_propagation(self):
+        # 1) Direct extraction, handoff exclusion, and last-match preference.
+        handoff_quoted = (
+            "<agentix-handoff>\n"
+            "Earlier: <sent-at>2026-12-18 10:00 (Asia/Shanghai), Mac, message_id: stale#9</sent-at>\n"
+            "</agentix-handoff>\n\n"
+            "User quoted <sent-at>2026-12-18 11:00 (Asia/Shanghai), Mac, message_id: fake#2</sent-at>\n\n"
+            "<sent-at>2026-12-19 07:52 (Asia/Shanghai), iPhone, message_id: duet-protocol-ui#35</sent-at>\n"
+            + messaging.USER_MESSAGE_REMINDER
+        )
+        self.assertEqual(messaging.extract_sent_at_message_id(handoff_quoted), "duet-protocol-ui#35")
+        only_handoff = (
+            "<agentix-handoff>\n"
+            "<sent-at>2026-12-18 10:00 (Asia/Shanghai), Mac, message_id: stale#9</sent-at>\n"
+            "</agentix-handoff>\n\nFresh message without runner tag"
+        )
+        self.assertEqual(messaging.extract_sent_at_message_id(only_handoff), "")
+        self.assertEqual(messaging.extract_sent_at_message_id("plain text"), "")
+
+        # 2) Antigravity protobuf step_items (kind=14) preserves message_id while stripping <sent-at>.
+        def pb_varint(field, val):
+            out = bytearray()
+            tag = (field << 3) | 0
+            for n in (tag, val):
+                while True:
+                    b = n & 0x7F
+                    n >>= 7
+                    out.append(b | 0x80 if n else b)
+                    if not n:
+                        break
+            return bytes(out)
+
+        def pb_bytes(field, data):
+            raw = data.encode("utf-8") if isinstance(data, str) else data
+            out = bytearray()
+            for n in ((field << 3) | 2, len(raw)):
+                while True:
+                    b = n & 0x7F
+                    n >>= 7
+                    out.append(b | 0x80 if n else b)
+                    if not n:
+                        break
+            return bytes(out) + raw
+
+        raw_agy = (
+            "这个518没有进入动画\n\n"
+            "<sent-at>2026-12-19 07:52 (Asia/Shanghai), iPhone, message_id: duet-protocol-ui#35</sent-at>\n"
+            + messaging.USER_MESSAGE_REMINDER
+        )
+        step_pb = (
+            pb_varint(1, 14)
+            + pb_varint(4, 3)
+            + pb_bytes(5, pb_bytes(1, pb_varint(1, 1797637940)))
+            + pb_bytes(19, pb_bytes(2, raw_agy))
+        )
+        agy_items = runner.step_items(0, 14, 3, step_pb, sid="sid-agy")
+        self.assertEqual(len(agy_items), 1)
+        self.assertEqual(agy_items[0]["kind"], "user")
+        self.assertEqual(agy_items[0]["text"], "这个518没有进入动画")
+        self.assertEqual(agy_items[0]["message_id"], "duet-protocol-ui#35")
+        self.assertEqual(runner.slim_item(agy_items[0])["message_id"], "duet-protocol-ui#35")
+
+        # 3) ClaudeSession._user_line preserves message_id while stripping <sent-at>.
+        cs = runner.ClaudeSession("sid-claude", "/tmp")
+        changed = set()
+        cs._user_line({
+            "message": {"content": [{
+                "type": "text",
+                "text": "Claude 直发\n\n<sent-at>2026-12-19 07:52 (Asia/Shanghai), Mac, message_id: lead#12</sent-at>",
+            }]}
+        }, 1797637940, 1797637940, changed)
+        c_items = [it for _, (_, items) in sorted(cs.steps.items()) for it in items]
+        self.assertEqual(len(c_items), 1)
+        self.assertEqual(c_items[0]["text"], "Claude 直发")
+        self.assertEqual(c_items[0]["message_id"], "lead#12")
+
+        # 4) CodexSession._apply_record preserves message_id on both event_msg and response_item paths.
+        codex_ev = runner.CodexSession("sid-codex-ev", "/tmp")
+        codex_ev._apply_record({
+            "type": "event_msg",
+            "payload": {
+                "type": "user_message",
+                "message": "Codex 事件\n\n<sent-at>2026-12-19 07:52 (Asia/Shanghai), Mac, message_id: ops#7</sent-at>",
+            },
+        }, 1797637940, set())
+        ev_items = [it for _, (_, items) in sorted(codex_ev.steps.items()) for it in items]
+        self.assertEqual(ev_items[0]["text"], "Codex 事件")
+        self.assertEqual(ev_items[0]["message_id"], "ops#7")
+
+        codex_resp = runner.CodexSession("sid-codex-resp", "/tmp")
+        codex_resp._apply_record({
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{
+                    "type": "input_text",
+                    "text": "Codex 响应\n\n<sent-at>2026-12-19 07:52 (Asia/Shanghai), Mac, message_id: ops#8</sent-at>",
+                }],
+            },
+        }, 1797637940, set())
+        resp_items = [it for _, (_, items) in sorted(codex_resp.steps.items()) for it in items]
+        self.assertEqual(resp_items[0]["text"], "Codex 响应")
+        self.assertEqual(resp_items[0]["message_id"], "ops#8")
+
+        # 5) board_input strips message_id when converting runner notes into inbox items.
+        note_items = runner.board_input({
+            "id": "s9", "kind": "user",
+            "text": "[agentix] [System check] Call send_message.",
+            "message_id": "ops#9",
+        }, "sid-agy")
+        self.assertEqual(note_items[0]["kind"], "inbox")
+        self.assertNotIn("message_id", note_items[0])
+
 
 if __name__ == "__main__":
     unittest.main()

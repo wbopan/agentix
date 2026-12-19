@@ -1086,55 +1086,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             onEvent?(.createSession(text: body, attachments: atts))
             return
         }
-        let displayPreview = text.trimmingCharacters(in: .whitespacesAndNewlines)
         onEvent?(.send(text: body, mode: mode == "queue" ? "queue" : "steer", attachments: atts))
-        if !displayPreview.isEmpty { launchSendFlight(text: displayPreview) }
         clearDraft(animated: true)
         onEvent?(.draftChanged(""))
-    }
-
-    /// Brief native flight pill bridging the composer draft into the arriving transcript bubble.
-    /// Non-interactive and self-removing so rapid consecutive sends never block or overlap awkwardly.
-    private func launchSendFlight(text: String) {
-        guard window != nil, !UIAccessibility.isReduceMotionEnabled, !panel.isHidden else { return }
-        let singleLine = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-        let preview = singleLine.count > 90 ? String(singleLine.prefix(90)) + "…" : singleLine
-        let label = UILabel()
-        label.text = preview
-        label.font = textView.font
-        label.textColor = .userBubbleInk
-        label.numberOfLines = 2
-        label.lineBreakMode = .byTruncatingTail
-
-        let pill = UIView()
-        pill.backgroundColor = .userBubbleBg
-        pill.layer.cornerRadius = Corner.bubble
-        pill.layer.cornerCurve = .continuous
-        pill.clipsToBounds = true
-        pill.isUserInteractionEnabled = false
-        pill.addSubview(label)
-
-        let maxW = min(panel.bounds.width * 0.72, 340)
-        let padX: CGFloat = 14
-        let padY: CGFloat = 8
-        let fit = label.sizeThatFits(CGSize(width: max(44, maxW - padX * 2), height: 48))
-        let w = min(maxW, ceil(fit.width) + padX * 2)
-        let h = ceil(fit.height) + padY * 2
-        label.frame = CGRect(x: padX, y: padY, width: w - padX * 2, height: h - padY * 2)
-
-        let originX = panel.frame.maxX - ComposerMetrics.pad - w
-        let originY = panel.frame.minY + ComposerMetrics.pad
-        pill.frame = CGRect(x: originX, y: originY, width: w, height: h)
-        pill.alpha = 0.92
-        pill.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
-        addSubview(pill)
-
-        Motion.springAnimate(duration: 0.26, damping: 0.84) {
-            pill.transform = CGAffineTransform(translationX: 0, y: -34).scaledBy(x: 0.98, y: 0.98)
-            pill.alpha = 0
-        } completion: { _ in
-            pill.removeFromSuperview()
-        }
     }
 
     static func appendVoiceRecordings(_ text: String, _ paths: [String]) -> String {

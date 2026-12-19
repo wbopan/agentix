@@ -1090,18 +1090,18 @@ html[data-platform="mac"] .user-more { padding: 2px 12px 7px; }
   from { opacity: 0; }
   to { opacity: 1; }
 }
-/* User message entrance: rises seamlessly out of the composer's native send-flight handoff with
-   an understated spring settle, never replaying on chat switch, older-message prepend or id remap. */
+/* User message entrance: blooms cleanly inside the unfolding height slot without bottom clipping,
+   never replaying on chat switch, older-message prepend or id remap. */
 @keyframes user-bubble-in {
-  0% { opacity: 0; transform: translateY(20px) scale(.92); }
-  40% { opacity: 1; }
+  0% { opacity: 0; transform: translateY(8px) scale(.94); }
+  45% { opacity: 1; }
   100% { opacity: 1; transform: translateY(0) scale(1); }
 }
 .fade-in { animation: swarm-fade-in var(--t-standard) ease-out; }
 .user-in .user-bubble,
 .user-in .user-media-grid,
 .user-in .user-files {
-  transform-origin: 92% 100%;
+  transform-origin: 92% 0%;
   animation: user-bubble-in var(--t-slow) var(--ease-spring-soft) both;
 }
 .user-in .user-time,
@@ -1111,12 +1111,12 @@ html[data-platform="mac"] .user-more { padding: 2px 12px 7px; }
 }
 /* Atomic bubble entrance: soft upward glide and gentle bloom, strictly sequential in multi-bubble bursts. */
 @keyframes bubble-pop {
-  0% { opacity: 0; transform: translateY(10px) scale(.975); }
+  0% { opacity: 0; transform: translateY(8px) scale(.96); }
   100% { opacity: 1; transform: translateY(0) scale(1); }
 }
 .bubble-pop {
-  transform-origin: 12% 100%;
-  animation: bubble-pop var(--t-slow) var(--ease-out-soft) both;
+  transform-origin: 12% 0%;
+  animation: bubble-pop var(--t-slow) var(--ease-spring-soft) both;
 }
 .leaving {
   overflow: hidden;
@@ -2288,11 +2288,12 @@ html[data-platform="mac"] .icard-table td:last-child { padding-right: 0; }
   border-radius: 50%;
   flex: none;
   border: 1.5px solid var(--ink3);
-  transition: border-color var(--t-quick) ease, border-width var(--t-quick) ease;
+  transition: border-color var(--t-standard) ease, border-width var(--t-standard) var(--ease-spring), transform var(--t-standard) var(--ease-spring);
 }
 .icard-radio[aria-checked="true"] .icard-radio-ring {
   border-color: var(--ink);
   border-width: 5px;
+  transform: scale(1.04);
 }
 
 /* Actions: Duet split bar (secondary/danger left, primary pushed right, quiet tonal fills) */
@@ -2335,6 +2336,10 @@ html[data-platform="mac"] .icard-btn {
 }
 .icard-btn:disabled { opacity: .45; cursor: default; }
 
+@keyframes icard-receipt-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
 .icard-receipt {
   display: flex;
   align-items: center;
@@ -2346,7 +2351,13 @@ html[data-platform="mac"] .icard-btn {
   color: var(--ink2);
   font-size: var(--font-sub);
   font-weight: 500;
-  animation: swarm-fade-in var(--t-standard) ease-out both;
+  animation: icard-receipt-in var(--t-standard) var(--ease-out-soft) both;
+}
+.morph-in {
+  animation: icard-receipt-in var(--t-standard) var(--ease-out-soft) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .icard-receipt, .morph-in { animation: none; }
 }
 .icard-receipt.tone-primary { color: var(--ok-ink); }
 .icard-receipt.tone-danger { color: var(--danger); }
@@ -3551,7 +3562,6 @@ html[data-platform="mac"] {
   user-select: none;
   -webkit-user-select: none;
   --badge-under: var(--card);
-  animation: live-card-in var(--t-standard) var(--ease-out-soft);
 }
 html[data-platform="mac"] .live-area.working-card .live-shell {
   max-width: 540px;
@@ -3569,18 +3579,9 @@ html[data-platform="mac"] .live-area.working-card .live-shell {
   user-select: none;
   -webkit-user-select: none;
   --badge-under: var(--card);
-  animation: live-card-in var(--t-quick) var(--ease-out-soft);
 }
 html[data-platform="mac"] .live-area.working-capsule .live-shell {
   max-width: min(100%, 540px);
-}
-@keyframes live-card-in {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: none; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .live-area.working-card .live-shell,
-  .live-area.working-capsule .live-shell { animation: none; }
 }
 .live-head {
   position: relative;
@@ -3793,7 +3794,7 @@ html[data-platform="mac"] .live-tab {
 }
 .live-view[hidden] { display: none; }
 .live-view.view-in {
-  animation: swarm-fade-in var(--t-quick) ease-out;
+  animation: icard-receipt-in var(--t-quick) var(--ease-out-soft) both;
 }
 /* Pane 1: Live raw thinking paragraphs + chronological tool calls (no bottom tool bar). */
 .live-stream {

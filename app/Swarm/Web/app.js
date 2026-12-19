@@ -2081,9 +2081,25 @@
       const target = Math.max(0, contentHeight() - window.innerHeight);
       const y = window.scrollY;
       const d = target - y;
-      // What the content grew since the last frame is taken at once: a block growing in above the
-      // resting avatar would otherwise push it down the screen while the glide catches up.
+      // What the content grew since the last frame is taken at once ONLY while a height animation
+      // (`growHeight` / `morphBox`) is driving the expansion frame by frame, when dock/keyboard
+      // padding increased (`dockGrowth`), or for small sub-24px adjustments. Sudden single-frame
+      // content jumps without an active height animation enter a smooth `bottomJump` glide instead
+      // of teleporting `scrollY` in 0ms.
       const grew = loopContent ? Math.max(0, contentHeight() - loopContent) : 0;
+      const dockGrew = dockGrowth;
+      dockGrowth = 0;
+      const trackGrew = activeHeightAnims > 0 || grew <= 24 ? grew : Math.min(grew, dockGrew);
+      const nonDockJump = Math.max(0, grew - dockGrew);
+      if (!bottomJump && nonDockJump > 24 && activeHeightAnims === 0 && now >= snapUntil && d >= 2) {
+        const jump = bottomJump = { start: performance.now(), end: target, gap: d, force: false };
+        setTimeout(() => {
+          if (bottomJump === jump) {
+            jump.force = true;
+            followNow(loopContent);
+          }
+        }, jumpMs + 16);
+      }
       // An earlier render callback can leave the frame timestamp hundreds of
       // milliseconds behind. Only the explicit tap follows the wall clock.
       // Streaming content beyond the tapped end keeps the normal 250 ms cap.
@@ -2101,7 +2117,7 @@
       }
       if (d >= 0.5) {
         // At least a whole pixel a frame: WebKit rounds scroll positions, and a smaller step never lands.
-        setScroll(d < 2 || now < snapUntil ? target : y + Math.min(d, Math.max(1, grew, jumpStep, d * (1 - Math.exp(-dt / glideMs)))));
+        setScroll(d < 2 || now < snapUntil ? target : y + Math.min(d, Math.max(1, trackGrew, jumpStep, d * (1 - Math.exp(-dt / glideMs)))));
         gliding = true;
       }
     }
@@ -2230,6 +2246,7 @@
   function trayHeight() {
     return pendingTray && !pendingTray.hidden ? Math.ceil(pendingTray.getBoundingClientRect().height) + 8 : 0;
   }
+  let dockGrowth = 0;
   function syncDock(duration) {
     const rootStyle = document.documentElement.style;
     const covers = dockState.covers;
@@ -2252,6 +2269,9 @@
     // A composer that gets shorter by itself (a line deleted, a recording cancelled, the keyboard
     // going down) hands the page its room back: keeping it as the spacer left blank space under the
     // turn. A send is the exception, where the sent message lands in the next moment.
+    if (appState.screen === "chat" && dockReported >= 0 && h > dockReported + 0.5) {
+      dockGrowth += h - dockReported;
+    }
     if (appState.screen === "chat" && dockReported >= 0 && h < dockReported - 0.5 && performance.now() > floorKeepUntil) {
       floorTotal = Math.max(contentHeight() - (dockReported - h), floorTotal - (dockReported - h));
     }
@@ -3964,7 +3984,7 @@
         bodyParts.push(
           `<div class="icard-radios" role="radiogroup">` +
           normOpts.map((o) =>
-            `<button class="icard-radio" type="button" role="radio" aria-checked="${o.id === active.id ? "true" : "false"}" data-icard-choice-msg="${esc(block.msgId)}" data-icard-choice-id="${esc(o.id)}">` +
+            `<button class="icard-radio" type="button" role="radio" aria-checked="${o.id === active.id ? "true" : "false"}" data-icard-choice-msg="${esc(block.msgId)}" data-icard-choice-id="${esc(o.id)}" data-opt-label="${esc(o.label)}" data-opt-note="${esc(o.note)}" data-opt-tradeoff="${esc(o.tradeoff)}">` +
             `<span class="icard-radio-ring"></span><span>${agentTextHtml(o.label, false)}</span>` +
             `</button>`
           ).join("") +
@@ -5013,7 +5033,23 @@
       if (st.capsuleCollapsed === next) return;
       st.capsuleCollapsed = next;
       const motion = !reduceMotion.matches && !document.hidden;
-      this.render(st, motion);
+      const shell = el.querySelector(".live-shell");
+      if (!motion || !shell) {
+        this.render(st, motion);
+        return;
+      }
+      morphBox(shell, () => {
+        this.render(st, motion);
+        const reveal = next
+          ? [el.querySelector(".live-capsule-body")]
+          : [el.querySelector(".live-tabs"), el.querySelector(".live-body"), el.querySelector(".live-collapse-btn")];
+        for (const node of reveal) {
+          if (!node) continue;
+          node.classList.remove("morph-in");
+          void node.offsetWidth;
+          node.classList.add("morph-in");
+        }
+      }, { duration: 280 });
     },
 
     availableViews(st) {
@@ -5791,6 +5827,7 @@
     const forceScrollBottom = Boolean(opts && opts.forceScrollBottom);
     const preservePrepend = Boolean(opts && opts.preservePrepend);
     const noAnimate = Boolean(opts && opts.noAnimate);
+    const tailEntranceOnly = Boolean(opts && opts.tailEntranceOnly);
 
     if (appState.error && appState.itemsOrder.length === 0) {
       if (fromPlaceholder) {
@@ -5920,13 +5957,31 @@
     }
     const enteringCount = enteringGroups.size;
     let leavingCount = 0;
+    let substantiveLeaving = 0;
     for (const [id, entry] of blockNodes.entries()) {
       if (!nextIds.has(id) && !entry.kept && !(rawAnimate && keptAtTop(entry.el))) {
         leavingCount += 1;
+        const bt = entry.el.dataset.blockType || "";
+        if (bt !== "meta" && bt !== "live" && bt !== "source" && bt !== "quick-replies") {
+          substantiveLeaving += 1;
+        }
+      }
+    }
+    // On a same-session snapshot refresh (`tailEntranceOnly`), only newly appended tail blocks at
+    // the end of the transcript (up to 6 visible blocks) animate in sequentially; older blocks settle silently.
+    const tailAnimatedIds = new Set();
+    if (tailEntranceOnly && rawAnimate) {
+      for (let i = blocks.length - 1; i >= 0 && tailAnimatedIds.size < 6; i -= 1) {
+        const b = blocks[i];
+        if (b.type === "meta" || b.type === "live") continue;
+        if (blockNodes.has(b.id)) break;
+        tailAnimatedIds.add(b.id);
       }
     }
     // Bulk snapshot/replay replacements must settle in place instead of fading the transcript out and in.
-    const animate = rawAnimate && leavingCount < 3 && enteringCount < 4;
+    const animate = tailEntranceOnly
+      ? (rawAnimate && tailAnimatedIds.size > 0)
+      : (rawAnimate && substantiveLeaving < 3 && enteringCount < 6);
     // Finishing a turn can retire many rows at once, including hidden meta
     // blocks. This is a single fold, even above the bulk replacement limit.
     const fold = new Set();
@@ -5953,10 +6008,14 @@
     };
     let cursor = skipStale(blocksSlot.firstElementChild);
     const grown = [];
+    const cardMorphs = [];
     const newUserTexts = [];
     let staggerIdx = 0;
     let maxEnterDelayMs = 0;
     let enteredUser = false;
+    const prevLiveEntry = blockNodes.get("live");
+    const prevLiveArea = prevLiveEntry ? prevLiveEntry.el.querySelector(".live-area") : null;
+    const prevLiveWasExpandedCard = Boolean(prevLiveArea && prevLiveArea.classList.contains("working-card"));
     const liveNext = blocks.find((b) => b.type === "live");
 
     // The time of the latest message so far: what a time stamp measures the pause from. A turn's
@@ -5978,6 +6037,7 @@
       const key = blockKey(block);
       let entry = blockNodes.get(block.id);
       const text = block.type === "agent" ? block.item.text || "" : null;
+      const animateThisBlock = animate && (!tailEntranceOnly || tailAnimatedIds.has(block.id));
       if (!entry) {
         const el = document.createElement("div");
         el.dataset.blockId = block.id;
@@ -5986,9 +6046,9 @@
         entry.textLength = text === null ? 0 : text.length;
         const fromAnswer = block.type === "asked" && answered && answered.steps.has(block.id) ? takeAnswered() : 0;
         if (block.type === "user") enteredUser = true;
-        if (fromAnswer && animate) {
+        if (fromAnswer && animateThisBlock) {
           grown.push([el, fromAnswer, 0]);
-        } else if (animate) {
+        } else if (animateThisBlock) {
           let delayMs = 0;
           if (!reduceMotion.matches && !document.hidden) {
             if (block.type === "user") {
@@ -6014,16 +6074,24 @@
               setTimeout(() => el.classList.remove("fade-in"), 320);
             }
           }
-          // When the live area gives way in place (`liveNext.rest`), the first entering block takes its
-          // spot without growing from 0 height; every subsequent staggered block in a multi-bubble burst
-          // stays collapsed until its own turn and unfolds cleanly top-to-bottom.
-          if (!(liveNext && liveNext.rest) || delayMs > 0) grown.push([el, 0, delayMs]);
+          // Every newly sent user bubble and every arriving reply bubble unfolds smoothly from 0 height
+          // so `scrollFrame` glides instead of teleporting. Only skip height growth on bubble 0 when
+          // an expanded 228px working card literally just collapsed in place to hand over its slot.
+          const takesExpandedSlot = block.type !== "user" && delayMs === 0 && prevLiveWasExpandedCard && Boolean(liveNext && liveNext.rest);
+          if (!takesExpandedSlot) grown.push([el, 0, delayMs]);
         }
         blockNodes.set(block.id, entry);
       } else {
         if (entry.sig !== sig) {
           if (entry.el.classList.contains("user-in")) entry.el.classList.remove("user-in");
-          if (animate && text === null && entry.el.isConnected) {
+          if (animate && !tailEntranceOnly && block.type === "card" && entry.el.isConnected) {
+            const oldCard = entry.el.querySelector(".icard");
+            const fromRect = oldCard ? oldCard.getBoundingClientRect() : null;
+            const fromRadius = oldCard ? getComputedStyle(oldCard).borderRadius : "";
+            preserveFloor(entry.el.offsetHeight);
+            entry.el.innerHTML = renderBlockHtml(block, ctx);
+            if (fromRect && fromRect.height > 0) cardMorphs.push([entry.el, fromRect, fromRadius]);
+          } else if (animate && !tailEntranceOnly && text === null && entry.el.isConnected) {
             const from = entry.el.offsetHeight;
             preserveFloor(from);
             entry.el.innerHTML = renderBlockHtml(block, ctx);
@@ -6083,10 +6151,14 @@
         liveArea.cleanup(entry.el);
         if (entry.el.parentNode === blocksSlot) blocksSlot.appendChild(entry.el);
       }
-      leave(entry.el, animate && !preservePrepend && !anchorAbove(entry.el, onScreen));
+      leave(entry.el, animate && !preservePrepend && !entry.el.classList.contains("meta-host") && !anchorAbove(entry.el, onScreen));
     }
     if (folding.length) foldCommentary(folding);
     for (const [el, from, delayMs] of grown) growHeight(el, from, true, delayMs || 0);
+    for (const [wrapEl, fromRect, fromRadius] of cardMorphs) {
+      const nextCard = wrapEl.querySelector(".icard");
+      if (nextCard) animateBoxFrom(nextCard, fromRect, fromRadius, { duration: 260, morphWidth: false });
+    }
     hydrateRichContent(blocksSlot);
     syncCardCountdowns();
 
@@ -6113,17 +6185,34 @@
       delete qSlot.dataset.qid;
     }
 
+    let sendJump = false;
     if (enteredUser && performance.now() < sendFollowUntil) {
       stickToBottom = true;
       belowUnread = false;
       sendFollowUntil = 0;
+      snapUntil = 0;
+      if (!wasSticky || distanceFromBottom() > 24) sendJump = true;
     }
+    if (enteredUser && animate) snapUntil = 0;
     if (wasSticky && !animate && !folding.length && !(preservePrepend && !forceScrollBottom)) {
       scrollToBottom(false);
     } else {
       // Older messages loaded above, a turn folding, a block leaving above: the pinned block stays put.
       stabilize();
-      followBottom(Math.max(300, 360 + maxEnterDelayMs));
+      if (sendJump && !reduceMotion.matches) {
+        const end = Math.max(0, contentHeight() - window.innerHeight);
+        const gap = end - window.scrollY;
+        if (gap > 2) {
+          const jump = bottomJump = { start: performance.now(), end, gap, force: false };
+          setTimeout(() => {
+            if (bottomJump === jump) {
+              jump.force = true;
+              followNow(loopContent);
+            }
+          }, jumpMs + 16);
+        }
+      }
+      followBottom(Math.max(320, 360 + maxEnterDelayMs));
     }
     fillOlder();
     syncBackBottom();
@@ -6439,6 +6528,72 @@
     followBottom(300);
   }
 
+  // Active WAAPI height/morph animations driving per-frame growth (followed smoothly by `scrollFrame`).
+  let activeHeightAnims = 0;
+  const activeMorphs = new WeakMap();
+  function trackHeightAnim(anim, maxMs) {
+    if (!anim) return;
+    activeHeightAnims += 1;
+    let ended = false;
+    const finish = () => {
+      if (ended) return;
+      ended = true;
+      activeHeightAnims = Math.max(0, activeHeightAnims - 1);
+    };
+    anim.addEventListener("finish", finish, { once: true });
+    anim.addEventListener("cancel", finish, { once: true });
+    setTimeout(finish, (maxMs || 320) + 120);
+  }
+
+  // Unified Web box morph primitive (Duet `AiboEasedHeightLayout` counterpart): smoothly interpolates
+  // real width/height/border-radius via WAAPI without transform-squashing text, while coordinating
+  // with `floorEl` and `scrollFrame`.
+  function animateBoxFrom(el, beforeRect, beforeRadius, opts = {}) {
+    if (!el || !el.isConnected || reduceMotion.matches || document.hidden || !beforeRect) return null;
+    const prev = activeMorphs.get(el);
+    if (prev) prev.cancel();
+    const afterRect = el.getBoundingClientRect();
+    const afterRadius = getComputedStyle(el).borderRadius;
+    const morphWidth = opts.morphWidth !== false;
+    const dw = morphWidth ? Math.abs(afterRect.width - beforeRect.width) : 0;
+    const dh = Math.abs(afterRect.height - beforeRect.height);
+    if (dw < 1 && dh < 1 && beforeRadius === afterRadius) return null;
+    if (afterRect.height < beforeRect.height - 1) preserveFloor(beforeRect.height - afterRect.height);
+    const fromFrame = { height: `${beforeRect.height}px`, overflow: "hidden" };
+    const toFrame = { height: `${afterRect.height}px`, overflow: "hidden" };
+    if (morphWidth && dw >= 1) {
+      fromFrame.width = `${beforeRect.width}px`;
+      toFrame.width = `${afterRect.width}px`;
+    }
+    if (beforeRadius && afterRadius && beforeRadius !== afterRadius) {
+      fromFrame.borderRadius = beforeRadius;
+      toFrame.borderRadius = afterRadius;
+    }
+    const duration = opts.duration || 280;
+    const easing = opts.easing || "cubic-bezier(.22, 1, .36, 1)";
+    const anim = el.animate([fromFrame, toFrame], { duration, easing });
+    activeMorphs.set(el, anim);
+    const clear = () => { if (activeMorphs.get(el) === anim) activeMorphs.delete(el); };
+    anim.addEventListener("finish", clear, { once: true });
+    anim.addEventListener("cancel", clear, { once: true });
+    trackHeightAnim(anim, duration);
+    followBottom(duration + 80);
+    return anim;
+  }
+
+  function morphBox(el, mutate, opts = {}) {
+    if (!el || !el.isConnected || reduceMotion.matches || document.hidden) {
+      mutate();
+      return null;
+    }
+    const prev = activeMorphs.get(el);
+    if (prev) prev.cancel();
+    const beforeRect = el.getBoundingClientRect();
+    const beforeRadius = getComputedStyle(el).borderRadius;
+    mutate();
+    return animateBoxFrom(el, beforeRect, beforeRadius, opts);
+  }
+
   // A block that appears or changes size grows from its old height (0 when new) to the new one,
   // so content never jumps by a whole block. Its gap above grows with it.
   function gapAbove(el) {
@@ -6459,13 +6614,18 @@
       ];
     }
     for (const frame of frames) frame.overflow = "hidden";
-    const opts = { duration: !inGap ? TEXT_FADE_MS : from === 0 ? 260 : 220, easing: "cubic-bezier(.2, .8, .2, 1)" };
+    const duration = !inGap ? TEXT_FADE_MS : from === 0 ? 280 : 240;
+    const opts = {
+      duration,
+      easing: from === 0 ? "cubic-bezier(.22, 1, .36, 1)" : "cubic-bezier(.2, .8, .2, 1)",
+    };
     if (delayMs > 0) {
       opts.delay = delayMs;
       opts.fill = "backwards";
     }
     const a = el.animate(frames, opts);
-    followBottom(300 + delayMs);
+    trackHeightAnim(a, duration + delayMs);
+    followBottom(duration + 80 + delayMs);
     return a;
   }
 
@@ -7043,14 +7203,74 @@
       return;
     }
 
-    // Interactive Block-kit choice radio row (card_design.options)
+    // Interactive Block-kit choice radio row (card_design.options): update in place inside
+    // `morphBox` so the radio ring spring and callout morph play smoothly without destroying DOM.
     const choiceRadio = e.target.closest(".icard-radio[data-icard-choice-msg]");
     if (choiceRadio) {
       const msgId = choiceRadio.dataset.icardChoiceMsg || "";
       const choiceId = choiceRadio.dataset.icardChoiceId || "";
       if (msgId && choiceId) {
+        const prevChoice = localCardChoices.get(msgId) || "";
         localCardChoices.set(msgId, choiceId);
-        if (appState.screen === "chat") renderChat({ noAnimate: true });
+        const cardEl = choiceRadio.closest(".icard");
+        const blockEl = choiceRadio.closest("[data-block-id]");
+        const entry = blockEl ? blockNodes.get(blockEl.dataset.blockId) : null;
+        if (cardEl) {
+          const optLabel = choiceRadio.dataset.optLabel || "";
+          const optNote = choiceRadio.dataset.optNote || "";
+          const optTradeoff = choiceRadio.dataset.optTradeoff || "";
+          morphBox(cardEl, () => {
+            cardEl.querySelectorAll(".icard-radio[data-icard-choice-msg]").forEach((btn) => {
+              btn.setAttribute("aria-checked", btn === choiceRadio ? "true" : "false");
+            });
+            const bodyEl = cardEl.querySelector(".icard-body");
+            const radiosEl = cardEl.querySelector(".icard-radios");
+            if (bodyEl && radiosEl) {
+              let subEl = bodyEl.querySelector(".icard-sub");
+              if (optNote) {
+                if (!subEl) {
+                  subEl = document.createElement("div");
+                  subEl.className = "icard-sub";
+                  bodyEl.insertBefore(subEl, bodyEl.querySelector(".icard-callout") || radiosEl);
+                }
+                subEl.innerHTML = agentTextHtml(optNote);
+                subEl.classList.remove("morph-in");
+                void subEl.offsetWidth;
+                subEl.classList.add("morph-in");
+              } else if (subEl) {
+                subEl.remove();
+              }
+              let calloutEl = bodyEl.querySelector(".icard-callout");
+              if (optTradeoff) {
+                if (!calloutEl) {
+                  calloutEl = document.createElement("div");
+                  calloutEl.className = "icard-callout";
+                  bodyEl.insertBefore(calloutEl, radiosEl);
+                }
+                calloutEl.innerHTML = `<strong>${esc(L("Trade-off", "取舍"))}</strong>${agentTextHtml(optTradeoff)}`;
+                calloutEl.classList.remove("morph-in");
+                void calloutEl.offsetWidth;
+                calloutEl.classList.add("morph-in");
+              } else if (calloutEl) {
+                calloutEl.remove();
+              }
+            }
+            const primaryBtn = cardEl.querySelector(".icard-btn.primary[data-icard-msg]");
+            if (primaryBtn && optLabel) {
+              primaryBtn.dataset.icardAction = choiceId;
+              primaryBtn.dataset.icardLabel = optLabel;
+              primaryBtn.dataset.icardDone = L(`Selected ${optLabel}`, `已选择 ${optLabel}`);
+            }
+          }, { duration: 240, morphWidth: false });
+          if (entry && typeof entry.sig === "string") {
+            const needle = `|${msgId}|${prevChoice}|`;
+            if (entry.sig.includes(needle)) {
+              entry.sig = entry.sig.replace(needle, `|${msgId}|${choiceId}|`);
+            }
+          }
+        } else if (appState.screen === "chat") {
+          renderChat({ noAnimate: true });
+        }
       }
       return;
     }
@@ -8308,8 +8528,17 @@
         const prepended = !changed && olderAbove(prevFirst, nextFirst);
 
 
-        renderChat({ forceScrollBottom: changed, preservePrepend: prepended, noAnimate: true });
-        if (changed) arrive();
+        const hadRenderedBlocks = blockNodes.size > 0;
+        const coldArrival = !changed && !hadRenderedBlocks && appState.itemsOrder.length > 0;
+        const sameSessionRefresh = !changed && !prepended && hadRenderedBlocks && !root.classList.contains("arriving");
+
+        renderChat({
+          forceScrollBottom: changed || coldArrival,
+          preservePrepend: prepended,
+          noAnimate: !sameSessionRefresh,
+          tailEntranceOnly: sameSessionRefresh,
+        });
+        if (changed || coldArrival) arrive();
         break;
       }
 

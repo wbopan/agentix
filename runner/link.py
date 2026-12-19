@@ -422,7 +422,7 @@ class Link:
         # swarmd makes a server the main machine when one is connected.
         msg = {"type": "hello", "home": "~", "engines": self.offered, "busy": sorted(self.turns), "own": sorted(self.own),
                "always_on": sys.platform.startswith("linux"), "default": INSTANCE == "default",
-               "on_demand": INSTANCE == "on_demand", "messaging": 2, "recycle": 2, "message_id": 1}
+               "on_demand": INSTANCE == "on_demand", "messaging": 2, "recycle": 2, "message_id": 2}
         if held is not None:
             msg["held"] = held
         return msg
@@ -784,8 +784,11 @@ class Link:
                             continue
                         tool = (item.get("tool") or {}).get("name") if item["kind"] == "tool" else None
                         role = "user" if item["kind"] == "user" else "tool" if tool else "assistant"
-                        out({"type": "step", "role": role, "tool": tool, "text": text[:STEP_LIMIT],
-                             "key": "h-%s:%s" % (sid, item["id"])})
+                        step = {"type": "step", "role": role, "tool": tool, "text": text[:STEP_LIMIT],
+                                "key": "h-%s:%s" % (sid, item["id"])}
+                        if role == "user" and item.get("message_id"):
+                            step["message_id"] = item["message_id"]
+                        out(step)
                         said = (item["kind"], text)
                         if item["kind"] == "error":
                             errors[item["id"]] = text

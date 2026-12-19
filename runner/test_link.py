@@ -637,7 +637,7 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hello["own"], ["surviving-1"])
         self.assertNotIn("held", hello)  # /v1/board had no `held` key -> omitted instead of []
         self.assertEqual(hello["recycle"], 2)
-        self.assertEqual(hello["message_id"], 1)
+        self.assertEqual(hello["message_id"], 2)
         self.assertNotIn("groups", hello)
         self.assertEqual(started, ["surviving-1"])
 
@@ -1007,6 +1007,34 @@ class ProxyTest(unittest.TestCase):
              mock.patch.object(link, "log") as log_mock:
             link._fire_ask("POST", "/v1/sessions/old/organize", {"archived": True})
             log_mock.assert_not_called()
+
+    def test_follow_forwards_user_message_id_on_step_events(self):
+        L = link.Link("cloud")
+        emitted = []
+        pages = [
+            {"session": {
+                "working": False,
+                "items": [
+                    {"id": "s0", "kind": "user", "text": "hello", "message_id": "duet-protocol-ui#35"},
+                    {"id": "s1", "kind": "agent", "text": "hi", "message_id": "should-not-forward"},
+                ],
+            }},
+        ]
+
+        def fake_ask(method, path, body=None):
+            return pages[0]
+
+        with mock.patch.object(link, "ask", side_effect=fake_ask), \
+             mock.patch.object(L.halted, "wait", side_effect=lambda _t: False), \
+             mock.patch.object(link.time, "monotonic", side_effect=[0.0, 10.0, 11.0, 12.0, 13.0]):
+            L.follow("sid-1", {}, emitted.append, users=True)
+
+        user_steps = [e for e in emitted if e.get("type") == "step" and e.get("role") == "user"]
+        agent_steps = [e for e in emitted if e.get("type") == "step" and e.get("role") == "assistant"]
+        self.assertEqual(len(user_steps), 1)
+        self.assertEqual(user_steps[0]["message_id"], "duet-protocol-ui#35")
+        self.assertEqual(len(agent_steps), 1)
+        self.assertNotIn("message_id", agent_steps[0])
 
 
 if __name__ == "__main__":

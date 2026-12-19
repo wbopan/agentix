@@ -385,13 +385,19 @@ export function stripHiddenBlocks(text: string): string {
   return out.replace(HIDDEN_TAG_RE, "\n\n").trim();
 }
 
-const SENT_AT_MESSAGE_ID_RE = /<sent-at>[^<]*\bmessage_id:\s*([a-z0-9][a-z0-9-]*#\d+)\s*<\/sent-at>/i;
+const SENT_AT_MESSAGE_ID_RE = /<sent-at>[^<]*\bmessage_id:\s*([a-z0-9][a-z0-9-]*#\d+)\s*<\/sent-at>/gi;
 
-/** Extracts the pre-recorded `channel#seq` message ID embedded inside `<sent-at>`, if present. */
+/** Extracts the pre-recorded `channel#seq` message ID embedded inside `<sent-at>`, if present.
+ *  Ignores any leading `<agentix-handoff>` wrapper and returns the last match (the runner-appended tag). */
 export function extractSentAtMessageId(text: string): string {
   if (!text || !text.includes("<sent-at>")) return "";
-  const m = SENT_AT_MESSAGE_ID_RE.exec(text);
-  return m ? m[1].toLowerCase() : "";
+  const body = text.includes("<agentix-handoff>") ? text.replace(LEADING_HANDOFF_RE, "") : text;
+  let last = "";
+  SENT_AT_MESSAGE_ID_RE.lastIndex = 0;
+  for (let m = SENT_AT_MESSAGE_ID_RE.exec(body); m; m = SENT_AT_MESSAGE_ID_RE.exec(body)) {
+    last = m[1].toLowerCase();
+  }
+  return last;
 }
 
 /** Builds the Reply Gate bounce prompt when an agent ends a turn without closing it cleanly. */

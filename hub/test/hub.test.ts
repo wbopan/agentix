@@ -1795,14 +1795,14 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
     expect(rOffItem.status).toBe(503);
   });
 
-  it("pre-records direct user messages and injects message_id into runner requests when caps.message_id>=1, rolling back on failure", async () => {
+  it("pre-records direct user messages and injects message_id into runner requests when caps.message_id>=2, rolling back on failure", async () => {
     const { hub, connectRunner } = makeHub();
     const receivedBodies: any[] = [];
     let failNext = false;
 
     connectRunner(
       "cloud",
-      { always_on: true, default: true, messaging: 2, recycle: 2, message_id: 1 },
+      { always_on: true, default: true, messaging: 2, recycle: 2, message_id: 2 },
       (req) => {
         if (req.method === "POST" && req.path === "/v1/sessions/S-LEAD/messages") {
           const parsed = JSON.parse(req.body || "{}");
@@ -1856,11 +1856,12 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
     expect(receivedBodies[2].message_id).toBeUndefined();
     expect(postsOf()).toHaveLength(1);
 
-    // 4) Legacy runner without caps.message_id does NOT pre-record or inject message_id.
+    // 4) Legacy runner without caps.message_id>=2 (including v1 runners that don't echo message_id on step)
+    //    does NOT pre-record or inject message_id, preventing rolling-upgrade duplicates.
     const legacyBodies: any[] = [];
     connectRunner(
       "legacy",
-      { always_on: false, default: false, messaging: 2, recycle: 2 },
+      { always_on: false, default: false, messaging: 2, recycle: 2, message_id: 1 },
       (req) => {
         if (req.method === "POST" && req.path === "/v1/sessions/S-OLD/messages") {
           legacyBodies.push(JSON.parse(req.body || "{}"));
@@ -1890,7 +1891,7 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
 
     connectRunner(
       "cloud",
-      { always_on: true, default: true, messaging: 2, recycle: 2, message_id: 1 },
+      { always_on: true, default: true, messaging: 2, recycle: 2, message_id: 2 },
       (req) => {
         if (req.method === "POST" && req.path === "/v1/sessions") {
           createBodies.push(JSON.parse(req.body || "{}"));
