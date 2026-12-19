@@ -1248,7 +1248,7 @@ async function runCollapseErrorsTest(browser, baseUrl, outDir) {
     });
     await flush();
     const liveRows = [...document.querySelectorAll(".live-area .live-card .live-row:not(.leaving)")];
-    const errRows = [...document.querySelectorAll(".live-area .live-stream-phase.live-error")];
+    const errRows = [...document.querySelectorAll(".live-area .live-capsule-body.live-error")];
     return {
       count1,
       sameLiveToSaved,
@@ -1367,7 +1367,7 @@ async function runConnectionTest(browser, baseUrl, outDir) {
         ] });
         send({ state: "idle", working: false, upsert: [{ id: "n33", ord: 2100000933, kind: "agent", live: true, ts: ts + 3, text: "⚠ There was a network issue connecting to the server, please try again." }] });
         await wait(3500);
-        const head = document.querySelector(".live-area .live-stream-phase");
+        const head = document.querySelector(".live-area .live-capsule-body");
         return {
           head: head ? head.textContent : "",
           quiet: Boolean(head && head.classList.contains("live-quiet")),
@@ -1391,7 +1391,7 @@ async function runConnectionTest(browser, baseUrl, outDir) {
   const down = await page.evaluate(async () => {
     const send = (m) => window.SwarmChat.receive(Object.assign({ type: "patch", sessionId: "demo-chat-1" }, m));
     const wait = (ms) => new Promise((res) => setTimeout(res, ms));
-    const head = () => document.querySelector(".live-area .live-stream-phase");
+    const head = () => document.querySelector(".live-area .live-capsule-body");
     const look = () => { const h = head(); return { text: h ? h.textContent : "", error: Boolean(h && h.classList.contains("live-error")),
       quiet: Boolean(h && h.classList.contains("live-quiet")), pill: !document.getElementById("conn-pill").hidden }; };
     send({ connection: "Reconnecting", state: "working", working: true, upsert: [{ id: "u990", ord: 990, kind: "user", live: true, ts: Date.now() / 1000, text: "hello" }] });
@@ -1426,7 +1426,7 @@ async function runPhaseTimeoutTest(browser, baseUrl) {
   const r = await page.evaluate(async () => {
     const send = (m) => window.SwarmChat.receive(Object.assign({ type: "patch", sessionId: "demo-chat-1" }, m));
     const wait = (ms) => new Promise((res) => setTimeout(res, ms));
-    const heads = () => [...document.querySelectorAll(".live-area .live-stream-phase")];
+    const heads = () => [...document.querySelectorAll(".live-area .live-capsule-body")];
     const rows = () => [...document.querySelectorAll(".live-area .live-card .live-row:not(.leaving)")];
     const reloads = () => (window.__swarmSent || []).filter((m) => m.action === "retryLoad").length;
     send({ state: "working", working: true, upsert: [{ id: "u980", ord: 980, kind: "user", live: true, ts: Date.now() / 1000, text: "hello" }] });
@@ -1479,16 +1479,16 @@ async function runBehindStepTest(browser, baseUrl) {
   const r = await page.evaluate(async ({ A, B }) => {
     const wait = (ms) => new Promise((res) => setTimeout(res, ms));
     const head = () => {
-      const row = document.querySelector(".live-area .live-stream-phase");
+      const row = document.querySelector(".live-area .live-capsule-body");
       return {
-        text: row ? (row.querySelector(".live-stream-phase-text")?.textContent || row.textContent) : "",
+        text: row ? (row.querySelector(".live-capsule-text")?.textContent || row.textContent) : "",
         elapsed: row ? (row.dataset.elapsed || "") : "",
-        hasTimerEl: Boolean(row && row.querySelector(".live-time")),
+        hasTimerEl: Boolean(row && row.querySelector(".live-phase-elapsed")),
         error: Boolean(row && row.classList.contains("live-error")),
       };
     };
     const firstCard = () => {
-      const row = document.querySelector(".live-area .live-stream-tool, .live-area .live-card .live-row:not(.leaving)");
+      const row = document.querySelector(".live-area .live-card .live-row:not(.leaving)");
       return { text: row ? row.textContent : "" };
     };
     const real = Date.now;
@@ -1529,11 +1529,11 @@ async function runBehindStepTest(browser, baseUrl) {
     window.SwarmChat.receive(Object.assign({}, A, { sessionId: "demo-chat-2", state: "working",
       items: A.items.concat([{ id: "live8", ord: 2050000008, kind: "user", live: true, behind: true, ts, text: "again" }]) }));
     await wait(800);
-    const row = document.querySelector(".live-area .live-stream-phase");
+    const row = document.querySelector(".live-area .live-capsule-body");
     return {
-      text: row ? (row.querySelector(".live-stream-phase-text")?.textContent || row.textContent) : "",
+      text: row ? (row.querySelector(".live-capsule-text")?.textContent || row.textContent) : "",
       elapsed: row ? (row.dataset.elapsed || "") : "",
-      hasTimerEl: Boolean(row && row.querySelector(".live-time")),
+      hasTimerEl: Boolean(row && row.querySelector(".live-phase-elapsed")),
       error: Boolean(row && row.classList.contains("live-error")),
     };
   }, demo("chat"));
@@ -1545,8 +1545,8 @@ async function runBehindStepTest(browser, baseUrl) {
     const wait = (ms) => new Promise((res) => setTimeout(res, ms));
     const reloads = () => (window.__swarmSent || []).filter((m) => m.action === "retryLoad").length;
     const look = () => {
-      const row = document.querySelector(".live-area .live-stream-phase");
-      return { text: row ? (row.querySelector(".live-stream-phase-text")?.textContent || row.textContent) : "", error: Boolean(row && row.classList.contains("live-error")),
+      const row = document.querySelector(".live-area .live-capsule-body");
+      return { text: row ? (row.querySelector(".live-capsule-text")?.textContent || row.textContent) : "", error: Boolean(row && row.classList.contains("live-error")),
         quiet: Boolean(row && row.classList.contains("live-quiet")) };
     };
     const sid = "demo-chat-3";
@@ -1678,8 +1678,8 @@ async function runStopTest(browser, baseUrl, outDir) {
   const r = await page.evaluate(async () => {
     const send = (m) => window.SwarmChat.receive(Object.assign({ type: "patch", sessionId: "demo-chat-1" }, m));
     const wait = (ms) => new Promise((res) => setTimeout(res, ms));
-    const rows = () => [...document.querySelectorAll(".live-area .live-stream-phase")];
-    const text = (r) => (r.querySelector(".live-stream-phase-text")?.textContent || "").trim();
+    const rows = () => [...document.querySelectorAll(".live-area .live-capsule-body:not([hidden])")];
+    const text = (r) => (r.querySelector(".live-capsule-text")?.textContent || "").trim();
     // What the native composer shows (its Stop button spins while `stopping`).
     const composer = () => (window.__swarmSent || []).filter((m) => m.action === "composerState").at(-1) || {};
     const stops = () => (window.__swarmSent || []).filter((m) => m.action === "stop").length;
@@ -1704,8 +1704,8 @@ async function runStopTest(browser, baseUrl, outDir) {
   const next = await page.evaluate(async () => {
     const send = (m) => window.SwarmChat.receive(Object.assign({ type: "patch", sessionId: "demo-chat-1" }, m));
     const wait = (ms) => new Promise((res) => setTimeout(res, ms));
-    const rows = () => [...document.querySelectorAll(".live-area .live-stream-phase")];
-    const text = (r) => (r.querySelector(".live-stream-phase-text")?.textContent || "").trim();
+    const rows = () => [...document.querySelectorAll(".live-area .live-capsule-body:not([hidden])")];
+    const text = (r) => (r.querySelector(".live-capsule-text")?.textContent || "").trim();
     const composer = () => (window.__swarmSent || []).filter((m) => m.action === "composerState").at(-1) || {};
     send({ state: "working", working: true, upsert: [{ id: "u972", ord: 972, kind: "user", ts: Date.now() / 1000, text: "again" }] });
     await wait(400);
@@ -3207,12 +3207,12 @@ async function runAgentStateTest(browser, baseUrl) {
   });
   assert(hiding.every((sel) => sel === ".live-status-mark .badge-corner"), `No place hides an agent's badge: ${JSON.stringify(hiding)}`);
 
-  // Working after it wrote text: the card under the text says so (after a moment, in case the text ends
+  // Working after it wrote text: the capsule under the text says so (after a moment, in case the text ends
   // the turn); not working, it rests as the bare avatar.
   const look = { shape: "server", color: "#9A3550", state: "working", pose: "" };
   const card = () => page.evaluate(() => {
     const a = document.querySelector(".live-area");
-    return a ? { rest: a.classList.contains("rest"), text: (a.querySelector(".live-stream") || a.querySelector(".live-pane")).textContent.trim() } : null;
+    return a ? { rest: a.classList.contains("rest"), text: (a.querySelector(".live-capsule-text") || a.querySelector(".live-pane"))?.textContent.trim() || "" } : null;
   });
   await page.evaluate((look) => {
     window.SwarmChat.receive({ type: "setSession", sessionId: "after-text", state: "working", working: true, hasOlder: false, look,
@@ -3221,11 +3221,11 @@ async function runAgentStateTest(browser, baseUrl) {
   }, look);
   await page.waitForTimeout(300);
   const early = await card();
-  // The work head row replaces the text after AFTER_TEXT_MS (3 s, app.js): wait for it, bounded,
+  // The work capsule replaces the resting avatar after AFTER_TEXT_MS (3 s, app.js): wait for it, bounded,
   // instead of a 3.2 s sleep that leaves a busy Mac under half a second of slack.
   await page.waitForFunction(() => {
     const a = document.querySelector(".live-area");
-    return a && !a.classList.contains("rest") && /Working on your request/.test((a.querySelector(".live-stream") || a).textContent);
+    return a && !a.classList.contains("rest") && /Working on your request/.test((a.querySelector(".live-capsule-text") || a).textContent);
   }, null, { timeout: 6000 }).catch(() => {});
   const later = await card();
   assert(early && early.rest && later && !later.rest && later.text.includes("Working on your request"), `Working after text shows 开始处理你的请求: ${JSON.stringify({ early, later })}`);
@@ -3948,7 +3948,7 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
   const s1 = await page.evaluate(() => ({
     sources: document.querySelectorAll(".turn-source:not(.turn-time)").length,
     agents: [...document.querySelectorAll(".agent-body")].map((el) => el.textContent.trim()),
-    statusHidden: document.querySelector(".live-status")?.hidden,
+    statusHidden: document.querySelector(".live-capsule-body")?.hidden,
   }));
   assert(s1.sources === 0, `no orphan source lines before user reply, got ${JSON.stringify(s1)}`);
   assert(JSON.stringify(s1.agents) === JSON.stringify(["Initial reply.", "收到了，正在查。"]), `NO_REPLY hidden, got ${JSON.stringify(s1.agents)}`);
@@ -3970,13 +3970,13 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
   }, { nowSec });
   await page.waitForTimeout(200);
   const s2 = await page.evaluate(() => {
-    const st = document.querySelector(".live-status");
+    const cap = document.querySelector(".live-capsule-body");
     const area = document.querySelector(".live-area");
     const card = document.querySelector(".live-area .live-card");
     return {
       sources: document.querySelectorAll(".turn-source:not(.turn-time)").length,
       agents: [...document.querySelectorAll(".agent-body")].map((el) => el.textContent.trim()),
-      hidden: st?.hidden,
+      hidden: cap?.hidden,
       hasSilentSteps: area?.classList.contains("has-silent-steps"),
       canToggle: Boolean(window.__composerState?.progress),
       collapsed: area?.classList.contains("collapsed"),
@@ -4021,7 +4021,7 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
     window.SwarmChat.receive({ type: "patch", sessionId: "as1", nextWake: wakeSec });
   }, { wakeSec, nowSec });
   await flushRender();
-  const s2bQuiet = await page.evaluate(() => document.querySelector(".live-status")?.hidden);
+  const s2bQuiet = await page.evaluate(() => document.querySelector(".live-capsule-body")?.hidden);
   assert(s2bQuiet === true, `nextWake alone stays hidden, got ${s2bQuiet}`);
   await page.evaluate(() => { window.__swarmSent = []; });
   await checkReadOnlyStatus(page, ".live-area .live-head-main");
@@ -4030,7 +4030,7 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
   await sendCommand(page, "toggleProgress");
   await page.waitForFunction(() => Math.round(document.querySelector(".live-area .live-card")?.getBoundingClientRect().height || 0) === 0, null, { timeout: 2000 });
 
-  // 3. An active background task shows shimmer active-wait; the composer can open an empty card.
+  // 3. An active background task shows unified Editorial Paper waiting capsule (#506 fix); tapping opens Steps.
   await page.evaluate(({ look, members, nowSec }) => {
     window.SwarmChat.receive({
       type: "setSession", sessionId: "as-bg-nocard", state: "waiting", working: false, hasOlder: false, look, members,
@@ -4043,20 +4043,33 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
   }, { look, members, nowSec });
   await flushRender();
   const s3 = await page.evaluate(() => {
-    const status = document.querySelector(".live-status");
-    const btn = document.querySelector(".live-status-plain");
-    const line = btn?.querySelector(".live-status-line");
-    const text = line ? line.textContent.replace(/\s+/g, " ").trim() : "";
-    return { text, activeWait: Boolean(status?.classList.contains("active-wait")), step: btn?.dataset.openStep || "" };
+    const area = document.querySelector(".live-area");
+    const shell = area?.querySelector(".live-shell");
+    const cap = area?.querySelector(".live-capsule-body");
+    const text = (cap?.querySelector(".live-capsule-text")?.textContent || "").replace(/\s+/g, " ").trim();
+    const cs = shell ? getComputedStyle(shell) : null;
+    return {
+      text,
+      waitingCapsule: Boolean(area?.classList.contains("waiting-capsule")),
+      plainLeak: Boolean(document.querySelector(".live-status-plain")),
+      hasIcon: Boolean(cap?.querySelector(".live-capsule-ico")),
+      radius: cs ? parseFloat(cs.borderTopLeftRadius) : 0,
+      anim: cap ? getComputedStyle(cap).animationName : "",
+    };
   });
-  assert(s3.text === "Waiting for Unit test execution" && s3.activeWait && s3.step === "", `bg task active-wait fallback & step, got ${JSON.stringify(s3)}`);
+  assert(s3.text === "Waiting for Unit test execution" && s3.waitingCapsule && !s3.plainLeak && s3.hasIcon && s3.radius >= 18 && s3.anim === "live-capsule-shimmer",
+    `bg task renders inside unified waiting capsule (#506), got ${JSON.stringify(s3)}`);
   await page.evaluate(() => { window.__swarmSent = []; });
-  await checkReadOnlyStatus(page, ".live-status-plain");
+  await page.locator(".live-area.waiting-capsule .live-capsule-body").click();
+  const tappedWaitCapsule = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "agentMenu"));
+  assert(tappedWaitCapsule.length === 1 && tappedWaitCapsule[0].tab === "steps",
+    `tapping waiting capsule opens Agent Detail Steps tab, got ${JSON.stringify(tappedWaitCapsule)}`);
+  await page.evaluate(() => { window.__swarmSent = []; });
   await sendCommand(page, "toggleProgress");
   const tappedStep = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action !== "composerState").map((m) => `${m.action}:${m.itemId}`));
   assert(tappedStep.length === 0 && (await composerState(page))?.progress?.expanded === true, `composer toggles the empty card without opening a background step, got ${JSON.stringify(tappedStep)}`);
 
-  // Multiple background tasks with subagent first -> status still updates.
+  // Multiple background tasks with subagent first -> capsule text updates cleanly.
   await page.evaluate(() => {
     window.SwarmChat.receive({
       type: "patch", sessionId: "as-bg-nocard",
@@ -4067,7 +4080,7 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
     });
   });
   await flushRender();
-  const s3b = await page.evaluate(() => (document.querySelector(".live-status-plain .live-status-line")?.textContent || "").replace(/\s+/g, " ").trim());
+  const s3b = await page.evaluate(() => (document.querySelector(".live-capsule-text")?.textContent || "").replace(/\s+/g, " ").trim());
   assert(s3b === "Waiting for Codebase Researcher +1 more", `multi bg tasks, got ${JSON.stringify(s3b)}`);
 
   if (outDir) {
@@ -4192,7 +4205,7 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
   const s6a = await page.evaluate(() => {
     const area = document.querySelector(".live-area");
     const card = document.querySelector(".live-area .live-card");
-    const statusSibling = document.querySelector(".live-status");
+    const cap = document.querySelector(".live-capsule-body");
     const progRows = [...document.querySelectorAll(".live-pane .progress-row")];
     const moreRows = [...document.querySelectorAll(".live-pane .progress-more")];
     return {
@@ -4202,8 +4215,8 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
       collapsed: area?.classList.contains("collapsed"),
       noCard: area?.classList.contains("no-card"),
       cardH: Math.round(card?.getBoundingClientRect().height || 0),
-      statusSiblingHidden: statusSibling?.hidden,
-      statusText: statusSibling?.innerText.replace(/\s+/g, " ").trim() || "",
+      statusSiblingHidden: cap?.hidden,
+      statusText: cap?.innerText.replace(/\s+/g, " ").trim() || "",
       progCount: progRows.length,
       moreCount: moreRows.length,
       hasStepsLink: Boolean(card?.querySelector(".recent-steps")),
@@ -4342,17 +4355,19 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
   }, { look, members, nowSec, wakeSec, staleProg });
   await flushRender();
   const s6c = await page.evaluate(() => {
-    const line = document.querySelector(".live-status .live-status-line");
-    const statusText = line ? [...line.childNodes].filter((n) => !(n.nodeType === 1 && n.classList.contains("live-icon"))).map((n) => n.textContent).join("").replace(/\s+/g, " ").trim() : "";
+    const cap = document.querySelector(".live-capsule-body");
+    const textEl = document.querySelector(".live-capsule-text");
+    const statusText = textEl ? textEl.textContent.replace(/\s+/g, " ").trim() : "";
     return {
       rest: document.querySelector(".live-area")?.classList.contains("rest"),
       restProgress: document.querySelector(".live-area")?.classList.contains("rest-progress"),
+      waitingCapsule: document.querySelector(".live-area")?.classList.contains("waiting-capsule"),
       progCount: document.querySelectorAll(".live-pane .progress-row:not(.leaving)").length,
-      statusHidden: document.querySelector(".live-status")?.hidden,
+      statusHidden: cap?.hidden,
       statusText,
     };
   });
-  assert(!s6c.rest && s6c.restProgress && s6c.progCount === 1 && !s6c.statusHidden && s6c.statusText === "Waiting for iosdev ship swarm on mac-mini",
+  assert(!s6c.rest && s6c.restProgress && s6c.waitingCapsule && s6c.progCount === 1 && !s6c.statusHidden && s6c.statusText === "Waiting for iosdev ship swarm on mac-mini",
     `progress available after newer user message without progress update, got ${JSON.stringify(s6c)}`);
 
   // 6d. Pure board-only worker (no user message, !hasOlder): anchored at latest non-System inbox post;
@@ -4394,7 +4409,7 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
     rest: document.querySelector(".live-area")?.classList.contains("rest"),
     restProgress: document.querySelector(".live-area")?.classList.contains("rest-progress"),
     progCount: document.querySelectorAll(".live-pane .progress-row:not(.leaving)").length,
-    statusHidden: document.querySelector(".live-status")?.hidden,
+    statusHidden: document.querySelector(".live-capsule-body")?.hidden,
   }));
   assert(!s6dHide.rest && s6dHide.restProgress && s6dHide.progCount === 1 && s6dHide.statusHidden,
     `board-only worker retains the progress card after a newer board post, but only a turn's own progress drives the avatar line, got ${JSON.stringify(s6dHide)}`);
@@ -4427,32 +4442,28 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
   }, { look, members, nowSec });
   await flushRender();
   const s7Rest = await page.evaluate(() => {
-    const status = document.querySelector(".live-status");
-    const el = document.querySelector(".live-status-plain");
-    const line = document.querySelector(".live-status-line");
-    const cs = el ? getComputedStyle(el) : null;
-    const noCard = document.querySelector(".live-area")?.classList.contains("no-card");
-    // The calm (non-waiting) ink of the same line, the reference for the working rows' detail text.
-    const activeWait = Boolean(status?.classList.contains("active-wait"));
-    status?.classList.remove("active-wait");
-    const color = el ? getComputedStyle(el).color : "";
-    if (activeWait) status.classList.add("active-wait");
+    const area = document.querySelector(".live-area");
+    const shell = area?.querySelector(".live-shell");
+    const cap = area?.querySelector(".live-capsule-body");
+    const textEl = cap?.querySelector(".live-capsule-text");
+    const cs = shell ? getComputedStyle(shell) : null;
+    const noCard = area?.classList.contains("no-card");
     return {
-      text: el?.innerText.replace(/\s+/g, " ").trim() || "",
-      hasChip: Boolean(el?.querySelector(".member-ref")),
-      activeWait,
-      color,
-      animName: line ? getComputedStyle(line).animationName : "",
-      fontSize: cs?.fontSize || "",
-      fontWeight: cs?.fontWeight || "",
-      hasIcon: Boolean(el?.querySelector(".live-icon")),
+      text: textEl?.innerText.replace(/\s+/g, " ").trim() || "",
+      hasChip: Boolean(textEl?.querySelector(".member-ref")),
+      waitingCapsule: Boolean(area?.classList.contains("waiting-capsule")),
+      plainLeak: Boolean(document.querySelector(".live-status-plain")),
+      animName: cap ? getComputedStyle(cap).animationName : "",
+      shellH: shell ? Math.round(shell.getBoundingClientRect().height) : 0,
+      radius: cs ? parseFloat(cs.borderTopLeftRadius) : 0,
+      hasIcon: Boolean(cap?.querySelector(".live-capsule-ico")),
       noCard: Boolean(noCard),
       overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
     };
   });
-  assert(s7Rest.hasChip && s7Rest.activeWait && s7Rest.animName === "live-row-shimmer" && s7Rest.fontSize === "15px" &&
-    Number(s7Rest.fontWeight) === 400 && !s7Rest.hasIcon && s7Rest.noCard && !s7Rest.overflow,
-    `background task line uses working font size with @chip and shimmer, no icon and no card, got ${JSON.stringify(s7Rest)}`);
+  assert(s7Rest.hasChip && s7Rest.waitingCapsule && !s7Rest.plainLeak && s7Rest.animName === "live-capsule-shimmer" &&
+    s7Rest.shellH === 40 && s7Rest.radius >= 18 && s7Rest.hasIcon && s7Rest.noCard && !s7Rest.overflow,
+    `background task renders in unified 40px waiting capsule with @chip and shimmer (#506), got ${JSON.stringify(s7Rest)}`);
   await shotPair("unify-rest");
 
   // 7a3. With the task finished and nothing else to report, the avatar rests bare.
@@ -4460,7 +4471,7 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
     window.SwarmChat.receive({ type: "patch", sessionId: "as-unify-rest", backgroundTasks: [] });
   });
   await flushRender();
-  assert((await page.evaluate(() => document.querySelector(".live-status")?.hidden)) === true,
+  assert((await page.evaluate(() => document.querySelector(".live-capsule-body")?.hidden)) === true,
     "no background task and no progress hides to a quiet bare avatar");
 
   // 7b. Single-line phase replacement: 收到你的消息 -> 准备开始处理 -> 正在组织思路 (all on 1 borderless head row, no card).
@@ -4477,12 +4488,12 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
   }, { look, members, nowSec });
   await flushRender();
   const s7Send = await page.evaluate(() => ({
-    rows: document.querySelectorAll(".live-area .live-stream-phase").length,
+    capVisible: !document.querySelector(".live-area .live-capsule-body")?.hidden,
     head: document.querySelector(".live-area .live-capsule-text")?.textContent.trim() || "",
     noCard: Boolean(document.querySelector(".live-area")?.classList.contains("no-card")),
     shellH: Math.round(document.querySelector(".live-area .live-shell")?.getBoundingClientRect().height || 0),
   }));
-  assert(s7Send.rows === 1 && /Received your message/.test(s7Send.head) && s7Send.noCard && s7Send.shellH === 40,
+  assert(s7Send.capVisible && /Received your message/.test(s7Send.head) && s7Send.noCard && s7Send.shellH === 40,
     `Send renders inside default 40px working capsule with no composer overlay, got ${JSON.stringify(s7Send)}`);
 
   await page.evaluate(({ nowSec }) => {
@@ -4494,16 +4505,16 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
   }, { nowSec });
   await flushRender();
   const s7Wait = await page.evaluate(() => ({
-    rows: document.querySelectorAll(".live-area .live-stream-phase").length,
+    capVisible: !document.querySelector(".live-area .live-capsule-body")?.hidden,
     head: document.querySelector(".live-area .live-capsule-text")?.textContent.trim() || "",
     noCard: Boolean(document.querySelector(".live-area")?.classList.contains("no-card")),
     shellH: Math.round(document.querySelector(".live-area .live-shell")?.getBoundingClientRect().height || 0),
   }));
-  assert(s7Wait.rows === 1 && /Thinking/.test(s7Wait.head) && s7Wait.noCard && s7Wait.shellH === 40,
+  assert(s7Wait.capVisible && /Thinking/.test(s7Wait.head) && s7Wait.noCard && s7Wait.shellH === 40,
     `Thinking replaces prior phase inside the 40px working capsule, got ${JSON.stringify(s7Wait)}`);
   await shotPair("unify-phase");
 
-  // 7c. Thinking renders in the 40px capsule (and warms full heading + body in `.live-stream` for instant expand).
+  // 7c. Thinking renders cleanly inside the 40px working capsule.
   await page.evaluate(({ nowSec }) => {
     window.SwarmChat.receive({
       type: "setSession", sessionId: "as-unify-think", state: "working", working: true, hasOlder: false,
@@ -4516,22 +4527,18 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
   }, { nowSec });
   await flushRender();
   const s7Think = await page.evaluate(() => {
-    const stream = document.querySelector(".live-area .live-stream");
     const shell = document.querySelector(".live-area .live-shell");
     return {
-      heading: stream?.querySelector(".live-think-heading")?.textContent.trim() || "",
-      text: stream?.textContent.trim() || "",
       capText: document.querySelector(".live-area .live-capsule-text")?.textContent.trim() || "",
       shellH: Math.round(shell?.getBoundingClientRect().height || 0),
       noCard: Boolean(document.querySelector(".live-area")?.classList.contains("no-card")),
     };
   });
-  assert(s7Think.heading === "Organizing the explanation" && s7Think.capText === "Organizing the explanation" &&
-    s7Think.text.includes("microtasks and macrotasks") && s7Think.shellH === 40 && s7Think.noCard,
-    `thinking shows clean heading in 40px capsule and warms full paragraph in live stream, got ${JSON.stringify(s7Think)}`);
+  assert(s7Think.capText === "Organizing the explanation" && s7Think.shellH === 40 && s7Think.noCard,
+    `thinking shows clean heading in 40px capsule without inline expansion, got ${JSON.stringify(s7Think)}`);
   await shotPair("unify-think");
 
-  // 7d. Single working tool call renders inline in the live stream and in the floating composer steps popover.
+  // 7d. Single working tool call renders in the 40px capsule and in the floating composer steps popover.
   await page.evaluate(({ nowSec }) => {
     window.SwarmChat.receive({
       type: "setSession", sessionId: "as-unify-work1", state: "working", working: true, hasOlder: false,
@@ -4546,22 +4553,16 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
   await sendCommand(page, "toggleProgress");
   const s7Work1 = await page.evaluate(() => {
     const row = document.querySelector(".live-area .live-card .live-row:not(.leaving)");
-    const streamTool = document.querySelector(".live-area .live-stream-tool");
-    const det = row?.querySelector(".live-detail");
-    const cs = det ? getComputedStyle(det) : null;
     return {
       rows: document.querySelectorAll(".live-area .live-card .live-row:not(.leaving)").length,
-      fontSize: cs?.fontSize || "",
-      fontWeight: cs?.fontWeight || "",
-      color: cs?.color || "",
+      capText: document.querySelector(".live-area .live-capsule-text")?.textContent.trim() || "",
       hasSpinner: Boolean(row?.querySelector(".live-icon .spinner")),
-      streamSpinner: Boolean(streamTool?.querySelector(".live-icon .spinner")),
       rowShimmer: Boolean(row?.classList.contains("running")),
       noCard: Boolean(document.querySelector(".live-area")?.classList.contains("no-card")),
     };
   });
-  assert(s7Work1.rows === 1 && !s7Work1.noCard && s7Work1.hasSpinner && s7Work1.streamSpinner && !s7Work1.rowShimmer && s7Work1.fontSize === s7Rest.fontSize && s7Work1.fontWeight === s7Rest.fontWeight && s7Work1.color === s7Rest.color,
-    `single working tool shows spinner in live stream and composer popover with matching detail typography, got ${JSON.stringify(s7Work1)} vs ${JSON.stringify(s7Rest)}`);
+  assert(s7Work1.rows === 1 && !s7Work1.noCard && s7Work1.hasSpinner && !s7Work1.rowShimmer && s7Work1.capText.includes("app.js"),
+    `single working tool shows spinner in composer popover and phrase in capsule, got ${JSON.stringify(s7Work1)}`);
   await shotPair("unify-work-single");
 
   // 7e. Multi-line tool list (>1 row -> floating steps card).
@@ -4669,7 +4670,7 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
   const taskStatus = async (fields) => {
     await page.evaluate((msg) => window.SwarmChat.receive(msg), { type: "patch", sessionId: silentTask.sessionId, ...fields });
     await flushRender();
-    return page.locator(".live-status:visible").allTextContents();
+    return page.locator(".live-capsule-body:visible").allTextContents();
   };
   const scheduled = await taskStatus({ type: "setSession", ...silentTask });
   assert(!scheduled.length, `idle silent turn with unfinished checklist stays quiet beside avatar, got ${JSON.stringify(scheduled)}`);
@@ -4703,14 +4704,14 @@ async function runSummaryTurnTest(browser, baseUrl) {
     const area = document.querySelector(".live-area");
     return {
       height: area.offsetHeight,
-      workingCard: area.classList.contains("working-card"),
+      workingCapsule: area.classList.contains("working-capsule"),
       // The native composer's top edge, and its progress button (`composerState`).
       dockY: innerHeight - window.SwarmChat.getState().dock.covers,
       button: String(Boolean(window.__composerState?.progress?.expanded)),
       count: window.__composerState?.progress?.count,
       recent: Boolean(area.querySelector(".recent-steps")),
       expanded: String(!area.classList.contains("collapsed")),
-      head: (area.querySelector(".live-stream")?.textContent || "").trim(),
+      head: (area.querySelector(".live-capsule-text")?.textContent || "").trim(),
       rows: [...area.querySelectorAll(".live-card .live-row:not(.leaving)")].map((r) => r.textContent.trim()),
       jumps: window.__swarmSent.filter((m) => ["openReasoning", "openStep"].includes(m.action)).length,
     };
@@ -4776,17 +4777,17 @@ async function runSummaryTurnTest(browser, baseUrl) {
   const restart = await state();
   const samples = { empty, opened, hidden, first, commentary, steered, progress, again, idle, reopened, next, local, saved, restart };
   console.log("Summary turn", JSON.stringify(samples));
-  assert(Object.values(samples).every((s) => (s.workingCard ? s.height === 228 : s.height === 40) && !s.jumps),
-    "Working card stays locked at 228px, idle avatar rests at 40px, and updates never navigate");
+  assert(Object.values(samples).every((s) => s.height === 40 && !s.jumps),
+    "Live area stays locked at 40px across working and idle states without inline expansion or navigation");
   assert(Object.values(samples).every((s) => s.button === s.expanded && s.dockY === empty.dockY),
     "Toolbar and card agree and the composer never moves");
   assert(progress.count === "1/1" && again.count === "1/1" && next.count === "1/1", "Count follows the session");
   assert(empty.expanded === "false" && opened.expanded === "true" && hidden.expanded === "false" && first.expanded === "true", "Empty summary toggles");
-  assert([first, commentary, steered].every((s) => s.rows.length === 1 && s.rows[0].includes("file2") && s.head.includes("file2")),
-    "Commentary and repeated steer preserve the live stream and steps");
+  assert([first, commentary, steered].every((s) => s.rows.length === 1 && s.rows[0].includes("file2")),
+    "Commentary and repeated steer preserve the live steps");
   assert([progress, again].every((s) => s.rows.length === 1 && s.rows[0].includes("核验输出")), "Progress wins for this turn");
   assert(next.head.includes("file13") && restart.head.includes("file19"),
-    `Without an engine notice the live stream shows the current step, got ${JSON.stringify([next.head, restart.head])}`);
+    `Without an engine notice the live capsule shows the current step, got ${JSON.stringify([next.head, restart.head])}`);
   assert(idle.expanded === "true" && reopened.expanded === "true" && reopened.rows.length === 1 && reopened.rows[0].includes("核验输出"),
     "Reopening the finished turn retains its completed checklist");
   assert(next.rows.length === 1 && next.rows[0].includes("核验输出") && !next.recent, "The checklist alone stays across turns");
@@ -4893,16 +4894,14 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
   }, { look, nowSec });
   await flush();
   const s1Before = await page.evaluate(() => ({
-    heading: document.querySelector(".live-area .live-think-heading")?.textContent.trim() || "",
-    streamText: document.querySelector(".live-area .live-stream")?.textContent.trim() || "",
     capText: document.querySelector(".live-area .live-capsule-text")?.textContent.trim() || "",
     shellH: Math.round(document.querySelector(".live-area .live-shell")?.getBoundingClientRect().height || 0),
     noCard: Boolean(document.querySelector(".live-area")?.classList.contains("no-card")),
   }));
-  assert(s1Before.heading === "Comparing lock types" && s1Before.capText === "Comparing lock types" && s1Before.streamText.includes("Mutex vs RLock") && s1Before.shellH === 40 && s1Before.noCard,
-    `thought-only turn renders heading in 40px capsule and warms full paragraph before liveSummary arrives: ${JSON.stringify(s1Before)}`);
+  assert(s1Before.capText === "Comparing lock types" && s1Before.shellH === 40 && s1Before.noCard,
+    `thought-only turn renders heading in 40px capsule before liveSummary arrives: ${JSON.stringify(s1Before)}`);
 
-  // Once liveSummary arrives for the pure-thinking turn, it shows in the shimmering capsule and live stream!
+  // Once liveSummary arrives for the pure-thinking turn, it shows in the shimmering capsule!
   await page.evaluate(({ nowSec }) => {
     window.SwarmChat.receive({
       type: "patch", sessionId: "ls-turn-1",
@@ -4912,7 +4911,7 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
   await flush();
   const s1After = await page.evaluate(() => ({
     head: document.querySelector(".live-area .live-capsule-text")?.textContent.trim() || "",
-    shimmer: Boolean(document.querySelector(".live-area .live-stream-phase.running")),
+    shimmer: Boolean(document.querySelector(".live-area .live-capsule-body.running")),
     shellH: Math.round(document.querySelector(".live-area .live-shell")?.getBoundingClientRect().height || 0),
     noCard: Boolean(document.querySelector(".live-area")?.classList.contains("no-card")),
   }));
@@ -4947,10 +4946,10 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
   await page.locator(".live-card").evaluate(card => Promise.all(card.getAnimations().map(a => a.finished)));
   const s2First = await page.evaluate(() => {
     const rows = [...document.querySelectorAll(".live-area .live-card .live-row:not(.leaving)")];
-    const head = document.querySelector(".live-area .live-stream-phase-text");
+    const head = document.querySelector(".live-area .live-capsule-text");
     return {
       head: head?.textContent.trim() || "",
-      headShimmer: Boolean(document.querySelector(".live-area .live-stream-phase.running")),
+      headShimmer: Boolean(document.querySelector(".live-area .live-capsule-body.running")),
       rowCount: rows.length,
       firstHasSpinner: Boolean(rows[0]?.querySelector(".live-icon .spinner")),
       hasThoughtBulb: rows.some((r) => r.querySelector(".live-thought-line") && (r.querySelector(".live-icon .sym")?.textContent || "").trim() === "lightbulb"),
@@ -4960,7 +4959,7 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
     };
   });
   assert(s2First.head === "翻完接口日志，定位到超时入口" && s2First.headShimmer && !s2First.noCard,
-    `first unseen summary plays with shimmer inside live stream: ${JSON.stringify(s2First)}`);
+    `first unseen summary plays with shimmer inside working capsule: ${JSON.stringify(s2First)}`);
   assert(s2First.rowCount === 5 && s2First.firstHasSpinner && s2First.hasThoughtBulb && !s2First.anyCardShimmer && s2First.rowHeights.every((h) => h === 26),
     `Composer Steps popover caps at 5 rows (26px), spinner on running tool, lightbulb on thought, zero shimmer: ${JSON.stringify(s2First)}`);
 
@@ -4973,7 +4972,7 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
     await page.emulateMedia({ colorScheme: "light" });
   }
 
-  await page.waitForFunction(() => (document.querySelector(".live-area .live-stream-phase-text")?.textContent || "").trim() === "改完重试逻辑，准备跑单元测试", null, { timeout: 4500 });
+  await page.waitForFunction(() => (document.querySelector(".live-area .live-capsule-text")?.textContent || "").trim() === "改完重试逻辑，准备跑单元测试", null, { timeout: 4500 });
   const budgetSummary = "已核实 440469 因过滤过严丢掉四成样本";
   await page.evaluate(({ nowSec, budgetSummary }) => {
     window.SwarmChat.receive({
@@ -4988,7 +4987,7 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
       },
     });
   }, { nowSec, budgetSummary });
-  await page.waitForFunction((target) => (document.querySelector(".live-area .live-stream-phase-text")?.textContent || "").trim() === target, budgetSummary, { timeout: 4500 });
+  await page.waitForFunction((target) => (document.querySelector(".live-area .live-capsule-text")?.textContent || "").trim() === target, budgetSummary, { timeout: 4500 });
 
   const overlongSummary = "已核实 440469 确实踩中 selectType=7 配置异常并准备继续排查其余六组实验";
   await page.evaluate(({ nowSec, overlongSummary }) => {
@@ -5005,7 +5004,7 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
       },
     });
   }, { nowSec, overlongSummary });
-  await page.waitForFunction((target) => (document.querySelector(".live-area .live-stream-phase-text")?.textContent || "").trim() === target, overlongSummary, { timeout: 4500 });
+  await page.waitForFunction((target) => (document.querySelector(".live-area .live-capsule-text")?.textContent || "").trim() === target, overlongSummary, { timeout: 4500 });
   const singleLineGuard = await page.evaluate(() => ({
     shellH: Math.round(document.querySelector(".live-area .live-shell")?.getBoundingClientRect().height || 0),
     overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
@@ -5025,17 +5024,16 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
   }));
   assert(afterCollapse.collapsed && afterCollapse.noCard && afterCollapse.cardH === 0 && afterCollapse.reasoningClicks === 0,
     `the composer collapses Steps card cleanly without opening Reasoning: ${JSON.stringify(afterCollapse)}`);
+  await page.evaluate(() => { window.__swarmSent = []; });
   await page.locator(".live-area .live-capsule-body").click();
-  await page.locator(".live-area .live-body").click();
-  const afterCycle = await page.evaluate(() => ({
-    view: document.querySelector(".live-area")?.dataset.view,
+  const afterCapTap = await page.evaluate(() => ({
+    menus: (window.__swarmSent || []).filter((m) => m.action === "agentMenu"),
     collapsed: document.querySelector(".live-area")?.classList.contains("collapsed"),
+    stillCapsule: document.querySelector(".live-area")?.classList.contains("working-capsule"),
     reasoningClicks: (window.__swarmSent || []).filter((m) => m.action === "openReasoning").length,
   }));
-  assert(afterCycle.view === "steps" && afterCycle.collapsed && afterCycle.reasoningClicks === 0,
-    `tapping the working card cycles its in-card view without opening the composer popover or Reasoning: ${JSON.stringify(afterCycle)}`);
-  await page.locator(".live-area .live-body").click();
-  await page.locator(".live-area .live-collapse-btn").click();
+  assert(afterCapTap.menus.length === 1 && afterCapTap.menus[0].tab === "steps" && afterCapTap.stillCapsule && afterCapTap.collapsed && afterCapTap.reasoningClicks === 0,
+    `tapping the working capsule opens Agent Detail Steps tab without inline expansion: ${JSON.stringify(afterCapTap)}`);
   await sendCommand(page, "toggleProgress");
   await page.waitForFunction(() => Math.round(document.querySelector(".live-area .live-card")?.getBoundingClientRect().height || 0) > 100, null, { timeout: 2000 });
   const afterExpand = await page.evaluate(() => ({
@@ -5150,7 +5148,7 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
     });
   }, { look, nowSec, budgetSummary, overlongSummary });
   await flush();
-  const reopened = await page.evaluate(() => document.querySelector(".live-area .live-stream-phase-text")?.textContent.trim() || "");
+  const reopened = await page.evaluate(() => document.querySelector(".live-area .live-capsule-text")?.textContent.trim() || "");
   assert(reopened === overlongSummary, `re-opening session skips already-played seq 1-3: ${JSON.stringify(reopened)}`);
 
   // 3. Multi-post board wake (grouped .turn-source): liveSummary matches whether turnId is the first or last inbox post!
@@ -5167,7 +5165,7 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
     });
   }, { look, nowSec });
   await flush();
-  const multiHead = await page.evaluate(() => document.querySelector(".live-area .live-stream-phase-text")?.textContent.trim() || "");
+  const multiHead = await page.evaluate(() => document.querySelector(".live-area .live-capsule-text")?.textContent.trim() || "");
   assert(multiHead === "已核验门禁并准备合并", `multi-post board wake renders Chinese summary notice: ${JSON.stringify(multiHead)}`);
 
   // 4. regression: send a message, switch away while the turn finishes in the background,
@@ -5216,12 +5214,12 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
   await page.waitForTimeout(3400);
   const afterReturn275 = await page.evaluate(() => ({
     rest: Boolean(document.querySelector(".live-area.rest")),
-    runningHeads: document.querySelectorAll(".live-area .live-stream-phase.running").length,
-    headText: document.querySelector(".live-area .live-stream-phase-text")?.textContent.trim() || "",
-    workingCard: Boolean(document.querySelector(".live-area.working-card")),
+    capText: document.querySelector(".live-area .live-capsule-text")?.textContent.trim() || "",
+    workingCapsule: Boolean(document.querySelector(".live-area.working-capsule")),
+    waitingCapsule: Boolean(document.querySelector(".live-area.waiting-capsule")),
   }));
   assert(
-    afterReturn275.rest && !afterReturn275.workingCard && afterReturn275.runningHeads === 0 && !afterReturn275.headText.includes("对比两波种子指标"),
+    afterReturn275.rest && !afterReturn275.workingCapsule && !afterReturn275.waitingCapsule && !afterReturn275.capText.includes("对比两波种子指标"),
     `returning to a background-finished session stays resting with no shimmer or stale summary: ${JSON.stringify(afterReturn275)}`
   );
 
@@ -5306,8 +5304,8 @@ async function runAgentIdTest(browser, baseUrl) {
       olderRaw: older.textContent,
       code: [...body.querySelectorAll("code")].map((c) => c.textContent),
       raw: /@(train-eval|onpolicy-scale-1203)/.test(body.textContent),
-      tools: [...document.querySelectorAll(".live-area .live-stream .member-ref")].map(chip),
-      toolText: [...document.querySelectorAll(".live-area .live-stream .live-stream-tool")].map((r) => r.textContent),
+      tools: [...document.querySelectorAll(".live-area .live-pane .member-ref")].map(chip),
+      toolText: [...document.querySelectorAll(".live-area .live-pane .live-row")].map((r) => r.textContent),
     };
   });
   const got = await read();
@@ -7862,7 +7860,7 @@ async function runChecklistTest(browser, baseUrl) {
     rows: [...document.querySelectorAll(".check-row")].map((r) => `${r.className.split(" ")[1]}:${r.querySelector(".check-title").textContent}`),
     shimmer: document.querySelectorAll(".checklist .shimmer").length,
     live: Boolean(document.querySelector(".live-area")),
-    liveText: (document.querySelector(".live-stream") || {}).textContent || "",
+    liveText: (document.querySelector(".live-capsule-text") || {}).textContent || "",
   }));
   await send("working", items);
   await page.waitForTimeout(300);
@@ -10439,7 +10437,7 @@ async function runPendingNewAvatarTest(browser, baseUrl) {
       avW: Math.round(avRect.width),
       avH: Math.round(avRect.height),
       headLeft: Math.round(headRect.left),
-      headText: (area.querySelector(".live-stream")?.textContent || "").trim(),
+      headText: (area.querySelector(".live-capsule-text")?.textContent || "").trim(),
       openReasoning: area.querySelector(".live-card")?.dataset.openReasoning || "",
     };
   });
@@ -10579,17 +10577,18 @@ async function runLiveFooterRedesignTest(browser, baseUrl) {
     const area = document.querySelector(".live-area");
     const av = document.querySelector(".live-avatar");
     const main = document.querySelector(".live-head-main");
-    const status = document.querySelector(".live-status");
+    const cap = document.querySelector(".live-capsule-body");
     const card = document.querySelector(".live-card");
     const avR = av.getBoundingClientRect();
     const mainR = main.getBoundingClientRect();
     return {
       rest: area.classList.contains("rest"),
-      workingCard: area.classList.contains("working-card"),
+      workingCapsule: area.classList.contains("working-capsule"),
+      waitingCapsule: area.classList.contains("waiting-capsule"),
       canToggle: Boolean(window.__composerState?.progress),
       collapsed: area.classList.contains("collapsed"),
       noCard: area.classList.contains("no-card"),
-      statusHidden: status.hidden,
+      statusHidden: cap.hidden,
       cardH: Math.round(card.getBoundingClientRect().height),
       headH: Math.round(document.querySelector(".live-head").getBoundingClientRect().height),
       avW: Math.round(avR.width),
@@ -10598,7 +10597,7 @@ async function runLiveFooterRedesignTest(browser, baseUrl) {
     };
   });
   assert(
-    idleInit.rest && !idleInit.workingCard && idleInit.canToggle && idleInit.collapsed && idleInit.noCard &&
+    idleInit.rest && !idleInit.workingCapsule && !idleInit.waitingCapsule && idleInit.canToggle && idleInit.collapsed && idleInit.noCard &&
       idleInit.statusHidden && idleInit.cardH === 0 && idleInit.headH === 40 && idleInit.avW === 32 &&
       idleInit.avH === 32 && idleInit.mainLeftAfterAv,
     `idle finished turn with steps must rest as bare left-aligned 32pt avatar with collapsed popover: ${JSON.stringify(idleInit)}`
@@ -10642,7 +10641,7 @@ async function runLiveFooterRedesignTest(browser, baseUrl) {
   await sendCommand(page, "toggleProgress");
   await page.waitForFunction(() => Math.round(document.querySelector(".live-area .live-card")?.getBoundingClientRect().height || 0) === 0, null, { timeout: 2000 });
 
-  // 2. Resting mentions retain the name and mark but have no action.
+  // 2. Resting background-wait capsule retains the member mark/name and opens Detail -> Steps (never openMember).
   await page.evaluate(({ nowSec }) => {
     window.SwarmChat.receive({
       type: "patch", sessionId: "lf-idle-steps",
@@ -10650,13 +10649,17 @@ async function runLiveFooterRedesignTest(browser, baseUrl) {
     });
   }, { nowSec });
   await flush();
-  await page.evaluate(() => { window.__swarmSent = []; });
-  assert(await page.locator(".live-status .member-ref").innerText() === "Release Bot", "status retains the member label");
-  await checkReadOnlyStatus(page, ".live-status-line");
-  const mark = await page.locator(".live-status .member-ref-icon").boundingBox();
+  await page.evaluate(async () => {
+    const shell = document.querySelector(".live-area .live-shell");
+    if (shell) await Promise.allSettled(shell.getAnimations().map((a) => a.finished));
+    window.__swarmSent = [];
+  });
+  assert(await page.locator(".live-capsule-body .member-ref").innerText() === "Release Bot", "waiting capsule retains the member label");
+  const mark = await page.locator(".live-capsule-body .member-ref-icon").boundingBox();
   await page.mouse.click(mark.x + mark.width / 2, mark.y + mark.height / 2);
   assert(await page.evaluate(() => !window.__swarmSent.some(m => m.action === "openMember") &&
-    document.querySelector(".live-area").classList.contains("collapsed")), "member mark is read-only");
+    window.__swarmSent.some(m => m.action === "agentMenu" && m.tab === "steps") &&
+    document.querySelector(".live-area").classList.contains("collapsed")), "clicking waiting capsule opens Steps tab without navigating to member");
   await sendCommand(page, "toggleProgress");
   await page.waitForFunction(() => Math.round(document.querySelector(".live-area .live-card")?.getBoundingClientRect().height || 0) > 100, null, { timeout: 2000 });
   const composerClick = await page.evaluate(() => ({
@@ -11742,19 +11745,24 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     const userInPreservedOnEcho = userSameWrap && userSameBubble && userChildMutations === 0 &&
       (userEchoElapsedMs >= 320 || userInStillPresent);
 
-    // Live area working-capsule tool width change -> card expand must morph with clamped borderRadius.
+    // Live area working-capsule tool width change morphs smoothly with clamped borderRadius;
+    // clicking the capsule opens Agent Detail Steps tab without expanding inline.
     await waitAnims(liveShell);
+    window.__posted.length = 0;
     window.SwarmChat.receive({
       type: "patch", sessionId: "exp-refresh", state: "working", working: true,
       upsert: [{ id: "t-morph-1", ord: 6, kind: "tool", ts: nowSec - 1, tool: { name: "shell", status: "running", title: "Running comprehensive simulator animation check" } }],
     });
     await new Promise((r) => requestAnimationFrame(r));
-    const liveWidthMorphCount = liveShell ? liveShell.getAnimations().length : 0;
+    const liveWidthAnims = liveShell ? liveShell.getAnimations() : [];
+    const liveWidthMorphCount = liveWidthAnims.length;
+    const allMorphKfs = liveRestToCapAnims.flat().concat(liveWidthAnims.flatMap((a) => a.effect?.getKeyframes?.() || []));
+    const maxRadiusInMorph = allMorphKfs.reduce((m, kf) => Math.max(m, parseFloat(kf.borderRadius) || 0), 0);
     await waitAnims(liveShell);
     liveShell.click();
     await new Promise((r) => requestAnimationFrame(r));
-    const liveCapToCardKfs = liveShell ? liveShell.getAnimations().flatMap((a) => a.effect?.getKeyframes?.() || []) : [];
-    const maxRadiusInMorph = liveCapToCardKfs.reduce((m, kf) => Math.max(m, parseFloat(kf.borderRadius) || 0), 0);
+    const capsuleOpenSteps = window.__posted.some((m) => m.action === "agentMenu" && m.tab === "steps");
+    const capsuleStill40 = liveShell ? Math.round(liveShell.getBoundingClientRect().height) === 40 : false;
     await waitAnims(liveShell);
 
     // Explicit multi-bubble + card while working=true, followed immediately by working=false (quick-replies):
@@ -11789,7 +11797,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
       oldReplayed, newBlocks, sameRadioNode, radioChecked, radioMorphAnims, hBeforeRadio, hAfterRadio,
       receiptMorphAnims, hasReceipt, receiptPrimaryBefore, receiptPrimaryAfter, receiptLabelBefore, receiptLabelAfter, receiptPreservedOnEcho,
       userInBefore, userSameWrap, userSameBubble, userChildMutations, userInStillPresent, userEchoElapsedMs, userInPreservedOnEcho,
-      liveRestToCapCount: liveRestToCapAnims.length, liveWidthMorphCount, maxRadiusInMorph,
+      liveRestToCapCount: liveRestToCapAnims.length, liveWidthMorphCount, maxRadiusInMorph, capsuleOpenSteps, capsuleStill40,
       qrDelayMs, qrWaitElapsedMs,
     };
   }, { look, members, nowSec });
@@ -11810,8 +11818,9 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   assert(refreshAndMorphAudit.userInBefore && refreshAndMorphAudit.userInPreservedOnEcho,
     `server echo replacing local sending user item must not strip .user-in or rewrite DOM: ${JSON.stringify(refreshAndMorphAudit)}`);
   assert(refreshAndMorphAudit.liveRestToCapCount > 0 && refreshAndMorphAudit.liveWidthMorphCount > 0 &&
-    refreshAndMorphAudit.maxRadiusInMorph > 0 && refreshAndMorphAudit.maxRadiusInMorph <= 24,
-    `liveArea rest->capsule->width->card must morph smoothly with clamped borderRadius (<=24px): ${JSON.stringify(refreshAndMorphAudit)}`);
+    refreshAndMorphAudit.maxRadiusInMorph <= 24 &&
+    refreshAndMorphAudit.capsuleOpenSteps && refreshAndMorphAudit.capsuleStill40,
+    `liveArea rest->capsule->width must morph smoothly with clamped borderRadius (<=24px) and tap opens Steps without expanding: ${JSON.stringify(refreshAndMorphAudit)}`);
   assert(refreshAndMorphAudit.qrDelayMs > 0 || refreshAndMorphAudit.qrWaitElapsedMs >= 330,
     `quick-replies arriving on trailing working=false patch must stagger after sibling card: ${JSON.stringify(refreshAndMorphAudit)}`);
 
@@ -12141,38 +12150,30 @@ async function runStatusCardTest(browser, baseUrl) {
       const area = document.querySelector(".live-area");
       const shell = area?.querySelector(".live-shell");
       const av = area?.querySelector(".live-avatar");
-      const collapseBtn = area?.querySelector(".live-collapse-btn");
       const capBody = area?.querySelector(".live-capsule-body");
       const sr = shell?.getBoundingClientRect();
       const ar = av?.getBoundingClientRect();
       const cs = shell ? getComputedStyle(shell) : null;
       const capCs = capBody ? getComputedStyle(capBody) : null;
       return {
-        workingCard: Boolean(area?.classList.contains("working-card")),
         workingCapsule: Boolean(area?.classList.contains("working-capsule")),
-        view: area?.dataset.view || "",
+        waitingCapsule: Boolean(area?.classList.contains("waiting-capsule")),
+        plainLeak: Boolean(document.querySelector(".live-status-plain")),
         shellW: sr ? Math.round(sr.width) : 0,
         shellH: sr ? Math.round(sr.height) : 0,
         shellBg: cs ? cs.backgroundColor : "",
+        shellRadius: cs ? parseFloat(cs.borderTopLeftRadius) : 0,
         avLeft: sr && ar ? Math.round(ar.left - sr.left) : -1,
         avTop: sr && ar ? Math.round(ar.top - sr.top) : -1,
-        collapseVisible: Boolean(collapseBtn && !collapseBtn.hidden && collapseBtn.getBoundingClientRect().width > 0),
         hasLiveSource: Boolean(area?.querySelector(".live-source")),
         capVisible: Boolean(capBody && !capBody.hidden && capBody.getBoundingClientRect().width > 0),
         capHasIcon: Boolean(capBody?.querySelector(".live-capsule-ico")),
         capText: (capBody?.querySelector(".live-capsule-text")?.textContent || "").trim(),
         capAnim: capCs ? capCs.animationName : "",
-        tabs: [...document.querySelectorAll(".live-tab")].map((t) => t.textContent.trim()),
-        headings: [...document.querySelectorAll(".live-think-heading")].map((h) => h.textContent.trim()),
-        streamText: (document.querySelector(".live-stream")?.textContent || "").trim(),
-        inlineTools: document.querySelectorAll(".live-stream-tool").length,
-        hasBottomToolBar: Boolean(document.querySelector(".opt-b-tool-foot, .live-tool-foot")),
-        progRows: document.querySelectorAll(".live-prog-list .progress-row").length,
-        stepRows: document.querySelectorAll(".live-steps-list .live-row").length,
       };
     });
 
-    // 1. Default working state is the 40px fluid Paper capsule (no .live-source, continuous icon+text shimmer).
+    // 1. Working state is a fixed 40px fluid Paper capsule (no inline expansion, continuous icon+text shimmer).
     await page.evaluate(({ look, members, progress, nowSec }) => {
       window.__swarmSent = [];
       window.SwarmChat.receive({
@@ -12185,10 +12186,10 @@ async function runStatusCardTest(browser, baseUrl) {
     }, { look, members, progress, nowSec });
     await flush();
     const capInit = await measure();
-    assert(capInit.workingCapsule && !capInit.workingCard && !capInit.collapseVisible && !capInit.hasLiveSource &&
-      capInit.shellH === 40 && capInit.capVisible && capInit.capHasIcon &&
+    assert(capInit.workingCapsule && !capInit.waitingCapsule && !capInit.plainLeak && !capInit.hasLiveSource &&
+      capInit.shellH === 40 && capInit.shellRadius >= 18 && capInit.capVisible && capInit.capHasIcon &&
       capInit.capAnim === "live-capsule-shimmer" && capInit.capText === "核查数据链路",
-      `${cfg.name}: default working state must be 40px fluid shimmering capsule: ${JSON.stringify(capInit)}`);
+      `${cfg.name}: working state must be 40px fluid shimmering capsule: ${JSON.stringify(capInit)}`);
     const capsuleBg = capInit.shellBg;
 
     const waitMorph = () => page.evaluate(async () => {
@@ -12198,14 +12199,14 @@ async function runStatusCardTest(browser, baseUrl) {
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     });
 
-    // Grow thinking to 3 paragraphs + append inline tool call while collapsed
+    // Grow thinking + append inline tool call: capsule stays locked at 40px height
     await page.evaluate(({ nowSec }) => {
       window.SwarmChat.receive({
         type: "patch", sessionId: "sc-1", working: true,
         upsert: [
           {
             id: "t1", ord: 2, kind: "thought", live: false, ts: nowSec - 20,
-            text: "**核查数据链路**\n\n先确认 `runner.py` 是否继续推送完整思维链。\n\n**确认固定高度**\n\n锁定卡片高度避免内容增长和切换时跳动。\n\n**接入点击切换**\n\n支持 @agentix-lead 提到的三态循环切换。",
+            text: "**核查数据链路**\n\n先确认 `runner.py` 是否继续推送完整思维链。\n\n**确认固定高度**\n\n锁定胶囊高度避免聊天流跳动。",
           },
           { id: "tool1", ord: 3, kind: "tool", ts: nowSec - 10, tool: { name: "run_command", status: "running", icon: "terminal", act: ["Check", "Check"], detail: "how data-platform is set in Web/app.js", secs: 1.2 } },
         ],
@@ -12215,17 +12216,31 @@ async function runStatusCardTest(browser, baseUrl) {
     await waitMorph();
     const capLong = await measure();
     assert(capLong.workingCapsule && capLong.shellH === 40 && capLong.capText === "Check how data-platform is set in Web/app.js",
-      `${cfg.name}: collapsed capsule keeps full natural summary at 40px: ${JSON.stringify(capLong)}`);
+      `${cfg.name}: working capsule keeps full natural summary at 40px: ${JSON.stringify(capLong)}`);
 
-    // Clicking avatar inside collapsed capsule opens AgentMenu WITHOUT expanding capsule
+    // Clicking avatar inside capsule opens Agent Detail Status tab WITHOUT expanding capsule
     await page.evaluate(() => { window.__swarmSent = []; });
     await page.locator(".live-area .live-avatar").click();
     await flush();
     const capAfterAv = await page.evaluate(() => ({
       stillCap: Boolean(document.querySelector(".live-area.working-capsule")),
-      menus: (window.__swarmSent || []).filter((m) => m.action === "agentMenu").length,
+      shellH: Math.round(document.querySelector(".live-area .live-shell")?.getBoundingClientRect().height || 0),
+      menus: (window.__swarmSent || []).filter((m) => m.action === "agentMenu"),
     }));
-    assert(capAfterAv.stillCap && capAfterAv.menus === 1, `${cfg.name}: avatar click in capsule opens AgentMenu without expanding: ${JSON.stringify(capAfterAv)}`);
+    assert(capAfterAv.stillCap && capAfterAv.shellH === 40 && capAfterAv.menus.length === 1 && capAfterAv.menus[0].tab === "status",
+      `${cfg.name}: avatar click in capsule opens Status tab without expanding: ${JSON.stringify(capAfterAv)}`);
+
+    // Clicking capsule body opens Agent Detail Steps tab WITHOUT expanding inline
+    await page.evaluate(() => { window.__swarmSent = []; });
+    await page.locator(".live-capsule-body").click();
+    await flush();
+    const capAfterBody = await page.evaluate(() => ({
+      stillCap: Boolean(document.querySelector(".live-area.working-capsule")),
+      shellH: Math.round(document.querySelector(".live-area .live-shell")?.getBoundingClientRect().height || 0),
+      menus: (window.__swarmSent || []).filter((m) => m.action === "agentMenu"),
+    }));
+    assert(capAfterBody.stillCap && capAfterBody.shellH === 40 && capAfterBody.menus.length === 1 && capAfterBody.menus[0].tab === "steps",
+      `${cfg.name}: capsule body click opens Steps tab without expanding: ${JSON.stringify(capAfterBody)}`);
 
     // Verify fluid width adapts (short phrase narrower than long phrase) + domain-agnostic general phrase rules
     const phraseChecks = [
@@ -12245,132 +12260,50 @@ async function runStatusCardTest(browser, baseUrl) {
       await flush();
       if (it.id === "p-em") await waitMorph();
       const mCap = await measure();
-      assert(mCap.workingCapsule && mCap.capText === want && mCap.capAnim === "live-capsule-shimmer",
+      assert(mCap.workingCapsule && mCap.capText === want && mCap.capAnim === "live-capsule-shimmer" && mCap.shellH === 40,
         `${cfg.name}: capsule phrase mismatch for ${it.id}: got ${JSON.stringify(mCap.capText)}, want ${JSON.stringify(want)}`);
       if (it.id === "p-em") shortW = mCap.shellW;
     }
+    assert(shortW > 0 && shortW < capLong.shellW,
+      `${cfg.name}: fluid capsule width must hug short phrase (${shortW}px) narrower than long phrase (${capLong.shellW}px)`);
 
-    // 2. Tap collapsed capsule -> morphs smoothly into fixed-height Editorial Paper card sharing exact same Paper bg!
-    await page.locator(".live-capsule-body").click();
-    const expandAnimCount = await page.evaluate(() => document.querySelector(".live-area .live-shell")?.getAnimations().length || 0);
-    assert(expandAnimCount > 0, `${cfg.name}: tapping capsule must morph .live-shell smoothly instead of 0ms snap`);
-    await waitMorph();
-    const m2 = await measure();
-    assert(m2.workingCard && !m2.workingCapsule && m2.collapseVisible && !m2.hasLiveSource && m2.view === "live" &&
-      m2.shellH === cfg.wantH && m2.shellBg === capsuleBg && m2.avLeft >= 10 && m2.avLeft <= 16 && m2.avTop <= 12 &&
-      m2.headings.length >= 3 && m2.inlineTools >= 1 && !m2.hasBottomToolBar,
-      `${cfg.name}: tapping capsule expands into fixed ${cfg.wantH}px Paper card matching capsule bg: ${JSON.stringify(m2)}`);
-    assert(shortW > 0 && shortW < capLong.shellW && shortW < m2.shellW,
-      `${cfg.name}: fluid capsule width must hug short phrase (${shortW}px) narrower than long phrase (${capLong.shellW}px) and card (${m2.shellW}px)`);
-
-    // Tap top-left avatar inside expanded card -> opens AgentMenu and MUST NOT cycle view
-    await page.evaluate(() => { window.__swarmSent = []; });
-    await page.locator(".live-area .live-avatar").click();
-    await flush();
-    const afterAvatar = await page.evaluate(() => ({
-      view: document.querySelector(".live-area")?.dataset.view,
-      menus: (window.__swarmSent || []).filter((m) => m.action === "agentMenu").length,
-    }));
-    assert(afterAvatar.view === "live" && afterAvatar.menus === 1, `${cfg.name}: avatar click must open AgentMenu without cycling: ${JSON.stringify(afterAvatar)}`);
-
-    // 3. Drag-to-scroll (> 8px) inside `.live-body` must NOT cycle view
-    const bodyBox = await page.locator(".live-area .live-body").boundingBox();
-    await page.mouse.move(bodyBox.x + bodyBox.width / 2, bodyBox.y + 40);
-    await page.mouse.down();
-    await page.mouse.move(bodyBox.x + bodyBox.width / 2, bodyBox.y + 80, { steps: 4 });
-    await page.mouse.up();
-    await flush();
-    assert((await measure()).view === "live", `${cfg.name}: dragging inside card body must not cycle view`);
-
-    // 4. Tap card body cycles Live -> Progress -> Steps -> Live while keeping EXACT fixed height
-    await page.locator(".live-area .live-body").click();
-    await flush();
-    const mProg = await measure();
-    assert(mProg.view === "progress" && mProg.shellH === cfg.wantH && mProg.progRows === 3,
-      `${cfg.name}: 1st tap switches to Progress at fixed ${cfg.wantH}px: ${JSON.stringify(mProg)}`);
-
-    // Clicking @agentix-lead inside Progress opens that peer without cycling away from Progress
-    await page.evaluate(() => { window.__swarmSent = []; });
-    await page.locator(".live-prog-list .member-ref").first().click();
-    await flush();
-    const afterChip = await page.evaluate(() => ({
-      view: document.querySelector(".live-area")?.dataset.view,
-      opened: (window.__swarmSent || []).filter((m) => m.action === "openMember").length,
-    }));
-    assert(afterChip.view === "progress" && afterChip.opened === 1, `${cfg.name}: @agent chip navigates without cycling: ${JSON.stringify(afterChip)}`);
-
-    await page.locator(".live-area .live-body").click();
-    await flush();
-    const mSteps = await measure();
-    assert(mSteps.view === "steps" && mSteps.shellH === cfg.wantH && mSteps.stepRows >= 4,
-      `${cfg.name}: 2nd tap switches to Steps at fixed ${cfg.wantH}px: ${JSON.stringify(mSteps)}`);
-
-    await page.locator(".live-area .live-body").click();
-    await flush();
-    const mBack = await measure();
-    assert(mBack.view === "live" && mBack.shellH === cfg.wantH,
-      `${cfg.name}: 3rd tap cycles back to Live at fixed ${cfg.wantH}px: ${JSON.stringify(mBack)}`);
-
-    // Direct tab jump + top-right collapse button folds back to capsule and re-expand preserves the same tab!
-    await page.locator('[data-live-tab="steps"]').click();
-    await flush();
-    assert((await measure()).view === "steps", `${cfg.name}: clicking Steps tab jumps directly`);
-
-    await page.locator(".live-collapse-btn").click();
-    const foldAnimCount = await page.evaluate(() => document.querySelector(".live-area .live-shell")?.getAnimations().length || 0);
-    assert(foldAnimCount > 0, `${cfg.name}: collapse button must morph .live-shell smoothly into capsule`);
-    await waitMorph();
-    const folded = await measure();
-    assert(folded.workingCapsule && !folded.workingCard && folded.shellH === 40,
-      `${cfg.name}: collapse button folds expanded card back into 40px capsule: ${JSON.stringify(folded)}`);
-
-    await page.locator(".live-capsule-body").click();
-    await waitMorph();
-    const reExpanded = await measure();
-    assert(reExpanded.workingCard && !reExpanded.workingCapsule && reExpanded.shellH === cfg.wantH && reExpanded.view === "steps",
-      `${cfg.name}: tapping capsule expands back to fixed-height card preserving tab: ${JSON.stringify(reExpanded)}`);
-
-    // 5. Without Progress checklist, a fresh session starts collapsed as capsule; tapping expands and cycles Live <-> Steps
+    // 2. Resting background-wait (#506 fix): uses exact same 40px Paper capsule surface + opens Steps on tap
     await page.evaluate(({ look, nowSec }) => {
       window.SwarmChat.receive({
-        type: "setSession", sessionId: "sc-no-prog", state: "working", working: true, hasOlder: false, look, progress: null,
-        items: [
-          { id: "u2", ord: 1, kind: "user", ts: nowSec - 10, text: "查一下日志" },
-          { id: "t2", ord: 2, kind: "tool", ts: nowSec - 5, tool: { name: "read_file", status: "running", icon: "description", act: ["Reading", "Read"], detail: "app.js" } },
-        ],
-      });
-    }, { look, nowSec });
-    await flush();
-    const noProgCap = await measure();
-    assert(noProgCap.workingCapsule && !noProgCap.workingCard && noProgCap.shellH === 40,
-      `${cfg.name}: new session starts collapsed as 40px capsule: ${JSON.stringify(noProgCap)}`);
-    await page.locator(".live-capsule-body").click();
-    await waitMorph();
-    const noProg1 = await measure();
-    assert(noProg1.view === "live" && noProg1.tabs.length === 2 && noProg1.shellH === cfg.wantH,
-      `${cfg.name}: without Progress only Live/Steps tabs show: ${JSON.stringify(noProg1)}`);
-    await page.locator(".live-area .live-body").click();
-    await flush();
-    assert((await measure()).view === "steps", `${cfg.name}: without Progress 1st tap goes straight to Steps`);
-    await page.locator(".live-area .live-body").click();
-    await flush();
-    assert((await measure()).view === "live", `${cfg.name}: without Progress 2nd tap returns to Live`);
-
-    // 6. Idle folds cleanly back to bare 32pt left-aligned avatar
-    await page.evaluate(({ look, nowSec }) => {
-      window.SwarmChat.receive({
-        type: "patch", sessionId: "sc-no-prog", state: "idle", working: false,
+        type: "patch", sessionId: "sc-1", state: "idle", working: false,
         look: Object.assign({}, look, { state: "idle" }),
-        upsert: [{ id: "a2", ord: 3, kind: "agent", ts: nowSec, text: "已查完。" }],
+        backgroundTasks: [{ id: "bg-1", kind: "task", title: "Run auto-compact, test_link" }],
+        upsert: [{ id: "a1", ord: 11, kind: "agent", ts: nowSec, text: "已启动后台验证。" }],
       });
     }, { look, nowSec });
     await flush();
-    const idleFoldAnimCount = await page.evaluate(() => document.querySelector(".live-area .live-shell")?.getAnimations().length || 0);
-    assert(idleFoldAnimCount > 0, `${cfg.name}: working-card -> idle must morph .live-shell height smoothly`);
+    await waitMorph();
+    const waitCap = await measure();
+    assert(waitCap.waitingCapsule && !waitCap.workingCapsule && !waitCap.plainLeak &&
+      waitCap.shellH === 40 && waitCap.shellBg === capsuleBg && waitCap.shellRadius >= 18 &&
+      waitCap.capHasIcon && waitCap.capAnim === "live-capsule-shimmer" &&
+      waitCap.capText.includes("Run auto-compact, test_link"),
+      `${cfg.name}: resting background wait must use unified 40px Paper capsule (#506): ${JSON.stringify(waitCap)}`);
+    await page.evaluate(() => { window.__swarmSent = []; });
+    await page.locator(".live-capsule-body").click();
+    await flush();
+    const waitTap = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "agentMenu"));
+    assert(waitTap.length === 1 && waitTap[0].tab === "steps",
+      `${cfg.name}: tapping waiting capsule opens Steps tab: ${JSON.stringify(waitTap)}`);
+
+    // 3. Truly idle (no working, no backgroundTasks) folds cleanly back to bare 32pt left-aligned avatar
+    await page.evaluate(({ look }) => {
+      window.SwarmChat.receive({
+        type: "patch", sessionId: "sc-1", state: "idle", working: false,
+        look: Object.assign({}, look, { state: "idle" }),
+        backgroundTasks: [],
+      });
+    }, { look });
+    await flush();
     await waitMorph();
     const idle = await measure();
-    assert(!idle.workingCard && !idle.workingCapsule && idle.shellH === 40,
-      `${cfg.name}: idle folds cleanly to 40px resting avatar: ${JSON.stringify(idle)}`);
+    assert(!idle.workingCapsule && !idle.waitingCapsule && !idle.capVisible && idle.shellH === 40,
+      `${cfg.name}: idle folds cleanly to 40px bare resting avatar: ${JSON.stringify(idle)}`);
     await page.close();
   }
   assert(errors.length === 0, `status card test errors: ${errors.join("; ")}`);

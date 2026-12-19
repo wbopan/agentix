@@ -154,26 +154,42 @@ Use these; do not draw another version. Names are where the one implementation l
   in `AgentMenu.items` shared by chat list rows, Overview card context menu and interacted-agent
   rows; add items in `AgentMenu.items`, never a per-place variant). Web pages ask for a native menu
   through `NativeMenu`. `.modifier(QuietMenu())` for a menu that looks like its label.
-- **Unified Agent Card (`AgentScanCard` + `AgentCardSheet` / `AgentCardPresenter`):**
-  shared by Overview's top card (`PaneOverviewView`), the native iOS bottom sheet (`AgentCardSheet`
-  via SwiftUI `.sheet` with content-fitted detent expandable to `.large`, `.presentationDragIndicator(.visible)`,
-  and native system sheet surface with no double-card shell on iPhone and compact iPad),
-  and the native popover anchored at the tapped `.live-avatar` on regular-width iPad and Mac Catalyst
-  (`openLiveAvatarMenu` → `AgentCardSheet` / `AgentCardPresenter.present`, replacing the old dropdown menu).
-  Calm Apple cold-neutral monochrome layout:
-  - Header: tappable 40 pt (Mac 36 pt) `AgentIcon` (opens Change Avatar directly), tappable name
-    (opens Rename directly) and model subtitle, right-aligned 48h metered API cost (`cost48h`) and
-    cache hit rate.
-  - `48h Activity`: monochrome real-time context accumulation curve (`activity48h.contextSeries`,
-    `0 → max`) above a 6 pt wake-colored activity strip (System Blue = the user's wakes only; graphite
-    = Peer; soft slate = Timer/System), physically distinguishing **Recycle** (transparent
-    session-split gap + solid teal cut + circle dot) from **Compact** (continuous squeeze cliff +
-    orange dashed cut + downward triangle).
-  - `Context`: monochrome 4-step tonal bar (`Messages`, `Tools`, `Thinking`, `Other`) with single-line
-    token breakdown.
-  - Footer: single hairline + 4 borderless neutral capsules (`Pin`/`Unpin`, `Recycle`, `Copy ID`,
-    and `Archive` right-aligned in quiet red ink without loud fill; read-only subagents show
-    `Open <Parent>` and `Copy ID`).
+- **Two-Tab On-Demand Agent Detail (`AgentScanCard` + `AgentStepsListView` + `AgentCardSheet` / `AgentCardPresenter`, 2026-12-19 Option A):**
+  strictly on-demand debug/runtime inspector occupying zero permanent space in Main Chat or Overview
+  (removed from `PaneOverviewView` so Overview stays purely work/deliverables/sub-threads).
+  Opened via native iOS bottom sheet (`AgentCardSheet`, SwiftUI `.sheet` with snug content-fitted
+  detent on `Status` smoothly expanding to `.large` on `Steps`, `.presentationDragIndicator(.visible)`)
+  on iPhone and compact iPad, and adaptive anchored native popover (`AgentCardPresenter`, `432 pt` wide,
+  compact on `Status`, growing to `620 pt` on `Steps`, pushing `StepDetail` inline inside its
+  `NavigationStack`) on regular-width iPad and Mac Catalyst. Tapping `.live-avatar` opens `Status`;
+  tapping the working or background-wait capsule body opens `Steps`.
+  - **Tab 1 — `Status` (`AgentScanCard`):** calm Apple cold-neutral monochrome layout:
+    - Header: tappable 40 pt (Mac 36 pt) `AgentIcon` (opens Change Avatar), tappable name (opens
+      Rename) + model and live state subtitle (`Working` / `Waiting` / `Asking` / `Idle`),
+      right-aligned 48h metered API cost (`cost48h`) and cache hit rate.
+    - Compact runtime debug strip (when compactions or recycles exist): single pill-tinted row
+      summarizing `Compact ×N (HH:MM)` and `Recycle ×N (HH:MM)` at a glance.
+    - `48h Activity`: monochrome real-time context accumulation curve (`activity48h.contextSeries`,
+      `0 → max`) above a 6 pt wake-colored activity strip (System Blue = the user's wakes only; graphite
+      = Peer; soft slate = Timer/System), physically distinguishing **Recycle** (transparent
+      session-split gap + solid teal cut + circle dot) from **Compact** (continuous squeeze cliff +
+      orange dashed cut + downward triangle).
+    - `Context`: monochrome 4-step tonal bar (`Messages`, `Tools`, `Thinking`, `Other`) with single-line
+      token breakdown.
+    - Footer: single hairline + 4 borderless neutral capsules (`Pin`/`Unpin`, `Recycle`, `Copy ID`,
+      and `Archive` right-aligned in quiet red ink without loud fill; read-only subagents show
+      `Open <Parent>` and `Copy ID`).
+  - **Tab 2 — `Steps` (`AgentStepsListView`):** chronological full-conversation trace across the
+    current session and retired lineage (`Load earlier turns` via `model.loadOlder`), live-tailing
+    when working. Filter chips (`All`, `Tools`, `Thinking`, `Messages`), centered fading-hairline
+    context-reset dividers (`Context compacted`, `Context recycled`, `Session moved`), turn trigger
+    cards (soft mist-blue for the user's prompts, neutral for `@peer` / timer / system wakes),
+    1 px vertical timeline rail linking thinking snippets, tool calls, replies, and errors, plus
+    an active checklist strip on the live turn. Tapping any tool or thought pushes `StepDetail`
+    (fetching full un-slimmed request/output across all engines and retired lineage).
+  - **Web shell parity (`web/shell.js`):** tapping the avatar or capsule in browser opens a
+    matching slide-over `Status` / `Steps` drawer with filters, `Load earlier turns`, and inline
+    step expansion.
 - Avatars: `AgentIcon` / `BadgeMark`. A badge is a tinted disc with a two-tone line glyph
   that says what the agent does (63 glyphs in four groups: build, research, team, life), no face.
   The glyph is drawn in the palette's mid tone (`fill`) under round-capped
@@ -317,24 +333,19 @@ Use these; do not draw another version. Names are where the one implementation l
 - Everything an agent says (replies, board posts, inbox messages, coordinator posts) is a received
   row in one format, and all of it follows Settings > Display > Show Agent Messages. No exceptions
   for the coordinator.
-- **Live area (`.live-area`, Fluid Paper Capsule default + Expandable Fixed-Height Editorial Paper Sheet)**:
-  - **Collapsed working capsule (`.live-area.working-capsule .live-shell`, default working state):** working turns start collapsed as a **fluid-width** Editorial Paper capsule (`--card` surface, `--hairline solid var(--icard-line)`, `--icard-shadow`, `--r-capsule`, `width: fit-content; max-width: 100%`, Mac `max-width: min(100%, 540px)`, `height: 40px`, zero `.live-source` trigger beside it). Inside `.live-capsule-body`, both the 15 px icon and single-line action phrase shimmer together continuously at all times via a unified `mask-image` sweep (`live-capsule-shimmer`, honoring `prefers-reduced-motion`). Tapping the capsule (outside `.live-avatar`) expands into the fixed-height working card on the active tab; each session starts collapsed as the capsule by default (preserving an open session's manual toggle across updates/turns until collapsed or switched away).
-    - **Domain-agnostic capsule phrases (`capsulePhrase`):** never slices model prose into 2-word fragments or strips objects on overflow—(1) model-written natural summaries pass through intact (with redundant generic English verbs dropped before CJK summaries and CSS ellipsis handling overflow), (2) structured tools format by universal data shapes (filename skipping UUID/hex hashes, `N/M`, `@agent` rendered via `agentTextHtml`, `#channel`, URL hostname, stripping `+N` batch counts and raw search operators), and (3) raw shell/code uses standard POSIX unwrapping (`set -euo pipefail`, `cd`, `export`, `for`, `echo`, `command -v`, `test`) plus universal Unix/dev primitives (`git`, `python`/`node`, tests, `rg`/`grep`, `ls`, `cat`/`sed`, `curl`, `ps`), appending ` on <host>` when remote and never falling back to a bare verb (`Run`, `Check`).
-  - **Expanded working status card (`.live-area.working-card .live-shell`, opened by tapping the capsule):** a **fixed-height** Editorial Paper Sheet sharing the exact same `--card` surface, `--icard-line` hairline, and `--icard-shadow` elevation (`--r-card` 24 px unmasked so its elevation shadow is never clipped, `width: 100%` on iPhone and `max-width: 540px` on Mac, **locked outer height** `--live-card-h: 228px` on iPhone / `214px` on Mac so height never changes as thinking streams, tool calls run, or views switch).
-    - **Header (`.live-head`, 48 pt iPhone / 44 pt Mac):** 32 pt Agent badge (`.live-avatar`) anchored at the **top-left** corner (same left alignment as the resting avatar when idle), followed by quiet borderless mode pills (`.live-tabs`: `Live`, `Progress done/total` when checklist exists, `Steps N`), and a subtle top-right collapse button (`.live-collapse-btn`, `close_fullscreen` 16 px) that folds the card back into the working capsule. No `.live-source` trigger sits beside the card or capsule.
-    - **Whole-card tap-to-cycle:** tapping `.live-avatar` opens the unified `AgentScanCard` popover (`openLiveAvatarMenu` → `AgentCardPresenter.present`) without cycling; tapping `.live-collapse-btn` collapses into the capsule without cycling; tapping a clickable `@agent` span navigates to that agent; tapping a specific mode tab jumps directly; tapping anywhere else on the card (without dragging to scroll or selecting text) cycles `Live → Progress → Steps → Live` (automatically skipping `Progress` when no checklist exists).
-    - **View 1 (`Live`, `.live-stream`):** single clean scrollable body with **no pinned bottom tool bar**. Renders raw thinking paragraphs in full (heading + full body inside a 2 px left rail `.live-think-group`, with inline code and `@agent` spans; `runner.py` `slim_thought` preserves full section bodies up to `SLIM_THOUGHT_MAX`) interleaved chronologically with inline tool call rows (`.live-stream-tool`), send phases, errors (`×N`), connection failures (`Cannot reach model service`), and stop states. Auto-scrolls to newest content while pinned, with a soft top fade mask when scrolled.
-    - **View 2 (`Progress`, `.live-progress-pane`):** slim 4 px green progress bar directly on the paper surface above the scrollable flat checklist drawn by the shared `progressRowHtml`.
-    - **View 3 (`Steps`, `.live-steps-pane`):** scrollable vertical timeline of up to 30 recent steps (newest on top, 1 px connector behind the 16 pt icon column).
-  - **Avatar (`.live-avatar`) interactions:** a tap, click, Enter/Space or right-click opens the unified `AgentScanCard` (`openLiveAvatarMenu` → native `.sheet` bottom drawer `AgentCardSheet` on iPhone & compact iPad; anchored `AgentCardPresenter` popover on regular iPad & Mac Catalyst), showing 48h context/activity/cost and the 4 bottom capsule actions. The neutral `pending` new-chat placeholder ignores taps and right-clicks.
-  - **Resting state (`.live-area:not(.working-card):not(.working-capsule)`):** folds cleanly back to the bare left-aligned 32 pt resting avatar (plus at most one quiet active-wait line `.live-status` when waiting on a background task `Waiting for <title>`).
+- **Live area (`.live-area`, Unified Fixed-Height Editorial Paper Capsule — 2026-12-19 three-module architecture & `#506` fix)**:
+  - **Zero inline expansion in the chat stream:** `.working-card` and `.live-status-plain` are retired so the transcript never grows or shrinks mid-conversation.
+  - **Working & Background-Wait Capsule (`.live-area.working-capsule .live-shell`, `.live-area.waiting-capsule .live-shell`):** both active working turns and resting background-task waits (`working: false` with non-empty `backgroundTasks`, fixing `app-bugs#506`) share one **fluid-width, fixed 40 px height** Editorial Paper capsule (`--card` surface, `--hairline solid var(--icard-line)`, `--icard-shadow`, `--r-capsule`, `width: fit-content; max-width: 100%`, Mac `max-width: min(100%, 540px)`). Inside `.live-capsule-body.running`, the 15 px icon and single-line action/wait phrase shimmer together continuously via `live-capsule-shimmer` (stopping on terminal stopped/error/quiet states and honoring `prefers-reduced-motion`).
+    - **Domain-agnostic capsule phrases (`capsulePhrase`):** never slices model prose into 2-word fragments or strips objects on overflow—(1) model-written natural summaries pass through intact (with redundant generic English verbs dropped before CJK summaries and CSS ellipsis handling overflow), (2) structured tools format by universal data shapes (filename skipping UUID/hex hashes, `N/M`, `@agent` rendered via `agentTextHtml`, `#channel`, URL hostname, stripping `+N` batch counts and raw search operators), and (3) raw shell/code uses standard POSIX unwrapping plus universal Unix/dev primitives, appending ` on <host>` when remote and never falling back to a bare verb (`Run`, `Check`).
+    - **Tap routing:** tapping `.live-avatar` (working, waiting, or idle) opens Agent Detail on the `Status` tab (`agentMenu` with `tab: "status"`); tapping the capsule body (working or waiting, outside `.live-avatar`) opens Agent Detail directly on the `Steps` tab (`agentMenu` with `tab: "steps"`). The neutral `pending` new-chat placeholder ignores taps and right-clicks.
+  - **Idle state (neither working nor waiting):** folds cleanly back to the bare left-aligned 32 pt resting avatar with `.live-capsule-body` hidden.
   1. **Manual progress overlay**. Start closed. The composer’s `.progress-btn` toggles one Liquid Glass card (`.live-card`) 8 pt above the dock for quick access to checklists and last-turn Steps (especially while resting). Match the composer width on phones and align to its right edge on larger screens. Move the card and rows together on open and close. The button shows the number of completed top-level steps over the total excluding cancelled steps when Progress is available. Opening, closing and updates preserve message positions, scroll offset and the composer’s frame. Keep the user's choice through progress updates, Steer, replies and the end of a turn. An outside tap, Escape or starting dictation dismisses the overlay. An empty list shows `No steps yet`.
   2. **Progress card**. The session checklist is the engine's own latest list (agy `update_steps`, Claude Code `TodoWrite`, Codex `update_plan`), read by the runner from the transcript. Use it as soon as it exists, including across turns and after completion. Show every step in order, one flat list. Keep scrolling inside the card. End the card after the last progress row. Recent Steps are shown only when the session has no checklist.
   3. **Steps card**: shown in the composer popover when the session has no Progress, including thought-only turns, holding up to **5** recent steps (`LIVE_ROWS`, newest on top), with Thinking rows carrying the `lightbulb` icon, running tool calls replacing their left 16 pt icon slot with `.spinner.sm`, and **no shimmer** on Step rows. The same button retrieves the most recent finished steps after the turn ends, including a silent turn. Tapping a Step row in the composer popover opens that turn’s Reasoning sheet (`openReasoning`) without collapsing the card.
-- **Avatar side status** (the user 2026-12-14; `avatarStatus` in app.js, `.live-status`): no model writes this line, it shows only facts the runner reports. Once the agent rests, `.live-head-main` shows at most one line:
- 1. **A running background task or subagent** (`backgroundTasks`): `Waiting for <title>` (`+N more` for additional tasks), primary ink with `live-row-shimmer` and the working pose (`.live-status.active-wait`).
- 2. **Nothing else**: the line stays hidden (a quiet bare 32 pt resting avatar); tapping the avatar opens `AgentMenu`. Unfinished checklists while idle stay available from the Composer's progress capsule rather than repeating beside the resting avatar.
- - The working live stream can carry a notice the engine itself reported (Codex's retry backoff, sent as the `live_summary` event).
+- **Background-wait capsule (`avatarStatus` in app.js, `.waiting-capsule`)**: no model writes this line, it shows only facts the runner reports. Once a turn rests:
+ 1. **A running background task or subagent** (`backgroundTasks`): `Waiting for <title>` (`+N more` for additional tasks) inside the unified 40 px Editorial Paper capsule (`.waiting-capsule`) with `schedule` icon and `live-capsule-shimmer`; tapping opens Agent Detail → `Steps`.
+ 2. **Nothing else**: `.live-capsule-body` stays hidden (a quiet bare 32 pt resting avatar); tapping opens Agent Detail → `Status`. Unfinished checklists while idle stay available from the Composer's progress capsule and Overview.
+ - The working capsule can carry a notice the engine itself reported (Codex's retry backoff, sent as the `live_summary` event).
 - Progress in Composer and Overview uses the same layout: a 16 pt status mark and the step's title. No owners, counts, ETAs, groups or sub-steps. An `@id` in a title is an agent chip that opens that agent. Exclude cancelled steps from the count. Use 36 pt rows with 16 pt type, 30/14 on Mac. Completed rows show a green check and cancelled rows are struck through. The design lint compares the Composer metrics to Overview.
 - Agent named in a reply: the agent span (see "Agent span").
 - **Consecutive errors collapse into one**: consecutive `error` items within a turn (including retries separated only by folded `thought`/`tool` process steps) merge into a single `.block-failure` (or a single red row in the live card for a failed latest turn), showing the final error message and a quiet `×N` capsule count badge when `N > 1`. Single errors stay plain with no badge, and separate turns keep their own source line and timestamp. `ONLY=failure` / `ONLY=gate` in `scripts/web-shots.js` checks transcript collapse, live-card collapse and `live`→saved DOM stability.
@@ -758,38 +769,14 @@ How to build it (use these, do not write another):
  worker of another group opened from a chip stays in the pane beside the current chat; the pane's
  Overview and Board stay the current group's. It falls back to the Overview only when the
  conversation no longer exists (`SwarmRouting.keepsMemberPane`), never because a member list refreshed.
-- **Scan card** (top of the Overview, `AgentScanCard`;
- refined to the compact 152 pt precision HUD on 2026-12-06): the agent the pane is
- about (the conversation in the main column), not the whole swarm, inside the standard
- `OverviewCard` (no Liquid Glass) with the agent's badge large and still on the left (2026-12-17,
- in place of the 3D bloub wireframe and its scan cycle), carrying its rim arc while it works. On wide panes (`>= 460 pt`, Mac/iPad) it uses
- a centered 640 pt 3-zone layout (badge left, compact 45° bars middle, `Age`/`Cost` column
- right, 136 pt tall on Mac Catalyst); on narrow phones (`< 460 pt`, 152 pt tall) unbounded scalars
- sit cleanly in the left corners without fake bars (`Age` since `SessionInfo.created` top-left,
- metered API `Cost` bottom-left, hover for per-model breakdown). On the right/middle, 3 bounded-scale
- metrics (`Cache Hit`, `48h Activity` discrete binary working/idle strip labeled with 48h total working duration plus subtle event markers along the strip for idle session recycles as teal bar cut + dot and context compactions as orange bar cut + upward triangle, with exact timestamps in the hover tooltip — the user added lifecycle markers on 2026-12-18 after replacing `First Token` with `48h Activity` on 2026-12-07, agent-details; `Context` in tokens) connect to pins on the badge's rim
- via exact 45° leader lines feeding into crisp 4.5 pt rounded bars with quarter ticks and 2.5 pt
- separated stepped-opacity segments on `Context` (sorted descending, `< 2.5%` slices folded into a
- single tail segment; hover for breakdown by kind). The cost is the
- current session's own, priced call by call so a session that changed model adds up right, and it
- is never a bill (Claude Max and Google AI Ultra are subscriptions); a model the runner has no
- price for is priced at its engine's default and the figure reads "~$1.24". Small sums keep three
- digits ("$0.042") rather than round to "$0.00". The card has no tap action. No name or "doing now" line, never the model, and no Parent/Started rows
-. No swarm-wide map or rail
- strip any more.
-- **No Agent Details, no Agents page**. A turn's steps reopen from the live card rows, the
- transcript's "N steps" and the selection pill as the `Reasoning` sheet (`ReasoningView`: Steps and
- Stats tabs, rows push `StepDetail`); on Mac it is the window-wide `StepSheet`.
-- **Five-block Overview (`PaneOverviewView.swift`)**: every conversation shares the same 5 blocks
- (each hidden when empty; no Attention bar, no Board pane, no Progress Reel, no Archived section):
- 1. `AgentScanCard` (the conversation's own scan card)
- 2. `Progress` (the conversation's own `WorkProgress`, its engine's latest checklist)
- 3. `Agents` (interacted peers from `GET /v1/sessions/<id>/peers` + direct subagents, ordered by
- work priority above then interaction recency + open-frequency lift; defaults to top 6 rows with
- a `Show all (N)` toggle for 200+ peers)
- 4. `Webpages` (and active `Remote Desktop` sessions in scope)
- 5. `Artifacts` (session deliverables from `GET /v1/sessions/<id>/artifacts`; items with `path` open
- directly in `FileViewerView`, others open in `ArtifactPaneView`)
+- **Three-module information architecture (2026-12-19)**:
+  1. **Main Chat**: shows only what the agent intentionally communicates to the user (message bubbles, cards, suggested replies, attachments) plus the fixed-size Editorial Paper Capsule at the bottom for active turns and resting background waits (zero expanding/collapsing inline status cards).
+  2. **Work-only Overview (`PaneOverviewView.swift`)**: shows purely this thread's work, deliverables, and related threads—no `AgentScanCard` and no agent telemetry. Each block hides when empty:
+     1. `Progress` (the conversation's latest checklist with `done / total` count and a 4 pt progress bar)
+     2. `Artifacts` (session deliverables from `GET /v1/sessions/<id>/artifacts`, with count; items with `path` open directly in `FileViewerView`, others open in `ArtifactPaneView`)
+     3. `Threads` (interacted peers from `GET /v1/sessions/<id>/peers` + direct subagents, ordered by work priority then recency + open-frequency lift; defaults to top 6 rows with a `Show all (N)` toggle, tapping navigates directly to that thread)
+     4. `Webpages` (and active `Remote Desktop` sessions in scope)
+  3. **On-Demand Agent Detail (`AgentScanCard.swift`, zero space when idle/working)**: opens only when the user taps the avatar (to `Status`) or the status capsule (to `Steps`) to inspect or debug the agent. Native `.sheet` on iPhone (snug on `Status`, `.large` on `Steps`) and adaptive popover (`432 pt` wide, up to `620 pt` tall on `Steps`) on iPad/Mac Catalyst; slide-over drawer in the Web shell (`web/shell.js`). `Status` holds the 48h context/wake chart, compact `Compact ×N` / `Recycle ×N` runtime strip, context breakdown, and 4 borderless capsule actions. `Steps` holds the full-conversation chronological turn-grouped trace with `All / Tools / Thinking / Messages` filters, `Load earlier turns` across retired lineage, context-reset dividers, active checklist, live tailing, and inline `StepDetail` drill-down. No separate Agents page; historical turn steps also remain reachable from transcript actions via `ReasoningView` / `StepSheet`.
 - **Runtime page** (was Environment; the user picked it from rendered mockups and an HTML demo, 2026-12-15,
  runtime-page): four sections in a native segmented control, Usage (opens first), Plugins, Processes,
  Settings (`.principal` on iPad, centred titlebar overlay with `.macTitlebarInteractive` and

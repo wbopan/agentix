@@ -432,7 +432,7 @@ enum WebAction: Sendable {
     case copyText(text: String)
     case showMarkdown(text: String)
     case retryLoad
-    case openAgentMenu(sessionId: String?, rect: CGRect)
+    case openAgentMenu(sessionId: String?, rect: CGRect, tab: String? = nil)
     /// The model picker (ModelPicker.swift) at the chip above the composer or at +.
     case openModelPicker(rect: CGRect)
 }
@@ -2138,7 +2138,7 @@ final class ChatWebHost {
         case "agentMenu":
             onInteraction?()
             guard let rect = Self.rect(body) else { break }
-            onAction?(.openAgentMenu(sessionId: body["sessionId"] as? String, rect: rect))
+            onAction?(.openAgentMenu(sessionId: body["sessionId"] as? String, rect: rect, tab: body["tab"] as? String))
         default:
             break
         }

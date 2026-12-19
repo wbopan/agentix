@@ -3509,16 +3509,11 @@ html[data-mode="artifact"] #root.artifact-kind-html {
   --live-font: 15px;
   --live-head-h: 40px;
   --cap-pad: 4px;
-  --live-card-h: 228px;
-  --live-card-head-h: 48px;
-  --live-rail: light-dark(rgba(60, 60, 67, .22), rgba(235, 235, 245, .24));
   --live-rest-gap: 22px;
 }
 html[data-platform="mac"] {
   --live-row: 22px;
   --live-font: 14px;
-  --live-card-h: 214px;
-  --live-card-head-h: 44px;
 }
 .live-area {
   min-height: var(--live-head-h);
@@ -3533,12 +3528,12 @@ html[data-platform="mac"] {
   cursor: default;
   overflow: visible;
 }
-/* Editorial Paper Sheet + Collapsible Fluid Capsule:
-   - Expanded (.working-card): fixed-height multi-line card with top-left 32 pt Agent badge,
-     quiet mode tabs (实时 / 进度 / 步骤), top-right collapse button, and whole-card tap-to-cycle.
-   - Collapsed (.working-capsule): fluid-width paper capsule sharing the same surface tokens,
-     continuous unified shimmer across icon + text, and tap-to-expand back into the card.
-   - Resting: folds back to the bare left-aligned 32 pt avatar. */
+/* Unified Fixed-Height Editorial Paper Capsule:
+   - Working (.working-capsule) and Resting Background-Wait (.waiting-capsule, #506):
+     fluid-width 40 pt paper capsule sharing the same surface tokens, continuous unified
+     shimmer across icon + text, never expanding inline inside the chat stream.
+     Tapping `.live-avatar` opens Agent Detail -> Status; tapping the capsule opens Detail -> Steps.
+   - Idle (neither working nor waiting): bare left-aligned 32 pt resting avatar. */
 .live-shell {
   position: relative;
   display: flex;
@@ -3555,23 +3550,8 @@ html[data-platform="mac"] {
 @media (prefers-reduced-motion: reduce) {
   .live-shell { transition: none; }
 }
-.live-area.working-card .live-shell {
-  width: 100%;
-  height: var(--live-card-h);
-  background: var(--card);
-  border: var(--hairline) solid var(--icard-line);
-  border-radius: var(--r-card);
-  box-shadow: var(--icard-shadow);
-  overflow: hidden;
-  cursor: pointer;
-  user-select: none;
-  -webkit-user-select: none;
-  --badge-under: var(--card);
-}
-html[data-platform="mac"] .live-area.working-card .live-shell {
-  max-width: 540px;
-}
-.live-area.working-capsule .live-shell {
+.live-area.working-capsule .live-shell,
+.live-area.waiting-capsule .live-shell {
   width: fit-content;
   max-width: 100%;
   height: var(--live-head-h);
@@ -3584,8 +3564,14 @@ html[data-platform="mac"] .live-area.working-card .live-shell {
   user-select: none;
   -webkit-user-select: none;
   --badge-under: var(--card);
+  transition: transform var(--t-quick) var(--ease-out-soft);
 }
-html[data-platform="mac"] .live-area.working-capsule .live-shell {
+.live-area.working-capsule .live-shell:active,
+.live-area.waiting-capsule .live-shell:active {
+  transform: scale(0.985);
+}
+html[data-platform="mac"] .live-area.working-capsule .live-shell,
+html[data-platform="mac"] .live-area.waiting-capsule .live-shell {
   max-width: min(100%, 540px);
 }
 .live-head {
@@ -3600,19 +3586,13 @@ html[data-platform="mac"] .live-area.working-capsule .live-shell {
   padding: 0 var(--cap-pad);
   box-sizing: border-box;
 }
-.live-area.working-card .live-head {
-  height: var(--live-card-head-h);
-  padding: 0 10px 0 12px;
-  gap: 10px;
-  border-bottom: var(--hairline) solid var(--line-soft);
-}
-.live-area.working-capsule .live-head {
+.live-area.working-capsule .live-head,
+.live-area.waiting-capsule .live-head {
   height: 100%;
   width: auto;
   max-width: 100%;
   padding: 0 14px 0 var(--cap-pad);
   gap: 8px;
-  border-bottom: 0;
 }
 .live-head-main {
   flex: 1;
@@ -3622,12 +3602,9 @@ html[data-platform="mac"] .live-area.working-capsule .live-shell {
   align-items: center;
   gap: 8px;
 }
-.live-status .member-ref,
 .live-capsule-body .member-ref { pointer-events: none; }
-.live-area.working-card .live-head-main {
-  height: auto;
-}
-.live-area.working-capsule .live-head-main {
+.live-area.working-capsule .live-head-main,
+.live-area.waiting-capsule .live-head-main {
   flex: 0 1 auto;
   height: auto;
 }
@@ -3658,70 +3635,7 @@ html[data-platform="mac"] .live-area.working-capsule .live-shell {
 .live-avatar:not(.pending):active {
   transform: scale(0.9);
 }
-.live-tabs {
-  display: none;
-  align-items: center;
-  gap: 3px;
-  min-width: 0;
-  flex: 0 1 auto;
-}
-.live-area.working-card .live-tabs {
-  display: inline-flex;
-}
-.live-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 10px;
-  border-radius: var(--r-capsule);
-  font-size: calc(var(--font-sub) - 0.5px);
-  font-weight: 500;
-  line-height: 1.25;
-  color: var(--ink-quiet);
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color var(--t-quick) ease, color var(--t-quick) ease;
-}
-html[data-platform="mac"] .live-tab {
-  font-size: var(--font-sub);
-  padding: 3px 9px;
-}
-.live-tab.active {
-  background: var(--icard-btn);
-  color: var(--ink);
-  font-weight: 600;
-}
-.live-tab-count {
-  font-variant-numeric: tabular-nums;
-  opacity: .76;
-  font-weight: 500;
-}
-.live-collapse-btn {
-  display: none;
-  margin-left: auto;
-  flex: none;
-  width: 30px;
-  height: 30px;
-  border: 0;
-  padding: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--ink-quiet);
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-  transition: background-color var(--t-quick) ease, color var(--t-quick) ease;
-}
-.live-area.working-card .live-collapse-btn {
-  display: inline-flex;
-}
-.live-collapse-btn:hover,
-.live-collapse-btn:active {
-  background: var(--icard-btn);
-  color: var(--ink);
-}
-/* Collapsed fluid capsule content: unified mask shimmer sweeps across icon and text at all times. */
+/* Unified fluid capsule content: mask shimmer sweeps across icon and text in both working & waiting states. */
 .live-capsule-body {
   display: none;
   align-items: center;
@@ -3733,8 +3647,12 @@ html[data-platform="mac"] .live-tab {
   font-weight: 500;
   line-height: 1.25;
 }
-.live-area.working-capsule .live-capsule-body {
+.live-area.working-capsule .live-capsule-body,
+.live-area.waiting-capsule .live-capsule-body {
   display: inline-flex;
+}
+.live-area.working-capsule .live-capsule-body.running,
+.live-area.waiting-capsule .live-capsule-body.running {
   -webkit-mask-image: linear-gradient(105deg, rgba(0, 0, 0, 0.44) 0%, rgba(0, 0, 0, 0.44) 30%, #000 48%, rgba(0, 0, 0, 0.44) 66%, rgba(0, 0, 0, 0.44) 100%);
   mask-image: linear-gradient(105deg, rgba(0, 0, 0, 0.44) 0%, rgba(0, 0, 0, 0.44) 30%, #000 48%, rgba(0, 0, 0, 0.44) 66%, rgba(0, 0, 0, 0.44) 100%);
   -webkit-mask-size: 240% 100%;
@@ -3748,7 +3666,8 @@ html[data-platform="mac"] .live-tab {
   100% { -webkit-mask-position: -100% 0; mask-position: -100% 0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .live-area.working-capsule .live-capsule-body {
+  .live-area.working-capsule .live-capsule-body.running,
+  .live-area.waiting-capsule .live-capsule-body.running {
     -webkit-mask-image: none;
     mask-image: none;
     animation: none;
@@ -3776,261 +3695,10 @@ html[data-platform="mac"] .live-tab {
   white-space: nowrap;
 }
 .live-capsule-body.live-error {
-  color: var(--err);
+  color: var(--danger);
 }
-/* Fixed-height card body: never resizes across thinking paragraphs, tools, Progress, or Steps. */
-.live-body {
-  display: none;
-  flex: 1;
-  min-height: 0;
-  position: relative;
-  overflow: hidden;
-  flex-direction: column;
-}
-.live-area.working-card .live-body {
-  display: flex;
-}
-.live-view {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-.live-view[hidden] { display: none; }
-.live-view.view-in {
-  animation: icard-receipt-in var(--t-quick) var(--ease-out-soft) both;
-}
-/* Pane 1: Live raw thinking paragraphs + chronological tool calls (no bottom tool bar). */
-.live-stream {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
-  padding: 12px 16px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  touch-action: pan-y;
-}
-.live-stream.scrolled-top {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 100%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 100%);
-}
-html[data-platform="mac"] .live-stream {
-  padding: 11px 16px 13px;
-}
-.live-think-group {
-  border-left: 2px solid var(--live-rail);
-  padding-left: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-.live-think-para {
-  font-size: calc(var(--font-body) - 1.5px);
-  line-height: 1.50;
+.live-capsule-body.live-quiet {
   color: var(--ink2);
-  word-break: break-word;
-  overflow-wrap: anywhere;
-}
-html[data-platform="mac"] .live-think-para {
-  font-size: calc(var(--font-body) - 1.5px);
-  line-height: 1.54;
-}
-.live-think-para.earlier { opacity: .74; }
-.live-think-para.current { color: var(--ink); opacity: .94; }
-.live-think-heading {
-  display: block;
-  font-size: calc(var(--font-body) - 2px);
-  font-weight: 600;
-  color: var(--ink);
-  margin-bottom: 2px;
-  letter-spacing: -0.01em;
-}
-.live-think-para.earlier .live-think-heading { opacity: .88; }
-.live-think-code {
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: .9em;
-  padding: 1px 4px;
-  border-radius: var(--r-mark);
-  background: var(--icard-callout);
-  color: var(--ink);
-}
-.live-stream-tool {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: calc(var(--font-body) - 2px);
-  line-height: 1.42;
-  color: var(--ink2);
-  min-width: 0;
-}
-.live-stream-tool.running { color: var(--ink); }
-.live-stream-tool .live-icon {
-  margin-top: 2px;
-}
-.live-stream-tool-body {
-  flex: 1;
-  min-width: 0;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  word-break: break-word;
-}
-.live-stream-tool .live-act {
-  font-weight: 550;
-  color: inherit;
-  margin-right: 6px;
-}
-.live-stream-tool.done .live-act { color: var(--ink2); }
-.live-stream-tool .live-stream-detail {
-  color: var(--ink2);
-}
-.live-stream-tool .live-stream-detail.mono {
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: calc(var(--font-body) - 3px);
-}
-.live-stream-tool .live-time {
-  margin-top: 2px;
-}
-.live-stream-phase {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--live-font);
-  line-height: var(--live-row);
-  color: var(--ink);
-  min-width: 0;
-}
-.live-stream-phase-text {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.live-stream-phase.live-error,
-.live-stream-phase.live-error .live-stream-phase-text,
-.live-stream-phase.live-error .live-icon { color: var(--danger); }
-.live-stream-phase.live-quiet,
-.live-stream-phase.live-quiet .live-stream-phase-text,
-.live-stream-phase.live-quiet .live-icon { color: var(--ink2); }
-.live-stream-phase.running .live-stream-phase-text,
-.live-status.active-wait .live-status-line {
-  -webkit-mask-image: linear-gradient(90deg, rgba(0, 0, 0, .45) 0%, #000 22%, rgba(0, 0, 0, .45) 44%, rgba(0, 0, 0, .45) 100%);
-  mask-image: linear-gradient(90deg, rgba(0, 0, 0, .45) 0%, #000 22%, rgba(0, 0, 0, .45) 44%, rgba(0, 0, 0, .45) 100%);
-  -webkit-mask-size: 250% 100%;
-  mask-size: 250% 100%;
-  animation: live-row-shimmer 1.8s linear infinite; /* design-lint: allow (continuous shimmer sweep) */
-}
-@keyframes live-row-shimmer {
-  from { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
-  to { -webkit-mask-position: -60% 0; mask-position: -60% 0; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .live-stream-phase.running .live-stream-phase-text,
-  .live-status.active-wait .live-status-line { animation: none; -webkit-mask-image: none; mask-image: none; }
-}
-/* Pane 2: In-card Progress checklist (reuses shared progressRowHtml). */
-.live-progress-pane {
-  padding: 10px 14px 10px;
-}
-.live-prog-bar {
-  height: 4px;
-  border-radius: var(--r-capsule);
-  background: var(--icard-btn);
-  overflow: hidden;
-  flex: none;
-  margin: 0 2px 8px;
-}
-.live-prog-fill {
-  height: 100%;
-  border-radius: var(--r-capsule);
-  background: var(--ok);
-  transition: width var(--t-standard) ease-out;
-}
-.live-prog-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
-  touch-action: pan-y;
-}
-.live-prog-list .live-row.progress-row {
-  display: flex;
-  align-items: center;
-  box-sizing: border-box;
-  height: auto;
-  min-height: 30px;
-  padding: 3px 4px;
-  gap: 8px;
-  font-size: calc(var(--font-body) - 1.5px);
-  line-height: 1.35;
-}
-html[data-platform="mac"] .live-prog-list .live-row.progress-row {
-  min-height: 27px;
-  font-size: calc(var(--font-body) - 1.5px);
-}
-/* Pane 3: In-card Steps timeline (newest on top). */
-.live-steps-pane {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
-  padding: 10px 16px 12px;
-  touch-action: pan-y;
-}
-.live-steps-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.live-steps-list:empty::before {
-  content: "No steps yet";
-  color: var(--ink2);
-  font-size: var(--live-font);
-}
-html[data-lang="zh"] .live-steps-list:empty::before { content: "暂无步骤"; }
-.live-steps-list .live-row {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-height: 28px;
-  font-size: calc(var(--font-body) - 2px);
-  white-space: nowrap;
-}
-html[data-platform="mac"] .live-steps-list .live-row {
-  min-height: 25px;
-}
-.live-steps-list .live-row:not(:last-child)::before {
-  content: "";
-  position: absolute;
-  left: 7.5px;
-  top: 22px;
-  bottom: -6px;
-  width: 1px;
-  background: var(--line-soft);
-  pointer-events: none;
-}
-.live-steps-list .live-row:not(.newest) .live-act { color: var(--ink2); }
-.live-steps-list .live-row.newest .live-thought-line { color: var(--ink); }
-.live-steps-list .live-row.live-error,
-.live-steps-list .live-row.live-error .live-act,
-.live-steps-list .live-row.live-error .live-icon { color: var(--danger); }
-.live-steps-list .live-row.live-quiet,
-.live-steps-list .live-row.live-quiet .live-act,
-.live-steps-list .live-row.live-quiet .live-icon { color: var(--ink2); }
-.live-stream::-webkit-scrollbar,
-.live-prog-list::-webkit-scrollbar,
-.live-steps-pane::-webkit-scrollbar {
-  width: 0;
-  height: 0;
 }
 
 /* Remain in the transcript for row actions, but anchor to the dock outside layout.
@@ -4162,44 +3830,6 @@ html[data-lang="zh"] .live-pane:empty::before { content: "暂无步骤"; }
 :root { --pane-hover: rgba(120, 120, 128, .13); }
 .checklist.joined { border-radius: var(--r-card) var(--r-card) 0 0; border-bottom: 0; padding-bottom: 4px; }
 [data-block-id="live"] { position: relative; }
-/* Single quiet status line right of the resting avatar (background tasks). */
-.live-status {
-  flex: 1;
-  min-width: 0;
-  height: var(--live-head-h);
-  display: flex;
-  align-items: center;
-}
-.live-status[hidden] { display: none; }
-.live-status-plain {
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  min-width: 0;
-  padding: 4px 6px;
-  margin-left: -6px;
-  border: 0;
-  border-radius: var(--r-row);
-  background: transparent;
-  color: var(--ink2);
-  font-family: inherit;
-  font-size: var(--live-font);
-  font-weight: 400;
-  line-height: var(--live-row);
-  text-align: left;
-  transition: background-color var(--t-quick);
-}
-.live-status.active-wait .live-status-plain {
-  color: var(--ink);
-}
-.live-status-line {
-  display: block;
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 /* Shared with PaneOverviewView.StepRow. */
 :root {
   --step-row: 36px; --step-font: 16px; --step-glyph: 16px; --step-mark: 24px;

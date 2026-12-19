@@ -212,6 +212,7 @@
       case "retryLoad": if (S.chat) openChat(S.chat.id, true); break;
       case "answer": if (S.chat) api("POST", `/v1/requests/${encodeURIComponent(m.questionId)}`, JSON.parse(m.payload || "{}")).catch(() => {}); break;
       case "openSession": case "openMember": if (m.sessionId) location.hash = `#/chat/${encodeURIComponent(m.sessionId)}`; break;
+      case "agentMenu": openAgentDetail(m.sessionId || (S.chat && S.chat.id), m.tab === "steps" ? "steps" : "status"); break;
       case "copyText": if (m.text) navigator.clipboard?.writeText(m.text).catch(() => {}); break;
       case "previewImage": if (m.urls && m.urls.length) openLightbox(m.urls[m.index || 0]); break;
       default: break; // haptics, telemetry, selection and the native composer's state have no web side
@@ -309,8 +310,194 @@
       chat.hasOlder = !!d.hasOlder;
       chat.oldestId = d.oldestId || chat.oldestId;
       toChat({ type: "patch", sessionId: chat.id, upsert: items.map(serializeItem), remove: [], hasOlder: chat.hasOlder });
+      renderAgentDetailIfOpen();
     } catch (_) { /* the page asks again when it scrolls up */ }
     chat.loadingOlder = false;
+  }
+
+  // ---- Two-tab Agent Detail drawer (Status | Steps) for the Web shell --------------------------------------------
+  let detailState = { open: false, sessionId: "", tab: "status", filter: "all", info: null, expandedId: "", fullItems: new Map() };
+  function ensureDetailModal() {
+    let el = $("agent-detail-modal");
+    if (el) return el;
+    el = document.createElement("div");
+    el.id = "agent-detail-modal";
+    el.hidden = true;
+    el.innerHTML = `<div class="ad-scrim"></div><div class="ad-sheet" role="dialog" aria-modal="true" aria-label="Agent Detail">` +
+      `<div class="ad-head"><div class="ad-title-wrap"><span class="ad-title"></span><span class="ad-sub"></span></div>` +
+      `<button type="button" class="ad-close" aria-label="Close">&times;</button></div>` +
+      `<div class="ad-tabs" role="tablist"><button type="button" class="ad-tab" data-ad-tab="status" role="tab">Status</button>` +
+      `<button type="button" class="ad-tab" data-ad-tab="steps" role="tab">Steps</button></div>` +
+      `<div class="ad-body"></div></div>`;
+    el.querySelector(".ad-scrim").addEventListener("click", closeAgentDetail);
+    el.querySelector(".ad-close").addEventListener("click", closeAgentDetail);
+    el.querySelector(".ad-tabs").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-ad-tab]");
+      if (!btn) return;
+      detailState.tab = btn.dataset.adTab === "steps" ? "steps" : "status";
+      renderAgentDetail();
+    });
+    el.querySelector(".ad-body").addEventListener("click", async (e) => {
+      const chip = e.target.closest("[data-ad-filter]");
+      if (chip) { detailState.filter = chip.dataset.adFilter; renderAgentDetail(); return; }
+      if (e.target.closest("[data-ad-older]")) { await loadOlder(); renderAgentDetail(); return; }
+      const stepRow = e.target.closest("[data-ad-step]");
+      if (stepRow) {
+        const itemId = stepRow.dataset.adStep;
+        detailState.expandedId = detailState.expandedId === itemId ? "" : itemId;
+        renderAgentDetail();
+        if (detailState.expandedId && !detailState.fullItems.has(itemId) && detailState.sessionId) {
+          try {
+            const r = camel(await api("GET", `/v1/sessions/${encodeURIComponent(detailState.sessionId)}/items/${encodeURIComponent(itemId)}`));
+            if (r && r.item) { detailState.fullItems.set(itemId, r.item); renderAgentDetail(); }
+          } catch (_) {}
+        }
+      }
+    });
+    document.body.appendChild(el);
+    return el;
+  }
+
+  function closeAgentDetail() {
+    detailState.open = false;
+    const el = $("agent-detail-modal");
+    if (el) el.hidden = true;
+  }
+
+  function escHtml(s) {
+    return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+  }
+  function shortTok(n) {
+    if (!Number.isFinite(n) || n <= 0) return "0";
+    return n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(Math.round(n));
+  }
+  function clockOf(ts) {
+    if (!ts || ts <= 0) return "";
+    const d = new Date(ts * 1000);
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+
+  async function openAgentDetail(sid, tab) {
+    if (!sid) return;
+    detailState.open = true;
+    detailState.sessionId = sid;
+    detailState.tab = tab === "steps" ? "steps" : "status";
+    detailState.expandedId = "";
+    const modal = ensureDetailModal();
+    modal.hidden = false;
+    renderAgentDetail();
+    try {
+      const info = camel(await api("GET", `/v1/sessions/${encodeURIComponent(sid)}/info`));
+      if (detailState.open && detailState.sessionId === sid) {
+        detailState.info = info;
+        renderAgentDetail();
+      }
+    } catch (_) {}
+  }
+
+  function renderAgentDetailIfOpen() {
+    if (detailState.open) renderAgentDetail();
+  }
+
+  function renderAgentDetail() {
+    const modal = $("agent-detail-modal");
+    if (!modal || !detailState.open) return;
+    const chat = S.chat && S.chat.id === detailState.sessionId ? S.chat : null;
+    const st = (chat && chat.state) || S.sessions.get(detailState.sessionId) || {};
+    const title = plain(st.title) || detailState.sessionId;
+    const info = detailState.info;
+    const modelLabel = (info && (info.modelName || info.model)) || st.model || "";
+    const stateLabel = st.working ? "Working" : (Array.isArray(st.backgroundTasks) && st.backgroundTasks.length ? "Waiting" : "Idle");
+    modal.querySelector(".ad-title").textContent = title;
+    modal.querySelector(".ad-sub").textContent = [modelLabel, stateLabel].filter(Boolean).join("  ");
+    modal.querySelectorAll(".ad-tab").forEach((b) => {
+      const on = b.dataset.adTab === detailState.tab;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    const body = modal.querySelector(".ad-body");
+    if (detailState.tab === "status") {
+      const c48 = info && info.cost48h;
+      const ctx = info && info.context;
+      const act = info && info.activity48h;
+      const compN = (act && Array.isArray(act.compactions)) ? act.compactions.length : 0;
+      const recN = (act && Array.isArray(act.recycles)) ? act.recycles.length : 0;
+      const costStr = c48 ? `$${Number(c48.total || 0).toFixed(2)}` : "–";
+      const cacheStr = c48 && typeof c48.cacheHit === "number" ? `${Math.round(c48.cacheHit * 100)}% cached` : "";
+      const ctxStr = ctx ? `${shortTok(ctx.used)} / ${shortTok(ctx.max)}` : "–";
+      const ctxPct = ctx && ctx.max > 0 ? Math.min(100, Math.round((ctx.used / ctx.max) * 100)) : 0;
+      body.innerHTML = `<div class="ad-status">` +
+        `<div class="ad-kv"><span>48h Cost</span><b>${escHtml(costStr)} ${escHtml(cacheStr)}</b></div>` +
+        `<div class="ad-kv"><span>Context</span><b>${escHtml(ctxStr)}</b></div>` +
+        `<div class="ad-bar"><div class="ad-bar-fill" style="width:${ctxPct}%"></div></div>` +
+        (compN || recN ? `<div class="ad-kv"><span>Compactions / Recycles</span><b>Compact ×${compN}  Recycle ×${recN}</b></div>` : "") +
+        `</div>`;
+      return;
+    }
+    const items = chat ? [...chat.items.values()].sort((a, b) => (a.ord || 0) - (b.ord || 0)) : [];
+    const f = detailState.filter;
+    const filters = [
+      ["all", "All"],
+      ["tools", "Tools"],
+      ["thinking", "Thinking"],
+      ["messages", "Messages"],
+    ];
+    let html = `<div class="ad-filters">` + filters.map(([k, lbl]) =>
+      `<button type="button" class="ad-chip${f === k ? " active" : ""}" data-ad-filter="${k}">${lbl}</button>`
+    ).join("") + `</div>`;
+    if (chat && chat.hasOlder) {
+      html += `<div class="ad-older-wrap"><button type="button" class="ad-older" data-ad-older="1">Load earlier turns</button></div>`;
+    }
+    html += `<div class="ad-steps">`;
+    let count = 0;
+    for (const it of items) {
+      const k = it.kind;
+      if (k === "event" && ["compacted", "recycled", "moved"].includes(it.event || "")) {
+        html += `<div class="ad-event">${escHtml(it.event === "compacted" ? "Context compacted" : it.event === "recycled" ? "Context recycled" : (it.text || "Session moved"))} ${escHtml(clockOf(it.ts))}</div>`;
+        continue;
+      }
+      if (k === "user" || k === "inbox" || k === "wake") {
+        if (f !== "all" && f !== "messages") continue;
+        const isUser = k === "user" || !!(it.cite && it.cite.trim());
+        const text = plain(isUser ? (it.cite || it.text || "") : (it.text || ""));
+        html += `<div class="ad-trigger${isUser ? " user" : ""}"><div class="ad-trigger-meta"><span>${isUser ? "You" : escHtml(it.sender || it.source || "System")}</span><span>${escHtml(clockOf(it.ts))}</span></div><div class="ad-trigger-text">${escHtml(text.slice(0, 220))}</div></div>`;
+        count += 1;
+        continue;
+      }
+      if (k === "tool" && (f === "all" || f === "tools")) {
+        const t = it.tool || {};
+        const line = (t.status === "running" ? t.doing : t.done) || [t.verb || t.name, t.summary].filter(Boolean).join(" ") || "Tool";
+        const expanded = detailState.expandedId === it.id;
+        const full = detailState.fullItems.get(it.id) || it;
+        const detailText = expanded ? [full.tool && full.tool.command, full.tool && full.tool.args, full.tool && full.tool.output].filter(Boolean).join("\n\n") : "";
+        html += `<div class="ad-step${t.status === "failed" ? " err" : ""}" data-ad-step="${escHtml(it.id)}">` +
+          `<div class="ad-step-line"><span class="ad-step-title">${escHtml(line)}</span><span class="ad-step-meta">${t.secs ? `${Number(t.secs).toFixed(1)}s` : escHtml(clockOf(it.ts))}</span></div>` +
+          (expanded && detailText ? `<pre class="ad-step-pre">${escHtml(detailText.slice(0, 4000))}</pre>` : "") +
+          `</div>`;
+        count += 1;
+      } else if (k === "thought" && (f === "all" || f === "thinking")) {
+        const expanded = detailState.expandedId === it.id;
+        const full = detailState.fullItems.get(it.id) || it;
+        const firstLine = plain((it.text || "").split("\n")[0] || "");
+        html += `<div class="ad-step thought" data-ad-step="${escHtml(it.id)}">` +
+          `<div class="ad-step-line"><span class="ad-step-title">${escHtml(firstLine || "Thinking")}</span><span class="ad-step-meta">${escHtml(clockOf(it.ts))}</span></div>` +
+          (expanded ? `<pre class="ad-step-pre">${escHtml((full.text || "").slice(0, 4000))}</pre>` : "") +
+          `</div>`;
+        count += 1;
+      } else if ((k === "agent" || k === "commentary") && (f === "all" || f === "messages")) {
+        const snippet = plain(it.text || "");
+        if (snippet) {
+          html += `<div class="ad-reply">${escHtml(snippet.slice(0, 240))}</div>`;
+          count += 1;
+        }
+      } else if (k === "error" && (f === "all" || f === "tools")) {
+        html += `<div class="ad-step err"><div class="ad-step-line"><span class="ad-step-title">${escHtml(it.text || "Run failed")}</span></div></div>`;
+        count += 1;
+      }
+    }
+    if (!count) html += `<div class="ad-empty">No steps yet</div>`;
+    html += `</div>`;
+    body.innerHTML = html;
   }
 
   function openHome() {
@@ -435,6 +622,7 @@
         for (const id of e.remove || []) chat.items.delete(id);
         for (const it of e.upsert || []) chat.items.set(it.id, it);
         toChat({ type: "patch", sessionId: chat.id, upsert: (e.upsert || []).map(serializeItem), remove: e.remove || [] });
+        renderAgentDetailIfOpen();
         break;
       case "state": {
         const st = e.state;
@@ -446,6 +634,7 @@
           chat.state = Object.assign({}, chat.state, st, { models: st.models || chat.state.models });
           toChat(Object.assign({ type: "patch", sessionId: chat.id }, sessionMeta(chat.state)));
           renderBar();
+          renderAgentDetailIfOpen();
           syncComposer();
         }
         break;
@@ -719,7 +908,7 @@
   function closeDrawer() { document.body.classList.remove("drawer-open"); $("scrim").hidden = true; }
   $("menu").addEventListener("click", openDrawer);
   $("scrim").addEventListener("click", closeDrawer);
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeDrawer(); closeAgentDetail(); } });
 
   // An iPhone's keyboard does not shrink the page: hold the shell to what is visible so the composer stays above it.
   const vv = window.visualViewport;

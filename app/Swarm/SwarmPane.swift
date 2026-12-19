@@ -1,7 +1,7 @@
 import SwiftUI
 
 // iPad and Mac: a two-level right pane beside any conversation.
-// Level 1 is native SwiftUI `PaneOverviewView` (Agent Card -> Progress -> Agents -> Webpages -> Artifacts, optional sections omitted when empty).
+// Level 1 is native SwiftUI `PaneOverviewView` (Progress -> Artifacts -> Threads -> Webpages/Remote Desktop, optional sections omitted when empty).
 // Level 2 is the selected subpage (Peer Agent, Webpage, Artifact, File, or Remote Desktop) under a
 // single-row floating Safari-style top bar (`PaneSafariBar`).
 //

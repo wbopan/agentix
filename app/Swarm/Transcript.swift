@@ -538,8 +538,10 @@ struct StepDetail: View {
         }
         .halfSheet()
         .task {
-            // The transcript carries a short copy of long output; fetch the whole step.
-            if item.id.hasPrefix("s"), let whole = try? await model.api.item(sessionID, item.id) { full = whole }
+            // The transcript carries a short copy of long output; fetch the whole step across all
+            // engines (agy, Claude Code, Codex) and retired lineage (`sh~<prevSid>~<origId>`).
+            if item.local == nil, item.kind == "tool" || item.kind == "thought",
+               let whole = try? await model.api.item(sessionID, item.id) { full = whole }
         }
     }
 
