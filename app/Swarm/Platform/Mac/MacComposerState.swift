@@ -27,7 +27,7 @@ struct MacCompletionItem: Identifiable {
     }
     let id = UUID()
     var kind: Kind
-    var title: String
+    var label: String
     var detail: String
 }
 

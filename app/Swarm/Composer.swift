@@ -1940,12 +1940,7 @@ extension ComposerView: UIDropInteractionDelegate {
 
 import UniformTypeIdentifiers
 
-/// UITextView can defer a long press's target action until the next touch event.
-/// Start directly on the deadline, keeping UIKit's gesture state for cancellation
-/// of taps. A swipe before the deadline remains the text view's own pan.
-@MainActor
 // MARK: - The field
-
 
 @MainActor
 final class ComposerTextView: UITextView {
@@ -2106,8 +2101,6 @@ final class ProgressCapsule: UIControl {
     }
 }
 
-/// A round button in the recording bar.
-@MainActor
 /// Embedded single-line reply quote pill nested inside the top of `ComposerView.field`
 /// (DESIGN.md "Composer"): `[↩] <truncated excerpt> [×]`, concentric with `field`.
 @MainActor

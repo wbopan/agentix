@@ -2,6 +2,8 @@ import AgentixCore
 import CryptoKit
 import Foundation
 import ImageIO
+import PhotosUI
+import SwiftUI
 import UniformTypeIdentifiers
 #if os(iOS)
 import GameController
