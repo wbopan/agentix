@@ -678,7 +678,11 @@ private struct ListLook: ViewModifier {
 
     func body(content: Content) -> some View {
         if sidebar {
+#if os(macOS)
+            content.listStyle(.sidebar)
+#else
             content.listStyle(.sidebar).listSectionSpacing(RowMetrics.sectionGap)
+#endif
         } else {
             content.listStyle(.plain).scrollContentBackground(.hidden).background(Color.paper)
         }

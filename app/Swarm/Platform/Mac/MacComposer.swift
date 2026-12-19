@@ -1168,7 +1168,7 @@ private struct MacComposerPanelView: View {
             Image(systemName: "arrowshape.turn.up.left")
                 .font(.system(size: m.quoteIcon, weight: .semibold))
                 .foregroundStyle(Color.ink2)
-            Text(ComposerQuote.preview(raw))
+            Text(ComposerQuote.preview(raw)) // design-lint: allow (plain quote excerpt matching iOS ComposerQuotePill)
                 .font(.system(size: m.subFont))
                 .foregroundStyle(Color(platform: ComposerFill.quoteInk))
                 .lineLimit(1)
