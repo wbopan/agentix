@@ -172,16 +172,6 @@ struct ChatView: View {
         return !nav.isPaneActive && nav.active == sessionID
     }
 
-    /// iPhone and compact iPad present the Agent Detail card as a native iOS bottom sheet;
-    /// regular-width iPad and Mac Catalyst anchor it as a popover on the tapped avatar.
-    private var useAgentCardSheet: Bool {
-#if targetEnvironment(macCatalyst)
-        false
-#else
-        UIDevice.current.userInterfaceIdiom == .phone || horizontalSizeClass == .compact
-#endif
-    }
-
     var body: some View {
         let _ = Perf.count("body.ChatView")
         if inPane {
@@ -814,16 +804,12 @@ struct ChatView: View {
             }
             nav.openFile(FileRef(path: path, lineStart: lineStart, lineEnd: lineEnd), in: nav.active ?? sessionID)
 
-        case .openAgentMenu(let sid, let rect, let rawTab):
+        case .openAgentMenu(let sid, _, let rawTab):
             let target = (sid?.isEmpty == false ? sid! : sessionID)
             let initialTab: AgentDetailTab = (rawTab == "steps") ? .steps : .status
-            if useAgentCardSheet {
-                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                pendingAgentCardAction = nil
-                agentCard = AgentCardTarget(id: target, initialTab: initialTab)
-            } else {
-                AgentCardPresenter.present(id: target, initialTab: initialTab, in: host.webView, rect: rect, model: model, nav: nav)
-            }
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            pendingAgentCardAction = nil
+            agentCard = AgentCardTarget(id: target, initialTab: initialTab)
 
         case .openModelPicker(let rect):
             ModelPickerPresenter.present(from: host.webView, rect: rect, model: model, target: .chat(sessionID))

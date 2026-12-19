@@ -1813,4 +1813,39 @@ describe("auto-resume on restart", () => {
     expect(mixedWake.text).not.toContain("<cited from=\"ada\"");
     expect(mixedWake.text).toContain("> [Cited Ada (lead#3)]\n> 再加个单测");
   });
+
+  it("returns upcoming scheduled wakes and active subscriptions in triggersFor", () => {
+    const t = setup();
+    t.board.start({ name: "lead", text: "Start", model: "claude-code/haiku" });
+    t.call("lead", "spawn", {
+      id: "worker-a", name: "Worker A", channel: "proj", brief_title: "Task", brief: "Go", repo: "none",
+    });
+    t.board.receive("mac", { type: "session", agent: "worker-a", session_id: "S-WORKER-A" });
+    const sessionId = t.board.agent("worker-a")?.session_id as string;
+    expect(sessionId).toBe("S-WORKER-A");
+
+    const soon = new Date(1_800_000_000_000 + 30 * 60_000).toISOString();
+    const later = new Date(1_800_000_000_000 + 90 * 60_000).toISOString();
+    expect(t.call("worker-a", "post", {
+      channel: "proj", title: "Later check-in", text: "Ping later", to: ["worker-a"], at: later,
+    }).isError).toBe(false);
+    expect(t.call("lead", "post", {
+      channel: "proj", title: "Earlier check-in", text: "Ping soon", to: ["worker-a"], at: soon,
+    }).isError).toBe(false);
+
+    expect(t.call("worker-a", "subscribe", { channel: "proj", from: "lead" }).isError).toBe(false);
+    expect(t.call("worker-a", "subscribe", { channel: "proj", once: true }).isError).toBe(false);
+
+    const triggers = t.board.triggersFor(sessionId);
+    expect(triggers.scheduledWakes).toHaveLength(2);
+    expect(triggers.scheduledWakes[0].title).toBe("Earlier check-in");
+    expect(triggers.scheduledWakes[0].selfWake).toBe(false);
+    expect(triggers.scheduledWakes[1].title).toBe("Later check-in");
+    expect(triggers.scheduledWakes[1].selfWake).toBe(true);
+    expect(triggers.scheduledWakes[0].at).toBeLessThan(triggers.scheduledWakes[1].at);
+
+    expect(triggers.subscriptions).toHaveLength(2);
+    expect(triggers.subscriptions.some((s: { channel: string; sender: string; once: boolean }) => s.channel === "proj" && s.sender === "lead" && !s.once)).toBe(true);
+    expect(triggers.subscriptions.some((s: { channel: string; sender: string; once: boolean }) => s.channel === "proj" && s.sender === "" && s.once)).toBe(true);
+  });
 });

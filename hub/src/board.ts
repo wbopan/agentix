@@ -2744,8 +2744,8 @@ export class Board {
   }
 
   /** Recently retired sessions (within `[sinceMs, now]`) belonging to the same agent as `sessionId`,
-   *  so `/v1/sessions/<id>/info` can merge 48h activity and 48h cost seamlessly across recycles. */
-  recentRetiredSessions(sessionId: string, sinceMs: number, limit = 8): { session: string; machine: string }[] {
+   *  so `/v1/sessions/<id>/info` can merge 48h/72h activity and cost seamlessly across recycles. */
+  recentRetiredSessions(sessionId: string, sinceMs: number, limit = 12): { session: string; machine: string }[] {
     const agent = this.bySession(sessionId)?.name
       ?? this.one("SELECT agent FROM retired WHERE session = ?", sessionId)?.agent;
     if (!agent) return [];
@@ -2753,6 +2753,46 @@ export class Board {
       "SELECT session, machine FROM retired WHERE agent = ? AND session != ? AND at >= ? ORDER BY at DESC, rowid DESC LIMIT ?",
       agent, sessionId, sinceMs, limit,
     ).map((r) => ({ session: String(r.session), machine: String(r.machine) }));
+  }
+
+  /** Upcoming scheduled check-ins (`later`) and active channel subscriptions (`subscriptions`)
+   *  for the agent owning `sessionId`, surfaced on `GET /v1/sessions/<id>/info`. */
+  triggersFor(sessionId: string): {
+    scheduledWakes: { id: number; at: number; channel: string; title: string; sender: string; selfWake: boolean }[];
+    subscriptions: { channel: string; sender: string; once: boolean; created: number }[];
+  } {
+    const me = this.bySession(sessionId) ?? this.agent(sessionId);
+    const agentName = me ? String(me.name) : "";
+    if (!agentName) return { scheduledWakes: [], subscriptions: [] };
+    const scheduledWakes: { id: number; at: number; channel: string; title: string; sender: string; selfWake: boolean }[] = [];
+    for (const row of this.all("SELECT id, sender, channel, title, recipients, at FROM later WHERE at > ? ORDER BY at ASC", this.now())) {
+      let recipients: string[] = [];
+      try { recipients = JSON.parse(String(row.recipients)); } catch { continue; }
+      const matched = recipients.some((raw) => {
+        const cleaned = String(raw).replace(/^@/, "").trim();
+        return (this.find(cleaned)?.name ?? cleaned) === agentName;
+      });
+      if (!matched) continue;
+      const sender = String(row.sender ?? "").trim();
+      scheduledWakes.push({
+        id: Number(row.id) || 0,
+        at: Math.round(Number(row.at) / 1000),
+        channel: String(row.channel ?? "").trim(),
+        title: String(row.title ?? "").trim(),
+        sender,
+        selfWake: sender === agentName,
+      });
+    }
+    const subscriptions = this.all(
+      "SELECT channel, sender, once, created FROM subscriptions WHERE agent = ? ORDER BY created DESC, channel ASC, sender ASC",
+      agentName,
+    ).map((r) => ({
+      channel: String(r.channel ?? ""),
+      sender: String(r.sender ?? ""),
+      once: Number(r.once) === 1,
+      created: Math.round(Number(r.created) / 1000),
+    }));
+    return { scheduledWakes, subscriptions };
   }
 
   /** Ordered lineage of retired predecessor sessions belonging to `sessionId`'s agent, newest-retired first.

@@ -1492,8 +1492,8 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
     expect(peerCreate.body.title).toBe("运维值班");
     expect(peerCreate.body.text).toContain('no_reply_needed(reason="nothing_to_add")');
 
-    // 6) GET /v1/sessions/<id>/info attaches same-machine 48h retired sessions via `?also=` (excluding >48h stale retired) and injects recycles.
-    sql.exec("INSERT INTO retired (session, machine, at, agent) VALUES (?, ?, ?, ?)", "S-ANCIENT", "cloud", Date.now() - 72 * 3600_000, "ops");
+    // 6) GET /v1/sessions/<id>/info attaches same-machine 72h retired sessions via `?also=` (excluding >72h stale retired), injects recycles, and attaches triggers.
+    sql.exec("INSERT INTO retired (session, machine, at, agent) VALUES (?, ?, ?, ?)", "S-ANCIENT", "cloud", Date.now() - 96 * 3600_000, "ops");
     const infoRes = await hub.fetch(new Request("https://hub.test/v1/sessions/S-MANUAL-3/info"));
     expect(infoRes.status).toBe(200);
     const infoBody: any = await infoRes.json();
@@ -1506,6 +1506,8 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
     expect(alsoList).not.toContain("S-ANCIENT");
     expect(infoBody.activity48h.recycles.length).toBe(3);
     expect(infoBody.cost48h.total).toBe(1.25);
+    expect(Array.isArray(infoBody.triggers.scheduledWakes)).toBe(true);
+    expect(Array.isArray(infoBody.triggers.subscriptions)).toBe(true);
   });
 
   it("stitches retired predecessor transcripts seamlessly across recycles, pagination, item expansion, and offline Mirror", async () => {

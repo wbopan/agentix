@@ -315,8 +315,8 @@
     chat.loadingOlder = false;
   }
 
-  // ---- Two-tab Agent Detail drawer (Status | Steps) for the Web shell --------------------------------------------
-  let detailState = { open: false, sessionId: "", tab: "status", filter: "all", info: null, expandedId: "", fullItems: new Map() };
+  // ---- Two-tab Agent Detail sheet (Status | Steps, Desktop Option M2 + Option A) ----------------------------------
+  let detailState = { open: false, sessionId: "", tab: "status", filter: "all", info: null, expandedId: "", showAllSubs: false, fullItems: new Map() };
   function ensureDetailModal() {
     let el = $("agent-detail-modal");
     if (el) return el;
@@ -325,9 +325,9 @@
     el.hidden = true;
     el.innerHTML = `<div class="ad-scrim"></div><div class="ad-sheet" role="dialog" aria-modal="true" aria-label="Agent Detail">` +
       `<div class="ad-head"><div class="ad-title-wrap"><span class="ad-title"></span><span class="ad-sub"></span></div>` +
-      `<button type="button" class="ad-close" aria-label="Close">&times;</button></div>` +
       `<div class="ad-tabs" role="tablist"><button type="button" class="ad-tab" data-ad-tab="status" role="tab">Status</button>` +
       `<button type="button" class="ad-tab" data-ad-tab="steps" role="tab">Steps</button></div>` +
+      `<button type="button" class="ad-close" aria-label="Close">&times;</button></div>` +
       `<div class="ad-body"></div></div>`;
     el.querySelector(".ad-scrim").addEventListener("click", closeAgentDetail);
     el.querySelector(".ad-close").addEventListener("click", closeAgentDetail);
@@ -341,10 +341,12 @@
       const chip = e.target.closest("[data-ad-filter]");
       if (chip) { detailState.filter = chip.dataset.adFilter; renderAgentDetail(); return; }
       if (e.target.closest("[data-ad-older]")) { await loadOlder(); renderAgentDetail(); return; }
+      if (e.target.closest("[data-ad-toggle-subs]")) { detailState.showAllSubs = !detailState.showAllSubs; renderAgentDetail(); return; }
       const stepRow = e.target.closest("[data-ad-step]");
       if (stepRow) {
         const itemId = stepRow.dataset.adStep;
-        detailState.expandedId = detailState.expandedId === itemId ? "" : itemId;
+        const wide = window.matchMedia && window.matchMedia("(min-width: 780px)").matches;
+        detailState.expandedId = (!wide && detailState.expandedId === itemId) ? "" : itemId;
         renderAgentDetail();
         if (detailState.expandedId && !detailState.fullItems.has(itemId) && detailState.sessionId) {
           try {
@@ -369,12 +371,130 @@
   }
   function shortTok(n) {
     if (!Number.isFinite(n) || n <= 0) return "0";
-    return n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(Math.round(n));
+    return n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}K` : String(Math.round(n));
+  }
+  function shortMoney(v, est) {
+    const p = est ? "~" : "";
+    if (!Number.isFinite(v) || v <= 0) return `${p}$0`;
+    if (v < 0.001) return "<$0.001";
+    return `${p}$${v >= 10 ? v.toFixed(2) : v >= 0.1 ? v.toFixed(2) : v.toFixed(3)}`;
+  }
+  function shortSpan(sec) {
+    if (!Number.isFinite(sec) || sec <= 0) return "0m";
+    const m = Math.round(sec / 60);
+    if (m < 1) return `${Math.round(sec)}s`;
+    if (m < 60) return `${m}m`;
+    const h = Math.floor(m / 60), rm = m % 60;
+    return rm ? `${h}h ${rm}m` : `${h}h`;
   }
   function clockOf(ts) {
     if (!ts || ts <= 0) return "";
     const d = new Date(ts * 1000);
     return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+  function relCountdown(ts) {
+    const mins = Math.round((ts - Date.now() / 1000) / 60);
+    if (mins <= 0) return "due now";
+    if (mins < 60) return `in ${mins}m`;
+    const h = Math.floor(mins / 60), m = mins % 60;
+    if (h < 18) return m ? `in ${h}h ${m}m` : `in ${h}h`;
+    return "tomorrow";
+  }
+
+  function renderWebTimelineSvg(t72, ctxMax) {
+    const hourly = Array.isArray(t72.hourlySpend) ? t72.hourlySpend : [];
+    const totalHrs = Math.max(24, hourly.length || 72);
+    const pxPerHr = 16;
+    const svgW = Math.round(totalHrs * pxPerHr);
+    const H = 174, ctxTop = 18, ctxBot = 74, ctxH = ctxBot - ctxTop, spTop = 98, spBot = 144, spH = spBot - spTop, railY = 152, railH = 4;
+    const start = Number(t72.start) || (Date.now() / 1000 - totalHrs * 3600);
+    const end = Math.max(start + 3600, Number(t72.end) || Date.now() / 1000);
+    const xOfTs = (ts) => Math.max(0, Math.min(svgW, ((ts - start) / 3600) * pxPerHr));
+
+    const pts = (Array.isArray(t72.contextSeries) ? t72.contextSeries : [])
+      .filter((p) => Array.isArray(p) && p.length >= 2 && p[1] > 0)
+      .sort((a, b) => a[0] - b[0]);
+    const ceiling = Math.max(Number(ctxMax) || 0, ...pts.map((p) => p[1]), 1);
+    const recs = (Array.isArray(t72.recycles) ? t72.recycles : []).slice().sort((a, b) => a - b);
+    const comps = (Array.isArray(t72.compactions) ? t72.compactions : []).slice().sort((a, b) => a - b);
+
+    const chunks = [];
+    let cur = [];
+    for (const p of pts) {
+      if (cur.length && recs.some((r) => cur[cur.length - 1][0] < r && p[0] >= r)) { chunks.push(cur); cur = []; }
+      cur.push(p);
+    }
+    if (cur.length) chunks.push(cur);
+
+    let linePaths = "";
+    for (const ch of chunks) {
+      if (ch.length < 2) continue;
+      let d = "";
+      for (let i = 0; i < ch.length; i++) {
+        const x = xOfTs(ch[i][0]).toFixed(1);
+        const y = (ctxBot - Math.max(0.03, Math.min(1, ch[i][1] / ceiling)) * ctxH).toFixed(1);
+        d += i === 0 ? `M ${x} ${y}` : ` L ${x} ${y}`;
+      }
+      linePaths += `<path d="${d}" fill="none" stroke="currentColor" stroke-opacity="0.78" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>`;
+    }
+
+    const last24 = hourly.slice(-24);
+    const max24 = Math.max(...last24, 0);
+    const sum24 = Math.max(Number(t72.spend24h) || 0, last24.reduce((a, b) => a + b, 0));
+    const peakIdx = max24 > 0 ? Math.max(0, hourly.length - 24) + last24.indexOf(max24) : -1;
+    const peakPct = (sum24 > 0 && max24 > 0) ? Math.round((max24 / sum24) * 100) : 0;
+    const maxAll = Math.max(...hourly, 0.05);
+    let bars = "";
+    for (let h = 0; h < hourly.length; h++) {
+      const v = Number(hourly[h]) || 0;
+      const bx = h * pxPerHr + 1;
+      const bw = pxPerHr - 2;
+      if (v <= 0.0005) {
+        bars += `<rect x="${bx.toFixed(1)}" y="${(spBot - 1.5).toFixed(1)}" width="${bw.toFixed(1)}" height="1.5" rx="0.75" fill="currentColor" fill-opacity="0.06"/>`;
+        continue;
+      }
+      const bh = Math.max(3.5, (v / maxAll) * spH);
+      const isPeak = h === peakIdx;
+      bars += `<rect x="${bx.toFixed(1)}" y="${(spBot - bh).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="currentColor" fill-opacity="${isPeak ? "0.92" : "0.24"}"/>`;
+      if (isPeak) {
+        const lx = h >= hourly.length - 2 ? svgW - 2 : bx + bw / 2;
+        const anc = h >= hourly.length - 2 ? "end" : "middle";
+        bars += `<text x="${lx.toFixed(1)}" y="${(spBot - bh - 4).toFixed(1)}" text-anchor="${anc}" font-size="9.2" font-weight="600" fill="currentColor">${escHtml(shortMoney(v))}${peakPct ? ` (${peakPct}%)` : ""}</text>`;
+      }
+    }
+
+    let rail = `<rect x="0" y="${railY}" width="${svgW}" height="${railH}" rx="2" fill="currentColor" fill-opacity="0.06"/>`;
+    for (const iv of (Array.isArray(t72.intervals) ? t72.intervals : [])) {
+      if (!Array.isArray(iv) || iv.length < 2) continue;
+      const x0 = xOfTs(iv[0]), x1 = xOfTs(iv[1]);
+      rail += `<rect x="${x0.toFixed(1)}" y="${railY}" width="${Math.max(2, x1 - x0).toFixed(1)}" height="${railH}" rx="2" fill="currentColor" fill-opacity="0.42"/>`;
+    }
+
+    let cuts = "";
+    for (const r of recs) {
+      const rx = xOfTs(r).toFixed(1);
+      cuts += `<line x1="${rx}" y1="${ctxTop - 2}" x2="${rx}" y2="${railY + railH + 2}" stroke="#00A3A3" stroke-width="1.3"/><text x="${rx}" y="12" text-anchor="middle" font-size="8.5" font-weight="700" fill="#00A3A3">R</text>`;
+    }
+    for (const c of comps) {
+      const cx = xOfTs(c).toFixed(1);
+      cuts += `<line x1="${cx}" y1="${ctxTop - 2}" x2="${cx}" y2="${railY + railH + 2}" stroke="#E07A00" stroke-width="1.15" stroke-dasharray="2.5 2.2"/><text x="${cx}" y="12" text-anchor="middle" font-size="8.5" font-weight="700" fill="#E07A00">C</text>`;
+    }
+
+    let ticks = "";
+    const step6 = 6 * 3600;
+    const tzOff = -new Date().getTimezoneOffset() * 60;
+    const first6 = Math.ceil((start + tzOff) / step6) * step6 - tzOff;
+    for (let ts = first6; ts < end - 1800; ts += step6) {
+      const tx = xOfTs(ts).toFixed(1);
+      ticks += `<text x="${tx}" y="${H - 3}" text-anchor="middle" font-size="9.5" fill="currentColor" fill-opacity="0.45">${escHtml(clockOf(ts))}</text>`;
+    }
+    ticks += `<text x="${svgW - 2}" y="${H - 3}" text-anchor="end" font-size="9.5" font-weight="600" fill="currentColor" fill-opacity="0.68">Now</text>`;
+
+    return `<svg width="${svgW}" height="${H}" viewBox="0 0 ${svgW} ${H}" style="display:block">` +
+      `<line x1="0" y1="${ctxTop}" x2="${svgW}" y2="${ctxTop}" stroke="currentColor" stroke-opacity="0.09" stroke-dasharray="2 3"/>` +
+      `<line x1="0" y1="${ctxBot}" x2="${svgW}" y2="${ctxBot}" stroke="currentColor" stroke-opacity="0.09"/>` +
+      `<line x1="0" y1="${spBot}" x2="${svgW}" y2="${spBot}" stroke="currentColor" stroke-opacity="0.09"/>` +
+      `${linePaths}${bars}${rail}${cuts}${ticks}</svg>`;
   }
 
   async function openAgentDetail(sid, tab) {
@@ -383,6 +503,7 @@
     detailState.sessionId = sid;
     detailState.tab = tab === "steps" ? "steps" : "status";
     detailState.expandedId = "";
+    detailState.showAllSubs = false;
     const modal = ensureDetailModal();
     modal.hidden = false;
     renderAgentDetail();
@@ -408,8 +529,8 @@
     const info = detailState.info;
     const modelLabel = (info && (info.modelName || info.model)) || st.model || "";
     const stateLabel = st.working ? "Working" : (Array.isArray(st.backgroundTasks) && st.backgroundTasks.length ? "Waiting" : "Idle");
-    modal.querySelector(".ad-title").textContent = title;
-    modal.querySelector(".ad-sub").textContent = [modelLabel, stateLabel].filter(Boolean).join("  ");
+    modal.querySelector(".ad-title").textContent = detailState.tab === "steps" ? title : "Agent Detail";
+    modal.querySelector(".ad-sub").textContent = detailState.tab === "steps" ? [modelLabel, stateLabel].filter(Boolean).join("  ") : "";
     modal.querySelectorAll(".ad-tab").forEach((b) => {
       const on = b.dataset.adTab === detailState.tab;
       b.classList.toggle("active", on);
@@ -417,21 +538,60 @@
     });
     const body = modal.querySelector(".ad-body");
     if (detailState.tab === "status") {
+      const t72 = info && info.timeline72h;
       const c48 = info && info.cost48h;
       const ctx = info && info.context;
-      const act = info && info.activity48h;
-      const compN = (act && Array.isArray(act.compactions)) ? act.compactions.length : 0;
-      const recN = (act && Array.isArray(act.recycles)) ? act.recycles.length : 0;
-      const costStr = c48 ? `$${Number(c48.total || 0).toFixed(2)}` : "–";
-      const cacheStr = c48 && typeof c48.cacheHit === "number" ? `${Math.round(c48.cacheHit * 100)}% cached` : "";
+      const costStr = t72 ? shortMoney(t72.spend24h, t72.estimated) : (c48 ? shortMoney(c48.total, c48.estimated) : "–");
+      const cacheHit = t72 && typeof t72.cacheHit24h === "number" ? t72.cacheHit24h : (c48 && typeof c48.cacheHit === "number" ? c48.cacheHit : null);
+      const cacheStr = cacheHit != null ? `${Math.round(cacheHit * 100)}% cached` : "";
       const ctxStr = ctx ? `${shortTok(ctx.used)} / ${shortTok(ctx.max)}` : "–";
       const ctxPct = ctx && ctx.max > 0 ? Math.min(100, Math.round((ctx.used / ctx.max) * 100)) : 0;
-      body.innerHTML = `<div class="ad-status">` +
-        `<div class="ad-kv"><span>48h Cost</span><b>${escHtml(costStr)} ${escHtml(cacheStr)}</b></div>` +
-        `<div class="ad-kv"><span>Context</span><b>${escHtml(ctxStr)}</b></div>` +
-        `<div class="ad-bar"><div class="ad-bar-fill" style="width:${ctxPct}%"></div></div>` +
-        (compN || recN ? `<div class="ad-kv"><span>Compactions / Recycles</span><b>Compact ×${compN}  Recycle ×${recN}</b></div>` : "") +
-        `</div>`;
+      const bgTasks = Array.isArray(st.backgroundTasks) ? st.backgroundTasks : [];
+      const wakes = (info && info.triggers && Array.isArray(info.triggers.scheduledWakes)) ? info.triggers.scheduledWakes : [];
+      const subs = (info && info.triggers && Array.isArray(info.triggers.subscriptions)) ? info.triggers.subscriptions : [];
+      const shownSubs = detailState.showAllSubs ? subs : subs.slice(0, 3);
+      const hiddenSubs = Math.max(0, subs.length - shownSubs.length);
+
+      let trigHtml = "";
+      if (!bgTasks.length && !wakes.length && !subs.length) {
+        trigHtml = `<div class="ad-quiet"><b>Passive only</b><span>No scheduled check-ins, subscriptions, or background tasks</span></div>`;
+      } else {
+        const rows = [];
+        for (const bg of bgTasks) {
+          rows.push(`<div class="ad-trow"><div class="ad-tmain"><b>${escHtml(bg.title || "Background task")}</b><span>Background task</span></div><div class="ad-tright live">Running</div></div>`);
+        }
+        for (const w of wakes) {
+          rows.push(`<div class="ad-trow"><div class="ad-tmain"><b>${escHtml(w.title || "Scheduled check-in")}</b><span>${escHtml(w.selfWake ? `Check-in in #${w.channel}` : `Check-in from @${w.sender}`)}</span></div><div class="ad-tright"><b>${escHtml(clockOf(w.at))}</b><span>${escHtml(relCountdown(w.at))}</span></div></div>`);
+        }
+        for (const s of shownSubs) {
+          const ch = s.channel === "*" ? "All channels" : `#${s.channel}`;
+          rows.push(`<div class="ad-trow"><div class="ad-tmain"><b>${escHtml(ch)} ${escHtml(s.sender ? `from @${s.sender}` : "all posts")}</b><span>${s.once ? "One-shot subscription" : "Persistent subscription"}</span></div><div class="ad-tright"><span class="ad-pill">${s.once ? "Once" : "Always"}</span></div></div>`);
+        }
+        if (hiddenSubs > 0) {
+          rows.push(`<button type="button" class="ad-trow ad-tbtn" data-ad-toggle-subs="1"><div class="ad-tmain"><b>+${hiddenSubs} more subscriptions</b><span>Show all ${subs.length} channel listeners</span></div></button>`);
+        } else if (detailState.showAllSubs && subs.length > 3) {
+          rows.push(`<button type="button" class="ad-trow ad-tbtn" data-ad-toggle-subs="1"><div class="ad-tmain"><span>Show fewer subscriptions</span></div></button>`);
+        }
+        trigHtml = `<div class="ad-tgroup">${rows.join("")}</div>`;
+      }
+
+      const timelineHtml = t72
+        ? `<div class="ad-sec"><div class="ad-sec-hdr"><span>Last 24h <small>scroll for 72h</small></span><span>${escHtml(shortSpan(t72.workingSeconds24h))} active</span></div>` +
+          `<div class="ad-chart-wrap"><div class="ad-chart-scroll">${renderWebTimelineSvg(t72, ctx && ctx.max)}</div></div></div>`
+        : "";
+
+      body.innerHTML = `<div class="ad-status-wrap">` +
+        `<div class="ad-agent-hdr"><div><div class="ad-agent-name">${escHtml(title)}</div><div class="ad-agent-meta">${escHtml([modelLabel, stateLabel].filter(Boolean).join("  "))}</div></div>` +
+        `<div class="ad-cost-box"><div class="ad-cost-val">${escHtml(costStr)}</div><div class="ad-cost-sub">${t72 ? "24h" : "48h"} ${escHtml(cacheStr)}</div></div></div>` +
+        `<div class="ad-status-grid">` +
+        `<div class="ad-col-main">${timelineHtml}` +
+        `<div class="ad-sec"><div class="ad-sec-hdr"><span>Context</span><b>${escHtml(ctxStr)}</b></div>` +
+        `<div class="ad-bar"><div class="ad-bar-fill" style="width:${ctxPct}%"></div></div></div></div>` +
+        `<div class="ad-col-side"><div class="ad-sec"><div class="ad-sec-hdr"><span>Active &amp; Upcoming</span><span>${(!bgTasks.length && !wakes.length && !subs.length) ? "Quiet" : `${bgTasks.length + wakes.length + subs.length} active`}</span></div>${trigHtml}</div></div>` +
+        `</div></div>`;
+
+      const scroller = body.querySelector(".ad-chart-scroll");
+      if (scroller) scroller.scrollLeft = scroller.scrollWidth;
       return;
     }
     const items = chat ? [...chat.items.values()].sort((a, b) => (a.ord || 0) - (b.ord || 0)) : [];
@@ -442,25 +602,30 @@
       ["thinking", "Thinking"],
       ["messages", "Messages"],
     ];
-    let html = `<div class="ad-filters">` + filters.map(([k, lbl]) =>
+    const wide = window.matchMedia && window.matchMedia("(min-width: 780px)").matches;
+    if (wide && !detailState.expandedId) {
+      const last = [...items].reverse().find((it) => it.kind === "tool" || it.kind === "thought");
+      if (last) detailState.expandedId = last.id;
+    }
+    let listHtml = `<div class="ad-filters">` + filters.map(([k, lbl]) =>
       `<button type="button" class="ad-chip${f === k ? " active" : ""}" data-ad-filter="${k}">${lbl}</button>`
     ).join("") + `</div>`;
     if (chat && chat.hasOlder) {
-      html += `<div class="ad-older-wrap"><button type="button" class="ad-older" data-ad-older="1">Load earlier turns</button></div>`;
+      listHtml += `<div class="ad-older-wrap"><button type="button" class="ad-older" data-ad-older="1">Load earlier turns</button></div>`;
     }
-    html += `<div class="ad-steps">`;
+    listHtml += `<div class="ad-steps">`;
     let count = 0;
     for (const it of items) {
       const k = it.kind;
       if (k === "event" && ["compacted", "recycled", "moved"].includes(it.event || "")) {
-        html += `<div class="ad-event">${escHtml(it.event === "compacted" ? "Context compacted" : it.event === "recycled" ? "Context recycled" : (it.text || "Session moved"))} ${escHtml(clockOf(it.ts))}</div>`;
+        listHtml += `<div class="ad-event">${escHtml(it.event === "compacted" ? "Context compacted" : it.event === "recycled" ? "Context recycled" : (it.text || "Session moved"))} ${escHtml(clockOf(it.ts))}</div>`;
         continue;
       }
       if (k === "user" || k === "inbox" || k === "wake") {
         if (f !== "all" && f !== "messages") continue;
         const isUser = k === "user" || !!(it.cite && it.cite.trim());
         const text = plain(isUser ? (it.cite || it.text || "") : (it.text || ""));
-        html += `<div class="ad-trigger${isUser ? " user" : ""}"><div class="ad-trigger-meta"><span>${isUser ? "You" : escHtml(it.sender || it.source || "System")}</span><span>${escHtml(clockOf(it.ts))}</span></div><div class="ad-trigger-text">${escHtml(text.slice(0, 220))}</div></div>`;
+        listHtml += `<div class="ad-trigger${isUser ? " user" : ""}"><div class="ad-trigger-meta"><span>${isUser ? "You" : escHtml(it.sender || it.source || "System")}</span><span>${escHtml(clockOf(it.ts))}</span></div><div class="ad-trigger-text">${escHtml(text.slice(0, 220))}</div></div>`;
         count += 1;
         continue;
       }
@@ -469,35 +634,56 @@
         const line = (t.status === "running" ? t.doing : t.done) || [t.verb || t.name, t.summary].filter(Boolean).join(" ") || "Tool";
         const expanded = detailState.expandedId === it.id;
         const full = detailState.fullItems.get(it.id) || it;
-        const detailText = expanded ? [full.tool && full.tool.command, full.tool && full.tool.args, full.tool && full.tool.output].filter(Boolean).join("\n\n") : "";
-        html += `<div class="ad-step${t.status === "failed" ? " err" : ""}" data-ad-step="${escHtml(it.id)}">` +
+        const detailText = (!wide && expanded) ? [full.tool && full.tool.command, full.tool && full.tool.args, full.tool && full.tool.output].filter(Boolean).join("\n\n") : "";
+        listHtml += `<div class="ad-step${t.status === "failed" ? " err" : ""}${expanded ? " selected" : ""}" data-ad-step="${escHtml(it.id)}">` +
           `<div class="ad-step-line"><span class="ad-step-title">${escHtml(line)}</span><span class="ad-step-meta">${t.secs ? `${Number(t.secs).toFixed(1)}s` : escHtml(clockOf(it.ts))}</span></div>` +
-          (expanded && detailText ? `<pre class="ad-step-pre">${escHtml(detailText.slice(0, 4000))}</pre>` : "") +
+          (detailText ? `<pre class="ad-step-pre">${escHtml(detailText.slice(0, 4000))}</pre>` : "") +
           `</div>`;
         count += 1;
       } else if (k === "thought" && (f === "all" || f === "thinking")) {
         const expanded = detailState.expandedId === it.id;
         const full = detailState.fullItems.get(it.id) || it;
         const firstLine = plain((it.text || "").split("\n")[0] || "");
-        html += `<div class="ad-step thought" data-ad-step="${escHtml(it.id)}">` +
+        listHtml += `<div class="ad-step thought${expanded ? " selected" : ""}" data-ad-step="${escHtml(it.id)}">` +
           `<div class="ad-step-line"><span class="ad-step-title">${escHtml(firstLine || "Thinking")}</span><span class="ad-step-meta">${escHtml(clockOf(it.ts))}</span></div>` +
-          (expanded ? `<pre class="ad-step-pre">${escHtml((full.text || "").slice(0, 4000))}</pre>` : "") +
+          (!wide && expanded ? `<pre class="ad-step-pre">${escHtml((full.text || "").slice(0, 4000))}</pre>` : "") +
           `</div>`;
         count += 1;
       } else if ((k === "agent" || k === "commentary") && (f === "all" || f === "messages")) {
         const snippet = plain(it.text || "");
         if (snippet) {
-          html += `<div class="ad-reply">${escHtml(snippet.slice(0, 240))}</div>`;
+          listHtml += `<div class="ad-reply">${escHtml(snippet.slice(0, 240))}</div>`;
           count += 1;
         }
       } else if (k === "error" && (f === "all" || f === "tools")) {
-        html += `<div class="ad-step err"><div class="ad-step-line"><span class="ad-step-title">${escHtml(it.text || "Run failed")}</span></div></div>`;
+        listHtml += `<div class="ad-step err"><div class="ad-step-line"><span class="ad-step-title">${escHtml(it.text || "Run failed")}</span></div></div>`;
         count += 1;
       }
     }
-    if (!count) html += `<div class="ad-empty">No steps yet</div>`;
-    html += `</div>`;
-    body.innerHTML = html;
+    if (!count) listHtml += `<div class="ad-empty">No steps yet</div>`;
+    listHtml += `</div>`;
+
+    if (wide) {
+      const selItem = items.find((x) => x.id === detailState.expandedId);
+      const fullSel = selItem ? (detailState.fullItems.get(selItem.id) || selItem) : null;
+      let detailPane = `<div class="ad-empty">Select a step to inspect</div>`;
+      if (fullSel) {
+        if (fullSel.kind === "thought") {
+          detailPane = `<div class="ad-pane-h">Thinking</div><pre class="ad-step-pre ad-pane-pre">${escHtml((fullSel.text || "").slice(0, 8000))}</pre>`;
+        } else if (fullSel.tool) {
+          const ft = fullSel.tool;
+          const titleLine = ft.done || ft.doing || ft.name || "Tool";
+          const req = [ft.command, ft.args].filter(Boolean).join("\n");
+          const out = ft.output || "";
+          detailPane = `<div class="ad-pane-h">${escHtml(titleLine)}</div>` +
+            (req ? `<div class="ad-pane-lbl">Request</div><pre class="ad-step-pre ad-pane-pre">${escHtml(req.slice(0, 4000))}</pre>` : "") +
+            (out ? `<div class="ad-pane-lbl">Response</div><pre class="ad-step-pre ad-pane-pre">${escHtml(out.slice(0, 8000))}</pre>` : "");
+        }
+      }
+      body.innerHTML = `<div class="ad-steps-split"><div class="ad-steps-col">${listHtml}</div><div class="ad-detail-col">${detailPane}</div></div>`;
+    } else {
+      body.innerHTML = listHtml;
+    }
   }
 
   function openHome() {

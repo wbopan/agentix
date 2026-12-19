@@ -8699,6 +8699,20 @@ class LiveTailDuplicateRegressionTest(unittest.TestCase):
         self.assertEqual(merged["activity48h"]["contextSeries"][0][1], 201000)
         self.assertEqual(merged["activity48h"]["contextSeries"][1][1], 102000)
         self.assertEqual(len(merged["activity48h"]["wakes"]), 2)
+        # `timeline72h` aligns 72 hourly buckets to whole clock hours and includes the 60h call in 72h
+        # while keeping 24h scoped to the 6h + 1h calls.
+        t72 = merged["timeline72h"]
+        self.assertEqual(t72["bucketSeconds"], 3600)
+        self.assertEqual(t72["start"] % 3600, 0)
+        self.assertEqual(len(t72["hourlySpend"]), 72)
+        self.assertEqual(len(t72["hourlyCalls"]), 72)
+        self.assertEqual(sum(t72["hourlyCalls"]), 3)
+        self.assertAlmostEqual(sum(t72["hourlySpend"]), t72["spend72h"], places=4)
+        self.assertGreater(t72["spend72h"], t72["spend24h"])
+        self.assertAlmostEqual(t72["spend24h"], merged["cost48h"]["total"], places=4)
+        self.assertAlmostEqual(t72["cacheHit24h"], 240000 / 303000, places=3)
+        self.assertEqual(len(t72["compactions"]), 1)
+        self.assertEqual(len(t72["contextSeries"]), 3)
 
     def test_activity_48h_wakes_and_context_series(self):
         now = runner.time.time()
