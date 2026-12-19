@@ -218,11 +218,18 @@ export class Hub implements DurableObject {
   usageInFlight?: Promise<Response>;
   boardLiveCache = new Map<string, { at: number; data: Row }>();
   boardLiveAt = 0;
-  boardLiveInFlight?: Promise<[string, any][]>;
+  boardLiveInFlight?: Promise<[string, Row][]>;
 
   trace(kind: string, data: Record<string, unknown> = {}): void {
     this.recent.push({ t: Date.now() / 1000, kind, ...data });
     if (this.recent.length > 2000) this.recent.splice(0, this.recent.length - 1500);
+  }
+
+  /** A runner frame the protocol does not accept: kept in the trace and logged, so a runner that never gets past its
+   *  hello is visible in the host's log. */
+  private refuse(kind: string, data: Record<string, unknown>): void {
+    this.trace(kind, data);
+    console.warn(kind, JSON.stringify(data));
   }
 
   /** Posts written for later whose time has come. */
@@ -336,10 +343,10 @@ export class Hub implements DurableObject {
     let message: RunnerMessage;
     try {
       const parsed = RunnerMessage.safeParse(JSON.parse(data));
-      if (!parsed.success) return this.trace("runner_message_refused", { machine, error: issueText(parsed.error), data: data.slice(0, 200) });
+      if (!parsed.success) return this.refuse("runner_message_refused", { machine, error: issueText(parsed.error), data: data.slice(0, 200) });
       message = parsed.data;
     } catch {
-      return this.trace("runner_message_unreadable", { machine, data: data.slice(0, 200) });
+      return this.refuse("runner_message_unreadable", { machine, data: data.slice(0, 200) });
     }
     if (message.type === "http_head" || message.type === "http_body" || message.type === "http_end") relay.tunneled(this, ws, message);
     else if (message.type === "whose_answer") mcp.answered(this, machine, message);
@@ -404,9 +411,6 @@ export class Hub implements DurableObject {
   found = new Map<string, string>();
   /** In-flight user-message recycles keyed by old session_id so concurrent messages wait and follow to newSid. */
   userRecycleInFlight = new Map<string, Promise<{ newSid: string; agent: string } | null>>();
-
-  /** How long a Claude Code call that names only its tool call waits for the transcript to show it (ms between looks). */
-  static TOOL_USE_RETRY = [500, 1500, 3000, 5000];
 
   asks = new Map<number, (answer: Whose | null) => void>();
   askId = 0;
