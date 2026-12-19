@@ -13,9 +13,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install hub dependencies
-        working-directory: hub
+      - name: Install workspace dependencies (protocol, hub)
         run: npm ci
+      - name: Type-check and test the protocol
+        working-directory: protocol
+        run: npm run check
       - name: Type-check, test, and build hub + web
         working-directory: hub
         run: |

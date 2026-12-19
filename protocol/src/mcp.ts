@@ -1,0 +1,39 @@
+// The agentix MCP endpoint (`POST /mcp/<key>`): JSON-RPC 2.0 over streamable HTTP, one request per POST. Who calls is
+// read from `params._meta` (a conversation id, a tool call id or a nonce) or the `Mcp-Session-Id` header.
+
+import { z } from "zod";
+
+export const JsonRpcRequest = z.looseObject({
+  jsonrpc: z.literal("2.0").optional(),
+  /** Absent on a notification, which gets 202 and no body. */
+  id: z.union([z.string(), z.number()]).nullable().optional(),
+  method: z.string(),
+  params: z.record(z.string(), z.unknown()).optional(),
+});
+export type JsonRpcRequest = z.infer<typeof JsonRpcRequest>;
+
+/** What names the calling conversation, in `params._meta` (or the X-Agentix-Session / X-Agentix-Nonce headers). */
+export const CallerMeta = z.looseObject({
+  "antigravity.google/conversation_id": z.string().optional(),
+  "agentix/session_id": z.string().optional(),
+  "agentix/nonce": z.string().optional(),
+  "claudecode/toolUseId": z.string().optional(),
+});
+export type CallerMeta = z.infer<typeof CallerMeta>;
+
+export const ToolsCallParams = z.looseObject({
+  name: z.string(),
+  arguments: z.record(z.string(), z.unknown()).optional(),
+  _meta: CallerMeta.optional(),
+});
+export type ToolsCallParams = z.infer<typeof ToolsCallParams>;
+
+export const ClientInfo = z.looseObject({ name: z.string().optional(), title: z.string().optional(), version: z.string().optional() });
+
+/** A tool's answer: text, whether it was refused, and `_meta` such as `{"claude/endTurn": true}`. */
+export const ToolResult = z.object({
+  text: z.string(),
+  isError: z.boolean(),
+  _meta: z.record(z.string(), z.unknown()).optional(),
+});
+export type ToolResult = z.infer<typeof ToolResult>;

@@ -2,7 +2,8 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { Board } from "../src/board";
-import { extractSentAtMessageId, splitMessageBubbles, stripHiddenBlocks, validateSuggestedReplies } from "../src/messages";
+import { normalizeSuggestedReplies as validateSuggestedReplies } from "@agentix/protocol";
+import { extractSentAtMessageId, splitMessageBubbles, stripHiddenBlocks } from "../src/messages";
 import { isVisiblePageItem, Mirror } from "../src/mirror";
 import { instructions, tools } from "../src/prompts";
 

@@ -4,18 +4,10 @@
 import { BADGE_COLORS, GLYPHS, autoGlyph } from "./badges";
 import { ablation } from "./ablation";
 import {
-  NO_REPLY_REASONS,
-  buildReplyGateBounce,
-  extractSentAtMessageId,
-  splitMessageBubbles,
-  stripHiddenBlocks,
-  validateAttachedOutputs,
-  validateCard,
-  validateCardBudget,
-  validateCardDesign,
-  validateSuggestedReplies,
-  wrapHandoff,
-} from "./messages";
+  AttachedOutputsInput, Card, CardDesign, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS,
+  cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes,
+} from "@agentix/protocol";
+import { buildReplyGateBounce, extractSentAtMessageId, splitMessageBubbles, stripHiddenBlocks, wrapHandoff } from "./messages";
 import { channelOf, cut, engineFamily, mentions, parseModel, person, sameEngineFamily, say, slug, stamp, uniqueName } from "./text";
 import type { EngineInfo } from "./text";
 
@@ -3026,14 +3018,11 @@ export class Board {
       }
       const text = String(args.text ?? "").trim();
       if (!text) refuse("text is required");
-      const card = validateCard(args.card, refuse);
-      const cardDesign = validateCardDesign(args.card_design, refuse);
-      validateCardBudget(card, cardDesign, refuse);
-      if (card && new TextEncoder().encode(text).length > 2048) {
-        refuse("text must be at most 2048 UTF-8 bytes when card is set");
-      }
-      const attached = validateAttachedOutputs(args.attached_outputs, refuse);
-      const suggested = validateSuggestedReplies(args.suggested_replies);
+      const card = cardOf(args.card);
+      const cardDesign = designOf(args.card_design);
+      checkCard(card, cardDesign, text);
+      const attached = parseOr(AttachedOutputsInput, args.attached_outputs, refuse);
+      const suggested = normalizeSuggestedReplies(args.suggested_replies);
       const lastMessage = args.last_message === true;
       const notify = args.notify === false ? 0 : 1;
 
@@ -3143,12 +3132,9 @@ export class Board {
       }
       const nextText = args.text !== undefined ? String(args.text).trim() : String(existing.text);
       if (!nextText) refuse("text cannot be empty");
-      const nextCard = args.card !== undefined ? validateCard(args.card, refuse) : (existing.card ? JSON.parse(String(existing.card)) : undefined);
-      const nextDesign = args.card_design !== undefined ? validateCardDesign(args.card_design, refuse) : (existing.card_design ? JSON.parse(String(existing.card_design)) : undefined);
-      validateCardBudget(nextCard, nextDesign, refuse);
-      if (nextCard && new TextEncoder().encode(nextText).length > 2048) {
-        refuse("text must be at most 2048 UTF-8 bytes when card is set");
-      }
+      const nextCard: Card | undefined = args.card !== undefined ? cardOf(args.card) : (existing.card ? JSON.parse(String(existing.card)) : undefined);
+      const nextDesign: CardDesign | undefined = args.card_design !== undefined ? designOf(args.card_design) : (existing.card_design ? JSON.parse(String(existing.card_design)) : undefined);
+      checkCard(nextCard, nextDesign, nextText);
       this.sql.exec(
         "UPDATE user_messages SET text = ?, card = ?, card_design = ?, updated_at = ? WHERE id = ?",
         nextText,
@@ -3601,6 +3587,23 @@ export class Board {
       return [head + about, ...rows.map((s) => show(s, cut(s.text, 300))), ...tail].join("\n\n");
     },
   };
+}
+
+/** A card as the agent gave it (its blocks stored unchanged), once the protocol accepts it. */
+function cardOf(raw: unknown): Card | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const card = parseOr(Card, raw, refuse);
+  return { ...card, blocks: (raw as Card).blocks };
+}
+
+function designOf(raw: unknown): CardDesign | undefined {
+  return raw === undefined || raw === null ? undefined : parseOr(CardDesign, raw, refuse);
+}
+
+/** A card and its design fit their byte budget, and the text beside a card stays short. */
+function checkCard(card: Card | undefined, design: CardDesign | undefined, text: string): void {
+  if (!cardFitsBudget(card, design)) refuse(`card and card_design combined must be at most ${MAX_CARD_BYTES} bytes`);
+  if (card && utf8Bytes(text) > MAX_CARD_TEXT_BYTES) refuse(`text must be at most ${MAX_CARD_TEXT_BYTES} UTF-8 bytes when card is set`);
 }
 
 /** The glyph (`shape`) and color given to `update`, as the app stores them; an empty string goes back to automatic. */

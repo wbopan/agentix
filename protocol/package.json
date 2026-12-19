@@ -1,0 +1,20 @@
+{
+  "name": "@agentix/protocol",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The wire protocol shared by the hub, the runners' socket, the web client and the app's web views: Zod schemas and their TypeScript types.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "check": "tsc --noEmit && vitest run"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0",
+    "vitest": "^5.1.2"
+  }
+}

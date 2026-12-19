@@ -1,0 +1,93 @@
+// Request bodies of the app's API (`/v1/...`, answered by the hub or tunneled to a runner) and of the runners' uplink
+// (`/sync/...`). Fields the hub does not read stay loose: the runner validates what it owns.
+
+import { z } from "zod";
+
+const flag = z.boolean().optional();
+
+/** `POST /v1/pins/reorder`: the new order of `host`'s children (`toplevel` or a top-level agent). */
+export const PinsReorder = z.object({ host: z.unknown().optional(), order: z.array(z.unknown()).optional() });
+
+/** `POST /v1/sessions/<id>/engine`: another account or engine for a conversation. */
+export const SessionEngine = z.looseObject({ engine: z.unknown().optional(), model: z.unknown().optional() });
+
+/** `POST /v1/sessions/<id>/recycle`: start a fresh lean conversation, optionally with a first message. */
+export const SessionRecycle = z.looseObject({ text: z.string().optional(), device: z.string().optional() });
+
+/** `POST /v1/sessions/<id>/kill`: stop an agent fully, and unpin it. */
+export const SessionKill = z.looseObject({ unpin: flag });
+
+/** `POST /v1/sessions/<id>/organize`: pin, fold, rename or restyle a conversation. */
+export const SessionOrganize = z.looseObject({
+  pin: z.string().nullable().optional(),
+  pin_order: z.number().optional(),
+  /** Pin it where its creator is (the app's Pin). */
+  pin_default: flag,
+  pin_folded: flag,
+  title: z.string().optional(),
+  shape: z.string().nullable().optional(),
+  color: z.string().nullable().optional(),
+});
+export type SessionOrganize = z.infer<typeof SessionOrganize>;
+
+/** `POST /v1/sessions/<id>/messages`: the person's message (`by` set: one from the board or a runner). */
+export const SessionMessage = z.looseObject({
+  text: z.string().optional(),
+  attachments: z.array(z.unknown()).optional(),
+  by: z.string().nullable().optional(),
+  device: z.string().optional(),
+  /** The client follows `recycled_to` (also the X-Agentix-Recycle: 1 header). */
+  supports_recycle: flag,
+  /** Filled by the hub: the `channel#n` the message was recorded as. */
+  message_id: z.string().optional(),
+});
+export type SessionMessage = z.infer<typeof SessionMessage>;
+
+/** `POST /v1/sessions`: a new conversation (`agent` set: one the board starts for an agent). */
+export const SessionCreate = z.looseObject({
+  text: z.string().optional(),
+  engine: z.string().nullable().optional(),
+  model: z.string().optional(),
+  agent: z.string().optional(),
+  cwd: z.string().optional(),
+});
+
+/** `GET/POST /v1/control`: one setting changed. */
+export const ControlChange = z.looseObject({ key: z.string().optional(), value: z.unknown().optional() });
+
+/** `PUT /v1/configs/<name>` and `POST /v1/configs/import`. */
+export const ConfigPut = z.looseObject({ body: z.unknown(), version: z.number().optional() });
+export const ConfigImport = z.looseObject({ configs: z.record(z.string(), z.unknown()).optional() });
+
+/** `POST /v1/devices/push`: a device's APNs token. */
+export const PushDevice = z.looseObject({ id: z.string().optional(), token: z.string().optional(), platform: z.string().optional(), env: z.string().optional() });
+
+/** `POST /sync/agent`: a runner puts a conversation on the board (adopt). */
+export const SyncAgent = z.looseObject({
+  name: z.string().optional(),
+  cwd: z.string().optional(),
+  engine: z.string().optional(),
+  model: z.string().optional(),
+  session_id: z.string().optional(),
+  display_name: z.string().optional(),
+  pin: z.string().optional(),
+});
+export type SyncAgent = z.infer<typeof SyncAgent>;
+
+/** `POST /sync/shared`: read some shared files (`get`) or write and delete some (`put`, `gone`). */
+export const SyncShared = z.looseObject({
+  get: z.array(z.string()).optional(),
+  put: z.record(z.string(), z.unknown()).optional(),
+  gone: z.array(z.string()).optional(),
+});
+
+/** `POST /sync/push`: a notification a runner hands over for the devices. */
+export const SyncPush = z.looseObject({
+  push_type: z.enum(["alert", "background"]),
+  priority: z.string().optional(),
+  collapse_id: z.string().nullable().optional(),
+  payload: z.record(z.string(), z.unknown()),
+  session: z.string().optional(),
+  badge: z.number().nullable().optional(),
+});
+export type SyncPush = z.infer<typeof SyncPush>;

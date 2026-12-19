@@ -16,7 +16,7 @@ Run the tests for each area you change:
 
 ```bash
 # hub/ and web/
-cd hub && npm ci && npm run check && npm run build:node
+npm ci && (cd protocol && npm run check) && (cd hub && npm run check && npm run build:node)
 
 # runner/
 cd runner && python3 -m unittest discover -p "test_*.py"
