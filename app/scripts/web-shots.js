@@ -12310,6 +12310,292 @@ async function runStatusCardTest(browser, baseUrl) {
   console.log("status card test: PASSED");
 }
 
+// Unified App WebView motion regression test (`ONLY=motion` / `ONLY=gate`):
+// Verifies shared SwarmMotion primitives across index.html (chat), pages.html (Wiki & Runtime),
+// and channels.html (Channels):
+// 1. Chat: live capsule rest -> capsule -> rest morph (catching PR #10's missing collapse),
+//    question card (qSlot) entrance/exit, user Show More/Less height morph, floating overlays
+//    (conn-pill, drop-ring, msg-context-menu) enter + exit ghost animations, and reduced-motion skip.
+// 2. Wiki / Runtime: wide detail swap arrival, Runtime plugin expansion reveal, folder reveal, menu pop.
+// 3. Channels: #gcard popover enter + exit ghost, channel switch #posts arrival.
+async function runUnifiedMotionTest(browser, baseUrl) {
+  // 1. Chat surface (index.html)
+  const chatPage = await browser.newPage({ viewport: { width: 393, height: 852 } });
+  await chatPage.addInitScript(() => {
+    window.__swarmSent = [];
+    window.webkit = { messageHandlers: { swarm: { postMessage(m) { window.__swarmSent.push(m); } } } };
+  });
+  await chatPage.goto(`${baseUrl}/index.html`);
+  await chatPage.waitForFunction(() => Boolean(window.SwarmChat && window.SwarmMotion));
+
+  const chatRes = await chatPage.evaluate(async () => {
+    const waitRaf = () => new Promise((r) => requestAnimationFrame(() => r()));
+    const look = { conversation: "mot-1", shape: "bolt", color: "#215B8B" };
+    const longUser = Array.from({ length: 18 }, (_, i) => `Line ${i + 1}: checking unified fold and expand height morph in chat.`).join("\n");
+    window.SwarmChat.receive({ type: "init", platform: "ios", lang: "en", phone: true, hardwareKeyboard: false });
+    window.SwarmChat.receive({ type: "inset", top: 0, bottom: 0 });
+    window.SwarmChat.receive({
+      type: "setSession",
+      sessionId: "mot-1",
+      title: "Motion Test",
+      working: false,
+      look,
+      items: [
+        { id: "u1", ord: 1, kind: "user", role: "user", status: "done", text: longUser, ts: 1700000100 },
+        { id: "a1", ord: 2, kind: "agent", role: "assistant", status: "done", text: "Initial reply.", ts: 1700000105 },
+      ],
+    });
+    await waitRaf();
+    await waitRaf();
+
+    // A. Live capsule rest -> capsule -> rest morph
+    window.SwarmChat.receive({
+      type: "patch",
+      sessionId: "mot-1",
+      working: true,
+      upsert: [
+        { id: "t1", ord: 3, kind: "tool", role: "tool", status: "running", ts: 1700000110,
+          tool: { name: "read_file", status: "running", running: true, verb: "Read", summary: "motion.js", doing: "Reading motion.js" } },
+      ],
+      remove: [],
+    });
+    await waitRaf();
+    const shell = document.querySelector(".live-shell");
+    const openAnims = shell ? shell.getAnimations().length : 0;
+    const capWidth = shell ? shell.getBoundingClientRect().width : 0;
+
+    if (shell) await Promise.allSettled(shell.getAnimations().map((a) => a.finished));
+    window.SwarmChat.receive({
+      type: "patch",
+      sessionId: "mot-1",
+      working: false,
+      upsert: [
+        { id: "t1", ord: 3, kind: "tool", role: "tool", status: "done", ts: 1700000112,
+          tool: { name: "read_file", status: "done", running: false, verb: "Read", summary: "motion.js", done: "Read motion.js" } },
+      ],
+      remove: [],
+    });
+    await waitRaf();
+    const closeAnims = shell ? shell.getAnimations().length : 0;
+
+    // B. Question card (qSlot) entrance & exit ghost
+    const qSlot = document.querySelector('[data-slot="question"]');
+    window.SwarmChat.receive({
+      type: "patch",
+      sessionId: "mot-1",
+      question: { id: "q-mot-1", title: "Pick mode", questions: [{ question: "Which phase?", options: [{ label: "Phase 1" }, { label: "Phase 2" }] }] },
+    });
+    await waitRaf();
+    const qEnterAnims = qSlot ? qSlot.getAnimations().length : 0;
+    const qHasPop = Boolean(qSlot && qSlot.classList.contains("bubble-pop"));
+    if (qSlot) await Promise.allSettled(qSlot.getAnimations().map((a) => a.finished));
+
+    window.SwarmChat.receive({
+      type: "patch",
+      sessionId: "mot-1",
+      question: null,
+    });
+    await waitRaf();
+    const qExitGhostAnims = document.querySelectorAll('[data-motion-ghost="1"]').length;
+    const qHiddenImmediate = Boolean(qSlot && qSlot.hidden);
+
+    // C. Long user bubble Show More -> height morph
+    const moreBtn = document.querySelector("[data-user-more]");
+    const userCard = moreBtn && moreBtn.closest(".block-user")?.querySelector(".user-card");
+    if (moreBtn) moreBtn.click();
+    const clampAnims = userCard ? userCard.getAnimations().length : 0;
+
+    // D. Floating overlays: conn-pill & drop-ring enter + exit ghost
+    const connPill = document.getElementById("conn-pill");
+    window.SwarmChat.receive({ type: "patch", sessionId: "mot-1", connection: "Reconnecting" });
+    const connEnterAnims = connPill ? connPill.getAnimations().length : 0;
+    window.SwarmChat.receive({ type: "patch", sessionId: "mot-1", connection: "" });
+    const connHiddenImmediate = Boolean(connPill && connPill.hidden);
+    const connExitGhosts = document.querySelectorAll('.conn-pill[data-motion-ghost="1"]').length;
+
+    const dt = new DataTransfer();
+    dt.items.add(new File(["x"], "a.txt", { type: "text/plain" }));
+    window.dispatchEvent(new DragEvent("dragenter", { dataTransfer: dt }));
+    const dropRing = document.getElementById("drop-ring");
+    const dropEnterAnims = dropRing ? dropRing.getAnimations().length : 0;
+    window.dispatchEvent(new DragEvent("dragleave", { relatedTarget: null }));
+    const dropHiddenImmediate = Boolean(dropRing && dropRing.hidden);
+    const dropExitGhosts = document.querySelectorAll('.drop-ring[data-motion-ghost="1"]').length;
+
+    return {
+      openAnims, capWidth, closeAnims,
+      qEnterAnims, qHasPop, qExitGhostAnims, qHiddenImmediate,
+      clampAnims,
+      connEnterAnims, connHiddenImmediate, connExitGhosts,
+      dropEnterAnims, dropHiddenImmediate, dropExitGhosts,
+    };
+  });
+
+  assert(chatRes.openAnims > 0 && chatRes.capWidth > 44, `chat capsule rest->capsule must morph: ${JSON.stringify(chatRes)}`);
+  assert(chatRes.closeAnims > 0, `chat capsule->rest collapse must morph cleanly: ${JSON.stringify(chatRes)}`);
+  assert(chatRes.qEnterAnims > 0 && chatRes.qHasPop, `chat question card must animate in: ${JSON.stringify(chatRes)}`);
+  assert(chatRes.qHiddenImmediate && chatRes.qExitGhostAnims > 0, `chat question card dismiss must hide immediately with exit ghost: ${JSON.stringify(chatRes)}`);
+  assert(chatRes.clampAnims > 0, `chat user Show More must morph height: ${JSON.stringify(chatRes)}`);
+  assert(chatRes.connEnterAnims > 0 && chatRes.connHiddenImmediate && chatRes.connExitGhosts > 0, `conn-pill must animate in and out via SwarmMotion: ${JSON.stringify(chatRes)}`);
+  assert(chatRes.dropEnterAnims > 0 && chatRes.dropHiddenImmediate && chatRes.dropExitGhosts > 0, `drop-ring must animate in and out via SwarmMotion: ${JSON.stringify(chatRes)}`);
+
+  // HTML context menu fallback (when nativeHandler is absent): open + Escape exit ghost
+  const ctxPage = await browser.newPage({ viewport: { width: 900, height: 700 } });
+  await ctxPage.goto(`${baseUrl}/index.html`);
+  await ctxPage.waitForFunction(() => Boolean(window.SwarmChat && window.SwarmMotion));
+  const ctxRes = await ctxPage.evaluate(async () => {
+    window.SwarmChat.receive({ type: "init", platform: "mac", lang: "en", phone: false, hardwareKeyboard: true });
+    window.SwarmChat.receive({
+      type: "setSession",
+      sessionId: "mot-ctx",
+      title: "Ctx",
+      working: false,
+      items: [{ id: "u1", ord: 1, kind: "user", role: "user", status: "done", text: "Hello menu", ts: 1700000100 }],
+    });
+    await new Promise((r) => requestAnimationFrame(() => r()));
+    const msgEl = document.querySelector(".block-user .user-text");
+    msgEl.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 140, clientY: 160 }));
+    const ctxMenu = document.getElementById("msg-context-menu");
+    const ctxEnterAnims = ctxMenu ? ctxMenu.getAnimations().length : 0;
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    const ctxHiddenImmediate = Boolean(ctxMenu && ctxMenu.hidden);
+    const ctxExitGhosts = document.querySelectorAll('.msg-context-menu[data-motion-ghost="1"]').length;
+    return { ctxEnterAnims, ctxHiddenImmediate, ctxExitGhosts };
+  });
+  assert(ctxRes.ctxEnterAnims > 0 && ctxRes.ctxHiddenImmediate && ctxRes.ctxExitGhosts > 0, `msg-context-menu must animate in and out via SwarmMotion: ${JSON.stringify(ctxRes)}`);
+  await ctxPage.close();
+
+  // Reduced-motion verification: no WAAPI animations fire when prefers-reduced-motion: reduce is active
+  await chatPage.emulateMedia({ reducedMotion: "reduce" });
+  const rmRes = await chatPage.evaluate(() => {
+    const connPill = document.getElementById("conn-pill");
+    window.SwarmChat.receive({ type: "patch", sessionId: "mot-1", connection: "Offline" });
+    const enterAnims = connPill ? connPill.getAnimations().length : 0;
+    window.SwarmChat.receive({ type: "patch", sessionId: "mot-1", connection: "" });
+    const exitGhosts = document.querySelectorAll('.conn-pill[data-motion-ghost="1"]').length;
+    return { reduced: window.SwarmMotion.reduced(), enterAnims, exitGhosts, hidden: connPill.hidden };
+  });
+  assert(rmRes.reduced && rmRes.enterAnims === 0 && rmRes.exitGhosts === 0 && rmRes.hidden, `reduced motion must skip overlay animations: ${JSON.stringify(rmRes)}`);
+  await chatPage.close();
+
+  // 2. Wiki & Runtime surface (pages.html)
+  const pagesPage = await browser.newPage({ viewport: { width: 1100, height: 720 } });
+  await pagesPage.addInitScript(() => {
+    window.webkit = { messageHandlers: { page: { postMessage(m) {
+      if (m.op === "ready") setTimeout(() => window.Page.init({ page: "memory", theme: "light", platform: "mac", launch: {} }), 0);
+      if (m.op !== "api") return;
+      let body = {};
+      if (m.path.startsWith("/v1/memory/timeline")) {
+        body = {
+          pending: 0,
+          days: [{ day: "2026-12-19", size: 2000, commits: 1, added: 1, changed: 0 }],
+          items: [{ day: "2026-12-19", at: "2026-12-19T02:00:00Z", surface: "sidecar", path: "topics/a.md", kind: "new", text: "Note A" }],
+          born: { "topics/a.md": ["2026-12-19"] },
+        };
+      } else if (m.path === "/v1/memory/files") {
+        body = { files: [
+          { path: "topics/a.md", sha: "1", content: "# A\n- alpha" },
+          { path: "topics/b.md", sha: "2", content: "# B\n- beta" },
+        ] };
+      } else if (m.path === "/v1/plugins/overview") {
+        body = { plugins: [
+          { name: "alpha-plug", display: "Alpha", version: "1.0", enabled: true, server: "alpha", calls: 12, fails: 0, daily: [1, 2, 3, 2, 1, 2, 1], recent: [true], checkable: true },
+        ] };
+      } else if (m.path.startsWith("/v1/plugins/alpha-plug")) {
+        body = { name: "alpha-plug", display: "Alpha", enabled: true, server: "alpha", tools: [{ name: "alpha_ping", calls: 12, fails: 0, p50: 0.1, p95: 0.2, tokens: 100 }], check: { ok: true, ts: 1700000100, text: "ok", tool: "alpha_ping" } };
+      } else if (m.path === "/v1/usage") {
+        body = { accounts: [] };
+      } else if (m.path.startsWith("/v1/usage/agents")) {
+        body = { days: 7, agents: [] };
+      }
+      setTimeout(() => window.Page.reply(m.id, 200, JSON.stringify(body)), 5);
+    } } } };
+  });
+  await pagesPage.goto(`${baseUrl}/pages.html`);
+  await pagesPage.waitForSelector('.frow[data-act="folder"]');
+  const pagesRes = await pagesPage.evaluate(async () => {
+    const folder = document.querySelector('.frow[data-act="folder"]');
+    // Folders with recent changes start open; collapse first if needed, then reopen to verify reveal.
+    if (document.querySelector('.frow.kid[data-act="pick"]')) folder.click();
+    document.querySelector('.frow[data-act="folder"]').click();
+    const kid = document.querySelector('.frow.kid[data-act="pick"]');
+    const kidAnims = kid ? kid.getAnimations().length : 0;
+    const detail = document.getElementById("detail");
+    kid.click();
+    const swappedArrive = detail.classList.contains("arrive");
+    const more = document.querySelector('[data-act="file-more"]');
+    more.click();
+    const menuEl = document.querySelector(".menu");
+    const menuAnims = menuEl ? menuEl.getAnimations().length : 0;
+    window.Page.init({ page: "plugins", tab: "plugins", theme: "light", platform: "mac", launch: {} });
+    await new Promise((r) => setTimeout(r, 40));
+    const prow = document.querySelector('tr.prow[data-act="plugin"]');
+    if (prow) prow.click();
+    const expIn = document.querySelector(".pexp .pexp-in");
+    const expAnims = expIn ? expIn.getAnimations().length : 0;
+    return { kidAnims, swappedArrive, menuAnims, expAnims };
+  });
+  assert(pagesRes.kidAnims > 0, `Wiki folder open must reveal child rows: ${JSON.stringify(pagesRes)}`);
+  assert(pagesRes.swappedArrive, `Wiki document switch on wide pane must trigger .arrive swap: ${JSON.stringify(pagesRes)}`);
+  assert(pagesRes.menuAnims > 0, `Wiki floating menu must animate via SwarmMotion: ${JSON.stringify(pagesRes)}`);
+  assert(pagesRes.expAnims > 0, `Runtime plugin row expand must reveal .pexp-in: ${JSON.stringify(pagesRes)}`);
+  await pagesPage.close();
+
+  // 3. Channels surface (channels.html)
+  const chPage = await browser.newPage({ viewport: { width: 1100, height: 720 } });
+  await chPage.addInitScript(() => {
+    const now = 1796000000000;
+    window.webkit = { messageHandlers: { page: { postMessage(m) {
+      if (m.op === "ready") setTimeout(() => window.Page.init({ page: "channels", theme: "light", platform: "mac", launch: {} }), 0);
+      if (m.op === "looks") {
+        const out = {};
+        for (const id of m.ids || []) out[id] = { name: id, shape: "bolt", color: "#215B8B", known: true };
+        setTimeout(() => window.Page.reply(m.id, 200, JSON.stringify(out)), 5);
+        return;
+      }
+      if (m.op !== "api") return;
+      let body = [];
+      if (m.path === "/api/agents") body = [{ name: "a0", pin: "toplevel" }, { name: "a1", pin: "toplevel" }];
+      else if (m.path.startsWith("/api/channels")) body = {
+        now,
+        channels: [
+          { name: "alpha", posts: 2, recent: 2, last: now - 1000, agents: ["a0", "a1"] },
+          { name: "beta", posts: 1, recent: 1, last: now - 2000, agents: ["a0", "a1"] },
+        ],
+        links: [{ a: "a0", b: "a1", n: 2, last: now - 1000, channels: ["alpha", "beta"] }],
+        active: [{ name: "a0", posts: 2, last: now - 1000 }, { name: "a1", posts: 1, last: now - 2000 }],
+      };
+      else if (m.path.startsWith("/api/posts")) {
+        const isBeta = m.path.includes("channel=beta");
+        body = isBeta
+          ? [{ seq: 2, channel: "beta", sender: "a1", to: ["a0"], title: "Beta post", text: "hi", ts: now - 2000 }]
+          : [{ seq: 1, channel: "alpha", sender: "a0", to: ["a1"], title: "Alpha post", text: "go", ts: now - 1000 }];
+      }
+      setTimeout(() => window.Page.reply(m.id, 200, JSON.stringify(body)), 5);
+    } } } };
+  });
+  await chPage.goto(`${baseUrl}/channels.html`);
+  await chPage.waitForSelector(".ch[data-ch='beta']");
+  const chRes = await chPage.evaluate(async () => {
+    const gset = document.getElementById("gset");
+    const gcard = document.getElementById("gcard");
+    gset.click();
+    const cardEnterAnims = gcard.getAnimations().length;
+    gset.click();
+    const cardHiddenImmediate = gcard.hidden;
+    const cardExitGhosts = document.querySelectorAll('[data-motion-ghost="1"]').length;
+    document.querySelector(".ch[data-ch='beta']").click();
+    await new Promise((r) => setTimeout(r, 40));
+    const postsArrived = document.getElementById("posts").classList.contains("arrive");
+    return { cardEnterAnims, cardHiddenImmediate, cardExitGhosts, postsArrived };
+  });
+  assert(chRes.cardEnterAnims > 0 && chRes.cardHiddenImmediate && chRes.cardExitGhosts > 0, `Channels #gcard must animate in and out via SwarmMotion: ${JSON.stringify(chRes)}`);
+  assert(chRes.postsArrived, `Channels switch must trigger .arrive on #posts: ${JSON.stringify(chRes)}`);
+  await chPage.close();
+
+  console.log("unified motion test: PASSED");
+}
+
 (async () => {
   const outDir = process.argv[2] || path.join(os.tmpdir(), "swarm-web-shots");
   const { server, port } = await startServer();
@@ -12370,9 +12656,11 @@ async function runStatusCardTest(browser, baseUrl) {
         await runExplicitMessagingTest(browser, baseUrl);
         await runChatEventsTest(browser, baseUrl);
         await runStatusCardTest(browser, baseUrl);
+        await runUnifiedMotionTest(browser, baseUrl);
         console.log("web-shots gate: ALL PASSED");
         return;
       }
+      if (only.has("motion")) await runUnifiedMotionTest(browser, baseUrl);
       if (only.has("chatevents")) await runChatEventsTest(browser, baseUrl, outDir);
       if (only.has("statuscard")) await runStatusCardTest(browser, baseUrl);
       if (only.has("explicit")) await runExplicitMessagingTest(browser, baseUrl, outDir);

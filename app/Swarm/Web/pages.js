@@ -520,32 +520,43 @@
   let toastTimer = null;
   function toast(text) {
     let t = $(".toast");
-    if (!t) { t = document.createElement("div"); t.className = "toast"; document.body.appendChild(t); }
+    if (!t) { t = document.createElement("div"); t.className = "toast"; t.hidden = true; document.body.appendChild(t); }
     t.textContent = text;
-    t.hidden = false;
+    window.SwarmMotion?.present(t, true, "toast");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { t.hidden = true; }, 3200);
+    toastTimer = setTimeout(() => { window.SwarmMotion?.present(t, false, "toast"); }, 3200);
   }
   function confirmDlg(title, message, action, danger, go) {
     const el = document.createElement("div");
     el.className = "confirm";
+    el.hidden = true;
     el.innerHTML = `<div class="dlg" role="alertdialog"><b>${esc(title)}</b>${message ? `<p>${esc(message)}</p>` : ""}<div class="row"><button data-x>Cancel</button><button class="go${danger ? " danger" : ""}" data-go>${esc(action)}</button></div></div>`;
+    const dismiss = () => {
+      window.SwarmMotion?.present(el, false, "fade", { remove: true });
+    };
     el.addEventListener("click", (e) => {
-      if (e.target.closest("[data-go]")) { el.remove(); go(); } else if (e.target === el || e.target.closest("[data-x]")) el.remove();
+      if (e.target.closest("[data-go]")) { dismiss(); go(); } else if (e.target === el || e.target.closest("[data-x]")) dismiss();
     });
     document.body.appendChild(el);
+    window.SwarmMotion?.present(el, true, "fade");
+    const dlg = $(".dlg", el);
+    if (dlg) window.SwarmMotion?.present(dlg, true, "pop");
     $("[data-go]", el).focus();
   }
   function menu(anchor, items) {
     closeMenu();
     const el = document.createElement("div");
     el.className = "menu";
+    el.hidden = true;
     el.innerHTML = items.map((it, i) => (it === "-" ? "<hr>" : `<button data-i="${i}" class="${it.danger ? "danger" : ""}">${it.icon ? ic(it.icon, 14) : ""}${esc(it.label)}</button>`)).join("");
     document.body.appendChild(el);
+    el.hidden = false;
     const r = anchor.getBoundingClientRect();
     const w = el.offsetWidth;
     el.style.top = `${r.bottom + 6}px`;
     el.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w))}px`;
+    el.hidden = true;
+    window.SwarmMotion?.present(el, true, "pop");
     el.addEventListener("click", (e) => {
       const b = e.target.closest("[data-i]");
       if (!b) return;
@@ -554,7 +565,11 @@
     });
     setTimeout(() => document.addEventListener("click", closeMenu, { once: true }), 0);
   }
-  const closeMenu = () => { const m = $(".menu"); if (m) m.remove(); };
+  const closeMenu = () => {
+    for (const m of document.querySelectorAll('.menu:not([data-motion-open="0"])')) {
+      window.SwarmMotion?.present(m, false, "pop", { remove: true });
+    }
+  };
   const rbtn = (icon, label, act, on) => `<button class="rbtn${on ? " on" : ""}" aria-label="${esc(label)}" title="${esc(label)}" data-act="${act}">${ic(icon, 16)}</button>`;
   const empty = (title, sub) => `<div class="empty"><span class="big">${esc(title)}</span>${sub ? `<span>${esc(sub)}</span>` : ""}</div>`;
   // Page transitions (DESIGN.md): the spinner shows only after --t-wait, and what replaces it fades in.
@@ -563,13 +578,13 @@
   function put(el, html) {
     const was = !!el.firstElementChild && el.firstElementChild.classList.contains("waits");
     const is = html.startsWith(LOADING);
-    if (was && is) return; // still loading: the spinner's wait is not started again
+    if (was && is) return false; // still loading: the spinner's wait is not started again
     keepFocus(() => { el.innerHTML = html; });
     if (was) {
-      el.classList.remove("arrive");
-      void el.offsetWidth;
-      el.classList.add("arrive");
+      window.SwarmMotion?.swap(el);
+      return true;
     }
+    return false;
   }
 
   function pushDetail(title) {
@@ -1720,8 +1735,10 @@ ${when ? `<div class="efoot center">${when}</div>` : ""}
     const sc = detailEl.querySelector(".scroll");
     const top = sc ? sc.scrollTop : 0;
     const key = detailKey();
+    const changed = Boolean(lastDetailKey && key !== lastDetailKey);
     destroyEditor();
-    put(detailEl, detailHtml());
+    const arrived = put(detailEl, detailHtml());
+    if (changed && !arrived && !S.narrow) window.SwarmMotion?.swap(detailEl);
     mountEditorIfNeeded();
     const sc2 = detailEl.querySelector(".scroll");
     if (sc2 && key === lastDetailKey) sc2.scrollTop = top;
@@ -1812,7 +1829,16 @@ ${when ? `<div class="efoot center">${when}</div>` : ""}
         if (items.length) menu(t, items.map((f) => ({ label: prettyName(f.path), icon: "doc", run: () => pick(f.path) })));
         break;
       }
-      case "folder": S.open.has(v) ? S.open.delete(v) : S.open.add(v); render(); break;
+      case "folder": {
+        const opening = !S.open.has(v);
+        opening ? S.open.add(v) : S.open.delete(v);
+        render();
+        if (opening && window.SwarmMotion) {
+          const kids = [...listEl.querySelectorAll(`.frow.kid[data-v^="${CSS.escape(v)}/"]`)].slice(0, 12);
+          for (const k of kids) window.SwarmMotion.reveal(k, 0, { duration: 180 });
+        }
+        break;
+      }
       case "file-more": {
         const f = fileAt(S.pick);
         menu(t, [
@@ -1842,10 +1868,17 @@ ${when ? `<div class="efoot center">${when}</div>` : ""}
         render();
         loadUsage();
         break;
-      case "proc-group":
-        if (S.procOpen.has(v)) S.procOpen.delete(v); else S.procOpen.add(v);
+      case "proc-group": {
+        const opening = !S.procOpen.has(v);
+        if (opening) S.procOpen.add(v); else S.procOpen.delete(v);
         render();
+        if (opening && window.SwarmMotion) {
+          const row = listEl.querySelector(`tr[data-act="proc-group"][data-v="${CSS.escape(v)}"]`);
+          const panel = row && row.nextElementSibling && row.nextElementSibling.querySelector(".pitems");
+          if (panel) window.SwarmMotion.reveal(panel, 0, { duration: 220 });
+        }
         break;
+      }
       case "proc-machine": S.procMachine = v; render(); break;
       case "usage-all":
         S.agentsAll = true;
@@ -1864,8 +1897,13 @@ ${when ? `<div class="efoot center">${when}</div>` : ""}
       case "cancel-new": S.newFile = null; render(); break;
       case "plugin": {
         if (!S.narrow) {
-          S.plugin = S.plugin === v ? null : v;
+          const opening = S.plugin !== v;
+          S.plugin = opening ? v : null;
           renderList(); bindIcons();
+          if (opening && window.SwarmMotion) {
+            const panel = listEl.querySelector(".pexp .pexp-in");
+            if (panel) window.SwarmMotion.reveal(panel, 0, { duration: 220 });
+          }
           if (S.plugin) loadPlugin(v);
           break;
         }
