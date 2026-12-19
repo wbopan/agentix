@@ -25,7 +25,7 @@ struct AgentStatesTests {
 
         // Nothing reported yet: peer snapshot, else nil.
         #expect(s.state("x", peer: ("working", "speaking")) == .speaking, "peer row before any report")
-        #expect(s.state("x", peer: ("waiting", "working")) == .working, "active-wait peer row reads as working")
+        #expect(s.state("x", peer: ("waiting", "working")) == .idle, "waiting peer row reads as idle even with legacy working pose")
         #expect(s.state("x", peer: ("waiting", "watching")) == .idle, "legacy watching peer row reads as idle")
         #expect(s.state("z") == nil, "unknown")
 
@@ -33,7 +33,7 @@ struct AgentStatesTests {
         s.report(summary("p", working: true, pose: "speaking"))
         #expect(s.state("p") == .speaking, "speaking")
         s.report(summary("p", working: false, pose: "working"))
-        #expect(s.state("p") == .working, "resting active-wait pose reads as working")
+        #expect(s.state("p") == .idle, "idle session with legacy working pose reads as idle")
         s.report(summary("p", working: false, pose: "parked"))
         #expect(s.state("p") == .idle, "legacy parked reads as idle")
         s.report(summary("p", working: false, pose: "watching"))

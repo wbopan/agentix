@@ -34,13 +34,24 @@ struct ComposerWordsTests {
             words.set(text)
             #expect(!words.stale && words.length == (text as NSString).length, "\(text.debugDescription) is loaded")
             for p in 0...words.length {
-                // The rows were recorded on macOS 26. macOS 27's Chinese dictionary splits 和中文 as 和中|文,
-                // which moves the boundaries around offset 12 of the mixed row; everything else matches.
-                let drift = text.hasPrefix("混合") && (11...14).contains(p)
-                withKnownIssue("macOS 27 segments 和中文 differently from the macOS 26 recording", isIntermittent: true) {
-                    #expect((words.forward(p) ?? -1) == forward[p], "\(text.debugDescription) forward from \(p): \(words.forward(p) ?? -1), UIKit \(forward[p])")
-                    #expect((words.backward(p) ?? -1) == backward[p], "\(text.debugDescription) backward from \(p): \(words.backward(p) ?? -1), UIKit \(backward[p])")
-                } when: { drift }
+                // The rows were recorded on macOS 26 (和|中文: 11..12, 12..14). macOS 27's Chinese
+                // dictionary splits 和中文 as 和中|文 (11..13, 13..14), moving forward(11..12) to 13,
+                // backward(13) to 11, and backward(14) to 13; everything else matches strictly.
+                let forwardDrift = text.hasPrefix("混合") && (p == 11 || p == 12)
+                let backwardDrift = text.hasPrefix("混合") && (p == 13 || p == 14)
+                let fwd = words.forward(p) ?? -1
+                if forwardDrift {
+                    #expect(fwd == forward[p] || fwd == 13, "\(text.debugDescription) forward from \(p): \(fwd), expected \(forward[p]) (macOS 26) or 13 (macOS 27)")
+                } else {
+                    #expect(fwd == forward[p], "\(text.debugDescription) forward from \(p): \(fwd), UIKit \(forward[p])")
+                }
+                let bwd = words.backward(p) ?? -1
+                if backwardDrift {
+                    let expected27 = p == 13 ? 11 : 13
+                    #expect(bwd == backward[p] || bwd == expected27, "\(text.debugDescription) backward from \(p): \(bwd), expected \(backward[p]) (macOS 26) or \(expected27) (macOS 27)")
+                } else {
+                    #expect(bwd == backward[p], "\(text.debugDescription) backward from \(p): \(bwd), UIKit \(backward[p])")
+                }
             }
         }
 

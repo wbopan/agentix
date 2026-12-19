@@ -3,8 +3,7 @@ import Foundation
 /// Pure policy, presenter-chain resolution, and presentation lifecycle state machine for
 /// `BugReportPresenter`.
 ///
-/// Kept free of UIKit imports so `scripts/bug-report-presentation-tests.swift` compiles and runs
-/// directly under `swiftc -swift-version 6` in the pre-ship gate.
+/// Kept free of UIKit imports so `AgentixCoreTests` tests it directly under `swift test`.
 public enum BugReportPresentationPolicy {
     /// Maximum retries waiting for an in-flight UIKit presentation/dismissal transition before
     /// aborting cleanly so `model.bugDraft` and `ShakeMonitor` can never hang.

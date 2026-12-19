@@ -61,7 +61,7 @@ struct SidebarFoldsTests {
             #expect(res.hostID == "h1", "child reorder targets h1, got \(res.hostID ?? "nil")")
             #expect(res.order == ["c2", "c1"], "child order swapped, got \(res.order)")
         } else {
-            #expect(false, "child same-level reorder should succeed")
+            Issue.record("child same-level reorder should succeed")
         }
 
         // Reorder top-level hosts: move h3 (index 5) before h1 (index 0).
@@ -69,7 +69,7 @@ struct SidebarFoldsTests {
             #expect(res.hostID == nil, "host reorder targets toplevel (nil hostID), got \(res.hostID ?? "nil")")
             #expect(res.order == ["h3", "h1", "h2"], "top-level order updated, got \(res.order)")
         } else {
-            #expect(false, "top-level host reorder should succeed")
+            Issue.record("top-level host reorder should succeed")
         }
 
         // Reorder top-level host h1 (index 0) past h2 and its child c3 (index 5, before h3).
@@ -77,7 +77,7 @@ struct SidebarFoldsTests {
             #expect(res.hostID == nil, "host move down targets toplevel (nil hostID)")
             #expect(res.order == ["h2", "h1", "h3"], "h1 moved after h2, got \(res.order)")
         } else {
-            #expect(false, "top-level host move down should succeed")
+            Issue.record("top-level host move down should succeed")
         }
 
         // Cross-level drag clamps strictly inside the child's own host (never reparents to h2).
@@ -85,7 +85,7 @@ struct SidebarFoldsTests {
             #expect(res.hostID == "h1", "child drag stays under its own host h1, got \(res.hostID ?? "nil")")
             #expect(res.order == ["c2", "c1"], "clamped to end of h1's children, got \(res.order)")
         } else {
-            #expect(false, "dragging c1 past c2 clamps to end of h1")
+            Issue.record("dragging c1 past c2 clamps to end of h1")
         }
 
         // Reject no-op reorder.
@@ -99,7 +99,7 @@ struct SidebarFoldsTests {
             #expect(res.hostID == nil, "move host to very end targets toplevel")
             #expect(res.order == ["h2", "h3", "h1"], "h1 moved to very end, got \(res.order)")
         } else {
-            #expect(false, "moving h1 to very end must succeed")
+            Issue.record("moving h1 to very end must succeed")
         }
 
         // Drag top-level host h2 (index 3) to the very end when the last host h3 also has expanded children.
@@ -115,7 +115,7 @@ struct SidebarFoldsTests {
             #expect(res.hostID == nil, "move host past last host's children targets toplevel")
             #expect(res.order == ["h1", "h3", "h2"], "h2 moved after h3, got \(res.order)")
         } else {
-            #expect(false, "moving h2 past last host's children must succeed")
+            Issue.record("moving h2 past last host's children must succeed")
         }
 
         // Drag first child c4 (index 3) to the very end of the list (to == tailRows.count == 5).
@@ -123,7 +123,7 @@ struct SidebarFoldsTests {
             #expect(res.hostID == "h3", "child drag to list end targets h3")
             #expect(res.order == ["c5", "c4"], "c4 moved to end of h3's children, got \(res.order)")
         } else {
-            #expect(false, "moving first child to very end of list must succeed")
+            Issue.record("moving first child to very end of list must succeed")
         }
 
         // Drag last child c5 (index 4) all the way to index 0 (above its host): clamps cleanly to first child of h3.
@@ -131,7 +131,7 @@ struct SidebarFoldsTests {
             #expect(res.hostID == "h3", "child drag to list top clamps to h3")
             #expect(res.order == ["c5", "c4"], "c5 moved to first child of h3, got \(res.order)")
         } else {
-            #expect(false, "moving last child to top of list must clamp to first child")
+            Issue.record("moving last child to top of list must clamp to first child")
         }
 
         // 5. The same drop plan paints the marker and drives the write.

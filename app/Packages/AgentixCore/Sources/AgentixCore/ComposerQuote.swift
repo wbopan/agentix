@@ -2,11 +2,11 @@ import Foundation
 
 /// Pure helpers for the composer's single embedded reply quote: normalization, single-line
 /// preview formatting, Markdown serialization (`> ` lines), and persisted draft round-tripping.
-enum ComposerQuote {
-    static let maxLength = 4000
+public enum ComposerQuote {
+    public static let maxLength = 4000
 
     /// Trims blank leading/trailing lines and caps length at `maxLength` characters.
-    static func normalize(_ raw: String) -> String? {
+    public static func normalize(_ raw: String) -> String? {
         var lines = raw
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -24,7 +24,7 @@ enum ComposerQuote {
 
     /// Single-line preview shown inside the embedded composer pill (collapses line breaks and
     /// runs of whitespace into single spaces so multi-line quotes read cleanly on one line).
-    static func preview(_ raw: String) -> String {
+    public static func preview(_ raw: String) -> String {
         guard let normalized = normalize(raw) else { return "" }
         return normalized
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
@@ -32,7 +32,7 @@ enum ComposerQuote {
     }
 
     /// Formats a quote as Markdown blockquote lines (`> ` per line, `>` for blank interior lines).
-    static func quoteLines(_ raw: String) -> String {
+    public static func quoteLines(_ raw: String) -> String {
         guard let normalized = normalize(raw) else { return "" }
         return normalized
             .components(separatedBy: "\n")
@@ -42,7 +42,7 @@ enum ComposerQuote {
 
     /// Combines an optional pending quote with the reply body into the outgoing Markdown string
     /// (or persisted chat draft). Returns `body` unchanged when `quote` is empty.
-    static func compose(quote: String?, body: String) -> String {
+    public static func compose(quote: String?, body: String) -> String {
         guard let quote, !quote.isEmpty else { return body }
         let quoted = quoteLines(quote)
         guard !quoted.isEmpty else { return body }
@@ -52,7 +52,7 @@ enum ComposerQuote {
     /// Restores a single leading `> ` quote run from a persisted chat draft back into
     /// `(quote, body)`. Only matches `> ` or bare `>` lines emitted by `quoteLines` so pasted
     /// `>>` or `>>>` code prompts stay untouched in the text field.
-    static func splitDraft(_ raw: String) -> (quote: String?, body: String) {
+    public static func splitDraft(_ raw: String) -> (quote: String?, body: String) {
         let text = raw
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")

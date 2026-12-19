@@ -12,7 +12,7 @@ import Foundation
 ///
 /// It only listens while `arm(at:)` has been called and `settle` seconds have passed since: after the app
 /// becomes active and after the bug report sheet closes. After a shake it is quiet for `cooldown` seconds.
-/// Pure (times in seconds, accelerations in g with gravity removed) so `scripts/shake-detector-tests.swift`
+/// Pure (times in seconds, accelerations in g with gravity removed) so `AgentixCoreTests`
 /// runs it without a device.
 public struct ShakeDetector {
     public static let peak = 2.0

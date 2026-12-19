@@ -4,7 +4,7 @@ import Foundation
 /// Hold to talk on the composer (DESIGN.md "Composer copy and voice"): which of the three targets a
 /// finger held on the panel points at. Left half stops (the text stays), right half sends, outside
 /// the panel above or to the sides cancels; the panel's bottom edge never cancels. Kept free of UIKit
-/// so `scripts/voice-zone-tests.swift` runs it under `swiftc`.
+/// so `AgentixCoreTests` runs it under `swift test`.
 public enum VoiceZone: String, Sendable {
     case stop, send, cancel
 

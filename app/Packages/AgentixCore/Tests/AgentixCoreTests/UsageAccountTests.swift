@@ -42,7 +42,7 @@ struct UsageAccountTests {
             #expect(Set(a.map(\.id)).count == 4, "same address in three engines, and a codex login without one: four ids \(a.map(\.id))")
             #expect(a[3].id == "codex:codex:chatgpt", "no email: the registry id, as the hub keys it (\(a[3].id))")
         } else {
-            #expect(false, "decodes the one-address accounts")
+            Issue.record("decodes the one-address accounts")
         }
     }
 
@@ -59,7 +59,7 @@ struct UsageAccountTests {
             #expect(a[0].id != a[1].id, "same name, different accounts: different ids")
             #expect(a[0].id == a[2].id, "one account keeps one id whatever the email's case")
         } else {
-            #expect(false, "decodes the same-name accounts")
+            Issue.record("decodes the same-name accounts")
         }
     }
 }

@@ -43,7 +43,7 @@ struct ComposerTriggerTests {
         let draft = "先看一下这里@fro" as NSString
         if let t = ComposerTrigger.token(in: draft, caret: draft.length) {
             #expect(draft.replacingCharacters(in: t.range, with: "@frontend ") == "先看一下这里@frontend ", "replace only the token")
-        } else { #expect(false, "token for replacement") }
+        } else { Issue.record("token for replacement") }
     }
 
     @Test("UTF-16 offsets with emoji before the trigger.")

@@ -9,10 +9,8 @@ import Observation
 /// agent worked. Here a view that reads `details[id]` is woken by a change to that chat alone, and
 /// a write of the value a key already holds wakes nobody.
 @Observable
-public final class KeyedTick {
-    public var count = 0
-
-    public init() {}
+final class KeyedTick {
+    var count = 0
 }
 
 @MainActor
