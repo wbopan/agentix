@@ -2848,7 +2848,7 @@ private struct UnifiedTraceStudioView: View {
             let pct = Int((Double(c.used) / Double(c.max) * 100).rounded())
             return "Ctx \(compact(c.used)) / \(compact(c.max)) (\(pct)%)"
         }
-        let bgCount = model.details[id]?.state.backgroundTasks.count ?? 0
+        let bgCount = model.details[id]?.state.backgroundTasks?.count ?? 0
         let wakeCount = info?.triggers?.scheduledWakes.count ?? 0
         let subCount = info?.triggers?.subscriptions.count ?? 0
         let triggerCount = bgCount + wakeCount + subCount
@@ -3186,11 +3186,12 @@ struct AgentCardSheet: View {
 
 // MARK: - Window-Adaptive Large Sheet Sizing (Mac Catalyst & Regular iPad)
 
+@MainActor
 private func desktopStudioTargetSize() -> CGSize {
     let winBounds = UIApplication.shared.connectedScenes
         .compactMap { $0 as? UIWindowScene }
-        .flatMap(\.windows)
-        .first(where: \.isKeyWindow)?.bounds ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        .flatMap { $0.windows }
+        .first(where: { $0.isKeyWindow })?.bounds ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
     let targetW = min(max(1140, winBounds.width - 112), 1380)
     let targetH = min(max(720, winBounds.height - 72), 880)
     return CGSize(width: targetW.rounded(), height: targetH.rounded())
