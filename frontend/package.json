@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "check": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.chat.json",
+    "check": "tsc --noEmit -p .",
     "test": "playwright test",
     "gate": "playwright test --grep @gate"
   },

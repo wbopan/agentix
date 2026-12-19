@@ -830,16 +830,16 @@ async function runUserBubbleTest(browser, baseUrl, outDir) {
     const moreCR = contrast(parseRgba(u5More.moreColor), parseRgba(m.bg));
     assert(moreCR >= 4.5, `${c.name}: in-bubble Show More contrast ${moreCR.toFixed(2)} < 4.5`);
 
-    // Expanding Show More -> Show Less works cleanly inside the bubble, then re-collapse for burst check
+    // Expanding Show More -> live patch while open -> Show Less must survive React reconciliation
+    // and still collapse cleanly before the burst spacing check.
     await page.locator('[data-block-id="u5"] .user-more').click();
     await page.waitForTimeout(80);
     const u5Open = await page.evaluate(() => document.querySelector('[data-block-id="u5"] .block-user')?.classList.contains("open"));
     assert(u5Open, `${c.name}: clicking Show More should expand bubble`);
-    await page.locator('[data-block-id="u5"] .user-more').click();
-    await page.waitForTimeout(80);
 
-    // Live patch entrance: brand-new consecutive user message right after clamped u5 gets .user-in,
-    // cleans it up, hides u5's tail, and keeps tight ~4px burst spacing with u5's in-bubble Show More!
+    // Live patch entrance while u5 is expanded: brand-new consecutive user message right after clamped u5
+    // triggers renderChat() (re-rendering u5 because openFolds changed its signature). u5 must keep .clamp
+    // and visible Show Less, u6 gets .user-in and cleans it up, and u5's tail fades out.
     await page.evaluate(patchAndWatch, {
       name: c.name, entrance: true, timeout: 1000,
       upsert: [{ id: "u6", ord: 7, kind: "user", ts: 1796532260, text: "然后这个 summary 可以用中文，这样我看的就比较轻松。" }],
@@ -852,6 +852,24 @@ async function runUserBubbleTest(browser, baseUrl, outDir) {
       const t5 = document.querySelector('[data-block-id="u5"] .user-tail');
       return s6 && !s6.classList.contains("user-in") && t5 && parseFloat(getComputedStyle(t5).opacity) === 0;
     }, null, { timeout: 2000 });
+    const u5AfterPatch = await page.evaluate(() => {
+      const b5 = document.querySelector('[data-block-id="u5"] .block-user');
+      const more = b5?.querySelector(".user-more");
+      return {
+        clamped: Boolean(b5?.classList.contains("clamp")),
+        open: Boolean(b5?.classList.contains("open")),
+        moreVisible: Boolean(more && getComputedStyle(more).display !== "none" && more.getBoundingClientRect().height > 0),
+      };
+    });
+    assert(u5AfterPatch.clamped && u5AfterPatch.open && u5AfterPatch.moreVisible,
+      `${c.name}: expanded clamped bubble must keep .clamp.open and visible Show Less across live patch (got ${JSON.stringify(u5AfterPatch)})`);
+    await page.locator('[data-block-id="u5"] .user-more').click();
+    await page.waitForTimeout(80);
+    const u5Collapsed = await page.evaluate(() => {
+      const b5 = document.querySelector('[data-block-id="u5"] .block-user');
+      return Boolean(b5?.classList.contains("clamp") && !b5?.classList.contains("open"));
+    });
+    assert(u5Collapsed, `${c.name}: clicking Show Less after live patch should collapse bubble cleanly`);
     const burstCheck = await page.evaluate(() => {
       const s6 = document.querySelector('[data-block-id="u6"]');
       const c5 = document.querySelector('[data-block-id="u5"] .user-card')?.getBoundingClientRect();

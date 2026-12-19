@@ -23,7 +23,6 @@ export interface GestureDeps {
   getLastBlocks: () => any[];
   metaClock: (ts: number) => string;
   insertQuote: (text: string, opts?: { focus?: boolean; unique?: boolean }) => void;
-  syncQuestionCard: (card: HTMLElement | null) => void;
   dismissLiveCard: () => void;
 }
 
@@ -67,23 +66,6 @@ export function plainText(nodeOrFragment: Node): string {
 
 export function createGestureController(deps: GestureDeps) {
   const { root, dock, selectionReplyBtn, msgContextMenu, nativeHandler, esc, sym, postToSwift } = deps;
-
-  // Typing in a question's free-form field: grow with the text, enable Submit, Cmd+Enter sends.
-  document.addEventListener("input", (e) => {
-    const t = (e.target as HTMLElement)?.closest?.<HTMLElement>("[data-q-text]");
-    if (!t) return;
-    t.style.height = "auto";
-    t.style.height = `${t.scrollHeight}px`;
-    deps.syncQuestionCard(t.closest<HTMLElement>(".question-card"));
-  });
-  document.addEventListener("keydown", (e) => {
-    const t = (e.target as HTMLElement)?.closest?.<HTMLElement>("[data-q-text]");
-    if (!t || e.isComposing || e.keyCode === 229 || e.which === 229) return;
-    if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
-    e.preventDefault();
-    const submit = t.closest<HTMLElement>(".question-card")?.querySelector<HTMLButtonElement>("[data-q-submit]");
-    if (submit && !submit.disabled) submit.click();
-  });
 
   let lastCanReplySent = "";
   let lastValidSelectionText = "";
