@@ -66,8 +66,15 @@ function CardTime({ spec, lang }: { spec: Record<string, unknown>; lang: Lang })
   const [, setTick] = useState(0);
 
   useEffect(() => {
-    if (!ms || style !== "countdown") return;
-    const id = window.setInterval(() => setTick((t) => t + 1), 1000);
+    if (!ms || style !== "countdown" || Date.now() >= ms) return;
+    const id = window.setInterval(() => {
+      if (Date.now() >= ms) {
+        window.clearInterval(id);
+        setTick((t) => t + 1);
+        return;
+      }
+      if (!document.hidden) setTick((t) => t + 1);
+    }, 1000);
     return () => window.clearInterval(id);
   }, [ms, style]);
 

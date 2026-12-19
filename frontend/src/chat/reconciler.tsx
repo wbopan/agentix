@@ -60,7 +60,7 @@ export function createReconciler(deps: ReconcilerDeps) {
   let pendingRenderRaf = 0;
   let answered: AnsweredQuestionState | null = null;
   let lastStaggerTurn = { headId: "", nextStartAt: 0 };
-  const pacedBubbleIds = new Set<string>();
+  let deferPortalFlush = false;
 
   let olderFill: {
     session: string | null;
@@ -236,7 +236,7 @@ export function createReconciler(deps: ReconcilerDeps) {
     const pid = el.dataset.portalId;
     if (pid && portals.has(pid)) {
       portals.delete(pid);
-      portals.flush();
+      if (!deferPortalFlush) portals.flush();
     }
   }
 
@@ -440,7 +440,7 @@ export function createReconciler(deps: ReconcilerDeps) {
       let cursor = skipStale(blocksSlot.firstElementChild);
       const grown: [HTMLElement, number, number?][] = [];
       const cardMorphs: [HTMLElement, DOMRect, string][] = [];
-      const newUserEls: HTMLElement[] = [];
+      const userElsToSync: { el: HTMLElement; forceMeasure: boolean }[] = [];
       let liveUpdate: { el: HTMLElement; block: ChatBlock } | null = null;
       let staggerIdx = 0;
       let maxEnterDelayMs = 0;
@@ -473,6 +473,7 @@ export function createReconciler(deps: ReconcilerDeps) {
         const text = block.type === "agent" ? block.item?.text || "" : null;
         const animateThisBlock = animate && (!tailEntranceOnly || tailAnimatedIds.has(block.id));
         const isPortalBlock = block.type !== "meta" && block.type !== "live";
+        let committedPortal = false;
 
         if (!entry) {
           const el = document.createElement("div");
@@ -482,6 +483,7 @@ export function createReconciler(deps: ReconcilerDeps) {
           entry = { el, sig, key, portalId, textLength: text === null ? 0 : text.length };
           if (portalId) {
             portals.set(portalId, el, renderTranscriptBlock(block, ctx, blockEnv));
+            committedPortal = true;
           }
           const fromAnswer = block.type === "asked" && answered && answered.steps.has(block.id) ? takeAnswered() : 0;
           if (block.type === "user") enteredUser = true;
@@ -515,7 +517,6 @@ export function createReconciler(deps: ReconcilerDeps) {
                 }
                 maxEnterDelayMs = Math.max(maxEnterDelayMs, delayMs);
                 el.className = "bubble-pop";
-                if (block.explicit) pacedBubbleIds.add(block.id);
                 if (delayMs > 0) el.style.animationDelay = `${delayMs}ms`;
                 window.setTimeout(() => { el.classList.remove("bubble-pop"); el.style.animationDelay = ""; }, 360 + delayMs);
               } else {
@@ -547,6 +548,7 @@ export function createReconciler(deps: ReconcilerDeps) {
               entry.el.dataset.portalId = entry.portalId;
             }
             portals.set(entry.portalId, entry.el, renderTranscriptBlock(block, ctx, blockEnv));
+            committedPortal = true;
           }
           entry.textLength = text === null ? 0 : text.length;
           entry.sig = sig;
@@ -567,7 +569,7 @@ export function createReconciler(deps: ReconcilerDeps) {
           cursor = skipStale(cursor.nextElementSibling);
         }
         if (block.type === "live") liveUpdate = { el: entry.el, block };
-        if (block.type === "user") newUserEls.push(entry.el);
+        if (block.type === "user") userElsToSync.push({ el: entry.el, forceMeasure: committedPortal });
       }
 
       // Live question slot (React 19 portal)
@@ -607,30 +609,36 @@ export function createReconciler(deps: ReconcilerDeps) {
       portals.flush();
 
       const newUserTexts: HTMLElement[] = [];
-      for (const uEl of newUserEls) clamps.watchUserClamp(uEl, newUserTexts);
+      for (const { el, forceMeasure } of userElsToSync) clamps.watchUserClamp(el, newUserTexts, forceMeasure);
       clamps.syncUserClamps(newUserTexts);
       if (liveUpdate) liveArea.update(liveUpdate.el, liveUpdate.block, patchAnimate);
 
       const folding: HTMLElement[] = [];
-      for (const [id, entry] of blockNodes.entries()) {
-        if (keepIds.has(id)) continue;
-        if (!fold.has(id) && !preservePrepend && (entry.kept || (patchAnimate && keptAtTop(entry.el)))) {
-          entry.kept = true;
-          entry.el.classList.add("kept");
-          continue;
+      deferPortalFlush = true;
+      try {
+        for (const [id, entry] of blockNodes.entries()) {
+          if (keepIds.has(id)) continue;
+          if (!fold.has(id) && !preservePrepend && (entry.kept || (patchAnimate && keptAtTop(entry.el)))) {
+            entry.kept = true;
+            entry.el.classList.add("kept");
+            continue;
+          }
+          blockNodes.delete(id);
+          if (fold.has(id)) {
+            folding.push(entry.el);
+            continue;
+          }
+          if (id === "live") {
+            liveArea.cleanup(entry.el);
+            if (entry.el.parentNode === blocksSlot) blocksSlot.appendChild(entry.el);
+          }
+          motion.leave(entry.el, patchAnimate && !preservePrepend && !entry.el.classList.contains("meta-host") && !anchorAbove(entry.el, onScreen));
         }
-        blockNodes.delete(id);
-        if (fold.has(id)) {
-          folding.push(entry.el);
-          continue;
-        }
-        if (id === "live") {
-          liveArea.cleanup(entry.el);
-          if (entry.el.parentNode === blocksSlot) blocksSlot.appendChild(entry.el);
-        }
-        motion.leave(entry.el, patchAnimate && !preservePrepend && !entry.el.classList.contains("meta-host") && !anchorAbove(entry.el, onScreen));
+        if (folding.length) motion.foldCommentary(folding);
+      } finally {
+        deferPortalFlush = false;
       }
-      if (folding.length) motion.foldCommentary(folding);
+      portals.flush();
       for (const [el, from, delayMs] of grown) motion.growHeight(el, from, true, delayMs || 0);
       for (const [wrapEl, fromRect, fromRadius] of cardMorphs) {
         const nextCard = wrapEl.querySelector<HTMLElement>(".icard");
@@ -703,7 +711,7 @@ export function createReconciler(deps: ReconcilerDeps) {
     localCardReceipts.clear();
     localCardChoices.clear();
     dismissedQuickReplies.clear();
-    pacedBubbleIds.clear();
+    boardMessages.clear();
     lastStaggerTurn = { headId: "", nextStartAt: 0 };
   }
 

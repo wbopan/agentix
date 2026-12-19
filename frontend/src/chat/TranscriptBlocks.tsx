@@ -447,6 +447,7 @@ const USER_QUOTE_HYSTERESIS = 4;
 export function createUserClampController() {
   let userClampHeight = 0;
   const userClampSeen = new WeakSet<HTMLElement>();
+  const clampedEls = new WeakSet<HTMLElement>();
   const userClampObserver = typeof ResizeObserver === "function"
     ? new ResizeObserver((entries) => syncUserClamps(entries.map((e) => e.target as HTMLElement)))
     : null;
@@ -464,12 +465,14 @@ export function createUserClampController() {
         if (!body) { quoteJobs.push([fold, false]); return; }
         const lineH = parseFloat(getComputedStyle(body).lineHeight) || parseFloat(getComputedStyle(el).lineHeight) || 20;
         const limit = Math.round(lineH * (USER_QUOTE_LINES + USER_QUOTE_SLACK_LINES));
-        const wasClamped = fold.classList.contains("clamp");
+        const wasClamped = fold.classList.contains("clamp") || clampedEls.has(fold);
         const cutoff = wasClamped ? (limit - USER_QUOTE_HYSTERESIS) : limit;
         quoteJobs.push([fold, body.scrollHeight > cutoff]);
       });
     }
     for (const [fold, isLong] of quoteJobs) {
+      if (isLong) clampedEls.add(fold);
+      else clampedEls.delete(fold);
       if (fold.classList.contains("clamp") !== isLong) fold.classList.toggle("clamp", isLong);
     }
     if (!userClampHeight) return;
@@ -477,7 +480,7 @@ export function createUserClampController() {
     const decisions: [HTMLElement | null, boolean][] = connected.map((el) => {
       const block = el.closest<HTMLElement>(".block-user");
       if (!block) return [null, false];
-      const wasClamped = block.classList.contains("clamp");
+      const wasClamped = block.classList.contains("clamp") || clampedEls.has(block);
       if (!wasClamped && el.querySelector(".user-quote-fold.open")) return [null, false];
       const cs = getComputedStyle(el);
       const padTop = parseFloat(cs.paddingTop) || 0;
@@ -487,7 +490,10 @@ export function createUserClampController() {
       return [block, shouldClamp];
     });
     for (const [block, shouldClamp] of decisions) {
-      if (block && block.classList.contains("clamp") !== shouldClamp) {
+      if (!block) continue;
+      if (shouldClamp) clampedEls.add(block);
+      else clampedEls.delete(block);
+      if (block.classList.contains("clamp") !== shouldClamp) {
         block.classList.toggle("clamp", shouldClamp);
       }
     }
@@ -501,12 +507,16 @@ export function createUserClampController() {
     syncUserClamps(Array.from(document.querySelectorAll<HTMLElement>(".block-user .user-text")));
   }
 
-  function watchUserClamp(blockEl: HTMLElement, pending: HTMLElement[]): void {
+  function watchUserClamp(blockEl: HTMLElement, pending: HTMLElement[], forceMeasure = false): void {
     const textEl = blockEl.querySelector<HTMLElement>(".block-user .user-text");
-    if (!textEl || userClampSeen.has(textEl)) return;
-    userClampSeen.add(textEl);
-    pending.push(textEl);
-    if (userClampObserver) userClampObserver.observe(textEl);
+    if (!textEl) return;
+    if (!userClampSeen.has(textEl)) {
+      userClampSeen.add(textEl);
+      pending.push(textEl);
+      if (userClampObserver) userClampObserver.observe(textEl);
+    } else if (forceMeasure) {
+      pending.push(textEl);
+    }
   }
 
   return { setUserClampHeight, syncUserClamps, watchUserClamp };
