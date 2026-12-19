@@ -1137,7 +1137,11 @@ final class ChatWebHost {
             if ready, webView.alpha == 1, let cover = PageTransition.cover(webView, bottom: 0) {
                 swapCover = cover
             } else {
+#if os(macOS)
+                webView.layer?.removeAllAnimations()
+#else
                 webView.layer.removeAllAnimations()
+#endif
                 webView.alpha = 0
             }
         }

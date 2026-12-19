@@ -44,7 +44,7 @@ final class ComposerView: NSView {
     private var completeDismissed: String?
     private var commandCache: (key: String, at: Date, list: [[String: Any]])?
     private var lastInsert: (location: Int, text: String, composing: Bool)?
-    private var defaultsObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var defaultsObserver: NSObjectProtocol?
 
     override init(frame: NSRect) {
         panelHost = NSHostingView(rootView: MacComposerPanelView(state: state))
