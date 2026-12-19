@@ -28,13 +28,22 @@ cd app && node scripts/design-lint.js && node scripts/design-lint-tests.js \
 # frontend/ (the web views' TypeScript, built into app/Swarm/Web, and their Playwright specs)
 cd frontend && npm ci && npx playwright install chromium
 npm run check && npm run build && npx playwright test   # --grep @gate for the pre-ship subset
+
+# every area: the ratchets below
+node scripts/guardrails.mjs
 ```
 
 The pages' scripts are written in `frontend/src` and built into `app/Swarm/Web` (and `web/`) with
 `npm run build`. Commit the built files with their sources: the app and the hub serve them as they are,
 and CI fails when they differ from a fresh build.
 
-CI runs these checks on every pull request, with a core subset of the runner tests.
+CI runs all of these checks on every pull request. The runner tests need no network or installed engines.
+
+`scripts/guardrails.mjs` holds three ceilings, kept in `scripts/guardrails.json`: explicit `any` in `hub/` and
+`protocol/` TypeScript, Objective-C runtime reflection in the app's Swift (private classes or selectors looked up by
+name, swizzling), and a 1000-line limit for `hub/` and `protocol/` files. A file may stay at its ceiling or go below
+it, and a new file starts at zero. When you remove some, run `node scripts/guardrails.mjs --update` to lower the
+ceilings; raising one needs a reason in the pull request.
 
 ## Pull requests
 
