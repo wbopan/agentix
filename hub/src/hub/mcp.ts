@@ -7,6 +7,7 @@
 // says neither (claude.ai, ChatGPT) is known by its MCP session. A conversation the board does not know yet becomes a
 // top-level agent on its first call.
 
+import type { WhoseAnswer } from "@agentix/protocol";
 import { Hub } from "./hub";
 import { Refusal, type Row, type UserRecyclePlan } from "../board";
 import { instructions, tools } from "../prompts";
@@ -257,7 +258,7 @@ export function whose(h: Hub, ask: { conversation_id?: string; tool_use_id?: str
   });
 }
 
-export function answered(h: Hub, machine: string, m: { id: number; session_id?: string }): void {
+export function answered(h: Hub, machine: string, m: WhoseAnswer): void {
   h.asks.get(m.id)?.(m.session_id ? { ...m, machine } : null);
 }
 

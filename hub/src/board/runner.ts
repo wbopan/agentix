@@ -1,5 +1,6 @@
 // What runners report: hello, sessions, steps and the end of turns, and resuming turns a restart cut short.
 
+import type { BoardMessage, Hello, OwnEnd, TurnEnd } from "@agentix/protocol";
 import type { Board } from "./board";
 import { buildReplyGateBounce, extractSentAtMessageId, stripHiddenBlocks } from "../messages";
 import { cut, person, say } from "../text";
@@ -157,7 +158,7 @@ export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart"
 }
 
 /** A runner connected: remember what it offers, resume turns cut short by a restart, deliver what waited. */
-export function hello(b: Board, machine: string, m: Row): void {
+export function hello(b: Board, machine: string, m: Hello): void {
   const caps = JSON.stringify({
     messaging: Number(m.messaging) || 0,
     recycle: Number(m.recycle) || 0,
@@ -201,7 +202,7 @@ export function hello(b: Board, machine: string, m: Row): void {
   b.names(machine);
 }
 
-export function receive(b: Board, machine: string, m: Row): void {
+export function receive(b: Board, machine: string, m: BoardMessage): void {
   if (m.type === "hello") return b.hello(machine, m);
   if (m.type === "engines") {
     b.sql.exec("UPDATE machines SET engines = ? WHERE name = ?", JSON.stringify(m.engines), machine);
@@ -211,7 +212,7 @@ export function receive(b: Board, machine: string, m: Row): void {
   if (!a || a.machine !== machine) return;
   if (m.type === "title") {
     if (a.brief_title) return;
-    b.sql.exec("UPDATE agents SET brief_title = ? WHERE name = ?", String(m.title).slice(0, 80), a.name);
+    b.sql.exec("UPDATE agents SET brief_title = ? WHERE name = ?", String(m.title ?? "").slice(0, 80), a.name);
     return;
   }
   if (m.type === "model") {
@@ -395,10 +396,10 @@ export function receive(b: Board, machine: string, m: Row): void {
 
 /** Record end-of-turn idle timestamp and optional context size (`local_busy` is driven exclusively by `hello.held`
  *  and `session_held` to avoid cross-thread out-of-order races). */
-export function recordTurnStats(b: Board, name: string, m: Row): void {
+export function recordTurnStats(b: Board, name: string, m: OwnEnd | TurnEnd): void {
   const now = b.now();
   const sets = ["last_idle_at = ?"];
-  const args: any[] = [now];
+  const args: unknown[] = [now];
   if (m.context_used !== undefined && m.context_used !== null) {
     const ctx = Number(m.context_used);
     if (Number.isFinite(ctx) && ctx >= 0) {

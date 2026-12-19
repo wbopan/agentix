@@ -1,0 +1,45 @@
+import { describe, expect, it } from "vitest";
+import { RunnerMessage } from "../src/runner";
+
+// Messages exactly as runner/link.py builds them, including the nulls Python sends for missing values.
+const SENT = [
+  { type: "hello", home: "~", engines: { "claude-code": { models: ["m1"], default: "m1", label: "Work" } }, busy: ["lead"], own: ["s1"],
+    always_on: true, default: true, on_demand: false, messaging: 2, recycle: 2, message_id: 2, held: ["s1"] },
+  { type: "hello", home: "~", engines: {}, busy: [], own: [] },
+  { type: "engines", engines: { codex: { models: ["a", "b"], default: "a" } } },
+  { type: "http_head", id: 3, status: 200, headers: { "content-type": "application/json" }, z: 1 },
+  { type: "http_body", id: 3, data: "e30=" },
+  { type: "http_end", id: 3 },
+  { type: "http_end", id: 3, error: "runner: timed out" },
+  { type: "whose_answer", id: 9, session_id: "s1", cwd: "/home/ada", agent: "lead" },
+  { type: "whose_answer", id: 9 },
+  { type: "step", role: "tool", tool: null, text: "hi", key: "h-s1:4" },
+  { type: "step", role: "user", tool: null, text: "hi", key: "h-s1:5", message_id: "msg_3" },
+  { type: "session_context", session_id: "s1", context_used: 1200 },
+  { type: "title", session_id: "s1", title: "Fix login" },
+  { type: "title", session_id: "s1", title: null },
+  { type: "model", session_id: "s1", model: null },
+  { type: "session_held", session_id: "s1", held: true },
+  { type: "handed_off" },
+  { type: "own_end", session_id: "s1", stop: "end_turn", error: null },
+  { type: "own_turn" },
+  { type: "own_turn", adopted: true },
+  { type: "session", session_id: "s2", recycled_from: null },
+  { type: "session", session_id: "s2" },
+  { type: "turn_end", agent: "lead", turn: 4, stop: null, error: null, undelivered: false },
+  { type: "turn_end", agent: "lead", turn: 4, stop: "error", error: "boom", undelivered: true, future_field: 1 },
+];
+
+describe("RunnerMessage", () => {
+  it("accepts every message the runner sends", () => {
+    for (const m of SENT) expect(RunnerMessage.safeParse(m).success, JSON.stringify(m)).toBe(true);
+  });
+  it("keeps fields it does not know", () => {
+    const parsed = RunnerMessage.parse(SENT[SENT.length - 1]);
+    expect(parsed).toMatchObject({ future_field: 1 });
+  });
+  it("refuses an unknown type or a missing turn", () => {
+    expect(RunnerMessage.safeParse({ type: "nope" }).success).toBe(false);
+    expect(RunnerMessage.safeParse({ type: "turn_end", agent: "lead" }).success).toBe(false);
+  });
+});

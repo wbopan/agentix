@@ -2,6 +2,7 @@
 // routes and helpers live beside it: routes.ts (/v1, /api, /sync), sessions.ts (conversations), fileserve.ts (files
 // and artifacts), machines.ts (asking every runner), mcp.ts (the agentix MCP endpoint), relay.ts (HTTP over a socket).
 
+import { RunnerMessage, issueText } from "@agentix/protocol";
 import { Artifacts } from "../artifacts";
 import { Board, Refusal } from "../board";
 import { Mirror } from "../mirror";
@@ -39,7 +40,7 @@ export class Hub implements DurableObject {
 
   /** The devices and the notifications sent to them (src/push.ts). */
   get pusher(): Pusher {
-    return (this.pusherStore ??= new Pusher(this.ctx.storage.sql as any, this.env.APNS, (kind, data) => {
+    return (this.pusherStore ??= new Pusher(this.ctx.storage.sql, this.env.APNS, (kind, data) => {
       this.trace(kind, data);
       console.log(kind, JSON.stringify(data));
     }, this.env.APNS_TOPIC));
@@ -49,14 +50,14 @@ export class Hub implements DurableObject {
 
   /** The app's telemetry (src/telemetry.ts). */
   get telemetry(): Telemetry {
-    return (this.telemetryStore ??= new Telemetry(this.ctx.storage.sql as any));
+    return (this.telemetryStore ??= new Telemetry(this.ctx.storage.sql));
   }
 
   configsStore?: Configs;
 
   /** The named configuration files (src/configs.ts). */
   get configs(): Configs {
-    return (this.configsStore ??= new Configs(this.ctx.storage.sql as any));
+    return (this.configsStore ??= new Configs(this.ctx.storage.sql));
   }
 
   /** Emits a Hub-originated event into the unified stream and pushes it to all open app feeds. */
@@ -81,19 +82,19 @@ export class Hub implements DurableObject {
 
   /** Every machine's changes, numbered here for the app (src/events.ts). */
   get events(): EventLog {
-    return (this.eventsStore ??= new EventLog(this.ctx.storage.sql as any));
+    return (this.eventsStore ??= new EventLog(this.ctx.storage.sql));
   }
 
   /** The app's shared settings (src/appstate.ts). */
   get appState(): AppState {
-    return (this.appStateStore ??= new AppState(this.ctx.storage.sql as any));
+    return (this.appStateStore ??= new AppState(this.ctx.storage.sql));
   }
 
   artifactsStore?: Artifacts;
 
   /** Offline Overview artifacts from R2 and approval state in DO SQLite (src/artifacts.ts). */
   get artifacts(): Artifacts {
-    return (this.artifactsStore ??= new Artifacts(this.ctx.storage.sql as any, this.env.STATE));
+    return (this.artifactsStore ??= new Artifacts(this.ctx.storage.sql, this.env.STATE));
   }
 
   private environmentRepos(): string[] {
@@ -120,7 +121,7 @@ export class Hub implements DurableObject {
     // PERSON is "<id>/<name>/<pronoun>/<lang>", the person the board works for (src/text.ts).
     setPersonFrom(env.PERSON);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
-    this.board = new Board(ctx.storage.sql as any, {
+    this.board = new Board(ctx.storage.sql, {
       connected: (machine) => this.taking(machine).length > 0,
       defaultMachine: () => this.appState.defaultMachine(),
       repos: () => this.environmentRepos(),
@@ -261,8 +262,8 @@ export class Hub implements DurableObject {
   }
 
   async fetch(request: Request): Promise<Response> {
-    this.mirror ??= new Mirror(this.ctx.storage.sql as any);
-    this.shared ??= new Shared(this.ctx.storage.sql as any);
+    this.mirror ??= new Mirror(this.ctx.storage.sql);
+    this.shared ??= new Shared(this.ctx.storage.sql);
     this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS mcp_sessions (id TEXT PRIMARY KEY, agent TEXT, client TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL)");
     const url = new URL(request.url);
     const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
@@ -332,8 +333,15 @@ export class Hub implements DurableObject {
     if (typeof data !== "string") return;
     const [machine] = this.ctx.getTags(ws);
     if (machine === FEED) return;
-    const message = JSON.parse(data);
-    if (typeof message.type === "string" && message.type.startsWith("http_")) relay.tunneled(this, ws, message);
+    let message: RunnerMessage;
+    try {
+      const parsed = RunnerMessage.safeParse(JSON.parse(data));
+      if (!parsed.success) return this.trace("runner_message_refused", { machine, error: issueText(parsed.error), data: data.slice(0, 200) });
+      message = parsed.data;
+    } catch {
+      return this.trace("runner_message_unreadable", { machine, data: data.slice(0, 200) });
+    }
+    if (message.type === "http_head" || message.type === "http_body" || message.type === "http_end") relay.tunneled(this, ws, message);
     else if (message.type === "whose_answer") mcp.answered(this, machine, message);
     else {
       if (message.type === "handed_off") {

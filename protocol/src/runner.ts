@@ -16,6 +16,8 @@ export const StopReason = z.string();
 
 // Runner → hub ----------------------------------------------------------------------------------------------------
 
+const capability = z.union([z.number(), z.boolean()]);
+
 export const Hello = z.looseObject({
   type: z.literal("hello"),
   home: opt(z.string()),
@@ -29,16 +31,16 @@ export const Hello = z.looseObject({
   always_on: opt(z.boolean()),
   default: opt(z.boolean()),
   on_demand: opt(z.boolean()),
-  /** Capability versions: explicit messaging, recycle, pre-recorded message ids. */
-  messaging: opt(z.number()),
-  recycle: opt(z.number()),
-  message_id: opt(z.number()),
+  /** Capability versions: explicit messaging, recycle, pre-recorded message ids (read with `Number()`). */
+  messaging: opt(capability),
+  recycle: opt(capability),
+  message_id: opt(capability),
 });
 export type Hello = z.infer<typeof Hello>;
 
 export const EnginesChanged = z.looseObject({ type: z.literal("engines"), engines: Engines });
-export const TitleChanged = z.looseObject({ type: z.literal("title"), ...about, title: z.string() });
-export const ModelChanged = z.looseObject({ type: z.literal("model"), ...about, model: z.string() });
+export const TitleChanged = z.looseObject({ type: z.literal("title"), ...about, title: z.string().nullable() });
+export const ModelChanged = z.looseObject({ type: z.literal("model"), ...about, model: z.string().nullable() });
 export const SessionHeld = z.looseObject({ type: z.literal("session_held"), ...about, held: z.boolean() });
 export const SessionContext = z.looseObject({ type: z.literal("session_context"), ...about, context_used: z.number() });
 /** A conversation started a turn of its own; `adopted` marks a turn picked up after a restart (no Reply Gate). */
@@ -73,6 +75,7 @@ export const WhoseAnswer = z.looseObject({
   type: z.literal("whose_answer"), id: z.number(),
   session_id: opt(z.string()), cwd: opt(z.string()), engine: opt(z.string()), model: opt(z.string()), agent: opt(z.string()),
 });
+export type WhoseAnswer = z.infer<typeof WhoseAnswer>;
 export const HandedOff = z.looseObject({ type: z.literal("handed_off") });
 
 export const RunnerMessage = z.discriminatedUnion("type", [
@@ -80,6 +83,20 @@ export const RunnerMessage = z.discriminatedUnion("type", [
   SessionStarted, StepMessage, TurnEnd, HttpHead, HttpBody, HttpEnd, WhoseAnswer, HandedOff,
 ]);
 export type RunnerMessage = z.infer<typeof RunnerMessage>;
+export type EnginesChanged = z.infer<typeof EnginesChanged>;
+export type TitleChanged = z.infer<typeof TitleChanged>;
+export type ModelChanged = z.infer<typeof ModelChanged>;
+export type SessionHeld = z.infer<typeof SessionHeld>;
+export type SessionContext = z.infer<typeof SessionContext>;
+export type OwnTurn = z.infer<typeof OwnTurn>;
+export type OwnEnd = z.infer<typeof OwnEnd>;
+export type SessionStarted = z.infer<typeof SessionStarted>;
+export type StepMessage = z.infer<typeof StepMessage>;
+export type TurnEnd = z.infer<typeof TurnEnd>;
+export type HttpHead = z.infer<typeof HttpHead>;
+export type HttpBody = z.infer<typeof HttpBody>;
+export type HttpEnd = z.infer<typeof HttpEnd>;
+export type HandedOff = z.infer<typeof HandedOff>;
 /** What the board takes from a runner (everything but the tunnel's own messages). */
 export type BoardMessage = Exclude<RunnerMessage, { type: "http_head" | "http_body" | "http_end" | "whose_answer" | "handed_off" }>;
 export type TunnelMessage = Extract<RunnerMessage, { type: "http_head" | "http_body" | "http_end" }>;

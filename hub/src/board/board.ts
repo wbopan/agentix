@@ -1,6 +1,7 @@
 // The board itself: flat peer agents, channels, posts, the 2-level pin tree, waking and the wake/kill lifecycle.
 // It knows nothing about Workers; hub.ts gives it SQLite and the runners' sockets.
 
+import type { BoardMessage, Hello } from "@agentix/protocol";
 import { ablation } from "../ablation";
 import { GLYPHS, autoGlyph } from "../badges";
 import { stripHiddenBlocks, wrapHandoff } from "../messages";
@@ -43,8 +44,8 @@ export class Board {
     return look;
   }
 
-  all(query: string, ...bindings: any[]): Row[] { return this.sql.exec(query, ...bindings).toArray(); }
-  one(query: string, ...bindings: any[]): Row | undefined { return this.all(query, ...bindings)[0]; }
+  all(query: string, ...bindings: unknown[]): Row[] { return this.sql.exec(query, ...bindings).toArray(); }
+  one(query: string, ...bindings: unknown[]): Row | undefined { return this.all(query, ...bindings)[0]; }
 
   // Records ------------------------------------------------------------------------------------------
 
@@ -458,7 +459,7 @@ export class Board {
     if (mention != null) firsts.push(Number(mention));
     for (const s of this.all("SELECT channel, sender, since FROM subscriptions WHERE agent = ?", name)) {
       const where = ["seq > ?"];
-      const args: any[] = [s.since];
+      const args: unknown[] = [s.since];
       if (s.channel !== "*") { where.push("channel = ?"); args.push(s.channel); }
       if (s.sender) { where.push("sender = ?"); args.push(s.sender); }
       const first = this.one(`SELECT min(seq) AS seq FROM posts WHERE ${where.join(" AND ")}`, ...args)?.seq;
@@ -994,8 +995,8 @@ export class Board {
   }
 
   /** A runner connected: remember what it offers, resume turns cut short by a restart, deliver what waited. */
-  hello(machine: string, m: Row): void { runner.hello(this, machine, m); }
-  receive(machine: string, m: Row): void { runner.receive(this, machine, m); }
+  hello(machine: string, m: Hello): void { runner.hello(this, machine, m); }
+  receive(machine: string, m: BoardMessage): void { runner.receive(this, machine, m); }
 
   call(me: Row, tool: string, args: Row): ToolResult { return tools.call(this, me, tool, args); }
 }

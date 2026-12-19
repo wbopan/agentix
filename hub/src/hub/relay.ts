@@ -1,10 +1,11 @@
 // HTTP over a runner's WebSocket: the app's requests carried to a machine, and the machine's stream of changes followed.
 
+import type { TunnelMessage } from "@agentix/protocol";
 import type { Hub } from "./hub";
 import { FEED, json, type RunnerState } from "./base";
 
 /** A runner's message about a request it answers; `z` marks a deflated answer (on its head and each piece of body). */
-export type Tunneled = { type: string; id: number; status?: number; headers?: Record<string, string>; data?: string; error?: string; z?: number };
+
 
 export function toBase64(bytes: Uint8Array): string {
   let text = "";
@@ -75,7 +76,7 @@ export function follow(h: Hub, ws: WebSocket): void {
 }
 
 /** A piece of a machine's stream of changes: numbered and passed to every app watching. */
-export function followed(h: Hub, ws: WebSocket, m: Tunneled): void {
+export function followed(h: Hub, ws: WebSocket, m: TunnelMessage): void {
   const machine = h.ctx.getTags(ws)[0];
   if (m.type === "http_body") {
     let decoder = h.decoders.get(machine);
@@ -96,7 +97,7 @@ export function followed(h: Hub, ws: WebSocket, m: Tunneled): void {
   }
 }
 
-export function tunneled(h: Hub, ws: WebSocket, m: Tunneled): void {
+export function tunneled(h: Hub, ws: WebSocket, m: TunnelMessage): void {
   const tunnel = h.tunnels.get(m.id);
   if (!tunnel) {
     if ((ws.deserializeAttachment() as RunnerState | null)?.events === m.id) followed(h, ws, m);
