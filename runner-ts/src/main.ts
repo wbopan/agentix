@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // Single entrypoint for the Agentix Node 22 runner bundle (`dist/runner.mjs`).
 // Dispatches subcommands (`sandbox`, `acct`, `headless`, `uplink`, `home`) or starts the runner daemon.
 

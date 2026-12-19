@@ -93,9 +93,9 @@ export const CLAUDE_MODELS_CACHE = join(STATE, "claude-models.json");
 export const CODEX_MODELS_CACHE = join(STATE, "codex-models.json");
 export const ORGANIZE_PATH = join(STATE, "organize.json");
 export const BOARD_SESSIONS_PATH = join(STATE, "board.json");
-export const AGY_SESSIONS_PATH = join(STATE, "agy-sessions.json");
-export const CLAUDE_SESSIONS_PATH = join(STATE, "claude-sessions.json");
-export const CODEX_SESSIONS_PATH = join(STATE, "codex-sessions.json");
+export const AGY_SESSIONS_PATH = join(STATE, "agy.json");
+export const CLAUDE_SESSIONS_PATH = join(STATE, "claude.json");
+export const CODEX_SESSIONS_PATH = join(STATE, "codex.json");
 export const PENDING_PATH = join(STATE, "pending.json");
 
 export interface PendingRequest {
@@ -413,7 +413,7 @@ export class Store {
       this.boardExplicitDefault = Boolean(saved.explicit_default);
     }
 
-    const agyLoaded = readJson<any>(this.stateFile("agy-sessions.json"), null);
+    const agyLoaded = readJson<any>(this.stateFile("agy.json"), null);
     if (agyLoaded && typeof agyLoaded === "object" && !Array.isArray(agyLoaded)) {
       for (const entry of Object.values<any>(agyLoaded)) {
         if (entry && typeof entry === "object") {
@@ -429,7 +429,7 @@ export class Store {
       this.agy = agyLoaded;
     }
 
-    const claudeLoaded = readJson<any>(this.stateFile("claude-sessions.json"), null);
+    const claudeLoaded = readJson<any>(this.stateFile("claude.json"), null);
     if (claudeLoaded && typeof claudeLoaded === "object" && !Array.isArray(claudeLoaded)) {
       this.claude = claudeLoaded;
     }
@@ -439,7 +439,7 @@ export class Store {
       if (typeof cmc.model === "string") this.claudeDefault = cmc.model;
     }
 
-    const codexLoaded = readJson<any>(this.stateFile("codex-sessions.json"), null);
+    const codexLoaded = readJson<any>(this.stateFile("codex.json"), null);
     if (codexLoaded && typeof codexLoaded === "object" && !Array.isArray(codexLoaded)) {
       this.codex = codexLoaded;
       for (const [sid, entry] of Object.entries<any>(this.codex)) {
@@ -475,19 +475,19 @@ export class Store {
 
   saveAgySessions(): void {
     try {
-      writeJsonAtomic(this.stateFile("agy-sessions.json"), this.agy);
+      writeJsonAtomic(this.stateFile("agy.json"), this.agy);
     } catch (e) { log("saveAgySessions failed", e); }
   }
 
   saveClaudeSessions(): void {
     try {
-      writeJsonAtomic(this.stateFile("claude-sessions.json"), this.claude);
+      writeJsonAtomic(this.stateFile("claude.json"), this.claude);
     } catch (e) { log("saveClaudeSessions failed", e); }
   }
 
   saveCodexSessions(): void {
     try {
-      writeJsonAtomic(this.stateFile("codex-sessions.json"), this.codex);
+      writeJsonAtomic(this.stateFile("codex.json"), this.codex);
     } catch (e) { log("saveCodexSessions failed", e); }
   }
 
