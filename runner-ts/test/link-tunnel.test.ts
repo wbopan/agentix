@@ -1,0 +1,230 @@
+import { createServer } from "node:http";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { inflateRawSync } from "node:zlib";
+import { afterEach, describe, expect, it } from "vitest";
+import { WebSocketServer, type WebSocket } from "ws";
+import { buildRouter } from "../src/api/routes";
+import { acctCli } from "../src/cli/acct";
+import { buildTempAgyHome, buildTempCodexHome, enforceQuotaGuard, QuotaGuardError } from "../src/cli/headless";
+import { ClaudeSession } from "../src/engines/claude-session";
+import { Link } from "../src/link/index";
+import { runUplink } from "../src/link/uplink";
+import { PluginStats } from "../src/plugins/pluginstats";
+import { Store } from "../src/store/index";
+import { AgentUse } from "../src/usage/agentuse";
+
+const temps: string[] = [];
+const cleanups: Array<() => Promise<void> | void> = [];
+
+const makeTemp = () => {
+  const d = mkdtempSync(join(tmpdir(), "agx-link-test-"));
+  temps.push(d);
+  return d;
+};
+
+afterEach(async () => {
+  while (cleanups.length) await cleanups.pop()!();
+  while (temps.length) rmSync(temps.pop()!, { recursive: true, force: true });
+});
+
+describe("Link (in-process tunnel + event-driven watch) & Uplink", () => {
+  it("connects via WS, sends hello, tunnels HTTP with raw deflate in-process, answers whose, and runs incremental uplink", async () => {
+    const root = makeTemp();
+    const state = join(root, "state");
+    const agyDir = join(root, "agy");
+    mkdirSync(state, { recursive: true });
+    mkdirSync(agyDir, { recursive: true });
+
+    const sid = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff";
+    const jsonl = join(root, `${sid}.jsonl`);
+    writeFileSync(
+      jsonl,
+      [
+        JSON.stringify({ type: "user", sessionId: sid, cwd: root, timestamp: "2026-12-19T12:00:00Z", message: { role: "user", content: "Ping" } }),
+        JSON.stringify({
+          type: "assistant",
+          sessionId: sid,
+          cwd: root,
+          timestamp: "2026-12-19T12:00:01Z",
+          message: { id: "m1", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "Pong" }] },
+        }),
+      ].join("\n") + "\n",
+    );
+
+    const store = new Store({ agyDir, stateDir: state, readOnly: true });
+    store.claude[sid] = { cwd: root, created: Date.now() / 1000, account: "claude-code" };
+    const sess = new ClaudeSession(sid, store.sessionBridge(), root, "claude-code");
+    (sess as any).filePath = jsonl;
+    store.sessions.set(sid, sess);
+    sess.readDb();
+    store.booting = false;
+    store.scanned = true;
+
+    const pluginStats = new PluginStats({ state, convDirs: [agyDir], claudeDir: null, codexDir: null, enabled: () => ({}) });
+    const agentUse = new AgentUse(join(state, "usage.db"), [agyDir], undefined, "", "");
+    const router = buildRouter({ store, pluginStats, agentUse, startedAt: Date.now() / 1000, readOnly: true });
+
+    // Real HTTP + WebSocket mock Hub
+    const syncedSessions: any[] = [];
+    const httpSrv = createServer((req, res) => {
+      if (req.url?.startsWith("/sync/manifest")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ stamps: {}, counts: {} }));
+        return;
+      }
+      if (req.url?.startsWith("/sync/session")) {
+        const chunks: Buffer[] = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          syncedSessions.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true }));
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const wss = new WebSocketServer({ server: httpSrv });
+    const received: any[] = [];
+    let hubSocket: WebSocket | null = null;
+    const waiters: Array<() => void> = [];
+    const waitFor = (pred: () => boolean, timeoutMs = 4000) =>
+      new Promise<void>((resolve, reject) => {
+        if (pred()) return resolve();
+        const timer = setTimeout(() => reject(new Error("timeout waiting for WS message")), timeoutMs);
+        const check = () => {
+          if (pred()) {
+            clearTimeout(timer);
+            resolve();
+          }
+        };
+        waiters.push(check);
+      });
+
+    wss.on("connection", (ws) => {
+      hubSocket = ws;
+      ws.on("message", (d) => {
+        const txt = d.toString("utf8");
+        if (txt === "ping") {
+          ws.send("pong");
+          return;
+        }
+        received.push(JSON.parse(txt));
+        for (const fn of [...waiters]) fn();
+      });
+    });
+
+    await new Promise<void>((resolve) => httpSrv.listen(0, "127.0.0.1", resolve));
+    const port = (httpSrv.address() as AddressInfo).port;
+    const link = new Link(store, router, {
+      machine: "test-box",
+      key: "test-secret",
+      hubUrl: `http://127.0.0.1:${port}`,
+      enableServices: false,
+      enableR2: false,
+      enableMirror: false,
+      stateDir: state,
+    });
+    cleanups.push(async () => {
+      link.halt();
+      wss.close();
+      await new Promise<void>((r) => httpSrv.close(() => r()));
+      pluginStats.stop();
+      agentUse.stop();
+      store.telemetry.close();
+    });
+
+    void link.run();
+    await waitFor(() => received.some((m) => m.type === "hello"));
+    const hello = received.find((m) => m.type === "hello");
+    expect(hello.messaging).toBe(2);
+    expect(hello.recycle).toBe(2);
+
+    // Send tunneled GET /v1/sessions with z=1 (raw deflate) — zero loopback HTTP!
+    hubSocket!.send(JSON.stringify({ type: "http", id: 7, method: "GET", path: "/v1/sessions", content_type: null, chunks: 0, z: 1 }));
+    await waitFor(() => received.some((m) => m.type === "http_end" && m.id === 7));
+    const head = received.find((m) => m.type === "http_head" && m.id === 7);
+    expect(head.status).toBe(200);
+    expect(head.z).toBe(1);
+    const bodyRaw = Buffer.concat(
+      received.filter((m) => m.type === "http_body" && m.id === 7).map((m) => Buffer.from(m.data, "base64")),
+    );
+    const bodyJson = JSON.parse(inflateRawSync(bodyRaw).toString("utf8"));
+    expect(bodyJson.sessions.length).toBe(1);
+    expect(bodyJson.sessions[0].id).toBe(sid);
+
+    // Send `whose`
+    hubSocket!.send(JSON.stringify({ type: "whose", id: 9, conversation_id: sid }));
+    await waitFor(() => received.some((m) => m.type === "whose_answer" && m.id === 9));
+    const whose = received.find((m) => m.type === "whose_answer" && m.id === 9);
+    expect(whose.session_id).toBe(sid);
+
+    // Send `names` and verify boardDirectory updated
+    hubSocket!.send(
+      JSON.stringify({
+        type: "names",
+        agents: { w: { session: sid, label: "W", notify: true, explicit_messaging: true } },
+        explicit_messaging_default: true,
+        caps: { recycle: 2 },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    expect(store.boardNames.get("w")).toBe(sid);
+
+    // Run in-process Uplink against mock hub HTTP
+    const up = await runUplink(store, "test-box", {
+      stateDir: state,
+      hubUrl: `http://127.0.0.1:${port}`,
+      token: "test-secret",
+    });
+    expect(up.pushed).toBe(1);
+    expect(syncedSessions.length).toBe(1);
+    expect(syncedSessions[0].id).toBe(sid);
+  });
+});
+
+describe("headless & acct CLI guards", () => {
+  it("builds isolated ephemeral Agy and Codex homes, blocks bare -p guard, and fails closed on quota guard", async () => {
+    const fakeHome = makeTemp();
+    mkdirSync(join(fakeHome, ".gemini", "antigravity-cli"), { recursive: true });
+    writeFileSync(join(fakeHome, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "tok-agy");
+    mkdirSync(join(fakeHome, ".codex"), { recursive: true });
+    writeFileSync(join(fakeHome, ".codex", "auth.json"), JSON.stringify({ tokens: { access_token: "tok-codex" } }));
+
+    const agyTmp = makeTemp();
+    buildTempAgyHome(
+      { id: "agy:a", engine: "antigravity", slot: "antigravity", label: "A", ui_name: "A", email: "a@example.com", default: true, auth: { kind: "agy-home" } },
+      agyTmp,
+      { realHome: fakeHome },
+    );
+    expect(existsSync(join(agyTmp, ".gemini", "antigravity-cli", "antigravity-oauth-token"))).toBe(true);
+
+    const codexTmp = makeTemp();
+    await buildTempCodexHome(
+      { id: "codex:a", engine: "codex", slot: "codex", label: "C", ui_name: "C", email: "c@example.com", default: true, auth: { kind: "codex-oauth-dir" } },
+      codexTmp,
+      { realHome: fakeHome },
+    );
+    expect(existsSync(join(codexTmp, "config.toml"))).toBe(true);
+
+    // Guard blocks bare `claude -p`
+    const prevAllow = process.env.AGENTIX_ALLOW_RAW_EXEC;
+    delete process.env.AGENTIX_ALLOW_RAW_EXEC;
+    const rc = await acctCli(["guard", "claude", "-p", "hello"]);
+    if (prevAllow !== undefined) process.env.AGENTIX_ALLOW_RAW_EXEC = prevAllow;
+    expect(rc).toBe(2);
+
+    // Quota guard fails closed when unreachable
+    await expect(
+      enforceQuotaGuard(
+        { id: "claude:missing", engine: "claude-code", slot: "claude-code", label: "M", ui_name: "M", email: "", default: true, auth: { kind: "claude-oauth-dir", dir: join(fakeHome, "nonexistent") } },
+        { minWeekly: 20, live: true, realHome: fakeHome },
+      ),
+    ).rejects.toThrow(QuotaGuardError);
+  });
+});

@@ -1,0 +1,295 @@
+// Shared JSONL transcript base for ClaudeSession and CodexSession, plus claudeTool() normalizer.
+// Merges the duplicated _step, _close_tools, _publish, _public, and full_item machinery of runner/runner.py.
+
+import * as tools from "../text/tools";
+import { BOARD_POST_MAX, boardArgs, boardCall, boardResult, TOOL_USE_ERROR } from "../transcript/board";
+import { Session, type SessionHostBridge } from "../transcript/session";
+import { DONE, retriedErrors, sortedIdx, type Item } from "../transcript/shape";
+import { clipText, slimItem } from "../transcript/text";
+import { DETAIL_FULL, DETAIL_SHORT, STEP_STATUS } from "./agy-steps";
+
+const CLAUDE_AS_AGY: Record<string, string> = {
+  AskUserQuestion: "ask_question",
+  TodoWrite: "update_steps",
+};
+
+const CLAUDE_TODO_STATUS: Record<string, string> = {
+  pending: "pending",
+  in_progress: "in_progress",
+  completed: "done",
+};
+
+export function claudeResultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === "object" && (c as Record<string, unknown>).type === "text"))
+      .map((c) => String(c.text || ""))
+      .join("\n");
+  }
+  return "";
+}
+
+export function claudeTool(
+  rawName: string,
+  rawArgs: unknown,
+  status: number | null,
+  result: unknown = null,
+  useResult: unknown = null,
+  full = false,
+): Item {
+  let name = rawName;
+  const limit = full || name === "AskUserQuestion" ? DETAIL_FULL : DETAIL_SHORT;
+  let args: Record<string, any> = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? { ...(rawArgs as Record<string, any>) } : {};
+  let board = boardCall(name, args);
+  let given = args;
+  if (board) {
+    const ba = boardArgs(name, args);
+    if (ba) given = ba[1];
+    name = board[1];
+    args = board[2];
+  }
+  const codexMsg = name === "exec" && !board ? tools.extractCodexMessaging(args) : null;
+  if (codexMsg) {
+    board = boardCall(`mcp__agentix__${codexMsg[0]}`, codexMsg[1]);
+    if (board) {
+      given = codexMsg[1];
+      name = board[1];
+      args = board[2];
+    }
+  }
+  const plan = name === "exec" ? tools.extractCodexPlan(args) : null;
+  if (plan) {
+    name = "update_plan";
+    args = plan;
+  }
+  const shown = CLAUDE_AS_AGY[name] ?? name;
+  const tool: Item = {
+    name: shown,
+    status: status !== null ? STEP_STATUS[status] ?? "running" : "running",
+    verb: "",
+    summary: "",
+  };
+  if (["Write", "Edit", "write_file", "edit_file"].includes(name) || ["write_file", "edit_file"].includes(shown)) {
+    const fpath = args.file_path || args.Path || args.path;
+    if (typeof fpath === "string" && fpath.trim()) tool.path = fpath.trim();
+  }
+  const out = result !== null && result !== undefined ? claudeResultText(result) : "";
+  if (board) {
+    if (name === "post_message") {
+      tool.post = clipText(String(args.text || ""), Math.max(limit, BOARD_POST_MAX));
+      if (Array.isArray(args.to) && args.to.length) tool.to = [...args.to];
+      if (args.at) tool.at = String(args.at);
+    }
+    if (args.action === "add") {
+      tool.member = String(args.name || "");
+      tool.post = clipText(String(args.brief || ""), Math.max(limit, BOARD_POST_MAX));
+    }
+    boardResult(board[0], tool, args, out, Math.max(limit, BOARD_POST_MAX));
+  }
+  if (["Bash", "exec", "exec_command", "shell_command", "shell", "container_exec"].includes(name)) {
+    let c: unknown = "";
+    if (name === "exec") {
+      const [cmd, execKind] = tools.extractCodexExec(args);
+      c = execKind === "mcp" || execKind === "tool_search" || !cmd ? args.input || args.code || args.script || cmd || "" : cmd;
+    } else {
+      c = args.cmd || args.command || "";
+      if (Array.isArray(c)) c = c.map(String).join(" ");
+    }
+    tool.command = clipText(String(c), limit);
+    tool.cwd = String(args.workdir || "");
+    tool.output = clipText(out, limit);
+  } else {
+    tool.output = clipText(out, limit);
+    if (Object.keys(given).length) tool.args = clipText(JSON.stringify(given, null, 1), limit);
+  }
+
+  if (name === "AskUserQuestion") {
+    const answers = useResult && typeof useResult === "object" ? (useResult as Record<string, any>).answers : null;
+    if (answers && typeof answers === "object") {
+      const qs = Array.isArray(args.questions) ? args.questions : [];
+      tool.output = qs
+        .filter((q): q is Record<string, any> => Boolean(q && typeof q === "object"))
+        .map((q, i) => `A${i + 1}: ${answers[q.question] ?? ""}`)
+        .join("\n");
+    }
+  }
+  if (name === "TodoWrite") {
+    const steps = (Array.isArray(args.todos) ? args.todos : [])
+      .filter((t): t is Record<string, any> => Boolean(t && typeof t === "object"))
+      .map((t) => ({
+        title: String(t.content || t.activeForm || "").split(/\s+/).filter(Boolean).join(" "),
+        status: CLAUDE_TODO_STATUS[String(t.status || "")] ?? "pending",
+      }))
+      .filter((x) => x.title);
+    if (steps.length) {
+      tool.steps = steps;
+      args = { steps };
+    }
+  }
+  if (name === "update_plan") {
+    const steps = (Array.isArray(args.plan) ? args.plan : [])
+      .filter((t): t is Record<string, any> => Boolean(t && typeof t === "object"))
+      .map((t) => ({
+        title: String(t.step || "").split(/\s+/).filter(Boolean).join(" "),
+        status: CLAUDE_TODO_STATUS[String(t.status || "")] ?? "pending",
+      }))
+      .filter((x) => x.title);
+    if (steps.length) {
+      tool.steps = steps;
+      args = { steps };
+    }
+  }
+
+  try {
+    const r = tools.row(name in CLAUDE_AS_AGY ? shown : name, "", "", args, "", out);
+    if (tool.posts) r.detail = tools.boardDetail(tool.posts);
+    const refused = tool.status === "failed" ? TOOL_USE_ERROR.exec(out) : null;
+    if (refused) {
+      const why = refused[1];
+      r.detail = why.startsWith("No such tool") ? "no such tool" : clipText(why.split(/\s+/).filter(Boolean).join(" "), 80);
+    }
+    tool.icon = r.icon;
+    tool.act = r.act;
+    tool.detail = r.detail;
+    tool.doing = tools.sentence(r);
+    tool.done = tools.sentence(r);
+    tool.summary = r.detail;
+  } catch {
+    tool.icon = "build";
+  }
+  return tool;
+}
+
+function stableJson(v: unknown): string {
+  if (v === null || typeof v !== "object") return JSON.stringify(v);
+  if (Array.isArray(v)) return "[" + v.map(stableJson).join(",") + "]";
+  const keys = Object.keys(v as Record<string, unknown>).sort();
+  return "{" + keys.map((k) => JSON.stringify(k) + ":" + stableJson((v as Record<string, unknown>)[k])).join(",") + "}";
+}
+
+export abstract class JsonlSession extends Session {
+  sidechain = false;
+  protected filePath: string | null = null;
+  protected offset = 0;
+  protected idx = 0;
+  protected openTools = new Map<string, number>();
+  protected titleFromFile: string | null = null;
+
+  /** The title actually present in the JSONL transcript file (null when untitled). */
+  get rawTitle(): string | null { return this.titleFromFile; }
+
+  constructor(sid: string, source: "claude" | "codex", bridge: SessionHostBridge) {
+    super(sid, source, bridge);
+  }
+
+  protected resetBase(): void {
+    this.steps.clear();
+    this.stepTimes.clear();
+    this.waveStepBase = -1;
+    this.offset = 0;
+    this.idx = 0;
+    this.openTools.clear();
+    this.dbItems = [];
+    this.stepsVer++;
+    this.dbSlimSnap.clear();
+  }
+
+  protected publicItem(it: Item): Item {
+    const keys = Object.keys(it);
+    if (!keys.some((k) => k.startsWith("_"))) return it;
+    const out: Item = {};
+    for (const k of keys) if (!k.startsWith("_")) out[k] = it[k];
+    return out;
+  }
+
+  protected addStep(kind: number, status: number, items: Item[], ts: number): number {
+    this.idx++;
+    const idx = this.idx;
+    for (const it of items) {
+      if (it.ts === undefined) it.ts = ts;
+      if (it.ord === undefined) it.ord = idx * 4;
+    }
+    this.steps.set(idx, { kind, status, size: items.length, items });
+    this.stepsVer++;
+    this.stepTimes.set(idx, ts);
+    return idx;
+  }
+
+  protected closeTools(status = 6): void {
+    for (const [tid, stepIdx] of [...this.openTools.entries()]) {
+      const step = this.steps.get(stepIdx);
+      if (step && !DONE.has(step.status)) {
+        step.items[0].tool.status = STEP_STATUS[status];
+        this.steps.set(stepIdx, { ...step, status });
+        this.stepsVer++;
+      }
+      this.openTools.delete(tid);
+    }
+  }
+
+  protected publish(changed: Set<number>, mtimeSec: number): void {
+    if (this.titleFromFile) this.meta.title = this.titleFromFile;
+    if (changed.size) this.updated = Math.max(this.updated, mtimeSec);
+    const order = sortedIdx(this.steps);
+    const retried = retriedErrors(this.steps);
+    this.retriedSteps = retried;
+    const rawItems: Item[] = [];
+    for (const idx of order) {
+      if (retried.has(idx)) continue;
+      rawItems.push(...this.steps.get(idx)!.items);
+    }
+    const fresh = new Set<string>();
+    for (const idx of changed) {
+      for (const it of this.steps.get(idx)?.items ?? []) fresh.add(it.id);
+    }
+    const nextSnap = new Map<string, string>();
+    const pubItems: Item[] = [];
+    for (const raw of rawItems) {
+      const pub = this.publicItem(raw);
+      pubItems.push(pub);
+      const prev = fresh.has(pub.id) ? undefined : this.dbSlimSnap.get(pub.id);
+      nextSnap.set(pub.id, prev ?? stableJson(slimItem(pub)));
+    }
+    this.dbSlimSnap = nextSnap;
+    this.dbItems = pubItems;
+
+    let plannerDone = -1;
+    let userSteps = 0;
+    for (const idx of order) {
+      const s = this.steps.get(idx)!;
+      if (s.kind === 15 && DONE.has(s.status)) plannerDone = idx;
+      if (s.kind === 14) userSteps++;
+    }
+    this.plannerDone = plannerDone;
+    this.openPlanner.clear();
+    this.userSteps = userSteps;
+
+    const toolName = (idx: number) => {
+      const its = this.steps.get(idx)?.items;
+      return its?.length && its[0].kind === "tool" ? String(its[0].tool?.name || "") || null : null;
+    };
+    const lastIdx = order.length ? order[order.length - 1] : null;
+    this.lastStep = lastIdx !== null ? [this.steps.get(lastIdx)!.kind, this.steps.get(lastIdx)!.status, toolName(lastIdx)] : null;
+    this.running = order.slice(-12).some((idx) => {
+      const s = this.steps.get(idx)!;
+      return s.kind === 132 && !DONE.has(s.status);
+    });
+  }
+
+  protected override wantTtft(): void { /* only agy tracks DB TTFT */ }
+
+  override fullItem(itemId: string): Item | null {
+    const m = /^s(\d+)/.exec(itemId || "");
+    if (!m) return null;
+    const step = this.steps.get(Number(m[1]));
+    if (!step?.items.length) return null;
+    const it = step.items[0];
+    const use = it._use;
+    if (!use) return this.publicItem(it);
+    return {
+      ...this.publicItem(it),
+      tool: claudeTool(use.name, use.input, step.status, use.result, use.use_result, true),
+    };
+  }
+}

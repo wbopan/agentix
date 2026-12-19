@@ -1,0 +1,180 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildNoReplyPayload,
+  buildUpdateMessagePayload,
+  buildUserMessagePayload,
+  extractSentAtMessageId,
+  formatSentAt,
+  isNoReplyItem,
+  isTerminalMessagingItem,
+  isUserMessageItem,
+  normalizeReferencedAgentIds,
+  parseSendMessageIds,
+  splitMessageBubbles,
+  userMessageText,
+  validateSuggestedReplies,
+} from "../src/transcript/messaging";
+import {
+  classifyMidstream400,
+  commentaryIds,
+  dropMidTurnNoReply,
+  explicitCutoffIndex,
+  isNoReply,
+  newStreamState,
+  recordStreamUpdate,
+  resolveModelId,
+  selectPageItems,
+  stripNoReplyLines,
+} from "../src/transcript/shape";
+import { boardInput } from "../src/transcript/board";
+import { claudeRow, codexRow, row, sentence } from "../src/text/tools";
+
+describe("explicit messaging", () => {
+  it("splits prose into bubbles while keeping lead-in lines with lists and fences intact", () => {
+    const text = "First paragraph.\n\nHere are the items:\n- one\n- two\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```";
+    const bubbles = splitMessageBubbles(text);
+    expect(bubbles.length).toBe(3);
+    expect(bubbles[0]).toBe("First paragraph.");
+    expect(bubbles[1]).toContain("Here are the items:\n- one");
+    expect(bubbles[2]).toContain("const b = 2;");
+  });
+
+  it("merges beyond MAX_BUBBLES and disables splitting when a card is attached", () => {
+    const many = "A\n\nB\n\nC\n\nD\n\nE\n\nF";
+    expect(splitMessageBubbles(many).length).toBe(4);
+    expect(splitMessageBubbles(many, true)).toEqual([many]);
+  });
+
+  it("parses message ids, referenced agents, suggested replies, and payloads", () => {
+    expect(parseSendMessageIds("Sent msg_12, msg_13 (2 bubbles).")).toEqual(["msg_12", "msg_13"]);
+    expect(normalizeReferencedAgentIds(["@alice", "bob", "alice", "charlie", "dave"])).toEqual([
+      "alice",
+      "bob",
+      "charlie",
+    ]);
+    expect(validateSuggestedReplies(["Yes", "OK", "line1\nline2", "this reply chip is way too long to fit"])).toEqual(["Yes", "OK"]);
+
+    const payload = buildUserMessagePayload(
+      { text: "Hello\n\nWorld", last_message: true, notify: false, referenced_agent_ids: ["@worker"] },
+      "Sent msg_1, msg_2",
+    );
+    expect(payload.bubbles).toEqual(["Hello", "World"]);
+    expect(payload.ids).toEqual(["msg_1", "msg_2"]);
+    expect(payload.last_message).toBe(true);
+    expect(payload.notify).toBe(false);
+    expect(payload.referenced_agent_ids).toEqual(["worker"]);
+
+    const item = { kind: "tool", tool: { name: "user_message", status: "done", msg: payload } };
+    expect(isUserMessageItem(item)).toBe(true);
+    expect(isTerminalMessagingItem(item)).toBe(true);
+    expect(userMessageText(item)).toBe("Hello\n\nWorld");
+
+    const upd = buildUpdateMessagePayload({ message_id: "msg_1", text: "Updated" });
+    expect(upd.message_id).toBe("msg_1");
+
+    const nr = buildNoReplyPayload({ reason: "nothing_to_add", note: "done" });
+    const nrItem = { kind: "tool", tool: { name: "no_reply_needed", status: "done", no_reply: nr } };
+    expect(isNoReplyItem(nrItem)).toBe(true);
+    expect(isTerminalMessagingItem(nrItem)).toBe(true);
+  });
+
+  it("formats and extracts <sent-at> message IDs", () => {
+    const tag = formatSentAt(1700000000, "UTC", "iPhone", "general#42");
+    expect(tag).toContain("<sent-at>");
+    expect(tag).toContain("message_id: general#42");
+    expect(extractSentAtMessageId(`${tag}\nHi there`)).toBe("general#42");
+  });
+});
+
+describe("transcript shaping & midstream 400", () => {
+  it("handles NO_REPLY stripping, mid-turn dropping, explicit cutoffs, and commentary folding", () => {
+    expect(isNoReply("NO_REPLY")).toBe(true);
+    expect(isNoReply("  NO_REPLY.  ")).toBe(true);
+    expect(isNoReply("Hello world")).toBe(false);
+    expect(stripNoReplyLines("line 1\nNO_REPLY\nline 2")).toBe("line 1\nline 2");
+
+    const items = [
+      { id: "u1", kind: "user", text: "do work" },
+      { id: "a1", kind: "agent", text: "scratchpad" },
+      { id: "t1", kind: "tool", tool: { name: "user_message", args: { text: "Done!", last_message: true } } },
+    ];
+    expect(explicitCutoffIndex(items, true, true)).toBe(0);
+    const folded = commentaryIds(items, { active: false, explicit: true, explicitOrigin: true });
+    expect(folded.has("a1")).toBe(true);
+    expect(folded.has("t1")).toBe(false);
+
+    const midNr = [
+      { id: "u1", kind: "user", text: "check" },
+      { id: "nr1", kind: "agent", text: "NO_REPLY" },
+      { id: "t1", kind: "tool", tool: { name: "Bash" } },
+      { id: "a2", kind: "agent", text: "Actually found an issue." },
+    ];
+    expect(dropMidTurnNoReply(midNr).map((i) => i.id)).toEqual(["u1", "t1", "a2"]);
+  });
+
+  it("classifies midstream HTTP 400 and transient 404 retryability", () => {
+    const st = newStreamState(100);
+    recordStreamUpdate(st, "agent_thought_chunk", {}, 101, "thinking...");
+    const [ok400, reason400] = classifyMidstream400("HTTP 400 invalid argument", st, {
+      prevProgress: false,
+      cancelled: false,
+      detached: false,
+      alreadyRetried: false,
+    });
+    expect(ok400).toBe(true);
+    expect(reason400).toBe("midstream_400");
+
+    const stEmpty = newStreamState(100);
+    const [ok404, reason404] = classifyMidstream400("HTTP 404 NOT_FOUND: Requested entity was not found", stEmpty, {
+      prevProgress: false,
+      cancelled: false,
+      detached: false,
+      alreadyRetried: false,
+    });
+    expect(ok404).toBe(true);
+    expect(reason404).toBe("transient_404");
+
+    const [blocked] = classifyMidstream400("HTTP 400 invalid argument", st, {
+      prevProgress: false,
+      cancelled: false,
+      detached: false,
+      alreadyRetried: true,
+    });
+    expect(blocked).toBe(false);
+  });
+
+  it("resolves model IDs and pages transcript items cleanly", () => {
+    const models = [
+      { id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+      { id: "claude-opus-5-5", name: "Claude Opus 5.5" },
+    ];
+    expect(resolveModelId("gemini-4-neon-high", models)).toBe("gemini-4-neon-high");
+    expect(resolveModelId("Gemini 4 Neon (High)", models)).toBe("gemini-4-neon-high");
+
+    const win = Array.from({ length: 10 }, (_, i) => ({
+      id: `m${i}`,
+      kind: i % 2 === 0 ? "user" : "agent",
+      text: `msg ${i}`,
+    }));
+    const [paged, hasOlder] = selectPageItems(win, 4);
+    expect(hasOlder).toBe(true);
+    expect(paged.length).toBeGreaterThanOrEqual(4);
+    expect(paged[paged.length - 1].id).toBe("m9");
+  });
+
+  it("formats board inputs and tool rows", () => {
+    const inbox = boardInput({
+      id: "u1",
+      kind: "user",
+      text: "New posts for you on the board, worker.\n## dev#5 Fix bug\nFrom lead to worker, 2026-12-19 10:00\nBody text",
+    });
+    expect(inbox).not.toBeNull();
+    expect(inbox![0].kind).toBe("inbox");
+    expect(inbox![0].channel).toBe("dev");
+
+    const r = row("Read", "Read", "/tmp/demo.ts", { file_path: "/tmp/demo.ts" });
+    expect(sentence(r)).toBeTruthy();
+    expect(claudeRow("Bash", { command: "ls -la" })).not.toBeNull();
+    expect(codexRow("exec_command", { cmd: "git status" })).not.toBeNull();
+  });
+});
