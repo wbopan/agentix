@@ -89,6 +89,10 @@ enum ComposerMetrics {
     static let side: CGFloat = 32
     static let readWidth: CGFloat = 756
     static let brand: CGFloat = 15
+    static let quoteInset: CGFloat = 4
+    static let quoteHeight: CGFloat = 32
+    static let quoteIcon: CGFloat = 12
+    static let quoteDismiss: CGFloat = 11
 #else
     static let toolbar: CGFloat = 44
     static let field: CGFloat = 48
@@ -104,11 +108,19 @@ enum ComposerMetrics {
     static let side: CGFloat = 16
     static let readWidth: CGFloat = 640
     static let brand: CGFloat = 17
+    static let quoteInset: CGFloat = 5
+    static let quoteHeight: CGFloat = 36
+    static let quoteIcon: CGFloat = 13
+    static let quoteDismiss: CGFloat = 12
 #endif
     /// Between the field and the toolbar.
     static let rowGap: CGFloat = 4
+    /// Between the embedded quote pill and the typing area inside `field`.
+    static let quoteGap: CGFloat = 2
     /// The panel's corners, concentric with the field's.
     static var radius: CGFloat { field / 2 + pad }
+    /// The embedded quote pill's corners, concentric with `field` (`radius - pad`).
+    static var quoteRadius: CGFloat { (radius - pad) - quoteInset }
     static let maxLines = 8
     /// Above the docked keyboard and at each side of the panel while it is up (iPhone).
     static let keyboardGap: CGFloat = 10
@@ -137,6 +149,9 @@ enum ComposerMetrics {
 enum ComposerFill {
     static let field = UIColor { $0.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.07) : UIColor.black.withAlphaComponent(0.035) }
     static let control = UIColor { $0.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.1) : UIColor.black.withAlphaComponent(0.05) }
+    static let quote = UIColor { $0.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.095) : UIColor.white }
+    static let quoteBorder = UIColor { $0.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.07) : UIColor.black.withAlphaComponent(0.08) }
+    static let quoteInk = UIColor { $0.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.84) : UIColor.black.withAlphaComponent(0.80) }
 }
 
 // MARK: - ComposerView
@@ -164,6 +179,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     // Panel
     private let panel = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
     private let field = UIView()
+    private let quotePill = ComposerQuotePill()
     // Catalyst's TextKit 2 caret reveal re-typesets the active paragraph on each edit.
     // Use incremental line layout there, including during marked-text updates.
 #if targetEnvironment(macCatalyst)
@@ -203,6 +219,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     // State
     private var attachments: [(id: String, attachment: Attachment, thumb: UIImage?)] = []
+    private var pendingQuote: String?
+    private var showsQuotePill = false
     private var errorText: String?
     private var errorClear: Task<Void, Never>?
     private var draftTask: Task<Void, Never>?
@@ -300,6 +318,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         field.layer.cornerCurve = .continuous
         field.clipsToBounds = true
         content.addSubview(field)
+
+        quotePill.isHidden = true
+        quotePill.onDismiss = { [weak self] in self?.clearQuote(animated: true) }
+        field.addSubview(quotePill)
 
         textView.backgroundColor = .clear
         textView.delegate = self
@@ -526,6 +548,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             // The host keeps the recording (`suspendVoiceInput`); its text comes back as a kept draft.
             if voice.phase != .idle { exitVoice(restore: true) }
             attachments = []
+            pendingQuote = nil
             errorText = nil
             historyIndex = -1
             mentions = []
@@ -538,9 +561,19 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let wasReadOnly = config.readOnly
         config = next
         if next.readOnly, !wasReadOnly, voice.phase != .idle { exitVoice(restore: true) }
-        if let draft { setText(draft) }
+        if let draft {
+            if next.screen == .chat {
+                let split = ComposerQuote.splitDraft(draft)
+                pendingQuote = split.quote
+                setText(split.body)
+            } else {
+                pendingQuote = nil
+                setText(draft)
+            }
+        }
         isHidden = next.screen == .none
         chipButton.chip = next.readOnly ? nil : next.chip
+        renderQuote(animated: false)
         renderChrome(animated: false)
         relayout(animated: false)
 #if DEBUG
@@ -620,18 +653,25 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         return max(14, safeBottom)
     }
 
+    private var quoteSectionHeight: CGFloat {
+        guard pendingQuote != nil, config.screen == .chat, !config.readOnly else { return 0 }
+        let m = ComposerMetrics.self
+        return m.quoteInset + m.quoteHeight + m.quoteGap
+    }
+
     private var fieldHeight: CGFloat { measureFieldHeight(forceReflow: false) }
 
     private func measureFieldHeight(forceReflow: Bool) -> CGFloat {
         let m = ComposerMetrics.self
         let line = m.lineHeight
         let inset = max(6, (m.field - line) / 2)
+        let quoteH = quoteSectionHeight
         if voice.phase != .idle {
             let width = max(1, column.width - 2 * m.pad)
             let h = voicePreview.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-            return max(m.field, min(ceil(h), line * 6 + 2 * inset))
+            return quoteH + max(m.field, min(ceil(h), line * 6 + 2 * inset))
         }
-        if (textView.text ?? "").isEmpty { return m.field }
+        if (textView.text ?? "").isEmpty { return quoteH + m.field }
         let width = max(1, column.width - 2 * m.pad)
         let content: CGFloat
         // TextKit already laid out this width, including textContainerInset. Asking
@@ -642,8 +682,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             content = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         }
         var lines = CGFloat(m.maxLines)
-        if let room = homeRoom { lines = min(lines, max(1, (room - 2 * inset) / line).rounded(.down)) }
-        return max(m.field, min(content, line * lines + 2 * inset))
+        if let room = homeRoom { lines = min(lines, max(1, (room - quoteH - 2 * inset) / line).rounded(.down)) }
+        return quoteH + max(m.field, min(content, line * lines + 2 * inset))
     }
 
     /// iPhone New Chat with active chats: the height the field may take so the title, the heading and
@@ -778,14 +818,18 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             y += 56 + 12
         }
         Self.setUnscaledFrame(field, CGRect(x: m.pad, y: y, width: w - 2 * m.pad, height: fh))
+        let quoteH = quoteSectionHeight
+        let pillFrame = CGRect(x: m.quoteInset, y: m.quoteInset, width: max(0, field.bounds.width - 2 * m.quoteInset), height: m.quoteHeight)
+        Self.setUnscaledFrame(quotePill, pillFrame)
+        let textBounds = CGRect(x: 0, y: quoteH, width: field.bounds.width, height: max(m.field, fh - quoteH))
         let line = m.lineHeight
         let inset = max(6, (m.field - line) / 2)
         let insets = UIEdgeInsets(top: inset, left: 16, bottom: inset, right: 16)
         if textView.textContainerInset != insets { textView.textContainerInset = insets }
         if voicePreview.textContainerInset != insets { voicePreview.textContainerInset = insets }
-        Self.setUnscaledFrame(textView, field.bounds)
-        placeholder.frame = CGRect(x: 16, y: inset, width: field.bounds.width - 32, height: line)
-        Self.setUnscaledFrame(voicePreview, field.bounds)
+        Self.setUnscaledFrame(textView, textBounds)
+        placeholder.frame = CGRect(x: 16, y: quoteH + inset, width: field.bounds.width - 32, height: line)
+        Self.setUnscaledFrame(voicePreview, textBounds)
         dropRing.frame = panel.bounds
         y += fh + m.rowGap
         let barRect = CGRect(x: m.pad, y: y, width: w - 2 * m.pad, height: m.toolbar)
@@ -1015,6 +1059,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         if textView.isFirstResponder { textView.resignFirstResponder() }
     }
 
+    private var serializedDraft: String {
+        ComposerQuote.compose(quote: pendingQuote, body: text)
+    }
+
     private func scheduleDraftSync() {
         guard config.screen == .home || (config.screen == .chat && config.sessionId != nil) else { return }
         draftTask?.cancel()
@@ -1022,7 +1070,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             try? await Task.sleep(for: .milliseconds(150))
             guard let self, !Task.isCancelled else { return }
             self.draftTask = nil
-            self.onEvent?(.draftChanged(self.text))
+            self.onEvent?(.draftChanged(self.serializedDraft))
         }
     }
 
@@ -1030,7 +1078,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         guard draftTask != nil else { return }
         draftTask?.cancel()
         draftTask = nil
-        onEvent?(.draftChanged(text))
+        onEvent?(.draftChanged(serializedDraft))
     }
 
     func clearDraft(animated: Bool = false) {
@@ -1039,35 +1087,63 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         historyIndex = -1
         voiceRecordings = []
         attachments = []
+        pendingQuote = nil
         errorText = nil
         setText("", animated: animated)
+        renderQuote(animated: animated)
         renderAttachments(animated: animated)
         renderChrome(animated: animated)
     }
 
-    /// Adds the quote at the end of the draft and leaves the caret on a new line under it.
+    /// Sets (or replaces) the composer's single embedded reply quote while preserving any typed draft.
     @discardableResult
     func insertQuote(_ raw: String, focus wantsFocus: Bool, unique: Bool) -> Bool {
         guard config.screen == .chat, !config.readOnly else { return false }
-        let quoted = Self.quoteLines(raw)
-        guard !quoted.isEmpty else { return false }
-        let draft = text.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
-        if unique, "\n\(draft)\n".contains("\n\(quoted)\n") { return false }
-        setText((draft.isEmpty ? "" : draft + "\n\n") + quoted + "\n")
+        guard let normalized = ComposerQuote.normalize(raw) else { return false }
+        if unique, pendingQuote == normalized { return false }
+        let replacing = pendingQuote != nil
+        pendingQuote = normalized
+        historyIndex = -1
+        renderQuote(animated: true, replacing: replacing)
         if wantsFocus { focus() }
         scheduleDraftSync()
         return true
     }
 
+    func clearQuote(animated: Bool = true) {
+        guard pendingQuote != nil else { return }
+        pendingQuote = nil
+        renderQuote(animated: animated)
+        scheduleDraftSync()
+    }
+
+    private func renderQuote(animated: Bool, replacing: Bool = false) {
+        let show = pendingQuote != nil && config.screen == .chat && !config.readOnly
+        let canAnimate = animated && !suppressChromeAnimation && window != nil
+        if let quote = pendingQuote, show {
+            quotePill.setPreview(ComposerQuote.preview(quote), animated: canAnimate && replacing)
+        }
+        let changed = show != showsQuotePill
+        if changed {
+            showsQuotePill = show
+            if show {
+                UIView.performWithoutAnimation {
+                    let m = ComposerMetrics.self
+                    let w = field.bounds.width > 0 ? field.bounds.width : max(0, column.width - 2 * m.pad)
+                    let frame = CGRect(x: m.quoteInset, y: m.quoteInset, width: max(0, w - 2 * m.quoteInset), height: m.quoteHeight)
+                    Self.setUnscaledFrame(quotePill, frame)
+                    quotePill.layoutIfNeeded()
+                }
+            }
+            Motion.setVisible(quotePill, visible: show, offsetY: -4, scale: 0.98, animated: canAnimate)
+            syncFieldHeight(animated: canAnimate, forceReflow: true)
+        } else if !show {
+            quotePill.isHidden = true
+        }
+    }
+
     static func quoteLines(_ raw: String) -> String {
-        var lines = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-            .components(separatedBy: "\n")
-        while let first = lines.first, first.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeFirst() }
-        while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeLast() }
-        var joined = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        if joined.count > 4000 { joined = String(joined.prefix(4000)) }
-        guard !joined.isEmpty else { return "" }
-        return joined.components(separatedBy: "\n").map { $0.isEmpty ? ">" : "> " + $0 }.joined(separator: "\n")
+        ComposerQuote.quoteLines(raw)
     }
 
     // MARK: Send
@@ -1082,7 +1158,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         guard !raw.isEmpty || !attachments.isEmpty else { return }
         closeComplete()
         mentions = []
-        let body = Self.appendVoiceRecordings(raw, voiceRecordings)
+        let composed = ComposerQuote.compose(quote: pendingQuote, body: raw)
+        let body = Self.appendVoiceRecordings(composed, voiceRecordings)
         voiceRecordings = []
         let atts = attachments.map { IncomingAttachment(id: $0.id, name: $0.attachment.name, mime: $0.attachment.mime, dataBase64: nil) }
         if config.screen == .home {
@@ -1404,7 +1481,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     /// True when the key was used.
     func historyKey(up: Bool) -> Bool {
-        guard attachments.isEmpty, complete == nil else { return false }
+        guard attachments.isEmpty, complete == nil, pendingQuote == nil || historyIndex >= 0 else { return false }
         let history = page.history
         if up, text.isEmpty || historyIndex >= 0, !history.isEmpty {
             historyIndex = historyIndex < 0 ? 0 : min(history.count - 1, historyIndex + 1)
@@ -1421,7 +1498,14 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     private func recall(_ value: String) {
         let index = historyIndex
-        setText(value)
+        if config.screen == .chat {
+            let split = ComposerQuote.splitDraft(value)
+            pendingQuote = split.quote
+            setText(split.body)
+            renderQuote(animated: true)
+        } else {
+            setText(value)
+        }
         historyIndex = index
         focus(quiet: true)
         scheduleDraftSync()
@@ -1904,6 +1988,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         guard canStartVoice, complete == nil else { return false }
         let p = touch.location(in: panel.contentView)
         if !attachmentStrip.isHidden, attachmentStrip.frame.contains(p) { return false }
+        if !quotePill.isHidden, quotePill.frame.contains(touch.location(in: field)) { return false }
         let inField = field.frame.contains(p)
         let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         // Focused text keeps its caret, selection and paste; a mouse never takes a non-empty field.
@@ -2919,5 +3004,100 @@ final class CompletionMenu: UIVisualEffectView {
             detail.frame = CGRect(x: 38 + tw + 8, y: 0, width: max(0, w - 38 - tw - 8 - 10), height: Self.rowHeight)
         }
         scroll.contentSize = CGSize(width: w, height: CGFloat(rows.count) * Self.rowHeight)
+    }
+}
+
+/// Embedded single-line reply quote pill nested inside the top of `ComposerView.field`
+/// (DESIGN.md "Composer"): `[↩] <truncated excerpt> [×]`, concentric with `field`.
+@MainActor
+private final class ComposerQuotePill: UIView {
+    var onDismiss: (() -> Void)?
+
+    private let icon = UIImageView()
+    private let label = UILabel()
+    private let dismissButton = UIButton(type: .system)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let m = ComposerMetrics.self
+        backgroundColor = ComposerFill.quote
+        layer.cornerRadius = m.quoteRadius
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1 / max(1, UIScreen.main.scale)
+        accessibilityIdentifier = "composer-quote-pill"
+
+        icon.image = UIImage(systemName: "arrowshape.turn.up.left",
+                             withConfiguration: UIImage.SymbolConfiguration(pointSize: m.quoteIcon, weight: .medium))
+        icon.tintColor = .secondaryLabel
+        icon.contentMode = .scaleAspectFit
+        icon.isUserInteractionEnabled = false
+        addSubview(icon)
+
+        label.font = .systemFont(ofSize: m.subFont)
+        label.textColor = ComposerFill.quoteInk
+        label.numberOfLines = 1
+        label.lineBreakMode = .byTruncatingTail
+        label.isUserInteractionEnabled = false
+        addSubview(label)
+
+#if targetEnvironment(macCatalyst)
+        dismissButton.preferredBehavioralStyle = .pad
+#endif
+        dismissButton.setImage(UIImage(systemName: "xmark",
+                                       withConfiguration: UIImage.SymbolConfiguration(pointSize: m.quoteDismiss, weight: .semibold)),
+                               for: .normal)
+        dismissButton.tintColor = .tertiaryLabel
+        dismissButton.accessibilityLabel = "Remove quote"
+        dismissButton.accessibilityIdentifier = "composer-quote-dismiss"
+        dismissButton.addTarget(self, action: #selector(dismissTapped), for: .touchUpInside)
+        dismissButton.addTarget(self, action: #selector(dismissDown), for: [.touchDown, .touchDragEnter])
+        dismissButton.addTarget(self, action: #selector(dismissUp), for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
+        addSubview(dismissButton)
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: ComposerQuotePill, _) in
+            view.applySurface()
+        }
+        applySurface()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setPreview(_ text: String, animated: Bool) {
+        guard label.text != text else { return }
+        if animated, !UIAccessibility.isReduceMotionEnabled {
+            UIView.transition(with: label, duration: Motion.quickTime, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                self.label.text = text
+            }
+        } else {
+            label.text = text
+        }
+    }
+
+    private func applySurface() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        layer.borderColor = ComposerFill.quoteBorder.resolvedColor(with: traitCollection).cgColor
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = isDark ? 0 : 0.045
+        layer.shadowRadius = 2
+        layer.shadowOffset = CGSize(width: 0, height: 1)
+    }
+
+    @objc private func dismissTapped() { onDismiss?() }
+    @objc private func dismissDown() { Motion.pressScale(dismissButton, pressed: true, scale: 0.86) }
+    @objc private func dismissUp() { Motion.pressScale(dismissButton, pressed: false) }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let h = bounds.height
+        let w = bounds.width
+        let lead: CGFloat = ComposerMetrics.isPhone ? 12 : 10
+        let iconSide: CGFloat = ComposerMetrics.quoteIcon + 2
+        icon.frame = CGRect(x: lead, y: (h - iconSide) / 2, width: iconSide, height: iconSide)
+        let dismissX = max(0, w - h)
+        dismissButton.bounds = CGRect(x: 0, y: 0, width: h, height: h)
+        dismissButton.center = CGPoint(x: dismissX + h / 2, y: h / 2)
+        let labelX = icon.frame.maxX + 8
+        label.frame = CGRect(x: labelX, y: 0, width: max(0, dismissX - labelX - 2), height: h)
     }
 }
