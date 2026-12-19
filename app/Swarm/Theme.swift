@@ -445,13 +445,48 @@ struct BarGlyph: View {
     }
 }
 
+#if targetEnvironment(macCatalyst)
+/// Sizes media and Quick Look preview sheets to ~90% of the presenting Mac window instead of
+/// Catalyst's narrow default form sheet, while keeping a clean margin inside smaller windows.
+struct LargeSheetSizing: PresentationSizing, Sendable {
+    static func targetSize(for windowSize: CGSize) -> CGSize {
+        let w = windowSize.width > 1 ? windowSize.width : 1280
+        let h = windowSize.height > 1 ? windowSize.height : 840
+        let maxW = max(520, w - 48)
+        let maxH = max(420, h - 56)
+        return CGSize(
+            width: min(maxW, max(760, (w * 0.90).rounded())),
+            height: min(maxH, max(600, (h * 0.90).rounded()))
+        )
+    }
+
+    func proposedSize(for root: PresentationSizingRoot, context: PresentationSizingContext) -> ProposedViewSize {
+        let windowSize = MainActor.assumeIsolated {
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let active = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+            let win = active?.windows.first(where: \.isKeyWindow)
+                ?? active?.windows.max(by: { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height })
+            return win?.bounds.size ?? .zero
+        }
+        let size = Self.targetSize(for: windowSize)
+        return ProposedViewSize(width: size.width, height: size.height)
+    }
+}
+#endif
+
 extension View {
-    /// A sheet's size on the Mac, where it otherwise opens as a small form window.
+    /// A sheet's size for media and file previews: ~90% of the window on Mac Catalyst,
+    /// page-sized on iPad, and standard sheet on iPhone.
+    @ViewBuilder
     func sheetSize() -> some View {
 #if targetEnvironment(macCatalyst)
-        frame(minWidth: 640, idealWidth: 720, minHeight: 680, idealHeight: 820)
+        presentationSizing(LargeSheetSizing())
 #else
-        self
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            presentationSizing(.page)
+        } else {
+            self
+        }
 #endif
     }
 }
