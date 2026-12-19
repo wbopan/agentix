@@ -17,8 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { Readable } from "node:stream";
-// @ts-ignore: node:sqlite has no types in this project.
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { WebSocketServer, type WebSocket as NodeSocket } from "ws";
 import { Hub } from "./hub";
 import { feedResponse } from "./feed";
@@ -27,7 +26,9 @@ import { setAblation } from "./ablation";
 import { authorizeApi, isApi, matchesKey, web } from "./web";
 import { mimeOf } from "./fspage";
 
-type Listener = (event: any) => void;
+/** What a pair end's listeners get: `data` on a message, `code` and `reason` on a close. */
+type PairEvent = { data?: string | ArrayBuffer; code?: number; reason?: string };
+type Listener = (event: PairEvent) => void;
 const OPEN = 1;
 const CLOSED = 3;
 
@@ -55,7 +56,7 @@ class PairEnd {
   addEventListener(type: string, listener: Listener): void {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
   }
-  private emit(type: string, event: unknown): void {
+  private emit(type: string, event: PairEvent): void {
     for (const listener of this.listeners.get(type) ?? []) listener(event);
   }
   send(data: string | ArrayBuffer): void {
@@ -88,8 +89,14 @@ class PairEnd {
   }
 }
 
+// Where this host meets the Workers types the Hub is written against: a Node Request for a Workers one, a pair end
+// for a Workers WebSocket, and the end a 101 answer carries back.
+const asWorkerRequest = (request: Request) => request as unknown as Parameters<Hub["fetch"]>[0];
+const asWorkerSocket = (ws: PairEnd) => ws as unknown as WebSocket;
+const upgradedEnd = (answer: Response) => (answer as Response & { webSocket?: unknown }).webSocket as PairEnd | null ?? null;
+
 function installRuntime(): void {
-  const g = globalThis as any;
+  const g = globalThis as unknown as Record<string, unknown>;
   g.WebSocketPair ??= function WebSocketPair() {
     const a = new PairEnd();
     const b = new PairEnd();
@@ -101,8 +108,8 @@ function installRuntime(): void {
     constructor(public request: string, public response: string) {}
   };
   // Node's Response refuses status 101. A 101 here only carries the client end of a pair back to this host.
-  const Base: typeof Response = g.Response;
-  if (!(Base as any).agentix) {
+  const Base = g.Response as typeof Response & { agentix?: boolean };
+  if (!Base.agentix) {
     class HostResponse extends Base {
       static agentix = true;
       private upgraded?: { webSocket: PairEnd };
@@ -114,8 +121,8 @@ function installRuntime(): void {
       get status(): number {
         return this.upgraded ? 101 : super.status;
       }
-      get webSocket(): any {
-        return this.upgraded?.webSocket ?? null;
+      get webSocket(): WebSocket | null {
+        return this.upgraded ? asWorkerSocket(this.upgraded.webSocket) : null;
       }
     }
     g.Response = HostResponse;
@@ -123,29 +130,34 @@ function installRuntime(): void {
 }
 
 /** `ctx.storage.sql` over node:sqlite, with the Durable Object's `exec(...).toArray()` shape. */
-function sqlOver(db: any) {
+function sqlOver(db: DatabaseSync) {
   return {
-    exec(query: string, ...bindings: any[]) {
+    exec(query: string, ...bindings: unknown[]) {
       if (!bindings.length && query.trim().replace(/;\s*$/, "").includes(";")) {
         db.exec(query);
         return { toArray: () => [] };
       }
       const statement = db.prepare(query);
-      const rows = statement.columns().length ? statement.all(...bindings) : (statement.run(...bindings), []);
+      // The Hub binds only what SQLite takes (strings, numbers, null); node:sqlite checks each value itself.
+      const values = bindings as SQLInputValue[];
+      const rows = statement.columns().length ? statement.all(...values) : (statement.run(...values), []);
       return { toArray: () => rows };
     },
   };
 }
 
 /** The Durable Object state the Hub sees: storage, tagged WebSockets, auto-response, waitUntil. */
-export function hostState(db: any, getHub: () => Pick<Hub, "alarm" | "webSocketMessage" | "webSocketClose">) {
+export function hostState(db: DatabaseSync, getHub: () => Pick<Hub, "alarm" | "webSocketMessage" | "webSocketClose">) {
   const sql = sqlOver(db);
   db.exec("CREATE TABLE IF NOT EXISTS host_alarm (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL)");
   const sockets: { ws: PairEnd; tags: string[]; pong: Date | null }[] = [];
   let auto: { request: string; response: string } | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  const alarmAt = (): number | null => (db.prepare("SELECT at FROM host_alarm WHERE id = 1").get() as any)?.at ?? null;
+  const alarmAt = (): number | null => {
+    const at = db.prepare("SELECT at FROM host_alarm WHERE id = 1").get()?.at;
+    return at === undefined || at === null ? null : Number(at);
+  };
   const arm = (): void => {
     clearTimeout(timer);
     const at = alarmAt();
@@ -195,14 +207,14 @@ export function hostState(db: any, getHub: () => Pick<Hub, "alarm" | "webSocketM
           return;
         }
         try {
-          getHub().webSocketMessage(ws as any, data);
+          getHub().webSocketMessage(asWorkerSocket(ws), data);
         } catch (e) {
           console.error("webSocketMessage failed", e);
         }
       };
       ws.onRemoteClose = () => {
         drop(ws);
-        try { getHub().webSocketClose(ws as any); } catch (e) { console.error("webSocketClose failed", e); }
+        try { getHub().webSocketClose(asWorkerSocket(ws)); } catch (e) { console.error("webSocketClose failed", e); }
       };
       // The Hub closing its own end: forget it without telling the Hub, as the Workers runtime does.
       const close = ws.close.bind(ws);
@@ -224,7 +236,7 @@ export function hostState(db: any, getHub: () => Pick<Hub, "alarm" | "webSocketM
 /** Joins a real WebSocket from the network to the client end the Hub handed back. */
 function bridge(real: NodeSocket, end: PairEnd): void {
   end.addEventListener("message", (event) => {
-    if (real.readyState === real.OPEN) real.send(event.data);
+    if (real.readyState === real.OPEN && event.data !== undefined) real.send(event.data);
   });
   end.addEventListener("close", (event) => {
     if (real.readyState === real.OPEN || real.readyState === real.CONNECTING) real.close(event.code ?? 1000, event.reason ?? "");
@@ -232,7 +244,7 @@ function bridge(real: NodeSocket, end: PairEnd): void {
   real.on("message", (data, isBinary) => {
     if (end.readyState !== OPEN) return;
     const payload = isBinary ? new Uint8Array(data as Buffer).buffer : data.toString();
-    try { end.send(payload as any); } catch { /* closed */ }
+    try { end.send(payload); } catch { /* closed */ }
   });
   real.on("close", (code, reason) => end.close(code || 1000, reason.toString()));
   real.on("error", () => end.close(1011, "error"));
@@ -270,8 +282,10 @@ function toRequest(req: http.IncomingMessage, base: string): Request {
   }
   const origin = originOf(req.headers, req.socket.remoteAddress, base);
   const method = req.method ?? "GET";
-  const body = method === "GET" || method === "HEAD" ? undefined : (Readable.toWeb(req) as any);
-  return new Request(new URL(req.url ?? "/", origin), { method, headers, body, duplex: "half" } as any);
+  const body = method === "GET" || method === "HEAD" ? undefined : (Readable.toWeb(req) as ReadableStream<Uint8Array>);
+  // `duplex` is required by Node's fetch for a streamed body and missing from the DOM RequestInit type.
+  const init: RequestInit & { duplex: "half" } = { method, headers, body, duplex: "half" };
+  return new Request(new URL(req.url ?? "/", origin), init);
 }
 
 async function reply(res: http.ServerResponse, answer: Response): Promise<void> {
@@ -281,7 +295,7 @@ async function reply(res: http.ServerResponse, answer: Response): Promise<void> 
   answer.headers.forEach((value, key) => { if (key !== "content-length") headers[key] = value; });
   res.writeHead(answer.status, headers);
   if (!answer.body) return void res.end();
-  const stream = Readable.fromWeb(answer.body as any);
+  const stream = Readable.fromWeb(answer.body as import("node:stream/web").ReadableStream<Uint8Array>);
   res.on("close", () => stream.destroy());
   stream.on("error", () => res.end());
   stream.pipe(res);
@@ -334,7 +348,7 @@ export function start(options: HostOptions): { server: http.Server; token: strin
   db.exec("PRAGMA journal_mode = WAL");
   let hub!: Hub;
   const ctx = hostState(db, () => hub);
-  hub = new Hub(ctx as any, { EXPLICIT_MESSAGING: "1" });
+  hub = new Hub(ctx as unknown as ConstructorParameters<typeof Hub>[0], { EXPLICIT_MESSAGING: "1" });
   const base = `http://${hostForUrl(options.host)}:${options.port}`;
   const sockets = new WebSocketServer({ noServer: true });
 
@@ -349,7 +363,7 @@ export function start(options: HostOptions): { server: http.Server; token: strin
       if (upgrading) return new Response("bad request\n", { status: 400 });
       if (!matchesKey(plugin[1], [token])) return new Response("unauthorized\n", { status: 401 });
       url.pathname = "/mcp";
-      return hub.fetch(new Request(url, request) as any);
+      return hub.fetch(asWorkerRequest(new Request(url, request)));
     }
     if (!isApi(p)) {
       if (upgrading) return new Response("bad request\n", { status: 400 });
@@ -363,16 +377,16 @@ export function start(options: HostOptions): { server: http.Server; token: strin
     if (request.method === "GET" && p === "/v1/events") {
       // Only a real WebSocket upgrade takes the Hub's feed socket directly (a plain HTTP request with a spoofed
       // Upgrade header must not return 101 and leak a FEED socket).
-      if (upgrading && request.headers.get("Upgrade")?.toLowerCase() === "websocket") return hub.fetch(request as any);
+      if (upgrading && request.headers.get("Upgrade")?.toLowerCase() === "websocket") return hub.fetch(asWorkerRequest(request));
       if (upgrading) return new Response("bad request\n", { status: 400 });
       const headers = new Headers(request.headers);
       headers.set("Upgrade", "websocket");
-      const answer = await hub.fetch(new Request(url, { headers }) as any);
-      const end = (answer as any).webSocket as PairEnd | null;
+      const answer = await hub.fetch(asWorkerRequest(new Request(url, { headers })));
+      const end = upgradedEnd(answer);
       return end ? feedResponse(end) : answer;
     }
     if (upgrading && !p.startsWith("/exec/")) return new Response("bad request\n", { status: 400 });
-    return hub.fetch(request as any);
+    return hub.fetch(asWorkerRequest(request));
   };
 
   const safePath = (raw: string | undefined) => (raw ?? "/").split("?")[0];
@@ -392,7 +406,7 @@ export function start(options: HostOptions): { server: http.Server; token: strin
     const request = toRequest(req, base);
     handle(request, true)
       .then((answer) => {
-        const end = (answer as any).webSocket as PairEnd | null;
+        const end = upgradedEnd(answer);
         if (answer.status !== 101 || !end) {
           socket.end(`HTTP/1.1 ${answer.status} ${http.STATUS_CODES[answer.status] ?? ""}\r\nConnection: close\r\n\r\n`);
           return;
