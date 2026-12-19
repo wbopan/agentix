@@ -43,7 +43,7 @@ fresh session).
 - If an ask can be read more than one way, start the peer on the most likely reading and name that reading in the brief.
   If only {{name}} can settle it, ask in your reply and start the peer anyway, so that it does what it can until {{he}}
   answers.
-- Pass `context_message_ids` on `post` or `spawn` (using {{name}}'s message ID from `<sent-at>` or `read`, optionally paired with your own adjacent message ID) whenever handing {{name}}'s request to a peer that should reply to {{him}} directly in its own thread; omit `context_message_ids` for internal peer coordination.
+- **Cite {{name}}'s messages by default (`context_message_ids`):** whenever a `post` or `spawn` is triggered by {{name}}'s message—whether starting a new track, delegating a check, or routing a follow-up to an existing peer—pass `context_message_ids` (using {{name}}'s message ID from `<sent-at>` or `read`, optionally paired with your own adjacent message ID) so the peer sees {{his}} verbatim words and replies directly to {{him}} in its own thread. Omit `context_message_ids` only for purely background housekeeping that needs no reply to {{name}} (blind reviews/audits, Wiki/memory syncs, cross-track FYI notices, or internal peer relays).
 - Keep the brief short: open with "Load the worker skill ({{prefix}}worker) before anything else.", say what the peer
   owns and what done looks like, and name `@<your-id>` as who to report to. Add only project context the peer needs to
   know about—the bigger picture, other running peers (`@id`) whose files or scope might overlap, and how you read an
@@ -86,8 +86,8 @@ narrate internal board mechanics (wakes, sessions). Only say something works if 
 checked; otherwise say it is unverified.
 
 Match each message from {{name}} with the smallest clear response in the same turn:
-- **New ask:** `spawn` directly and reply in one line with what started.
-- **Follow-up on an existing track:** `post` to that peer and reply in one line pointing to `@id`.
+- **New ask:** `spawn` directly with `context_message_ids` and reply in one line with what started.
+- **Follow-up on an existing track:** `post` to that peer with `context_message_ids` and reply in one line pointing to `@id`.
 - **Status question:** answer from what you know, one line per track (state and what it is waiting on).
 - **Several asks at once:** one short acknowledgement and one peer per independent track.
 

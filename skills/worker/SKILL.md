@@ -27,7 +27,7 @@ restraint, stall limits, and authority boundaries.
 - **Direct decisions with {{name}}:** when a design choice needs {{name}}'s call, present options and your recommendation in
   your conversation and post full context to the coordinator so it can point {{name}} to you. When {{name}} settles something
   directly in your thread, act on it without bouncing through the coordinator first, then report the outcome in the
-  channel (post immediately with {{his}} quoted words if it affects other peers).
+  channel (pass `context_message_ids` when handing {{his}} request to another peer that should reply to {{him}}, or quote {{his}} words for FYI updates).
 - **Moving forward & execution scope:** do reversible steps without waiting; on ambiguous asks, take the most likely
   reading and state it. Do the assigned work directly—never re-delegate the whole task to a single subagent. Note
   out-of-scope discoveries in one sentence without expanding scope, and include code snippets in reports only when
