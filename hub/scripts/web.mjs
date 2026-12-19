@@ -23,8 +23,12 @@ const LEAVE = new Set(["demo"]);
 fs.rmSync(out, { recursive: true, force: true });
 fs.cpSync(shell, out, { recursive: true, filter: (src) => src !== path.join(shell, "app") });
 fs.cpSync(app, path.join(out, "app"), { recursive: true, filter: (src) => !LEAVE.has(path.basename(src)) });
-const personalPlugins = path.join(hub, "..", "personal", "ios", "plugins");
-if (fs.existsSync(personalPlugins)) {
+const personalPlugins = [
+  process.env.AGENTIX_PERSONAL_PLUGINS,
+  path.join(hub, "..", "personal", "ios", "plugins"),
+  path.join(hub, "..", "..", "personal", "ios", "plugins"),
+].find((d) => d && fs.existsSync(d));
+if (personalPlugins) {
   fs.cpSync(personalPlugins, path.join(out, "app", "plugins"), { recursive: true });
 }
 for (const page of ["index.html", "channels.html", "pages.html"]) {

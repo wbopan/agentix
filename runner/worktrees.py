@@ -399,6 +399,9 @@ def ensure_worktree(
     else:
         run_git(base_repo, "worktree", "add", "--no-track", "-b", branch, str(wt_path), f"origin/{def_branch}")
 
+    if (wt_path / ".gitmodules").is_file():
+        run_git(wt_path, "submodule", "update", "--init", "--recursive", check=False, timeout=300)
+
     return wt_path.resolve(), False
 
 
