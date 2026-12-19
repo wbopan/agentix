@@ -853,7 +853,7 @@ struct ChatView: View {
         .sharedBackgroundVisibility(.hidden)
 #endif
         if nav.hasDrawer {
-            ToolbarItem(placement: .topBarLeading) {
+            ToolbarItem(placement: .barLeading) {
                 Button { nav.toggle() } label: { RoundIcon(glyph: .chats) }
                     .buttonBorderShape(.circle)
                     .accessibilityLabel("Chats")

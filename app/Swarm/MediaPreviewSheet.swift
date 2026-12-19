@@ -105,7 +105,7 @@ struct MediaPreviewSheet: View {
             .inlineNavigationTitle()
             .toolbar {
                 if let img = currentImage {
-                    ToolbarItem(placement: .topBarLeading) {
+                    ToolbarItem(placement: .barLeading) {
                         HStack(spacing: 12) {
                             Button { copy(img) } label: {
                                 RoundIcon(symbol: copied ? "checkmark" : "doc.on.doc")

@@ -437,16 +437,16 @@ private struct ConnectionPane: View {
         SettingsSection(header: "Server", macHeader: false) {
             SettingsRow("Address", stacked: true) {
                 TextField("Address", text: $base, axis: .vertical)
-                    .textInputAutocapitalization(.never)
+                    .noAutocapitalization()
                     .autocorrectionDisabled()
-                    .keyboardType(.URL)
+                    .urlKeyboard()
                     .font(.footnote.monospaced())
                     .macFieldStyle()
                     .onSubmit(apply)
             }
             SettingsRow("Token", stacked: true) {
                 SecureField("Token", text: $token)
-                    .textInputAutocapitalization(.never)
+                    .noAutocapitalization()
                     .autocorrectionDisabled()
                     .macFieldStyle()
                     .onSubmit(apply)

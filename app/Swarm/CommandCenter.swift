@@ -528,7 +528,7 @@ private struct PaletteField: View {
             .font(.ui(size: 18))
             .textFieldStyle(.plain)
             .autocorrectionDisabled()
-            .textInputAutocapitalization(.never)
+            .noAutocapitalization()
             .focused(focused)
             .onSubmit { submit() }
             .onKeyPress(.downArrow) { move(1); return .handled }

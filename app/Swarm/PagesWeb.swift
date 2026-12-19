@@ -257,13 +257,13 @@ struct PageChrome: ViewModifier {
             .navigationBarBackButtonHidden(back != nil)
             .toolbar {
                 if let back {
-                    ToolbarItem(placement: .topBarLeading) {
+                    ToolbarItem(placement: .barLeading) {
                         Button(action: back) { RoundIcon(symbol: "chevron.left") }
                             .buttonBorderShape(.circle)
                             .accessibilityLabel("Back")
                     }
                 } else if nav.hasDrawer {
-                    ToolbarItem(placement: .topBarLeading) {
+                    ToolbarItem(placement: .barLeading) {
                         Button { nav.toggle() } label: { RoundIcon(glyph: .chats) }
                             .buttonBorderShape(.circle)
                             .accessibilityLabel("Chats")

@@ -472,7 +472,7 @@ private struct ReorderBarChrome: ViewModifier {
 #else
         content.toolbar {
             if isEditing || canReorder {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .barTrailing) {
                     if isEditing {
                         Button("Done", action: toggle)
                             .fontWeight(.semibold)

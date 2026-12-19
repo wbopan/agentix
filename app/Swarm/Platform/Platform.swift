@@ -336,3 +336,43 @@ private enum MacMemoryPressure {
     }
 }
 #endif
+
+extension ToolbarItemPlacement {
+    /// The bar's leading end: the navigation bar on iOS, the window toolbar's navigation area on the Mac.
+    static var barLeading: ToolbarItemPlacement {
+#if os(macOS)
+        .navigation
+#else
+        .topBarLeading
+#endif
+    }
+
+    /// The bar's trailing end.
+    static var barTrailing: ToolbarItemPlacement {
+#if os(macOS)
+        .primaryAction
+#else
+        .topBarTrailing
+#endif
+    }
+}
+
+extension View {
+    /// A field for names, ids and addresses: no automatic capital letter on iOS (the Mac has none).
+    func noAutocapitalization() -> some View {
+#if os(macOS)
+        self
+#else
+        textInputAutocapitalization(.never)
+#endif
+    }
+
+    /// The URL keyboard on iOS.
+    func urlKeyboard() -> some View {
+#if os(macOS)
+        self
+#else
+        keyboardType(.URL)
+#endif
+    }
+}
