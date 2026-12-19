@@ -242,6 +242,31 @@ struct Item: Codable, Identifiable, Hashable, Sendable {
         return out
     }
     var isStep: Bool { kind == "tool" || kind == "thought" }
+
+    /// Plain readable text for explicit `user_message` tool items (mirrors `runner/messaging.py:user_message_text`).
+    var userMessageText: String? {
+        guard kind == "tool", let t = tool, t.name == "user_message", t.status == "done",
+              case .object(let msg) = t.msg else { return nil }
+        if case .array(let bubbles) = msg["bubbles"] {
+            let parts = bubbles.compactMap { v -> String? in
+                guard case .string(let s) = v else { return nil }
+                let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
+            if !parts.isEmpty { return parts.joined(separator: "\n\n") }
+        }
+        if case .object(let card) = msg["card"], case .array(let blocks) = card["blocks"] {
+            for block in blocks {
+                guard case .object(let b) = block,
+                      case .string(let btype) = b["type"],
+                      btype == "header" || btype == "section",
+                      case .string(let raw) = b["text"] else { continue }
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            }
+        }
+        return ""
+    }
 }
 
 struct QuestionOption: Codable, Hashable, Sendable {
@@ -566,10 +591,12 @@ struct SessionDetail: Sendable, Equatable {
         guard changed || ((ended || unread) && !receivedItems) else { return false }
         guard let last = items.last(where: {
             $0.local == nil && ($0.kind == "user" || $0.kind == "agent" ||
-                ($0.kind == "inbox" && $0.cite?.isEmpty == false))
+                ($0.kind == "inbox" && $0.cite?.isEmpty == false) ||
+                $0.userMessageText != nil)
         }) else { return true }
-        if !changed && last.kind != "agent" { return true }
-        let text = (last.kind == "inbox" ? last.cite : last.text) ?? ""
+        let isAgentReply = last.kind == "agent" || last.userMessageText != nil
+        if !changed && !isAgentReply { return true }
+        let text = last.userMessageText ?? (last.kind == "inbox" ? last.cite : last.text) ?? ""
         if text.isEmpty && (last.media?.isEmpty == false || last.attachments?.isEmpty == false) {
             return !receivedItems
         }

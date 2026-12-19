@@ -1254,6 +1254,12 @@ final class ChatWebHost {
             pendingUpsertByID[item.id] = Self.serializeItem(item)
         }
 
+        if upsert.contains(where: { $0.local == "sending" }) {
+            patchTask?.cancel()
+            flushPatch()
+            return
+        }
+
         guard patchTask == nil else { return }
         patchTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(24))

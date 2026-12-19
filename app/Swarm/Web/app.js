@@ -372,12 +372,30 @@
     return h ? h.text.trim() : "";
   }
 
-  function findCardButton(card, actionId) {
-    if (!card || !Array.isArray(card.blocks) || !actionId) return null;
-    for (const b of card.blocks) {
-      if (!b || b.type !== "actions" || !Array.isArray(b.elements)) continue;
-      for (const el of b.elements) {
-        if (el && String(el.id || "") === actionId) return el;
+  function findCardButton(card, actionId, cardDesign) {
+    if (!actionId) return null;
+    if (card && Array.isArray(card.blocks)) {
+      for (const b of card.blocks) {
+        if (!b || b.type !== "actions" || !Array.isArray(b.elements)) continue;
+        for (const el of b.elements) {
+          if (el && String(el.id || "") === actionId) return el;
+        }
+      }
+    }
+    if (cardDesign && typeof cardDesign === "object") {
+      if (actionId === "dismiss") {
+        const dismissLbl = String(cardDesign.dismiss_label || cardDesign.dismissLabel || "").trim() || L("Later", "先放着");
+        return { id: "dismiss", label: dismissLbl, done_label: L("Deferred", "已暂缓"), style: "default" };
+      }
+      if (Array.isArray(cardDesign.options)) {
+        for (const opt of cardDesign.options) {
+          if (!opt || typeof opt !== "object") continue;
+          const oid = String(opt.id || opt.value || opt.key || "").trim();
+          if (oid && oid === actionId) {
+            const lbl = String(opt.label || opt.title || oid).trim();
+            return { id: oid, label: lbl, done_label: L(`Selected ${lbl}`, `已选择 ${lbl}`), style: "primary" };
+          }
+        }
       }
     }
     return null;
@@ -716,8 +734,21 @@
             if (card) {
               let receipt = null;
               for (const cid of targetIds.concat(msg.headId ? [msg.headId] : [])) {
-                if (cardReceipts.has(cid)) { receipt = cardReceipts.get(cid); break; }
-                if (localCardReceipts.has(cid)) { receipt = localCardReceipts.get(cid); break; }
+                const committed = cardReceipts.get(cid);
+                const local = localCardReceipts.get(cid);
+                if (committed) {
+                  const matched = findCardButton(card, committed.actionId, cardDesign);
+                  const localMatch = local && local.actionId === committed.actionId ? local : null;
+                  receipt = {
+                    actionId: committed.actionId,
+                    label: committed.label,
+                    doneLabel: (localMatch && localMatch.doneLabel) || (matched && (matched.done_label || matched.doneLabel)) || committed.label,
+                    style: (localMatch && localMatch.style) || (matched && matched.style) || "default",
+                    ts: committed.ts,
+                  };
+                  break;
+                }
+                if (local) { receipt = local; break; }
               }
               flat.push({
                 type: "card",
@@ -725,6 +756,7 @@
                 item,
                 items: [item],
                 explicit: true,
+                headId: msg.headId || item.id,
                 msgId: cardMsgId,
                 card,
                 cardDesign,
@@ -740,6 +772,7 @@
                 item,
                 items: [item],
                 explicit: true,
+                headId: msg.headId || item.id,
                 key: cardMsgId,
                 replies: msg.suggestedReplies,
               });
@@ -2223,6 +2256,12 @@
   // padding): handled before paint, then the frame loop takes over.
   const contentObserver = new ResizeObserver(() => {
     if (appState.screen !== "chat") return;
+    // While WAAPI height/morph animations drive layout, scrollFrame already runs every frame;
+    // synchronously mutating floorEl inside ResizeObserver causes "ResizeObserver loop completed".
+    if (activeHeightAnims > 0) {
+      followBottom(120);
+      return;
+    }
     stabilize();
     const now = performance.now();
     if (stickToBottom && !settling(now) && now < snapUntil) {
@@ -3785,7 +3824,7 @@
     const isDecision = layout === "decision" || accent === "warn" || accent === "attention" || accent === "warm";
 
     const receipt = block.receipt || null;
-    const matchedBtn = receipt ? findCardButton(card, receipt.actionId) : null;
+    const matchedBtn = receipt ? findCardButton(card, receipt.actionId, design) : null;
     const answeredStyle = receipt ? (receipt.style || (matchedBtn && matchedBtn.style) || "default") : "";
     const answeredLabel = receipt ? (receipt.doneLabel || (matchedBtn && (matchedBtn.done_label || matchedBtn.doneLabel)) || receipt.label) : "";
 
@@ -4241,7 +4280,9 @@
       const sep = timeSepLabel(it.ts, ctx.since);
       const isRelayed = hasCite(it);
       const clock = isRelayed ? formatClock(it.ts) : "";
-      return `u:${isRelayed ? `${it.sender}|${membersKey()}` : ""}|${sep}|${clock}|${openFolds.has(block.id) ? 1 : 0}|${it.cite || ""}|${it.text || ""}|${it.local || ""}|${it.queued ? 1 : 0}|${it.live ? 1 : 0}|${JSON.stringify(it.media || [])}|${JSON.stringify(it.attachments || [])}`;
+      // Omit non-visual delivery flags (local/queued/live) so server echo & commit keep the
+      // live DOM node and running .user-in entrance animation intact.
+      return `u:${isRelayed ? `${it.sender}|${membersKey()}` : ""}|${sep}|${clock}|${openFolds.has(block.id) ? 1 : 0}|${it.cite || ""}|${it.text || ""}|${JSON.stringify(it.media || [])}|${JSON.stringify(it.attachments || [])}`;
     }
     if (block.type === "event") {
       const sep = block.item ? timeSepLabel(block.item.ts, ctx.since) : "";
@@ -4249,7 +4290,7 @@
     }
     if (block.type === "agent") {
       const { day, clock } = agentPrefixParts(block.item.ts, ctx.since, ctx.afterSource);
-      return `a:${day}|${clock}|${block.explicit ? 1 : 0}|${block.item.text || ""}|${block.item.live ? 1 : 0}|${relevantMembersKey(block.item.text, true)}`;
+      return `a:${day}|${clock}|${block.explicit ? 1 : 0}|${block.item.text || ""}|${relevantMembersKey(block.item.text, true)}`;
     }
     if (block.type === "inbox") {
       return `i:${daySepLabel(block.item.ts, ctx.since)}|${block.item.text || ""}|${block.item.sender || ""}|${openFolds.has(block.id) ? 1 : 0}|${membersKey()}`;
@@ -5038,18 +5079,23 @@
         this.render(st, motion);
         return;
       }
-      morphBox(shell, () => {
-        this.render(st, motion);
-        const reveal = next
-          ? [el.querySelector(".live-capsule-body")]
-          : [el.querySelector(".live-tabs"), el.querySelector(".live-body"), el.querySelector(".live-collapse-btn")];
-        for (const node of reveal) {
-          if (!node) continue;
-          node.classList.remove("morph-in");
-          void node.offsetWidth;
-          node.classList.add("morph-in");
-        }
-      }, { duration: 280 });
+      st._inManualMorph = true;
+      try {
+        morphBox(shell, () => {
+          this.render(st, motion);
+          const reveal = next
+            ? [el.querySelector(".live-capsule-body")]
+            : [el.querySelector(".live-tabs"), el.querySelector(".live-body"), el.querySelector(".live-collapse-btn")];
+          for (const node of reveal) {
+            if (!node) continue;
+            node.classList.remove("morph-in");
+            void node.offsetWidth;
+            node.classList.add("morph-in");
+          }
+        }, { duration: 280 });
+      } finally {
+        st._inManualMorph = false;
+      }
     },
 
     availableViews(st) {
@@ -5628,9 +5674,22 @@
       const all = st.order.filter((id) => st.seen.has(id)).map((id) => st.items.get(id));
       const terminal = all.slice().reverse().find((it) => it.id === "ph:error" || it.id === "ph:stop");
       const area = st.el.querySelector(".live-area");
+      const shell = st.el.querySelector(".live-shell");
+      const prevMode = area && area.classList.contains("working-card")
+        ? "card"
+        : area && area.classList.contains("working-capsule")
+          ? "capsule"
+          : "rest";
       const working = !st.rest && !st.restingCard;
       const workingCapsule = working && Boolean(st.capsuleCollapsed);
       const workingCard = working && !workingCapsule;
+      const nextMode = workingCard ? "card" : workingCapsule ? "capsule" : "rest";
+      const shouldMorph = Boolean(motion && !st._inManualMorph && shell && shell.isConnected && !reduceMotion.matches && !document.hidden);
+      const prevCapsuleKey = st.capsuleKey;
+      const beforeRect = shouldMorph && (prevMode !== nextMode || nextMode === "capsule")
+        ? shell.getBoundingClientRect()
+        : null;
+      const beforeRadius = beforeRect ? getComputedStyle(shell).borderRadius : "";
       if (area) {
         area.classList.toggle("working-card", workingCard);
         area.classList.toggle("working-capsule", workingCapsule);
@@ -5648,6 +5707,35 @@
         this.renderCardSteps(st, recent, terminal);
         if (workingCard) this.applyView(st, false);
         else this.renderCapsule(st, all, terminal);
+      }
+
+      if (shouldMorph) {
+        if (prevMode === "rest" && (nextMode === "capsule" || nextMode === "card")) {
+          const headH = Math.max(32, Math.round((beforeRect && beforeRect.height) || 44));
+          const originRect = { width: headH, height: headH };
+          animateBoxFrom(shell, originRect, `${headH / 2}px`, { duration: nextMode === "card" ? 280 : 260 });
+          if (nextMode === "capsule" && capsuleBody) {
+            capsuleBody.classList.remove("morph-in");
+            void capsuleBody.offsetWidth;
+            capsuleBody.classList.add("morph-in");
+          }
+        } else if (prevMode === "card" && nextMode === "rest" && beforeRect && beforeRect.height > 0) {
+          animateBoxFrom(shell, beforeRect, beforeRadius, { duration: 240, morphWidth: false });
+        } else if (prevMode === "capsule" && nextMode === "capsule" && st.capsuleKey !== prevCapsuleKey &&
+                   beforeRect && beforeRect.width > 0) {
+          const prevAnim = activeMorphs.get(shell);
+          if (prevAnim) prevAnim.cancel();
+          const afterRect = shell.getBoundingClientRect();
+          if (Math.abs(afterRect.width - beforeRect.width) >= 4 || Math.abs(afterRect.height - beforeRect.height) >= 4) {
+            animateBoxFrom(shell, beforeRect, beforeRadius, { duration: 220 });
+          }
+          const capText = capsuleBody && capsuleBody.querySelector(".live-capsule-text");
+          if (capText) {
+            capText.classList.remove("morph-in");
+            void capText.offsetWidth;
+            capText.classList.add("morph-in");
+          }
+        }
       }
 
       const cardRows = st.progress.length ? st.progress : st.rest && !st.block.after ? st.idleStepRows : recent.slice(-LIVE_ROWS).reverse();
@@ -6066,7 +6154,18 @@
             } else if (block.type === "agent" || block.type === "card" || block.type === "outputs" || block.type === "quick-replies") {
               const seqIdx = staggerIdx;
               staggerIdx += 1;
-              delayMs = Math.min(425, seqIdx * 85);
+              if (block.type === "quick-replies" && seqIdx === 0 && block.headId &&
+                  lastStaggerTurn.headId === block.headId && performance.now() < lastStaggerTurn.nextStartAt) {
+                delayMs = Math.min(425, Math.max(0, Math.round(lastStaggerTurn.nextStartAt - performance.now())));
+              } else {
+                delayMs = Math.min(425, seqIdx * 85);
+              }
+              if (block.explicit && block.headId && block.type !== "quick-replies") {
+                const nextSlot = performance.now() + delayMs + 85;
+                if (lastStaggerTurn.headId !== block.headId || nextSlot > lastStaggerTurn.nextStartAt) {
+                  lastStaggerTurn = { headId: block.headId, nextStartAt: nextSlot };
+                }
+              }
               maxEnterDelayMs = Math.max(maxEnterDelayMs, delayMs);
               el.className = "bubble-pop";
               if (block.explicit) pacedBubbleIds.add(block.id);
@@ -6533,7 +6632,24 @@
 
   // Active WAAPI height/morph animations driving per-frame growth (followed smoothly by `scrollFrame`).
   let activeHeightAnims = 0;
+  let lastStaggerTurn = { headId: "", nextStartAt: 0 };
   const activeMorphs = new WeakMap();
+  function syncAnimStart(anim) {
+    if (!anim || !document.timeline || typeof document.timeline.currentTime !== "number") return;
+    const tl = document.timeline.currentTime;
+    const lag = performance.now() - tl;
+    // WebKit binds WAAPI startTime to the start of the frame; when synchronous render/layout took
+    // tens of milliseconds, advance startTime to now so Frame 1 doesn't jump to 70%+ completion.
+    if (lag > 4 && lag < 120) {
+      try { anim.startTime = tl + lag; } catch (_) {}
+    }
+  }
+  function effectiveRadius(raw, rect) {
+    const px = parseFloat(raw);
+    if (!Number.isFinite(px) || !rect) return raw || "";
+    const maxR = Math.max(0, Math.min(rect.width, rect.height) / 2);
+    return `${Math.round(Math.min(px, maxR) * 10) / 10}px`;
+  }
   function trackHeightAnim(anim, maxMs) {
     if (!anim) return;
     activeHeightAnims += 1;
@@ -6556,11 +6672,13 @@
     const prev = activeMorphs.get(el);
     if (prev) prev.cancel();
     const afterRect = el.getBoundingClientRect();
-    const afterRadius = getComputedStyle(el).borderRadius;
+    const afterRadiusRaw = getComputedStyle(el).borderRadius;
+    const fromR = effectiveRadius(beforeRadius, beforeRect);
+    const toR = effectiveRadius(afterRadiusRaw, afterRect);
     const morphWidth = opts.morphWidth !== false;
     const dw = morphWidth ? Math.abs(afterRect.width - beforeRect.width) : 0;
     const dh = Math.abs(afterRect.height - beforeRect.height);
-    if (dw < 1 && dh < 1 && beforeRadius === afterRadius) return null;
+    if (dw < 1 && dh < 1 && fromR === toR) return null;
     if (afterRect.height < beforeRect.height - 1) preserveFloor(beforeRect.height - afterRect.height);
     const fromFrame = { height: `${beforeRect.height}px`, overflow: "hidden" };
     const toFrame = { height: `${afterRect.height}px`, overflow: "hidden" };
@@ -6568,13 +6686,14 @@
       fromFrame.width = `${beforeRect.width}px`;
       toFrame.width = `${afterRect.width}px`;
     }
-    if (beforeRadius && afterRadius && beforeRadius !== afterRadius) {
-      fromFrame.borderRadius = beforeRadius;
-      toFrame.borderRadius = afterRadius;
+    if (fromR && toR && fromR !== toR) {
+      fromFrame.borderRadius = fromR;
+      toFrame.borderRadius = toR;
     }
     const duration = opts.duration || 280;
     const easing = opts.easing || "cubic-bezier(.22, 1, .36, 1)";
     const anim = el.animate([fromFrame, toFrame], { duration, easing });
+    syncAnimStart(anim);
     activeMorphs.set(el, anim);
     const clear = () => { if (activeMorphs.get(el) === anim) activeMorphs.delete(el); };
     anim.addEventListener("finish", clear, { once: true });
@@ -6627,6 +6746,7 @@
       opts.fill = "backwards";
     }
     const a = el.animate(frames, opts);
+    syncAnimStart(a);
     trackHeightAnim(a, duration + delayMs);
     followBottom(duration + 80 + delayMs);
     return a;
@@ -8500,6 +8620,7 @@
           localCardChoices.clear();
           dismissedQuickReplies.clear();
           pacedBubbleIds.clear();
+          lastStaggerTurn = { headId: "", nextStartAt: 0 };
           if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = 0; }
           const prevLive = blockNodes.get("live");
           if (prevLive) liveArea.cleanup(prevLive.el);
