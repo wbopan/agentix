@@ -1701,7 +1701,7 @@ export class Board {
     let idleAt = Number(a.last_idle_at) || 0;
     if (idleAt <= 0) idleAt = Number(a.stopped_at) || 0;
     if (idleAt <= 0 && a.name) {
-      const lastStep = this.one("SELECT MAX(ts) AS ts FROM steps WHERE agent = ?", a.name);
+      const lastStep = this.one("SELECT ts FROM steps WHERE agent = ? ORDER BY step DESC LIMIT 1", a.name);
       idleAt = Number(lastStep?.ts) || 0;
     }
     return idleAt > 0 && now > idleAt ? now - idleAt : 0;

@@ -114,13 +114,17 @@ def _read_snapshot_index(snap_dir):
 
 
 def _write_snapshot_index(snap_dir, index):
+    evicted = False
     if len(index) > SNAPSHOT_MAX_SESSIONS:
         ordered = sorted(
             index.items(),
-            key=lambda kv: (kv[1].get("at", 0) if isinstance(kv[1], dict) else 0),
+            key=lambda kv: ((kv[1].get("at") or 0) if isinstance(kv[1], dict) else 0),
         )
         for old_sid, _ in ordered[: len(index) - SNAPSHOT_MAX_SESSIONS]:
             index.pop(old_sid, None)
+        evicted = True
+    atomic_text(snap_dir / "sessions.json", json.dumps(index, ensure_ascii=False))
+    if evicted:
         live_shas = {
             v.get("sha") for v in index.values()
             if isinstance(v, dict) and v.get("sha")
@@ -131,7 +135,6 @@ def _write_snapshot_index(snap_dir, index):
                     p.unlink(missing_ok=True)
         except OSError:
             pass
-    atomic_text(snap_dir / "sessions.json", json.dumps(index, ensure_ascii=False))
 
 
 def pin_session_resident(state_dir, session_id, engine, files):

@@ -385,6 +385,8 @@ def codex_system_prompt(home=None, resident=None):
                     continue
                 _append_file(os.path.join(dirpath, fname))
     for name, text in resident.items():
+        if not text:
+            continue
         blocks.append({"type": "text", "text": wiki.background(name, _strip_frontmatter(text))})
     if not blocks:
         return None
