@@ -1623,12 +1623,12 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
                 out.append(NSAttributedString(string: voice.preBefore, attributes: base))
             }
             if !pending.isEmpty {
-                let lead = confirmed.isEmpty && Self.needsSpace(voice.preBefore, pending) ? " " : ""
+                let lead = confirmed.isEmpty && ComposerTextHelpers.needsVoiceSpace(voice.preBefore, pending) ? " " : ""
                 out.append(NSAttributedString(string: lead + pending, attributes: base))
             }
             if !voice.preAfter.isEmpty {
                 let tail = pending.isEmpty ? confirmed.trimmingCharacters(in: .whitespaces) : pending
-                out.append(NSAttributedString(string: (Self.needsSpace(tail, voice.preAfter) ? " " : "") + voice.preAfter, attributes: base))
+                out.append(NSAttributedString(string: (ComposerTextHelpers.needsVoiceSpace(tail, voice.preAfter) ? " " : "") + voice.preAfter, attributes: base))
             }
         }
         voicePreview.attributedText = out
