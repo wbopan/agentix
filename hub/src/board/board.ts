@@ -731,7 +731,7 @@ export class Board {
   }
 
   /** A new conversation started manually by the user: pinned at `toplevel` tail by default. */
-  start(input: { name?: string; text: string; cwd?: string; model?: string }): Row {
+  start(input: { name?: string | null; text: string; cwd?: string | null; model?: string | null }): Row {
     const place = this.defaultPlace(null);
     const a = this.create(input.name || this.id(), place, this.model(input.model, null, place.machine), null);
     this.setPin(String(a.name), "toplevel");
@@ -740,7 +740,7 @@ export class Board {
   }
 
   /** Adopts a conversation onto the board (idempotent by `session_id`). Defaults to `pin = 'none'` unless `pin` is passed. */
-  adopt(machine: string, input: { name?: string; cwd?: string; engine?: string; model?: string; session_id?: string; display_name?: string; pin?: string }): Row {
+  adopt(machine: string, input: { name?: string | null; cwd?: string | null; engine?: string | null; model?: string | null; session_id?: string | null; display_name?: string | null; pin?: string | null }): Row {
     const sid = input.session_id ? String(input.session_id) : "";
     if (sid && this.isRetired(sid) && !this.bySession(sid)) refuse(`conversation ${sid} was retired when its agent moved`);
     if (input.name) {

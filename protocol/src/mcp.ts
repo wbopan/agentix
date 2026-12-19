@@ -8,7 +8,8 @@ export const JsonRpcRequest = z.looseObject({
   /** Absent on a notification, which gets 202 and no body. */
   id: z.union([z.string(), z.number()]).nullable().optional(),
   method: z.string(),
-  params: z.record(z.string(), z.unknown()).optional(),
+  /** `null` from clients that serialize absent params that way (Pydantic, serde). */
+  params: z.record(z.string(), z.unknown()).nullish(),
 });
 export type JsonRpcRequest = z.infer<typeof JsonRpcRequest>;
 
@@ -25,11 +26,11 @@ export const ToolsCallParams = z.looseObject({
   name: z.string(),
   arguments: z.record(z.string(), z.unknown()).nullish(),
   /** Read leniently: who calls is worked out from `CallerMeta` keys, other keys pass through. */
-  _meta: z.record(z.string(), z.unknown()).optional(),
+  _meta: z.record(z.string(), z.unknown()).nullish(),
 });
 export type ToolsCallParams = z.infer<typeof ToolsCallParams>;
 
-export const ClientInfo = z.looseObject({ name: z.string().optional(), title: z.string().optional(), version: z.string().optional() });
+export const ClientInfo = z.looseObject({ name: z.string().nullish(), title: z.string().nullish(), version: z.string().nullish() });
 
 /** A tool's answer: text, whether it was refused, and `_meta` such as `{"claude/endTurn": true}`. */
 export const ToolResult = z.object({

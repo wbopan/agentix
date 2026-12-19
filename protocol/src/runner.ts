@@ -9,7 +9,7 @@ import { Engines } from "./board";
 const sid = z.string();
 const opt = <T extends z.ZodType>(s: T) => s.optional();
 /** Who a progress message is about: a board turn's agent, or a conversation's id. */
-const about = { agent: opt(z.string()), session_id: opt(sid.nullable()) };
+const about = { agent: z.string().nullish(), session_id: sid.nullish() };
 
 /** Why a turn ended: the engine's stop reason, `error`, or `cancelled`. */
 export const StopReason = z.string();
@@ -20,21 +20,21 @@ const capability = z.union([z.number(), z.boolean()]);
 
 export const Hello = z.looseObject({
   type: z.literal("hello"),
-  home: opt(z.string()),
-  engines: opt(Engines),
+  home: z.string().nullish(),
+  engines: Engines.nullish(),
   /** Agents with a board turn in flight on this runner. */
-  busy: opt(z.array(z.string())),
+  busy: z.array(z.string()).nullish(),
   /** Conversations running a turn of their own (the person typed in them). */
-  own: opt(z.array(z.string())),
+  own: z.array(z.string()).nullish(),
   /** Conversations holding background tasks, subagents or a question (no recycle while held); absent on old runners. */
-  held: opt(z.array(z.string())),
-  always_on: opt(z.boolean()),
-  default: opt(z.boolean()),
-  on_demand: opt(z.boolean()),
+  held: z.array(z.string()).nullish(),
+  always_on: z.boolean().nullish(),
+  default: z.boolean().nullish(),
+  on_demand: z.boolean().nullish(),
   /** Capability versions: explicit messaging, recycle, pre-recorded message ids (read with `Number()`). */
-  messaging: opt(capability),
-  recycle: opt(capability),
-  message_id: opt(capability),
+  messaging: capability.nullish(),
+  recycle: capability.nullish(),
+  message_id: capability.nullish(),
 });
 export type Hello = z.infer<typeof Hello>;
 
@@ -73,7 +73,7 @@ export const HttpBody = z.looseObject({ type: z.literal("http_body"), id: z.numb
 export const HttpEnd = z.looseObject({ type: z.literal("http_end"), id: z.number(), error: opt(z.string().nullable()) });
 export const WhoseAnswer = z.looseObject({
   type: z.literal("whose_answer"), id: z.number(),
-  session_id: opt(z.string()), cwd: opt(z.string()), engine: opt(z.string()), model: opt(z.string()), agent: opt(z.string()),
+  session_id: z.string().nullish(), cwd: z.string().nullish(), engine: z.string().nullish(), model: z.string().nullish(), agent: z.string().nullish(),
 });
 export type WhoseAnswer = z.infer<typeof WhoseAnswer>;
 export const HandedOff = z.looseObject({ type: z.literal("handed_off") });

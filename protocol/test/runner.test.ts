@@ -43,3 +43,13 @@ describe("RunnerMessage", () => {
     expect(RunnerMessage.safeParse({ type: "turn_end", agent: "lead" }).success).toBe(false);
   });
 });
+
+describe("null for absent values", () => {
+  it("takes null in every optional field of hello, engine info and whose answers (older or custom runners)", () => {
+    const hello = { type: "hello", home: null, busy: null, own: null, held: null, always_on: null, default: null, on_demand: null,
+      messaging: null, recycle: null, message_id: null, engines: { x: { models: ["m"], default: "m", family: null, account_id: null, email: null, label: null } } };
+    expect(RunnerMessage.safeParse(hello).success).toBe(true);
+    expect(RunnerMessage.safeParse({ type: "title", agent: null, session_id: null, title: null }).success).toBe(true);
+    expect(RunnerMessage.safeParse({ type: "whose_answer", id: 1, session_id: null, cwd: null, engine: null, model: null, agent: null }).success).toBe(true);
+  });
+});

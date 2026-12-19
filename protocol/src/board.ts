@@ -19,10 +19,10 @@ export type Look = z.infer<typeof Look>;
 export const EngineInfo = z.looseObject({
   models: z.array(z.string()),
   default: z.string(),
-  family: z.string().optional(),
-  account_id: z.string().optional(),
-  email: z.string().optional(),
-  label: z.string().optional(),
+  family: z.string().nullish(),
+  account_id: z.string().nullish(),
+  email: z.string().nullish(),
+  label: z.string().nullish(),
 });
 export type EngineInfo = z.infer<typeof EngineInfo>;
 export const Engines = z.record(z.string(), EngineInfo);

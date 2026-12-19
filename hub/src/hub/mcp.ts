@@ -8,13 +8,16 @@
 // top-level agent on its first call.
 
 import { ClientInfo, JsonRpcRequest, ToolsCallParams, issueText, type WhoseAnswer } from "@agentix/protocol";
-import { Hub } from "./hub";
+import type { Hub } from "./hub";
 import { Refusal, type Row, type UserRecyclePlan } from "../board";
 import { instructions, tools } from "../prompts";
 import { person, retried, say } from "../text";
 import { json, objectOf, type Whose } from "./base";
 import * as machines from "./machines";
 import * as sessions from "./sessions";
+
+/** How long a Claude Code call that names only its tool call waits for the transcript to show it (ms between looks). */
+export const TOOL_USE_RETRY = [500, 1500, 3000, 5000];
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -207,7 +210,7 @@ export async function caller(h: Hub, meta: Record<string, unknown>, session: str
     // (2026-12-03).
     // Parallel tool calls reach the transcript one after another, the later ones 3 to 6 s after they were made
     // (cloud-cleanup's posts #21 and #27 went out as the strays bezud and supum, 2026-12-05): look for up to 10 s.
-    const found = await retried(() => adoptConversation(h, { tool_use_id: toolUse }, act), held || !act ? [] : Hub.TOOL_USE_RETRY);
+    const found = await retried(() => adoptConversation(h, { tool_use_id: toolUse }, act), held || !act ? [] : TOOL_USE_RETRY);
     if (found) return bind(found);
     // A call made alongside this one, in the same MCP session, may have found the conversation meanwhile: keep that
     // rather than binding the session to a new outside agent.
@@ -237,13 +240,13 @@ export async function adoptConversation(h: Hub, ask: { conversation_id?: string;
   if (found?.agent && h.board.agent(found.agent)) {
     // A conversation the board started, whose id the runner has not reported yet: it becomes the agent's only if
     // the agent has no conversation yet and runs on the same engine.
-    h.board.adopt(found.machine, { name: found.agent, session_id: sid, model: found.model, engine: found.engine });
+    h.board.adopt(found.machine, { name: found.agent, session_id: sid, model: found.model ?? undefined, engine: found.engine ?? undefined });
     const a = h.board.agent(found.agent);
     return a?.session_id === sid ? a : undefined;
   }
   if (!create) return undefined;
   const machine = found?.machine ?? h.mirror.owner(sid) ?? "external";
-  const made = h.board.adopt(machine, { session_id: sid, cwd: found?.cwd, engine: found?.engine, model: found?.model });
+  const made = h.board.adopt(machine, { session_id: sid, cwd: found?.cwd ?? undefined, engine: found?.engine ?? undefined, model: found?.model ?? undefined });
   return h.board.agent(made.name);
 }
 
