@@ -1574,6 +1574,8 @@ public struct UsageAccount: Codable, Identifiable, Hashable, Sendable {
     public var email: String? = nil
     public var kind: String? = nil
     public var accountId: String? = nil
+    /// A sleeping machine's last snapshot, kept up to 24 h.
+    public var stale: Bool? = nil
     /// One row per real account, the same key the hub merges accounts by (`accountKey` in swarmd's
     /// src/usage.ts): two machines can each have a "Claude 1", and the hub keeps a sleeping machine's
     /// account next to a live one of the same name. Keyed by name alone, SwiftUI drew the first of two
@@ -1599,7 +1601,8 @@ public struct UsageAccount: Codable, Identifiable, Hashable, Sendable {
         slot: String? = nil,
         email: String? = nil,
         kind: String? = nil,
-        accountId: String? = nil
+        accountId: String? = nil,
+        stale: Bool? = nil
     ) {
         self.name = name
         self.plan = plan
@@ -1610,6 +1613,7 @@ public struct UsageAccount: Codable, Identifiable, Hashable, Sendable {
         self.email = email
         self.kind = kind
         self.accountId = accountId
+        self.stale = stale
     }
 }
 

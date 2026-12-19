@@ -1,0 +1,152 @@
+import SwiftUI
+
+/// Native SwiftUI Runtime control panel (Usage, Plugins, Processes, Settings).
+/// Keeps pure control-panel interactions in native SwiftUI while `PagesWeb.swift` narrows to
+/// rich document/diagram WebViews (Wiki Markdown editor and Channels SVG sequence diagram).
+struct EnvironmentView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @AppStorage("environmentTab") private var tab = "usage"
+    @State private var store = RuntimeStore()
+
+    private var compact: Bool { sizeClass == .compact }
+
+    private var pushedPluginName: String? {
+        guard compact, tab == "plugins" else { return nil }
+        return store.selectedPlugin
+    }
+
+    private var pushedTitle: String? {
+        guard let name = pushedPluginName else { return nil }
+        return store.plugin(named: name)?.display ?? name
+    }
+
+    private var sections: some View {
+        Picker("Section", selection: $tab) {
+            Text("Usage").tag("usage")
+            Text("Plugins").tag("plugins")
+            Text("Processes").tag("processes")
+            Text("Settings").tag("settings")
+        }
+        .pickerStyle(.segmented)
+    }
+
+    var body: some View {
+        let pushed = pushedTitle != nil
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if let pluginName = pushedPluginName {
+                    RuntimePluginDetailView(store: store, pluginName: pluginName)
+                } else {
+                    switch tab {
+                    case "plugins":
+                        RuntimePluginsView(store: store)
+                    case "processes":
+                        RuntimeProcessesView(store: store)
+                    case "settings":
+                        RuntimeSettingsView(store: store)
+                    default:
+                        RuntimeUsageView(store: store)
+                    }
+                }
+            }
+            .frame(maxWidth: 880, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, compact ? 16 : 24)
+            .padding(.vertical, 16)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if compact && !pushed {
+                sections
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let toast = store.toastMessage {
+                Text(toast)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .glassPanel(.capsule)
+                    .padding(.bottom, 18)
+                    .transition(.opacity)
+            }
+        }
+        .animation(Motion.quick, value: store.toastMessage)
+        .background(Color.toolsCanvas)
+        .modifier(PageChrome(title: pushedTitle ?? "Runtime", back: pushed ? { store.selectedPlugin = nil } : nil))
+#if os(macOS)
+        .toolbar(removing: (!compact && !pushed) ? .title : nil)
+#endif
+        .toolbar {
+            if !pushed {
+                if !compact {
+                    ToolbarItem(placement: .principal) { sections.fixedSize() }
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if tab == "plugins" {
+                        Button("Search Plugins", systemImage: "magnifyingglass") {
+                            withAnimation(Motion.quick) {
+                                store.pluginSearchActive.toggle()
+                                if !store.pluginSearchActive { store.pluginQuery = "" }
+                            }
+                        }
+                        Button("Run All Checks", systemImage: "arrow.clockwise") {
+                            Task { await store.runAllChecks(api: model.api) }
+                        }
+                    } else if tab == "settings" {
+                        Button("Add Repository", systemImage: "plus") {
+                            store.addingRepo = true
+                        }
+                    } else {
+                        Button("Refresh", systemImage: "arrow.clockwise") {
+                            Task { await refreshCurrentTab() }
+                        }
+                    }
+                }
+            }
+        }
+        .onAppear {
+            if let v = UserDefaults.standard.string(forKey: "envTab") { tab = v }
+            if tab == "repos" { tab = "settings" }
+            Task { await loadForTab(tab) }
+        }
+        .onChange(of: tab) { _, next in
+            if compact { store.selectedPlugin = nil }
+            Task { await loadForTab(next) }
+        }
+    }
+
+    private func loadForTab(_ current: String) async {
+        let api = model.api
+        switch current {
+        case "plugins":
+            await store.loadPlugins(api: api)
+            if store.envConfig == nil { await store.loadEnv(api: api) }
+        case "processes":
+            await store.loadProcesses(api: api)
+        case "settings":
+            await store.loadEnv(api: api)
+            if store.plugins == nil { await store.loadPlugins(api: api) }
+        default:
+            await store.loadUsage(api: api)
+            if store.plugins == nil { await store.loadPlugins(api: api) }
+        }
+    }
+
+    private func refreshCurrentTab() async {
+        let api = model.api
+        switch tab {
+        case "plugins":
+            await store.loadPlugins(api: api)
+        case "processes":
+            await store.loadProcesses(api: api)
+        case "settings":
+            await store.loadEnv(api: api)
+        default:
+            await store.loadUsage(api: api)
+        }
+    }
+}

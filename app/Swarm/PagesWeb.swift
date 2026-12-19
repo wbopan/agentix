@@ -2,9 +2,10 @@ import AgentixCore
 import SwiftUI
 import WebKit
 
-// The Wiki, Environment and Channels pages: a native header (title, segmented control, toolbar buttons,
-// the channel menu) over a web page (`Web/pages.html`, `Web/channels.html`) that draws everything else. The page reads the runner through `api`
-// messages this host answers with the app's own API client.
+// The Wiki and Channels pages: a native header (title, toolbar buttons, channel menu) over a
+// rendering-focused web surface (`Web/pages.html` for Wiki Markdown editing and `Web/channels.html`
+// for the interactive SVG sequence diagram and graph). Pure control panels (Runtime) live in native
+// SwiftUI (`Swarm/Runtime/`).
 
 @Observable @MainActor
 final class PageWebHost {
@@ -12,7 +13,6 @@ final class PageWebHost {
     /// The title of the detail the page pushed (narrow windows), nil on the list.
     var detailTitle: String?
     @ObservationIgnored var api: (() -> API)?
-    @ObservationIgnored var onTab: ((String) -> Void)?
     /// A message of the page's own (Channels: `channels`, `open`).
     @ObservationIgnored var onMessage: (([String: Any]) -> Void)?
     /// Agents' names and marks for a page that draws them (`AppModel.agentRef`; a page never makes a mark).
@@ -28,7 +28,7 @@ final class PageWebHost {
     @ObservationIgnored private var theme = "light"
     @ObservationIgnored private let handler = PageMessageProxy()
 
-    init(page: String, tab: String = "tools", file: String = "pages.html") {
+    init(page: String, tab: String = "", file: String = "pages.html") {
         self.page = page
         self.tab = tab
         let config = WKWebViewConfiguration()
@@ -70,12 +70,6 @@ final class PageWebHost {
         run("Page.setTheme(\(Self.literal(value)))")
     }
 
-    func setTab(_ value: String) {
-        guard value != tab else { return }
-        tab = value
-        run("Page.setTab(\(Self.literal(value)))")
-    }
-
     func command(_ name: String) { run("Page.command(\(Self.literal(name)))") }
 
     func select(_ name: String) { run("Page.select(\(Self.literal(name)))") }
@@ -111,7 +105,6 @@ final class PageWebHost {
 
     func tearDown() {
         api = nil
-        onTab = nil
         onMessage = nil
         onLooks = nil
         handler.host = nil
@@ -159,7 +152,7 @@ final class PageWebHost {
         case "detail":
             detailTitle = body["title"] as? String
         case "tab":
-            if let t = body["tab"] as? String { tab = t; onTab?(t) }
+            if let t = body["tab"] as? String { tab = t }
         case "copy":
             if let t = body["text"] as? String { Pasteboard.string = t }
         case "looks":
@@ -333,85 +326,6 @@ struct MemoryView: View {
                 host?.tearDown()
                 host = nil
             }
-            .onChange(of: colorScheme) { _, c in host?.setTheme(c == .dark ? "dark" : "light") }
-    }
-}
-
-/// Runtime: how the agents' machines are doing, one section per concern. Usage: the accounts' quota and each agent's share of the metered cost. Plugins: one
-/// table by calls with the week's calls, failures and checks. Processes: memory, load and disk, and what holds the
-/// memory by kind. Settings: swarmd's `environment` config with the repositories and plugin switches, which change
-/// rarely and so sit last.
-struct EnvironmentView: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    @AppStorage("environmentTab") private var tab = "usage"
-    @State private var host: PageWebHost?
-
-    private var sections: some View {
-        Picker("Section", selection: $tab) {
-            Text("Usage").tag("usage")
-            Text("Plugins").tag("plugins")
-            Text("Processes").tag("processes")
-            Text("Settings").tag("settings")
-        }
-        .pickerStyle(.segmented)
-    }
-
-
-    var body: some View {
-        let pushed = host?.detailTitle != nil
-        // The phone keeps its title and puts the sections under it, as Settings-style pages do; wider
-        // windows carry them in the title bar.
-        let compact = sizeClass == .compact
-        Group {
-            if let host {
-                // The tiles and lists scroll on under the home indicator, as a native list does.
-                PageWebView(host: host).ignoresSafeArea(.container, edges: .bottom)
-            } else {
-                Color.clear
-            }
-        }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if compact && !pushed {
-                    sections.padding(.horizontal, 16).padding(.bottom, 10)
-                }
-            }
-            .background(Color.toolsCanvas)
-            .modifier(PageChrome(title: host?.detailTitle ?? "Runtime", back: pushed ? { host?.command("back") } : nil))
-#if os(macOS)
-            .toolbar(removing: (!compact && !pushed) ? .title : nil)
-#endif
-            .toolbar {
-                if !pushed {
-                    if !compact {
-                        ToolbarItem(placement: .principal) { sections.fixedSize() }
-                    }
-                    ToolbarItemGroup(placement: .primaryAction) {
-                        if tab == "plugins" {
-                            Button("Search Plugins", systemImage: "magnifyingglass") { host?.command("search") }
-                            Button("Run All Checks", systemImage: "arrow.clockwise") { host?.command("checkAll") }
-                        } else if tab == "settings" {
-                            Button("Add Repository", systemImage: "plus") { host?.command("new") }
-                        } else {
-                            Button("Refresh", systemImage: "arrow.clockwise") { host?.command("refresh") }
-                        }
-                    }
-                }
-            }
-            .onAppear {
-                if let v = UserDefaults.standard.string(forKey: "envTab") { tab = v }
-                if tab == "repos" { tab = "settings" }  // Repositories moved into Settings
-                let h = host ?? PageWebHost(page: "plugins", tab: tab)
-                host = h
-                h.api = { [model] in model.api }
-                h.setTheme(colorScheme == .dark ? "dark" : "light")
-            }
-            .onDisappear {
-                host?.tearDown()
-                host = nil
-            }
-            .onChange(of: tab) { _, t in host?.setTab(t) }
             .onChange(of: colorScheme) { _, c in host?.setTheme(c == .dark ? "dark" : "light") }
     }
 }

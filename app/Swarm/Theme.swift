@@ -33,6 +33,14 @@ extension Color {
     static let tokAdded = tok(light: 0x1A7F37, dark: 0x56D364)
     static let tokRemoved = tok(light: 0xCF222E, dark: 0xFF7B72)
 
+    /// Engine and Runtime accents shared by native Runtime views (Usage, Processes, Settings).
+    static let engineClaude = Color(platform: PlatformColor(rgb: 0xD97757))
+    static let engineCodex = Color(platform: PlatformColor(rgb: 0x10A37F))
+    static let engineAntigravity = Color.accentColor
+    static let runtimeSecret = Color(platform: PlatformColor(rgb: 0xF5B400))
+    static let runtimeRepo = Color(platform: .dynamic(light: PlatformColor(rgb: 0x3A3A3C), dark: PlatformColor(rgb: 0x48484A)))
+    static let runtimeDrive = Color(platform: PlatformColor(rgb: 0x5AC8FA))
+
     private static func tok(light: Int, dark: Int) -> Color {
         Color(platform: .dynamic(light: PlatformColor(rgb: UInt32(light)), dark: PlatformColor(rgb: UInt32(dark))))
     }
