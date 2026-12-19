@@ -310,6 +310,31 @@ const cases = [
     },
     expectCount: 0,
   },
+  {
+    name: "blocks in-app HTML entry missing motion.js before its page script",
+    files: {
+      "ios/Swarm/Web/channels.html": '<script src="channels.js"></script>\n',
+    },
+    expect: /must load motion\.js before channels\.js/,
+  },
+  {
+    name: "blocks raw .hidden toggle on managed floating overlays outside motion.js",
+    files: {
+      "ios/Swarm/Web/channels.js": "gcard.hidden = !open;\n",
+      "ios/Swarm/Web/app.js": "connPill.hidden = !text;\n",
+    },
+    expectCount: 2,
+    expect: /use SwarmMotion\.present/,
+  },
+  {
+    name: "allows SwarmMotion.present for managed floating overlays",
+    files: {
+      "ios/Swarm/Web/channels.html": '<script src="motion.js"></script>\n<script src="channels.js"></script>\n',
+      "ios/Swarm/Web/channels.js": 'window.SwarmMotion?.present(gcard, open, "pop");\n',
+      "ios/Swarm/Web/app.js": 'window.SwarmMotion?.present(connPill, Boolean(text), "pill");\n',
+    },
+    expectCount: 0,
+  },
 ];
 
 for (const tc of cases) {

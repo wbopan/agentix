@@ -3901,8 +3901,7 @@ html[data-theme="dark"] .press-glow {
    with a transform keeps its place. */
 @keyframes menu-in { from { opacity: 0; scale: .92; } }
 
-.msg-context-menu { transform-origin: top left; animation: menu-in var(--t-standard) var(--ease-spring); }
-@media (prefers-reduced-motion: reduce) { .msg-context-menu { animation: none; } }
+.msg-context-menu { transform-origin: top left; }
 
 /* The field, panel and screen have concentric corners (`ComposerMetrics.restInset`). */
 html[data-phone="1"] {

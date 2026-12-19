@@ -427,7 +427,14 @@
   // New posts are appended in place without re-rendering the whole list.
   function appendPosts(more) {
     if (!postsEl.querySelector(".post")) { renderPosts(); return; }
+    const prevCount = postsEl.children.length;
     postsEl.insertAdjacentHTML("beforeend", postsHTML(more));
+    if (more.length <= 5 && window.SwarmMotion) {
+      for (let i = prevCount; i < postsEl.children.length; i++) {
+        const node = postsEl.children[i];
+        if (node.classList.contains("post")) window.SwarmMotion.reveal(node, 0, { duration: 220 });
+      }
+    }
     S.focusKey = null;
     measurePosts();
   }
@@ -1007,7 +1014,12 @@
     gcard.querySelector("#g-person").checked = !!C.person;
     for (const k of ["repel", "link", "size"]) gcard.querySelector(`#g-${k}`).value = C[k];
   }
-  gset.addEventListener("click", () => { const open = gcard.hidden; gcard.hidden = !open; gset.classList.toggle("on", open); if (open) paintSettings(); });
+  gset.addEventListener("click", () => {
+    const open = gcard.hidden;
+    if (open) paintSettings();
+    window.SwarmMotion?.present(gcard, open, "pop");
+    gset.classList.toggle("on", open);
+  });
   gcard.addEventListener("click", (e) => {
     const b = e.target.closest("[data-level]");
     if (!b || b.dataset.level === C.level) return;
@@ -1053,6 +1065,7 @@
     if (S.channel !== name) return;
     postsEl.style.opacity = "";
     renderAll(true);
+    window.SwarmMotion?.swap(postsEl);
     focusChannel();
   }
 

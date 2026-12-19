@@ -2483,17 +2483,17 @@
     window.addEventListener("dragenter", (e) => {
       if (!hasFiles(e) || !canDrop()) return;
       dragDepth += 1;
-      dropRing.hidden = false;
+      window.SwarmMotion?.present(dropRing, true, "fade");
     });
     window.addEventListener("dragover", (e) => {
       if (hasFiles(e) && canDrop()) e.preventDefault();
     });
-    const resetDrag = () => { dragDepth = 0; dropRing.hidden = true; };
+    const resetDrag = () => { dragDepth = 0; window.SwarmMotion?.present(dropRing, false, "fade"); };
     window.addEventListener("dragleave", (e) => {
       // Leaving the window (no element to enter) ends the drag, however the enters and leaves counted.
       if (e.relatedTarget == null) { resetDrag(); return; }
       dragDepth = Math.max(0, dragDepth - 1);
-      if (dragDepth === 0) dropRing.hidden = true;
+      if (dragDepth === 0) window.SwarmMotion?.present(dropRing, false, "fade");
     });
     window.addEventListener("dragend", resetDrag);
     window.addEventListener("blur", resetDrag);
@@ -5370,7 +5370,15 @@
       const beforeRect = shouldMorph && (prevMode !== nextMode || nextMode === "capsule")
         ? shell.getBoundingClientRect()
         : null;
-      const beforeRadius = beforeRect ? getComputedStyle(shell).borderRadius : "";
+      const beforeStyle = beforeRect ? getComputedStyle(shell) : null;
+      const beforeRadius = beforeStyle ? beforeStyle.borderRadius : "";
+      const beforeVisual = prevMode === "capsule" && nextMode === "rest" && beforeStyle
+        ? {
+          backgroundColor: beforeStyle.backgroundColor,
+          borderColor: beforeStyle.borderColor,
+          boxShadow: beforeStyle.boxShadow,
+        }
+        : null;
       if (area) {
         area.classList.toggle("working-capsule", working);
         area.classList.toggle("waiting-capsule", waiting);
@@ -5399,10 +5407,18 @@
             void capsuleBody.offsetWidth;
             capsuleBody.classList.add("morph-in");
           }
+        } else if (prevMode === "capsule" && nextMode === "rest" && beforeRect && beforeRect.width > 44) {
+          const restH = Math.max(32, Math.round(shell.getBoundingClientRect().height || beforeRect.height || 40));
+          animateBoxFrom(shell, beforeRect, beforeRadius, {
+            duration: 240,
+            toRect: { width: restH, height: restH },
+            toRadius: `${restH / 2}px`,
+            fromStyle: beforeVisual || undefined,
+            toStyle: { backgroundColor: "transparent", borderColor: "transparent", boxShadow: "none" },
+          });
         } else if (prevMode === "capsule" && nextMode === "capsule" && st.capsuleKey !== prevCapsuleKey &&
                    beforeRect && beforeRect.width > 0) {
-          const prevAnim = activeMorphs.get(shell);
-          if (prevAnim) prevAnim.cancel();
+          window.SwarmMotion?.cancelMorph(shell);
           const afterRect = shell.getBoundingClientRect();
           if (Math.abs(afterRect.width - beforeRect.width) >= 4 || Math.abs(afterRect.height - beforeRect.height) >= 4) {
             animateBoxFrom(shell, beforeRect, beforeRadius, { duration: 220 });
@@ -5609,6 +5625,7 @@
         `<div class="empty-title">Couldn't load</div>` +
         `<div class="empty-detail">${esc(appState.error)}</div>` +
         `<button class="empty-retry" type="button" data-retry-load="1">Retry</button></div>`;
+      window.SwarmMotion?.swap(root);
       return;
     }
 
@@ -5939,11 +5956,19 @@
     const qSlot = transcriptEl.querySelector("[data-slot='question']");
     if (appState.question && !(answered && answered.done && answered.id === appState.question.id)) {
       const q = appState.question;
-      qSlot.hidden = false;
+      const wasHidden = qSlot.hidden;
+      window.SwarmMotion?.present(qSlot, true, "fade", { animate: false });
       if (qSlot.dataset.qid !== q.id || qSlot.dataset.answered) {
         delete qSlot.dataset.answered;
         qSlot.dataset.qid = q.id;
         qSlot.innerHTML = renderQuestionHtml(q);
+        if (wasHidden && patchAnimate && !reduceMotion.matches && !document.hidden) {
+          qSlot.classList.remove("bubble-pop");
+          void qSlot.offsetWidth;
+          qSlot.classList.add("bubble-pop");
+          setTimeout(() => qSlot.classList.remove("bubble-pop"), 360);
+          growHeight(qSlot, 0, false, 0);
+        }
       }
     } else if (!appState.question && answered && !answered.done && qSlot.dataset.qid === answered.id) {
       if (!qSlot.dataset.answered) {
@@ -5951,11 +5976,16 @@
         qSlot.innerHTML = answered.html;
       }
     } else {
-      if (!qSlot.hidden && qSlot.offsetHeight > 0) preserveFloor(qSlot.offsetHeight);
+      const wasShown = !qSlot.hidden;
+      if (wasShown && qSlot.offsetHeight > 0) preserveFloor(qSlot.offsetHeight);
       delete qSlot.dataset.answered;
-      qSlot.hidden = true;
-      qSlot.innerHTML = "";
       delete qSlot.dataset.qid;
+      if (wasShown) {
+        window.SwarmMotion?.present(qSlot, false, "fade", { animate: patchAnimate });
+      } else {
+        qSlot.hidden = true;
+      }
+      qSlot.innerHTML = "";
     }
 
     let sendJump = false;
@@ -6304,22 +6334,8 @@
   // Active WAAPI height/morph animations driving per-frame growth (followed smoothly by `scrollFrame`).
   let activeHeightAnims = 0;
   let lastStaggerTurn = { headId: "", nextStartAt: 0 };
-  const activeMorphs = new WeakMap();
   function syncAnimStart(anim) {
-    if (!anim || !document.timeline || typeof document.timeline.currentTime !== "number") return;
-    const tl = document.timeline.currentTime;
-    const lag = performance.now() - tl;
-    // WebKit binds WAAPI startTime to the start of the frame; when synchronous render/layout took
-    // tens of milliseconds, advance startTime to now so Frame 1 doesn't jump to 70%+ completion.
-    if (lag > 4 && lag < 120) {
-      try { anim.startTime = tl + lag; } catch (_) {}
-    }
-  }
-  function effectiveRadius(raw, rect) {
-    const px = parseFloat(raw);
-    if (!Number.isFinite(px) || !rect) return raw || "";
-    const maxR = Math.max(0, Math.min(rect.width, rect.height) / 2);
-    return `${Math.round(Math.min(px, maxR) * 10) / 10}px`;
+    window.SwarmMotion?.syncStart(anim);
   }
   function trackHeightAnim(anim, maxMs) {
     if (!anim) return;
@@ -6335,52 +6351,29 @@
     setTimeout(finish, (maxMs || 320) + 120);
   }
 
-  // Unified Web box morph primitive (Duet `AiboEasedHeightLayout` counterpart): smoothly interpolates
-  // real width/height/border-radius via WAAPI without transform-squashing text, while coordinating
-  // with `floorEl` and `scrollFrame`.
+  // Unified Web box morph primitive: delegates WAAPI interpolation to SwarmMotion while keeping
+  // transcript floor-spacer and bottom-follow coordination in sync.
   function animateBoxFrom(el, beforeRect, beforeRadius, opts = {}) {
-    if (!el || !el.isConnected || reduceMotion.matches || document.hidden || !beforeRect) return null;
-    const prev = activeMorphs.get(el);
-    if (prev) prev.cancel();
-    const afterRect = el.getBoundingClientRect();
-    const afterRadiusRaw = getComputedStyle(el).borderRadius;
-    const fromR = effectiveRadius(beforeRadius, beforeRect);
-    const toR = effectiveRadius(afterRadiusRaw, afterRect);
-    const morphWidth = opts.morphWidth !== false;
-    const dw = morphWidth ? Math.abs(afterRect.width - beforeRect.width) : 0;
-    const dh = Math.abs(afterRect.height - beforeRect.height);
-    if (dw < 1 && dh < 1 && fromR === toR) return null;
-    if (afterRect.height < beforeRect.height - 1) preserveFloor(beforeRect.height - afterRect.height);
-    const fromFrame = { height: `${beforeRect.height}px`, overflow: "hidden" };
-    const toFrame = { height: `${afterRect.height}px`, overflow: "hidden" };
-    if (morphWidth && dw >= 1) {
-      fromFrame.width = `${beforeRect.width}px`;
-      toFrame.width = `${afterRect.width}px`;
-    }
-    if (fromR && toR && fromR !== toR) {
-      fromFrame.borderRadius = fromR;
-      toFrame.borderRadius = toR;
-    }
-    const duration = opts.duration || 280;
-    const easing = opts.easing || "cubic-bezier(.22, 1, .36, 1)";
-    const anim = el.animate([fromFrame, toFrame], { duration, easing });
-    syncAnimStart(anim);
-    activeMorphs.set(el, anim);
-    const clear = () => { if (activeMorphs.get(el) === anim) activeMorphs.delete(el); };
-    anim.addEventListener("finish", clear, { once: true });
-    anim.addEventListener("cancel", clear, { once: true });
-    trackHeightAnim(anim, duration);
-    followBottom(duration + 80);
-    return anim;
+    if (!window.SwarmMotion) return null;
+    return window.SwarmMotion.morphFrom(el, beforeRect, beforeRadius, Object.assign({}, opts, {
+      onBeforeAnimate(fromR, toR) {
+        if (toR.height < fromR.height - 1) preserveFloor(fromR.height - toR.height);
+        if (opts.onBeforeAnimate) opts.onBeforeAnimate(fromR, toR);
+      },
+      onTrack(anim, dur) {
+        trackHeightAnim(anim, dur);
+        followBottom(dur + 80);
+        if (opts.onTrack) opts.onTrack(anim, dur);
+      },
+    }));
   }
 
   function morphBox(el, mutate, opts = {}) {
-    if (!el || !el.isConnected || reduceMotion.matches || document.hidden) {
+    if (!el || !el.isConnected || reduceMotion.matches || document.hidden || !window.SwarmMotion) {
       mutate();
       return null;
     }
-    const prev = activeMorphs.get(el);
-    if (prev) prev.cancel();
+    window.SwarmMotion.cancelMorph(el);
     const beforeRect = el.getBoundingClientRect();
     const beforeRadius = getComputedStyle(el).borderRadius;
     mutate();
@@ -6465,6 +6458,7 @@
         lastHomeActiveHtml = activeRowsHtml;
         let activeEl = existing.querySelector(".home-active");
         if (activeRowsHtml) {
+          const isNew = !activeEl;
           if (!activeEl) {
             activeEl = document.createElement("div");
             activeEl.className = "home-active";
@@ -6472,22 +6466,25 @@
             existing.insertBefore(activeEl, errEl || null);
           }
           activeEl.innerHTML = activeRowsHtml;
+          if (isNew) window.SwarmMotion?.reveal(activeEl, 0, { duration: 220 });
         } else if (activeEl) {
-          activeEl.remove();
+          window.SwarmMotion?.present(activeEl, false, "fade", { remove: true });
         }
       }
       if (errorText !== lastHomeErrorText) {
         lastHomeErrorText = errorText;
         let errEl = existing.querySelector(".home-error");
         if (errorText) {
+          const isNew = !errEl;
           if (!errEl) {
             errEl = document.createElement("div");
             errEl.className = "home-error";
             existing.appendChild(errEl);
           }
           errEl.textContent = errorText;
+          if (isNew) window.SwarmMotion?.reveal(errEl, 0, { duration: 200 });
         } else if (errEl) {
-          errEl.remove();
+          window.SwarmMotion?.present(errEl, false, "fade", { remove: true });
         }
       }
       return;
@@ -6869,6 +6866,9 @@
       const fold = (quoteToggle || collapsedQuote).closest(".user-quote-fold");
       if (fold && fold.classList.contains("clamp")) {
         const key = fold.dataset.quoteFold;
+        const morphTarget = fold.closest(".user-quote-pill") || fold;
+        const beforeRect = morphTarget.getBoundingClientRect();
+        const beforeRadius = getComputedStyle(morphTarget).borderRadius;
         const beforeBottom = fold.getBoundingClientRect().bottom;
         const opening = !fold.classList.contains("open");
         if (key) {
@@ -6884,6 +6884,7 @@
           const moved = fold.getBoundingClientRect().bottom - beforeBottom;
           if (Math.abs(moved) >= 1) setScroll(Math.max(0, window.scrollY + moved));
         }
+        animateBoxFrom(morphTarget, beforeRect, beforeRadius, { morphWidth: false, duration: 220 });
       }
       return;
     }
@@ -6894,6 +6895,9 @@
     if (moreBtn) {
       const id = moreBtn.dataset.userMore;
       const box = moreBtn.closest(".block-user");
+      const card = box && box.querySelector(".user-card");
+      const beforeRect = card ? card.getBoundingClientRect() : null;
+      const beforeRadius = card ? getComputedStyle(card).borderRadius : "";
       const before = moreBtn.getBoundingClientRect().top;
       const opening = !openFolds.has(id);
       if (opening) openFolds.add(id);
@@ -6902,6 +6906,9 @@
       if (!opening) {
         const moved = moreBtn.getBoundingClientRect().top - before;
         if (Math.abs(moved) >= 1) setScroll(Math.max(0, window.scrollY + moved));
+      }
+      if (card && beforeRect) {
+        animateBoxFrom(card, beforeRect, beforeRadius, { morphWidth: false, duration: 240 });
       }
       pinBlock();
       return;
@@ -7374,7 +7381,7 @@
 
   function hideContextMenu() {
     if (!msgContextMenu) return;
-    msgContextMenu.hidden = true;
+    window.SwarmMotion?.present(msgContextMenu, false, "pop");
     msgContextMenu.innerHTML = "";
     activeContextText = "";
     activeContextCode = "";
@@ -7551,7 +7558,7 @@
       return;
     }
     msgContextMenu.innerHTML = items.join("");
-    msgContextMenu.hidden = false;
+    window.SwarmMotion?.present(msgContextMenu, true, "pop");
     contextMenuScrollY = window.scrollY;
     hideSelectionPill();
 
@@ -8050,8 +8057,8 @@
   function renderConnection(text) {
     appState.linkDown = Boolean(text);
     if (!connPill) return;
-    if (connPill.textContent !== text) connPill.textContent = text;
-    connPill.hidden = !text;
+    if (text && connPill.textContent !== text) connPill.textContent = text;
+    window.SwarmMotion?.present(connPill, Boolean(text), "pill");
   }
 
   function rebuildSortedItems() {

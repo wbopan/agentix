@@ -111,7 +111,7 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 
 /* ---- Posts ----------------------------------------------------------------------------------- */
 #timeline { overflow-y: auto; overscroll-behavior: contain; position: relative; }
-#posts { padding: 4px 8px 24px 4px; }
+#posts { padding: 4px 8px 24px 4px; transition: opacity var(--t-quick) ease; }
 .day { font-size: var(--font-meta); font-weight: 600; color: var(--ink2); padding: 14px 10px 4px; }
 /* Only the posts near the view are laid out and painted (WebKit spent most of each scroll frame
    painting all 300 rendered posts); a post off screen keeps the height it last had. */

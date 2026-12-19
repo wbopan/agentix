@@ -592,6 +592,37 @@ if (fs.existsSync(appCssPath)) {
   }
 }
 
+// Shared Web motion layer (DESIGN.md "Motion"): every in-app HTML entry loads motion.js before its
+// page script, and managed floating overlays route visibility through SwarmMotion.present(...)
+// instead of snapping `.hidden = ...` directly.
+{
+  for (const [htmlName, pageScript] of [
+    ["index.html", "app.js"],
+    ["pages.html", "pages.js"],
+    ["channels.html", "channels.js"],
+  ]) {
+    const htmlPath = path.join(web, htmlName);
+    if (!fs.existsSync(htmlPath)) continue;
+    const html = fs.readFileSync(htmlPath, "utf8");
+    const motionIdx = html.indexOf('src="motion.js"');
+    const pageIdx = html.indexOf(`src="${pageScript}"`);
+    if (motionIdx < 0 || (pageIdx >= 0 && motionIdx > pageIdx)) {
+      problems.push(`Web/${htmlName}: must load motion.js before ${pageScript} (shared SwarmMotion layer)`);
+    }
+  }
+  const RAW_OVERLAY_HIDDEN = /\b(?:dropRing|connPill|msgContextMenu|gcard)\s*\.\s*hidden\s*=/;
+  for (const name of jsFiles.filter((f) => f !== "motion.js")) {
+    const file = path.join(web, name);
+    readLines(file).forEach((line, i) => {
+      if (line.includes("design-lint: allow") || isCommentLine(line, "js")) return;
+      const code = stripInlineComment(line, "js");
+      if (RAW_OVERLAY_HIDDEN.test(code)) {
+        report(file, i + 1, line, "raw `.hidden =` toggle on a floating overlay: use SwarmMotion.present(el, open, variant)");
+      }
+    });
+  }
+}
+
 return problems;
 }
 

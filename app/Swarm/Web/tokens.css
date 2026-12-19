@@ -55,6 +55,9 @@ html[data-platform="mac"] {
 .arrive { animation: arrive var(--t-arrive) ease-out both; }
 /* A placeholder for content still loading: nothing for --t-wait, then it fades in. */
 .waits { animation: arrive var(--t-arrive) ease-out var(--t-wait) both; }
+@media (prefers-reduced-motion: reduce) {
+  .arrive, .waits { animation: none; }
+}
 
 /* System radial activity indicator matched 1:1 to macOS/iOS 8-spoke UIActivityIndicatorView
    (8 rounded pill spokes, 0.8s in 8 steps). Shared by chat, board, progress, composer, Memory
