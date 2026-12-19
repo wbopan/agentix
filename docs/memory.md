@@ -1,0 +1,32 @@
+# Memory
+
+All agents share one memory: `~/personal-wiki`, a git repository of Markdown files. It is how a new conversation
+knows what you told a different agent last week.
+
+`./agentix up` creates it on first start with four files:
+
+| File | Holds |
+|---|---|
+| `profile.md` | Who you are. |
+| `preferences.md` | How you like things done. |
+| `MEMORY.md` | An index of every other page, one line each. |
+| `recent.md` | What changed lately. |
+
+These four are loaded into every new session. Other pages are read only when a task needs them, so the memory can
+grow without filling every context.
+
+Agents write down what will still matter later, such as a correction you made or a decision you settled, following
+the rules in `~/MEMORY-RULES.md`. They do not record secrets, raw tool output or anything already tracked in a code
+repository.
+
+## The memory maintainer
+
+Many agents writing to one Wiki will drift over time. One agent with the `memory-maintainer` skill keeps it in
+order:
+
+> Start an agent with `repo="none"` that loads the memory-maintainer skill and keeps my memory.
+
+It overhears what you say to any agent, records what lasts, and once a day tidies the whole Wiki: merging
+duplicates, fixing stale entries and keeping the four resident files short.
+
+The Wiki is a normal git repository, so you can read it, edit it, or push it to a private remote for backup.

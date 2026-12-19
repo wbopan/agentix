@@ -14,4 +14,5 @@ This is a **public, English-default** open-source repository.
   - `skills/`: role skill templates (`agentix`, `orchestrate`, `worker`, `monitor`, `memory-maintainer`, `swarm-maintainer`).
   - `home/`: standing instruction templates (`AGENTS.md`, `PRINCIPLES.md`, `MEMORY-RULES.md`) and Wiki seed files.
   - `agentix`: single-command launcher (`./agentix up|down|status`).
+  - `docs/`: user documentation linked from `README.md`. Keep the README short and put details here.
 - **Verification**: run the test suite for every area you touch before opening a PR, and keep changes minimal and well-tested.

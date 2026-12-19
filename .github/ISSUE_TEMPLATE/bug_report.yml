@@ -1,0 +1,32 @@
+name: Bug report
+description: Something does not work as described.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      placeholder: |
+        1. ./agentix up
+        2. ...
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment
+      description: Output of `./agentix status` (remove the token), your OS, and the engines involved.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant lines from `~/.agentix/logs`. Remove tokens and personal details.
+      render: text

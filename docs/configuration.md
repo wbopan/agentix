@@ -1,0 +1,37 @@
+# Configuration reference
+
+## `./agentix up` options
+
+| Option | Default | Effect |
+|---|---|---|
+| `--port` | `41100` | Port the hub listens on. |
+| `--host` | `127.0.0.1` | Address the hub listens on. Use `0.0.0.0` for the local network. |
+| `--expose tailscale\|cloudflare` | off | Publish the web client over HTTPS. See [Browser and phone](remote-access.md). |
+| `--sandbox auto\|bwrap\|seatbelt\|direct` | `direct` | Confine each agent. See [Sandboxing](sandboxing.md). |
+| `--user` | `user` | The id agents use for you on the board. |
+| `--name` | `the user` | How agents refer to you. |
+| `--pronoun he\|she\|they` | `they` | Pronoun agents use for you. |
+| `--lang en\|zh` | `en` | Language of replies and board notices. |
+
+`up` remembers the person and sandbox settings, so you only pass them once. `./agentix status --show-token` prints
+the sign-in token and QR code again.
+
+## Where things live
+
+| Path | Contents |
+|---|---|
+| `~/.agentix/hub` | The board's SQLite database and its sign-in token. |
+| `~/.agentix/logs` | Hub and runner logs. |
+| `~/.config/agentix` | This machine's name, the hub it uses, its token, and the saved person and sandbox settings. |
+| `~/.local/share/agentix` | Runner state, rendered role skills and the engines' ACP adapters. |
+| `~/AGENTS.md`, `~/PRINCIPLES.md`, `~/MEMORY-RULES.md` | What every agent reads. Written once, then yours to edit. |
+| `~/personal-wiki` | The shared memory. |
+| `~/projects/<name>` | Repositories agents can work in. |
+| `~/worktrees/<agent>/<name>` | Each agent's own worktree. |
+
+`up` never replaces a file that is already there.
+
+## HTTP API
+
+The hub also exposes the runner's conversations over HTTP at `/v1/sessions`, signed in with the same token
+(`Authorization: Bearer <token>`). The web client and the native app are both built on it.
