@@ -9,19 +9,15 @@ extension AgentState {
         switch state {
         case "working": self = pose == "speaking" ? .speaking : .working
         case "asking": self = .asking
-        case "waiting": self = pose == "working" ? .working : .idle
         default: self = .idle
         }
     }
 
-    /// Speaking or working (including active waits on background tasks, subagents, or short remote runs);
-    /// nil when resting/idle (the old downward-scanning watching/parked state was removed on 2026-12-11).
+    /// Speaking or working during an active turn; nil when resting/idle (including idle sessions
+    /// that still have running background tasks or subagents).
     static func live(pose: String?, working: Bool) -> AgentState? {
-        switch pose {
-        case "speaking" where working: return .speaking
-        case "working": return .working
-        default: return working ? .working : nil
-        }
+        guard working else { return nil }
+        return pose == "speaking" ? .speaking : .working
     }
 
     /// The state and pose in the wire terms that web views read (`badge.js` stateOf).

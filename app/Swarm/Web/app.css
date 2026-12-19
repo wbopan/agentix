@@ -3548,11 +3548,11 @@ html[data-platform="mac"] {
   overflow: visible;
 }
 /* Unified Fixed-Height Editorial Paper Capsule:
-   - Working (.working-capsule) and Resting Background-Wait (.waiting-capsule, #506):
+   - Working (.working-capsule):
      fluid-width 40 pt paper capsule sharing the same surface tokens, continuous unified
      shimmer across icon + text, never expanding inline inside the chat stream.
      Tapping `.live-avatar` opens Agent Detail -> Status; tapping the capsule opens Detail -> Steps.
-   - Idle (neither working nor waiting): bare left-aligned 32 pt resting avatar. */
+   - Idle (including idle with running background tasks): bare left-aligned 32 pt resting avatar. */
 .live-shell {
   position: relative;
   display: flex;
@@ -3569,8 +3569,7 @@ html[data-platform="mac"] {
 @media (prefers-reduced-motion: reduce) {
   .live-shell { transition: none; }
 }
-.live-area.working-capsule .live-shell,
-.live-area.waiting-capsule .live-shell {
+.live-area.working-capsule .live-shell {
   width: fit-content;
   max-width: 100%;
   height: var(--live-head-h);
@@ -3585,12 +3584,10 @@ html[data-platform="mac"] {
   --badge-under: var(--card);
   transition: transform var(--t-quick) var(--ease-out-soft);
 }
-.live-area.working-capsule .live-shell:active,
-.live-area.waiting-capsule .live-shell:active {
+.live-area.working-capsule .live-shell:active {
   transform: scale(0.985);
 }
-html[data-platform="mac"] .live-area.working-capsule .live-shell,
-html[data-platform="mac"] .live-area.waiting-capsule .live-shell {
+html[data-platform="mac"] .live-area.working-capsule .live-shell {
   max-width: min(100%, 540px);
 }
 .live-head {
@@ -3605,8 +3602,7 @@ html[data-platform="mac"] .live-area.waiting-capsule .live-shell {
   padding: 0 var(--cap-pad);
   box-sizing: border-box;
 }
-.live-area.working-capsule .live-head,
-.live-area.waiting-capsule .live-head {
+.live-area.working-capsule .live-head {
   height: 100%;
   width: auto;
   max-width: 100%;
@@ -3622,8 +3618,7 @@ html[data-platform="mac"] .live-area.waiting-capsule .live-shell {
   gap: 8px;
 }
 .live-capsule-body .member-ref { pointer-events: none; }
-.live-area.working-capsule .live-head-main,
-.live-area.waiting-capsule .live-head-main {
+.live-area.working-capsule .live-head-main {
   flex: 0 1 auto;
   height: auto;
 }
@@ -3654,7 +3649,7 @@ html[data-platform="mac"] .live-area.waiting-capsule .live-shell {
 .live-avatar:not(.pending):active {
   transform: scale(0.9);
 }
-/* Unified fluid capsule content: mask shimmer sweeps across icon and text in both working & waiting states. */
+/* Unified fluid capsule content: mask shimmer sweeps across icon and text while working. */
 .live-capsule-body {
   display: none;
   align-items: center;
@@ -3666,12 +3661,10 @@ html[data-platform="mac"] .live-area.waiting-capsule .live-shell {
   font-weight: 500;
   line-height: 1.25;
 }
-.live-area.working-capsule .live-capsule-body,
-.live-area.waiting-capsule .live-capsule-body {
+.live-area.working-capsule .live-capsule-body {
   display: inline-flex;
 }
-.live-area.working-capsule .live-capsule-body.running,
-.live-area.waiting-capsule .live-capsule-body.running {
+.live-area.working-capsule .live-capsule-body.running {
   /* 300% tile travelling 100% -> -50% shifts by exactly one full tile period (3x element width).
      At both 0% and 100%, the [38%, 62%] highlight band sits fully off-text ([-0.86W, -0.14W] and
      [+2.14W, +2.86W]), so loop wrap is mathematically and visually seamless at any text width. */
@@ -3704,8 +3697,7 @@ html[data-platform="mac"] .live-area.waiting-capsule .live-shell {
   100% { -webkit-mask-position: -50% 0; mask-position: -50% 0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .live-area.working-capsule .live-capsule-body.running,
-  .live-area.waiting-capsule .live-capsule-body.running {
+  .live-area.working-capsule .live-capsule-body.running {
     -webkit-mask-image: none;
     mask-image: none;
     animation: none;

@@ -53,12 +53,11 @@
     };
   }
 
-  /** working (speaking, or waiting on background work), asking, or still. */
+  /** working (active turn), asking, or still. */
   function stateOf(member) {
     switch (member.state) {
       case "working": return "working";
       case "asking": return "asking";
-      case "waiting": return member.pose === "working" ? "working" : "still";
       default: return "still";
     }
   }

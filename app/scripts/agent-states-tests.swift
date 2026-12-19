@@ -25,7 +25,7 @@ check(AgentState(peer: "killed", pose: nil) == .idle, "killed maps to idle")
 
 // Nothing reported yet: peer snapshot, else nil.
 check(s.state("x", peer: ("working", "speaking")) == .speaking, "peer row before any report")
-check(s.state("x", peer: ("waiting", "working")) == .working, "active-wait peer row reads as working")
+check(s.state("x", peer: ("waiting", "working")) == .idle, "waiting peer row with legacy working pose reads as idle")
 check(s.state("x", peer: ("waiting", "watching")) == .idle, "legacy watching peer row reads as idle")
 check(s.state("z") == nil, "unknown")
 
@@ -33,7 +33,7 @@ check(s.state("z") == nil, "unknown")
 s.report(summary("p", working: true, pose: "speaking"))
 check(s.state("p") == .speaking, "speaking")
 s.report(summary("p", working: false, pose: "working"))
-check(s.state("p") == .working, "resting active-wait pose reads as working")
+check(s.state("p") == .idle, "idle session with legacy working pose reads as idle")
 s.report(summary("p", working: false, pose: "parked"))
 check(s.state("p") == .idle, "legacy parked reads as idle")
 s.report(summary("p", working: false, pose: "watching"))

@@ -4877,11 +4877,6 @@ class Session:
         return out
 
     @property
-    def is_active_wait(self):
-        """True when resting between turns while background tasks or subagents it started still run."""
-        return bool(self.background_tasks or self.subagents_live)
-
-    @property
     def recycle_held(self):
         """True when this session must not be recycled because a question, live subagent, or live background
         task is still active in the running host (without the 2-hour UI pill truncation)."""
@@ -4908,12 +4903,10 @@ class Session:
 
     @property
     def pose(self):
-        """What the avatar shows: speaking (reply text streaming in), working (thinking, tools, or
-        waiting on a background task or subagent), or idle."""
+        """What the avatar shows: speaking (reply text streaming in), working (active turn), or idle.
+        Idle sessions with running background tasks or subagents stay idle."""
         if self.busy:
             return "speaking" if self.streaming and self.tail[-1]["kind"] == "agent" else "working"
-        if self.is_active_wait:
-            return "working"
         return "idle"
 
     @property
