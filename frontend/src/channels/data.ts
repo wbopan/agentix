@@ -1,6 +1,7 @@
 // What the Channels page shows: the channels over the days in view, their posts, the agents' pin
 // groups and looks, and the graph settings the user keeps (localStorage "channels.graph").
-import { Badge } from "../shared/badge";
+import type { Badge as BadgeApi } from "../shared/badge";
+const Badge: typeof BadgeApi = (window as any).Badge;
 import { esc, pad } from "../shared/html";
 import { call, get, post } from "../shared/page-bridge";
 
@@ -39,6 +40,7 @@ export const S = {
   bySeq: new Map<number, Post>(),
   agents: new Map<string, { pin: string }>(),
   looks: new Map<string, AgentLook>(),
+  looksVer: 0,
   anchor: null as number | null,
   now: 0,
   since: 0,
@@ -72,6 +74,7 @@ export async function ensureLooks(ids: string[]) {
     for (const [id, l] of Object.entries(got || {})) S.looks.set(id, l);
   } catch (_) { /* drawn grey below */ }
   for (const id of missing) if (!S.looks.has(id)) S.looks.set(id, { name: id, color: "#45505E", known: false });
+  S.looksVer += 1;
 }
 export const look = (id: string): AgentLook => S.looks.get(id) || { name: id, color: "#45505E", known: false };
 const mentionsIn = (text: string) => [...String(text || "").matchAll(/(^|[^\w@./~-])@([a-z0-9][\w.-]*[a-z0-9]|[a-z0-9])/gi)].map((m) => m[2]);

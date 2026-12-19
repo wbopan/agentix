@@ -1,4 +1,4 @@
-// Entry point for the unified document & file viewer (`window.SwarmFileView`, bundled to fileview.js).
+// Entry point for the unified document & file viewer (`window.SwarmFileView`, bundled into app.js).
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { FileViewApp, type FileViewActions, type FileViewState, type Heading } from "./FileView";

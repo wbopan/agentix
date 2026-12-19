@@ -30,14 +30,24 @@ function ChannelList() {
 
 // ---- Posts ------------------------------------------------------------------------------------
 SwarmMarkdown.mention = (id) => (look(id).known ? chip(id, 13) : null);
-// Rendered Markdown is kept per text: a refresh lays out only what is new.
+// Rendered Markdown is kept per text and invalidated whenever agent looks update (bounded LRU-ish map).
+const BODY_CACHE_MAX = 600;
 const bodyCache = new Map<string, string>();
-function body(text: string) {
+let bodyCacheLooks = -1;
+function body(text: string, looksVer: number) {
+  if (bodyCacheLooks !== looksVer) {
+    bodyCache.clear();
+    bodyCacheLooks = looksVer;
+  }
   let html = bodyCache.get(text);
   if (html === undefined) {
     // The @ids a post opens with are its addressees, shown in its head already.
     const t = String(text || "").replace(/^\s*(?:@[\w.-]+[ \t,，]*)+/, "").replace(/^\s+/, "");
     try { html = SwarmMarkdown.render(t); } catch (_) { html = `<p>${esc(t)}</p>`; }
+    if (bodyCache.size >= BODY_CACHE_MAX) {
+      const oldest = bodyCache.keys().next().value;
+      if (oldest !== undefined) bodyCache.delete(oldest);
+    }
     bodyCache.set(text, html);
   }
   return html;
@@ -45,7 +55,7 @@ function body(text: string) {
 const ARR = '<svg class="arr" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 5h7M6 2.5L8.5 5 6 7.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 // One post. Its `cur` and `flash` marks are set by sync.ts (setAnchor), never by React.
-const PostRow = memo(function PostRow({ p, showChannel }: { p: Post; showChannel: boolean; looks: number }) {
+const PostRow = memo(function PostRow({ p, showChannel, looksVer }: { p: Post; showChannel: boolean; looksVer: number }) {
   const rs = recips(p);
   const head = `<span class="t">${clock(new Date(p.ts))}</span>${chip(p.sender)}` +
     `${rs.length ? ARR + rs.slice(0, 4).map((r) => chip(r)).join(" ") + (rs.length > 4 ? ` +${rs.length - 4}` : "") : ""}` +
@@ -54,8 +64,8 @@ const PostRow = memo(function PostRow({ p, showChannel }: { p: Post; showChannel
     <article className="post" data-seq={p.seq}>
       <div className="hd" dangerouslySetInnerHTML={{ __html: head }} />
       {p.title ? <div className="tt">{p.title}</div> : null}
-      {p.cite ? <div className="post-cite" dangerouslySetInnerHTML={{ __html: body(p.cite) }} /> : null}
-      {p.text ? <div className="bd" dangerouslySetInnerHTML={{ __html: body(p.text) }} /> : null}
+      {p.cite ? <div className="post-cite" dangerouslySetInnerHTML={{ __html: body(p.cite, looksVer) }} /> : null}
+      {p.text ? <div className="bd" dangerouslySetInnerHTML={{ __html: body(p.text, looksVer) }} /> : null}
     </article>
   );
 });
@@ -72,7 +82,7 @@ function Posts() {
     for (const p of S.posts) {
       const d = new Date(p.ts);
       if (d.toDateString() !== lastDay) { lastDay = d.toDateString(); rows.push(<div key={`d${p.seq}`} className="day">{dayLabel(d)}</div>); }
-      rows.push(<PostRow key={p.seq} p={p} showChannel={!S.channel} looks={S.looks.size} />);
+      rows.push(<PostRow key={p.seq} p={p} showChannel={!S.channel} looksVer={S.looksVer} />);
     }
     inner = rows;
   }

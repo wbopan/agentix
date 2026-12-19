@@ -104,7 +104,7 @@ function rankWindow() {
 
 export const msgHTML = (p: Post | undefined) => {
   if (!p) return "";
-  const x = Q.x.get(p.seq), ys = Q.y.get(snd(p)), c = look(snd(p)).color;
+  const x = Q.x.get(p.seq), ys = Q.y.get(snd(p)), c = esc(look(snd(p)).color);
   if (x == null || ys == null) return "";
   const rs = rcv(p).filter((r) => Q.y.has(r));
   let g = "";
@@ -133,7 +133,7 @@ export function renderSeq() {
   seqSvg.setAttribute("width", String(seqScroll.clientWidth));
   seqSvg.setAttribute("height", String(Q.height));
   let h = `<g id="world"><g id="axis"></g><g id="alines">`;
-  for (const id of Q.agents) h += `<line class="aline" data-id="${esc(id)}" x1="0" x2="0" y1="0" y2="0" stroke="${look(id).color}"><title>${esc(nameOf(id))}</title></line>`;
+  for (const id of Q.agents) h += `<line class="aline" data-id="${esc(id)}" x1="0" x2="0" y1="0" y2="0" stroke="${esc(look(id).color)}"><title>${esc(nameOf(id))}</title></line>`;
   h += `</g><g id="msgs"></g><g id="litmsgs"></g></g>`;
   seqSvg.innerHTML = h;
   Q.worldEl = seqSvg.querySelector("#world"); Q.axisEl = seqSvg.querySelector("#axis");

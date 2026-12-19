@@ -22,6 +22,7 @@ import {
   renderReactToHtml, type CardRenderCtx,
 } from "./Cards";
 import { createGestureController } from "./gestures";
+import "../fileview/main";
 
 (function () {
   const root = (document.getElementById("root") as HTMLElement);
@@ -5055,7 +5056,7 @@ import { createGestureController } from "./gestures";
       return;
     }
 
-    // Swarm sidecar / Overview jump link (sidecar://swarm/..., or Progress card "展开全部进度" row)
+    // Swarm sidecar / Overview jump link (sidecar://swarm/..., or Progress card "Show all progress" row)
     const swarmEl = (e.target as HTMLElement).closest<HTMLElement>("[data-open-swarm-target]");
     if (swarmEl) {
       e.preventDefault();

@@ -2,7 +2,8 @@
 // on the right (the app's own pages, in frames), and the composer under a chat.
 import { Fragment, useEffect, useLayoutEffect, useRef, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { setMembers, svg } from "../shared/badge";
+import type { Badge as BadgeApi } from "../shared/badge";
+const Badge: typeof BadgeApi = (window as any).Badge;
 import { plain } from "../shared/hub-data";
 import { AgentDetail } from "./AgentDetail";
 import { NEW_CHOICE, recycle, send, setModel, toChat } from "./chat";
@@ -20,7 +21,7 @@ function AgentRow({ conv, child }: { conv: string; child: boolean }) {
   const on = S.route.name === "chat" && S.route.id === conv;
   return (
     <a className={`row agent${child ? " child" : ""}${on ? " on" : ""}`} href={`#/chat/${encodeURIComponent(conv)}`}>
-      <Mark className="row-mark" html={svg(lookOf(conv), 26)} />
+      <Mark className="row-mark" html={Badge.svg(lookOf(conv), 26)} />
       <span className="row-text">
         <span className="row-title">{plain(s.title) || S.agents[conv] || "Untitled"}</span>
         <span className="row-sub">{plain(s.preview)}</span>
@@ -41,7 +42,7 @@ function Agents() {
   for (const conv of S.sessions.keys()) if (!seen.has(conv)) rows.push(<AgentRow key={conv} conv={conv} child={false} />);
   // Every badge's corner: what its agent is doing.
   useEffect(() => {
-    setMembers([...S.sessions.values()].map((s) => ({ ...lookOf(s.id), state: stateOf(s) === "idle" ? "still" : stateOf(s) })));
+    Badge.setMembers([...S.sessions.values()].map((s) => ({ ...lookOf(s.id), state: stateOf(s) === "idle" ? "still" : stateOf(s) })));
   });
   return <div id="agents">{rows}</div>;
 }
@@ -78,7 +79,7 @@ function Bar() {
   let mark = "", title: string, sub = "";
   if (r.name === "chat") {
     const s = S.sessions.get(r.id) || (S.chat && S.chat.id === r.id ? S.chat.state : null);
-    mark = svg(lookOf(r.id), 28);
+    mark = Badge.svg(lookOf(r.id), 28);
     title = plain(s && s.title) || "Conversation";
     sub = (s && s.cwd) || "";
   } else title = r.name === "channels" ? "Channels" : r.name === "wiki" ? "Wiki" : "New Chat";

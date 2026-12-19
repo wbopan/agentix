@@ -264,7 +264,7 @@ export function renderLinkHtml(labelHtml: string, url: string, skipIcon?: boolea
   }
   // worker-vm:/home/ada/x.png: a file on a named machine, opened like file://worker-vm/home/ada/x.png.
   const onMachine = /^([a-z0-9][\w.-]*):(\/(?!\/).*)$/i.exec(url);
-  if (onMachine && !/^(https?|file|mailto|tel|data|javascript|about|blob|conversation|swarm)$/i.test(onMachine[1])) {
+  if (onMachine && !/^(https?|file|mailto|tel|data|javascript|vbscript|about|blob|conversation|swarm)$/i.test(onMachine[1])) {
     const file = parseFileLink(`file://${onMachine[1]}${onMachine[2]}`);
     if (file) return fileAnchor("md-link-file", url, file.path, file.lineStart, file.lineEnd, url, labelHtml, skipIcon);
   }

@@ -24,7 +24,6 @@ export const bundles = [
   { entry: "src/channels/main.tsx", out: path.join(appWeb, "channels.js") },
   { entry: "src/pages/main.tsx", out: path.join(appWeb, "pages.js") },
   { entry: "src/chat/app.tsx", out: path.join(appWeb, "app.js") },
-  { entry: "src/fileview/main.tsx", out: path.join(appWeb, "fileview.js") },
   { entry: "src/shell/main.tsx", out: path.join(web, "shell.js") },
 ];
 
