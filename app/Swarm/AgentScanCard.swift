@@ -211,7 +211,6 @@ private struct TrajectoryTimelineView: View {
                 hourly.append(b * 0.5)
             }
             while hourly.count < 48 { hourly.insert(0, at: 0) }
-            rawStart = act48.start
             rawSpend = hourly
             rawCalls = Array(repeating: 0, count: hourly.count)
         } else {
