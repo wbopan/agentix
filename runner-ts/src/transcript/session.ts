@@ -140,6 +140,8 @@ export class Session {
 
   loadedIn: string | null = null;
   loadedHost: AcpHostView | null = null;
+  releasing = false;
+  used = 0;
   loadedGen = 0;
   loading = false;
   pendingModel: string | null = null;
@@ -709,7 +711,7 @@ export class Session {
     return mids;
   }
 
-  protected pendingCommitted(p: Item): boolean {
+  pendingCommitted(p: Item): boolean {
     if (this.userSteps > (p.base ?? -1)) return true;
     const mid = p.message_id;
     return Boolean(mid && this.savedMessageIds().has(String(mid)));
@@ -1121,7 +1123,7 @@ export class Session {
     this.sendState(quiet, undefined, true);
   }
 
-  private flushItems(quiet: boolean): void {
+  flushItems(quiet: boolean): void {
     const items = this.chatItems();
     const v2Snap = new Map<string, string>();
     for (const it of items) {

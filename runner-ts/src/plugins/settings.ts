@@ -177,7 +177,7 @@ export function agyVersion(): string {
 }
 
 export interface SettingsStoreView {
-  models?: Array<{ id: string; name?: string }>;
+  models?: Array<Record<string, any>> | null;
   defaultModel?: string;
   setDefaultModel?: (model: string) => void;
   onAppPrefsChanged?: () => void;
@@ -468,16 +468,16 @@ let asrVocabCache: { at: number; words: string[] } = { at: 0, words: [] };
 
 export interface AsrSessionView {
   updated: number;
-  title?: string;
-  effectiveCwd?: string;
-  effectiveModel?: string;
-  models?: Array<{ id: string; name?: string }>;
+  title?: string | null;
+  effectiveCwd?: string | null;
+  effectiveModel?: string | null;
+  models?: Array<Record<string, any>> | null;
   dbItems?: Array<{ kind?: string; text?: string }>;
 }
 
 export interface AsrStoreView {
   sessions: Map<string, AsrSessionView>;
-  models?: Array<{ id: string; name?: string }>;
+  models?: Array<Record<string, any>> | null;
   board?: Map<string, string>;
 }
 

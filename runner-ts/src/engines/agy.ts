@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { boardMcpUrl, marketplace } from "../env/identity";
 import { sleep } from "../env/log";
 import { AGY_CLI, HOME, socketRoot } from "../env/paths";
 import { EngineProcess, EngineSpec } from "../acp/engine";
@@ -160,6 +161,13 @@ export function agySpec(folder: string, account: string | null | undefined, o: S
       return "ok";
     },
   };
+}
+
+export function agyMcpServers(): Record<string, unknown>[] {
+  const pluginCfg = join(HOME, ".gemini", "config", "plugins", `${marketplace()}-agentix`, "mcp_config.json");
+  if (!process.env.AGENTIX_MCP_URL && existsSync(pluginCfg)) return [];
+  const url = boardMcpUrl([pluginCfg]);
+  return url ? [{ type: "http", name: "agentix", url, headers: [] }] : [];
 }
 
 export const AGY_CLI_DIR = AGY_CLI;

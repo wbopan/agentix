@@ -244,6 +244,22 @@ export interface EnsureOptions { home?: string; fetch?: boolean; /** YYYYMMDD fo
  * origin/<default> is already present) and checks out branch `<agent>` (tracking unmerged origin/<agent>, reusing
  * unmerged local <agent>, resetting merged <agent> to latest origin/<default>, or falling back to `<agent>-<YYYYMMDD>`
  * if `<agent>` is checked out in another worktree). */
+export function isWorktreeCwd(cwd: string | null | undefined, home?: string): boolean {
+  return parseWorktreePath(cwd, home) !== null;
+}
+
+export async function ensureSessionWorktree(
+  cwd: string | null | undefined,
+  opts: { agent?: string | null; repo?: string | null; home?: string } = {},
+): Promise<string> {
+  const parsed = parseWorktreePath(cwd, opts.home);
+  const agent = opts.agent || parsed?.[0];
+  const repo = opts.repo || parsed?.[1];
+  if (!agent || !repo) return cwd || "";
+  const res = await ensureWorktree(agent, repo, { home: opts.home });
+  return res.path;
+}
+
 export async function ensureWorktree(agent: string, repo: string, o: EnsureOptions = {}): Promise<{ path: string; reused: boolean }> {
   const { home, fetch = true, today } = o;
   const agentName = validateSegment(agent, "agent");

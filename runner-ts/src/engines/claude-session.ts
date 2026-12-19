@@ -138,6 +138,11 @@ export class ClaudeSession extends JsonlSession {
     return p;
   }
 
+  clearRuntimeState(): void {
+    this.bgTasks.clear();
+    for (const a of this.agents.values()) a.live = false;
+  }
+
   private reset(): void {
     this.resetBase();
     this.lines.clear();

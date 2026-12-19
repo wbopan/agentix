@@ -77,6 +77,37 @@ export class Telemetry {
     if (this.buffer.length >= FLUSH_BATCH || Date.now() - this.lastFlush >= FLUSH_INTERVAL_MS) this.flush();
   }
 
+  query(since: number, until: number, limit = 500): Array<Record<string, unknown>> {
+    this.flush();
+    try {
+      const db = this.open();
+      const rows = db
+        .prepare("select t, src, kind, session, ms, data from events where t >= ? and t <= ? order by t asc limit ?")
+        .all(since, until, limit) as Array<{
+          t: number;
+          src: string;
+          kind: string;
+          session: string | null;
+          ms: number | null;
+          data: string | null;
+        }>;
+      return rows.map((r) => {
+        const extra = r.data ? (() => { try { return JSON.parse(r.data); } catch { return {}; } })() : {};
+        return {
+          t: r.t,
+          src: r.src,
+          kind: r.kind,
+          ...(r.session ? { session: r.session } : {}),
+          ...(r.ms != null ? { ms: r.ms } : {}),
+          ...(extra && typeof extra === "object" ? extra : {}),
+        };
+      });
+    } catch (e) {
+      log("telemetry query failed", e);
+      return [];
+    }
+  }
+
   close(): void {
     this.flush();
     try { this.db?.close(); } catch { /* closing anyway */ }

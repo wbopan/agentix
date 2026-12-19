@@ -84,6 +84,8 @@ export class EngineProcess {
   started = 0;
   touchedSessions = new Set<string>();
   staleSessions = new Set<string>();
+  wasAdopted = false;
+  knowsTouched = false;
   offlineStarts = 0;
   startedOffline = false;
   commands: unknown[] | null = null;
@@ -221,6 +223,8 @@ export class EngineProcess {
       this.generation += 1;
       let init = hello.init ?? null;
       if (init !== null && !spawned) {
+        this.wasAdopted = true;
+        this.knowsTouched = Array.isArray(hello.touched);
         this.adopted = { ...(hello.sessions || {}) };
         for (const sid of Object.keys(this.adopted)) this.touchedSessions.add(sid);
         for (const sid of hello.touched || []) this.touchedSessions.add(sid);
