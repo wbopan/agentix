@@ -154,3 +154,103 @@ enum ComposerFill {
     static let quoteBorder = PlatformColor.dynamic(light: PlatformColor.black.withAlphaComponent(0.08), dark: PlatformColor.white.withAlphaComponent(0.07))
     static let quoteInk = PlatformColor.dynamic(light: PlatformColor.black.withAlphaComponent(0.80), dark: PlatformColor.white.withAlphaComponent(0.84))
 }
+
+/// Pure text, mention, voice, and command-ranking helpers shared by the iOS and macOS composers.
+enum ComposerTextHelpers {
+    /// Expands `"@<display label>"` tags for known peers or picked agents into `"@<agent id>"`.
+    static func expandMentions(_ text: String, tags rawTags: [(tag: String, id: String)]) -> String {
+        var seen = Set<String>()
+        let tags = rawTags.filter { seen.insert($0.tag).inserted }.sorted { $0.tag.count > $1.tag.count }
+        guard !tags.isEmpty, text.contains("@") else { return text }
+        let chars = Array(text)
+        var out = ""
+        var i = 0
+        let ends: Set<Character> = [" ", "\n", "\t", ",", "，", ".", "。", ":", "：", ";", "；", "!", "?", "！", "？", ")", "）"]
+        while i < chars.count {
+            if chars[i] == "@", i == 0 || chars[i - 1].isWhitespace,
+               let hit = tags.first(where: { t in
+                   let tag = Array(t.tag)
+                   guard i + tag.count <= chars.count, Array(chars[i..<(i + tag.count)]) == tag else { return false }
+                   return i + tag.count == chars.count || ends.contains(chars[i + tag.count])
+               }) {
+                out += "@" + hit.id
+                i += hit.tag.count
+            } else {
+                out.append(chars[i])
+                i += 1
+            }
+        }
+        return out
+    }
+
+    static func appendVoiceRecordings(_ text: String, _ paths: [String]) -> String {
+        guard !paths.isEmpty else { return text }
+        let block = "<voice-recording>\n" +
+            "The message above is a voice transcript and may contain recognition errors. Original recording:\n" +
+            paths.joined(separator: "\n") + "\n" +
+            "If any part of the transcript is unclear or doesn't make sense, read the audio to check. Don't mention the audio or the transcript in your reply.\n" +
+            "</voice-recording>"
+        return text.isEmpty ? block : text + "\n\n" + block
+    }
+
+    static func needsVoiceSpace(_ left: String, _ right: String) -> Bool {
+        guard let l = left.last, let r = right.first else { return false }
+        let noAfter: Set<Character> = ["(", "[", "{", "\"", "'", "“", "‘", "（", "【", "《", "「", "『"]
+        let noBefore: Set<Character> = [".", ",", "!", "?", ";", ":", ")", "]", "}", "\"", "'", "”", "’", "）", "】", "》", "」", "』", "、", "。", "！", "？", "，", "；", "："]
+        if l.isWhitespace || noAfter.contains(l) || r.isWhitespace || noBefore.contains(r) { return false }
+        if isCJK(l) || isCJK(r) { return false }
+        return true
+    }
+
+    private static func isCJK(_ c: Character) -> Bool {
+        guard let v = c.unicodeScalars.first?.value else { return false }
+        return (0x4E00...0x9FFF).contains(v) || (0x3000...0x303F).contains(v) || (0xFF00...0xFFEF).contains(v)
+    }
+
+    static func insertVoiceText(_ before: String, _ after: String, _ voiceText: String) -> (text: String, caret: Int) {
+        let v = voiceText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !v.isEmpty else { return (before + after, (before as NSString).length) }
+        let head = before + (needsVoiceSpace(before, v) ? " " : "") + v
+        return (head + (needsVoiceSpace(v, after) ? " " : "") + after, (head as NSString).length)
+    }
+
+    static func shortModelTitle(_ raw: String) -> String {
+        var t = raw.replacingOccurrences(of: "^Claude ", with: "", options: [.regularExpression, .caseInsensitive])
+        if let r = t.range(of: "^(?:GPT[- ]|Gemini )(\\d+(?:\\.\\d+)?) (.+)$", options: [.regularExpression, .caseInsensitive]) {
+            let parts = t[r].split(separator: " ", maxSplits: 1)
+            if parts.count == 2 {
+                let version = parts[0].replacingOccurrences(of: "^(GPT[- ]|Gemini)", with: "", options: [.regularExpression, .caseInsensitive])
+                let rest = String(parts[1])
+                let v = version.isEmpty ? String(rest.split(separator: " ").first ?? "") : version
+                let name = version.isEmpty ? rest.split(separator: " ").dropFirst().joined(separator: " ") : rest
+                t = name + " " + v
+            }
+        }
+        if let r = t.range(of: "^Orchestrator \\(?([^()]+)\\)?$", options: .regularExpression) {
+            t = "Orch. " + t[r].replacingOccurrences(of: "^Orchestrator \\(?", with: "", options: .regularExpression)
+                .replacingOccurrences(of: "\\)$", with: "", options: .regularExpression)
+        }
+        return t
+    }
+
+    static func scoreCommands(_ list: [[String: Any]], query: String) -> [(name: String, detail: String)] {
+        let q = query.lowercased()
+        var scored: [(Int, [String: Any])] = []
+        for c in list {
+            guard let name = (c["name"] as? String)?.lowercased() else { continue }
+            let desc = (c["description"] as? String ?? "").lowercased()
+            let score: Int?
+            if q.isEmpty || name == q { score = 0 }
+            else if name.hasPrefix(q) { score = 1 }
+            else if name.split(whereSeparator: { "-_:".contains($0) }).contains(where: { $0.hasPrefix(q) }) { score = 2 }
+            else if q.count >= 2, name.contains(q) { score = 3 }
+            else if q.count >= 3, desc.contains(q) { score = 4 }
+            else { score = nil }
+            if let score { scored.append((score, c)) }
+        }
+        return scored.enumerated().sorted { ($0.element.0, $0.offset) < ($1.element.0, $1.offset) }.map { pair in
+            let c = pair.element.1
+            return (c["name"] as? String ?? "", c["description"] as? String ?? "")
+        }
+    }
+}

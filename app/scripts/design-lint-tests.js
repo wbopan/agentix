@@ -132,15 +132,15 @@ const cases = [
     expect: /UIActivityIndicatorView outside Icons\.swift/,
   },
   {
-    name: "blocks Canvas spinner outside the badge files and AgentScanCard.swift",
+    name: "blocks Canvas spinner outside the badge files and TrajectoryTimelineView.swift",
     files: { "ios/Swarm/PaneOverviewView.swift": "Canvas { g, size in }\n" },
-    expect: /Canvas outside BadgeMark\.swift\/Marks\.swift\/AgentScanCard\.swift/,
+    expect: /Canvas outside BadgeMark\.swift\/Marks\.swift\/TrajectoryTimelineView\.swift/,
   },
   {
-    name: "allows Canvas in BadgeMark.swift and AgentScanCard.swift",
+    name: "allows Canvas in BadgeMark.swift and TrajectoryTimelineView.swift",
     files: {
       "ios/Swarm/BadgeMark.swift": "Canvas { g, size in }\n",
-      "ios/Swarm/AgentScanCard.swift": "Canvas { g, size in }\n",
+      "ios/Swarm/AgentDetail/TrajectoryTimelineView.swift": "Canvas { g, size in }\n",
     },
     expectCount: 0,
   },
