@@ -195,7 +195,7 @@ export function createTools(b: Board) {
       const countNote = ids.length > 1 ? ` (${ids.length} bubbles)` : "";
       if (lastMessage) {
         return {
-          text: `Sent ${idList}${countNote}. This ends your turn—stop now without calling more `,
+          text: `Sent ${idList}${countNote}. This ends your turn—stop now without calling more tools.`,
           _meta: END_TURN_META,
         };
       }
@@ -229,7 +229,7 @@ export function createTools(b: Board) {
         ? " You will be woken automatically when held updates are due (1 min after user quiet or at most 10 min)."
         : "";
       return {
-        text: `Confirmed (no_reply_needed: ${reasonRaw}).${holdingNote} Stop now without calling more `,
+        text: `Confirmed (no_reply_needed: ${reasonRaw}).${holdingNote} Stop now without calling more tools.`,
         _meta: END_TURN_META,
       };
     },

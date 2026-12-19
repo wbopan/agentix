@@ -284,6 +284,7 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     // P1-5: concurrent user step arriving after send_message(last_message=true) before turn_end does NOT trigger false Reply Gate.
     const ok = t.call("lead", "send_message", { text: "已处理完毕", last_message: true });
     expect(ok.isError).toBe(false);
+    expect(ok.text).toMatch(/This ends your turn—stop now without calling more tools\.$/);
     t.board.receive("mac", { type: "step", session_id: "s-lead", role: "user", text: "顺便再看一个" });
     const sendsBeforeEnd = t.sent.length;
     t.end("lead");
@@ -307,7 +308,9 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     // Regression (duet-messaging#65 / #75): an adopted own_turn on an already-closed idle agent
     // must set turn_outcome='idle' (never firing a false [System check]), while a genuine new user
     // step arriving during that adopted turn MUST still re-arm Reply Gate.
-    expect(t.call("lead", "no_reply_needed", { reason: "duplicate" }).isError).toBe(false);
+    const quiet = t.call("lead", "no_reply_needed", { reason: "duplicate" });
+    expect(quiet.isError).toBe(false);
+    expect(quiet.text).toMatch(/^Confirmed \(no_reply_needed: duplicate\)\. Stop now without calling more tools\.$/);
     t.end("lead");
     expect(t.board.agent("lead")!.working).toBe(0);
     const sentBeforeAdopt = t.sent.length;

@@ -339,7 +339,7 @@ export function prepareUpdateRecycle(b: Board, me: Row, args: Row): { plan: User
   }
 }
 
-/** Renders a final MCP `update` response after Hub has completed a manual  */
+/** Renders a final MCP `update` response after Hub has completed a manual recycle. */
 export function formatUpdateRecycleResult(b: Board, me: Row, agentName: string, oldSid: string, newSid: string, companionChanges: string): string {
   const parts: string[] = [];
   if (companionChanges) parts.push(companionChanges);
