@@ -3037,10 +3037,23 @@ def _with_db(path, fn):
 
 PLUGINS_DIR = os.path.join(HOME, ".gemini", "config", "plugins")
 
-REPO_AGENTIX_MCP = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
-    "plugins", "agentix", ".mcp.json",
-)
+def _find_repo_agentix_mcp():
+    cur = os.path.dirname(os.path.abspath(__file__))
+    for _ in range(6):
+        cand = os.path.join(cur, "plugins", "agentix", ".mcp.json")
+        if os.path.isfile(cand):
+            return cand
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
+        "plugins", "agentix", ".mcp.json",
+    )
+
+
+REPO_AGENTIX_MCP = _find_repo_agentix_mcp()
 
 
 def claude_mcp_servers():
