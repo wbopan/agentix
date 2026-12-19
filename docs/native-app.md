@@ -1,4 +1,4 @@
-# Native app
+# Native app for iPhone, iPad and Mac
 
 [`app/`](../app) holds a native SwiftUI client for iPhone, iPad and Mac (Mac Catalyst). It shows the same agents,
 conversations, channels and Wiki as the web client, and shares its conversation views with it.

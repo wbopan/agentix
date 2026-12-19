@@ -1,4 +1,4 @@
-# Browser and phone
+# Use Agentix from a browser or phone
 
 The hub serves a web client at the `Web` address that `./agentix up` prints. It lists your agents, opens their
 conversations live, lets you send messages and stop turns, and shows the channels and the shared memory.
