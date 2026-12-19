@@ -402,7 +402,7 @@ extension ChatWebHost {
 
     // MARK: Interactive keyboard dismissal
 
-    @objc private func transcriptPanned(_ pan: UIPanGestureRecognizer) {
+    @objc func transcriptPanned(_ pan: UIPanGestureRecognizer) {
         switch pan.state {
         case .began:
             guard let owner = webView.owner, owner.hostWebView === webView, owner.keyboardOverlap > 1,
@@ -688,10 +688,6 @@ extension ChatWebHost {
             break
         }
     }
-
-#if os(iOS)
-    private lazy var quoteHaptic = UIImpactFeedbackGenerator(style: .light) // design-lint: allow (swipe to quote, DESIGN.md)
-#endif
 
     /// The chat as the page sees it, for the composer (`composerState` from app.js).
     static func composerPageState(_ body: [String: Any]) -> ComposerPageState {

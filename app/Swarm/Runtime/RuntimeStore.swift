@@ -158,14 +158,13 @@ final class RuntimeStore {
 
     func runAllChecks(api: API) async {
         let targets = (plugins ?? []).filter { $0.enabled && $0.isServer && $0.isCheckable }.map(\.name)
-        let base = api.base
-        let token = api.token
-        await withTaskGroup(of: Void.self) { group in
-            for name in targets {
-                group.addTask { @MainActor [weak self] in
-                    await self?.runCheck(name, api: API(base: base, token: token))
-                }
+        let tasks = targets.map { name in
+            Task { [weak self] in
+                await self?.runCheck(name, api: api)
             }
+        }
+        for task in tasks {
+            await task.value
         }
     }
 
