@@ -14453,20 +14453,91 @@ def _timeline_72h_start(end_ts):
     return math.floor(float(end_ts) / 3600.0) * 3600.0 - 71.0 * 3600.0
 
 
-def timeline_72h(call_records, act72, now_ts=None, default_fallback="gemini-4-neon"):
-    """Synchronized 72-hour scrollable telemetry: clock-hour-aligned API-equivalent USD buckets,
-    24h/72h spend & working time summaries, context curve, activity intervals, wakes, and compactions."""
+def _classify_call_dot(item):
+    """Classify a transcript item into a timeline dot category."""
+    k = item.get("kind")
+    if k in ("user", "inbox", "wake"):
+        cite = (item.get("cite") or "").strip() if isinstance(item.get("cite"), str) else ""
+        return "user" if (k == "user" or bool(cite)) else "wake"
+    if k in ("agent", "commentary"):
+        return "message"
+    if k == "thought":
+        return "thought"
+    if k == "error":
+        return "error"
+    if k == "tool":
+        t = item.get("tool") or {}
+        if t.get("status") == "failed":
+            return "error"
+        nm = (t.get("name") or "").lower()
+        ic = (t.get("icon") or "").lower()
+        if "send_message" in nm or nm == "user_message":
+            return "message"
+        if any(tok in nm for tok in ("post", "read_board", "agentix", "spawn", "agents", "conversation", "no_reply", "subscribe")):
+            return "board"
+        if ic in ("terminal", "command") or any(tok in nm for tok in ("command", "exec", "bash", "shell", "terminal")):
+            return "shell"
+        if ic in ("description", "edit", "search", "folder", "code") or any(
+            tok in nm for tok in ("read_file", "edit_file", "write_file", "grep", "find", "list_dir", "replace", "view_file", "apply_patch")
+        ):
+            return "file"
+        return "file"
+    return None
+
+
+def _build_call_dots(items, start_ts, end_ts, bin_sec=60.0, limit=720):
+    """Aggregate timestamped transcript items into per-minute categorized call dots over `[start_ts, end_ts]`."""
+    if not items:
+        return []
+    bins = {}
+    for it in items:
+        ts = it.get("ts")
+        if not isinstance(ts, (int, float)) or ts < start_ts or ts > end_ts:
+            continue
+        cat = _classify_call_dot(it)
+        if not cat:
+            continue
+        slot = int(float(ts) // bin_sec)
+        key = (slot, cat)
+        prev = bins.get(key)
+        if prev is None:
+            bins[key] = [float(ts), cat, 1]
+        else:
+            prev[2] += 1
+    rows = sorted(bins.values(), key=lambda r: r[0])
+    if len(rows) > limit:
+        # Keep all non-thought dots first (up to limit), then fill remaining budget with newest thoughts.
+        priority = [r for r in rows if r[1] != "thought"]
+        thoughts = [r for r in rows if r[1] == "thought"]
+        if len(priority) >= limit:
+            rows = priority[-limit:]
+        else:
+            keep_t = thoughts[-(limit - len(priority)):]
+            rows = sorted(priority + keep_t, key=lambda r: r[0])
+    return [{"ts": round(r[0], 1), "cat": r[1], "n": r[2]} for r in rows]
+
+
+def timeline_72h(call_records, act72, now_ts=None, default_fallback="gemini-4-neon", items=None):
+    """Synchronized 72-hour scrollable telemetry: clock-hour + 15-minute + 5-minute API-equivalent USD
+    buckets, categorized call dots, 24h/72h spend & working time summaries, context curve, activity
+    intervals, wakes, and compactions."""
     end_ts = float(now_ts if now_ts is not None else act72.get("end") or time.time())
     bucket_start = _timeline_72h_start(end_ts)
+    fine_start = math.floor(end_ts / 900.0) * 900.0 - 287.0 * 900.0
+    spend5m_start = math.floor(end_ts / 300.0) * 300.0 - 71.0 * 300.0
     last24_start = end_ts - 24.0 * 3600.0
     hourly_spend = [0.0] * 72
     hourly_calls = [0] * 72
+    spend15m = [0.0] * 288
+    calls15m = [0] * 288
+    spend5m = [0.0] * 72
+    calls5m = [0] * 72
     cost72 = Cost(default_fallback)
     cost24 = Cost(default_fallback)
     in24 = cached24 = 0
     for rec in call_records or ():
         at = rec.get("at")
-        if not isinstance(at, (int, float)) or at < bucket_start or at > end_ts:
+        if not isinstance(at, (int, float)) or at < min(bucket_start, fine_start) or at > end_ts:
             continue
         fb = rec.get("_fallback") or default_fallback
         raw_in = int(rec.get("_raw_in") if rec.get("_raw_in") is not None else (rec.get("input") or 0))
@@ -14476,18 +14547,37 @@ def timeline_72h(call_records, act72, now_ts=None, default_fallback="gemini-4-ne
         c_out = int(rec.get("output") or 0)
         is_fast = bool(rec.get("_fast"))
 
-        prev_fb = cost72.fallback
-        cost72.fallback = fb
-        before72 = sum(m["amount"] for m in cost72.by_model.values())
-        cost72.add(rec.get("model"), input=raw_in, cache_write=cw5, cache_write_1h=cw1h,
-                   cache_read=c_read, output=c_out, fast=is_fast)
-        cost72.fallback = prev_fb
-        delta = sum(m["amount"] for m in cost72.by_model.values()) - before72
+        delta = 0.0
+        if at >= bucket_start:
+            prev_fb = cost72.fallback
+            cost72.fallback = fb
+            before72 = sum(m["amount"] for m in cost72.by_model.values())
+            cost72.add(rec.get("model"), input=raw_in, cache_write=cw5, cache_write_1h=cw1h,
+                       cache_read=c_read, output=c_out, fast=is_fast)
+            cost72.fallback = prev_fb
+            delta = sum(m["amount"] for m in cost72.by_model.values()) - before72
 
-        idx = min(71, max(0, int((float(at) - bucket_start) / 3600.0)))
-        if delta > 0:
-            hourly_spend[idx] += delta
-        hourly_calls[idx] += 1
+            idx = min(71, max(0, int((float(at) - bucket_start) / 3600.0)))
+            if delta > 0:
+                hourly_spend[idx] += delta
+            hourly_calls[idx] += 1
+        else:
+            unit = Cost(fb)
+            unit.add(rec.get("model"), input=raw_in, cache_write=cw5, cache_write_1h=cw1h,
+                     cache_read=c_read, output=c_out, fast=is_fast)
+            delta = sum(m["amount"] for m in unit.by_model.values())
+
+        if at >= fine_start:
+            idx15 = min(287, max(0, int((float(at) - fine_start) / 900.0)))
+            if delta > 0:
+                spend15m[idx15] += delta
+            calls15m[idx15] += 1
+
+        if at >= spend5m_start:
+            idx5 = min(71, max(0, int((float(at) - spend5m_start) / 300.0)))
+            if delta > 0:
+                spend5m[idx5] += delta
+            calls5m[idx5] += 1
 
         if at >= last24_start:
             prev_fb24 = cost24.fallback
@@ -14503,12 +14593,21 @@ def timeline_72h(call_records, act72, now_ts=None, default_fallback="gemini-4-ne
     denom24 = in24 + cached24
     intervals72, work72 = _coalesce_intervals_48h(act72.get("intervals") or [], bucket_start, end_ts)
     _, work24 = _coalesce_intervals_48h(intervals72, last24_start, end_ts)
+    dots = _build_call_dots(items, min(bucket_start, fine_start), end_ts) if items is not None else (act72.get("callDots") or [])
     return {
         "start": round(bucket_start, 1),
         "end": round(end_ts, 1),
         "bucketSeconds": 3600,
         "hourlySpend": [round(b, 6) for b in hourly_spend],
         "hourlyCalls": hourly_calls,
+        "fineStart": round(fine_start, 1),
+        "fineBucketSeconds": 900,
+        "spend15m": [round(b, 6) for b in spend15m],
+        "calls15m": calls15m,
+        "spend5mStart": round(spend5m_start, 1),
+        "spend5m": [round(b, 6) for b in spend5m],
+        "calls5m": calls5m,
+        "callDots": dots,
         "spend24h": res24["total"],
         "spend72h": res72["total"],
         "estimated": bool(res72["estimated"] or res24["estimated"]),
@@ -14836,7 +14935,7 @@ def _build_info_and_calls(s, now_ts=None, agent_id=None):
         act["contextSeries"] = _context_series_48h(c_records, act["start"], act["end"])
         out.update(cinfo)
         out["cost48h"] = cost_48h(c_records, act["start"], act["end"], default_fallback="claude-opus-5-5")
-        out["timeline72h"] = timeline_72h(c_records, act72, now_ts=end_ts, default_fallback="claude-opus-5-5")
+        out["timeline72h"] = timeline_72h(c_records, act72, now_ts=end_ts, default_fallback="claude-opus-5-5", items=items)
         return out, items, c_records, []
     if s.source == "codex":
         xinfo, x_records = codex_engine.codex_info(s.db_path, s.effective_model, with_calls=True)
@@ -14856,13 +14955,13 @@ def _build_info_and_calls(s, now_ts=None, agent_id=None):
             out.update(xinfo)
         act["contextSeries"] = _context_series_48h(x_records or [], act["start"], act["end"])
         out["cost48h"] = cost_48h(x_records or [], act["start"], act["end"], default_fallback="gpt-6-3-astra")
-        out["timeline72h"] = timeline_72h(x_records or [], act72, now_ts=end_ts, default_fallback="gpt-6-3-astra")
+        out["timeline72h"] = timeline_72h(x_records or [], act72, now_ts=end_ts, default_fallback="gpt-6-3-astra", items=items)
         return out, items, x_records or [], []
     calls = _agy_generator_metadata(s)
     if not calls:
         act["contextSeries"] = []
         out["cost48h"] = cost_48h([], act["start"], act["end"], default_fallback="gemini-4-neon")
-        out["timeline72h"] = timeline_72h([], act72, now_ts=end_ts, default_fallback="gemini-4-neon")
+        out["timeline72h"] = timeline_72h([], act72, now_ts=end_ts, default_fallback="gemini-4-neon", items=items)
         return out, items, [], []
     total = {"input": 0, "cached": 0, "output": 0, "thinking": 0}
     name = None
@@ -14931,7 +15030,7 @@ def _build_info_and_calls(s, now_ts=None, agent_id=None):
                 rec["at"] = s.step_times[si]
     act["contextSeries"] = _context_series_48h(call_records, act["start"], act["end"])
     out["cost48h"] = cost_48h(call_records, act["start"], act["end"], default_fallback="gemini-4-neon")
-    out["timeline72h"] = timeline_72h(call_records, act72, now_ts=end_ts, default_fallback="gemini-4-neon")
+    out["timeline72h"] = timeline_72h(call_records, act72, now_ts=end_ts, default_fallback="gemini-4-neon", items=items)
     return out, items, call_records, steps
 
 
@@ -14948,7 +15047,7 @@ def session_info(s, also_ids=None):
     """What a conversation has cost and holds: times, counts, 48h activity/cost (merged across any
     same-agent retired sessions passed via `also_ids`) and what fills the context window now."""
     now_ts = time.time()
-    out, _, all_calls, _ = _build_info_and_calls(s, now_ts=now_ts)
+    out, cur_items, all_calls, _ = _build_info_and_calls(s, now_ts=now_ts)
     if not also_ids:
         return out
     with STORE.lock:
@@ -14963,6 +15062,7 @@ def session_info(s, also_ids=None):
     all_compactions_72 = list(t72.get("compactions") or all_compactions)
     all_wakes_72 = list(t72.get("wakes") or all_wakes)
     merged_calls = list(all_calls)
+    merged_items = list(cur_items or [])
     merged_any = False
     for prev_id in also_ids[:12]:
         if not prev_id or prev_id in seen:
@@ -14973,7 +15073,7 @@ def session_info(s, also_ids=None):
         if prev_s is None:
             continue
         try:
-            prev_out, _, prev_calls, _ = _build_info_and_calls(prev_s, now_ts=now_ts, agent_id=current_agent_id)
+            prev_out, prev_items, prev_calls, _ = _build_info_and_calls(prev_s, now_ts=now_ts, agent_id=current_agent_id)
         except Exception:
             continue
         prev_act = prev_out.get("activity48h") or {}
@@ -14985,6 +15085,7 @@ def session_info(s, also_ids=None):
         all_compactions_72.extend(prev_t72.get("compactions") or prev_act.get("compactions") or [])
         all_wakes_72.extend(prev_t72.get("wakes") or prev_act.get("wakes") or [])
         merged_calls.extend(prev_calls or [])
+        merged_items.extend(prev_items or [])
         merged_any = True
     if merged_any:
         intervals, work_sec = _coalesce_intervals_48h(all_intervals, act["start"], act["end"])
@@ -15007,6 +15108,7 @@ def session_info(s, also_ids=None):
             },
             now_ts=now_ts,
             default_fallback=default_fb,
+            items=merged_items,
         )
     return out
 

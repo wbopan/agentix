@@ -315,8 +315,64 @@
     chat.loadingOlder = false;
   }
 
-  // ---- Two-tab Agent Detail sheet (Status | Steps, Desktop Option M2 + Option A) ----------------------------------
-  let detailState = { open: false, sessionId: "", tab: "status", filter: "all", info: null, expandedId: "", showAllSubs: false, fullItems: new Map() };
+  // ---- Agent Detail Unified Trace Studio (Proposal A on desktop; 2-tab on mobile) --------------------------------
+  let detailState = {
+    open: false, sessionId: "", tab: "status", info: null, expandedId: "", showAllSubs: false,
+    fullItems: new Map(), windowHrs: 24, granSec: 900, timelineOpen: true, showTriggers: false,
+    search: "", filters: new Set(), collapsedTurns: new Set(), autoFollow: true, selectedSlot: null,
+  };
+  const AD_CATS = [
+    ["user", "User", "#007AFF"],
+    ["message", "Replies", "#248A3D"],
+    ["shell", "Shell", "#C97A00"],
+    ["file", "Files", "#0E8A8A"],
+    ["board", "Board", "#5856D6"],
+    ["thought", "Think", "#8E8E93"],
+    ["error", "Errors", "#D70015"],
+  ];
+  const AD_CAT_COLOR = Object.fromEntries([...AD_CATS.map(([k, , c]) => [k, c]), ["wake", "#6E6E73"]]);
+
+  function classifyDetailItem(it) {
+    if (!it) return "file";
+    const k = it.kind;
+    if (k === "user") return "user";
+    if (k === "inbox" || k === "wake") return (it.cite && String(it.cite).trim()) ? "user" : "wake";
+    if (k === "agent" || k === "commentary") return "message";
+    if (k === "thought") return "thought";
+    if (k === "error") return "error";
+    if (k === "tool") {
+      const t = it.tool || {};
+      if (t.status === "failed") return "error";
+      const nm = String(t.name || "").toLowerCase();
+      const ic = String(t.icon || "").toLowerCase();
+      if (nm.includes("send_message") || nm === "user_message") return "message";
+      if (/post|read_board|agentix|spawn|agents|conversation|no_reply|subscribe/.test(nm)) return "board";
+      if (ic === "terminal" || ic === "command" || /command|exec|bash|shell|terminal/.test(nm)) return "shell";
+      return "file";
+    }
+    return "wake";
+  }
+
+  function fullItemBodyText(it) {
+    if (!it) return "";
+    if (it.kind === "user") return it.text || "";
+    if (it.kind === "inbox" || it.kind === "wake") {
+      const c = (it.cite || "").trim();
+      const b = (it.text || "").trim();
+      if (c && b && c !== b) return `${c}\n\n${b}`;
+      return c || b;
+    }
+    if (it.kind === "tool") {
+      const t = it.tool || {};
+      if (t.name === "user_message" && t.msg && Array.isArray(t.msg.bubbles)) {
+        return t.msg.bubbles.filter(Boolean).join("\n\n");
+      }
+      if (t.post) return t.post;
+      return [t.done || t.doing || t.name, t.command, t.args, t.output].filter(Boolean).join("\n\n");
+    }
+    return it.text || "";
+  }
+
   function ensureDetailModal() {
     let el = $("agent-detail-modal");
     if (el) return el;
@@ -327,7 +383,10 @@
       `<div class="ad-head"><div class="ad-title-wrap"><span class="ad-title"></span><span class="ad-sub"></span></div>` +
       `<div class="ad-tabs" role="tablist"><button type="button" class="ad-tab" data-ad-tab="status" role="tab">Status</button>` +
       `<button type="button" class="ad-tab" data-ad-tab="steps" role="tab">Steps</button></div>` +
-      `<button type="button" class="ad-close" aria-label="Close">&times;</button></div>` +
+      `<div class="ad-head-right"><span class="ad-head-cost"></span>` +
+      `<button type="button" class="ad-hbtn" data-ad-toggle-timeline="1">Timeline</button>` +
+      `<button type="button" class="ad-hbtn" data-ad-toggle-triggers="1">Triggers</button>` +
+      `<button type="button" class="ad-close" aria-label="Close">&times;</button></div></div>` +
       `<div class="ad-body"></div></div>`;
     el.querySelector(".ad-scrim").addEventListener("click", closeAgentDetail);
     el.querySelector(".ad-close").addEventListener("click", closeAgentDetail);
@@ -337,16 +396,73 @@
       detailState.tab = btn.dataset.adTab === "steps" ? "steps" : "status";
       renderAgentDetail();
     });
+    el.querySelector(".ad-head-right").addEventListener("click", (e) => {
+      if (e.target.closest("[data-ad-toggle-timeline]")) { detailState.timelineOpen = !detailState.timelineOpen; renderAgentDetail(); return; }
+      if (e.target.closest("[data-ad-toggle-triggers]")) { detailState.showTriggers = !detailState.showTriggers; renderAgentDetail(); return; }
+    });
+    el.querySelector(".ad-body").addEventListener("input", (e) => {
+      if (e.target && e.target.matches("[data-ad-search]")) {
+        detailState.search = e.target.value || "";
+        const pos = e.target.selectionStart;
+        renderAgentDetail();
+        const inp = el.querySelector("[data-ad-search]");
+        if (inp) { inp.focus(); try { inp.setSelectionRange(pos, pos); } catch (_) {} }
+      }
+    });
     el.querySelector(".ad-body").addEventListener("click", async (e) => {
+      const winBtn = e.target.closest("[data-ad-win]");
+      if (winBtn) {
+        detailState.windowHrs = Number(winBtn.dataset.adWin) || 24;
+        if (detailState.windowHrs !== 6 && detailState.granSec === 300) detailState.granSec = 900;
+        detailState.selectedSlot = null;
+        renderAgentDetail();
+        return;
+      }
+      const granBtn = e.target.closest("[data-ad-gran]");
+      if (granBtn) {
+        detailState.granSec = Number(granBtn.dataset.adGran) || 900;
+        if (detailState.granSec === 300) detailState.windowHrs = 6;
+        detailState.selectedSlot = null;
+        renderAgentDetail();
+        return;
+      }
       const chip = e.target.closest("[data-ad-filter]");
-      if (chip) { detailState.filter = chip.dataset.adFilter; renderAgentDetail(); return; }
+      if (chip) {
+        const k = chip.dataset.adFilter;
+        if (k === "all") detailState.filters.clear();
+        else if (detailState.filters.has(k)) detailState.filters.delete(k);
+        else detailState.filters.add(k);
+        renderAgentDetail();
+        return;
+      }
+      if (e.target.closest("[data-ad-fold-all]")) {
+        const turns = [...el.querySelectorAll("[data-ad-turn]")].map((n) => n.dataset.adTurn);
+        const allFolded = turns.length > 0 && turns.every((tid) => detailState.collapsedTurns.has(tid));
+        detailState.collapsedTurns = allFolded ? new Set() : new Set(turns);
+        renderAgentDetail();
+        return;
+      }
+      if (e.target.closest("[data-ad-live-toggle]")) {
+        detailState.autoFollow = !detailState.autoFollow;
+        renderAgentDetail();
+        return;
+      }
+      const turnHdr = e.target.closest("[data-ad-turn-toggle]");
+      if (turnHdr) {
+        const tid = turnHdr.dataset.adTurnToggle;
+        if (detailState.collapsedTurns.has(tid)) detailState.collapsedTurns.delete(tid);
+        else detailState.collapsedTurns.add(tid);
+        renderAgentDetail();
+        return;
+      }
       if (e.target.closest("[data-ad-older]")) { await loadOlder(); renderAgentDetail(); return; }
       if (e.target.closest("[data-ad-toggle-subs]")) { detailState.showAllSubs = !detailState.showAllSubs; renderAgentDetail(); return; }
       const stepRow = e.target.closest("[data-ad-step]");
       if (stepRow) {
         const itemId = stepRow.dataset.adStep;
-        const wide = window.matchMedia && window.matchMedia("(min-width: 780px)").matches;
+        const wide = window.matchMedia && window.matchMedia("(min-width: 900px)").matches;
         detailState.expandedId = (!wide && detailState.expandedId === itemId) ? "" : itemId;
+        detailState.autoFollow = false;
         renderAgentDetail();
         if (detailState.expandedId && !detailState.fullItems.has(itemId) && detailState.sessionId) {
           try {
@@ -401,15 +517,21 @@
     return "tomorrow";
   }
 
-  function renderWebTimelineSvg(t72, ctxMax) {
-    const hourly = Array.isArray(t72.hourlySpend) ? t72.hourlySpend : [];
-    const totalHrs = Math.max(24, hourly.length || 72);
-    const pxPerHr = 16;
-    const svgW = Math.round(totalHrs * pxPerHr);
-    const H = 174, ctxTop = 18, ctxBot = 74, ctxH = ctxBot - ctxTop, spTop = 98, spBot = 144, spH = spBot - spTop, railY = 152, railH = 4;
-    const start = Number(t72.start) || (Date.now() / 1000 - totalHrs * 3600);
-    const end = Math.max(start + 3600, Number(t72.end) || Date.now() / 1000);
-    const xOfTs = (ts) => Math.max(0, Math.min(svgW, ((ts - start) / 3600) * pxPerHr));
+  function renderWebTimelineSvg(t72, ctxMax, liveItems) {
+    const use5m = detailState.granSec === 300 && Array.isArray(t72.spend5m) && t72.spend5m.length;
+    const use15m = (detailState.granSec === 900 || detailState.granSec === 300) && !use5m && Array.isArray(t72.spend15m) && t72.spend15m.length;
+    const spend = use5m ? t72.spend5m : (use15m ? t72.spend15m : (Array.isArray(t72.hourlySpend) ? t72.hourlySpend : []));
+    const bucketSec = use5m ? 300 : (use15m ? (Number(t72.fineBucketSeconds) || 900) : 3600);
+    const start = use5m ? Number(t72.spend5mStart) : (use15m ? Number(t72.fineStart) : Number(t72.start));
+    const end = Math.max(start + bucketSec * 4, Number(t72.end) || Date.now() / 1000);
+    const visSec = Math.min(detailState.windowHrs * 3600, Math.max(bucketSec * 4, end - start));
+    const baseViewW = 1140;
+    const pxPerSec = baseViewW / Math.max(1, visSec);
+    const svgW = Math.max(baseViewW, Math.ceil((end - start) * pxPerSec));
+    const H = 182, ctxTop = 16, ctxBot = 50, ctxH = ctxBot - ctxTop;
+    const dotTop = 58, dotBot = 102, spTop = 118, spBot = 164, spH = spBot - spTop;
+    const xOfTs = (ts) => Math.max(0, Math.min(svgW, (ts - start) * pxPerSec));
+    const slotW = bucketSec * pxPerSec;
 
     const pts = (Array.isArray(t72.contextSeries) ? t72.contextSeries : [])
       .filter((p) => Array.isArray(p) && p.length >= 2 && p[1] > 0)
@@ -438,63 +560,82 @@
       linePaths += `<path d="${d}" fill="none" stroke="currentColor" stroke-opacity="0.78" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>`;
     }
 
-    const last24 = hourly.slice(-24);
-    const max24 = Math.max(...last24, 0);
-    const sum24 = Math.max(Number(t72.spend24h) || 0, last24.reduce((a, b) => a + b, 0));
-    const peakIdx = max24 > 0 ? Math.max(0, hourly.length - 24) + last24.indexOf(max24) : -1;
-    const peakPct = (sum24 > 0 && max24 > 0) ? Math.round((max24 / sum24) * 100) : 0;
-    const maxAll = Math.max(...hourly, 0.05);
+    // 6-row Categorized Call Dots (server callDots + live session items)
+    const rowY = { user: dotTop + 4, wake: dotTop + 4, error: dotTop + 4, message: dotTop + 11.5, shell: dotTop + 19, file: dotTop + 26.5, board: dotTop + 34, thought: dotTop + 40.5 };
+    const dotBins = new Map();
+    const pushDot = (ts, cat, n) => {
+      if (!ts || ts < start || ts > end || !(cat in rowY)) return;
+      const bx = Math.round(xOfTs(ts) / 5) * 5;
+      const key = `${bx}-${cat}`;
+      dotBins.set(key, (dotBins.get(key) || 0) + (n || 1));
+    };
+    for (const d of (Array.isArray(t72.callDots) ? t72.callDots : [])) pushDot(d.ts, d.cat, d.n);
+    for (const it of (liveItems || [])) if (it.ts) pushDot(it.ts, classifyDetailItem(it), 1);
+    let dotsSvg = "";
+    for (const [key, cnt] of dotBins.entries()) {
+      const [bxStr, cat] = key.split("-");
+      const bx = Number(bxStr), y = rowY[cat], col = AD_CAT_COLOR[cat] || "#8E8E93";
+      const r = cat === "thought" ? 1.6 : (cat === "error" ? 3.5 : (cat === "user" ? 3.1 : Math.min(3.1, 1.7 + Math.log2(cnt + 1) * 0.45)));
+      const op = cat === "thought" ? "0.42" : (cat === "user" || cat === "error" ? "0.95" : "0.84");
+      dotsSvg += `<circle cx="${bx.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(1)}" fill="${col}" fill-opacity="${op}"/>`;
+    }
+
+    const visSlots = Math.min(spend.length, Math.max(1, Math.round(visSec / bucketSec)));
+    const sliceStart = Math.max(0, spend.length - visSlots);
+    const visSlice = spend.slice(sliceStart);
+    const maxVis = Math.max(...visSlice, 0);
+    const sumVis = visSlice.reduce((a, b) => a + b, 0);
+    const peakIdx = maxVis > 0 ? sliceStart + visSlice.indexOf(maxVis) : -1;
+    const peakPct = (sumVis > 0 && maxVis > 0) ? Math.round((maxVis / sumVis) * 100) : 0;
+    const maxAll = Math.max(...spend, 0.05);
+
     let bars = "";
-    for (let h = 0; h < hourly.length; h++) {
-      const v = Number(hourly[h]) || 0;
-      const bx = h * pxPerHr + 1;
-      const bw = pxPerHr - 2;
+    const gap = slotW > 7 ? 1.8 : 1.0;
+    const bw = Math.max(2.2, slotW - gap);
+    for (let i = 0; i < spend.length; i++) {
+      const v = Number(spend[i]) || 0;
+      const bx = i * slotW + gap / 2;
       if (v <= 0.0005) {
         bars += `<rect x="${bx.toFixed(1)}" y="${(spBot - 1.5).toFixed(1)}" width="${bw.toFixed(1)}" height="1.5" rx="0.75" fill="currentColor" fill-opacity="0.06"/>`;
         continue;
       }
-      const bh = Math.max(3.5, (v / maxAll) * spH);
-      const isPeak = h === peakIdx;
-      bars += `<rect x="${bx.toFixed(1)}" y="${(spBot - bh).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="currentColor" fill-opacity="${isPeak ? "0.92" : "0.24"}"/>`;
+      const bh = Math.max(3, (v / maxAll) * (spH - 2));
+      const isPeak = i === peakIdx;
+      bars += `<rect x="${bx.toFixed(1)}" y="${(spBot - bh).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="1.8" fill="currentColor" fill-opacity="${isPeak ? "0.92" : "0.24"}"/>`;
       if (isPeak) {
-        const lx = h >= hourly.length - 2 ? svgW - 2 : bx + bw / 2;
-        const anc = h >= hourly.length - 2 ? "end" : "middle";
-        bars += `<text x="${lx.toFixed(1)}" y="${(spBot - bh - 4).toFixed(1)}" text-anchor="${anc}" font-size="9.2" font-weight="600" fill="currentColor">${escHtml(shortMoney(v))}${peakPct ? ` (${peakPct}%)` : ""}</text>`;
+        const t0 = start + i * bucketSec, t1 = Math.min(end, t0 + bucketSec);
+        const nearRight = (svgW - bx) < 130;
+        const lx = nearRight ? Math.max(4, bx - 4) : Math.min(svgW - 4, bx + bw + 5);
+        const anc = nearRight ? "end" : "start";
+        bars += `<text x="${lx.toFixed(1)}" y="${Math.max(dotBot + 11, spBot - bh + 7).toFixed(1)}" text-anchor="${anc}" font-size="9.5" font-weight="600" fill="currentColor">${escHtml(shortMoney(v))}${peakPct ? ` (${peakPct}%)` : ""} ${escHtml(clockOf(t0))}–${escHtml(clockOf(t1))}</text>`;
       }
-    }
-
-    let rail = `<rect x="0" y="${railY}" width="${svgW}" height="${railH}" rx="2" fill="currentColor" fill-opacity="0.06"/>`;
-    for (const iv of (Array.isArray(t72.intervals) ? t72.intervals : [])) {
-      if (!Array.isArray(iv) || iv.length < 2) continue;
-      const x0 = xOfTs(iv[0]), x1 = xOfTs(iv[1]);
-      rail += `<rect x="${x0.toFixed(1)}" y="${railY}" width="${Math.max(2, x1 - x0).toFixed(1)}" height="${railH}" rx="2" fill="currentColor" fill-opacity="0.42"/>`;
     }
 
     let cuts = "";
     for (const r of recs) {
       const rx = xOfTs(r).toFixed(1);
-      cuts += `<line x1="${rx}" y1="${ctxTop - 2}" x2="${rx}" y2="${railY + railH + 2}" stroke="#00A3A3" stroke-width="1.3"/><text x="${rx}" y="12" text-anchor="middle" font-size="8.5" font-weight="700" fill="#00A3A3">R</text>`;
+      cuts += `<line x1="${rx}" y1="${ctxTop - 2}" x2="${rx}" y2="${spBot}" stroke="#00A3A3" stroke-width="1.3"/><text x="${rx}" y="11" text-anchor="middle" font-size="8.5" font-weight="700" fill="#00A3A3">R</text>`;
     }
     for (const c of comps) {
       const cx = xOfTs(c).toFixed(1);
-      cuts += `<line x1="${cx}" y1="${ctxTop - 2}" x2="${cx}" y2="${railY + railH + 2}" stroke="#E07A00" stroke-width="1.15" stroke-dasharray="2.5 2.2"/><text x="${cx}" y="12" text-anchor="middle" font-size="8.5" font-weight="700" fill="#E07A00">C</text>`;
+      cuts += `<line x1="${cx}" y1="${ctxTop - 2}" x2="${cx}" y2="${spBot}" stroke="#E07A00" stroke-width="1.15" stroke-dasharray="2.5 2.2"/><text x="${cx}" y="11" text-anchor="middle" font-size="8.5" font-weight="700" fill="#E07A00">C</text>`;
     }
 
     let ticks = "";
-    const step6 = 6 * 3600;
+    const stepSec = detailState.windowHrs <= 6 ? 3600 : (detailState.windowHrs <= 24 ? 3 * 3600 : 6 * 3600);
     const tzOff = -new Date().getTimezoneOffset() * 60;
-    const first6 = Math.ceil((start + tzOff) / step6) * step6 - tzOff;
-    for (let ts = first6; ts < end - 1800; ts += step6) {
+    const firstTick = Math.ceil((start + tzOff) / stepSec) * stepSec - tzOff;
+    for (let ts = firstTick; ts < end - 900; ts += stepSec) {
       const tx = xOfTs(ts).toFixed(1);
       ticks += `<text x="${tx}" y="${H - 3}" text-anchor="middle" font-size="9.5" fill="currentColor" fill-opacity="0.45">${escHtml(clockOf(ts))}</text>`;
     }
     ticks += `<text x="${svgW - 2}" y="${H - 3}" text-anchor="end" font-size="9.5" font-weight="600" fill="currentColor" fill-opacity="0.68">Now</text>`;
 
     return `<svg width="${svgW}" height="${H}" viewBox="0 0 ${svgW} ${H}" style="display:block">` +
-      `<line x1="0" y1="${ctxTop}" x2="${svgW}" y2="${ctxTop}" stroke="currentColor" stroke-opacity="0.09" stroke-dasharray="2 3"/>` +
       `<line x1="0" y1="${ctxBot}" x2="${svgW}" y2="${ctxBot}" stroke="currentColor" stroke-opacity="0.09"/>` +
+      `<line x1="0" y1="${dotBot + 3}" x2="${svgW}" y2="${dotBot + 3}" stroke="currentColor" stroke-opacity="0.09"/>` +
       `<line x1="0" y1="${spBot}" x2="${svgW}" y2="${spBot}" stroke="currentColor" stroke-opacity="0.09"/>` +
-      `${linePaths}${bars}${rail}${cuts}${ticks}</svg>`;
+      `${linePaths}${dotsSvg}${bars}${cuts}${ticks}</svg>`;
   }
 
   async function openAgentDetail(sid, tab) {
@@ -504,6 +645,7 @@
     detailState.tab = tab === "steps" ? "steps" : "status";
     detailState.expandedId = "";
     detailState.showAllSubs = false;
+    detailState.showTriggers = false;
     const modal = ensureDetailModal();
     modal.hidden = false;
     renderAgentDetail();
@@ -520,6 +662,148 @@
     if (detailState.open) renderAgentDetail();
   }
 
+  function buildDetailTriggersHtml(st, info) {
+    const bgTasks = Array.isArray(st.backgroundTasks) ? st.backgroundTasks : [];
+    const wakes = (info && info.triggers && Array.isArray(info.triggers.scheduledWakes)) ? info.triggers.scheduledWakes : [];
+    const subs = (info && info.triggers && Array.isArray(info.triggers.subscriptions)) ? info.triggers.subscriptions : [];
+    const shownSubs = detailState.showAllSubs ? subs : subs.slice(0, 3);
+    const hiddenSubs = Math.max(0, subs.length - shownSubs.length);
+    if (!bgTasks.length && !wakes.length && !subs.length) {
+      return `<div class="ad-quiet"><b>Passive only</b><span>No scheduled check-ins, subscriptions, or background tasks</span></div>`;
+    }
+    const rows = [];
+    for (const bg of bgTasks) rows.push(`<div class="ad-trow"><div class="ad-tmain"><b>${escHtml(bg.title || "Background task")}</b><span>Background task</span></div><div class="ad-tright live">Running</div></div>`);
+    for (const w of wakes) rows.push(`<div class="ad-trow"><div class="ad-tmain"><b>${escHtml(w.title || "Scheduled check-in")}</b><span>${escHtml(w.selfWake ? `Check-in in #${w.channel}` : `Check-in from @${w.sender}`)}</span></div><div class="ad-tright"><b>${escHtml(clockOf(w.at))}</b><span>${escHtml(relCountdown(w.at))}</span></div></div>`);
+    for (const s of shownSubs) {
+      const ch = s.channel === "*" ? "All channels" : `#${s.channel}`;
+      rows.push(`<div class="ad-trow"><div class="ad-tmain"><b>${escHtml(ch)} ${escHtml(s.sender ? `from @${s.sender}` : "all posts")}</b><span>${s.once ? "One-shot subscription" : "Persistent subscription"}</span></div><div class="ad-tright"><span class="ad-pill">${s.once ? "Once" : "Always"}</span></div></div>`);
+    }
+    if (hiddenSubs > 0) rows.push(`<button type="button" class="ad-trow ad-tbtn" data-ad-toggle-subs="1"><div class="ad-tmain"><b>+${hiddenSubs} more subscriptions</b><span>Show all ${subs.length} channel listeners</span></div></button>`);
+    else if (detailState.showAllSubs && subs.length > 3) rows.push(`<button type="button" class="ad-trow ad-tbtn" data-ad-toggle-subs="1"><div class="ad-tmain"><span>Show fewer subscriptions</span></div></button>`);
+    return `<div class="ad-tgroup">${rows.join("")}</div>`;
+  }
+
+  function renderDetailTimelineBand(t72, ctx, items) {
+    if (!t72) return "";
+    const wins = [6, 24, 72].map((h) => `<button type="button" class="ad-seg${detailState.windowHrs === h ? " active" : ""}" data-ad-win="${h}">${h}h</button>`).join("");
+    const grans = [[300, "5m"], [900, "15m"], [3600, "1h"]].map(([sec, lbl]) => `<button type="button" class="ad-seg${detailState.granSec === sec ? " active" : ""}" data-ad-gran="${sec}">${lbl}</button>`).join("");
+    const dotKey = AD_CATS.map(([k, lbl, col]) => `<span class="ad-dk"><i style="background:${col}"></i>${lbl}</span>`).join("");
+    return `<div class="ad-tl-band"><div class="ad-tl-bar"><div class="ad-tl-left">` +
+      `<span class="ad-tl-title">Trajectory &amp; Spend</span><div class="ad-segs">${wins}</div><div class="ad-segs">${grans}</div>` +
+      `<div class="ad-dot-key">${dotKey}</div></div>` +
+      `<span class="ad-tl-meta">${escHtml(shortSpan(t72.workingSeconds24h))} active</span></div>` +
+      `<div class="ad-chart-scroll">${renderWebTimelineSvg(t72, ctx && ctx.max, items)}</div></div>`;
+  }
+
+  function renderDetailTraceHtml(chat, st, wide) {
+    const items = chat ? [...chat.items.values()].sort((a, b) => (a.ord || 0) - (b.ord || 0)) : [];
+    const q = detailState.search.trim().toLowerCase();
+    const totals = {};
+    for (const it of items) {
+      if (!["user", "inbox", "wake", "agent", "commentary", "thought", "tool", "error"].includes(it.kind)) continue;
+      const c = classifyDetailItem(it);
+      const b = c === "wake" ? "user" : c;
+      totals[b] = (totals[b] || 0) + 1;
+    }
+    const totalAll = Object.values(totals).reduce((a, b) => a + b, 0);
+    const matches = (it) => {
+      if (detailState.filters.size) {
+        const c = classifyDetailItem(it);
+        if (!detailState.filters.has(c === "wake" ? "user" : c)) return false;
+      }
+      if (q) return (fullItemBodyText(it) + " " + (it.sender || "") + " " + ((it.tool && it.tool.name) || "")).toLowerCase().includes(q);
+      return true;
+    };
+
+    // Group into collapsible Turns
+    const entries = [];
+    const visibleFlat = [];
+    let curOpener = null, curSteps = [], turnNum = 0;
+    const flush = (isLatest) => {
+      const all = [...(curOpener ? [curOpener] : []), ...curSteps];
+      if (!all.length) { curOpener = null; curSteps = []; return; }
+      turnNum += 1;
+      const vis = all.filter(matches);
+      if (vis.length) {
+        const tid = (curOpener && curOpener.id) || all[0].id || `t-${turnNum}`;
+        entries.push({ kind: "turn", id: tid, num: turnNum, opener: curOpener, steps: vis, all, isLatest, isRunning: isLatest && !!st.working });
+        visibleFlat.push(...vis);
+      }
+      curOpener = null; curSteps = [];
+    };
+    for (const it of items) {
+      if (it.kind === "event" && ["compacted", "recycled", "moved"].includes(it.event || "")) { flush(false); entries.push({ kind: "event", item: it }); continue; }
+      if (["user", "inbox", "wake"].includes(it.kind)) { if (curOpener || curSteps.length) flush(false); curOpener = it; continue; }
+      if (["tool", "thought", "agent", "commentary", "error"].includes(it.kind)) curSteps.push(it);
+    }
+    flush(true);
+
+    if (wide && (!detailState.expandedId || !visibleFlat.some((x) => x.id === detailState.expandedId)) && visibleFlat.length) {
+      detailState.expandedId = visibleFlat[visibleFlat.length - 1].id;
+    }
+
+    const chips = `<button type="button" class="ad-chip${!detailState.filters.size ? " active" : ""}" data-ad-filter="all">All <b>${totalAll}</b></button>` +
+      AD_CATS.map(([k, lbl, col]) => {
+        const n = totals[k] || 0;
+        const on = detailState.filters.has(k);
+        if (!n && !on) return "";
+        return `<button type="button" class="ad-chip${on ? " active-sub" : ""}${k === "error" ? " err" : ""}" data-ad-filter="${k}"><i style="background:${col}"></i>${lbl} <b>${n}</b></button>`;
+      }).join("");
+
+    const toolbar = `<div class="ad-toolbar"><input type="search" class="ad-search" data-ad-search="1" value="${escHtml(detailState.search)}" placeholder="Search messages, tools, output">` +
+      `<div class="ad-filters">${chips}</div>` +
+      `<button type="button" class="ad-tact" data-ad-fold-all="1">Fold turns</button>` +
+      `<button type="button" class="ad-tact${st.working && detailState.autoFollow ? " live" : ""}" data-ad-live-toggle="1">Live</button></div>`;
+
+    let listHtml = (chat && chat.hasOlder ? `<div class="ad-older-wrap"><button type="button" class="ad-older" data-ad-older="1">Load earlier turns</button></div>` : "") + `<div class="ad-turns">`;
+    for (const e of entries) {
+      if (e.kind === "event") {
+        const it = e.item;
+        listHtml += `<div class="ad-event">${escHtml(it.event === "compacted" ? "Context compacted" : it.event === "recycled" ? "Context recycled" : (it.text || "Session moved"))} ${escHtml(clockOf(it.ts))}</div>`;
+        continue;
+      }
+      const folded = !q && detailState.collapsedTurns.has(e.id);
+      const isUser = e.opener && (e.opener.kind === "user" || !!(e.opener.cite && e.opener.cite.trim()));
+      const badge = isUser ? "You" : ((e.opener && e.opener.sender) ? `@${e.opener.sender}` : (e.opener && e.opener.source === "timer" ? "Timer" : "System"));
+      const prev = plain(fullItemBodyText(e.opener || e.steps[0])).slice(0, 120) || `Turn #${e.num}`;
+      const rows = folded ? "" : e.steps.map((it) => {
+        const cat = classifyDetailItem(it);
+        const col = AD_CAT_COLOR[cat] || "#8E8E93";
+        const isRunning = e.isRunning && it.kind === "tool" && it.tool && it.tool.status === "running";
+        const selected = detailState.expandedId === it.id;
+        const line = plain(fullItemBodyText(it)).slice(0, 160) || (it.tool && it.tool.name) || it.kind;
+        const meta = isRunning ? "running" : (it.tool && it.tool.secs ? `${Number(it.tool.secs).toFixed(1)}s` : clockOf(it.ts));
+        const inlinePre = (!wide && selected) ? `<pre class="ad-step-pre">${escHtml(fullItemBodyText(detailState.fullItems.get(it.id) || it).slice(0, 8000))}</pre>` : "";
+        return `<div class="ad-step${cat === "error" ? " err" : ""}${selected ? " selected" : ""}${isRunning ? " running" : ""}" data-ad-step="${escHtml(it.id)}">` +
+          `<div class="ad-step-line"><span class="ad-step-l"><i class="ad-dot" style="background:${col}"></i><span class="ad-step-title">${escHtml(line)}</span></span>` +
+          `<span class="ad-step-meta">${escHtml(meta)}</span></div>${inlinePre}</div>`;
+      }).join("");
+      listHtml += `<div class="ad-turn${isUser ? " user" : ""}${e.isRunning ? " live" : ""}${folded ? " folded" : ""}" data-ad-turn="${escHtml(e.id)}">` +
+        `<button type="button" class="ad-turn-head" data-ad-turn-toggle="${escHtml(e.id)}">` +
+        `<span class="ad-chev">${folded ? "▸" : "▾"}</span><span class="ad-tnum">#${e.num}</span>` +
+        `<span class="ad-tbadge${isUser ? " user" : ""}">${escHtml(badge)}</span>` +
+        `<span class="ad-tprev">${escHtml(prev)}</span>` +
+        `<span class="ad-tmeta">${escHtml(clockOf((e.opener || e.steps[0]).ts))}</span></button>` +
+        (folded ? `<div class="ad-tfold">${e.all.length} steps</div>` : `<div class="ad-turn-steps">${rows}</div>`) + `</div>`;
+    }
+    if (!entries.length) listHtml += `<div class="ad-empty">${q ? "No matching steps" : "No steps yet"}</div>`;
+    listHtml += `</div>`;
+
+    if (!wide) return toolbar + `<div class="ad-mobile-scroll">${listHtml}</div>`;
+    const selItem = visibleFlat.find((x) => x.id === detailState.expandedId);
+    const fullSel = selItem ? (detailState.fullItems.get(selItem.id) || selItem) : null;
+    let detailPane = `<div class="ad-empty">Select a message or step</div>`;
+    if (fullSel) {
+      const cat = classifyDetailItem(fullSel);
+      const col = AD_CAT_COLOR[cat] || "#8E8E93";
+      const fullTxt = fullItemBodyText(fullSel);
+      detailPane = `<div class="ad-reader-head"><span class="ad-reader-pill" style="color:${col}"><i class="ad-dot" style="background:${col}"></i>${escHtml(fullSel.tool && fullSel.tool.name ? fullSel.tool.name : fullSel.kind)}</span>` +
+        `<span class="ad-reader-meta">${escHtml(clockOf(fullSel.ts))} ${fullTxt.length} chars</span></div>` +
+        `<pre class="ad-step-pre ad-pane-pre">${escHtml(fullTxt)}</pre>`;
+    }
+    return toolbar + `<div class="ad-steps-split"><div class="ad-steps-col">${listHtml}</div><div class="ad-detail-col">${detailPane}</div></div>`;
+  }
+
   function renderAgentDetail() {
     const modal = $("agent-detail-modal");
     if (!modal || !detailState.open) return;
@@ -527,162 +811,47 @@
     const st = (chat && chat.state) || S.sessions.get(detailState.sessionId) || {};
     const title = plain(st.title) || detailState.sessionId;
     const info = detailState.info;
+    const t72 = info && info.timeline72h;
+    const c48 = info && info.cost48h;
+    const ctx = info && info.context;
     const modelLabel = (info && (info.modelName || info.model)) || st.model || "";
     const stateLabel = st.working ? "Working" : (Array.isArray(st.backgroundTasks) && st.backgroundTasks.length ? "Waiting" : "Idle");
-    modal.querySelector(".ad-title").textContent = detailState.tab === "steps" ? title : "Agent Detail";
-    modal.querySelector(".ad-sub").textContent = detailState.tab === "steps" ? [modelLabel, stateLabel].filter(Boolean).join("  ") : "";
+    const costStr = t72 ? shortMoney(t72.spend24h, t72.estimated) : (c48 ? shortMoney(c48.total, c48.estimated) : "–");
+    const wide = window.matchMedia && window.matchMedia("(min-width: 900px)").matches;
+    const items = chat ? [...chat.items.values()] : [];
+
+    modal.querySelector(".ad-title").textContent = title;
+    modal.querySelector(".ad-sub").textContent = [modelLabel, stateLabel, ctx && ctx.max ? `Ctx ${shortTok(ctx.used)} / ${shortTok(ctx.max)}` : ""].filter(Boolean).join("  ");
+    modal.querySelector(".ad-head-cost").textContent = costStr;
     modal.querySelectorAll(".ad-tab").forEach((b) => {
       const on = b.dataset.adTab === detailState.tab;
       b.classList.toggle("active", on);
       b.setAttribute("aria-selected", on ? "true" : "false");
     });
+
     const body = modal.querySelector(".ad-body");
-    if (detailState.tab === "status") {
-      const t72 = info && info.timeline72h;
-      const c48 = info && info.cost48h;
-      const ctx = info && info.context;
-      const costStr = t72 ? shortMoney(t72.spend24h, t72.estimated) : (c48 ? shortMoney(c48.total, c48.estimated) : "–");
-      const cacheHit = t72 && typeof t72.cacheHit24h === "number" ? t72.cacheHit24h : (c48 && typeof c48.cacheHit === "number" ? c48.cacheHit : null);
-      const cacheStr = cacheHit != null ? `${Math.round(cacheHit * 100)}% cached` : "";
-      const ctxStr = ctx ? `${shortTok(ctx.used)} / ${shortTok(ctx.max)}` : "–";
-      const ctxPct = ctx && ctx.max > 0 ? Math.min(100, Math.round((ctx.used / ctx.max) * 100)) : 0;
-      const bgTasks = Array.isArray(st.backgroundTasks) ? st.backgroundTasks : [];
-      const wakes = (info && info.triggers && Array.isArray(info.triggers.scheduledWakes)) ? info.triggers.scheduledWakes : [];
-      const subs = (info && info.triggers && Array.isArray(info.triggers.subscriptions)) ? info.triggers.subscriptions : [];
-      const shownSubs = detailState.showAllSubs ? subs : subs.slice(0, 3);
-      const hiddenSubs = Math.max(0, subs.length - shownSubs.length);
-
-      let trigHtml = "";
-      if (!bgTasks.length && !wakes.length && !subs.length) {
-        trigHtml = `<div class="ad-quiet"><b>Passive only</b><span>No scheduled check-ins, subscriptions, or background tasks</span></div>`;
-      } else {
-        const rows = [];
-        for (const bg of bgTasks) {
-          rows.push(`<div class="ad-trow"><div class="ad-tmain"><b>${escHtml(bg.title || "Background task")}</b><span>Background task</span></div><div class="ad-tright live">Running</div></div>`);
-        }
-        for (const w of wakes) {
-          rows.push(`<div class="ad-trow"><div class="ad-tmain"><b>${escHtml(w.title || "Scheduled check-in")}</b><span>${escHtml(w.selfWake ? `Check-in in #${w.channel}` : `Check-in from @${w.sender}`)}</span></div><div class="ad-tright"><b>${escHtml(clockOf(w.at))}</b><span>${escHtml(relCountdown(w.at))}</span></div></div>`);
-        }
-        for (const s of shownSubs) {
-          const ch = s.channel === "*" ? "All channels" : `#${s.channel}`;
-          rows.push(`<div class="ad-trow"><div class="ad-tmain"><b>${escHtml(ch)} ${escHtml(s.sender ? `from @${s.sender}` : "all posts")}</b><span>${s.once ? "One-shot subscription" : "Persistent subscription"}</span></div><div class="ad-tright"><span class="ad-pill">${s.once ? "Once" : "Always"}</span></div></div>`);
-        }
-        if (hiddenSubs > 0) {
-          rows.push(`<button type="button" class="ad-trow ad-tbtn" data-ad-toggle-subs="1"><div class="ad-tmain"><b>+${hiddenSubs} more subscriptions</b><span>Show all ${subs.length} channel listeners</span></div></button>`);
-        } else if (detailState.showAllSubs && subs.length > 3) {
-          rows.push(`<button type="button" class="ad-trow ad-tbtn" data-ad-toggle-subs="1"><div class="ad-tmain"><span>Show fewer subscriptions</span></div></button>`);
-        }
-        trigHtml = `<div class="ad-tgroup">${rows.join("")}</div>`;
-      }
-
-      const timelineHtml = t72
-        ? `<div class="ad-sec"><div class="ad-sec-hdr"><span>Last 24h <small>scroll for 72h</small></span><span>${escHtml(shortSpan(t72.workingSeconds24h))} active</span></div>` +
-          `<div class="ad-chart-wrap"><div class="ad-chart-scroll">${renderWebTimelineSvg(t72, ctx && ctx.max)}</div></div></div>`
+    if (wide) {
+      const trigDrawer = detailState.showTriggers
+        ? `<div class="ad-triggers-drawer"><div class="ad-sec-hdr"><span>Active &amp; Upcoming</span></div>${buildDetailTriggersHtml(st, info)}</div>`
         : "";
-
-      body.innerHTML = `<div class="ad-status-wrap">` +
-        `<div class="ad-agent-hdr"><div><div class="ad-agent-name">${escHtml(title)}</div><div class="ad-agent-meta">${escHtml([modelLabel, stateLabel].filter(Boolean).join("  "))}</div></div>` +
-        `<div class="ad-cost-box"><div class="ad-cost-val">${escHtml(costStr)}</div><div class="ad-cost-sub">${t72 ? "24h" : "48h"} ${escHtml(cacheStr)}</div></div></div>` +
-        `<div class="ad-status-grid">` +
-        `<div class="ad-col-main">${timelineHtml}` +
-        `<div class="ad-sec"><div class="ad-sec-hdr"><span>Context</span><b>${escHtml(ctxStr)}</b></div>` +
-        `<div class="ad-bar"><div class="ad-bar-fill" style="width:${ctxPct}%"></div></div></div></div>` +
-        `<div class="ad-col-side"><div class="ad-sec"><div class="ad-sec-hdr"><span>Active &amp; Upcoming</span><span>${(!bgTasks.length && !wakes.length && !subs.length) ? "Quiet" : `${bgTasks.length + wakes.length + subs.length} active`}</span></div>${trigHtml}</div></div>` +
-        `</div></div>`;
-
+      body.className = "ad-body ad-studio";
+      body.innerHTML = (detailState.timelineOpen ? renderDetailTimelineBand(t72, ctx, items) : "") + trigDrawer + renderDetailTraceHtml(chat, st, true);
       const scroller = body.querySelector(".ad-chart-scroll");
       if (scroller) scroller.scrollLeft = scroller.scrollWidth;
       return;
     }
-    const items = chat ? [...chat.items.values()].sort((a, b) => (a.ord || 0) - (b.ord || 0)) : [];
-    const f = detailState.filter;
-    const filters = [
-      ["all", "All"],
-      ["tools", "Tools"],
-      ["thinking", "Thinking"],
-      ["messages", "Messages"],
-    ];
-    const wide = window.matchMedia && window.matchMedia("(min-width: 780px)").matches;
-    if (wide && !detailState.expandedId) {
-      const last = [...items].reverse().find((it) => it.kind === "tool" || it.kind === "thought");
-      if (last) detailState.expandedId = last.id;
-    }
-    let listHtml = `<div class="ad-filters">` + filters.map(([k, lbl]) =>
-      `<button type="button" class="ad-chip${f === k ? " active" : ""}" data-ad-filter="${k}">${lbl}</button>`
-    ).join("") + `</div>`;
-    if (chat && chat.hasOlder) {
-      listHtml += `<div class="ad-older-wrap"><button type="button" class="ad-older" data-ad-older="1">Load earlier turns</button></div>`;
-    }
-    listHtml += `<div class="ad-steps">`;
-    let count = 0;
-    for (const it of items) {
-      const k = it.kind;
-      if (k === "event" && ["compacted", "recycled", "moved"].includes(it.event || "")) {
-        listHtml += `<div class="ad-event">${escHtml(it.event === "compacted" ? "Context compacted" : it.event === "recycled" ? "Context recycled" : (it.text || "Session moved"))} ${escHtml(clockOf(it.ts))}</div>`;
-        continue;
-      }
-      if (k === "user" || k === "inbox" || k === "wake") {
-        if (f !== "all" && f !== "messages") continue;
-        const isUser = k === "user" || !!(it.cite && it.cite.trim());
-        const text = plain(isUser ? (it.cite || it.text || "") : (it.text || ""));
-        listHtml += `<div class="ad-trigger${isUser ? " user" : ""}"><div class="ad-trigger-meta"><span>${isUser ? "You" : escHtml(it.sender || it.source || "System")}</span><span>${escHtml(clockOf(it.ts))}</span></div><div class="ad-trigger-text">${escHtml(text.slice(0, 220))}</div></div>`;
-        count += 1;
-        continue;
-      }
-      if (k === "tool" && (f === "all" || f === "tools")) {
-        const t = it.tool || {};
-        const line = (t.status === "running" ? t.doing : t.done) || [t.verb || t.name, t.summary].filter(Boolean).join(" ") || "Tool";
-        const expanded = detailState.expandedId === it.id;
-        const full = detailState.fullItems.get(it.id) || it;
-        const detailText = (!wide && expanded) ? [full.tool && full.tool.command, full.tool && full.tool.args, full.tool && full.tool.output].filter(Boolean).join("\n\n") : "";
-        listHtml += `<div class="ad-step${t.status === "failed" ? " err" : ""}${expanded ? " selected" : ""}" data-ad-step="${escHtml(it.id)}">` +
-          `<div class="ad-step-line"><span class="ad-step-title">${escHtml(line)}</span><span class="ad-step-meta">${t.secs ? `${Number(t.secs).toFixed(1)}s` : escHtml(clockOf(it.ts))}</span></div>` +
-          (detailText ? `<pre class="ad-step-pre">${escHtml(detailText.slice(0, 4000))}</pre>` : "") +
-          `</div>`;
-        count += 1;
-      } else if (k === "thought" && (f === "all" || f === "thinking")) {
-        const expanded = detailState.expandedId === it.id;
-        const full = detailState.fullItems.get(it.id) || it;
-        const firstLine = plain((it.text || "").split("\n")[0] || "");
-        listHtml += `<div class="ad-step thought${expanded ? " selected" : ""}" data-ad-step="${escHtml(it.id)}">` +
-          `<div class="ad-step-line"><span class="ad-step-title">${escHtml(firstLine || "Thinking")}</span><span class="ad-step-meta">${escHtml(clockOf(it.ts))}</span></div>` +
-          (!wide && expanded ? `<pre class="ad-step-pre">${escHtml((full.text || "").slice(0, 4000))}</pre>` : "") +
-          `</div>`;
-        count += 1;
-      } else if ((k === "agent" || k === "commentary") && (f === "all" || f === "messages")) {
-        const snippet = plain(it.text || "");
-        if (snippet) {
-          listHtml += `<div class="ad-reply">${escHtml(snippet.slice(0, 240))}</div>`;
-          count += 1;
-        }
-      } else if (k === "error" && (f === "all" || f === "tools")) {
-        listHtml += `<div class="ad-step err"><div class="ad-step-line"><span class="ad-step-title">${escHtml(it.text || "Run failed")}</span></div></div>`;
-        count += 1;
-      }
-    }
-    if (!count) listHtml += `<div class="ad-empty">No steps yet</div>`;
-    listHtml += `</div>`;
 
-    if (wide) {
-      const selItem = items.find((x) => x.id === detailState.expandedId);
-      const fullSel = selItem ? (detailState.fullItems.get(selItem.id) || selItem) : null;
-      let detailPane = `<div class="ad-empty">Select a step to inspect</div>`;
-      if (fullSel) {
-        if (fullSel.kind === "thought") {
-          detailPane = `<div class="ad-pane-h">Thinking</div><pre class="ad-step-pre ad-pane-pre">${escHtml((fullSel.text || "").slice(0, 8000))}</pre>`;
-        } else if (fullSel.tool) {
-          const ft = fullSel.tool;
-          const titleLine = ft.done || ft.doing || ft.name || "Tool";
-          const req = [ft.command, ft.args].filter(Boolean).join("\n");
-          const out = ft.output || "";
-          detailPane = `<div class="ad-pane-h">${escHtml(titleLine)}</div>` +
-            (req ? `<div class="ad-pane-lbl">Request</div><pre class="ad-step-pre ad-pane-pre">${escHtml(req.slice(0, 4000))}</pre>` : "") +
-            (out ? `<div class="ad-pane-lbl">Response</div><pre class="ad-step-pre ad-pane-pre">${escHtml(out.slice(0, 8000))}</pre>` : "");
-        }
-      }
-      body.innerHTML = `<div class="ad-steps-split"><div class="ad-steps-col">${listHtml}</div><div class="ad-detail-col">${detailPane}</div></div>`;
+    body.className = "ad-body";
+    if (detailState.tab === "status") {
+      const ctxStr = ctx ? `${shortTok(ctx.used)} / ${shortTok(ctx.max)}` : "–";
+      const ctxPct = ctx && ctx.max > 0 ? Math.min(100, Math.round((ctx.used / ctx.max) * 100)) : 0;
+      body.innerHTML = `<div class="ad-status-wrap">${renderDetailTimelineBand(t72, ctx, items)}` +
+        `<div class="ad-sec"><div class="ad-sec-hdr"><span>Context</span><b>${escHtml(ctxStr)}</b></div><div class="ad-bar"><div class="ad-bar-fill" style="width:${ctxPct}%"></div></div></div>` +
+        `<div class="ad-sec"><div class="ad-sec-hdr"><span>Active &amp; Upcoming</span></div>${buildDetailTriggersHtml(st, info)}</div></div>`;
+      const scroller = body.querySelector(".ad-chart-scroll");
+      if (scroller) scroller.scrollLeft = scroller.scrollWidth;
     } else {
-      body.innerHTML = listHtml;
+      body.innerHTML = renderDetailTraceHtml(chat, st, false);
     }
   }
 

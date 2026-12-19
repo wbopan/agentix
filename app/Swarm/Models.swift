@@ -1263,9 +1263,15 @@ struct SessionInfo: Codable, Sendable {
     }
 
     /// Synchronized 72-hour scrollable telemetry (`timeline_72h` in runner.py):
-    /// clock-hour-aligned API-equivalent USD spend buckets, context curve, activity intervals,
-    /// wakes, compactions, and hub-injected recycles.
+    /// clock-hour + 15-minute + 5-minute API-equivalent USD spend buckets, categorized call dots,
+    /// context curve, activity intervals, wakes, compactions, and hub-injected recycles.
     struct Timeline72h: Codable, Hashable, Sendable {
+        struct CallDot: Codable, Hashable, Sendable {
+            var ts: Double
+            var cat: String
+            var n: Int
+        }
+
         var start: Double
         var end: Double
         var bucketSeconds: Double
@@ -1273,6 +1279,21 @@ struct SessionInfo: Codable, Sendable {
         var hourlySpend: [Double]
         /// 72 clock-hour-aligned model call counts across `[start, end]`, oldest first.
         var hourlyCalls: [Int]?
+        /// 15-minute aligned start timestamp (288 buckets across 72h).
+        var fineStart: Double?
+        var fineBucketSeconds: Double?
+        /// 288 15-minute USD spend buckets across 72h, oldest first.
+        var spend15m: [Double]?
+        /// 288 15-minute call counts across 72h, oldest first.
+        var calls15m: [Int]?
+        /// 5-minute aligned start timestamp (72 buckets across last 6h).
+        var spend5mStart: Double?
+        /// 72 5-minute USD spend buckets across last 6h, oldest first.
+        var spend5m: [Double]?
+        /// 72 5-minute call counts across last 6h, oldest first.
+        var calls5m: [Int]?
+        /// Minute-binned categorized call dots (`user`, `wake`, `message`, `shell`, `file`, `board`, `thought`, `error`).
+        var callDots: [CallDot]?
         var spend24h: Double
         var spend72h: Double
         var estimated: Bool
