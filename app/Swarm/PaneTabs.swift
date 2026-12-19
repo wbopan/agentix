@@ -449,7 +449,7 @@ extension Nav {
         touch(id)
         if split {
             pane = .web(id)
-            showPane = true
+            setShowPane(true, animated: false)
         } else {
             phoneOpen(.web(id))
         }
