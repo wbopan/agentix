@@ -16,6 +16,7 @@ struct PreviewRequest: Identifiable {
 
 private struct AgentCardTarget: Identifiable, Equatable {
     let id: String
+    let initialTab: AgentDetailTab
 }
 
 /// One conversation. The native shell owns the navigation bar, toolbar, sheets and pickers;
@@ -273,7 +274,7 @@ struct ChatView: View {
                     action()
                 }
             }) { target in
-                AgentCardSheet(id: target.id) { action in
+                AgentCardSheet(id: target.id, initialTab: target.initialTab) { action in
                     pendingAgentCardAction = action
                 }
                 .environment(model)
@@ -358,7 +359,7 @@ struct ChatView: View {
                 // Launch argument for screenshots: -agentCard YES opens the Agent Detail sheet/popover.
                 if !inPane, !launchAgentCardShown, UserDefaults.standard.bool(forKey: "agentCard") {
                     launchAgentCardShown = true
-                    handleWebAction(.openAgentMenu(sessionId: sessionID, rect: CGRect(x: 32, y: 620, width: 32, height: 32)))
+                    handleWebAction(.openAgentMenu(sessionId: sessionID, rect: CGRect(x: 32, y: 620, width: 32, height: 32), tab: nil))
                 }
                 await model.loadPeers(sessionID)
                 // Fast switches cancel speculative work before it competes with the next chat.
@@ -813,14 +814,15 @@ struct ChatView: View {
             }
             nav.openFile(FileRef(path: path, lineStart: lineStart, lineEnd: lineEnd), in: nav.active ?? sessionID)
 
-        case .openAgentMenu(let sid, let rect):
+        case .openAgentMenu(let sid, let rect, let rawTab):
             let target = (sid?.isEmpty == false ? sid! : sessionID)
+            let initialTab: AgentDetailTab = (rawTab == "steps") ? .steps : .status
             if useAgentCardSheet {
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                 pendingAgentCardAction = nil
-                agentCard = AgentCardTarget(id: target)
+                agentCard = AgentCardTarget(id: target, initialTab: initialTab)
             } else {
-                AgentCardPresenter.present(id: target, in: host.webView, rect: rect, model: model, nav: nav)
+                AgentCardPresenter.present(id: target, initialTab: initialTab, in: host.webView, rect: rect, model: model, nav: nav)
             }
 
         case .openModelPicker(let rect):

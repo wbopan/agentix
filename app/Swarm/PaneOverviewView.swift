@@ -2,12 +2,12 @@ import SwiftUI
 import UIKit
 
 // Native SwiftUI Level 1 Overview shared across Mac/iPad right pane and iPhone drawer.
-// Five focused blocks (each omitted when empty):
-//   1. Agent card (`AgentScanCard`)
-//   2. Progress (this conversation's `WorkProgress`)
-//   3. Agents (peers this conversation interacted with + direct subagents; top 6 + Show all)
-//   4. Webpages (and active Remote Desktop sessions in scope)
-//   5. Artifacts (this conversation's deliverables; file-backed items open in FileViewer)
+// Pure work workspace for the current thread (Agent status/stats live in Agent Detail).
+// Four focused blocks (each omitted when empty):
+//   1. Progress (this conversation's `WorkProgress` checklist)
+//   2. Artifacts (this conversation's deliverables; file-backed items open in FileViewer)
+//   3. Threads (peers this conversation interacted with + direct subagents; top 6 + Show all)
+//   4. Webpages & Remote Desktop (shown only when open in scope)
 
 struct PaneOverviewView: View {
     @Environment(AppModel.self) private var model
@@ -33,8 +33,6 @@ struct PaneOverviewView: View {
     /// The agent this pane is about: the conversation in the main column.
     private var focusID: String { current.isEmpty ? scopeID : current }
 
-    private var focusPeer: PeerAgent? { model.peer(for: focusID) }
-
     private var focusProgress: WorkProgress? { model.progress(for: focusID) }
 
     private var rawPeers: [PeerAgent] { model.peers(for: focusID) }
@@ -58,13 +56,11 @@ struct PaneOverviewView: View {
     }
 
     private var hasOverviewContent: Bool {
-        model.summary(focusID) != nil
-            || focusPeer != nil
-            || focusProgress != nil
+        focusProgress != nil
+            || !sessionArtifacts.isEmpty
             || !listedAgents.isEmpty
             || !openWebTabs.isEmpty
             || !openDesktopMachines.isEmpty
-            || !sessionArtifacts.isEmpty
     }
 
     /// Direct subagents nested under another peer in `rawPeers`, keyed by parent session id.
@@ -126,13 +122,13 @@ struct PaneOverviewView: View {
             ScrollView {
                 if hasOverviewContent {
                     LazyVStack(alignment: .leading, spacing: 18) {
-                        // 1. Agent card
-                        scanCard
-
-                        // 2. Progress
+                        // 1. Progress
                         if let progress = focusProgress {
+                            let allSteps = progress.groups.flatMap(\.steps).filter { $0.status != "cancelled" }
+                            let doneSteps = allSteps.filter { $0.status == "completed" }.count
+                            let progMeta = allSteps.isEmpty ? nil : "\(doneSteps) / \(allSteps.count)"
                             VStack(alignment: .leading, spacing: 6) {
-                                sectionHeader("Progress")
+                                sectionHeader("Progress", meta: progMeta)
                                 OverviewCard { progressBody(progress) }
                                     .overlay(
                                         RoundedRectangle(cornerRadius: Corner.card, style: .continuous)
@@ -149,7 +145,12 @@ struct PaneOverviewView: View {
                             .id(Nav.OverviewFocus.Section.progress)
                         }
 
-                        // 3. Interacted Agents
+                        // 2. Artifacts
+                        if !sessionArtifacts.isEmpty {
+                            artifactsSection(sessionArtifacts)
+                        }
+
+                        // 3. Threads (interacted peers + subagents)
                         if !listedAgents.isEmpty {
                             agentsSection
                         }
@@ -160,11 +161,6 @@ struct PaneOverviewView: View {
                         }
                         if !desktops.isEmpty {
                             remoteDesktopSection(desktops)
-                        }
-
-                        // 5. Artifacts
-                        if !sessionArtifacts.isEmpty {
-                            artifactsSection(sessionArtifacts)
                         }
                     }
                     .animation(reduceMotion ? nil : Motion.slow, value: focusProgress != nil)
@@ -261,20 +257,6 @@ struct PaneOverviewView: View {
         }
     }
 
-    // MARK: 1. Agent Card
-
-    private var scanCard: some View {
-        let look = model.look(of: focusID)
-        return OverviewCard {
-            AgentScanCard(
-                id: focusID,
-                look: look,
-                state: model.agentState(focusID) ?? focusPeer.map { model.agentState($0) } ?? .idle
-            )
-        }
-        .contextMenu { AgentMenu(id: focusID) }
-    }
-
     // MARK: 2. Progress
 
     // Matched to the Composer checklist by design-lint.js.
@@ -291,15 +273,31 @@ struct PaneOverviewView: View {
 #endif
     }
 
-    /// The conversation's latest checklist from its engine, one flat list.
+    /// The conversation's latest checklist from its engine, one flat list with a slim completion track.
     private func progressBody(_ progress: WorkProgress) -> some View {
-        VStack(spacing: 0) {
-            ForEach(progress.groups.flatMap(\.steps)) { step in
+        let steps = progress.groups.flatMap(\.steps)
+        let activeSteps = steps.filter { $0.status != "cancelled" }
+        let doneCount = activeSteps.filter { $0.status == "completed" }.count
+        let fraction: Double = activeSteps.isEmpty ? 0 : Double(doneCount) / Double(activeSteps.count)
+        return VStack(spacing: 0) {
+            if !activeSteps.isEmpty {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.line.opacity(0.45))
+                        Capsule()
+                            .fill(Color.green)
+                            .frame(width: max(fraction > 0 ? 4 : 0, geo.size.width * fraction))
+                    }
+                }
+                .frame(height: 4)
+                .padding(.bottom, 8)
+            }
+            ForEach(steps) { step in
                 progressStepRow(step)
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 12)
     }
 
     private func progressStepRow(_ step: WorkProgress.Step) -> some View {
@@ -316,7 +314,7 @@ struct PaneOverviewView: View {
         .frame(minHeight: StepRow.height)
     }
 
-    // MARK: 3. Interacted Agents
+    // MARK: 3. Threads (Interacted Peers & Subagents)
 
     private var agentsSection: some View {
         let rows = listedAgents
@@ -326,7 +324,7 @@ struct PaneOverviewView: View {
         let hasMore = rows.count > Self.initialAgentLimit
 
         return VStack(alignment: .leading, spacing: 6) {
-            sectionHeader("Agents")
+            sectionHeader("Threads", meta: "\(rows.count)")
             OverviewCard {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(visible.enumerated()), id: \.element.id) { index, peer in
@@ -551,7 +549,7 @@ struct PaneOverviewView: View {
     private func artifactsSection(_ artifacts: [ArtifactSummary]) -> some View {
         let owner = artifactOwnerID
         return VStack(alignment: .leading, spacing: 6) {
-            sectionHeader("Artifacts")
+            sectionHeader("Artifacts", meta: "\(artifacts.count)")
             OverviewCard {
                 VStack(spacing: 0) {
                     ForEach(Array(artifacts.enumerated()), id: \.element.id) { index, item in
@@ -597,11 +595,20 @@ struct PaneOverviewView: View {
 
     // MARK: Shared Card Primitives
 
-    private func sectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.ui(size: 14, weight: .semibold))
-            .foregroundStyle(Color.ink2)
-            .padding(.horizontal, 12)
+    private func sectionHeader(_ title: String, meta: String? = nil) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title)
+                .font(.ui(size: 14, weight: .semibold))
+                .foregroundStyle(Color.ink2)
+            Spacer(minLength: 0)
+            if let meta, !meta.isEmpty {
+                Text(meta)
+                    .font(.ui(size: 12.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(Color(.tertiaryLabel))
+            }
+        }
+        .padding(.horizontal, 12)
     }
 
     private func tile(symbol: String) -> some View {

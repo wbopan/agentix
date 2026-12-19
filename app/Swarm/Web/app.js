@@ -4712,76 +4712,6 @@
     return sum.entries.filter((e) => e && typeof e.text === "string" && e.text.trim());
   }
 
-  // Full thinking paragraphs for the fixed-height Editorial Paper live status card (Option B,
-  // 2026-12-18): preserves every section's heading and full paragraph body so reasoning
-  // reads paragraph by paragraph without truncation.
-  const COMMAND_TOOLS = new Set(["run_command", "exec", "exec_command", "Bash", "shell", "local_shell", "node_exec", "terminal_exec"]);
-  function thoughtParagraphs(item) {
-    const sections = thoughtSections(item.text || "");
-    const out = [];
-    sections.forEach((sec, k) => {
-      const lines = sec.split("\n");
-      const head = /^\s*\*\*([^*\n]+)\*\*\s*$/.exec(lines[0] || "");
-      const heading = head ? head[1].trim() : "";
-      const body = (head ? lines.slice(1) : lines).join("\n").trim();
-      if (!heading && (!body || /^I'm thinking through how to approach this\.?$/i.test(body))) return;
-      out.push({ id: `${item.id}#p${k}`, kind: "thought-para", heading, body, ts: item.ts });
-    });
-    return out;
-  }
-  function formatThinkInline(text) {
-    // Preserve inline `code` spans literally (except known bare `@id` chips), bold **text**, and
-    // resolve @agent mentions through the unified agentTextHtml renderer.
-    const parts = String(text || "").split(/(`[^`\n]+`)/g);
-    return parts.map((part) => {
-      if (part.length >= 2 && part.startsWith("`") && part.endsWith("`")) {
-        const inner = part.slice(1, -1);
-        const ref = /^@(#?[\w.-]+)$/.exec(inner.trim());
-        if (ref && agentRef(ref[1])) return agentTextHtml(inner.trim());
-        return `<code class="live-think-code">${esc(inner)}</code>`;
-      }
-      return part.split(/(\*\*[^*\n]+\*\*)/g).map((seg) => {
-        if (seg.length > 4 && seg.startsWith("**") && seg.endsWith("**")) {
-          return `<strong>${agentTextHtml(seg.slice(2, -2))}</strong>`;
-        }
-        return agentTextHtml(seg);
-      }).join("");
-    }).join("").replace(/\n/g, "<br>");
-  }
-  function streamToolHtml(item, done) {
-    const t = item.tool || {};
-    const waits = t.status === "running" && stepWaits(item);
-    const running = !done && t.status === "running" && !waits;
-    const [act, detail] = stepParts(item, running);
-    let right = `<span class="live-time">${esc(liveSecs(item))}</span>`;
-    if (waits) right = `<span class="live-time">${item.ts ? `since ${esc(metaClock(item.ts))}` : ""}</span>`;
-    else if (t.status === "failed") right = `<span class="live-state failed">${sym("error", 14)}</span>`;
-    else if (t.status === "canceled") right = `<span class="live-state">${sym("block", 14)}</span>`;
-    const toolName = String(t.name || "").split("__").pop();
-    const isCode = COMMAND_TOOLS.has(toolName) || /^(read|edit|write|view|grep|find|search)/i.test(toolName) ||
-      (Array.isArray(t.act) && /^(Run|Ran|Running|Read|Edit|Search|Write)\b/.test(t.act[running ? 0 : 1] || ""));
-    const icon = running
-      ? `<span class="spinner sm"></span>`
-      : ((subagentCall(item) && cloneHtml(16)) || toolIconHtml(stepIcon(item), 16));
-    return `<div class="live-stream-tool ${running ? "running" : "done"}" data-step-id="${esc(item.id || "")}">` +
-      `<span class="live-icon">${icon}</span>` +
-      `<div class="live-stream-tool-body"><span class="live-act">${toolTextHtml(t, act)}</span>` +
-      (detail ? `<span class="live-stream-detail${isCode ? " mono" : ""}">${toolTextHtml(t, detail)}</span>` : "") +
-      `</div>${right}</div>`;
-  }
-  function streamPhaseHtml(item, running) {
-    const icon = item.error || item.quiet
-      ? `<span class="live-icon">${sym(item.icon || "error", 16)}</span>`
-      : running
-        ? `<span class="live-icon"><span class="spinner sm"></span></span>`
-        : `<span class="live-icon">${sym(item.icon || "more_horiz", 16)}</span>`;
-    const cls = "live-stream-phase" + (running ? " running" : "") + (item.error ? " live-error" : "") + (item.quiet ? " live-quiet" : "");
-    const secs = item.secs ? esc(item.secs) : "";
-    const badge = item.id === "ph:error" && secs ? `<span class="live-time">${secs}</span>` : "";
-    return `<div class="${cls}" data-phase-id="${esc(item.id || "")}" data-elapsed="${secs}">` +
-      `${icon}<span class="live-stream-phase-text">${esc(item.act || item.text || "")}</span>${badge}</div>`;
-  }
-
   // ---- Collapsed Capsule Phrase (domain-agnostic 3-rule engine) ------------
   // 1. Model-written natural summaries pass through intact (fluid capsule + CSS ellipsis).
   // 2. Structured tools format by universal data shapes (file, N/M, @agent, #channel, URL).
@@ -4991,7 +4921,6 @@
   }
 
   const AFTER_TEXT_MS = 3000;
-  const CARD_STEPS_LIMIT = 30;
   const liveArea = {
     states: new WeakMap(), // each card's own state, by its element
     tracked: new Set(),    // live states that may need a phase clock
@@ -5067,96 +4996,6 @@
       this.render(st, motion);
     },
 
-    setCapsuleCollapsed(el, collapsed) {
-      const st = this.states.get(el);
-      if (!st) return;
-      const next = Boolean(collapsed);
-      if (st.capsuleCollapsed === next) return;
-      st.capsuleCollapsed = next;
-      const motion = !reduceMotion.matches && !document.hidden;
-      const shell = el.querySelector(".live-shell");
-      if (!motion || !shell) {
-        this.render(st, motion);
-        return;
-      }
-      st._inManualMorph = true;
-      try {
-        morphBox(shell, () => {
-          this.render(st, motion);
-          const reveal = next
-            ? [el.querySelector(".live-capsule-body")]
-            : [el.querySelector(".live-tabs"), el.querySelector(".live-body"), el.querySelector(".live-collapse-btn")];
-          for (const node of reveal) {
-            if (!node) continue;
-            node.classList.remove("morph-in");
-            void node.offsetWidth;
-            node.classList.add("morph-in");
-          }
-        }, { duration: 280 });
-      } finally {
-        st._inManualMorph = false;
-      }
-    },
-
-    availableViews(st) {
-      return st && st.progress && st.progress.length > 0 ? ["live", "progress", "steps"] : ["live", "steps"];
-    },
-
-    setView(el, view) {
-      const st = this.states.get(el);
-      if (!st) return;
-      const modes = this.availableViews(st);
-      const next = modes.includes(view) ? view : "live";
-      if (st.view === next) return;
-      st.view = next;
-      if (next === "live") st.livePinned = true;
-      this.applyView(st, !reduceMotion.matches && !document.hidden);
-    },
-
-    cycleView(el) {
-      const st = this.states.get(el);
-      if (!st) return;
-      const modes = this.availableViews(st);
-      const idx = modes.indexOf(st.view);
-      const next = modes[(idx + 1) % modes.length];
-      st.view = next;
-      if (next === "live") st.livePinned = true;
-      this.applyView(st, !reduceMotion.matches && !document.hidden);
-    },
-
-    applyView(st, animate) {
-      const area = st.el.querySelector(".live-area");
-      if (!area) return;
-      const modes = this.availableViews(st);
-      if (!modes.includes(st.view)) st.view = "live";
-      area.dataset.view = st.view;
-      area.querySelectorAll(".live-tab").forEach((tab) => {
-        const on = tab.dataset.liveTab === st.view;
-        tab.classList.toggle("active", on);
-        tab.setAttribute("aria-selected", on ? "true" : "false");
-      });
-      area.querySelectorAll(".live-view").forEach((pane) => {
-        const on = pane.dataset.pane === st.view;
-        pane.hidden = !on;
-        pane.classList.remove("view-in");
-        if (on && animate) {
-          void pane.offsetWidth;
-          pane.classList.add("view-in");
-        }
-      });
-      if (st.view === "live" && st.livePinned !== false) {
-        const stream = area.querySelector(".live-stream");
-        if (stream) {
-          stream.scrollTop = stream.scrollHeight;
-          stream.classList.toggle("scrolled-top", stream.scrollTop > 2);
-        }
-      } else if (st.view === "progress") {
-        const list = area.querySelector(".live-prog-list");
-        const active = list && list.querySelector(".progress-row.working");
-        if (list && active) active.scrollIntoView({ block: "nearest" });
-      }
-    },
-
     update(el, block, animate) {
       let st = this.states.get(el);
       const fresh = !st;
@@ -5179,44 +5018,24 @@
           el, phases, opener, rows: new Map(), block: null, seen: new Set(), items: new Map(), order: [],
           last: -1e9, lastKind: "", timer: 0, clock: 0, summaryTimer: 0,
           summaryPlaying: null, summaryQueue: [], summarySession: appState.sessionId || "",
-          view: "live", livePinned: true,
-          capsuleCollapsed: st && st.summarySession === (appState.sessionId || "") ? st.capsuleCollapsed : true,
-          tabsKey: "", streamKey: "", cardProgKey: "", cardStepsKey: "", capsuleKey: "",
+          capsuleKey: "",
           expanded: st?.expanded ?? false,
-          look: "", statusKey: "",
+          look: "",
         };
         const prev = el.querySelector(".live-area");
-        if (prev && prev.querySelector(".live-shell") && prev.querySelector(".live-stream") && prev.querySelector(".live-capsule-body") && prev.querySelector(".live-collapse-btn") && prev.querySelector(".live-card")) {
+        if (prev && prev.querySelector(".live-shell") && prev.querySelector(".live-capsule-body") && prev.querySelector(".live-card")) {
           prev.querySelector(".live-pane").replaceChildren();
-          prev.querySelector(".live-stream").replaceChildren();
-          prev.querySelector(".live-prog-list").replaceChildren();
-          prev.querySelector(".live-steps-list").replaceChildren();
           prev.querySelector(".live-capsule-body").replaceChildren();
           prev.classList.add("no-card");
-          prev.classList.remove("collapsed");
-          prev.dataset.view = "live";
+          prev.classList.remove("collapsed", "working-capsule", "waiting-capsule");
           st.look = oldLook;
         } else {
-          el.innerHTML = `<div class="live-area paned no-card" data-view="live">` +
+          el.innerHTML = `<div class="live-area paned no-card">` +
             `<div class="live-shell">` +
             `<div class="live-head"><span class="live-avatar"></span>` +
-            `<div class="live-head-main"><div class="live-tabs" role="tablist" aria-label="${esc(L("Status view", "状态视图"))}"></div><div class="live-capsule-body" hidden></div><div class="live-status" hidden></div></div>` +
-            `<button class="live-collapse-btn" type="button" aria-label="${esc(L("Collapse status card", "收起状态卡片"))}" hidden>${sym("close_fullscreen", 16)}</button></div>` +
-            `<div class="live-body">` +
-            `<div class="live-view" data-pane="live"><div class="live-stream"></div></div>` +
-            `<div class="live-view live-progress-pane" data-pane="progress" hidden><div class="live-prog-bar"><div class="live-prog-fill" style="width:0%"></div></div><div class="live-prog-list"></div></div>` +
-            `<div class="live-view live-steps-pane" data-pane="steps" hidden><div class="live-steps-list"></div></div>` +
+            `<div class="live-head-main"><div class="live-capsule-body" hidden></div></div>` +
             `</div></div>` +
             `<div class="live-card glass" data-open-reasoning=""><div class="live-pane live-tools"></div></div></div>`;
-          const streamEl = el.querySelector(".live-stream");
-          if (streamEl) {
-            streamEl.addEventListener("scroll", () => {
-              const cur = this.states.get(el);
-              if (!cur) return;
-              cur.livePinned = (streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight) < 28;
-              streamEl.classList.toggle("scrolled-top", streamEl.scrollTop > 2);
-            }, { passive: true });
-          }
         }
         this.states.set(el, st);
       } else if (opener && (!st.opener || sameSendOpener)) {
@@ -5446,201 +5265,58 @@
       }
     },
 
-    // Single quiet Chinese status line right of the resting avatar (background tasks).
-    status(st, block, animate, statusInfo) {
-      const slot = st.el.querySelector(".live-status");
-      const isResting = st.rest || st.restingCard;
-      const info = statusInfo !== undefined ? statusInfo : (isResting ? avatarStatus() : null);
-      if (!slot) return;
-      if (!isResting || !info) {
-        slot.hidden = true;
-        slot.classList.remove("active-wait");
-        if (st.statusKey) {
-          slot.replaceChildren();
-          st.statusKey = "";
-        }
-        return;
-      }
-      slot.hidden = false;
-      slot.classList.toggle("active-wait", Boolean(info.activeWait));
-      if (st.statusKey !== info.key) {
-        const wasEmpty = !st.statusKey;
-        st.statusKey = info.key;
-        slot.innerHTML = `<span class="live-status-plain"><span class="live-status-line">${info.html}</span></span>`;
-        if (wasEmpty && animate !== false && !reduceMotion.matches && !document.hidden) {
-          const inner = slot.firstElementChild;
-          if (inner) inner.classList.add("arrive");
-        }
-      }
-    },
-
-    // Update live elapsed duration inside the active phase row.
+    // Check live send-phase timeouts while working so the capsule switches to timeout text on time.
     tick(st) {
       if (!st.el.isConnected) { this.stopClock(st); this.tracked.delete(st); return; }
       if ((!st.phases && !st.waiting) || st.done || st.rest || st.restingCard || hostHidden || document.hidden) { this.stopClock(st); return; }
       const now = Date.now();
       const list = st.phases ? phaseEntries(st.phases, now) : st.waitStart ? [waitPhaseEntry(st, now)] : [];
       let anyRunning = false;
+      let runningSecs = "";
       for (const it of list) {
         const shown = st.items.get(it.id);
         if ((it.error || it.quiet) && shown && !shown.error && !shown.quiet) { if (st.block) this.update(st.el, st.block); return; }
-        if (!it.running) continue;
-        anyRunning = true;
-        const row = st.el.querySelector(`.live-stream-phase[data-phase-id="${CSS.escape(it.id)}"]`);
-        if (row) {
-          row.dataset.elapsed = it.secs || "";
-          const timeEl = row.querySelector(".live-time");
-          if (timeEl) timeEl.textContent = it.secs || "";
+        if (it.running) {
+          anyRunning = true;
+          runningSecs = it.secs || "";
         }
       }
+      const cap = st.el.querySelector(".live-capsule-body");
+      if (cap && runningSecs) cap.dataset.elapsed = runningSecs;
       if (!anyRunning) {
         this.stopClock(st);
         this.tracked.delete(st);
       }
     },
 
-    renderTabs(st, stepCount) {
-      const wrap = st.el.querySelector(".live-tabs");
-      if (!wrap) return;
-      const modes = this.availableViews(st);
-      if (!modes.includes(st.view)) st.view = "live";
-      const topRows = st.block ? st.block.topRows : [];
-      const doneCount = topRows.filter((r) => r.step.status === "completed").length;
-      const progCount = topRows.length ? `${doneCount}/${topRows.length}` : "";
-      const key = `${appState.lang}|${st.view}|${modes.join(",")}|${progCount}|${stepCount}`;
-      if (st.tabsKey === key) return;
-      st.tabsKey = key;
-      const parts = [];
-      parts.push(`<span class="live-tab${st.view === "live" ? " active" : ""}" role="tab" aria-selected="${st.view === "live"}" data-live-tab="live">${esc(L("Live", "实时"))}</span>`);
-      if (modes.includes("progress")) {
-        parts.push(`<span class="live-tab${st.view === "progress" ? " active" : ""}" role="tab" aria-selected="${st.view === "progress"}" data-live-tab="progress">${esc(L("Progress", "进度"))}${progCount ? ` <span class="live-tab-count">${esc(progCount)}</span>` : ""}</span>`);
-      }
-      parts.push(`<span class="live-tab${st.view === "steps" ? " active" : ""}" role="tab" aria-selected="${st.view === "steps"}" data-live-tab="steps">${esc(L("Steps", "步骤"))}${stepCount > 0 ? ` <span class="live-tab-count">${stepCount}</span>` : ""}</span>`);
-      wrap.innerHTML = parts.join("");
-    },
-
-    renderStream(st, all, terminal) {
-      const stream = st.el.querySelector(".live-stream");
-      if (!stream) return;
-      const rawSteps = st.rawSteps || [];
-      const blocks = [];
-      let thoughtRun = [];
-      const flushThoughts = () => {
-        if (!thoughtRun.length) return;
-        blocks.push({ kind: "thoughts", paras: thoughtRun });
-        thoughtRun = [];
-      };
-      for (const it of rawSteps) {
-        if (it.kind === "thought") {
-          for (const p of thoughtParagraphs(it)) thoughtRun.push(p);
-        } else if (it.kind === "tool") {
-          flushThoughts();
-          blocks.push({ kind: "tool", item: it });
-        }
-      }
-      flushThoughts();
-
-      const hasContent = blocks.length > 0;
-      const extraPhases = [];
-      if (terminal) {
-        extraPhases.push(terminal);
-      } else if (st.summaryPlaying) {
-        extraPhases.push({ kind: "phase", id: `sum:${st.summaryPlaying.seq}`, icon: "info", running: true, act: st.summaryPlaying.text, secs: "" });
-      } else if (!hasContent) {
-        const activePhase = all[all.length - 1];
-        if (activePhase) extraPhases.push(activePhase);
-      }
-
-      const doneFlag = Boolean(st.done || st.rest);
-      const sigParts = blocks.map((b) => {
-        if (b.kind === "thoughts") return "T:" + b.paras.map((p) => `${p.id}|${p.heading}|${p.body}`).join("\u001e");
-        return `U:${doneFlag ? 1 : 0}|${liveRowSig(b.item)}`;
-      });
-      for (const ph of extraPhases) {
-        const running = ph.id === "ph:stop" ? Boolean(ph.running) : (!st.done && !ph.error && liveRunning(ph));
-        sigParts.push(`P:${ph.id}|${ph.act}|${ph.error ? 1 : 0}|${ph.quiet ? 1 : 0}|${running ? 1 : 0}|${ph.id === "ph:error" ? ph.secs : ""}`);
-      }
-      const key = sigParts.join("\u001f");
-      if (st.streamKey === key) return;
-      st.streamKey = key;
-
-      const htmlParts = [];
-      const lastBlock = blocks[blocks.length - 1];
-      const lastIsThought = Boolean(lastBlock && lastBlock.kind === "thoughts" && !terminal);
-      blocks.forEach((b, bi) => {
-        if (b.kind === "thoughts") {
-          const isFinalGroup = bi === blocks.length - 1 && lastIsThought;
-          const inner = b.paras.map((p, pi) => {
-            const isCurrent = isFinalGroup && pi === b.paras.length - 1;
-            const headHtml = p.heading ? `<span class="live-think-heading">${agentTextHtml(p.heading)}</span>` : "";
-            const bodyHtml = p.body ? formatThinkInline(p.body) : "";
-            return `<div class="live-think-para${isCurrent ? " current" : " earlier"}">${headHtml}${bodyHtml}</div>`;
-          }).join("");
-          htmlParts.push(`<div class="live-think-group">${inner}</div>`);
-        } else if (b.kind === "tool") {
-          htmlParts.push(streamToolHtml(b.item, doneFlag));
-        }
-      });
-      for (const ph of extraPhases) {
-        const running = ph.id === "ph:stop" ? Boolean(ph.running) : (!st.done && !ph.error && liveRunning(ph));
-        htmlParts.push(streamPhaseHtml(ph, running));
-      }
-      stream.innerHTML = htmlParts.join("");
-      if (st.livePinned !== false) {
-        stream.scrollTop = stream.scrollHeight;
-      }
-      stream.classList.toggle("scrolled-top", stream.scrollTop > 2);
-    },
-
-    renderCardProgress(st) {
-      const list = st.el.querySelector(".live-prog-list");
-      const fill = st.el.querySelector(".live-prog-fill");
-      if (!list || !fill) return;
-      const rows = st.progress || [];
-      const topRows = st.block ? st.block.topRows : [];
-      const doneCount = topRows.filter((r) => r.step.status === "completed").length;
-      const pct = topRows.length ? Math.round((doneCount / topRows.length) * 100) : 0;
-      const key = `${pct}|` + rows.map((it) => JSON.stringify(it.step)).join("\u001f");
-      if (st.cardProgKey === key) return;
-      st.cardProgKey = key;
-      fill.style.width = `${pct}%`;
-      list.innerHTML = rows.map((it) => {
-        const state = ["working", "completed", "cancelled"].includes(it.step.status) ? it.step.status : "pending";
-        return `<div class="live-row progress-row ${state}">${progressRowHtml(it)}</div>`;
-      }).join("");
-    },
-
-    renderCardSteps(st, recent, terminal) {
-      const list = st.el.querySelector(".live-steps-list");
-      if (!list) return;
-      const items = recent.slice(-CARD_STEPS_LIMIT).reverse();
-      if (terminal) items.unshift(terminal);
-      const doneFlag = Boolean(st.done || st.rest);
-      const key = items.map((it) => this.sig(st, it)).join("\u001f");
-      if (st.cardStepsKey === key) return;
-      st.cardStepsKey = key;
-      list.innerHTML = items.map((it, idx) => {
-        const newest = idx === 0 ? " newest" : "";
-        const errCls = (it.error ? " live-error" : "") + (it.quiet ? " live-quiet" : "");
-        const inner = it.kind === "thought-line"
-          ? `<span class="live-icon">${sym("lightbulb", 16)}</span><span class="live-thought-line">${esc(it.text)}</span>`
-          : it.kind === "phase"
-            ? phaseRowHtml(it)
-            : liveRowHtml(it, doneFlag);
-        return `<div class="live-row${newest}${errCls}">${inner}</div>`;
-      }).join("");
-    },
-
-    renderCapsule(st, all, terminal) {
+    renderCapsule(st, all, terminal, waitInfo) {
       const slot = st.el.querySelector(".live-capsule-body");
       if (!slot) return;
+      if (waitInfo) {
+        const iconHtml = sym("schedule", 15);
+        const key = `wait|${waitInfo.key}`;
+        if (st.capsuleKey === key) return;
+        st.capsuleKey = key;
+        slot.classList.remove("live-error", "live-quiet");
+        slot.classList.add("running");
+        delete slot.dataset.elapsed;
+        slot.innerHTML = `<span class="live-capsule-ico" aria-hidden="true">${iconHtml}</span>` +
+          `<span class="live-capsule-text">${waitInfo.html}</span>`;
+        return;
+      }
       let iconHtml = "";
       let text = "Working";
       let isErr = false;
+      let isQuiet = false;
+      let isRunning = true;
+      let elapsed = "";
       if (terminal) {
         iconHtml = sym(terminal.icon || "error", 15);
         text = String(terminal.act || L("Run failed", "执行出错")) + (terminal.id === "ph:error" && terminal.secs ? ` ${terminal.secs}` : "");
         isErr = Boolean(terminal.error);
+        isQuiet = Boolean(terminal.quiet);
+        isRunning = terminal.id === "ph:stop" ? Boolean(terminal.running) : false;
+        elapsed = terminal.secs || "";
       } else if (st.summaryPlaying) {
         iconHtml = sym("info", 15);
         text = String(st.summaryPlaying.text || "Working");
@@ -5660,12 +5336,18 @@
           iconHtml = sym((ph && ph.icon) || "more_horiz", 15);
           text = (ph && (ph.act || ph.text)) || "Working";
           isErr = Boolean(ph && ph.error);
+          isQuiet = Boolean(ph && ph.quiet);
+          isRunning = Boolean(ph && !st.done && !ph.error && !ph.quiet && liveRunning(ph));
+          elapsed = (ph && ph.secs) || "";
         }
       }
-      const key = `${isErr ? 1 : 0}|${iconHtml}|${text}`;
+      slot.dataset.elapsed = elapsed;
+      const key = `work|${isErr ? 1 : 0}|${isQuiet ? 1 : 0}|${isRunning ? 1 : 0}|${iconHtml}|${text}`;
       if (st.capsuleKey === key) return;
       st.capsuleKey = key;
       slot.classList.toggle("live-error", isErr);
+      slot.classList.toggle("live-quiet", isQuiet);
+      slot.classList.toggle("running", isRunning);
       slot.innerHTML = (iconHtml ? `<span class="live-capsule-ico" aria-hidden="true">${iconHtml}</span>` : "") +
         `<span class="live-capsule-text">${agentTextHtml(text)}</span>`;
     },
@@ -5675,52 +5357,48 @@
       const terminal = all.slice().reverse().find((it) => it.id === "ph:error" || it.id === "ph:stop");
       const area = st.el.querySelector(".live-area");
       const shell = st.el.querySelector(".live-shell");
-      const prevMode = area && area.classList.contains("working-card")
-        ? "card"
-        : area && area.classList.contains("working-capsule")
-          ? "capsule"
-          : "rest";
+      const prevMode = area && (area.classList.contains("working-capsule") || area.classList.contains("waiting-capsule"))
+        ? "capsule"
+        : "rest";
       const working = !st.rest && !st.restingCard;
-      const workingCapsule = working && Boolean(st.capsuleCollapsed);
-      const workingCard = working && !workingCapsule;
-      const nextMode = workingCard ? "card" : workingCapsule ? "capsule" : "rest";
-      const shouldMorph = Boolean(motion && !st._inManualMorph && shell && shell.isConnected && !reduceMotion.matches && !document.hidden);
+      const waitInfo = !working ? (st.statusInfo !== undefined ? st.statusInfo : avatarStatus()) : null;
+      const waiting = !working && Boolean(waitInfo);
+      const showCapsule = working || waiting;
+      const nextMode = showCapsule ? "capsule" : "rest";
+      const shouldMorph = Boolean(motion && shell && shell.isConnected && !reduceMotion.matches && !document.hidden);
       const prevCapsuleKey = st.capsuleKey;
       const beforeRect = shouldMorph && (prevMode !== nextMode || nextMode === "capsule")
         ? shell.getBoundingClientRect()
         : null;
       const beforeRadius = beforeRect ? getComputedStyle(shell).borderRadius : "";
       if (area) {
-        area.classList.toggle("working-card", workingCard);
-        area.classList.toggle("working-capsule", workingCapsule);
+        area.classList.toggle("working-capsule", working);
+        area.classList.toggle("waiting-capsule", waiting);
       }
-      const collapseBtn = st.el.querySelector(".live-collapse-btn");
-      if (collapseBtn) collapseBtn.hidden = !workingCard;
       const capsuleBody = st.el.querySelector(".live-capsule-body");
-      if (capsuleBody) capsuleBody.hidden = !workingCapsule;
+      if (capsuleBody) {
+        capsuleBody.hidden = !showCapsule;
+        if (!showCapsule && st.capsuleKey) {
+          capsuleBody.replaceChildren();
+          st.capsuleKey = "";
+        }
+      }
 
       const recent = all.filter((it) => it.kind === "tool" || it.kind === "thought-line");
-      if (working) {
-        this.renderTabs(st, recent.length);
-        this.renderStream(st, all, terminal);
-        this.renderCardProgress(st);
-        this.renderCardSteps(st, recent, terminal);
-        if (workingCard) this.applyView(st, false);
-        else this.renderCapsule(st, all, terminal);
+      if (showCapsule) {
+        this.renderCapsule(st, all, terminal, waiting ? waitInfo : null);
       }
 
       if (shouldMorph) {
-        if (prevMode === "rest" && (nextMode === "capsule" || nextMode === "card")) {
-          const headH = Math.max(32, Math.round((beforeRect && beforeRect.height) || 44));
+        if (prevMode === "rest" && nextMode === "capsule") {
+          const headH = Math.max(32, Math.round((beforeRect && beforeRect.height) || 40));
           const originRect = { width: headH, height: headH };
-          animateBoxFrom(shell, originRect, `${headH / 2}px`, { duration: nextMode === "card" ? 280 : 260 });
-          if (nextMode === "capsule" && capsuleBody) {
+          animateBoxFrom(shell, originRect, `${headH / 2}px`, { duration: 260 });
+          if (capsuleBody) {
             capsuleBody.classList.remove("morph-in");
             void capsuleBody.offsetWidth;
             capsuleBody.classList.add("morph-in");
           }
-        } else if (prevMode === "card" && nextMode === "rest" && beforeRect && beforeRect.height > 0) {
-          animateBoxFrom(shell, beforeRect, beforeRadius, { duration: 240, morphWidth: false });
         } else if (prevMode === "capsule" && nextMode === "capsule" && st.capsuleKey !== prevCapsuleKey &&
                    beforeRect && beforeRect.width > 0) {
           const prevAnim = activeMorphs.get(shell);
@@ -5739,7 +5417,6 @@
       }
 
       const cardRows = st.progress.length ? st.progress : st.rest && !st.block.after ? st.idleStepRows : recent.slice(-LIVE_ROWS).reverse();
-      this.status(st, st.block, motion, st.statusInfo);
       this.patchRows(st, cardRows, motion, !st.expanded);
       composer.setProgress(st.block.topRows, st.expanded, st.progress.length > 0);
     },
@@ -6104,10 +5781,6 @@
     let staggerIdx = 0;
     let maxEnterDelayMs = 0;
     let enteredUser = false;
-    const prevLiveEntry = blockNodes.get("live");
-    const prevLiveArea = prevLiveEntry ? prevLiveEntry.el.querySelector(".live-area") : null;
-    const prevLiveWasExpandedCard = Boolean(prevLiveArea && prevLiveArea.classList.contains("working-card"));
-    const liveNext = blocks.find((b) => b.type === "live");
 
     // The time of the latest message so far: what a time stamp measures the pause from. A turn's
     // meta block (its tool steps) is not a message.
@@ -6177,10 +5850,8 @@
             }
           }
           // Every newly sent user bubble and every arriving reply bubble unfolds smoothly from 0 height
-          // so `scrollFrame` glides instead of teleporting. Only skip height growth on bubble 0 when
-          // an expanded 228px working card literally just collapsed in place to hand over its slot.
-          const takesExpandedSlot = block.type !== "user" && delayMs === 0 && prevLiveWasExpandedCard && Boolean(liveNext && liveNext.rest);
-          if (!takesExpandedSlot) grown.push([el, 0, delayMs]);
+          // so `scrollFrame` glides instead of teleporting.
+          grown.push([el, 0, delayMs]);
         }
         blockNodes.set(block.id, entry);
       } else {
@@ -6994,12 +6665,6 @@
 
   // ---- Event Delegation on Transcript & Home --------------------------------
 
-  let liveShellDrag = null;
-  root.addEventListener("pointerdown", (e) => {
-    const shell = e.target && e.target.closest ? e.target.closest(".live-area.working-card .live-shell") : null;
-    liveShellDrag = shell ? { el: shell, x: e.clientX, y: e.clientY } : null;
-  }, { passive: true });
-
   // Strip one-shot entrance classes once finished so WebKit never replays them on later layout/DOM updates.
   root.addEventListener("animationend", (e) => {
     if (e.animationName === "swarm-fade-in" && e.target && e.target.classList && e.target.classList.contains("fade-in")) {
@@ -7250,52 +6915,22 @@
       return;
     }
 
-    // A tap on `.live-avatar` opens the native AgentMenu (the pending placeholder ignores taps).
+    // A tap on `.live-avatar` opens Agent Detail on the Status tab (the pending placeholder ignores taps).
     const liveAvatar = e.target.closest(".live-avatar");
     if (liveAvatar) {
       e.preventDefault();
       e.stopPropagation();
       if (!liveAvatar.classList.contains("pending")) {
-        openLiveAvatarMenu(liveAvatar);
+        openLiveAvatarMenu(liveAvatar, "status");
       }
       return;
     }
 
-    // Top-right collapse button on the expanded working card folds it into the fluid capsule.
-    const collapseBtn = e.target.closest(".live-collapse-btn");
-    if (collapseBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      const blockEl = collapseBtn.closest('[data-block-id="live"]');
-      if (blockEl) liveArea.setCapsuleCollapsed(blockEl, true);
-      return;
-    }
-
-    // Tapping the collapsed fluid capsule expands it back into the fixed-height working card.
-    const liveCapsule = e.target.closest(".live-area.working-capsule .live-shell");
+    // Tapping the fixed-height working or background-wait capsule opens Agent Detail directly on the Steps tab.
+    const liveCapsule = e.target.closest(".live-area.working-capsule .live-shell, .live-area.waiting-capsule .live-shell");
     if (liveCapsule) {
       e.preventDefault();
-      const blockEl = liveCapsule.closest('[data-block-id="live"]');
-      if (blockEl) liveArea.setCapsuleCollapsed(blockEl, false);
-      return;
-    }
-
-    // Working live status card: tap a specific mode tab to jump, or tap anywhere else on the card
-    // (without dragging to scroll or selecting text) to cycle Live -> Progress -> Steps.
-    const liveShell = e.target.closest(".live-area.working-card .live-shell");
-    if (liveShell && !e.target.closest("a, .member-ref, [data-open-member]")) {
-      const sel = window.getSelection();
-      const dragged = liveShellDrag && liveShellDrag.el === liveShell &&
-        Math.hypot(e.clientX - liveShellDrag.x, e.clientY - liveShellDrag.y) > 8;
-      liveShellDrag = null;
-      if (!dragged && (!sel || sel.isCollapsed)) {
-        const blockEl = liveShell.closest('[data-block-id="live"]');
-        const tab = e.target.closest("[data-live-tab]");
-        if (blockEl) {
-          if (tab && tab.dataset.liveTab) liveArea.setView(blockEl, tab.dataset.liveTab);
-          else liveArea.cycleView(blockEl);
-        }
-      }
+      openLiveAvatarMenu(liveCapsule, "steps");
       return;
     }
 
@@ -8272,14 +7907,19 @@
     return el && el.closest ? el.closest(".live-avatar") : null;
   }
 
-  function openLiveAvatarMenu(avatar) {
+  function openLiveAvatarMenu(target, tab = "status") {
+    const avatar = target && target.closest
+      ? (target.closest(".live-avatar") || target.closest(".live-shell")?.querySelector(".live-avatar"))
+      : target;
     if (!avatar || avatar.classList.contains("pending") || appState.screen !== "chat" || !appState.sessionId || !appState.look || !appState.look.shape) return;
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) sel.removeAllRanges();
-    const r = avatar.getBoundingClientRect();
+    const anchor = target && typeof target.getBoundingClientRect === "function" ? target : avatar;
+    const r = anchor.getBoundingClientRect();
     postToSwift({
       action: "agentMenu",
       sessionId: appState.sessionId,
+      tab: tab === "steps" ? "steps" : "status",
       rect: {
         x: Math.round(r.left),
         y: Math.round(r.top),

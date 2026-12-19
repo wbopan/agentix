@@ -207,3 +207,50 @@ html, body { margin: 0; height: 100%; background: var(--paper); overflow: hidden
   width: 36px; height: 36px; border: 0; border-radius: 50%;
   background: rgba(255, 255, 255, .18); color: #fff; font-size: 22px; line-height: 1; cursor: pointer;
 }
+
+/* ---- Two-tab Agent Detail drawer (Status | Steps) ---- */
+#agent-detail-modal { position: fixed; inset: 0; z-index: 35; display: flex; justify-content: flex-end; }
+#agent-detail-modal[hidden] { display: none; }
+.ad-scrim { position: absolute; inset: 0; background: rgba(0, 0, 0, .28); }
+.ad-sheet {
+  position: relative; z-index: 1; width: min(460px, 100vw); height: 100%;
+  background: var(--paper, #fff); color: var(--ink); display: flex; flex-direction: column;
+  box-shadow: var(--shadow);
+}
+.ad-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 16px 8px; }
+.ad-title-wrap { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ad-title { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ad-sub { font-size: 12px; color: var(--ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ad-close {
+  width: 28px; height: 28px; border: 0; border-radius: 50%;
+  background: var(--field); color: var(--ink2); font-size: 18px; line-height: 1; cursor: pointer; flex: none;
+}
+.ad-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; margin: 4px 16px 10px; padding: 3px; border-radius: 10px; background: var(--field); }
+.ad-tab { border: 0; border-radius: 8px; height: 28px; background: transparent; color: var(--ink2); font-size: 13px; font-weight: 500; cursor: pointer; }
+.ad-tab.active { background: var(--card); color: var(--ink); font-weight: 600; box-shadow: 0 1px 3px rgba(0, 0, 0, .1); }
+.ad-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 16px 24px; }
+.ad-status { display: flex; flex-direction: column; gap: 10px; padding-top: 6px; }
+.ad-kv { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; color: var(--ink2); }
+.ad-kv b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ad-bar { height: 7px; border-radius: 999px; background: var(--field); overflow: hidden; }
+.ad-bar-fill { height: 100%; background: var(--ink); opacity: .7; border-radius: 999px; }
+.ad-filters { display: flex; gap: 6px; padding: 2px 0 10px; flex-wrap: wrap; }
+.ad-chip { border: 1px solid var(--line); background: transparent; color: var(--ink2); border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+.ad-chip.active { background: var(--ink); border-color: var(--ink); color: var(--paper, #fff); }
+.ad-older-wrap { display: flex; justify-content: center; margin-bottom: 10px; }
+.ad-older { border: 0; border-radius: 999px; padding: 5px 12px; background: var(--field); color: var(--ink2); font-size: 12px; cursor: pointer; }
+.ad-steps { display: flex; flex-direction: column; gap: 6px; }
+.ad-event { text-align: center; font-size: 11.5px; color: var(--ink2); padding: 6px 0; }
+.ad-trigger { padding: 8px 10px; border-radius: 12px; background: var(--field); font-size: 12.5px; }
+.ad-trigger.user { background: rgba(0, 122, 255, .12); }
+.ad-trigger-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--ink2); margin-bottom: 2px; font-weight: 600; }
+.ad-trigger-text { line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ad-step { padding: 7px 9px; border-radius: 10px; border: 1px solid var(--line); cursor: pointer; font-size: 12.5px; }
+.ad-step.thought { color: var(--ink2); border-style: dashed; }
+.ad-step.err { color: var(--danger); border-color: var(--danger); }
+.ad-step-line { display: flex; justify-content: space-between; gap: 8px; }
+.ad-step-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ad-step-meta { flex: none; font-size: 11px; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.ad-step-pre { margin: 8px 0 0; padding: 8px; border-radius: 8px; background: var(--field); font-family: ui-monospace, monospace; font-size: 11.5px; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow-y: auto; }
+.ad-reply { padding: 7px 10px; border-radius: 10px; background: var(--field); font-size: 12.5px; line-height: 1.4; }
+.ad-empty { text-align: center; padding: 36px 0; color: var(--ink2); font-size: 13px; }

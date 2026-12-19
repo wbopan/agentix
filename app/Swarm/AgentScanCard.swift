@@ -1,12 +1,19 @@
 import SwiftUI
 import UIKit
 
-/// Unified Agent Card ("Agent 名片 / Detail", the user 2026-12-18): shared by the Overview's top card
-/// (`PaneOverviewView`), the native iOS bottom sheet (`AgentCardSheet`, iPhone & compact iPad), and
-/// the anchored popover (`AgentCardPresenter`, regular iPad & Mac Catalyst) opened by tapping an
-/// agent's `.live-avatar` in chat. Calm Apple cold-neutral palette:
+/// Active tab inside the on-demand Agent Detail sheet/popover.
+enum AgentDetailTab: String, CaseIterable, Hashable {
+    case status
+    case steps
+}
+
+/// On-demand Agent Detail Status panel ("Status" tab of Agent Detail): presented via the native iOS
+/// bottom sheet (`AgentCardSheet`, iPhone & compact iPad) and anchored popover (`AgentCardPresenter`,
+/// regular iPad & Mac Catalyst) when tapping an agent's avatar or status capsule in chat.
+/// Calm Apple cold-neutral palette:
 /// - Header: tappable 40 pt (Mac 36 pt) `AgentIcon` (opens Change Avatar), tappable name (opens
-///   Rename) + model subtitle, right-aligned 48h cost + cache hit rate.
+///   Rename) + model & live state subtitle, right-aligned 48h cost + cache hit rate.
+/// - Compaction & Recycle debug strip: compact summary of compaction and recycle counts/times.
 /// - 48h Activity: real-time monochrome context accumulation curve (`0 → max`) over a 6 pt
 ///   wake-colored activity strip (System Blue = the user only; neutral grays = Peer / Timer),
 ///   physically distinguishing Recycle (transparent session-split gap + teal solid line + dot)
@@ -64,13 +71,16 @@ struct AgentScanCard: View {
         let agent = facts
         let isSheet = presentation == .sheet
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: ui(17)) {
+            VStack(alignment: .leading, spacing: ui(15)) {
                 headerRow(agent)
+                if showRuntimeStrip {
+                    runtimeDebugStrip
+                }
                 activitySection
                 contextSection
             }
             .padding(.horizontal, ui(18))
-            .padding(.top, isSheet ? 24 : ui(17))
+            .padding(.top, isSheet ? 12 : ui(14))
             .padding(.bottom, ui(15))
 
             Rectangle()
@@ -127,8 +137,16 @@ struct AgentScanCard: View {
                     .onHover { titleHover = canEdit && $0 }
                     .accessibilityLabel("Rename \(agent.name)")
 
-                    if let modelLabel = displayModelName {
-                        Text(modelLabel)
+                    if let m = displayModelName {
+                        HStack(spacing: 6) {
+                            Text(m)
+                            Text(liveStateLabel)
+                        }
+                        .font(.ui(size: 12))
+                        .foregroundStyle(Color(.tertiaryLabel))
+                        .lineLimit(1)
+                    } else {
+                        Text(liveStateLabel)
                             .font(.ui(size: 12))
                             .foregroundStyle(Color(.tertiaryLabel))
                             .lineLimit(1)
@@ -168,6 +186,60 @@ struct AgentScanCard: View {
             return raw[..<open].trimmingCharacters(in: .whitespaces)
         }
         return raw
+    }
+
+    private var liveStateLabel: String {
+        switch state {
+        case .asking: return "Asking"
+        case .working, .speaking: return "Working"
+        case .idle:
+            let bg = model.details[id]?.state.backgroundTasks ?? []
+            return bg.isEmpty ? "Idle" : "Waiting"
+        }
+    }
+
+    private var showRuntimeStrip: Bool {
+        let snap = activitySnapshot
+        return !snap.compactionTimes.isEmpty || !snap.recycleTimes.isEmpty
+    }
+
+    /// Compact debug summary of compaction and recycle events so the user can check at a glance
+    /// whether and when context was compacted or recycled.
+    private var runtimeDebugStrip: some View {
+        let snap = activitySnapshot
+        return HStack(spacing: 12) {
+            if !snap.compactionTimes.isEmpty {
+                HStack(spacing: 4) {
+                    DownTriangle()
+                        .fill(Color.orange)
+                        .frame(width: 6.5, height: 5.5)
+                    Text(runtimeEventText("Compact", times: snap.compactionTimes))
+                }
+            }
+            if !snap.recycleTimes.isEmpty {
+                HStack(spacing: 4) {
+                    Capsule()
+                        .fill(Color.teal)
+                        .frame(width: 2, height: 9)
+                    Text(runtimeEventText("Recycle", times: snap.recycleTimes))
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.ui(size: 11.5, weight: .medium))
+        .monospacedDigit()
+        .foregroundStyle(Color.ink2)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 7)
+        .background(Color.pillFill, in: .rect(cornerRadius: Corner.tile))
+        .lineLimit(1)
+    }
+
+    private func runtimeEventText(_ name: String, times: [Double]) -> String {
+        if let latest = times.last {
+            return "\(name) ×\(times.count) (\(shortClock(latest)))"
+        }
+        return "\(name) ×\(times.count)"
     }
 
     private var cost48hHeadline: String {
@@ -932,51 +1004,772 @@ private struct CardCapsuleButtonStyle: ButtonStyle {
     }
 }
 
+// MARK: - Full-Conversation Steps Trace (Option A — Chronological Turn-Grouped Timeline)
+
+private enum StepsFilter: String, CaseIterable, Identifiable {
+    case all = "All"
+    case tools = "Tools"
+    case thinking = "Thinking"
+    case messages = "Messages"
+
+    var id: String { rawValue }
+}
+
+private enum TraceEntry: Identifiable {
+    case event(Item)
+    case turn(TraceTurn)
+
+    var id: String {
+        switch self {
+        case .event(let it): return "ev-\(it.id)"
+        case .turn(let t): return "turn-\(t.id)"
+        }
+    }
+}
+
+private struct TraceTurn: Identifiable {
+    let id: String
+    let opener: Item?
+    let steps: [Item]
+    let isLatest: Bool
+    let isRunning: Bool
+}
+
+private struct AgentStepsListView: View {
+    @Environment(AppModel.self) private var model
+
+    let id: String
+    let isCompact: Bool
+
+    @State private var filter: StepsFilter = .all
+    @State private var loadingOlder = false
+    @State private var didInitialScroll = false
+
+    private var detail: SessionDetail? { model.details[id] }
+    private var working: Bool { detail?.state.working ?? false }
+    private var progress: WorkProgress? { model.progress(for: id) }
+
+    /// Committed + active live items in chronological order, filtering out duplicate transient copies.
+    private var orderedItems: [Item] {
+        let raw = detail?.items ?? []
+        let sorted = raw.sorted { $0.ord < $1.ord }
+        let committedIDs = Set(sorted.filter { $0.local == nil && $0.live != true }.map(\.id))
+        return sorted.filter { item in
+            if item.live == true && committedIDs.contains(item.id) { return false }
+            return true
+        }
+    }
+
+    private func counts(in items: [Item]) -> (total: Int, tools: Int, thinking: Int, messages: Int) {
+        var tools = 0, thinking = 0, messages = 0
+        for it in items {
+            switch it.kind {
+            case "tool": tools += 1
+            case "thought": thinking += 1
+            case "user", "inbox", "wake", "agent", "commentary": messages += 1
+            default: break
+            }
+        }
+        return (tools + thinking + messages, tools, thinking, messages)
+    }
+
+    private func matchesFilter(_ item: Item) -> Bool {
+        switch filter {
+        case .all:
+            return ["tool", "thought", "agent", "commentary", "error"].contains(item.kind)
+        case .tools:
+            return item.kind == "tool" || item.kind == "error"
+        case .thinking:
+            return item.kind == "thought"
+        case .messages:
+            return item.kind == "agent" || item.kind == "commentary" || (item.kind == "tool" && isExplicitSendTool(item))
+        }
+    }
+
+    private func isExplicitSendTool(_ item: Item) -> Bool {
+        guard let name = item.tool?.name?.lowercased() else { return false }
+        return name.contains("send_message") || name == "user_message"
+    }
+
+    private func isTurnOpener(_ item: Item) -> Bool {
+        item.kind == "user" || item.kind == "inbox" || item.kind == "wake"
+    }
+
+    private func isBoundaryEvent(_ item: Item) -> Bool {
+        item.kind == "event" && ["compacted", "recycled", "moved"].contains(item.event ?? "")
+    }
+
+    /// Groups chronological conversation items into Turn groups and context-reset boundary dividers.
+    private func buildEntries(from items: [Item]) -> [TraceEntry] {
+        var out: [TraceEntry] = []
+        var curOpener: Item? = nil
+        var curSteps: [Item] = []
+
+        func flush(isLatest: Bool) {
+            let visibleSteps = curSteps.filter(matchesFilter)
+            let includeForOpener = (filter == .all || filter == .messages) && curOpener != nil
+            if includeForOpener || !visibleSteps.isEmpty {
+                let turnID = curOpener?.id ?? visibleSteps.first?.id ?? UUID().uuidString
+                out.append(.turn(TraceTurn(
+                    id: turnID,
+                    opener: curOpener,
+                    steps: visibleSteps,
+                    isLatest: isLatest,
+                    isRunning: isLatest && working
+                )))
+            }
+            curOpener = nil
+            curSteps = []
+        }
+
+        for item in items {
+            if isBoundaryEvent(item) {
+                flush(isLatest: false)
+                out.append(.event(item))
+                continue
+            }
+            if isTurnOpener(item) {
+                if curOpener != nil || !curSteps.isEmpty {
+                    flush(isLatest: false)
+                }
+                curOpener = item
+                continue
+            }
+            if ["tool", "thought", "agent", "commentary", "error"].contains(item.kind) {
+                curSteps.append(item)
+            }
+        }
+        flush(isLatest: true)
+        return out
+    }
+
+    var body: some View {
+        let items = orderedItems
+        let stats = counts(in: items)
+        let entries = buildEntries(from: items)
+        let lastID = items.last?.id
+
+        VStack(spacing: 0) {
+            filterStrip(stats)
+                .padding(.horizontal, ui(14))
+                .padding(.vertical, 8)
+
+            Rectangle()
+                .fill(Color.cardHairline)
+                .frame(height: 0.5)
+
+            if entries.isEmpty {
+                ContentUnavailableView("No Steps Yet", systemImage: "list.bullet.indent")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 14) {
+                            if detail?.hasOlder == true {
+                                loadOlderRow
+                            }
+                            ForEach(entries) { entry in
+                                switch entry {
+                                case .event(let ev):
+                                    boundaryDivider(ev)
+                                case .turn(let turn):
+                                    turnSection(turn)
+                                }
+                            }
+                            Color.clear
+                                .frame(height: 1)
+                                .id("steps-bottom-anchor")
+                        }
+                        .padding(.horizontal, ui(14))
+                        .padding(.top, 10)
+                        .padding(.bottom, 22)
+                    }
+                    .onAppear {
+                        if !didInitialScroll {
+                            didInitialScroll = true
+                            proxy.scrollTo("steps-bottom-anchor", anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: lastID) { _, _ in
+                        guard working else { return }
+                        withAnimation(Motion.quick) {
+                            proxy.scrollTo("steps-bottom-anchor", anchor: .bottom)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func filterStrip(_ stats: (total: Int, tools: Int, thinking: Int, messages: Int)) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                filterChip(.all, count: nil)
+                filterChip(.tools, count: stats.tools)
+                filterChip(.thinking, count: stats.thinking)
+                filterChip(.messages, count: stats.messages)
+            }
+        }
+    }
+
+    private func filterChip(_ f: StepsFilter, count: Int?) -> some View {
+        let active = filter == f
+        return Button {
+            withAnimation(Motion.quick) { filter = f }
+        } label: {
+            HStack(spacing: 4) {
+                Text(f.rawValue)
+                if let count, count > 0 {
+                    Text("\(count)")
+                        .monospacedDigit()
+                        .opacity(active ? 0.8 : 0.65)
+                }
+            }
+            .font(.ui(size: 11.5, weight: .medium))
+            .foregroundStyle(active ? Color.paper : Color.ink2)
+            .padding(.horizontal, 10)
+            .frame(height: 25)
+            .background(active ? Color.primary : Color.clear, in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(active ? Color.clear : Color.line.opacity(0.75), lineWidth: 0.75)
+            )
+            .hitArea(.capsule)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var loadOlderRow: some View {
+        HStack {
+            Spacer(minLength: 0)
+            Button {
+                guard !loadingOlder else { return }
+                loadingOlder = true
+                Task {
+                    defer { loadingOlder = false }
+                    await model.loadOlder(id)
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    if loadingOlder {
+                        NativeSpinner(size: 11.5)
+                    } else {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: ui(10.5), weight: .semibold))
+                    }
+                    Text(loadingOlder ? "Loading earlier turns…" : "Load earlier turns")
+                        .font(.ui(size: 11.5, weight: .medium))
+                }
+                .foregroundStyle(Color.ink2)
+                .padding(.horizontal, 12)
+                .frame(height: 27)
+                .background(Color.pillFill, in: Capsule())
+                .hitArea(.capsule)
+            }
+            .buttonStyle(.plain)
+            .disabled(loadingOlder)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func boundaryDivider(_ item: Item) -> some View {
+        let ev = item.event ?? ""
+        let label: String = switch ev {
+        case "compacted": "Context compacted"
+        case "recycled": "Context recycled"
+        case "moved": item.body.isEmpty ? "Session moved" : item.body
+        default: item.body.isEmpty ? "Context updated" : item.body
+        }
+        let clock = item.ts.flatMap { $0 > 0 ? shortClock($0) : nil }
+        let fullLabel = clock.map { "\(label) \($0)" } ?? label
+
+        return HStack(spacing: 8) {
+            Rectangle()
+                .fill(LinearGradient(colors: [.clear, Color.line.opacity(0.65)], startPoint: .leading, endPoint: .trailing))
+                .frame(height: 0.75)
+            HStack(spacing: 4) {
+                if ev == "compacted" {
+                    DownTriangle()
+                        .fill(Color.orange)
+                        .frame(width: 6.5, height: 5.5)
+                } else if ev == "recycled" {
+                    Image(systemName: "arrow.2.circlepath")
+                        .font(.system(size: ui(10.5), weight: .semibold))
+                        .foregroundStyle(Color.teal)
+                } else {
+                    Image(systemName: "arrow.left.arrow.right")
+                        .font(.system(size: ui(10.5), weight: .semibold))
+                        .foregroundStyle(Color.indigo)
+                }
+                Text(fullLabel)
+                    .font(.ui(size: 11))
+                    .monospacedDigit()
+                    .foregroundStyle(Color(.tertiaryLabel))
+                    .lineLimit(1)
+            }
+            .fixedSize()
+            Rectangle()
+                .fill(LinearGradient(colors: [Color.line.opacity(0.65), .clear], startPoint: .leading, endPoint: .trailing))
+                .frame(height: 0.75)
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private func turnSection(_ turn: TraceTurn) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let opener = turn.opener {
+                turnTriggerCard(opener, stepCount: turn.steps.count, isRunning: turn.isRunning)
+            }
+            if !turn.steps.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(turn.steps) { step in
+                        stepRow(step, turnRunning: turn.isRunning)
+                    }
+                }
+                .padding(.leading, 18)
+                .background(alignment: .leading) {
+                    Rectangle()
+                        .fill(Color.line.opacity(0.55))
+                        .frame(width: 1)
+                        .padding(.leading, 7.5)
+                        .padding(.vertical, 10)
+                }
+            }
+            if turn.isLatest, let prog = progress {
+                let allSteps = prog.groups.flatMap(\.steps)
+                if !allSteps.isEmpty {
+                    activeChecklistCard(allSteps)
+                        .padding(.top, 4)
+                }
+            }
+        }
+    }
+
+    private func turnTriggerCard(_ opener: Item, stepCount: Int, isRunning: Bool) -> some View {
+        let isUser = opener.kind == "user" || !(opener.cite?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let rawText = isUser ? (opener.cite?.isEmpty == false ? opener.cite! : opener.body) : StepText.inbox(opener.body)
+        let preview = plain(rawText)
+        let clock = opener.ts.flatMap { $0 > 0 ? shortClock($0) : nil }
+        let rightMeta: String = {
+            var parts: [String] = []
+            if let clock { parts.append(clock) }
+            if isRunning { parts.append("Running") }
+            else if stepCount > 0 { parts.append("\(stepCount) step\(stepCount == 1 ? "" : "s")") }
+            return parts.joined(separator: "  ")
+        }()
+
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if isUser {
+                    Text("You")
+                        .font(.ui(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                } else if let sender = opener.sender, !sender.isEmpty {
+                    model.agentText("@\(sender)", size: 11.5)
+                        .font(.ui(size: 11.5, weight: .semibold))
+                        .agentSpans()
+                        .lineLimit(1)
+                } else {
+                    Text(opener.source == "timer" ? "Timer" : opener.source == "task" ? "Background task" : "System")
+                        .font(.ui(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Color.ink2)
+                }
+                Spacer(minLength: 6)
+                if !rightMeta.isEmpty {
+                    Text(rightMeta)
+                        .font(.ui(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(Color(.tertiaryLabel))
+                }
+            }
+            if !preview.isEmpty {
+                model.agentText(preview, size: 13)
+                    .font(.ui(size: 13))
+                    .foregroundStyle(isUser ? Color(uiColor: .userBubbleInk) : Color.primary)
+                    .lineLimit(2)
+                    .agentSpans()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
+        .background(
+            isUser ? Color(uiColor: .userBubbleBg) : Color.pillFill,
+            in: .rect(cornerRadius: Corner.tile)
+        )
+    }
+
+    @ViewBuilder
+    private func stepRow(_ item: Item, turnRunning: Bool) -> some View {
+        switch item.kind {
+        case "tool":
+            NavigationLink(value: item) {
+                toolStepRow(item, turnRunning: turnRunning)
+            }
+            .buttonStyle(.plain)
+        case "thought":
+            NavigationLink(value: item) {
+                thoughtStepRow(item)
+            }
+            .buttonStyle(.plain)
+        case "agent", "commentary":
+            let snippet = plain(item.body)
+            if !snippet.isEmpty {
+                HStack(alignment: .top, spacing: 8) {
+                    timelineDot {
+                        Sym("chat_bubble", size: 12)
+                            .foregroundStyle(Color.ink2)
+                    }
+                    model.agentText(snippet, size: 12.5)
+                        .font(.ui(size: 12.5))
+                        .foregroundStyle(Color.primary)
+                        .lineLimit(2)
+                        .agentSpans()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(Color.bubble, in: .rect(cornerRadius: Corner.row))
+                }
+                .padding(.vertical, 3)
+            }
+        case "error":
+            HStack(alignment: .top, spacing: 8) {
+                timelineDot {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: ui(12)))
+                        .foregroundStyle(Color.red)
+                }
+                Text(item.body.isEmpty ? "Run failed" : item.body)
+                    .font(.ui(size: 12.5, weight: .medium))
+                    .foregroundStyle(Color.red)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.vertical, 5)
+        default:
+            EmptyView()
+        }
+    }
+
+    private func toolStepRow(_ item: Item, turnRunning: Bool) -> some View {
+        let t = item.tool
+        let isRunning = turnRunning && t?.running == true && !StepText.waits(item)
+        let isFailed = t?.status == "failed"
+        let act = t?.act.flatMap { $0.count == 2 ? $0[isRunning ? 0 : 1] : nil }
+        let line = act ?? StepText.line(item, running: isRunning)
+        let detail = act != nil ? (t?.detail ?? "") : ""
+
+        return HStack(alignment: .center, spacing: 8) {
+            timelineDot {
+                if isRunning {
+                    NativeSpinner(size: 11.5)
+                } else if isFailed {
+                    Image(systemName: "exclamationmark.circle")
+                        .font(.system(size: ui(12), weight: .semibold))
+                        .foregroundStyle(Color.red)
+                } else {
+                    ToolIcon(name: StepText.icon(item), size: 13)
+                        .foregroundStyle(Color.ink2)
+                }
+            }
+
+            Text("\(model.agentText(line, size: 13).fontWeight(.medium))\(model.agentText(detail.isEmpty ? "" : " " + detail, size: 13).foregroundColor(Color.ink2))")
+                .font(.ui(size: 13))
+                .foregroundStyle(isFailed ? Color.red : Color.primary)
+                .lineLimit(1)
+                .agentSpans()
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 4) {
+                if let s = t?.secs, s >= 0.1 {
+                    Text(StepText.duration(s))
+                        .font(.ui(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(isFailed ? Color.red : Color(.tertiaryLabel))
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: ui(10), weight: .semibold))
+                    .foregroundStyle(Color(.tertiaryLabel))
+            }
+            .fixedSize()
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 6)
+        .background(isRunning ? Color.pillFill : Color.clear, in: .rect(cornerRadius: Corner.row))
+        .contentShape(.rect)
+    }
+
+    private func thoughtStepRow(_ item: Item) -> some View {
+        let raw = item.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lines = raw.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: true).map(String.init)
+        let first = (lines.first ?? "").replacingOccurrences(of: "**", with: "")
+        let rest = lines.count > 1 ? plain(lines[1]) : ""
+
+        return HStack(alignment: .top, spacing: 8) {
+            timelineDot {
+                Sym("lightbulb", size: 12)
+                    .foregroundStyle(Color.ink2)
+            }
+            .padding(.top, 1)
+
+            Group {
+                if !rest.isEmpty {
+                    Text("\(Text(first).fontWeight(.semibold).foregroundStyle(Color.primary)) \(Text(rest).foregroundStyle(Color.ink2))")
+                } else {
+                    Text(first)
+                        .foregroundStyle(Color.ink2)
+                }
+            }
+            .font(.ui(size: 12.5))
+            .lineLimit(2)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: ui(10), weight: .semibold))
+                .foregroundStyle(Color(.tertiaryLabel))
+                .padding(.top, 3)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .contentShape(.rect)
+    }
+
+    private func timelineDot<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .frame(width: 16, height: 16)
+            .background(Color.paper, in: Circle())
+            .offset(x: -18)
+            .frame(width: 0)
+    }
+
+    private func activeChecklistCard(_ steps: [WorkProgress.Step]) -> some View {
+        let active = steps.filter { $0.status != "cancelled" }
+        let done = active.filter { $0.status == "completed" }.count
+        let fraction: Double = active.isEmpty ? 0 : Double(done) / Double(active.count)
+        let visible = steps.filter { $0.status == "working" || $0.status == "pending" }.prefix(3)
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Current Checklist")
+                    .font(.ui(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                Spacer(minLength: 6)
+                Text("\(done) / \(active.count)")
+                    .font(.ui(size: 11.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.green)
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.line.opacity(0.45))
+                    Capsule()
+                        .fill(Color.green)
+                        .frame(width: max(fraction > 0 ? 4 : 0, geo.size.width * fraction))
+                }
+            }
+            .frame(height: 3.5)
+            ForEach(Array(visible)) { step in
+                HStack(spacing: 7) {
+                    StepGlyph(step: step, size: 13)
+                        .frame(width: 15)
+                    Text(step.title)
+                        .font(.ui(size: 12, weight: step.status == "working" ? .medium : .regular))
+                        .foregroundStyle(step.status == "working" ? Color.primary : Color.ink2)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .background(Color.pillFill, in: .rect(cornerRadius: Corner.tile))
+    }
+
+    private func shortClock(_ ts: Double) -> String {
+        let d = Date(timeIntervalSince1970: ts)
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f.string(from: d)
+    }
+}
+
+// MARK: - Two-Tab Agent Detail Container (Shared by Sheet & Popover)
+
+private struct AgentDetailContainer: View {
+    @Environment(AppModel.self) private var model
+
+    let id: String
+    let presentation: AgentScanCard.Presentation
+    @Binding var tab: AgentDetailTab
+    var onClose: (() -> Void)? = nil
+    var onStatusHeightChange: ((CGFloat) -> Void)? = nil
+    let dismissAndRun: (@escaping @MainActor () -> Void) -> Void
+
+    private var look: Look { model.look(of: id) }
+    private var state: AgentState {
+        model.agentState(id) ?? model.peer(for: id).map { model.agentState($0) } ?? .idle
+    }
+    private var facts: AgentFacts { AgentFacts(id: id, model: model) }
+    private var stepCount: Int {
+        (model.details[id]?.items ?? []).filter { $0.isStep }.count
+    }
+
+    var body: some View {
+        let isSheet = presentation == .sheet
+        VStack(spacing: 0) {
+            if tab == .steps {
+                compactHeader(isSheet: isSheet)
+            } else {
+                Picker("Detail View", selection: $tab) {
+                    Text("Status").tag(AgentDetailTab.status)
+                    Text(stepCount > 0 ? "Steps (\(stepCount))" : "Steps").tag(AgentDetailTab.steps)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, ui(18))
+                .padding(.top, isSheet ? 18 : ui(14))
+                .padding(.bottom, 4)
+            }
+
+            if tab == .status {
+                ScrollView {
+                    AgentScanCard(
+                        id: id,
+                        look: look,
+                        state: state,
+                        presentation: presentation,
+                        dismissAndRun: dismissAndRun
+                    )
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        // Include top segmented picker chrome (~54 pt) for snug sheet sizing.
+                        ceil(proxy.size.height) + (isSheet ? 54 : 46)
+                    } action: { h in
+                        onStatusHeightChange?(h)
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            } else {
+                AgentStepsListView(id: id, isCompact: !isSheet)
+            }
+        }
+        .background(Color.paper)
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
+        .navigationDestination(for: Item.self) { item in
+            StepDetail(item: item, sessionID: id)
+                .environment(model)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(.visible, for: .navigationBar)
+        }
+    }
+
+    private func compactHeader(isSheet: Bool) -> some View {
+        VStack(spacing: 9) {
+            HStack(spacing: 9) {
+                AgentIcon(look: look, size: ui(26), state: state)
+                Text(facts.name)
+                    .font(.ui(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                if stepCount > 0 && isSheet {
+                    Text("\(stepCount) steps")
+                        .font(.ui(size: 12))
+                        .monospacedDigit()
+                        .foregroundStyle(Color(.tertiaryLabel))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                if isSheet, let onClose {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color.ink2)
+                            .frame(width: 28, height: 28)
+                            .background(Color.pillFill, in: Circle())
+                            .hitArea(.circle)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close")
+                }
+            }
+
+            Picker("Detail View", selection: $tab) {
+                Text("Status").tag(AgentDetailTab.status)
+                Text(stepCount > 0 ? "Steps (\(stepCount))" : "Steps").tag(AgentDetailTab.steps)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+        }
+        .padding(.horizontal, ui(16))
+        .padding(.top, isSheet ? 16 : ui(12))
+        .padding(.bottom, 8)
+    }
+}
+
 // MARK: - Native Bottom Sheet (iPhone & Compact iPad)
 
-/// Presents the unified `AgentScanCard` in iOS's native bottom sheet (`.sheet` with content-fitted
-/// detent expandable to `.large`, native drag indicator, and system sheet surface with no double card).
+/// Presents the two-tab Agent Detail (`Status` | `Steps`) in iOS's native bottom sheet:
+/// snug content-fitted detent on `Status`, smoothly expanding to `.large` on `Steps`.
 struct AgentCardSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
     @Environment(\.dismiss) private var dismiss
 
     let id: String
+    var initialTab: AgentDetailTab = .status
     /// Registers a follow-up action (Rename, Change Avatar, Archive, Open Parent) to run in the
     /// sheet's `onDismiss` callback after UIKit finishes dismissing.
     let scheduleAfterDismiss: (@escaping @MainActor () -> Void) -> Void
 
-    @State private var contentHeight: CGFloat = 368
-    @State private var selectedDetent: PresentationDetent = .height(368)
+    @State private var tab: AgentDetailTab
+    @State private var contentHeight: CGFloat = 456
+    @State private var selectedDetent: PresentationDetent
+
+    init(
+        id: String,
+        initialTab: AgentDetailTab = .status,
+        scheduleAfterDismiss: @escaping (@escaping @MainActor () -> Void) -> Void
+    ) {
+        self.id = id
+        self.initialTab = initialTab
+        self.scheduleAfterDismiss = scheduleAfterDismiss
+        _tab = State(initialValue: initialTab)
+        _selectedDetent = State(initialValue: initialTab == .steps ? .large : .height(456))
+    }
 
     var body: some View {
-        let look = model.look(of: id)
-        let state = model.agentState(id) ?? model.peer(for: id).map { model.agentState($0) } ?? .idle
-        ScrollView {
-            AgentScanCard(
+        NavigationStack {
+            AgentDetailContainer(
                 id: id,
-                look: look,
-                state: state,
                 presentation: .sheet,
+                tab: $tab,
+                onClose: { dismiss() },
+                onStatusHeightChange: { newHeight in
+                    let clamped = min(max(newHeight, 300), 580)
+                    if abs(clamped - contentHeight) > 1 {
+                        let keepLarge = selectedDetent == .large || tab == .steps
+                        contentHeight = clamped
+                        if !keepLarge {
+                            selectedDetent = .height(clamped)
+                        }
+                    }
+                },
                 dismissAndRun: { action in
                     scheduleAfterDismiss(action)
                     dismiss()
                 }
             )
-            .onGeometryChange(for: CGFloat.self) { proxy in
-                ceil(proxy.size.height)
-            } action: { newHeight in
-                let clamped = min(max(newHeight, 240), 560)
-                if abs(clamped - contentHeight) > 1 {
-                    let wasLarge = selectedDetent == .large
-                    contentHeight = clamped
-                    if !wasLarge {
-                        selectedDetent = .height(clamped)
-                    }
-                }
+            .environment(model)
+            .environment(nav)
+        }
+        .onChange(of: tab) { _, next in
+            withAnimation(Motion.slow) {
+                selectedDetent = next == .steps ? .large : .height(contentHeight)
             }
         }
-        .scrollBounceBehavior(.basedOnSize)
         .background {
             Button("Close") { dismiss() }
                 .keyboardShortcut(.cancelAction)
@@ -991,27 +1784,56 @@ struct AgentCardSheet: View {
 
 private struct AgentCardPopover: View {
     @Environment(AppModel.self) private var model
+    @Environment(Nav.self) private var nav
 
     let id: String
+    let initialTab: AgentDetailTab
     let width: CGFloat
+    let onTabChange: (AgentDetailTab) -> Void
+    let onStatusHeightChange: (CGFloat) -> Void
     let dismissAndRun: (@escaping @MainActor () -> Void) -> Void
 
+    @State private var tab: AgentDetailTab
+
+    init(
+        id: String,
+        initialTab: AgentDetailTab,
+        width: CGFloat,
+        onTabChange: @escaping (AgentDetailTab) -> Void,
+        onStatusHeightChange: @escaping (CGFloat) -> Void,
+        dismissAndRun: @escaping (@escaping @MainActor () -> Void) -> Void
+    ) {
+        self.id = id
+        self.initialTab = initialTab
+        self.width = width
+        self.onTabChange = onTabChange
+        self.onStatusHeightChange = onStatusHeightChange
+        self.dismissAndRun = dismissAndRun
+        _tab = State(initialValue: initialTab)
+    }
+
     var body: some View {
-        let look = model.look(of: id)
-        let state = model.agentState(id) ?? model.peer(for: id).map { model.agentState($0) } ?? .idle
-        AgentScanCard(
-            id: id,
-            look: look,
-            state: state,
-            presentation: .popover,
-            dismissAndRun: dismissAndRun
-        )
+        NavigationStack {
+            AgentDetailContainer(
+                id: id,
+                presentation: .popover,
+                tab: $tab,
+                onStatusHeightChange: onStatusHeightChange,
+                dismissAndRun: dismissAndRun
+            )
+            .environment(model)
+            .environment(nav)
+        }
         .frame(width: width)
+        .onChange(of: tab) { _, next in
+            onTabChange(next)
+        }
     }
 }
 
-/// Presents the unified `AgentScanCard` as a crisp native popover anchored at the tapped avatar on
-/// regular-width iPad and Mac Catalyst (iPhone and compact iPad use `AgentCardSheet` via `.sheet`).
+/// Presents the two-tab Agent Detail (`Status` | `Steps`) as an adaptive native popover anchored at
+/// the tapped avatar or capsule on regular-width iPad and Mac Catalyst (iPhone and compact iPad use
+/// `AgentCardSheet` via `.sheet`).
 @MainActor
 enum AgentCardPresenter {
     @MainActor
@@ -1027,18 +1849,49 @@ enum AgentCardPresenter {
     @MainActor
     private final class Weak {
         weak var controller: UIViewController?
+        var statusHeight: CGFloat = ui(420)
+        var currentTab: AgentDetailTab = .status
     }
 
-    static func present(id: String, in view: UIView, rect: CGRect, model: AppModel, nav: Nav) {
+    static func present(
+        id: String,
+        initialTab: AgentDetailTab = .status,
+        in view: UIView,
+        rect: CGRect,
+        model: AppModel,
+        nav: Nav
+    ) {
         guard var top = view.window?.rootViewController else { return }
         while let next = top.presentedViewController { top = next }
         let box = Weak()
+        box.currentTab = initialTab
         let hostWidth = view.window?.bounds.width ?? view.bounds.width
-        let width: CGFloat = min(ui(416), max(320, hostWidth - 24))
+        let width: CGFloat = min(ui(432), max(340, hostWidth - 24))
+        let window = view.window
+        let anchor = view.convert(rect, to: window)
+        let inset = window?.safeAreaInsets ?? .zero
+        let maxRoom = max(anchor.minY - inset.top, (window?.bounds.height ?? 800) - inset.bottom - anchor.maxY) - 24
+        let stepsHeight = min(ui(620), max(maxRoom, ui(460)))
+
+        func targetHeight(for tab: AgentDetailTab) -> CGFloat {
+            if tab == .steps { return stepsHeight }
+            return min(max(box.statusHeight, ui(320)), max(maxRoom, ui(320)))
+        }
 
         let card = AgentCardPopover(
             id: id,
+            initialTab: initialTab,
             width: width,
+            onTabChange: { next in
+                box.currentTab = next
+                box.controller?.preferredContentSize = CGSize(width: width, height: targetHeight(for: next))
+            },
+            onStatusHeightChange: { h in
+                box.statusHeight = h
+                if box.currentTab == .status {
+                    box.controller?.preferredContentSize = CGSize(width: width, height: targetHeight(for: .status))
+                }
+            },
             dismissAndRun: { action in
                 if let vc = box.controller {
                     vc.dismiss(animated: true) {
@@ -1053,14 +1906,8 @@ enum AgentCardPresenter {
         .environment(nav)
 
         let host = UIHostingController(rootView: card)
-        host.sizingOptions = .preferredContentSize
         host.view.backgroundColor = .clear
-        let fitting = host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude))
-        let window = view.window
-        let anchor = view.convert(rect, to: window)
-        let inset = window?.safeAreaInsets ?? .zero
-        let maxRoom = max(anchor.minY - inset.top, (window?.bounds.height ?? 800) - inset.bottom - anchor.maxY) - 24
-        host.preferredContentSize = CGSize(width: width, height: min(max(fitting.height, ui(268)), max(maxRoom, ui(268))))
+        host.preferredContentSize = CGSize(width: width, height: targetHeight(for: initialTab))
         host.modalPresentationStyle = .popover
         if let pop = host.popoverPresentationController {
             pop.sourceView = view
