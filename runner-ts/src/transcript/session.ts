@@ -158,6 +158,7 @@ export class Session {
   replayConfirmed = false;
   turn = false;
   inflight = 0;
+  promptReceipt: Promise<void> | null = null;
   stream: StreamState | null = null;
   queue: Item[] = [];
   models: Item[] | null = null;
@@ -454,6 +455,12 @@ export class Session {
         DONE.has(this.lastStep[1]) &&
         this.now() - (this.plannerFinishedAt ?? this.updated) >= ANSWERED_AFTER,
     );
+  }
+
+  // Unlike answered, this checks the previous reply even after a new user item
+  // has entered pending. A running planner must keep its adoption barrier.
+  get parkedAgyPrompt(): boolean {
+    return this.source === "cli" && this.quietPlanner && !this.streaming && this.backgroundTasks.length > 0;
   }
 
   get answered(): boolean {

@@ -66,6 +66,8 @@ async function prompt(id, params) {
     const r = await answer;
     update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `answered:${JSON.stringify(r)}` } });
   }
+  // A completed AGY reply can leave a silent prompt open for a background tool.
+  if (text === "PARKED") await new Promise((resolve) => setTimeout(resolve, slowMs));
   const total = text.includes("SLOW") ? Math.max(chunks, Math.ceil(slowMs / stepMs)) : chunks;
   for (let i = 0; i < total && !state.cancelled; i++) {
     await new Promise((r) => setTimeout(r, stepMs));

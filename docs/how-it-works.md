@@ -55,7 +55,7 @@ conversation is calling, so every agent has a stable identity on the board.
 
 During a restart the Node runner reconnects to surviving engine hosts before sending queued messages.
 Queued messages wait for the running prompt to finish. In Antigravity, messages set to send immediately
-still go straight to the engine, even when background work keeps the previous prompt open.
+can proceed once the previous reply is complete, even if a background task keeps its prompt open.
 Messages accepted during session loading stay queued across an in-place restart.
 Updated hosts report the last prompt they accepted per
 session, so the runner can recover if an acknowledgement was lost. For messages sent into a running turn,

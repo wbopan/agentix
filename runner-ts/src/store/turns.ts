@@ -667,20 +667,32 @@ export async function runPromptLoop(
       const sending = items;
       const originalBlocks = sending.map(it => s.sent.get(it.id));
       items = [];
-      const dispatch = (acp: EngineProcess) => {
+      const dispatch = async (acp: EngineProcess) => {
+        // Hosts retain only the most recent receipt per session. Never overwrite
+        // it while an earlier socket write still needs recovery evidence.
+        while (s.promptReceipt) await s.promptReceipt;
+        if (sending.some(it => (it.ts ?? 0) <= s.stoppedAt)) return { stopReason: "cancelled" };
         if (shuttingDown()) throw new AcpDetached("detaching");
         const id = acp.hello?.prompt_receipts ? randomUUID() : "";
         const delivery = { id, host: acp.hostPid };
         for (const it of sending) s.deliveries.set(it.id, delivery);
         // A restart between the socket write and the receipt must see the same delivery ID.
         if (!store.savePending()) throw new AcpError("Could not save prompt delivery");
+        let resolve!: () => void;
+        const receipt = new Promise<void>(done => { resolve = done; });
+        s.promptReceipt = receipt;
+        const release = () => {
+          if (s.promptReceipt === receipt) s.promptReceipt = null;
+          resolve();
+        };
         const accepted = () => {
           for (const it of sending) s.sent.delete(it.id);
+          release();
           store.wake();
         };
         return acp.call<{ stopReason?: string }>("session/prompt", { sessionId: s.id, prompt }, {
           timeoutMs: 0, delivery: { id, accepted },
-        });
+        }).finally(release);
       };
 
       let error: string | null = null;
