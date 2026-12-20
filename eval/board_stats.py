@@ -152,7 +152,8 @@ def stats(snapshot, person="user", tz="+00:00", until=None):
                 tools[step["tool"]] += 1
                 if current is not None:
                     current["tools"].add(step["tool"])
-            previous = ts
+            if current is not None:
+                previous = ts
 
     def counts(rows):
         sends = sum("send_message" in t["tools"] for t in rows)

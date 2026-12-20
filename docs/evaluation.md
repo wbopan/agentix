@@ -70,6 +70,6 @@ through that day in the selected offset. Coverage describes the entire snapshot.
   final answer. User-facing post counts come from the channel feed.
 - Context references come from the ordered citation records the hub resolved for
   `context_message_ids`. Older citations without that structure are counted separately.
-- Delegation uses recorded parent IDs. Engine labels reflect the current roster. Gaps measure time
-  from the previous recorded step to the next user step. Neither establishes what the agent did
-  between observations.
+- Delegation uses recorded parent IDs. Engine labels reflect the current roster. Reuse requires
+  at least two recorded user steps for the same agent. Each gap runs from the last step of one
+  turn to the user step starting the next. Gaps do not establish what happened between observations.

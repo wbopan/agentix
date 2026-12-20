@@ -239,6 +239,25 @@ class LocalBoardTest(unittest.TestCase):
 
 
 class StatsTest(unittest.TestCase):
+    def test_reuse_starts_with_second_user_step(self):
+        rows = [{"role": "tool", "tool": "update_message", "ts": 1000},
+                {"role": "user", "trigger": "peer", "ts": 2000}]
+        snapshot = {"agents": [{"name": "worker", "created": 0, "engine": "test", "spawned_by": None}],
+                    "steps": {"worker": rows}, "posts": [], "errors": {}}
+        with tempfile.TemporaryDirectory() as folder:
+            def report():
+                (Path(folder) / "board.json").write_text(json.dumps(snapshot))
+                cmd = [sys.executable, str(Path(__file__).with_name("board_stats.py")), "stats", folder]
+                return json.loads(subprocess.check_output(cmd, timeout=10))
+
+            first = report()
+            self.assertEqual(first["recorded_tool_steps"], {"update_message": 1})
+            self.assertEqual(first["reuse"], {"agents_with_repeated_turns": 0, "longest_gap_seconds_per_agent": []})
+            rows.extend([{"role": "assistant", "ts": 4000},
+                         {"role": "user", "trigger": "peer", "ts": 4500}])
+            self.assertEqual(report()["reuse"], {"agents_with_repeated_turns": 1,
+                                                 "longest_gap_seconds_per_agent": [0.5]})
+
     def test_explicit_tool_steps_only(self):
         wake = "New posts for you on the board, worker. [Message from other agent(s)]"
         rows = [("user", wake, None), ("tool", "", "mcp__agentix__no_reply_needed"),
