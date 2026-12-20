@@ -152,8 +152,33 @@ it.each(["reconcile", "queued-first", "protect-bg", "protect-running", "protect-
     const targetPrompts = calls().filter(c => c.method === "session/prompt" && c.params.sessionId === targetId);
     expect(targetPrompts).toHaveLength(2);
     expect(readFileSync(join(f.state, "pending.json"), "utf8")).toContain("_queue");
+    if (mode === "protect-uncommitted") {
+      // Send a second immediate prompt after busy2 was pruned from s.pending while still uncommitted.
+      // It must reserve a distinct user step so committing only busy2 still keeps after-idle queued.
+      expect((await post(`/v1/sessions/${targetId}/messages`, { text: "second-immediate" })).status, f.output()).toBe(202);
+      await vi.waitFor(() => expect(calls().filter(c => c.method === "finished" && c.params.sessionId === targetId)).toHaveLength(3), { timeout: 10_000 });
+      const commitBusy2At = new Date();
+      targetDb.prepare("INSERT INTO steps VALUES (?,?,?,?)").run(stepCount++, 14, 3, userStep(commitBusy2At, "busy2"));
+      targetDb.prepare("INSERT INTO steps VALUES (?,?,?,?)").run(stepCount++, 15, 3, plannerDone(commitBusy2At, "busy2-done"));
+      upsertSummary.run(targetId, JSON.stringify(["file://" + f.home]), stepCount, "CASCADE_RUN_STATUS_IDLE", 0);
+      await delay(7500);
+      const afterBusy2 = calls().filter(c => c.method === "session/prompt" && c.params.sessionId === targetId);
+      expect(afterBusy2.map(c => c.params.prompt[0].text.split("\n")[0]), f.output()).toEqual(["PARKED", "busy2", "second-immediate"]);
+      expect(readFileSync(join(f.state, "pending.json"), "utf8")).toContain("_queue");
+
+      // Once second-immediate's user step is also committed and idle, after-idle must drain.
+      const commitSecondAt = new Date();
+      targetDb.prepare("INSERT INTO steps VALUES (?,?,?,?)").run(stepCount++, 14, 3, userStep(commitSecondAt, "second-immediate"));
+      targetDb.prepare("INSERT INTO steps VALUES (?,?,?,?)").run(stepCount++, 15, 3, plannerDone(commitSecondAt, "second-done"));
+      upsertSummary.run(targetId, JSON.stringify(["file://" + f.home]), stepCount, "CASCADE_RUN_STATUS_IDLE", 0);
+      await vi.waitFor(() => {
+        const drained = calls().filter(c => c.method === "session/prompt" && c.params.sessionId === targetId);
+        expect(drained.map(c => c.params.prompt[0].text.split("\n")[0]), f.output()).toEqual(["PARKED", "busy2", "second-immediate", "after-idle"]);
+      }, { timeout: 15_000 });
+      await vi.waitFor(() => expect(readFileSync(join(f.state, "pending.json"), "utf8")).not.toContain("_queue"), wait);
+    }
   }
-}, 75_000);
+}, 90_000);
 
 it("Link.follow() does not emit premature turn_end while messages remain queued", async () => {
   const f = setup();

@@ -685,8 +685,9 @@ export async function runPromptLoop(
         if (shuttingDown()) throw new AcpDetached("detaching");
         if (s.source === "cli" && (s.inflight > 1 || store.hasAdoptedPrompt(s))) {
           // Two immediate prompts can be accepted before SQLite records either.
-          // Reserve one user step per RPC, including across a runner handoff.
-          let next = s.userSteps;
+          // Reserve one user step per RPC, including across a runner handoff
+          // and after s.pending prunes an earlier uncommitted local prompt.
+          let next = Math.max(s.userSteps, acp.legacyPromptChecks.get(s.id)?.minUserSteps ?? 0);
           for (const p of s.pending) {
             if (p.kind === "user" && !s.sent.has(p.id) && !s.queue.includes(p) && !s.pendingCommitted(p)) {
               next = Math.max(next, (p.base ?? -1) + 1);
