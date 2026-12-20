@@ -187,6 +187,18 @@ describe("Hub /v1/sessions and /v1/meta", () => {
     expect(b.isRetired("home-everything-3")).toBe(true);
   });
 
+  it("skips home names used only by a read marker, a scheduled post or an agent channel", () => {
+    const { hub, connectRunner } = makeHub();
+    const b = hub.board;
+    const owner = b.adopt("local", { session_id: "existing" });
+    b.sql.exec("INSERT INTO seen (agent, channel) VALUES (?, 'everything')", owner.name);
+    b.sql.exec("INSERT INTO later (sender, channel, title, text, recipients, at) VALUES (?, 'everything-2', 'title', 'later', '[]', ?)",
+      owner.name, Date.now() + 60000);
+    b.sql.exec("UPDATE agents SET channel = 'everything-3' WHERE name = ?", owner.name);
+    connectRunner("local", { engines: { codex: { default: "m", models: ["m"] } } }, () => ({ body: { sessions: [] } }));
+    expect(hub.appState.homeAgent()).toBe("everything-4");
+  });
+
   it("keeps a dormant home through engine discovery, name collisions and model changes", async () => {
     const { hub, requests, connectRunner } = makeHub();
     hub.board.create("everything", { machine: "local", path: "~" }, { engine: "codex", model: "m" }, null);
