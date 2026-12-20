@@ -511,6 +511,13 @@ if (bad) process.exit(1);
   }
   const hostSrc = fs.readFileSync(swiftPath("ChatWebHost.swift"), "utf8")
     + "\n" + fs.readFileSync(swiftPath("WebHost/IOSChatWebHost.swift"), "utf8");
+  if (!/composer\.configure\(next, draft: draft\)\s+composerConfig = next/.test(hostSrc)) {
+    problems.push("ChatWebHost.swift: let configure flush the outgoing draft before switching session IDs");
+  }
+  const composerModel = fs.readFileSync(swiftPath("ComposerModel.swift"), "utf8");
+  if (!/await load\(\)\s+guard let self, config\.sessionId == session/.test(composerModel)) {
+    problems.push("ComposerModel.swift: recheck the destination after loading attachments");
+  }
   const syncCoversStart = hostSrc.indexOf("func syncComposerCovers(");
   if (syncCoversStart < 0) {
     problems.push("ChatWebHost.swift: syncComposerCovers(_:) not found");
@@ -585,6 +592,12 @@ if (bad) process.exit(1);
   const appSrc = fs.readFileSync(swiftPath("SwarmApp.swift"), "utf8");
   const paneSrc = fs.readFileSync(swiftPath("SwarmPane.swift"), "utf8");
   const problems = [];
+  // AppKit handles pointer events in the title bar even when a SwiftUI button
+  // underneath it is visible. Keep both the open pane and closed toggle below it.
+  const split = paneSrc.slice(paneSrc.indexOf("struct SplitDetail"), paneSrc.indexOf(".animation(reduceMotion"));
+  if (/\.ignoresSafeArea\(\.container, edges: \.top\)/.test(split)) {
+    problems.push("SwarmPane.swift: keep interactive split controls inside the window content area");
+  }
   if (!/private\(set\)\s+var\s+showPane\s*=\s*true/.test(appSrc)) {
     problems.push("SwarmApp.swift: Nav.showPane must be private(set) so all writes route through setShowPane(_:animated:)");
   }
@@ -637,6 +650,10 @@ if (bad) process.exit(1);
   const allSwarmSwift = fs.readdirSync(dir, { recursive: true })
     .filter((f) => f.endsWith(".swift") && f !== "Web" && !f.startsWith("Web" + path.sep));
   const problems = [];
+  const monitor = fs.readFileSync(swiftPath("Platform/Mac/MacKeyMonitor.swift"), "utf8");
+  if (!monitor.includes("event.window === window")) {
+    problems.push("MacKeyMonitor.swift: local key monitors must only intercept events in the originating window");
+  }
   for (const rel of allSwarmSwift) {
     const file = path.join(dir, rel);
     fs.readFileSync(file, "utf8").split("\n").forEach((line, i) => {

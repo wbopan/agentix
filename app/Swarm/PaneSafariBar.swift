@@ -119,7 +119,6 @@ struct PaneSafariBar: View {
     var onFileReload: () -> Void = {}
     var topPadOverride: CGFloat? = nil
     var isFullWidthOverlay: Bool = false
-    var leadingClearance: CGFloat = 0
     var titlebarInteractive: Bool = true
 
 
@@ -212,8 +211,7 @@ struct PaneSafariBar: View {
                 PaneSidebarToggle(darkSurface: isDesktop, statusColor: askingDot, titlebarInteractive: titlebarInteractive)
             }
         }
-        .padding(.leading, Self.horizontalPad + leadingClearance)
-        .padding(.trailing, Self.horizontalPad)
+        .padding(.horizontal, Self.horizontalPad)
         .padding(.top, effectiveTopPad)
         .padding(.bottom, effectiveBottomPad)
         .frame(height: effectiveBarHeight)

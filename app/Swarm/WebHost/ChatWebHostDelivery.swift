@@ -650,12 +650,12 @@ extension ChatWebHost {
             }
             guard !files.isEmpty else { break }
             onInteraction?()
-            Task { @MainActor [weak self] in
+            composer?.prepareAttachments {
                 var out: [Attachment] = []
                 for (data, name, mime) in files.prefix(ImagePrep.maxAttachments) {
                     if let att = await ImagePrep.normalizeAsync(data: data, name: name, mime: mime) { out.append(att) }
                 }
-                self?.composer?.addFiles(out)
+                return out
             }
         case "composerKey":
             // A key pressed while the page has the keyboard focus (the transcript was clicked).

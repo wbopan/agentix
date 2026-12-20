@@ -258,11 +258,11 @@ struct ChatView: View {
             .onChange(of: photos) { _, items in
                 guard !items.isEmpty else { return }
                 photos = []
-                Task { await stagePhotos(items) }
+                host.composer?.prepareAttachments { await ImagePrep.photos(items) }
             }
             .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
                 if case .success(let urls) = result {
-                    Task { await stageFiles(urls) }
+                    host.composer?.prepareAttachments { await ImagePrep.files(urls) }
                 }
             }
             .onChange(of: nav.keys.signal) { _, signal in
@@ -796,22 +796,6 @@ struct ChatView: View {
         case .fileState, .loadFileChunk, .openArchiveMember:
             break
         }
-    }
-
-    // MARK: Native pickers -> staged draft attachments
-
-    private func stagePhotos(_ items: [PhotosPickerItem]) async {
-        let targetSession = sessionID
-        let attachments = await ImagePrep.photos(items)
-        guard sessionID == targetSession else { return }
-        host.stage(attachments)
-    }
-
-    private func stageFiles(_ urls: [URL]) async {
-        let targetSession = sessionID
-        let attachments = await ImagePrep.files(urls)
-        guard sessionID == targetSession else { return }
-        host.stage(attachments)
     }
 
     // MARK: Toolbar & navigation helpers

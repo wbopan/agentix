@@ -964,21 +964,13 @@ final class ChatWebHost {
         }
     }
 
-    /// Saves picked attachments as draft media and adds them to the composer.
-    func stage(_ attachments: [Attachment]) {
-        appendAttachments(attachments.map { (ChatMediaCache.shared.saveDraft($0), $0) })
-    }
-
-    func appendAttachments(_ attachments: [(id: String, attachment: Attachment)]) {
-        composer?.appendAttachments(attachments)
-    }
-
     // MARK: Composer
 
     private func configureComposer(_ next: ComposerConfig, draft: String?) {
         guard let composer else { return }
-        composerConfig = next
+        // configure synchronously flushes the previous chat's pending draft via handleComposer.
         composer.configure(next, draft: draft)
+        composerConfig = next
         webView.owner?.composerChanged()
         syncComposerCovers(animated: nil)
     }

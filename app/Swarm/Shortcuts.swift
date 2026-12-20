@@ -721,6 +721,9 @@ struct SwarmCommands: Commands {
 
 /// Hooks a window up to the menu bar, and hosts what the commands open over the whole window.
 struct KeyboardHost: ViewModifier {
+#if os(macOS)
+    @State private var voiceKeys = MacKeyMonitor()
+#endif
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
     @Environment(\.undoManager) private var undo
@@ -766,18 +769,19 @@ struct KeyboardHost: ViewModifier {
                 }
             }
 #if os(macOS)
+            .macWindow { voiceKeys.window = $0 }
             .onChange(of: voiceKeysActive, initial: true) { _, active in
                 if active {
-                    MacVoiceKeyMonitor.shared.start(
+                    voiceKeys.startVoice(
                         onReturn: { [weak nav] in nav?.finishVoiceWithEnter() },
                         onEscape: { [weak nav] in nav?.cancelVoiceWithEscape() }
                     )
                 } else {
-                    MacVoiceKeyMonitor.shared.stop()
+                    voiceKeys.stop()
                 }
             }
             .onDisappear {
-                MacVoiceKeyMonitor.shared.stop()
+                voiceKeys.stop()
             }
 #endif
             .onChange(of: undo, initial: true) { _, u in keys.undo = u }
@@ -880,14 +884,10 @@ struct KeyboardHost: ViewModifier {
 /// recording is active: the composer gave up focus when recording started, so these keys would
 /// otherwise go to whatever view has the focus now. Installed only while recording is active.
 @MainActor
-private final class MacVoiceKeyMonitor {
-    static let shared = MacVoiceKeyMonitor()
-    private let monitor = MacKeyMonitor()
-
-    func start(onReturn: @escaping () -> Void, onEscape: @escaping () -> Void) {
-        monitor.start { event in
-            // A sheet over the window (the bug report, say) keeps its own Return and Escape.
-            guard !NSApp.keyWindowIsSheet, !event.hasEditingModifiers, !event.isARepeat else { return false }
+private extension MacKeyMonitor {
+    func startVoice(onReturn: @escaping () -> Void, onEscape: @escaping () -> Void) {
+        start { event in
+            guard !event.hasEditingModifiers, !event.isARepeat else { return false }
             if event.isReturn {
                 onReturn()
                 return true
@@ -899,7 +899,5 @@ private final class MacVoiceKeyMonitor {
             return false
         }
     }
-
-    func stop() { monitor.stop() }
 }
 #endif
