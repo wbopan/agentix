@@ -1,9 +1,10 @@
 // The conversation list and the board, read from the hub.
 import type { AgentRecord } from "@agentix/protocol";
 import { apiCamel, api } from "./hub";
-import { changed, S, type PinEntry, type ShellSession } from "./store";
+import { changed, moveDraft, S, type PinEntry, type ShellSession } from "./store";
 
 interface SessionsResponse {
+  homeAgent?: string;
   boot?: string;
   seq?: number;
   sessions?: ShellSession[];
@@ -11,13 +12,41 @@ interface SessionsResponse {
   agents?: Record<string, string>;
 }
 
+let deferredList = false;
+
+export function finishSending() {
+  S.sending = false;
+  if (deferredList) {
+    deferredList = false;
+    refreshList();
+  }
+  changed();
+}
+
 export async function loadList() {
+  const previous = S.homeID;
   const d = await apiCamel<SessionsResponse>("GET", "/v1/sessions");
+  const home = d.sessions?.find(s => s.isHome || (d.homeAgent && d.agents?.[s.id] === d.homeAgent))?.id || "";
+  // A send or recycle response promotes the mounted transcript in place. A concurrent
+  // list must neither navigate first nor restore its predecessor after the promotion.
+  if (previous !== S.homeID) return refreshList();
+  if (previous && home && previous !== home) {
+    if (S.sending) {
+      deferredList = true;
+      return;
+    }
+    moveDraft(previous, home);
+  }
   S.boot = d.boot || S.boot;
   S.seq = Math.max(S.seq, d.seq || 0);
   S.sessions = new Map((d.sessions || []).map((s) => [s.id, s]));
   S.pins = (d.pins && d.pins.toplevel) || [];
   S.agents = d.agents || {};
+  S.homeID = home;
+  if (S.homeID && previous !== S.homeID && (S.route.name === "waiting" && ["", "#/", "#/new"].includes(location.hash) ||
+      S.route.name === "chat" && S.route.id === previous)) {
+    location.replace('#/chat/' + encodeURIComponent(S.homeID));
+  }
   await loadBoard();
   changed();
 }

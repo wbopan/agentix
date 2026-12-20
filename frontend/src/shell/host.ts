@@ -3,7 +3,7 @@
 // `AgentixHost.complete` for what the app answers at its own addresses. Same messages as
 // ChatWebHost.swift (`swarm`) and PagesWeb.swift (`page`).
 import type { bridge } from "@agentix/protocol";
-import { chatInit, loadOlder, openChat, openHome, send, stop, toChat } from "./chat";
+import { chatInit, loadOlder, openChat, send, stop, toChat } from "./chat";
 import { loadBoard } from "./data";
 import { openAgentDetail } from "./detail";
 import { api, pageApi } from "./hub";
@@ -29,9 +29,14 @@ export const pageOf = (r: Route): PageName => (r.name === "channels" ? "channels
 
 function parseRoute(): Route {
   const m = location.hash.match(/^#\/(chat|new|channels|wiki)(?:\/(.+))?$/);
-  if (!m) return { name: "new" };
-  if (m[1] === "chat") return m[2] ? { name: "chat", id: decodeURIComponent(m[2]) } : { name: "new" };
-  return { name: m[1] as "new" | "channels" | "wiki" };
+  if (m?.[1] === "chat" && m[2]) {
+    const id = decodeURIComponent(m[2]);
+    if (!S.homeID || id !== "home-" + S.agents[S.homeID]) return { name: "chat", id };
+  }
+  if (m?.[1] === "channels" || m?.[1] === "wiki") return { name: m[1] };
+  if (!S.homeID) return { name: "waiting" };
+  history.replaceState(null, "", "#/chat/" + encodeURIComponent(S.homeID));
+  return { name: "chat", id: S.homeID };
 }
 
 export function go() {
@@ -45,7 +50,6 @@ export function go() {
 function show() {
   const r = S.route;
   if (r.name === "chat") openChat(r.id);
-  else if (r.name === "new") openHome();
 }
 
 // ---- What a page posts --------------------------------------------------------------------------
@@ -71,7 +75,7 @@ function chatMessage(f: Frame, m: bridge.SwarmAction) {
       f.ready = true;
       f.win?.SwarmChat?.receive(chatInit());
       f.win?.SwarmChat?.receive({ type: "inset", top: 0, bottom: 0 });
-      if (S.route.name === "chat" || S.route.name === "new") show();
+      if (S.route.name === "chat") show();
       break;
     case "stop": stop(); break;
     case "send": if (m.text) send(m.text, m.mode === "queue"); break;

@@ -411,9 +411,11 @@ struct AgentActionDock: View {
             let hasBackgroundTasks = !(model.details[id]?.state.backgroundTasks ?? []).isEmpty
             let canRecycle = agent.boardID(model) != nil && !state.isBusy && !hasBackgroundTasks && !recycling
             HStack(spacing: ui(6)) {
-                dockButton(title: pinned ? "Unpin" : "Pin", icon: pinned ? "pin.slash" : "pin") {
-                    let targetID = id
-                    Task { await model.togglePin(targetID, pinned: pinned) }
+                if id != model.homeSessionID {
+                    dockButton(title: pinned ? "Unpin" : "Pin", icon: pinned ? "pin.slash" : "pin") {
+                        let targetID = id
+                        Task { await model.togglePin(targetID, pinned: pinned) }
+                    }
                 }
                 if agent.boardID(model) != nil {
                     dockButton(title: "Recycle", icon: "arrow.2.circlepath", spinning: recycling, disabled: !canRecycle) {
@@ -432,9 +434,11 @@ struct AgentActionDock: View {
                     copyButton(copied)
                 }
                 if compact { Spacer(minLength: 0) }
-                dockButton(title: Cmd.archive.title, icon: Cmd.archive.symbol, destructive: true) {
-                    let targetID = id
-                    runAfterDismiss { nav.archive(targetID, model: model) }
+                if id != model.homeSessionID {
+                    dockButton(title: Cmd.archive.title, icon: Cmd.archive.symbol, destructive: true) {
+                        let targetID = id
+                        runAfterDismiss { nav.archive(targetID, model: model) }
+                    }
                 }
             }
         }

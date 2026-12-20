@@ -2,11 +2,11 @@
 // would (`SwarmChat.receive`), and sends what the composer and the page ask for to the hub.
 import type { MediaAttachment } from "../chat/types";
 import { camel, plain } from "../shared/hub-data";
-import { loadList, refreshList } from "./data";
+import { finishSending, loadList, refreshList } from "./data";
 import { openAgentDetail, renderDetailIfOpen } from "./detail";
 import { api, apiCamel } from "./hub";
 import { lookOf } from "./looks";
-import { changed, narrow, S, touch, type Chat, type PinEntry, type ShellItem, type ShellSession } from "./store";
+import { changed, moveDraft, narrow, S, touch, type Chat, type PinEntry, type ShellItem, type ShellSession } from "./store";
 
 interface SessionPageResponse {
   seq?: number;
@@ -133,14 +133,6 @@ export async function loadOlder() {
   chat.loadingOlder = false;
 }
 
-export function openHome() {
-  S.chat = null;
-  const active = [...S.sessions.values()].filter((s) => s.working || s.waitingOnYou).slice(0, 6)
-    .map((s) => ({ id: s.id, title: plain(s.title), preview: plain(s.preview), working: !!s.working, waitingOnYou: !!s.waitingOnYou, updated: s.updated }));
-  toChat({ type: "setHome", active, error: S.homeError || null });
-  changed();
-}
-
 // ---- What the composer does ---------------------------------------------------------------------
 
 let localSeq = 0;
@@ -217,7 +209,8 @@ async function followRecycle(from: string, d: RecycleResponse, localItem?: Shell
   const oldSession = S.sessions.get(from);
   const oldChat = S.chat && S.chat.id === from ? S.chat : null;
   const agentName = d.agent || S.agents[from] || S.retiredAgents[from];
-  if (agentName) S.retiredAgents[from] = agentName;
+  const firstSend = from === "home-" + agentName;
+  if (agentName && !firstSend) S.retiredAgents[from] = agentName;
 
   const carried = d.item || localItem;
   const responseSession = d.session ? camel<ShellSession>(d.session) : undefined;
@@ -267,7 +260,7 @@ async function followRecycle(from: string, d: RecycleResponse, localItem?: Shell
   } catch (_) {
     nextChat = {
       id: newId,
-      items: buildRecycledFallbackItems(oldChat, from, Date.now() / 1000, carried),
+      items: buildRecycledFallbackItems(firstSend ? null : oldChat, from, Date.now() / 1000, carried),
       state: baseState,
       hasOlder: oldChat?.hasOlder ?? false,
       oldestId: oldChat?.oldestId ?? null,
@@ -276,16 +269,13 @@ async function followRecycle(from: string, d: RecycleResponse, localItem?: Shell
     };
   }
 
+  if (S.homeID === from) S.homeID = newId;
   S.sessions.delete(from);
   S.sessions.set(newId, nextChat.state);
   if (agentName) S.agents[newId] = agentName;
   remapPinTree(S.pins, from, newId);
 
-  const oldDraft = S.drafts.get(`chat:${from}`);
-  if (oldDraft) {
-    S.drafts.delete(`chat:${from}`);
-    if (!S.drafts.has(`chat:${newId}`)) S.drafts.set(`chat:${newId}`, oldDraft);
-  }
+  moveDraft(from, newId);
 
   const stillHere = S.route.name === "chat" && S.route.id === from && (!oldChat || S.chat === oldChat);
   if (stillHere) {
@@ -315,55 +305,38 @@ async function followRecycle(from: string, d: RecycleResponse, localItem?: Shell
   refreshList();
 }
 
-// The engine|model picked on New Chat.
-export const NEW_CHOICE = "agentix.engine";
-
-export async function send(text: string, queue: boolean, pick?: string): Promise<boolean> {
+export async function send(text: string, queue: boolean): Promise<boolean> {
   const r = S.route;
-  if (!text.trim() || S.sending) return false;
+  if (r.name !== "chat" || !text.trim() || S.sending) return false;
   S.sending = true;
   S.note = "";
   changed();
   let chat: Chat | null = null;
   let localItem: ShellItem | undefined;
   try {
-    if (r.name === "new") {
-      const [engine, model] = (pick || "|").split("|");
-      const body: Record<string, unknown> = { text, device: "Web" };
-      if (engine) body.engine = engine;
-      if (model) body.model = model;
-      S.homeError = null;
-      const d = await api<{ session?: Record<string, unknown>; agent?: string }>("POST", "/v1/sessions", body);
-      const s = camel<ShellSession>(d.session);
-      S.sessions.set(s.id, s);
-      if (d.agent) S.agents[s.id] = d.agent;
-      location.hash = `#/chat/${encodeURIComponent(s.id)}`;
-      refreshList();
-    } else if (r.name === "chat") {
-      chat = S.chat && S.chat.id === r.id ? S.chat : null;
-      const expectQueued = Boolean(chat?.state.working && !chat?.state.question && queue);
-      localItem = makeLocalItem(text, expectQueued);
-      if (chat) {
-        chat.items.set(localItem.id, localItem);
-        toChat({ type: "patch", sessionId: r.id, upsert: [serializeItem(localItem)], remove: [] });
+    chat = S.chat && S.chat.id === r.id ? S.chat : null;
+    const expectQueued = Boolean(chat?.state.working && !chat?.state.question && queue);
+    localItem = makeLocalItem(text, expectQueued);
+    if (chat) {
+      chat.items.set(localItem.id, localItem);
+      toChat({ type: "patch", sessionId: r.id, upsert: [serializeItem(localItem)], remove: [] });
+    }
+    const body: Record<string, unknown> = { text, device: "Web" };
+    if (queue) body.invert = true;
+    const d = await apiCamel<RecycleResponse>("POST", `/v1/sessions/${encodeURIComponent(r.id)}/messages`, body, { "X-Agentix-Recycle": "1" });
+    if (d && d.recycledTo && d.recycledTo !== r.id) {
+      await followRecycle(r.id, d, localItem);
+      return true;
+    }
+    const it = d && d.item;
+    if (chat && S.chat === chat) {
+      chat.items.delete(localItem.id);
+      const upsert: Record<string, unknown>[] = [];
+      if (it && !chat.items.has(it.id)) {
+        chat.items.set(it.id, it);
+        upsert.push(serializeItem(it));
       }
-      const body: Record<string, unknown> = { text, device: "Web" };
-      if (queue) body.invert = true;
-      const d = await apiCamel<RecycleResponse>("POST", `/v1/sessions/${encodeURIComponent(r.id)}/messages`, body, { "X-Agentix-Recycle": "1" });
-      if (d && d.recycledTo && d.recycledTo !== r.id) {
-        await followRecycle(r.id, d, localItem);
-        return true;
-      }
-      const it = d && d.item;
-      if (chat && S.chat === chat) {
-        chat.items.delete(localItem.id);
-        const upsert: Record<string, unknown>[] = [];
-        if (it && !chat.items.has(it.id)) {
-          chat.items.set(it.id, it);
-          upsert.push(serializeItem(it));
-        }
-        toChat({ type: "patch", sessionId: r.id, upsert, remove: [localItem.id] });
-      }
+      toChat({ type: "patch", sessionId: r.id, upsert, remove: [localItem.id] });
     }
     return true;
   } catch (e) {
@@ -372,11 +345,9 @@ export async function send(text: string, queue: boolean, pick?: string): Promise
       toChat({ type: "patch", sessionId: chat.id, upsert: [], remove: [localItem.id] });
     }
     S.note = (e as Error).message;
-    if (r.name === "new") { S.homeError = (e as Error).message; openHome(); }
     return false;
   } finally {
-    S.sending = false;
-    changed();
+    finishSending();
   }
 }
 
@@ -392,8 +363,7 @@ export async function recycle() {
   } catch (e) {
     S.note = (e as Error).message;
   } finally {
-    S.sending = false;
-    changed();
+    finishSending();
   }
 }
 

@@ -2,7 +2,7 @@
 import type { Lang } from "./format";
 
 export type Platform = "ios" | "mac";
-export type Screen = "chat" | "home" | "artifact" | "file" | "none";
+export type Screen = "chat" | "artifact" | "file" | "none";
 
 export interface MediaAttachment {
   name?: string;
@@ -341,16 +341,6 @@ export interface DisplaySettings {
   textScale?: number;
 }
 
-export interface HomeActiveSession {
-  id: string;
-  title?: string;
-  preview?: string;
-  state?: string;
-  color?: string;
-  working?: boolean;
-  waitingOnYou?: boolean;
-}
-
 export interface AppState {
   platform: Platform;
   lang: Lang;
@@ -387,10 +377,6 @@ export interface AppState {
   itemsMap: Map<string, ChatItem>;
   itemsOrder: ChatItem[];
   display: DisplaySettings;
-  home: {
-    active: HomeActiveSession[];
-    error: string | null;
-  };
 }
 
 export interface BlockEntry {

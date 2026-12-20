@@ -11,18 +11,14 @@ import SwiftUI
 
 /// What the app tells the composer about the screen it sits on.
 struct ComposerConfig: Equatable {
-    enum Screen: Equatable { case none, chat, home }
+    enum Screen: Equatable { case none, chat }
     var screen: Screen = .none
     var sessionId: String?
     var readOnly = false
     var readOnlyText = ""
     var working = false
-    /// Home only: New Chat is being created.
-    var sending = false
     var chip: ModelChip?
     var hasModels = false
-    /// Home only: why creating the chat failed.
-    var error: String?
 }
 
 /// The page's own view of the chat that the composer shows (`composerState` from app.js).
@@ -33,8 +29,6 @@ struct ComposerPageState: Equatable {
     var progress: Progress?
     /// Earlier prompts, newest first (↑ in an empty composer).
     var history: [String] = []
-    /// New Chat lists active chats under its title: on the iPhone the field leaves the first one room.
-    var homeActive = false
     /// The agent's badge above the composer while the reader is away from the end of the chat: nil hides it, otherwise
     /// what waits at the end ("working", "unread", "waiting" or "").
     var below: String?
@@ -49,7 +43,6 @@ struct ComposerPageState: Equatable {
 /// What the composer asks the app to do.
 enum ComposerEvent {
     case send(text: String, mode: String, attachments: [IncomingAttachment])
-    case createSession(text: String, attachments: [IncomingAttachment])
     case stop
     case continueTurn
     case toggleProgress

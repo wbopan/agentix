@@ -210,9 +210,8 @@ struct ChatView: View {
     private let headerRoom: Double = 6
 
     /// The same look the chat list draws for this conversation: a worker's comes from its swarm's
-    /// member looks (unique icons and colors), not from its own title. Nil while `POST /v1/sessions`
-    /// is still in flight so the web view shows a neutral placeholder instead of a random badge.
-    private var look: Look? { AppModel.isPendingNew(sessionID) ? nil : model.look(of: sessionID) }
+    /// member looks (unique icons and colors), not from its own title.
+    private var look: Look? { model.look(of: sessionID) }
 
     /// What the live area's avatar shows, as in the chat list and the swarm's views.
     private var headerState: AgentState? { model.agentState(sessionID) }
@@ -671,9 +670,6 @@ struct ChatView: View {
             let invert = (mode == "queue")
             Task { await model.send(sessionID, text: text, attachments: files, invert: invert) }
 
-        case .createSession:
-            break
-
         case .stop:
             // The page already shows Stopping; a stop the runner never got turns that into a failure.
             Task { if !(await model.cancel(sessionID)) { host.sendCommand("stopFailed") } }
@@ -683,8 +679,6 @@ struct ChatView: View {
 
         case .discard(let itemId):
             model.discard(itemId)
-            // A new conversation that was never made: back to Home with the text in the composer.
-            if AppModel.isPendingNew(sessionID), model.details[sessionID] == nil, !inPane { nav.home() }
 
         case .loadOlder:
             shown += 80

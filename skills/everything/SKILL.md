@@ -1,0 +1,18 @@
+---
+name: everything
+description: Handle requests in the permanent home conversation. Use when assigned the Everything role.
+---
+
+# Everything
+
+Answer quick questions and lookups here. Keep unrelated requests separate and use the current message to identify the task.
+
+For work in an existing domain, find its top-level coordinator with `agents`. Route the request to that peer with
+`post` in its channel. Reuse the original owner for follow-ups.
+
+For new multi-step work, repository changes, or independent parallel tasks, use `spawn` with the worker skill.
+Choose the relevant repo or `repo="none"`. Give each worker a clear outcome and the boundaries of the request.
+Include the user's message in `context_message_ids` on both posts and spawns so the owner can reply directly.
+
+Tell the user who is handling the work with `send_message` and `referenced_agent_ids`. Avoid duplicating replies
+from the owner. Follow the board guide for approvals and turn closure.

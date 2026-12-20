@@ -103,9 +103,9 @@ Use these; do not draw another version. Names are where the one implementation l
  (22 in 44, `BarGlyph.barSize`, `PaneSafariBar.glyphSize`), the surrounding foreground color.
  Menus and empty states keep their SF Symbols. A new bar button that needs a glyph of its own gets
  a case in `BarGlyph`, never a second drawing.
-- Chat list foot: Settings bottom-left, New Chat
- bottom-right, floating over the list's soft bottom edge. iPhone: the system bottom bar with the
- search field between them; iPad and Mac sidebar: `SidebarFoot` (`ThreadsView.swift`), search
+- Everything is the first sidebar row above Wiki, Runtime and Channels. It opens on launch.
+  It stays outside the drag tree and has no archive, unpin or move actions.
+  The foot keeps Settings and the iPhone search field. On iPad and Mac, search
  stays at the top, and the rows fade out behind the foot like the chat behind the composer, never
  the system's hard-edged blur band. No command
  center button on iPhone/iPad: it opens only from ⌘P.
@@ -230,12 +230,9 @@ Use these; do not draw another version. Names are where the one implementation l
  pick, else drawn from the agent's board id alone: never from its conversation id, its parent, its teammates or its role, so a restart, a
  new engine or another parent leaves it as it was. Where the app has no glyph yet, it applies the same
  rules to the id alone (`Badge.auto`). Hand picks move with the agent to a new conversation
- (the runner's `_carry_looks_locked`). Only a chat that is no agent draws from its conversation id. While
- a newly created chat waits for `POST /v1/sessions` (`AppModel.isPendingNew`), `.live-avatar` shows the
- shared neutral `.spinner` placeholder (`ChatWebHost.pendingLook`) instead of hashing the temporary
- `new-*` id into a random badge; `swarmd` returns the adopted `agent` id in `POST /v1/sessions` so
- `AppModel.runCreate` records `boardIDs[session.id]` before promoting `new-*` in place (`promotedFrom`),
- rendering the final badge once without glyph/color jumps. A new surface asks there, native or
+ (the runner's `_carry_looks_locked`). Only a chat that is no agent draws from its conversation id.
+ Everything has a board identity and a badge before its first message. Keep both when the runner
+ supplies the session id. A new surface asks there, native or
  web: pages draw the shape/color the app sent (`members`, `agentLooks` from `Mentions.labels`,
  the `@` menu's rows) and never hash a name into a mark. `design-lint.js` fails on mark code
  elsewhere; The `agent mark` spec (`frontend/tests/agents.spec.ts`) checks the `@` menu, @/conversation links and chips agree.
@@ -339,7 +336,7 @@ Use these; do not draw another version. Names are where the one implementation l
   - **Zero inline expansion in the chat stream:** `.working-card` and `.live-status-plain` are retired so the transcript never grows or shrinks mid-conversation.
   - **Working Capsule (`.live-area.working-capsule .live-shell`):** active working turns render inside one **fluid-width, fixed 40 px height** Editorial Paper capsule (`--card` surface, `--hairline solid var(--icard-line)`, `--icard-shadow`, `--r-capsule`, `width: fit-content; max-width: 100%`, Mac `max-width: min(100%, 540px)`). Inside `.live-capsule-body.running`, the 15 px icon and single-line action phrase shimmer together continuously via `live-capsule-shimmer` (stopping on terminal stopped/error/quiet states and honoring `prefers-reduced-motion`).
     - **Domain-agnostic capsule phrases (`capsulePhrase`):** never slices model prose into 2-word fragments or strips objects on overflow—(1) model-written natural summaries pass through intact (with redundant generic English verbs dropped before CJK summaries and CSS ellipsis handling overflow), (2) structured tools format by universal data shapes (filename skipping UUID/hex hashes, `N/M`, `@agent` rendered via `agentTextHtml`, `#channel`, URL hostname, stripping `+N` batch counts and raw search operators), and (3) raw shell/code uses standard POSIX unwrapping plus universal Unix/dev primitives, appending ` on <host>` when remote and never falling back to a bare verb (`Run`, `Check`).
-    - **Tap routing:** tapping `.live-avatar` (working or idle) opens Agent Detail on the `Status` tab (`agentMenu` with `tab: "status"`); tapping the working capsule body (outside `.live-avatar`) opens Agent Detail directly on the `Steps` tab (`agentMenu` with `tab: "steps"`). The neutral `pending` new-chat placeholder ignores taps and right-clicks.
+    - **Tap routing:** tapping `.live-avatar` (working or idle) opens Agent Detail on the `Status` tab (`agentMenu` with `tab: "status"`); tapping the working capsule body (outside `.live-avatar`) opens Agent Detail directly on the `Steps` tab (`agentMenu` with `tab: "steps"`).
   - **Idle state (including idle with running background tasks):** folds cleanly back to the bare left-aligned 32 pt resting avatar with `.live-capsule-body` hidden and no rim animation on the avatar. Factual background task listings remain inside Agent Detail (`Status` / `Active & Upcoming`) rather than marking the idle agent as working.
   1. **Manual progress overlay**. Start closed. The composer’s `.progress-btn` toggles one Liquid Glass card (`.live-card`) 8 pt above the dock for quick access to checklists and last-turn Steps (especially while resting). Match the composer width on phones and align to its right edge on larger screens. Move the card and rows together on open and close. The button shows the number of completed top-level steps over the total excluding cancelled steps when Progress is available. Opening, closing and updates preserve message positions, scroll offset and the composer’s frame. Keep the user's choice through progress updates, Steer, replies and the end of a turn. An outside tap, Escape or starting dictation dismisses the overlay. An empty list shows `No steps yet`.
   2. **Progress card**. The session checklist is the engine's own latest list (agy `update_steps`, Claude Code `TodoWrite`, Codex `update_plan`), read by the runner from the transcript. Use it as soon as it exists, including across turns and after completion. Show every step in order, one flat list. Keep scrolling inside the card. End the card after the last progress row. Recent Steps are shown only when the session has no checklist.
@@ -376,17 +373,17 @@ Use these; do not draw another version. Names are where the one implementation l
  buttons, row, dim). A new web control joins one of its lists.
 - **Shared in-app web motion layer (`Web/motion.js`, loaded by `index.html`, `pages.html`, and `channels.html`):**
  all in-app web surfaces share `window.SwarmMotion` (`present` for floating overlays/menus/dialogs/toasts/banners with non-interactive exit ghosts, `morph` / `morphFrom` for WAAPI real-geometry width/height/radius morphing with WebKit start-time lag compensation, `reveal` for smooth height/opacity expansion of newly inserted blocks/rows/cards, and `swap` for quiet `.arrive` panel transitions). Every primitive automatically honors `prefers-reduced-motion: reduce` and `document.hidden`. High-frequency SVG diagrams (`#seqsvg`), cached first paints, and active finger drags stay un-animated. Guarded statically by `design-lint.js` (no raw `.hidden =` snaps on managed overlays; every HTML shell loads `motion.js`) and dynamically by the `unified motion` spec in `frontend/tests/messaging.spec.ts`.
-- **Composer (the user chose C, 2026-12-13)**. Home and Chat share one two-row Liquid Glass panel.
+- **Composer (the user chose C, 2026-12-13)**. Chats use one two-row Liquid Glass panel.
  - **Native**: the panel is a UIKit view (`Composer.swift`, `ComposerView`) laid over the page by `HostContainerView` and moved above the keyboard in the keyboard's own animation (its notifications: `keyboardLayoutGuide` reports no keyboard in this app's windows). WebKit is kept out of that keyboard (`SwarmWebView._shouldUpdateKeyboardWithInfo:`), so the page's visual viewport never shrinks or scrolls for it. The page never resizes for the keyboard and never draws the composer: it hears how much of its foot the composer covers (`dock`: `--dock-height` pads the transcript at once, `--dock-float` carries the queued messages, the jump button and the progress card in the keyboard's time) and keeps clear of it. A pinned chat's end rides up and down with the keyboard in the keyboard's own animation (`ChatWebHost.keyboardMoved`); a reader in the history stays put. A drag on the transcript pulls the keyboard down under the finger, and the composer follows it touch by touch (`ChatWebHost.trackKeyboard`, the keyboard's placeholder view), not only once the finger lifts. The page tells the composer what it shows of the chat (`composerState`: Continue, Stopping, the progress button, the prompt history) and hands it quotes (`composerQuote`), keys while the page has the focus (`composerKey`) and files dropped on the transcript (`composerFiles`).
- - The empty panel is 112 pt on iOS and iPadOS, with a full-width 48 pt field, 4 pt gap, 44 pt toolbar and 8 pt padding. On Mac the panel is 88 pt, with two 36 pt rows, a 4 pt gap and 6 pt padding. The field grows to eight lines. On iPhone Home, keep at least the first active chat tappable with the keyboard up. Scroll the draft and active list independently when space runs out.
+ - The empty panel is 112 pt on iOS and iPadOS, with a full-width 48 pt field, 4 pt gap, 44 pt toolbar and 8 pt padding. On Mac the panel is 88 pt, with two 36 pt rows, a 4 pt gap and 6 pt padding. The field grows to eight lines.
  - **The panel presses like Liquid Glass**: its `UIGlassEffect` is interactive, so a finger on it lights it up and swells it, as the web composer's box did (`press.js` "field") before the native rewrite (#1967) dropped it. Only while the text has no focus (a change of geometry under the caret drops the edit menu), and touch only (no bounce on a Mac click). It does not delay or capture the touch: taps, the 305 ms voice hold and draft scrolling work as before.
  - **The field keeps its own fill** (`ComposerFill.field`, rounded concentric with the panel) on the glass on every device, at rest and while recording. #1997 and #2001 took it away as a stray gray box; do not remove it again. On Mac the toolbar starts with a single `+` for Photos, Files and Model, without a pull-down bezel or chevron. Command Center (`⌘K`) can also switch models.
  - **Neutral light grays**. `ComposerFill` holds the composer's only grays, with no system blue cast: the field 3.5% black (dark 7% white), and one step darker for the round controls, the waveform button, the recording's Stop and Cancel and the progress capsule, 5% black (dark 10% white). Do not use system fills on the composer.
  - **Single embedded reply quote pill (`ComposerQuote.swift`, `ComposerQuotePill`, the user 2026-12-19)**: quoting a message passage (swipe-to-quote, text selection Quote, hover Reply) stores a single optional `pendingQuote` instead of appending raw `> ` lines into the draft text. It renders inside the top of `field` as one concentric rounded pill (`[↩] <single-line truncated excerpt> [×]`, `quoteRadius = (radius - pad) - quoteInset`: 19 pt iOS / 14 pt Mac; dark `white 9.5%`, light `#FFFFFF` with hairline and subtle contact shadow). Quoting another passage replaces the current quote cleanly without touching typed draft text; `×` dismisses it; `holdRecognizer` ignores touches on the pill. Persisted drafts and sent messages serialize as standard leading `> ` Markdown (`ComposerQuote.compose` / `splitDraft`), rendering above sent blue bubbles via `.user-quote-pill` with zero backend protocol changes.
  - Keep the native editor scrollable as its height caps. Scrolling a draft leaves the transcript and keyboard in place. Typing reveals the caret again. Only a change in text height needs to resize the panel.
  - On Mac, Return sends or accepts a highlighted completion, Shift-Return inserts a line break and ⌘Return queues. An input method composing text keeps Return for choosing candidates. Which one is decided by the modifier keys held on the press itself (`ReturnPress`), never by the keys held when the command runs: a quick Shift-Return sometimes sent the draft.
- - **Model chip and picker:** the chip (`.model-chip`, `--font-ui`) sits beside `+` on Chat and Home. It shows the monochrome engine logo, the short model family with generation, its effort in `--ink2`, and a `--warn` dot when the plan it runs on ran out. Fit the effort to the available space, abbreviating then hiding it before sacrificing the brand or shrinking the model name. Keep the generation visible. The app computes what it shows (`ModelChip`, sent as `chip`); a read-only chat has none. A tap (or `+ > Model`) posts `modelPicker` with the composer’s rect and native presents `ModelPickerPanel` (`ModelPicker.swift`) as a popover there on every device, the iPhone included (never a sheet). Set the size before presentation. Keep it stable across usage updates, model changes and handoff. Accounts temporarily occupy the five-row model list, and single-effort models retain the effort row. One surface, no drill-in: the engine as a system segmented control (Claude / Antigravity / Codex), the account row (its email's name, plan, and what is left as a battery and a figure, or the time it comes back when out; Antigravity counts Gemini and Claude/GPT as two pools and the row shows the selected model's), the model families with a check, and the effort as a segmented control (more than five scroll sideways). Every pick applies at once and the popover stays open. New chats default to Auto: the account with the most left this week that is not out now (`PickerCatalog.best`, resolved again at send). A plan that ran out shows an orange account row with a one-tap switch to the account that has the most. In a chat, another account of the same engine switches in place and keeps the conversation (`POST /v1/sessions/<id>/engine`, through the board for an agent); another engine becomes a `Hand off to <engine>` button that moves the agent to a new conversation carrying its record, and the app follows it there; while a turn runs the other engines are disabled. The Playwright gate (`frontend/tests/`) checks the chip and its two entry points.
- - In chats with a live status row the progress button precedes the single trailing action. Keep both inside the panel. Home omits progress. Progress and recent Steps share one fixed gray capsule, 68×38 pt on iOS and 56×28 pt on Mac (the user chose B, 2026-12-14). Keep the 18 pt checklist and the existing UI font size. Keep it the same size when expanded and when the tally changes. Use the count alone for double-digit totals. The checklist and the tally are centred side by side with a 4 pt gap. A list with no countable rows still opens Progress.
+ - **Model chip and picker:** the chip (`.model-chip`, `--font-ui`) sits beside `+` in chats. It shows the monochrome engine logo, the short model family with generation, its effort in `--ink2`, and a `--warn` dot when the plan it runs on ran out. Fit the effort to the available space, abbreviating then hiding it before sacrificing the brand or shrinking the model name. Keep the generation visible. The app computes what it shows (`ModelChip`, sent as `chip`); a read-only chat has none. A tap (or `+ > Model`) posts `modelPicker` with the composer’s rect and native presents `ModelPickerPanel` (`ModelPicker.swift`) as a popover there on every device, the iPhone included (never a sheet). Set the size before presentation. Keep it stable across usage updates, model changes and handoff. Accounts temporarily occupy the five-row model list, and single-effort models retain the effort row. One surface, no drill-in: the engine as a system segmented control (Claude / Antigravity / Codex), the account row (its email's name, plan, and what is left as a battery and a figure, or the time it comes back when out; Antigravity counts Gemini and Claude/GPT as two pools and the row shows the selected model's), the model families with a check, and the effort as a segmented control (more than five scroll sideways). Every pick applies at once and the popover stays open. A plan that ran out shows an orange account row with a one-tap switch to the account that has the most. In a chat, another account of the same engine switches in place and keeps the conversation (`POST /v1/sessions/<id>/engine`, through the board for an agent); another engine becomes a `Hand off to <engine>` button that moves the agent to a new conversation carrying its record, and the app follows it there; while a turn runs the other engines are disabled. The Playwright gate (`frontend/tests/`) checks the chip and its two entry points.
+ - In chats with a live status row the progress button precedes the single trailing action. Keep both inside the panel. Progress and recent Steps share one fixed gray capsule, 68×38 pt on iOS and 56×28 pt on Mac (the user chose B, 2026-12-14). Keep the 18 pt checklist and the existing UI font size. Keep it the same size when expanded and when the tally changes. Use the count alone for double-digit totals. The checklist and the tally are centred side by side with a 4 pt gap. A list with no countable rows still opens Progress.
  - On iPhone the resting inset follows the screen radius minus the panel radius (32 pt), clamped between `--pad-x` and 26 pt (`ComposerMetrics.restInset`). When the keyboard opens, leave 10 pt at each side and above the keyboard; the panel's width and padding change inside the keyboard's animation. `KeyboardMotionUITests` checks that the composer never jumps while the keyboard moves and that the transcript's end (or the reading position) holds.
  - **Toolbar actions**
  - The bottom right holds one action. Show Send or Steer for a sendable draft, Stop while working without one, and the gray waveform when no other action is available. Sending and stopping keep their spinner in the same slot.
@@ -508,13 +505,13 @@ replaces the one-frame swap of builds 281 to 308.
 - **Slides stay slides.** Drawers, the iPhone push stack, sheets and the pane opening keep their
  own motion; what loads inside them follows the rules above.
 
-Where it applies: a chat to another chat, Home and New Chat, Wiki and Runtime, the pane's pages
+Where it applies: a chat to another chat, Wiki and Runtime, the pane's pages
 (Overview, a peer chat, a web page, an artifact, a file) and another chat's Overview,
 the chat list's first load, a chat or artifact still loading. Not for small changes in place (a
 row, a card's content, streaming text), which keep their own rules.
 
 How to build it (use these, do not write another):
-- A web view that swaps its whole content (`ChatWebHost`: chat, Home, artifact): give
+- A web view that swaps its whole content (`ChatWebHost`: chat, artifact): give
  the content a key in `swap(to:)` before sending it and call `armSwap` after. On screen, a still
  picture of the old content (without the composer, which stays live) fades out over the page; off screen, the web view stays hidden until
  the page has painted and then fades in. A chat's transcript fades in by itself on `arrived`
@@ -583,7 +580,7 @@ How to build it (use these, do not write another):
  (`--dock-float`, `--composer-mask-height`, set by app.js from the app's `dock` message) and take
  their width from `--vp-w` (`Web/viewport.js`) or the panel's column (`--panel-x/-w`), never
  `right:`/`bottom:`/`inset:` (the lint fails on them): WebKit places fixed boxes by a viewport rect
- that arrives after a size change (pane, New Chat, keyboard), seconds late on a busy Mac, so the
+ that arrives after a size change (pane, chat, keyboard), seconds late on a busy Mac, so the
  composer sat at the old size while the transcript had moved on .
  No transform to place them either: hung from `top: var(--vp-h)` and moved up by
  `translateY(-100%)` (the lint fails on it), the glass was cut off at the bottom safe area, 13 pt
@@ -646,10 +643,7 @@ How to build it (use these, do not write another):
  eases away once the turn is idle, see "The conversation never gets shorter while a turn runs").
  Regression gate: the `user bubble` spec in `frontend/tests/gestures.spec.ts`.
 - **iPhone composer** keeps the field and toolbar visible with the keyboard up or down. It needs no grabber or swipe to grow.
-- **No location or folder picker in the composer**:
- every new conversation launches from the cloud Home (`~`), so New Chat omits the location/folder
- chip and folder menu and sends no `cwd` on `POST /v1/sessions`, and the in-chat composer toolbar
- also drops the location chip (existing chats keep opening as before). `WebTab.shortMachine` remains for localhost/file tab titles in the right pane.
+- Everything uses the regular chat composer in the default runner's workspace. There is no folder picker.
 - **Composer copy and voice**. The placeholder is "Ask anything" everywhere. While
  recording the field keeps its background from the first moment, before any word. Tap the mic for
  hands-free recording with Cancel, waveform, Stop and Send, or hold the composer (280 ms, 12 pt slop)
@@ -685,7 +679,7 @@ How to build it (use these, do not write another):
  Archive runs immediately from the menu bar, agent menu, Command Center, keyboard or a right
  swipe on a pinned row. Show only Archive in menus. A tooltip may explain the action.
  Stop the targeted agent, clear subscriptions, scheduled wakes and queued inputs, then unpin
- only after Kill succeeds. Keep history. On success return the archived chat to Home, or
+ only after Kill succeeds. Keep history. On success return the archived chat to Everything, or
  its member pane to Overview. Leave any other selected chat alone. Show failures in an alert.
  No archive state or section. Reorder mode reserves horizontal drags for changing depth.
  The composer `Stop` button (`⌘.`) continues to interrupt only the current turn.
@@ -699,7 +693,7 @@ How to build it (use these, do not write another):
  (`containsFirstResponder`) always beats the last-interacted `paneFocused` fallback, so shortcuts
  like ⌘D never fire in the right pane while the cursor is in the main column.
  - Every modal sheet, including Markdown source (`MarkdownSourceView`), closes on Esc.
-- **The cursor waits in the composer** wherever typing needs no on-screen keyboard: at launch, on New Chat, on every way into a chat (list, ⌘1…9, ⇧⌘[ ], command center),
+- **The cursor waits in the composer** wherever typing needs no on-screen keyboard: at launch, on every way into a chat (list, ⌘1…9, ⇧⌘[ ], command center),
  and when the command center, a sheet or a prompt closes. Enter while no field has the cursor sends
  the draft. Letters typed then are not moved into the composer: they would skip the Chinese input
  method. On touch alone nothing takes the focus.
@@ -897,10 +891,8 @@ Go through every line; say in the PR which ones you checked on screen.
 7. Dictate into the composer and end it (send, and stop), and open a new and an existing chat with
  the keyboard up and down: the composer's bottom edge and width are the same before and after (the stop button raises no keyboard),
  and neither it nor the page drops in from above (record it, read the frames). On the Mac, switch
- between a chat with the right pane open and one without, and to New Chat, with
- `-motionProbe YES -motionStall 800`: the composer is centred under the page in every frame. On New Chat the
- title rises with the composer when the keyboard comes up and never moves down first. With active
- chats listed, it stops below the drawer button so the first letter stays visible.
+ between a chat with the right pane open and one without, and to Everything, with
+ `-motionProbe YES -motionStall 800`. The composer stays centred under the page in every frame.
 8. No visible instructional text, no `·` or `|` between values (AGENTS.md "UI copy").
  No line between two areas: a card instead, or a vertical line that runs the window's full height
  ("Dividers").

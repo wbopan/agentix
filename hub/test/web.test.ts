@@ -288,7 +288,7 @@ describe("web/shell.js reconnect and previewImage safety", () => {
       return el;
     };
 
-    for (const id of ["agents", "frames", "bar-title", "bar-sub", "bar-mark", "composer", "draft", "model", "model-name", "send", "stop", "composer-note", "scrim", "menu", "new-chat"]) {
+    for (const id of ["agents", "frames", "bar-title", "bar-sub", "bar-mark", "composer", "draft", "model", "model-name", "send", "stop", "composer-note", "scrim", "menu"]) {
       makeEl(id);
     }
 

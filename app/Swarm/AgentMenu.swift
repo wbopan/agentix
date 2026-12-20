@@ -56,36 +56,39 @@ struct AgentMenu: View {
             Action(title: "Rename", icon: "pencil") { nav.keys.renaming = id },
         ]
 
-        let pinState = agent.pinState
-        if pinState != "none" && pinState != "toplevel" {
-            out.append(Action(title: "Move to Top Level", icon: "arrow.up.left") {
-                Task { await model.setPin(id, to: "toplevel") }
-            })
-        }
-        let pinned = agent.pinned
-        out.append(Action(title: pinned ? "Unpin" : "Pin", icon: pinned ? "pin.slash" : "pin") {
-            Task { await model.togglePin(id, pinned: pinned) }
-        })
-
-#if os(iOS)
-        if pinState != "none", model.sessions.count >= 2 {
-            if nav.keys.reorderingSidebar {
-                out.append(Action(title: "Done Reordering", icon: "checkmark") {
-                    nav.keys.reorderingSidebar = false
-                })
-            } else {
-                out.append(Action(title: "Reorder", icon: "arrow.up.arrow.down") {
-                    nav.keys.reorderingSidebar = true
-                    if !nav.split, nav.drawer != .threads {
-                        withAnimation(Nav.slide) { nav.drawer = .threads }
-                    } else if nav.split, nav.keys.columns == .detailOnly {
-                        nav.keys.columns = .all
-                    }
+        if id != model.homeSessionID {
+            let pinState = agent.pinState
+            if pinState != "none" && pinState != "toplevel" {
+                out.append(Action(title: "Move to Top Level", icon: "arrow.up.left") {
+                    Task { await model.setPin(id, to: "toplevel") }
                 })
             }
-        }
-#endif
+            let pinned = agent.pinned
+            out.append(Action(title: pinned ? "Unpin" : "Pin", icon: pinned ? "pin.slash" : "pin") {
+                Task { await model.togglePin(id, pinned: pinned) }
+            })
 
+#if os(iOS)
+            if pinState != "none", model.topLevelPins.count >= 2 || model.topLevelPins.contains(where: {
+                !$0.isFolded && !model.pinnedChildren(of: $0.id).isEmpty
+            }) {
+                if nav.keys.reorderingSidebar {
+                    out.append(Action(title: "Done Reordering", icon: "checkmark") {
+                        nav.keys.reorderingSidebar = false
+                    })
+                } else {
+                    out.append(Action(title: "Reorder", icon: "arrow.up.arrow.down") {
+                        nav.keys.reorderingSidebar = true
+                        if !nav.split, nav.drawer != .threads {
+                            withAnimation(Nav.slide) { nav.drawer = .threads }
+                        } else if nav.split, nav.keys.columns == .detailOnly {
+                            nav.keys.columns = .all
+                        }
+                    })
+                }
+            }
+#endif
+        }
         out.append(Action(title: "Change Avatar", icon: "paintpalette") { nav.keys.picking = agent.pickerTarget })
         if let copied = agent.copyableBoardID(model) {
             out.append(Action(title: "Copy ID", icon: "doc.on.doc") { Pasteboard.string = copied })
@@ -95,9 +98,11 @@ struct AgentMenu: View {
                 Task { await model.recycle(id) }
             })
         }
-        out.append(Action(title: Cmd.archive.title, icon: Cmd.archive.symbol, destructive: true) {
-            nav.archive(id, model: model)
-        })
+        if id != model.homeSessionID {
+            out.append(Action(title: Cmd.archive.title, icon: Cmd.archive.symbol, destructive: true) {
+                nav.archive(id, model: model)
+            })
+        }
         return out
     }
 }

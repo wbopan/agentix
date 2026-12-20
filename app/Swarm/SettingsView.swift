@@ -124,7 +124,6 @@ final class SettingsData {
         }
         if key == "defaultModel", let s = value as? String {
             model.meta?.model = s
-            model.newModel = nil
         }
         if key == "queuedMessages", let s = value as? String {
             model.meta?.steering = (s != "queue")
@@ -277,7 +276,7 @@ private struct GeneralPane: View {
                 let choices = settings.filter { $0.key != "defaultModel" && $0.options != nil }
                 let switches = settings.filter { $0.options == nil }
                 if !model.isEmpty {
-                    SettingsSection(footer: "New chats start with this model.") {
+                    SettingsSection(footer: "Default model for the runner.") {
                         ForEach(model) { row($0) }
                     }
                     .transition(.arrive)

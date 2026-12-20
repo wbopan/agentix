@@ -1126,7 +1126,7 @@ async function runPendingTrayTest(browser, baseUrl, outDir) {
   assert(raceCheck.optQueueReusedCard && raceCheck.optQueueDedupCount === 1, `server queued item must reuse optimistic tray card without flicker: ${JSON.stringify(raceCheck)}`);
   assert(raceCheck.dequeuedBubbleCount === 1 && raceCheck.dequeuedTrayHidden, `dequeued item must leave tray and appear as a transcript bubble: ${JSON.stringify(raceCheck)}`);
 
-  // Failed item Retry / Discard + Media preview actions + HomeView hides tray
+  // Failed item Retry / Discard + Media preview actions + Everything hides tray
   await page.evaluate(() => {
     window.__swarmSent = [];
     window.SwarmChat.receive({
@@ -1163,7 +1163,7 @@ async function runPendingTrayTest(browser, baseUrl, outDir) {
   await page.evaluate(() => {
     document.documentElement.style.setProperty("--safe-top", "116px");
     document.documentElement.style.setProperty("--safe-bottom", "34px");
-    window.SwarmChat.receive({ type: "setHome", mode: "chat", folders: [], models: [] });
+    window.SwarmChat.receive({ type: "setSession", sessionId: "home-everything", title: "Everything", items: [] });
   });
   await page.waitForTimeout(150);
   const homeCheck = await page.evaluate(() => ({
@@ -1172,7 +1172,7 @@ async function runPendingTrayTest(browser, baseUrl, outDir) {
     sh: document.documentElement.scrollHeight,
     ih: window.innerHeight,
   }));
-  assert(homeCheck.trayHidden && homeCheck.trayCards === 0, `HomeView must hide and clear #pending-tray: ${JSON.stringify(homeCheck)}`);
+  assert(homeCheck.trayHidden && homeCheck.trayCards === 0, `Everything must hide and clear #pending-tray: ${JSON.stringify(homeCheck)}`);
   assert(homeCheck.sh === homeCheck.ih, `Empty iOS Home must not scroll after leaving pending chat: ${JSON.stringify(homeCheck)}`);
 
   assert(errors.length === 0, `Pending tray test errors:\n${errors.join("\n")}`);

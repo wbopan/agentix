@@ -1,5 +1,6 @@
 // Handoffs and recycling: what a fresh conversation is told about the one it replaces, and when a cold one is replaced.
 
+import { reserved } from "./home";
 import type { Board } from "./board";
 import { ablation } from "../ablation";
 import { stripHiddenBlocks, wrapHandoff } from "../messages";
@@ -7,7 +8,7 @@ import { person, sameEngineFamily, say, stamp } from "../text";
 import { MAX_TURN_REPLIES, MAX_TURN_TOOLS, ManualRecycleError, RECYCLE_CTX_MIN, RECYCLE_IDLE_MS, refuse, type Row, type UserRecyclePlan } from "./base";
 import * as format from "./format";
 
-const ROLE_NAMES = "orchestrate|worker|monitor|memory-maintainer|swarm-maintainer";
+const ROLE_NAMES = "everything|orchestrate|worker|monitor|memory-maintainer|swarm-maintainer";
 const ROLE_SKILL_RE = new RegExp(`\\b(?:[a-z0-9_-]+:)?(${ROLE_NAMES})\\b`, "i");
 const INSTALLED_ROLE_PATH_RE = new RegExp(
   `(?:~|/home/[^/\\s]+|/Users/[^/\\s]+|/root)?/(?:\\.gemini|\\.claude|\\.codex|\\.agy-accounts/[^/\\s]+/\\.gemini)/[^\\s]*/skills/(${ROLE_NAMES})/SKILL\\.md\\b`,
@@ -73,7 +74,7 @@ export function boardSnapshot(b: Board, a: Row): string {
   return parts.join("\n\n");
 }
 
-/** Detect the most recent Agentix role skill loaded by this agent (`orchestrate`, `worker`, `monitor`,
+/** Detect the most recent Agentix role skill loaded by this agent (`everything`, `orchestrate`, `worker`, `monitor`,
  *  `memory-maintainer`, `swarm-maintainer`) across the full conversation history (no step-count cutoff).
  *  Only matches explicit Skill tool invocations, read-only reads of installed plugin SKILL.md paths (never
  *  repo edits like `apps/swarm/skills/...`), direct human `/role` or line-leading `Load the <role> skill`
@@ -100,7 +101,7 @@ export function detectRoleSkill(b: Board, name: string): string | null {
        AND ltrim(text) NOT LIKE 'New posts for you%'
        AND ltrim(text) NOT LIKE '[agentix]%'
        AND ltrim(text) NOT LIKE '[System check]%'
-       AND (lower(text) LIKE '%skill%' OR lower(text) LIKE '%/orchestrate%' OR lower(text) LIKE '%/worker%' OR lower(text) LIKE '%/monitor%' OR lower(text) LIKE '%/memory-maintainer%' OR lower(text) LIKE '%/swarm-maintainer%')
+       AND (lower(text) LIKE '%skill%' OR lower(text) LIKE '%/orchestrate%' OR lower(text) LIKE '%/everything%' OR lower(text) LIKE '%/worker%' OR lower(text) LIKE '%/monitor%' OR lower(text) LIKE '%/memory-maintainer%' OR lower(text) LIKE '%/swarm-maintainer%')
      ORDER BY step DESC LIMIT 20`,
     name,
   ) as Row[];
@@ -360,7 +361,7 @@ export function commitUserRecycle(
   if (!a || String(a.session_id || "") !== oldSid || !newSid || newSid === oldSid) return a;
   const machine = String(a.machine);
   const nextActive = b.nextMessagingActive(a, machine);
-  b.retireSession(oldSid, machine, agentName);
+  if (!reserved(b, a)) b.retireSession(oldSid, machine, agentName);
   // Atomically enter the new turn (working=2, matching link.py carry's own_turn/own_end lifecycle) so
   // concurrent pump() cannot collide and a fast send_message(last_message=true) cannot be overwritten.
   b.sql.exec(
@@ -385,8 +386,8 @@ export function handoff(
     ? b.transcript(a.name, 24_000, 16_000, 8, 1200, { explicitOnly, maxTurnTools: 10, toolTurnsLimit: 2 })
     : b.transcript(a.name, 40_000, 30_000, 12, 3000, { explicitOnly, maxTurnTools: MAX_TURN_TOOLS });
   const snapshot = boardSnapshot(b, a);
-  const roleSkill = detectRoleSkill(b, String(a.name));
-  const roleLine = roleSkill
+  const roleSkill = a.name === b.link.homeAgent?.() ? "everything" : detectRoleSkill(b, String(a.name));
+  const roleLine = roleSkill && !ablation.has("noskills")
     ? `Role requirement: load the \`${roleSkill}\` skill before taking any other action${
       roleSkill === "orchestrate"
         ? " (board-only orchestrator: delegate all file, shell, web, and non-board MCP work to peers)"

@@ -14,6 +14,8 @@ export interface Link {
   connected(machine: string): boolean; send(machine: string, message: object): boolean;
   /** The default cloud machine, when known from hub state before its next hello. */
   defaultMachine?(): string | undefined;
+  /** Persistent board identity, independent of the current runner session. */
+  homeAgent?(): string | undefined;
   /** Configured repository names from `environment.repos` (for `spawn(repo=...)`). */
   repos?(): string[];
   /** Asks to be woken (`due`) at this time, in ms, if nothing earlier is set. */

@@ -21,40 +21,6 @@ extension AppModel {
         if let usage = try? await api.usage(), usage != pickerUsage { pickerUsage = usage }
     }
 
-    /// The new-chat mode for an engine slot: Antigravity's first account is the plain `chat` mode.
-    func newChatMode(forSlot slot: String) -> String {
-        slot == meta?.resolvedAgyEngines.first?.id ? "chat" : slot
-    }
-
-    private func slot(forNewMode mode: String) -> String {
-        if mode == "chat" { return meta?.resolvedAgyEngines.first?.id ?? "antigravity" }
-        return mode
-    }
-
-    var homeSelection: PickerSelection? {
-        let catalog = pickerCatalog
-        var slot = slot(forNewMode: newMode)
-        if catalog.account(slot) == nil, let first = catalog.kinds.first.flatMap({ catalog.accounts($0).first }) { slot = first.id }
-        let kind = EngineKind.of(slot: slot)
-        guard let m = newModel ?? newDefaultModel ?? catalog.account(slot)?.models.first?.id else { return nil }
-        return PickerSelection(kind: kind, slot: newAuto ? nil : slot, model: m)
-    }
-
-    func applyHome(_ sel: PickerSelection) {
-        let catalog = pickerCatalog
-        guard let slot = sel.slot ?? catalog.best(sel.kind, model: sel.model) else { return }
-        newAuto = sel.slot == nil
-        let mode = newChatMode(forSlot: slot)
-        if newMode != mode { newMode = mode }
-        newModel = sel.model
-    }
-
-    /// The mode a new chat starts in: with Auto, the account that has the most left right now.
-    var resolvedNewMode: String {
-        guard newAuto, let sel = homeSelection, let best = pickerCatalog.best(sel.kind, model: sel.model) else { return newMode }
-        return newChatMode(forSlot: best)
-    }
-
     func chatSelection(_ id: String) -> PickerSelection? {
         let state = details[id]?.state
         let source = state?.source ?? summary(id)?.source
@@ -80,6 +46,12 @@ extension AppModel {
             } else {
                 details[id]?.state.account = slot
                 details[id]?.state.model = m
+                if id == homeSessionID, id.hasPrefix("home-") {
+                    let kind = EngineKind.of(slot: slot)
+                    let source = kind == .agy ? "cli" : kind.rawValue
+                    details[id]?.state.source = source
+                    if let i = sessions.firstIndex(where: { $0.id == id }) { sessions[i].source = source }
+                }
                 if let i = sessions.firstIndex(where: { $0.id == id }) { sessions[i].model = m }
             }
         }
@@ -104,7 +76,7 @@ extension AppModel {
         let agentName = agent ?? boardIDs[oldID] ?? boardRetired[oldID]
         let oldSummary = sessions.first(where: { $0.id == oldID })
         if let agentName, !agentName.isEmpty {
-            boardRetired[oldID] = agentName
+            if oldID != "home-" + agentName { boardRetired[oldID] = agentName }
             recentCreatedBoardIDs[newID] = (agent: agentName, at: now)
         }
         if peersBySession.peek(newID) == nil, let oldPeers = peersBySession.peek(oldID) {
@@ -130,7 +102,9 @@ extension AppModel {
             boardIDs.removeValue(forKey: oldID)
             boardIDs[newID] = agentName
         }
+        recordReplacement(from: oldID, to: newID)
         if var nextSummary = session {
+            nextSummary.isHome = nextSummary.isHome ?? oldSummary?.isHome
             let commitNow = Date().timeIntervalSince1970
             nextSummary.sortAt = max(nextSummary.effectiveSortAt, commitNow)
             nextSummary.readAt = max(nextSummary.readAt ?? 0, commitNow)
@@ -149,11 +123,6 @@ extension AppModel {
                 sessions.append(nextSummary)
             }
         }
-        if let carryDraft = drafts.removeValue(forKey: oldID), !carryDraft.isEmpty,
-           (drafts[newID] ?? "").isEmpty {
-            drafts[newID] = carryDraft
-        }
-        createdNew[oldID] = newID
         if localItem != nil || !draftKeys.isEmpty {
             let localKey = localItem?.id
             Task { [weak self] in
@@ -169,9 +138,18 @@ extension AppModel {
         Task { [weak self] in try? await self?.refreshList() }
     }
 
+    /// Both the session list and the send response can be first to announce a replacement.
+    func recordReplacement(from oldID: String, to newID: String) {
+        if let carryDraft = drafts.removeValue(forKey: oldID), !carryDraft.isEmpty,
+           (drafts[newID] ?? "").isEmpty {
+            drafts[newID] = carryDraft
+        }
+        createdNew[oldID] = newID
+    }
+
     /// Manually recycles an idle agent's context into a fresh lean session and switches open views to it.
     func recycle(_ id: String) async {
-        guard !Self.isPendingNew(id), !recyclingSessions.contains(id) else { return }
+        guard !recyclingSessions.contains(id) else { return }
         recyclingSessions.insert(id)
         defer { recyclingSessions.remove(id) }
         let started = Date()

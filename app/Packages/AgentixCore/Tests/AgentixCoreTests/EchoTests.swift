@@ -195,6 +195,19 @@ struct EchoTests {
         #expect(!explicitDetail.missingUpdate(cardOnlyDone, receivedItems: true, progress: nil), "explicit card-only user_message matches preview")
     }
 
+    @Test("Opening Everything carries the first send without a recycle divider if the fetch fails")
+    func homeFallbackCarriesFirstSend() {
+        let local = user("local1", "Hello", ts: 1000, ord: 3_000_000_001, live: true, local: "sending")
+        var summary = SessionSummary(id: "real", title: "Everything", working: true,
+                                     waitingOnYou: false, updated: 1000, preview: "Hello")
+        summary.isHome = true
+        let detail = SessionDetail.recycledFallback(
+            from: SessionDetail(state: state(), items: [local]), oldID: "home-everything",
+            newID: "real", summary: summary, serverItem: nil, localItem: local, now: 1000
+        )
+        #expect(detail.items.map(\.id) == ["local1"])
+    }
+
     @Test("Recycled session handoff preserves newly sent message and ignores retired sh~ history echoes")
     func recycledHandoffCarriesSendWithoutFalseEchoDrop() {
         // 1. dropEchoes must not drop a new local/live send against a retired predecessor item (`sh~...`)

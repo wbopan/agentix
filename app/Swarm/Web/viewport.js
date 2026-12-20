@@ -1,6 +1,6 @@
 // The page's own size as --vp-w / --vp-h, for `position: fixed` boxes.
 //
-// When the web view changes size (a chat with the right pane open and one without, New Chat, the
+// When the web view changes size (a chat with the right pane open and one without, the
 // keyboard), WebKit lays the page out at the new size at once but positions fixed boxes, and sizes
 // vw/dvh, by a viewport rect the app process sends later: one frame on an idle app, seconds on a busy
 // Mac. A composer anchored with `bottom: 0` / `right: 0` sat at the old size beside a page already at

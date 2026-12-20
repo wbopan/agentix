@@ -1,23 +1,6 @@
 {
-  "type": "setHome",
-  "mode": "swarm",
-  "model": "gemini-4-neon-high",
-  "models": [{"id": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"}, {"id": "gemini-4-neon-xhigh", "name": "Gemini 4 Neon (XHigh)"}, {"id": "gemini-4-neon-medium", "name": "Gemini 4 Neon (Medium)"}, {"id": "gemini-4-neon-low", "name": "Gemini 4 Neon (Low)"}, {"id": "gemini-4-carbon-medium", "name": "Gemini 4 Carbon (Medium)"}, {"id": "gemini-4-carbon-high", "name": "Gemini 4 Carbon (High)"}, {"id": "gemini-4-carbon-low", "name": "Gemini 4 Carbon (Low)"}, {"id": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"}, {"id": "gemini-pro-orchestrator", "name": "Orchestrator (Carbon)"}, {"id": "gemini-3.8-flash-high", "name": "Gemini 3.8 Flash (High)"}, {"id": "gemini-3.8-flash-medium", "name": "Gemini 3.8 Flash (Medium)"}, {"id": "gemini-3.8-flash-low", "name": "Gemini 3.8 Flash (Low)"}, {"id": "claude-opus-5-5-low", "name": "Claude Opus 5.5 (Low)"}, {"id": "claude-opus-5-5-medium", "name": "Claude Opus 5.5 (Medium)"}, {"id": "claude-opus-5-5-high", "name": "Claude Opus 5.5 (High)"}, {"id": "claude-sonnet-5-5-low", "name": "Claude Sonnet 5.5 (Low)"}, {"id": "claude-sonnet-5-5-medium", "name": "Claude Sonnet 5.5 (Medium)"}, {"id": "claude-sonnet-5-5-high", "name": "Claude Sonnet 5.5 (High)"}, {"id": "gpt-oss-120b-medium", "name": "GPT-OSS 120B (Medium)"}],
-  "active": [
-    {
-      "id": "s-active-1",
-      "title": "Swarm WebKit Architecture",
-      "preview": "Building ChatWebHost.swift and Web assets",
-      "working": true,
-      "waitingOnYou": false
-    },
-    {
-      "id": "s-active-2",
-      "title": "Media Endpoint Verification",
-      "preview": "Confirm MIME fallback behavior",
-      "working": false,
-      "waitingOnYou": true
-    }
-  ],
-  "error": null
+  "type": "setSession",
+  "sessionId": "home-everything",
+  "title": "Everything",
+  "items": []
 }

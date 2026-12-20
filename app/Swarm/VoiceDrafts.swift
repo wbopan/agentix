@@ -17,7 +17,7 @@ final class VoiceDrafts {
 
     struct Draft: Codable {
         var id: String
-        /// The conversation it was recorded in; "" for the new-chat screen.
+        /// The conversation it was recorded in. Older drafts may have an empty id.
         var chat: String
         var created: Date
         /// Cancelled on purpose: shown with a button to transcribe, not transcribed on its own.

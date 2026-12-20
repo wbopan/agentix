@@ -192,7 +192,7 @@ struct MacComposerPanelView: View {
             Menu {
                 Button { state.onPickPhotos?() } label: { Label("Photos", systemImage: "photo") }
                 Button { state.onPickFiles?() } label: { Label("Files", systemImage: "paperclip") }
-                if state.actionKind != .voice, !state.config.sending {
+                if state.actionKind != .voice {
                     Button { state.onStartVoice?() } label: { Label("Voice input", systemImage: "waveform") }
                 }
                 if state.config.hasModels, let chip = state.config.chip {
@@ -289,13 +289,11 @@ struct MacComposerPanelView: View {
     private var actionButton: some View {
         let m = ComposerMetrics.self
         let kind = state.actionKind
-        let onAccent = kind == .send || kind == .sending
+        let onAccent = kind == .send
         let button = Button { state.onAction?() } label: {
             ZStack {
                 Circle().fill(onAccent ? Color.accentColor : Color(platform: ComposerFill.control))
                 switch kind {
-                case .sending:
-                    NativeSpinner(size: 13)
                 case .stopping:
                     NativeSpinner(size: 13)
                 case .send:
@@ -317,7 +315,7 @@ struct MacComposerPanelView: View {
             .frame(width: m.button, height: m.button)
         }
         .buttonStyle(.plain)
-        .disabled(kind == .sending || kind == .stopping)
+        .disabled(kind == .stopping)
         .accessibilityLabel(kind == .send ? "Send" : kind == .stop ? "Stop" : kind == .voice ? "Voice input" : "Working")
 
         if kind == .voice {

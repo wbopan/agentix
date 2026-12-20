@@ -284,33 +284,12 @@ struct API {
         return try await get("/v1/sessions/\(session)/items/\(id)", as: R.self).item
     }
 
-    struct CreatedSession: Decodable, Sendable {
-        var session: SessionSummary
-        var agent: String?
-    }
-
     static var currentDeviceLabel: String {
         #if os(macOS)
         return "Mac"
         #else
         return (Idiom.current == .pad) ? "iPad" : "iPhone"
         #endif
-    }
-
-    /// `mode`: "chat" (the default Antigravity account) or an engine id of either engine
-    /// ("claude", "claude-code", "claude-code-2", "antigravity-2").
-    func create(text: String, model: String?, mode: String, attachments: [Attachment]) async throws -> CreatedSession {
-        var body: [String: Any] = ["text": text, "device": Self.currentDeviceLabel]
-        if mode != "chat" { body["engine"] = mode }
-        if let model { body["model"] = model }
-        if !attachments.isEmpty { body["attachments"] = Self.encode(attachments) }
-        let data = try await post("/v1/sessions", body, timeout: 300)
-        do {
-            return try await Self.decode(CreatedSession.self, from: data)
-        } catch let error as DecodingError {
-            Self.reportDecode(error, path: "POST /v1/sessions", data: data, response: URLResponse())
-            throw error
-        }
     }
 
     struct SendResult: Decodable, Sendable {
