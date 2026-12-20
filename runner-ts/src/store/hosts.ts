@@ -358,5 +358,8 @@ export function handleAcpExit(store: Store, acp: EngineProcess): void {
     if (s instanceof ClaudeSession) s.clearRuntimeState();
     s.dirty = true;
   }
-  store.events.emit("reset", { boot: store.events.boot, ...(store.models ? { models: store.models } : {}) });
+  // Clean up every time, but refresh clients only once per ready host.
+  if (acp.consumeReadyExit()) {
+    store.events.emit("reset", { boot: store.events.boot, ...(store.models ? { models: store.models } : {}) });
+  }
 }

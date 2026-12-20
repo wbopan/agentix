@@ -127,6 +127,15 @@ export class EngineProcess {
   sessionCommands: Record<string, unknown[]> = {};
   private runLoop: Promise<void> | null = null;
   private refreshing: RpcConnection | null = null;
+  private reachedReady = false;
+
+  // Readiness can be cleared before exit during a socket refresh or an auth
+  // restart. An idle stop and the run loop can both report the same exit.
+  consumeReadyExit(): boolean {
+    const ready = this.reachedReady;
+    this.reachedReady = false;
+    return ready;
+  }
 
   constructor(readonly spec: EngineSpec, private readonly listener: EngineListener, opts: { adopted?: boolean; draining?: boolean } = {}) {
     this.kind = spec.kind;
@@ -305,6 +314,7 @@ export class EngineProcess {
       this.agyAppend = metaAgy?.systemPrompt?.append;
       log(this.kind, "acp ready in", this.cwd, "generation", this.generation);
       this.listener.telemetry?.("agy_ready", { ms: (now() - t0) * 1000, generation: this.generation });
+      this.reachedReady = true;
       this.ready.open();
       return conn;
     });

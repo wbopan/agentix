@@ -125,7 +125,68 @@ async function expectStartupReset(base: string) {
   }
   await reader.cancel();
   expect(stream.split('"type":"reset"')[0]).not.toContain('"type":"sessions"');
+  expect(stream.split('"type":"reset"')[0]).not.toContain('"type":"list"');
 }
+
+it("streams row changes without sending the directory or reloading it on edits", async () => {
+  const f = setup();
+  history(f, 2);
+  const { base, post } = await f.runner();
+  await expectStartupReset(base);
+  const snapshot = async () => (await (await fetch(base + "/v1/sessions")).json() as { seq: number }).seq;
+  const start = await snapshot();
+  expect((await post("/v1/sessions/chat-0/organize", { title: "Edited" })).status).toBe(200);
+  await vi.waitFor(async () => expect(await snapshot()).toBeGreaterThan(start), wait);
+  expect((await post("/v1/sessions/empty/error", { text: "Visible now" })).status).toBe(200);
+  await vi.waitFor(async () => {
+    const rows = (await (await fetch(base + "/v1/sessions")).json() as { sessions: { id: string }[] }).sessions;
+    expect(rows.some(s => s.id === "empty")).toBe(true);
+  }, wait);
+  expect((await post("/v1/sessions/chat-1/organize", { title: "Last" })).status).toBe(200);
+  const response = await fetch(base + "/v1/events?since=" + start, { signal: AbortSignal.timeout(5000) });
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let text = "";
+  while (!text.includes('"title":"Last"')) {
+    const chunk = await reader.read();
+    expect(chunk.done).toBe(false);
+    text += chunk.value;
+  }
+  await reader.cancel();
+  const events = text.split("\n").filter(l => l.startsWith("data: ")).map(l => JSON.parse(l.slice(6)));
+  expect(events.map(e => e.type)).not.toContain("sessions");
+  expect(events.filter(e => e.type === "list")).toEqual([{ type: "list", seq: expect.any(Number) }]);
+  expect(events).toContainEqual(expect.objectContaining({ type: "state", session: "chat-0",
+    state: expect.objectContaining({ title: "Edited" }) }));
+});
+
+it("does not invalidate healthy chats when an engine fails to start", async () => {
+  const f = setup();
+  mkdirSync(join(f.home, ".local/bin"), { recursive: true });
+  writeFileSync(join(f.home, ".local/bin/agy"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const { base } = await f.runner();
+  await expectStartupReset(base);
+  await vi.waitFor(() => expect(f.output()).toContain("agy acp failed"), { timeout: 18000 });
+  const snapshot = await (await fetch(base + "/v1/sessions")).json() as { seq: number };
+  expect(snapshot.seq).toBe(1); // Only the startup reset.
+});
+
+it.each(["initialize", "authenticate"])("keeps the event cursor stable across failed %s retries", async method => {
+  const f = setup();
+  mkdirSync(join(f.home, ".local/bin"), { recursive: true });
+  writeFileSync(join(f.home, ".local/bin/agy"), `#!/usr/bin/env node
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const req = JSON.parse(line);
+  const reply = req.method === "${method}" ? { error: { code: -32000, message: "startup rejected" } } : { result: {} };
+  console.log(JSON.stringify({ jsonrpc: "2.0", id: req.id, ...reply }));
+});
+`, { mode: 0o755 });
+  const { base } = await f.runner();
+  await expectStartupReset(base);
+  await vi.waitFor(() => expect(f.output().match(/agy acp failed Error: startup rejected/g)?.length).toBeGreaterThanOrEqual(2),
+    { timeout: 15000 });
+  const snapshot = await (await fetch(base + "/v1/sessions")).json() as { seq: number };
+  expect(snapshot.seq).toBe(1);
+});
 
 it.each([true, false])("serves metadata and the complete directory during history loading (readOnly=%s)", async readOnly => {
   const f = setup();
