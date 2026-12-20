@@ -1,8 +1,10 @@
 """The parts of the benchmark harness that must not quietly lie: which turn a model call belongs to, what it reports
 as unmeasured, that a wait on a stuck agent fails instead of returning, and that losing the hub and bringing it back
 really kills a process and really starts the same one again."""
+from contextlib import closing
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -170,6 +172,49 @@ class LocalBoardTest(unittest.TestCase):
                     self.assertIn("you", board.tool("agents", {}))
             self.assertFalse(board.home.exists())
             self.assertEqual(marker.read_text(), "untouched")
+
+    def test_runner_message_names_reach_stats(self):
+        sid = "transcript"
+
+        def prepare(home):
+            sessions = home / ".local/share/agentix/claude.json"
+            sessions.parent.mkdir(parents=True)
+            sessions.write_text(json.dumps({sid: {"cwd": str(home), "created": 1}}))
+            transcript = home / ".claude/projects/example" / (sid + ".jsonl")
+            transcript.parent.mkdir(parents=True)
+            rows = []
+            for i, name in enumerate(("send_message", "no_reply_needed")):
+                args = {"text": "Interim"} if i == 0 else {"reason": "nothing_to_add"}
+                block = {"type": "tool_use", "id": str(i), "name": "mcp__agentix__" + name, "input": args}
+                rows.append({"type": "assistant", "timestamp": f"2026-01-01T00:00:0{i}Z",
+                             "message": {"role": "assistant", "content": [block]}})
+            transcript.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+        with tempfile.TemporaryDirectory() as parent:
+            board = harness.Board(parent)
+            try:
+                board.start(prepare)
+                items = board.api(f"/v1/sessions/{sid}", hub=False)["session"]["items"]
+                names = [item["tool"]["name"] for item in items if item["kind"] == "tool"]
+                self.assertEqual(names, ["user_message", "no_reply_needed"])
+                board.tool("agents", {})
+                agent = next(a["name"] for a in board.agents().values() if a["session_id"] == board.session_id)
+                # Replay the runner's names into the test hub without a live engine.
+                steps = [None, names[0], None, *names, None, names[1]]
+                with closing(sqlite3.connect(board.home / ".agentix/hub/hub.db")) as db, db:
+                    db.executemany("INSERT INTO steps(agent, step, role, tool, text, ts) VALUES (?, ?, ?, ?, ?, ?)",
+                                   [(agent, n, "tool" if name else "user", name, "sample", n * 1000)
+                                    for n, name in enumerate(steps, 1)])
+                snapshot = Path(parent) / "snapshot"
+                cli = [sys.executable, str(Path(__file__).with_name("board_stats.py"))]
+                subprocess.check_output([*cli, "fetch", f"http://127.0.0.1:{board.port}", snapshot],
+                                        env={"AGENTIX_HUB_KEY": board.token}, timeout=15)
+                report = json.loads(subprocess.check_output([*cli, "stats", snapshot], timeout=10))
+                self.assertEqual(report["turns"], {"total": 3, "with_send": 2, "no_reply_without_send": 1,
+                                                   "neither_observed": 0})
+                self.assertEqual(report["recorded_tool_steps"], {"send_message": 2, "no_reply_needed": 2})
+            finally:
+                board.stop()
 
     def test_keep_only_preserves_the_child_directory(self):
         with tempfile.TemporaryDirectory() as parent:

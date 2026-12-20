@@ -39,6 +39,9 @@ def step_metadata(row):
         step["trigger"] = trigger(row["text"])
     if row["role"] == "tool":
         tool = (row.get("tool") or "").removeprefix("mcp__agentix__")
+        # Both runners report the transcript name for the send_message tool.
+        if tool == "user_message":
+            tool = "send_message"
         if tool in ("send_message", "no_reply_needed", "update_message"):
             step["tool"] = tool
     return step

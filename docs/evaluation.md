@@ -62,7 +62,8 @@ through that day in the selected offset. Coverage describes the entire snapshot.
 
 - Each recorded user step starts a turn. Trigger labels come from the first line of the hub's wake
   header. Unrecognized inputs, including ordinary typed text, stay unclassified.
-- A recorded `send_message` tool step counts as a send attempt, including interim calls.
+- The exporter records the runner's `user_message` tool step as `send_message`.
+  Each such step counts as a send attempt, including interim calls.
   `no_reply_without_send` requires a `no_reply_needed` step and no send in that turn.
   Other turns stay unclassified. Tool records alone cannot establish successful delivery or a
   final answer. User-facing post counts come from the channel feed.
