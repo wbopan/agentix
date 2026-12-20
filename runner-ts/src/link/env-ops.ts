@@ -42,7 +42,7 @@ export function wsUrl(httpBase: string): string {
   return httpBase.replace(/^https:\/\//, "wss://").replace(/^http:\/\//, "ws://");
 }
 
-export const BOOTSTRAP_PATH = "/opt/agentix/bootstrap.py";
+export const BOOTSTRAP_PATH = process.env.AGENTIX_BOOTSTRAP_SCRIPT || "/opt/agentix/bootstrap.py";
 
 export const FALLBACK_ENGINES: Record<string, { models: string[]; default: string; family: string }> = {
   antigravity: { models: ["gemini-4-neon-high", "gemini-4-neon-low"], default: "gemini-4-neon-high", family: "antigravity" },
@@ -62,12 +62,6 @@ export function stepText(item: Item): string {
     .map((k) => (tool[k] ? String(tool[k]) : ""))
     .filter(Boolean)
     .join("\n");
-}
-
-export function bootstrapScript(): string {
-  const repoScript = join(HOME, "projects", "infra", "apps", "swarm", "runtime", "bootstrap.py");
-  if (existsSync(repoScript)) return repoScript;
-  return BOOTSTRAP_PATH;
 }
 
 export function resolveTurnCwd(rawPath: string, instance: string, repo?: string): string {
@@ -139,9 +133,8 @@ export function buildOfferedEngines(unified: EngineMetaEntry[]): Record<string, 
 
 export function runBootstrapRefresh(version: number | null): Promise<void> {
   const python = existsSync("/usr/bin/python3") ? "/usr/bin/python3" : "python3";
-  const script = bootstrapScript();
   return new Promise<void>((resolve) => {
-    const proc = spawn(python, [script, "--refresh"], { stdio: ["ignore", "pipe", "pipe"] });
+    const proc = spawn(python, [BOOTSTRAP_PATH, "--refresh"], { stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     let err = "";
     proc.stdout.on("data", (d) => { out += d; });
@@ -151,7 +144,7 @@ export function runBootstrapRefresh(version: number | null): Promise<void> {
       clearTimeout(timer);
       const lines = (out || err).trim().split("\n").filter(Boolean);
       const last = lines[lines.length - 1] || "ok";
-      if (code) log(`environment reconcile v${version} failed (${code}):`, last);
+      if (code !== 0) log(`environment reconcile v${version} failed (${code}):`, last);
       else log(`environment reconcile v${version}:`, last);
       resolve();
     });

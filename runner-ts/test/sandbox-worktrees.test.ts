@@ -169,6 +169,18 @@ describe("git worktrees", () => {
     expect(scanned.length).toBe(1);
     expect(scanned[0].repo).toBe("demo");
 
+    const other = (await ensureWorktree("worker-2", "demo", { home: fakeHome })).path;
+    git(["config", "status.showUntrackedFiles", "no"], other);
+    writeFileSync(join(other, "scratch"), "recoverable fixture");
+    await expect(closeWorktreePath(other, { home: fakeHome })).rejects.toThrow(/dirty/);
+    expect(existsSync(join(other, "scratch"))).toBe(true);
+    git(["add", "scratch"], other);
+    git(["commit", "-m", "local only"], other);
+    git(["branch", "local-copy"], other);
+    git(["branch", "--set-upstream-to=local-copy"], other);
+    await expect(closeWorktreePath(other, { home: fakeHome })).rejects.toThrow(/unpushed/);
+    expect(existsSync(other)).toBe(true);
+
     const closed = await closeWorktreePath(created.path, { home: fakeHome });
     expect(closed.repo).toBe("demo");
     expect(existsSync(created.path)).toBe(false);

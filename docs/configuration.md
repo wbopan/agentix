@@ -33,6 +33,9 @@ the sign-in token and QR code again.
 
 ## Account commands
 
+Run `runtime/install.sh --commands-only` to install these commands and `agentix-board` under
+`~/.local/bin`. See [Running as a service](runtime.md) for the optional background services and hooks.
+
 Use `agentix-acct list --json` to pipe the account list into another program.
 Run `agentix-acct <command> --help` or `agentix-headless -h` to see the available options.
 For prompts that start with a dash, use `--prompt=TEXT` or put the text after `--`.

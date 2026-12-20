@@ -39,7 +39,7 @@ import state
 HOME = os.path.expanduser("~")
 SWARMD = os.environ.get("AGENTIX_SWARMD") or shared.SWARMD.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
 UPLINK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uplink.py")
-BOOTSTRAP = "/opt/agentix/bootstrap.py"
+BOOTSTRAP = os.environ.get("AGENTIX_BOOTSTRAP_SCRIPT") or "/opt/agentix/bootstrap.py"
 # One instance of an environment (a container) says which: the everyday one is the default machine new conversations
 # start on; the one swarmd starts in Cloudflare when that is gone is on demand and hands off when it comes back.
 INSTANCE = os.environ.get("AGENTIX_INSTANCE", "")  # "default", "on_demand" or empty for an ordinary machine
@@ -254,15 +254,6 @@ def _fire_ask(method, path, body):
             log("ask failed", method, path, e)
     except Exception as e:
         log("ask failed", method, path, e)
-
-
-def _bootstrap_script():
-    """In containers, prefer the live repo copy of bootstrap.py when present so updates apply without image rebuilds."""
-    if BOOTSTRAP == "/opt/agentix/bootstrap.py":
-        repo_script = os.path.join(HOME, "projects", "infra", "apps", "swarm", "runtime", "bootstrap.py")
-        if os.path.isfile(repo_script):
-            return repo_script
-    return BOOTSTRAP
 
 
 def step_text(item):
@@ -910,7 +901,7 @@ class Link:
 
     def reconcile_environment(self, version=None):
         """Coalesced async `bootstrap.py --refresh` when swarmd pushes an `environment` config change.
-        Only runs in containers where BOOTSTRAP exists; concurrent pushes collapse into one follow-up pass."""
+        Only runs on managed hosts where BOOTSTRAP exists; concurrent pushes collapse into one follow-up pass."""
         if not os.path.exists(BOOTSTRAP):
             return
         with self._reconcile_lock:
@@ -928,9 +919,8 @@ class Link:
                 with self._reconcile_lock:
                     version = self._reconcile_version
                 python = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else sys.executable
-                script = _bootstrap_script()
                 try:
-                    r = subprocess.run([python, script, "--refresh"], capture_output=True, text=True, timeout=900)
+                    r = subprocess.run([python, BOOTSTRAP, "--refresh"], capture_output=True, text=True, timeout=900)
                     last = ((r.stdout or r.stderr).strip().splitlines() or ["ok"])[-1]
                     if r.returncode:
                         log("environment reconcile v%s failed (%d):" % (version, r.returncode), last)
