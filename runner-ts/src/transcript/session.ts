@@ -596,7 +596,9 @@ export class Session {
   get title(): string {
     let t = this.mine.title || this.meta.title || this.meta.role || this.meta.agent;
     if (!t) {
-      const first = this.dbItems.find((i) => i.kind === "user" || i.kind === "inbox") ?? this.catalogItem ?? this.pending[0];
+      const isInput = (i: Item) => i.kind === "user" || i.kind === "inbox";
+      const hint = this.catalogItem && isInput(this.catalogItem) ? this.catalogItem : null;
+      const first = this.dbItems.find(isInput) ?? hint ?? this.pending[0];
       t = first ? short(first.text || itemFallbackLabel(first), 40) : "";
       t = t || "New conversation";
     }

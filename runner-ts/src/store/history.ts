@@ -1,7 +1,7 @@
 // Discover list membership without installing a partial transcript. A prefix can
 // prove a session has visible items, never that it is empty. Ambiguous prefixes
 // go through the normal reader before the directory is exposed.
-import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { createReadStream, statSync } from "node:fs";
 import { setImmediate } from "node:timers/promises";
 import { stepItems } from "../engines/agy-steps";
 import { ClaudeSession } from "../engines/claude-session";
@@ -14,11 +14,12 @@ import type { Item } from "../transcript/shape";
 import type { Store } from "./index";
 
 // Yield to sockets, signal handlers and timers, not just the microtask queue.
-export async function inSlices<T>(rows: Iterable<T>, visit: (row: T) => void): Promise<void> {
+export async function inSlices<T>(rows: Iterable<T>, visit: (row: T) => void | Promise<void>): Promise<void> {
   let deadline = performance.now() + 12;
   for (const row of rows) {
     if (shuttingDown()) return;
-    visit(row);
+    const task = visit(row);
+    if (task) await task;
     if (performance.now() >= deadline) {
       await setImmediate();
       deadline = performance.now() + 12;
@@ -26,29 +27,39 @@ export async function inSlices<T>(rows: Iterable<T>, visit: (row: T) => void): P
   }
 }
 
-function firstMessage(s: Session, path: string): Item | undefined {
-  if (s instanceof ClaudeSession || s instanceof CodexSession) {
-    if (path.endsWith(".zst")) return;
-    const fd = openSync(path, "r");
-    try {
-      const buf = Buffer.allocUnsafe(64 * 1024);
-      const chunk = buf.subarray(0, readSync(fd, buf));
-      const end = chunk.lastIndexOf(10);
-      if (end < 0) return;
-      for (const line of chunk.toString("utf8", 0, end).split("\n")) {
-        let row: unknown;
-        try { row = JSON.parse(line); } catch { continue; }
-        if (!row || typeof row !== "object") continue;
-        const item = s.previewUser(row as Record<string, unknown>);
-        if (item) return item;
-      }
-    } finally { closeSync(fd); }
-    return;
+// Instructions and attachments can span many chunks. Only parse complete
+// lines, and stop at the original file size even if the writer keeps appending.
+async function firstJsonlMessage(s: ClaudeSession | CodexSession, path: string, size: number): Promise<Item | undefined> {
+  if (path.endsWith(".zst")) return;
+  const preview = s.createCatalogPreview();
+  const input = createReadStream(path, { encoding: "utf8", end: size - 1 });
+  let tail = "";
+  for await (const chunk of input) {
+    if (shuttingDown() || s.dbStamp !== null) return;
+    const lines = String(chunk).split("\n");
+    lines[0] = tail + lines[0];
+    tail = lines.pop()!;
+    for (const line of lines) {
+      let row: unknown;
+      try { row = JSON.parse(line); } catch { continue; }
+      if (!row || typeof row !== "object") continue;
+      const item = preview(row as Record<string, unknown>);
+      if (item) return item;
+    }
   }
+}
+
+function firstAgyMessage(s: Session, path: string): Item | undefined {
   const [item, immutable] = withDbInfo(path, db => {
-    const row = db.prepare("SELECT idx, status, step_payload FROM steps WHERE step_type = 14 ORDER BY idx LIMIT 1").get();
-    if (row?.step_payload instanceof Uint8Array) {
-      return stepItems(Number(row.idx), 14, Number(row.status), row.step_payload, false, s.id)[0];
+    // A hidden prompt can precede the first visible step. Errors alone are
+    // inconclusive because the full reader removes retried errors.
+    const rows = db.prepare(
+      "SELECT idx, step_type, status, step_payload FROM steps WHERE step_type IN (14,15,101,132) ORDER BY idx",
+    ).iterate();
+    for (const row of rows) {
+      if (!(row.step_payload instanceof Uint8Array)) continue;
+      const first = stepItems(Number(row.idx), Number(row.step_type), Number(row.status), row.step_payload, false, s.id)[0];
+      if (first) return first;
     }
   }, 0);
   if (immutable && statSync(path + "-wal", { throwIfNoEntry: false })?.size) return;
@@ -90,7 +101,7 @@ export function refreshHistory(s: Session): boolean {
 
 export async function indexHistory(store: Store): Promise<boolean> {
   let ready = true;
-  await inSlices([...store.sessions.values()], s => {
+  await inSlices([...store.sessions.values()], async s => {
     if (store.sessions.get(s.id) !== s) return;
     if (store.pendingRestore.has(s.id)) {
       ready = false;
@@ -101,7 +112,11 @@ export async function indexHistory(store: Store): Promise<boolean> {
       const path = s.dbPath;
       const st = statSync(path, { throwIfNoEntry: false });
       if (!st?.size) return;
-      const item = firstMessage(s, path);
+      const item = s instanceof ClaudeSession || s instanceof CodexSession
+        ? await firstJsonlMessage(s, path, st.size)
+        : firstAgyMessage(s, path);
+      // A direct request may have loaded or removed the session during I/O.
+      if (shuttingDown() || store.sessions.get(s.id) !== s || s.dbStamp !== null) return;
       if (item) {
         s.catalogItem = item;
         s.updated = Math.max(s.updated, st.mtimeMs / 1000);

@@ -404,3 +404,103 @@ it("does not mistake unreadable rows in the WAL for an empty conversation", asyn
   child.kill("SIGTERM");
   await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(0), wait);
 });
+
+it.each(["event_msg", "response_item"])("finds %s messages after long JSONL headers before decoding the full history", async format => {
+  const f = setup();
+  const codex = join(f.home, ".codex/sessions");
+  const claude = join(f.home, ".claude/projects", f.home.replace(/[^A-Za-z0-9]/g, "-"));
+  for (const dir of [codex, claude]) mkdirSync(dir, { recursive: true });
+  const ids = Array.from({ length: 93 }, (_, i) => "session-" + String(i).padStart(3, "0"));
+  const threads = [...ids, "hidden"];
+  writeFileSync(join(f.state, "codex.json"), JSON.stringify(Object.fromEntries(threads.map(id => [id, { cwd: f.home }]))));
+  const rollout = (id: string) => join(codex, "rollout-" + id + ".jsonl");
+  const record = (type: string, payload: object) => JSON.stringify({ type, payload }) + "\n";
+  const header = record("session_meta", { base_instructions: { text: "x".repeat(90000) } });
+  const tools = Array.from({ length: 600 }, (_, i) =>
+    record("response_item", { type: "function_call", name: "exec_command", arguments: '{"cmd":"ls"}', call_id: String(i) }) +
+    record("response_item", { type: "function_call_output", call_id: String(i), output: "x".repeat(6000) }) +
+    record("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "answer " + i }] }),
+  ).join("");
+  const response = (text: string) => record("response_item", {
+    type: "message", role: "user", content: [{ type: "input_text", text }],
+  });
+  const event = (message: string) => record("event_msg", { type: "user_message", message });
+  const instructions = "<environment_context>hidden</environment_context>";
+  const message = format === "event_msg" ? event("hello") : response("hello");
+  writeFileSync(rollout(ids[0]), header + response(instructions) + message + tools);
+  // Even a hidden user event disables the fallback message in the full reader.
+  writeFileSync(rollout("hidden"), header + event(instructions) + response("duplicate"));
+  for (const id of ids.slice(1)) linkSync(rollout(ids[0]), rollout(id));
+  writeFileSync(join(f.state, "claude.json"), JSON.stringify({ split: { cwd: f.home }, incomplete: { cwd: f.home } }));
+  const prefix = '{"type":"user","message":{"content":"';
+  const line = prefix + "x".repeat(65535 - prefix.length) + '🙂"}}';
+  writeFileSync(join(claude, "split.jsonl"), line + "\n");
+  writeFileSync(join(claude, "incomplete.jsonl"), line);
+
+  const n = await port();
+  const base = "http://127.0.0.1:" + n;
+  const start = performance.now();
+  const child = f.launch([join(dist, "runner.mjs")], {
+    RUNNER_PORT: String(n), AGENTIX_RUNNER_URL: base, RUNNER_NO_AGY: "1",
+  });
+  await vi.waitFor(async () => expect((await fetch(base + "/v1/meta")).status).toBe(200), wait);
+  const res = await fetch(base + "/v1/sessions", { signal: AbortSignal.timeout(10000) });
+  expect(res.status, f.output()).toBe(200);
+  const rows = await res.json() as { sessions: { id: string }[] };
+  expect(rows.sessions.map(row => row.id).sort()).toEqual([...ids, "split"].sort());
+  expect(performance.now() - start).toBeLessThan(2000);
+  const detail = await fetch(base + "/v1/sessions/" + ids.at(-1));
+  const { session } = await detail.json() as { session: { items: { text: string }[] } };
+  expect(session.items).toHaveLength(1201);
+  expect(session.items[0].text).toBe("hello");
+  expect(session.items.at(-1)?.text).toBe("answer 599");
+  child.kill("SIGTERM");
+  await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(0), wait);
+});
+
+it("discovers histories with a hidden first prompt or no user event without leaking tool text into titles", async () => {
+  const f = setup();
+  const dir = join(f.home, ".gemini/antigravity-cli/conversations");
+  const claude = join(f.home, ".claude/projects", f.home.replace(/[^A-Za-z0-9]/g, "-"));
+  for (const path of [dir, claude]) mkdirSync(path, { recursive: true });
+  const ids: string[] = [];
+  const source = join(dir, "tools-0.db");
+  const db = new DatabaseSync(source);
+  try {
+    db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB); BEGIN");
+    const insert = db.prepare("INSERT INTO steps VALUES (?,?,3,?)");
+    insert.run(0, 14, Buffer.from([0x9a, 1, 2, 0x12, 0]));
+    const payload = Buffer.concat([Buffer.from([10, 128, 32]), Buffer.alloc(4096)]);
+    for (let i = 1; i <= 1800; ++i) insert.run(i, 132, payload);
+    db.exec("COMMIT");
+  } finally { db.close(); }
+  for (let i = 0; i < 29; i++) {
+    if (i) linkSync(source, join(dir, "tools-" + i + ".db"));
+    ids.push("tools-" + i);
+  }
+  const hidden = join(dir, "invisible.db");
+  const empty = new DatabaseSync(hidden);
+  empty.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)");
+  empty.exec("INSERT INTO steps VALUES (0,17,3,X''),(1,15,3,X'')");
+  empty.close();
+  const answer = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "answer" }] } });
+  const chats = Array.from({ length: 100 }, (_, i) => "reply-" + i);
+  writeFileSync(join(f.state, "claude.json"), JSON.stringify(Object.fromEntries(chats.map(id => [id, { cwd: f.home }]))));
+  writeFileSync(join(claude, "reply-0.jsonl"), (answer + "\n").repeat(2000));
+  for (const id of chats.slice(1)) linkSync(join(claude, "reply-0.jsonl"), join(claude, id + ".jsonl"));
+  const n = await port();
+  const base = "http://127.0.0.1:" + n;
+  const start = performance.now();
+  const child = f.launch([join(dist, "runner.mjs")], {
+    RUNNER_PORT: String(n), AGENTIX_RUNNER_URL: base, RUNNER_NO_AGY: "1",
+  });
+  await vi.waitFor(async () => expect((await fetch(base + "/v1/meta")).status).toBe(200), wait);
+  const res = await fetch(base + "/v1/sessions", { signal: AbortSignal.timeout(10000) });
+  expect(res.status, f.output()).toBe(200);
+  const data = await res.json() as { sessions: { id: string; title: string }[] };
+  expect(data.sessions.map(row => row.id).sort()).toEqual([...ids, ...chats].sort());
+  expect(new Set(data.sessions.map(row => row.title))).toEqual(new Set(["New conversation"]));
+  expect(performance.now() - start).toBeLessThan(2000);
+  child.kill("SIGTERM");
+  await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(0), wait);
+});

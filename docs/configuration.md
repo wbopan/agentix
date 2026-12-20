@@ -46,10 +46,13 @@ The hub and Node runner reject malformed JSON and incorrectly typed session fiel
 For example, send `{"text":"123"}` for a numeric message and `{"invert":false}` for a boolean option.
 
 During startup, the Node runner serves metadata and connects to the hub while it loads
-conversation history. The session list waits for directory discovery. If a locked SQLite
-database prevents discovery, the runner returns HTTP 503 with `Retry-After` for the list and retries
-in the background. A locked conversation does not block reads of other conversations. Previews and sort
-order can change as transcripts load. Opening a conversation loads its history immediately.
+conversation history. The session list waits for directory discovery. The runner scans
+complete JSONL records past long instruction headers and stops once it finds a visible
+item. It reads the full history when visibility is unclear or pending messages need
+reconciliation. If a locked SQLite database prevents discovery, the runner returns
+HTTP 503 with `Retry-After` for the list and retries in the background. A locked
+conversation does not block reads of other conversations. Previews and sort order
+can change as transcripts load. Opening a conversation loads its history immediately.
 The runner sends a reset event after the initial scan and only then starts periodic mirroring.
 
 ## Node runner networking
