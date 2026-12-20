@@ -1,3 +1,4 @@
 Config/Local.xcconfig
 *.xcodeproj
 build/
+simulator.selected.yml

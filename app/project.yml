@@ -24,6 +24,8 @@ targets:
     supportedDestinations: [iOS, macOS]
     dependencies:
       - package: AgentixCore
+      - target: NotificationService
+        embed: true
     sources:
       - path: Swarm
         excludes: ["Info.plist", "Web", "*.entitlements"]
@@ -47,7 +49,8 @@ targets:
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UIUserInterfaceStyle: Automatic
         ITSAppUsesNonExemptEncryption: false
-        UIBackgroundModes: [audio]
+        NSUserActivityTypes: [INSendMessageIntent]
+        UIBackgroundModes: [remote-notification, audio]
         SwarmDefaultBase: $(SWARM_DEFAULT_BASE)
         SwarmDefaultToken: $(SWARM_DEFAULT_TOKEN)
         AgentixUserID: $(AGENTIX_USER_ID)
@@ -80,6 +83,51 @@ targets:
         "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]":
           - "$(inherited)"
           - "@executable_path/../Frameworks"
+      configs:
+        Release:
+          CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]: Swarm-iOS.entitlements
+          CODE_SIGN_ENTITLEMENTS[sdk=macosx*]: Swarm-Mac.entitlements
+  NotificationService:
+    type: app-extension
+    supportedDestinations: [iOS, macOS]
+    sources:
+      - path: NotificationService
+        excludes: ["Info.plist", "*.entitlements"]
+      - path: Swarm/Marks
+      - path: Swarm/Web/badge-data.js
+        buildPhase: resources
+    info:
+      path: NotificationService/Info.plist
+      properties:
+        CFBundleDisplayName: $(AGENTIX_NAME)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    configFiles:
+      Debug: Config/Defaults.xcconfig
+      Release: Config/Defaults.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(AGENTIX_BUNDLE_ID).NotificationService
+        PRODUCT_NAME: NotificationService
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: true
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: false
+        ENABLE_HARDENED_RUNTIME: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited)"
+        "LD_RUNPATH_SEARCH_PATHS[sdk=iphone*]":
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+        "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]":
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+          - "@executable_path/../../../../Frameworks"
+      configs:
+        Release:
+          CODE_SIGN_ENTITLEMENTS[sdk=macosx*]: NotificationService/NotificationService-Mac.entitlements
 schemes:
   Swarm:
     build:

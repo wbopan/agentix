@@ -1,0 +1,42 @@
+include:
+  - project.yml
+targets:
+  SwarmUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: scripts/sim
+        includes: ["*.swift"]
+      - path: build/SimulatorServices
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: Swarm
+    configFiles:
+      Debug: Config/Defaults.xcconfig
+      Release: Config/Defaults.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(AGENTIX_BUNDLE_ID).uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Swarm
+schemes:
+  Swarm:
+    build:
+      targets:
+        SwarmUITests: [test]
+    test:
+      config: Debug
+      environmentVariables:
+        SIM_HOLD_BASE_URL: "http://127.0.0.1:41184"
+      targets:
+        - name: SwarmUITests
+          selectedTests:
+            - SidebarPinDragUITests/testMove()
+            - FoldedChatUITests/testFoldedChatAfterRelaunch()
+            - ComposerUITests/testProgressOverlay()
+            - ComposerUITests/testComposer()
+            - ComposerUITests/testVoiceEnd()
+            - ModelPickerUITests/testEverything()
+            - ModelPickerUITests/testGatewayAccount()
+            - VoiceHoldUITests/testHoldVoiceDirectTouch()
