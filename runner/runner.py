@@ -5023,22 +5023,22 @@ class Session:
         if self.models:
             return self.models
         if self.source == "cli":
-            return STORE.models
+            return getattr(STORE, "models", None)
         if self.source == "claude":
             acc = claude_account_by_id(getattr(self, "account", None))
-            return gateway_models(acc) if claude_gateway(acc) else STORE.claude_models
+            return gateway_models(acc) if claude_gateway(acc) else getattr(STORE, "claude_models", None)
         if self.source == "codex":
-            return STORE.codex_models
+            return getattr(STORE, "codex_models", None)
         return None
 
     @property
     def effective_model(self):
         if self.source == "claude":
             acc = claude_account_by_id(getattr(self, "account", None))
-            default = gateway_model(None) if claude_gateway(acc) else STORE.claude_default
+            default = gateway_model(None) if claude_gateway(acc) else getattr(STORE, "claude_default", None)
         else:
-            default = (STORE.codex_default if self.source == "codex"
-                       else STORE.default_model if self.source == "cli" else None)
+            default = (getattr(STORE, "codex_default", None) if self.source == "codex"
+                       else getattr(STORE, "default_model", None) if self.source == "cli" else None)
         return resolve_model_id(self.model or self.mine.get("model") or default, self._resolved_models())
 
     def summary(self):
@@ -5296,9 +5296,9 @@ class Session:
             self.models_sent = models_key
             self._models_obj_sent = models_val
             if not quiet:
-                base_models = (STORE.models if self.source == "cli" else
-                               STORE.claude_models if self.source == "claude" else
-                               STORE.codex_models if self.source == "codex" else None)
+                base_models = (getattr(STORE, "models", None) if self.source == "cli" else
+                               getattr(STORE, "claude_models", None) if self.source == "claude" else
+                               getattr(STORE, "codex_models", None) if self.source == "codex" else None)
                 models_changed = (
                     (prev_models is not None and models_key != prev_models)
                     or (prev_models is None and models_val is not None and models_val != base_models)
