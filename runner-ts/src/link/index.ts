@@ -318,7 +318,11 @@ export class Link {
     if (this.enableR2) {
       const [inPlace, pendingSaves] = r2State.consumeInPlaceRestart();
       if (inPlace) r2State.skipRestoreInPlace(pendingSaves);
-      else await r2State.restore();
+      else {
+        // Queue interrupted saves behind the recovery barrier even on legacy markers.
+        for (const sid of pendingSaves) r2State.save(sid);
+        await r2State.restore();
+      }
     }
     if (this.enableServices) startServices();
     this.startEventWatch();

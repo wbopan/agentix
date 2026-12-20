@@ -64,6 +64,8 @@ successful socket write as submission to avoid sending a prompt twice.
 For inspection, start the Node runner
 on a separate port with `RUNNER_NO_AGY=1` and a copy of the home directory. It accepts only GET requests,
 reads cached quotas, leaves the engine sockets alone and preserves queued messages.
+An in-place restart skips recovery only when the previous runner confirmed that both machine state
+and artifacts were restored. Older restart markers trigger a fresh restore before interrupted saves resume.
 An incomplete state restore or a failed state flush during a full shutdown
 produces a nonzero exit status and prevents a successful handoff acknowledgement. If an artifact download
 fails, the runner keeps the remote files intact and refuses to confirm the handoff.

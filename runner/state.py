@@ -68,6 +68,8 @@ _artifacts_queued = set()
 _org_blob = None  # the chat list's organization (archived, pinned, sections) still to be written to R2
 _artifacts_restore_in_progress = False
 _artifacts_restore_thread = None
+_artifacts_restored = threading.Event()
+_deferred_saves = set()  # interrupted uploads from a restart that still needs recovery
 _worker_started = False
 _stopping = threading.Event()
 _versions = {}
@@ -351,8 +353,8 @@ def sync_artifacts_now(scope=None):
                 _save_versions()
             uploaded += 1
 
-        # Defer deletions while startup background restore is still downloading missing files.
-        if not _artifacts_restore_in_progress:
+        # Missing files can only mean deletion after a successful inventory and download.
+        if not _artifacts_restore_in_progress and _artifacts_restored.is_set():
             prefix = "artifacts/" + scope + "/" if scope is not None else "artifacts/"
             with _lock:
                 stale = [k for k in list(_versions.keys())
@@ -382,18 +384,22 @@ def _restore_artifacts():
         if not ENABLED:
             return 0
         try:
-            items = json.loads(_artifacts_request("GET", "").read()).get("items") or []
+            items = json.loads(_artifacts_request("GET", "").read())["items"]
+            if not isinstance(items, list):
+                raise ValueError("invalid artifact listing")
         except Exception as e:
             log("could not list artifacts R2:", e)
             return 0
         root = artifacts_dir()
         os.makedirs(root, exist_ok=True)
+        failed = False
         for item in items:
             key = str(item.get("key") or "")
             remote_sha = str(item.get("sha256") or "").lower()
             remote_mtime = float(item.get("mtime") or item.get("uploaded") or 0)
             target = _safe_artifact_target(root, key)
             if not target:
+                failed = True
                 continue
             vkey = "artifacts/" + key
             try:
@@ -435,7 +441,10 @@ def _restore_artifacts():
                         _save_versions()
                 taken += 1
             except Exception:
+                failed = True
                 log("artifacts restore failed", key, traceback.format_exc().strip().splitlines()[-1])
+        if not failed:
+            _artifacts_restored.set()
         if taken:
             log("restored", taken, "artifact files of", len(items), "from R2")
         return taken
@@ -603,8 +612,9 @@ def mark_in_place_restart():
     if not ENABLED:
         return False
     with _lock:
-        pending_saves = sorted(_pending_sids)
-    payload = {"ts": time.time(), "pid": os.getpid(), "pending_saves": pending_saves}
+        pending_saves = sorted(_pending_sids | _deferred_saves)
+    payload = {"ts": time.time(), "pid": os.getpid(), "pending_saves": pending_saves,
+               "machine_restored": _restored.is_set(), "artifacts_restored": _artifacts_restored.is_set()}
     try:
         os.makedirs(os.path.dirname(IN_PLACE_MARKER), exist_ok=True)
         tmp = IN_PLACE_MARKER + ".tmp"
@@ -618,7 +628,7 @@ def mark_in_place_restart():
 
 def consume_in_place_restart(max_age=IN_PLACE_MAX_AGE):
     """Consume (atomically unlink) the one-shot SIGUSR1 marker. Returns (True, pending_saves) only for
-    a fresh same-machine in-place restart on a disk that already has `r2-versions.json`."""
+    a fresh restart with both restores complete. Keep interrupted saves on legacy markers."""
     try:
         with open(IN_PLACE_MARKER) as f:
             raw = json.load(f)
@@ -628,22 +638,33 @@ def consume_in_place_restart(max_age=IN_PLACE_MAX_AGE):
         os.unlink(IN_PLACE_MARKER)
     except OSError:
         pass
-    if not ENABLED or not isinstance(raw, dict) or not os.path.isfile(VERSIONS):
+    if not ENABLED or not isinstance(raw, dict):
         return False, []
     try:
         age = time.time() - float(raw.get("ts") or 0.0)
     except (TypeError, ValueError):
         return False, []
-    if age < -5.0 or age > max_age:
+    if not -5.0 <= age <= max_age:
         return False, []
-    pending_saves = [str(s) for s in (raw.get("pending_saves") or []) if isinstance(s, str) and s]
-    return True, pending_saves
+    versions = os.path.isfile(VERSIONS)
+    if not versions and "machine_restored" not in raw:
+        return False, []  # legacy marker on an empty disk
+    pending = raw.get("pending_saves")
+    pending_saves = [s for s in pending if isinstance(s, str) and s] if isinstance(pending, list) else []
+    verified = versions and raw.get("machine_restored") is True and raw.get("artifacts_restored") is True
+    return verified, pending_saves
+
+
+def defer_saves(pending_saves):
+    with _lock:
+        _deferred_saves.update(pending_saves)
 
 
 def skip_restore_in_place(pending_saves=()):
     """Fast path for same-machine SIGUSR1 restarts: local disk and agyhosts stayed intact, so mark R2
     restored immediately and sync any interrupted saves/org/artifacts asynchronously in the background."""
     _restored.set()
+    _artifacts_restored.set()
     if not ENABLED or _store is None:
         return
     log("in-place restart, skipping blocking R2 restore")
@@ -666,9 +687,14 @@ def flush(timeout=120):
     """Waits until every save asked for (including pending ~/artifacts changes) is written. True when it was."""
     if not ENABLED:
         return True
+    deadline = time.monotonic() + timeout
+    if _artifacts_restore_thread is not None:
+        _artifacts_restore_thread.join(max(0, timeout))
+    if not _restored.is_set() or not _artifacts_restored.is_set():
+        return False
     if _worker_started:
         sync_artifacts(None)
-    return _idle.wait(timeout)
+    return _idle.wait(max(0, deadline - time.monotonic()))
 
 
 def restore():
@@ -678,6 +704,7 @@ def restore():
     if not ENABLED or _store is None:
         _restored.set()
         return 0
+    _artifacts_restored.clear()
     _artifacts_restore_in_progress = True
     _artifacts_restore_thread = threading.Thread(target=_restore_artifacts, daemon=True)
     _artifacts_restore_thread.start()
@@ -690,8 +717,12 @@ def catch_up():
     container kept three conversations' last turns in R2 after the listing, 2026-12-06)."""
     if not ENABLED or _store is None:
         return 0
+    _restored.clear()
+    failed = False
     try:
         items = json.loads(_request("GET", "").read())["items"]
+        if not isinstance(items, list):
+            raise ValueError("invalid machine state listing")
     except Exception as e:
         log("could not list R2:", e)
         return 0  # folders stay unsaved: what is on this disk may be emptier than what R2 keeps
@@ -716,12 +747,21 @@ def catch_up():
                 _save_versions()
             taken += 1
         except Exception:
+            failed = True
             log("restore failed", key, traceback.format_exc().strip().splitlines()[-1])
     try:
         taken += _take_org(items)
     except Exception:
+        failed = True
         log("restore failed", ORG_KEY, traceback.format_exc().strip().splitlines()[-1])
-    _restored.set()
+    if not failed:
+        _restored.set()
+        with _lock:
+            pending = list(_deferred_saves)
+        for sid in pending:
+            save(sid)
+            with _lock:
+                _deferred_saves.discard(sid)
     if taken:
         log("restored", taken, "of", len(items), "from R2")
     return taken

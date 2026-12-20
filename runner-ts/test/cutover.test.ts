@@ -73,9 +73,16 @@ function setup() {
     });
     return { child, base, post };
   }
-  async function pythonRunner() {
+  async function pythonRunner(hub = "") {
     const n = await port();
-    const child = launch(["-B", "-u", resolve(__dirname, "../../runner/runner.py")], { RUNNER_PORT: String(n) }, "python3");
+    const env: NodeJS.ProcessEnv = { RUNNER_PORT: String(n) };
+    if (hub) {
+      writeFileSync(join(config, "machine"), "m1");
+      writeFileSync(join(config, "runner.key"), "tok");
+      env.AGENTIX_SWARMD_HTTP = hub;
+      env.AGENTIX_STATE = "r2";
+    }
+    const child = launch(["-B", "-u", resolve(__dirname, "../../runner/runner.py")], env, "python3");
     const base = "http://127.0.0.1:" + n;
     await vi.waitFor(async () => {
       expect(child.exitCode, output).toBeNull();
@@ -554,4 +561,80 @@ it.each(["list", "file", "known", "delayed", "success"])("gates artifact deletio
   expect.soft(frames.filter(t => t === "handed_off")).toHaveLength(mode === "success" ? 1 : 0);
   expect(child.exitCode, f.output()).toBe(mode === "success" ? 0 : 1);
   if (mode === "success") expect(readFileSync(join(f.home, "artifacts/demo/x.txt"), "utf8")).toBe("restored");
+});
+
+it.each(["machine", "list", "file", "legacy", "rollback", "success"])("validates Python SIGUSR1 recovery before handoff (%s)", async mode => {
+  const f = setup();
+  const marker = join(f.state, "in-place-restart.json");
+  const machine = "/state/m1/";
+  const list = "/state/artifacts/";
+  const file = list + "demo/x.txt";
+  const failed = mode === "machine" ? machine : mode === "list" ? list : file;
+  writeFileSync(join(f.state, "r2-versions.json"), JSON.stringify({ "artifacts/demo/x.txt": { sha256: "old" } }));
+  const requests: string[] = [];
+  const srv = createServer((req, res) => {
+    req.resume();
+    requests.push(req.method + " " + req.url);
+    if (req.method === "GET" && req.url === failed && mode !== "success") res.writeHead(503);
+    if (req.url === file) res.end("content");
+    else if (req.url === list) res.end('{"items":[{"key":"demo/x.txt"}]}');
+    else res.end('{"items":[]}');
+  });
+  const hub = "http://127.0.0.1:" + await listen(srv);
+  const ws = new WebSocketServer({ server: srv });
+  onTestFinished(() => { ws.close(); });
+  const frames: string[] = [];
+  ws.on("connection", peer => peer.on("message", data => frames.push(JSON.parse(String(data)).type)));
+  const old = await f.pythonRunner(hub);
+  await vi.waitFor(() => {
+    expect(frames, f.output()).toContain("hello");
+    expect(requests).toContain("GET " + failed);
+    if (mode === "success") expect(readFileSync(join(f.home, "artifacts/demo/x.txt"), "utf8")).toBe("content");
+  }, wait);
+  old.child.kill("SIGUSR1");
+  await vi.waitFor(() => expect(old.child.exitCode, f.output()).toBe(0), wait);
+  const recorded = JSON.parse(readFileSync(marker, "utf8"));
+  if (mode === "success") expect(recorded).toMatchObject({ machine_restored: true, artifacts_restored: true });
+  else expect(recorded[mode === "machine" ? "machine_restored" : "artifacts_restored"]).toBe(false);
+  if (mode === "legacy" || mode === "rollback") {
+    writeFileSync(marker, JSON.stringify({ ts: recorded.ts, pid: recorded.pid, pending_saves: ["pending-chat"] }));
+  }
+  const cut = requests.length;
+  const next = mode === "rollback" ? await f.pythonRunner(hub) : await f.runner(hub, { AGENTIX_STATE: "r2" });
+  await vi.waitFor(() => expect(frames.filter(t => t === "hello"), f.output()).toHaveLength(2), wait);
+  for (const peer of ws.clients) peer.send('{"type":"handoff"}');
+  await vi.waitFor(() => expect(next.child.exitCode, f.output()).not.toBeNull(), { timeout: 8000 });
+  const after = requests.slice(cut);
+  expect.soft(requests).not.toContain("DELETE " + file);
+  if (mode === "success") {
+    expect(after).not.toContain("GET " + machine);
+    expect(after).not.toContain("GET " + list);
+  } else {
+    expect.soft(after).toContain("GET " + failed);
+    if (mode === "machine") expect.soft(after).not.toContain("PUT " + machine + "org");
+  }
+  expect.soft(frames.filter(t => t === "handed_off")).toHaveLength(mode === "success" ? 1 : 0);
+  expect(next.child.exitCode, f.output()).toBe(mode === "success" ? 0 : 1);
+});
+
+it("carries legacy pending saves through a failed restore and another restart", async () => {
+  const f = setup();
+  const marker = join(f.state, "in-place-restart.json");
+  writeFileSync(join(f.state, "r2-versions.json"), "{}");
+  writeFileSync(marker, JSON.stringify({ ts: Date.now() / 1000, pid: 1, pending_saves: ["pending-chat"] }));
+  const srv = createServer((req, res) => {
+    req.resume();
+    if (req.url === "/state/m1/") res.writeHead(503);
+    res.end('{"items":[]}');
+  });
+  const ws = new WebSocketServer({ server: srv });
+  onTestFinished(() => { ws.close(); });
+  const { child } = await f.runner("http://127.0.0.1:" + await listen(srv), { AGENTIX_STATE: "r2" });
+  await vi.waitFor(() => expect(f.output()).toContain("connected to ws"), wait);
+  child.kill("SIGUSR1");
+  await vi.waitFor(() => expect(child.exitCode).not.toBeNull(), wait);
+  expect.soft(child.exitCode).toBe(1);
+  expect(JSON.parse(readFileSync(marker, "utf8"))).toMatchObject({
+    machine_restored: false, pending_saves: ["pending-chat"],
+  });
 });

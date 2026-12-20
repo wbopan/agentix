@@ -576,27 +576,33 @@ export class R2State {
   }
 
   markInPlaceRestart(): boolean {
-    if (!this.enabled || (this.workerStarted && (!this.restored || this.artifactRestoreStatus !== "ready"))) return false;
+    if (!this.enabled) return false;
+    // Even an incomplete restart must pass on interrupted uploads. Only a
+    // successful restore of both inventories permits skipping the next restore.
+    const artifactsRestored = this.artifactRestoreStatus === "ready";
     try {
       writeJsonAtomic(this.inPlaceMarkerPath, {
+        machine_restored: this.restored,
+        artifacts_restored: artifactsRestored,
         ts: Date.now() / 1000,
         pid: process.pid,
         pending_saves: [...this.pendingSids].sort(),
       });
-      return true;
+      return this.restored && artifactsRestored;
     } catch { return false; }
   }
 
   consumeInPlaceRestart(maxAge = IN_PLACE_MAX_AGE): [boolean, string[]] {
     const raw = readJson<Record<string, unknown> | null>(this.inPlaceMarkerPath, null);
     try { unlinkSync(this.inPlaceMarkerPath); } catch { /* ignore */ }
-    if (!this.enabled || !raw || typeof raw !== "object" || !existsSync(this.versionsPath)) return [false, []];
+    if (!this.enabled || !raw || typeof raw !== "object") return [false, []];
     const age = Date.now() / 1000 - Number(raw.ts || 0);
     if (!Number.isFinite(age) || age < -5.0 || age > maxAge) return [false, []];
     const pending = Array.isArray(raw.pending_saves)
       ? raw.pending_saves.filter((s): s is string => typeof s === "string" && s.length > 0)
       : [];
-    return [true, pending];
+    const verified = raw.machine_restored === true && raw.artifacts_restored === true && existsSync(this.versionsPath);
+    return [verified, pending];
   }
 
   skipRestoreInPlace(pendingSaves: string[] = []): void {
@@ -675,7 +681,8 @@ export class R2State {
     try {
       const res = await this.request("GET", "");
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      items = ((await res.json()) as { items?: typeof items }).items ?? [];
+      items = ((await res.json()) as { items: typeof items }).items;
+      if (!Array.isArray(items)) throw new Error("Invalid machine state listing");
     } catch (e) {
       this.restoreStatus = "failed";
       log("could not list R2:", e);

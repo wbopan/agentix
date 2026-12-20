@@ -196,6 +196,9 @@ class StateTest(unittest.TestCase):
             mock.patch.object(state, "_artifacts_queued", set()),
             mock.patch.object(state, "_worker_started", False),
             mock.patch.object(state, "_restored", threading.Event()),
+            mock.patch.object(state, "_artifacts_restored", threading.Event()),
+            mock.patch.object(state, "_deferred_saves", set()),
+            mock.patch.object(state, "_pending_sids", set()),
             mock.patch.object(state, "_org_blob", None),
             mock.patch.object(state, "_jobs", queue.Queue()),
             mock.patch.object(state, "_pending", 0),
@@ -205,6 +208,7 @@ class StateTest(unittest.TestCase):
         self.store = Store(self.repo)
         state._store = self.store
         state._restored.set()
+        state._artifacts_restored.set()
 
     def tearDown(self):
         if state._artifacts_restore_thread is not None:
@@ -447,6 +451,8 @@ class StateTest(unittest.TestCase):
     def test_in_place_restart_marker_is_one_shot_and_preserves_pending_saves(self):
         marker = os.path.join(self.tmp.name, "in-place-restart.json")
         with mock.patch.object(state, "IN_PLACE_MARKER", marker):
+            state.restore()
+            state._artifacts_restore_thread.join(timeout=5)
             # Needs r2-versions.json on disk (cold/fresh disk must never skip restore).
             state._save_versions()
             with state._lock:
@@ -473,6 +479,27 @@ class StateTest(unittest.TestCase):
                 json.dump({"ts": time.time(), "pid": 1, "pending_saves": ["s1"]}, f)
             self.assertEqual(state.consume_in_place_restart(), (False, []))
             self.assertFalse(os.path.exists(marker))
+
+    def test_unverified_restart_keeps_pending_saves_until_recovery(self):
+        marker = os.path.join(self.tmp.name, "in-place-restart.json")
+        with mock.patch.object(state, "IN_PLACE_MARKER", marker):
+            state._save_versions()
+            with open(marker, "w") as f:
+                json.dump({"ts": time.time(), "pending_saves": ["s1"]}, f)
+            ok, pending = state.consume_in_place_restart()
+            self.assertFalse(ok)
+            self.assertEqual(pending, ["s1"])
+            state.defer_saves(pending)
+            state._restored.clear()
+            os.remove(state.VERSIONS)
+            self.assertTrue(state.mark_in_place_restart())
+            self.assertEqual(state.consume_in_place_restart(), (False, ["s1"]))
+            self.assertFalse(state.flush(0))
+            state.restore()
+            self.assertFalse(state._deferred_saves)
+            threading.Thread(target=state._work, daemon=True).start()
+            self.assertTrue(state.flush(10))
+            self.assertIn("conv/s1", FakeR2.objects)
 
     def test_skip_restore_in_place_sets_restored_and_queues_async_sync(self):
         state._restored.clear()

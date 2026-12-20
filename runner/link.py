@@ -443,12 +443,13 @@ class Link:
         self.wake = asyncio.Event()
         with open(os.path.join(HOME, ".config", "agentix", "runner.key")) as f:
             key = f.read().strip()
-        # Same-machine SIGUSR1 restarts keep local disk and agyhosts intact: skip blocking R2 restore.
+        # Only a verified same-machine restart can skip the blocking R2 restore.
         # Cold starts / container rebuilds / fallback takeovers still restore from R2 before connecting.
         in_place, pending_saves = await asyncio.to_thread(state.consume_in_place_restart)
         if in_place:
             state.skip_restore_in_place(pending_saves)
         else:
+            state.defer_saves(pending_saves)
             await asyncio.to_thread(state.restore)
         services.start()
         asyncio.create_task(self.mirror())
@@ -883,7 +884,10 @@ class Link:
         while (self.turns or self.own) and time.monotonic() < deadline:
             time.sleep(2)
         services.halt(shutdown=True)
-        state.flush(deadline - time.monotonic() + 30)
+        if not state.flush(deadline - time.monotonic() + 30):
+            log("handoff failed: state recovery or flush incomplete")
+            os._exit(1)
+            return
         loop.call_soon_threadsafe(self.out, {"type": "handed_off"})
         time.sleep(5)
         log("handed off: exiting")
