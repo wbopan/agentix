@@ -1328,6 +1328,7 @@ struct RootView: View {
 #if os(macOS)
                 NavigationSplitView(columnVisibility: sidebarColumns) {
                     ThreadsView(open: { nav.open($0) }, newChat: { nav.startNewChat() }, sidebar: true)
+                        .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
                 } detail: {
                     NavigationStack {
                         SplitDetail(active: true) { Detail() }

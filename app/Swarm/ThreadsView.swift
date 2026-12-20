@@ -92,7 +92,11 @@ struct ThreadsView: View {
                 if sidebar { nav.keys.sidebarVisible = false }
                 exitReordering(animated: false)
             }
+#if os(macOS)
+            .searchable(text: $query, placement: .sidebar)
+#else
             .searchable(text: $query)
+#endif
             .searchFocused($searching)
             .task(id: query) {
                 let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)

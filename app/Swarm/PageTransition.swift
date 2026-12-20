@@ -17,12 +17,27 @@ import UIKit
 #if os(macOS)
 @MainActor
 enum PageTransition {
-    /// A still picture of what `view` shows now, laid over it. The Mac takes none: a web view's
-    /// content is drawn outside the app's layers, so the caller hides the view and fades the new
-    /// content in instead (`arrive`).
-    static func cover(_ view: NSView, bottom: CGFloat = 0) -> NSView? { nil }
+    /// A paper-colored veil laid over `view` while replacement web content paints.
+    /// Kept non-opaque (`alphaValue = 0.99`, `isOpaque = false`) rather than hiding `view` at
+    /// `alphaValue = 0` or covering it with an opaque sibling: AppKit's occlusion tracker suspends
+    /// `WKWebView` `requestAnimationFrame` whenever the web view is at `alphaValue == 0` or fully
+    /// occluded by an opaque view, stalling `#root.arriving` and `Page.init` for >1.2 s.
+    static func cover(_ view: NSView, bottom: CGFloat = 0) -> NSView? {
+        guard let parent = view.superview, view.window != nil,
+              view.bounds.width > 1, view.bounds.height > 1 else { return nil }
+        let frame = NSRect(
+            x: view.frame.minX,
+            y: view.frame.minY + bottom,
+            width: view.frame.width,
+            height: max(0, view.frame.height - bottom)
+        )
+        let veil = VeilView(frame: frame)
+        veil.autoresizingMask = [.width, .height]
+        parent.addSubview(veil, positioned: .above, relativeTo: view)
+        return veil
+    }
 
-    /// Fades a picture of the old content out and takes it away.
+    /// Fades a cover out and takes it away.
     static func leave(_ cover: NSView) {
         if PlatformApp.reduceMotion {
             cover.removeFromSuperview()
@@ -33,7 +48,7 @@ enum PageTransition {
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             cover.animator().alphaValue = 0
         } completionHandler: {
-            cover.removeFromSuperview()
+            Task { @MainActor in cover.removeFromSuperview() }
         }
     }
 
@@ -48,6 +63,32 @@ enum PageTransition {
             ctx.duration = Motion.arriveTime
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             view.animator().alphaValue = 1
+        }
+    }
+
+    private final class VeilView: NSView {
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            alphaValue = 0.99
+            updateColor()
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override var isOpaque: Bool { false }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            updateColor()
+        }
+
+        private func updateColor() {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                layer?.backgroundColor = NSColor.systemBackground.cgColor
+            }
         }
     }
 }

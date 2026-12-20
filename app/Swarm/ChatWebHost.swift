@@ -1160,12 +1160,10 @@ final class ChatWebHost {
             if ready, webView.alpha == 1, let cover = PageTransition.cover(webView, bottom: 0) {
                 swapCover = cover
             } else {
-#if os(macOS)
-                webView.layer?.removeAllAnimations()
-#else
+#if os(iOS)
                 webView.layer.removeAllAnimations()
-#endif
                 webView.alpha = 0
+#endif
             }
         }
         swapAwaitsArrived = swapCover == nil && key.hasPrefix("session:")

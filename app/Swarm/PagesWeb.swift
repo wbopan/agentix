@@ -49,8 +49,12 @@ final class PageWebHost {
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
 #endif
+#if os(iOS)
         // Hidden until the page has painted, then it fades in (DESIGN.md "Page transitions").
+        // On macOS, setting WKWebView.alphaValue = 0 triggers AppKit's occlusion tracker and
+        // suspends requestAnimationFrame for >1.2 s, so macOS keeps alphaValue at 1.
         webView.alpha = 0
+#endif
 #if DEBUG
         webView.isInspectable = true
 #endif
@@ -140,6 +144,7 @@ final class PageWebHost {
             webView.evaluateJavaScript("Page.init(\(json))")
             queue.forEach { webView.evaluateJavaScript($0) }
             queue.removeAll()
+#if os(iOS)
             let show: () -> Void = { [weak self] in
                 guard let self, self.webView.alpha < 1 else { return }
                 PageTransition.arrive(self.webView)
@@ -147,6 +152,7 @@ final class PageWebHost {
             webView.callAsyncJavaScript("await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))",
                                         arguments: [:], in: nil, in: .page) { _ in show() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: show)
+#endif
         case "api":
             guard let id = body["id"] as? Int, let path = body["path"] as? String else { return }
             request(id: id, method: body["method"] as? String ?? "GET", path: path, body: body["body"] as? [String: Any])
