@@ -7,9 +7,10 @@ existing local board, see [Remote access](remote-access.md).
 
 By default, runners with `AGENTIX_STATE=r2` back up conversations for replacement machines.
 On a persistent host, set `syncConversations: false` in the Node runner overlay and
-`SYNC_CONVERSATIONS = False` in the Python runner’s `personal.py` to keep transcripts local.
-Both runners then ignore remote conversation archives and interrupted uploads. Artifacts,
-service folders and session organization still sync. Existing remote archives are left in place.
+`SYNC_CONVERSATIONS = False` in the Python runner’s `personal.py` to disable R2 conversation
+archives. Both runners skip uploads, restores and retries for these archives. Existing archives
+remain in R2. The runners still mirror transcript items to the hub for offline viewing and
+continue syncing artifacts, service folders and session organization.
 
 ## Check the bundle locally
 
