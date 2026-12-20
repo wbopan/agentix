@@ -179,7 +179,16 @@ export function hello(b: Board, machine: string, m: Hello): void {
   const busyOnly = new Set<string>(m.busy ?? []);
   const ownSet = new Set<string>(m.own ?? []);
   const heldSet = Array.isArray(m.held) ? new Set<string>(m.held.map(String)) : null;
-  const machineAgents = b.all("SELECT * FROM agents WHERE machine = ?", machine);
+  // Skip the individual pump queries only when there is no possible input.
+  // Keep the full pump for all interrupted turns, subscriptions (including
+  // wildcards), inbox entries, mentions and pending handoffs or resumes.
+  const machineAgents = b.all(`SELECT a.*,
+    (a.working != 0 OR a.name IN (SELECT agent FROM inbox)
+      OR EXISTS (SELECT 1 FROM subscriptions WHERE agent = a.name)
+      OR EXISTS (SELECT 1 FROM mentions m WHERE m.name = a.name AND m.seq > a.delivered)
+      OR (SELECT key LIKE 'move:%' OR key LIKE 'resume:%' FROM steps WHERE agent = a.name ORDER BY step DESC LIMIT 1)
+    ) AS needs_pump
+    FROM agents a WHERE a.machine = ?`, machine);
   for (const a of machineAgents) {
     if (heldSet !== null) {
       const nextBusy = a.session_id && heldSet.has(String(a.session_id)) ? 1 : 0;
@@ -193,7 +202,7 @@ export function hello(b: Board, machine: string, m: Hello): void {
     } else if ((a.working === 1 || a.working === 2) && !busyOnly.has(a.name) && !(a.session_id && ownSet.has(a.session_id))) {
       retrying = handleInterruptedTurn(b, a, "runner_restart");
     }
-    b.pump(a.name, retrying);
+    if (a.needs_pump) b.pump(a.name, retrying);
   }
   b.sql.exec(
     "DELETE FROM retired WHERE at <= ? AND (agent IS NULL OR agent NOT IN (SELECT name FROM agents))",
@@ -204,6 +213,12 @@ export function hello(b: Board, machine: string, m: Hello): void {
 
 export function receive(b: Board, machine: string, m: BoardMessage): void {
   if (m.type === "hello") return b.hello(machine, m);
+  if (m.type === "titles") {
+    // Ownership, the current session and the brief can all change after names was sent.
+    b.sql.exec(`UPDATE agents SET brief_title = t.value FROM json_each(?) AS t
+      WHERE machine = ? AND session_id = t.key AND brief_title = ''`, JSON.stringify(Object.fromEntries(m.entries)), machine);
+    return;
+  }
   if (m.type === "engines") {
     b.sql.exec("UPDATE machines SET engines = ? WHERE name = ?", JSON.stringify(m.engines), machine);
     return;

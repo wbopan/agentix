@@ -57,6 +57,11 @@ The runner sends a reset event after the initial scan and only then starts perio
 
 ## Node runner networking
 
+On reconnect, the hub requests missing conversation titles and the Node runner sends
+them in batches. Older hubs receive individual updates for their current sessions.
+HTTP responses retain tunnel compression. The Node runner disables WebSocket frame
+compression so that a backlog of title updates cannot hold up HTTP replies in the compressor.
+
 The Node runner uses `HTTP_PROXY` for HTTP and WS, `HTTPS_PROXY` for HTTPS and WSS, and
 `ALL_PROXY` as a fallback. Lowercase names take precedence. Set `NO_PROXY` to a comma-separated
 list of hosts or domain suffixes to bypass the proxy, or to `*` for all connections.

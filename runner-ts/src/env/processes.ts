@@ -140,19 +140,27 @@ function readLinuxProcs(): Map<number, RawProcess> {
   return out;
 }
 
-async function sampleLinux(sampleMs = SAMPLE_MS): Promise<{ procs: Map<number, RawProcess>; memory: MemoryInfo }> {
-  let hz = 100;
+async function clockTicks(): Promise<number> {
   try {
     const { stdout } = await execFileAsync("getconf", ["CLK_TCK"], { timeout: 2000 });
     const parsed = parseInt(stdout.trim(), 10);
-    if (parsed > 0) hz = parsed;
-  } catch { hz = 100; }
+    if (parsed > 0) return parsed;
+  } catch { /* use the usual Linux rate */ }
+  return 100;
+}
+
+async function sampleLinux(sampleMs = SAMPLE_MS): Promise<{ procs: Map<number, RawProcess>; memory: MemoryInfo }> {
+  // Start sampling without waiting for the child process to exit. A busy
+  // event loop may also delay the second read, so use the actual interval.
+  const rate = clockTicks();
   const first = readLinuxProcs();
+  const start = performance.now();
   await new Promise((r) => setTimeout(r, sampleMs));
+  const sampleSec = (performance.now() - start) / 1000;
   const procs = readLinuxProcs();
+  const hz = await rate;
   let up = 0;
   try { up = parseFloat(readFileSync("/proc/uptime", "utf8").split(/\s+/)[0]) || 0; } catch { up = 0; }
-  const sampleSec = sampleMs / 1000;
   for (const [pid, p] of procs) {
     const before = first.get(pid);
     if (before && before.start === p.start && before.ticks !== undefined && p.ticks !== undefined) {

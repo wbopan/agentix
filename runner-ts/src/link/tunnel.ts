@@ -1,7 +1,7 @@
 // In-process HTTP/SSE tunnel and raw-deflate framing for Link.
 // Extracted from link/index.ts to keep modules cohesive and under 1,000 LOC.
 
-import { createDeflateRaw, constants as zlibConstants, type DeflateRaw } from "node:zlib";
+import { createDeflateRaw, deflateRawSync, constants as zlibConstants, type DeflateRaw } from "node:zlib";
 import { type HubMessage, type RunnerMessage } from "@agentix/protocol";
 import { type Router } from "../api/router";
 
@@ -126,9 +126,15 @@ export async function runTunnelRequest(
     let recycleRespBody: Buffer | null = null;
     if (Buffer.isBuffer(res.body)) {
       if (isUserRecycle && res.status === 200) recycleRespBody = res.body;
-      const CHUNK = 256 * 1024;
-      for (let off = 0; off < res.body.length && !ac.signal.aborted && !host.isHalted(); off += CHUNK) {
-        await sendCompressed(res.body.subarray(off, Math.min(res.body.length, off + CHUNK)), false);
+      // Finish small buffered replies in the same turn as their headers.
+      // A streaming deflater needs several callbacks between history reads.
+      if (useDeflate && res.body.length <= 16 * 1024) {
+        host.sendMessage({ type: "http_body", id: m.id, data: deflateRawSync(res.body).toString("base64"), z: 1 });
+      } else {
+        const CHUNK = 256 * 1024;
+        for (let off = 0; off < res.body.length && !ac.signal.aborted && !host.isHalted(); off += CHUNK) {
+          await sendCompressed(res.body.subarray(off, Math.min(res.body.length, off + CHUNK)), false);
+        }
       }
     } else if (isSse) {
       await pourSse(res.body, ac.signal, () => host.isHalted(), (data) => sendCompressed(data, true));

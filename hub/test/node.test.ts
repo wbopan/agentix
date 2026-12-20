@@ -13,6 +13,56 @@ const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "agentix-nod
 afterEach(() => { for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
 
 describe("swarmd on Node", () => {
+  it("checks idle agents together on hello without losing offline deliveries or overwriting briefs", async () => {
+    const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
+    await new Promise(r => host.server.once("listening", r));
+    const { board } = host.hub;
+    const { sql } = board;
+    const address = host.server.address();
+    if (!address || typeof address === "string") throw Error("missing port");
+    const socket = new WebSocket(`ws://127.0.0.1:${address.port}/exec/m1`, { headers: { Authorization: "Bearer tok" } });
+    try {
+      await new Promise((r, j) => { socket.once("open", r); socket.once("error", j); });
+      const names = ["direct", "sub", "mention", "move", "resume", "running", "other", "named",
+        ...Array.from({ length: 835 }, (_, i) => "idle-" + i)];
+      sql.exec("BEGIN");
+      for (const name of names) sql.exec(`INSERT INTO agents(name, token, channel, machine, session_id, cwd, engine, model, delivered, created)
+        VALUES (?, ?, ?, ?, ?, '~', 'test', 'model', 0, 0)`, name, name, name, name === "other" ? "m2" : "m1", name === "move" ? null : "s-" + name);
+      sql.exec("UPDATE agents SET working = 1 WHERE name = 'running'");
+      sql.exec("UPDATE agents SET brief_title = 'Keep' WHERE name = 'named'");
+      sql.exec("INSERT INTO inbox (agent, text, ts) VALUES ('direct', 'inbox', 1)");
+      sql.exec("INSERT INTO subscriptions(agent, channel, since, created) VALUES ('sub', 'news', 0, 1)");
+      sql.exec("INSERT INTO posts(channel, sender, text, ts) VALUES ('news', 'other', 'update', 1)");
+      sql.exec("INSERT INTO mentions(name, seq) VALUES ('mention', 1)");
+      for (const a of ["move", "resume"]) sql.exec("INSERT INTO steps(agent, step, role, text, ts, key) VALUES (?, 1, 'system', 'resume work', 1, ?)", a, a + ":1");
+      sql.exec("COMMIT");
+      const deliveries: string[] = [];
+      const calls = vi.spyOn(sql, "exec");
+      const directory = new Promise<string[]>(resolve => socket.on("message", raw => {
+        const frame = JSON.parse(String(raw));
+        if (frame.type === "send") deliveries.push(frame.agent);
+        if (frame.type === "names") resolve(frame.missing_titles ?? []);
+      }));
+      socket.send(JSON.stringify({ type: "hello", held: ["s-idle-5"] }));
+      const missing = await directory;
+      expect(deliveries.sort()).toEqual(["direct", "mention", "move", "resume", "running", "sub"]);
+      expect(calls.mock.calls.length).toBeLessThan(300);
+      expect(board.agent("idle-5")?.local_busy).toBe(1);
+      expect(missing).toContain("s-idle-5");
+      expect(missing).not.toContain("s-named");
+      expect(missing).not.toContain("s-other");
+      socket.send(JSON.stringify({ type: "titles", entries: [["s-other", "Wrong"], ["s-named", "Wrong"], ["s-idle-5", "First"]] }));
+      socket.send(JSON.stringify({ type: "title", session_id: "s-idle-6", title: "Legacy" }));
+      await vi.waitFor(() => expect(board.agent("idle-6")?.brief_title).toBe("Legacy"));
+      expect(board.agent("idle-5")?.brief_title).toBe("First");
+      expect(board.agent("named")?.brief_title).toBe("Keep");
+      expect(board.agent("other")?.brief_title).toBe("");
+    } finally {
+      if (socket.readyState === WebSocket.OPEN) await new Promise(r => { socket.once("close", r); socket.close(); });
+      await host.close();
+    }
+  });
+
   it("serves the board with one token, takes a runner over WebSocket and answers MCP", async () => {
     const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
     await new Promise((r) => host.server.once("listening", r));
