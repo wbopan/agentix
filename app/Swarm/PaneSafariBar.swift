@@ -117,6 +117,7 @@ struct PaneSafariBar: View {
     var fileController: FileViewerController? = nil
     let onArtifactReload: () -> Void
     var onFileReload: () -> Void = {}
+    let availableWidth: CGFloat
     var topPadOverride: CGFloat? = nil
     var isFullWidthOverlay: Bool = false
     var titlebarInteractive: Bool = true
@@ -234,7 +235,7 @@ struct PaneSafariBar: View {
             .modifier(GlassSurfaceModifier(darkSurface: isDesktop))
             .help("Close")
             .accessibilityLabel("Close")
-        } else if let agent = stackedAgent {
+        } else if let agent = stackedAgent, availableWidth >= 480 {
             Button {
                 dismissKeyboard()
                 nav.pane = agent
@@ -259,7 +260,7 @@ struct PaneSafariBar: View {
         } else if isSubpage {
             Button {
                 dismissKeyboard()
-                if column == .agent { nav.agentPane = .members } else { nav.pane = .members }
+                if column == .agent { nav.agentPane = .members } else { nav.pane = stackedAgent ?? .members }
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: Self.iconSize, weight: .semibold))
@@ -269,8 +270,8 @@ struct PaneSafariBar: View {
             }
             .buttonStyle(.plain)
             .modifier(GlassSurfaceModifier(darkSurface: isDesktop))
-            .help("Overview")
-            .accessibilityLabel("Back to Overview")
+            .help(stackedAgent.map(agentName) ?? "Overview")
+            .accessibilityLabel("Back to \(stackedAgent.map(agentName) ?? "Overview")")
         } else if isFullWidthOverlay {
             Button {
                 nav.togglePane()
@@ -300,7 +301,7 @@ struct PaneSafariBar: View {
 
         case .web(let id):
             if let tab = nav.webTabs[id] {
-                SafariAddressCapsule(tab: tab, scopeID: scopeID, compact: false)
+                SafariAddressCapsule(tab: tab, scopeID: scopeID, historyInMenu: availableWidth < 320)
             } else {
                 PaneTitle(text: "Overview")
             }
@@ -359,6 +360,8 @@ struct SafariAddressCapsule: View {
     let scopeID: String?
     /// Compact mode (iPhone PhoneWebPage) omits inline back/forward/more since iPhone's bottom bar carries them.
     var compact = false
+    /// Preserve the address field and page menu in a narrow Mac toolbar.
+    var historyInMenu = false
     var onClose: (() -> Void)? = nil
 
     @State private var editing = false
@@ -411,7 +414,7 @@ struct SafariAddressCapsule: View {
                     }
                 }
             } else {
-                if !compact {
+                if !compact && !historyInMenu {
                     HStack(spacing: 0) {
                         miniButton("chevron.left", label: "Back", enabled: canBack) {
                             if let item = page.backForwardList.backList.last { page.load(item) }
@@ -449,6 +452,17 @@ struct SafariAddressCapsule: View {
                     }
                     if !compact {
                         Menu {
+                            if historyInMenu {
+                                Button("Back", systemImage: "chevron.left") {
+                                    if let item = page.backForwardList.backList.last { page.load(item) }
+                                }
+                                .disabled(!canBack)
+                                Button("Forward", systemImage: "chevron.right") {
+                                    if let item = page.backForwardList.forwardList.first { page.load(item) }
+                                }
+                                .disabled(!canForward)
+                                Divider()
+                            }
                             if let url = tab.url {
                                 Button {
                                     if let open = tab.browserURL { PlatformApp.open(open) }

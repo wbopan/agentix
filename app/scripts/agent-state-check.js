@@ -600,6 +600,14 @@ if (bad) process.exit(1);
   }
   const pane = paneSrc.slice(paneSrc.indexOf("struct SwarmPane:"));
   const chat = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
+  const bar = fs.readFileSync(swiftPath("PaneSafariBar.swift"), "utf8");
+  // A named return button and inline history can crowd the address out of a narrow toolbar.
+  if (!/let agent = stackedAgent, availableWidth >=/.test(bar) ||
+      !bar.includes("nav.pane = stackedAgent ?? .members") ||
+      !bar.includes("historyInMenu: availableWidth <") ||
+      !/if historyInMenu \{[\s\S]*?Button\("Back"[\s\S]*?Button\("Forward"/.test(bar)) {
+    problems.push("PaneSafariBar.swift: preserve the return destination and page history in narrow panes");
+  }
   // Without a flexible spacer AppKit packs actions against the leading controls,
   // shifting the right toggle away from the edge whenever the sidebar opens.
   if (!/ToolbarSpacer\(\.flexible, placement: \.primaryAction\)/.test(chat) ||

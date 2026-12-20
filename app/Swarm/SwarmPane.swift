@@ -912,7 +912,12 @@ struct SwarmPane: View {
 #endif
 
     private var paneBar: some View {
-        PaneSafariBar(
+#if os(macOS)
+        let availableWidth = toolbarWidth
+#else
+        let availableWidth = CGFloat.infinity
+#endif
+        return PaneSafariBar(
             scopeID: scopeID,
             shown: shown,
             column: column,
@@ -920,6 +925,7 @@ struct SwarmPane: View {
             fileController: fileController,
             onArtifactReload: { artifactReload += 1 },
             onFileReload: { fileReload += 1 },
+            availableWidth: availableWidth,
             topPadOverride: barTopPad,
             isFullWidthOverlay: isFullWidthOverlay,
             titlebarInteractive: titlebarInteractive
