@@ -7,6 +7,7 @@ import { channelOf, say } from "../text";
 import { mergeAgents } from "../usage";
 import { bodyOf, FEED, json, objectOf, offline, showsPerson } from "./base";
 import * as fileserve from "./fileserve";
+import { withClientSendIdempotency } from "./idempotency";
 import * as machines from "./machines";
 import * as relay from "./relay";
 import * as sessions from "./sessions";
@@ -55,42 +56,48 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   if (request.method === "POST" && parts[0] === "sessions" && parts[1] && parts.length === 3 && parts[2] === "recycle") {
     const sid = parts[1];
     const body = await bodyOf(request, wire.SessionRecycle);
-    const resolvedSid = h.board.bySession(sid)?.session_id ?? h.board.agent(sid)?.session_id;
-    const inFlight = h.userRecycleInFlight.get(sid)
-      ?? (resolvedSid && String(resolvedSid) !== sid ? h.userRecycleInFlight.get(String(resolvedSid)) : undefined);
-    if (inFlight) {
-      const settled = await inFlight;
-      if (settled && settled.newSid !== sid) {
-        return json({ ok: true, recycled_to: settled.newSid, agent: settled.agent, already_recycled: true }, 200);
+    return withClientSendIdempotency(
+      h,
+      body.client_msg_id,
+      { op: "recycle", sessionId: sid, text: body.text },
+      async () => {
+      const resolvedSid = h.board.bySession(sid)?.session_id ?? h.board.agent(sid)?.session_id;
+      const inFlight = h.userRecycleInFlight.get(sid)
+        ?? (resolvedSid && String(resolvedSid) !== sid ? h.userRecycleInFlight.get(String(resolvedSid)) : undefined);
+      if (inFlight) {
+        const settled = await inFlight;
+        if (settled && settled.newSid !== sid) {
+          return json({ ok: true, recycled_to: settled.newSid, agent: settled.agent, already_recycled: true }, 200);
+        }
       }
-    }
-    const retired = h.board.activeSessionForRetired(sid);
-    if (retired) {
-      return json({ ok: true, recycled_to: retired.sessionId, agent: retired.agent, already_recycled: true }, 200);
-    }
-    const followUp = typeof body.text === "string" ? body.text : "";
-    let plan: UserRecyclePlan;
-    try {
-      plan = h.board.planManualRecycle(sid, { followUp, initiator: "user" });
-    } catch (e) {
-      if (e instanceof ManualRecycleError) return json({ error: e.message }, e.status);
-      throw e;
-    }
-    const device = (typeof body.device === "string" ? body.device : request.headers.get("X-Agentix-Device") || "").trim();
-    const res = await sessions.executeSessionRecycle(h, plan, { device, copied });
-    if (res.kind === "ok") {
-      return json({
-        ok: true,
-        recycled_to: res.newSid,
-        agent: res.agent,
-        session: res.session,
-        ...(res.item ? { item: res.item } : {}),
-      }, 200);
-    }
-    if (res.kind === "busy") {
-      return json({ error: sessions.busyRecycleMessage(h, plan.agent, res.working) }, 409);
-    }
-    return res.response;
+      const retired = h.board.activeSessionForRetired(sid);
+      if (retired) {
+        return json({ ok: true, recycled_to: retired.sessionId, agent: retired.agent, already_recycled: true }, 200);
+      }
+      const followUp = typeof body.text === "string" ? body.text : "";
+      let plan: UserRecyclePlan;
+      try {
+        plan = h.board.planManualRecycle(sid, { followUp, initiator: "user" });
+      } catch (e) {
+        if (e instanceof ManualRecycleError) return json({ error: e.message }, e.status);
+        throw e;
+      }
+      const device = (typeof body.device === "string" ? body.device : request.headers.get("X-Agentix-Device") || "").trim();
+      const res = await sessions.executeSessionRecycle(h, plan, { device, copied });
+      if (res.kind === "ok") {
+        return json({
+          ok: true,
+          recycled_to: res.newSid,
+          agent: res.agent,
+          session: res.session,
+          ...(res.item ? { item: res.item } : {}),
+        }, 200);
+      }
+      if (res.kind === "busy") {
+        return json({ error: sessions.busyRecycleMessage(h, plan.agent, res.working) }, 409);
+      }
+      return res.response;
+    });
   }
   if (request.method === "POST" && parts[0] === "sessions" && parts[1] && parts.length === 3 && parts[2] === "kill") {
     const sid = parts[1];

@@ -4,7 +4,7 @@ export const PAUSED = "agentix:export-only";
 
 export const tables = [
   "agents", "user_messages", "app_state", "posts", "mentions", "subscriptions", "steps", "inbox", "seen",
-  "later", "retired", "machines", "issues", "push_devices", "push_unread", "push_jwt", "artifact_approvals",
+  "later", "retired", "machines", "issues", "client_sends", "push_devices", "push_unread", "push_jwt", "artifact_approvals",
   "shared", "configs", "config_status", "config_history", "telemetry", "mcp_sessions", "hub_cursors", "hub_meta",
   "hub_events", "sessions", "items", "mirror_versions", "mirror_versioned_writers", "mirror_legacy_reset",
   "mirror_uploads", "mirror_stage",

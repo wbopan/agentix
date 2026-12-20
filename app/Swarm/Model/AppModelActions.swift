@@ -78,8 +78,28 @@ extension AppModel {
         flushRetryableUnsent()
     }
 
+#if os(iOS)
+    private func beginSendBackgroundTask(key: String) {
+        endSendBackgroundTask(key: key)
+        let taskID = UIApplication.shared.beginBackgroundTask(withName: "swarm-send-\(key)") { [weak self] in
+            self?.endSendBackgroundTask(key: key)
+        }
+        if taskID != .invalid {
+            activeSendBackgroundTasks[key] = taskID
+        }
+    }
+
+    private func endSendBackgroundTask(key: String) {
+        guard let taskID = activeSendBackgroundTasks.removeValue(forKey: key), taskID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(taskID)
+    }
+#else
+    private func beginSendBackgroundTask(key: String) {}
+    private func endSendBackgroundTask(key: String) {}
+#endif
+
     private func flushRetryableUnsent() {
-        let ready = sendGuard.claimRetryableForReconnect()
+        let ready = sendGuard.claimRetryableForReconnect(now: Date().timeIntervalSince1970)
         guard !ready.isEmpty else { return }
         for entry in ready {
             guard let payload = unsentPayloads.removeValue(forKey: entry.key) else { continue }
@@ -93,12 +113,28 @@ extension AppModel {
             ChatMediaCache.shared.removeDrafts(payload.draftKeys)
             details[payload.sessionID]?.apply(upsert: [], remove: [entry.key])
             Task { [weak self] in
-                await self?.send(payload.sessionID, text: payload.text, attachments: payload.attachments, invert: payload.invert)
+                await self?.send(
+                    payload.sessionID,
+                    text: payload.text,
+                    attachments: payload.attachments,
+                    invert: payload.invert,
+                    clientMsgID: payload.clientMsgID,
+                    startedAt: payload.started,
+                    isAutoRetry: true
+                )
             }
         }
     }
 
-    func send(_ id: String, text: String, attachments: [Attachment], invert: Bool = false) async {
+    func send(
+        _ id: String,
+        text: String,
+        attachments: [Attachment],
+        invert: Bool = false,
+        clientMsgID: String? = nil,
+        startedAt: Date? = nil,
+        isAutoRetry: Bool = false
+    ) async {
         NotificationManager.shared.recordInteraction()
         let now = Date().timeIntervalSince1970
         if let i = sessions.firstIndex(where: { $0.id == id }) {
@@ -114,9 +150,10 @@ extension AppModel {
         let (mine, imageAttachments, draftKeys) = localMessage(text, attachments, queued: expectQueued)
         let seqNum = localSeq
         let key = mine.id
+        let msgID = (clientMsgID?.isEmpty == false) ? clientMsgID! : UUID().uuidString.lowercased()
         guard sendGuard.begin(key) else { return }
         details[id]?.apply(upsert: [mine], remove: [])
-        let started = Date()
+        let started = startedAt ?? Date()
         if !expectQueued { awaitingReply[id] = started }
         let prevTask = sessionSendTail[id]
         let task = Task<Void, Never> { [weak self] in
@@ -124,6 +161,7 @@ extension AppModel {
             await self?.performSend(
                 id: id, key: key, seqNum: seqNum, mine: mine,
                 text: text, attachments: attachments, invert: invert,
+                clientMsgID: msgID, isAutoRetry: isAutoRetry,
                 imageAttachments: imageAttachments, draftKeys: draftKeys,
                 started: started
             )
@@ -143,10 +181,14 @@ extension AppModel {
         text: String,
         attachments: [Attachment],
         invert: Bool,
+        clientMsgID: String,
+        isAutoRetry: Bool,
         imageAttachments: [Attachment],
         draftKeys: [String],
         started: Date
     ) async {
+        beginSendBackgroundTask(key: key)
+        defer { endSendBackgroundTask(key: key) }
         var attempt = 0
         while true {
             let placeholderPresent = details.peek(id).map { d in d.items.contains { $0.id == key } } ?? true
@@ -157,8 +199,37 @@ extension AppModel {
                 awaitingReply[id] = nil
                 return
             }
+            let elapsedBeforeSend = Date().timeIntervalSince(started)
+            if (attempt > 0 || isAutoRetry) && !SendRetry.withinAutoRetryWindow(elapsedSeconds: elapsedBeforeSend) {
+                let entry = SendQueueGuard.Entry(
+                    key: key,
+                    sessionID: id,
+                    seq: seqNum,
+                    retryable: false,
+                    clientMsgID: clientMsgID,
+                    startedAt: started.timeIntervalSince1970
+                )
+                if sendGuard.fail(entry) {
+                    var failed = mine
+                    failed.local = "failed"
+                    details[id]?.apply(upsert: [failed], remove: [])
+                    unsentPayloads[key] = PendingSend(
+                        key: key, sessionID: id, seq: seqNum,
+                        text: text, attachments: attachments, invert: invert,
+                        draftKeys: draftKeys, clientMsgID: clientMsgID, started: started
+                    )
+                    lastError = URLError(.timedOut).localizedDescription
+                } else {
+                    ChatMediaCache.shared.removeDrafts(draftKeys)
+                }
+                awaitingReply[id] = nil
+                Telemetry.log("send_error", session: id, ms: elapsedBeforeSend * 1000,
+                              ["error": "auto-retry window expired before dispatch", "retries": attempt,
+                               "retryable": false, "stale_age": true])
+                return
+            }
             do {
-                let result = try await api.send(id, text: text, attachments: attachments, invert: invert)
+                let result = try await api.send(id, text: text, attachments: attachments, invert: invert, clientMsgID: clientMsgID)
                 let sent = result.item
                 sendGuard.succeed(key)
                 unsentPayloads.removeValue(forKey: key)
@@ -196,30 +267,41 @@ extension AppModel {
                 ChatMediaCache.shared.removeDrafts(draftKeys)
                 return
             } catch {
+                let elapsed = Date().timeIntervalSince(started)
                 let retryable = Self.isRetryableSendError(error)
-                if retryable, let delay = SendRetry.delay(afterFailure: attempt) {
-                    Telemetry.log("send_retry", session: id, ms: Date().timeIntervalSince(started) * 1000,
+                if retryable, let delay = SendRetry.delay(afterFailure: attempt, elapsedSeconds: elapsed) {
+                    Telemetry.log("send_retry", session: id, ms: elapsed * 1000,
                                   ["attempt": attempt + 1, "delay_s": delay, "error": error.localizedDescription])
                     attempt += 1
                     await sleepForSendRetry(key: key, seconds: delay)
                     continue
                 }
-                let entry = SendQueueGuard.Entry(key: key, sessionID: id, seq: seqNum, retryable: retryable)
+                let allowReconnectFlush = retryable && SendRetry.withinAutoRetryWindow(elapsedSeconds: elapsed)
+                let entry = SendQueueGuard.Entry(
+                    key: key,
+                    sessionID: id,
+                    seq: seqNum,
+                    retryable: allowReconnectFlush,
+                    clientMsgID: clientMsgID,
+                    startedAt: started.timeIntervalSince1970
+                )
                 if sendGuard.fail(entry) {
                     var failed = mine
                     failed.local = "failed"
                     details[id]?.apply(upsert: [failed], remove: [])
                     unsentPayloads[key] = PendingSend(
                         key: key, sessionID: id, seq: seqNum,
-                        text: text, attachments: attachments, invert: invert, draftKeys: draftKeys
+                        text: text, attachments: attachments, invert: invert,
+                        draftKeys: draftKeys, clientMsgID: clientMsgID, started: started
                     )
                     lastError = error.localizedDescription
                 } else {
                     ChatMediaCache.shared.removeDrafts(draftKeys)
                 }
                 awaitingReply[id] = nil
-                Telemetry.log("send_error", session: id, ms: Date().timeIntervalSince(started) * 1000,
-                              ["error": error.localizedDescription, "retries": attempt, "retryable": retryable])
+                Telemetry.log("send_error", session: id, ms: elapsed * 1000,
+                              ["error": error.localizedDescription, "retries": attempt,
+                               "retryable": allowReconnectFlush, "stale_age": retryable && !allowReconnectFlush])
                 return
             }
         }
@@ -230,7 +312,15 @@ extension AppModel {
               let payload = unsentPayloads.removeValue(forKey: key) else { return }
         ChatMediaCache.shared.removeDrafts(payload.draftKeys)
         details[payload.sessionID]?.apply(upsert: [], remove: [key])
-        await send(payload.sessionID, text: payload.text, attachments: payload.attachments, invert: payload.invert)
+        // Manual retry resets the wall-clock retry window while preserving the original client_msg_id
+        // so the hub deduplicates cleanly if the earlier attempt actually committed.
+        await send(
+            payload.sessionID,
+            text: payload.text,
+            attachments: payload.attachments,
+            invert: payload.invert,
+            clientMsgID: payload.clientMsgID
+        )
     }
 
     func discard(_ key: String) {

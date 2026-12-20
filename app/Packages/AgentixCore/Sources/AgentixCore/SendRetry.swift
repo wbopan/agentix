@@ -7,6 +7,11 @@ public enum SendRetry {
     /// Total backoff = 12.5s; combined with request RTTs this covers ~14–18s runner restart windows.
     public static let backoffSeconds: [Double] = [0.5, 1.0, 2.0, 4.0, 5.0]
 
+    /// Maximum wall-clock age (seconds) from initial dispatch before automatic retries and
+    /// reconnect auto-flushes stop. Prevents a suspended app waking hours later from silently
+    /// replaying a stale in-flight request.
+    public static let maxAutoRetryAgeSeconds: Double = 60.0
+
     /// HTTP status codes guaranteed safe to retry (runner offline/restarting, tunnel reset, gateway timeout).
     public static func isRetryableHTTPStatus(_ code: Int) -> Bool {
         code == 502 || code == 503 || code == 504
@@ -37,10 +42,27 @@ public enum SendRetry {
         return false
     }
 
-    /// Returns the backoff delay for `attempt` (0-indexed failure count), or `nil` when retries are exhausted.
-    public static func delay(afterFailure attempt: Int, schedule: [Double] = backoffSeconds) -> Double? {
+    /// True while a send is still fresh enough for automatic retry or reconnect auto-flush.
+    public static func withinAutoRetryWindow(
+        elapsedSeconds: Double,
+        maxAgeSeconds: Double = maxAutoRetryAgeSeconds
+    ) -> Bool {
+        elapsedSeconds >= 0 && elapsedSeconds < maxAgeSeconds
+    }
+
+    /// Returns the backoff delay for `attempt` (0-indexed failure count), or `nil` when retries are
+    /// exhausted or the send has exceeded `maxAgeSeconds` of wall-clock time.
+    public static func delay(
+        afterFailure attempt: Int,
+        elapsedSeconds: Double = 0,
+        schedule: [Double] = backoffSeconds,
+        maxAgeSeconds: Double = maxAutoRetryAgeSeconds
+    ) -> Double? {
         guard attempt >= 0, attempt < schedule.count else { return nil }
-        return schedule[attempt]
+        guard withinAutoRetryWindow(elapsedSeconds: elapsedSeconds, maxAgeSeconds: maxAgeSeconds) else { return nil }
+        let wait = schedule[attempt]
+        guard elapsedSeconds + wait < maxAgeSeconds else { return nil }
+        return wait
     }
 }
 
@@ -52,12 +74,23 @@ public struct SendQueueGuard: Equatable, Sendable {
         public let sessionID: String
         public let seq: Int
         public var retryable: Bool
+        public let clientMsgID: String
+        public let startedAt: TimeInterval?
 
-        public init(key: String, sessionID: String, seq: Int, retryable: Bool) {
+        public init(
+            key: String,
+            sessionID: String,
+            seq: Int,
+            retryable: Bool,
+            clientMsgID: String = "",
+            startedAt: TimeInterval? = nil
+        ) {
             self.key = key
             self.sessionID = sessionID
             self.seq = seq
             self.retryable = retryable
+            self.clientMsgID = clientMsgID
+            self.startedAt = startedAt
         }
     }
 
@@ -111,11 +144,25 @@ public struct SendQueueGuard: Equatable, Sendable {
         return entry
     }
 
-    /// Atomically claims all retryable failed messages in FIFO `seq` order for reconnect auto-flush.
-    public mutating func claimRetryableForReconnect() -> [Entry] {
-        let ready = unsent.values
-            .filter { $0.retryable && !inFlight.contains($0.key) && !discarded.contains($0.key) }
-            .sorted { $0.seq < $1.seq }
+    /// Atomically claims all fresh retryable failed messages in FIFO `seq` order for reconnect auto-flush.
+    /// Entries older than `maxAgeSeconds` are demoted to manual-retry-only so waking hours later never
+    /// silently replays them.
+    public mutating func claimRetryableForReconnect(
+        now: TimeInterval? = nil,
+        maxAgeSeconds: Double = SendRetry.maxAutoRetryAgeSeconds
+    ) -> [Entry] {
+        var ready: [Entry] = []
+        for entry in unsent.values where entry.retryable && !inFlight.contains(entry.key) && !discarded.contains(entry.key) {
+            if let now, let startedAt = entry.startedAt,
+               !SendRetry.withinAutoRetryWindow(elapsedSeconds: now - startedAt, maxAgeSeconds: maxAgeSeconds) {
+                var stale = entry
+                stale.retryable = false
+                unsent[entry.key] = stale
+                continue
+            }
+            ready.append(entry)
+        }
+        ready.sort { $0.seq < $1.seq }
         for entry in ready {
             unsent.removeValue(forKey: entry.key)
         }

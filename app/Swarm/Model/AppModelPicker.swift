@@ -159,8 +159,9 @@ extension AppModel {
         recyclingSessions.insert(id)
         defer { recyclingSessions.remove(id) }
         let started = Date()
+        let clientMsgID = UUID().uuidString.lowercased()
         do {
-            let result = try await api.recycle(id)
+            let result = try await api.recycle(id, clientMsgID: clientMsgID)
             if let newID = result.recycledTo, !newID.isEmpty, newID != id {
                 Telemetry.log("recycle", session: newID, ms: Date().timeIntervalSince(started) * 1000, ["manual": true])
                 await applyRecycledSession(from: id, to: newID, agent: result.agent, session: result.session, started: started)
