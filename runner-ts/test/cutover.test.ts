@@ -471,6 +471,21 @@ it.each([200, 503])("seals ingress and finishes one handoff after HTTP %i state 
   expect(child.exitCode, f.output()).toBe(status === 200 ? 0 : 1);
 });
 
+it("keeps guard usage JSON clean with an overlay and an isolated read-only runner", async () => {
+  const f = setup();
+  const overlay = join(f.home, "overlay.mjs");
+  writeFileSync(overlay, "export default {}");
+  writeFileSync(join(f.state, "agy-usage.json"), JSON.stringify({
+    antigravity: { at: 123, groups: [], plan: "fixture" },
+  }));
+  const { base } = await f.runner("", { RUNNER_NO_AGY: "1" });
+  const stdout = execFileSync(node, [join(dist, "runner.mjs"), "acct", "guard", "antigravity", "usage", "--json"], {
+    env: { HOME: f.home, PATH: process.env.PATH, AGENTIX_RUNNER_URL: base, AGENTIX_RUNNER_OVERLAY: overlay },
+    cwd: f.home, encoding: "utf8", stdio: "pipe", timeout: 5000,
+  });
+  expect(JSON.parse(stdout)).toMatchObject({ accounts: [{ source: "runner", plan: "fixture", stale: true }] });
+});
+
 it("only reads cached quotas and leaves inspection state unchanged", async () => {
   const f = setup();
   writeFileSync(join(f.state, "claude.json"), JSON.stringify({ chat: { cwd: f.home, created: Date.now() / 1000 } }));
