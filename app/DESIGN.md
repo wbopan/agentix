@@ -774,7 +774,7 @@ How to build it (use these, do not write another):
 - **Three-module information architecture (2026-12-19)**:
   1. **Main Chat**: shows only what the agent intentionally communicates to the user (message bubbles, cards, suggested replies, attachments) plus the fixed-size Editorial Paper Capsule at the bottom for active turns and resting background waits (zero expanding/collapsing inline status cards).
   2. **Work-only Overview (`PaneOverviewView.swift`)**: shows purely this thread's work, deliverables, and related threads—no `AgentScanCard` and no agent telemetry. Each block hides when empty:
-     1. `Progress` (the conversation's latest checklist with `done / total` count and a 4 pt progress bar)
+     1. `Progress` (the conversation's latest checklist with `done / total` count; no horizontal progress bar in Overview or Agent Detail checklists)
      2. `Artifacts` (session deliverables from `GET /v1/sessions/<id>/artifacts`, with count; items with `path` open directly in `FileViewerView`, others open in `ArtifactPaneView`)
      3. `Threads` (interacted peers from `GET /v1/sessions/<id>/peers` + direct subagents, ordered by work priority then recency + open-frequency lift; defaults to top 6 rows with a `Show all (N)` toggle, tapping navigates directly to that thread)
      4. `Webpages` (and active `Remote Desktop` sessions in scope)
