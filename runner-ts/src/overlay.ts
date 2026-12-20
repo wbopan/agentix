@@ -7,6 +7,8 @@ import { diagnostic } from "./env/log";
 export type RowHelpers = Record<string, unknown>;
 export type RowFormatter = (args: Record<string, unknown>, helpers?: RowHelpers) => [[string, string] | string, string];
 export interface Overlay {
+  /** Set false on persistent machines that keep conversation archives local. */
+  syncConversations?: boolean;
   /** Tool rows of the deployment's own plugins: tool name -> formatter. */
   toolRows?: Record<string, RowFormatter>;
   /** Tools whose result names what the arguments only number: tool name -> f(output) -> detail. */
