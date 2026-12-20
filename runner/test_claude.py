@@ -472,6 +472,23 @@ class ClaudeModelsTest(unittest.TestCase):
                          [("question_0", "颜色", False, "question_0_custom"), ("question_1", "哪些水果？", True, "question_1_custom")])
         self.assertEqual(qs[0]["options"][0], {"id": "红色", "name": "红色"})
 
+    def test_unloaded_gateway_session_uses_gateway_models(self):
+        gw = {"id": "claude-acme", "name": "Acme Model", "default": False,
+              "gateway": {"base_url": "https://gateway.example.test/v1", "key_env": "ACME_KEY", "model": "acme/model-1"}}
+        std = {"id": "claude-code", "name": "Claude Code", "default": True}
+        with (mock.patch.object(runner, "claude_accounts", return_value=[std, gw]),
+              mock.patch.object(runner.STORE, "claude_models", [{"id": "opus@xhigh", "name": "Opus 5.5 (Xhigh)"}]),
+              mock.patch.object(runner.STORE, "claude_default", "sonnet@medium")):
+            s = runner.ClaudeSession("11111111-2222-3333-4444-555555555555", cwd="/tmp", account="claude-acme", model="opus@xhigh")
+            st = s.state()
+            self.assertEqual(st["account"], "claude-acme")
+            self.assertEqual(st["model"], "opus@xhigh")
+            self.assertEqual(st["models"], runner.gateway_models(gw))
+            s_def = runner.ClaudeSession("11111111-2222-3333-4444-666666666666", cwd="/tmp", account="claude-acme")
+            self.assertEqual(s_def.effective_model, "opus@high")
+            s_std = runner.ClaudeSession("11111111-2222-3333-4444-777777777777", cwd="/tmp", account="claude-code", model="opus@xhigh")
+            self.assertEqual(s_std.state()["models"], [{"id": "opus@xhigh", "name": "Opus 5.5 (Xhigh)"}])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -104,8 +104,9 @@ function codexRetryNotice(update: Record<string, unknown>, attempt = 1): string 
 }
 
 export function applyModelsFromResult(store: Store, s: Session, result: Record<string, unknown>, updateModel = true): string | null {
-  if (s.source === "claude" && claudeGateway(claudeAccount(s.account))) {
-    s.models = gatewayModels(claudeAccount(s.account));
+  const acc = s.source === "claude" ? claudeAccount(s.account, { state: store.stateDir }) : null;
+  if (acc && claudeGateway(acc)) {
+    s.models = gatewayModels(acc);
     const [, current] = claudeModels(result.configOptions);
     if (current && updateModel) s.model = gatewayModel(current);
     s.dirty = true;

@@ -112,7 +112,9 @@ extension AppModel {
                 return
             }
             if st.models == nil {
-                st.models = details.peek(st.id)?.state.models ?? meta?.fallbackModels(for: st.source)
+                let prev = details.peek(st.id)?.state
+                let keepPrev = prev?.account == nil || st.account == nil || prev?.account == st.account
+                st.models = (keepPrev ? prev?.models : nil) ?? meta?.fallbackModels(for: st.source, account: st.account)
             }
             let prevSubagents = details.peek(st.id)?.state.subagents ?? 0
             if let existing = sessions.first(where: { $0.id == st.id }) {

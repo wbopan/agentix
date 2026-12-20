@@ -61,19 +61,10 @@ import {
 } from "./hosts";
 import { NotificationManager } from "./notifications";
 import {
-  buildAgyEnginesMeta,
-  buildClaudeEnginesMeta,
-  buildCodexEnginesMeta,
-  buildOrgBlob,
-  loadStoreCaches,
-  restoreStoreOrg,
-  saveStoreBoardSessions,
-  saveStoreOrg,
-  type AgySessionRec,
-  type ClaudeSessionRec,
-  type CodexSessionRec,
-  type EngineMetaEntry,
-  type OrgSessionRec,
+  buildAgyEnginesMeta, buildClaudeEnginesMeta, buildCodexEnginesMeta, buildOrgBlob,
+  claudeDefaultForAccount, claudeModelsForAccount, loadStoreCaches, restoreStoreOrg,
+  saveStoreBoardSessions, saveStoreOrg, type AgySessionRec, type ClaudeSessionRec,
+  type CodexSessionRec, type EngineMetaEntry, type OrgSessionRec,
 } from "./persist";
 
 export type { AgySessionRec, ClaudeSessionRec, CodexSessionRec, OrgSessionRec };
@@ -421,6 +412,8 @@ export class Store {
       get defaultModel() { return self.defaultModel; },
       get claudeModels() { return self.claudeModels; },
       get claudeDefault() { return self.claudeDefault; },
+      claudeModelsFor: (account) => claudeModelsForAccount(self, account),
+      claudeDefaultFor: (account) => claudeDefaultForAccount(self, account),
       get codexModels() { return self.codexModels; },
       get codexDefault() { return self.codexDefault; },
       nextLiveSeq: () => self.nextLiveSeq(),

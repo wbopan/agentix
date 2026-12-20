@@ -7,6 +7,8 @@ public struct SessionSummary: Codable, Identifiable, Hashable, Sendable {
     public var title: String
     public var cwd: String? = nil
     public var source: String? = nil
+    /// The engine slot (account) the conversation runs on: `claude-code-2`, `claude-gateway`, `antigravity`, `codex`.
+    public var account: String? = nil
     public var working: Bool
     /// What the avatar shows: speaking, working or idle (`Session.pose` in the runner).
     public var pose: String? = nil
@@ -81,12 +83,14 @@ public struct SessionSummary: Codable, Identifiable, Hashable, Sendable {
         subagents: Int? = nil,
         shape: String? = nil,
         color: String? = nil,
-        subagent: Bool? = nil
+        subagent: Bool? = nil,
+        account: String? = nil
     ) {
         self.id = id
         self.title = title
         self.cwd = cwd
         self.source = source
+        self.account = account
         self.working = working
         self.pose = pose
         self.waitingOnYou = waitingOnYou
@@ -894,7 +898,7 @@ public struct SessionState: Codable, Hashable, Sendable {
                        hasSubs: hasSubs, nextWake: nextWake, updated: updated,
                        sortAt: sortAt, unreadAt: unreadAt, readAt: readAt,
                        preview: preview, model: model, subagents: subagents, shape: shape, color: color,
-                       subagent: subagent)
+                       subagent: subagent, account: account)
     }
 
     public init(
@@ -1280,12 +1284,24 @@ public struct Meta: Codable, Sendable {
     /// Whether "Message While Working" steers by default (false = queue; defaults true).
     public var steering: Bool?
 
-    // A session can omit its catalog in a state update. Stay within its engine family.
-    public func fallbackModels(for source: String?) -> [ModelInfo]? {
+    // A session can omit its catalog in a state update. Match its account first, then stay within its engine family.
+    public func fallbackModels(for source: String?, account: String? = nil) -> [ModelInfo]? {
+        if let account, !account.isEmpty {
+            let pool: [EngineAccount]
+            switch source {
+            case "codex": pool = resolvedCodexEngines
+            case "claude": pool = resolvedClaudeEngines
+            case "cli": pool = resolvedAgyEngines
+            default: pool = resolvedAgyEngines + resolvedClaudeEngines + resolvedCodexEngines
+            }
+            if let hit = pool.first(where: { $0.id == account }), !hit.models.isEmpty {
+                return hit.models
+            }
+        }
         switch source {
-        case "codex": resolvedCodexEngines.first?.models
-        case "claude": resolvedClaudeEngines.first?.models
-        default: models
+        case "codex": return resolvedCodexEngines.first?.models
+        case "claude": return resolvedClaudeEngines.first?.models
+        default: return models
         }
     }
 

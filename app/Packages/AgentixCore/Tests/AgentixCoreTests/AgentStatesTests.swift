@@ -71,4 +71,22 @@ struct AgentStatesTests {
         #expect(meta.fallbackModels(for: "cli") == meta.models, "default catalog")
         #expect(Meta(models: meta.models).fallbackModels(for: "codex") == nil, "no cross-family fallback")
     }
+
+    @Test("Fallback models match a Claude gateway account before defaulting to the first Claude slot.")
+    func fallbackModelsMatchGatewayAccount() {
+        let std = EngineAccount(id: "claude-code", family: "claude-code", name: "Claude Code",
+                                models: [ModelInfo(id: "opus@xhigh", name: "Opus 5.5 (Xhigh)")])
+        let gw = EngineAccount(id: "claude-acme", family: "claude-acme", name: "Acme Model",
+                               models: [ModelInfo(id: "opus@xhigh", name: "Acme Model (Xhigh)")])
+        let meta = Meta(models: [ModelInfo(id: "base")], engines: [std, gw])
+        #expect(meta.fallbackModels(for: "claude", account: "claude-acme") == gw.models, "gateway account models")
+        #expect(meta.fallbackModels(for: "claude", account: "claude-code") == std.models, "standard account models")
+        #expect(meta.fallbackModels(for: "claude", account: nil) == std.models, "nil account defaults to first Claude slot")
+        #expect(meta.fallbackModels(for: "claude", account: "claude-missing") == std.models, "unknown account defaults safely")
+
+        let state = SessionState(id: "s1", title: "Worker", source: "claude", working: false,
+                                 waitingOnYou: false, updated: 0, preview: "", model: "opus@xhigh",
+                                 account: "claude-acme")
+        #expect(state.summary.account == "claude-acme", "summary preserves account slot")
+    }
 }

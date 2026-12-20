@@ -73,6 +73,8 @@ export interface SessionHostBridge {
   readonly defaultModel: string | null;
   readonly claudeModels: Item[] | null;
   readonly claudeDefault: string | null;
+  claudeModelsFor?(account?: string | null): Item[] | null;
+  claudeDefaultFor?(account?: string | null): string | null;
   readonly codexModels: Item[] | null;
   readonly codexDefault: string | null;
   nextLiveSeq(): number;
@@ -677,16 +679,36 @@ export class Session {
     return null;
   }
 
+  get sessionAccount(): string | null {
+    if (this.source === "claude") return this.account || "claude-code";
+    if (this.source === "codex") return this.account || "codex";
+    if (this.source === "cli") return this.bridge.agyAccountOf(this.id);
+    return null;
+  }
+
+  get resolvedModels(): Item[] | null {
+    return (
+      this.models ||
+      (this.source === "cli"
+        ? this.bridge.models
+        : this.source === "claude"
+          ? (this.bridge.claudeModelsFor ? this.bridge.claudeModelsFor(this.account) : this.bridge.claudeModels)
+          : this.source === "codex"
+            ? this.bridge.codexModels
+            : null)
+    );
+  }
+
   get effectiveModel(): string | null {
     const def =
       this.source === "claude"
-        ? this.bridge.claudeDefault
+        ? (this.bridge.claudeDefaultFor ? this.bridge.claudeDefaultFor(this.account) : this.bridge.claudeDefault)
         : this.source === "codex"
           ? this.bridge.codexDefault
           : this.source === "cli"
             ? this.bridge.defaultModel
             : null;
-    return resolveModelId(this.model || this.mine.model || def, this.models ?? []);
+    return resolveModelId(this.model || this.mine.model || def, this.resolvedModels ?? []);
   }
 
   // ---- Wire projections (summary, state, chat_items, page, flush) ------------------------------------------------
@@ -776,6 +798,7 @@ export class Session {
       preview: last ? short(previewSrc || itemFallbackLabel(last), 140) : "",
       model: this.effectiveModel,
       engine: this.source === "claude" ? "claude" : this.source === "codex" ? "codex" : "agy",
+      ...(this.sessionAccount ? { account: this.sessionAccount } : {}),
       shape: this.mine.shape ?? null,
       color: this.mine.color ?? null,
     };
@@ -783,23 +806,14 @@ export class Session {
 
   state(summary?: Record<string, unknown>): Record<string, unknown> {
     const out: Record<string, unknown> = summary ? { ...summary } : this.summary();
-    out.models =
-      this.models ||
-      (this.source === "cli"
-        ? this.bridge.models
-        : this.source === "claude"
-          ? this.bridge.claudeModels
-          : this.source === "codex"
-            ? this.bridge.codexModels
-            : null);
+    out.models = this.resolvedModels;
     out.question = this.question;
     out.can_send = ["cli", "claude", "codex"].includes(this.source) && !this.subagentOf;
     out.next_wake = this.nextWake;
     out.next_wake_title = this.nextWakeTitle;
     out.background_tasks = this.backgroundTasks;
-    if (this.source === "claude") out.account = this.account || "claude-code";
-    else if (this.source === "codex") out.account = this.account || "codex";
-    else if (this.source === "cli") out.account = this.bridge.agyAccountOf(this.id);
+    const account = this.sessionAccount;
+    if (account) out.account = account;
     return out;
   }
 
@@ -922,9 +936,17 @@ export class Session {
       this.modelsSent = modelsKey;
       this.modelsObjSent = modelsVal;
       if (!quiet) {
+        const baseModels =
+          this.source === "cli"
+            ? this.bridge.models
+            : this.source === "claude"
+              ? this.bridge.claudeModels
+              : this.source === "codex"
+                ? this.bridge.codexModels
+                : null;
         const modelsChanged =
           (prevModels !== null && modelsKey !== prevModels) ||
-          (prevModels === null && this.models !== null && this.models !== this.bridge.models);
+          (prevModels === null && modelsVal !== null && modelsVal !== baseModels);
         const payload = modelsVal === null || modelsChanged ? state : body;
         this.bridge.emit("state", { session: this.id, state: payload });
       }

@@ -13,7 +13,7 @@ import { HOME, socketRoot, STATE } from "../env/paths";
 import { checkedPath, RESIDENT, wikiRoot } from "../home/wiki";
 import { overlay } from "../overlay";
 import { hostCommand } from "../sandbox/prefix";
-import { Account, accountOrDefault, accountsFor, findAccount, GATEWAY_KIND, loadDotenv, scrubEngineEnv } from "./accounts";
+import { Account, type AccountFiles, accountOrDefault, accountsFor, findAccount, GATEWAY_KIND, loadDotenv, scrubEngineEnv } from "./accounts";
 import { baseEnv, modelId, nodeBinary, splitModel } from "./common";
 import { SpecOptions } from "./agy";
 
@@ -26,9 +26,9 @@ const CLAUDE_PINNED: [string, string][] = [["claude-opus-5", "Opus 5"]];
 export const DEFAULT_COMPACT_AT = 500_000;
 const AUTOCOMPACT_MIN = 100_000;
 
-export const claudeAccounts = () => accountsFor("claude-code");
-export const claudeAccount = (id?: string | null): Account => accountOrDefault("claude-code", id)!;
-export const claudeFind = (id?: string | null) => findAccount("claude-code", id);
+export const claudeAccounts = (o?: AccountFiles) => accountsFor("claude-code", o);
+export const claudeAccount = (id?: string | null, o?: AccountFiles): Account => accountOrDefault("claude-code", id, o)!;
+export const claudeFind = (id?: string | null, o?: AccountFiles) => findAccount("claude-code", id, o);
 
 export function claudeGateway(acc: Account | null | undefined) {
   const a = acc?.auth;

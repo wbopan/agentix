@@ -11,6 +11,7 @@ export const SessionSummary = z.looseObject({
   title: z.string(),
   cwd: z.string(),
   source: z.string(),
+  account: z.string().nullable().optional(),
   working: z.boolean(),
   pose: z.string(),
   waiting_on_you: z.boolean(),

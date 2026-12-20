@@ -414,7 +414,9 @@ extension CommandContext {
     var models: [ModelInfo] {
         guard let id = target else { return [] }
         if let own = model.details[id]?.state.models, !own.isEmpty { return own }
-        return model.meta?.models ?? []
+        let source = model.details[id]?.state.source ?? model.summary(id)?.source
+        let account = model.details[id]?.state.account ?? model.summary(id)?.account
+        return model.meta?.fallbackModels(for: source, account: account) ?? model.meta?.models ?? []
     }
 
     func currentModel(in models: [ModelInfo]) -> String? {
