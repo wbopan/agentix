@@ -451,7 +451,6 @@ class Link:
         if in_place:
             state.skip_restore_in_place(pending_saves)
         else:
-            state.defer_saves(pending_saves)
             await asyncio.to_thread(state.restore)
         services.start()
         asyncio.create_task(self.mirror())

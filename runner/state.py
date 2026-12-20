@@ -129,7 +129,7 @@ def _put(key, blob, meta, fingerprint=None):
                                         "Content-Type": "application/gzip"}).read()
             break
         except urllib.error.HTTPError as e:
-            if e.code != 409:
+            if e.code != 409 or known.get("pending"):
                 raise
             version = int(json.loads(e.read() or b"{}").get("version") or version) + 1
     else:
@@ -500,6 +500,11 @@ def _save(sid):
     try:
         s = _store.get(sid)
     except KeyError:
+        # Neither the local catalog nor a successful restore has this session.
+        with _lock:
+            entry = _versions.get("conv/" + sid)
+            if entry and entry.pop("pending", False):
+                _save_versions()
         return
     if s is None or s.source not in ("claude", "cli", "codex") or type(s).__name__ == "ClaudeSubagent":
         return
@@ -558,6 +563,8 @@ def save(sid):
     if not ENABLED or not sid or _store is None:
         return
     with _lock:
+        if sid in _deferred_saves and not _restored.is_set():
+            return  # never upload over an unresolved remote conversation
         _pending += 1
         _pending_sids.add(sid)
         _idle.clear()
@@ -639,15 +646,24 @@ def mark_in_place_restart():
 def consume_in_place_restart(max_age=IN_PLACE_MAX_AGE):
     """Consume (atomically unlink) the one-shot SIGUSR1 marker. Returns (True, pending_saves) only for
     a fresh restart with both restores complete. Keep interrupted saves on legacy markers."""
+    verified, pending = _read_restart(max_age)
+    if ENABLED:
+        # Record the recovery work before removing its only durable source.
+        if defer_saves(pending):
+            verified = False
+    try:
+        os.unlink(IN_PLACE_MARKER)
+    except OSError:
+        pass
+    return verified, pending
+
+
+def _read_restart(max_age):
     try:
         with open(IN_PLACE_MARKER) as f:
             raw = json.load(f)
     except (OSError, ValueError):
         raw = None
-    try:
-        os.unlink(IN_PLACE_MARKER)
-    except OSError:
-        pass
     if not ENABLED or not isinstance(raw, dict):
         return False, []
     try:
@@ -659,9 +675,9 @@ def consume_in_place_restart(max_age=IN_PLACE_MAX_AGE):
     versions = os.path.isfile(VERSIONS)
     pending = raw.get("pending_saves")
     pending_saves = [s for s in pending if isinstance(s, str) and s] if isinstance(pending, list) else []
-    if not versions and "machine_restored" not in raw:
-        # A legacy marker can predate the first successful write of the version
-        # index. Preserve local edits without re-uploading a remote-only session.
+    if "machine_restored" not in raw:
+        # A legacy marker cannot establish that a local session exists. The
+        # version index may itself contain only interrupted saves.
         local = []
         for sid in pending_saves:
             try:
@@ -675,8 +691,17 @@ def consume_in_place_restart(max_age=IN_PLACE_MAX_AGE):
 
 
 def defer_saves(pending_saves):
+    # The restart marker is one-shot. Retain unresolved saves in the version
+    # index until a successful PUT or a verified newer remote copy replaces them.
     with _lock:
+        _deferred_saves.update(k[5:] for k, v in _versions.items() if k.startswith("conv/") and v.get("pending"))
+        unresolved = bool(_deferred_saves)
         _deferred_saves.update(pending_saves)
+        for sid in pending_saves:
+            _versions.setdefault("conv/" + sid, {})["pending"] = True
+        if pending_saves:
+            _save_versions()
+        return unresolved
 
 
 def skip_restore_in_place(pending_saves=()):
@@ -689,6 +714,8 @@ def skip_restore_in_place(pending_saves=()):
     log("in-place restart, skipping blocking R2 restore")
     for sid in pending_saves or ():
         save(sid)
+        with _lock:
+            _deferred_saves.discard(sid)
     try:
         blob = _store.org_blob()
         fp = hashlib.sha256(blob).hexdigest()
@@ -760,15 +787,32 @@ def catch_up():
             continue
         try:
             blob = _request("GET", key).read()
+            keep_local = False
             if key.startswith("files/"):
                 fingerprint = _restore_folder(key, blob)
             else:
-                _store.import_conversation(key[len("conv/"):], blob, restore=True)
+                sid = key[len("conv/"):]
+                with _lock:
+                    pending = sid in _deferred_saves or sid in _pending_sids
+                if pending:
+                    try:
+                        session = _store.get(sid)
+                    except KeyError:
+                        session = None
+                    if session is not None:
+                        keep_local = moving.keep_pending_archive(sid, _store.export_conversation(session), blob)
+                if not keep_local:
+                    _store.import_conversation(sid, blob, restore=True)
                 fingerprint = None
             with _lock:
                 _versions[key] = {"version": version, "fingerprint": fingerprint}
+                if keep_local:
+                    _versions[key]["pending"] = True
+                elif key.startswith("conv/"):
+                    _deferred_saves.discard(sid)
                 _save_versions()
-            taken += 1
+            if not keep_local:
+                taken += 1
         except Exception:
             failed = True
             log("restore failed", key, traceback.format_exc().strip().splitlines()[-1])

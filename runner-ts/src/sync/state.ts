@@ -21,7 +21,7 @@ import { readJson, realpathLoose, writeAtomic, writeJsonAtomic } from "../env/fs
 import { hubAddress, machineName, runnerKey } from "../env/identity";
 import { log as baseLog } from "../env/log";
 import { ARTIFACTS, expandHome, STATE } from "../env/paths";
-import { fileEntry, isPlainFile, readMeta, safeRel, tarGzip, type TarEntry, untarGzip } from "./moving";
+import { fileEntry, isPlainFile, keepPendingArchive, readMeta, safeRel, tarGzip, type TarEntry, untarGzip } from "./moving";
 
 export const IN_PLACE_MAX_AGE = 60.0;
 export const ARTIFACT_MAX_BYTES = 50 * 1024 * 1024;
@@ -54,6 +54,7 @@ export interface StateStoreBridge {
 
 interface VersionEntry {
   version?: number;
+  pending?: boolean;
   fingerprint?: string | null;
   sha256?: string;
   size?: number;
@@ -143,6 +144,7 @@ export class R2State {
   private processing = false;
   private idleWaiters: Array<() => void> = [];
   private pendingSids = new Set<string>();
+  private deferredSaves = new Set<string>();
   private artifactsQueued = new Set<string | null>();
   private orgBlobPending: Buffer | null = null;
   private restoreStatus: "pending" | "ready" | "failed" = "pending";
@@ -216,7 +218,7 @@ export class R2State {
         ok = true;
         break;
       }
-      if (res.status !== 409) throw new Error(`HTTP ${res.status} putting ${key}`);
+      if (res.status !== 409 || known.pending) throw new Error(`HTTP ${res.status} putting ${key}`);
       const errJson = (await res.json().catch(() => ({}))) as { version?: number };
       version = Number(errJson.version || version) + 1;
     }
@@ -495,11 +497,8 @@ export class R2State {
             this.artifactsQueued.delete(job.scope);
             await this.syncArtifactsNow(job.scope);
           } else {
-            try {
-              await this.saveConvNow(job.sid);
-            } finally {
-              this.pendingSids.delete(job.sid);
-            }
+            await this.saveConvNow(job.sid);
+            this.pendingSids.delete(job.sid);
           }
           if (job.kind !== "artifacts" || job.scope === null) this.failedWrites.delete(key);
         } catch (e) {
@@ -531,7 +530,15 @@ export class R2State {
   private async saveConvNow(sid: string): Promise<void> {
     if (!this.store) return;
     const s = this.store.get(sid);
-    if (!s || !["claude", "cli", "codex"].includes(String(s.source || "")) || s.constructor?.name === "ClaudeSubagent") return;
+    if (!s) {
+      const entry = this.versions["conv/" + sid];
+      if (entry?.pending) {
+        delete entry.pending;
+        this.saveVersions();
+      }
+      return;
+    }
+    if (!["claude", "cli", "codex"].includes(String(s.source || "")) || s.constructor?.name === "ClaudeSubagent") return;
     const started = Date.now();
     const blob = await this.exportWhenIdle(s);
     if (!blob) return;
@@ -586,15 +593,30 @@ export class R2State {
         artifacts_restored: artifactsRestored,
         ts: Date.now() / 1000,
         pid: process.pid,
-        pending_saves: [...this.pendingSids].sort(),
+        pending_saves: [...new Set([...this.pendingSids, ...this.deferredSaves])].sort(),
       });
       return this.restored && artifactsRestored;
     } catch { return false; }
   }
 
   consumeInPlaceRestart(maxAge = IN_PLACE_MAX_AGE): [boolean, string[]] {
-    const raw = readJson<Record<string, unknown> | null>(this.inPlaceMarkerPath, null);
+    const [verified, pending] = this.readRestart(maxAge);
+    // Persist interrupted saves before removing their only durable source.
+    for (const [key, entry] of Object.entries(this.versions)) {
+      if (key.startsWith("conv/") && entry.pending) this.deferredSaves.add(key.slice(5));
+    }
+    const skip = verified && !this.deferredSaves.size;
+    for (const sid of pending) {
+      this.deferredSaves.add(sid);
+      (this.versions["conv/" + sid] ??= {}).pending = true;
+    }
+    if (pending.length) this.saveVersions();
     try { unlinkSync(this.inPlaceMarkerPath); } catch { /* ignore */ }
+    return [skip, pending];
+  }
+
+  private readRestart(maxAge: number): [boolean, string[]] {
+    const raw = readJson<Record<string, unknown> | null>(this.inPlaceMarkerPath, null);
     if (!this.enabled || !raw || typeof raw !== "object") return [false, []];
     const age = Date.now() / 1000 - Number(raw.ts || 0);
     if (!Number.isFinite(age) || age < -5.0 || age > maxAge) return [false, []];
@@ -612,6 +634,7 @@ export class R2State {
     if (this.queue.length) void this.drain();
     log("in-place restart, skipping blocking R2 restore");
     for (const sid of pendingSaves) this.save(sid);
+    this.deferredSaves.clear();
     try {
       const blob = this.store.orgBlob();
       const fp = createHash("sha256").update(blob).digest("hex");
@@ -701,14 +724,23 @@ export class R2State {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const blob = Buffer.from(await res.arrayBuffer());
         let fp: string | null = null;
+        let keepLocal = false;
         if (key.startsWith("files/")) {
           fp = this.restoreFolder(key, blob);
         } else {
-          await this.store.importConversation(key.slice("conv/".length), blob, { restore: true });
+          const sid = key.slice("conv/".length);
+          if (this.deferredSaves.has(sid) || this.pendingSids.has(sid)) {
+            const session = this.store.get(sid);
+            if (session) keepLocal = keepPendingArchive(sid, await this.store.exportConversation(session), blob);
+          }
+          if (!keepLocal) {
+            await this.store.importConversation(sid, blob, { restore: true });
+            this.deferredSaves.delete(sid);
+          }
         }
-        this.versions[key] = { version, fingerprint: fp };
+        this.versions[key] = keepLocal ? { version, pending: true } : { version, fingerprint: fp };
         this.saveVersions();
-        taken++;
+        if (!keepLocal) taken++;
       } catch (e) {
         failed = true;
         log("restore failed", key, String(e));
@@ -721,6 +753,10 @@ export class R2State {
       log("restore failed", ORG_KEY, String(e));
     }
     this.restoreStatus = failed ? "failed" : "ready";
+    if (this.restored) {
+      for (const sid of this.deferredSaves) this.save(sid);
+      this.deferredSaves.clear();
+    }
     if (this.restored && this.queue.length) void this.drain();
     if (taken) log("restored", taken, "of", items.length, "from R2");
     return taken;

@@ -1,7 +1,7 @@
 // Real CLI processes, isolated homes and ephemeral loopback ports. Only the ACP provider is a fixture.
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { createServer as tcpServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -731,6 +731,106 @@ describe.each(["python", "node"])("legacy pending conversations on %s", successo
     }
     expect(frames.filter(t => t === "handed_off")).toHaveLength(mode === "rejected" ? 0 : 1);
     expect(child.exitCode, f.output()).toBe(mode === "rejected" ? 1 : 0);
+  });
+});
+
+describe.each(["python", "node"])("overlapping archives on %s", successor => {
+  it.each(["legacy", "restart", "conflict", "remote", "longer-remote", "fast-race"])("reconciles the transcript before import (%s)", async mode => {
+    const f = setup();
+    const dir = join(f.home, ".claude/projects", f.home.replace(/[^A-Za-z0-9]/g, "-"));
+    const local = join(dir, "chat.jsonl");
+    const catalog = join(f.state, "claude.json");
+    const versions = join(f.state, "r2-versions.json");
+    const marker = join(f.state, "in-place-restart.json");
+    const line = (content: string) => JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n";
+    const original = line("original");
+    const remote = original + (["conflict", "longer-remote"].includes(mode) ? line("remote edit") : "");
+    const edited = original + line("local edit");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(local, remote);
+    writeFileSync(catalog, JSON.stringify({ chat: { cwd: f.home, created: Date.now() / 1000 } }));
+    const mark = () => writeFileSync(marker, JSON.stringify({ ts: Date.now() / 1000, pending_saves: ["chat"] }));
+    mark();
+    const uploads: Buffer[] = [];
+    const writes: string[] = [];
+    const key = "/state/m1/conv/chat";
+    let offline = false;
+    let downloads = 0;
+    const srv = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", chunk => chunks.push(chunk));
+      req.on("end", () => {
+        if (req.url === "/state/m1/") {
+          if (offline) res.statusCode = 503;
+          res.end(JSON.stringify({ items: uploads.length ? [{ key: "conv/chat", version: 1 }] : [] }));
+        } else if (req.url === key && req.method === "GET") {
+          downloads++;
+          res.end(uploads[0]);
+        } else {
+          if (req.url === key && req.method === "PUT") {
+            uploads.push(Buffer.concat(chunks));
+            writes.push(String(req.headers["x-state-version"]));
+            if (mode === "fast-race" && writes.length === 2) {
+              res.writeHead(409).end('{"version":2}');
+              return;
+            }
+          }
+          res.end('{"items":[],"files":{}}');
+        }
+      });
+    });
+    const hub = "http://127.0.0.1:" + await listen(srv);
+    const ws = new WebSocketServer({ server: srv });
+    onTestFinished(() => { ws.close(); });
+    const frames: string[] = [];
+    ws.on("connection", peer => peer.on("message", data => frames.push(JSON.parse(String(data)).type)));
+    const run = async (engine: string, restart = false) => {
+      frames.length = 0;
+      const { child } = engine === "python" ? await f.pythonRunner(hub) : await f.runner(hub, { AGENTIX_STATE: "r2" });
+      await vi.waitFor(() => expect(frames, f.output()).toContain("hello"), wait);
+      if (restart) child.kill("SIGUSR1");
+      else for (const peer of ws.clients) peer.send('{"type":"handoff"}');
+      await vi.waitFor(() => expect(child.exitCode, f.output()).not.toBeNull(), wait);
+      return child.exitCode;
+    };
+    const other = successor === "python" ? "node" : "python";
+    expect(await run(other), f.output()).toBe(0);
+    expect(writes).toEqual(["1"]);
+    expect(gunzipSync(uploads[0]).includes(remote)).toBe(true);
+    if (mode === "fast-race") {
+      writeFileSync(marker, JSON.stringify({
+        ts: Date.now() / 1000, machine_restored: true, artifacts_restored: true, pending_saves: ["chat"],
+      }));
+      writeFileSync(local, edited);
+      expect.soft(await run(successor)).toBe(1);
+      expect.soft(frames).not.toContain("handed_off");
+      expect.soft(readFileSync(local, "utf8")).toBe(edited);
+      expect(writes).toEqual(["1", "2"]);
+      return;
+    }
+    renameSync(versions, versions + ".seed");
+    mark();
+    if (mode === "remote") {
+      renameSync(local, local + ".seed");
+      renameSync(catalog, catalog + ".seed");
+    } else writeFileSync(local, mode === "longer-remote" ? original : edited);
+    if (mode === "restart") {
+      offline = true;
+      expect(await run(other, true)).toBe(other === "python" ? 0 : 1);
+      expect(JSON.parse(readFileSync(marker, "utf8"))).toMatchObject({ machine_restored: false, pending_saves: ["chat"] });
+      offline = false;
+    }
+    const conflict = mode === "conflict";
+    const keep = mode === "legacy" || mode === "restart";
+    for (const engine of conflict ? [successor, other] : [successor]) {
+      const code = await run(engine);
+      expect.soft(code, f.output()).toBe(conflict ? 1 : 0);
+      expect.soft(frames.filter(t => t === "handed_off")).toHaveLength(conflict ? 0 : 1);
+      expect.soft(readFileSync(local, "utf8")).toBe(keep || conflict ? edited : remote);
+      expect.soft(writes).toEqual(keep ? ["1", "2"] : ["1"]);
+      if (keep) expect(gunzipSync(uploads[1]).includes(edited)).toBe(true);
+    }
+    expect(downloads).toBe(conflict ? 2 : 1);
   });
 });
 

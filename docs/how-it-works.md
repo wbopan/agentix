@@ -67,6 +67,9 @@ reads cached quotas, leaves the engine sockets alone and preserves queued messag
 An in-place restart skips recovery only when the previous runner confirmed that both machine state
 and artifacts were restored. Older restart markers trigger a fresh restore before interrupted saves resume.
 If the version index is missing, the runner can still upload a pending conversation from the local disk.
+When a pending conversation also exists in storage, the runner compares the archive files before restoring.
+It keeps complete lines appended to a transcript on either side. If the histories diverge, the local and
+remote copies stay in place and the handoff fails. Restarting checks the conflict again.
 An incomplete state restore or a failed state flush during a full shutdown
 produces a nonzero exit status and prevents a successful handoff acknowledgement. If an artifact download
 fails, the runner keeps the remote files intact and refuses to confirm the handoff.

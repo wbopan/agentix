@@ -298,6 +298,34 @@ export function readMeta(blob: Uint8Array): Meta {
   return JSON.parse(m.data.toString("utf8"));
 }
 
+/** Compare payload files before extraction. Only whole JSONL lines can be appended. */
+export function keepPendingArchive(sid: string, local: Uint8Array, remote: Uint8Array): boolean {
+  function payload(blob: Uint8Array) {
+    const members = files(blob);
+    const meta: Meta = JSON.parse(members.get("meta.json")?.data.toString("utf8") ?? "{}");
+    members.delete("meta.json");
+    const main = meta.engine === "claude-code" ? "transcript.jsonl" : meta.engine === "codex" ? "rollout.jsonl"
+      : meta.engine === "antigravity" ? "agy.db" : null;
+    if (meta.session_id !== sid || !main || !members.has(main)) throw new Error("invalid pending conversation archive");
+    return { engine: meta.engine, members };
+  }
+  function contains(newer: Map<string, TarMember>, older: Map<string, TarMember>) {
+    for (const [name, { data }] of older) {
+      const current = newer.get(name)?.data;
+      if (current?.equals(data)) continue;
+      if (!current || !name.endsWith(".jsonl") || !current.subarray(0, data.length).equals(data)
+          || (data.length && data.at(-1) !== 10) || current.at(-1) !== 10) return false;
+    }
+    return true;
+  }
+  const here = payload(local), there = payload(remote);
+  if (here.engine === there.engine) {
+    if (contains(here.members, there.members)) return true;
+    if (contains(there.members, here.members)) return false;
+  }
+  throw new Error("pending conversation conflicts with remote archive: " + sid);
+}
+
 // Antigravity -----------------------------------------------------------------------------------------------------------
 
 /** A consistent copy of a SQLite database that its engine may hold open (WAL included). */
