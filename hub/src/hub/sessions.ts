@@ -609,28 +609,22 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
   if (request.method === "POST" && isSession && parts.length === 4 && parts[3] === "organize") {
     organizeChange = parseJsonOr(wire.SessionOrganize, new TextDecoder().decode(sent), refuse);
     if (organizeChange) {
-      const ensureAgent = (): Row => {
-        const existing = h.board.bySession(id);
-        if (existing) return existing;
-        const owner = hint ?? h.appState.defaultMachine() ?? "external";
-        const adopted = h.board.adopt(owner, { session_id: id });
-        return h.board.agent(String(adopted.name))!;
-      };
+      const ag = h.board.bySession(id);
       let placement: Row | undefined;
       if ("pin" in organizeChange) {
         const target = organizeChange.pin;
         const isUnpin = target === null || target === undefined || String(target).trim().toLowerCase() === "none" || String(target).trim() === "";
-        const ag = isUnpin ? h.board.bySession(id) : ensureAgent();
+        if (!ag && !isUnpin) return json({ error: "No agent for this session" }, 404);
         if (ag) {
           const ord = typeof organizeChange.pin_order === "number" ? organizeChange.pin_order : undefined;
           h.board.setPin(String(ag.name), isUnpin ? "none" : target, ord);
         }
       } else if (organizeChange.pin_default === true) {
-        const { pin, pin_order } = h.board.pinByCreator(ensureAgent());
+        if (!ag) return json({ error: "No agent for this session" }, 404);
+        const { pin, pin_order } = h.board.pinByCreator(ag);
         placement = { pin, pin_order };
       }
       if ("pin_folded" in organizeChange) {
-        const ag = h.board.bySession(id);
         if (ag) h.board.setPinFolded(String(ag.name), organizeChange.pin_folded === true);
       }
 

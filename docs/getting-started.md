@@ -70,6 +70,10 @@ worker directly from the sidebar once pinned. A worker pinned from Everything si
 Everything keeps its identity across context recycles. You can rename it and change its avatar,
 but it cannot be moved, unpinned or archived. The web routes `#/` and `#/new` open this same thread.
 
+Use `spawn` to create a worker. Choose an unused `id` of 1–24 lowercase letters or digits with
+single hyphens between words, and supply its display `name`. Reserved or taken IDs are rejected.
+Use `post` to continue with an existing agent, or choose a different ID for a new worker.
+
 To keep the shared memory in order, it is worth starting one more agent early:
 
 > Start an agent with `repo="none"` that loads the memory-maintainer skill and keeps my memory.

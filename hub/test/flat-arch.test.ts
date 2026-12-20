@@ -1,6 +1,7 @@
 // @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
+import { startAgent } from "./fixtures";
 import { Board } from "../src/board";
 import { Hub } from "../src/hub";
 import * as sessions from "../src/hub/sessions";
@@ -190,8 +191,10 @@ describe("App default pin", () => {
   it("prepends if there is no visible pinned creator", async () => {
     const { board, add, organize, tree } = setup();
     const root = add("root");
+    add("existing");
     await organize("existing", { pin: "toplevel" });
-    const hidden = board.adopt("cloud", { pin: "toplevel" }).name;
+    const hidden = board.adopt("cloud", {}).name;
+    board.setPin(hidden, "toplevel");
     add("hidden-parent", hidden);
     await organize("hidden-parent");
     expect((await tree())[0]).toEqual(["hidden-parent"]);
@@ -200,6 +203,7 @@ describe("App default pin", () => {
     add("missing", "unknown");
     await organize("unpinned");
     await organize("missing");
+    add("no-creator");
     await organize("no-creator");
     expect(await tree()).toEqual([["no-creator"], ["missing"], ["unpinned"], ["existing"]]);
   });
@@ -217,9 +221,9 @@ describe("flat-arch reserved names", () => {
 describe("flat-arch pin invariants, cascade promotion, reorder & fold-aware notifications", () => {
   it("enforces max 1 layer nesting, cascades children to toplevel tail on host unpin/demote, and syncs notify", () => {
     const t = makeBoard();
-    t.board.start({ name: "host-a", text: "hi a", model: "claude-code/opus" });
+    startAgent(t.board, { name: "host-a", text: "hi a", model: "claude-code/opus" });
     t.board.receive("cloud", { type: "session", agent: "host-a", session_id: "S-A" });
-    t.board.start({ name: "host-b", text: "hi b", model: "claude-code/opus" });
+    startAgent(t.board, { name: "host-b", text: "hi b", model: "claude-code/opus" });
     t.board.receive("cloud", { type: "session", agent: "host-b", session_id: "S-B" });
     t.call("host-a", "spawn", { id: "c1", name: "C1", channel: "ch", brief_title: "C1", brief: "b", repo: "none", pin: "host-a" });
     t.board.receive("cloud", { type: "session", agent: "c1", session_id: "S-C1" });
@@ -288,7 +292,7 @@ describe("flat-arch pin invariants, cascade promotion, reorder & fold-aware noti
 describe("flat-arch stop vs kill, pure channel bounce, and peersOf", () => {
   it("distinguishes pure turn Stop from thorough Kill", () => {
     const t = makeBoard();
-    t.board.start({ name: "a", text: "go", model: "claude-code/opus" });
+    startAgent(t.board, { name: "a", text: "go", model: "claude-code/opus" });
     t.board.receive("cloud", { type: "session", agent: "a", session_id: "S-A" });
     t.call("a", "spawn", { id: "mon", name: "Monitor", channel: "ops", brief_title: "Watch", brief: "watch", repo: "none", pin: "a" });
     t.board.receive("cloud", { type: "session", agent: "mon", session_id: "S-MON" });
@@ -318,8 +322,8 @@ describe("flat-arch stop vs kill, pure channel bounce, and peersOf", () => {
 
   it("bounces turn errors strictly on direct-to triggering channels and never on subscriptions or self-wakes", () => {
     const t = makeBoard();
-    t.board.start({ name: "alice", text: "hi", model: "claude-code/opus" });
-    t.board.start({ name: "bob", text: "hi", model: "claude-code/opus" });
+    startAgent(t.board, { name: "alice", text: "hi", model: "claude-code/opus" });
+    startAgent(t.board, { name: "bob", text: "hi", model: "claude-code/opus" });
     t.call("alice", "spawn", { id: "worker", name: "Worker", channel: "ch-a", brief_title: "Work", brief: "init", repo: "none" });
     t.end("alice");
     t.end("bob");
@@ -358,7 +362,7 @@ describe("flat-arch stop vs kill, pure channel bounce, and peersOf", () => {
 
   it("expires the creator boost without treating mentions or incoming messages as work", () => {
     const t = makeBoard();
-    t.board.start({ name: "lead", text: "go", model: "claude-code/opus" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/opus" });
     const spawn = (by: string, id: string) =>
       t.call(by, "spawn", { id, name: id, channel: "team", brief_title: id, brief: "go", repo: "none" });
     spawn("lead", "mine");
@@ -380,7 +384,7 @@ describe("flat-arch stop vs kill, pure channel bounce, and peersOf", () => {
 
   it("computes peersOf with direct-interaction priority and channel deduplication", () => {
     const t = makeBoard();
-    t.board.start({ name: "a", text: "hi", model: "claude-code/opus" });
+    startAgent(t.board, { name: "a", text: "hi", model: "claude-code/opus" });
     t.board.receive("cloud", { type: "session", agent: "a", session_id: "S-A" });
     t.call("a", "spawn", { id: "direct-p", name: "Direct Peer", channel: "ch-1", brief_title: "D", brief: "do", repo: "none" });
     t.board.receive("cloud", { type: "session", agent: "direct-p", session_id: "S-D" });
@@ -453,7 +457,8 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
     }));
 
     const board: Board = (hub as any).board;
-    const host = board.adopt("cloud", { session_id: "S-HOST", engine: "claude-code", model: "opus", pin: "toplevel" }).name;
+    const host = board.adopt("cloud", { session_id: "S-HOST", engine: "claude-code", model: "opus" }).name;
+    board.setPin(host, "toplevel");
     const spawn = await hub.fetch(new Request(`https://hub.test/api/agents/${host}/call`, {
       method: "POST",
       body: JSON.stringify({ tool: "spawn", args: {
@@ -599,7 +604,8 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
       busy: [],
     }));
     const board: Board = (hub as any).board;
-    board.adopt("cloud", { session_id: "S-HOST", engine: "claude-code", model: "opus", pin: "toplevel" });
+    const pinned = board.adopt("cloud", { session_id: "S-HOST", engine: "claude-code", model: "opus" });
+    board.setPin(pinned.name, "toplevel");
 
     // 1) Concurrent /peers calls while /v1/board is slow share ONE in-flight /v1/board RPC.
     slowMode = true;
@@ -655,8 +661,10 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
       busy: [],
     }));
     const board: Board = (hub as any).board;
-    const host = board.adopt("cloud", { session_id: "S-ARCH-HOST", engine: "claude-code", model: "opus", pin: "toplevel" }).name;
-    const kid = board.adopt("cloud", { session_id: "S-ARCH-KID", engine: "claude-code", model: "opus", pin: host }).name;
+    const host = board.adopt("cloud", { session_id: "S-ARCH-HOST", engine: "claude-code", model: "opus" }).name;
+    board.setPin(host, "toplevel");
+    const kid = board.adopt("cloud", { session_id: "S-ARCH-KID", engine: "claude-code", model: "opus" }).name;
+    board.setPin(kid, host);
     board.post(kid, "ops", "hi", "hi", []);
     board.call(board.agent(host)!, "subscribe", { channel: "ops" });
 

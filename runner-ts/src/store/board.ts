@@ -162,6 +162,7 @@ export function resolveWhose(
 export function applyBoardDirectory(store: Store, body: Record<string, unknown>): void {
   const agents = (body.agents && typeof body.agents === "object" ? body.agents : {}) as Record<string, Record<string, unknown>>;
   const names = new Map<string, string>();
+  let boundLocal = false;
   const labels = new Map<string, string>();
   const wakes = new Map<string, number>();
   const wakeTitles = new Map<string, string>();
@@ -175,6 +176,11 @@ export function applyBoardDirectory(store: Store, body: Record<string, unknown>)
     if (a.session) {
       const sid = String(a.session);
       names.set(name, sid);
+      // Local discovery can finish after the first copy of this directory arrives.
+      if (store.sessions.has(sid) && !store.board.has(sid)) {
+        store.board.set(sid, name);
+        boundLocal = true;
+      }
       if (typeof a.wake === "number") wakes.set(sid, a.wake);
       if (typeof a.wake_title === "string" && a.wake_title.trim()) wakeTitles.set(sid, a.wake_title.trim());
       if ("notify" in a) notify.set(sid, Boolean(a.notify));
@@ -198,6 +204,7 @@ export function applyBoardDirectory(store: Store, body: Record<string, unknown>)
     a.size === b.size && [...a].every((v) => b.has(v));
 
   if (
+    !boundLocal &&
     !store.boardSavePending &&
     !store.lookSavePending &&
     mapEq(names, store.boardNames) &&

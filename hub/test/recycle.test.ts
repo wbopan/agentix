@@ -1,3 +1,4 @@
+import { startAgent } from "./fixtures";
 // @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
@@ -77,7 +78,7 @@ function seedAgent(
   contextUsed: number,
   held = false,
 ) {
-  t.board.start({ name, text: `Initial assignment for ${name}: own the release pipeline.`, cwd: "mac:~/workspace", model });
+  startAgent(t.board, { name, text: `Initial assignment for ${name}: own the release pipeline.`, model });
   t.board.receive("mac", { type: "session", agent: name, session_id: sid });
   t.board.receive("mac", { type: "step", agent: name, role: "assistant", text: "Acknowledged, watching pipeline." });
   t.end(name);
@@ -419,7 +420,7 @@ describe("idle cold-session recycle", () => {
 
   it("P0-2B: fast send_message(last_message=true) before own_turn after commitUserRecycle does not trigger a false Reply Gate nudge", () => {
     const t = setup({ explicitMessaging: true, messaging: 2, recycleCap: 2 });
-    t.board.start({ name: "fast", text: "Help user.", cwd: "mac:~/workspace", model: "claude-code/opus" });
+    startAgent(t.board, { name: "fast", text: "Help user.", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "fast", session_id: "s-fast-1" });
     t.call("fast", "send_message", { text: "Ready.", last_message: true });
     t.end("fast");
@@ -563,7 +564,7 @@ describe("idle cold-session recycle", () => {
 
   it("preserves explicit messaging_active, user_messages, full user_message replies, update_message edits, and omits private scratchpad", () => {
     const t = setup({ explicitMessaging: true, messaging: 2 });
-    t.board.start({ name: "coord", text: "Own release pipeline.", cwd: "mac:~/workspace", model: "antigravity/gemini-4-neon-high" });
+    startAgent(t.board, { name: "coord", text: "Own release pipeline.", model: "antigravity/gemini-4-neon-high" });
     t.board.receive("mac", { type: "session", agent: "coord", session_id: "s-coord-1" });
     const privateDraft = "PRIVATE_SCRATCHPAD_NEVER_DELIVERED_TO_USER";
     const longReply = "Detailed status update for explicit messaging mode: " + "checkpoint-ok ".repeat(25);
@@ -574,7 +575,7 @@ describe("idle cold-session recycle", () => {
     t.end("coord");
     t.board.receive("mac", { type: "session_context", session_id: "s-coord-1", context_used: 190_000 });
 
-    t.board.start({ name: "peer", text: "Run build.", cwd: "mac:~/workspace", model: "codex/gpt-6.3-astra@high" });
+    startAgent(t.board, { name: "peer", text: "Run build.", model: "codex/gpt-6.3-astra@high" });
     t.board.receive("mac", { type: "session", agent: "peer", session_id: "s-peer-1" });
     t.call("peer", "post", { channel: "peer", title: "Init", text: "init" });
     t.call("peer", "no_reply_needed", { reason: "nothing_to_add" });

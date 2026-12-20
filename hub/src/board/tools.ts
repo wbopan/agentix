@@ -4,7 +4,7 @@ import type { Board } from "./board";
 import { AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign } from "@agentix/protocol";
 import { BADGE_COLORS, GLYPHS } from "../badges";
 import { splitMessageBubbles } from "../messages";
-import { channelOf, cut, mentions, person, sameEngineFamily, slug, stamp } from "../text";
+import { channelOf, cut, mentions, person, sameEngineFamily, RESERVED, stamp } from "../text";
 import { AGENTS_DEFAULT_LIMIT, END_TURN_META, HOLDING_MAX_MS, PAGE, READ_POST_CHARS, READ_TOTAL_CHARS, RECENT_ACTIVE_MS, Refusal, SYSTEM, integer, integers, list, oneLine, refuse, type CitedItem, type ResolvedContext, type Row, type ToolResult, type ToolReturn } from "./base";
 import * as format from "./format";
 import * as pins from "./pins";
@@ -435,6 +435,12 @@ export function createTools(b: Board) {
       const required = "id, name, brief_title, channel and brief are required";
       const channel = channelOf(String(args.channel ?? "")) ?? refuse(`${required}; a channel is letters, digits and hyphens`);
       if (!String(args.id ?? "").trim() || !oneLine(args.name) || !brief || !briefTitle) refuse(required);
+      const id = args.id;
+      if (typeof id !== "string" || id.length > 24 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)) {
+        refuse("Choose an id of 1–24 lowercase letters or digits with single hyphens between words.");
+      }
+      if (RESERVED.has(id)) refuse(`The id ${id} is reserved. Choose another id.`);
+      if (b.agent(id)) refuse(`The id ${id} is taken. Reuse @${id} with post or choose another id.`);
       const head = b.head(channel);
       if (head && !b.one("SELECT 1 FROM seen WHERE agent = ? AND channel = ?", me.name, channel)) {
         refuse(`A channel named ${channel} already exists (${head} posts) and you have not read it. Call read(channel="${channel}") first: if it is the right place for this agent, spawn again with the same channel; if it is someone else's work, choose another name.`);
@@ -469,13 +475,12 @@ export function createTools(b: Board) {
         refuse("spawn no longer accepts cite or forward. Pass context_message_ids instead.");
       }
       const cited = resolveContextMessages(b, me, args.context_message_ids, channel);
-      const a = b.create(String(args.id), place, model, channel, repo);
+      const a = b.create(id, place, model, channel, repo);
       b.sql.exec("UPDATE agents SET display_name = ?, brief_title = ?, spawned_by = ? WHERE name = ?", oneLine(args.name), briefTitle, me.name, a.name);
       if (pinTarget !== "none") {
         b.setPin(String(a.name), pinTarget);
       }
       const { seq, to } = b.post(me.name, channel, briefTitle, brief, [a.name], false, cited);
-      const renamed = a.name === slug(String(args.id)) ? "" : `The id ${String(args.id).trim()} was taken, so its id is ${a.name}. `;
       const state = to?.[a.name] === "offline" ? `${place.machine} is offline: it starts when the machine reconnects.` : "It is working on it now.";
       const shown = pinTarget === "none"
         ? "Not pinned: runs silently in the background (no notifications)."
@@ -483,7 +488,7 @@ export function createTools(b: Board) {
           ? `Pinned at top level in ${person.name}'s sidebar (notifies ${person.name}).`
           : `Pinned under @${pinTarget} in ${person.name}'s sidebar.`;
       const citeNote = cited ? ` (citing ${cited.citeRef})` : "";
-      return `${renamed}Started @${a.name} on ${place.machine}:${a.cwd} with ${model.engine}/${model.model}. Its brief is ${channel}#${seq}${citeNote}. ${state} ${shown}`;
+      return `Started @${a.name} on ${place.machine}:${a.cwd} with ${model.engine}/${model.model}. Its brief is ${channel}#${seq}${citeNote}. ${state} ${shown}`;
     },
 
     agents: (me: Row, args: Row) => {

@@ -26,19 +26,12 @@ const RESERVED_NAMES = new Set(["all", "agentix", "system", "none", "toplevel"])
 /** Names no agent may take: the person's id and the board's own words. */
 export const RESERVED = { has: (name: string) => name === person.id || RESERVED_NAMES.has(name) };
 
-export function slug(text: string): string {
-  const s = text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24).replace(/-+$/, "");
-  return s;
-}
-
-/** `base`, or base-2, base-3 … when taken. */
-export function uniqueName(base: string, taken: (name: string) => boolean): string {
-  let name = slug(base) || "agent";
-  if (!/^[a-z0-9]/.test(name)) name = "a" + name;
+/** Only the home reservation and external MCP callers can choose a free suffix. */
+export function uniqueName(name: string, taken: (name: string) => boolean): string {
   if (!taken(name) && !RESERVED.has(name)) return name;
   for (let i = 2; ; i++) {
     const candidate = `${name.slice(0, 24 - String(i).length - 1)}-${i}`;
-    if (!taken(candidate)) return candidate;
+    if (!taken(candidate) && !RESERVED.has(candidate)) return candidate;
   }
 }
 

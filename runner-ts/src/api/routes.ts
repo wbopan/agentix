@@ -514,21 +514,6 @@ export function buildRouter(deps: RouteDeps): Router {
     if (!text && !attachments?.length) return json(400, { error: "text is empty" });
     const s = store.get(params.id);
     store.markBoard(s.id, body.agent ?? null);
-    if (
-      !body.agent &&
-      !store.board.has(s.id) &&
-      (s.source === "cli" || s.source === "claude" || s.source === "codex") &&
-      !s.subagentOf &&
-      !deps.readOnly
-    ) {
-      const eng =
-        s.source === "claude"
-          ? s.account || "claude-code"
-          : s.source === "codex"
-            ? s.account || "codex"
-            : store.agyAccountOf(s.id);
-      await store.onBoard(s, eng);
-    }
     const device = (body.device || req.headers["x-agentix-device"] || "").trim() || null;
     const item = store.send(s, {
       text,

@@ -23,9 +23,6 @@ import agyaccount
 import apns
 import runner
 
-# Never let unit tests register fake sessions onto live production swarmd via ~/.config/agentix/runner.key.
-runner.ask_swarmd = lambda body: None
-
 
 def _varint(value):
     out = bytearray()
@@ -747,7 +744,10 @@ class BoardAgentShapesTest(unittest.TestCase):
             store = runner.Store()
             self.assertNotIn("stale-sid", store.board)
             store.org["sessions"]["s-old"] = {"shape": "star", "color": "teal"}
-            store.board_directory({"agents": {"worker": {"session": "s-old"}}})
+            store.sessions["s-old"] = runner.Session("s-old", "cli")
+            store.board_directory({"agents": {"worker": {"session": "s-old"}, "remote": {"session": "elsewhere"}}})
+            self.assertEqual(store.board["s-old"], "worker")
+            self.assertNotIn("elsewhere", store.board)
             store.mark_board("s-new", "worker")
             store.board_directory({"agents": {"worker": {"session": "s-new"}}})
             self.assertEqual(store.org["sessions"].get("s-new"), {"shape": "star", "color": "teal"})

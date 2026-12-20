@@ -40,8 +40,14 @@ For example, `agentix-headless --account ACCOUNT -- --help` sends the literal pr
 
 ## HTTP API
 
-The hub also exposes the runner's conversations over HTTP at `/v1/sessions`, signed in with the same token
-(`Authorization: Bearer <token>`). The web client and the native app are both built on it.
+List conversations with `GET /v1/sessions` using the same token as the web and native apps
+(`Authorization: Bearer <token>`). To start a worker, call the [spawn tool](getting-started.md).
+The hub returns 405 for `POST /v1/sessions` and 404 for the retired `POST /api/agents` and
+`POST /sync/agent` routes. Pinning a session without a board agent returns 404.
+
+Runner-local session creation is still used internally. A standalone CLI conversation joins
+the board on its first MCP tool call. Starting it or sending a message alone leaves it unregistered.
+
 The hub and Node runner reject malformed JSON and incorrectly typed session fields with HTTP 400.
 For example, send `{"text":"123"}` for a numeric message and `{"invert":false}` for a boolean option.
 

@@ -1,3 +1,4 @@
+import { startAgent } from "./fixtures";
 // @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
@@ -74,7 +75,7 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     expect(t.board.explicitMessagingEnabled()).toBe(false);
 
     // Pre-cutover session created while flag is OFF stays messaging_active=0 even on a messaging=2 runner.
-    t.board.start({ name: "legacy", text: "旧会话测试", model: "claude-code/opus" });
+    startAgent(t.board, { name: "legacy", text: "旧会话测试", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "legacy", session_id: "s-legacy" });
     expect(t.board.agent("legacy")!.messaging_active).toBe(0);
 
@@ -92,7 +93,7 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     expect(t.board.explicitMessagingEnabled()).toBe(true);
     expect(t.board.agent("legacy")!.messaging_active).toBe(0);
 
-    t.board.start({ name: "fresh", text: "新会话测试", model: "claude-code/opus" });
+    startAgent(t.board, { name: "fresh", text: "新会话测试", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "fresh", session_id: "s-fresh" });
     expect(t.board.agent("fresh")!.messaging_active).toBe(1);
 
@@ -150,7 +151,7 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     // Second cold start on already-migrated DB must succeed idempotently.
     const b2 = new Board(sql, link, () => 1_800_000_000_000, { explicitMessaging: true });
     b2.receive("cloud", { type: "hello", home: "~", engines: { "claude-code": { models: ["opus"], default: "opus" } }, busy: [], messaging: 2 });
-    b2.start({ name: "migrated", text: "hi", model: "claude-code/opus" });
+    startAgent(b2, { name: "migrated", text: "hi", model: "claude-code/opus" });
     const res = b2.call(b2.agent("migrated")!, "send_message", { text: "迁移成功", last_message: true });
     expect(res.isError).toBe(false);
     expect(b1.userMessages("migrated")).toHaveLength(1);
@@ -195,7 +196,7 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
 
   it("send_message, update_message, and P2-1 card/attachment/byte limits work end to end", () => {
     const t = setup(2, true);
-    t.board.start({ name: "lead", text: "总结进展", model: "claude-code/opus" });
+    startAgent(t.board, { name: "lead", text: "总结进展", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "s-lead" });
     t.call("lead", "spawn", { id: "worker-a", name: "Worker A", channel: "work", brief_title: "Work", brief: "do work", repo: "none" });
     t.board.receive("mac", { type: "session", agent: "worker-a", session_id: "s-wa" });
@@ -255,7 +256,7 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
 
   it("Reply Gate bounces with [agentix] [System check], respects P1-1 ask_question re-arming, P1-3 taken clear, and P1-5 concurrent user step", () => {
     const t = setup(2, true);
-    t.board.start({ name: "lead", text: "帮我查一下", model: "claude-code/opus" });
+    startAgent(t.board, { name: "lead", text: "帮我查一下", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "s-lead" });
 
     // 1. Ends turn with plain text only -> Reply Gate bounces with [agentix] [System check] and clears taken.
@@ -344,7 +345,7 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
 
   it("P1-2: holding_updates slides 1-min quiet window, delivers privately without waking subscribers, and clears on kill()", () => {
     const t = setup(2, true);
-    t.board.start({ name: "lead", text: "盯一下", model: "claude-code/opus" });
+    startAgent(t.board, { name: "lead", text: "盯一下", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "s-lead" });
     t.call("lead", "spawn", { id: "watcher", name: "Watcher", channel: "lead", brief_title: "Watch", brief: "watch", repo: "none" });
     t.board.receive("mac", { type: "session", agent: "watcher", session_id: "s-w" });
@@ -444,7 +445,7 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
 
   it("treats context_message_ids posts as binary user messages (turn_source=person, 2 Reply Gate bounces, parallel first-batch prompt) and deduplicates <sent-at> message_id on step", () => {
     const t = setup(2, true);
-    t.board.start({ name: "lead", text: "帮我查一下线上错误日志", model: "claude-code/opus" });
+    startAgent(t.board, { name: "lead", text: "帮我查一下线上错误日志", model: "claude-code/opus" });
     t.end("lead");
     t.call("lead", "spawn", {
       id: "worker", name: "Worker", channel: "ops", brief_title: "排查", brief: "待命", repo: "none",

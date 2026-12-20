@@ -1,3 +1,4 @@
+import { startAgent } from "./fixtures";
 // @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -43,7 +44,7 @@ function setup(prepare?: (db: any) => void, configuredRepos: string[] = ["infra"
 
 describe("text", () => {
   it("names, channels and mentions", () => {
-    expect(uniqueName("Parser", (n) => n === "parser")).toBe("parser-2");
+    expect(uniqueName("parser", (n) => n === "parser")).toBe("parser-2");
     expect(uniqueName("ada", () => false)).toBe("ada-2");
     expect(channelOf("/infra-ops")).toBe("infra-ops");
     expect(channelOf("#infra")).toBe("infra");
@@ -81,7 +82,7 @@ describe("board", () => {
   beforeEach(() => { t = setup(); });
 
   it("tells every machine each agent's conversation and name, so an @id becomes a link anywhere", () => {
-    t.board.start({ name: "lead", text: "hello", cwd: "mac:~/w", model: "antigravity/gemini-3.8-flash-low" });
+    startAgent(t.board, { name: "lead", text: "hello", model: "antigravity/gemini-3.8-flash-low" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "s-lead" });
     expect(t.named.at(-1).agents).toEqual({ lead: { session: "s-lead", notify: true, pinned: true, working: true } });
     t.call("lead", "update", { name: "Lead" });
@@ -89,18 +90,18 @@ describe("board", () => {
   });
 
   it("starts a top-level agent, which is in no channel, with Ada's message", () => {
-    const a = t.board.start({ name: "lead", text: "hello", model: "antigravity/gemini-3.8-flash-low" });
+    const a = startAgent(t.board, { name: "lead", text: "hello", model: "antigravity/gemini-3.8-flash-low" });
     expect(a.channel).toBe("");
     expect(t.sent).toHaveLength(1);
     expect(t.sent[0]).toMatchObject({ type: "send", agent: "lead", engine: "antigravity", model: "gemini-3.8-flash-low", cwd: "~/workspace", turn: 1, session_id: null });
     expect(t.sent[0].text).toBe("hello");
     // Ada's own words stay his message in the transcript; posts are the board's.
     expect(t.sent[0].by).toBeNull();
-    expect(() => t.board.start({ text: "x", model: "codex/x" })).toThrow(/unknown engine/);
+    expect(() => startAgent(t.board, { name: "invalid", text: "x", model: "codex/x" })).toThrow(/unknown engine/);
   });
 
   it("a post written for later is sent at its time, and one to oneself wakes oneself", () => {
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~/w", model: "claude-code/haiku" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/haiku" });
     t.call("lead", "spawn", { id: "w", name: "w", channel: "files", brief_title: "T", brief: "work" , repo: "none" });
     t.end("lead");
     t.end("w");
@@ -119,10 +120,27 @@ describe("board", () => {
     expect(t.call("lead", "post", { channel: "files", title: "T", text: "x", at: "soon" }).text).toMatch(/at is a time/);
   });
 
+  it("rejects reserved and noncanonical spawn ids before writing anything", () => {
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/haiku" });
+    const spawn = (id: unknown) => t.call("lead", "spawn", { id, name: "Parser", channel: "files", brief_title: "Parse", brief: "work", repo: "none" });
+    for (const id of ["all", "agentix", "none", "toplevel", "system", "ada"]) {
+      expect(spawn(id)).toMatchObject({ isError: true, text: expect.stringContaining("reserved") });
+    }
+    for (const id of [1, ["a"], "", " a", "a ", "-a", "a-", "a--b", "a_b", "ABC", "中文", "a".repeat(25)]) {
+      expect(spawn(id).isError).toBe(true);
+    }
+    expect(t.board.list().map(a => a.name)).toEqual(["lead"]);
+    expect(t.board.head("files")).toBe(0);
+    expect(t.sent).toHaveLength(1);
+    const id = "a".repeat(24);
+    expect(spawn(id).isError).toBe(false);
+    expect(t.board.agent(id)?.display_name).toBe("Parser");
+  });
+
   it("spawn, report back, merge mentions that arrive mid-turn", () => {
-    t.board.start({ name: "lead", text: "go", model: "claude-code/haiku" });
-    const spawned = t.call("lead", "spawn", { id: "lead", name: "lead", channel: "files", brief_title: "T lead", brief: "write a.txt and report to lead", model: "antigravity" , repo: "none" });
-    expect(spawned.text).toContain("The id lead was taken, so its id is lead-2. Started @lead-2 on mac:~/workspace with antigravity/gemini-3.8-pro-high. Its brief is files#1. It is working on it now.");
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/haiku" });
+    const spawned = t.call("lead", "spawn", { id: "lead-2", name: "lead", channel: "files", brief_title: "T lead", brief: "write a.txt and report to lead", model: "antigravity" , repo: "none" });
+    expect(spawned.text).toContain("Started @lead-2 on mac:~/workspace with antigravity/gemini-3.8-pro-high. Its brief is files#1. It is working on it now.");
     expect(t.sent[1]).toMatchObject({ agent: "lead-2", turn: 1 });
     expect(t.sent[1].text).toContain("write a.txt");
     expect(t.sent[1].by).toBe("board");
@@ -144,7 +162,7 @@ describe("board", () => {
   });
 
   it("the Channels page: each channel's people, posts with their addressees, and who wrote to whom lately", () => {
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~/w", model: "claude-code/haiku" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/haiku" });
     expect(t.call("lead", "spawn", { id: "w", name: "w", channel: "files", brief_title: "T w", brief: "do it", model: "antigravity" , repo: "none" }).isError).toBe(false);
     t.call("w", "post", { channel: "files", title: "T", to: ["lead"], text: "done" });
     t.call("w", "post", { channel: "files", title: "T", to: ["lead"], text: "again" });
@@ -161,8 +179,8 @@ describe("board", () => {
     expect(t.board.channels(24).channels[0].recent).toBe(0);
   });
   it("subscribe(once=true) wakes once without a mention, and never on one's own post; each channel counts its own posts", () => {
-    t.board.start({ name: "a", text: "go", cwd: "mac:~", model: "claude-code" });
-    t.board.start({ name: "b", text: "go", cwd: "mac:~", model: "claude-code" });
+    startAgent(t.board, { name: "a", text: "go", model: "claude-code" });
+    startAgent(t.board, { name: "b", text: "go", model: "claude-code" });
     t.call("b", "spawn", { id: "w", name: "w", channel: "bees", brief_title: "B", brief: "hum" , repo: "none" });
     t.call("a", "spawn", { id: "v", name: "v", channel: "ants", brief_title: "B", brief: "dig" , repo: "none" });
     expect(t.sent).toHaveLength(4);
@@ -190,7 +208,7 @@ describe("board", () => {
   });
 
   it("offline agents get their posts when the machine returns; a failed turn tells the spawner", () => {
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~", model: "claude-code" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code" });
     t.call("lead", "spawn", { id: "w", name: "w", channel: "work", brief_title: "T w", brief: "do it" , repo: "none" });
     t.end("lead");
     t.end("w", "error", "quota exhausted");
@@ -206,7 +224,7 @@ describe("board", () => {
   });
 
   it("an input the runner could not hand over is sent again without telling the spawner", () => {
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~", model: "claude-code" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code" });
     t.call("lead", "spawn", { id: "w", name: "w", channel: "work", brief_title: "T w", brief: "do it" , repo: "none" });
     t.end("lead");
     const first = t.sent.at(-1)!;
@@ -233,7 +251,7 @@ describe("board", () => {
   });
 
   it("an input that keeps failing to be handed over backs off and stops after the last try", () => {
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~", model: "claude-code" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code" });
     t.call("lead", "spawn", { id: "w", name: "w", channel: "work", brief_title: "T w", brief: "do it" , repo: "none" });
     t.end("lead");
     const sends = () => t.sent.filter((m: any) => m.type === "send" && m.agent === "w").length;
@@ -264,7 +282,7 @@ describe("board", () => {
   });
 
   it("read, agents, update and read_conversation", () => {
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~/w", model: "claude-code" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code" });
     t.call("lead", "spawn", { id: "w", name: "w", channel: "work", brief_title: "T w", brief: "do it" , repo: "none" });
     t.board.receive("mac", { type: "step", agent: "w", role: "tool", tool: "Bash", key: "c1", text: "ls" });
     t.board.receive("mac", { type: "step", agent: "w", role: "tool", key: "c1", text: "ls\n" + "x".repeat(400) });
@@ -295,7 +313,7 @@ describe("board", () => {
       "claude-code-2": { models: ["opus", "haiku"], default: "opus" },
     };
     t.board.receive("mac", { type: "hello", home: "~", engines: dualEngines, busy: [] });
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~/w", model: "claude-code/opus" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "L1" });
     t.call("lead", "spawn", { id: "w", name: "Worker", channel: "work", brief_title: "T w", brief: "do it", model: "claude-code/opus" , repo: "none" });
     t.board.receive("mac", { type: "session", agent: "w", session_id: "C1" });
@@ -336,7 +354,7 @@ describe("board", () => {
 
   it("setModel (the app's model picker) switches the account in place or hands off to another engine", () => {
     t.board.receive("mac", { type: "hello", home: "~", engines: { ...t.engines, "claude-code-2": { models: ["opus", "haiku"], default: "opus" } }, busy: [] });
-    t.board.start({ name: "w", text: "go", cwd: "mac:~/w", model: "claude-code/opus" });
+    startAgent(t.board, { name: "w", text: "go", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "w", session_id: "C1" });
     // Busy: another account of the same engine is recorded for the next turn, nothing is sent now.
     let before = t.sent.length;
@@ -357,7 +375,7 @@ describe("board", () => {
   });
 
   it("moves an idle agent to another engine: a new conversation that starts with the handoff", () => {
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~/w", model: "claude-code" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code" });
     t.call("lead", "spawn", { id: "w", name: "w", channel: "work", brief_title: "T w", brief: "do it", model: "antigravity" , repo: "none" });
     t.board.receive("mac", { type: "session", agent: "w", session_id: "OLD" });
     t.board.receive("mac", { type: "step", agent: "w", role: "assistant", text: "did it" });
@@ -400,7 +418,7 @@ describe("board", () => {
   });
 
   it("keeps assistant text starting with NO_REPLY intact without runaway truncation", () => {
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~/w", model: "claude-code" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code" });
     t.call("lead", "spawn", { id: "w", name: "w", channel: "work", brief_title: "T w", brief: "do it", model: "antigravity" , repo: "none" });
     t.board.receive("mac", { type: "session", agent: "w", session_id: "OLD" });
     const withTail = "NO_REPLY收起\n后续说明";
@@ -411,7 +429,7 @@ describe("board", () => {
   });
 
   it("an engine move gives the new conversation the old visual mark and keeps its board pin state", () => {
-    t.board.start({ name: "lead", text: "go", model: "claude-code" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "L1" });
     t.call("lead", "spawn", { id: "w", name: "Worker", channel: "work", brief_title: "T w", brief: "do it", pin: "lead", repo: "none" });
     t.board.receive("mac", { type: "session", agent: "w", session_id: "W1" });
@@ -432,7 +450,7 @@ describe("board", () => {
   });
 
   it("a retired conversation keeps the agent it belonged to across moves", () => {
-    t.board.start({ name: "lead", text: "go", model: "claude-code" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code" });
     t.call("lead", "spawn", { id: "w", name: "Worker", channel: "work", brief_title: "T w", brief: "do it" , repo: "none" });
     t.board.receive("mac", { type: "session", agent: "w", session_id: "W1" });
     t.end("w");
@@ -700,7 +718,7 @@ describe("mirror", () => {
   });
   it("any agent argument takes its id, its name or its conversation id; agents lists the flat board", () => {
     const t = setup();
-    t.board.start({ name: "assistant", text: "go", cwd: "mac:~", model: "claude-code" });
+    startAgent(t.board, { name: "assistant", text: "go", model: "claude-code" });
     t.board.receive("mac", { type: "session", agent: "assistant", session_id: "aaaa1111-0000-4000-8000-000000000001" });
     const iris = t.board.adopt("mac", { cwd: "~", engine: "antigravity", model: "gemini-3.8-flash-low", session_id: "b9d3b66a-1234-4000-8000-00000000abcd" }).name;
     t.call(iris, "update", { name: "Iris" });
@@ -733,7 +751,7 @@ describe("mirror", () => {
     expect(doc).toContain("~/AGENTS.md");
     expect(doc).not.toContain("post to ada");
 
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~/w", model: "claude-code/haiku" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/haiku" });
     t.call("lead", "spawn", { id: "w", name: "w", channel: "files", brief_title: "T", brief: "work" , repo: "none" });
     t.end("lead");
     t.end("w");
@@ -773,7 +791,7 @@ describe("mirror", () => {
 
   it("unaddressed channel posts wake only watchers waiting on that channel", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~/w", model: "claude-code/haiku" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/haiku" });
     t.call("lead", "spawn", { id: "bug-watch", name: "Bug Watch", channel: "bugs", brief_title: "Watch bugs", brief: "watch" , repo: "none" });
     t.end("lead");
     t.end("bug-watch");
@@ -798,7 +816,7 @@ describe("mirror", () => {
 
   it("names carries each agent's earliest scheduled wake and clears it when due or archived", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~/w", model: "claude-code/haiku" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/haiku" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "S-LEAD" });
     t.call("lead", "spawn", { id: "mon", name: "Monitor", channel: "ops", brief_title: "Watch", brief: "watch" , repo: "none" });
     t.board.receive("mac", { type: "session", agent: "mon", session_id: "S-MON" });
@@ -826,7 +844,7 @@ describe("mirror", () => {
 
   it("first send of a spawned peer carries title without legacy swarm/worker/pinned fields", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~/w", model: "claude-code/haiku" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/haiku" });
     const leadSend = t.sent.find((m) => m.type === "send" && m.agent === "lead");
     expect(leadSend.worker).toBeUndefined();
     expect(leadSend.swarm).toBeUndefined();
@@ -855,7 +873,7 @@ describe("auto-resume on restart", () => {
   it("hello() auto-resumes both working=1 board turns and working=2 app chats, without duplicating on reconnect", () => {
     const t = setup();
     // Board worker (working=1) with an existing session
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~", model: "claude-code" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "S-LEAD" });
     t.call("lead", "spawn", { id: "w", name: "Worker", channel: "work", brief_title: "Do work", brief: "do it" , repo: "none" });
     t.board.receive("mac", { type: "session", agent: "w", session_id: "S-W" });
@@ -889,7 +907,7 @@ describe("auto-resume on restart", () => {
 
   it("runner-only restart with surviving engine host switches working=1 to working=2 instead of false-resuming", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~", model: "claude-code" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "S-LEAD" });
     expect(t.board.agent("lead")!.working).toBe(1);
 
@@ -906,7 +924,7 @@ describe("auto-resume on restart", () => {
 
   it("agy restarted auto-resumes both working=1 (turn_end) and working=2 (own_end), while other errors do not", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~", model: "claude-code" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "S-LEAD" });
     t.call("lead", "spawn", { id: "w", name: "Worker", channel: "work", brief_title: "Do work", brief: "do it" , repo: "none" });
     t.board.receive("mac", { type: "session", agent: "w", session_id: "S-W" });
@@ -942,7 +960,7 @@ describe("auto-resume on restart", () => {
 
   it("caps auto-resume at 2 times per 30-minute rolling window (persisted in SQLite), surfaces error and notifies parent", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~", model: "claude-code" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "S-LEAD" });
     t.call("lead", "spawn", { id: "w", name: "Worker", channel: "work", brief_title: "Do work", brief: "do it" , repo: "none" });
     t.board.receive("mac", { type: "session", agent: "w", session_id: "S-W" });
@@ -1001,7 +1019,7 @@ describe("auto-resume on restart", () => {
 
   it("never auto-resumes a manually stopped turn (update stop, app cancel, or cancel-before-own_turn race)", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~", model: "claude-code" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "S-LEAD" });
     t.call("lead", "spawn", { id: "w", name: "Worker", channel: "work", brief_title: "Work", brief: "do it" , repo: "none" });
     t.board.receive("mac", { type: "session", agent: "w", session_id: "S-W" });
@@ -1044,7 +1062,7 @@ describe("auto-resume on restart", () => {
 
   it("retries initial turn when interrupted before session_id is created, within the same cap", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~", model: "claude-code" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "S-LEAD" });
     t.end("lead");
     t.call("lead", "spawn", { id: "fresh", name: "Fresh", channel: "init", brief_title: "Start", brief: "hello fresh" , repo: "none" });
@@ -1062,7 +1080,7 @@ describe("auto-resume on restart", () => {
 
   it("isolates step keys across engine moves for both session-scoped and legacy unscoped runners", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~", model: "claude-code" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "OLD-SID" });
     // Old conversation records steps with both a pre-upgrade unscoped key (inserted directly) and scoped keys.
     t.board.step("lead", "user", null, "old user prompt", "h-s1");
@@ -1139,9 +1157,9 @@ describe("auto-resume on restart", () => {
 
   it("subscribes to one sender in every channel: the memory maintainer hears Ada wherever she speaks", () => {
     const t = setup();
-    t.board.start({ name: "keeper", text: "keep the memory", model: "claude-code/opus" });
+    startAgent(t.board, { name: "keeper", text: "keep the memory", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "keeper", session_id: "S-K" });
-    t.board.start({ name: "lead", text: "start", model: "claude-code/opus" });
+    startAgent(t.board, { name: "lead", text: "start", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "S-L" });
     t.call("lead", "spawn", { id: "w", name: "W", channel: "design", brief_title: "Design", brief: "draft", repo: "none" });
     t.board.receive("mac", { type: "session", agent: "w", session_id: "S-W" });
@@ -1179,7 +1197,7 @@ describe("auto-resume on restart", () => {
     try {
       setAblation("broadcast");
       const t = setup();
-      t.board.start({ name: "lead", text: "start", model: "claude-code/opus" });
+      startAgent(t.board, { name: "lead", text: "start", model: "claude-code/opus" });
       t.board.receive("mac", { type: "session", agent: "lead", session_id: "S-L" });
       for (const id of ["a", "b"]) {
         t.call("lead", "spawn", { id, name: id, channel: "design", brief_title: id, brief: "go", repo: "none" });
@@ -1197,7 +1215,7 @@ describe("auto-resume on restart", () => {
 
       setAblation("noescape");
       const v = setup();
-      v.board.start({ name: "lead", text: "start", model: "claude-code/opus" });
+      startAgent(v.board, { name: "lead", text: "start", model: "claude-code/opus" });
       v.board.receive("mac", { type: "session", agent: "lead", session_id: "S-L" });
       v.call("lead", "spawn", { id: "w", name: "W", channel: "design", brief_title: "W", brief: "go", repo: "none" });
       v.board.receive("mac", { type: "session", agent: "w", session_id: "S-W" });
@@ -1207,7 +1225,7 @@ describe("auto-resume on restart", () => {
 
       setAblation("fresh");
       const u = setup();
-      u.board.start({ name: "lead", text: "start", model: "claude-code/opus" });
+      startAgent(u.board, { name: "lead", text: "start", model: "claude-code/opus" });
       u.board.receive("mac", { type: "session", agent: "lead", session_id: "S-L" });
       u.call("lead", "spawn", { id: "w", name: "W", channel: "design", brief_title: "W", brief: "phase 1", repo: "none" });
       u.board.receive("mac", { type: "session", agent: "w", session_id: "S-W1" });
@@ -1225,7 +1243,7 @@ describe("auto-resume on restart", () => {
 
   it("records Ada <-> worker messages in the worker channel and wakes subscribers on from=ada", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "start project", model: "claude-code/opus" });
+    startAgent(t.board, { name: "lead", text: "start project", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "S-LEAD" });
     t.call("lead", "spawn", { id: "worker", name: "Worker", channel: "design", brief_title: "Design", brief: "draft spec" , repo: "none" });
     t.board.receive("mac", { type: "session", agent: "worker", session_id: "S-W" });
@@ -1292,7 +1310,7 @@ describe("auto-resume on restart", () => {
 
   it("never double-wakes an agent on Ada's direct message in its own conversation even if subscribed to ada", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "hi", model: "claude-code/opus" });
+    startAgent(t.board, { name: "lead", text: "hi", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "S-LEAD" });
     expect(t.call("lead", "subscribe", { channel: "lead", from: "ada" }).isError).toBe(false);
     t.end("lead");
@@ -1305,8 +1323,8 @@ describe("auto-resume on restart", () => {
 
   it("supports once subscriptions, remove, archive cleanup, undelivered restore, loop breaker, and archived worker channel switch", () => {
     const t = setup();
-    t.board.start({ name: "a", text: "go", model: "claude-code/opus" });
-    t.board.start({ name: "b", text: "go", model: "claude-code/opus" });
+    startAgent(t.board, { name: "a", text: "go", model: "claude-code/opus" });
+    startAgent(t.board, { name: "b", text: "go", model: "claude-code/opus" });
     t.call("a", "spawn", { id: "w", name: "W", channel: "ch1", brief_title: "T", brief: "start" , repo: "none" });
     t.board.receive("mac", { type: "session", agent: "w", session_id: "S-W" });
     t.end("a");
@@ -1355,7 +1373,7 @@ describe("auto-resume on restart", () => {
 
   it("handles >105 peers in peersOf() and >105 step ids in read_conversation() within DO SQLite's 100-variable limit", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "go", model: "claude-code/opus" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "S-LEAD" });
     for (let i = 1; i <= 120; i++) {
       const res = t.call("lead", "spawn", { id: `w${i}`, name: `W${i}`, channel: `ch-${i}`, brief_title: `T${i}`, brief: `work ${i}`, repo: "none" });
@@ -1381,7 +1399,7 @@ describe("auto-resume on restart", () => {
 
   it("supports adminSetCwd, adminMove, and normalizes legacy ~/Projects on adopt", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "go", model: "claude-code/opus" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "S-LEAD" });
     t.end("lead");
 
@@ -1402,7 +1420,7 @@ describe("auto-resume on restart", () => {
 
   it("enforces explicit spawn repo selection and opens per-worker worktree cwd", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "go", model: "claude-code/opus" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/opus" });
     expect(t.board.agent("lead")!.cwd).toBe("~/workspace");
     expect(t.board.agent("lead")!.repo).toBe("");
 
@@ -1424,9 +1442,14 @@ describe("auto-resume on restart", () => {
     expect(t.board.agent("feat")!.repo).toBe("infra");
     expect(t.sent.at(-1)).toMatchObject({ type: "send", agent: "feat", cwd: "~/worktrees/feat/infra", repo: "infra" });
 
-    // Id collision uses the deduplicated id in the worktree path.
+    // A collision cannot allocate a worktree or post a second brief.
     const dup = t.call("lead", "spawn", { id: "feat", name: "Feat 2", channel: "feat", brief_title: "Work 2", brief: "do more", repo: "infra" });
-    expect(dup.isError).toBe(false);
+    expect(dup.isError).toBe(true);
+    expect(dup.text).toContain("Reuse @feat");
+    expect(t.board.agent("feat-2")).toBeFalsy();
+    expect(t.board.head("feat")).toBe(1);
+    const retry = t.call("lead", "spawn", { id: "feat-2", name: "Feat 2", channel: "feat", brief_title: "Work 2", brief: "do more", repo: "infra" });
+    expect(retry.isError).toBe(false);
     expect(t.board.agent("feat-2")!.cwd).toBe("~/worktrees/feat-2/infra");
 
     // Flat model: spawning without repo is always refused even when caller has a repo.
@@ -1460,7 +1483,7 @@ describe("auto-resume on restart", () => {
 
   it("agents shows active/pinned/recent agents by default and reveals stale idle agents with all=true", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~/w", model: "claude-code" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "L1" });
     t.call("lead", "spawn", { id: "old-w", name: "Old", channel: "shared-ch", brief_title: "Done", brief: "finished", repo: "none" });
     t.end("old-w");
@@ -1483,7 +1506,7 @@ describe("auto-resume on restart", () => {
 
   it("read trims oversized posts and large channel batches while seqs returns full text", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "go", cwd: "mac:~/w", model: "claude-code" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code" });
     t.call("lead", "spawn", { id: "w", name: "w", channel: "logs", brief_title: "Start", brief: "init", repo: "none" });
     t.end("w");
 
@@ -1520,7 +1543,7 @@ describe("auto-resume on restart", () => {
 
   it("removes per-agent compact_at from tool schemas, refuses legacy compact_at arguments, and omits it from names/send", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "go", model: "claude-code/opus" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "L1" });
     t.board.receive("mac", { type: "turn_end", agent: "lead", turn: 1, stop: "end_turn" });
 
@@ -1572,7 +1595,7 @@ describe("auto-resume on restart", () => {
     }
 
     const t = setup();
-    t.board.start({ name: "lead", text: "go", model: "claude-code/haiku" });
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/haiku" });
     t.end("lead");
     const spawn = { id: "peer", name: "Peer", channel: "proj", brief_title: "Work", brief: "task", repo: "none" };
     for (const invalid of [
@@ -1615,7 +1638,7 @@ describe("auto-resume on restart", () => {
 
   it("cites server-verified messages via post/spawn context_message_ids: single, paired msg_id, strict DB refusal, anti-forgery, and binary user-message wake", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "请把 cite 功能做完\n注意处理 </cited> 边界", model: "claude-code/haiku" });
+    startAgent(t.board, { name: "lead", text: "请把 cite 功能做完\n注意处理 </cited> 边界", model: "claude-code/haiku" });
     t.end("lead");
 
     // 1. spawn with context_message_ids citing Ada's message (lead#1, including literal </cited> inside Ada's text!)
@@ -1740,7 +1763,7 @@ describe("auto-resume on restart", () => {
 
   it("downgrades overheard cited posts for channel subscribers (keeps NO_REPLY and avoids <cited> bubble)", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "请修一下登录超时", model: "claude-code/haiku" });
+    startAgent(t.board, { name: "lead", text: "请修一下登录超时", model: "claude-code/haiku" });
     t.call("lead", "spawn", {
       id: "worker-a", name: "Worker A", channel: "proj", brief_title: "初始任务",
       brief: "先看下登录超时日志", repo: "none",
@@ -1816,7 +1839,7 @@ describe("auto-resume on restart", () => {
 
   it("returns upcoming scheduled wakes and active subscriptions in triggersFor", () => {
     const t = setup();
-    t.board.start({ name: "lead", text: "Start", model: "claude-code/haiku" });
+    startAgent(t.board, { name: "lead", text: "Start", model: "claude-code/haiku" });
     t.call("lead", "spawn", {
       id: "worker-a", name: "Worker A", channel: "proj", brief_title: "Task", brief: "Go", repo: "none",
     });

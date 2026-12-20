@@ -198,10 +198,7 @@ describe("Hub offline Overview integration & prompts", () => {
   it("serves offline Overview from R2 and records online proceed approvals in Hub DO", async () => {
     const { hub, sockets, putFile } = makeHub();
     // Register conversation on the board under a cloud agent
-    const adopted = await (await hub.fetch(new Request("https://x/sync/agent?machine=cloud", {
-      method: "POST",
-      body: JSON.stringify({ session_id: "sess-1", cwd: "/home/ada" }),
-    }))).json() as { name: string };
+    const adopted = hub.board.adopt("cloud", { session_id: "sess-1", cwd: "/home/ada" });
     expect(adopted.name).toBeTruthy();
     putFile(`artifacts/${adopted.name}/spec.md`, "# Design Spec\nReady", { mtime: "1733280100", sha256: "abc" }, "text/markdown; charset=utf-8");
 

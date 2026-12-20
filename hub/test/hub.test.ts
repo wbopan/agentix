@@ -1,3 +1,4 @@
+import { startAgent } from "./fixtures";
 // @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
@@ -259,82 +260,62 @@ describe("Hub /v1/sessions and /v1/meta", () => {
     expect(() => hub.board.setPin("everything", worker.name)).toThrow(/permanently pinned/);
   });
 
-  it("POST /v1/sessions always routes to the default cloud runner with cwd ~ (including legacy app cwd values)", async () => {
+  it("rejects legacy creation before relaying, even with a supplied agent or folder", async () => {
     const { hub, requests, connectRunner } = makeHub();
-    connectRunner("mac", { always_on: false, default: false }, () => ({ body: { session: { id: "mac-s" } } }));
-    connectRunner("cloud", { always_on: true, default: true }, (req) => ({ body: { session: { id: "cloud-s" }, seen: JSON.parse(req.body || "{}") } }));
-
-    for (const payload of [
-      { text: "hello" },
-      { text: "empty cwd", cwd: "" },
-      { text: "tilde cwd", cwd: "~" },
-      { text: "legacy mac folder", cwd: "mac:~/Projects/infra" },
-      { text: "legacy abs path", cwd: "/Users/ada/Projects/infra" },
-    ]) {
-      const res = await hub.fetch(new Request("https://hub.test/v1/sessions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      }));
-      expect(res.status).toBe(200);
-      const data: any = await res.json();
-      expect(data.session.id).toBe("cloud-s");
-      expect(data.seen).toMatchObject({ text: payload.text, cwd: "~/workspace" });
+    const post = (path: string, body: object) => hub.fetch(new Request("https://hub.test" + path, {
+      method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" },
+    }));
+    expect((await post("/v1/sessions", { text: "offline" })).status).toBe(405);
+    connectRunner("mac", { default: false }, () => ({ status: 500 }));
+    connectRunner("cloud", { default: true }, () => ({ status: 500 }));
+    const before = hub.board.list();
+    for (const extra of [{}, { cwd: "" }, { cwd: "~" }, { cwd: "mac:~/Projects/infra" },
+      { cwd: "/Users/ada/Projects/infra" }, { agent: "everything", recycle_from: "home-everything" }]) {
+      const res = await post("/v1/sessions", { text: "hello", ...extra });
+      expect(res.status).toBe(405);
+      expect(await res.json()).toMatchObject({ error: expect.stringContaining("spawn") });
     }
-    expect(requests.filter((r) => r.path === "/v1/sessions").every((r) => r.machine === "cloud")).toBe(true);
+    expect((await post("/api/agents", { name: "manual", text: "hi" })).status).toBe(404);
+    expect((await post("/sync/agent?machine=cloud", { session_id: "unknown" })).status).toBe(404);
+    expect(hub.board.list()).toEqual(before);
+    expect(requests.filter(r => r.path === "/v1/sessions")).toEqual([]);
   });
 
-  it("POST /v1/sessions still targets the default machine during on_demand fallback", async () => {
+  it("starts Everything on the default machine during on_demand fallback and lists its bound id", async () => {
     const { hub, requests, connectRunner } = makeHub();
-    connectRunner("mac", { always_on: false, default: false }, () => ({ body: { session: { id: "mac-s" } } }));
-    connectRunner("cloud", { always_on: true, default: true }, () => ({ body: { session: { id: "cloud-1" } } }));
-    // Cloud reconnects as on_demand fallback (default: false, on_demand: true).
-    connectRunner("cloud", { always_on: true, default: false, on_demand: true }, () => ({ body: { session: { id: "cloud-od" } } }));
-
-    const res = await hub.fetch(new Request("https://hub.test/v1/sessions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
+    const engines = { codex: { default: "m", models: ["m"] } };
+    connectRunner("mac", { default: false, engines }, () => ({ status: 404 }));
+    connectRunner("cloud", { always_on: true, default: true, engines }, () => ({ status: 404 }));
+    connectRunner("cloud", { always_on: true, default: false, on_demand: true, engines }, req =>
+      req.method === "POST" ? { body: { session: { id: "cloud-od" } } } : { body: { sessions: [] } });
+    const res = await hub.fetch(new Request("https://hub.test/v1/sessions/home-everything/messages", {
+      method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text: "fallback chat", cwd: "mac:~/Projects/infra" }),
     }));
     expect(res.status).toBe(200);
-    const created: any = await res.json();
-    expect(created).toMatchObject({
-      agent: expect.stringMatching(/^[a-z0-9-]+$/),
-      session: { id: "cloud-od", pin: "toplevel", pin_order: 1000, pin_folded: false },
+    expect(await res.json()).toMatchObject({
+      agent: "everything", session: { id: "cloud-od", pin: "toplevel", pin_folded: false },
     });
-    const sessionReqs = requests.filter((r) => r.path === "/v1/sessions");
-    expect(sessionReqs).toHaveLength(1);
-    expect(sessionReqs[0].machine).toBe("cloud");
-    expect(JSON.parse(sessionReqs[0].body)).toEqual({ text: "fallback chat", cwd: "~/workspace" });
+    const starts = requests.filter(r => r.path === "/v1/sessions" && r.method === "POST");
+    expect(starts).toHaveLength(1);
+    expect(starts[0].machine).toBe("cloud");
+    expect(JSON.parse(starts[0].body)).toMatchObject({ text: expect.stringContaining("fallback chat"), cwd: "~/workspace" });
+    const list = await hub.fetch(new Request("https://hub.test/v1/sessions?v=2"));
+    expect(list.status).toBe(200);
+    expect(await list.json()).toMatchObject({ agents: { "cloud-od": "everything" } });
   });
 
-  it("POST /v1/sessions returns the adopted board agent id matching GET /v1/sessions?v=2 agents map", async () => {
-    const { hub, connectRunner } = makeHub();
-    connectRunner("cloud", { always_on: true, default: true }, (req) => {
-      if (req.method === "POST" && req.path === "/v1/sessions") {
-        return { body: { session: { id: "cloud-new-1", title: "New chat", model: "opus", engine: "claude" } } };
-      }
-      if (req.method === "GET" && (req.path === "/v1/sessions" || req.path.startsWith("/v1/sessions?"))) {
-        return { body: { boot: "c1", seq: 1, sessions: [{ id: "cloud-new-1", title: "New chat", updated: 1000 }], archived: [] } };
-      }
-      return { status: 404, body: { error: "not found" } };
-    });
-
-    const createRes = await hub.fetch(new Request("https://hub.test/v1/sessions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: "hello avatar" }),
-    }));
-    expect(createRes.status).toBe(200);
-    const created: any = await createRes.json();
-    expect(typeof created.agent).toBe("string");
-    expect(created.agent.length).toBeGreaterThan(0);
-    expect(created.session).toMatchObject({ id: "cloud-new-1", pin: "toplevel" });
-
-    const listRes = await hub.fetch(new Request("https://hub.test/v1/sessions?v=2"));
-    expect(listRes.status).toBe(200);
-    const list: any = await listRes.json();
-    expect(list.agents?.["cloud-new-1"]).toBe(created.agent);
+  it("rejects pinning a session without a board agent", async () => {
+    const { hub, requests } = makeHub();
+    for (const body of [{ pin: "toplevel" }, { pin_default: true }]) {
+      const res = await hub.fetch(new Request("https://hub.test/v1/sessions/unknown/organize", {
+        method: "POST", body: JSON.stringify(body),
+      }));
+      expect(res.status).toBe(404);
+      expect(await res.json()).toMatchObject({ error: "No agent for this session" });
+    }
+    expect(hub.board.list()).toEqual([]);
+    expect(requests).toEqual([]);
   });
 
   it("GET /v1/meta queries only the default cloud machine", async () => {
@@ -474,11 +455,7 @@ describe("Hub /v1/usage", () => {
     };
 
     // Adopt top-level chat and start an app turn (working=2)
-    await hub.fetch(new Request("https://hub.test/sync/agent", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Agentix-Machine": "cloud" },
-      body: JSON.stringify({ session_id: "S-TOP", cwd: "~", engine: "antigravity", model: "gemini-4-neon-high" }),
-    }));
+    hub.board.adopt("cloud", { session_id: "S-TOP", cwd: "~", engine: "antigravity", model: "gemini-4-neon-high" });
     hub.webSocketMessage(ws as any, JSON.stringify({ type: "own_turn", session_id: "S-TOP" }));
 
     // Ada clicks Stop in the app
@@ -508,11 +485,7 @@ describe("Hub /v1/usage", () => {
       try { received.push(JSON.parse(data)); } catch { /* ignore */ }
       origSend(data);
     };
-    await hub.fetch(new Request("https://hub.test/sync/agent?machine=cloud", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session_id: "S-AG", cwd: "~", engine: "claude-code", model: "opus" }),
-    }));
+    hub.board.adopt("cloud", { session_id: "S-AG", cwd: "~", engine: "claude-code", model: "opus" });
     const before = received.length;
     const res = await hub.fetch(new Request("https://hub.test/v1/sessions/S-AG/engine", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ engine: "claude-code-2", model: "haiku" }),
@@ -786,10 +759,7 @@ describe("Hub WebSocket close resilience", () => {
     expect(putRes.status).toBe(200);
 
     // Adopt a top-level agent and call spawn via admin /board/tool (same Board instance).
-    const adopted = await (await hub.fetch(new Request("https://hub.test/sync/agent?machine=cloud", {
-      method: "POST",
-      body: JSON.stringify({ session_id: "S-TOP", cwd: "~/workspace", engine: "claude-code", model: "opus" }),
-    }))).json() as { name: string };
+    const adopted = hub.board.adopt("cloud", { session_id: "S-TOP", cwd: "~/workspace", engine: "claude-code", model: "opus" });
 
     const agentsRes = await (await hub.fetch(new Request(`https://hub.test/api/agents/${adopted.name}/call`, {
       method: "POST",
@@ -921,12 +891,8 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
     expect(otherReqs).toEqual([]);
 
     // 2) Unmirrored Board-owned session on offline `cloud`: also returns 503 with zero probes (never 404).
-    const adoptRes = await hub.fetch(new Request("https://hub.test/sync/agent?machine=cloud", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session_id: "S-BOARD-OFF", cwd: "~/workspace", engine: "claude-code", model: "opus" }),
-    }));
-    expect(adoptRes.status).toBe(200);
+    const owner = hub.board.adopt("cloud", { session_id: "S-BOARD-OFF", cwd: "~/workspace", engine: "claude-code", model: "opus" });
+    expect(hub.board.bySession("S-BOARD-OFF")?.name).toBe(owner.name);
     const boardSend = await hub.fetch(new Request("https://hub.test/v1/sessions/S-BOARD-OFF/messages", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -944,6 +910,7 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
     });
     await seedMirrored(hub, "codelab-neo", "S-PONG", { title: "Reply with just the word pong", unread: true });
 
+    hub.board.adopt("codelab-neo", { session_id: "S-PONG" });
     // Attach a fake app feed socket to verify sidebar refresh events.
     const feedEvents: any[] = [];
     sockets.push({
@@ -1006,7 +973,8 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
     }));
 
     const board = (hub as any).board;
-    board.adopt("cloud", { session_id: "S-LEAD", cwd: "~/workspace", engine: "antigravity", model: "gemini-4-neon-high", pin: "toplevel" });
+    const pinned = board.adopt("cloud", { session_id: "S-LEAD", cwd: "~/workspace", engine: "antigravity", model: "gemini-4-neon-high" });
+    board.setPin(pinned.name, "toplevel");
     const sql = (hub as any).ctx.storage.sql;
     sql.exec(
       "INSERT INTO retired (session, machine, at, agent) VALUES ('S-OLD-RW', 'work-mac', ?, 'resource-watch')",
@@ -1029,6 +997,7 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
     const { hub } = makeHub();
     await seedMirrored(hub, "work-mac", "S-SOLO", { title: "Solo Offline" });
 
+    hub.board.adopt("work-mac", { session_id: "S-SOLO" });
     const pinRes = await hub.fetch(new Request("https://hub.test/v1/sessions/S-SOLO/organize", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1227,9 +1196,9 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
         cwd: "~/workspace",
         engine: "claude-code",
         model: "opus@high",
-        pin: "toplevel",
       });
       const ag = board.bySession("S-OLD");
+      board.setPin(ag.name, "toplevel");
       const oldIdleAt = Date.now() - 150 * 60_000;
       sql.exec(
         "UPDATE agents SET last_idle_at = ?, context_used = 210000, look = ? WHERE name = ?",
@@ -1389,7 +1358,7 @@ describe("MCP explicit messaging _meta forwarding", () => {
   it("forwards _meta['claude/endTurn']=true on send_message(last_message=true) and no_reply_needed, and omits it on interim or errors", async () => {
     const { hub, connectRunner } = makeHub();
     connectRunner("cloud", { always_on: true, default: true, messaging: 2, engines: { "claude-code": { default: "opus", models: ["opus"] } } }, () => ({ body: { ok: true } }));
-    (hub as any).board.start({ name: "lead", text: "hi", model: "claude-code/opus" });
+    startAgent(hub.board, { name: "lead", text: "hi", model: "claude-code/opus" });
     (hub as any).board.receive("cloud", { type: "session", agent: "lead", session_id: "sess-lead" });
 
     const callTool = async (id: number, name: string, args: Record<string, unknown>) => {
@@ -1511,9 +1480,9 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
 
     const board = (hub as any).board;
     const sql = (hub as any).ctx.storage.sql;
-    board.start({ name: "lead", text: "coordinate team", model: "claude-code/opus@high" });
+    startAgent(hub.board, { name: "lead", text: "coordinate team", model: "claude-code/opus@high" });
     board.receive("cloud", { type: "session", agent: "lead", session_id: "S-LEAD-1" });
-    board.start({ name: "ops", text: "watch deploys", model: "claude-code/opus@high" });
+    startAgent(hub.board, { name: "ops", text: "watch deploys", model: "claude-code/opus@high" });
     board.receive("cloud", { type: "session", agent: "ops", session_id: "S-OPS-1" });
     // Finish initial turn cleanly so ops is idle with small context (10k), 0 idle time, and legacy messaging_active=0.
     sql.exec("UPDATE agents SET messaging_active = 0 WHERE name = 'ops'");
@@ -1961,7 +1930,8 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
 
     const board = (hub as any).board;
     const sql = (hub as any).ctx.storage.sql;
-    const adopted = board.adopt("cloud", { session_id: "S-LEAD", cwd: "~/workspace", engine: "claude-code", model: "opus", pin: "toplevel" });
+    const adopted = board.adopt("cloud", { session_id: "S-LEAD", cwd: "~/workspace", engine: "claude-code", model: "opus" });
+    board.setPin(adopted.name, "toplevel");
     const leadName = String(adopted.name);
     const postsOf = () => sql.exec("SELECT * FROM posts WHERE channel = ? ORDER BY n", leadName).toArray();
 
@@ -2053,7 +2023,8 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
 
     const board = (hub as any).board;
     const sql = (hub as any).ctx.storage.sql;
-    const adopted = board.adopt("cloud", { session_id: "S-REC-1", cwd: "~/workspace", engine: "claude-code", model: "opus", pin: "toplevel" });
+    const adopted = board.adopt("cloud", { session_id: "S-REC-1", cwd: "~/workspace", engine: "claude-code", model: "opus" });
+    board.setPin(adopted.name, "toplevel");
     const name = String(adopted.name);
     sql.exec("UPDATE agents SET context_used = 200000, last_idle_at = ? WHERE name = ?", Date.now() - 3 * 3600_000, name);
 
