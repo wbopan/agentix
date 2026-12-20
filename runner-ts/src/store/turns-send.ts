@@ -37,6 +37,7 @@ import * as messaging from "../transcript/messaging";
 import { ANSWERED_AFTER, LIVE_STREAM_ORD, Session } from "../transcript/session";
 import { DONE, isRefusalFallbackQuestion, questionTextAnswer, type Item } from "../transcript/shape";
 import { cleanFilename, imageMeta, sniffMime, stripHiddenBlocks } from "../transcript/text";
+import { checkBoardCwd } from "./catalog";
 import { BusyError, ReadOnlyError, ValidationError } from "./errors";
 import { type Store } from "./index";
 import { switchAgyAccount, switchClaudeAccount, switchCodexAccount } from "./transfer";
@@ -294,6 +295,7 @@ export function sendMessage(store: Store, s: Session, opts: SendOptions): Item |
     if (existing) return publicMessage(existing);
     if (s.hasMessageId(liveMid)) return null;
   }
+  checkBoardCwd(store, s);
   const attachments = checkedAttachments(opts.attachments) ?? [];
   rememberAuthor(s.id, opts.text, opts.by);
   const q = s.question;

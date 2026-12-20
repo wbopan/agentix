@@ -60,6 +60,7 @@ import {
   type Item,
 } from "../transcript/shape";
 import { scheduleAutoCompact } from "./auto-compact";
+import { checkBoardCwd } from "./catalog";
 import { BusyError, NotFoundError, ReadOnlyError } from "./errors";
 import { type Store } from "./index";
 import {
@@ -263,8 +264,9 @@ export async function ensureLoaded(store: Store, s: Session): Promise<void> {
             : s.source === "codex"
               ? codexMcpServers(s.id)
               : agyMcpServers();
-        let loadCwd = healedCwd || rawLoadCwd;
-        if (!existsSync(loadCwd)) {
+        const migrated = checkBoardCwd(store, s);
+        let loadCwd = migrated || healedCwd || rawLoadCwd;
+        if (!migrated && !existsSync(loadCwd)) {
           mkdirSync(DEFAULT_WORKSPACE, { recursive: true });
           loadCwd = DEFAULT_WORKSPACE;
         }

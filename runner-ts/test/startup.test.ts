@@ -1,4 +1,4 @@
-import { appendFileSync, copyFileSync, linkSync, mkdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, linkSync, mkdirSync, readFileSync, renameSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { buildSync } from "esbuild";
@@ -447,6 +447,84 @@ it.each([true, false])("keeps the directory unavailable while a transcript is lo
   expect((await restored.json() as { session: { items: unknown[] } }).session.items).toHaveLength(1000);
   child.kill("SIGTERM");
   await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(0), wait);
+});
+
+it.each([false, true])("checks the migrated workspace on delivery (redirected=%s)", async redirected => {
+  const f = setup();
+  history(f, 0);
+  const workspace = join(f.home, "workspace");
+  if (redirected) symlinkSync(f.home, workspace);
+  else mkdirSync(workspace);
+  mkdirSync(join(f.home, ".local/bin"), { recursive: true });
+  writeFileSync(join(f.home, ".local/bin/agy"), `#!/bin/sh
+export FAKE_LOG="$HOME/calls"
+pwd -P > "$HOME/host-$$"
+exec node "${resolve(__dirname, "fixtures/fake-acp.mjs")}"
+`, { mode: 0o755 });
+  writeFileSync(join(f.state, "board.json"), JSON.stringify({ agents: { "agy-0": "reader" } }));
+  const db = new DatabaseSync(join(f.home, ".gemini/antigravity-cli/conversation_summaries.db"));
+  try {
+    db.exec(`CREATE TABLE conversation_summaries(conversation_id, title, workspace_uris, agent_name,
+      parent_conversation_id, step_count, app_data_dir, raw_summary)`);
+    db.prepare("INSERT INTO conversation_summaries(conversation_id, workspace_uris) VALUES (?, ?)")
+      .run("agy-0", JSON.stringify(["file:///home/retired-" + process.pid + "/workspace"]));
+  } finally { db.close(); }
+  const { base, post } = await f.runner();
+  await expectStartupReset(base);
+  const response = await post("/v1/sessions/agy-0/messages", { text: "hello" });
+  if (redirected) {
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining("workspace") });
+    return;
+  }
+  expect(response.status).toBe(202);
+  await vi.waitFor(() => {
+    const calls = readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(calls).toContainEqual(expect.objectContaining({ method: "session/load",
+      params: expect.objectContaining({ sessionId: "agy-0", cwd: workspace }) }));
+    expect(calls).toContainEqual(expect.objectContaining({ method: "session/prompt",
+      params: expect.objectContaining({ sessionId: "agy-0" }) }));
+    const prompt = calls.find(call => call.method === "session/prompt" && call.params.sessionId === "agy-0");
+    expect(readFileSync(join(f.home, "host-" + prompt.pid), "utf8").trim()).toBe(workspace);
+  }, { timeout: 20000 });
+  renameSync(workspace, join(f.home, "previous"));
+  symlinkSync(f.home, workspace);
+  expect((await post("/v1/sessions/agy-0/messages", { text: "second" })).status).toBe(409);
+});
+
+it("resolves migrated board workspaces when reading the Antigravity catalog", async () => {
+  const f = setup();
+  history(f, 0);
+  const workspace = join(f.home, "workspace");
+  const tree = join(f.home, "worktrees/worker/project");
+  mkdirSync(workspace);
+  mkdirSync(tree, { recursive: true });
+  symlinkSync(workspace, join(f.home, "worktrees/worker/alias"));
+  const old = "/home/retired-" + process.pid;
+  const paths = [old, old + "/workspace", old + "/worktrees/worker/project",
+    old + "/worktrees/other/project", old + "/custom", old + "/workspace", f.home,
+    old + "/worktrees/worker/..", old + "/worktrees/worker/alias", old + "/worktrees/worker/missing"];
+  writeFileSync(join(f.state, "board.json"), JSON.stringify({
+    agents: { "agy-0": "lead", "agy-1": "reader", "agy-2": "worker", "agy-3": "worker",
+      "agy-4": "custom", "agy-6": "local", "agy-7": "worker", "agy-8": "worker", "agy-9": "worker" },
+  }));
+  const db = new DatabaseSync(join(f.home, ".gemini/antigravity-cli/conversation_summaries.db"));
+  try {
+    db.exec(`CREATE TABLE conversation_summaries(conversation_id, title, workspace_uris, agent_name,
+      parent_conversation_id, step_count, app_data_dir, raw_summary)`);
+    const add = db.prepare("INSERT INTO conversation_summaries(conversation_id, workspace_uris) VALUES (?, ?)");
+    paths.forEach((path, i) => add.run("agy-" + i, JSON.stringify(["file://" + path])));
+  } finally { db.close(); }
+  const { base, post } = await f.runner();
+  const results = await Promise.all(paths.map(async (_, i) => {
+    const r = await fetch(base + "/v1/sessions/agy-" + i + "?limit=1");
+    expect(r.status).toBe(200);
+    return (await r.json() as { session: { cwd: string } }).session.cwd;
+  }));
+  expect(results).toEqual([workspace, workspace, tree, ...paths.slice(3)]);
+  for (const i of [3, 7, 8, 9]) {
+    expect((await post("/v1/sessions/agy-" + i + "/messages", { text: "hello" })).status).toBe(409);
+  }
 });
 
 it("waits for the AGY parent index before listing top-level conversations", async () => {

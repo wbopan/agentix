@@ -198,6 +198,7 @@ export function resolveAcpFolder(store: Store, sid: string | null | undefined, c
     }
     folder = cur.cwd || cur.meta.cwd || cwd || HOME;
   }
+  if (cur.meta.migratedFrom) return folder;
   try {
     return statSync(expandHome(folder)).isDirectory() ? folder : DEFAULT_WORKSPACE;
   } catch {

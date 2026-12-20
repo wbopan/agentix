@@ -59,6 +59,14 @@ conversation does not block reads of other conversations. Previews and sort orde
 can change as transcripts load. Opening a conversation loads its history immediately.
 The runner sends a reset event after the initial scan and only then starts periodic mirroring.
 
+After an OS account change, Antigravity may retain absolute paths in its conversation index.
+For board conversations, the Node runner maps an inaccessible former home or its `workspace`
+to the current `~/workspace`. It also recognizes an existing `~/worktrees/<agent>/<repo>`
+for the same agent. The destination must be accessible and free of redirected path components.
+If that destination is missing or redirected, sending fails with HTTP 409 instead of
+opening the conversation in another folder. The runner leaves readable paths and the
+original index unchanged.
+
 ## Node runner networking
 
 On reconnect, the hub requests missing conversation titles and the Node runner sends

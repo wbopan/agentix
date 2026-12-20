@@ -26,6 +26,7 @@ import { ArtifactsManager } from "./artifacts";
 import { applyBoardDirectory, checkRecycleSourceFor, computeBoardState, resolveWhose } from "./board";
 import {
   boardCwd,
+  checkBoardCwd,
   claudeSessionOf,
   cleanupUploads,
   emitStoreList,
@@ -749,6 +750,7 @@ export class Store {
   async acpOf(s: Session): Promise<EngineProcess> {
     if (s.source === "claude") return this.pools.getClaude(s.account);
     if (s.source === "codex") return this.pools.getCodex(s.account);
+    checkBoardCwd(this, s);
     return this.pools.agyForSession(s.id);
   }
 
