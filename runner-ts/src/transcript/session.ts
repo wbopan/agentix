@@ -110,6 +110,7 @@ export class Session {
 
   dbStamp: unknown = null;
   updated = 0;
+  agyHistoryUpdated = 0;
   plannerFinishedAt: number | null = null;
   plannerDone = -1;
   openPlanner = new Set<string>();
@@ -460,7 +461,11 @@ export class Session {
   // Unlike answered, this checks the previous reply even after a new user item
   // has entered pending. A running planner must keep its adoption barrier.
   get parkedAgyPrompt(): boolean {
-    return this.source === "cli" && this.quietPlanner && !this.streaming && this.backgroundTasks.length > 0;
+    if (this.source !== "cli" || !this.quietPlanner || this.streaming) return false;
+    // Sending a new message also advances updated. Only transcript changes can
+    // show that the completed reply belongs to the adopted prompt.
+    const started = this.adoptedPromptSince();
+    return started !== null && this.agyHistoryUpdated > started && this.backgroundTasks.length > 0;
   }
 
   get answered(): boolean {

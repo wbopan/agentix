@@ -62,6 +62,7 @@ export function readAgySessionDb(s: Session, wantTtft: (heads: Array<{ idx: numb
     s.stepsVer++;
     s.dbSlimSnap.clear();
     s.lastStep = null;
+    s.agyHistoryUpdated = 0;
     s.plannerFinishedAt = null;
     s.running = false;
     s.dirty = true;
@@ -200,6 +201,7 @@ export function readAgySessionDb(s: Session, wantTtft: (heads: Array<{ idx: numb
   const keepStamp = Boolean(usedImmutable && stamp[1]?.[1]);
   if (!keepStamp) s.dbStamp = stampKey;
   if (rows.size > 0 || s.steps.size !== prevCount || !s.steps.size) {
+    s.agyHistoryUpdated = usedImmutable ? 0 : changed;
     s.updated = usedImmutable ? Math.max(s.updated, changed) : changed;
   }
   s.plannerFinishedAt = plannerFinishedAt;
