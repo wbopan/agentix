@@ -82,6 +82,13 @@ CREATE TABLE IF NOT EXISTS issues (
   first_seen INTEGER NOT NULL,
   last_seen INTEGER NOT NULL,
   post_seq INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS client_sends (
+  id TEXT PRIMARY KEY,
+  session TEXT NOT NULL,
+  status INTEGER NOT NULL,
+  body TEXT NOT NULL,
+  ts INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS client_sends_ts ON client_sends (ts);
 `;
 
 
@@ -124,4 +131,11 @@ export function migrate(sql: Sql): void {
     first_seen INTEGER NOT NULL,
     last_seen INTEGER NOT NULL,
     post_seq INTEGER NOT NULL DEFAULT 0)`);
+  sql.exec(`CREATE TABLE IF NOT EXISTS client_sends (
+    id TEXT PRIMARY KEY,
+    session TEXT NOT NULL,
+    status INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    ts INTEGER NOT NULL)`);
+  sql.exec("CREATE INDEX IF NOT EXISTS client_sends_ts ON client_sends (ts)");
 }

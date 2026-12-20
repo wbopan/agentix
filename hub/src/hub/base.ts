@@ -33,6 +33,14 @@ export const FEED = "feed";
 export const WS_OPEN = 1;
 
 
+/** Committed 2xx response cached for client-side idempotency (`client_msg_id`). */
+export interface ClientSendResult {
+  status: number;
+  body: string;
+  session: string;
+  machine?: string;
+}
+
 /** What a runner's socket carries across hibernation: whether the machine stays on, and the id of the runner request
  *  whose stream of changes this object follows (src/events.ts). */
 export interface RunnerState {

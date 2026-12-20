@@ -9,6 +9,7 @@ import { runnerPostEngine } from "../board/recycle";
 import { wrapHandoff } from "../messages";
 import { say } from "../text";
 import { artifactKeysFor, json, objectOf, offline, withMachine } from "./base";
+import { withClientSendIdempotency } from "./idempotency";
 import * as machines from "./machines";
 import * as relay from "./relay";
 
@@ -643,152 +644,14 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
       }
     }
   }
-  let directUserMsgBody: Record<string, unknown> | null = null;
-  let directUserText = "";
   if (request.method === "POST" && isSession && parts.length === 4 && parts[3] === "messages") {
     const msgBody = parseJsonOr(wire.SessionMessage, new TextDecoder().decode(sent), refuse);
     const rawText = msgBody.text ?? "";
     const hasAttachments = !!msgBody.attachments?.length;
     if (!rawText.trim() && !hasAttachments) return json({ error: "text is empty" }, 400);
-    h.board.clearStopped(id);
-    const manualCmd = !msgBody.by ? parseManualRecycleCommand(rawText) : { matched: false as const };
-    const redirectToActive = async (targetSid: string, targetAgent: string, overrideText?: string): Promise<Response> => {
-      const redirUrl = new URL(url.toString());
-      redirUrl.pathname = `/v1/sessions/${encodeURIComponent(targetSid)}/messages`;
-      const redirHeaders = new Headers(request.headers);
-      redirHeaders.delete("X-Agentix-Recycle");
-      const redirBody = overrideText !== undefined
-        ? new TextEncoder().encode(JSON.stringify({ ...msgBody, text: overrideText }))
-        : sent.slice();
-      const redirReq = new Request(redirUrl.toString(), {
-        method: "POST",
-        headers: redirHeaders,
-        body: redirBody,
-      });
-      const redirResp = await one(h, redirReq, targetSid, redirUrl, copied);
-      if (!redirResp.ok) return redirResp;
-      const payload = await objectOf(redirResp);
-      if (payload && typeof payload === "object" && !Array.isArray(payload)) {
-        return json({ ...payload, recycled_to: targetSid, agent: targetAgent }, redirResp.status);
-      }
-      return json({ ok: true, recycled_to: targetSid, agent: targetAgent }, redirResp.status);
-    };
-    // P0-1: If a recycle for this session is already in flight, wait for it and route into the new session.
-    let skipAutoRecycle = false;
-    const inFlight = h.userRecycleInFlight.get(id);
-    if (inFlight) {
-      const settled = await inFlight;
-      if (settled && settled.newSid !== id) {
-        if (manualCmd.matched) {
-          if (!manualCmd.followUp && !hasAttachments) {
-            return json({ ok: true, recycled_to: settled.newSid, agent: settled.agent, already_recycled: true }, 200);
-          }
-          return redirectToActive(settled.newSid, settled.agent, manualCmd.followUp);
-        }
-        return redirectToActive(settled.newSid, settled.agent);
-      }
-      skipAutoRecycle = true;
-    }
-    if (home) {
-      const current = h.board.agent(home.name);
-      if (current?.session_id && current.session_id !== id) return redirectToActive(current.session_id, home.name);
-      if (!home.engine) return json({ error: "Configure a runner engine to start Everything." }, 503);
-      if (current?.working || h.userRecycleInFlight.has(id)) return json({ error: "home is starting" }, 409);
-      const handoffText = homeRole();
-      const res = await executeSessionRecycle(h, {
-        agent: home.name, oldSid: id, machine: home.machine, cwd: home.cwd, repo: null,
-        postEngine: runnerPostEngine(home.engine), model: home.model, displayName: home.display_name,
-        summary: "Opened the home conversation.", handoffText, turnSource: "person",
-        wrappedText: handoffText ? `${wrapHandoff(handoffText)}\n\n${rawText}` : rawText,
-      }, { attachments: msgBody.attachments, userText: rawText, copied,
-        device: String(msgBody.device || request.headers.get("X-Agentix-Device") || "") });
-      if (res.kind === "response") return res.response;
-      if (res.kind === "busy") return json({ error: "home is busy" }, 409);
-      return json({ ok: true, recycled_to: res.newSid, agent: res.agent, session: res.session, item: res.item });
-    }
-    // P0-1: Never deliver a user message into a retired session when its agent already moved to a newer session.
-    const retiredActive = h.board.activeSessionForRetired(id);
-    if (retiredActive) {
-      if (manualCmd.matched) {
-        if (!manualCmd.followUp && !hasAttachments) {
-          return json({ ok: true, recycled_to: retiredActive.sessionId, agent: retiredActive.agent, already_recycled: true }, 200);
-        }
-        return redirectToActive(retiredActive.sessionId, retiredActive.agent, manualCmd.followUp);
-      }
-      return redirectToActive(retiredActive.sessionId, retiredActive.agent);
-    }
-    // P0-3: Only trigger direct-message recycle when the client declares support for `recycled_to`.
-    const headerSupportsRecycle = request.headers.get("X-Agentix-Recycle") === "1" || msgBody.supports_recycle === true;
-    const device = (typeof msgBody.device === "string" ? msgBody.device : request.headers.get("X-Agentix-Device") || "").trim();
-    if (manualCmd.matched) {
-      if (!headerSupportsRecycle) {
-        return json({
-          error: say(
-            "当前客户端版本不支持 /recycle 切换新会话，请更新 App 后重试",
-            "client version does not support /recycle session switch; please update the app",
-          ),
-        }, 400);
-      }
-      let plan: UserRecyclePlan;
-      try {
-        plan = h.board.planManualRecycle(id, { followUp: manualCmd.followUp, hasAttachments, initiator: "user" });
-      } catch (e) {
-        if (e instanceof ManualRecycleError) return json({ error: e.message }, e.status);
-        throw e;
-      }
-      const res = await executeSessionRecycle(h, plan, {
-        attachments: hasAttachments ? msgBody.attachments : undefined,
-        device,
-        userText: manualCmd.followUp || undefined,
-        copied,
-      });
-      if (res.kind === "ok") {
-        return json({
-          ok: true,
-          recycled_to: res.newSid,
-          agent: res.agent,
-          session: res.session,
-          ...(res.item ? { item: res.item } : {}),
-        }, 200);
-      }
-      if (res.kind === "busy") {
-        return json({ error: busyRecycleMessage(h, plan.agent, res.working) }, 409);
-      }
-      return res.response;
-    }
-    const clientSupportsAutoRecycle = !skipAutoRecycle && headerSupportsRecycle;
-    if (clientSupportsAutoRecycle && !msgBody.by) {
-      const plan = h.board.planUserRecycle(id, rawText, hasAttachments);
-      if (plan && h.live(plan.machine)) {
-        const res = await executeSessionRecycle(h, plan, {
-          attachments: hasAttachments ? msgBody.attachments : undefined,
-          device,
-          userText: rawText,
-          copied,
-        });
-        if (res.kind === "ok") {
-          return json({
-            ok: true,
-            recycled_to: res.newSid,
-            agent: res.agent,
-            session: res.session,
-            ...(res.item ? { item: res.item } : {}),
-          }, 200);
-        }
-        if (res.kind === "busy") {
-          // Fall through cleanly to proxy the original POST /v1/sessions/<id>/messages.
-        } else if (res.response.status === 400) {
-          await res.response.body?.cancel();
-          // Fall through to the existing session if session creation rejected input/cwd before starting.
-        } else {
-          return res.response;
-        }
-      }
-    }
-    if (!msgBody.by && rawText.trim() && !rawText.trimStart().startsWith("/")) {
-      directUserMsgBody = msgBody;
-      directUserText = rawText;
-    }
+    return withClientSendIdempotency(h, msgBody.client_msg_id, id, () =>
+      sendSessionMessage(h, request, id, url, sent, msgBody, home, copied),
+    );
   }
   if (request.method === "POST" && isSession && parts.length === 4 && parts[3] === "cancel") {
     h.board.markStopped(id);
@@ -828,13 +691,195 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
   if (isSession && hint && hint !== "external" && !h.live(hint)) return mirrorFallback();
   if (!sockets.length) return mirrorFallback();
 
+  let response: Response | undefined;
+  for (const [i, socket] of sockets.entries()) {
+    response = await relay.carry(h, socket, request.method, url.pathname + url.search, request.headers.get("Content-Type"), forwardSent, copied);
+    if (response.status !== 404) {
+      const machine = h.ctx.getTags(socket)[0];
+      h.found.set(id, machine);
+      // A conversation's detail is a snapshot at the runner's number: the app keeps the changes the stream brought
+      // while it loaded that are numbered after it, in this object's numbering.
+      if (request.method === "GET" && response.ok && /^\/v1\/sessions\/[^/]+$/.test(url.pathname)) {
+        const detail = (await response.json()) as Row;
+        if (typeof detail.seq === "number") detail.seq = h.events.number(machine, detail.seq);
+        if (typeof detail.boot === "string") detail.boot = h.events.boot();
+        return withMachine(new Response(JSON.stringify(detail), { status: response.status, headers: response.headers }), machine);
+      }
+      return withMachine(response, machine);
+    }
+    // The last 404 stays readable if mirrorFallback returns it ("Body has already been used", 2026-12-02).
+    if (i < sockets.length - 1) await response.body?.cancel();
+  }
+  const fallback = mirrorFallback(response);
+  if (fallback !== response) await response?.body?.cancel();
+  return fallback;
+}
+
+/** Handles `POST /v1/sessions/<id>/messages` inside `withClientSendIdempotency`. */
+async function sendSessionMessage(
+  h: Hub,
+  request: Request,
+  id: string,
+  url: URL,
+  sent: Uint8Array,
+  msgBody: wire.SessionMessage,
+  home: Row | undefined,
+  copied: () => Response,
+): Promise<Response> {
+  const rawText = msgBody.text ?? "";
+  const hasAttachments = !!msgBody.attachments?.length;
+  h.board.clearStopped(id);
+  const manualCmd = !msgBody.by ? parseManualRecycleCommand(rawText) : { matched: false as const };
+  const redirectToActive = async (targetSid: string, targetAgent: string, overrideText?: string): Promise<Response> => {
+    const redirUrl = new URL(url.toString());
+    redirUrl.pathname = `/v1/sessions/${encodeURIComponent(targetSid)}/messages`;
+    const redirHeaders = new Headers(request.headers);
+    redirHeaders.delete("X-Agentix-Recycle");
+    // Strip `client_msg_id` on internal redirect so the nested `one()` call does not wait on the outer in-flight entry.
+    const { client_msg_id: _omit, ...redirMsgBody } = msgBody;
+    const redirBody = new TextEncoder().encode(JSON.stringify(
+      overrideText !== undefined ? { ...redirMsgBody, text: overrideText } : redirMsgBody,
+    ));
+    const redirReq = new Request(redirUrl.toString(), {
+      method: "POST",
+      headers: redirHeaders,
+      body: redirBody,
+    });
+    const redirResp = await one(h, redirReq, targetSid, redirUrl, copied);
+    if (!redirResp.ok) return redirResp;
+    const payload = await objectOf(redirResp);
+    if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+      return json({ ...payload, recycled_to: targetSid, agent: targetAgent }, redirResp.status);
+    }
+    return json({ ok: true, recycled_to: targetSid, agent: targetAgent }, redirResp.status);
+  };
+  // P0-1: If a recycle for this session is already in flight, wait for it and route into the new session.
+  let skipAutoRecycle = false;
+  const inFlight = h.userRecycleInFlight.get(id);
+  if (inFlight) {
+    const settled = await inFlight;
+    if (settled && settled.newSid !== id) {
+      if (manualCmd.matched) {
+        if (!manualCmd.followUp && !hasAttachments) {
+          return json({ ok: true, recycled_to: settled.newSid, agent: settled.agent, already_recycled: true }, 200);
+        }
+        return redirectToActive(settled.newSid, settled.agent, manualCmd.followUp);
+      }
+      return redirectToActive(settled.newSid, settled.agent);
+    }
+    skipAutoRecycle = true;
+  }
+  if (home) {
+    const current = h.board.agent(home.name);
+    if (current?.session_id && current.session_id !== id) return redirectToActive(current.session_id, home.name);
+    if (!home.engine) return json({ error: "Configure a runner engine to start Everything." }, 503);
+    if (current?.working || h.userRecycleInFlight.has(id)) return json({ error: "home is starting" }, 409);
+    const handoffText = homeRole();
+    const res = await executeSessionRecycle(h, {
+      agent: home.name, oldSid: id, machine: home.machine, cwd: home.cwd, repo: null,
+      postEngine: runnerPostEngine(home.engine), model: home.model, displayName: home.display_name,
+      summary: "Opened the home conversation.", handoffText, turnSource: "person",
+      wrappedText: handoffText ? `${wrapHandoff(handoffText)}\n\n${rawText}` : rawText,
+    }, { attachments: msgBody.attachments, userText: rawText, copied,
+      device: String(msgBody.device || request.headers.get("X-Agentix-Device") || "") });
+    if (res.kind === "response") return res.response;
+    if (res.kind === "busy") return json({ error: "home is busy" }, 409);
+    return json({ ok: true, recycled_to: res.newSid, agent: res.agent, session: res.session, item: res.item });
+  }
+  // P0-1: Never deliver a user message into a retired session when its agent already moved to a newer session.
+  const retiredActive = h.board.activeSessionForRetired(id);
+  if (retiredActive) {
+    if (manualCmd.matched) {
+      if (!manualCmd.followUp && !hasAttachments) {
+        return json({ ok: true, recycled_to: retiredActive.sessionId, agent: retiredActive.agent, already_recycled: true }, 200);
+      }
+      return redirectToActive(retiredActive.sessionId, retiredActive.agent, manualCmd.followUp);
+    }
+    return redirectToActive(retiredActive.sessionId, retiredActive.agent);
+  }
+  // P0-3: Only trigger direct-message recycle when the client declares support for `recycled_to`.
+  const headerSupportsRecycle = request.headers.get("X-Agentix-Recycle") === "1" || msgBody.supports_recycle === true;
+  const device = (typeof msgBody.device === "string" ? msgBody.device : request.headers.get("X-Agentix-Device") || "").trim();
+  if (manualCmd.matched) {
+    if (!headerSupportsRecycle) {
+      return json({
+        error: say(
+          "当前客户端版本不支持 /recycle 切换新会话，请更新 App 后重试",
+          "client version does not support /recycle session switch; please update the app",
+        ),
+      }, 400);
+    }
+    let plan: UserRecyclePlan;
+    try {
+      plan = h.board.planManualRecycle(id, { followUp: manualCmd.followUp, hasAttachments, initiator: "user" });
+    } catch (e) {
+      if (e instanceof ManualRecycleError) return json({ error: e.message }, e.status);
+      throw e;
+    }
+    const res = await executeSessionRecycle(h, plan, {
+      attachments: hasAttachments ? msgBody.attachments : undefined,
+      device,
+      userText: manualCmd.followUp || undefined,
+      copied,
+    });
+    if (res.kind === "ok") {
+      return json({
+        ok: true,
+        recycled_to: res.newSid,
+        agent: res.agent,
+        session: res.session,
+        ...(res.item ? { item: res.item } : {}),
+      }, 200);
+    }
+    if (res.kind === "busy") {
+      return json({ error: busyRecycleMessage(h, plan.agent, res.working) }, 409);
+    }
+    return res.response;
+  }
+  const clientSupportsAutoRecycle = !skipAutoRecycle && headerSupportsRecycle;
+  if (clientSupportsAutoRecycle && !msgBody.by) {
+    const plan = h.board.planUserRecycle(id, rawText, hasAttachments);
+    if (plan && h.live(plan.machine)) {
+      const res = await executeSessionRecycle(h, plan, {
+        attachments: hasAttachments ? msgBody.attachments : undefined,
+        device,
+        userText: rawText,
+        copied,
+      });
+      if (res.kind === "ok") {
+        return json({
+          ok: true,
+          recycled_to: res.newSid,
+          agent: res.agent,
+          session: res.session,
+          ...(res.item ? { item: res.item } : {}),
+        }, 200);
+      }
+      if (res.kind === "busy") {
+        // Fall through cleanly to proxy the original POST /v1/sessions/<id>/messages.
+      } else if (res.response.status === 400) {
+        await res.response.body?.cancel();
+        // Fall through to the existing session if session creation rejected input/cwd before starting.
+      } else {
+        return res.response;
+      }
+    }
+  }
+
+  const hint = h.board.machineOf(id) ?? h.found.get(id) ?? h.mirror.owner(id);
+  const order = [...new Set([hint, ...h.mirror.machines(), ...h.runners().map((ws) => h.ctx.getTags(ws)[0])])];
+  const sockets = order.map((name) => h.live(name ?? undefined)).filter((ws): ws is WebSocket => !!ws);
+  if (hint && hint !== "external" && !h.live(hint)) return copied();
+  if (!sockets.length) return copied();
+
+  let forwardSent: Uint8Array = sent;
   let reservedChat: ReservedUserChat | null = null;
-  if (directUserMsgBody && directUserText) {
+  if (!msgBody.by && rawText.trim() && !rawText.trimStart().startsWith("/")) {
     const targetMachine = h.board.machineOf(id) ?? hint;
     if (targetMachine && h.board.machineSupportsMessageId(targetMachine)) {
-      reservedChat = h.board.reserveUserChat(id, directUserText);
+      reservedChat = h.board.reserveUserChat(id, rawText);
       if (reservedChat) {
-        forwardSent = new TextEncoder().encode(JSON.stringify({ ...directUserMsgBody, message_id: reservedChat.ref }));
+        forwardSent = new TextEncoder().encode(JSON.stringify({ ...msgBody, message_id: reservedChat.ref }));
       }
     }
   }
@@ -851,25 +896,19 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
         }
         const machine = h.ctx.getTags(socket)[0];
         h.found.set(id, machine);
-        // A conversation's detail is a snapshot at the runner's number: the app keeps the changes the stream brought
-        // while it loaded that are numbered after it, in this object's numbering.
-        if (request.method === "GET" && response.ok && /^\/v1\/sessions\/[^/]+$/.test(url.pathname)) {
-          const detail = (await response.json()) as Row;
-          if (typeof detail.seq === "number") detail.seq = h.events.number(machine, detail.seq);
-          if (typeof detail.boot === "string") detail.boot = h.events.boot();
-          return withMachine(new Response(JSON.stringify(detail), { status: response.status, headers: response.headers }), machine);
-        }
         return withMachine(response, machine);
       }
-      // The last 404 stays readable if mirrorFallback returns it ("Body has already been used", 2026-12-02).
       if (i < sockets.length - 1) await response.body?.cancel();
     }
   } finally {
     if (reservedChat) h.board.rollbackUserChat(reservedChat);
   }
-  const fallback = mirrorFallback(response);
-  if (fallback !== response) await response?.body?.cancel();
-  return fallback;
+  const owner = h.board.machineOf(id) ?? h.found.get(id) ?? h.mirror.owner(id);
+  if (owner && owner !== "external" && !h.live(owner)) {
+    await response?.body?.cancel();
+    return copied();
+  }
+  return response ?? copied();
 }
 
 /** Best-effort background cancel forwarded to the owning runner after `/kill` has updated Board state. */

@@ -307,10 +307,17 @@ struct API {
     /// Returns the message as the runner holds it: queued behind the running turn, handed to the agent,
     /// or redirected into a freshly recycled conversation (`recycledTo`) after a long cold gap.
     /// `invert`: the other of steer and queue than the Message While Working setting (⌘⏎).
-    func send(_ id: String, text: String, attachments: [Attachment], invert: Bool = false) async throws -> SendResult {
+    func send(
+        _ id: String,
+        text: String,
+        attachments: [Attachment],
+        invert: Bool = false,
+        clientMsgID: String? = nil
+    ) async throws -> SendResult {
         var body: [String: Any] = ["text": text, "device": Self.currentDeviceLabel]
         if invert { body["invert"] = true }
         if !attachments.isEmpty { body["attachments"] = Self.encode(attachments) }
+        if let clientMsgID, !clientMsgID.isEmpty { body["client_msg_id"] = clientMsgID }
         let data = try await post("/v1/sessions/\(id)/messages", body, timeout: 300, headers: ["X-Agentix-Recycle": "1"])
         do {
             return try await Self.decode(SendResult.self, from: data)
@@ -326,11 +333,12 @@ struct API {
     }
 
     /// Manually recycles an idle agent's conversation into a fresh lean session seeded with handoff context.
-    func recycle(_ id: String, text: String? = nil) async throws -> SendResult {
+    func recycle(_ id: String, text: String? = nil, clientMsgID: String? = nil) async throws -> SendResult {
         var body: [String: Any] = ["device": Self.currentDeviceLabel]
         if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             body["text"] = text
         }
+        if let clientMsgID, !clientMsgID.isEmpty { body["client_msg_id"] = clientMsgID }
         let data = try await post("/v1/sessions/\(id)/recycle", body, timeout: 300)
         do {
             return try await Self.decode(SendResult.self, from: data)
@@ -440,9 +448,17 @@ struct API {
         try check(data, response)
     }
 
-    nonisolated static func sendBackgroundMessage(_ sessionID: String, text: String) async throws {
+    nonisolated static func sendBackgroundMessage(
+        _ sessionID: String,
+        text: String,
+        clientMsgID: String = UUID().uuidString.lowercased()
+    ) async throws {
         let device = await MainActor.run { Self.currentDeviceLabel }
-        try await postBackground("/v1/sessions/\(sessionID)/messages", ["text": text, "device": device], timeout: 25)
+        try await postBackground(
+            "/v1/sessions/\(sessionID)/messages",
+            ["text": text, "device": device, "client_msg_id": clientMsgID],
+            timeout: 25
+        )
     }
 
     nonisolated static func markBackgroundRead(_ sessionID: String, deviceID: String? = nil) async throws {

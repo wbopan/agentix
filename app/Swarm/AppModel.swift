@@ -545,12 +545,17 @@ final class AppModel {
         let attachments: [Attachment]
         let invert: Bool
         let draftKeys: [String]
+        let clientMsgID: String
+        let started: Date
     }
     var localSeq = 0
     var unsentPayloads: [String: PendingSend] = [:]
     @ObservationIgnored var sendGuard = SendQueueGuard()
     @ObservationIgnored var sendSleepTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var sessionSendTail: [String: Task<Void, Never>] = [:]
+#if os(iOS)
+    @ObservationIgnored var activeSendBackgroundTasks: [String: UIBackgroundTaskIdentifier] = [:]
+#endif
     @ObservationIgnored var awaitingReply: [String: Date] = [:]
     @ObservationIgnored var removedItems = Set<String>()
     var failed: [String: String] = [:]

@@ -41,8 +41,16 @@ describe("app request bodies", () => {
     expect(body.device_id).toBe("d1");
   });
   it("takes null for unset optional fields", () => {
-    expect(api.SessionRecycle.safeParse({ text: null, device: null }).success).toBe(true);
+    expect(api.SessionRecycle.safeParse({ text: null, device: null, client_msg_id: null }).success).toBe(true);
     expect(api.SessionKill.safeParse({ unpin: null }).success).toBe(true);
     expect(api.SessionCreate.safeParse({ agent: null, title: null, recycle_from: null }).success).toBe(true);
+  });
+  it("accepts optional client_msg_id on SessionMessage and SessionRecycle and bounds its length", () => {
+    for (const schema of [api.SessionMessage, api.SessionRecycle]) {
+      expect(schema.safeParse({ text: "hi" }).success).toBe(true);
+      expect(schema.parse({ text: "hi", client_msg_id: "550e8400-e29b-41d4-a716-446655440000" }).client_msg_id)
+        .toBe("550e8400-e29b-41d4-a716-446655440000");
+      expect(schema.safeParse({ text: "hi", client_msg_id: "x".repeat(129) }).success).toBe(false);
+    }
   });
 });

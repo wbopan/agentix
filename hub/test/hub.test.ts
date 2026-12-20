@@ -2086,3 +2086,291 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
     expect(startCalls).toEqual([]);
   });
 });
+
+describe("client_msg_id idempotency", () => {
+  function setupIdemHub() {
+    const { hub, sockets } = makeHub();
+    let clock = 1_800_000_000_000;
+    (hub.board as unknown as { now: () => number }).now = () => clock;
+    const calls: { method: string; path: string; body: Record<string, unknown> | null }[] = [];
+    let createdSeq = 0;
+    let nextMode: "ok" | "defer" | "503" = "ok";
+    let releaseDeferred: (() => void) | null = null;
+
+    let attachment: unknown = null;
+    const pending = new Map<number, { method: string; path: string; chunks: number; parts: string[] }>();
+    const ws = {
+      readyState: 1,
+      serializeAttachment(v: unknown) { attachment = v; },
+      deserializeAttachment() { return attachment; },
+      close() { ws.readyState = 3; },
+      send(raw: string) {
+        const m = JSON.parse(raw);
+        if (m.type === "http") {
+          if (m.path.startsWith("/v1/events")) return;
+          if (m.chunks === 0) handle(m.id, m.method, m.path, "");
+          else pending.set(m.id, { method: m.method, path: m.path, chunks: m.chunks, parts: [] });
+        } else if (m.type === "http_data") {
+          const p = pending.get(m.id);
+          if (!p) return;
+          p.parts.push(Buffer.from(m.data, "base64").toString("utf8"));
+          if (p.parts.length >= p.chunks) {
+            pending.delete(m.id);
+            handle(m.id, p.method, p.path, p.parts.join(""));
+          }
+        }
+      },
+    };
+    const sendHttp = (id: number, status: number, payload: unknown) => {
+      const text = JSON.stringify(payload);
+      queueMicrotask(() => {
+        hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({
+          type: "http_head", id, status, headers: { "Content-Type": "application/json" },
+        }));
+        hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({
+          type: "http_body", id, data: Buffer.from(text).toString("base64"),
+        }));
+        hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({ type: "http_end", id }));
+      });
+    };
+    const handle = (id: number, method: string, path: string, raw: string) => {
+      const body = raw ? JSON.parse(raw) as Record<string, unknown> : null;
+      calls.push({ method, path, body });
+      if (nextMode === "503") {
+        sendHttp(id, 503, { error: "runner restarting" });
+        return;
+      }
+      if (method === "POST" && path === "/v1/sessions") {
+        createdSeq += 1;
+        const newSid = `S-NEW-${createdSeq}`;
+        const emit = () => sendHttp(id, 200, {
+          session: { id: newSid, title: "Icons", working: true, waiting_on_you: false, updated: clock / 1000, preview: "ok" },
+          item: { id: `live-${createdSeq}`, kind: "user", text: String(body?.text ?? "") },
+        });
+        if (nextMode === "defer") releaseDeferred = emit;
+        else emit();
+        return;
+      }
+      if (method === "POST" && path.endsWith("/messages")) {
+        sendHttp(id, 202, { ok: true, item: { id: `msg-${calls.length}`, kind: "user", text: String(body?.text ?? "") } });
+      }
+    };
+
+    sockets.push({ ws, tags: ["cloud"] });
+    hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({
+      type: "hello",
+      home: "~",
+      engines: { antigravity: { models: ["gemini-4-neon-high"], default: "gemini-4-neon-high" } },
+      busy: [],
+      own: [],
+      held: [],
+      always_on: true,
+      default: true,
+      messaging: 2,
+      recycle: 2,
+      message_id: 2,
+    }));
+
+    const board = hub.board;
+    const sql = hub.ctx.storage.sql;
+    board.adopt("cloud", {
+      session_id: "S-OLD",
+      cwd: "~/workspace",
+      engine: "antigravity",
+      model: "gemini-4-neon-high",
+    });
+    const ag = board.bySession("S-OLD")!;
+    const makeCold = (sid: string) => {
+      sql.exec(
+        "UPDATE agents SET working = 0, local_busy = 0, context_used = 205000, last_idle_at = ?, session_id = ? WHERE name = ?",
+        clock - 65 * 60_000,
+        sid,
+        ag.name,
+      );
+    };
+    makeCold("S-OLD");
+
+    return {
+      hub,
+      board,
+      sql,
+      agentName: String(ag.name),
+      calls,
+      setMode: (m: "ok" | "defer" | "503") => { nextMode = m; },
+      release: () => { const fn = releaseDeferred; releaseDeferred = null; fn?.(); },
+      hasDeferred: () => typeof releaseDeferred === "function",
+      advance: (ms: number) => { clock += ms; },
+      makeCold,
+    };
+  }
+
+  it("replays auto-recycle response on a 2h-late retry to the retired old session without duplicating posts or runner calls", async () => {
+    const t = setupIdemHub();
+    const voiceText = "add 20 icons\n\n<voice-recording>\n/tmp/rec.wav\n</voice-recording>";
+
+    // 1) Initial send triggers cold auto-recycle S-OLD -> S-NEW-1 and records one board post.
+    const r1 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
+      body: JSON.stringify({ text: voiceText, device: "iPhone", client_msg_id: "cid-voice-1" }),
+    }));
+    expect(r1.status).toBe(200);
+    expect(r1.headers.get("X-Agentix-Idempotent-Replay")).toBeNull();
+    const b1 = await r1.json() as Record<string, unknown>;
+    expect(b1.recycled_to).toBe("S-NEW-1");
+    expect(b1.agent).toBe(t.agentName);
+    expect(t.calls).toHaveLength(1);
+    expect(t.calls[0].path).toBe("/v1/sessions");
+    expect(t.sql.exec("SELECT n, text FROM posts WHERE channel = ?", t.agentName).toArray()).toHaveLength(1);
+
+    // 2) Simulate user stopping the agent and 2h19m passing before iPhone wakes and retries S-OLD.
+    t.board.markStopped("S-NEW-1");
+    const stoppedBefore = Number(t.board.agent(t.agentName)!.stopped_at);
+    expect(stoppedBefore).toBeGreaterThan(0);
+    t.advance(2 * 3600_000 + 19 * 60_000);
+
+    const rLate = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
+      body: JSON.stringify({ text: voiceText, device: "iPhone", client_msg_id: "cid-voice-1" }),
+    }));
+    expect(rLate.status).toBe(200);
+    expect(rLate.headers.get("X-Agentix-Idempotent-Replay")).toBe("1");
+    expect(await rLate.json()).toEqual(b1);
+
+    // Zero new runner calls, zero new posts, and stopped_at stayed untouched.
+    expect(t.calls).toHaveLength(1);
+    expect(t.sql.exec("SELECT n, text FROM posts WHERE channel = ?", t.agentName).toArray()).toHaveLength(1);
+    expect(Number(t.board.agent(t.agentName)!.stopped_at)).toBe(stoppedBefore);
+
+    // 3) Even retrying the same client_msg_id directly against S-NEW-1 replays idempotently.
+    const rNewSid = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-NEW-1/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
+      body: JSON.stringify({ text: voiceText, device: "iPhone", client_msg_id: "cid-voice-1" }),
+    }));
+    expect(rNewSid.status).toBe(200);
+    expect(rNewSid.headers.get("X-Agentix-Idempotent-Replay")).toBe("1");
+    expect(await rNewSid.json()).toEqual(b1);
+    expect(t.calls).toHaveLength(1);
+  });
+
+  it("coalesces concurrent in-flight duplicate client_msg_id retries during a slow recycle", async () => {
+    const t = setupIdemHub();
+    t.setMode("defer");
+
+    const p1 = t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
+      body: JSON.stringify({ text: "hello slow recycle", device: "iPhone", client_msg_id: "cid-race-1" }),
+    }));
+    for (let i = 0; i < 10 && !t.hasDeferred(); i++) await Promise.resolve();
+    expect(t.hasDeferred()).toBe(true);
+
+    // Concurrent retry with the exact same client_msg_id while first request is still awaiting Runner.
+    const p2 = t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
+      body: JSON.stringify({ text: "hello slow recycle", device: "iPhone", client_msg_id: "cid-race-1" }),
+    }));
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(t.calls).toHaveLength(1);
+
+    t.release();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect(r2.headers.get("X-Agentix-Idempotent-Replay")).toBe("1");
+    expect(await r2.json()).toEqual(await r1.json());
+    expect(t.calls).toHaveLength(1);
+    expect(t.sql.exec("SELECT n FROM posts WHERE channel = ?", t.agentName).toArray()).toHaveLength(1);
+  });
+
+  it("deduplicates normal sends, retired-session redirects, and /recycle without caching 503s, and prunes expired rows", async () => {
+    const t = setupIdemHub();
+
+    // 1) Transient 503 failure is NOT cached; retrying the same client_msg_id succeeds once runner recovers.
+    t.setMode("503");
+    const r503 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "retry after 503", device: "iPhone", client_msg_id: "cid-503" }),
+    }));
+    expect(r503.status).toBe(503);
+    expect(t.sql.exec("SELECT * FROM client_sends WHERE id = ?", "cid-503").toArray()).toHaveLength(0);
+
+    t.setMode("ok");
+    const rOk = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "retry after 503", device: "iPhone", client_msg_id: "cid-503" }),
+    }));
+    expect(rOk.status).toBe(202);
+    const bOk = await rOk.json();
+    const callsAfterOk = t.calls.length;
+
+    const rDup = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "retry after 503", device: "iPhone", client_msg_id: "cid-503" }),
+    }));
+    expect(rDup.status).toBe(202);
+    expect(rDup.headers.get("X-Agentix-Idempotent-Replay")).toBe("1");
+    expect(await rDup.json()).toEqual(bOk);
+    expect(t.calls).toHaveLength(callsAfterOk);
+
+    // 2) Manual POST /v1/sessions/<id>/recycle is deduplicated by client_msg_id.
+    t.sql.exec("UPDATE agents SET working = 0, local_busy = 0 WHERE name = ?", t.agentName);
+    const rec1 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/recycle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ device: "Web", client_msg_id: "cid-manual-rec" }),
+    }));
+    expect(rec1.status).toBe(200);
+    const recBody = await rec1.json() as Record<string, unknown>;
+    expect(recBody.recycled_to).toBe("S-NEW-1");
+    const callsAfterRec = t.calls.length;
+
+    const rec2 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/recycle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ device: "Web", client_msg_id: "cid-manual-rec" }),
+    }));
+    expect(rec2.status).toBe(200);
+    expect(rec2.headers.get("X-Agentix-Idempotent-Replay")).toBe("1");
+    expect(await rec2.json()).toEqual(recBody);
+    expect(t.calls).toHaveLength(callsAfterRec);
+
+    // 3) New message sent to retired S-OLD with client_msg_id redirects cleanly (no deadlock) and deduplicates repeats.
+    const redir1 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "from stale device", device: "iPhone", client_msg_id: "cid-redir-1" }),
+    }));
+    expect(redir1.status).toBe(202);
+    const redirBody = await redir1.json() as Record<string, unknown>;
+    expect(redirBody.recycled_to).toBe("S-NEW-1");
+    const callsAfterRedir = t.calls.length;
+
+    const redir2 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "from stale device", device: "iPhone", client_msg_id: "cid-redir-1" }),
+    }));
+    expect(redir2.status).toBe(202);
+    expect(redir2.headers.get("X-Agentix-Idempotent-Replay")).toBe("1");
+    expect(await redir2.json()).toEqual(redirBody);
+    expect(t.calls).toHaveLength(callsAfterRedir);
+
+    // 4) Advancing clock past 7d TTL prunes old client_sends rows on the next committed write.
+    t.advance(8 * 86_400_000);
+    const fresh = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-NEW-1/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "after 8 days", device: "Mac", client_msg_id: "cid-fresh" }),
+    }));
+    expect(fresh.status).toBe(202);
+    const remaining = t.sql.exec("SELECT id FROM client_sends ORDER BY id").toArray();
+    expect(remaining).toEqual([{ id: "cid-fresh" }]);
+  });
+});
