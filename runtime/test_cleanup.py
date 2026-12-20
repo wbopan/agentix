@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -56,6 +57,44 @@ class WorktreeTestCase(unittest.TestCase):
         _git(base, "config", "user.email", "test@example.com")
         _git(base, "checkout", "--detach", f"origin/{default_branch}")
         return base, origin
+
+    def test_cannot_verify_origin(self):
+        base, _ = self._make_repo()
+        path, _ = worktrees.ensure_worktree("pending", "sample", home=self.home)
+        bad = base / ".git/refs/remotes/origin/missing-object"
+        bad.write_text("1" * 40 + "\n")
+        result = subprocess.run(["git", "-C", path, "rev-list", "--count", "HEAD", "--not", "--remotes=origin"],
+                                capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        info = worktrees.inspect_worktree(path, "pending")
+        self.assertTrue(info.has_unpushed)
+        self.assertEqual(info.unpushed_status, "unverified HEAD")
+        with self.assertRaises(worktrees.WorktreeError):
+            worktrees.close_worktree_path(path, home=self.home, fetch_before_check=False)
+        self.assertTrue(path.is_dir())
+
+    def test_cli_keeps_hidden_files_and_local_only_commits(self):
+        self._make_repo()
+        local, _ = worktrees.ensure_worktree("local", "sample", home=self.home)
+        hidden, _ = worktrees.ensure_worktree("hidden", "sample", home=self.home)
+        _git(local, "commit", "--allow-empty", "-m", "local only")
+        _git(local, "branch", "local-copy")
+        _git(local, "branch", "--set-upstream-to=local-copy")
+        self.assertEqual(_git(local, "rev-list", "--count", "HEAD", "--not", "--remotes=origin"), "1")
+        _git(hidden, "config", "status.showUntrackedFiles", "no")
+        (hidden / "scratch").write_text("recoverable fixture")
+        self.assertIn("?? scratch", _git(hidden, "status", "--porcelain", "-uall"))
+        for flags in (["--dry-run"], []):
+            with self.subTest(flags=flags):
+                result = subprocess.run(
+                    [sys.executable, str(RUNTIME_DIR / "wt_cleanup.py"), "--days", "0", "--warn-days", "0",
+                     "--json", *flags], env={**os.environ, "HOME": str(self.home)}, check=True,
+                    timeout=30, capture_output=True, text=True)
+                report = json.loads(result.stdout)
+                self.assertEqual([row["agent"] for row in report["cleaned"]], [])
+                self.assertEqual({row["agent"] for row in report["pending_attention"]}, {"local", "hidden"})
+                self.assertEqual((hidden / "scratch").read_text(), "recoverable fixture")
+                self.assertTrue(local.is_dir())
 
     def test_wt_cleanup_removes_idle_clean_only_and_warns_stale_dirty(self) -> None:
         self._make_repo("sample")

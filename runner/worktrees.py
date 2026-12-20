@@ -289,14 +289,10 @@ def _compute_last_modified(wt_path: Path, git_dir: Path | None) -> float:
     return latest
 
 
-def _count_rev_list(repo_dir: Path, *rev_args: str) -> int:
+def _count_rev_list(repo_dir: Path, *rev_args: str) -> int | None:
     res = run_git(repo_dir, "rev-list", "--count", *rev_args, check=False, no_optional_locks=True)
-    if res.returncode != 0:
-        return 0
-    try:
-        return int(res.stdout.strip())
-    except ValueError:
-        return 0
+    value = res.stdout.strip()
+    return int(value) if res.returncode == 0 and value.isdecimal() else None
 
 
 def _base_repo_from_common_dir(common_dir: Path | None) -> Path | None:
@@ -435,7 +431,7 @@ def inspect_worktree(wt_path: Path, agent: str) -> WorktreeInfo:
     branch_res = run_git(wt_path, "symbolic-ref", "--quiet", "--short", "HEAD", check=False, no_optional_locks=True)
     branch = branch_res.stdout.strip() if branch_res.returncode == 0 and branch_res.stdout.strip() else None
 
-    status_res = run_git(wt_path, "status", "--porcelain", check=False, no_optional_locks=True)
+    status_res = run_git(wt_path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none", check=False, no_optional_locks=True)
     dirty = bool(status_res.stdout.strip()) or status_res.returncode != 0
     if not dirty:
         for sentinel in IN_PROGRESS_SENTINELS:
@@ -443,43 +439,23 @@ def inspect_worktree(wt_path: Path, agent: str) -> WorktreeInfo:
                 dirty = True
                 break
 
-    ahead = 0
-    unpushed_commits = 0
-    has_unpushed = False
-    unpushed_status = "synced"
-
-    has_head = run_git(wt_path, "rev-parse", "--verify", "--quiet", "HEAD", check=False, no_optional_locks=True).returncode == 0
-    if not has_head:
-        unpushed_status = "unborn"
-        has_unpushed = False
-    elif branch is None:
-        unpushed_commits = _count_rev_list(wt_path, "HEAD", "--not", "--remotes=origin")
-        has_unpushed = unpushed_commits > 0
-        unpushed_status = f"detached (+{unpushed_commits})" if has_unpushed else "detached"
+    # A local tracking branch can be up to date while HEAD has never reached origin.
+    # Keep the stricter same-name tracking check even if another remote ref contains HEAD.
+    count = _count_rev_list(wt_path, "HEAD", "--not", "--remotes=origin")
+    upstream = run_git(wt_path, "rev-parse", "--symbolic-full-name", "@{upstream}",
+                       check=False, no_optional_locks=True).stdout.strip() if branch else ""
+    if upstream == f"refs/remotes/origin/{branch}" and count == 0:
+        count = _count_rev_list(wt_path, "@{upstream}..HEAD")
+    has_unpushed = count != 0
+    unpushed_commits = count or 0
+    ahead = unpushed_commits if upstream else 0
+    if count is None:
+        unpushed_status = "unverified HEAD"
+    elif not upstream:
+        label = "detached" if branch is None else "no-upstream"
+        unpushed_status = f"{label} (+{count})" if count else label
     else:
-        up_res = run_git(
-            wt_path,
-            "rev-parse",
-            "--abbrev-ref",
-            "--symbolic-full-name",
-            "@{upstream}",
-            check=False,
-            no_optional_locks=True,
-        )
-        if up_res.returncode == 0 and up_res.stdout.strip():
-            upstream = up_res.stdout.strip()
-            ahead = _count_rev_list(wt_path, "@{upstream}..HEAD")
-            if ahead > 0 and upstream != f"origin/{branch}":
-                unpushed_commits = _count_rev_list(wt_path, "HEAD", "--not", "--remotes=origin")
-                ahead = unpushed_commits
-            else:
-                unpushed_commits = ahead
-            has_unpushed = unpushed_commits > 0
-            unpushed_status = f"ahead:{ahead}" if has_unpushed else "synced"
-        else:
-            unpushed_commits = _count_rev_list(wt_path, "HEAD", "--not", "--remotes=origin")
-            has_unpushed = unpushed_commits > 0
-            unpushed_status = f"no-upstream (+{unpushed_commits})" if has_unpushed else "no-upstream"
+        unpushed_status = f"ahead:{count}" if count else "synced"
 
     return WorktreeInfo(
         agent=agent,
@@ -559,7 +535,7 @@ def close_worktree_path(
     common_dir = _git_common_dir(resolved)
     base_repo = _base_repo_from_common_dir(common_dir)
     if fetch_before_check and base_repo is not None and (base_repo / ".git").exists():
-        run_git(base_repo, "fetch", "--prune", "origin", check=False, timeout=60)
+        run_git(base_repo, "fetch", "--prune", "origin", check=not force, timeout=60)
 
     info = inspect_worktree(resolved, agent_name)
     if not force:
@@ -577,7 +553,7 @@ def close_worktree_path(
             )
 
     if base_repo is not None and (base_repo / ".git").exists():
-        rm_args = ["worktree", "remove"]
+        rm_args = ["-c", "status.showUntrackedFiles=all", "worktree", "remove"]
         if force:
             rm_args.append("--force")
         rm_args.append(str(resolved))

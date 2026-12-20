@@ -211,11 +211,10 @@ async function computeLastModified(wtPath: string, gitDirPath: string | null): P
   return latest;
 }
 
-async function countRevList(repoDir: string, ...revArgs: string[]): Promise<number> {
+async function countRevList(repoDir: string, ...revArgs: string[]): Promise<number | null> {
   const res = await runGit(repoDir, ["rev-list", "--count", ...revArgs], quiet);
-  if (res.code !== 0) return 0;
-  const n = Number.parseInt(res.stdout.trim(), 10);
-  return Number.isFinite(n) && String(n) === res.stdout.trim() ? n : 0;
+  const value = res.stdout.trim();
+  return res.code === 0 && /^\d+$/.test(value) ? Number(value) : null;
 }
 
 function baseRepoFromCommonDir(commonDir: string | null): string | null {
@@ -351,39 +350,30 @@ export async function inspectWorktree(path: string, agent: string): Promise<Work
   const branchRes = await runGit(wtPath, ["symbolic-ref", "--quiet", "--short", "HEAD"], quiet);
   const branch = branchRes.code === 0 && branchRes.stdout.trim() ? branchRes.stdout.trim() : null;
 
-  const status = await runGit(wtPath, ["status", "--porcelain"], quiet);
+  const status = await runGit(wtPath, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], quiet);
   let dirty = Boolean(status.stdout.trim()) || status.code !== 0;
   if (!dirty && IN_PROGRESS_SENTINELS.some((s) => existsSync(join(gd, s)))) dirty = true;
 
-  let ahead = 0;
-  let unpushedCommits = 0;
-  let hasUnpushed = false;
-  let unpushedStatus = "synced";
-  const hasHead = (await runGit(wtPath, ["rev-parse", "--verify", "--quiet", "HEAD"], quiet)).code === 0;
-  if (!hasHead) {
-    unpushedStatus = "unborn";
-  } else if (branch === null) {
-    unpushedCommits = await countRevList(wtPath, "HEAD", "--not", "--remotes=origin");
-    hasUnpushed = unpushedCommits > 0;
-    unpushedStatus = hasUnpushed ? `detached (+${unpushedCommits})` : "detached";
+  // A local tracking branch does not prove HEAD has reached origin. Preserve the
+  // stricter check for branches tracking their own name on origin.
+  let count = await countRevList(wtPath, "HEAD", "--not", "--remotes=origin");
+  const upstream = branch
+    ? (await runGit(wtPath, ["rev-parse", "--symbolic-full-name", "@{upstream}"], quiet)).stdout.trim()
+    : "";
+  if (upstream === `refs/remotes/origin/${branch}` && count === 0) {
+    count = await countRevList(wtPath, "@{upstream}..HEAD");
+  }
+  const hasUnpushed = count !== 0;
+  const unpushedCommits = count ?? 0;
+  const ahead = upstream ? unpushedCommits : 0;
+  let unpushedStatus: string;
+  if (count === null) {
+    unpushedStatus = "unverified HEAD";
+  } else if (!upstream) {
+    const label = branch === null ? "detached" : "no-upstream";
+    unpushedStatus = count ? `${label} (+${count})` : label;
   } else {
-    const up = await runGit(wtPath, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], quiet);
-    if (up.code === 0 && up.stdout.trim()) {
-      const upstream = up.stdout.trim();
-      ahead = await countRevList(wtPath, "@{upstream}..HEAD");
-      if (ahead > 0 && upstream !== `origin/${branch}`) {
-        unpushedCommits = await countRevList(wtPath, "HEAD", "--not", "--remotes=origin");
-        ahead = unpushedCommits;
-      } else {
-        unpushedCommits = ahead;
-      }
-      hasUnpushed = unpushedCommits > 0;
-      unpushedStatus = hasUnpushed ? `ahead:${ahead}` : "synced";
-    } else {
-      unpushedCommits = await countRevList(wtPath, "HEAD", "--not", "--remotes=origin");
-      hasUnpushed = unpushedCommits > 0;
-      unpushedStatus = hasUnpushed ? `no-upstream (+${unpushedCommits})` : "no-upstream";
-    }
+    unpushedStatus = count ? `ahead:${count}` : "synced";
   }
 
   return {
@@ -453,7 +443,7 @@ export async function closeWorktreePath(path: string, o: CloseOptions = {}): Pro
 
   const baseRepo = baseRepoFromCommonDir(await gitCommonDir(resolved));
   const baseOk = () => baseRepo !== null && existsSync(join(baseRepo, ".git"));
-  if (fetchBeforeCheck && baseOk()) await runGit(baseRepo!, ["fetch", "--prune", "origin"], { check: false, timeout: 60 });
+  if (fetchBeforeCheck && baseOk()) await runGit(baseRepo!, ["fetch", "--prune", "origin"], { check: !force, timeout: 60 });
 
   const info = await inspectWorktree(resolved, agentName);
   if (!force) {
@@ -469,7 +459,8 @@ export async function closeWorktreePath(path: string, o: CloseOptions = {}): Pro
   }
 
   if (baseOk()) {
-    const rm = await runGit(baseRepo!, ["worktree", "remove", ...(force ? ["--force"] : []), resolved], { check: false });
+    const rm = await runGit(baseRepo!, ["-c", "status.showUntrackedFiles=all", "worktree", "remove",
+      ...(force ? ["--force"] : []), resolved], { check: false });
     if (rm.code !== 0) {
       if (force && existsSync(resolved)) rmSync(resolved, { recursive: true });
       else throw new WorktreeError(`git worktree remove failed: ${(rm.stderr || rm.stdout).trim()}`);
