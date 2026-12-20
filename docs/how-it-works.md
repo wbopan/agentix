@@ -68,6 +68,8 @@ for inputs it already accepted. The Node runner checks the terminal error agains
 ACP log and outstanding inputs. With no active work, it requests cancellation of that prompt and
 waits for the engine to finish before draining the queue. The generation error stays in the transcript.
 Already accepted inputs are never resent. Silence or missing evidence alone does not trigger cancellation.
+Updated hosts check for activity even between runner connections. Prompts inherited from older hosts
+without that history are left alone.
 
 For inspection, start the Node runner
 on a separate port with `RUNNER_NO_AGY=1` and a copy of the home directory. It accepts only GET requests,

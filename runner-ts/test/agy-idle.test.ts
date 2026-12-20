@@ -17,9 +17,13 @@ function metadata(d: Date) {
   return field(5, field(1, [8, ...uint(Math.floor(d.getTime() / 1000)), 16, ...uint(d.getMilliseconds() * 1e6)]));
 }
 
-it.each(["local", "adopted", "thinking", "tool", "other-session", "new-input", "child", "resumed", "late-update", "no-queue"])("recovers only confirmed AGY input stalls (%s)", async mode => {
+const recover = ["local", "adopted", "no-queue", "burst", "locked"];
+const protect = ["thinking", "tool", "other-session", "new-input", "child", "resumed",
+  "late-update", "early-update", "handoff-node", "handoff-python", "gap-node", "gap-python"];
+
+it.each([...recover, ...protect])("recovers only confirmed AGY input stalls (%s)", async mode => {
   const f = setup();
-  const { e, sessionId } = await f.engine(mode === "adopted", {}, "agy");
+  const { e, sessionId } = await f.engine(mode === "adopted" || mode.endsWith("python"), {}, "agy");
   e.detach();
   const dir = join(f.home, ".gemini/antigravity-cli");
   for (const part of ["conversations", "log"]) mkdirSync(join(dir, part), { recursive: true });
@@ -50,20 +54,26 @@ it.each(["local", "adopted", "thinking", "tool", "other-session", "new-input", "
   };
   await send("AGY_HOLD first");
   await vi.waitFor(() => expect(calls("session/prompt"), f.output()).toHaveLength(1), wait);
-  add.run(0, 14, 3, Buffer.from([...metadata(new Date()), ...field(19, field(2, [...Buffer.from("first")]))]));
-  await vi.waitFor(() => expect(readFileSync(join(f.state, "pending.json"), "utf8")).not.toContain("AGY_HOLD first"), wait);
+  const commitFirst = () => add.run(0, 14, 3, Buffer.from([...metadata(new Date()), ...field(19, field(2, [...Buffer.from("first")]))]));
+  if (mode !== "burst") {
+    commitFirst();
+    await vi.waitFor(() => expect(readFileSync(join(f.state, "pending.json"), "utf8")).not.toContain("AGY_HOLD first"), wait);
+  }
   if (mode === "adopted") {
     expect(await send("AGY_HOLD second", false, { by: "board" })).toMatchObject({ by: "board" });
     expect(await send("AGY_HOLD third", false, { message_id: "test#123" })).toMatchObject({
       message_id: "test#123", behind: true, turn_start: false,
     });
   } else {
-    await send(mode === "late-update" ? "AGY_HOLD update" : "AGY_HOLD second");
+    const activity = /update|handoff|gap/.test(mode);
+    await send(activity ? "AGY_HOLD update" : "AGY_HOLD second");
   }
   const missing = mode === "adopted" ? 2 : 1;
   await vi.waitFor(() => expect(calls("finished")).toHaveLength(missing), wait);
   if (mode !== "no-queue") expect((await send("queued", true)).queued).toBe(true);
   if (mode === "tool") add.run(1, 132, 1, Buffer.from(field(5, field(4, field(2, [...Buffer.from("run_command")])))));
+  if (mode === "burst") commitFirst();
+  if (mode === "early-update") await delay(2200);
   const d = new Date();
   add.run(2, 15, mode === "thinking" ? 1 : 7, Buffer.from(metadata(d)));
   if (mode !== "thinking") add.run(3, 17, 3, Buffer.from([...metadata(d), ...field(24, field(3, field(2, [...Buffer.from(failure)])))]));
@@ -71,9 +81,23 @@ it.each(["local", "adopted", "thinking", "tool", "other-session", "new-input", "
   const sid = mode === "other-session" ? "unrelated" : sessionId;
   writeFileSync(join(dir, "log/acp-server-20260101_010101-2.log"),
     `I${stamp} ${clock(d)}.${String(d.getMilliseconds()).padStart(3, "0")}000  123 prompt.go:386] Session ${sid}: IDLE while ${missing} of the turn's ${missing + 1} user inputs are still to arrive; waiting for the turn's run\n`);
-  if (mode === "adopted") {
+  if (mode === "locked") {
+    await delay(3400);
+    db.exec("BEGIN EXCLUSIVE");
+    await delay(5000);
+    db.exec("COMMIT");
+  }
+  if (mode === "adopted" || /handoff|gap/.test(mode)) {
+    if (mode.startsWith("handoff")) {
+      await vi.waitFor(() => expect(calls("tool-progress")).toHaveLength(1), wait);
+      await delay(250);
+    }
     r.child.kill("SIGUSR1");
     await vi.waitFor(() => expect(r.child.exitCode).toBe(0), wait);
+    if (mode.startsWith("gap")) {
+      expect(calls("tool-progress")).toHaveLength(0);
+      await vi.waitFor(() => expect(calls("tool-progress")).toHaveLength(1), wait);
+    }
     r = await f.runner();
   }
   if (mode === "new-input") {
@@ -85,10 +109,11 @@ it.each(["local", "adopted", "thinking", "tool", "other-session", "new-input", "
     await delay(2800);
     add.run(4, 15, 1, Buffer.from(metadata(new Date())));
   }
-  if (mode !== "local" && mode !== "adopted" && mode !== "no-queue") {
+  if (protect.includes(mode)) {
     await delay(8000);
     const current = await state();
     expect(current.working).toBe(true);
+    if (mode.endsWith("-update")) expect(calls("tool-progress")).toHaveLength(1);
     if (mode === "child") expect(current).toMatchObject({ background_tasks: [{ kind: "subagent" }] });
     expect(calls("session/cancel")).toHaveLength(0);
     expect(calls("session/prompt")).toHaveLength(mode === "new-input" ? 3 : 2);

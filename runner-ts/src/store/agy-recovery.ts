@@ -4,13 +4,13 @@ import { open, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { agyLogDir } from "../engines/agy";
 import { Msg } from "../engines/agy-proto";
-import { withDbInfo } from "../engines/sqlite";
+import { isDbBusy, withDbInfo } from "../engines/sqlite";
 import { clock, log } from "../env/log";
 import { type Session } from "../transcript/session";
 import { DONE } from "../transcript/shape";
 import { type Store } from "./index";
 
-const probes = new WeakMap<Session, { step: number; since: number; checked: boolean }>();
+const probes = new WeakMap<Session, { step: number; due: number }>();
 const exhausted = /generation error\s+Output retries exhausted after \d+ attempts\s*$/;
 
 // Sandboxed servers can share a PID suffix. Match the session, error time
@@ -70,6 +70,9 @@ function candidate(store: Store, s: Session) {
   const host = store.hostAcpSync(s);
   if (!host || host.handingOff() || host.stopped || !host.ready.isOpen) return;
   const adopted = host.activePrompts[s.id];
+  // Older hosts dropped updates while disconnected. Never guess what happened
+  // during that gap, even when the transcript still ends with a failure.
+  if (adopted && !host.hello?.guarded_cancel) return;
   if (adopted ? s.inflight || s.turn : s.inflight !== 1) return;
   const started = adopted ?? s.stream?.start;
   if (!started || s.stoppedAt >= started) return;
@@ -79,7 +82,7 @@ function candidate(store: Store, s: Session) {
   for (const idx of s.steps.keys()) step = Math.max(step, idx);
   const at = s.stepTimes.get(step);
   const after = Math.max(started, s.lastSend, ...inputs.map(p => Number(p.ts)));
-  if (!at || after >= at + 1 || s.lastAgyUpdate > at + 2 || !exhausted.test(s.steps.get(step)?.items[0]?.text || "")) return;
+  if (!at || after >= at + 1 || !exhausted.test(s.steps.get(step)?.items[0]?.text || "")) return;
   return { host, step, at, after, count: inputs.length };
 }
 
@@ -90,21 +93,33 @@ export function checkAgyInputStall(store: Store, s: Session): void {
   const { host, step, at, count } = suspect;
   const probe = probes.get(s);
   if (!probe || probe.step !== step) {
-    probes.set(s, { step, since: performance.now(), checked: false });
+    probes.set(s, { step, due: performance.now() + 5000 });
     return;
   }
-  if (probe.checked || performance.now() - probe.since < 5000) return;
-  probe.checked = true;
+  if (performance.now() < probe.due) return;
+  probe.due = Infinity;
   const generation = host.generation;
-  const lastUpdate = s.lastAgyUpdate;
-  void waitingForInputs(agyLogDir(host.account), s.id, at, count).then(async waiting => {
-    if (!waiting || store.sessions.get(s.id) !== s || host.generation !== generation || s.lastAgyUpdate !== lastUpdate) return;
+  void waitingForInputs(agyLogDir(host.account), s.id, at, count).then(async idle => {
+    if (!idle || store.sessions.get(s.id) !== s || host.generation !== generation ||
+        s.lastAgyUpdate >= idle) return;
     const current = candidate(store, s);
-    if (!current || current.host !== host || current.step !== step || current.count !== count ||
-        !stillFailed(s, step, waiting, current.after)) return;
+    if (!current || current.host !== host || current.step !== step || current.count !== count) return;
+    try {
+      if (!stillFailed(s, step, idle, current.after)) return;
+    } catch (e) {
+      // Only a failed read may retry. Never retry an ambiguous cancellation.
+      if (!isDbBusy(e)) throw e;
+      probe.due = performance.now() + 2000;
+      return;
+    }
     // Do not use cancelSession: it drops queued messages. Let the real RPC
     // response release the queue. AGY owns accepted inputs, never resend them.
-    await host.notify("session/cancel", { sessionId: s.id });
+    if (host.hello?.guarded_cancel) {
+      const result = await host.call("agentix/cancel_idle", { sessionId: s.id, idle }, { ready: false, timeoutMs: 5000 });
+      if (!result?.sent) return;
+    } else {
+      await host.notify("session/cancel", { sessionId: s.id });
+    }
     store.telemetry.record("cancel", { session: s.id, reason: "agy_idle_after_error", step, count });
     log("requested cancellation of stalled AGY prompt after generation failure", s.id, step);
   }).catch(e => log("AGY stalled prompt check failed", s.id, e));

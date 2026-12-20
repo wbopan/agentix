@@ -39,7 +39,10 @@ async function prompt(id, params) {
   if (text.startsWith("AGY_HOLD")) {
     running.get(sid)?.finish?.("end_turn");
     if (text.startsWith("AGY_HOLD update")) {
-      setTimeout(() => update(sid, { sessionUpdate: "tool_call_update", toolCallId: "pending", status: "in_progress" }), 3000);
+      setTimeout(() => {
+        update(sid, { sessionUpdate: "tool_call_update", toolCallId: "pending", status: "in_progress" });
+        record("tool-progress", { sessionId: sid });
+      }, 3000);
     }
     running.set(sid, { finish(stopReason) {
       running.delete(sid);

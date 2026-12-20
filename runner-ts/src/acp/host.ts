@@ -54,6 +54,8 @@ export class EngineHost {
   private sessions: Record<string, Json> = {};
   private touched = new Set<string>();
   private receipts = new Map<string, string>();
+  // The runner can be absent when an engine resumes work.
+  private activity = new Map<string, number>();
   private steering = new Map<string, string>();
   proc: ChildProcess | null = null;
   private readonly started = Date.now() / 1000;
@@ -117,6 +119,8 @@ export class EngineHost {
     try { msg = JSON.parse(line); } catch { return; }
     if (!msg || typeof msg !== "object") return;
     if ("method" in msg && "id" in msg) {
+      const sid = asStr(asObj(msg.params).sessionId);
+      if (sid) this.activity.set(sid, (performance.timeOrigin + performance.now()) / 1000);
       this.asks.set(msg.id, line);
       this.toClient(line);
     } else if ("method" in msg) {
@@ -175,6 +179,7 @@ export class EngineHost {
 
   private trackUpdate(params: Json): void {
     const sid = asStr(params.sessionId);
+    if (sid) this.activity.set(sid, (performance.timeOrigin + performance.now()) / 1000);
     if (!sid || !(sid in this.sessions)) return;
     const u = asObj(params.update);
     if (u.sessionUpdate === "config_option_update" && u.configOptions) {
@@ -213,7 +218,7 @@ export class EngineHost {
       agyhost: {
         pid: this.proc?.pid, host: process.pid, cwd: this.o.cwd, binary: this.binary, started: this.started,
         init: this.init, sessions: this.sessions, touched: [...this.touched].sort(), active_prompts: this.activePrompts(),
-        inherited_prompt_done: true,
+        inherited_prompt_done: true, guarded_cancel: true,
         prompt_receipts: Object.fromEntries(this.receipts),
         steering_receipts: Object.fromEntries(this.steering),
         // The account it signs in with, which the runner checks against its list: the Claude keychain slot, and for
@@ -241,6 +246,19 @@ export class EngineHost {
         return;
       }
       if ("method" in msg && "id" in msg) {
+        if (msg.method === "agentix/cancel_idle") {
+          const { sessionId, idle } = asObj(msg.params);
+          const sid = asStr(sessionId);
+          const prompts = [...this.calls.values()].filter(c => c.method === "session/prompt" && c.params.sessionId === sid);
+          const sent = !!sid && typeof idle === "number" && prompts.length === 1 &&
+            prompts[0].started <= idle && (this.activity.get(sid) ?? 0) < idle;
+          if (sent) {
+            this.activity.set(sid, (performance.timeOrigin + performance.now()) / 1000);
+            this.proc?.stdin?.write(JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: sid } }) + "\n");
+          }
+          this.toClient(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sent } }));
+          return;
+        }
         const receipt = asStr(msg.agyhost_delivery);
         delete msg.agyhost_delivery;
         if (receipt && msg.method === "session/prompt") {
