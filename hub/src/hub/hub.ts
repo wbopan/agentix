@@ -29,9 +29,6 @@ const SILENT_MS = 70_000;
 /** How long an instance handing off may take before the usual one takes the machine anyway. */
 const HANDOFF_MS = 15 * 60_000;
 
-/** How long the default machine may be gone before swarmd starts it on demand. */
-const FALLBACK_MS = 3 * 60_000;
-
 export class Hub implements DurableObject {
   board: Board;
   private mirrorStore?: Mirror;
@@ -239,28 +236,10 @@ export class Hub implements DurableObject {
 
   /** Posts written for later whose time has come. */
   async alarm(): Promise<void> {
-    let next = this.board.due();
-    const fallback = this.appState.fallbackAt();
-    if (fallback !== undefined) {
-      if (Date.now() >= fallback) await this.fallback();
-      else next = next === null ? fallback : Math.min(next, fallback);
-    }
+    // Clear any legacy fallback timer from earlier deployments; never auto-start a Cloudflare Container.
+    if (this.appState.fallbackAt() !== undefined) this.appState.setFallbackAt(undefined);
+    const next = this.board.due();
     if (next !== null) await this.ctx.storage.setAlarm(next);
-  }
-
-  /** The default machine has been gone for FALLBACK_MS: the same runtime starts as a Cloudflare Container (the
-   *  CLOUD binding; it connects with `?on_demand=1` under the same name) and gives way when the usual one is back. */
-  private async fallback(): Promise<void> {
-    this.appState.setFallbackAt(undefined);
-    const machine = this.appState.defaultMachine();
-    if (!machine || this.live(machine)) return;
-    if (!this.env.CLOUD) return this.trace("fallback_unavailable", { machine });
-    this.trace("fallback_start", { machine });
-    try {
-      await (this.env.CLOUD.get(this.env.CLOUD.idFromName(machine)) as unknown as { start(): Promise<unknown> }).start();
-    } catch (e) {
-      this.trace("fallback_failed", { machine, error: String(e) });
-    }
   }
 
   /** A runner socket's attachment. */
@@ -367,6 +346,7 @@ export class Hub implements DurableObject {
         this.usageCache = undefined;
         ws.serializeAttachment({ ready: false, always_on: Boolean(message.always_on), default: Boolean(message.default), on_demand: Boolean(message.on_demand) } satisfies RunnerState);
         if (message.default) this.appState.setDefaultMachine(machine);
+        if (this.appState.fallbackAt() !== undefined) this.appState.setFallbackAt(undefined);
         // A machine that was away while shared settings changed takes them again.
         this.ctx.waitUntil(machines.giveShared(this, ws));
         // Its changes are followed again from where they stopped, then mark the socket ready for routing.
@@ -425,12 +405,6 @@ export class Hub implements DurableObject {
     if (this.ctx.getTags(ws)[0] === FEED) return this.trace("feed_close", { feeds: this.ctx.getWebSockets(FEED).length });
     this.trace("runner_close", { machine: this.ctx.getTags(ws)[0] });
     this.ended(ws);
-    // The default machine left: if it is still gone in a few minutes, it is started on demand (alarm()).
-    if (this.ctx.getTags(ws)[0] === this.appState.defaultMachine()) {
-      const at = Date.now() + FALLBACK_MS;
-      this.appState.setFallbackAt(at);
-      this.ctx.waitUntil(this.ctx.storage.getAlarm().then((set) => (set === null || at < set ? this.ctx.storage.setAlarm(at) : undefined)));
-    }
   }
 
   /** What the machine on `ws` was still answering ends here, so the app asks again on the next connection. */

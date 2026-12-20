@@ -143,4 +143,85 @@ describe("EventLog", () => {
     // Older rows stay in hub_events so number() still maps earlier runner snapshots accurately.
     expect(log.number("mac", 1)).toBe(start + 1);
   });
+
+  it("isolates pre-reset rseqs via epoch with zero hub_events UPDATEs and uses covering index for number()", () => {
+    const db = new DatabaseSync(":memory:");
+    const queries: string[] = [];
+    const sql = {
+      exec(query: string, ...bindings: any[]) {
+        queries.push(query);
+        const statement = db.prepare(query);
+        const rows = /^\s*SELECT/i.test(query) ? statement.all(...bindings) : (statement.run(...bindings), []);
+        return { toArray: () => rows as any[] };
+      },
+    };
+    const log = new EventLog(sql);
+    log.take("mac", sse({ type: "reset", boot: "b1", seq: 0 }));
+    for (let i = 1; i <= 50; i++) log.take("mac", sse({ type: "items", session: "m", seq: i }));
+    const oldG25 = log.number("mac", 25);
+    expect(oldG25).toBeGreaterThan(0);
+
+    // Runner restarts with rseq back at 0 -> must NOT UPDATE hub_events!
+    queries.length = 0;
+    log.take("mac", sse({ type: "reset", boot: "b2", seq: 0 }));
+    expect(queries.some((q) => /UPDATE\s+hub_events/i.test(q))).toBe(false);
+
+    // Pre-reset rseq 25 must not match in the new epoch after rseq advances past 25.
+    log.take("mac", sse({ type: "items", session: "m", seq: 30 }));
+    expect(log.number("mac", 25)).toBe(0);
+    expect(log.number("mac", 30)).toBe(log.head());
+
+    // EXPLAIN QUERY PLAN must use covering index hub_events_machine_epoch_rseq (no full table scan).
+    const plan = db.prepare(
+      "EXPLAIN QUERY PLAN SELECT g FROM hub_events WHERE machine = ? AND epoch = ? AND rseq <= ? ORDER BY rseq DESC LIMIT 1",
+    ).all("mac", 2, 25);
+    expect(JSON.stringify(plan)).toContain("hub_events_machine_epoch_rseq");
+  });
+
+  it("migrates legacy hub_events/hub_cursors tables without epoch cleanly", () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec("CREATE TABLE hub_events (g INTEGER PRIMARY KEY, machine TEXT NOT NULL, rseq INTEGER, body TEXT NOT NULL)");
+    db.exec("CREATE TABLE hub_cursors (machine TEXT PRIMARY KEY, boot TEXT NOT NULL, seq INTEGER NOT NULL)");
+    db.exec("CREATE TABLE hub_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+    db.exec("INSERT INTO hub_cursors (machine, boot, seq) VALUES ('mac', 'b1', 20)");
+    db.exec("INSERT INTO hub_events (g, machine, rseq, body) VALUES (1000000000001, 'mac', 10, '{}'), (1000000000002, 'mac', 20, '{}')");
+    const sql = {
+      exec(query: string, ...bindings: any[]) {
+        const statement = db.prepare(query);
+        const rows = /^\s*SELECT/i.test(query) ? statement.all(...bindings) : (statement.run(...bindings), []);
+        return { toArray: () => rows as any[] };
+      },
+    };
+    const log = new EventLog(sql);
+    expect(log.number("mac", 10)).toBe(1000000000001);
+    log.take("mac", sse({ type: "reset", boot: "b2", seq: 0 }));
+    log.take("mac", sse({ type: "items", session: "m", seq: 15 }));
+    expect(log.number("mac", 10)).toBe(0);
+  });
+
+  it("never reuses an older epoch after rollback to an older Hub resets hub_cursors.epoch to 0", () => {
+    const db = new DatabaseSync(":memory:");
+    const sql = {
+      exec(query: string, ...bindings: any[]) {
+        const statement = db.prepare(query);
+        const rows = /^\s*SELECT/i.test(query) ? statement.all(...bindings) : (statement.run(...bindings), []);
+        return { toArray: () => rows as any[] };
+      },
+    };
+    const log = new EventLog(sql);
+    log.take("mac", sse({ type: "reset", boot: "a", seq: 0 }));
+    log.take("mac", sse({ type: "items", session: "m", seq: 1 }) + sse({ type: "items", session: "m", seq: 2 }));
+    expect(log.number("mac", 1)).toBeGreaterThan(0);
+
+    // Simulate rollback to older Hub: omits epoch on cursor replace (resets epoch to 0) and event insert.
+    const nextG = log.head() + 1;
+    db.prepare("INSERT INTO hub_events (g, machine, rseq, body) VALUES (?, 'mac', 3, '{}')").run(nextG);
+    db.prepare("INSERT OR REPLACE INTO hub_cursors (machine, boot, seq) VALUES ('mac', 'a', 3)").run();
+
+    // Re-upgrade to new Hub: new boot reset must allocate an epoch strictly above all historical epochs.
+    log.take("mac", sse({ type: "reset", boot: "b", seq: 0 }));
+    log.take("mac", sse({ type: "items", session: "m", seq: 2 }));
+    expect(log.number("mac", 1)).toBe(0);
+    expect(log.number("mac", 2)).toBe(log.head());
+  });
 });

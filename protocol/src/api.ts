@@ -116,7 +116,10 @@ export const SyncSession = z.looseObject({
   batch: z.int().nonnegative().optional(),
   base_version: z.int().nonnegative().optional(),
   items: z.array(z.looseObject({ id: z.union([z.string().regex(/\S/), z.int()]) })),
+  removed_ids: z.array(z.string().regex(/\S/)).optional(),
 }).refine(p => (p.upload_id === undefined && p.batch === undefined && p.base_version === undefined) ||
   (p.upload_id !== undefined && p.batch !== undefined && p.base_version !== undefined && (!p.first || p.batch === 0)),
-  "upload_id, base_version and batch must occur together, with first only on batch zero");
+  "upload_id, base_version and batch must occur together, with first only on batch zero")
+  .refine(p => !p.removed_ids?.length || (Boolean(p.stamp) && !p.first),
+    "removed_ids requires an incremental final batch (first=false with non-empty stamp)");
 export type SyncSession = z.infer<typeof SyncSession>;

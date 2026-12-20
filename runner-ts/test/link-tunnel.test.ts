@@ -11,7 +11,7 @@ import { acctCli } from "../src/cli/acct";
 import { buildTempAgyHome, buildTempCodexHome, enforceQuotaGuard, QuotaGuardError } from "../src/cli/headless";
 import { ClaudeSession } from "../src/engines/claude-session";
 import { Link } from "../src/link/index";
-import { runUplink } from "../src/link/uplink";
+import { runUplink, toSend } from "../src/link/uplink";
 import { PluginStats } from "../src/plugins/pluginstats";
 import { Store } from "../src/store/index";
 import { AgentUse } from "../src/usage/agentuse";
@@ -237,5 +237,325 @@ describe("headless & acct CLI guards", () => {
         { minWeekly: 20, live: true, realHome: fakeHome },
       ),
     ).rejects.toThrow(QuotaGuardError);
+  });
+
+  it("uplink toSend emits removedIds incrementally instead of forcing whole rewrites, and runUplink skips live items", async () => {
+    const items: Array<[Record<string, unknown>, number]> = [
+      [{ id: "s1" }, 11],
+      [{ id: "s2" }, 22],
+      [{ id: "s3" }, 33],
+    ];
+    const inc = toSend(items, { s1: 11, s2: 20, live9: 99 }, 3, true);
+    expect(inc.first).toBe(false);
+    expect(inc.items.map((it) => it.id)).toEqual(["s2", "s3"]);
+    expect(inc.removedIds).toEqual(["live9"]);
+
+    const empty = toSend([[{ id: "s1" }, 11]], {}, undefined, true);
+    expect(empty.first).toBe(false);
+    expect(empty.items.map((it) => it.id)).toEqual(["s1"]);
+    expect(empty.removedIds).toEqual([]);
+
+    // Verify runUplink filters out transient live:true streaming items.
+    const root = makeTemp();
+    const state = join(root, "state");
+    const agyDir = join(root, "agy");
+    mkdirSync(state, { recursive: true });
+    mkdirSync(agyDir, { recursive: true });
+    const sid = "cccccccc-dddd-eeee-ffff-111111111111";
+    const jsonl = join(root, `${sid}.jsonl`);
+    writeFileSync(
+      jsonl,
+      JSON.stringify({ type: "user", sessionId: sid, cwd: root, timestamp: "2026-12-20T00:00:00Z", message: { role: "user", content: "Hello" } }) + "\n",
+    );
+    const store = new Store({ agyDir, stateDir: state, readOnly: true });
+    store.claude[sid] = { cwd: root, created: Date.now() / 1000, account: "claude-code" };
+    const sess = new ClaudeSession(sid, store.sessionBridge(), root, "claude-code");
+    (sess as any).filePath = jsonl;
+    store.sessions.set(sid, sess);
+    sess.readDb();
+    sess.tail.push({ id: "live1", ord: 2_000_000_001, kind: "agent", text: "streaming...", ts: Date.now() / 1000, live: true, base: -1, group: 1 });
+
+    const pushed: Array<{ items: Array<{ id: string }>; first: boolean; removed_ids?: string[] }> = [];
+    const srv = createServer((req, res) => {
+      if (req.url?.startsWith("/sync/manifest")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ stamps: {}, counts: {}, versions: {} }));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        pushed.push(body);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ items: body.items.length }));
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    cleanups.push(() => new Promise<void>((r) => srv.close(() => r())));
+    const port = (srv.address() as AddressInfo).port;
+    const res = await runUplink(store, "cloud", { stateDir: state, hubUrl: `http://127.0.0.1:${port}`, token: "tok" });
+    expect(res.pushed).toBe(1);
+    expect(pushed).toHaveLength(1);
+    expect(pushed[0].items.some((it) => it.id === "live1")).toBe(false);
+  });
+
+  it.each([false, true])("uplink gates removed_ids on manifest.delete_ids=%s when a session shrinks", async (hubSupportsDelete) => {
+    const root = makeTemp();
+    const state = join(root, "state");
+    const agyDir = join(root, "agy");
+    mkdirSync(state, { recursive: true });
+    mkdirSync(agyDir, { recursive: true });
+    const sid = "dddddddd-eeee-ffff-0000-111111111111";
+    const jsonl = join(root, `${sid}.jsonl`);
+    const lines = [
+      JSON.stringify({ type: "user", sessionId: sid, cwd: root, timestamp: "2026-12-20T00:00:00Z", message: { role: "user", content: "one" } }),
+      JSON.stringify({ type: "assistant", sessionId: sid, cwd: root, timestamp: "2026-12-20T00:00:01Z", message: { id: "m1", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "two" }] } }),
+      JSON.stringify({ type: "user", sessionId: sid, cwd: root, timestamp: "2026-12-20T00:00:02Z", message: { role: "user", content: "three" } }),
+    ];
+    writeFileSync(jsonl, lines.join("\n") + "\n");
+
+    const store = new Store({ agyDir, stateDir: state, readOnly: true });
+    store.claude[sid] = { cwd: root, created: Date.now() / 1000, account: "claude-code" };
+    const sess = new ClaudeSession(sid, store.sessionBridge(), root, "claude-code");
+    (sess as any).filePath = jsonl;
+    store.sessions.set(sid, sess);
+    sess.readDb();
+
+    // Stateful Hub double: when hubSupportsDelete=false, mimics old Hub (omits delete_ids, 404 on session-delta, ignores removed_ids).
+    const stored = new Map<string, Record<string, unknown>>();
+    let curStamp = "";
+    let version = 0;
+    const pushes: Array<{ url: string; first: boolean; items: Array<{ id: string }>; removed_ids?: string[] }> = [];
+    const srv = createServer((req, res) => {
+      if (req.url?.startsWith("/sync/manifest")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          stamps: curStamp ? { [sid]: curStamp } : {},
+          counts: stored.size ? { [sid]: stored.size } : {},
+          versions: version ? { [sid]: version } : {},
+          ...(hubSupportsDelete ? { delete_ids: true } : {}),
+        }));
+        return;
+      }
+      if (req.url?.startsWith("/sync/session-delta") && !hubSupportsDelete) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "not found" }));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        pushes.push({ url: req.url || "", ...body });
+        if (body.first) stored.clear();
+        else if (hubSupportsDelete && Array.isArray(body.removed_ids)) {
+          for (const id of body.removed_ids) stored.delete(id);
+        }
+        for (const it of body.items) stored.set(String(it.id), it);
+        if (body.stamp) { curStamp = body.stamp; version += 1; }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ items: stored.size }));
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    cleanups.push(() => new Promise<void>((r) => srv.close(() => r())));
+    const port = (srv.address() as AddressInfo).port;
+    const opts = { stateDir: state, hubUrl: `http://127.0.0.1:${port}`, token: "tok" };
+
+    // Round 1: initial 3 items.
+    const r1 = await runUplink(store, "cloud", opts);
+    expect(r1).toMatchObject({ pushed: 1, whole: 1, failed: 0 });
+    expect(stored.size).toBe(3);
+
+    // Truncate JSONL from 3 items down to 2 items.
+    writeFileSync(jsonl, lines.slice(0, 2).join("\n") + "\n");
+    const r2 = await runUplink(store, "cloud", opts);
+    expect(r2).toMatchObject({ pushed: 1, failed: 0 });
+    expect(stored.size).toBe(2);
+    if (hubSupportsDelete) {
+      expect(r2.whole).toBe(0);
+      expect(pushes[1].url).toContain("/sync/session-delta");
+      expect(pushes[1].first).toBe(false);
+      expect(pushes[1].removed_ids).toHaveLength(1);
+    } else {
+      // Old Hub without delete_ids: must fall back to full replace (`first: true`) so no orphaned 3rd item remains.
+      expect(r2.whole).toBe(1);
+      expect(pushes[1].url).toContain("/sync/session?");
+      expect(pushes[1].first).toBe(true);
+      expect(pushes[1].removed_ids).toBeUndefined();
+    }
+  });
+
+  it("uplink recovers cleanly via /sync/session-delta 404 when Hub rolls back mid-sync after manifest", async () => {
+    const root = makeTemp();
+    const state = join(root, "state");
+    const agyDir = join(root, "agy");
+    mkdirSync(state, { recursive: true });
+    mkdirSync(agyDir, { recursive: true });
+    const sid = "eeeeeeee-ffff-0000-1111-222222222222";
+    const jsonl = join(root, `${sid}.jsonl`);
+    const lines = [
+      JSON.stringify({ type: "user", sessionId: sid, cwd: root, timestamp: "2026-12-20T00:00:00Z", message: { role: "user", content: "one" } }),
+      JSON.stringify({ type: "assistant", sessionId: sid, cwd: root, timestamp: "2026-12-20T00:00:01Z", message: { id: "m1", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "two" }] } }),
+      JSON.stringify({ type: "user", sessionId: sid, cwd: root, timestamp: "2026-12-20T00:00:02Z", message: { role: "user", content: "three" } }),
+    ];
+    writeFileSync(jsonl, lines.join("\n") + "\n");
+
+    const store = new Store({ agyDir, stateDir: state, readOnly: true });
+    store.claude[sid] = { cwd: root, created: Date.now() / 1000, account: "claude-code" };
+    const sess = new ClaudeSession(sid, store.sessionBridge(), root, "claude-code");
+    (sess as any).filePath = jsonl;
+    store.sessions.set(sid, sess);
+    sess.readDb();
+
+    const stored = new Map<string, Record<string, unknown>>();
+    let curStamp = "";
+    let version = 0;
+    let rolledBack = false;
+    let manifestCalls = 0;
+    const seenUrls: string[] = [];
+    const srv = createServer((req, res) => {
+      seenUrls.push(req.url || "");
+      if (req.url?.startsWith("/sync/manifest")) {
+        manifestCalls += 1;
+        // Manifest #1 (initial) and #2 (start of round 2) are served by the new Hub with delete_ids=true.
+        // Immediately after manifest #2 is returned, flip to rolled-back old Hub before POST arrives.
+        const advertiseDelete = !rolledBack;
+        if (manifestCalls === 2) rolledBack = true;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          stamps: curStamp ? { [sid]: curStamp } : {},
+          counts: stored.size ? { [sid]: stored.size } : {},
+          versions: version ? { [sid]: version } : {},
+          ...(advertiseDelete ? { delete_ids: true } : {}),
+        }));
+        return;
+      }
+      if (req.url?.startsWith("/sync/session-delta") && rolledBack) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "not found" }));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if (body.first) stored.clear();
+        else if (!rolledBack && Array.isArray(body.removed_ids)) {
+          for (const id of body.removed_ids) stored.delete(id);
+        }
+        for (const it of body.items) stored.set(String(it.id), it);
+        if (body.stamp) { curStamp = body.stamp; version += 1; }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ items: stored.size }));
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    cleanups.push(() => new Promise<void>((r) => srv.close(() => r())));
+    const port = (srv.address() as AddressInfo).port;
+    const opts = { stateDir: state, hubUrl: `http://127.0.0.1:${port}`, token: "tok" };
+
+    expect(await runUplink(store, "cloud", opts)).toMatchObject({ pushed: 1, whole: 1, failed: 0 });
+    expect(stored.size).toBe(3);
+
+    // Truncate to 2 items; manifest #2 advertises delete_ids=true, then Hub rolls back before POST.
+    writeFileSync(jsonl, lines.slice(0, 2).join("\n") + "\n");
+    const r2 = await runUplink(store, "cloud", opts);
+    expect(r2).toMatchObject({ pushed: 1, whole: 1, failed: 0 });
+    expect(stored.size).toBe(2);
+    expect(seenUrls.some((u) => u.startsWith("/sync/session-delta"))).toBe(true);
+    expect(manifestCalls).toBe(2);
+
+    // Round 3: unchanged -> cleanly skipped with 2 items still in mirror.
+    const r3 = await runUplink(store, "cloud", opts);
+    expect(r3).toMatchObject({ pushed: 0, skipped: 1, failed: 0 });
+    expect(stored.size).toBe(2);
+  });
+
+  it("uplink 404 fallback preserves original base_version and yields 409 if a concurrent writer won", async () => {
+    const root = makeTemp();
+    const state = join(root, "state");
+    const agyDir = join(root, "agy");
+    mkdirSync(state, { recursive: true });
+    mkdirSync(agyDir, { recursive: true });
+    const sid = "ffffffff-0000-1111-2222-333333333333";
+    const jsonl = join(root, `${sid}.jsonl`);
+    const lines = [
+      JSON.stringify({ type: "user", sessionId: sid, cwd: root, timestamp: "2026-12-20T00:00:00Z", message: { role: "user", content: "one" } }),
+      JSON.stringify({ type: "assistant", sessionId: sid, cwd: root, timestamp: "2026-12-20T00:00:01Z", message: { id: "m1", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "two" }] } }),
+      JSON.stringify({ type: "user", sessionId: sid, cwd: root, timestamp: "2026-12-20T00:00:02Z", message: { role: "user", content: "three" } }),
+    ];
+    writeFileSync(jsonl, lines.join("\n") + "\n");
+
+    const store = new Store({ agyDir, stateDir: state, readOnly: true });
+    store.claude[sid] = { cwd: root, created: Date.now() / 1000, account: "claude-code" };
+    const sess = new ClaudeSession(sid, store.sessionBridge(), root, "claude-code");
+    (sess as any).filePath = jsonl;
+    store.sessions.set(sid, sess);
+    sess.readDb();
+
+    const stored = new Map<string, Record<string, unknown>>();
+    let curStamp = "";
+    let version = 0;
+    let rolledBack = false;
+    let manifestCalls = 0;
+    const srv = createServer((req, res) => {
+      if (req.url?.startsWith("/sync/manifest")) {
+        manifestCalls += 1;
+        const advertiseDelete = !rolledBack;
+        const respBody = JSON.stringify({
+          stamps: curStamp ? { [sid]: curStamp } : {},
+          counts: stored.size ? { [sid]: stored.size } : {},
+          versions: version ? { [sid]: version } : {},
+          ...(advertiseDelete ? { delete_ids: true } : {}),
+        });
+        if (manifestCalls === 2) {
+          // After manifest #2 returns v1+delete_ids=true, Hub rolls back AND concurrent writer B commits 4 items / v2.
+          rolledBack = true;
+          stored.set("concurrent-4", { id: "concurrent-4", ord: 4, kind: "user", text: "four" });
+          version += 1;
+          curStamp = "concurrent-stamp";
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(respBody);
+        return;
+      }
+      if (req.url?.startsWith("/sync/session-delta") && rolledBack) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "not found" }));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if (body.base_version !== version) {
+          res.writeHead(409, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "stale version" }));
+          return;
+        }
+        if (body.first) stored.clear();
+        for (const it of body.items) stored.set(String(it.id), it);
+        if (body.stamp) { curStamp = body.stamp; version += 1; }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ items: stored.size }));
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    cleanups.push(() => new Promise<void>((r) => srv.close(() => r())));
+    const port = (srv.address() as AddressInfo).port;
+    const opts = { stateDir: state, hubUrl: `http://127.0.0.1:${port}`, token: "tok" };
+
+    expect(await runUplink(store, "cloud", opts)).toMatchObject({ pushed: 1, whole: 1, failed: 0 });
+    expect(stored.size).toBe(3);
+
+    // Truncate locally to 2 items, while manifest #2 returns v1+delete_ids=true right before B commits v2 (4 items).
+    // Fallback MUST keep base_version=1, receive 409, and preserve B's 4 items.
+    writeFileSync(jsonl, lines.slice(0, 2).join("\n") + "\n");
+    const r2 = await runUplink(store, "cloud", opts);
+    expect(r2).toMatchObject({ pushed: 0, failed: 1 });
+    expect(stored.size).toBe(4);
+    expect(version).toBe(2);
   });
 });

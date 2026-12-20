@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS posts (seq INTEGER PRIMARY KEY AUTOINCREMENT, channel
 CREATE INDEX IF NOT EXISTS posts_channel ON posts (channel, n);
 CREATE INDEX IF NOT EXISTS posts_sender ON posts (sender);
 CREATE TABLE IF NOT EXISTS mentions (name TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (name, seq)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS mentions_seq ON mentions (seq, name);
 CREATE TABLE IF NOT EXISTS subscriptions (agent TEXT NOT NULL, channel TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', since INTEGER NOT NULL, once INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, wakes TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (agent, channel, sender)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS subscriptions_channel ON subscriptions (channel, sender);
 CREATE TABLE IF NOT EXISTS steps (agent TEXT NOT NULL, step INTEGER NOT NULL, role TEXT NOT NULL, tool TEXT, text TEXT NOT NULL, ts INTEGER NOT NULL, key TEXT, PRIMARY KEY (agent, step)) WITHOUT ROWID;
@@ -111,6 +112,7 @@ export function migrate(sql: Sql): void {
   addCol("posts", "silent", "INTEGER NOT NULL DEFAULT 0");
   addCol("inbox", "message_id", "TEXT NOT NULL DEFAULT ''");
   sql.exec("CREATE INDEX IF NOT EXISTS user_messages_seq ON user_messages (seq)");
+  sql.exec("CREATE INDEX IF NOT EXISTS mentions_seq ON mentions (seq, name)");
   sql.exec(`CREATE TABLE IF NOT EXISTS issues (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     component TEXT NOT NULL,

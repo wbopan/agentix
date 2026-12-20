@@ -28,9 +28,13 @@ describe("app request bodies", () => {
     for (const fields of [
       { batch: 0 }, { upload_id: "u" }, { upload_id: "u", batch: 0 }, { base_version: 0 },
       { upload_id: "u", batch: 1, base_version: 0 }, { upload_id: "u", batch: -1, base_version: 0 },
+      { first: true, stamp: "s1", removed_ids: ["x"] },
+      { first: false, stamp: "", removed_ids: ["x"] },
+      { first: false, stamp: "s1", removed_ids: [""] },
     ]) {
       expect(api.SyncSession.safeParse({ ...base, ...fields }).success).toBe(false);
     }
+    expect(api.SyncSession.safeParse({ ...base, first: false, stamp: "s1", removed_ids: ["x"] }).success).toBe(true);
   });
   it("names the push device device_id, as the app sends it", () => {
     const body = api.PushDevice.parse({ device_id: "d1", token: "t", platform: "ios", env: "production" });

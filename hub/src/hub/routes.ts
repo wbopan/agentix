@@ -312,7 +312,7 @@ export async function sync(h: Hub, request: Request, parts: string[], url: URL):
     return json(h.mirror.beginSync(machine, url.searchParams.get("versioned") === "1"));
   }
   if (request.method === "GET" && parts[0] === "census") return json(h.mirror.census());
-  if (request.method === "POST" && parts[0] === "session") {
+  if (request.method === "POST" && (parts[0] === "session" || parts[0] === "session-delta")) {
     const push = await bodyOf(request, wire.SyncSession);
     if (push.machine !== machine) return json({ error: "machine mismatch" }, 400);
     const result = h.mirror.push(push);

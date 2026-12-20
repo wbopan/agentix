@@ -276,3 +276,130 @@ describe("Mirror.page visible-turn pagination (app-bugs#335)", () => {
     expect(hits[0].snippet).toContain("蓝泡泡统一渲染");
   });
 });
+
+describe("Mirror cost and write-amplification regression", () => {
+  it("bypasses mirror_stage on single-batch pushes, supports incremental removed_ids, and caches item_count", () => {
+    const db = new DatabaseSync(":memory:");
+    const queries: string[] = [];
+    let totalRowChanges = 0;
+    const sql = {
+      exec(query: string, ...bindings: any[]) {
+        queries.push(query);
+        if (!bindings.length && query.includes(";")) { db.exec(query); return { toArray: () => [] }; }
+        const statement = db.prepare(query);
+        if (/^\s*(SELECT|INSERT[^;]*RETURNING)/i.test(query)) {
+          return { toArray: () => statement.all(...bindings) as any[] };
+        }
+        const info = statement.run(...bindings);
+        totalRowChanges += Number(info.changes) || 0;
+        return { toArray: () => [] };
+      },
+    };
+    const mirror = new Mirror(sql);
+
+    // Seed 200 items in a single batch (simulating initial upload).
+    const initial = Array.from({ length: 200 }, (_, i) => ({ id: `s${i}`, ord: i, kind: "agent", text: `msg ${i}` }));
+    queries.length = 0;
+    const res1 = mirror.push({
+      machine: "cloud", id: "sess-1", summary: { id: "sess-1", updated: 10 }, detail: { id: "sess-1" },
+      upload_id: "u1", batch: 0, base_version: 0, stamp: "st1", first: true, items: initial,
+    });
+    expect(res1).toEqual({ items: 200 });
+    expect(queries.some((q) => q.includes("mirror_stage"))).toBe(false);
+    expect(mirror.counts("cloud")).toEqual({ "sess-1": 200 });
+
+    // Incremental update: 1 transient item removed + 2 items added/updated -> NO mirror_stage, NO full rewrite.
+    queries.length = 0;
+    totalRowChanges = 0;
+    const res2 = mirror.push({
+      machine: "cloud", id: "sess-1", summary: { id: "sess-1", updated: 20 }, detail: { id: "sess-1" },
+      upload_id: "u2", batch: 0, base_version: 1, stamp: "st2", first: false,
+      items: [
+        { id: "s199", ord: 199, kind: "agent", text: "updated 199" },
+        { id: "s200", ord: 200, kind: "agent", text: "new 200" },
+      ],
+      removed_ids: ["s198"],
+    });
+    expect(res2).toEqual({ items: 200 });
+    expect(queries.some((q) => q.includes("mirror_stage"))).toBe(false);
+    // 1 mirror_uploads + 1 legacy_reset + 1 mirror_versions + 1 deleted item + 2 upserted items + 1 sessions = 7 row writes!
+    expect(totalRowChanges).toBeLessThanOrEqual(10);
+    expect(mirror.item("sess-1", "s198")).toBeNull();
+    expect(mirror.item("sess-1", "s199")?.text).toBe("updated 199");
+    expect(mirror.item("sess-1", "s200")?.text).toBe("new 200");
+    expect(mirror.counts("cloud")).toEqual({ "sess-1": 200 });
+
+    // Legacy rows with item_count = -1 backfill once on counts(), then read only from sessions (never scanning items).
+    db.exec("UPDATE sessions SET item_count = -1 WHERE id = 'sess-1'");
+    expect(mirror.counts("cloud")).toEqual({ "sess-1": 200 });
+    queries.length = 0;
+    expect(mirror.counts("cloud")).toEqual({ "sess-1": 200 });
+    expect(queries.some((q) => /\bFROM\s+items\b/i.test(q))).toBe(false);
+
+    // Rollback to older Hub: older Hub appends a 201st item and bumps mirror_versions without updating item_count/item_count_version.
+    db.exec("INSERT INTO items (session, id, ord, body) VALUES ('sess-1', 'old-hub-item', 201, '{}')");
+    db.exec("UPDATE mirror_versions SET version = version + 1 WHERE machine = 'cloud' AND session = 'sess-1'");
+    db.exec("UPDATE sessions SET stamp = 'old-hub-stamp' WHERE id = 'sess-1'");
+    expect(mirror.counts("cloud")).toEqual({ "sess-1": 201 });
+    queries.length = 0;
+    expect(mirror.counts("cloud")).toEqual({ "sess-1": 201 });
+    expect(queries.some((q) => /\bFROM\s+items\b/i.test(q))).toBe(false);
+
+    // Non-final batch with removed_ids must be rejected even on direct push().
+    expect(mirror.push({
+      machine: "cloud", id: "sess-1", summary: {}, detail: {},
+      upload_id: "u-bad", batch: 0, base_version: 3, stamp: "", first: false,
+      items: [], removed_ids: ["old-hub-item"],
+    })).toBeNull();
+  });
+
+  it("handles 850-session manifest and incremental ticks with minimal SQLite row writes and zero items full-scans", () => {
+    const db = new DatabaseSync(":memory:");
+    let changes = 0;
+    const sql = {
+      exec(query: string, ...bindings: any[]) {
+        if (!bindings.length && query.includes(";")) { db.exec(query); return { toArray: () => [] }; }
+        const statement = db.prepare(query);
+        if (/^\s*(SELECT|INSERT[^;]*RETURNING)/i.test(query)) {
+          return { toArray: () => statement.all(...bindings) as any[] };
+        }
+        const info = statement.run(...bindings);
+        changes += Number(info.changes) || 0;
+        return { toArray: () => [] };
+      },
+    };
+    const mirror = new Mirror(sql);
+    // Seed 850 sessions × 20 items each = 17,000 items.
+    db.exec("BEGIN");
+    const insSess = db.prepare("INSERT INTO sessions (id, machine, summary, detail, archived, worker, sort, stamp, item_count, item_count_version) VALUES (?, 'cloud', '{}', '{}', 0, 0, ?, ?, 20, 0)");
+    const insItem = db.prepare("INSERT INTO items (session, id, ord, body) VALUES (?, ?, ?, '{}')");
+    for (let s = 0; s < 850; s++) {
+      const sid = `s-${s}`;
+      insSess.run(sid, s, `st-${s}`);
+      for (let i = 0; i < 20; i++) insItem.run(sid, `i-${i}`, i);
+    }
+    db.exec("COMMIT");
+
+    // 1) Manifest read across 850 sessions does NOT touch the items table.
+    const counts = mirror.counts("cloud");
+    expect(Object.keys(counts)).toHaveLength(850);
+    expect(counts["s-0"]).toBe(20);
+    const plan = db.prepare(
+      "EXPLAIN QUERY PLAN SELECT s.id, s.item_count, s.item_count_version, coalesce(v.version, 0) AS cur_version FROM sessions s LEFT JOIN mirror_versions v ON v.machine = s.machine AND v.session = s.id WHERE s.machine = ?",
+    ).all("cloud");
+    expect(JSON.stringify(plan)).not.toContain("items");
+
+    // 2) Simulated 10-min tick: 9 active sessions each drop 1 transient item and append 2 items.
+    changes = 0;
+    for (let s = 0; s < 9; s++) {
+      mirror.push({
+        machine: "cloud", id: `s-${s}`, summary: { id: `s-${s}`, updated: 1000 }, detail: { id: `s-${s}` },
+        upload_id: `u-${s}`, batch: 0, base_version: 0, stamp: `st-${s}-v2`, first: false,
+        items: [{ id: "i-20", ord: 20, text: "a" }, { id: "i-21", ord: 21, text: "b" }],
+        removed_ids: ["i-19"],
+      });
+    }
+    // 9 sessions × ~7 row writes = ~63 writes (vs 9 × (20×6) ≈ 1,080+ writes with whole + mirror_stage).
+    expect(changes).toBeLessThan(90);
+  });
+});
