@@ -45,7 +45,9 @@ it("rolls back mirror publication in a SQLite Durable Object", async () => {
     expect(await snapshot()).toEqual(before);
     expect(await (await mf.dispatchFetch("http://hub.test/fault")).text()).toBe("ready");
     const resume = () => mf.dispatchFetch("http://hub.test/sync/manifest?machine=m");
-    expect((await resume()).status).toBe(200);
+    const resumed = await resume();
+    expect(resumed.status).toBe(200);
+    expect(await resumed.json()).toEqual({ counts: {}, stamps: { s: "old" }, versions: { s: 1 } });
     expect((await legacy("", true, "interrupted")).status).toBe(200);
     // A writer that already has its manifest may take over the staging slot directly.
     expect((await push("", 0, "new")).status).toBe(200);

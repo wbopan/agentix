@@ -366,11 +366,16 @@ it("rejects replayed mirror starts and invalid item IDs without disturbing a new
       expect.soft(await post({ ...base, stamp: "broken", items: invalid })).toBe(400);
     }
     expect.soft(items()).toEqual(["new1", "new2"]);
-    expect.soft(await manifest()).toMatchObject({ stamps: { s: "new" }, versions: { s: 2 } });
+    expect.soft(await manifest()).toEqual({ stamps: { s: "new" }, counts: {}, versions: { s: 2 } });
+    expect.soft(await post({ ...base, first: false, stamp: "stale", items: [{ id: "wrong" }] })).toBe(409);
+    expect.soft(items()).toEqual(["new1", "new2"]);
+    // Refresh the legacy cache before testing interruption of an incremental upload.
+    expect(await post({ ...base, stamp: "legacy", items: [{ id: "new1" }, { id: "new2" }] })).toBe(200);
+    expect(await manifest()).toEqual({ stamps: { s: "legacy" }, counts: { s: 2 }, versions: { s: 3 } });
     expect(await post({ ...base, first: false, stamp: "", items: [{ id: "abandoned" }] })).toBe(200);
     // The next manifest must require a full legacy snapshot. Even a late tail
     // of the previous upload cannot be mistaken for the new run's delta.
-    expect.soft(await manifest()).toEqual({ stamps: { s: "new" }, counts: {}, versions: { s: 2 } });
+    expect.soft(await manifest()).toEqual({ stamps: { s: "legacy" }, counts: {}, versions: { s: 3 } });
     expect.soft(await post({ ...base, first: false, stamp: "late", items: [{ id: "tail" }] })).toBe(409);
     expect.soft(items()).toEqual(["new1", "new2"]);
     expect(await post({ ...base, stamp: "final", items: [{ id: "fresh" }, { id: "new1" }, { id: "new2" }] })).toBe(200);
@@ -426,6 +431,54 @@ it.each(["before", "during", "after"])("rejects legacy retries %s versioned publ
     expect(await post(false, "v2", "complete")).toBe(200);
     expect(texts()).toEqual(["replacement", "complete"]);
     expect(await manifest()).toEqual({ counts: { chat: 2 }, stamps: { chat: "v2" }, versions: { chat: 2 } });
+  } finally {
+    db.close();
+    await host.close();
+  }
+});
+
+it("invalidates legacy digests after a versioned edit with the same item count", async () => {
+  const data = tmp();
+  const host = start({ port: 0, host: "127.0.0.1", data, token: "tok" });
+  await new Promise(r => host.server.once("listening", r));
+  const url = "http://127.0.0.1:" + (host.server.address() as { port: number }).port + "/sync/";
+  const headers = { Authorization: "Bearer tok", "Content-Type": "application/json" };
+  const db = new DatabaseSync(path.join(data, "hub.db"));
+  const manifest = async (versioned = false) => (
+    await fetch(url + "manifest?machine=m" + (versioned ? "&versioned=1" : ""), { headers })
+  ).json();
+  const post = async (stamp: string, first: boolean, items: object[], extra = {}) => {
+    const body = { machine: "m", id: "chat", summary: {}, detail: {}, first, stamp, items, ...extra };
+    const res = await fetch(url + "session?machine=m", { method: "POST", headers, body: JSON.stringify(body) });
+    await res.text();
+    return res.status;
+  };
+  const texts = () => db.prepare("SELECT body FROM items WHERE session = 'chat' ORDER BY id").all()
+    .map(row => JSON.parse(String(row.body)).text);
+  const original = { id: "one", text: "original" };
+  const added = { id: "two", text: "added" };
+  try {
+    await manifest();
+    expect(await post("initial", true, [original])).toBe(200);
+    expect(await manifest(true)).toMatchObject({ counts: { chat: 1 }, versions: { chat: 1 } });
+    const edit = { upload_id: "edit", batch: 0, base_version: 1 };
+    db.exec("CREATE TRIGGER fail_edit BEFORE INSERT ON items BEGIN SELECT RAISE(ABORT,'interrupted'); END");
+    expect(await post("edited", false, [{ id: "one", text: "edited" }], edit)).toBe(500);
+    expect(await manifest()).toEqual({ counts: { chat: 1 }, stamps: { chat: "initial" }, versions: { chat: 1 } });
+    expect(texts()).toEqual(["original"]);
+    db.exec("DROP TRIGGER fail_edit");
+    expect(await post("edited", false, [{ id: "one", text: "edited" }], edit)).toBe(200);
+    expect(await manifest(true)).toMatchObject({ counts: { chat: 1 }, versions: { chat: 2 } });
+    for (let i = 0; i < 2; ++i) {
+      expect.soft(await manifest()).toEqual({ counts: {}, stamps: { chat: "edited" }, versions: { chat: 2 } });
+    }
+    expect.soft(await post("stale", false, [added])).toBe(409);
+    expect.soft(texts()).toEqual(["edited"]);
+    expect(await post("restored", true, [original, added])).toBe(200);
+    expect(texts()).toEqual(["original", "added"]);
+    expect(await manifest()).toEqual({ counts: { chat: 2 }, stamps: { chat: "restored" }, versions: { chat: 3 } });
+    expect(await post("delta", false, [{ id: "z", text: "last" }])).toBe(200);
+    expect(texts()).toEqual(["original", "added", "last"]);
   } finally {
     db.close();
     await host.close();

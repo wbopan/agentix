@@ -187,10 +187,14 @@ export class Mirror {
     this.sql.exec("INSERT OR IGNORE INTO mirror_versioned_writers (machine) VALUES (?)", machine);
   }
 
-  private interruptLegacy(machine: string, session: string): void {
-    // The staging slot will be reused. Keep the refusal to accept legacy tails
-    // independently until the legacy client publishes a full replacement.
+  private invalidateLegacyCache(machine: string, session: string): void {
+    // Legacy clients only compare counts. A versioned edit can change the text
+    // without changing the count, invalidating the old client's cached digests.
     this.sql.exec("INSERT OR IGNORE INTO mirror_legacy_reset (machine, session) VALUES (?, ?)", machine, session);
+  }
+
+  private interruptLegacy(machine: string, session: string): void {
+    this.invalidateLegacyCache(machine, session);
     this.sql.exec("DELETE FROM mirror_stage WHERE session = ?", session);
     this.sql.exec("DELETE FROM mirror_uploads WHERE session = ?", session);
   }
@@ -250,7 +254,8 @@ export class Mirror {
       this.sql.exec("INSERT OR REPLACE INTO mirror_stage (session, id, ord, body) VALUES (?, ?, ?, ?)", p.id, String(item.id), Number(item.ord) || 0, JSON.stringify(item));
     }
     if (!p.stamp) return count();
-    if (!upload && replace) this.sql.exec("DELETE FROM mirror_legacy_reset WHERE machine = ? AND session = ?", p.machine, p.id);
+    if (upload) this.invalidateLegacyCache(p.machine, p.id);
+    else if (replace) this.sql.exec("DELETE FROM mirror_legacy_reset WHERE machine = ? AND session = ?", p.machine, p.id);
     this.sql.exec("INSERT OR REPLACE INTO mirror_versions (machine, session, version) VALUES (?, ?, ?)", p.machine, p.id, version + 1);
     if (replace) this.sql.exec("DELETE FROM items WHERE session = ?", p.id);
     this.sql.exec("INSERT OR REPLACE INTO items (session, id, ord, body) SELECT session, id, ord, body FROM mirror_stage WHERE session = ?", p.id);

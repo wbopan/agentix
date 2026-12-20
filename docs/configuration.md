@@ -55,6 +55,7 @@ Older runners have no upload IDs. Run only one legacy upload at a time per machi
 New runners request `/sync/manifest` with `versioned=1`. Once a versioned runner
 reads the manifest or writes a batch, the hub rejects legacy batches for that
 machine, including retries of the first batch. To switch back, let the legacy
-runner start a fresh sync by reading its own manifest. If a legacy upload was
-interrupted, the legacy runner must replace that session in full before sending
+runner start a fresh sync by reading its own manifest. A legacy runner must
+resend a session in full after an interrupted upload or a versioned publication,
+even if the item count stayed the same. After that replacement it can send
 deltas again. Versioned runners still receive the item counts for incremental sync.
