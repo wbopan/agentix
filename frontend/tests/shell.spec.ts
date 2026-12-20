@@ -16,15 +16,26 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await hub?.close(); });
 
-// Seed an existing pinned conversation through the low-level session API.
+// Start a pinned worker through the board, then send its first user message.
+let worker = 0;
 async function newConversation(text: string): Promise<string> {
-  const r = await fetch(`${hub.url}/v1/sessions`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${hub.token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ text, engine: "claude-code", model: "opus" }),
+  const id = `worker-${++worker}`;
+  const headers = { Authorization: `Bearer ${hub.token}`, "Content-Type": "application/json" };
+  const spawn = await fetch(`${hub.url}/api/agents/everything/call`, {
+    method: "POST", headers,
+    body: JSON.stringify({ tool: "spawn", args: {
+      id, name: text, channel: id, brief_title: text, brief: text, repo: "none", pin: "toplevel", model: "claude-code/opus",
+    } }),
   });
-  expect(r.ok).toBeTruthy();
-  return (await r.json()).session.id;
+  expect(await spawn.json()).toMatchObject({ isError: false });
+  const agent = async () => (await fetch(`${hub.url}/api/agents/${id}`, { headers })).json();
+  await expect.poll(agent).toMatchObject({ session_id: expect.any(String), state: "idle" });
+  const sid = (await agent()).session_id;
+  const message = await fetch(`${hub.url}/v1/sessions/${sid}/messages`, {
+    method: "POST", headers, body: JSON.stringify({ text }),
+  });
+  expect(message.ok).toBeTruthy();
+  return sid;
 }
 
 async function signIn(page: Page, route = "") {
@@ -163,7 +174,7 @@ test("a message in a chat reaches the hub and shows in the transcript @gate", as
   await expect(page.locator("#draft")).toHaveAttribute("placeholder", "Ask anything");
   await page.fill("#draft", "And the iPad one");
   await page.click("#send");
-  await expect.poll(() => hub.seen.find((r) => r.path === `/v1/sessions/${id}/messages`)?.body).toMatchObject({ text: "And the iPad one", device: "Web" });
+  await expect.poll(() => hub.seen.filter((r) => r.path === `/v1/sessions/${id}/messages`).at(-1)?.body).toMatchObject({ text: "And the iPad one", device: "Web" });
   await expect(chatFrame(page).locator(".block-user")).toHaveCount(2);
   // The chat's own engine's models.
   await expect(page.locator("#model option")).toHaveText(["Opus", "Sonnet"]);

@@ -145,7 +145,12 @@ export async function startHub(): Promise<TestHub> {
   };
   ws.on("message", (raw: Buffer) => {
     const m = JSON.parse(raw.toString());
-    if (m.type === "http") {
+    if (m.type === "send" && !m.session_id) {
+      const id = `conv-${nextId++}`;
+      sessions.set(id, { id, title: m.title, engine: m.engine, model: m.model, items: [] });
+      send({ type: "session", agent: m.agent, session_id: id });
+      send({ type: "turn_end", agent: m.agent, turn: m.turn, stop: "end_turn" });
+    } else if (m.type === "http") {
       bodies.set(m.id, { method: m.method, path: m.path, chunks: m.chunks || 0, data: [] });
       if (!m.chunks) handle(m.id);
     } else if (m.type === "http_data") {

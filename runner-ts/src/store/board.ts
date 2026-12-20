@@ -226,6 +226,10 @@ export function applyBoardDirectory(store: Store, body: Record<string, unknown>)
     if (mergedExplicitOrigin.has(sid) !== store.boardExplicitOrigin.has(sid)) changedExplicit.add(sid);
   }
 
+  // A local CLI session can join via MCP after creation. The directory also covers other machines.
+  for (const [name, sid] of names) {
+    if (store.sessions.has(sid) && !store.board.has(sid)) store.board.set(sid, name);
+  }
   carryBoardLooks(store, names);
   store.boardNames = names;
   store.boardLabels = labels;

@@ -6703,10 +6703,6 @@ class ClaudeSubagent(ClaudeSession):
         self.meta["title"] = self._name()
 
 
-def call_swarmd(path, body, timeout=5):
-    return shared.swarmd(path, body, timeout=timeout)
-
-
 CODEX_HIDDEN_USER = re.compile(
     r"\A\s*(?:<INSTRUCTIONS>|<environment_context>|<permissions instructions>|<collaboration_mode>|"
     r"<turn_aborted>|# AGENTS\.md instructions\b)"
@@ -7377,17 +7373,6 @@ class CodexSubagent(CodexSession):
         if rollout_path:
             self._path = rollout_path
         self.meta = {"parent": parent_id, "title": name or "Subagent"}
-
-
-def ask_swarmd(body):
-    """One call to swarmd about a conversation of this machine; None when the machine has no key or name, or swarmd
-    does not answer."""
-    try:
-        return call_swarmd("agent", body)
-    except (OSError, ValueError) as e:
-        if not isinstance(e, FileNotFoundError):
-            log("swarmd did not answer", e)
-        return None
 
 
 def board_cwd(cwd):
@@ -9090,6 +9075,10 @@ class Store:
                          if self.board_wakes.get(sid) != wakes.get(sid) or self.board_wake_titles.get(sid) != wake_titles.get(sid)}
         changed_explicit = (merged_explicit ^ self.board_explicit) | (merged_explicit_origin ^ self.board_explicit_origin)
         with self.lock:
+            # A local CLI session can join via MCP after creation. Ignore remote directory entries.
+            for name, sid in names.items():
+                if sid in self.sessions:
+                    self.board.setdefault(sid, name)
             self._carry_looks_locked(names)
             self.board_names, self.board_labels, self.board_wakes = names, labels, wakes
             self.board_wake_titles = wake_titles
@@ -9828,13 +9817,6 @@ class Store:
 
     # sending -------------------------------------------------------------------------------
 
-    def on_board(self, s, engine):
-        """A conversation started in the app is a peer agent on the board, so it can start and reach other agents.
-        swarmd is told as soon as it exists, before its first message, so the agentix plugin's hook finds the agent."""
-        made = ask_swarmd({"session_id": s.id, "cwd": board_cwd(s.effective_cwd or s.cwd), "engine": engine, "model": s.model or ""})
-        if made and made.get("name"):
-            self.mark_board(s.id, made["name"])
-
     def _record_initial_title_locked(self, sid, title):
         clean_title = title.strip() if isinstance(title, str) and title.strip() else None
         if clean_title:
@@ -9886,8 +9868,6 @@ class Store:
                 log("claude set_model failed", e)
         elif s.model:
             self._remember_claude_model(s, s.model)
-        if not agent:
-            self.on_board(s, aid)
         if text or attachments:
             kw = {"by": by}
             if device:
@@ -9957,8 +9937,6 @@ class Store:
                 log("codex set_model failed", e)
         elif s.model:
             self._remember_codex_model(s, s.model)
-        if not agent:
-            self.on_board(s, aid)
         if text or attachments:
             kw = {"by": by}
             if device:
@@ -10092,8 +10070,6 @@ class Store:
             detail = str(set_model_err) if set_model_err else "availableModels empty"
             TELEMETRY.record("agy_new_session_offline", session=sid, error=detail[:200])
             raise Busy("Antigravity host is offline and cannot fetch available models (%s); try again later" % detail)
-        if not agent:
-            self.on_board(s, aid)
         if text or attachments:
             kw = {"by": by}
             if device:
@@ -16081,12 +16057,6 @@ class Handler(BaseHTTPRequestHandler):
                 s = STORE.get(unquote(parts[2]))
                 if parts[3] == "messages":
                     STORE.mark_board(s.id, body.get("agent"))
-                    if (not body.get("agent") and s.id not in STORE.board and s.source in ("cli", "claude", "codex")
-                            and not s.subagent_of and not os.environ.get("RUNNER_NO_AGY")):
-                        eng = (getattr(s, "account", "claude-code") if s.source == "claude"
-                               else getattr(s, "account", "codex") if s.source == "codex"
-                               else STORE.agy_account_of(s.id))
-                        threading.Thread(target=STORE.on_board, args=(s, eng), daemon=True).start()
                     text = (body.get("text") or "").strip()
                     if not text and not body.get("attachments"):
                         return self._json(400, {"error": "text is empty"})

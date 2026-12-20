@@ -235,11 +235,12 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
     }
     return json({ commands });
   }
-  // Anything not about one conversation (a new conversation, settings) goes to the main machine.
+  // Runner session creation is internal. Never let old clients reach the generic relay.
+  if (request.method === "POST" && parts.length === 1 && parts[0] === "sessions") {
+    return json({ error: "Use Everything or spawn to start a conversation" }, 405);
+  }
   const online = (machine: string) => h.live(machine);
-  const create = request.method === "POST" && parts.length === 1 && parts[0] === "sessions"
-    ? await bodyOf(request, wire.SessionCreate) : undefined;
-  let socket = h.mainSocket();
+  const socket = h.mainSocket();
   // `/v1/file`, `/v1/fs/...`, `/v1/archive` also fall back to R2 for `~/artifacts/` (and legacy `~/durable/`) paths when runners are offline.
   if (request.method === "GET" && (parts[0] === "file" || parts[0] === "fs" || parts[0] === "archive")) {
     return fileserve.file(h, socket, request, url, copied);
@@ -251,42 +252,6 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   // Which conversations have a notification still out, or cleared: each machine knows its own.
   if (request.method === "GET" && parts.length === 2 && parts[0] === "notifications" && parts[1] === "state") {
     return machines.notificationState(h, url);
-  }
-  if (create) {
-    // Every new conversation starts in the default cloud machine's ~/workspace, ignoring any cwd from older app builds.
-    const body = create;
-    socket = h.newSocket() ?? socket;
-    const rewritten = new TextEncoder().encode(JSON.stringify({ ...body, cwd: "~/workspace" }));
-    const response = await relay.carry(h, socket, "POST", url.pathname + url.search, request.headers.get("Content-Type") || "application/json", rewritten, copied);
-    if (response.ok) {
-      const machine = h.ctx.getTags(socket)[0];
-      h.appState.setLastMachine(machine);
-      // Manual App creation (no `agent` param): immediately adopt & pin at `toplevel` tail.
-      if (!body.agent) {
-        const made = await objectOf(response);
-        const sid = typeof made?.session?.id === "string" ? made.session.id : "";
-        if (made && sid) {
-          h.found.set(sid, machine);
-          const rawEng = typeof body.engine === "string"
-            ? body.engine
-            : (made.session.engine === "claude" ? "claude-code" : made.session.engine === "codex" ? "codex" : "antigravity");
-          const adopted = h.board.adopt(machine, {
-            session_id: sid,
-            cwd: "~/workspace",
-            engine: rawEng,
-            model: typeof made.session.model === "string" ? made.session.model : "",
-            pin: "toplevel",
-          });
-          const ag = h.board.agent(String(adopted.name));
-          made.agent = String(adopted.name);
-          made.session.pin = "toplevel";
-          made.session.pin_order = Number(ag?.pin_order) || 0;
-          made.session.pin_folded = false;
-        }
-        return json(made ?? {}, response.status);
-      }
-    }
-    return response;
   }
   const sent = request.body ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array();
   const carry = (to: WebSocket, path = url.pathname + url.search) => relay.carry(h, to, request.method, path, request.headers.get("Content-Type"), sent, copied);
@@ -353,7 +318,6 @@ export async function sync(h: Hub, request: Request, parts: string[], url: URL):
     const result = h.mirror.push(push);
     return result ? json(result) : json({ error: "stale or out-of-order mirror batch" }, 409);
   }
-  if (request.method === "POST" && parts[0] === "agent") return json(h.board.adopt(machine, await bodyOf(request, wire.SyncAgent)));
   if (request.method === "GET" && parts[0] === "shared") return json({ files: h.shared.manifest() });
   if (request.method === "POST" && parts[0] === "shared") {
     const body = await bodyOf(request, wire.SyncShared);
@@ -394,8 +358,6 @@ export async function api(h: Hub, request: Request, parts: string[], url: URL): 
       return json(h.board.machines());
     case "GET agents":
       return json(h.board.list());
-    case "POST agents":
-      return json(h.board.start(parseOr(wire.AgentStart, body, refuse)));
     case "GET agents/*":
       return json({ ...agent(), ...(parts[1] === h.appState.homeAgent() && { is_home: true }), state: h.board.state(agent()) });
     case "POST agents/*/move":

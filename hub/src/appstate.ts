@@ -71,16 +71,6 @@ export class AppState {
     else this.write("fallback_at", at);
   }
 
-  /** The machine the last new conversation started on. */
-  lastMachine(): string | undefined {
-    const value = this.read("last_machine");
-    return typeof value === "string" ? value : undefined;
-  }
-
-  setLastMachine(machine: string): void {
-    this.write("last_machine", machine);
-  }
-
   /** Last merged `/v1/usage` snapshot across online runners, so multiple devices share it and asleep machines keep showing. */
   usageCache(): StoredUsage | undefined {
     const value = this.read("usage_cache");

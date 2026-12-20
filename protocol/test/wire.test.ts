@@ -39,6 +39,6 @@ describe("app request bodies", () => {
   it("takes null for unset optional fields", () => {
     expect(api.SessionRecycle.safeParse({ text: null, device: null }).success).toBe(true);
     expect(api.SessionKill.safeParse({ unpin: null }).success).toBe(true);
-    expect(api.SyncAgent.safeParse({ name: null, session_id: "s", pin: null }).success).toBe(true);
+    expect(api.SessionCreate.safeParse({ agent: null, title: null, recycle_from: null }).success).toBe(true);
   });
 });

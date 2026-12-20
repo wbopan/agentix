@@ -136,7 +136,6 @@ export interface StoreOptions {
   telemetry?: Telemetry;
   sandboxBackend?: Backend;
   readOnly?: boolean;
-  onRegisterBoard?: (sid: string, cwd: string, engine: string, model: string) => Promise<string | undefined>;
 }
 
 export class Store {
@@ -146,7 +145,6 @@ export class Store {
   readonly telemetry: Telemetry;
   sandboxBackend: Backend;
   readonly readOnly: boolean;
-  onRegisterBoard?: (sid: string, cwd: string, engine: string, model: string) => Promise<string | undefined>;
 
   readonly sessions = new Map<string, Session>();
   readonly children = new Map<string, string[]>();
@@ -208,7 +206,6 @@ export class Store {
     this.telemetry = opts.telemetry ?? new Telemetry(opts.readOnly ? ":memory:" : join(this.stateDir, "telemetry.db"));
     this.sandboxBackend = opts.sandboxBackend ?? "direct";
     this.readOnly = opts.readOnly ?? false;
-    this.onRegisterBoard = opts.onRegisterBoard;
 
     this._bridge = this.buildSessionBridge();
     this.loadCaches();
@@ -853,17 +850,6 @@ export class Store {
     if (!entry || entry.model === model) return;
     this.codex[s.id] = { ...entry, model };
     this.saveCodexSessions();
-  }
-
-  async onBoard(s: Session, engine: string): Promise<void> {
-    if (!this.onRegisterBoard) return;
-    const cwd = boardCwd(s.effectiveCwd || s.cwd);
-    try {
-      const name = await this.onRegisterBoard(s.id, cwd, engine, s.model || "");
-      if (name) this.markBoard(s.id, name);
-    } catch (e) {
-      log("onBoard failed", s.id, e);
-    }
   }
 
   recordInitialTitle(sid: string, title?: string | null): void {

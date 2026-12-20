@@ -198,15 +198,13 @@ export class Hub implements DurableObject {
     return sockets.find(alwaysOn) ?? sockets[0];
   }
 
-  /** The machine a new conversation starts on: the default cloud machine while it is online (including its on-demand
-   *  fallback), else the last machine a conversation started on, else the online one with the fewest agents working. */
+  /** Prefer the default machine (including its on-demand fallback), then a machine hosting
+   *  top-level agents, then the least busy runner. */
   newSocket(): WebSocket | undefined {
     const fixed = this.runners().find((ws) => this.state(ws).default && !this.state(ws).handoff && this.live(this.ctx.getTags(ws)[0]) === ws);
     if (fixed) return fixed;
     const def = this.live(this.appState.defaultMachine());
     if (def && !this.state(def).handoff) return def;
-    const last = this.live(this.appState.lastMachine());
-    if (last) return last;
     for (const name of this.board.topMachines()) {
       const ws = this.ctx.getWebSockets(name).length ? this.live(name) : undefined;
       if (ws) return ws;

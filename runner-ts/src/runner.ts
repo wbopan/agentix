@@ -25,7 +25,7 @@ import { pluginsEnabled, settleQueuedMessages } from "./plugins/settings";
 import { sandboxBackend, type Backend } from "./sandbox/index";
 import { Store } from "./store/index";
 import { servicesHalt } from "./sync/services";
-import { hubCall, start as startShared } from "./sync/shared";
+import { start as startShared } from "./sync/shared";
 import { r2State } from "./sync/state";
 import { AgentUse } from "./usage/agentuse";
 import { startOauthKeepalive, warmAgyUsage } from "./usage/probes";
@@ -94,13 +94,6 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
     stateDir,
     sandboxBackend: backend,
     readOnly,
-    onRegisterBoard: async (sid, cwd, engine, model) => {
-      if (!machine || readOnly) return;
-      const result = await hubCall<{ name?: string }>("agent", { session_id: sid, cwd, engine, model }, {
-        machine, hub: opts.hubUrl, key: opts.runnerKey, timeoutMs: 10_000,
-      });
-      return result.name;
-    },
   });
 
   const pluginStats = new PluginStats({

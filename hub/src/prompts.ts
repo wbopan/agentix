@@ -150,9 +150,9 @@ export function tools(explicitMessaging = false) {
   ),
   tool(
     "spawn",
-    "Start a new peer agent in a channel with its first task, posted there from you to it. It has not seen your conversation. Pass `context_message_ids` by default when spawning in response to " + P + "'s message (omit only for purely background helpers like blind reviews or monitors). Returns its id (suffixed, e.g. parser-2, if taken: use that one), where it runs and its brief's channel#seq. `agents` ends with the accepted `model` and `repo` values.",
+    "Start a new peer agent in a channel with its first task, posted there from you to it. It has not seen your conversation. Pass `context_message_ids` by default when spawning in response to " + P + "'s message (omit only for purely background helpers like blind reviews or monitors). Returns the requested id, where it runs and its brief's channel#seq. `agents` ends with the accepted `model` and `repo` values.",
     {
-      id: str("Unique id that posts are addressed to: lowercase letters, digits and hyphens. Name it for its job (parser, verifier), not agent-1."),
+      id: str("Use a free id of 1–24 lowercase letters or digits with single hyphens between words. Reserved or taken ids are rejected. Reuse an existing agent with post or choose another id. Name it for its job (parser, verifier), not agent-1."),
       name: str(`Short display name in ${P}'s language (Parser, ${say("登录排查", "Login check")}).`),
       brief_title: str(`One line on what it is doing, in ${P}'s language (${say("排查登录超时的根因", "Finding why logins time out")}).`),
       channel: str("Where the brief is posted and the work discussed: a new name for new work (login-timeout; lowercase letters, digits, hyphens), or the channel of work under way. An existing channel you have never read is refused once so you read it first."),

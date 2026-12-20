@@ -28,7 +28,7 @@ it("rejects invalid session input at both the Hub and runner before creating any
       method: "POST", headers: { Authorization: "Bearer tok", "Content-Type": "application/json" },
       body: JSON.stringify({ engine: "claude-code", text: 123 }),
     });
-    expect.soft(res.status, server + " " + await res.text()).toBe(400);
+    expect.soft(res.status, server + " " + await res.text()).toBe(server === url ? 405 : 400);
     for (const [suffix, body] of [
       ["", "{"], ["", "null"], ["", '{"attachments":"bad"}'],
       ["/messages", '{"text":"hello","invert":"false"}'], ["/messages", '{"text":" "}'],
@@ -38,7 +38,7 @@ it("rejects invalid session input at both the Hub and runner before creating any
       const bad = await fetch(server + path, {
         method: "POST", headers: { Authorization: "Bearer tok", "Content-Type": "application/json" }, body,
       });
-      expect(bad.status, path + " " + await bad.text()).toBe(400);
+      expect(bad.status, path + " " + await bad.text()).toBe(server === url && !suffix ? 405 : 400);
     }
   }
   expect(readFileSync(f.log, "utf8")).not.toContain('"session/prompt"');
@@ -57,7 +57,7 @@ it("rejects invalid session input at both the Hub and runner before creating any
       const res = await fetch(server + "/v1/sessions", {
         method: "POST", headers, body: JSON.stringify({ engine: "claude-code", attachments: [attachment] }),
       });
-      expect.soft(res.status, await res.text()).toBe(400);
+      expect.soft(res.status, await res.text()).toBe(server === url ? 405 : 400);
       expect.soft([await agents(), await sessions()]).toEqual(before);
     }
   }

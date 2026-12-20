@@ -205,8 +205,7 @@ export class Board {
     return out;
   }
 
-  create(base: string, place: { machine: string; path: string }, model: { engine: string; model: string }, channel: string | null, repo = ""): Row {
-    const name = uniqueName(base, (n) => !!this.agent(n));
+  create(name: string, place: { machine: string; path: string }, model: { engine: string; model: string }, channel: string | null, repo = ""): Row {
     const token = [...crypto.getRandomValues(new Uint8Array(20))].map((b) => b.toString(16).padStart(2, "0")).join("");
     const cwd = repo ? `~/worktrees/${name}/${repo}` : place.path;
     const messagingActive = this.explicitMessagingEnabled() && this.machineMessagingVersion(place.machine) >= 2 ? 1 : 0;
@@ -735,17 +734,8 @@ export class Board {
     this.link.send(machine, { type: "organize", session, ...look });
   }
 
-  /** A new conversation started manually by the user: pinned at `toplevel` tail by default. */
-  start(input: { name?: string | null; text: string; cwd?: string | null; model?: string | null }): Row {
-    const place = this.defaultPlace(null);
-    const a = this.create(input.name || this.id(), place, this.model(input.model, null, place.machine), null);
-    this.setPin(String(a.name), "toplevel");
-    this.say(a.name, input.text);
-    return this.agent(a.name)!;
-  }
-
-  /** Adopts a conversation onto the board (idempotent by `session_id`). Defaults to `pin = 'none'` unless `pin` is passed. */
-  adopt(machine: string, input: { name?: string | null; cwd?: string | null; engine?: string | null; model?: string | null; session_id?: string | null; display_name?: string | null; pin?: string | null }): Row {
+  /** Resolve an MCP caller. Bind a runner's known agent or allocate an external caller's address once. */
+  adopt(machine: string, input: { name?: string | null; cwd?: string | null; engine?: string | null; model?: string | null; session_id?: string | null; display_name?: string | null }): Row {
     const sid = input.session_id ? String(input.session_id) : "";
     if (sid && this.isRetired(sid) && !this.bySession(sid)) refuse(`conversation ${sid} was retired when its agent moved`);
     if (input.name) {
@@ -761,17 +751,13 @@ export class Board {
     const known = input.session_id ? this.bySession(String(input.session_id)) : undefined;
     if (known) {
       if (input.model && input.model !== known.model) this.sql.exec("UPDATE agents SET model = ? WHERE name = ?", String(input.model), known.name);
-      if (input.pin && known.pin === "none") this.setPin(String(known.name), input.pin);
       return { name: known.name };
     }
-    const a = this.create(this.id(), { machine, path: String(input.cwd || "~/workspace") }, { engine: String(input.engine || "unknown"), model: String(input.model ?? "") }, null);
+    const name = uniqueName(this.externalId(), n => !!this.agent(n));
+    const a = this.create(name, { machine, path: String(input.cwd || "~/workspace") }, { engine: String(input.engine || "unknown"), model: String(input.model ?? "") }, null);
     if (input.display_name) this.sql.exec("UPDATE agents SET display_name = ? WHERE name = ?", oneLine(input.display_name), a.name);
     if (input.session_id) {
       this.sql.exec("UPDATE agents SET session_id = ? WHERE name = ?", String(input.session_id), a.name);
-    }
-    if (input.pin && input.pin !== "none" && machine !== "external") {
-      this.setPin(String(a.name), input.pin);
-    } else if (input.session_id) {
       this.names();
     }
     return { name: a.name };
@@ -782,8 +768,8 @@ export class Board {
     return Boolean(this.one("SELECT 1 FROM retired WHERE session = ?", sid));
   }
 
-  /** Random 5-letter pronounceable id for unnamed conversations. */
-  private id(): string {
+  /** Random 5-letter pronounceable address for external MCP callers. */
+  private externalId(): string {
     const letters = "bdfgklmnprstvzaeiou";
     return [...crypto.getRandomValues(new Uint8Array(5))].map((b, i) => letters[i % 2 ? 14 + (b % 5) : b % 14]).join("");
   }

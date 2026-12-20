@@ -113,7 +113,7 @@ describe("Store + Router + real HTTP/SSE server", () => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        agents: { worker: { session: sid, label: "Worker", notify: true, explicit_messaging: true } },
+        agents: { worker: { session: sid, label: "Worker", notify: true, explicit_messaging: true }, remote: { session: "elsewhere" } },
         explicit_messaging_default: true,
         caps: { recycle: 2 },
       }),
@@ -127,6 +127,8 @@ describe("Store + Router + real HTTP/SSE server", () => {
 
     const whoseRes: any = await (await fetch(`${base}/v1/board/whose?conversation_id=${sid}`)).json();
     expect(whoseRes.session_id).toBe(sid);
+    expect(whoseRes.agent).toBe("worker");
+    expect(store.board.has("elsewhere")).toBe(false);
 
     // 5. Artifacts & brain serving with ETag 304 + CSP sandbox header
     const artsJson: any = await (await fetch(`${base}/v1/sessions/${sid}/artifacts`)).json();

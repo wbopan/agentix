@@ -56,7 +56,7 @@ export const SessionMessage = z.looseObject({
 });
 export type SessionMessage = z.infer<typeof SessionMessage>;
 
-/** `POST /v1/sessions`: a new conversation (`agent` set: one the board starts for an agent). */
+/** Runner-only `POST /v1/sessions`: a new conversation (`agent` set: one the board starts for an agent). */
 export const SessionCreate = SessionMessage.extend({
   engine: z.string().nullish(),
   model: z.string().nullish(),
@@ -78,28 +78,6 @@ export const ConfigImport = z.looseObject({ configs: z.record(z.string(), z.unkn
 
 /** `POST /v1/devices/push`: a device's APNs token. */
 export const PushDevice = z.looseObject({ device_id: z.string().nullish(), token: z.string().nullish(), platform: z.string().nullish(), env: z.string().nullish() });
-
-/** `POST /api/agents` (the admin API): start an agent with its first message. */
-export const AgentStart = z.looseObject({
-  name: z.string().nullish(),
-  text: z.string({ error: "text is required" }),
-  cwd: z.string().nullish(),
-  /** `engine/model` or a model name; absent takes the machine's default. */
-  model: z.string().nullish(),
-});
-export type AgentStart = z.infer<typeof AgentStart>;
-
-/** `POST /sync/agent`: a runner puts a conversation on the board (adopt). */
-export const SyncAgent = z.looseObject({
-  name: z.string().nullish(),
-  cwd: z.string().nullish(),
-  engine: z.string().nullish(),
-  model: z.string().nullish(),
-  session_id: z.string().nullish(),
-  display_name: z.string().nullish(),
-  pin: z.string().nullish(),
-});
-export type SyncAgent = z.infer<typeof SyncAgent>;
 
 /** A shared file as runners send it: the hash of its bytes, the bytes in base64, whether it is executable. */
 export const SharedFile = z.object({ hash: z.string(), body: z.string(), exec: z.boolean() });

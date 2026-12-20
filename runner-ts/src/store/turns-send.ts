@@ -112,7 +112,6 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
     } else if (s.model) {
       store.rememberClaudeModel(s, s.model);
     }
-    if (!opts.agent) await store.onBoard(s, aid);
     if (opts.text || attachments?.length) {
       sendMessage(store, s, { text: opts.text, attachments, by: opts.by, device: opts.device, messageId: opts.messageId });
     }
@@ -165,7 +164,6 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
     } else if (s.model) {
       store.rememberCodexModel(s, s.model);
     }
-    if (!opts.agent) await store.onBoard(s, aid);
     if (opts.text || attachments?.length) {
       sendMessage(store, s, { text: opts.text, attachments, by: opts.by, device: opts.device, messageId: opts.messageId });
     }
@@ -236,7 +234,6 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
     store.telemetry.record("agy_new_session_offline", { session: sid, error: detail.slice(0, 200) });
     throw new BusyError(`Antigravity host is offline and cannot fetch available models (${detail}); try again later`);
   }
-  if (!opts.agent) await store.onBoard(s, aid);
   if (opts.text || attachments?.length) {
     sendMessage(store, s, { text: opts.text, attachments, by: opts.by, device: opts.device, messageId: opts.messageId });
   }

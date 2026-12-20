@@ -1111,7 +1111,6 @@ class _ClaudeStoreTestBase(unittest.TestCase):
         fake = FakeClient(self)
         runner.CLAUDE.get = lambda aid="claude-code": fake
         self.store.send = lambda s, text, attachments=None, invert=False, shown=None, by=None: s.pending.append({"id": "p1", "kind": "user", "text": text})
-        self.store.on_board = lambda s, engine: None
 
     def tearDown(self):
         runner.CLAUDE.get = self.old_claude_get
@@ -1246,7 +1245,6 @@ class ClaudeAccountSwitchTest(unittest.TestCase):
         runner.CLAUDE.by_account.update(self.clients)
         runner.CLAUDE.get = lambda aid="claude-code": self.clients[runner.claude_account_by_id(aid)["id"]]
         self.store.send = lambda s, text, attachments=None, invert=False, shown=None, by=None: None
-        self.store.on_board = lambda s, engine: None
 
     def tearDown(self):
         runner.CLAUDE.get = self.old_claude_get
@@ -1416,7 +1414,6 @@ class ClaudeResumeModelTest(unittest.TestCase):
         runner.CLAUDE.by_account["claude-code"] = self.acp
         runner.CLAUDE.get = lambda aid="claude-code": self.acp
         self.store.send = lambda s, text, attachments=None, invert=False, shown=None, by=None: None
-        self.store.on_board = lambda s, engine: None
 
     def tearDown(self):
         runner.CLAUDE.get = self.old_claude_get

@@ -376,6 +376,8 @@ it("validates organize before changing pins", async () => {
   });
   try {
     const route = "/v1/sessions/chat/organize";
+    expect((await post(route, { pin: "toplevel" })).status).toBe(404);
+    host.hub.board.adopt("m1", { session_id: "chat" });
     expect((await post(route, { pin: "toplevel", pin_folded: false })).status).toBe(200);
     expect.soft((await post(route, { pin_folded: "false" })).status).toBe(400);
     const agents = await (await fetch(base + "/api/agents", { headers: { Authorization: "Bearer tok" } })).json();

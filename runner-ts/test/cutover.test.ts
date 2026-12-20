@@ -106,7 +106,7 @@ it.each(["claude", "codex"])("reports a retired %s account on the session", asyn
   }, wait);
 });
 
-it("registers a direct session at the Node Hub before returning", async () => {
+it("keeps direct sessions local until their first MCP call and binds them once", async () => {
   const f = setup();
   const hub = join(f.home, "hub.cjs");
   buildSync({ entryPoints: [resolve(__dirname, "../../hub/src/node.ts")], platform: "node", bundle: true, outfile: hub });
@@ -132,12 +132,27 @@ it("registers a direct session at the Node Hub before returning", async () => {
   const body = await res.text();
   expect(res.status, body + f.output()).toBe(200);
   const sid = JSON.parse(body).session.id;
+  expect(await listAgents()).toMatchObject([home]);
+  const follow = await post("/v1/sessions/" + sid + "/messages", { text: "second" });
+  expect(follow.status, await follow.text()).toBe(202);
+  expect(await listAgents()).toMatchObject([home]);
+  const call = async () => {
+    const response = await fetch(url + "/mcp/tok", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Agentix-Session": sid },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "agents", arguments: {} } }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ result: { isError: false } });
+  };
+  await call();
   const agents = await listAgents();
   expect(agents).toHaveLength(2);
+  await call();
+  expect(await listAgents()).toEqual(agents);
   expect(agents.filter(a => a.is_home)).toMatchObject([home]);
   const direct = agents.filter(a => !a.is_home);
   expect(direct, f.output()).toMatchObject([{ session_id: sid, machine: "m1", engine: "claude-code", model: "m1" }]);
-  expect(JSON.parse(readFileSync(join(f.state, "board.json"), "utf8")).agents[sid]).toBe(direct[0].name);
+  await vi.waitFor(() => expect(JSON.parse(readFileSync(join(f.state, "board.json"), "utf8")).agents[sid]).toBe(direct[0].name), wait);
 });
 
 it("backs off after 409 and 503 upgrades and sends hello on reconnect", async () => {
