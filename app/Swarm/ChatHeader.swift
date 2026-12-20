@@ -1,20 +1,16 @@
 import AgentixCore
 import SwiftUI
 
-/// A conversation's header: one quiet plain label in the toolbar's row (the bar's principal item
-/// on iPhone and iPad, laid over the titlebar on the Mac, and reused for worker titles in the
-/// right pane). No glass capsule, chevron or menu — `AgentMenu` lives on the agent's avatar
+/// A conversation's header: one quiet plain label in the toolbar's row (the bar's principal item,
+/// and reused for worker titles in the right pane). No glass capsule, chevron or menu — `AgentMenu` lives on the agent's avatar
 /// (short tap on `.live-avatar`, sidebar rows, Overview cards). It hugs the name
 /// and shrinks (the name truncating) to the width its parent offers; connection trouble shows as
 /// a pill above the composer, never in here.
 struct ChatHeader: View {
     let title: String
 
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     static let height: CGFloat = 32
-    /// From the top of the title row to the bottom of the toolbar (the top of the safe area).
-    static let lift: CGFloat = 42
-    static let sideInset: CGFloat = 64
     static let nameSize: CGFloat = 13
 #else
     static let height: CGFloat = 44

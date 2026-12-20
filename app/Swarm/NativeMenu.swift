@@ -1,8 +1,12 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// The page's menus (the composer's + and model menus, a message's menu) drawn by the system: a
-/// `UIMenu`, which Mac Catalyst shows as an `NSMenu`. The page sends the rows and where its button
-/// or the pointer is; a pick goes back as `menuPick`.
+/// `UIMenu` on iOS, an `NSMenu` on the Mac. The page sends the rows and where its button or the
+/// pointer is; a pick goes back as `menuPick`.
 ///
 /// A menu needs a native control to hang from, and a button laid over the page's + would have to
 /// follow the keyboard and the composer's height. Instead a clear button is put at the rect for this
@@ -35,6 +39,57 @@ enum NativeMenu {
         }
     }
 
+#if os(macOS)
+    static func present(in view: NSView, rect: CGRect, title: String?, rows: [Row], pick: @escaping (Row) -> Void) {
+        guard !rows.isEmpty else { return }
+        let menu = NSMenu(title: title ?? "")
+        let target = MenuTarget(pick: pick)
+        fill(menu, rows: rows, target: target)
+        // The rect is in the page's coordinates (top left origin): hang the menu under it.
+        let y = view.isFlipped ? rect.maxY : view.bounds.height - rect.maxY
+        withExtendedLifetime(target) {
+            _ = menu.popUp(positioning: nil, at: CGPoint(x: rect.minX, y: y), in: view)
+        }
+    }
+
+    private static func fill(_ menu: NSMenu, rows: [Row], target: MenuTarget) {
+        for row in rows {
+            if !row.children.isEmpty, row.inline {
+                if menu.numberOfItems > 0 { menu.addItem(.separator()) }
+                if !row.title.isEmpty { menu.addItem(.sectionHeader(title: row.title)) }
+                fill(menu, rows: row.children, target: target)
+                continue
+            }
+            let item = NSMenuItem(title: row.title, action: nil, keyEquivalent: "")
+            item.subtitle = row.subtitle
+            item.image = row.icon.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+            if !row.children.isEmpty {
+                let sub = NSMenu(title: row.title)
+                fill(sub, rows: row.children, target: target)
+                item.submenu = sub
+            } else {
+                item.state = row.checked ? .on : .off
+                item.target = target
+                item.action = #selector(MenuTarget.picked(_:))
+                item.representedObject = RowBox(row)
+            }
+            menu.addItem(item)
+        }
+    }
+
+    private final class RowBox: NSObject {
+        let row: Row
+        init(_ row: Row) { self.row = row }
+    }
+
+    private final class MenuTarget: NSObject {
+        let pick: (Row) -> Void
+        init(pick: @escaping (Row) -> Void) { self.pick = pick }
+        @objc func picked(_ item: NSMenuItem) {
+            if let box = item.representedObject as? RowBox { pick(box.row) }
+        }
+    }
+#else
     private static func elements(_ rows: [Row], pick: @escaping (Row) -> Void) -> [UIMenuElement] {
         rows.map { row in
             let image = row.icon.flatMap { UIImage(systemName: $0) }
@@ -72,4 +127,5 @@ enum NativeMenu {
             animator.addCompletion { [weak self] in self?.removeFromSuperview() }
         }
     }
+#endif
 }

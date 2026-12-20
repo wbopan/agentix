@@ -1,6 +1,10 @@
 import Intents
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// The agent a pushed message is from, as the runner puts it in the payload's `sender`:
 /// `{id, name, key, member, shape, color}`. The notification service
@@ -29,6 +33,20 @@ struct MessageSender: Equatable, Sendable {
     }
 
     /// The sender's picture: the badge filling the square, which the system crops round.
+#if os(macOS)
+    @MainActor
+    func avatar(side: CGFloat = 120) -> NSImage? {
+        let mark = look.image(size: side, scale: 3, dark: false)
+        let tint = NSColor(Badge.colors(look.hex, dark: false).tint)
+        let box = CGRect(x: 0, y: 0, width: side, height: side)
+        return NSImage(size: box.size, flipped: false) { _ in
+            tint.setFill()
+            box.fill()
+            mark?.draw(in: box)
+            return true
+        }
+    }
+#else
     @MainActor
     func avatar(side: CGFloat = 120) -> UIImage? {
         let mark = look.image(size: side, scale: 3, dark: false)
@@ -40,6 +58,7 @@ struct MessageSender: Equatable, Sendable {
             mark?.draw(in: CGRect(x: 0, y: 0, width: side, height: side))
         }
     }
+#endif
 
     /// The incoming message as Messages-style intent: the agent is the sender, the user the recipient,
     /// and the thread its conversation.
@@ -51,7 +70,9 @@ struct MessageSender: Equatable, Sendable {
         let intent = INSendMessageIntent(recipients: [me], outgoingMessageType: .outgoingMessageText, content: body,
                                          speakableGroupName: nil, conversationIdentifier: conversation,
                                          serviceName: nil, sender: person, attachments: nil)
+#if os(iOS)
         if let image { intent.setImage(image, forParameterNamed: \.sender) }
+#endif
         return intent
     }
 }

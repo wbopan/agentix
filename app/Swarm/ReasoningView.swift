@@ -1,7 +1,11 @@
 import AgentixCore
 import Charts
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// A turn opened from its live area or its time and steps button.
 struct ReasoningTurn: Identifiable, Hashable { let id: String }
@@ -14,7 +18,7 @@ struct ToolIcon: View {
 
     var body: some View {
         if name.hasPrefix("plugin:"), let image = Self.plugin(String(name.dropFirst(7))) {
-            Image(uiImage: image)
+            Image(platformImage: image)
                 .resizable()
                 .interpolation(.high)
                 .frame(width: size, height: size)
@@ -25,11 +29,11 @@ struct ToolIcon: View {
         }
     }
 
-    private static var cache: [String: UIImage] = [:]
-    static func plugin(_ key: String) -> UIImage? {
+    private static var cache: [String: PlatformImage] = [:]
+    static func plugin(_ key: String) -> PlatformImage? {
         if let hit = cache[key] { return hit }
         guard let url = Bundle.main.url(forResource: key, withExtension: "png", subdirectory: "Web/plugins"),
-              let image = UIImage(contentsOfFile: url.path) else { return nil }
+              let image = PlatformImage(contentsOfFile: url.path) else { return nil }
         cache[key] = image
         return image
     }
@@ -100,7 +104,7 @@ struct ReasoningView: View {
         .task(id: running) { await loadStats() }
         .navigationTitle("Reasoning")
         .navigationSubtitle(subtitle)
-        .navigationBarTitleDisplayMode(.inline)
+        .inlineNavigationTitle()
         .closeButton()
         .navigationDestination(for: Item.self) { item in
             StepDetail(item: item, sessionID: sessionID)
@@ -452,8 +456,8 @@ struct TurnStatsView: View {
 
     static let firstColor = Color.blue.opacity(0.4)
     static let streamColor = Color.blue
-    static let otherColor = Color(.systemGray4)
-    static let cachedColor = Color(.systemGray4)
+    static let otherColor = Color(platform: .systemGray4)
+    static let cachedColor = Color(platform: .systemGray4)
     static let inputColor = Color.teal
     static let outputColor = Color.green
 
@@ -500,7 +504,7 @@ private struct CloseButton: ViewModifier {
 
     func body(content: Content) -> some View {
         content.toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .barTrailing) {
                 Button(role: .close) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }

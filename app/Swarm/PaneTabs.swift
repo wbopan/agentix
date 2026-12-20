@@ -31,7 +31,7 @@ final class WebTab: Identifiable {
     /// The page as it last looked on screen, shown over the web view while it comes back (a
     /// re-attached page repaints, a dropped or cold page loads) so switching chats never shows a
     /// white or half-loaded pane. Kept on disk so it also covers the first load after a relaunch.
-    private(set) var shot: UIImage?
+    private(set) var shot: PlatformImage?
     @ObservationIgnored private var shotLoaded = false
     /// Where the page was scrolled when `shot` was taken, restored after a cold load.
     @ObservationIgnored var scrollY: Double = 0
@@ -42,8 +42,8 @@ final class WebTab: Identifiable {
     @ObservationIgnored var hiddenSince: Date?
     static let staleAfter: TimeInterval = 300
 
-    private static let shotCache: NSCache<NSUUID, UIImage> = {
-        let cache = NSCache<NSUUID, UIImage>()
+    private static let shotCache: NSCache<NSUUID, PlatformImage> = {
+        let cache = NSCache<NSUUID, PlatformImage>()
         cache.countLimit = 24
         return cache
     }()
@@ -57,7 +57,7 @@ final class WebTab: Identifiable {
     }
 
     /// The decoded snapshot in memory (never performs synchronous disk I/O during SwiftUI body evaluation).
-    var snapshot: UIImage? {
+    var snapshot: PlatformImage? {
         shot ?? Self.shotCache.object(forKey: id as NSUUID)
     }
 
@@ -72,7 +72,7 @@ final class WebTab: Identifiable {
         let file = shotFile
         let tabID = id
         Task.detached(priority: .userInitiated) { [weak self] in
-            guard let data = try? Data(contentsOf: file), let image = UIImage(data: data) else { return }
+            guard let data = try? Data(contentsOf: file), let image = PlatformImage(data: data) else { return }
             await MainActor.run {
                 Self.shotCache.setObject(image, forKey: tabID as NSUUID)
                 guard let self, self.shot == nil else { return }
@@ -192,7 +192,7 @@ final class WebTab: Identifiable {
         var config = WebPage.Configuration()
         if remote {
             config.websiteDataStore = WKWebsiteDataStore(forIdentifier: id)
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
             let platform = "mac"
 #else
             let platform = "ios"
@@ -368,7 +368,7 @@ private struct SavedWeb: Codable {
 extension Nav {
     /// At most this many web pages stay loaded; the rest reload (behind their snapshot) when
     /// picked again. Each chat keeps its own pages, so the pool spans several chats.
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     static let livePages = 10
 #else
     static let livePages = 6
@@ -415,7 +415,7 @@ extension Nav {
     /// right drawer on iPhone, and the system browser only when no conversation scope exists.
     func openWeb(_ url: URL?, in scope: String?, node: String? = nil) {
         if let url, !LinkRoute.opensInApp(url) {
-            UIApplication.shared.open(url)
+            PlatformApp.open(url)
             return
         }
         // A localhost or file:// address is on the machine of the conversation it was linked from.
@@ -428,7 +428,7 @@ extension Nav {
         }
         let node = (node ?? (WebTab.remote(url) != nil ? API.machine(of: scope) : nil)).flatMap { $0.isEmpty ? nil : $0 }
         if scope == nil {
-            if let url = WebTab(url: url, node: node).browserURL { UIApplication.shared.open(url) }
+            if let url = WebTab(url: url, node: node).browserURL { PlatformApp.open(url) }
             return
         }
         if let url, let scope, let existing = tabs(in: scope).first(where: { tab in
@@ -533,7 +533,7 @@ struct PageView: View {
             .overlay(alignment: .top) {
                 if covered, let shot = tab.snapshot {
                     GeometryReader { geo in
-                        Image(uiImage: shot)
+                        Image(platformImage: shot)
                             .resizable()
                             .scaledToFill()
                             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
@@ -598,10 +598,23 @@ struct PageView: View {
     }
 }
 
+#if os(macOS)
+/// SwiftUI's `WebView`, clipped to the pane under its bar.
+private struct PinnedWebView: View {
+    let page: WebPage
+    let backForward: Bool
+
+    var body: some View {
+        WebView(page)
+            .webViewBackForwardNavigationGestures(backForward ? .enabled : .disabled)
+            .clipped()
+    }
+}
+#else
 /// Hosts SwiftUI's `WebView` inside a child `UIHostingController` whose container safe area is
-/// stripped (`safeAreaRegions =.keyboard`). Without this, iOS/macOS 26 `WebView` expands upward
-/// across the adjacent window titlebar safe area on Mac Catalyst when `.padding(.top, effectiveBarHeight)`
-/// lands on `window.safeAreaInsets.top`, burying sticky page headers under `PaneSafariBar`.
+/// stripped (`safeAreaRegions =.keyboard`). Without this, `WebView` expands upward across the
+/// window's top safe area when `.padding(.top, effectiveBarHeight)` lands on
+/// `window.safeAreaInsets.top`, burying sticky page headers under `PaneSafariBar`.
 private struct PinnedWebView: UIViewControllerRepresentable {
     let page: WebPage
     let backForward: Bool
@@ -639,6 +652,7 @@ private struct PinnedWebView: UIViewControllerRepresentable {
         hc.rootView = root
     }
 }
+#endif
 
 // MARK: - iPhone: Desktop Cover Host & the drawer's web page
 
@@ -692,12 +706,12 @@ struct PhoneWebPage: View {
                     Menu {
                         if let url = tab.url {
                             Button {
-                                if let open = tab.browserURL { UIApplication.shared.open(open) }
+                                if let open = tab.browserURL { PlatformApp.open(open) }
                             } label: {
                                 Label("Open in Browser", systemImage: "arrow.up.right.square")
                             }
                             Button {
-                                UIPasteboard.general.url = url
+                                Pasteboard.copy(url)
                             } label: {
                                 Label("Copy Link", systemImage: "link")
                             }

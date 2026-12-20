@@ -182,8 +182,8 @@ private struct IconPickerPresenter: ViewModifier {
                 if let t = target {
                     // A popover takes its size from a fixed frame; on iPhone it becomes a sheet and fills it.
                     IconPicker(id: t.id, name: t.name, look: t.look, custom: t.custom)
-                        .frame(width: UIDevice.current.userInterfaceIdiom == .phone ? nil : 380,
-                               height: UIDevice.current.userInterfaceIdiom == .phone ? nil : 520)
+                        .frame(width: Idiom.isPhone ? nil : 380,
+                               height: Idiom.isPhone ? nil : 520)
                         .environment(model)
                         .environment(nav)
                 }

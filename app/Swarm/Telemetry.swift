@@ -1,6 +1,10 @@
 import Foundation
 import os
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// Timings and failures the app sees, sent to the runner's `POST /v1/telemetry` in batches and kept
 /// there 15 days (`~/.local/share/agentix/telemetry.db` on the work Mac). Events that cannot be sent
@@ -24,10 +28,10 @@ final class Telemetry {
     /// The `device` of telemetry and crash batches: the runner stores events as `<device>/<src>`,
     /// so Beta's are `iphone-beta/app`, the simulator's `sim-iphone/app`, and neither mixes with the phone's `iphone/app`.
     static var device: String {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         let base = "mac"
 #else
-        let base = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+        let base = (Idiom.current == .pad) ? "ipad" : "iphone"
 #endif
         let named = isBeta ? base + "-beta" : base
 #if targetEnvironment(simulator)
@@ -112,14 +116,14 @@ enum HangWatch {
 
     @MainActor
     static func start() {
-        setActive(UIApplication.shared.applicationState == .active)
-        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+        setActive(PlatformApp.isActive)
+        NotificationCenter.default.addObserver(forName: PlatformApp.didBecomeActive, object: nil, queue: .main) { _ in
             setActive(true)
         }
-        NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
+        NotificationCenter.default.addObserver(forName: PlatformApp.willResignActive, object: nil, queue: .main) { _ in
             setActive(false)
         }
-        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+        NotificationCenter.default.addObserver(forName: PlatformApp.didEnterBackground, object: nil, queue: .main) { _ in
             setActive(false)
         }
     }

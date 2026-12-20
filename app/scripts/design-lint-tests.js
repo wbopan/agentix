@@ -256,34 +256,6 @@ const cases = [
     expectCount: 0,
   },
   {
-    name: "blocks unguarded ToolbarItem(placement: .principal) on Mac Catalyst",
-    files: {
-      "ios/Swarm/PagesWeb.swift": "if !compact {\n    ToolbarItem(placement: .principal) { sections.fixedSize() }\n}\n",
-    },
-    expect: /ToolbarItem\(placement: \.principal\) without Mac Catalyst guard/,
-  },
-  {
-    name: "blocks ToolbarItem(placement: .principal) inside Mac Catalyst branch",
-    files: {
-      "ios/Swarm/PagesWeb.swift": "#if targetEnvironment(macCatalyst)\nToolbarItem(placement: .principal) { sections }\n#endif\n",
-    },
-    expect: /ToolbarItem\(placement: \.principal\) without Mac Catalyst guard/,
-  },
-  {
-    name: "allows ToolbarItem(placement: .principal) inside #if !targetEnvironment(macCatalyst)",
-    files: {
-      "ios/Swarm/PagesWeb.swift": "#if !targetEnvironment(macCatalyst)\nif !compact {\n    ToolbarItem(placement: .principal) { sections.fixedSize() }\n}\n#endif\n",
-    },
-    expectCount: 0,
-  },
-  {
-    name: "allows ToolbarItem(placement: .principal) in #else branch of #if targetEnvironment(macCatalyst)",
-    files: {
-      "ios/Swarm/PagesWeb.swift": "#if targetEnvironment(macCatalyst)\nEmptyView()\n#else\nToolbarItem(placement: .principal) { sections }\n#endif\n",
-    },
-    expectCount: 0,
-  },
-  {
     name: "blocks an @id pattern that drifted from the one every reader uses",
     files: { "ios/Swarm/Web/app.js": "const AGENT_ID_RE = /(^|[^\\w@./&#-])(`?)@([A-Za-z][\\w-]*[A-Za-z0-9])\\2/g;\n" },
     expect: /@id pattern drifted/,
@@ -297,7 +269,7 @@ const cases = [
     name: "blocks Mac typography regressing to cramped 0.8x sizes or drifting from ComposerMetrics",
     files: {
       "ios/Swarm/Web/app.css": ":root {\n  --font-body: 16px;\n  --font-code: 13.5px;\n}\nhtml[data-platform=\"mac\"] {\n  --font-body: 13px;\n  --font-code: 10px;\n}\n",
-      "ios/Swarm/Composer.swift": "enum ComposerMetrics {\n#if targetEnvironment(macCatalyst)\n  static let baseFont: CGFloat = 15\n#else\n  static let baseFont: CGFloat = 17\n#endif\n}\n",
+      "ios/Swarm/ComposerModel.swift": "enum ComposerMetrics {\n#if os(macOS)\n  static let baseFont: CGFloat = 15\n#else\n  static let baseFont: CGFloat = 17\n#endif\n}\n",
     },
     expectCount: 3,
     expect: /Mac --font-code is 10px, DESIGN\.md expects 13px/,
@@ -306,7 +278,7 @@ const cases = [
     name: "allows the approved Mac desktop typography scale paired with ComposerMetrics",
     files: {
       "ios/Swarm/Web/app.css": ":root {\n  --font-body: 16px;\n  --font-ui: 15px;\n  --font-sub: 13px;\n  --font-code: 13.5px;\n  --font-table: 14px;\n}\nhtml[data-platform=\"mac\"] {\n  --font-body: 15px;\n  --font-ui: 13.5px;\n  --font-sub: 12px;\n  --font-code: 13px;\n  --font-table: 13px;\n}\n",
-      "ios/Swarm/Composer.swift": "enum ComposerMetrics {\n#if targetEnvironment(macCatalyst)\n  static let baseFont: CGFloat = 15\n  static let uiFont: CGFloat = 13.5\n  static let subFont: CGFloat = 12\n#else\n  static let baseFont: CGFloat = 17\n  static let uiFont: CGFloat = 15\n  static let subFont: CGFloat = 13\n#endif\n}\n",
+      "ios/Swarm/ComposerModel.swift": "enum ComposerMetrics {\n#if os(macOS)\n  static let baseFont: CGFloat = 15\n  static let uiFont: CGFloat = 13.5\n  static let subFont: CGFloat = 12\n#else\n  static let baseFont: CGFloat = 17\n  static let uiFont: CGFloat = 15\n  static let subFont: CGFloat = 13\n#endif\n}\n",
     },
     expectCount: 0,
   },

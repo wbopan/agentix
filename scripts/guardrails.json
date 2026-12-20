@@ -9,18 +9,8 @@
   "reflection": {
     "app/Swarm/BugReport.swift": 3,
     "app/Swarm/ChatWebHost.swift": 10,
-    "app/Swarm/CommandCenter.swift": 16,
-    "app/Swarm/MacWheelScrollRouter.swift": 8,
-    "app/Swarm/Notifications.swift": 12,
-    "app/Swarm/PaneSafariBar.swift": 43,
     "app/Swarm/PaneTabs.swift": 1,
-    "app/Swarm/ReturnPress.swift": 4,
-    "app/Swarm/Shortcuts.swift": 20,
-    "app/Swarm/SwarmApp.swift": 32,
-    "app/Swarm/SwarmPane.swift": 3,
-    "app/Swarm/TextPrompt.swift": 6,
-    "app/Swarm/Theme.swift": 2,
-    "app/Swarm/VoiceInputController.swift": 43
+    "app/Swarm/Theme.swift": 1
   },
   "lines": {}
 }

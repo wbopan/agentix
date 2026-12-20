@@ -1,6 +1,10 @@
 import AgentixCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// Active tab inside the on-demand Agent Detail sheet (used on compact iPhone; wide Mac/iPad uses
 /// the unified Trace Studio where timeline and steps appear together on one large canvas).
@@ -1323,7 +1327,7 @@ private struct AgentActionDock: View {
 
     private func copyButton(_ copied: String) -> some View {
         dockButton(title: copiedID ? "Copied" : "Copy ID", icon: copiedID ? "checkmark" : "doc.on.doc") {
-            UIPasteboard.general.string = copied
+            Pasteboard.string = copied
             withAnimation(Motion.quick) { copiedID = true }
             Task {
                 try? await Task.sleep(for: .milliseconds(1200))
@@ -1737,7 +1741,7 @@ private struct TraceItemReader: View {
             }
 
             Button {
-                UIPasteboard.general.string = fullText
+                Pasteboard.string = fullText
                 withAnimation(Motion.quick) { copied = true }
                 Task {
                     try? await Task.sleep(for: .milliseconds(1200))
@@ -1822,7 +1826,7 @@ private struct TraceItemReader: View {
                         .padding(isUserMsg ? 14 : 0)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
-                            isUserMsg ? Color(uiColor: .userBubbleBg) : Color.clear,
+                            isUserMsg ? Color(platform: .userBubbleBg) : Color.clear,
                             in: .rect(cornerRadius: Corner.block)
                         )
                 }
@@ -2519,7 +2523,7 @@ private struct TraceExplorerView: View {
                             .padding(.horizontal, 6.5)
                             .padding(.vertical, 1.5)
                             .background(
-                                turn.isUserTriggered ? Color(uiColor: .userBubbleBg) : (badgeText.hasPrefix("@") ? Color.indigo.opacity(0.12) : Color.pillFill),
+                                turn.isUserTriggered ? Color(platform: .userBubbleBg) : (badgeText.hasPrefix("@") ? Color.indigo.opacity(0.12) : Color.pillFill),
                                 in: Capsule()
                             )
                             .fixedSize()
@@ -2570,7 +2574,7 @@ private struct TraceExplorerView: View {
                 .padding(.vertical, 8)
                 .background(
                     turn.isUserTriggered
-                        ? Color(uiColor: .userBubbleBg).opacity(0.45)
+                        ? Color(platform: .userBubbleBg).opacity(0.45)
                         : Color(.secondarySystemBackground).opacity(0.8)
                 )
                 .contentShape(.rect)
@@ -2681,7 +2685,7 @@ private struct TraceExplorerView: View {
         .background(
             isRunning
                 ? Color.green.opacity(0.08)
-                : (isSelected ? Color.pillFill : (cat == .user ? Color(uiColor: .userBubbleBg).opacity(0.35) : Color.clear)),
+                : (isSelected ? Color.pillFill : (cat == .user ? Color(platform: .userBubbleBg).opacity(0.35) : Color.clear)),
             in: .rect(cornerRadius: Corner.row)
         )
         .overlay(
@@ -3024,10 +3028,10 @@ struct AgentCardSheet: View {
     @State private var selectedDetent: PresentationDetent
 
     private var isWideDesktop: Bool {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         true
 #else
-        UIDevice.current.userInterfaceIdiom != .phone && horizontalSizeClass == .regular
+        !Idiom.isPhone && horizontalSizeClass == .regular
 #endif
     }
 
@@ -3115,7 +3119,7 @@ struct AgentCardSheet: View {
             }
             .background(Color.paper)
             .navigationBarBackButtonHidden(true)
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationBarHiddenOnPhone()
             .navigationDestination(for: Item.self) { item in
                 TraceItemReader(
                     item: item,
@@ -3125,8 +3129,10 @@ struct AgentCardSheet: View {
                     embedded: false
                 )
                 .environment(model)
-                .navigationBarTitleDisplayMode(.inline)
+                .inlineNavigationTitle()
+#if os(iOS)
                 .toolbar(.visible, for: .navigationBar)
+#endif
             }
         }
         .onChange(of: tab) { _, next in
@@ -3177,60 +3183,18 @@ struct AgentCardSheet: View {
     }
 }
 
-// MARK: - Window-Adaptive Large Sheet Sizing (Mac Catalyst & Regular iPad)
+// MARK: - Window-Adaptive Large Sheet Sizing (Mac & Regular iPad)
 
+#if os(macOS)
+/// The Mac's Agent Detail sheet: most of the window it opens over, within limits.
 @MainActor
 private func desktopStudioTargetSize() -> CGSize {
-    let winBounds = UIApplication.shared.connectedScenes
-        .compactMap { $0 as? UIWindowScene }
-        .flatMap { $0.windows }
-        .first(where: { $0.isKeyWindow })?.bounds ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-    let targetW = min(max(1140, winBounds.width - 112), 1380)
-    let targetH = min(max(720, winBounds.height - 72), 880)
+    let win = (NSApp.keyWindow ?? NSApp.mainWindow)?.contentLayoutRect.size ?? CGSize(width: 1440, height: 900)
+    let targetW = min(max(1140, win.width - 112), 1380)
+    let targetH = min(max(720, win.height - 72), 880)
     return CGSize(width: targetW.rounded(), height: targetH.rounded())
 }
-
-/// Ensures UIKit on Mac Catalyst honors our large workspace sheet size instead of clamping to a
-/// narrow default `formSheet` preferredContentSize.
-private struct MacSheetSizeBridge: UIViewControllerRepresentable {
-    let size: CGSize
-
-    func makeUIViewController(context: Context) -> SizingVC {
-        let vc = SizingVC()
-        vc.targetSize = size
-        return vc
-    }
-
-    func updateUIViewController(_ vc: SizingVC, context: Context) {
-        vc.targetSize = size
-        vc.applySize()
-    }
-
-    final class SizingVC: UIViewController {
-        var targetSize: CGSize = CGSize(width: 1260, height: 824)
-
-        override func viewWillAppear(_ animated: Bool) {
-            super.viewWillAppear(animated)
-            applySize()
-        }
-
-        override func didMove(toParent parent: UIViewController?) {
-            super.didMove(toParent: parent)
-            applySize()
-        }
-
-        func applySize() {
-            var cursor: UIViewController? = parent
-            while let vc = cursor {
-                if vc.presentingViewController != nil {
-                    vc.preferredContentSize = targetSize
-                    break
-                }
-                cursor = vc.parent
-            }
-        }
-    }
-}
+#endif
 
 private struct AgentDetailSheetSizing: ViewModifier {
     let isWideDesktop: Bool
@@ -3238,11 +3202,10 @@ private struct AgentDetailSheetSizing: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         let target = desktopStudioTargetSize()
         content
             .frame(minWidth: 1120, idealWidth: target.width, minHeight: 700, idealHeight: target.height)
-            .background(MacSheetSizeBridge(size: target))
             .presentationSizing(.fitted)
 #else
         if isWideDesktop {

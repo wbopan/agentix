@@ -36,7 +36,7 @@ public enum SwarmRouting {
         return paneFocused
     }
 
-    /// Maps a Mac Catalyst keyDown event (`NSEvent` modifierFlags, charactersIgnoringModifiers,
+    /// Maps a macOS keyDown event (`NSEvent` modifierFlags, charactersIgnoringModifiers,
     /// keyCode) to a Command Center list step (+1 for ⌃N, -1 for ⌃P, nil otherwise).
     /// Pure helper so unit tests cover Control-only filtering, ASCII/control-char/IME keyCode
     /// matching, and rejecting Shift/Option/Command combinations.

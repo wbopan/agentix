@@ -1,7 +1,12 @@
 import AgentixCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
+#if os(iOS)
 /// The list owns the session, so recycling the source cell while autoscrolling can't
 /// lose cancellation. Only this sidebar's own UIKit drag can produce a pin mutation.
 @MainActor @Observable
@@ -151,3 +156,4 @@ struct PinSurface: UIViewRepresentable {
         anchor.attach()
     }
 }
+#endif

@@ -140,17 +140,16 @@ Use these; do not draw another version. Names are where the one implementation l
  so Mac titlebar dragging passes through). It is the toolbar's `.principal` item on iPhone/iPad
  (with `.sharedBackgroundVisibility(.hidden)`), centred over the titlebar on the Mac, and reused
  for worker titles in the right pane and iPhone drawer.
-- **Mac Catalyst `.principal` toolbar items:** Mac Catalyst drops `ToolbarItem(placement:.principal)`
- inside `NavigationSplitView`'s detail column. Every `.principal` item must sit inside
- `#if !targetEnvironment(macCatalyst)` (enforced by `design-lint.js`) and pair with an explicit Mac
- header overlaid in the titlebar row (with `.macTitlebarInteractive` and `.toolbar(removing:.title)`)
- or a `.safeAreaInset(edge:.top)` fallback.
+- **Native macOS `.principal` toolbar items:** Native macOS supports `ToolbarItem(placement:.principal)`
+ inside `NavigationSplitView`'s detail column directly, so chat titles, Channels switcher, and
+ Runtime section pickers use native toolbar items on both iOS/iPadOS and macOS (zero Catalyst
+ titlebar overlays or private AppKit reflection, enforced by `agent-state-check.js`).
 - Pane page title: `PaneTitle` (Overview), the same in the iPad/Mac pane bar and the iPhone drawer.
 - Custom glass control: `.glassControl(shape)` (`.glassEffect(.regular.interactive)`), which
  gives native press feedback (brightens and grows). Never hand-roll glass or its press. Over a
  remote desktop pass `tint:.darkGlassTint`. The lint fails on `.glassEffect`, `*Material` and
  `Color(white:)` literals outside `Theme.swift`.
-- Hit area: `.hitArea(shape)` (Mac Catalyst only takes clicks on drawn pixels).
+- Hit area: `.hitArea(shape)` (keeps clicks reliable on transparent regions of custom controls).
 - Menus & Agent Card: system menus everywhere for list rows (`AgentMenu`, a single source of items
   in `AgentMenu.items` shared by chat list rows, Overview card context menu and interacted-agent
   rows; add items in `AgentMenu.items`, never a per-place variant). Web pages ask for a native menu
@@ -158,7 +157,7 @@ Use these; do not draw another version. Names are where the one implementation l
 - **On-Demand Agent Detail & Unified Trace Studio (`AgentCardSheet`, `UnifiedTraceStudioView`, `TrajectoryTimelineView`, `TraceExplorerView`, `TraceItemReader`, 2026-12-19 Proposal A):**
   strictly on-demand debug/runtime inspector occupying zero permanent space in Main Chat or Overview
   (removed from `PaneOverviewView` so Overview stays purely work/deliverables/sub-threads):
-  - **Mac Catalyst & regular iPad (Unified Trace Studio, Proposal A):** window-adaptive large
+  - **Mac & regular iPad (Unified Trace Studio, Proposal A):** window-adaptive large
     desktop sheet (`1140–1380 × 720–880 pt`, ~85–90% of the Mac window, enforced via
     `.presentationSizing(.fitted)` + `MacSheetSizeBridge` `preferredContentSize` so UIKit never
     clamps to a narrow formSheet). Presents one cohesive trace studio without splitting telemetry
@@ -467,8 +466,7 @@ three-pane layout:
 - **Layout:** Mac and iPad, the list and the diagram on top, the graph and the posts below, every
  area a card or paper (no dividers); narrower wide windows split the lower row half and half. The
  iPhone stacks the diagram, the graph and the posts and picks the channel from the toolbar's
- `.principal` menu. The Mac's trackpad pinch, which Catalyst keeps from the page, reaches the graph
- through the app's own pinch recognizer (`PageWebHost.passPinch`, `Page.pinch`).
+ `.principal` menu. Trackpad pinch reaches the graph through `PageWebHost.passPinch` / `Page.pinch`.
 - **Performance:** the page stays at 60 fps with thousands of posts loaded: the diagram draws only
  the stretch around the view in a view-sized SVG, no transitions on its shapes; the posts use
  `content-visibility`; new posts are appended, never a re-render of the list.
@@ -596,8 +594,8 @@ How to build it (use these, do not write another):
  **any** screen, `.sheet`, `.fullScreenCover`, alert, or Settings window — never blocked by an active modal
  on `RootView`: `BugReportPresenter` hosts it in a dedicated transparent overlay `UIWindow` (`normal + 1`,
  below keyboard/IME/edit menus, torn down cleanly on dismiss) on iPhone and iPad, and presents it on the
- key window's outermost presentable controller on Mac Catalyst (with `Help > Report a Bug` / ⇧⌘B enabled
- even in `MacSettingsWindow`). The screenshot is captured before presentation (never pasting occluded
+ key window via `NSWindow.beginSheet` on macOS (with `Help > Report a Bug` / ⇧⌘B enabled
+ even in Settings). The screenshot is captured before presentation (never pasting occluded
  background web views over an active modal); one field, a mic for a voice note, Cancel and Send. Nothing in
  the app advertises it. `BugReportPresentationTests` (AgentixCore) tests the presenter state machine and
  chain resolution.
@@ -780,11 +778,10 @@ How to build it (use these, do not write another):
      2. `Artifacts` (session deliverables from `GET /v1/sessions/<id>/artifacts`, with count; items with `path` open directly in `FileViewerView`, others open in `ArtifactPaneView`)
      3. `Threads` (interacted peers from `GET /v1/sessions/<id>/peers` + direct subagents, ordered by work priority then recency + open-frequency lift; defaults to top 6 rows with a `Show all (N)` toggle, tapping navigates directly to that thread)
      4. `Webpages` (and active `Remote Desktop` sessions in scope)
-  3. **On-Demand Agent Detail (`AgentScanCard.swift`, zero space when idle/working)**: opens only when the user taps the avatar (to `Status`) or the status capsule (to `Steps`) to inspect or debug the agent. Native `.sheet` on iPhone (snug on `Status`, `.large` on `Steps`) and adaptive popover (`432 pt` wide, up to `620 pt` tall on `Steps`) on iPad/Mac Catalyst; slide-over drawer in the Web shell (`web/shell.js`). `Status` holds the 48h context/wake chart, compact `Compact ×N` / `Recycle ×N` runtime strip, context breakdown, and 4 borderless capsule actions. `Steps` holds the full-conversation chronological turn-grouped trace with `All / Tools / Thinking / Messages` filters, `Load earlier turns` across retired lineage, context-reset dividers, active checklist, live tailing, and inline `StepDetail` drill-down. No separate Agents page; historical turn steps also remain reachable from transcript actions via `ReasoningView` / `StepSheet`.
+  3. **On-Demand Agent Detail (`AgentScanCard.swift`, zero space when idle/working)**: opens only when the user taps the avatar (to `Status`) or the status capsule (to `Steps`) to inspect or debug the agent. Native `.sheet` on iPhone (snug on `Status`, `.large` on `Steps`) and adaptive popover (`432 pt` wide, up to `620 pt` tall on `Steps`) on iPad/Mac; slide-over drawer in the Web shell (`web/shell.js`). `Status` holds the 48h context/wake chart, compact `Compact ×N` / `Recycle ×N` runtime strip, context breakdown, and 4 borderless capsule actions. `Steps` holds the full-conversation chronological turn-grouped trace with `All / Tools / Thinking / Messages` filters, `Load earlier turns` across retired lineage, context-reset dividers, active checklist, live tailing, and inline `StepDetail` drill-down. No separate Agents page; historical turn steps also remain reachable from transcript actions via `ReasoningView` / `StepSheet`.
 - **Runtime page** (was Environment; the user picked it from rendered mockups and an HTML demo, 2026-12-15,
  runtime-page): four sections in a native segmented control, Usage (opens first), Plugins, Processes,
- Settings (`.principal` on iPad, centred titlebar overlay with `.macTitlebarInteractive` and
- `.toolbar(removing:.title)` on Mac Catalyst, `.safeAreaInset(edge:.top)` below the title on iPhone).
+ Settings (`.principal` on iPad and Mac, `.safeAreaInset(edge:.top)` below the title on iPhone).
  No Status tab. Each section shows signals and numbers as they are;
  nothing is picked out, ranked as a problem or colored for crossing a threshold (present raw signals without auto-judging "needs attention"). The old stored tab `repos` opens Settings.
  - **Usage**: one tile per account, its lowest key limit large with a bar and reset time, the other key
@@ -874,7 +871,7 @@ Unified out-of-the-box preview for every `file://` link and `~/artifacts/` item:
 
 - **One shared document engine (`SwarmFileView` in `frontend/src/fileview/`, built into `Web/app.js` over `ArtifactWebHost`):** Markdown, code, CSV/TSV, JSON, JSONL, Diff/Patch, directory listings, and read-only archive browsers all render inside the shared `index.html?mode=artifact` web host reusing `SwarmMarkdown` (GFM, KaTeX, Mermaid, Alerts, Carousel, tables, lightbox) and `tokens.css` (never a second Markdown renderer). Markdown opens rendered by default with relative image and file links resolved against its directory; links carrying `#L10-L20` land directly in line-numbered source with the target range highlighted.
 - **Full-document highlighting & multi-line selection:** `SwarmMarkdown.highlightLines` tokenizes the full document once (preserving multi-line comments, triple-quoted strings, HTML/XML, CSS, SQL, YAML/TOML, JSON) and renders into an unselectable line-number gutter beside selectable code cells, with wrap/horizontal-scroll toggle, click-line-number copy, in-file search (`⌘F`), and chunked paging (`offset`/`tail`) for files over 2 MB.
-- **Native specialist views:** images keep `ZoomableImageView` (with Copy Image and Share), standalone HTML/SVG/PDF keep `WebTab` (plus `View Source` into `FileViewerView` for HTML/SVG), audio/video stream natively via `AVPlayerViewController` over `/v1/fs` HTTP `Range` (206), and Office/iWork/RTF/EPUB preview via native `QuickLook` (embedded `QLPreviewController` on iOS/iPadOS; card + Quick Look sheet on Mac Catalyst).
+- **Native specialist views:** images keep `ZoomableImageView` (with Copy Image and Share), standalone HTML/SVG/PDF keep `WebTab` (plus `View Source` into `FileViewerView` for HTML/SVG), audio/video stream natively via `AVPlayerViewController` / `AVPlayerView` over `/v1/fs` HTTP `Range` (206), and Office/iWork/RTF/EPUB preview via native `QuickLook` (embedded `QLPreviewController` on iOS/iPadOS; `QLPreviewView` on macOS).
 - **Restrained top bar (`FileCapsule` + single `FileQuickActionButton`):** dual-view files (Markdown, CSV, JSON, JSONL, Diff) place one Preview/Source toggle circle button on the right, code/folder views place a Search circle button, and media/QuickLook place Share; Find, Outline, Wrap Lines, Copy Path, Copy Content/Image, Share, and Reload live in the `FileCapsule` system menu.
 - **Offline R2 fallback:** `swarmd` `/v1/file` and `/v1/fs` fall back directly to the `STATE` R2 bucket for `~/artifacts/` files and directories whenever runners are offline or return 404/503/5xx.
 - Regression gate: the `file viewer` spec in `frontend/tests/pages.spec.ts`, plus `markdown-cases.js`, `swarmd/test/artifacts.test.ts`, and `runner/test_runner.py`.
@@ -910,4 +907,4 @@ Go through every line; say in the PR which ones you checked on screen.
  ("Dividers").
 9. iPad and Mac still lay out (the same code runs on all three).
 10. A new decision from the user goes into this file in the same PR.
-11. Verify both iOS and Mac Catalyst build cleanly from `project.yml` via `xcodegen` before merging.
+11. Verify both iOS and native macOS build cleanly from `project.yml` via `xcodegen` before merging.

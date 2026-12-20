@@ -1,9 +1,14 @@
 import AgentixCore
 import AVFoundation
 import AVKit
-import QuickLook
 import SwiftUI
+#if os(macOS)
+import AppKit
+import QuickLookUI
+#else
+import QuickLook
 import UIKit
+#endif
 
 // Unified file viewer opened from `file:///…#L14-L18` links (right pane on iPad/Mac, drawer page
 // on iPhone):
@@ -11,7 +16,8 @@ import UIKit
 //   (`index.html?mode=artifact`, `setFile` / `fileCommand`), reusing SwarmMarkdown + KaTeX + Mermaid.
 // - Images -> native `ZoomableImageView` with copy/share.
 // - Audio & Video -> native `AVPlayerViewController` streaming via `/v1/fs` with HTTP Range support.
-// - Office / iWork / RTF / EPUB -> native `QLPreviewController` (embedded on iOS/iPadOS, modal sheet on Mac).
+// - Office / iWork / RTF / EPUB -> native Quick Look, embedded (`QLPreviewController` on iOS,
+//   `QLPreviewView` on the Mac).
 // - Other binaries -> metadata card + system Share.
 
 // MARK: - Shared File Viewer State (connects FileViewerView <-> FileCapsule & Quick Action Button)
@@ -27,7 +33,7 @@ final class FileViewerController {
     var isDir: Bool = false
     var activeMember: String? = nil
     var copyableText: String? = nil
-    var copyableImage: UIImage? = nil
+    var copyableImage: PlatformImage? = nil
     var shareLoading: Bool = false
 
     @ObservationIgnored var onCommand: ((String) -> Void)?
@@ -148,9 +154,13 @@ struct FileViewerView: View {
                 .environment(model)
                 .sheetSize()
         }
+#if os(macOS)
+        .background(SharePicker(item: shareSheetBinding))
+#else
         .sheet(item: shareSheetBinding) { item in
             ActivityShareSheet(url: item.url)
         }
+#endif
     }
 
     private var shareSheetBinding: Binding<ShareURLItem?> {
@@ -246,7 +256,7 @@ struct FileViewerView: View {
             case .openFileLink(let path, let lineStart, let lineEnd, _):
                 nav.openFile(FileRef(path: path, lineStart: lineStart, lineEnd: lineEnd, machine: ref.machine), in: scopeID.isEmpty ? nav.active : scopeID)
             case .copyText(let text):
-                UIPasteboard.general.string = text
+                Pasteboard.string = text
             case .fileState(let viewKind, let mode, let canToggle, let wrap, let headings, let source):
                 controller?.viewKind = viewKind
                 controller?.mode = mode
@@ -449,6 +459,22 @@ private struct ShareURLItem: Identifiable {
     let url: URL
 }
 
+#if os(macOS)
+/// The Mac's share menu for a file, shown from the view it is attached to when `item` is set.
+private struct SharePicker: NSViewRepresentable {
+    @Binding var item: ShareURLItem?
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        guard let url = item?.url else { return }
+        DispatchQueue.main.async {
+            item = nil
+            NSSharingServicePicker(items: [url]).show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+        }
+    }
+}
+#else
 private struct ActivityShareSheet: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context: Context) -> UIActivityViewController {
@@ -456,6 +482,7 @@ private struct ActivityShareSheet: UIViewControllerRepresentable {
     }
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
+#endif
 
 // MARK: - Image View
 
@@ -468,7 +495,7 @@ private struct FileImageView: View {
     var controller: FileViewerController?
     var onShareURL: (URL) -> Void
 
-    @State private var image: UIImage?
+    @State private var image: PlatformImage?
     @State private var rawData: Data?
     @State private var error: String?
 
@@ -517,7 +544,7 @@ private struct FileImageView: View {
         do {
             let data = try await model.api.data(ref.rawPath, timeout: 120)
             let decoded = await Task.detached(priority: .userInitiated) {
-                UIImage(data: data)?.preparingForDisplay()
+                PlatformImage.decoded(data)
             }.value
             guard let decoded else { throw CocoaError(.fileReadCorruptFile) }
             rawData = data
@@ -605,6 +632,22 @@ private struct FileMediaView: View {
     }
 }
 
+#if os(macOS)
+private struct AVPlayerHostView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.player = player
+        view.allowsPictureInPicturePlayback = true
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
+    }
+}
+#else
 private struct AVPlayerHostView: UIViewControllerRepresentable {
     let player: AVPlayer
 
@@ -622,6 +665,8 @@ private struct AVPlayerHostView: UIViewControllerRepresentable {
     }
 }
 
+#endif
+
 // MARK: - Native QuickLook Preview (Office / iWork / RTF / EPUB)
 
 private struct FileQuickLookView: View {
@@ -635,51 +680,15 @@ private struct FileQuickLookView: View {
     @State private var localURL: URL?
     @State private var fileSize: Int = 0
     @State private var error: String?
-    @State private var showModalPreview = false
 
     var body: some View {
         ZStack {
             Color.paper
             if let localURL {
-#if targetEnvironment(macCatalyst)
-                VStack(spacing: 14) {
-                    Image(systemName: ref.symbolName)
-                        .font(.system(size: 40, weight: .light))
-                        .foregroundStyle(Color.accentColor)
-                    Text(ref.name)
-                        .font(.headline)
-                        .multilineTextAlignment(.center)
-                    if fileSize > 0 {
-                        Text(ByteCountFormatter.string(fromByteCount: Int64(fileSize), countStyle: .file))
-                            .font(.subheadline)
-                            .foregroundStyle(Color.ink2)
-                    }
-                    HStack(spacing: 10) {
-                        Button {
-                            showModalPreview = true
-                        } label: {
-                            Label("Quick Look", systemImage: "eye")
-                        }
-                        .buttonStyle(.borderedProminent)
-
-                        ShareLink(item: localURL) {
-                            Label("Share", systemImage: "square.and.arrow.up")
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                }
-                .padding(32)
-                .padding(.top, topPadding)
-                .sheet(isPresented: $showModalPreview) {
-                    QuickLookHostView(url: localURL)
-                        .sheetSize()
-                }
-#else
                 QuickLookHostView(url: localURL)
                     .padding(.top, topPadding)
                     .ignoresSafeArea(.container, edges: .bottom)
                     .transition(.arrive)
-#endif
             } else if let error {
                 VStack(spacing: 12) {
                     ContentUnavailableView("Couldn't preview file", systemImage: ref.symbolName, description: Text(error))
@@ -713,6 +722,21 @@ private struct FileQuickLookView: View {
     }
 }
 
+#if os(macOS)
+private struct QuickLookHostView: NSViewRepresentable {
+    let url: URL
+
+    func makeNSView(context: Context) -> QLPreviewView {
+        let view = QLPreviewView(frame: .zero, style: .normal) ?? QLPreviewView()
+        view.previewItem = url as NSURL
+        return view
+    }
+
+    func updateNSView(_ view: QLPreviewView, context: Context) {
+        if (view.previewItem as? NSURL) as URL? != url { view.previewItem = url as NSURL }
+    }
+}
+#else
 private struct QuickLookHostView: UIViewControllerRepresentable {
     let url: URL
 
@@ -740,6 +764,8 @@ private struct QuickLookHostView: UIViewControllerRepresentable {
         }
     }
 }
+
+#endif
 
 // MARK: - Binary Fallback View
 
@@ -863,20 +889,20 @@ struct FileCapsule: View {
             }
 
             Button {
-                UIPasteboard.general.string = ref.reference
+                Pasteboard.string = ref.reference
             } label: {
                 Label("Copy Path", systemImage: "doc.on.doc")
             }
 
             if let text = controller?.copyableText, !text.isEmpty {
                 Button {
-                    UIPasteboard.general.string = text
+                    Pasteboard.string = text
                 } label: {
                     Label("Copy Content", systemImage: "doc.on.clipboard")
                 }
             } else if let image = controller?.copyableImage {
                 Button {
-                    UIPasteboard.general.image = image
+                    Pasteboard.copy(image)
                 } label: {
                     Label("Copy Image", systemImage: "photo.on.rectangle")
                 }
@@ -952,10 +978,6 @@ struct FileQuickActionButton: View {
             .glassControl(.circle)
         }
         .buttonStyle(.plain)
-        .macBarAction(active: titlebarInteractive, help: controller.quickActionLabel) {
-            controller.triggerQuickAction()
-        }
-        .macTitlebarInteractive(active: titlebarInteractive)
         .help(controller.quickActionLabel)
         .accessibilityLabel(controller.quickActionLabel)
     }

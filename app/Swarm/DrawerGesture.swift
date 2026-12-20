@@ -1,15 +1,47 @@
 import AgentixCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// Dismisses any active first responder (e.g. WKWebView composer keyboard) before sliding a drawer open.
 @MainActor
 func dismissKeyboard() {
-#if !targetEnvironment(macCatalyst)
-    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+#if os(iOS)
+    PlatformApp.resignFirstResponder()
 #endif
 }
 
+extension View {
+    /// The drawers' pan on iPhone and iPad touch screens. The Mac opens and closes them from buttons
+    /// and the keyboard, so there it changes nothing.
+    func drawerPan(_ gesture: DrawerPanGesture) -> some View {
+#if os(macOS)
+        self
+#else
+        self.gesture(gesture)
+#endif
+    }
+}
+
+#if os(macOS)
+/// The Mac keeps the drawer pan's parameters only so shared layouts read the same (`drawerPan`).
+struct DrawerPanGesture {
+    enum Mode: Equatable {
+        case dual(drawer: Nav.Drawer, canOpenLeft: Bool, canOpenRight: Bool, rightCloseMaxX: CGFloat? = nil)
+        case trailingOverlay(isOpen: Bool, canOpen: Bool, closeMaxX: CGFloat?)
+    }
+
+    let mode: Mode
+    var enabled = true
+    let onBegin: () -> Void
+    let onChange: (_ translationX: CGFloat) -> Void
+    let onEnd: (_ translationX: CGFloat, _ velocityX: CGFloat) -> Void
+    let onCancel: () -> Void
+}
+#else
 /// Unified UIKit pan recognizer for edge-inward drawer opening and anywhere-reverse closing.
 /// Using a UIKit recognizer with `cancelsTouchesInView = true` cancels underlying List/Button presses
 /// the moment a horizontal drawer pan begins, preventing accidental row taps when swiping a drawer closed.
@@ -210,3 +242,4 @@ struct DrawerPanGesture: UIGestureRecognizerRepresentable {
         }
     }
 }
+#endif

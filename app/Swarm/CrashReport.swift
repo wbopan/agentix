@@ -2,7 +2,11 @@ import AgentixCore
 import Darwin
 import Foundation
 import MetricKit
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// Records why the app died and sends it on the next launch as a telemetry event (kind `crash`).
 ///

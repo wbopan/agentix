@@ -2,7 +2,11 @@ import AgentixCore
 import Foundation
 import Observation
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import UserNotifications
 
 enum NotificationConstants {
@@ -81,6 +85,33 @@ private struct NotificationPayload: Sendable {
     }
 }
 
+#if os(macOS)
+/// Bridges NSApplicationDelegate lifecycle callbacks (APNs token, remote notifications, window setup).
+final class SwarmAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        MacWindows.configureApp()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NotificationManager.shared.configureAtLaunch()
+    }
+
+    func application(_ application: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
+        NotificationManager.shared.didRegisterDeviceToken(hex)
+    }
+
+    func application(_ application: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        NSLog("SWARM push registration failed: %@", "\(error)")
+        Telemetry.log("push_register_error", ["error": error.localizedDescription])
+    }
+
+    func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
+        let payload = NotificationPayload.parse(userInfo)
+        Task { _ = await NotificationManager.shared.handleSilentRemoteNotification(payload) }
+    }
+}
+#else
 /// Bridges UIApplicationDelegate lifecycle callbacks (APNs token, silent background push, synchronous delegate setup).
 final class SwarmAppDelegate: NSObject, UIApplicationDelegate {
     func application(
@@ -110,11 +141,12 @@ final class SwarmAppDelegate: NSObject, UIApplicationDelegate {
     ) {
         let payload = NotificationPayload.parse(userInfo)
         Task {
-            let result = await NotificationManager.shared.handleSilentRemoteNotification(payload)
-            completionHandler(result)
+            let handled = await NotificationManager.shared.handleSilentRemoteNotification(payload)
+            completionHandler(handled ? .newData : .noData)
         }
     }
 }
+#endif
 
 /// Coordinates push registration, interactive Reply / Mark as Read actions, deep links,
 /// cross-device delivered notification cleanup, and server-side presence leases.
@@ -161,10 +193,10 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
     static var platformName: String {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         "macos"
 #else
-        UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
+        (Idiom.current == .pad) ? "ipados" : "ios"
 #endif
     }
 
@@ -184,13 +216,9 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         for obs in appObservers {
             NotificationCenter.default.removeObserver(obs)
         }
-#if targetEnvironment(macCatalyst)
-        if !distributedObservers.isEmpty,
-           let cls = NSClassFromString("NSDistributedNotificationCenter") as? NSObject.Type,
-           let center = cls.perform(NSSelectorFromString("defaultCenter"))?.takeUnretainedValue() as? NotificationCenter {
-            for obs in distributedObservers {
-                center.removeObserver(obs)
-            }
+#if os(macOS)
+        for obs in distributedObservers {
+            DistributedNotificationCenter.default().removeObserver(obs)
         }
 #endif
     }
@@ -268,7 +296,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             // Beta gets no pushes: the runner sends with the main app's topic, and one
             // notification per message on each device is enough.
             if isAuthorized(status), !Telemetry.isBeta {
-                UIApplication.shared.registerForRemoteNotifications()
+                PlatformApp.registerForRemoteNotifications()
             }
         }
     }
@@ -280,7 +308,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             // Beta gets no pushes: the runner sends with the main app's topic, and one
             // notification per message on each device is enough.
             if isAuthorized(status), !Telemetry.isBeta {
-                UIApplication.shared.registerForRemoteNotifications()
+                PlatformApp.registerForRemoteNotifications()
             }
         }
     }
@@ -291,10 +319,14 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             requestAuthorizationAndRegister()
             return
         }
+#if os(macOS)
+        let target = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+#else
         let target = URL(string: UIApplication.openNotificationSettingsURLString)
             ?? URL(string: UIApplication.openSettingsURLString)
+#endif
         if let target {
-            UIApplication.shared.open(target)
+            PlatformApp.open(target)
         }
     }
 
@@ -469,7 +501,8 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 
     // MARK: Silent remote push (swarm_clear + swarm_badge)
 
-    fileprivate func handleSilentRemoteNotification(_ payload: NotificationPayload) async -> UIBackgroundFetchResult {
+    /// True when the push changed something (iOS reports it as new data).
+    fileprivate func handleSilentRemoteNotification(_ payload: NotificationPayload) async -> Bool {
         var handled = false
         var removedCount = 0
         if !payload.clearSessionIDs.isEmpty {
@@ -499,7 +532,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
                 ]
             )
         }
-        return handled ? .newData : .noData
+        return handled
     }
 
     // MARK: UNUserNotificationCenterDelegate
@@ -557,10 +590,10 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 
     private var isFrontmostForSuppression: Bool {
         guard sceneActive, !screenLocked else { return false }
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         return macAppActive && Self.hasActiveMacWindow()
 #else
-        return UIApplication.shared.applicationState == .active
+        return PlatformApp.isActive
 #endif
     }
 
@@ -610,7 +643,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             )
             recordInteraction()
             activateAppWindowIfNeeded()
-            if model == nil || UIApplication.shared.applicationState != .active {
+            if model == nil || !PlatformApp.isActive {
                 Task {
                     await handleBackgroundMarkRead(sessionID: sessionID)
                 }
@@ -648,7 +681,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             // Question expired: preserve typed answer as draft and open the conversation.
             saveFailedReplyDraft(sessionID: sessionID, text: text)
             pendingRoute = NotificationRoute(sessionID: sessionID, requestID: nil)
-            if UIApplication.shared.applicationState == .active {
+            if PlatformApp.isActive {
                 activateAppWindowIfNeeded()
             } else {
                 await postLocalReplyFailure(
@@ -685,7 +718,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     private func markReadAfterBackgroundAction(sessionID: String) async {
         if let model {
             model.markRead(sessionID, force: true)
-            if UIApplication.shared.applicationState == .active {
+            if PlatformApp.isActive {
                 return
             }
         }
@@ -882,38 +915,41 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         guard !observersInstalled else { return }
         observersInstalled = true
 
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         macAppActive = Self.queryMacAppIsActive()
         let center = NotificationCenter.default
         appObservers.append(
-            center.addObserver(forName: Notification.Name("NSApplicationDidBecomeActiveNotification"), object: nil, queue: .main) { [weak self] _ in
+            center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.setMacAppActive(true) }
             }
         )
         appObservers.append(
-            center.addObserver(forName: Notification.Name("NSApplicationDidResignActiveNotification"), object: nil, queue: .main) { [weak self] _ in
+            center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.setMacAppActive(false) }
             }
         )
-        if let cls = NSClassFromString("NSDistributedNotificationCenter") as? NSObject.Type,
-           let dist = cls.perform(NSSelectorFromString("defaultCenter"))?.takeUnretainedValue() as? NotificationCenter {
-            distributedObservers.append(
-                dist.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.setScreenLocked(true) }
-                }
-            )
-            distributedObservers.append(
-                dist.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.setScreenLocked(false) }
-                }
-            )
-        }
+        let dist = DistributedNotificationCenter.default()
+        distributedObservers.append(
+            dist.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.setScreenLocked(true) }
+            }
+        )
+        distributedObservers.append(
+            dist.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.setScreenLocked(false) }
+            }
+        )
 #endif
     }
 
     // MARK: Platform helpers
 
-    private func beginBackgroundTask(name: String) -> UIBackgroundTaskIdentifier {
+#if os(macOS)
+    /// The Mac app keeps running without being asked: nothing to begin or end.
+    private func beginBackgroundTask(name: String) -> BackgroundTaskID { .invalid }
+    private func endBackgroundTask(_ id: BackgroundTaskID) {}
+#else
+    private func beginBackgroundTask(name: String) -> BackgroundTaskID {
         var taskID: UIBackgroundTaskIdentifier = .invalid
         taskID = UIApplication.shared.beginBackgroundTask(withName: name) {
             if taskID != .invalid {
@@ -924,51 +960,36 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         return taskID
     }
 
-    private func endBackgroundTask(_ id: UIBackgroundTaskIdentifier) {
+    private func endBackgroundTask(_ id: BackgroundTaskID) {
         if id != .invalid {
             UIApplication.shared.endBackgroundTask(id)
         }
     }
+#endif
 
     private func activateAppWindowIfNeeded() {
-#if targetEnvironment(macCatalyst)
-        if let app = MacApp.shared {
-            let sel = NSSelectorFromString("activateIgnoringOtherApps:")
-            if app.responds(to: sel), let cls: AnyClass = object_getClass(app),
-               let method = class_getInstanceMethod(cls, sel) {
-                typealias Activate = @convention(c) (AnyObject, Selector, ObjCBool) -> Void
-                unsafeBitCast(method_getImplementation(method), to: Activate.self)(app, sel, ObjCBool(true))
-            }
-        }
-        let mainSession = UIApplication.shared.openSessions.first { session in
-            let title = (session.scene as? UIWindowScene)?.title
-            return title != "Settings"
-        } ?? UIApplication.shared.openSessions.first
-        if let mainSession {
-            UIApplication.shared.requestSceneSessionActivation(mainSession, userActivity: nil, options: nil, errorHandler: nil)
-        }
+#if os(macOS)
+        NSApp.activate()
+        // The chat window, not Settings: bring it back if it was minimized.
+        MacWindows.chatWindows.first?.makeKeyAndOrderFront(nil)
 #endif
     }
 
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
     private static func queryMacAppIsActive() -> Bool {
-        guard let app = MacApp.shared else {
-            return true
-        }
-        let sel = NSSelectorFromString("isActive")
-        guard app.responds(to: sel), let cls: AnyClass = object_getClass(app),
-              let method = class_getInstanceMethod(cls, sel) else { return true }
-        typealias Getter = @convention(c) (AnyObject, Selector) -> ObjCBool
-        return unsafeBitCast(method_getImplementation(method), to: Getter.self)(app, sel).boolValue
+        NSApp?.isActive ?? true
     }
 
     private static func hasActiveMacWindow() -> Bool {
-        guard let app = MacApp.shared else {
-            return true
-        }
-        let keyWindow = app.value(forKey: "keyWindow")
-        let mainWindow = app.value(forKey: "mainWindow")
-        return keyWindow != nil || mainWindow != nil
+        NSApp.keyWindow != nil || NSApp.mainWindow != nil
     }
 #endif
 }
+
+#if os(macOS)
+private struct BackgroundTaskID: Equatable {
+    static let invalid = BackgroundTaskID()
+}
+#else
+private typealias BackgroundTaskID = UIBackgroundTaskIdentifier
+#endif

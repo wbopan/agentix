@@ -1,6 +1,10 @@
 import AgentixCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 // The model picker (the user picked design C, 2026-12-13): one popover with the engine as a segmented
 // control, the account it runs on with what is left of its plan, the models, and the effort. Every pick
@@ -599,6 +603,82 @@ private struct Battery: View {
     }
 }
 
+#if os(macOS)
+/// The system segmented control, which can turn single segments off (another engine while a turn runs).
+struct Segmented: NSViewRepresentable {
+    var items: [String]
+    var selected: Int?
+    var enabled: [Bool] = []
+    /// Each segment as wide as its title (seven efforts stay readable instead of squeezing).
+    var fitContent = false
+    var onPick: @MainActor (Int) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        let control = NSSegmentedControl()
+        control.trackingMode = .selectOne
+        control.target = context.coordinator
+        control.action = #selector(Coordinator.changed(_:))
+        control.setContentHuggingPriority(.required, for: .vertical)
+        return control
+    }
+
+    func updateNSView(_ control: NSSegmentedControl, context: Context) {
+        context.coordinator.onPick = onPick
+        let titles = (0..<control.segmentCount).map { control.label(forSegment: $0) ?? "" }
+        if titles != items {
+            control.segmentCount = items.count
+            for (i, title) in items.enumerated() { control.setLabel(title, forSegment: i) }
+        }
+        for i in items.indices { control.setEnabled(i < enabled.count ? enabled[i] : true, forSegment: i) }
+        control.segmentDistribution = fitContent ? .fit : .fillEqually
+        control.selectedSegment = selected ?? -1
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSSegmentedControl, context: Context) -> CGSize? {
+        let natural = nsView.intrinsicContentSize
+        if fitContent { return natural }
+        return CGSize(width: proposal.width ?? natural.width, height: natural.height)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var onPick: @MainActor (Int) -> Void
+        init(onPick: @escaping @MainActor (Int) -> Void) { self.onPick = onPick }
+        @objc func changed(_ control: NSSegmentedControl) {
+            guard control.selectedSegment >= 0 else { return }
+            onPick(control.selectedSegment)
+        }
+    }
+}
+
+// MARK: - Presenting
+
+/// Shows the panel as a popover at a rect of the page (the chip, or +).
+@MainActor
+enum ModelPickerPresenter {
+    private static weak var shown: NSPopover?
+
+    static func present(from view: NSView, rect: CGRect, model: AppModel, target: ModelPickerTarget) {
+        shown?.close()
+        let popover = NSPopover()
+        popover.behavior = .transient
+        let width = min(rect.width, ui(400))
+        let preferred = ui(target == .home ? 398 : 466)
+        let room = (view.window?.contentLayoutRect.height ?? 800) - 80
+        let panel = ModelPickerPanel(target: target) { [weak popover] in popover?.close() }.environment(model)
+        let host = NSHostingController(rootView: panel)
+        host.sizingOptions = []
+        popover.contentViewController = host
+        popover.contentSize = CGSize(width: width, height: min(preferred, max(room, ui(200))))
+        // `rect` is already in `view`'s own coordinates (`composer.convert(rect, to: webView)`).
+        let anchor = CGRect(x: rect.minX, y: rect.minY - 8, width: width, height: rect.height + 16)
+        popover.show(relativeTo: anchor, of: view, preferredEdge: view.isFlipped ? .minY : .maxY)
+        shown = popover
+    }
+}
+#else
 /// The system segmented control, which can turn single segments off (another engine while a turn runs).
 struct Segmented: UIViewRepresentable {
     var items: [String]
@@ -675,7 +755,7 @@ enum ModelPickerPresenter {
         let inset = window?.safeAreaInsets ?? .zero
         let height = window?.bounds.height ?? .infinity
         let room = max(anchor.minY - inset.top, height - inset.bottom - anchor.maxY) - 40
-        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let phone = Idiom.isPhone
         let width = phone ? rect.width : min(rect.width, ui(400))
         let preferred = ui(target == .home ? 398 : 466)
         let panel = ModelPickerPanel(target: target) { box.controller?.dismiss(animated: true) }.environment(model)
@@ -693,3 +773,4 @@ enum ModelPickerPresenter {
         top.present(host, animated: true)
     }
 }
+#endif

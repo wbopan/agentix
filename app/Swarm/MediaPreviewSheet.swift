@@ -1,6 +1,10 @@
 import AgentixCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// Native full-screen / sheet image viewer opened when tapping any image in the WebView transcript or composer.
 struct MediaPreviewSheet: View {
@@ -9,7 +13,7 @@ struct MediaPreviewSheet: View {
 
     let urls: [String]
     @State private var index: Int
-    @State private var images: [Int: UIImage] = [:]
+    @State private var images: [Int: PlatformImage] = [:]
     @State private var failed = Set<Int>()
     @State private var copied = false
 
@@ -19,7 +23,7 @@ struct MediaPreviewSheet: View {
         _index = State(initialValue: clamped)
     }
 
-    private var currentImage: UIImage? { images[index] }
+    private var currentImage: PlatformImage? { images[index] }
 
     private var currentTitle: String {
         guard urls.indices.contains(index) else { return "Image" }
@@ -39,15 +43,15 @@ struct MediaPreviewSheet: View {
     }
 
     private var showsNavArrows: Bool {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         true
 #else
-        UIDevice.current.userInterfaceIdiom == .pad
+        (Idiom.current == .pad)
 #endif
     }
 
     private var arrowSize: CGFloat {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         36
 #else
         44
@@ -61,6 +65,22 @@ struct MediaPreviewSheet: View {
                 if urls.isEmpty {
                     ContentUnavailableView("Couldn't load image", systemImage: "photo")
                 } else {
+#if os(macOS)
+                    if urls.indices.contains(index) {
+                        let url = urls[index]
+                        ZStack {
+                            if let img = images[index] {
+                                ZoomableImageView(image: img)
+                            } else if failed.contains(index) {
+                                ContentUnavailableView("Couldn't load image", systemImage: "photo")
+                            } else {
+                                ProgressView()
+                            }
+                        }
+                        .id(index)
+                        .task(id: url) { await load(index: index, url: url) }
+                    }
+#else
                     TabView(selection: $index) {
                         ForEach(Array(urls.enumerated()), id: \.offset) { i, url in
                             ZStack {
@@ -77,6 +97,7 @@ struct MediaPreviewSheet: View {
                         }
                     }
                     .tabViewStyle(.page(indexDisplayMode: urls.count > 1 ? .automatic : .never))
+#endif
                 }
 
                 if showsNavArrows, urls.count > 1 {
@@ -98,10 +119,10 @@ struct MediaPreviewSheet: View {
                 }
             }
             .navigationTitle(currentTitle)
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .toolbar {
                 if let img = currentImage {
-                    ToolbarItem(placement: .topBarLeading) {
+                    ToolbarItem(placement: .barLeading) {
                         HStack(spacing: 12) {
                             Button { copy(img) } label: {
                                 RoundIcon(symbol: copied ? "checkmark" : "doc.on.doc")
@@ -111,7 +132,7 @@ struct MediaPreviewSheet: View {
                             .keyboardShortcut("c", modifiers: .command)
                             .accessibilityLabel("Copy image")
 
-                            ShareLink(item: Image(uiImage: img), preview: SharePreview(currentTitle, image: Image(uiImage: img))) {
+                            ShareLink(item: Image(platformImage: img), preview: SharePreview(currentTitle, image: Image(platformImage: img))) {
                                 RoundIcon(symbol: "square.and.arrow.up")
                             }
                             .buttonBorderShape(.circle)
@@ -145,13 +166,13 @@ struct MediaPreviewSheet: View {
                 .glassControl(.circle)
         }
         .buttonStyle(.plain)
-#if !targetEnvironment(macCatalyst)
-        .hoverEffect(.highlight)
+#if os(iOS)
+        .padHoverHighlight()
 #endif
     }
 
-    private func copy(_ image: UIImage) {
-        UIPasteboard.general.image = image
+    private func copy(_ image: PlatformImage) {
+        Pasteboard.copy(image)
         withAnimation(Motion.quick) { copied = true }
         Task {
             try? await Task.sleep(for: .milliseconds(1200))
@@ -166,7 +187,7 @@ struct MediaPreviewSheet: View {
             return
         }
         let decoded = await Task.detached(priority: .userInitiated) {
-            UIImage(data: data)?.preparingForDisplay()
+            PlatformImage.decoded(data)
         }.value
         if let decoded {
             images[i] = decoded
@@ -176,6 +197,7 @@ struct MediaPreviewSheet: View {
     }
 }
 
+#if os(iOS)
 /// `UIScrollView`-backed zoomable image with pinch-to-zoom and double-tap zoom.
 struct ZoomableImageView: UIViewRepresentable {
     let image: UIImage
@@ -245,3 +267,4 @@ struct ZoomableImageView: UIViewRepresentable {
         }
     }
 }
+#endif

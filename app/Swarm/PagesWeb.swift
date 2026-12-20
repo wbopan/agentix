@@ -35,6 +35,9 @@ final class PageWebHost {
         config.userContentController.add(handler, name: "page")
         webView = WKWebView(frame: .zero, configuration: config)
         BugReport.watch(webView, name: page)
+#if os(macOS)
+        webView.wantsLayer = true
+#else
         webView.semanticContentAttribute = .forceLeftToRight
         webView.isOpaque = false
         webView.backgroundColor = .clear
@@ -45,8 +48,13 @@ final class PageWebHost {
         webView.scrollView.showsHorizontalScrollIndicator = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
+#endif
+#if os(iOS)
         // Hidden until the page has painted, then it fades in (DESIGN.md "Page transitions").
+        // On macOS, setting WKWebView.alphaValue = 0 triggers AppKit's occlusion tracker and
+        // suspends requestAnimationFrame for >1.2 s, so macOS keeps alphaValue at 1.
         webView.alpha = 0
+#endif
 #if DEBUG
         webView.isInspectable = true
 #endif
@@ -78,26 +86,26 @@ final class PageWebHost {
         run("Page.setTop(\(Double(value)))")
     }
 
-#if targetEnvironment(macCatalyst)
-    /// The trackpad's pinch, which Catalyst keeps from the page: passed on as `Page.pinch(phase, scale,
-    /// x, y)` (the Channels graph zooms with it, the user 2026-12-03).
+#if os(macOS)
+    /// The trackpad's pinch, passed on as `Page.pinch(phase, scale, x, y)` (the Channels graph zooms
+    /// with it, the user 2026-12-03). The point is in the page's coordinates (top left origin).
     func passPinch() {
-        let pinch = UIPinchGestureRecognizer(target: pinchTarget, action: #selector(PinchTarget.pinched(_:)))
-        pinch.delegate = pinchTarget
+        let pinch = NSMagnificationGestureRecognizer(target: pinchTarget, action: #selector(PinchTarget.pinched(_:)))
         pinchTarget.host = self
         webView.addGestureRecognizer(pinch)
     }
     @ObservationIgnored private let pinchTarget = PinchTarget()
 
-    fileprivate func pinched(_ g: UIPinchGestureRecognizer) {
+    fileprivate func pinched(_ g: NSMagnificationGestureRecognizer) {
         let phase: String
         switch g.state {
         case .began: phase = "began"
         case .changed: phase = "changed"
         default: phase = "ended"
         }
-        let at = g.location(in: webView)
-        run("Page.pinch(\(Self.literal(phase)), \(Double(g.scale)), \(Double(at.x)), \(Double(at.y)))")
+        var at = g.location(in: webView)
+        if !webView.isFlipped { at.y = webView.bounds.height - at.y }
+        run("Page.pinch(\(Self.literal(phase)), \(Double(1 + g.magnification)), \(Double(at.x)), \(Double(at.y)))")
     }
 #endif
 
@@ -136,6 +144,7 @@ final class PageWebHost {
             webView.evaluateJavaScript("Page.init(\(json))")
             queue.forEach { webView.evaluateJavaScript($0) }
             queue.removeAll()
+#if os(iOS)
             let show: () -> Void = { [weak self] in
                 guard let self, self.webView.alpha < 1 else { return }
                 PageTransition.arrive(self.webView)
@@ -143,6 +152,7 @@ final class PageWebHost {
             webView.callAsyncJavaScript("await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))",
                                         arguments: [:], in: nil, in: .page) { _ in show() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: show)
+#endif
         case "api":
             guard let id = body["id"] as? Int, let path = body["path"] as? String else { return }
             request(id: id, method: body["method"] as? String ?? "GET", path: path, body: body["body"] as? [String: Any])
@@ -151,7 +161,7 @@ final class PageWebHost {
         case "tab":
             if let t = body["tab"] as? String { tab = t; onTab?(t) }
         case "copy":
-            if let t = body["text"] as? String { UIPasteboard.general.string = t }
+            if let t = body["text"] as? String { Pasteboard.string = t }
         case "looks":
             guard let id = body["id"] as? Int else { return }
             let ids = body["ids"] as? [String] ?? []
@@ -208,11 +218,11 @@ final class PageWebHost {
 }
 
 /// Holds the host weakly: the content controller keeps its message handlers alive.
-#if targetEnvironment(macCatalyst)
-private final class PinchTarget: NSObject, UIGestureRecognizerDelegate {
+#if os(macOS)
+@MainActor
+private final class PinchTarget: NSObject {
     weak var host: PageWebHost?
-    @objc func pinched(_ g: UIPinchGestureRecognizer) { MainActor.assumeIsolated { host?.pinched(g) } }
-    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    @objc func pinched(_ g: NSMagnificationGestureRecognizer) { host?.pinched(g) }
 }
 #endif
 
@@ -225,23 +235,33 @@ private final class PageMessageProxy: NSObject, WKScriptMessageHandler {
     }
 }
 
+#if os(macOS)
+struct PageWebView: NSViewRepresentable {
+    let host: PageWebHost
+
+    func makeNSView(context: Context) -> WKWebView { host.webView }
+    func updateNSView(_ nsView: WKWebView, context: Context) {}
+}
+#else
 struct PageWebView: UIViewRepresentable {
     let host: PageWebHost
 
     func makeUIView(context: Context) -> WKWebView { host.webView }
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
+#endif
 
 /// What the pages' web content paints under the header, so the bar and the page meet without a seam.
 extension Color {
-    static let pageList = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.118, alpha: 1) : .white })
-    static let pageGroup = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .black : UIColor(red: 0.949, green: 0.949, blue: 0.969, alpha: 1) })
+    static let pageList = Color(platform: .dynamic(light: .white, dark: PlatformColor(white: 0.118, alpha: 1)))
+    static let pageGroup = Color(platform: .dynamic(light: PlatformColor(red: 0.949, green: 0.949, blue: 0.969, alpha: 1), dark: .black))
     /// The Environment page's canvas under its tiles and lists (`--t-canvas` in pages.css).
-    static let toolsCanvas = Color(uiColor: UIColor {
-        let dark = $0.userInterfaceStyle == .dark
-        if isMac { return dark ? UIColor(red: 0.118, green: 0.118, blue: 0.118, alpha: 1) : UIColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 1) }
-        return dark ? .black : UIColor(red: 0.949, green: 0.949, blue: 0.969, alpha: 1)
-    })
+#if os(macOS)
+    static let toolsCanvas = Color(platform: .dynamic(light: PlatformColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 1),
+                                                      dark: PlatformColor(red: 0.118, green: 0.118, blue: 0.118, alpha: 1)))
+#else
+    static let toolsCanvas = Color(platform: .dynamic(light: PlatformColor(red: 0.949, green: 0.949, blue: 0.969, alpha: 1), dark: .black))
+#endif
 }
 
 /// A page's title, and on iPhone the button that brings out the chat list, or Back from a detail.
@@ -253,17 +273,17 @@ struct PageChrome: ViewModifier {
     func body(content: Content) -> some View {
         content
             .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .navigationBarBackButtonHidden(back != nil)
             .toolbar {
                 if let back {
-                    ToolbarItem(placement: .topBarLeading) {
+                    ToolbarItem(placement: .barLeading) {
                         Button(action: back) { RoundIcon(symbol: "chevron.left") }
                             .buttonBorderShape(.circle)
                             .accessibilityLabel("Back")
                     }
                 } else if nav.hasDrawer {
-                    ToolbarItem(placement: .topBarLeading) {
+                    ToolbarItem(placement: .barLeading) {
                         Button { nav.toggle() } label: { RoundIcon(glyph: .chats) }
                             .buttonBorderShape(.circle)
                             .accessibilityLabel("Chats")
@@ -338,20 +358,6 @@ struct EnvironmentView: View {
         .pickerStyle(.segmented)
     }
 
-#if targetEnvironment(macCatalyst)
-    /// Mac Catalyst drops `.principal` toolbar items inside `NavigationSplitView`'s detail column,
-    /// so place the segmented control centred in the titlebar row (like `ChatHeader`) and route
-    /// clicks in the titlebar band through `MacTitlebarHitRouter`.
-    private var macHeader: some View {
-        sections
-            .fixedSize()
-            .macTitlebarInteractive()
-            .frame(height: ChatHeader.height)
-            .padding(.horizontal, ChatHeader.sideInset)
-            .padding(.top, -ChatHeader.lift)
-            .frame(maxWidth: .infinity)
-    }
-#endif
 
     var body: some View {
         let pushed = host?.detailTitle != nil
@@ -371,25 +377,16 @@ struct EnvironmentView: View {
                     sections.padding(.horizontal, 16).padding(.bottom, 10)
                 }
             }
-#if targetEnvironment(macCatalyst)
-            .overlay(alignment: .top) {
-                if !compact && !pushed {
-                    macHeader
-                }
-            }
-#endif
             .background(Color.toolsCanvas)
             .modifier(PageChrome(title: host?.detailTitle ?? "Runtime", back: pushed ? { host?.command("back") } : nil))
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
             .toolbar(removing: (!compact && !pushed) ? .title : nil)
 #endif
             .toolbar {
                 if !pushed {
-#if !targetEnvironment(macCatalyst)
                     if !compact {
                         ToolbarItem(placement: .principal) { sections.fixedSize() }
                     }
-#endif
                     ToolbarItemGroup(placement: .primaryAction) {
                         if tab == "plugins" {
                             Button("Search Plugins", systemImage: "magnifyingglass") { host?.command("search") }
@@ -429,8 +426,6 @@ struct ChannelRow: Hashable {
 /// Channels: every agent as one force-directed graph and the picked channel's posts as a timeline
 /// (`Web/channels.html`). The channel is picked from a native menu, All Channels ("") first; wide
 /// windows run the page up under the toolbar, so its graph card reaches the top (DESIGN.md "Dividers").
-/// Mac Catalyst drops toolbar items here, so on the Mac the menu is the header capsule laid over the
-/// titlebar, as a chat's header is (build 386 had no way to change the channel on the Mac).
 struct ChannelsView: View {
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
@@ -492,19 +487,19 @@ struct ChannelsView: View {
         }
         .background(Color.paper)
         .modifier(PageChrome(title: "Channels"))
-        .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+        .navigationBarBackgroundHidden()
         .toolbar {
             // Wide windows pick the channel from the page's own list (top left); the iPhone has no
-            // room for it and picks from this menu. Mac Catalyst drops `.principal` items.
-#if !targetEnvironment(macCatalyst)
+            // room for it and picks from this menu.
             if !wide { ToolbarItem(placement: .principal) { menu } }
-#endif
         }
         .onAppear {
             let h = host ?? PageWebHost(page: "channels", file: "channels.html")
             // No band under the toolbar: the card runs up under it (DESIGN.md "Dividers").
+#if os(iOS)
             h.webView.scrollView.topEdgeEffect.isHidden = true
-#if targetEnvironment(macCatalyst)
+#endif
+#if os(macOS)
             h.passPinch()
 #endif
             host = h

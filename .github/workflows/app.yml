@@ -30,8 +30,8 @@ jobs:
         include:
           - name: iOS
             destination: generic/platform=iOS
-          - name: Mac Catalyst
-            destination: generic/platform=macOS,variant=Mac Catalyst
+          - name: macOS
+            destination: generic/platform=macOS
     name: build (${{ matrix.name }})
     steps:
       - uses: actions/checkout@v4

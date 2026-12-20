@@ -1,6 +1,10 @@
 import AgentixCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// The one transition for a large area whose content is replaced (DESIGN.md "Page transitions"):
 /// what was there fades out from the moment of the tap (`Motion.leave`), and what comes fades in
@@ -10,6 +14,85 @@ import UIKit
 /// The old content is a still picture laid over its place, so it can fade while the views under it
 /// are already the new ones. The new content shows on its own signal: a page's `painted` or
 /// `arrived` (`ChatWebHost.swap`, `PageWebHost`), a view's data.
+#if os(macOS)
+@MainActor
+enum PageTransition {
+    /// A paper-colored veil laid over `view` while replacement web content paints.
+    /// Kept non-opaque (`alphaValue = 0.99`, `isOpaque = false`) rather than hiding `view` at
+    /// `alphaValue = 0` or covering it with an opaque sibling: AppKit's occlusion tracker suspends
+    /// `WKWebView` `requestAnimationFrame` whenever the web view is at `alphaValue == 0` or fully
+    /// occluded by an opaque view, stalling `#root.arriving` and `Page.init` for >1.2 s.
+    static func cover(_ view: NSView, bottom: CGFloat = 0) -> NSView? {
+        guard let parent = view.superview, view.window != nil,
+              view.bounds.width > 1, view.bounds.height > 1 else { return nil }
+        let frame = NSRect(
+            x: view.frame.minX,
+            y: view.frame.minY + bottom,
+            width: view.frame.width,
+            height: max(0, view.frame.height - bottom)
+        )
+        let veil = VeilView(frame: frame)
+        veil.autoresizingMask = [.width, .height]
+        parent.addSubview(veil, positioned: .above, relativeTo: view)
+        return veil
+    }
+
+    /// Fades a cover out and takes it away.
+    static func leave(_ cover: NSView) {
+        if PlatformApp.reduceMotion {
+            cover.removeFromSuperview()
+            return
+        }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = Motion.leaveTime
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            cover.animator().alphaValue = 0
+        } completionHandler: {
+            Task { @MainActor in cover.removeFromSuperview() }
+        }
+    }
+
+    /// Fades new content in from nothing.
+    static func arrive(_ view: NSView) {
+        view.wantsLayer = true
+        if PlatformApp.reduceMotion {
+            view.alphaValue = 1
+            return
+        }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = Motion.arriveTime
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            view.animator().alphaValue = 1
+        }
+    }
+
+    private final class VeilView: NSView {
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            alphaValue = 0.99
+            updateColor()
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override var isOpaque: Bool { false }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            updateColor()
+        }
+
+        private func updateColor() {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                layer?.backgroundColor = NSColor.systemBackground.cgColor
+            }
+        }
+    }
+}
+#else
 @MainActor
 enum PageTransition {
     /// A still picture of what `view` shows now, laid over it. Nil when it shows nothing.
@@ -58,6 +141,7 @@ enum PageTransition {
         }
     }
 }
+#endif
 
 extension AnyTransition {
     /// Native content that has just become ready fades in (under `.animation(Motion.arrive, value:)`);
@@ -101,7 +185,9 @@ extension View {
     func splitCover(_ pending: String?) -> some View {
         overlay {
             if let pending {
-                Color.paper.ignoresSafeArea()
+                // Keep opacity just below 1.0 on macOS so AppKit's occlusion tracker does not
+                // suspend WKWebView requestAnimationFrame underneath while waiting for arrival.
+                Color.paper.opacity(isMac ? 0.99 : 1).ignoresSafeArea()
                     .overlay { WaitSpinner() }
                     .id(pending)
                     .transition(.asymmetric(insertion: .identity, removal: .opacity))
@@ -117,8 +203,16 @@ extension View {
     /// The strip under the bar at the top is left out of the picture (the top safe area, or `top`
     /// for a bar the area draws itself): the bar is not part of the swap, and an old title fading
     /// under the new one reads as a smear.
+    ///
+    /// The Mac swaps at once: its web views draw outside the app's layers, so there is no picture of
+    /// the old content to fade.
+    @ViewBuilder
     func fadeSwap<Key: Equatable>(_ key: Key, top: CGFloat = 0) -> some View {
+#if os(macOS)
+        self
+#else
         overlay { SwapFade(key: key, top: top).ignoresSafeArea().allowsHitTesting(false) }
+#endif
     }
 }
 
@@ -132,6 +226,7 @@ private struct ReducedMotionAnimationModifier<V: Equatable>: ViewModifier {
     }
 }
 
+#if os(iOS)
 private struct SwapFade<Key: Equatable>: UIViewRepresentable {
     let key: Key
     let top: CGFloat
@@ -176,3 +271,4 @@ final class SwapFadeView: UIView {
         PageTransition.leave(picture)
     }
 }
+#endif

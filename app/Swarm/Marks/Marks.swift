@@ -1,5 +1,9 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 // Compiled into the app and into the notification service extension (NotificationService/), which
 // draws the sender's badge on a pushed message. Nothing here may reach app-only types.
@@ -214,14 +218,26 @@ extension Color {
 extension Look {
     /// A badge as an image `size` points square: an @id inside a line of text, and the sender's
     /// picture on a notification.
+#if os(macOS)
+    @MainActor
+    func image(size: CGFloat, scale: CGFloat, dark: Bool = false) -> NSImage? {
+        renderer(size: size, scale: scale, dark: dark).nsImage
+    }
+#else
     @MainActor
     func image(size: CGFloat, scale: CGFloat, dark: Bool = false) -> UIImage? {
+        renderer(size: size, scale: scale, dark: dark).uiImage
+    }
+#endif
+
+    @MainActor
+    private func renderer(size: CGFloat, scale: CGFloat, dark: Bool) -> ImageRenderer<some View> {
         let look = self
         let view = Canvas { g, box in Badge.draw(&g, look: look, side: box.width, dark: dark) }
             .frame(width: size, height: size)
         let renderer = ImageRenderer(content: view)
         renderer.scale = scale
-        return renderer.uiImage
+        return renderer
     }
 
     /// The color nobody picked, from an agent's id or a plain conversation's id.

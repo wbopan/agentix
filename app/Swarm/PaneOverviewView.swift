@@ -1,6 +1,10 @@
 import AgentixCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 // Native SwiftUI Level 1 Overview shared across Mac/iPad right pane and iPhone drawer.
 // Pure work workspace for the current thread (Agent status/stats live in Agent Detail).
@@ -176,7 +180,7 @@ struct PaneOverviewView: View {
                 }
             }
             .background(Color.paper)
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
             .scrollEdgeEffectHidden(true, for: .top)
 #endif
             .iconPicker($picking)
@@ -263,7 +267,7 @@ struct PaneOverviewView: View {
     // Matched to the Composer checklist by design-lint.js.
     private enum StepRow {
         static let glyph: CGFloat = 16
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         static let height: CGFloat = 30
         static let font: CGFloat = 14
         static let mark: CGFloat = 20
@@ -644,7 +648,7 @@ private struct OverviewWebpageRow: View {
     private var isLoading: Bool { tab.isLive && tab.page.isLoading }
 
     private var showInlineClose: Bool {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         hovering
 #else
         true
@@ -731,7 +735,7 @@ private struct OverviewWebpageRow: View {
             .padding(.vertical, 10)
             .background(hovering ? Color.primary.opacity(0.05) : Color.clear)
             .offset(x: swipeOffset)
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 16)
                     .onChanged { value in
@@ -761,12 +765,12 @@ private struct OverviewWebpageRow: View {
         .contextMenu {
             if let url = tab.url {
                 Button {
-                    if let open = tab.browserURL { UIApplication.shared.open(open) }
+                    if let open = tab.browserURL { PlatformApp.open(open) }
                 } label: {
                     Label("Open in Browser", systemImage: "arrow.up.right.square")
                 }
                 Button {
-                    UIPasteboard.general.url = url
+                    Pasteboard.copy(url)
                 } label: {
                     Label("Copy Link", systemImage: "link")
                 }
@@ -789,7 +793,7 @@ private struct OverviewDesktopRow: View {
     @State private var swipeOffset: CGFloat = 0
 
     private var showInlineClose: Bool {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         hovering
 #else
         true
@@ -876,7 +880,7 @@ private struct OverviewDesktopRow: View {
             .padding(.vertical, 10)
             .background(hovering ? Color.primary.opacity(0.05) : Color.clear)
             .offset(x: swipeOffset)
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 16)
                     .onChanged { value in
@@ -1020,13 +1024,13 @@ struct SwarmAsyncImage: View {
     let path: String
     var contentMode: ContentMode = .fit
 
-    @State private var image: UIImage?
+    @State private var image: PlatformImage?
     @State private var failed = false
 
     var body: some View {
         Group {
             if let image {
-                Image(uiImage: image)
+                Image(platformImage: image)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
                     .transition(.arrive)
@@ -1051,7 +1055,7 @@ struct SwarmAsyncImage: View {
             return
         }
         let decoded = await Task.detached(priority: .userInitiated) {
-            UIImage(data: data)?.preparingForDisplay()
+            PlatformImage.decoded(data)
         }.value
         if let decoded {
             image = decoded

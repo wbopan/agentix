@@ -1,6 +1,6 @@
 # Native app for iPhone, iPad and Mac
 
-[`app/`](../app) holds a native SwiftUI client for iPhone, iPad and Mac (Mac Catalyst). It shows the same agents,
+[`app/`](../app) holds a native SwiftUI client for iPhone, iPad (UIKit) and Mac (native AppKit). It shows the same agents,
 conversations, channels and Wiki as the web client, and shares its conversation views with it.
 
 ## Build it
@@ -17,10 +17,10 @@ To sign it for your devices, create an untracked `app/Config/Local.xcconfig` wit
 bundle identifier. You can also set a default hub address and token there (`SWARM_DEFAULT_BASE`,
 `SWARM_DEFAULT_TOKEN`), or enter them later in the app's Settings.
 
-Without a signing team you can still build an unsigned Mac Catalyst app:
+Without a signing team you can still build an unsigned native macOS app:
 
 ```bash
-xcodebuild -scheme Swarm -destination 'platform=macOS,variant=Mac Catalyst' \
+xcodebuild -scheme Swarm -destination 'generic/platform=macOS' \
   CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=NO
 ```
 

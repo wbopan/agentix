@@ -1,6 +1,10 @@
 import AgentixCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// One agent's menu, the same wherever an agent shows: the live avatar in a conversation
 /// (tap via `NativeMenu`), a row in the chat list, the Overview's scan card
@@ -43,7 +47,7 @@ struct AgentMenu: View {
                 out.append(Action(title: "Open \(parentTitle)", icon: "arrow.up.left") { nav.openInMain(parent) })
             }
             if let copied = agent.copyableBoardID(model) {
-                out.append(Action(title: "Copy ID", icon: "doc.on.doc") { UIPasteboard.general.string = copied })
+                out.append(Action(title: "Copy ID", icon: "doc.on.doc") { Pasteboard.string = copied })
             }
             return out
         }
@@ -63,7 +67,7 @@ struct AgentMenu: View {
             Task { await model.togglePin(id, pinned: pinned) }
         })
 
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
         if pinState != "none", model.sessions.count >= 2 {
             if nav.keys.reorderingSidebar {
                 out.append(Action(title: "Done Reordering", icon: "checkmark") {
@@ -84,7 +88,7 @@ struct AgentMenu: View {
 
         out.append(Action(title: "Change Avatar", icon: "paintpalette") { nav.keys.picking = agent.pickerTarget })
         if let copied = agent.copyableBoardID(model) {
-            out.append(Action(title: "Copy ID", icon: "doc.on.doc") { UIPasteboard.general.string = copied })
+            out.append(Action(title: "Copy ID", icon: "doc.on.doc") { Pasteboard.string = copied })
         }
         if agent.boardID(model) != nil {
             out.append(Action(title: Cmd.recycle.title, icon: Cmd.recycle.symbol) {

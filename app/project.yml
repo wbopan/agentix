@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: com.example
   deploymentTarget:
     iOS: "27.0"
+    macOS: "27.0"
   createIntermediateGroups: true
   developmentLanguage: en
 packages:
@@ -14,12 +15,13 @@ settings:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
     IPHONEOS_DEPLOYMENT_TARGET: "27.0"
+    MACOSX_DEPLOYMENT_TARGET: "27.0"
     MARKETING_VERSION: "0.6.$(CURRENT_PROJECT_VERSION)"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   Swarm:
     type: application
-    platform: iOS
+    supportedDestinations: [iOS, macOS]
     dependencies:
       - package: AgentixCore
     sources:
@@ -65,13 +67,11 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(AGENTIX_BUNDLE_ID)
         PRODUCT_NAME: $(AGENTIX_NAME)
         PRODUCT_MODULE_NAME: Swarm
-        TARGETED_DEVICE_FAMILY: "1,2,6"
+        TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: $(AGENTIX_ICON)
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
-        SUPPORTS_MACCATALYST: true
         ENABLE_HARDENED_RUNTIME: YES
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: false
-        DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER: false
         ENABLE_PREVIEWS: true
 schemes:
   Swarm:

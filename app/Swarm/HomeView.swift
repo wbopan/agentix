@@ -1,7 +1,11 @@
 import AgentixCore
 import PhotosUI
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import UniformTypeIdentifiers
 
 /// Where the app opens: native top bar plus the shared WebView hosting the new-conversation surface.
@@ -51,7 +55,7 @@ struct HomeView: View {
             .ignoresSafeArea(.container, edges: [.top, .bottom])
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .background(Color.paper.ignoresSafeArea())
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .photosPicker(isPresented: $showPhotos, selection: $photos, maxSelectionCount: ImagePrep.maxAttachments, matching: .images)
             .onChange(of: photos) { _, items in
                 guard !items.isEmpty else { return }
@@ -105,7 +109,7 @@ struct HomeView: View {
             }
             .toolbar {
                 if nav.hasDrawer {
-                    ToolbarItem(placement: .topBarLeading) {
+                    ToolbarItem(placement: .barLeading) {
                         Button { nav.toggle() } label: { RoundIcon(glyph: .chats) }
                             .buttonBorderShape(.circle)
                             .accessibilityLabel("Chats")
@@ -204,10 +208,10 @@ struct HomeView: View {
             model.drafts[""] = text
 
         case .copyText(let text):
-            UIPasteboard.general.string = text
+            Pasteboard.string = text
 
         case .openLink(let url):
-            UIApplication.shared.open(url)
+            PlatformApp.open(url)
 
         case .openModelPicker(let rect):
             ModelPickerPresenter.present(from: host.webView, rect: rect, model: model, target: .home)

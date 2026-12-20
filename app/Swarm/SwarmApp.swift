@@ -3,7 +3,11 @@ import SwiftUI
 
 @main
 struct SwarmApp: App {
+#if os(macOS)
+    @NSApplicationDelegateAdaptor(SwarmAppDelegate.self) private var appDelegate
+#else
     @UIApplicationDelegateAdaptor(SwarmAppDelegate.self) private var appDelegate
+#endif
     @State private var model = AppModel()
     @Environment(\.scenePhase) private var scenePhase
     @State private var wentToBackground = false
@@ -13,17 +17,6 @@ struct SwarmApp: App {
         Trace.start()
         Perf.start()
         IconFont.register()
-#if targetEnvironment(macCatalyst)
-        // "Show scroll bars: Automatically" turns every scroller into an always-visible legacy one
-        // as soon as macOS sees any pointing device besides the trackpad (a Bluetooth keyboard
-        // with a mouse interface is enough). Agentix keeps overlay scrollers that only show while
-        // scrolling; an explicit system choice ("Always") still wins over this registered default.
-        UserDefaults.standard.register(defaults: ["AppleShowScrollBars": "WhenScrolling"])
-        MacWindowTabbing.install()
-        MacTitlebarHitRouter.install()
-        MacWheelScrollRouter.install()
-        MacWindowFrame.install()
-#endif
     }
 
     private var rootView: some View {
@@ -39,6 +32,9 @@ struct SwarmApp: App {
                 model.consumePendingNotificationDrafts()
                 model.start()
             }
+#if os(macOS)
+            .macChatWindow()
+#endif
     }
 
     var body: some Scene {
@@ -64,338 +60,52 @@ struct SwarmApp: App {
             // The stream does not survive the background on iPhone, but it only notices after its
             // 60 s idle timeout (telemetry: 36 of 40 iPhone disconnects came right after a return).
             // Pause quietly in the background on iOS so we do not log false disconnects, and reconnect
-            // smoothly on return.
-#if !targetEnvironment(macCatalyst)
+            // smoothly on return. The Mac keeps its stream while in the background.
             if phase == .background {
                 wentToBackground = true
+#if os(iOS)
                 model.pauseForBackground()
-            }
-            if phase == .active, wentToBackground || !model.connected {
-                wentToBackground = false
-                model.restart()
-            }
-#else
-            if phase == .background { wentToBackground = true }
-            if phase == .active, wentToBackground || !model.connected {
-                wentToBackground = false
-                model.restart()
-            }
 #endif
+            }
+            if phase == .active, wentToBackground || !model.connected {
+                wentToBackground = false
+                model.restart()
+            }
         }
-#if targetEnvironment(macCatalyst)
-        // One Settings window: opening it again brings the open one to the front.
-        WindowGroup("Settings", id: "settings", for: String.self) { _ in
+#if os(macOS)
+        Settings {
             MacSettingsWindow().environment(model)
         }
 #endif
     }
 }
 
+/// Opens Settings: the Settings window on the Mac, the settings sheet on iPhone and iPad.
+#if os(macOS)
+typealias SettingsOpener = OpenSettingsAction
+#else
+typealias SettingsOpener = OpenWindowAction
+#endif
+
+extension EnvironmentValues {
+    var settingsOpener: SettingsOpener {
+#if os(macOS)
+        openSettings
+#else
+        openWindow
+#endif
+    }
+}
+
 extension AppModel {
-    func openSettings(_ openWindow: OpenWindowAction) {
-#if targetEnvironment(macCatalyst)
-        MacWindowTabbing.apply()
-        openWindow(id: "settings", value: "settings")
+    func openSettings(_ open: SettingsOpener) {
+#if os(macOS)
+        open()
 #else
         showSettings = true
 #endif
     }
 }
-
-#if targetEnvironment(macCatalyst)
-/// Remembers the chat window's place and size. Catalyst gives a scene that is created again (window
-/// closed, then reopened from the Dock) its default frame, and state restoration only covers a
-/// relaunch. The frame is saved with AppKit's own string format on every move, resize and close,
-/// and put back on the first chat window that appears, unless it no longer lands on any screen.
-@MainActor
-enum MacWindowFrame {
-    private static let key = "macChatWindowFrame"
-    private static var observers: [NSObjectProtocol] = []
-    /// Windows that may save: restored (or nothing to restore), so their launch size does not
-    /// overwrite the saved frame.
-    private static var tracked = Set<ObjectIdentifier>()
-
-    static func install() {
-        guard observers.isEmpty, UserDefaults.standard.string(forKey: "macWindow") == nil else { return }
-        let center = NotificationCenter.default
-        for name in ["NSWindowDidBecomeKeyNotification", "NSWindowDidBecomeMainNotification",
-                     "NSWindowDidChangeOcclusionStateNotification"] {
-            observers.append(center.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { note in
-                nonisolated(unsafe) let window = note.object as? NSObject
-                MainActor.assumeIsolated { restore(window) }
-            })
-        }
-        // A window that opens behind another app never becomes key: catch it when it shows.
-        for name in [UIWindow.didBecomeVisibleNotification, UIScene.didActivateNotification] {
-            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated {
-                    allWindows().forEach(restore)
-                    // The scene's NSWindow may not exist yet when its UIWindow shows.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        MainActor.assumeIsolated { allWindows().forEach(restore) }
-                    }
-                }
-            })
-        }
-        for name in ["NSWindowDidMoveNotification", "NSWindowDidResizeNotification", "NSWindowWillCloseNotification"] {
-            let closing = name == "NSWindowWillCloseNotification"
-            observers.append(center.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { note in
-                nonisolated(unsafe) let window = note.object as? NSObject
-                MainActor.assumeIsolated {
-                    save(window)
-                    if closing, let window { tracked.remove(ObjectIdentifier(window)) }
-                }
-            })
-        }
-    }
-
-    /// A chat window: a scene window that is not Settings (its toolbar is "settings") or a panel.
-    private static func isChatWindow(_ window: NSObject?) -> Bool {
-        guard let window, NSStringFromClass(type(of: window)).contains("UINSWindow"),
-              let mask = window.value(forKey: "styleMask") as? UInt,
-              mask & 1 != 0, mask & 8 != 0 // titled, resizable
-        else { return false }
-        return (window.value(forKeyPath: "toolbar.identifier") as? String) != "settings"
-    }
-
-    private static func save(_ window: NSObject?) {
-        guard let window, tracked.contains(ObjectIdentifier(window)), isChatWindow(window),
-              let mask = window.value(forKey: "styleMask") as? UInt, mask & (1 << 14) == 0, // not full screen
-              let frame = window.value(forKey: "stringWithSavedFrame") as? String
-        else { return }
-        UserDefaults.standard.set(frame, forKey: key)
-    }
-
-    private static func restore(_ window: NSObject?) {
-        guard let window, !tracked.contains(ObjectIdentifier(window)), isChatWindow(window) else { return }
-        // Catalyst sizes a new scene's window after it first becomes key: apply once that settles.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            MainActor.assumeIsolated {
-                guard !tracked.contains(ObjectIdentifier(window)) else { return }
-                defer { tracked.insert(ObjectIdentifier(window)) }
-                guard let saved = UserDefaults.standard.string(forKey: key), onScreen(saved),
-                      otherChatWindows(than: window) == 0 else { return }
-                window.perform(NSSelectorFromString("setFrameFromString:"), with: saved)
-            }
-        }
-    }
-
-    private static func allWindows() -> [NSObject] {
-        let app = MacApp.shared
-        return app?.value(forKey: "windows") as? [NSObject] ?? []
-    }
-
-    private static func otherChatWindows(than window: NSObject) -> Int {
-        allWindows().filter { $0 !== window && isChatWindow($0) && ($0.value(forKey: "isVisible") as? Bool) == true }.count
-    }
-
-    /// The saved frame ("x y w h sx sy sw sh") still shows at least a 200 x 100 pt piece on a screen
-    /// that is connected now (a display may have been unplugged since).
-    private static func onScreen(_ saved: String) -> Bool {
-        let n = saved.split(separator: " ").compactMap { Double($0) }
-        guard n.count >= 4, n[2] > 0, n[3] > 0,
-              let screens = (NSClassFromString("NSScreen") as? NSObject.Type)?.value(forKey: "screens") as? [NSObject]
-        else { return false }
-        let frame = CGRect(x: n[0], y: n[1], width: n[2], height: n[3])
-        return screens.contains { screen in
-            guard let visible = (screen.value(forKey: "visibleFrame") as? NSValue)?.cgRectValue else { return false }
-            let piece = visible.intersection(frame)
-            return piece.width >= 200 && piece.height >= 100
-        }
-    }
-}
-
-/// Keeps macOS from merging Swarm's windows (notably Settings) into native AppKit window tabs.
-///
-/// `UIKitMacHelper`'s `UINSApplicationDelegate.applicationDidFinishLaunching:` resets
-/// `NSWindow.allowsAutomaticWindowTabbing` back to `true` after `SwarmApp.init` whenever
-/// `UIApplicationSupportsMultipleScenes` is enabled. We disable automatic tabbing at startup,
-/// immediately after AppKit finishes launching (before the first window is ordered on screen),
-/// and on every scene/window lifecycle event, while explicitly setting `tabbingMode =.disallowed`
-/// on every existing and newly created `NSWindow` and detaching any restored native tab group.
-@MainActor
-enum MacWindowTabbing {
-    private static let disallowedTabbingMode = 2 // NSWindow.TabbingMode.disallowed
-    private static var installed = false
-    private static var observers: [NSObjectProtocol] = []
-
-    static func install() {
-        // Only touch the NSWindow class before UIApplicationMain runs (do not initialize NSApplication early).
-        disableAutomaticTabbing()
-        guard !installed else { return }
-        installed = true
-
-        let center = NotificationCenter.default
-        let appDidFinish = Notification.Name("NSApplicationDidFinishLaunchingNotification")
-        let notifications: [Notification.Name] = [
-            appDidFinish,
-            UIScene.willConnectNotification,
-            UIScene.didActivateNotification,
-            UIWindow.didBecomeVisibleNotification,
-            Notification.Name("NSWindowDidBecomeMainNotification"),
-            Notification.Name("NSWindowDidBecomeKeyNotification"),
-            Notification.Name("NSWindowDidExposeNotification"),
-        ]
-        for name in notifications {
-            let needsDeferredPass = name == appDidFinish
-                || name == UIScene.willConnectNotification
-                || name == UIScene.didActivateNotification
-                || name == UIWindow.didBecomeVisibleNotification
-            let token = center.addObserver(forName: name, object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated {
-                    apply()
-                    if needsDeferredPass {
-                        DispatchQueue.main.async {
-                            MainActor.assumeIsolated { apply() }
-                        }
-                    }
-                }
-            }
-            observers.append(token)
-        }
-    }
-
-    static func apply() {
-        disableAutomaticTabbing()
-        disallowTabbingOnAllWindows()
-        stripSystemCloseShortcut()
-        applyWindowSizeArgument()
-    }
-
-    /// Removes the ⌘W key equivalent from macOS's built-in File > Close menu item (`performClose:`)
-    /// so pressing ⌘W in the main window only closes a right-pane subpage and never closes the app
-    /// window by mistake. Settings handles its own ⌘W via `MacSettingsWindow`.
-    private static func stripSystemCloseShortcut() {
-        guard let app = MacApp.shared,
-              let mainMenu = app.value(forKey: "mainMenu") as? NSObject else { return }
-        stripClose(in: mainMenu)
-    }
-
-    private static func stripClose(in menu: NSObject) {
-        guard let items = menu.value(forKey: "itemArray") as? [NSObject] else { return }
-        let actionSel = NSSelectorFromString("action")
-        let performCloseSel = NSSelectorFromString("performClose:")
-        let setKeySel = NSSelectorFromString("setKeyEquivalent:")
-        let setMaskSel = NSSelectorFromString("setKeyEquivalentModifierMask:")
-        for item in items {
-            if let sub = item.value(forKey: "submenu") as? NSObject {
-                stripClose(in: sub)
-                continue
-            }
-            let key = (item.value(forKey: "keyEquivalent") as? String)?.lowercased()
-            guard key == "w" else { continue }
-            var itemAction: Selector?
-            if let cls: AnyClass = object_getClass(item),
-               let method = class_getInstanceMethod(cls, actionSel) {
-                typealias ActionGetter = @convention(c) (AnyObject, Selector) -> Selector?
-                itemAction = unsafeBitCast(method_getImplementation(method), to: ActionGetter.self)(item, actionSel)
-            }
-            let title = item.value(forKey: "title") as? String ?? ""
-            let isSystemClose = itemAction == performCloseSel
-                || (title.hasPrefix("Close") && title != "Close Subpage")
-            if isSystemClose, item.responds(to: setKeySel) {
-                item.perform(setKeySel, with: "")
-                if item.responds(to: setMaskSel), let cls: AnyClass = object_getClass(item),
-                   let method = class_getInstanceMethod(cls, setMaskSel) {
-                    typealias SetMask = @convention(c) (AnyObject, Selector, UInt) -> Void
-                    unsafeBitCast(method_getImplementation(method), to: SetMask.self)(item, setMaskSel, 0)
-                }
-            }
-        }
-    }
-
-    /// Self-check screenshots: `-macWindow 1440x900` sizes the chat window once at launch, since a
-    /// dev build otherwise restores a small saved frame and nothing unattended may resize it.
-    /// `-macWindow 1700x940,1100x800` resizes again three seconds later, to check a layout
-    /// survives the window shrinking under it.
-    private static var sizedWindow = false
-    private static func applyWindowSizeArgument() {
-        guard !sizedWindow, let arg = UserDefaults.standard.string(forKey: "macWindow") else { return }
-        let sizes = arg.split(separator: ",").map { $0.split(separator: "x").compactMap { Double($0) } }
-        guard !sizes.isEmpty, sizes.allSatisfy({ $0.count == 2 }),
-              let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first
-        else { return }
-        sizedWindow = true
-        // Too early in launch the request is dropped: ask once the window is up.
-        for (i, size) in sizes.enumerated() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5 + 3 * Double(i)) {
-                // Pin both limits for a moment: the window has to shrink as well as grow.
-                let limits = scene.sizeRestrictions
-                let (minimum, maximum) = (limits?.minimumSize ?? .zero, limits?.maximumSize ?? .zero)
-                let target = CGSize(width: size[0], height: size[1])
-                limits?.minimumSize = target
-                limits?.maximumSize = target
-                scene.requestGeometryUpdate(.Mac(systemFrame: CGRect(origin: CGPoint(x: 40, y: 40), size: target))) { error in
-                    NSLog("macWindow: \(error)")
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                    limits?.minimumSize = minimum
-                    limits?.maximumSize = maximum
-                }
-            }
-        }
-    }
-
-    private static func disableAutomaticTabbing() {
-        guard let nsWindowClass: AnyClass = NSClassFromString("NSWindow") else { return }
-        let getterSel = NSSelectorFromString("allowsAutomaticWindowTabbing")
-        if let getter = class_getClassMethod(nsWindowClass, getterSel) {
-            typealias Getter = @convention(c) (AnyClass, Selector) -> ObjCBool
-            let allowed = unsafeBitCast(method_getImplementation(getter), to: Getter.self)(nsWindowClass, getterSel)
-            if !allowed.boolValue { return }
-        }
-        let setterSel = NSSelectorFromString("setAllowsAutomaticWindowTabbing:")
-        if let setter = class_getClassMethod(nsWindowClass, setterSel) {
-            typealias Setter = @convention(c) (AnyClass, Selector, ObjCBool) -> Void
-            unsafeBitCast(method_getImplementation(setter), to: Setter.self)(nsWindowClass, setterSel, ObjCBool(false))
-        }
-    }
-
-    private static func disallowTabbingOnAllWindows() {
-        guard let app = MacApp.shared,
-              let windows = app.value(forKey: "windows") as? [NSObject] else { return }
-        for window in windows where isNSWindow(window) {
-            disallowTabbing(on: window)
-        }
-    }
-
-    private static func disallowTabbing(on window: NSObject) {
-        let getModeSel = NSSelectorFromString("tabbingMode")
-        let setModeSel = NSSelectorFromString("setTabbingMode:")
-        if window.responds(to: setModeSel), let cls: AnyClass = object_getClass(window) {
-            var currentMode = -1
-            if window.responds(to: getModeSel), let getter = class_getInstanceMethod(cls, getModeSel) {
-                typealias Getter = @convention(c) (AnyObject, Selector) -> Int
-                currentMode = unsafeBitCast(method_getImplementation(getter), to: Getter.self)(window, getModeSel)
-            }
-            if currentMode != disallowedTabbingMode, let setter = class_getInstanceMethod(cls, setModeSel) {
-                typealias Setter = @convention(c) (AnyObject, Selector, Int) -> Void
-                unsafeBitCast(method_getImplementation(setter), to: Setter.self)(window, setModeSel, disallowedTabbingMode)
-            }
-        }
-
-        // If a window was restored into a native tab group from a prior build, detach extra tabs
-        // so the native macOS tab bar disappears immediately.
-        let tabbedSel = NSSelectorFromString("tabbedWindows")
-        let moveSel = NSSelectorFromString("moveTabToNewWindow:")
-        guard window.responds(to: tabbedSel),
-              let tabbed = window.value(forKey: "tabbedWindows") as? [NSObject],
-              tabbed.count > 1 else { return }
-        for extra in tabbed.dropFirst() where extra.responds(to: moveSel) {
-            if let cls: AnyClass = object_getClass(extra),
-               let method = class_getInstanceMethod(cls, moveSel) {
-                typealias Action = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
-                unsafeBitCast(method_getImplementation(method), to: Action.self)(extra, moveSel, nil)
-            }
-        }
-    }
-
-    private static func isNSWindow(_ object: NSObject) -> Bool {
-        guard let nsWindowClass: AnyClass = NSClassFromString("NSWindow") else { return false }
-        return object.isKind(of: nsWindowClass)
-    }
-}
-#endif
 
 /// Where the app is: which conversation is the root of the detail stack, what is pushed on it,
 /// and whether the chat list drawer is out. One stable object in the environment, so views that
@@ -1196,6 +906,12 @@ final class Nav {
                 let promoting = current.flatMap { appModel?.createdNew[$0] } == id
                 activatePaneLayout(for: id)
                 pendingSplit = split && showPane && !promoting && rootHost.presentedSession != id ? id : nil
+                if let pending = pendingSplit {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                        guard let self, self.pendingSplit == pending else { return }
+                        withAnimation(Motion.arrive) { self.pendingSplit = nil }
+                    }
+                }
             }
             current = id
         }
@@ -1267,7 +983,7 @@ final class Nav {
     func close() { slideClosed() }
 }
 
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
 /// Lays its content out at the size it had when the window was last active.
 ///
 /// iPadOS resizes a scene in the background to take app-switcher snapshots (other orientation,
@@ -1329,7 +1045,7 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.openWindow) private var openWindow
+    @Environment(\.settingsOpener) private var openWindow
     @AppStorage(Prefs.appearance) private var appearance = "system"
     @State private var nav = Nav()
     @State private var dragOffset: CGFloat = 0
@@ -1346,7 +1062,7 @@ struct RootView: View {
     /// The window is in front. The Mac takes no background snapshots, and an inactive Mac window can
     /// still be resized, so it always counts.
     private var live: Bool {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         true
 #else
         scenePhase == .active
@@ -1509,7 +1225,7 @@ struct RootView: View {
                                     guard !nav.isIgnoringDrawerTap else { return }
                                     nav.openBeside(conv)
                                 }
-                                .toolbar(.hidden, for: .navigationBar)
+                                .navigationBarHiddenOnPhone()
                             }
                             .frame(width: rightWidth)
                             // Its leading edge, over the chat while it slides: the same hairline
@@ -1535,7 +1251,7 @@ struct RootView: View {
                         }
                     }
                     .background(Color.paper)
-                    .gesture(
+                    .drawerPan(
                         DrawerPanGesture(
                             mode: .dual(
                                 drawer: nav.drawer,
@@ -1615,9 +1331,10 @@ struct RootView: View {
                     }
                 }
             } else {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
                 NavigationSplitView(columnVisibility: sidebarColumns) {
                     ThreadsView(open: { nav.open($0) }, newChat: { nav.startNewChat() }, sidebar: true)
+                        .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
                 } detail: {
                     NavigationStack {
                         SplitDetail(active: true) { Detail() }
@@ -1680,7 +1397,7 @@ struct RootView: View {
             guard phase == .active else { return }
             activeSince = Date()
             if compact != (sizeClass == .compact) { applySize(sizeClass) }
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
             for delay in [0.5, 1.5] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { reassertSidebar() }
             }
@@ -1763,7 +1480,7 @@ struct RootView: View {
                         if id == "focus" {
                             nav.keys.send(.focus)
                         } else {
-                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                            PlatformApp.resignFirstResponder()
                         }
                         try? await Task.sleep(for: .milliseconds(2000))
                         continue
@@ -1807,14 +1524,14 @@ struct RootView: View {
                 }
             }
         }
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
         .sheet(isPresented: $model.showSettings) { SettingsView().environment(model) }
 #endif
         .modifier(BugReportSheetHost())
         .onReceive(NotificationCenter.default.publisher(for: .deviceShaken)) { _ in
             BugReport.begin(model: model, nav: nav)
         }
-        .fullScreenCover(isPresented: Binding(get: { nav.hasPhoneCover },
+        .phoneFullScreenCover(isPresented: Binding(get: { nav.hasPhoneCover },
                                               set: { if !$0 { nav.dismissPhoneCover(in: nav.active) } })) {
             PhoneCoverHost(scopeID: nav.active).environment(nav).environment(model)
         }
@@ -1896,7 +1613,7 @@ private struct Detail: View {
                 HomeView(host: nav.rootHost) { nav.open($0) }
             }
         }
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
         .splitCover(nav.pendingSplit)
 #endif
         .fadeSwap(nav.page)

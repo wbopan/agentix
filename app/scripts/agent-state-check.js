@@ -383,7 +383,7 @@ if (bad) process.exit(1);
   if (!rowsVar || /model\.|agentRows|Mentions\.Ranking/.test(rowsVar)) {
     problems.push("CommandCenter.swift: `rows` must rank the cached index without reading AppModel");
   }
-  const field = between("private struct PaletteField", "#if targetEnvironment(macCatalyst)");
+  const field = between("private struct PaletteField", "#if os(macOS)");
   const outsideField = cc.replace(field, "");
   if (!/selection:\s*\$selection/.test(field) || /\bselection\b/.test(outsideField)) {
     problems.push("CommandCenter.swift: the TextField's selection must live in PaletteField only");
@@ -404,37 +404,26 @@ if (bad) process.exit(1);
 // keeps its own fill apart from the panel on every device.
 {
   const src = fs.readFileSync(swiftPath("Composer.swift"), "utf8");
+  const modelSrc = fs.readFileSync(swiftPath("ComposerModel.swift"), "utf8");
+  const macSrc = fs.readFileSync(path.join(dir, "Platform/Mac/MacComposer.swift"), "utf8");
   const problems = [];
   if (!/private let progressButton = ProgressCapsule\(\)/.test(src) || !/final class ProgressCapsule: UIControl/.test(src)) {
     problems.push("Composer.swift: progressButton must be the hand-laid ProgressCapsule, not a configured UIButton");
   }
-  // Catalyst's default viewport layout re-typesets the active paragraph when revealing the caret.
-  if (!/#if targetEnvironment\(macCatalyst\)\s+private let textView = ComposerTextView\(usingTextLayoutManager: false\)\s+#else\s+private let textView = ComposerTextView\(\)\s+#endif/.test(src)) {
-    problems.push("Composer.swift: use incremental TextKit 1 layout on Catalyst and keep the default editor on iOS");
+  // Native Mac NSTextView decides Return directly from NSEvent modifier flags (`ReturnIntent.of(flags:)`)
+  // and never intercepts keys while IME composition (`hasMarkedText()`) is active.
+  if (!macSrc.includes("ReturnIntent.of(flags:") || !macSrc.includes("hasMarkedText()")) {
+    problems.push("MacComposer.swift: native Mac NSTextView must check hasMarkedText() and ReturnIntent.of(flags:)");
   }
-  const tokenizer = src.slice(src.indexOf("class ComposerTokenizer:"), src.indexOf("final class ComposerTextView:"));
-  if (!src.includes("override var tokenizer: UITextInputTokenizer") ||
-      !tokenizer.includes("unit == .word") || !tokenizer.includes("system.position(from:") ||
-      !tokenizer.includes("NSTextStorage.willProcessEditingNotification") ||
-      !tokenizer.includes("ComposerWords()") || !tokenizer.includes("UITextStorageDirection.backward.rawValue")) {
-    problems.push("Composer.swift: answer word boundaries in text order from ComposerWords, the rest from UIKit");
-  }
-  // UIKit's tokenizer makes a CFStringTokenizer per question, and each one reloads MeCab for Chinese
-  //: ComposerWords makes one and only hands it new text.
-  const wordsPath = swiftPath("ComposerWords.swift");
-  const words = fs.existsSync(wordsPath) ? fs.readFileSync(wordsPath, "utf8") : "";
-  if ((words.match(/CFStringTokenizerCreate\(/g) || []).length !== 1 ||
-      !/private let tokenizer = CFStringTokenizerCreate\(/.test(words) || !words.includes("CFStringTokenizerSetString(")) {
-    problems.push("ComposerWords.swift: keep one CFStringTokenizer for the draft and reset its string after an edit");
-  }
-  // A quick Shift-Return sent the draft: Return goes by the keys held on the press.
-  const sendOrPick = src.slice(src.indexOf("@objc private func sendOrPick()"), src.indexOf("@objc private func queueDraft()"));
-  if (!src.includes("ReturnPress.start()") || !sendOrPick.includes("ReturnPress.held") || !sendOrPick.includes("case .lineBreak")) {
-    problems.push("Composer.swift: decide Return from the modifiers held on the press (ReturnPress), not when the command runs");
-  }
-  // @ and / anywhere; only typing opens a menu.
+  // @ and / anywhere; only typing opens a menu (both iOS and Mac).
   if (!src.includes("ComposerTrigger.token(in:") || !src.includes("ComposerTrigger.typed(") || /\(\^\|\\\\s\)@/.test(src) || src.includes("A slash command only as the message's first word")) {
     problems.push("Composer.swift: find @ and / tokens with ComposerTrigger, anywhere in the draft");
+  }
+  if (!macSrc.includes("ComposerTrigger.token(in:") || !macSrc.includes("ComposerTrigger.typed(")) {
+    problems.push("MacComposer.swift: find @ and / tokens with ComposerTrigger, anywhere in the draft");
+  }
+  if (!macSrc.includes("ComposerQuote.preview(") || !macSrc.includes("ComposerQuote.compose(") || !macSrc.includes("ComposerQuote.splitDraft(")) {
+    problems.push("MacComposer.swift: single embedded reply quote must reuse ComposerQuote from AgentixCore");
   }
   const fills = src.match(/field\.backgroundColor = [^\n]*/g) || [];
   if (fills.length !== 1 || !/= ComposerFill\.field$/.test(fills[0])) {
@@ -442,9 +431,9 @@ if (bad) process.exit(1);
   }
   // Neutral light grays (the user picked option B, 2026-12-16): no system fills on the composer's chrome.
   if (/\.(tertiary|quaternary|secondary)?[sS]ystemFill\b/.test(src.replace(/\/\/[^\n]*/g, "")) ||
-      !/static let field = UIColor \{ \$0\.userInterfaceStyle == \.dark \? UIColor\.white\.withAlphaComponent\(0\.07\) : UIColor\.black\.withAlphaComponent\(0\.035\) \}/.test(src) ||
-      !/static let control = UIColor \{ \$0\.userInterfaceStyle == \.dark \? UIColor\.white\.withAlphaComponent\(0\.1\) : UIColor\.black\.withAlphaComponent\(0\.05\) \}/.test(src)) {
-    problems.push("Composer.swift: the composer's grays are ComposerFill (neutral 3.5%/5% black, 7%/10% white), never a system fill");
+      !/static let field = PlatformColor\.dynamic\(light: PlatformColor\.black\.withAlphaComponent\(0\.035\), dark: PlatformColor\.white\.withAlphaComponent\(0\.07\)\)/.test(modelSrc) ||
+      !/static let control = PlatformColor\.dynamic\(light: PlatformColor\.black\.withAlphaComponent\(0\.05\), dark: PlatformColor\.white\.withAlphaComponent\(0\.1\)\)/.test(modelSrc)) {
+    problems.push("ComposerModel.swift: the composer's grays are ComposerFill (neutral 3.5%/5% black, 7%/10% white), never a system fill");
   }
   if (!/glass\.isInteractive = interactive/.test(src) || !/updateGlassPress\(\)/.test(src.slice(src.indexOf("func textViewDidBeginEditing"), src.indexOf("func textViewDidBeginEditing") + 200))) {
     problems.push("Composer.swift: the panel's glass must be interactive while the text has no focus");
@@ -489,9 +478,6 @@ if (bad) process.exit(1);
   }
   if (!/owner\?\.syncFieldHeight\(animated: true\)/.test(src)) {
     problems.push("Composer.swift: ComposerTextView.contentSize must call owner?.syncFieldHeight(animated: true) so composer and panel animate in one transaction");
-  }
-  if (!/#if targetEnvironment\(macCatalyst\)[\s\S]*?textView\.layoutManager\.allowsNonContiguousLayout\s*=\s*false[\s\S]*?#endif/.test(src)) {
-    problems.push("Composer.swift: Mac Catalyst TextKit 1 textView must set layoutManager.allowsNonContiguousLayout = false so keystrokes do not emit mid-edit layout-hole contentSize dips");
   }
   if (!/private let quotePill = ComposerQuotePill\(\)/.test(src) ||
       !/Self\.setUnscaledFrame\(quotePill,/.test(panelLayout) ||
@@ -613,4 +599,29 @@ if (bad) process.exit(1);
     process.exit(1);
   }
   console.log("send phase bridge lint: PASSED");
+}
+
+// Native AppKit hygiene: zero Mac Catalyst branches and zero AppKit private-class / runtime reflection
+// hacks (`NSClassFromString`, `UINSWindow`, `UINSMouseEventTranslator`, `NSTitlebarContainerView`).
+{
+  const allSwarmSwift = fs.readdirSync(dir, { recursive: true })
+    .filter((f) => f.endsWith(".swift") && !f.startsWith("Web"));
+  const problems = [];
+  for (const rel of allSwarmSwift) {
+    const file = path.join(dir, rel);
+    fs.readFileSync(file, "utf8").split("\n").forEach((line, i) => {
+      if (/^\s*\/\//.test(line)) return;
+      if (/\btargetEnvironment\(\s*macCatalyst\s*\)/.test(line)) {
+        problems.push(`${rel}:${i + 1}: Mac Catalyst branch remaining (use os(macOS) / os(iOS))`);
+      }
+      if (/\b(?:NSClassFromString|UINSWindow|UINSMouseEventTranslator|UINSInputView|NSTitlebarContainerView|NSThemeFrame)\b/.test(line)) {
+        problems.push(`${rel}:${i + 1}: private AppKit/Catalyst runtime reflection remaining (use public AppKit APIs)`);
+      }
+    });
+  }
+  if (problems.length) {
+    console.error("native AppKit hygiene check FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("native AppKit hygiene lint: PASSED");
 }

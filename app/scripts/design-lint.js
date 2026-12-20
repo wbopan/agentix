@@ -29,10 +29,6 @@
 // - Drawer depth (DESIGN.md): no shadow or black dim driven by a slide's progress outside Theme.swift
 //   (`.depthShadow` behind the surface, `Depth.edge` on it).
 // - Bar glyphs (DESIGN.md): the Chats and right-pane buttons are `RoundIcon(glyph:)`, never an SF Symbol.
-// - Mac Catalyst toolbar `.principal` guard (DESIGN.md): `ToolbarItem(placement:.principal)` is
-//   dropped by Mac Catalyst inside `NavigationSplitView`'s detail column; every `.principal` item
-//   must sit inside `#if !targetEnvironment(macCatalyst)` (or the `#else` of `#if targetEnvironment(macCatalyst)`)
-//   with an explicit Mac titlebar overlay or safeAreaInset fallback.
 // - One mark per agent (DESIGN.md "Agent marks"): outside Icons.swift, AppModel.swift, IconPicker.swift and Marks.swift
 //   no Swift file makes a mark itself (`Looks.session(`, `Looks.members(`, `Look(shape:/hex:`,
 //   `IconPalette.auto/hash/start`); it asks `AppModel.look(of:)` or `looks(of:)`. No page script
@@ -293,55 +289,6 @@ for (const name of swiftFiles) {
         report(file, i + 1, line, "per-conversation observed dictionary wakes every row on every event: use Keyed (Swarm/Keyed.swift)");
     });
   }
-  // Mac Catalyst drops ToolbarItem(placement:.principal) inside NavigationSplitView's detail column.
-  // Require every `.principal` item to be explicitly excluded on Mac Catalyst so Mac provides its own
-  // titlebar overlay (`.macTitlebarInteractive`) or safeAreaInset control.
-  {
-    const stack = [];
-    lines.forEach((line, i) => {
-      const t = line.trim();
-      const ifm = /^#if\s+(.+)$/.exec(t);
-      if (ifm) {
-        const cond = ifm[1];
-        const excludesMac = /!\s*targetEnvironment\(\s*macCatalyst\s*\)/.test(cond);
-        const isMacOnly = /^\s*targetEnvironment\(\s*macCatalyst\s*\)\s*$/.test(cond);
-        stack.push({ excludesMac, macHandled: isMacOnly });
-        return;
-      }
-      const elifm = /^#elseif\s+(.+)$/.exec(t);
-      if (elifm && stack.length) {
-        const prev = stack[stack.length - 1];
-        const cond = elifm[1];
-        const excludesMac = prev.macHandled || /!\s*targetEnvironment\(\s*macCatalyst\s*\)/.test(cond);
-        const isMacOnly = /^\s*targetEnvironment\(\s*macCatalyst\s*\)\s*$/.test(cond);
-        stack[stack.length - 1] = { excludesMac, macHandled: prev.macHandled || isMacOnly };
-        return;
-      }
-      if (/^#else\b/.test(t) && stack.length) {
-        const prev = stack[stack.length - 1];
-        stack[stack.length - 1] = { excludesMac: prev.macHandled, macHandled: prev.macHandled };
-        return;
-      }
-      if (/^#endif\b/.test(t)) {
-        stack.pop();
-        return;
-      }
-      if (line.includes("design-lint: allow") || isCommentLine(line, "swift")) return;
-      const code = stripInlineComment(line, "swift");
-      const hasPrincipal =
-        /\bToolbarItem(?:Group)?\s*\([^)]*placement:\s*\.principal\b/.test(code) ||
-        (/\bplacement:\s*\.principal\b/.test(code) &&
-          /\bToolbarItem(?:Group)?\s*\(/.test(lines.slice(Math.max(0, i - 2), i + 1).join(" ")));
-      if (hasPrincipal && !stack.some((f) => f.excludesMac)) {
-        report(
-          file,
-          i + 1,
-          line,
-          "ToolbarItem(placement: .principal) without Mac Catalyst guard: Mac Catalyst drops .principal items inside NavigationSplitView; wrap in #if !targetEnvironment(macCatalyst) and provide a Mac titlebar overlay or safeAreaInset fallback (DESIGN.md)"
-        );
-      }
-    });
-  }
   checkUiCopy(file, "swift");
   checkNoHardcoded(file, "swift");
 }
@@ -559,7 +506,7 @@ if (fs.existsSync(tokensPath) && fs.existsSync(themePath)) {
     const between = (src, a, b) => { const i = src.indexOf(a); const j = i < 0 ? -1 : src.indexOf(b, i); return i < 0 || j < 0 ? "" : src.slice(i, j); };
     const row = between(swift, "private enum StepRow {", "private func progressBody(");
     const line = between(swift, "private func progressStepRow(", "// MARK: 3.");
-    const [shared, catalyst, ios] = row.split(/#if targetEnvironment\(macCatalyst\)|#else|#endif/);
+    const [shared, macBranch, ios] = row.split(/#if os\(macOS\)|#else|#endif/);
     const names = { row: "height", glyph: "glyph", font: "font", mark: "mark" };
     const block = (re) => { const m = re.exec(app); return m ? m[1] : ""; };
     const vars = (b) => Object.fromEntries([...b.matchAll(/--(step-[a-z-]+):\s*([\d.]+)px/g)].map((m) => [m[1], +m[2]]));
@@ -567,7 +514,7 @@ if (fs.existsSync(tokensPath) && fs.existsSync(themePath)) {
     const mac = Object.assign({}, phone, vars(block(/html\[data-platform="mac"\]\s*\{([^}]*--step-font[^}]*)\}/)));
     for (const [key, name] of Object.entries(names)) {
       if (!line.includes("StepRow." + name)) problems.push("progress: unused native StepRow." + name);
-      for (const [platform, css, branch] of [["Mac", mac, catalyst], ["iOS", phone, ios]]) {
+      for (const [platform, css, branch] of [["Mac", mac, macBranch], ["iOS", phone, ios]]) {
         const value = new RegExp("static let " + name + ": CGFloat = ([0-9.]+)").exec(shared + branch);
         if (!value || css["step-" + key] !== +value[1])
           problems.push(`progress: ${platform} --step-${key} (${css["step-" + key]}) must match StepRow.${name} (${value?.[1]})`);
@@ -603,10 +550,10 @@ if (fs.existsSync(appCssPath)) {
     if (k in mac && mac[k] !== want)
       problems.push(`tokens: Mac --${k} is ${mac[k]}px, DESIGN.md expects ${want}px (iPhone ${phone[k] ?? "?"}px)`);
   }
-  const composerPath = path.join(root, "Composer.swift");
-  if (fs.existsSync(composerPath) && Object.keys(mac).length) {
+  const composerPath = [path.join(root, "ComposerModel.swift"), path.join(root, "Composer.swift")].find((p) => fs.existsSync(p));
+  if (composerPath && Object.keys(mac).length) {
     const comp = fs.readFileSync(composerPath, "utf8");
-    const macBlock = /enum ComposerMetrics\s*\{\s*#if targetEnvironment\(macCatalyst\)([\s\S]*?)#else/.exec(comp)?.[1] || "";
+    const macBlock = /enum ComposerMetrics\s*\{\s*#if os\(macOS\)([\s\S]*?)#else/.exec(comp)?.[1] || "";
     if (macBlock) {
       for (const [swiftKey, cssKey] of [["baseFont", "font-body"], ["uiFont", "font-ui"], ["subFont", "font-sub"]]) {
         const m = new RegExp(`static let ${swiftKey}: CGFloat = ([\\d.]+)`).exec(macBlock);

@@ -1,6 +1,10 @@
 import AgentixCore
 import Foundation
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// A measuring probe for performance work, compiled into Debug builds only and switched on with the
 /// launch argument `-perf YES`. It counts named things (view bodies, events, messages to the page),

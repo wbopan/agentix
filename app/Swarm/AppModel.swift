@@ -2,7 +2,11 @@ import AgentixCore
 import Foundation
 import Network
 import Observation
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// Everything the app shows, kept current from swarmd and the runner's event stream.
 @MainActor
@@ -770,7 +774,7 @@ final class AppModel {
             MainActor.assumeIsolated { self?.pushSharedPrefs() }
         }
         memoryWarningObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+            forName: PlatformApp.didReceiveMemoryWarning, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleMemoryWarning() }
         }
@@ -1667,7 +1671,7 @@ final class AppModel {
             let draftURL = "swarm://draft/\(draftKey)"
             let mediaKey = ChatMediaCache.key(of: att.data)
             ChatMediaCache.shared.storeKeyed(att.data, mime: att.mime, key: mediaKey)
-            let size = UIImage(data: att.data).map { ($0.size.width * $0.scale, $0.size.height * $0.scale) }
+            let size = PlatformImage(data: att.data).map { ($0.pixelSize.width, $0.pixelSize.height) }
             localMedia.append(MediaItem(id: "\(key)-\(idx)", name: att.name, mime: att.mime, url: draftURL, thumbUrl: draftURL,
                                         w: size.map { Int($0.0) }, h: size.map { Int($0.1) }, key: mediaKey))
             imageAttachments.append(att)

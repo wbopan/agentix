@@ -1,159 +1,7 @@
 import AgentixCore
+#if os(iOS)
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
-
-// MARK: - Native composer (DESIGN.md "Composer")
-//
-// The composer is a UIKit view laid over the page's web view, not part of the page. It moves with
-// the system keyboard in the keyboard's own animation (`HostContainerView`), so it never waits for
-// WebKit to lay the page out again: the page only learns how much of its foot the composer covers
-// (`--dock-height`) and keeps its transcript clear of it.
-
-/// What the app tells the composer about the screen it sits on.
-struct ComposerConfig: Equatable {
-    enum Screen: Equatable { case none, chat, home }
-    var screen: Screen = .none
-    var sessionId: String?
-    var readOnly = false
-    var readOnlyText = ""
-    var working = false
-    /// Home only: New Chat is being created.
-    var sending = false
-    var chip: ModelChip?
-    var hasModels = false
-    /// Home only: why creating the chat failed.
-    var error: String?
-}
-
-/// The page's own view of the chat that the composer shows (`composerState` from app.js).
-struct ComposerPageState: Equatable {
-    var canContinue = false
-    var stopping = false
-    /// The progress button: nil hides it.
-    var progress: Progress?
-    /// Earlier prompts, newest first (↑ in an empty composer).
-    var history: [String] = []
-    /// New Chat lists active chats under its title: on the iPhone the field leaves the first one room.
-    var homeActive = false
-    /// The agent's badge above the composer while the reader is away from the end of the chat: nil hides it, otherwise
-    /// what waits at the end ("working", "unread", "waiting" or "").
-    var below: String?
-
-    struct Progress: Equatable {
-        var count: String
-        var expanded: Bool
-        var wide: Bool
-    }
-}
-
-/// What the composer asks the app to do.
-enum ComposerEvent {
-    case send(text: String, mode: String, attachments: [IncomingAttachment])
-    case createSession(text: String, attachments: [IncomingAttachment])
-    case stop
-    case continueTurn
-    case toggleProgress
-    /// The agent's badge above the composer: back to the end of the chat.
-    case scrollToBottom
-    case draftChanged(String)
-    case pickPhotos
-    case pickFiles
-    /// The panel's frame in the composer's coordinates.
-    case modelPicker(CGRect)
-    case previewImages(urls: [String], index: Int)
-    case voiceStart
-    case voiceEnd(mode: String)
-    case voiceCancel
-    case voiceDraft(id: String, op: String)
-    case voiceDelivered(String)
-    case mentioned(name: String, session: String?)
-    /// The composer's height or its place changed: the container lays it out again.
-    case layout(animated: Bool = false)
-    case interaction
-}
-
-/// Sizes of the two-row panel (DESIGN.md "Composer", `--composer-*` on the page).
-@MainActor
-enum ComposerMetrics {
-#if targetEnvironment(macCatalyst)
-    static let toolbar: CGFloat = 36
-    static let field: CGFloat = 36
-    static let pad: CGFloat = 6
-    static let button: CGFloat = 28
-    static let hit = CGSize(width: 42, height: 32)
-    static let progress = CGSize(width: 56, height: 28)
-    static let baseFont: CGFloat = 15
-    static let lineFactor: CGFloat = 1.55
-    static let uiFont: CGFloat = 13.5
-    static let subFont: CGFloat = 12
-    static let plusSymbol: CGFloat = 15
-    static let side: CGFloat = 32
-    static let readWidth: CGFloat = 756
-    static let brand: CGFloat = 15
-    static let quoteInset: CGFloat = 4
-    static let quoteHeight: CGFloat = 32
-    static let quoteIcon: CGFloat = 12
-    static let quoteDismiss: CGFloat = 11
-#else
-    static let toolbar: CGFloat = 44
-    static let field: CGFloat = 48
-    static let pad: CGFloat = 8
-    static let button: CGFloat = 38
-    static let hit = CGSize(width: 54, height: 44)
-    static let progress = CGSize(width: 68, height: 38)
-    static let baseFont: CGFloat = 17
-    static let lineFactor: CGFloat = 1.5
-    static let uiFont: CGFloat = 15
-    static let subFont: CGFloat = 13
-    static let plusSymbol: CGFloat = 20
-    static let side: CGFloat = 16
-    static let readWidth: CGFloat = 640
-    static let brand: CGFloat = 17
-    static let quoteInset: CGFloat = 5
-    static let quoteHeight: CGFloat = 36
-    static let quoteIcon: CGFloat = 13
-    static let quoteDismiss: CGFloat = 12
-#endif
-    /// Between the field and the toolbar.
-    static let rowGap: CGFloat = 4
-    /// Between the embedded quote pill and the typing area inside `field`.
-    static let quoteGap: CGFloat = 2
-    /// The panel's corners, concentric with the field's.
-    static var radius: CGFloat { field / 2 + pad }
-    /// The embedded quote pill's corners, concentric with `field` (`radius - pad`).
-    static var quoteRadius: CGFloat { (radius - pad) - quoteInset }
-    static let maxLines = 8
-    /// Above the docked keyboard and at each side of the panel while it is up (iPhone).
-    static let keyboardGap: CGFloat = 10
-    /// Between rows stacked above the panel (an error, kept recordings).
-    static let stackGap: CGFloat = 10
-
-    static var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
-
-    /// iPhone at rest: the panel's corners concentric with the screen's (`--rest-inset`).
-    static var restInset: CGFloat {
-        let screen = Corner.screen > 0 ? Corner.screen : 55
-        return min(26, max(side, screen - radius))
-    }
-
-    static var textScale: CGFloat {
-        let s = UserDefaults.standard.double(forKey: "textScale")
-        return s > 0 ? CGFloat(s) : 1
-    }
-    static var bodyFont: UIFont { .systemFont(ofSize: (baseFont * textScale).rounded(.toNearestOrEven)) }
-    static var lineHeight: CGFloat { (baseFont * textScale * lineFactor).rounded() }
-}
-
-/// The composer's grays on the glass: a neutral light gray, no system blue cast (`tertiarySystemFill` made the white composer look dirty).
-/// The field stays a step lighter than the round controls and the progress capsule.
-@MainActor
-enum ComposerFill {
-    static let field = UIColor { $0.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.07) : UIColor.black.withAlphaComponent(0.035) }
-    static let control = UIColor { $0.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.1) : UIColor.black.withAlphaComponent(0.05) }
-    static let quote = UIColor { $0.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.095) : UIColor.white }
-    static let quoteBorder = UIColor { $0.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.07) : UIColor.black.withAlphaComponent(0.08) }
-    static let quoteInk = UIColor { $0.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.84) : UIColor.black.withAlphaComponent(0.80) }
-}
 
 // MARK: - ComposerView
 
@@ -181,13 +29,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private let panel = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
     private let field = UIView()
     private let quotePill = ComposerQuotePill()
-    // Catalyst's TextKit 2 caret reveal re-typesets the active paragraph on each edit.
-    // Use incremental line layout there, including during marked-text updates.
-#if targetEnvironment(macCatalyst)
-    private let textView = ComposerTextView(usingTextLayoutManager: false)
-#else
     private let textView = ComposerTextView()
-#endif
     private let placeholder = UILabel()
     private let attachmentStrip = UIScrollView()
     private let toolbar = UIView()
@@ -288,9 +130,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         backgroundColor = .clear
         clipsToBounds = false
         build()
-#if targetEnvironment(macCatalyst)
-        ReturnPress.start()
-#endif
     }
 
     @available(*, unavailable)
@@ -308,11 +147,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         zoneWash.alpha = 0
         content.addSubview(zoneWash)
 
-#if targetEnvironment(macCatalyst)
-        // Keep the symbol and capsule inside our fixed-size slots. AppKit otherwise
-        // substitutes a pull-down bezel and a borderless toolbar item.
-        plusButton.preferredBehavioralStyle = .pad
-#endif
         // The field keeps its own subtle fill on the glass, at rest and while recording, on every device.
         field.backgroundColor = ComposerFill.field
         field.layer.cornerRadius = m.radius - m.pad
@@ -339,16 +173,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         textView.alwaysBounceVertical = false
         textView.accessibilityLabel = "Message"
         textView.accessibilityIdentifier = "composer-input"
-#if targetEnvironment(macCatalyst)
-        // TextKit 1's non-contiguous layout opens a temporary layout hole on each edit and
-        // estimates its height without our fixed paragraph lineHeight, dropping
-        // contentSize.height mid-keystroke and snapping back ~2 ms later when the hole fills.
-        textView.layoutManager.allowsNonContiguousLayout = false
-#endif
         applyTextStyle()
         NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: nil)
         field.addSubview(textView)
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
         // A scrolling UITextView can consume the touch before touchesBegan
         // reaches the view. Reveal a quiet keyboard on a tap, never on a pan.
         let tap = UITapGestureRecognizer(target: textView, action: #selector(ComposerTextView.showKeyboard))
@@ -419,10 +247,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
         actionButton.addTarget(self, action: #selector(actionTapped), for: .touchUpInside)
         toolbar.addSubview(actionButton)
-#if targetEnvironment(macCatalyst)
-        // A secondary click on the microphone picks the input device (an AppKit menu).
-        actionButton.addInteraction(UIContextMenuInteraction(delegate: self))
-#endif
 
         voiceBar.isHidden = true
         content.addSubview(voiceBar)
@@ -872,7 +696,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let h = voiceBar.bounds.height
         let w = voiceBar.bounds.width
         let b = m.button
-        let pad: CGFloat = ComposerMetrics.isPhone || !UIDevice.current.userInterfaceIdiom.isMac ? 7 : 6
+        let pad: CGFloat = ComposerMetrics.isPhone || !Idiom.isMac ? 7 : 6
         let gap: CGFloat = 8
         let cy = (h - b) / 2
         if voice.hold {
@@ -1014,11 +838,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// geometry under the caret would drop the edit menu (Paste). Touch only: a click into a text field
     /// does not bounce on the Mac.
     private func updateGlassPress() {
-#if targetEnvironment(macCatalyst)
-        let interactive = false
-#else
         let interactive = !textView.isFirstResponder
-#endif
         guard (panel.effect as? UIGlassEffect)?.isInteractive != interactive else { return }
         let glass = UIGlassEffect(style: .regular)
         glass.isInteractive = interactive
@@ -1043,7 +863,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     func focus(caret: Int? = nil, quiet: Bool = false) {
         guard voice.phase == .idle, !config.readOnly, config.screen != .none else { return }
         if !textView.isFirstResponder {
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
             // An empty input view keeps the software keyboard down; a hardware keyboard still types.
             textView.inputView = quiet ? UIView() : nil
 #endif
@@ -2038,7 +1858,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             guard voice.phase == .recording, voice.hold else { return }
             let zone = resolveZone(p, previous: voice.zone)
             voice.zone = zone
-            voice.editAfter = zone == .stop && UIDevice.current.userInterfaceIdiom.isMac
+            voice.editAfter = zone == .stop && Idiom.isMac
             finishVoice(zone.rawValue)
         case .cancelled, .failed:
             releaseHoldLocks()
@@ -2128,15 +1948,6 @@ extension UIUserInterfaceIdiom {
 
 // MARK: - Drop files on the composer's chat
 
-#if targetEnvironment(macCatalyst)
-extension ComposerView: UIContextMenuInteractionDelegate {
-    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
-                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        if actionButton.face == .voice { MacVoiceInputMenu.present() }
-        return nil
-    }
-}
-#endif
 
 extension ComposerView: UIDropInteractionDelegate {
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
@@ -2234,87 +2045,9 @@ private final class ComposerHoldGesture: UIGestureRecognizer {
 
 // MARK: - The field
 
-#if targetEnvironment(macCatalyst)
-/// Word boundaries from one tokenizer kept for the draft. On every key Catalyst asks for the words around
-/// the caret (autocorrection and the text input state), and UIKit's own tokenizer makes a new
-/// CFStringTokenizer for each question. For Chinese text each new one loads the MeCab dictionary from disk
-/// again, about half of a key's time in a long Chinese draft.
-/// This keeps one and gives it the text again after an edit. Its answers match UIKit's: the next or previous
-/// edge of a word, as `CFStringTokenizerGoToTokenAtIndex` sees it. Layout directions and the other
-/// granularities still go to UIKit.
-@MainActor
-private final class ComposerTokenizer: UITextInputStringTokenizer {
-    private weak var editor: UITextView?
-    let system: UITextInputTokenizer
-    let words: ComposerWords
-
-    init(_ editor: UITextView, system: UITextInputTokenizer) {
-        self.editor = editor
-        self.system = system
-        self.words = ComposerWords()
-        super.init(textInput: editor)
-        NotificationCenter.default.addObserver(self, selector: #selector(textEdited),
-            name: NSTextStorage.willProcessEditingNotification, object: editor.textStorage)
-    }
-
-    @objc private func textEdited() {
-        words.stale = true
-    }
-
-    /// The caret's offset when the question is about words in the order of the text, and the text is not
-    /// in the middle of an edit.
-    private func offset(_ p: UITextPosition, _ unit: UITextGranularity, _ d: UITextDirection) -> Int? {
-        guard unit == .word, d.rawValue <= UITextStorageDirection.backward.rawValue, let editor,
-              editor.textStorage.editedMask.isEmpty else { return nil }
-        if words.stale { words.set(editor.textStorage.string) }
-        return editor.offset(from: editor.beginningOfDocument, to: p)
-    }
-
-    override func position(from p: UITextPosition, toBoundary unit: UITextGranularity,
-                           inDirection d: UITextDirection) -> UITextPosition? {
-        guard let off = offset(p, unit, d), let editor else {
-            return system.position(from: p, toBoundary: unit, inDirection: d)
-        }
-        let forward = d.rawValue == UITextStorageDirection.forward.rawValue
-        return (forward ? words.forward(off) : words.backward(off))
-            .flatMap { editor.position(from: editor.beginningOfDocument, offset: $0) }
-    }
-
-    override func rangeEnclosingPosition(_ p: UITextPosition, with unit: UITextGranularity,
-                                         inDirection d: UITextDirection) -> UITextRange? {
-        guard let off = offset(p, unit, d), let editor else {
-            return system.rangeEnclosingPosition(p, with: unit, inDirection: d)
-        }
-        let forward = d.rawValue == UITextStorageDirection.forward.rawValue
-        guard let r = forward ? words.enclosingForward(off) : words.enclosingBackward(off),
-              let start = editor.position(from: editor.beginningOfDocument, offset: r.location),
-              let end = editor.position(from: start, offset: r.length) else { return nil }
-        return editor.textRange(from: start, to: end)
-    }
-
-    override func isPosition(_ p: UITextPosition, atBoundary unit: UITextGranularity, inDirection d: UITextDirection) -> Bool {
-        system.isPosition(p, atBoundary: unit, inDirection: d)
-    }
-
-    override func isPosition(_ p: UITextPosition, withinTextUnit unit: UITextGranularity, inDirection d: UITextDirection) -> Bool {
-        system.isPosition(p, withinTextUnit: unit, inDirection: d)
-    }
-}
-#endif
 
 @MainActor
 final class ComposerTextView: UITextView {
-#if targetEnvironment(macCatalyst)
-    private var wordTokenizer: ComposerTokenizer?
-    override var tokenizer: UITextInputTokenizer {
-        let system = super.tokenizer
-        guard window != nil else { return system }
-        if let wordTokenizer, wordTokenizer.system === system { return wordTokenizer }
-        let next = ComposerTokenizer(self, system: system)
-        wordTokenizer = next
-        return next
-    }
-#endif
     weak var owner: ComposerView?
 
     override var contentSize: CGSize {
@@ -2337,24 +2070,12 @@ final class ComposerTextView: UITextView {
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-#if targetEnvironment(macCatalyst)
-        if action == #selector(sendOrPick) { return isFirstResponder && markedTextRange == nil }
-#endif
         if action == #selector(paste(_:)), UIPasteboard.general.hasImages { return true }
         return super.canPerformAction(action, withSender: sender)
     }
 
     override var keyCommands: [UIKeyCommand]? {
         var list = super.keyCommands ?? []
-#if targetEnvironment(macCatalyst)
-        // Catalyst can route Return to the text system before pressesBegan.
-        // Leave Shift-Return and an input method's candidate selection to it.
-        if markedTextRange == nil {
-            let send = UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(sendOrPick))
-            send.wantsPriorityOverSystemBehavior = true
-            list.append(send)
-        }
-#endif
         let queue = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(queueDraft))
         queue.wantsPriorityOverSystemBehavior = true
         list.append(queue)
@@ -2375,14 +2096,6 @@ final class ComposerTextView: UITextView {
 
     @objc private func sendOrPick() {
         guard markedTextRange == nil else { return }
-#if targetEnvironment(macCatalyst)
-        // The command can run after Shift or ⌘ is already up: go by the keys held on the press itself.
-        switch ReturnPress.held {
-        case .lineBreak: insertText("\n"); return
-        case .queue: owner?.submit("queue"); return
-        case .send: break
-        }
-#endif
         if owner?.hasCompletion == true { _ = owner?.completeKey(.pick) }
         else { owner?.submit("steer") }
     }
@@ -3041,9 +2754,6 @@ private final class ComposerQuotePill: UIView {
         label.isUserInteractionEnabled = false
         addSubview(label)
 
-#if targetEnvironment(macCatalyst)
-        dismissButton.preferredBehavioralStyle = .pad
-#endif
         dismissButton.setImage(UIImage(systemName: "xmark",
                                        withConfiguration: UIImage.SymbolConfiguration(pointSize: m.quoteDismiss, weight: .semibold)),
                                for: .normal)
@@ -3102,3 +2812,4 @@ private final class ComposerQuotePill: UIView {
         label.frame = CGRect(x: labelX, y: 0, width: max(0, dismissX - labelX - 2), height: h)
     }
 }
+#endif

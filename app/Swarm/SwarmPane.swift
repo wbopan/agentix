@@ -27,7 +27,7 @@ struct SplitDetail<Content: View>: View {
     @State private var overlayDrag: CGFloat = 0
     @State private var isDraggingOverlay = false
     /// Window top safe area: status bar on iPadOS (excluding `NavigationSplitView`'s detail bar)
-    /// and macOS titlebar height (~52pt windowed, 0pt fullscreen) on Mac Catalyst.
+    /// and the Mac window's titlebar and toolbar height (~52pt windowed, 0pt fullscreen).
     @State private var windowTopInset: CGFloat = WindowTopSafeAreaObserver.initialTopInset
 
     private var paneTopSafeInset: CGFloat {
@@ -35,12 +35,12 @@ struct SplitDetail<Content: View>: View {
     }
 
     /// Top inset inside `PaneSafariBar`:
-    /// - Mac Catalyst: vertically centers the 32pt bar inside the ~52pt window titlebar (`topPad = 10`,
+    /// - Mac: vertically centers the 32pt bar inside the ~52pt window titlebar (`topPad = 10`,
     ///   `midY = 26pt`) while staying comfortable in fullscreen (`windowTopInset == 0`).
     /// - iPadOS: places 44pt Liquid Glass buttons at `midY = 54pt` when `window.safeAreaInsets.top == 32pt`,
     ///   matching native toolbar buttons at 0.0pt error.
     private var paneBarTopPad: CGFloat {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         if windowTopInset >= PaneSafariBar.circleSize {
             return ((windowTopInset - PaneSafariBar.circleSize) / 2).rounded()
         }
@@ -57,7 +57,7 @@ struct SplitDetail<Content: View>: View {
     }
 
     private var handleHitWidth: CGFloat {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         12
 #else
         24
@@ -65,7 +65,7 @@ struct SplitDetail<Content: View>: View {
     }
 
     private var resizeHandleTopInset: CGFloat {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         paneBarHeight
 #else
         paneTopSafeInset + paneBarHeight
@@ -92,7 +92,7 @@ struct SplitDetail<Content: View>: View {
             // On iPad, SplitDetail wraps NavigationSplitView; deduct the side-by-side sidebar (~320pt)
             // when visible on wide screens so the middle conversation never gets squeezed below 320pt.
             let sidebarReserve: CGFloat = {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
                 0
 #else
                 (nav.keys.sidebarVisible && geo.size.width >= 1024) ? 320 : 0
@@ -141,7 +141,7 @@ struct SplitDetail<Content: View>: View {
             }()
 
             let overlayLeadingClearance: CGFloat = {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
                 (over && !nav.keys.sidebarVisible) ? 108 : 0
 #else
                 0
@@ -165,7 +165,7 @@ struct SplitDetail<Content: View>: View {
                                 titlebarInteractive: true
                             )
                                 .frame(width: agentWidth)
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
                                 .ignoresSafeArea(.container, edges: .top)
 #endif
                             Divider()
@@ -182,7 +182,7 @@ struct SplitDetail<Content: View>: View {
                         )
                             .frame(width: three ? contentWidth : width)
                             .transition(reduceMotion ? .opacity : .move(edge: .trailing))
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
                             .ignoresSafeArea(.container, edges: .top)
 #endif
                     }
@@ -282,7 +282,7 @@ struct SplitDetail<Content: View>: View {
                     )
                         .frame(width: overlayWidth)
                         .background(Color.paper.ignoresSafeArea())
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
                         .ignoresSafeArea(.container, edges: .top)
 #endif
                         .offset(x: overlayOffset)
@@ -312,7 +312,7 @@ struct SplitDetail<Content: View>: View {
                         .padding(.trailing, PaneSafariBar.horizontalPad)
                         Spacer(minLength: 0)
                     }
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
                     .ignoresSafeArea(.container, edges: .top)
 #endif
                     .opacity(over ? max(0, 1 - overlayProgress * 3) : 1)
@@ -340,7 +340,7 @@ struct SplitDetail<Content: View>: View {
                 if active, nav.threeColumns != now { nav.threeColumns = now }
             }
 
-            .gesture(
+            .drawerPan(
                 DrawerPanGesture(
                     mode: .trailingOverlay(
                         isOpen: over && visible,
@@ -376,6 +376,7 @@ struct SplitDetail<Content: View>: View {
     }
 }
 
+#if os(iOS)
 /// Native UIKit split-pane resize strip straddling the 1pt divider above adjacent `WKWebView`s and
 /// `ScrollView`s. Mounts `ResizeHandleUIView` directly above SwiftUI's `HostingView` (synced from a
 /// transparent SwiftUI layout anchor) so SwiftUI's display-list hit-tester never creates a center
@@ -686,7 +687,7 @@ final class ResizeHandleUIView: UIView {
         super.init(frame: frame)
         isUserInteractionEnabled = true
         isOpaque = false
-        // Guaranteed non-zero 8-bit alpha (1/255 = 0.004) so Catalyst / CoreAnimation hit-testing
+        // Guaranteed non-zero 8-bit alpha (1/255 = 0.004) so CoreAnimation hit-testing
         // never treats the strip as transparent click-through over an underlying WKWebView.
         backgroundColor = UIColor(white: 0.5, alpha: 0.004)
 
@@ -720,22 +721,14 @@ final class ResizeHandleUIView: UIView {
     }
 }
 
-/// The Mac's left-right resize pointer over the pane's edge. UIKit's `UIPointerInteraction` covers
-/// iPadOS, and on Mac Catalyst this additionally reinforces AppKit's `NSCursor.resizeLeftRightCursor`.
+/// iPadOS shows the resize pointer through `UIPointerInteraction`; nothing more to set.
 @MainActor
 enum ResizeCursor {
-    static func set(_ resize: Bool) {
-#if targetEnvironment(macCatalyst)
-        guard let cls = NSClassFromString("NSCursor") as? NSObject.Type else { return }
-        let name = resize ? "resizeLeftRightCursor" : "arrowCursor"
-        guard let cursor = cls.perform(NSSelectorFromString(name))?.takeUnretainedValue() as? NSObject else { return }
-        cursor.perform(NSSelectorFromString("set"))
-#endif
-    }
+    static func set(_ resize: Bool) {}
 }
 
-/// Tracks the window's true top safe area (status bar on iPhone and iPadOS, macOS titlebar height on Mac
-/// Catalyst) so `SwarmPane`, `PaneSafariBar`, `MemberPane`, `PhoneMemberPane` and closed `PaneSidebarToggle` stay
+/// Tracks the window's true top safe area (status bar on iPhone and iPadOS) so `SwarmPane`,
+/// `PaneSafariBar`, `MemberPane`, `PhoneMemberPane` and closed `PaneSidebarToggle` stay
 /// aligned across windowed, fullscreen, Split View, and Stage Manager configurations.
 struct WindowTopSafeAreaObserver: UIViewRepresentable {
     let onChange: (CGFloat) -> Void
@@ -749,11 +742,7 @@ struct WindowTopSafeAreaObserver: UIViewRepresentable {
                 if top > 0 { return top }
             }
         }
-#if targetEnvironment(macCatalyst)
-        return 52
-#else
         return 24
-#endif
     }
 
     func makeUIView(context: Context) -> ObserverView {
@@ -783,9 +772,8 @@ struct WindowTopSafeAreaObserver: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             report()
-            // On Mac Catalyst, `UIWindow.safeAreaInsets.top` updates to the titlebar height (~52pt)
-            // on the first layout pass after the toolbar attaches, without firing `safeAreaInsetsDidChange`
-            // on subviews whose ancestor already consumed the bar inset.
+            // `UIWindow.safeAreaInsets.top` can update on the first layout pass after a bar attaches,
+            // without firing `safeAreaInsetsDidChange` on subviews whose ancestor already consumed it.
             DispatchQueue.main.async { [weak self] in
                 self?.report()
             }
@@ -812,6 +800,7 @@ struct WindowTopSafeAreaObserver: UIViewRepresentable {
         }
     }
 }
+#endif
 
 /// Which part of the right side a `SwarmPane` is: the only pane, or one of two columns
 /// (agent beside content) when the window has room for three.
@@ -860,8 +849,8 @@ struct SwarmPane: View {
     }
 
     private var artifactTopPadding: CGFloat {
-#if targetEnvironment(macCatalyst)
-        // SwarmPane ignores top safe area on Mac Catalyst, so ArtifactWebView sits at y = 0 and
+#if os(macOS)
+        // SwarmPane ignores top safe area on macOS, so ArtifactWebView sits at y = 0 and
         // already receives `env(safe-area-inset-top) == topSafeInset` (~52pt windowed, 0 fullscreen).
         // Subtracting `topSafeInset` directly avoids queuing a stale pre-attach inset in `ChatWebHost`.
         max(0, effectiveBarHeight + 6 - topSafeInset)
@@ -871,7 +860,7 @@ struct SwarmPane: View {
     }
 
     private var artifactMinTopClearance: CGFloat {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         0
 #else
         topSafeInset + effectiveBarHeight + 6
@@ -885,7 +874,7 @@ struct SwarmPane: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // The pane's pages (Overview, Board, a worker, a web page, a file) and another
                 // chat's Overview replace each other in one frame: the old one fades out over it.
-#if !targetEnvironment(macCatalyst)
+#if os(iOS)
                 .splitCover(nav.pendingSplit)
 #endif
                 .fadeSwap(PaneFace(scope: scopeID, shown: shown), top: topSafeInset + effectiveBarHeight)
@@ -991,7 +980,7 @@ private struct MemberPane: View {
     var barHeight: CGFloat = PaneSafariBar.barHeight
 
     private var paneTopInset: Double {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         // `SwarmPane` ignores top safe area so the peer WKWebView sits at y = 0 and already
         // receives `env(safe-area-inset-top) == topSafeInset` (~52pt windowed, 0 fullscreen).
         // Subtracting `topSafeInset` directly ensures `ChatWebHost` queues the exact inset before `ready`.
@@ -1002,7 +991,7 @@ private struct MemberPane: View {
     }
 
     private var paneMinTopClearance: Double {
-#if targetEnvironment(macCatalyst)
+#if os(macOS)
         0
 #else
         Double(topSafeInset + barHeight + 6)

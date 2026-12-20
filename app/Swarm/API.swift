@@ -1,6 +1,10 @@
 import AgentixCore
 import Foundation
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 enum APIError: LocalizedError {
     case status(Int, String)
@@ -286,10 +290,10 @@ struct API {
     }
 
     static var currentDeviceLabel: String {
-        #if targetEnvironment(macCatalyst)
+        #if os(macOS)
         return "Mac"
         #else
-        return UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+        return (Idiom.current == .pad) ? "iPad" : "iPhone"
         #endif
     }
 
