@@ -77,6 +77,8 @@ between the two files.
  in `frontend/tests/`). Global `--accent` stays system blue for small controls and links.
  The Wiki page (`pages.css`) keeps the palette of its approved design canvas; the Runtime page
  uses the system's grouped colors (`--t-*`, `Color.toolsCanvas`).
+- On dark Mac paper, use `--quote-ink` for Markdown block quotes and detached reply quotes.
+ Keep the small reply text at 7:1 contrast or higher against its bubble.
 - **Type** keeps Apple's native system fonts everywhere (SF Pro / PingFang for prose and UI, SF
  Mono / `ui-monospace` for code — never bundling third-party fonts). iPhone uses
  16 pt body / 15 pt UI / 13 pt sub / 13.5 pt code (`--line-code: 1.5`); on the Mac, the user replaced
@@ -146,7 +148,9 @@ Use these; do not draw another version. Names are where the one implementation l
  titlebar overlays or private AppKit reflection, enforced by `agent-state-check.js`).
 - Put the Mac pane controls and closed toggle in native toolbar items alongside the chat title.
  AppKit receives clicks in the title bar even when a button is visible underneath it.
- Keep the content clear of the toolbar without adding another row. In narrow web panes,
+ Keep the content clear of the toolbar without adding another row. On Mac the chat scrolls
+ below the transparent toolbar and the page fades the top edge. Keep the pane fade on paper
+ so the toolbar and pane materials do not form a bright band in dark mode. In narrow web panes,
  keep the address editable and move history navigation into the page menu.
 - Pane page title: `PaneTitle` (Overview), the same in the iPad/Mac pane bar and the iPhone drawer.
 - Custom glass control: `.glassControl(shape)` (`.glassEffect(.regular.interactive)`), which

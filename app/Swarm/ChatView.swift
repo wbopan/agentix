@@ -196,18 +196,24 @@ struct ChatView: View {
 #endif
         } else {
             chat
+#if os(macOS)
+                // Keep the transcript below the native toolbar. The page fades its own scroll edge.
+                .ignoresSafeArea(.container, edges: .bottom)
+#else
                 .ignoresSafeArea(.container, edges: [.top, .bottom])
                 .ignoresSafeArea(.keyboard, edges: .bottom)
                 .overlay(alignment: .top) { TopEdgeBlur(depth: headerRoom + 28) }
+#endif
                 .navigationTitle(title)
                 .inlineNavigationTitle()
                 .toolbar { toolbar }
 #if os(macOS)
                 // The header in the toolbar's middle names the chat; no window title beside it.
                 .toolbar(removing: .title)
-#endif
-                // No bar fill or separator: `TopEdgeBlur` is the header's background.
+                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+#else
                 .navigationBarBackgroundHidden()
+#endif
                 .onAppear { host.topInset = headerRoom }
         }
     }

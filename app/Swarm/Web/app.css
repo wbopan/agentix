@@ -183,6 +183,7 @@ html[data-platform="mac"] {
   --line-prose: 1.54;
   --font-ui: 13.5px;
   --font-sub: 12px;
+  --quote-ink: light-dark(var(--ink2), rgba(235, 235, 245, .78));
   --font-code: calc(13px * var(--text-scale, 1));
   --font-table: calc(13px * var(--text-scale, 1));
   --btn-size: 32px;
@@ -906,14 +907,14 @@ html[data-platform="mac"] .user-text { padding: 9.5px 15px; }
   padding: 7px 12px;
   border-radius: var(--r-menu) var(--r-menu) var(--r-small) var(--r-menu);
   background: var(--bubble);
-  color: var(--ink2);
+  color: var(--quote-ink, var(--ink2));
   font-size: var(--font-sub);
   line-height: 1.42;
   white-space: pre-wrap;
   overflow-wrap: break-word;
   text-align: left;
 }
-.user-quote-pill .user-quote-body { color: var(--ink2); }
+.user-quote-pill .user-quote-body { color: inherit; }
 .user-quote-pill.clamp:not(.open) .user-quote-body {
   max-height: calc(var(--font-sub) * 1.42 * 3);
 }
@@ -1368,7 +1369,7 @@ html[data-platform="mac"] .md li { margin: 5px 0; }
   margin: 8px 0 10px;
   padding: 2px 0 2px 13px;
   border-left: 2.5px solid color-mix(in srgb, var(--ink) 18%, transparent);
-  color: var(--ink2);
+  color: var(--quote-ink, var(--ink2));
 }
 html[data-platform="mac"] .md blockquote { margin: 8px 0 9px; }
 
