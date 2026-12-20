@@ -587,9 +587,6 @@ export async function historySessionItem(
  *  others are asked in turn. When no online machine has it (either all are offline or every online runner answers
  *  404), mirrored sessions fall back to Mirror (read-only transcript/item reads, plus local organize/read updates). */
 export async function one(h: Hub, request: Request, id: string, url: URL, copied: () => Response): Promise<Response> {
-  const hint = h.board.machineOf(id) ?? h.found.get(id) ?? h.mirror.owner(id);
-  const order = [...new Set([hint, ...h.mirror.machines(), ...h.runners().map((ws) => h.ctx.getTags(ws)[0])])];
-  const sockets = order.map((name) => h.live(name ?? undefined)).filter((ws): ws is WebSocket => !!ws);
   const sent = request.body ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array();
   const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   const isSession = parts[0] === "v1" && parts[1] === "sessions" && parts[2] === id;
@@ -597,6 +594,30 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
   const homeName = id.startsWith("home-") && h.appState.homeAgent();
   const home = homeName && id === reservationID(homeName) ? h.board.agent(homeName) : undefined;
   if (home?.session_id === id && request.method === "POST" && parts[3] === "read") return json({ ok: true });
+
+  if (request.method === "POST" && isSession && parts.length === 4 && parts[3] === "messages") {
+    const msgBody = parseJsonOr(wire.SessionMessage, new TextDecoder().decode(sent), refuse);
+    const rawText = msgBody.text ?? "";
+    const hasAttachments = !!msgBody.attachments?.length;
+    if (!rawText.trim() && !hasAttachments) return json({ error: "text is empty" }, 400);
+    return withClientSendIdempotency(
+      h,
+      msgBody.client_msg_id,
+      {
+        op: "messages",
+        sessionId: id,
+        home,
+        text: msgBody.text,
+        invert: msgBody.invert,
+        attachments: msgBody.attachments,
+      },
+      () => sendSessionMessage(h, request, id, url, sent, msgBody, home, copied),
+    );
+  }
+
+  const hint = h.board.machineOf(id) ?? h.found.get(id) ?? h.mirror.owner(id);
+  const order = [...new Set([hint, ...h.mirror.machines(), ...h.runners().map((ws) => h.ctx.getTags(ws)[0])])];
+  const sockets = order.map((name) => h.live(name ?? undefined)).filter((ws): ws is WebSocket => !!ws);
 
   if (request.method === "POST" && isSession && parts.length === 4 && parts[3] === "model") {
     const body = parseJsonOr(wire.SessionEngine, new TextDecoder().decode(sent), refuse);
@@ -643,15 +664,6 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
         return json({ ok: true, ...placement });
       }
     }
-  }
-  if (request.method === "POST" && isSession && parts.length === 4 && parts[3] === "messages") {
-    const msgBody = parseJsonOr(wire.SessionMessage, new TextDecoder().decode(sent), refuse);
-    const rawText = msgBody.text ?? "";
-    const hasAttachments = !!msgBody.attachments?.length;
-    if (!rawText.trim() && !hasAttachments) return json({ error: "text is empty" }, 400);
-    return withClientSendIdempotency(h, msgBody.client_msg_id, id, () =>
-      sendSessionMessage(h, request, id, url, sent, msgBody, home, copied),
-    );
   }
   if (request.method === "POST" && isSession && parts.length === 4 && parts[3] === "cancel") {
     h.board.markStopped(id);

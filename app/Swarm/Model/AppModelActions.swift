@@ -119,7 +119,8 @@ extension AppModel {
                     attachments: payload.attachments,
                     invert: payload.invert,
                     clientMsgID: payload.clientMsgID,
-                    startedAt: payload.started
+                    startedAt: payload.started,
+                    isAutoRetry: true
                 )
             }
         }
@@ -131,7 +132,8 @@ extension AppModel {
         attachments: [Attachment],
         invert: Bool = false,
         clientMsgID: String? = nil,
-        startedAt: Date? = nil
+        startedAt: Date? = nil,
+        isAutoRetry: Bool = false
     ) async {
         NotificationManager.shared.recordInteraction()
         let now = Date().timeIntervalSince1970
@@ -159,7 +161,7 @@ extension AppModel {
             await self?.performSend(
                 id: id, key: key, seqNum: seqNum, mine: mine,
                 text: text, attachments: attachments, invert: invert,
-                clientMsgID: msgID,
+                clientMsgID: msgID, isAutoRetry: isAutoRetry,
                 imageAttachments: imageAttachments, draftKeys: draftKeys,
                 started: started
             )
@@ -180,6 +182,7 @@ extension AppModel {
         attachments: [Attachment],
         invert: Bool,
         clientMsgID: String,
+        isAutoRetry: Bool,
         imageAttachments: [Attachment],
         draftKeys: [String],
         started: Date
@@ -194,6 +197,35 @@ extension AppModel {
                 unsentPayloads.removeValue(forKey: key)
                 ChatMediaCache.shared.removeDrafts(draftKeys)
                 awaitingReply[id] = nil
+                return
+            }
+            let elapsedBeforeSend = Date().timeIntervalSince(started)
+            if (attempt > 0 || isAutoRetry) && !SendRetry.withinAutoRetryWindow(elapsedSeconds: elapsedBeforeSend) {
+                let entry = SendQueueGuard.Entry(
+                    key: key,
+                    sessionID: id,
+                    seq: seqNum,
+                    retryable: false,
+                    clientMsgID: clientMsgID,
+                    startedAt: started.timeIntervalSince1970
+                )
+                if sendGuard.fail(entry) {
+                    var failed = mine
+                    failed.local = "failed"
+                    details[id]?.apply(upsert: [failed], remove: [])
+                    unsentPayloads[key] = PendingSend(
+                        key: key, sessionID: id, seq: seqNum,
+                        text: text, attachments: attachments, invert: invert,
+                        draftKeys: draftKeys, clientMsgID: clientMsgID, started: started
+                    )
+                    lastError = URLError(.timedOut).localizedDescription
+                } else {
+                    ChatMediaCache.shared.removeDrafts(draftKeys)
+                }
+                awaitingReply[id] = nil
+                Telemetry.log("send_error", session: id, ms: elapsedBeforeSend * 1000,
+                              ["error": "auto-retry window expired before dispatch", "retries": attempt,
+                               "retryable": false, "stale_age": true])
                 return
             }
             do {

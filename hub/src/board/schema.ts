@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS issues (
 CREATE TABLE IF NOT EXISTS client_sends (
   id TEXT PRIMARY KEY,
   session TEXT NOT NULL,
+  fingerprint TEXT NOT NULL DEFAULT '',
   status INTEGER NOT NULL,
   body TEXT NOT NULL,
   ts INTEGER NOT NULL);
@@ -134,8 +135,10 @@ export function migrate(sql: Sql): void {
   sql.exec(`CREATE TABLE IF NOT EXISTS client_sends (
     id TEXT PRIMARY KEY,
     session TEXT NOT NULL,
+    fingerprint TEXT NOT NULL DEFAULT '',
     status INTEGER NOT NULL,
     body TEXT NOT NULL,
     ts INTEGER NOT NULL)`);
+  addCol("client_sends", "fingerprint", "TEXT NOT NULL DEFAULT ''");
   sql.exec("CREATE INDEX IF NOT EXISTS client_sends_ts ON client_sends (ts)");
 }

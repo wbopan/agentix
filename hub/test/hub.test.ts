@@ -2094,7 +2094,7 @@ describe("client_msg_id idempotency", () => {
     (hub.board as unknown as { now: () => number }).now = () => clock;
     const calls: { method: string; path: string; body: Record<string, unknown> | null }[] = [];
     let createdSeq = 0;
-    let nextMode: "ok" | "defer" | "503" = "ok";
+    let nextMode: "ok" | "defer" | "503" | "drop-body" = "ok";
     let releaseDeferred: (() => void) | null = null;
 
     let attachment: unknown = null;
@@ -2152,6 +2152,17 @@ describe("client_msg_id idempotency", () => {
         return;
       }
       if (method === "POST" && path.endsWith("/messages")) {
+        if (nextMode === "drop-body") {
+          queueMicrotask(() => {
+            hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({
+              type: "http_head", id, status: 202, headers: { "Content-Type": "application/json" },
+            }));
+            hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({
+              type: "http_end", id, error: "response stream lost",
+            }));
+          });
+          return;
+        }
         sendHttp(id, 202, { ok: true, item: { id: `msg-${calls.length}`, kind: "user", text: String(body?.text ?? "") } });
       }
     };
@@ -2196,7 +2207,7 @@ describe("client_msg_id idempotency", () => {
       sql,
       agentName: String(ag.name),
       calls,
-      setMode: (m: "ok" | "defer" | "503") => { nextMode = m; },
+      setMode: (m: "ok" | "defer" | "503" | "drop-body") => { nextMode = m; },
       release: () => { const fn = releaseDeferred; releaseDeferred = null; fn?.(); },
       hasDeferred: () => typeof releaseDeferred === "function",
       advance: (ms: number) => { clock += ms; },
@@ -2372,5 +2383,128 @@ describe("client_msg_id idempotency", () => {
     expect(fresh.status).toBe(202);
     const remaining = t.sql.exec("SELECT id FROM client_sends ORDER BY id").toArray();
     expect(remaining).toEqual([{ id: "cid-fresh" }]);
+  });
+
+  it("prevents duplicate runner dispatch when response stream drops after a 202 head", async () => {
+    const t = setupIdemHub();
+    t.setMode("drop-body");
+
+    const r1 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "lost stream after 202", device: "iPhone", client_msg_id: "cid-drop-1" }),
+    }));
+    expect(r1.status).toBe(502);
+    expect(t.calls).toHaveLength(1);
+    expect(t.sql.exec("SELECT n FROM posts WHERE channel = ?", t.agentName).toArray()).toHaveLength(1);
+
+    // Retry with the same client_msg_id must replay 202 without forwarding to Runner a second time.
+    t.setMode("ok");
+    const r2 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "lost stream after 202", device: "iPhone", client_msg_id: "cid-drop-1" }),
+    }));
+    expect(r2.status).toBe(202);
+    expect(r2.headers.get("X-Agentix-Idempotent-Replay")).toBe("1");
+    expect(await r2.json()).toEqual({ ok: true });
+    expect(t.calls).toHaveLength(1);
+    expect(t.sql.exec("SELECT n FROM posts WHERE channel = ?", t.agentName).toArray()).toHaveLength(1);
+  });
+
+  it("rejects conflicting client_msg_id reuse across sessions, payloads, and operations, and rejects blank IDs", async () => {
+    const t = setupIdemHub();
+    t.board.adopt("cloud", {
+      session_id: "S-OTHER",
+      cwd: "~/workspace",
+      engine: "antigravity",
+      model: "gemini-4-neon-high",
+    });
+
+    // Blank/whitespace client_msg_id is rejected with 400 on both endpoints.
+    for (const [path, body] of [
+      ["/v1/sessions/S-OLD/messages", { text: "hi", client_msg_id: "   " }],
+      ["/v1/sessions/S-OLD/recycle", { client_msg_id: "   " }],
+    ] as const) {
+      const bad = await t.hub.fetch(new Request(`https://hub.test${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }));
+      expect(bad.status).toBe(400);
+    }
+    expect(t.calls).toHaveLength(0);
+
+    // Commit cid-conflict on S-OLD/messages.
+    const r1 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "original", device: "iPhone", client_msg_id: "cid-conflict" }),
+    }));
+    expect(r1.status).toBe(202);
+    expect(t.calls).toHaveLength(1);
+
+    // Reusing cid-conflict on a different session, different text, or different endpoint returns 409.
+    const diffSession = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OTHER/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "original", device: "iPhone", client_msg_id: "cid-conflict" }),
+    }));
+    expect(diffSession.status).toBe(409);
+
+    const diffText = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "different payload", device: "iPhone", client_msg_id: "cid-conflict" }),
+    }));
+    expect(diffText.status).toBe(409);
+
+    const diffOp = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/recycle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ device: "iPhone", client_msg_id: "cid-conflict" }),
+    }));
+    expect(diffOp.status).toBe(409);
+    expect(t.calls).toHaveLength(1);
+
+    // In-flight conflict also returns 409 immediately without waiting or replaying.
+    t.makeCold("S-OLD");
+    t.setMode("defer");
+    const pSlow = t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
+      body: JSON.stringify({ text: "first slow", device: "iPhone", client_msg_id: "cid-inflight-conflict" }),
+    }));
+    for (let i = 0; i < 10 && !t.hasDeferred(); i++) await Promise.resolve();
+    expect(t.hasDeferred()).toBe(true);
+
+    const pConflict = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
+      body: JSON.stringify({ text: "other payload", device: "iPhone", client_msg_id: "cid-inflight-conflict" }),
+    }));
+    expect(pConflict.status).toBe(409);
+
+    t.release();
+    expect((await pSlow).status).toBe(200);
+  });
+
+  it("performs zero client_sends queries and no duplicate routing queries when client_msg_id is omitted", async () => {
+    const t = setupIdemHub();
+    const queries: string[] = [];
+    const origExec = t.sql.exec.bind(t.sql);
+    t.sql.exec = ((query: string, ...bindings: unknown[]) => {
+      queries.push(query);
+      return origExec(query, ...bindings);
+    }) as typeof t.sql.exec;
+
+    const r = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "plain legacy message", device: "Mac" }),
+    }));
+    expect(r.status).toBe(202);
+    expect(queries.filter((q) => q.includes("client_sends"))).toHaveLength(0);
+    expect(queries.filter((q) => q.includes("GROUP BY machine"))).toHaveLength(1);
   });
 });

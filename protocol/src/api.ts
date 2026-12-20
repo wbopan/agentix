@@ -16,7 +16,7 @@ export const SessionEngine = z.looseObject({ engine: z.string().nullish(), model
 export const SessionRecycle = z.looseObject({
   text: z.string().nullish(),
   device: z.string().nullish(),
-  client_msg_id: z.string().max(128).nullish(),
+  client_msg_id: z.string().trim().min(1).max(128).nullish(),
 });
 
 /** `POST /v1/sessions/<id>/kill`: stop an agent fully, and unpin it. */
@@ -58,7 +58,7 @@ export const SessionMessage = z.looseObject({
   /** Filled by the hub: the `channel#n` the message was recorded as. */
   message_id: z.string().nullish(),
   /** Client-generated idempotency key (UUID) reused across retries of one logical send. */
-  client_msg_id: z.string().max(128).nullish(),
+  client_msg_id: z.string().trim().min(1).max(128).nullish(),
 });
 export type SessionMessage = z.infer<typeof SessionMessage>;
 

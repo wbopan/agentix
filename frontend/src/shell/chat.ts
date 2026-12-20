@@ -312,6 +312,8 @@ function newClientMsgId(): string {
   return `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+let lastFailedSend: { sessionId: string; text: string; queue: boolean; clientMsgId: string } | null = null;
+
 export async function send(text: string, queue: boolean): Promise<boolean> {
   const r = S.route;
   if (r.name !== "chat" || !text.trim() || S.sending) return false;
@@ -320,6 +322,10 @@ export async function send(text: string, queue: boolean): Promise<boolean> {
   changed();
   let chat: Chat | null = null;
   let localItem: ShellItem | undefined;
+  const clientMsgId =
+    lastFailedSend && lastFailedSend.sessionId === r.id && lastFailedSend.text === text && lastFailedSend.queue === queue
+      ? lastFailedSend.clientMsgId
+      : newClientMsgId();
   try {
     chat = S.chat && S.chat.id === r.id ? S.chat : null;
     const expectQueued = Boolean(chat?.state.working && !chat?.state.question && queue);
@@ -328,9 +334,10 @@ export async function send(text: string, queue: boolean): Promise<boolean> {
       chat.items.set(localItem.id, localItem);
       toChat({ type: "patch", sessionId: r.id, upsert: [serializeItem(localItem)], remove: [] });
     }
-    const body: Record<string, unknown> = { text, device: "Web", client_msg_id: newClientMsgId() };
+    const body: Record<string, unknown> = { text, device: "Web", client_msg_id: clientMsgId };
     if (queue) body.invert = true;
     const d = await apiCamel<RecycleResponse>("POST", `/v1/sessions/${encodeURIComponent(r.id)}/messages`, body, { "X-Agentix-Recycle": "1" });
+    lastFailedSend = null;
     if (d && d.recycledTo && d.recycledTo !== r.id) {
       await followRecycle(r.id, d, localItem);
       return true;
@@ -347,6 +354,7 @@ export async function send(text: string, queue: boolean): Promise<boolean> {
     }
     return true;
   } catch (e) {
+    lastFailedSend = { sessionId: r.id, text, queue, clientMsgId };
     if (chat && localItem && S.chat === chat) {
       chat.items.delete(localItem.id);
       toChat({ type: "patch", sessionId: chat.id, upsert: [], remove: [localItem.id] });

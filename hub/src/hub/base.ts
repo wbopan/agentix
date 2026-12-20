@@ -38,7 +38,14 @@ export interface ClientSendResult {
   status: number;
   body: string;
   session: string;
+  fingerprint: string;
   machine?: string;
+}
+
+/** In-flight entry for an active `client_msg_id` request. */
+export interface ClientSendInFlight {
+  fingerprint: string;
+  promise: Promise<ClientSendResult | null>;
 }
 
 /** What a runner's socket carries across hibernation: whether the machine stays on, and the id of the runner request

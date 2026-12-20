@@ -56,7 +56,11 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   if (request.method === "POST" && parts[0] === "sessions" && parts[1] && parts.length === 3 && parts[2] === "recycle") {
     const sid = parts[1];
     const body = await bodyOf(request, wire.SessionRecycle);
-    return withClientSendIdempotency(h, body.client_msg_id, sid, async () => {
+    return withClientSendIdempotency(
+      h,
+      body.client_msg_id,
+      { op: "recycle", sessionId: sid, text: body.text },
+      async () => {
       const resolvedSid = h.board.bySession(sid)?.session_id ?? h.board.agent(sid)?.session_id;
       const inFlight = h.userRecycleInFlight.get(sid)
         ?? (resolvedSid && String(resolvedSid) !== sid ? h.userRecycleInFlight.get(String(resolvedSid)) : undefined);

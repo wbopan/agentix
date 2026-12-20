@@ -61,7 +61,7 @@ public enum SendRetry {
         guard attempt >= 0, attempt < schedule.count else { return nil }
         guard withinAutoRetryWindow(elapsedSeconds: elapsedSeconds, maxAgeSeconds: maxAgeSeconds) else { return nil }
         let wait = schedule[attempt]
-        guard elapsedSeconds + wait <= maxAgeSeconds else { return nil }
+        guard elapsedSeconds + wait < maxAgeSeconds else { return nil }
         return wait
     }
 }

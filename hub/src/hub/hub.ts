@@ -17,7 +17,7 @@ import { Configs, type ConfigFile } from "../configs";
 import { say, setPersonFrom, uniqueName } from "../text";
 import { Telemetry } from "../telemetry";
 import { type UsagePayload } from "../usage";
-import { FEED, json, WS_OPEN, type ClientSendResult, type RunnerState, type Whose } from "./base";
+import { FEED, json, WS_OPEN, type ClientSendInFlight, type RunnerState, type Whose } from "./base";
 import * as machines from "./machines";
 import * as mcp from "./mcp";
 import * as relay from "./relay";
@@ -446,7 +446,7 @@ export class Hub implements DurableObject {
   /** In-flight user-message recycles keyed by old session_id so concurrent messages wait and follow to newSid. */
   userRecycleInFlight = new Map<string, Promise<{ newSid: string; agent: string } | null>>();
   /** In-flight idempotent client sends keyed by `client_msg_id` so concurrent retries await the first attempt. */
-  clientSendInFlight = new Map<string, Promise<ClientSendResult | null>>();
+  clientSendInFlight = new Map<string, ClientSendInFlight>();
   /** Last timestamp (ms) expired `client_sends` rows were pruned. */
   lastClientSendPrune = 0;
 

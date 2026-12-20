@@ -31,7 +31,7 @@ it("copies a real SQLite DO through the Worker, verifies pages and sequences and
               WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1002)
                 INSERT INTO steps(agent,step,role,text,ts) SELECT 'a',i,'assistant','🌅'||i,0 FROM seq;
               INSERT INTO mentions VALUES('a',7);
-              INSERT INTO client_sends VALUES('cid-1','s-new',200,'{"ok":true,"recycled_to":"s-new"}',1800000000000);
+              INSERT INTO client_sends VALUES('cid-1','s-new','messages:agent:a:abc',200,'{"ok":true,"recycled_to":"s-new"}',1800000000000);
               INSERT INTO mirror_versioned_writers VALUES('m');
               INSERT INTO shared VALUES('a','hash','text',0,1);
             \`);
@@ -94,8 +94,8 @@ it("copies a real SQLite DO through the Worker, verifies pages and sequences and
     const db = new DatabaseSync(target);
     expect(db.prepare("SELECT name,seq FROM sqlite_sequence ORDER BY name").all()).toEqual(manifest.sequences);
     expect(db.prepare("SELECT text FROM steps WHERE step=1002").get()?.text).toBe("🌅1002");
-    expect(db.prepare("SELECT session, status, body FROM client_sends WHERE id='cid-1'").get())
-      .toEqual({ session: "s-new", status: 200, body: '{"ok":true,"recycled_to":"s-new"}' });
+    expect(db.prepare("SELECT session, fingerprint, status, body FROM client_sends WHERE id='cid-1'").get())
+      .toEqual({ session: "s-new", fingerprint: "messages:agent:a:abc", status: 200, body: '{"ok":true,"recycled_to":"s-new"}' });
     expect(db.prepare("SELECT at FROM host_alarm").get()?.at).toBe(4102444800000);
     db.exec("DELETE FROM host_alarm");
     db.close();
