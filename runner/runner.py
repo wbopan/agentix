@@ -16324,7 +16324,10 @@ def _begin_shutdown(reason, full):
         if r2state.ENABLED:
             if full:
                 r2state.run_before_exit()
-                r2state.flush(90)
+                if not r2state.flush(90):
+                    log("shutdown failed: state recovery or flush incomplete")
+                    os._exit(1)
+                    return
             else:
                 # Same-machine SIGUSR1 in-place restart: local disk and agyhosts stay intact. Never burn
                 # up to 8s waiting on R2 uploads while offline; hand any pending saves to the next runner.

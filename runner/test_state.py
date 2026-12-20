@@ -81,6 +81,9 @@ class FakeR2(http.server.BaseHTTPRequestHandler):
     def do_PUT(self):
         kind, key = self._parsed()
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if key == getattr(self.server, "reject_put", None):
+            self.send_error(503)
+            return
         if kind == "artifacts":
             sha = self.headers.get("X-Artifact-Sha256") or hashlib.sha256(body).hexdigest()
             mtime = float(self.headers.get("X-Artifact-Mtime") or time.time())
@@ -199,6 +202,7 @@ class StateTest(unittest.TestCase):
             mock.patch.object(state, "_artifacts_restored", threading.Event()),
             mock.patch.object(state, "_deferred_saves", set()),
             mock.patch.object(state, "_pending_sids", set()),
+            mock.patch.object(state, "_failed_writes", set()),
             mock.patch.object(state, "_org_blob", None),
             mock.patch.object(state, "_jobs", queue.Queue()),
             mock.patch.object(state, "_pending", 0),
@@ -252,6 +256,20 @@ class StateTest(unittest.TestCase):
         self.assertTrue(state.flush(30))
         self.assertIn("conv/s1", FakeR2.objects)
         self.assertIn("ws-art/notes.md", FakeR2.artifacts)
+
+    def test_failed_conversation_write_needs_a_successful_save_of_the_same_conversation(self):
+        threading.Thread(target=state._work, daemon=True).start()
+        self.server.reject_put = "conv/s1"
+        state.save("s1")
+        self.assertFalse(state.flush(10))
+        self.assertNotIn("conv/s1", FakeR2.objects)
+        self.server.reject_put = None
+        state.save_org(self.store.org_blob())
+        self.assertFalse(state.flush(10))
+        self.assertIn("org", FakeR2.objects)
+        state.save("s1")
+        self.assertTrue(state.flush(10))
+        self.assertIn("conv/s1", FakeR2.objects)
 
     def test_a_services_folder_goes_to_r2_when_it_changed_and_comes_back(self):
         folder = os.path.join(self.tmp.name, "coord")

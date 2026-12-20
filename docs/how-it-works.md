@@ -69,6 +69,8 @@ and artifacts were restored. Older restart markers trigger a fresh restore befor
 An incomplete state restore or a failed state flush during a full shutdown
 produces a nonzero exit status and prevents a successful handoff acknowledgement. If an artifact download
 fails, the runner keeps the remote files intact and refuses to confirm the handoff.
+On rollback, the Python runner also checks for unresolved writes before acknowledging the handoff.
+It sends the acknowledgement on the original connection and exits without reconnecting.
 
 Each agent is an ordinary conversation of its engine, with that engine's own tools, permissions and context
 handling. Agentix does not wrap or replace the agent loop. It only adds the board tools and a few files the agent

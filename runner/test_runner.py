@@ -6576,6 +6576,11 @@ class ZombieWorkingAndErrorTest(_SwarmdHTTPTestBase):
             done = threading.Event()
             order = []
             shutting = threading.Event()
+
+            def flush(timeout):
+                order.append(("r2_flush", timeout))
+                return True
+
             fake_srv = mock.MagicMock()
             fake_srv.shutdown.side_effect = lambda: order.append("http_shutdown")
             fake_srv.server_close.side_effect = lambda: order.append("http_close")
@@ -6592,7 +6597,7 @@ class ZombieWorkingAndErrorTest(_SwarmdHTTPTestBase):
                  mock.patch.object(runner.r2state, "run_before_exit", side_effect=lambda: order.append("before_exit")) as before_exit, \
                  mock.patch.object(runner.r2state, "abort_waits", side_effect=lambda: order.append("abort_waits")) as abort_waits, \
                  mock.patch.object(runner.r2state, "mark_in_place_restart", side_effect=lambda: order.append("mark_in_place")) as mark_in_place, \
-                 mock.patch.object(runner.r2state, "flush", side_effect=lambda timeout: order.append(("r2_flush", timeout))) as r2_flush, \
+                 mock.patch.object(runner.r2state, "flush", side_effect=flush) as r2_flush, \
                  mock.patch.object(runner.os, "_exit", side_effect=lambda _code: (order.append("exit"), done.set())) as mock_exit:
                 runner._begin_shutdown("SIGUSR1" if not full else "SIGTERM", full=full)
                 self.assertTrue(shutting.is_set())

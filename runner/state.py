@@ -61,6 +61,7 @@ _jobs = queue.Queue()
 _idle = threading.Event()
 _idle.set()
 _pending = 0
+_failed_writes = set()  # jobs that have not been superseded by a successful write
 _pending_sids = set()  # conversation ids queued or uploading to R2, carried across SIGUSR1 in-place restarts
 _lock = threading.Lock()
 _artifacts_lock = threading.Lock()
@@ -522,20 +523,28 @@ def _work():
         job = _jobs.get()
         try:
             if job == ("org",):
-                _save_org()
-            elif isinstance(job, tuple) and job[0] == "artifacts":
+                if not _save_org():
+                    continue
+            elif job[0] == "artifacts":
                 scope = job[1]
                 with _lock:
                     _artifacts_queued.discard(scope)
                 sync_artifacts_now(scope)
             else:
-                try:
-                    _save(job[1])
-                finally:
-                    with _lock:
-                        _pending_sids.discard(job[1])
+                _save(job[1])
         except Exception:
+            with _lock:
+                _failed_writes.add(job)
             log("save failed", job, traceback.format_exc().strip().splitlines()[-1])
+        else:
+            with _lock:
+                if job[0] == "conv":
+                    _pending_sids.discard(job[1])
+                if job == ("artifacts", None):
+                    # A full sync covers every previously failed scope.
+                    _failed_writes.difference_update({j for j in _failed_writes if j[0] == "artifacts"})
+                else:
+                    _failed_writes.discard(job)
         finally:
             with _lock:
                 _pending -= 1
@@ -581,6 +590,7 @@ def _save_org():
         blob, _org_blob = _org_blob, None
     if blob is not None:
         _put(ORG_KEY, blob, {}, hashlib.sha256(blob).hexdigest())
+    return blob is not None
 
 
 def _take_org(items):
@@ -694,7 +704,11 @@ def flush(timeout=120):
         return False
     if _worker_started:
         sync_artifacts(None)
-    return _idle.wait(max(0, deadline - time.monotonic()))
+    if not _idle.wait(max(0, deadline - time.monotonic())):
+        return False
+    with _lock:
+        return (not _pending and not _failed_writes and _org_blob is None and not _deferred_saves
+                and _restored.is_set() and _artifacts_restored.is_set())
 
 
 def restore():
@@ -786,6 +800,5 @@ def start(store, register_signal=True):
         def term(signum, frame):
             log("SIGTERM: writing what is left to R2")
             run_before_exit()
-            flush(90)
-            os._exit(0)
+            os._exit(0 if flush(90) else 1)
         signal.signal(signal.SIGTERM, term)
