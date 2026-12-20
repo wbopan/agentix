@@ -171,12 +171,19 @@ extension AppModel {
                     }
                 }
                 if let newID = result.recycledTo, !newID.isEmpty, newID != id {
-                    details[id]?.apply(upsert: [], remove: [key])
-                    ChatMediaCache.shared.removeDrafts(draftKeys)
                     Telemetry.log("send", session: newID, ms: Date().timeIntervalSince(started) * 1000,
                                   ["recycled": true, "invert": invert,
                                    "attachments": attachments.count, "retries": attempt])
-                    await applyRecycledSession(from: id, to: newID, agent: result.agent, session: result.session, started: started)
+                    await applyRecycledSession(
+                        from: id,
+                        to: newID,
+                        agent: result.agent,
+                        session: result.session,
+                        started: started,
+                        sentItem: sent,
+                        localItem: mine,
+                        draftKeys: draftKeys
+                    )
                     return
                 }
                 if sent?.queued == true { awaitingReply[id] = nil }

@@ -209,14 +209,14 @@ final class AppModel {
                 l.hollow = true
                 return l
             }
-            return Looks.session(s, agent: boardIDs[id])
+            return Looks.session(s, agent: boardIDs[id] ?? boardRetired[id])
         }
         if let p = peer(for: id) {
             let parentLook = p.parentConversation.flatMap { $0 != id ? look(of: $0) : nil }
             return Looks.peer(p, parentLook: parentLook)
         }
         if let saved = savedLooks[id], saved.count == 2 { return Look(shape: saved[0], hex: saved[1]) }
-        if let agent = boardIDs[id] { return Look(shape: Badge.auto(agent), hex: Look.autoColor(agent)) }
+        if let agent = boardIDs[id] ?? boardRetired[id] { return Look(shape: Badge.auto(agent), hex: Look.autoColor(agent)) }
         return Look(hex: Look.autoColor(id))
     }
 
@@ -570,7 +570,7 @@ final class AppModel {
         Task.detached(priority: .background) { ChatMediaCache.trimDisk() }
         base = API.configuredBase
         token = API.configuredToken
-        Looks.sessionLook = { [weak self] id in self.flatMap { m in m.summary(id).map { Looks.session($0, agent: m.boardIDs[id]) } } }
+        Looks.sessionLook = { [weak self] id in self.flatMap { m in m.summary(id).map { Looks.session($0, agent: m.boardIDs[id] ?? m.boardRetired[id]) } } }
         details.onChange = { [weak self] id in self?.refreshSummary(id) }
         listed.onChange = { [weak self] id in self?.refreshSummary(id) }
         prefsObserver = NotificationCenter.default.addObserver(

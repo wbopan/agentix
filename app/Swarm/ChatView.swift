@@ -299,10 +299,10 @@ struct ChatView: View {
                 if inPane { nav.keys.paneFocused = false }
             }
             .onChange(of: sessionID) { oldID, newID in
-                let promoted = oldID.hasPrefix("home-") && model.createdNew[oldID] == newID
+                let promoted = model.createdNew[oldID] == newID
                 if !promoted { host.suspendVoiceInput() }
                 updateVisibleSession(to: newID)
-                shown = 80
+                if !promoted { shown = 80 }
                 host.claimOwner(hostOwnerID)
                 bindHost()
                 syncHost(forceFull: true)
@@ -545,10 +545,10 @@ struct ChatView: View {
         if needsFull {
             let placeholder = inPane && !title.isEmpty ? "Message \(title)" : "Reply"
             let promotedFrom: String? = {
-                if let prev = lastSessionID, prev.hasPrefix("home-"), model.createdNew[prev] == sessionID {
+                if let prev = lastSessionID, model.createdNew[prev] == sessionID {
                     return prev
                 }
-                return model.createdNew.first(where: { $0.value == sessionID && $0.key.hasPrefix("home-") })?.key
+                return model.createdNew.first(where: { $0.value == sessionID })?.key
             }()
             host.setSession(
                 sessionId: sessionID,

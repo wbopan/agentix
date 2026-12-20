@@ -52,28 +52,55 @@ extension AppModel {
     }
 
     /// Applies a completed session recycle (`oldID` -> `newID`) across sidebar, board mappings, drafts,
-    /// and active chat/pane navigation via `createdNew`.
+    /// and active chat/pane navigation via `createdNew`. Keeps `oldID` (including any optimistic local
+    /// send) continuously visible while `load(newID)` fetches the stitched transcript, then promotes
+    /// in place atomically without swallowing the user's message or flashing a reload.
     func applyRecycledSession(
         from oldID: String,
         to newID: String,
         agent: String?,
         session: SessionSummary?,
-        started: Date? = nil
+        started: Date? = nil,
+        sentItem: Item? = nil,
+        localItem: Item? = nil,
+        draftKeys: [String] = []
     ) async {
         let now = Date().timeIntervalSince1970
         awaitingReply[oldID] = nil
-        let agentName = agent ?? boardIDs[oldID]
+        let agentName = agent ?? boardIDs[oldID] ?? boardRetired[oldID]
         let oldSummary = sessions.first(where: { $0.id == oldID })
         if let agentName, !agentName.isEmpty {
-            boardRetired[oldID] = agentName
-            boardIDs.removeValue(forKey: oldID)
+            if oldID != "home-" + agentName { boardRetired[oldID] = agentName }
             recentCreatedBoardIDs[newID] = (agent: agentName, at: now)
+        }
+        if peersBySession.peek(newID) == nil, let oldPeers = peersBySession.peek(oldID) {
+            peersBySession[newID] = oldPeers
+        }
+        if let started { awaitingReply[newID] = started }
+        await load(newID, force: true)
+        if details.peek(newID) != nil {
+            details[newID]?.carryRecycledSend(serverItem: sentItem, localItem: localItem)
+        } else if let oldDetail = details.peek(oldID) {
+            details[newID] = SessionDetail.recycledFallback(
+                from: oldDetail,
+                oldID: oldID,
+                newID: newID,
+                summary: session,
+                serverItem: sentItem,
+                localItem: localItem,
+                now: Date().timeIntervalSince1970
+            )
+            stale.insert(newID)
+        }
+        if let agentName, !agentName.isEmpty {
+            boardIDs.removeValue(forKey: oldID)
             boardIDs[newID] = agentName
         }
         if var nextSummary = session {
             nextSummary.isHome = nextSummary.isHome ?? oldSummary?.isHome
-            nextSummary.sortAt = max(nextSummary.effectiveSortAt, now)
-            nextSummary.readAt = max(nextSummary.readAt ?? 0, now)
+            let commitNow = Date().timeIntervalSince1970
+            nextSummary.sortAt = max(nextSummary.effectiveSortAt, commitNow)
+            nextSummary.readAt = max(nextSummary.readAt ?? 0, commitNow)
             if nextSummary.pin == nil { nextSummary.pin = oldSummary?.pin }
             if nextSummary.pinOrder == nil { nextSummary.pinOrder = oldSummary?.pinOrder }
             if nextSummary.pinFolded == nil { nextSummary.pinFolded = oldSummary?.pinFolded }
@@ -93,9 +120,19 @@ extension AppModel {
            (drafts[newID] ?? "").isEmpty {
             drafts[newID] = carryDraft
         }
-        if let started { awaitingReply[newID] = started }
-        await load(newID, force: true)
         createdNew[oldID] = newID
+        if localItem != nil || !draftKeys.isEmpty {
+            let localKey = localItem?.id
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                if let localKey {
+                    self?.details[oldID]?.apply(upsert: [], remove: [localKey])
+                }
+                if !draftKeys.isEmpty {
+                    ChatMediaCache.shared.removeDrafts(draftKeys)
+                }
+            }
+        }
         Task { [weak self] in try? await self?.refreshList() }
     }
 

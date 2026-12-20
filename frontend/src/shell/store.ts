@@ -112,6 +112,7 @@ export const S = {
   sessions: new Map<string, ShellSession>(),
   pins: [] as PinEntry[],
   agents: {} as Record<string, string>,
+  retiredAgents: {} as Record<string, string>,
   board: [] as AgentRecord[],
   boardAt: 0,
   homeID: "",

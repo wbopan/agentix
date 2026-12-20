@@ -102,6 +102,37 @@ const cases = [
     expect: /a second progress renderer/,
   },
   {
+    name: "blocks a horizontal progress bar inside Overview or Agent Detail checklists",
+    files: {
+      "ios/Swarm/PaneOverviewView.swift":
+        "private enum StepRow {\nstatic let glyph: CGFloat = 16\n#if os(macOS)\nstatic let height: CGFloat = 30\nstatic let font: CGFloat = 14\nstatic let mark: CGFloat = 20\n#else\nstatic let height: CGFloat = 36\nstatic let font: CGFloat = 16\nstatic let mark: CGFloat = 24\n#endif\n}\n" +
+        "private func progressBody(_ progress: WorkProgress) -> some View {\n  GeometryReader { _ in Capsule().fill(Color.green) }\n}\n" +
+        "private func progressStepRow(_ step: WorkProgress.Step) -> some View {\n  StepGlyph(step: step, size: StepRow.glyph)\n  Text(step.title).font(.system(size: StepRow.font)).frame(width: StepRow.mark, minHeight: StepRow.height)\n}\n// MARK: 3.\n",
+      "ios/Swarm/AgentDetail/TraceExplorerView.swift":
+        "private func activeChecklistCard(_ steps: [WorkProgress.Step]) -> some View {\n  GeometryReader { _ in Capsule().fill(Color.green) }\n}\n",
+      "ios/Swarm/Web/app.css":
+        ":root { --step-row: 36px; --step-font: 16px; --step-glyph: 16px; --step-mark: 24px; }\n" +
+        'html[data-platform="mac"] { --step-row: 30px; --step-font: 14px; --step-mark: 20px; }\n',
+    },
+    expectCount: 2,
+    expect: /must not render a horizontal progress bar/,
+  },
+  {
+    name: "allows plain Overview and Agent Detail checklists without progress bars",
+    files: {
+      "ios/Swarm/PaneOverviewView.swift":
+        "private enum StepRow {\nstatic let glyph: CGFloat = 16\n#if os(macOS)\nstatic let height: CGFloat = 30\nstatic let font: CGFloat = 14\nstatic let mark: CGFloat = 20\n#else\nstatic let height: CGFloat = 36\nstatic let font: CGFloat = 16\nstatic let mark: CGFloat = 24\n#endif\n}\n" +
+        "private func progressBody(_ progress: WorkProgress) -> some View {\n  VStack(spacing: 0) { ForEach(progress.groups.flatMap(\\.steps)) { progressStepRow($0) } }\n}\n" +
+        "private func progressStepRow(_ step: WorkProgress.Step) -> some View {\n  StepGlyph(step: step, size: StepRow.glyph)\n  Text(step.title).font(.system(size: StepRow.font)).frame(width: StepRow.mark, minHeight: StepRow.height)\n}\n// MARK: 3.\n",
+      "ios/Swarm/AgentDetail/TraceExplorerView.swift":
+        "private func activeChecklistCard(_ steps: [WorkProgress.Step]) -> some View {\n  VStack(alignment: .leading, spacing: 6) { Text(\"Current Checklist\") }\n}\n",
+      "ios/Swarm/Web/app.css":
+        ":root { --step-row: 36px; --step-font: 16px; --step-glyph: 16px; --step-mark: 24px; }\n" +
+        'html[data-platform="mac"] { --step-row: 30px; --step-font: 14px; --step-mark: 20px; }\n',
+    },
+    expectCount: 0,
+  },
+  {
     name: "blocks duplicate CSS .spinner definition outside tokens.css",
     files: { "ios/Swarm/Web/pages.css": ".spinner { border: 2px solid #000; animation: foo 1s infinite; }\n" },
     expect: /custom \.spinner definition outside tokens\.css/,

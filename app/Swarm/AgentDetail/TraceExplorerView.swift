@@ -776,7 +776,6 @@ struct TraceExplorerView: View {
     private func activeChecklistCard(_ steps: [WorkProgress.Step]) -> some View {
         let active = steps.filter { $0.status != "cancelled" }
         let done = active.filter { $0.status == "completed" }.count
-        let fraction: Double = active.isEmpty ? 0 : Double(done) / Double(active.count)
         let visible = steps.filter { $0.status == "working" || $0.status == "pending" }.prefix(3)
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -790,15 +789,6 @@ struct TraceExplorerView: View {
                     .monospacedDigit()
                     .foregroundStyle(Color.green)
             }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.line.opacity(0.45))
-                    Capsule()
-                        .fill(Color.green)
-                        .frame(width: max(fraction > 0 ? 4 : 0, geo.size.width * fraction))
-                }
-            }
-            .frame(height: 3.5)
             ForEach(Array(visible)) { step in
                 HStack(spacing: 7) {
                     StepGlyph(step: step, size: 12.5).frame(width: 14)

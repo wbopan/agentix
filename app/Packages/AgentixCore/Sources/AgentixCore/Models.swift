@@ -1076,7 +1076,7 @@ public struct SessionDetail: Sendable, Equatable {
         }
         let early = items.filter { $0.kind == "user" && $0.queued != true && ($0.local != nil || $0.live == true) }
         guard !early.isEmpty else { return }
-        var saved = items.filter { $0.kind == "user" && $0.local == nil && $0.live != true && $0.ts != nil }
+        var saved = items.filter { $0.kind == "user" && $0.local == nil && $0.live != true && $0.ts != nil && !$0.id.hasPrefix("sh~") }
         guard !saved.isEmpty else { return }
         var gone = Set<String>()
         for it in early {
@@ -1087,6 +1087,91 @@ public struct SessionDetail: Sendable, Equatable {
             }
         }
         if !gone.isEmpty { items.removeAll { gone.contains($0.id) } }
+    }
+
+    /// Ensures a user message that triggered a session recycle is never lost during the old -> new
+    /// handoff if `GET /v1/sessions/<newID>` landed before the runner flushed the new user item.
+    public mutating func carryRecycledSend(serverItem: Item?, localItem: Item?) {
+        guard let candidate = serverItem ?? localItem else { return }
+        func key(_ it: Item) -> String {
+            "\((it.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines))#\(it.media?.count ?? it.attachments?.count ?? 0)"
+        }
+        let wantKey = key(candidate)
+        let alreadyPresent = items.contains { it in
+            guard !it.id.hasPrefix("sh~"), it.kind == "user" else { return false }
+            if it.id == candidate.id { return true }
+            if let serverItem, it.id == serverItem.id { return true }
+            return key(it) == wantKey
+        }
+        if !alreadyPresent {
+            apply(upsert: [candidate], remove: [])
+        }
+    }
+
+    /// Synthesizes a continuous recycled detail from the retired predecessor when `load(newID)` fails
+    /// immediately after a recycle, so the transcript never blanks or swallows the newly sent message.
+    public static func recycledFallback(
+        from oldDetail: SessionDetail,
+        oldID: String,
+        newID: String,
+        summary: SessionSummary?,
+        serverItem: Item?,
+        localItem: Item?,
+        now: Double
+    ) -> SessionDetail {
+        let stride = 10_000_000_000.0
+        let maxOrd = 9_000_000_000.0
+        var mapped: [Item] = []
+        for var it in oldDetail.items {
+            if it.local != nil || it.live == true { continue }
+            if it.id.hasPrefix("sh~") {
+                it.ord -= stride
+                mapped.append(it)
+            } else {
+                let clamped = max(0, min(it.ord.isFinite ? it.ord : 0, maxOrd))
+                it.id = "sh~\(oldID)~\(it.id)"
+                it.ord = -stride + clamped
+                mapped.append(it)
+            }
+        }
+        if !(oldID.hasPrefix("home-") && summary?.isHome == true) {
+            let boundary = Item(
+                id: "sh~\(oldID)~ev:boundary",
+                ord: -500_000_000,
+                kind: "event",
+                text: "Context recycled",
+                ts: now,
+                event: "recycled",
+                meta: .object(["trigger": .string("auto")])
+            )
+            mapped.append(boundary)
+        }
+
+        var nextState = oldDetail.state
+        nextState.id = newID
+        nextState.working = summary?.working ?? true
+        nextState.question = nil
+        if let title = summary?.title, !title.isEmpty { nextState.title = title }
+        if let pin = summary?.pin { nextState.pin = pin }
+        if let pinOrder = summary?.pinOrder { nextState.pinOrder = pinOrder }
+        if let pinFolded = summary?.pinFolded { nextState.pinFolded = pinFolded }
+        if let shape = summary?.shape { nextState.shape = shape }
+        if let color = summary?.color { nextState.color = color }
+        if let updated = summary?.updated { nextState.updated = updated }
+        if let sortAt = summary?.sortAt { nextState.sortAt = sortAt }
+        if let readAt = summary?.readAt { nextState.readAt = readAt }
+
+        var detail = SessionDetail(
+            state: nextState,
+            items: mapped,
+            artifacts: oldDetail.artifacts,
+            progress: nil,
+            liveSummary: nil,
+            hasOlder: oldDetail.hasOlder,
+            oldestId: oldDetail.oldestId
+        )
+        detail.carryRecycledSend(serverItem: serverItem, localItem: localItem)
+        return detail
     }
 
     /// Prepends an older page fetched via `?before=<oldest_id>`, deduplicating by id and keeping chronological order.

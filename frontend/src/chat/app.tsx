@@ -515,6 +515,9 @@ import "../fileview/main";
           if (window.Badge) window.Badge.reset();
         } else if (promoted) {
           sendTracker.promoteSession(promotedFrom, sid);
+          if (appState.closedThrough && !appState.closedThrough.startsWith("sh~")) {
+            appState.closedThrough = `sh~${promotedFrom}~${appState.closedThrough}`;
+          }
         }
         applySessionMeta(msg);
 
@@ -534,6 +537,15 @@ import "../fileview/main";
 
         const prevFirst = appState.itemsOrder[0] ? appState.itemsOrder[0].id : null;
         patchBatch += 1;
+        if (promoted && promotedFrom) {
+          const histPrefix = `sh~${promotedFrom}~`;
+          for (const [id, batch] of Array.from(itemSeenBatch.entries())) {
+            if (!id.startsWith("sh~")) {
+              const mapped = `${histPrefix}${id}`;
+              if (!itemSeenBatch.has(mapped)) itemSeenBatch.set(mapped, batch);
+            }
+          }
+        }
         appState.itemsMap.clear();
         for (const raw of (Array.isArray(msg.items) ? msg.items : [])) {
           const it = normalizeItem(raw) as ChatItem;
@@ -557,6 +569,7 @@ import "../fileview/main";
           preservePrepend: prepended,
           noAnimate: !sameSessionRefresh,
           tailEntranceOnly: sameSessionRefresh,
+          promotedFrom: promoted ? promotedFrom : undefined,
         });
         if (changed || coldArrival) scroll.arrive();
         break;

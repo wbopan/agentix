@@ -1602,7 +1602,7 @@ private struct Detail: View {
                 ContentUnavailableView {
                     Label(model.connected ? "Waiting for Everything" : "Not connected", systemImage: "network")
                 } description: {
-                    Text(model.lastError ?? "Connect a default runner to start.")
+                    Text(model.lastError ?? "Connect a runner to start.")
                 } actions: {
                     Button("Show Sidebar") { nav.toggle() }
                 }
