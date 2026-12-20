@@ -7,6 +7,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
@@ -26,6 +27,8 @@ export interface TestHub {
   sessions: Map<string, Session>;
   // A change on the runner's event stream, as the runner writes it.
   emit(event: Record<string, unknown>): void;
+  // Marks an agent idle with >=180k context and >=45m idle gap so the next plain user message triggers real Hub auto-recycle.
+  makeRecycleEligible(sessionId: string): void;
   close(): Promise<void>;
 }
 
@@ -89,10 +92,22 @@ export async function startHub(): Promise<TestHub> {
     if (method === "GET" && parts.length === 1 && parts[0] === "sessions") return [200, { sessions: [...sessions.values()].map(summary) }];
     if (method === "POST" && parts.length === 1 && parts[0] === "sessions") {
       const id = `conv-${nextId++}`;
-      const s: Session = { id, title: String(body.text || "New chat").slice(0, 40), engine: body.engine, model: body.model, items: [] };
-      s.items.push({ id: `${id}-u1`, ord: 1, kind: "user", text: body.text, ts: Date.now() / 1000 });
+      const rawText = String(body.text || "");
+      const visibleText = rawText.replace(/^\s*<agentix-handoff>[\s\S]*?<\/agentix-handoff>\s*/, "").trim();
+      const s: Session = {
+        id,
+        title: String(body.title || visibleText || "New chat").slice(0, 40),
+        engine: body.engine,
+        model: body.model,
+        items: [],
+        working: Boolean(body.recycle_from),
+      };
+      const item = visibleText
+        ? { id: `${id}-u1`, ord: 1, kind: "user", text: visibleText, ts: Date.now() / 1000 }
+        : undefined;
+      if (item) s.items.push(item);
       sessions.set(id, s);
-      return [200, { session: summary(s) }];
+      return [200, { session: summary(s), ...(item ? { item } : {}) }];
     }
     const s = parts[0] === "sessions" ? sessions.get(parts[1]) : undefined;
     if (s && method === "GET" && parts.length === 2) {
@@ -139,7 +154,7 @@ export async function startHub(): Promise<TestHub> {
       if (r.data.length >= r.chunks) handle(m.id);
     }
   });
-  send({ type: "hello", busy: [], default: true, always_on: true });
+  send({ type: "hello", busy: [], default: true, always_on: true, recycle: 2 });
 
   return {
     url, token, seen, sessions,
@@ -148,6 +163,18 @@ export async function startHub(): Promise<TestHub> {
       seq += 1;
       const text = `data: ${JSON.stringify({ seq, ...event })}\n\n`;
       send({ type: "http_body", id: events, data: Buffer.from(text).toString("base64") });
+    },
+    makeRecycleEligible(sessionId: string) {
+      const db = new DatabaseSync(path.join(data, "hub.db"));
+      try {
+        const idleAt = Date.now() - 60 * 60 * 1000;
+        const res = db.prepare("UPDATE agents SET working = 0, local_busy = 0, turn_outcome = '', context_used = 220000, last_idle_at = ? WHERE session_id = ?").run(idleAt, sessionId);
+        if (!res.changes) throw new Error(`agent for session ${sessionId} not found in hub.db`);
+      } finally {
+        db.close();
+      }
+      const s = sessions.get(sessionId);
+      if (s) s.working = false;
     },
     async close() {
       try { ws.close(); } catch (_) { /* gone */ }

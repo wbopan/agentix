@@ -194,4 +194,69 @@ struct EchoTests {
         explicitDetail.apply(upsert: [cardOnlyMsg], remove: [])
         #expect(!explicitDetail.missingUpdate(cardOnlyDone, receivedItems: true, progress: nil), "explicit card-only user_message matches preview")
     }
+
+    @Test("Recycled session handoff preserves newly sent message and ignores retired sh~ history echoes")
+    func recycledHandoffCarriesSendWithoutFalseEchoDrop() {
+        // 1. dropEchoes must not drop a new local/live send against a retired predecessor item (`sh~...`)
+        //    even when both share identical text within 60 seconds.
+        var d = SessionDetail(state: state(), items: [
+            user("sh~old-1~s1", "Continue", ts: 1000, ord: -9_999_999_999),
+            Item(id: "sh~old-1~ev:boundary", ord: -500_000_000, kind: "event", text: "Context recycled", ts: 1020, event: "recycled"),
+        ])
+        let localSend = user("local1", "Continue", ts: 1020, ord: 3_000_000_001, live: true, local: "sending")
+        d.apply(upsert: [localSend], remove: [])
+        #expect(d.items.map(\.id) == ["sh~old-1~s1", "sh~old-1~ev:boundary", "local1"],
+                "retired sh~ history must not swallow newly sent local message")
+
+        // 2. carryRecycledSend inserts serverItem (or local fallback) when GET /v1/sessions/<newID>
+        //    has not yet included the new turn's user message, and skips duplication once present.
+        var raced = SessionDetail(state: state(), items: [
+            user("sh~old-1~s1", "Continue", ts: 1000, ord: -9_999_999_999),
+            Item(id: "sh~old-1~ev:boundary", ord: -500_000_000, kind: "event", text: "Context recycled", ts: 1020, event: "recycled"),
+        ])
+        let serverLive = user("live1", "Continue", ts: 1020, ord: 2_050_000_001, live: true)
+        raced.carryRecycledSend(serverItem: serverLive, localItem: localSend)
+        #expect(raced.items.map(\.id) == ["sh~old-1~s1", "sh~old-1~ev:boundary", "live1"],
+                "carryRecycledSend prefers serverItem when new session lacks the user turn")
+
+        // Calling again when the saved user item already exists does not duplicate.
+        var alreadySaved = SessionDetail(state: state(), items: [
+            user("sh~old-1~s1", "Continue", ts: 1000, ord: -9_999_999_999),
+            Item(id: "sh~old-1~ev:boundary", ord: -500_000_000, kind: "event", text: "Context recycled", ts: 1020, event: "recycled"),
+            user("s1", "Continue", ts: 1021, ord: 1),
+        ])
+        alreadySaved.carryRecycledSend(serverItem: serverLive, localItem: localSend)
+        #expect(alreadySaved.items.map(\.id) == ["sh~old-1~s1", "sh~old-1~ev:boundary", "s1"],
+                "carryRecycledSend must not duplicate an already-loaded user message")
+
+        // Fallback to localItem when serverItem is nil.
+        var noServerItem = SessionDetail(state: state(), items: [
+            user("sh~old-1~s1", "Continue", ts: 1000, ord: -9_999_999_999),
+            Item(id: "sh~old-1~ev:boundary", ord: -500_000_000, kind: "event", text: "Context recycled", ts: 1020, event: "recycled"),
+        ])
+        noServerItem.carryRecycledSend(serverItem: nil, localItem: localSend)
+        #expect(noServerItem.items.map(\.id) == ["sh~old-1~s1", "sh~old-1~ev:boundary", "local1"],
+                "carryRecycledSend falls back to localItem when serverItem is nil")
+
+        // 3. recycledFallback maps old history into sh~<oldID>~, shifts prior generations down,
+        //    appends the recycled boundary divider, and carries the newly sent user message.
+        let oldDetail = SessionDetail(state: state(), items: [
+            user("sh~gen0~u0", "Gen0", ts: 500, ord: -9_999_999_999),
+            user("u1", "Old prompt", ts: 900, ord: 1),
+            makeItem("a1", kind: "agent", text: "Old reply", ts: 905, ord: 2),
+            localSend,
+        ])
+        let fb = SessionDetail.recycledFallback(
+            from: oldDetail,
+            oldID: "old-1",
+            newID: "new-2",
+            summary: nil,
+            serverItem: nil,
+            localItem: localSend,
+            now: 1020
+        )
+        #expect(fb.state.id == "new-2")
+        #expect(fb.items.map(\.id) == ["sh~gen0~u0", "sh~old-1~u1", "sh~old-1~a1", "sh~old-1~ev:boundary", "local1"])
+        #expect(fb.items[0].ord < fb.items[1].ord && fb.items[1].ord < fb.items[3].ord && fb.items[3].ord < fb.items[4].ord)
+    }
 }

@@ -104,6 +104,142 @@ test("a message in a chat reaches the hub and shows in the transcript @gate", as
   await expect.poll(() => hub.seen.find((r) => r.path === `/v1/sessions/${id}/model`)?.body).toEqual({ model: "sonnet" });
 });
 
+test("sending a message that triggers auto-recycle never swallows the bubble or reloads the page @gate", async ({ page }) => {
+  const oldId = await newConversation("Old turn before cold gap");
+  hub.sessions.get(oldId)!.items.push({
+    id: `${oldId}-a1`,
+    ord: 2,
+    kind: "agent",
+    text: "Prior reply stays mounted.",
+    ts: Date.now() / 1000 - 3600,
+  });
+  hub.makeRecycleEligible(oldId);
+
+  await signIn(page, `#/chat/${oldId}`);
+  const frame = chatFrame(page);
+  await expect(frame.locator(".agent-body").first()).toContainText("Prior reply stays mounted.");
+  await expect.poll(() => page.evaluate(() => {
+    const doc = (document.querySelector('#frames iframe[src="/app/index.html"]') as HTMLIFrameElement).contentDocument!;
+    return !doc.getElementById("root")?.classList.contains("arriving");
+  })).toBe(true);
+
+  // Add controlled latency to both POST /messages (recycle) and GET /v1/sessions/<newId> (stitched fetch)
+  // so any mid-flight swallow or loading-placeholder blanking is deterministically caught.
+  await page.route(`**/v1/sessions/${oldId}/messages`, async (route) => {
+    await new Promise((r) => setTimeout(r, 150));
+    await route.continue();
+  });
+  await page.route(/\/v1\/sessions\/conv-\d+\?limit=80/, async (route) => {
+    if (!route.request().url().includes(oldId)) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    await route.continue();
+  });
+
+  // Watch the chat iframe DOM continuously across the entire send -> recycle -> stitched load sequence.
+  await page.evaluate(() => {
+    const doc = (document.querySelector('#frames iframe[src="/app/index.html"]') as HTMLIFrameElement).contentDocument!;
+    const root = doc.getElementById("root")!;
+    const priorUserEl = doc.querySelector<HTMLElement>('[data-block-type="user"]')!;
+    const priorAgentEl = doc.querySelector<HTMLElement>('[data-block-type="agent"]')!;
+    const audit = {
+      arrivingSeen: false,
+      placeholderSeen: false,
+      priorUnmounted: false,
+      sentSeen: false,
+      sentSwallowedAfterSeen: false,
+      priorUserEl,
+      priorAgentEl,
+      sentEl: null as HTMLElement | null,
+      obs: null as MutationObserver | null,
+    };
+    const obs = new MutationObserver(() => {
+      if (root.classList.contains("arriving")) audit.arrivingSeen = true;
+      if (doc.querySelector(".chat-placeholder")) audit.placeholderSeen = true;
+      if (!priorUserEl.isConnected || !priorAgentEl.isConnected) audit.priorUnmounted = true;
+      const users = Array.from(doc.querySelectorAll<HTMLElement>('[data-block-type="user"]'));
+      const sent = users.find((el) => (el.textContent || "").includes("Message that triggers recycle"));
+      if (sent) {
+        audit.sentSeen = true;
+        if (!audit.sentEl) audit.sentEl = sent;
+      } else if (audit.sentSeen) {
+        audit.sentSwallowedAfterSeen = true;
+      }
+    });
+    obs.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "data-block-id"] });
+    audit.obs = obs;
+    (window as unknown as { __shellRecycleAudit: typeof audit }).__shellRecycleAudit = audit;
+  });
+
+  await page.fill("#draft", "Message that triggers recycle");
+  await page.click("#send");
+
+  // Optimistic bubble must appear immediately while POST /messages is still delayed in flight.
+  await expect(frame.locator('[data-block-type="user"]').last()).toContainText("Message that triggers recycle");
+
+  // Wait for the recycled session promotion to complete.
+  await expect(page).not.toHaveURL(new RegExp(`#/chat/${oldId}$`));
+  await expect(frame.locator('[data-event-kind="recycled"]')).toBeVisible();
+  await expect(frame.locator('[data-block-type="user"]').last()).toContainText("Message that triggers recycle");
+
+  const newId = decodeURIComponent(page.url().split("#/chat/")[1]);
+  expect(newId).not.toBe(oldId);
+
+  const summary = await page.evaluate(({ oldId }) => {
+    const doc = (document.querySelector('#frames iframe[src="/app/index.html"]') as HTMLIFrameElement).contentDocument!;
+    const a = (window as unknown as {
+      __shellRecycleAudit: {
+        arrivingSeen: boolean;
+        placeholderSeen: boolean;
+        priorUnmounted: boolean;
+        sentSeen: boolean;
+        sentSwallowedAfterSeen: boolean;
+        priorUserEl: HTMLElement;
+        priorAgentEl: HTMLElement;
+        sentEl: HTMLElement | null;
+        obs: MutationObserver | null;
+      };
+    }).__shellRecycleAudit;
+    a.obs?.disconnect();
+    const blocks = Array.from(doc.querySelectorAll<HTMLElement>("[data-slot='blocks'] > [data-block-id]"));
+    const divIdx = blocks.findIndex((el) => el.dataset.blockId === `sh~${oldId}~ev:boundary`);
+    const sentBlock = blocks.find((el) => el.dataset.blockType === "user" && (el.textContent || "").includes("Message that triggers recycle")) || null;
+    const sentIdx = sentBlock ? blocks.indexOf(sentBlock) : -1;
+    return {
+      arrivingSeen: a.arrivingSeen,
+      placeholderSeen: a.placeholderSeen,
+      priorUnmounted: a.priorUnmounted,
+      sentSeen: a.sentSeen,
+      sentSwallowedAfterSeen: a.sentSwallowedAfterSeen,
+      samePriorUser: doc.querySelector(`[data-block-id="sh~${oldId}~${oldId}-u1"]`) === a.priorUserEl,
+      samePriorAgent: doc.querySelector(`[data-block-id="sh~${oldId}~${oldId}-a1"]`) === a.priorAgentEl,
+      sameSentBubble: sentBlock === a.sentEl,
+      dividerRightBeforeSent: divIdx >= 0 && sentIdx === divIdx + 1,
+    };
+  }, { oldId });
+
+  expect(summary).toEqual({
+    arrivingSeen: false,
+    placeholderSeen: false,
+    priorUnmounted: false,
+    sentSeen: true,
+    sentSwallowedAfterSeen: false,
+    samePriorUser: true,
+    samePriorAgent: true,
+    sameSentBubble: true,
+    dividerRightBeforeSent: true,
+  });
+
+  // Follow-up agent reply on the new session renders cleanly below the recycled turn.
+  hub.emit({
+    type: "items",
+    session: newId,
+    upsert: [{ id: `${newId}-a1`, ord: 2, kind: "agent", text: "Continued in recycled session.", ts: Date.now() / 1000 }],
+    remove: [],
+  });
+  await expect(frame.locator(".agent-body").last()).toContainText("Continued in recycled session.");
+});
+
 test("changes on the stream reach the open chat @gate", async ({ page }) => {
   const id = await newConversation("Summarize the logs");
   await signIn(page, `#/chat/${id}`);
