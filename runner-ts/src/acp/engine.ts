@@ -93,6 +93,12 @@ export class Gate {
   }
 }
 
+export interface LegacyPromptCheck {
+  startedAt: number;
+  doneAt: number | null;
+  minUserSteps: number;
+}
+
 export class EngineProcess {
   readonly kind: EngineKind;
   readonly cwd: string;
@@ -109,6 +115,8 @@ export class EngineProcess {
   adopted: Record<string, Record<string, unknown>> = {};
   /** Conversation id -> start time of prompts a previous runner sent that are still running. */
   activePrompts: Record<string, number> = {};
+  /** Legacy hosts (without inherited_prompt_done): sessionId -> local prompt completion metadata. */
+  legacyPromptChecks = new Map<string, LegacyPromptCheck>();
   readonly ready = new Gate();
   generation = 0;
   caps: Record<string, unknown> = {};
@@ -209,7 +217,10 @@ export class EngineProcess {
       const handing = this.handingOff();
       const c = this.conn;
       this.conn = null;
-      if (!handing) this.activePrompts = {};
+      if (!handing) {
+        this.activePrompts = {};
+        this.legacyPromptChecks.clear();
+      }
       c?.failAll(handing ? { detached: true } : { error: { message: "agy restarted" } });
       c?.close();
       if (handing) {
@@ -263,6 +274,7 @@ export class EngineProcess {
           // A completion can follow hello in the very same socket read.
           this.hello = hello;
           this.activePrompts = Object.fromEntries(Object.entries(hello.active_prompts || {}).filter(([k]) => k).map(([k, v]) => [k, Number(v) || now()]));
+          this.legacyPromptChecks.clear();
         },
         notify: (method, params) => this.onNotify(method, params),
         request: (method, params) => this.listener.request(this, method, params),
@@ -335,8 +347,28 @@ export class EngineProcess {
     }
     if (ev.agyhost_event === "prompt_done" && typeof ev.sessionId === "string" && ev.sessionId) {
       delete this.activePrompts[ev.sessionId];
+      this.legacyPromptChecks.delete(ev.sessionId);
       this.listener.promptDone(this, ev.sessionId, ev.error);
     }
+  }
+
+  /** Record expected user step progress for a local prompt that overlapped an inherited legacy prompt. */
+  recordLegacyPromptUserSteps(sid: string, startedAt: number, minUserSteps: number): void {
+    if (!(sid in this.activePrompts) || this.hello?.inherited_prompt_done) return;
+    const prev = this.legacyPromptChecks.get(sid);
+    this.legacyPromptChecks.set(sid, {
+      startedAt: Math.max(prev?.startedAt ?? 0, startedAt),
+      doneAt: prev?.doneAt ?? null,
+      minUserSteps: Math.max(prev?.minUserSteps ?? 0, minUserSteps),
+    });
+  }
+
+  /** Clear a stale legacy activePrompts entry once AGY's own state confirms the session is idle. */
+  clearLegacyActivePrompt(sid: string): boolean {
+    if (!(sid in this.activePrompts) || !this.legacyPromptChecks.has(sid) || this.hello?.inherited_prompt_done) return false;
+    delete this.activePrompts[sid];
+    this.legacyPromptChecks.delete(sid);
+    return true;
   }
 
   private onNotify(method: string, params: Record<string, unknown>): void {
@@ -443,7 +475,14 @@ export class EngineProcess {
       if (this.kind !== "agy") delete this.activePrompts[sid];
       else if (sid in this.activePrompts && !this.hello?.inherited_prompt_done) {
         // Legacy hosts omit prompt_done when the local prompt finishes last.
-        // Reattach once at an idle boundary to read the surviving host's hello.
+        // Record the local completion so SQLite idle verification can clear a
+        // stale barrier if sibling sessions keep whenIdle() from firing.
+        const prev = this.legacyPromptChecks.get(sid);
+        this.legacyPromptChecks.set(sid, {
+          startedAt: Math.max(prev?.startedAt ?? 0, t0),
+          doneAt: now(),
+          minUserSteps: prev?.minUserSteps ?? 0,
+        });
         c.whenIdle(() => {
           if (c !== this.conn || this.stopped || this.handingOff() || !Object.keys(this.activePrompts).length) return;
           this.ready.reset();

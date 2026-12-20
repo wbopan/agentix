@@ -60,6 +60,7 @@ import {
   type Item,
 } from "../transcript/shape";
 import { scheduleAutoCompact } from "./auto-compact";
+import { reconcileLegacyAdoptedPrompt } from "./agy-recovery";
 import { checkBoardCwd } from "./catalog";
 import { BusyError, NotFoundError, ReadOnlyError } from "./errors";
 import { type Store } from "./index";
@@ -637,6 +638,7 @@ export async function runPromptLoop(
 
       // Loading can reconnect to a host with a turn already in progress.
       // Keep the prompt blocks until prompt_done wakes the queue pump.
+      if (store.hasAdoptedPrompt(s)) reconcileLegacyAdoptedPrompt(store, s, false);
       if (store.hasAdoptedPrompt(s) && !immediateAgyMessage(s, items[0])) {
         for (const item of items) item.queued = true;
         s.queue.unshift(...items);
@@ -704,6 +706,10 @@ export async function runPromptLoop(
         };
         const accepted = () => {
           for (const it of sending) s.sent.delete(it.id);
+          if (s.source === "cli" && !acp.hello?.inherited_prompt_done && s.id in acp.activePrompts) {
+            const minUserSteps = Math.max(base + 1, ...sending.map(it => (it.base ?? base) + 1));
+            acp.recordLegacyPromptUserSteps(s.id, store.now(), minUserSteps);
+          }
           release();
           store.wake();
         };

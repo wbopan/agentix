@@ -38,6 +38,7 @@ import { ANSWERED_AFTER, LIVE_STREAM_ORD, Session } from "../transcript/session"
 import { DONE, isRefusalFallbackQuestion, questionTextAnswer, type Item } from "../transcript/shape";
 import { cleanFilename, imageMeta, sniffMime, stripHiddenBlocks } from "../transcript/text";
 import { checkBoardCwd } from "./catalog";
+import { reconcileLegacyAdoptedPrompt } from "./agy-recovery";
 import { BusyError, ReadOnlyError, ValidationError } from "./errors";
 import { type Store } from "./index";
 import { switchAgyAccount, switchClaudeAccount, switchCodexAccount } from "./transfer";
@@ -579,7 +580,8 @@ export function drainIdleQueues(store: Store): void {
     if (s.queue.length && s.deliveries.size) reconcileSteering(store, s);
     if (!s.queue.length || s.question || s.loading) continue;
     if (store.hasAdoptedPrompt(s)) {
-      if (!immediateAgyMessage(s, s.queue[0])) continue;
+      reconcileLegacyAdoptedPrompt(store, s, false);
+      if (store.hasAdoptedPrompt(s) && !immediateAgyMessage(s, s.queue[0])) continue;
     } else if (s.source === "claude" || s.source === "codex") {
       if (s.inflight || (!s.turn && s.busy)) continue;
     } else {

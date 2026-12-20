@@ -70,7 +70,10 @@ Updated hosts report the last prompt they accepted per
 session, so the runner can recover if an acknowledgement was lost. For messages sent into a running turn,
 the next runner checks whether the engine injected each message or requested a separate prompt.
 With older hosts, the runner treats a
-successful socket write as submission to avoid sending a prompt twice.
+successful socket write as submission to avoid sending a prompt twice, and if a local Antigravity prompt
+overlaps an inherited prompt on a shared older host that stays busy with sibling sessions, the runner
+clears the stale adoption barrier only after local completion when Antigravity's own transcript, summary,
+and descendant records confirm the conversation is completely idle.
 
 If Antigravity exhausts generation retries while messages are arriving, it can remain idle waiting
 for inputs it already accepted. The Node runner checks the terminal error against the same session's
