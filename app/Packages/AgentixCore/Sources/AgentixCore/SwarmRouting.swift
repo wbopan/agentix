@@ -15,6 +15,17 @@ public enum SwarmRouting {
         !listLoaded || isKnown()
     }
 
+    /// Follows a chain of recycled session replacements (`old -> new -> ...`) with cycle protection.
+    public static func resolvedSession(_ id: String, replacements: [String: String]) -> String {
+        guard !replacements.isEmpty else { return id }
+        var current = id
+        var seen: Set<String> = [current]
+        while let next = replacements[current], !next.isEmpty, seen.insert(next).inserted {
+            current = next
+        }
+        return current
+    }
+
     /// Whether keyboard shortcuts target the right-hand member pane rather than the main column.
     /// Live keyboard focus (`firstResponder`) always wins over the last-interacted `paneFocused`
     /// fallback, so returning to the main column never keeps routing shortcuts (e.g. ⌘D) to the

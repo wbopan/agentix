@@ -493,7 +493,15 @@ app/scripts/stage_sim.sh
     return {
         "boot": "mock-boot-1",
         "seq": 10,
+        "recycle_seq": 0,
         "list_ids": [HOME_ID, coord_id, w1_id, c1_id, c2_id, long_id, *extra_ids],
+        "agents": {
+            HOME_ID: "everything",
+            coord_id: "coordinator",
+            w1_id: "ui-builder",
+            w2_id: "table-fixer",
+            w3_id: "old-probe",
+        },
         "sessions": sessions,
         "peers": {
             coord_id: [p for p in peers if p["session"] != coord_id],
@@ -582,6 +590,48 @@ class MockHandler(BaseHTTPRequestHandler):
             return json.loads(self.rfile.read(length).decode("utf-8"))
         except Exception:
             return {}
+
+    def _recycle_session(self, fx: dict, sid: str, text: str | None = None) -> dict | None:
+        sess = fx["sessions"].get(sid)
+        if not sess:
+            return None
+        fx["recycle_seq"] = fx.get("recycle_seq", 0) + 1
+        new_sid = f"{sid}-r{fx['recycle_seq']}"
+        now = time.time()
+        new_state = dict(sess["state"], id=new_sid, updated=now)
+        new_items = [dict(it) for it in sess["items"]]
+        sent_item = None
+        if text is not None and text.strip():
+            sent_item = {
+                "id": f"live-{int(now * 1000)}",
+                "ord": len(new_items) + 1,
+                "kind": "user",
+                "text": text,
+                "ts": now,
+                "live": False,
+            }
+            new_items.append(sent_item)
+        fx["sessions"][new_sid] = {"state": new_state, "items": new_items}
+        if sid in fx["list_ids"]:
+            fx["list_ids"][fx["list_ids"].index(sid)] = new_sid
+        agent_name = fx["agents"].pop(sid, None)
+        if agent_name:
+            fx["agents"][new_sid] = agent_name
+        if sid in fx["peers"]:
+            fx["peers"][new_sid] = [dict(p) for p in fx["peers"][sid]]
+        for plist in fx["peers"].values():
+            for p in plist:
+                if p.get("session") == sid:
+                    p["session"] = new_sid
+        fx["seq"] += 1
+        summary = dict(new_state)
+        summary.pop("models", None)
+        summary.pop("can_send", None)
+        summary.pop("progress", None)
+        out = {"recycled_to": new_sid, "agent": agent_name, "session": summary}
+        if sent_item is not None:
+            out["item"] = sent_item
+        return out
 
     def _mock_volc(self) -> None:
         """A stand-in for Volcengine's SAUC v3 WebSocket: a partial per audio packet, the final after the last."""
@@ -674,8 +724,7 @@ class MockHandler(BaseHTTPRequestHandler):
                     "sessions": summaries,
                     "home_agent": "everything",
                     # Board ids by conversation, so native text resolves @ids to agent spans.
-                    "agents": {HOME_ID: "everything", "coord-demo-1": "coordinator", "worker-demo-1": "ui-builder",
-                               "worker-demo-2": "table-fixer", "worker-demo-3": "old-probe"},
+                    "agents": dict(fx["agents"]),
                 })
             return
 
@@ -1046,9 +1095,27 @@ class MockHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True})
             return
 
+        if path.startswith("/v1/sessions/") and path.endswith("/recycle"):
+            sid = path[len("/v1/sessions/"):-len("/recycle")]
+            with fx["lock"]:
+                payload = self._recycle_session(fx, sid, text=body.get("text"))
+                if payload is None:
+                    self._send_json({"error": "not found"}, 404)
+                    return
+            self._send_json(payload, 200)
+            return
+
         if path.startswith("/v1/sessions/") and path.endswith("/messages"):
             sid = path[len("/v1/sessions/"):-len("/messages")]
+            text = body.get("text", "")
             with fx["lock"]:
+                if text.strip() == "__recycle__":
+                    payload = self._recycle_session(fx, sid, text=text)
+                    if payload is None:
+                        self._send_json({"error": "not found"}, 404)
+                        return
+                    self._send_json(payload, 202)
+                    return
                 sess = fx["sessions"].get(sid)
                 if not sess:
                     self._send_json({"error": "not found"}, 404)
@@ -1057,7 +1124,7 @@ class MockHandler(BaseHTTPRequestHandler):
                     "id": f"live-{int(time.time() * 1000)}",
                     "ord": len(sess["items"]) + 1,
                     "kind": "user",
-                    "text": body.get("text", ""),
+                    "text": text,
                     "ts": time.time(),
                     "live": False,
                 }

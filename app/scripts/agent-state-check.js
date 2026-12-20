@@ -712,3 +712,30 @@ if (bad) process.exit(1);
   }
   console.log("native AppKit hygiene lint: PASSED");
 }
+
+// Recycled member sessions must update the iPhone drawer stack in place (never push a duplicate
+// page on top of the retired session ID, which traps Back in a recycle loop).
+{
+  const appSrc = fs.readFileSync(swiftPath("SwarmApp.swift"), "utf8");
+  const membersSrc = fs.readFileSync(swiftPath("MembersView.swift"), "utf8");
+  const problems = [];
+  const applySlice = appSrc.split("func applyRecycledMembers(")[1]?.split("func followRecycledMember(")[0] || "";
+  if (!applySlice.includes("phoneDrawer.mapPagesInPlace") || !applySlice.includes("replacingTop = true")) {
+    problems.push("SwarmApp.swift: applyRecycledMembers must rewrite phoneDrawer in place with replacingTop = true");
+  }
+  if (!appSrc.includes("nav.recycledPaneReplacements(in: model.createdNew)") ||
+      !appSrc.includes("nav.applyRecycledMembers(updates)")) {
+    problems.push("SwarmApp.swift: Detail must watch recycledPaneReplacements across pane, agentPane, and phoneStack");
+  }
+  if (!appSrc.includes("nav.followRecycledCurrent(from: current, to: target)")) {
+    problems.push("SwarmApp.swift: Detail must route main-chat recycles through followRecycledCurrent");
+  }
+  if (!membersSrc.includes("SwarmRouting.resolvedSession(oldScope, replacements: model.createdNew) == newScope")) {
+    problems.push("MembersView.swift: scopeID onChange must not reset the iPhone drawer on main-chat recycle");
+  }
+  if (problems.length) {
+    console.error("recycled pane navigation check FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("recycled pane navigation lint: PASSED");
+}

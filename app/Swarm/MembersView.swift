@@ -75,7 +75,10 @@ struct MembersView: View {
                 if abs(top - windowTopInset) > 0.5 { windowTopInset = top }
             }
         }
-        .onChange(of: scopeID) { _, _ in
+        .onChange(of: scopeID) { oldScope, newScope in
+            if SwarmRouting.resolvedSession(oldScope, replacements: model.createdNew) == newScope {
+                return
+            }
             if nav.pane != .members { nav.resetPhonePane(afterSlide: true) }
         }
     }
