@@ -30,8 +30,7 @@ function stampOf(text: unknown): number | null {
   return Number.isFinite(ms) ? ms / 1000 : null;
 }
 
-export function readAgySessionDb(s: Session, wantTtft: (heads: Array<{ idx: number; step_type: number; status: number }>) => void): boolean {
-  const path = s.dbPath;
+export function agyFileStamp(path: string) {
   const stamp: Array<[number, number] | null> = [];
   let changed = 0;
   for (const p of [path, `${path}-wal`]) {
@@ -43,7 +42,12 @@ export function readAgySessionDb(s: Session, wantTtft: (heads: Array<{ idx: numb
       stamp.push(null);
     }
   }
-  const stampKey = JSON.stringify(stamp);
+  return { stamp, stampKey: JSON.stringify(stamp), changed };
+}
+
+export function readAgySessionDb(s: Session, wantTtft: (heads: Array<{ idx: number; step_type: number; status: number }>) => void): boolean {
+  const path = s.dbPath;
+  const { stamp, stampKey, changed } = agyFileStamp(path);
   if (stampKey === s.dbStamp) return false;
 
   if (stamp[0] === null) {
@@ -192,7 +196,8 @@ export function readAgySessionDb(s: Session, wantTtft: (heads: Array<{ idx: numb
     nextSnap.set(it.id, prev ?? stableJson(slimItem(it)));
   }
 
-  const keepStamp = Boolean(usedImmutable && hadSteps && stamp[1] && stamp[1][1]);
+  // An immutable fallback cannot vouch for the WAL, even on the first read.
+  const keepStamp = Boolean(usedImmutable && stamp[1]?.[1]);
   if (!keepStamp) s.dbStamp = stampKey;
   if (rows.size > 0 || s.steps.size !== prevCount || !s.steps.size) {
     s.updated = usedImmutable ? Math.max(s.updated, changed) : changed;

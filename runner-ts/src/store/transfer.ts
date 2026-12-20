@@ -207,7 +207,7 @@ export async function importConversation(
   let cwd = rawCwd;
   try { cwd = realpathSync(rawCwd); } catch { /* may not exist yet */ }
   const restore = Boolean(opts.restore);
-  const existing = store.sessions.get(sid);
+  const existing = store.sessions.has(sid) ? store.get(sid) : undefined;
   if (existing && (store.inTurn(existing) || existing.working || existing.pending.length)) {
     throw new AcpError("the conversation is at work here");
   }

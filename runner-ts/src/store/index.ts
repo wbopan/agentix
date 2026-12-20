@@ -251,6 +251,7 @@ export class Store {
         folderForSession: (sid, cwd) => this.acpFolder(sid, cwd),
         agyAccountOf: (sid) => this.agyAccountOf(sid),
         isSessionActive: (sid) => {
+          if (this.pendingRestore.has(sid)) return true;
           const s = this.sessions.get(sid);
           return !!s && (this.inTurn(s) || s.working || s.pending.length > 0 || !!s.question || s.loading || s.backgroundTasks.length > 0 || s.subagentsLive > 0);
         },

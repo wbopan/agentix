@@ -1,6 +1,7 @@
-import { linkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, linkSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { buildSync } from "esbuild";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { WebSocketServer } from "ws";
@@ -132,4 +133,113 @@ it("preserves unexamined queues and receipts when restarted during pending recon
   expect.soft(meta).toBeLessThan(2000);
   expect(disk.delayed).toEqual(delayed);
   expect(disk).toEqual(saved);
+});
+
+it("checks a cold recycle source before creating a replacement over HTTP or WebSocket", async () => {
+  const f = setup();
+  const { e } = await f.engine();
+  e.detach();
+  const ids = history(f);
+  const held = join(f.home, ".claude/projects", f.home.replace(/[^A-Za-z0-9]/g, "-"), "chat-797.jsonl");
+  appendFileSync(held, JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(),
+    message: { content: [{ type: "tool_use", id: "sub", name: "Agent", input: {} }] } }) + "\n");
+  const pending = Object.fromEntries(ids.filter(id => id !== "chat-797").map((sid, i) => [sid, [
+    { id: "live" + i, kind: "user", base: 90, ts: Date.now() / 1000, text: "keep me", ord: 2e9 },
+  ]]));
+  const path = join(f.state, "pending.json");
+  writeFileSync(path, JSON.stringify(pending));
+  const config = join(f.home, ".config/agentix");
+  writeFileSync(join(config, "machine"), "test");
+  writeFileSync(join(config, "runner.key"), "test-key");
+  const hub = createServer((_req, res) => { res.end('{}'); });
+  const ws = new WebSocketServer({ server: hub });
+  onTestFinished(() => { ws.close(); });
+  const frames: unknown[] = [];
+  ws.on("connection", peer => peer.on("message", raw => {
+    const frame = JSON.parse(String(raw));
+    frames.push(frame);
+    if (frame.type === "hello") peer.send(JSON.stringify({
+      type: "send", agent: "next", turn: 1, by: null, model: "", cwd: f.home, engine: "claude-code",
+      text: "recycle", session_id: null, recycle_from: "chat-798",
+    }));
+  }));
+  const n = await port();
+  const base = "http://127.0.0.1:" + n;
+  const child = f.launch([join(dist, "runner.mjs")], {
+    RUNNER_PORT: String(n), AGENTIX_RUNNER_URL: base, AGENTIX_SWARMD_HTTP: "http://127.0.0.1:" + await listen(hub),
+  });
+  await vi.waitFor(async () => expect((await fetch(base + "/v1/meta")).status).toBe(200), wait);
+  const recycle = (sid: string) => fetch(base + "/v1/sessions", {
+    method: "POST", body: JSON.stringify({ engine: "claude-code", agent: "new", recycle_from: sid }),
+  });
+  const response = await recycle("chat-799");
+  expect(response.status, f.output()).toBe(409);
+  expect(await response.json()).toMatchObject({ error: "recycle_busy", working: true });
+  const background = await recycle("chat-797");
+  expect(background.status, f.output()).toBe(409);
+  expect(await background.json()).toMatchObject({ error: "recycle_busy", held: true });
+  await vi.waitFor(() => expect(frames, f.output()).toContainEqual(expect.objectContaining({
+    type: "turn_end", turn: 1, stop: "error", error: "recycle_busy",
+  })), wait);
+  expect(readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line).method)
+    .filter(method => method === "session/new")).toHaveLength(1); // Only the fixture's original host session.
+  child.kill("SIGUSR1");
+  await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(0), wait);
+  const disk = JSON.parse(readFileSync(path, "utf8"));
+  for (const sid of ["chat-798", "chat-799"]) expect(disk[sid]).toEqual(pending[sid]);
+});
+
+it("keeps the last complete mirror on a locked source and retries after unlock", async () => {
+  const f = setup();
+  const config = join(f.home, ".config/agentix");
+  writeFileSync(join(config, "machine"), "test");
+  writeFileSync(join(config, "runner.key"), "tok");
+  const hub = join(f.home, "hub.cjs");
+  const data = join(f.home, "hub");
+  buildSync({ entryPoints: [resolve(__dirname, "../../hub/src/node.ts")], platform: "node", bundle: true, outfile: hub });
+  const n = await port();
+  const url = "http://127.0.0.1:" + n;
+  f.launch([hub, "--port", String(n), "--data", data], { AGENTIX_TOKEN: "tok" });
+  await vi.waitFor(async () => expect((await fetch(url + "/health")).ok).toBe(true), wait);
+  const dir = join(f.home, ".gemini/antigravity-cli/conversations");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "chat.db");
+  const db = new DatabaseSync(file);
+  const mirror = new DatabaseSync(join(data, "hub.db"), { readOnly: true });
+  onTestFinished(() => { db.close(); mirror.close(); });
+  db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)");
+  const add = db.prepare("INSERT INTO steps VALUES (?,14,3,?)");
+  const payload = Buffer.from([0x9a, 1, 4, 0x12, 2, 104, 105]);
+  for (let i = 0; i < 60; i++) add.run(i, payload);
+  const upload = async () => {
+    const proc = f.launch([join(dist, "runner.mjs"), "uplink", "test"], {
+      AGENTIX_SWARMD_HTTP: url, AGENTIX_RUNNER_URL: "http://127.0.0.1:0",
+    });
+    let stdout = "";
+    proc.stdout.on("data", chunk => { stdout += chunk; });
+    await vi.waitFor(() => expect(proc.exitCode, f.output()).toBe(0), { timeout: 8000 });
+    return JSON.parse(stdout.split("done ")[1]);
+  };
+  const snapshot = () => ({
+    version: mirror.prepare("SELECT version FROM mirror_versions WHERE session='chat'").get()?.version,
+    stamp: mirror.prepare("SELECT stamp FROM sessions WHERE id='chat'").get()?.stamp,
+    rows: mirror.prepare("SELECT body FROM items WHERE session='chat' ORDER BY ord").all(),
+  });
+  // A commit can reuse the same pages within one second.
+  utimesSync(file, 1700000000, 1700000000.1);
+  expect(await upload()).toMatchObject({ pushed: 1, items: 60, failed: 0 });
+  const before = snapshot();
+  expect(before.version).toBe(1);
+  expect(before.rows).toHaveLength(60);
+  add.run(60, payload);
+  utimesSync(file, 1700000000, 1700000000.2);
+  db.exec("BEGIN EXCLUSIVE");
+  try {
+    expect(await upload()).toMatchObject({ pushed: 0, failed: 1, skipped: 0 });
+    expect(snapshot()).toEqual(before);
+  } finally { db.exec("ROLLBACK"); }
+  expect(await upload()).toMatchObject({ pushed: 1, failed: 0 });
+  expect(snapshot().rows).toHaveLength(61);
+  expect(snapshot().version).toBe(2);
+  expect(await upload()).toMatchObject({ skipped: 1, failed: 0 });
 });

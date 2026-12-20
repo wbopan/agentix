@@ -151,21 +151,34 @@ describe("Store + Router + real HTTP/SSE server", () => {
     expect(memberJson.text).toBe("archive content");
 
     // 7. Live SSE /v1/events
-    const ac = new AbortController();
-    const sseRes = await fetch(`${base}/v1/events?since=${store.events.seq}&boot=${store.events.boot}`, { signal: ac.signal });
-    expect(sseRes.status).toBe(200);
-    const reader = sseRes.body!.getReader();
-    // Emit an event and verify it arrives on the stream
-    setTimeout(() => store.events.emit("custom_ping", { ok: true }), 50);
-    let received = "";
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline && !received.includes("custom_ping")) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      received += Buffer.from(value).toString("utf8");
-    }
-    ac.abort();
-    expect(received).toContain('"type":"custom_ping"');
+    const since = store.events.seq;
+    const readEvents = async (onOpen?: () => void) => {
+      const res = await fetch(`${base}/v1/events?since=${since}&boot=${store.events.boot}`, {
+        signal: AbortSignal.timeout(3000),
+      });
+      expect(res.status).toBe(200);
+      const reader = res.body!.getReader();
+      onOpen?.();
+      let received = "";
+      while (!received.includes("after_reset")) {
+        const { value, done } = await reader.read();
+        expect(done).toBe(false);
+        received += Buffer.from(value!).toString("utf8");
+      }
+      await reader.cancel();
+      expect(received).toContain('"type":"custom_ping"');
+      return received.split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6)));
+    };
+    // The pump can publish its reset after wait() snapshots the first batch
+    // but before the HTTP handler resumes. All three events must reach the wire.
+    const delivered = await readEvents(() => {
+      store.events.emit("custom_ping", { ok: true });
+      queueMicrotask(() => store.events.emit("reset", { boot: store.events.boot }));
+      setImmediate(() => store.events.emit("after_reset"));
+    });
+    expect(delivered.map(e => e.type)).toEqual(["custom_ping", "reset", "after_reset"]);
+    expect(delivered.map(e => e.seq)).toEqual([since + 1, since + 2, since + 3]);
+    expect(await readEvents()).toEqual(delivered);
 
     // 8. Pending save & restore round-trip
     sess.pending.push({ id: "live99", ord: 2_100_000_099, kind: "user", text: "queued msg", ts: Date.now() / 1000 });

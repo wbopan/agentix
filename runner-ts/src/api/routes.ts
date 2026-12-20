@@ -93,15 +93,7 @@ async function* sseStream(
         ended = "shutdown";
         break;
       }
-      let batch: Array<Record<string, unknown>> | null;
-      let headSeq: number;
-      if (since < 0) {
-        batch = null;
-        headSeq = events.seq;
-      } else {
-        batch = await events.wait(since, 15_000, signal);
-        headSeq = events.seq;
-      }
+      const batch = since < 0 ? null : await events.wait(since, 15_000, signal);
       if (signal.aborted) {
         ended = "aborted";
         break;
@@ -111,19 +103,20 @@ async function* sseStream(
         break;
       }
       if (batch === null) {
-        const resetEv: Record<string, unknown> = { type: "reset", boot: events.boot, seq: events.seq };
+        since = events.seq;
+        const resetEv: Record<string, unknown> = { type: "reset", boot: events.boot, seq: since };
         if (store.models) resetEv.models = store.models;
         yield Buffer.from(`data: ${JSON.stringify(resetEv)}\n\n`, "utf8");
-        since = headSeq;
       } else if (!batch.length) {
         yield Buffer.from(": ping\n\n", "utf8");
-        since = headSeq;
       } else {
         for (const ev of batch) {
           yield Buffer.from(`data: ${JSON.stringify(ev)}\n\n`, "utf8");
         }
+        // wait() snapshots the batch before this continuation runs. A newer
+        // event (including the boot reset) may already be at the head.
+        since = batch[batch.length - 1].seq;
         sent += batch.length;
-        since = headSeq;
       }
     }
   } catch (e: unknown) {

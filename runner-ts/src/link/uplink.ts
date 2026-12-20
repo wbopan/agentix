@@ -10,6 +10,7 @@ import { log } from "../env/log";
 import { STATE } from "../env/paths";
 import { type Store } from "../store/index";
 import { hubCall } from "../sync/shared";
+import { agyFileStamp } from "../transcript/agy-loader";
 import { type Session } from "../transcript/session";
 import { type Item } from "../transcript/shape";
 
@@ -28,7 +29,7 @@ export function stampOf(store: Store, s: Session): string {
     }
     try {
       const st = statSync(p);
-      parts.push(st.size ? `${Math.trunc(st.mtimeMs / 1000)}:${st.size}` : "-");
+      parts.push(st.size ? `${st.mtimeMs}:${st.size}` : "-");
     } catch {
       parts.push("-");
     }
@@ -39,6 +40,18 @@ export function stampOf(store: Store, s: Session): string {
   }
   const notifyTail = store.notifications.notifyFields(s.id, 0).slice(1);
   return `chat-v2:${parts.join("|")}|${JSON.stringify([visualMine, notifyTail])}`;
+}
+
+// readDb() returns false for both unchanged data and a failed read. Require
+// the reader's last successful stamp to cover the actual source before publishing.
+function currentTranscript(s: Session): boolean {
+  if (s.dbStamp === null) return false;
+  if (s.source === "cli") {
+    const { stamp, stampKey } = agyFileStamp(s.dbPath);
+    return stamp[0] !== null && s.dbStamp === stampKey;
+  }
+  const st = statSync(s.dbPath);
+  return s.dbStamp === `${st.mtimeMs}:${st.size}`;
 }
 
 export function toSend(
@@ -108,7 +121,9 @@ async function uploadSessions(store: Store, machine: string, opts: Options): Pro
         continue;
       }
       s.readDb();
-      if (s.catalogItem && s.dbStamp === null) throw new Error("Transcript is not readable yet");
+      if (!currentTranscript(s) || stampOf(store, s) !== stamp) {
+        throw new Error("Transcript changed or could not be read");
+      }
       const detail: Record<string, unknown> = s.detail();
       const summary: Record<string, unknown> = s.summary();
       const rawItems: Item[] = Array.isArray(detail.items) ? detail.items : [];
