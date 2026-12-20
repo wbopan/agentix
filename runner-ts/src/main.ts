@@ -13,6 +13,20 @@ import { runRunner } from "./runner";
 import { sandboxCli } from "./sandbox/cli";
 import { Store } from "./store/index";
 
+async function runAccountCommand(args: string[]): Promise<never> {
+  const code = await acctCli(args);
+  // Pipe writes can outlive the command. Queue a callback behind pending data
+  // before exiting, without waiting for unrelated handles owned by an overlay.
+  for (const stream of [process.stdout, process.stderr]) {
+    if (stream.writableLength) {
+      await new Promise<void>((resolve, reject) => {
+        stream.write("", error => error ? reject(error) : resolve());
+      });
+    }
+  }
+  process.exit(code);
+}
+
 async function main(): Promise<void> {
   installEnvProxyFetch();
   await loadOverlay();
@@ -20,10 +34,10 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
 
   if (prog === "agentix-headless") {
-    process.exit(await acctCli(["run", ...args]));
+    return runAccountCommand(["run", ...args]);
   }
   if (prog === "agentix-acct") {
-    process.exit(await acctCli(args));
+    return runAccountCommand(args);
   }
 
   const cmd = args[0];
@@ -31,10 +45,10 @@ async function main(): Promise<void> {
     process.exit(await sandboxCli(args.slice(1)));
   }
   if (cmd === "acct") {
-    process.exit(await acctCli(args.slice(1)));
+    return runAccountCommand(args.slice(1));
   }
   if (cmd === "headless") {
-    process.exit(await acctCli(["run", ...args.slice(1)]));
+    return runAccountCommand(["run", ...args.slice(1)]);
   }
   if (cmd === "uplink") {
     const rest = args.slice(1);

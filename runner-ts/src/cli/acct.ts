@@ -46,22 +46,16 @@ function authSummary(acc: Account): string {
   return kind ? `${kind}:${target}` : target;
 }
 
-function extractGuardAccount(argv: string[]): [string | null, string[]] {
-  const rest: string[] = [];
-  let acct: string | null = null;
-  for (let i = 0; i < argv.length; i += 1) {
-    const tok = argv[i];
-    if (tok === "--account" && i + 1 < argv.length) {
-      acct = argv[i + 1];
-      i += 1;
-    } else if (tok.startsWith("--account=")) {
-      acct = tok.slice("--account=".length);
-    } else {
-      rest.push(tok);
-    }
-  }
-  return [acct, rest];
-}
+const usage = new Map([
+  ["list", "list [-e ENGINE] [--json]"],
+  ["usage", "usage [-a ACCOUNT | --all] [-e ENGINE] [--live] [--json]"],
+  ["exec", "exec --account ACCOUNT [-e ENGINE] -- [ENGINE_ARGS...]"],
+  ["guard", "guard ENGINE [--account ACCOUNT] [ENGINE_ARGS...]"],
+  ["run", "run --account ACCOUNT [-e ENGINE] [-m MODEL] [--effort LEVEL] [--timeout SECONDS]\n" +
+    "    [--output-format text|json|stream-json] [--cwd DIR] [--min-weekly PCT] [--min-5h PCT]\n" +
+    "    [--quota-live] [--mcp-config CONFIG] [--with-skills] [--include-dotfiles] [--no-dotenv]\n" +
+    "    [--keep-home] [-q] [--prompt TEXT | --prompt-file FILE | -- TEXT...]"],
+]);
 
 function hasPrintFlag(argv: string[]): boolean {
   for (const tok of argv) {
@@ -71,29 +65,37 @@ function hasPrintFlag(argv: string[]): boolean {
   return false;
 }
 
-function takeFlag(args: string[], names: string[]): { value: string | null; rest: string[] } {
+// Read value options in one pass so removing one flag cannot hide a missing
+// argument to the preceding flag. Leave switches and positionals in order.
+function takeValues(args: string[], options: string[][]) {
+  const values = new Map<string, string>();
   const rest: string[] = [];
-  let value: string | null = null;
-  for (let i = 0; i < args.length; i += 1) {
-    const a = args[i];
-    let matched = false;
-    for (const n of names) {
-      if (a === n && i + 1 < args.length) {
-        value = args[i + 1];
-        i += 1;
-        matched = true;
-        break;
-      }
-      if (n.startsWith("--") && a.startsWith(`${n}=`)) {
-        value = a.slice(n.length + 1);
-        matched = true;
-        break;
-      }
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i];
+    if (token === "--") {
+      rest.push(...args.slice(i));
+      break;
     }
-    if (!matched) rest.push(a);
+    const names = options.find(([name, short]) => token === name || token === short || token.startsWith(name + "="));
+    if (!names) {
+      rest.push(token);
+      continue;
+    }
+    const [name] = names;
+    if (token.startsWith(name + "=")) {
+      values.set(name, token.slice(name.length + 1));
+      continue;
+    }
+    const value = args[++i];
+    if (value === undefined || (/^-.+/.test(value) && !/^-\d+(?:\.\d+)?$/.test(value))) {
+      throw new AccountError(token + ": expected one argument");
+    }
+    values.set(name, value);
   }
-  return { value, rest };
+  return { get: (name: string) => values.get(name) ?? null, rest };
 }
+
+const selection = [["--account", "-a"], ["--engine", "-e"]];
 
 function takeBool(args: string[], names: string[]): { present: boolean; rest: string[] } {
   const set = new Set(names);
@@ -107,8 +109,8 @@ function takeBool(args: string[], names: string[]): { present: boolean; rest: st
 }
 
 function cmdList(args: string[]): number {
-  let r = takeFlag(args, ["--engine", "-e"]);
-  const engine = r.value;
+  const r = takeValues(args, [["--engine", "-e"]]);
+  const engine = r.get("--engine");
   const jb = takeBool(r.rest, ["--json"]);
   let items = loadAccounts();
   if (engine) {
@@ -131,11 +133,9 @@ function cmdList(args: string[]): number {
 }
 
 async function cmdUsage(args: string[]): Promise<number> {
-  let rest = args;
-  let account: string | null = null;
-  let engine: string | null = null;
-  ({ value: account, rest } = takeFlag(rest, ["--account", "-a"]));
-  ({ value: engine, rest } = takeFlag(rest, ["--engine", "-e"]));
+  const { get, rest } = takeValues(args, selection);
+  const account = get("--account");
+  const engine = get("--engine");
   const live = takeBool(rest, ["--live"]);
   const jsonFlag = takeBool(live.rest, ["--json"]);
 
@@ -168,32 +168,24 @@ async function cmdUsage(args: string[]): Promise<number> {
 }
 
 async function cmdRun(args: string[]): Promise<number> {
-  let rest = args;
-  let account: string | null = null;
-  let engine: string | null = null;
-  let model: string | null = null;
-  let effort: string | null = null;
-  let cwd: string | null = null;
-  let timeoutStr: string | null = null;
-  let outputFormat: string | null = null;
-  let minWeeklyStr: string | null = null;
-  let min5hStr: string | null = null;
-  let mcpConfig: string | null = null;
-  let promptFlag: string | null = null;
-  let promptFile: string | null = null;
-
-  ({ value: account, rest } = takeFlag(rest, ["--account", "-a"]));
-  ({ value: engine, rest } = takeFlag(rest, ["--engine", "-e"]));
-  ({ value: model, rest } = takeFlag(rest, ["--model", "-m"]));
-  ({ value: effort, rest } = takeFlag(rest, ["--effort"]));
-  ({ value: cwd, rest } = takeFlag(rest, ["--cwd"]));
-  ({ value: timeoutStr, rest } = takeFlag(rest, ["--timeout"]));
-  ({ value: outputFormat, rest } = takeFlag(rest, ["--output-format"]));
-  ({ value: minWeeklyStr, rest } = takeFlag(rest, ["--min-weekly"]));
-  ({ value: min5hStr, rest } = takeFlag(rest, ["--min-5h"]));
-  ({ value: mcpConfig, rest } = takeFlag(rest, ["--mcp-config"]));
-  ({ value: promptFlag, rest } = takeFlag(rest, ["--prompt", "-p"]));
-  ({ value: promptFile, rest } = takeFlag(rest, ["--prompt-file", "-f"]));
+  const end = args.indexOf("--");
+  const flags = takeValues(end < 0 ? args : args.slice(0, end), [
+    ...selection, ["--model", "-m"], ["--effort"], ["--cwd"], ["--timeout"], ["--output-format"],
+    ["--min-weekly"], ["--min-5h"], ["--mcp-config"], ["--prompt", "-p"], ["--prompt-file", "-f"],
+  ]);
+  let rest = flags.rest;
+  const account = flags.get("--account");
+  const engine = flags.get("--engine");
+  const model = flags.get("--model");
+  const effort = flags.get("--effort");
+  const cwd = flags.get("--cwd");
+  const timeoutStr = flags.get("--timeout");
+  const outputFormat = flags.get("--output-format");
+  const minWeeklyStr = flags.get("--min-weekly");
+  const min5hStr = flags.get("--min-5h");
+  const mcpConfig = flags.get("--mcp-config");
+  const promptFlag = flags.get("--prompt");
+  const promptFile = flags.get("--prompt-file");
 
   let quotaLive = false;
   let withSkills = false;
@@ -213,6 +205,7 @@ async function cmdRun(args: string[]): Promise<number> {
     return 2;
   }
 
+  if (end >= 0) rest.push(...args.slice(end + 1));
   let prompt: string;
   if (promptFile) {
     prompt = readFileSync(promptFile, "utf8");
@@ -291,11 +284,9 @@ async function cmdExec(args: string[]): Promise<number> {
   const dashIdx = args.indexOf("--");
   const head = dashIdx >= 0 ? args.slice(0, dashIdx) : args;
   const cmdArgs = dashIdx >= 0 ? args.slice(dashIdx + 1) : [];
-  let rest = head;
-  let account: string | null = null;
-  let engine: string | null = null;
-  ({ value: account, rest } = takeFlag(rest, ["--account", "-a"]));
-  ({ value: engine, rest } = takeFlag(rest, ["--engine", "-e"]));
+  const { get, rest } = takeValues(head, selection);
+  const account = get("--account");
+  const engine = get("--engine");
   const finalArgs = dashIdx >= 0 ? cmdArgs : rest;
   if (!account) {
     process.stderr.write("error: --account is required\n");
@@ -344,7 +335,8 @@ async function cmdGuard(engineName: string, rawArgs: string[]): Promise<number> 
       ? codexCliBin()
       : join(rh, ".local", "bin", eng === "antigravity" ? "agy" : "claude");
   const allowRaw = process.env.AGENTIX_ALLOW_RAW_EXEC === "1";
-  const [acct, rest] = extractGuardAccount(rawArgs);
+  const { get, rest } = takeValues(rawArgs, [["--account"]]);
+  const acct = get("--account");
 
   if (eng === "antigravity" && rest[0] === "usage" && !rest.includes("-h") && !rest.includes("--help") && !allowRaw) {
     const usageArgs = ["--engine", "antigravity"];
@@ -379,11 +371,19 @@ async function cmdGuard(engineName: string, rawArgs: string[]): Promise<number> 
 }
 
 export async function acctCli(argv: string[]): Promise<number> {
-  if (argv[0] === "guard" && argv.length >= 2) {
-    return cmdGuard(argv[1], argv.slice(2));
-  }
   const [cmd, ...rest] = argv;
+  const help = (arg: string) => arg === "-h" || arg === "--help";
+  const end = rest.indexOf("--");
+  const options = end < 0 ? rest : rest.slice(0, end);
   try {
+    // Guard forwards the underlying engine's flags, including its own help.
+    if (cmd === "guard" && rest.length && !help(rest[0])) {
+      return await cmdGuard(rest[0], rest.slice(1));
+    }
+    if (help(cmd) || options.some(help)) {
+      console.log("usage: agentix-acct " + (usage.get(cmd) ?? "<list|usage|run|exec|guard> [options]"));
+      return 0;
+    }
     switch (cmd) {
       case "list": return cmdList(rest);
       case "usage": return await cmdUsage(rest);

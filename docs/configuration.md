@@ -31,6 +31,13 @@ the sign-in token and QR code again.
 
 `up` never replaces a file that is already there.
 
+## Account commands
+
+Use `agentix-acct list --json` to pipe the account list into another program.
+Run `agentix-acct <command> --help` or `agentix-headless -h` to see the available options.
+For prompts that start with a dash, use `--prompt=TEXT` or put the text after `--`.
+For example, `agentix-headless --account ACCOUNT -- --help` sends the literal prompt `--help`.
+
 ## HTTP API
 
 The hub also exposes the runner's conversations over HTTP at `/v1/sessions`, signed in with the same token
