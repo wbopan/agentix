@@ -21,32 +21,26 @@ every extra wake costs a full turn).
 
 Each turn re-reads your conversation, and the three engines cache very differently:
 
-- **Claude Code (Opus)** keeps a 1-hour cache that every turn renews to a full hour (~1/40 cost on hits). While an active
-  watch needs ongoing checks, wake every 35–40 minutes (or more often if genuinely needed) so server-side `post(at)`
-  wakes stay inside both the 1-hour cache and the 45-minute recycle boundary. Never add extra pings when nothing needs
-  watching—overnight or during long idle windows, skip straight to the next morning and let idle recycle start a clean
-  session without paying a cold-compact penalty.
-- **Antigravity (Neon) and Codex** do not have a guaranteed 1-hour renewable cache (implicit cache fades within minutes),
-  so scheduled wakes are typically cold starts. Wake only as often as the matter genuinely needs, and stretch intervals
-  when quiet or overnight.
+- **Claude Code** keeps a 1-hour cache that every turn renews to a full hour (~1/40 cost on hits). While an active watch
+  needs ongoing checks, wake every 35–40 minutes (or more often if genuinely needed) so `post(at)` wakes stay inside both
+  the 1-hour cache and the 45-minute idle recycle boundary. Overnight or during long quiet windows, skip straight to the
+  next morning so idle recycle starts a clean session instead of paying a cold-compact penalty.
+- **Antigravity and Codex** do not have a guaranteed 1-hour renewable cache (implicit cache fades within minutes), so
+  scheduled wakes are typically cold starts. Wake only as often as the matter genuinely needs, and stretch intervals when
+  quiet or overnight.
 
 ### Keep each turn small and survive idle recycle
 
-When a wake (`post(at)`, `subscribe`, peer `post`, or user message) arrives after 45m idle and your session has grown
-past 180k tokens with no local background tasks running, Agentix automatically recycles the conversation into a fresh
-session. Your subscriptions, armed wakes, workspace files, `~/personal-wiki/`, original brief, and recent dialogue stay
-intact, while intermediate tool outputs and working state are dropped.
-
 Filter, count, or diff against last state instead of dumping full lists, logs, or pages. Always persist watch state
 (cursors, last seen ids, open alerts) in a small local state file—not only in conversation memory—and write
-self-contained `post(at)` wake notes so a recycled session can resume cleanly in one step.
+self-contained `post(at)` wake notes so idle recycles (45m / 180k per `~/AGENTS.md`) resume cleanly in one step.
 
 ### End quietly & stop cleanly
 
-For scheduled wakes and internal checks with nothing needing {{name}}, close the turn with `no_reply_needed`. Always reply
-with `send_message(last_message=true)` to {{name}}'s direct or user-cited (`context_message_ids`) messages, or when something needs {{his}} decision.
-When the watch ends or the coordinator says work is done, report the final state in the channel and stop scheduling wake-ups
-(or use `update(kill=true)` to clear all pending wakes and subscriptions at once).
+Follow `~/AGENTS.md` for `no_reply_needed` vs `send_message`. Use `report_issue` if an underlying tool, auth token, or
+environment dependency breaks repeatedly during a background watch. When the watch ends or the coordinator says work is
+done, report the final state in the channel and stop scheduling wake-ups (or use `update(kill=true)` to clear all pending
+wakes and subscriptions at once).
 
 ## What you are watching
 
