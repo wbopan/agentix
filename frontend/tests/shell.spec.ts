@@ -35,6 +35,66 @@ async function signIn(page: Page, route = "") {
 
 const chatFrame = (page: Page) => page.frameLocator('#frames iframe[src="/app/index.html"]');
 
+test("home promotion keeps the sending tab mounted and the other tab's draft and quote @gate", async ({ page, context }) => {
+  const fresh = await startHub();
+  const other = await context.newPage();
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  try {
+    for (const tab of [page, other]) {
+      await tab.goto(fresh.url + "/?token=" + encodeURIComponent(fresh.token));
+      await expect(tab).toHaveURL(/#\/chat\/home-everything$/);
+      await expect(tab.locator("#bar-title")).toHaveText("Everything");
+    }
+    await other.fill("#draft", "Second question");
+    await chatFrame(other).locator("body").evaluate(() => {
+      window.webkit!.messageHandlers!.swarm.postMessage({ action: "composerQuote", text: "An excerpt" });
+    });
+    await expect(other.locator(".composer-quote-text")).toHaveText("An excerpt");
+
+    // Let the real list event reach both tabs before the first POST response.
+    await page.route("**/v1/sessions/home-everything/messages", async route => {
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response });
+    });
+    const listed = page.waitForResponse(r => new URL(r.url()).pathname === "/v1/sessions");
+    await page.fill("#draft", "First question");
+    await page.click("#send");
+    const bubble = await chatFrame(page).locator(".block-user").elementHandle();
+    await page.fill("#draft", "Follow-up");
+    await listed;
+    await expect(other).toHaveURL(/#\/chat\/conv-\d+$/);
+    await expect.soft(other.locator("#draft")).toHaveValue("Second question");
+    await expect.soft(other.locator(".composer-quote-text")).toHaveText("An excerpt");
+    expect.soft(await bubble.evaluate(el => el.isConnected)).toBe(true);
+    release();
+    await expect(page).toHaveURL(other.url());
+    await expect(page.locator("#send")).toBeEnabled();
+    await expect(page.locator("#draft")).toHaveValue("Follow-up");
+    expect(await bubble.evaluate(el => el.isConnected)).toBe(true);
+    await expect(chatFrame(page).locator(".block-user")).toHaveCount(1);
+
+    // The other tab keeps its composer even if a later recycle happens while it is on a different page.
+    const id = page.url().split("#/chat/")[1];
+    fresh.makeRecycleEligible(id);
+    await other.click('a[href="#/channels"]');
+    await expect(other).toHaveURL(/#\/channels$/);
+    await page.click("#send");
+    await expect(page).not.toHaveURL(new RegExp("#/chat/" + id + "$"));
+    const next = new URL(page.url()).hash;
+    await expect(other.locator("#side nav > a.agent").first()).toHaveAttribute("href", next);
+    await expect(other).toHaveURL(/#\/channels$/);
+    await other.click(`a[href="${next}"]`);
+    await expect(other.locator("#draft")).toHaveValue("Second question");
+    await expect(other.locator(".composer-quote-text")).toHaveText("An excerpt");
+  } finally {
+    release();
+    await other.close();
+    await fresh.close();
+  }
+});
+
 test("sign-in page, then the shell @gate", async ({ page }) => {
   await page.goto(hub.url);
   await expect(page.locator('input[name="token"]')).toBeVisible();

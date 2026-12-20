@@ -132,6 +132,13 @@ export const S = {
 
 export const draftKey = (r: Route = S.route): string => (r.name === "chat" ? `chat:${r.id}` : r.name);
 
+export function moveDraft(from: string, to: string) {
+  const draft = S.drafts.get(`chat:${from}`);
+  if (!draft || from === to) return;
+  S.drafts.delete(`chat:${from}`);
+  if (!S.drafts.has(`chat:${to}`)) S.drafts.set(`chat:${to}`, draft);
+}
+
 export function getDraft(r: Route = S.route): DraftEntry {
   return S.drafts.get(draftKey(r)) || { text: "", quote: null };
 }

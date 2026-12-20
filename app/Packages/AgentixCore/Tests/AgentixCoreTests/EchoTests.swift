@@ -198,8 +198,9 @@ struct EchoTests {
     @Test("Opening Everything carries the first send without a recycle divider if the fetch fails")
     func homeFallbackCarriesFirstSend() {
         let local = user("local1", "Hello", ts: 1000, ord: 3_000_000_001, live: true, local: "sending")
-        let summary = SessionSummary(id: "real", isHome: true, title: "Everything", working: true,
+        var summary = SessionSummary(id: "real", title: "Everything", working: true,
                                      waitingOnYou: false, updated: 1000, preview: "Hello")
+        summary.isHome = true
         let detail = SessionDetail.recycledFallback(
             from: SessionDetail(state: state(), items: [local]), oldID: "home-everything",
             newID: "real", summary: summary, serverItem: nil, localItem: local, now: 1000

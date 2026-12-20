@@ -2,11 +2,11 @@
 // would (`SwarmChat.receive`), and sends what the composer and the page ask for to the hub.
 import type { MediaAttachment } from "../chat/types";
 import { camel, plain } from "../shared/hub-data";
-import { loadList, refreshList } from "./data";
+import { finishSending, loadList, refreshList } from "./data";
 import { openAgentDetail, renderDetailIfOpen } from "./detail";
 import { api, apiCamel } from "./hub";
 import { lookOf } from "./looks";
-import { changed, narrow, S, touch, type Chat, type PinEntry, type ShellItem, type ShellSession } from "./store";
+import { changed, moveDraft, narrow, S, touch, type Chat, type PinEntry, type ShellItem, type ShellSession } from "./store";
 
 interface SessionPageResponse {
   seq?: number;
@@ -275,11 +275,7 @@ async function followRecycle(from: string, d: RecycleResponse, localItem?: Shell
   if (agentName) S.agents[newId] = agentName;
   remapPinTree(S.pins, from, newId);
 
-  const oldDraft = S.drafts.get(`chat:${from}`);
-  if (oldDraft) {
-    S.drafts.delete(`chat:${from}`);
-    if (!S.drafts.has(`chat:${newId}`)) S.drafts.set(`chat:${newId}`, oldDraft);
-  }
+  moveDraft(from, newId);
 
   const stillHere = S.route.name === "chat" && S.route.id === from && (!oldChat || S.chat === oldChat);
   if (stillHere) {
@@ -351,8 +347,7 @@ export async function send(text: string, queue: boolean): Promise<boolean> {
     S.note = (e as Error).message;
     return false;
   } finally {
-    S.sending = false;
-    changed();
+    finishSending();
   }
 }
 
@@ -368,8 +363,7 @@ export async function recycle() {
   } catch (e) {
     S.note = (e as Error).message;
   } finally {
-    S.sending = false;
-    changed();
+    finishSending();
   }
 }
 
