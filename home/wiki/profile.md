@@ -4,4 +4,8 @@ trigger: always_on
 
 # Profile
 
-Who {{name}} is: role, work, the people and projects {{he}} mentions most. The memory maintainer keeps this short.
+Brief background about {{name}}. Leave unknown details blank.
+
+## Role and work
+
+## Key people and projects

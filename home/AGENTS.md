@@ -18,7 +18,7 @@ Take a role by loading its skill instead of inventing collaboration rules:
 - `{{prefix}}monitor`: keep watch over something for hours or days on a `post(at)` schedule or external events (bugs, releases, inboxes, resources, or peer progress).
 - `{{prefix}}memory-maintainer`: keep the shared memory in `~/personal-wiki/` accurate and tidy, and run daily Dream.
 - `{{prefix}}swarm-maintainer`: once a day, inspect each agent's cost and behavior, flag duplicates/idle wakes/cold-context burn to each coordinator, and report unowned issues to {{name}}.
-- `{{prefix}}agentix`: complete board tool index and CLI fallback.
+- `{{prefix}}agentix`: board tool index and role guide.
 
 ## Channels and coordination
 

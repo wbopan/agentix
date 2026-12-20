@@ -37,6 +37,10 @@ class NewHomeTest(unittest.TestCase):
         self.assertIn("You are an agent on Ada's Agentix board", guide)
         self.assertIn('<cited from="ada">', guide)
         self.assertIn("in English", guide)
+        for path in (".codex/CODEX.md", ".gemini/AGENTS.md"):
+            supplement = (home / path).read_text()
+            self.assertIn("Ada in English", supplement)
+            self.assertNotIn("{{", supplement)
         for mount in (".claude/rules/agentix.md", ".codex/AGENTS.md", ".gemini/config/rules/agentix.md"):
             self.assertEqual((home / mount).resolve(), (home / "AGENTS.md").resolve())
         self.assertEqual((home / ".claude/rules/principles.md").resolve(), (home / "PRINCIPLES.md").resolve())
@@ -54,6 +58,16 @@ class NewHomeTest(unittest.TestCase):
         root = home / "personal-wiki"
         log = subprocess.check_output(["git", "log", "--format=%s"], cwd=root, text=True, env=self.env)
         self.assertEqual(log.strip(), "New Wiki")
+        for folder in ("areas", "people", "topics"):
+            self.assertTrue((root / folder).is_dir())
+        for name in ("README.md", "SPEC.md"):
+            page = subprocess.check_output(["git", "show", "HEAD:" + name], cwd=root, text=True, env=self.env)
+            self.assertIn("Ada", page)
+            self.assertNotIn("trigger: always_on", page)
+        manual = (home / ".codex/skills/agentix/SKILL.md").read_text()
+        self.assertIn("`everything`", manual)
+        self.assertNotIn("scripts/agentix", manual)
+        self.assertNotIn("references/tools.md", manual)
         self.assertIn("How Ada wants agents to work", (root / "preferences.md").read_text())
         rules = (home / "MEMORY-RULES.md").read_text()
         self.assertIn("her life or work", rules)
@@ -64,12 +78,18 @@ class NewHomeTest(unittest.TestCase):
     def test_running_again_keeps_what_the_user_made(self):
         (self.home / ".codex").mkdir()
         (self.home / ".codex/AGENTS.md").write_text("my codex notes\n")
+        (self.home / ".codex/CODEX.md").write_text("local codex\n")
+        (self.home / ".gemini").mkdir()
+        (self.home / ".gemini/AGENTS.md").symlink_to(self.home / "external.md")
         self.assertIn("left %s as it is" % (self.home / ".codex/AGENTS.md"), self.run_home())
         (self.home / "AGENTS.md").write_text("edited guide\n")
         (self.home / "personal-wiki/profile.md").write_text("mine\n")
         self.run_home()
         self.assertEqual((self.home / "AGENTS.md").read_text(), "edited guide\n")
         self.assertEqual((self.home / ".codex/AGENTS.md").read_text(), "my codex notes\n")
+        self.assertEqual((self.home / ".codex/CODEX.md").read_text(), "local codex\n")
+        self.assertEqual((self.home / ".gemini/AGENTS.md").readlink(), self.home / "external.md")
+        self.assertFalse((self.home / "external.md").exists())
         self.assertEqual((self.home / "personal-wiki/profile.md").read_text(), "mine\n")
 
 

@@ -25,6 +25,8 @@ SKILLS = SWARM / "skills"
 
 # Where each engine reads standing instructions and skills (Codex reads ~/PRINCIPLES.md itself: codex_engine.py).
 GUIDES = {
+    ".codex/CODEX.md": (),
+    ".gemini/AGENTS.md": (),
     "AGENTS.md": (".claude/rules/agentix.md", ".codex/AGENTS.md", ".gemini/config/rules/agentix.md"),
     "PRINCIPLES.md": (".claude/rules/principles.md", ".gemini/config/rules/principles.md"),
 }

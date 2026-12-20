@@ -32,6 +32,8 @@ import { type Person, type Pronoun, render } from "../text/render";
 import { RESIDENT, residentFiles, residentText, WikiError } from "./wiki";
 
 const GUIDES: Record<string, readonly string[]> = {
+  ".codex/CODEX.md": [],
+  ".gemini/AGENTS.md": [],
   "AGENTS.md": [".claude/rules/agentix.md", ".codex/AGENTS.md", ".gemini/config/rules/agentix.md"],
   "PRINCIPLES.md": [".claude/rules/principles.md", ".gemini/config/rules/principles.md"],
 };
@@ -154,11 +156,14 @@ function gitSync(cwd: string, ...args: string[]): string {
 export function seedWiki(root: string, person: Partial<Person>, templatesDir = join(repoRoot(), "home")): void {
   mkdirSync(root, { recursive: true });
   gitSync(root, "init", "--quiet");
-  for (const name of RESIDENT) {
+  for (const folder of ["people", "areas", "topics"]) mkdirSync(join(root, folder), { recursive: true });
+  const guides = ["README.md", "SPEC.md"].filter(name => existsSync(join(templatesDir, "wiki", name)));
+  const pages = [...RESIDENT, ...guides];
+  for (const name of pages) {
     const raw = readFileSync(join(templatesDir, "wiki", name), "utf8");
     writeAtomic(join(root, name), render(raw, person));
   }
-  gitSync(root, "add", "--", ...RESIDENT);
+  gitSync(root, "add", "--", ...pages);
   gitSync(root, "-c", "user.name=agentix", "-c", "user.email=agentix@localhost", "commit", "--quiet", "-m", "New Wiki");
 }
 
