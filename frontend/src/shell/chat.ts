@@ -3,10 +3,10 @@
 import type { MediaAttachment } from "../chat/types";
 import { camel, plain } from "../shared/hub-data";
 import { loadList, refreshList } from "./data";
-import { renderDetailIfOpen } from "./detail";
+import { openAgentDetail, renderDetailIfOpen } from "./detail";
 import { api, apiCamel } from "./hub";
 import { lookOf } from "./looks";
-import { changed, narrow, S, touch, type Chat, type ShellItem, type ShellSession } from "./store";
+import { changed, narrow, S, touch, type Chat, type PinEntry, type ShellItem, type ShellSession } from "./store";
 
 interface SessionPageResponse {
   seq?: number;
@@ -143,26 +143,176 @@ export function openHome() {
 
 // ---- What the composer does ---------------------------------------------------------------------
 
-let noteTimer = 0;
+let localSeq = 0;
 export function setNote(text: string) { S.note = text; changed(); }
-function flashNote(text: string) {
-  clearTimeout(noteTimer);
-  setNote(text);
-  if (text) noteTimer = window.setTimeout(() => { if (S.note === text) setNote(""); }, 3500);
+
+function makeLocalItem(text: string, queued: boolean): ShellItem {
+  localSeq += 1;
+  return {
+    id: `local${localSeq}`,
+    ord: 3_000_000_000 + localSeq,
+    kind: "user",
+    text,
+    ts: Date.now() / 1000,
+    live: true,
+    local: "sending",
+    ...(queued ? { queued: true } : {}),
+  };
 }
 
-// The conversation `to` that a recycle moved this one to: the shell follows it there.
-function followRecycle(from: string, d: RecycleResponse) {
-  if (!d.recycledTo) return;
-  if (d.session) {
-    const s = camel<ShellSession>(d.session);
-    S.sessions.delete(from);
-    S.sessions.set(s.id, s);
+function ensureCarriedUserItem(chatItems: Map<string, ShellItem>, candidate: ShellItem | undefined) {
+  if (!candidate) return;
+  if (chatItems.has(candidate.id)) return;
+  const wantText = String(candidate.text || "").trim();
+  const alreadyPresent = [...chatItems.values()].some((it) =>
+    !it.id.startsWith("sh~") &&
+    it.kind === "user" &&
+    String(it.text || "").trim() === wantText,
+  );
+  if (!alreadyPresent) chatItems.set(candidate.id, candidate);
+}
+
+function remapPinTree(pins: PinEntry[], from: string, to: string) {
+  for (const p of pins) {
+    if (p.session === from) p.session = to;
+    for (const c of p.children || []) {
+      if (c.session === from) c.session = to;
+    }
   }
-  if (d.agent) S.agents[d.recycledTo] = d.agent;
-  location.hash = `#/chat/${encodeURIComponent(d.recycledTo)}`;
+}
+
+function buildRecycledFallbackItems(oldChat: Chat | null, from: string, nowSec: number, carried?: ShellItem): Map<string, ShellItem> {
+  const out = new Map<string, ShellItem>();
+  if (oldChat) {
+    for (const it of [...oldChat.items.values()].sort((a, b) => a.ord - b.ord)) {
+      if (it.local || it.live) continue;
+      if (it.id.startsWith("sh~")) {
+        out.set(it.id, { ...it, ord: it.ord - 10_000_000_000 });
+      } else {
+        const clamped = Math.max(0, Math.min(Number.isFinite(it.ord) ? it.ord : 0, 9_000_000_000));
+        const mappedId = `sh~${from}~${it.id}`;
+        out.set(mappedId, { ...it, id: mappedId, ord: -10_000_000_000 + clamped });
+      }
+    }
+    const boundaryId = `sh~${from}~ev:boundary`;
+    out.set(boundaryId, {
+      id: boundaryId,
+      ord: -500_000_000,
+      kind: "event",
+      event: "recycled",
+      ts: nowSec,
+      text: "Context recycled",
+      meta: { trigger: "auto" },
+    });
+  }
+  ensureCarriedUserItem(out, carried);
+  return out;
+}
+
+// The conversation `to` that a recycle moved this one to: fetch its stitched transcript first while
+// keeping the current view and optimistic bubble mounted, then promote in place without blanking.
+async function followRecycle(from: string, d: RecycleResponse, localItem?: ShellItem) {
+  const newId = d.recycledTo;
+  if (!newId || newId === from) return;
+  const oldSession = S.sessions.get(from);
+  const oldChat = S.chat && S.chat.id === from ? S.chat : null;
+  const agentName = d.agent || S.agents[from] || S.retiredAgents[from];
+  if (agentName) S.retiredAgents[from] = agentName;
+
+  const carried = d.item || localItem;
+  const responseSession = d.session ? camel<ShellSession>(d.session) : undefined;
+  const baseState: ShellSession = {
+    ...(oldSession || oldChat?.state || { id: newId, title: "" }),
+    ...(responseSession || {}),
+    id: newId,
+    working: responseSession?.working ?? true,
+  };
+  if (!baseState.title && (oldSession?.title || oldChat?.state.title)) {
+    baseState.title = oldSession?.title || oldChat?.state.title;
+  }
+  if (!baseState.shape && (oldSession?.shape || oldChat?.state.shape)) {
+    baseState.shape = oldSession?.shape || oldChat?.state.shape;
+  }
+  if (!baseState.color && (oldSession?.color || oldChat?.state.color)) {
+    baseState.color = oldSession?.color || oldChat?.state.color;
+  }
+  if (!baseState.pin && oldSession?.pin) baseState.pin = oldSession.pin;
+
+  let nextChat: Chat;
+  let artifacts: Record<string, unknown>[] = [];
+  let progress: Record<string, unknown> | null = null;
+  let liveSummary: Record<string, unknown> | null = null;
+  let unread = false;
+
+  try {
+    const page = await apiCamel<SessionPageResponse>("GET", `/v1/sessions/${encodeURIComponent(newId)}?limit=80`);
+    const s: Partial<ShellSession> = page.session || {};
+    const mergedState: ShellSession = { ...baseState, ...s, id: newId, items: undefined };
+    const nextItems = new Map<string, ShellItem>();
+    for (const it of s.items || []) nextItems.set(it.id, it);
+    ensureCarriedUserItem(nextItems, carried);
+    nextChat = {
+      id: newId,
+      items: nextItems,
+      state: mergedState,
+      hasOlder: !!page.hasOlder,
+      oldestId: page.oldestId || null,
+      loaded: true,
+      seq: page.seq || 0,
+    };
+    artifacts = s.artifacts || [];
+    progress = s.progress || null;
+    liveSummary = s.liveSummary || null;
+    unread = (s.unreadAt || 0) > (s.readAt || 0);
+  } catch (_) {
+    nextChat = {
+      id: newId,
+      items: buildRecycledFallbackItems(oldChat, from, Date.now() / 1000, carried),
+      state: baseState,
+      hasOlder: oldChat?.hasOlder ?? false,
+      oldestId: oldChat?.oldestId ?? null,
+      loaded: true,
+      seq: 0,
+    };
+  }
+
+  S.sessions.delete(from);
+  S.sessions.set(newId, nextChat.state);
+  if (agentName) S.agents[newId] = agentName;
+  remapPinTree(S.pins, from, newId);
+
+  const oldDraft = S.drafts.get(`chat:${from}`);
+  if (oldDraft) {
+    S.drafts.delete(`chat:${from}`);
+    if (!S.drafts.has(`chat:${newId}`)) S.drafts.set(`chat:${newId}`, oldDraft);
+  }
+
+  const stillHere = S.route.name === "chat" && S.route.id === from && (!oldChat || S.chat === oldChat);
+  if (stillHere) {
+    S.chat = nextChat;
+    S.route = { name: "chat", id: newId };
+    history.replaceState(null, "", `#/chat/${encodeURIComponent(newId)}`);
+    toChat({
+      type: "setSession",
+      sessionId: newId,
+      promotedFrom: from,
+      loading: false,
+      hasOlder: nextChat.hasOlder,
+      items: items(nextChat),
+      artifacts,
+      progress,
+      liveSummary,
+      ...sessionMeta(nextChat.state),
+    });
+    if (S.detail?.open && S.detail.sessionId === from) {
+      openAgentDetail(newId, S.detail.tab);
+    }
+    if (unread) api("POST", `/v1/sessions/${encodeURIComponent(newId)}/read`, {}).catch(() => {});
+  } else if (oldChat && localItem) {
+    oldChat.items.delete(localItem.id);
+  }
+  changed();
   refreshList();
-  flashNote("Context recycled");
 }
 
 // The engine|model picked on New Chat.
@@ -174,6 +324,8 @@ export async function send(text: string, queue: boolean, pick?: string): Promise
   S.sending = true;
   S.note = "";
   changed();
+  let chat: Chat | null = null;
+  let localItem: ShellItem | undefined;
   try {
     if (r.name === "new") {
       const [engine, model] = (pick || "|").split("|");
@@ -188,21 +340,37 @@ export async function send(text: string, queue: boolean, pick?: string): Promise
       location.hash = `#/chat/${encodeURIComponent(s.id)}`;
       refreshList();
     } else if (r.name === "chat") {
+      chat = S.chat && S.chat.id === r.id ? S.chat : null;
+      const expectQueued = Boolean(chat?.state.working && !chat?.state.question && queue);
+      localItem = makeLocalItem(text, expectQueued);
+      if (chat) {
+        chat.items.set(localItem.id, localItem);
+        toChat({ type: "patch", sessionId: r.id, upsert: [serializeItem(localItem)], remove: [] });
+      }
       const body: Record<string, unknown> = { text, device: "Web" };
       if (queue) body.invert = true;
       const d = await apiCamel<RecycleResponse>("POST", `/v1/sessions/${encodeURIComponent(r.id)}/messages`, body, { "X-Agentix-Recycle": "1" });
       if (d && d.recycledTo && d.recycledTo !== r.id) {
-        followRecycle(r.id, d);
+        await followRecycle(r.id, d, localItem);
         return true;
       }
       const it = d && d.item;
-      if (it && S.chat && S.chat.id === r.id && !S.chat.items.has(it.id)) {
-        S.chat.items.set(it.id, it);
-        toChat({ type: "patch", sessionId: r.id, upsert: [serializeItem(it)], remove: [] });
+      if (chat && S.chat === chat) {
+        chat.items.delete(localItem.id);
+        const upsert: Record<string, unknown>[] = [];
+        if (it && !chat.items.has(it.id)) {
+          chat.items.set(it.id, it);
+          upsert.push(serializeItem(it));
+        }
+        toChat({ type: "patch", sessionId: r.id, upsert, remove: [localItem.id] });
       }
     }
     return true;
   } catch (e) {
+    if (chat && localItem && S.chat === chat) {
+      chat.items.delete(localItem.id);
+      toChat({ type: "patch", sessionId: chat.id, upsert: [], remove: [localItem.id] });
+    }
     S.note = (e as Error).message;
     if (r.name === "new") { S.homeError = (e as Error).message; openHome(); }
     return false;
@@ -220,7 +388,7 @@ export async function recycle() {
   changed();
   try {
     const d = await apiCamel<RecycleResponse>("POST", `/v1/sessions/${encodeURIComponent(r.id)}/recycle`, { device: "Web" });
-    if (d && d.recycledTo && d.recycledTo !== r.id) followRecycle(r.id, d);
+    if (d && d.recycledTo && d.recycledTo !== r.id) await followRecycle(r.id, d);
   } catch (e) {
     S.note = (e as Error).message;
   } finally {

@@ -355,6 +355,11 @@ export function createSendTracker(deps: {
     const prevPhases = sendPhasesBy.get(fromId);
     if (prevPhases && !sendPhasesBy.has(toId)) {
       prevPhases.session = toId;
+      const histPrefix = `sh~${fromId}~`;
+      for (const id of Array.from(prevPhases.before)) {
+        if (!id.startsWith("sh~")) prevPhases.before.add(`${histPrefix}${id}`);
+      }
+      prevPhases.before.add(`${histPrefix}ev:boundary`);
       sendPhasesBy.delete(fromId);
       sendPhasesBy.set(toId, prevPhases);
     }

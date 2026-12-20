@@ -19,6 +19,18 @@ import type {
 const OLDER_TIMEOUT_MS = 8000;
 const OLDER_RETRY_BASE_MS = 2000;
 const OLDER_MAX_RETRIES = 2;
+const RECYCLED_BLOCK_PREFIXES = ["m:", "cl:", "art:", "b:", "g:", "tb:"];
+
+function remapRecycledBlockId(blockId: string, histPrefix: string): string | null {
+  if (blockId === "live") return null;
+  for (const p of RECYCLED_BLOCK_PREFIXES) {
+    if (blockId.startsWith(p)) {
+      const rest = blockId.slice(p.length);
+      return rest && !rest.startsWith("sh~") ? `${p}${histPrefix}${rest}` : null;
+    }
+  }
+  return !blockId.startsWith("sh~") ? `${histPrefix}${blockId}` : null;
+}
 
 export interface ReconcilerDeps {
   root: HTMLElement;
@@ -260,6 +272,7 @@ export function createReconciler(deps: ReconcilerDeps) {
     preservePrepend?: boolean;
     noAnimate?: boolean;
     tailEntranceOnly?: boolean;
+    promotedFrom?: string;
   }): void {
     const forceScrollBottom = Boolean(opts && opts.forceScrollBottom);
     const preservePrepend = Boolean(opts && opts.preservePrepend);
@@ -351,6 +364,37 @@ export function createReconciler(deps: ReconcilerDeps) {
           entry.el.classList.remove("kept");
         }
       }
+      const histPrefix = opts?.promotedFrom ? `sh~${opts.promotedFrom}~` : "";
+      if (histPrefix) {
+        for (const fid of Array.from(openFolds)) {
+          const mapped = remapRecycledBlockId(fid, histPrefix);
+          if (mapped && nextIds.has(mapped)) {
+            openFolds.delete(fid);
+            openFolds.add(mapped);
+          }
+        }
+        for (const qid of Array.from(openQuoteFolds)) {
+          if (!qid.startsWith("sh~")) {
+            const colon = qid.indexOf(":");
+            const base = colon >= 0 ? qid.slice(0, colon) : qid;
+            const suffix = colon >= 0 ? qid.slice(colon) : "";
+            const mappedBase = `${histPrefix}${base}`;
+            if (nextIds.has(mappedBase)) {
+              openQuoteFolds.delete(qid);
+              openQuoteFolds.add(`${mappedBase}${suffix}`);
+            }
+          }
+        }
+        for (const [oldId, entry] of Array.from(blockNodes.entries())) {
+          if (nextIds.has(oldId)) continue;
+          const mapped = remapRecycledBlockId(oldId, histPrefix);
+          if (mapped && nextIds.has(mapped) && !blockNodes.has(mapped)) {
+            blockNodes.delete(oldId);
+            blockNodes.set(mapped, entry);
+            entry.el.dataset.blockId = mapped;
+          }
+        }
+      }
       const orphans = new Map<string, string>();
       const sharedByItem = new Map<string, string>();
       for (const [id, entry] of blockNodes.entries()) {
@@ -361,6 +405,7 @@ export function createReconciler(deps: ReconcilerDeps) {
           for (const itemId of entry.itemIds || []) sharedByItem.set(`${kind}:${itemId}`, id);
         }
       }
+      const remappedOrphans = new Set<string>();
       for (let i = 0; i < blocks.length; i += 1) {
         const block = blocks[i];
         if (blockNodes.has(block.id)) continue;
@@ -382,6 +427,15 @@ export function createReconciler(deps: ReconcilerDeps) {
           blockNodes.delete(oldId);
           blockNodes.set(block.id, entry);
           entry.el.dataset.blockId = block.id;
+          remappedOrphans.add(block.id);
+          if (openFolds.delete(oldId)) openFolds.add(block.id);
+          const quotePrefix = `${oldId}:`;
+          for (const qid of Array.from(openQuoteFolds)) {
+            if (qid.startsWith(quotePrefix)) {
+              openQuoteFolds.delete(qid);
+              openQuoteFolds.add(`${block.id}${qid.slice(oldId.length)}`);
+            }
+          }
         }
       }
 
@@ -409,7 +463,12 @@ export function createReconciler(deps: ReconcilerDeps) {
         for (let i = blocks.length - 1; i >= 0 && tailAnimatedIds.size < 6; i -= 1) {
           const b = blocks[i];
           if (b.type === "meta" || b.type === "live") continue;
-          if (blockNodes.has(b.id)) break;
+          if (blockNodes.has(b.id)) {
+            // Keep scanning past an optimistic user bubble remapped in place across a recycle
+            // boundary so the newly inserted boundary divider right above it animates in smoothly.
+            if (remappedOrphans.has(b.id) && b.type === "user") continue;
+            break;
+          }
           tailAnimatedIds.add(b.id);
         }
       }
