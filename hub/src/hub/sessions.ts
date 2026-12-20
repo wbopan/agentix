@@ -374,7 +374,9 @@ export async function executeSessionRecycle(
         response: new Response(
           JSON.stringify({ error: `recycle outcome unconfirmed: ${detail}`, unconfirmed: true }),
           {
-            status: 502,
+            // Use 409 (not retryable 502) so legacy clients without client_msg_id do not
+            // auto-retry and create a second session after Runner already sent a 200 head.
+            status: 409,
             headers: {
               "Content-Type": "application/json",
               "X-Agentix-Persist-Outcome": "1",

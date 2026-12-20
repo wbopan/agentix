@@ -193,37 +193,10 @@ export async function withClientSendIdempotency(
     );
     if (row && now - Number(row.ts) < CLIENT_SEND_TTL_MS) {
       if (String(row.fingerprint) !== fingerprint) return conflictResponse();
-      const rowStatus = Number(row.status);
-      const rowSession = String(row.session);
-      if (rowStatus >= 500) {
-        // An earlier recycle accepted a 200 head but lost its body stream before Hub saw newSid.
-        // If the session has since retired to a confirmed active session, upgrade and replay 200.
-        const moved = h.board.activeSessionForRetired(rowSession);
-        if (moved && moved.sessionId !== rowSession) {
-          const recoveredBody = JSON.stringify({
-            ok: true,
-            recycled_to: moved.sessionId,
-            agent: moved.agent,
-            already_recycled: true,
-          });
-          h.board.sql.exec(
-            "UPDATE client_sends SET session = ?, status = 200, body = ? WHERE id = ?",
-            moved.sessionId,
-            recoveredBody,
-            clientMsgId,
-          );
-          return replayClientSend(h, {
-            status: 200,
-            body: recoveredBody,
-            session: moved.sessionId,
-            fingerprint,
-          });
-        }
-      }
       return replayClientSend(h, {
-        status: rowStatus,
+        status: Number(row.status),
         body: String(row.body),
-        session: rowSession,
+        session: String(row.session),
         fingerprint,
       });
     }

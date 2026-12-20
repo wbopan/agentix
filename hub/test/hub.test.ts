@@ -2534,78 +2534,103 @@ describe("client_msg_id idempotency", () => {
     expect(queries.filter((q) => q.includes("GROUP BY machine"))).toHaveLength(1);
   });
 
-  it("never fabricates 200 or duplicates POST /v1/sessions when a recycle stream drops after a 200 head", async () => {
+  it("never fabricates 200, auto-upgrades from unrelated recycles, or returns retryable 502 on unconfirmed recycle stream loss", async () => {
     const t = setupIdemHub();
     t.setMode("drop-body");
 
-    // 1) Cold auto-recycle drops body after 200 head: returns 502 unconfirmed (not fake 200) and blocks second session creation.
+    // 1) Legacy client WITHOUT client_msg_id gets non-retryable 409 (never 502) and no leaked internal header.
+    const legDrop = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
+      body: JSON.stringify({ text: "legacy cold drop", device: "iPhone" }),
+    }));
+    expect(legDrop.status).toBe(409);
+    expect(legDrop.headers.get("X-Agentix-Persist-Outcome")).toBeNull();
+    expect((await legDrop.json() as Record<string, unknown>).unconfirmed).toBe(true);
+    expect(t.calls).toHaveLength(1);
+
+    // 2) Cold auto-recycle with client_msg_id dropping body after 200 head returns 409 unconfirmed and blocks second creation.
     const r1 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
       body: JSON.stringify({ text: "cold recycle drop", device: "iPhone", client_msg_id: "cid-rec-drop" }),
     }));
-    expect(r1.status).toBe(502);
+    expect(r1.status).toBe(409);
     expect(r1.headers.get("X-Agentix-Persist-Outcome")).toBeNull();
     const b1 = await r1.json() as Record<string, unknown>;
     expect(b1.unconfirmed).toBe(true);
     expect(String(b1.error)).toContain("response stream lost");
-    expect(t.calls.map((c) => c.path)).toEqual(["/v1/sessions"]);
+    expect(t.calls.map((c) => c.path)).toEqual(["/v1/sessions", "/v1/sessions"]);
     expect(t.board.agent(t.agentName)!.session_id).toBe("S-OLD");
     expect(t.sql.exec("SELECT n FROM posts WHERE channel = ?", t.agentName).toArray()).toHaveLength(0);
 
-    // Retry while still unconfirmed replays 502 without calling POST /v1/sessions a second time.
+    // Retry while still unconfirmed replays 409 without calling POST /v1/sessions again.
     t.setMode("ok");
     const r2 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
       body: JSON.stringify({ text: "cold recycle drop", device: "iPhone", client_msg_id: "cid-rec-drop" }),
     }));
-    expect(r2.status).toBe(502);
+    expect(r2.status).toBe(409);
     expect(r2.headers.get("X-Agentix-Idempotent-Replay")).toBe("1");
     expect(await r2.json()).toEqual(b1);
-    expect(t.calls).toHaveLength(1);
+    expect(t.calls).toHaveLength(2);
 
-    // Once the agent moves to the confirmed new session, retrying the same client_msg_id recovers 200 with recycled_to.
-    t.board.commitUserRecycle(t.agentName, "S-OLD", "S-NEW-RECOVERED", "recovered", "person");
+    // A later UNRELATED request B succeeds and recycles S-OLD -> S-NEW-1.
+    const rOther = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
+      body: JSON.stringify({ text: "unrelated message B", device: "iPhone", client_msg_id: "cid-unrelated-b" }),
+    }));
+    expect(rOther.status).toBe(200);
+    expect((await rOther.json() as Record<string, unknown>).recycled_to).toBe("S-NEW-1");
+    expect(t.calls).toHaveLength(3);
+
+    // Retrying A MUST STILL replay 409 unconfirmed — never falsely upgraded to 200 by unrelated B!
     const r3 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
       body: JSON.stringify({ text: "cold recycle drop", device: "iPhone", client_msg_id: "cid-rec-drop" }),
     }));
-    expect(r3.status).toBe(200);
+    expect(r3.status).toBe(409);
     expect(r3.headers.get("X-Agentix-Idempotent-Replay")).toBe("1");
-    expect(await r3.json()).toEqual({
-      ok: true,
-      recycled_to: "S-NEW-RECOVERED",
-      agent: t.agentName,
-      already_recycled: true,
-    });
-    expect(t.calls).toHaveLength(1);
+    expect(await r3.json()).toEqual(b1);
+    expect(t.calls).toHaveLength(3);
+    expect(t.sql.exec("SELECT text FROM posts WHERE channel = ?", t.agentName).toArray())
+      .toEqual([{ text: "unrelated message B" }]);
 
-    // 2) Explicit POST /v1/sessions/<id>/recycle dropping body after 200 head behaves identically.
+    // 3) Explicit POST /v1/sessions/<id>/recycle dropping body after 200 head behaves identically even after an unrelated recycle.
     t.sql.exec("UPDATE agents SET working = 0, local_busy = 0 WHERE name = ?", t.agentName);
     t.setMode("drop-body");
-    const m1 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-NEW-RECOVERED/recycle", {
+    const m1 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-NEW-1/recycle", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ device: "Web", client_msg_id: "cid-manual-drop" }),
+      body: JSON.stringify({ text: "manual drop follow-up", device: "Web", client_msg_id: "cid-manual-drop" }),
     }));
-    expect(m1.status).toBe(502);
+    expect(m1.status).toBe(409);
     expect(m1.headers.get("X-Agentix-Persist-Outcome")).toBeNull();
     const mb1 = await m1.json() as Record<string, unknown>;
     expect(mb1.unconfirmed).toBe(true);
-    expect(t.calls).toHaveLength(2);
+    expect(t.calls).toHaveLength(4);
 
     t.setMode("ok");
-    const m2 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-NEW-RECOVERED/recycle", {
+    const mOther = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-NEW-1/recycle", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ device: "Web", client_msg_id: "cid-manual-drop" }),
+      body: JSON.stringify({ text: "unrelated manual recycle", device: "Web", client_msg_id: "cid-manual-other" }),
     }));
-    expect(m2.status).toBe(502);
+    expect(mOther.status).toBe(200);
+    expect(t.calls).toHaveLength(5);
+
+    const m2 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-NEW-1/recycle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "manual drop follow-up", device: "Web", client_msg_id: "cid-manual-drop" }),
+    }));
+    expect(m2.status).toBe(409);
     expect(m2.headers.get("X-Agentix-Idempotent-Replay")).toBe("1");
     expect(await m2.json()).toEqual(mb1);
-    expect(t.calls).toHaveLength(2);
+    expect(t.calls).toHaveLength(5);
   });
 
   it("awaits the in-flight response body so concurrent retries receive the full payload instead of an intermediate fallback", async () => {
