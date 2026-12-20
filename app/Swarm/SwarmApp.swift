@@ -293,10 +293,18 @@ final class Nav {
     // so popping it slides the whole drawer away. `pane` is always the top of the stack; setting
     // it pushes (or pops back to a page already in the stack).
 
+    var phoneDrawer = PhoneDrawerStack<Pane>()
+
     /// Pages above the Overview (or above the main chat, see `phoneStackOverChat`), top last.
-    var phoneStack: [Pane] = []
+    var phoneStack: [Pane] {
+        get { phoneDrawer.pages }
+        set { phoneDrawer.pages = newValue }
+    }
     /// The bottom page of `phoneStack` was opened over the main chat, with no Overview under it.
-    var phoneStackOverChat = false
+    var phoneStackOverChat: Bool {
+        get { phoneDrawer.overChat }
+        set { phoneDrawer.overChat = newValue }
+    }
     /// How far the top page has slid off to the right, 0...1 (a pop in progress, or a push).
     var phonePop: CGFloat = 0
     @ObservationIgnored private var replacingTop = false
@@ -304,25 +312,17 @@ final class Nav {
     private func syncPhoneStack() {
         guard !replacingTop else { return }
         if pane == .members {
-            phoneStack = []
-            phoneStackOverChat = false
+            phoneDrawer.reset()
             phonePop = 0
             return
         }
-        if let i = phoneStack.firstIndex(of: pane) {
-            phoneStack.removeSubrange((i + 1)...)
-            return
-        }
-        let pushing = drawer == .swarm
+        var pushing = false
         withoutAnimation {
+            let drawerOpen = drawer == .swarm
+            pushing = phoneDrawer.sync(to: pane, isOverview: false, drawerOpen: drawerOpen)
             if pushing {
-                if phoneStack.isEmpty { phoneStackOverChat = false }
-                phoneStack.append(pane)
                 phonePop = 1
-            } else {
-                // Opened from the main chat: a fresh stack with the chat under it.
-                phoneStack = [pane]
-                phoneStackOverChat = true
+            } else if !drawerOpen {
                 phonePop = 0
             }
         }
@@ -351,16 +351,16 @@ final class Nav {
 
     /// Swaps the top page without a slide (another artifact picked from the artifact's own menu).
     func phoneReplaceTop(_ page: Pane) {
-        guard !phoneStack.isEmpty else { pane = page; return }
+        guard !phoneDrawer.pages.isEmpty else { pane = page; return }
         replacingTop = true
-        phoneStack[phoneStack.count - 1] = page
+        defer { replacingTop = false }
+        phoneDrawer.replaceTop(with: page)
         pane = page
-        replacingTop = false
     }
 
     /// Whether popping the top page reveals another page in the drawer (otherwise it reveals the chat).
     var phonePopsInDrawer: Bool {
-        !phoneStack.isEmpty && !(phoneStack.count == 1 && phoneStackOverChat)
+        phoneDrawer.popsInDrawer
     }
 
     /// The drawer's Back: slides the top page off to the page under it, or the drawer off the chat.
@@ -382,7 +382,7 @@ final class Nav {
     /// Ends a pop once the top page is off screen: the page under it becomes the top.
     func finishPhonePop() {
         withoutAnimation {
-            pane = phoneStack.dropLast().last ?? .members
+            pane = phoneDrawer.pageUnderTop ?? .members
             phonePop = 0
         }
     }
@@ -721,14 +721,15 @@ final class Nav {
         case .members:
             return (.members, nil)
         case .member(let convID):
-            guard convID != scopeID else { return (.members, nil) }
+            let resolvedID = resolvedSessionID(convID)
+            guard resolvedID != scopeID else { return (.members, nil) }
             let model = appModel
             let keep = SwarmRouting.keepsMemberPane(
-                convID,
+                resolvedID,
                 listLoaded: model?.loadedOnce ?? false,
-                isKnown: model.map { $0.summary(convID) != nil || $0.peer(for: convID) != nil } ?? false
+                isKnown: model.map { $0.summary(resolvedID) != nil || $0.peer(for: resolvedID) != nil } ?? false
             )
-            return keep ? (.member(convID), nil) : (.members, nil)
+            return keep ? (.member(resolvedID), nil) : (.members, nil)
         case .web(let tabID):
             guard webTabs[tabID] != nil, tabs(in: scopeID).contains(.web(tabID)) else {
                 return (.members, nil)
@@ -743,7 +744,7 @@ final class Nav {
             }
             return (.desktop(nodeID), nil)
         case .artifact(let relPath):
-            let ownerSID = savedArtSID ?? scopeID
+            let ownerSID = resolvedSessionID(savedArtSID ?? scopeID)
             let belongsToScope = ownerSID == scopeID
                 || (appModel?.peers(for: scopeID).contains(where: { $0.session == ownerSID }) == true)
             guard belongsToScope else { return (.members, nil) }
@@ -757,6 +758,11 @@ final class Nav {
         }
     }
 
+    private func resolvedSessionID(_ id: String) -> String {
+        guard let map = appModel?.createdNew, !map.isEmpty else { return id }
+        return SwarmRouting.resolvedSession(id, replacements: map)
+    }
+
     /// The worker chat on screen in the pane: the pane itself, or the agent column beside content.
     var paneMember: String? {
         if case .member(let id) = pane { return id }
@@ -764,32 +770,165 @@ final class Nav {
         return nil
     }
 
+    /// Collects active session replacements referenced anywhere in pane navigation state
+    /// (`pane`, `agentPane`, `phoneStack`, `artifactSessionID`, or forward-pane history).
+    func recycledPaneReplacements(in replacements: [String: String]) -> [String: String] {
+        guard !replacements.isEmpty else { return [:] }
+        var updates: [String: String] = [:]
+        func check(_ id: String) {
+            let resolved = SwarmRouting.resolvedSession(id, replacements: replacements)
+            if resolved != id { updates[id] = resolved }
+        }
+        if case .member(let id) = pane { check(id) }
+        if case .member(let id)? = agentPane { check(id) }
+        for page in phoneDrawer.pages {
+            if case .member(let id) = page { check(id) }
+        }
+        if let id = artifactSessionID { check(id) }
+        if let id = keys.forwardPaneMember { check(id) }
+        return updates
+    }
+
+    /// Updates open pane state (`pane`, `agentPane`, `phoneStack`, `artifactSessionID`, and
+    /// forward-pane history) in place when referenced member sessions are recycled, without
+    /// pushing duplicate pages onto the iPhone drawer stack or disturbing `phoneStackOverChat`.
+    func applyRecycledMembers(_ replacements: [String: String]) {
+        guard !replacements.isEmpty else { return }
+        let rewrite: (Pane) -> Pane = { page in
+            guard case .member(let id) = page else { return page }
+            let next = SwarmRouting.resolvedSession(id, replacements: replacements)
+            return next == id ? page : .member(next)
+        }
+        withoutAnimation {
+            let nextPane = rewrite(pane)
+            let nextAgentPane = agentPane.map(rewrite)
+            let hadStack = !phoneDrawer.pages.isEmpty
+            phoneDrawer.mapPagesInPlace { page in
+                let updated = rewrite(page)
+                if case .member(let id) = updated, id == current { return nil }
+                return updated
+            }
+            if nextPane != pane {
+                let effectivePane: Pane = {
+                    if case .member(let id) = nextPane, id == current {
+                        return split ? .members : (phoneDrawer.pages.last ?? .members)
+                    }
+                    return nextPane
+                }()
+                if !split {
+                    if effectivePane == .members {
+                        phoneDrawer.reset()
+                        phonePop = 0
+                    } else if !hadStack || phoneDrawer.pages.last != effectivePane {
+                        phoneDrawer.replaceTop(with: effectivePane)
+                        if phoneDrawer.pages.isEmpty {
+                            phoneDrawer.pages = [effectivePane]
+                        }
+                    }
+                    replacingTop = true
+                    defer { replacingTop = false }
+                    pane = effectivePane
+                } else {
+                    pane = effectivePane
+                }
+            }
+            if let nextAgentPane, nextAgentPane != agentPane {
+                if case .member(let id) = nextAgentPane, id == current {
+                    agentPane = .members
+                } else {
+                    agentPane = nextAgentPane
+                }
+            }
+            if let artID = artifactSessionID {
+                let nextArtID = SwarmRouting.resolvedSession(artID, replacements: replacements)
+                if nextArtID != artID { artifactSessionID = nextArtID }
+            }
+            if let forwardID = keys.forwardPaneMember {
+                let nextForwardID = SwarmRouting.resolvedSession(forwardID, replacements: replacements)
+                if nextForwardID != forwardID { keys.forwardPaneMember = nextForwardID }
+            }
+        }
+    }
+
     /// Updates an open member pane when its session is recycled into a fresh conversation.
     func followRecycledMember(from oldID: String, to newID: String) {
         guard oldID != newID else { return }
+        applyRecycledMembers([oldID: newID])
+    }
+
+    /// Follows an in-place recycle or home first-send promotion of the main chat (`current`),
+    /// keeping any open right pane or iPhone drawer stack intact instead of closing or resetting it.
+    func followRecycledCurrent(from oldID: String, to newID: String) {
+        let target = resolvedSessionID(newID)
+        guard current == oldID, target != oldID else { return }
+        RecentUse.note(target)
         withoutAnimation {
-            if case .member(let id) = pane, id == oldID { pane = .member(newID) }
-            if case .member(let id)? = agentPane, id == oldID { agentPane = .member(newID) }
+            if split, activeLayoutScope == oldID {
+                saveCurrentPaneLayout()
+                if var migrated = paneLayouts.removeValue(forKey: oldID) {
+                    if migrated.pane == .member(oldID) || migrated.pane == .member(target) {
+                        migrated.pane = .members
+                    }
+                    if migrated.agentPane == .member(oldID) || migrated.agentPane == .member(target) {
+                        migrated.agentPane = .members
+                    }
+                    if migrated.artifactSessionID == oldID {
+                        migrated.artifactSessionID = target
+                    }
+                    paneLayouts[target] = migrated
+                    persistPaneLayouts()
+                }
+                activeLayoutScope = target
+            } else if activeLayoutScope == oldID {
+                activeLayoutScope = target
+            }
+            if artifactSessionID == oldID {
+                artifactSessionID = target
+            }
+            if !split {
+                phoneDrawer.mapPagesInPlace { page in
+                    if page == .member(oldID) || page == .member(target) { return nil }
+                    return page
+                }
+                if pane == .member(oldID) || pane == .member(target) {
+                    let next = phoneDrawer.pages.last ?? .members
+                    replacingTop = true
+                    defer { replacingTop = false }
+                    pane = next
+                    if next == .members { phonePop = 0 }
+                }
+            } else if pane == .member(oldID) || pane == .member(target) {
+                pane = .members
+            }
+            if agentPane == .member(oldID) || agentPane == .member(target) {
+                agentPane = .members
+            }
+            if keys.forwardPaneMember == oldID || keys.forwardPaneMember == target {
+                keys.forwardPaneMember = nil
+            }
+            current = target
         }
     }
 
     /// Only the main transcript and Overview open an agent alongside the current chat.
     func openBeside(_ conversation: String) {
-        guard conversation != current else {
+        let target = resolvedSessionID(conversation)
+        guard target != current else {
             if split { showAgent(.members) } else { slideClosed() }
             return
         }
-        RecentUse.note(conversation)
+        RecentUse.note(target)
         if split {
-            showMember(conversation)
+            showMember(target)
         } else {
-            phoneOpen(.member(conversation))
+            phoneOpen(.member(target))
         }
     }
 
     /// Opens a member beside the conversation; the conversation itself goes back to Overview.
     func showMember(_ conversation: String) {
-        showAgent(conversation == current ? .members : .member(conversation))
+        let target = resolvedSessionID(conversation)
+        showAgent(target == current ? .members : .member(target))
     }
 
     /// Shows an agent page; with three columns on screen it replaces the agent column and the
@@ -894,18 +1033,19 @@ final class Nav {
     /// build 182 only the agent rows did, so a pinned worker row (and the right drawer) dropped the
     /// drawer in one frame instead of sliding it back.
     func open(_ id: String) {
+        let target = resolvedSessionID(id)
         keys.memberCycle = []
         keys.paneFocused = false
-        if split && paneCoversMain && showPane && id == current {
+        if split && paneCoversMain && showPane && target == current {
             setShowPane(false, animated: true)
         }
-        if id != current { Perf.begin("switch"); RecentUse.note(id) }
+        if target != current { Perf.begin("switch"); RecentUse.note(target) }
         withoutAnimation {
             page = nil
-            if id != current {
-                let promoting = current.flatMap { appModel?.createdNew[$0] } == id
-                activatePaneLayout(for: id)
-                pendingSplit = split && showPane && !promoting && rootHost.presentedSession != id ? id : nil
+            if target != current {
+                let promoting = current.flatMap { appModel?.createdNew[$0] } == target
+                activatePaneLayout(for: target)
+                pendingSplit = split && showPane && !promoting && rootHost.presentedSession != target ? target : nil
                 if let pending = pendingSplit {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                         guard let self, self.pendingSplit == pending else { return }
@@ -913,7 +1053,7 @@ final class Nav {
                     }
                 }
             }
-            current = id
+            current = target
         }
         slideClosed()
     }
@@ -965,11 +1105,22 @@ final class Nav {
             self.pane = .members
             self.agentPane = .members
             self.artifactSessionID = nil
+            self.phoneDrawer.reset()
+            self.phonePop = 0
         }
         guard afterSlide || drawer == .swarm, pane != .members else { return reset() }
         let tapped = pane
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { [weak self] in
-            guard let self, self.pane == tapped else { return }
+            guard let self else { return }
+            let stillTapped: Bool = {
+                if self.pane == tapped { return true }
+                if case .member(let oldID) = tapped,
+                   case .member(let currentID) = self.pane {
+                    return self.resolvedSessionID(oldID) == currentID
+                }
+                return false
+            }()
+            guard stillTapped else { return }
             self.withoutAnimation(reset)
         }
     }
@@ -1601,7 +1752,10 @@ private struct Detail: View {
                 ChatView(sessionID: current, sharedHost: nav.rootHost)
                     // Follow first send and later recycles.
                     .onChange(of: model.createdNew[current]) { _, real in
-                        if let real, nav.current == current { nav.open(real) }
+                        if let real, nav.current == current {
+                            let target = SwarmRouting.resolvedSession(real, replacements: model.createdNew)
+                            nav.followRecycledCurrent(from: current, to: target)
+                        }
                     }
             } else {
                 ContentUnavailableView {
@@ -1619,14 +1773,19 @@ private struct Detail: View {
         .fadeSwap(nav.page)
         .onChange(of: model.homeSessionID, initial: true) { previous, home in
             guard let home, nav.page == nil, nav.current == nil || nav.current == previous else { return }
-            nav.open(home)
+            if let previous, nav.current == previous,
+               SwarmRouting.resolvedSession(previous, replacements: model.createdNew) == home {
+                nav.followRecycledCurrent(from: previous, to: home)
+            } else {
+                nav.open(home)
+            }
         }
         .onChange(of: nav.current) { _, current in
             if current == nil, nav.page == nil, let home = model.homeSessionID { nav.open(home) }
         }
-        .onChange(of: nav.paneMember.flatMap { model.createdNew[$0] }) { _, real in
-            if let member = nav.paneMember, let real {
-                nav.followRecycledMember(from: member, to: real)
+        .onChange(of: nav.recycledPaneReplacements(in: model.createdNew), initial: true) { _, updates in
+            if !updates.isEmpty {
+                nav.applyRecycledMembers(updates)
             }
         }
     }
