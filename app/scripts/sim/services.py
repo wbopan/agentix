@@ -8,11 +8,15 @@ import sys
 import tempfile
 import time
 from urllib.error import URLError
-from urllib.request import urlopen
+from urllib.request import ProxyHandler, build_opener
+
+
+# All readiness probes target loopback, even on hosts with a system proxy.
+loopback = build_opener(ProxyHandler({}))
 
 
 def get(port, path):
-    with urlopen(f"http://127.0.0.1:{port}{path}", timeout=2) as response:
+    with loopback.open(f"http://127.0.0.1:{port}{path}", timeout=2) as response:
         return json.load(response)
 
 

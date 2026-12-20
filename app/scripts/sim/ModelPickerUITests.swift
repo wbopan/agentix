@@ -44,21 +44,37 @@ final class ModelPickerUITests: XCTestCase {
 
     private func close(_ app: XCUIApplication) {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06)).tap()
-        sleep(1)
+        XCTAssertTrue(app.segmentedControls.buttons["Claude"].waitForNonExistence(timeout: 5))
+    }
+
+    private func confirmHandoff(_ app: XCUIApplication, title: String, model: String) {
+        let handoff = button(app, containing: title)
+        XCTAssertTrue(handoff.waitForExistence(timeout: 5))
+        handoff.tap()
+        XCTAssertTrue(handoff.waitForNonExistence(timeout: 5))
+        // The popover closes before the request completes. The chip reflects the applied model.
+        let chip = app.buttons.matching(NSPredicate(
+            format: "label == %@ AND value BEGINSWITH %@", "Model and effort", model
+        )).firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 10), "The handoff did not apply \(model)")
     }
 
     func testEverything() throws {
-        continueAfterFailure = true
+        continueAfterFailure = false
         let app = launch()
         sleep(7)
         shot("0-home")
         XCTAssertTrue(openPicker(app), "the chip did not open the picker")
         shot("1-open")
         let engine = app.segmentedControls.buttons["Claude"].firstMatch
-        let initial = engine.frame
-
-        app.segmentedControls.buttons["Claude"].tap()
+        XCTAssertTrue(app.segmentedControls.buttons["Antigravity"].isSelected)
+        engine.tap()
         XCTAssertTrue(button(app, containing: "Opus 5.5").waitForExistence(timeout: 5), "no Claude models")
+        // The quota switch is only available on an applied account.
+        confirmHandoff(app, title: "Handoff to Claude Code", model: "Opus 5.5")
+        XCTAssertTrue(openPicker(app))
+        XCTAssertTrue(engine.isSelected)
+        let initial = engine.frame
         let header = app.buttons["picker-account"]
         XCTAssertTrue(header.waitForExistence(timeout: 3))
         header.tap()
@@ -81,13 +97,18 @@ final class ModelPickerUITests: XCTestCase {
         XCTAssertEqual(engine.frame, initial, "quota warning resized the picker")
         shot("3-banner")
         swap.tap()
-        XCTAssertFalse(swap.waitForExistence(timeout: 2), "the banner stayed after switching account")
+        XCTAssertTrue(swap.waitForNonExistence(timeout: 5), "the banner stayed after switching account")
 
         app.segmentedControls.buttons["Codex"].tap()
         XCTAssertTrue(button(app, containing: "GPT-6.3 Astra").waitForExistence(timeout: 5), "no Codex models")
         XCTAssertEqual(engine.frame, initial, "switching to Codex changed the panel geometry")
         shot("4-codex")
+        XCTAssertTrue(button(app, containing: "Handoff to Codex").waitForExistence(timeout: 5))
         close(app)
+        XCTAssertTrue(openPicker(app))
+        XCTAssertTrue(engine.isSelected, "dismissing the picker changed the applied engine")
+        app.segmentedControls.buttons["Codex"].tap()
+        confirmHandoff(app, title: "Handoff to Codex", model: "GPT-6.3 Astra")
         shot("5-home-codex")
 
         // The pick sticks: the panel opens on Codex again.

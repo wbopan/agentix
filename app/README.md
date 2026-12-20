@@ -10,7 +10,7 @@ For a signed Release build, set your team and unique app identifier in `Config/L
 
 ## Simulator regression tests
 
-Use a fresh English iOS simulator with the software keyboard enabled. Run one device at a time. The harness uses loopback ports 41180–41185 for a sample board, the read-only Python runner with a temporary home, and isolated archive and voice scenarios. It needs no account or microphone service credentials.
+Use a fresh English iOS simulator with the software keyboard enabled. Run one device at a time. The harness uses loopback ports 41180–41185 for a sample board, the Python runner and isolated archive and voice scenarios. The runner uses a temporary home with synthetic transcripts and skips normal engine startup. Its HTTP API still accepts writes. No account or microphone service credentials are needed.
 
 ```sh
 scripts/stage_sim.sh

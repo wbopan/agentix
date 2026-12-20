@@ -75,7 +75,12 @@ jobs:
           scripts/stage_sim.sh
           python3 build/SimulatorServices/app/scripts/sim/services.py
           xcodegen generate --spec simulator.yml
-          xcodebuild build-for-testing -quiet -project Swarm.xcodeproj -scheme Swarm \
+          set -o pipefail
+          xcodebuild build-for-testing -project Swarm.xcodeproj -scheme Swarm \
             -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/sim" CODE_SIGNING_ALLOWED=NO
-          test -n "$(find "$RUNNER_TEMP/sim/Build/Products" -name SwarmUITests.xctest -print -quit)"
+            -derivedDataPath "$RUNNER_TEMP/sim" CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/sim.log"
+          grep -Fq '** TEST BUILD SUCCEEDED **' "$RUNNER_TEMP/sim.log"
+          tests=$(find "$RUNNER_TEMP/sim/Build/Products" -name SwarmUITests.xctest -print -quit)
+          test -n "$tests"
+          test -x "$tests/SwarmUITests"
+          lipo -info "$tests/SwarmUITests"

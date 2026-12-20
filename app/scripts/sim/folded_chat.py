@@ -1,4 +1,4 @@
-"""Run the real read-only runner for FoldedChatUITests on simulator localhost."""
+"""Run the Python runner on loopback with a temporary home for FoldedChatUITests."""
 
 import json
 import os
