@@ -213,6 +213,7 @@ export class EngineHost {
       agyhost: {
         pid: this.proc?.pid, host: process.pid, cwd: this.o.cwd, binary: this.binary, started: this.started,
         init: this.init, sessions: this.sessions, touched: [...this.touched].sort(), active_prompts: this.activePrompts(),
+        inherited_prompt_done: true,
         prompt_receipts: Object.fromEntries(this.receipts),
         steering_receipts: Object.fromEntries(this.steering),
         // The account it signs in with, which the runner checks against its list: the Claude keychain slot, and for

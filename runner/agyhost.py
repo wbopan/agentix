@@ -222,7 +222,7 @@ class Host:
                 hello = {"agyhost": {"pid": self.proc.pid, "host": os.getpid(), "cwd": self.cwd, "binary": self.binary,
                                      "started": self.started, "init": self.init, "sessions": self.sessions,
                                      "touched": sorted(self.touched),
-                                     "active_prompts": self._active_prompts(),
+                                     "active_prompts": self._active_prompts(), "inherited_prompt_done": True,
                                      "prompt_receipts": self.prompt_receipts,
                                      "steering_receipts": self.steering_receipts,
                                      # The account it signs in with, which the runner checks against its list: the

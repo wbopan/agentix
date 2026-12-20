@@ -3,8 +3,8 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { afterEach, describe, expect, inject, it } from "vitest";
+import { dirname, join, resolve } from "node:path";
+import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import { EngineListener, EngineProcess, EngineSpec, pidAlive } from "../src/acp/engine";
 
 const FAKE = resolve(__dirname, "fixtures/fake-acp.mjs");
@@ -140,4 +140,44 @@ describe("mixed hosts", () => {
       b.detach();
     }
   });
+});
+
+it("rechecks a legacy AGY host only after a sibling prompt finishes", async () => {
+  const path = sockPath();
+  const legacy = resolve(__dirname, "fixtures/legacy-host.py");
+  const host: EngineSpec = {
+    kind: "agy", cwd: tmpdir(), home: dirname(path), account: "antigravity", socketPath: path,
+    spawnHost: () => ({
+      argv: ["python3", "-B", legacy, tmpdir(), path, process.execPath, FAKE],
+      cwd: tmpdir(), env: { PATH: process.env.PATH, HOME: dirname(path), FAKE_SLOW_MS: "1000" },
+    }),
+  };
+  const old = new EngineProcess(host, listener().l);
+  old.start();
+  const { sessionId } = await old.call<{ sessionId: string }>("session/new", {});
+  hosts.push(old.hostPid!);
+  const sibling = await old.call<{ sessionId: string }>("session/new", {});
+  const inherited = old.call("session/prompt", { sessionId, prompt: [{ text: "SLOW" }] });
+  await new Promise(r => setTimeout(r, 100));
+  old.detach();
+  await expect(inherited).rejects.toThrow(/handed to the next runner/);
+  const { l, events } = listener();
+  const next = new EngineProcess(host, l);
+  next.start();
+  await next.ready.wait(10_000);
+  expect(next.hello?.inherited_prompt_done).toBeUndefined();
+  expect(Object.keys(next.activePrompts)).toEqual([sessionId]);
+  const generation = next.generation;
+  const local = next.call("session/prompt", { sessionId, prompt: [{ text: "busy2" }] });
+  await new Promise(r => setTimeout(r, 1300));
+  const other = next.call("session/prompt", { sessionId: sibling.sessionId, prompt: [{ text: "SLOW" }] });
+  await local;
+  expect(events.done).toEqual([]);
+  await expect(other).resolves.toMatchObject({ stopReason: "end_turn" });
+  await vi.waitFor(() => expect(events.done).toEqual([sessionId]));
+  expect(next.hostPid).toBe(old.hostPid);
+  expect(next.pid).toBe(old.pid);
+  expect(next.activePrompts).toEqual({});
+  expect(next.generation).toBe(generation);
+  next.detach();
 });

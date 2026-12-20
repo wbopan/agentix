@@ -126,6 +126,7 @@ export class EngineProcess {
   commands: unknown[] | null = null;
   sessionCommands: Record<string, unknown[]> = {};
   private runLoop: Promise<void> | null = null;
+  private refreshing: RpcConnection | null = null;
 
   constructor(readonly spec: EngineSpec, private readonly listener: EngineListener, opts: { adopted?: boolean; draining?: boolean } = {}) {
     this.kind = spec.kind;
@@ -173,9 +174,17 @@ export class EngineProcess {
       const started = now();
       let connected = false, connectFailed = false;
       try {
-        const conn = await this.connect();
+        const prior = this.refreshing ? { host: this.hostPid, pid: this.pid, sessions: Object.keys(this.activePrompts) } : null;
+        this.refreshing = null;
+        const conn = await this.connect(prior !== null);
         connected = true;
+        if (prior && prior.host === this.hostPid && prior.pid === this.pid && this.hello?.active_prompts) {
+          for (const sid of prior.sessions) {
+            if (!(sid in this.hello.active_prompts)) this.listener.promptDone(this, sid);
+          }
+        }
         await conn.closed;
+        if (this.refreshing === conn && !this.handingOff() && !this.stopped) continue;
         if (!this.handingOff()) {
           log(`${this.kind} acp exited`, this.cwd);
           this.listener.telemetry?.("agy_exit", { uptime: Math.round(now() - started), generation: this.generation });
@@ -218,7 +227,7 @@ export class EngineProcess {
     }
   }
 
-  private connect(): Promise<RpcConnection> {
+  private connect(refreshing: boolean): Promise<RpcConnection> {
     return serialize(this.kind, async () => {
       if (this.handingOff() || this.stopped) throw new AcpDetached("detaching");
       const t0 = now();
@@ -254,6 +263,11 @@ export class EngineProcess {
       try { hello = await conn.waitHello(); } catch (e) { conn.close(); throw e; }
       if (this.handingOff() || this.stopped) { conn.close(); throw new AcpDetached("detaching"); }
       this.conn = conn;
+      // A same-process refresh changes no loaded sessions or engine generation.
+      if (refreshing && !spawned && hello.host === this.hostPid && hello.pid === this.pid) {
+        this.ready.open();
+        return conn;
+      }
       this.pid = hello.pid;
       this.hostPid = hello.host ?? null;
       this.binary = Array.isArray(hello.binary) ? hello.binary : null;
@@ -415,7 +429,19 @@ export class EngineProcess {
     }
     // An immediate AGY message can finish while inherited prompts still run.
     // Only the host's prompt_done confirms completion of that older generation.
-    if (this.kind !== "agy" && method === "session/prompt" && typeof sid === "string" && sid) delete this.activePrompts[sid];
+    if (method === "session/prompt" && typeof sid === "string" && sid) {
+      if (this.kind !== "agy") delete this.activePrompts[sid];
+      else if (sid in this.activePrompts && !this.hello?.inherited_prompt_done) {
+        // Legacy hosts omit prompt_done when the local prompt finishes last.
+        // Reattach once at an idle boundary to read the surviving host's hello.
+        c.whenIdle(() => {
+          if (c !== this.conn || this.stopped || this.handingOff() || !Object.keys(this.activePrompts).length) return;
+          this.ready.reset();
+          this.refreshing = c;
+          c.close();
+        });
+      }
+    }
     const ms = (now() - t0) * 1000;
     if (msg.error) {
       const error = msg.error.message || JSON.stringify(msg.error);
