@@ -6,11 +6,11 @@ import { expect, it, vi } from "vitest";
 import { ANSWERED_AFTER } from "../src/transcript/session";
 import { setup, wait } from "./cli-fixture";
 
-it.each(["fresh", "restored", "queued", "mixed", "stale", "progress", "receipts"])("preserves AGY delivery mode across adoption (%s)", async mode => {
+it.each(["fresh", "restored", "queued", "mixed", "stale", "progress", "receipts", "overlap"])("preserves AGY delivery mode across adoption (%s)", async mode => {
   const f = setup();
   const stale = mode === "stale" || mode === "progress";
   const active = mode === "queued" || mode === "mixed" || stale;
-  const { e, sessionId } = await f.engine(!active, { FAKE_SLOW_MS: active ? "2000" : "20000" }, "agy");
+  const { e, sessionId } = await f.engine(!active, { FAKE_SLOW_MS: active ? "2000" : mode === "overlap" ? "14500" : "20000" }, "agy");
   const dir = join(f.home, ".gemini/antigravity-cli");
   mkdirSync(join(dir, "conversations"), { recursive: true });
   writeFileSync(join(dir, "settings.json"), JSON.stringify({ queuedMessages: "send-immediately" }));
@@ -65,6 +65,21 @@ it.each(["fresh", "restored", "queued", "mixed", "stale", "progress", "receipts"
     for (const text of ["second", "third"]) expect(await (await send(text, true)).json()).toMatchObject({ item: { queued: true } });
     expect((await send("interrupt")).status).toBe(202);
     await vi.waitFor(() => expect(eventsOf()).toEqual([first, "done", "interrupt", "done", "second", "done", "third", "done"]), wait);
+    return;
+  }
+  if (mode === "overlap") {
+    expect((await send("busy2")).status).toBe(202);
+    await vi.waitFor(() => expect(eventsOf()).toEqual(["PARKED", "busy2"]), wait);
+    expect(await (await send("second", true)).json()).toMatchObject({ item: { queued: true } });
+    child.kill("SIGUSR1");
+    await vi.waitFor(() => expect(child.exitCode).toBe(0), wait);
+    const next = await f.runner();
+    const messages = url + "/messages";
+    expect(await (await next.post(messages, { text: "third", invert: true })).json()).toMatchObject({ item: { queued: true } });
+    expect((await next.post(messages, { text: "interrupt" })).status).toBe(202);
+    await vi.waitFor(() => expect(eventsOf()).toEqual([
+      "PARKED", "busy2", "interrupt", "done", "done", "done", "second", "done", "third", "done",
+    ]), wait);
     return;
   }
   if (mode === "receipts") {

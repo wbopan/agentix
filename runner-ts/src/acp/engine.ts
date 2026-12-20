@@ -413,7 +413,9 @@ export class EngineProcess {
       this.listener.telemetry?.("acp_error", { session: sid, ms: (now() - t0) * 1000, method, error: "timed out" });
       throw new AcpError(`${method} timed out`);
     }
-    if (method === "session/prompt" && typeof sid === "string" && sid) delete this.activePrompts[sid];
+    // An immediate AGY message can finish while inherited prompts still run.
+    // Only the host's prompt_done confirms completion of that older generation.
+    if (this.kind !== "agy" && method === "session/prompt" && typeof sid === "string" && sid) delete this.activePrompts[sid];
     const ms = (now() - t0) * 1000;
     if (msg.error) {
       const error = msg.error.message || JSON.stringify(msg.error);

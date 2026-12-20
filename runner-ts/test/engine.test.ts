@@ -86,6 +86,26 @@ describe.each(["ts", "py"] as const)("engine under the %s host", (host) => {
     next.detach();
   });
 
+  it("reports inherited completion even while the successor has its own prompt", async () => {
+    const path = sockPath();
+    const old = new EngineProcess(spec(host, path, { FAKE_SLOW_MS: "1000" }), listener().l);
+    old.start();
+    const { sessionId } = await old.call<{ sessionId: string }>("session/new", {});
+    hosts.push(old.hostPid!);
+    const inherited = old.call("session/prompt", { sessionId, prompt: [{ text: "SLOW" }] });
+    await new Promise(r => setTimeout(r, 100));
+    old.detach();
+    await expect(inherited).rejects.toThrow(/handed to the next runner/);
+    const { l, events } = listener();
+    const next = new EngineProcess(spec(host, path), l);
+    next.start();
+    await next.ready.wait(10_000);
+    expect(Object.keys(next.activePrompts)).toEqual([sessionId]);
+    await next.call("session/prompt", { sessionId, prompt: [{ text: "busy2" }] });
+    expect(events.done).toEqual([sessionId]);
+    next.detach();
+  });
+
   it("starts the engine again after it dies", async () => {
     const { l, events } = listener();
     const e = new EngineProcess(spec(host, sockPath()), l);
