@@ -105,7 +105,7 @@ function event(e: StreamEvent) {
         // A newer navigation or reload owns the transcript now. A hidden chat refreshes on return.
         if (S.chat !== chat) return;
         if (routeChat() === chat) void openChat(chat.id, true);
-        else chat.loaded = false;
+        else S.chat = null; // Discard the request identity too, so a late response cannot repopulate the cache.
       }, 400);
       break;
     case "list": case "pins": refreshList(); break;

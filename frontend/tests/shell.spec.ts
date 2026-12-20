@@ -171,6 +171,39 @@ test("a message in a chat reaches the hub and shows in the transcript @gate", as
   await expect.poll(() => hub.seen.find((r) => r.path === `/v1/sessions/${id}/model`)?.body).toEqual({ model: "sonnet" });
 });
 
+test("a hidden chat discards an old detail that finishes after reset", async ({ page }) => {
+  const id = await newConversation("Old snapshot");
+  const socket = page.waitForEvent("websocket");
+  let release!: () => void, started!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const requested = new Promise<void>(resolve => { started = resolve; });
+  const path = `/v1/sessions/${id}?limit=80`;
+  await page.route("**" + path, async route => {
+    const response = await route.fetch();
+    started();
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  try {
+    await signIn(page, `#/chat/${id}`);
+    await requested;
+    await page.fill("#draft", "Unsaved text");
+    await page.evaluate(() => { location.hash = "#/channels"; });
+    await expect(page.locator("#draft")).toBeHidden();
+    hub.sessions.get(id)!.items[0].text = "Latest snapshot";
+    const reset = (await socket).waitForEvent("framereceived", frame => String(frame.payload).includes("reset"));
+    hub.emit({ type: "reset", boot: "test-boot" });
+    await reset;
+    await page.waitForTimeout(700);
+    const finished = page.waitForResponse(r => r.url().endsWith(path));
+    release();
+    await (await finished).finished();
+    await page.evaluate(sid => { location.hash = "#/chat/" + sid; }, id);
+    await expect(chatFrame(page).locator(".block-user").first()).toContainText("Latest snapshot");
+    await expect(page.locator("#draft")).toHaveValue("Unsaved text");
+  } finally { release(); }
+});
+
 test("a delayed reset cannot reopen a chat after navigation", async ({ page }) => {
   const a = await newConversation("First transcript");
   const b = await newConversation("Second transcript");
