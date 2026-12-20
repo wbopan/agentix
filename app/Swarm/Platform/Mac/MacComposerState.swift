@@ -79,7 +79,7 @@ final class MacComposerState {
     @ObservationIgnored var onInteraction: (() -> Void)?
     @ObservationIgnored var onReturn: ((ReturnIntent) -> Bool)?
     @ObservationIgnored var onSpecialKey: ((MacComposerSpecialKey) -> Bool)?
-    @ObservationIgnored var onPasteImages: (() -> Bool)?
+    @ObservationIgnored var onAttachments: ((NSPasteboard) -> Bool)?
     @ObservationIgnored var onDismissQuote: (() -> Void)?
     @ObservationIgnored var onRemoveAttachment: ((String) -> Void)?
     @ObservationIgnored var onPreviewAttachment: ((String) -> Void)?

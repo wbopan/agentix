@@ -440,6 +440,16 @@ if (bad) process.exit(1);
   if (!macSrc.includes("ReturnIntent.of(flags:") || !macSrc.includes("hasMarkedText()")) {
     problems.push("MacComposer.swift: native Mac NSTextView must check hasMarkedText() and ReturnIntent.of(flags:)");
   }
+  // NSTextView accepts file URLs itself and inserts local paths before the parent sees a drop.
+  const field = macSrc.slice(macSrc.indexOf("final class MacComposerTextView:"));
+  if (!/override func performDragOperation\b[\s\S]*?sender\.draggingPasteboard[\s\S]*?onAttachments\?\([\s\S]*?super\.performDragOperation/.test(field)
+      || !field.includes("onAttachments?(.general)")) {
+    problems.push("MacComposerTextView: import dropped and pasted files as attachments, keeping text drops native");
+  }
+  const trace = fs.readFileSync(swiftPath("BugReport.swift"), "utf8");
+  if (/let p = event\.locationInWindow[\s\S]{0,250}Int\(p\.[xy]\)/.test(trace)) {
+    problems.push("BugReport.swift: system panels can send non-finite pointer coordinates");
+  }
   // @ and / anywhere; only typing opens a menu (both iOS and Mac).
   if (!src.includes("ComposerTrigger.token(in:") || !src.includes("ComposerTrigger.typed(") || /\(\^\|\\\\s\)@/.test(src) || src.includes("A slash command only as the message's first word")) {
     problems.push("Composer.swift: find @ and / tokens with ComposerTrigger, anywhere in the draft");

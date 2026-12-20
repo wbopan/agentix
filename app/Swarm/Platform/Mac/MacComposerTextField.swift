@@ -173,19 +173,30 @@ final class MacComposerTextView: NSTextView {
         }
     }
 
+    private func hasAttachments(_ pb: NSPasteboard) -> Bool {
+        pb.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+            || ComposerView.hasPasteableImage(pb)
+    }
+
+    // NSTextView handles drops before its parent and would insert the file path as text.
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let pb = sender.draggingPasteboard
+        if hasAttachments(pb) { return state?.onAttachments?(pb) ?? false }
+        return super.performDragOperation(sender)
+    }
+
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
-        if item.action == #selector(paste(_:)), state?.config.readOnly != true {
-            let pb = NSPasteboard.general
-            if pb.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
-                || ComposerView.hasPasteableImage(pb) {
-                return true
-            }
+        if item.action == #selector(paste(_:)), state?.config.readOnly != true, hasAttachments(.general) {
+            return true
         }
         return super.validateUserInterfaceItem(item)
     }
 
     override func paste(_ sender: Any?) {
-        if state?.onPasteImages?() == true { return }
+        if hasAttachments(.general) {
+            _ = state?.onAttachments?(.general)
+            return
+        }
         pasteAsPlainText(sender)
     }
 

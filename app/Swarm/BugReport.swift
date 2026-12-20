@@ -174,8 +174,11 @@ enum Trace {
         switch event.type {
         case .leftMouseDown, .leftMouseUp, .rightMouseDown:
             let p = event.locationInWindow
+            // A system sheet can deliver a pointer event without usable window coordinates.
+            guard let x = Int(exactly: p.x.rounded(.towardZero)),
+                  let y = Int(exactly: p.y.rounded(.towardZero)) else { return }
             var data: [String: Any] = ["phase": event.type == .leftMouseUp ? "ended" : "began",
-                                       "x": Int(p.x), "y": Int(p.y), "type": "pointer"]
+                                       "x": x, "y": y, "type": "pointer"]
             if event.type != .leftMouseUp {
                 if let hit = event.window?.contentView?.hitTest(p) { data["view"] = String(describing: type(of: hit)) }
                 if event.clickCount > 1 { data["taps"] = event.clickCount }
