@@ -359,7 +359,14 @@ extension AppModel {
             return
         }
         if !force, let running = loading[id] {
-            return await running.value
+            // Returning before a hidden request finishes can join a pre-reset mirror read.
+            // Only its first foreground waiter retries, and a forced load never joins again.
+            let joined = loadGeneration[id]
+            await running.value
+            if !warm, !Task.isCancelled, loadGeneration[id] == joined, details.peek(id)?.state.offline == true {
+                await load(id, force: true)
+            }
+            return
         }
         if force {
             loading[id]?.cancel()
