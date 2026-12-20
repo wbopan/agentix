@@ -214,13 +214,27 @@ it("registers a direct session at the Node Hub before returning", async () => {
   const { e } = await f.engine();
   e.detach();
   const { post } = await f.runner(url);
+  const listAgents = async () => {
+    const res = await fetch(url + "/api/agents", { headers: { Authorization: "Bearer tok" } });
+    expect(res.status).toBe(200);
+    const agents = await res.json() as {
+      name: string; session_id: string; machine: string; engine: string; model: string; is_home?: boolean;
+    }[];
+    return agents.map(({ name, session_id, machine, engine, model, is_home }) =>
+      ({ name, session_id, machine, engine, model, is_home }));
+  };
+  const home = { name: "everything", session_id: "home-everything", machine: "m1", is_home: true };
+  await vi.waitFor(async () => expect(await listAgents()).toMatchObject([home]), wait);
   const res = await post("/v1/sessions", { cwd: f.home, engine: "claude-code", model: "m1", text: "first" });
   const body = await res.text();
   expect(res.status, body + f.output()).toBe(200);
   const sid = JSON.parse(body).session.id;
-  const agents = await (await fetch(url + "/api/agents", { headers: { Authorization: "Bearer tok" } })).json() as { name: string }[];
-  expect(agents, f.output()).toMatchObject([{ session_id: sid, engine: "claude-code", model: "m1" }]);
-  expect(JSON.parse(readFileSync(join(f.state, "board.json"), "utf8")).agents[sid]).toBe(agents[0].name);
+  const agents = await listAgents();
+  expect(agents).toHaveLength(2);
+  expect(agents.filter(a => a.is_home)).toMatchObject([home]);
+  const direct = agents.filter(a => !a.is_home);
+  expect(direct, f.output()).toMatchObject([{ session_id: sid, machine: "m1", engine: "claude-code", model: "m1" }]);
+  expect(JSON.parse(readFileSync(join(f.state, "board.json"), "utf8")).agents[sid]).toBe(direct[0].name);
 });
 
 it("backs off after 409 and 503 upgrades and sends hello on reconnect", async () => {
