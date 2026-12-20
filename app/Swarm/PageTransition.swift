@@ -185,7 +185,9 @@ extension View {
     func splitCover(_ pending: String?) -> some View {
         overlay {
             if let pending {
-                Color.paper.ignoresSafeArea()
+                // Keep opacity just below 1.0 on macOS so AppKit's occlusion tracker does not
+                // suspend WKWebView requestAnimationFrame underneath while waiting for arrival.
+                Color.paper.opacity(isMac ? 0.99 : 1).ignoresSafeArea()
                     .overlay { WaitSpinner() }
                     .id(pending)
                     .transition(.asymmetric(insertion: .identity, removal: .opacity))

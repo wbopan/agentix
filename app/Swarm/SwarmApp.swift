@@ -906,6 +906,12 @@ final class Nav {
                 let promoting = current.flatMap { appModel?.createdNew[$0] } == id
                 activatePaneLayout(for: id)
                 pendingSplit = split && showPane && !promoting && rootHost.presentedSession != id ? id : nil
+                if let pending = pendingSplit {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                        guard let self, self.pendingSplit == pending else { return }
+                        withAnimation(Motion.arrive) { self.pendingSplit = nil }
+                    }
+                }
             }
             current = id
         }

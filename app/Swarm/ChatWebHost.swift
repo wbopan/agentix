@@ -847,9 +847,37 @@ final class ChatWebHost {
 
 #if os(macOS)
         // The page leaves its background clear for the native paper behind it on iOS; a Mac web view
-        // draws its own, so the page paints the paper itself.
+        // draws its own, so the page paints the paper itself. When a macOS window is occluded
+        // (behind another app, inactive Space, or display asleep), WebKit suspends
+        // requestAnimationFrame and CSS transitions, which leaves #root.arriving at opacity 0 until
+        // foregrounded; release .arriving after a short fallback whenever document.hidden is true.
+        let macBootstrapJS = """
+        document.documentElement.style.background = 'var(--paper)';
+        (() => {
+          const root = document.getElementById('root');
+          if (!root) return;
+          let timer = 0;
+          const release = () => {
+            clearTimeout(timer);
+            if (!document.hidden || !root.classList.contains('arriving')) return;
+            timer = setTimeout(() => {
+              if (!document.hidden || !root.classList.contains('arriving')) return;
+              root.style.transition = 'none';
+              root.classList.remove('arriving');
+              window.scrollTo(0, document.documentElement.scrollHeight);
+              void root.offsetHeight;
+              root.style.transition = '';
+              const sid = window.SwarmChat?.getState?.()?.sessionId;
+              if (sid) window.webkit?.messageHandlers?.swarm?.postMessage({ action: 'arrived', sessionId: sid, loading: false });
+            }, 120);
+          };
+          new MutationObserver(release).observe(root, { attributes: true, attributeFilter: ['class'] });
+          document.addEventListener('visibilitychange', release);
+          release();
+        })();
+        """
         config.userContentController.addUserScript(WKUserScript(
-            source: "document.documentElement.style.background = 'var(--paper)';",
+            source: macBootstrapJS,
             injectionTime: .atDocumentEnd, forMainFrameOnly: true))
 #endif
         webView = SwarmWebView(frame: .zero, configuration: config)
