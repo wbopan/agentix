@@ -388,6 +388,43 @@ it.each([true, false])("keeps the directory unavailable while a transcript is lo
   await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(0), wait);
 });
 
+it.each([false, true])("checks the migrated workspace on delivery (redirected=%s)", async redirected => {
+  const f = setup();
+  history(f, 0);
+  const workspace = join(f.home, "workspace");
+  if (redirected) symlinkSync(f.home, workspace);
+  else mkdirSync(workspace);
+  mkdirSync(join(f.home, ".local/bin"), { recursive: true });
+  writeFileSync(join(f.home, ".local/bin/agy"), `#!/bin/sh
+export FAKE_LOG="$HOME/calls"
+exec node "${resolve(__dirname, "fixtures/fake-acp.mjs")}"
+`, { mode: 0o755 });
+  writeFileSync(join(f.state, "board.json"), JSON.stringify({ agents: { "agy-0": "reader" } }));
+  const db = new DatabaseSync(join(f.home, ".gemini/antigravity-cli/conversation_summaries.db"));
+  try {
+    db.exec(`CREATE TABLE conversation_summaries(conversation_id, title, workspace_uris, agent_name,
+      parent_conversation_id, step_count, app_data_dir, raw_summary)`);
+    db.prepare("INSERT INTO conversation_summaries(conversation_id, workspace_uris) VALUES (?, ?)")
+      .run("agy-0", JSON.stringify(["file:///home/retired-" + process.pid + "/workspace"]));
+  } finally { db.close(); }
+  const { base, post } = await f.runner();
+  await expectStartupReset(base);
+  const response = await post("/v1/sessions/agy-0/messages", { text: "hello" });
+  if (redirected) {
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining("workspace") });
+    return;
+  }
+  expect(response.status).toBe(202);
+  await vi.waitFor(() => {
+    const calls = readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(calls).toContainEqual(expect.objectContaining({ method: "session/load",
+      params: expect.objectContaining({ sessionId: "agy-0", cwd: workspace }) }));
+    expect(calls).toContainEqual(expect.objectContaining({ method: "session/prompt",
+      params: expect.objectContaining({ sessionId: "agy-0" }) }));
+  }, { timeout: 20000 });
+});
+
 it("resolves migrated board workspaces when reading the Antigravity catalog", async () => {
   const f = setup();
   history(f, 0);
