@@ -73,6 +73,13 @@ targets:
         ENABLE_HARDENED_RUNTIME: YES
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: false
         ENABLE_PREVIEWS: true
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited)"
+        "LD_RUNPATH_SEARCH_PATHS[sdk=iphone*]":
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+        "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]":
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
 schemes:
   Swarm:
     build:
