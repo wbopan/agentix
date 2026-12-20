@@ -43,8 +43,8 @@ it.each(["local", "adopted", "thinking", "tool", "other-session", "new-input", "
   let r = await f.runner();
   const url = "/v1/sessions/" + sessionId;
   const state = async () => (await (await fetch(r.base + url)).json() as { session: { working: boolean } }).session;
-  const send = async (text: string, invert = false) => {
-    const res = await r.post(url + "/messages", { text, invert });
+  const send = async (text: string, invert = false, origin: { by?: string; message_id?: string } = {}) => {
+    const res = await r.post(url + "/messages", { text, invert, ...origin });
     expect(res.status, f.output()).toBe(202);
     return (await res.json() as { item: { queued?: boolean } }).item;
   };
@@ -52,8 +52,14 @@ it.each(["local", "adopted", "thinking", "tool", "other-session", "new-input", "
   await vi.waitFor(() => expect(calls("session/prompt"), f.output()).toHaveLength(1), wait);
   add.run(0, 14, 3, Buffer.from([...metadata(new Date()), ...field(19, field(2, [...Buffer.from("first")]))]));
   await vi.waitFor(() => expect(readFileSync(join(f.state, "pending.json"), "utf8")).not.toContain("AGY_HOLD first"), wait);
-  await send(mode === "late-update" ? "AGY_HOLD update" : "AGY_HOLD second");
-  if (mode === "adopted") await send("AGY_HOLD third");
+  if (mode === "adopted") {
+    expect(await send("AGY_HOLD second", false, { by: "board" })).toMatchObject({ by: "board" });
+    expect(await send("AGY_HOLD third", false, { message_id: "test#123" })).toMatchObject({
+      message_id: "test#123", behind: true, turn_start: false,
+    });
+  } else {
+    await send(mode === "late-update" ? "AGY_HOLD update" : "AGY_HOLD second");
+  }
   const missing = mode === "adopted" ? 2 : 1;
   await vi.waitFor(() => expect(calls("finished")).toHaveLength(missing), wait);
   if (mode !== "no-queue") expect((await send("queued", true)).queued).toBe(true);
