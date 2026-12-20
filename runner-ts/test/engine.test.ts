@@ -28,6 +28,7 @@ function spec(host: "ts" | "py", socketPath: string, env: NodeJS.ProcessEnv = {}
   const argv = host === "ts" ? [process.execPath, join(dist, "agyhost.mjs")] : ["python3", PY_HOST];
   return {
     kind: "claude", cwd: tmpdir(), account: "claude-code", socketPath,
+    home: dirname(socketPath), stateDir: join(dirname(socketPath), "state"),
     spawnHost: () => ({ argv: [...argv, tmpdir(), socketPath, process.execPath, FAKE], env: { ...process.env, ...env }, cwd: tmpdir() }),
   };
 }
@@ -147,6 +148,7 @@ it("rechecks a legacy AGY host only after a sibling prompt finishes", async () =
   const legacy = resolve(__dirname, "fixtures/legacy-host.py");
   const host: EngineSpec = {
     kind: "agy", cwd: tmpdir(), home: dirname(path), account: "antigravity", socketPath: path,
+    stateDir: join(dirname(path), "state"),
     spawnHost: () => ({
       argv: ["python3", "-B", legacy, tmpdir(), path, process.execPath, FAKE],
       cwd: tmpdir(), env: { PATH: process.env.PATH, HOME: dirname(path), FAKE_SLOW_MS: "1000" },
