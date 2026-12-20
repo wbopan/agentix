@@ -35,6 +35,7 @@ import {
 } from "./env-ops";
 import { connectViaProxy, proxyForUrl } from "../env/proxy";
 import { runTunnelRequest } from "./tunnel";
+import { BoardTitles } from "./titles";
 import { acknowledgeHandoff } from "./handoff";
 import { runUplink } from "./uplink";
 
@@ -78,7 +79,7 @@ export class Link {
   private handingOff = false;
   private readonly onHandoff?: () => void;
   private swarmdRecycle = false;
-  private titlesSeen = new Map<string, string>();
+  private titles = new BoardTitles();
   private modelsSeen = new Map<string, string>();
   private heldSeen = new Set<string>();
 
@@ -273,13 +274,7 @@ export class Link {
       const pollTs = performance.now() / 1000;
       const board = await this.store.boardState();
       if (this.halted) return;
-      const titles = (board.titles || {}) as Record<string, string>;
-      for (const [sid, title] of Object.entries(titles)) {
-        if (this.titlesSeen.get(sid) !== title) {
-          this.titlesSeen.set(sid, title);
-          this.sendMessage({ type: "title", session_id: sid, title });
-        }
-      }
+      this.titles.sync((board.titles || {}) as Record<string, string>, msg => this.sendMessage(msg));
       const models = (board.models || {}) as Record<string, string>;
       for (const [sid, model] of Object.entries(models)) {
         if (this.modelsSeen.has(sid) && this.modelsSeen.get(sid) !== model) {
@@ -351,6 +346,7 @@ export class Link {
           break;
         }
         this.ws = ws;
+        this.heldSeen = new Set(helloMsg.held ?? []);
         ws.send(JSON.stringify(helloMsg));
         log("connected to", this.hubWsUrl);
         if (this.enableServices) servicesConnected();
@@ -373,6 +369,7 @@ export class Link {
         if (this.enableServices) servicesDisconnected();
       } finally {
         this.swarmdRecycle = false;
+        this.titles = new BoardTitles();
         this.heldSeen.clear();
         if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
         if (this.pongTimer) { clearTimeout(this.pongTimer); this.pongTimer = null; }
@@ -398,7 +395,11 @@ export class Link {
       "User-Agent": "agentix-runner",
     };
 
-    let wsOpts: WebSocket.ClientOptions = { headers, handshakeTimeout: 20_000, maxPayload: 64 * 1024 * 1024 };
+    // HTTP bodies already use raw deflate. Per-frame compression serializes
+    // control messages and tunnel replies behind every pending zlib callback.
+    let wsOpts: WebSocket.ClientOptions = {
+      headers, handshakeTimeout: 20_000, maxPayload: 64 * 1024 * 1024, perMessageDeflate: false,
+    };
     if (proxy) {
       const sock = await connectViaProxy(proxy, u);
       wsOpts = { ...wsOpts, createConnection: () => sock };
@@ -524,6 +525,7 @@ export class Link {
         return;
       case "names":
         this.swarmdRecycle = Boolean(m.caps?.recycle);
+        this.titles.directory(m);
         this.store.boardDirectory(m);
         void this.syncBoardState();
         return;

@@ -40,6 +40,12 @@ export type Hello = z.infer<typeof Hello>;
 
 export const EnginesChanged = z.looseObject({ type: z.literal("engines"), engines: Engines });
 export const TitleChanged = z.looseObject({ type: z.literal("title"), ...about, title: z.string().nullable() });
+/** Only after a names frame requests missing titles. Older hubs receive individual title updates. */
+export const TITLE_BATCH_SIZE = 128;
+export const Titles = z.object({
+  type: z.literal("titles"),
+  entries: z.array(z.tuple([sid, z.string().max(80)])).max(TITLE_BATCH_SIZE),
+});
 export const ModelChanged = z.looseObject({ type: z.literal("model"), ...about, model: z.string().nullable() });
 export const SessionHeld = z.looseObject({ type: z.literal("session_held"), ...about, held: z.boolean() });
 export const SessionContext = z.looseObject({ type: z.literal("session_context"), ...about, context_used: z.number() });
@@ -79,7 +85,7 @@ export type WhoseAnswer = z.infer<typeof WhoseAnswer>;
 export const HandedOff = z.looseObject({ type: z.literal("handed_off") });
 
 export const RunnerMessage = z.discriminatedUnion("type", [
-  Hello, EnginesChanged, TitleChanged, ModelChanged, SessionHeld, SessionContext, OwnTurn, OwnEnd,
+  Hello, EnginesChanged, TitleChanged, Titles, ModelChanged, SessionHeld, SessionContext, OwnTurn, OwnEnd,
   SessionStarted, StepMessage, TurnEnd, HttpHead, HttpBody, HttpEnd, WhoseAnswer, HandedOff,
 ]);
 export type RunnerMessage = z.infer<typeof RunnerMessage>;
@@ -139,6 +145,7 @@ export const NamesEntry = z.object({
 export const Names = z.object({
   type: z.literal("names"),
   agents: z.record(z.string(), NamesEntry),
+  missing_titles: opt(z.array(sid)),
   explicit_messaging_default: z.boolean(),
   caps: z.object({ recycle: z.number() }),
 });

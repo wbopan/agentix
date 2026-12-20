@@ -31,6 +31,13 @@ const SENT = [
 ];
 
 describe("RunnerMessage", () => {
+  it("bounds the number and size of title updates and requires a session id", () => {
+    const batch = (entries: unknown[]) => RunnerMessage.safeParse({ type: "titles", entries }).success;
+    expect(batch([["s1", "x".repeat(80)]])).toBe(true);
+    expect(batch([["s1", "x".repeat(81)]])).toBe(false);
+    expect(batch(Array(129).fill(["s1", "title"]))).toBe(false);
+    expect(batch([[null, "title"]])).toBe(false);
+  });
   it("accepts every message the runner sends", () => {
     for (const m of SENT) expect(RunnerMessage.safeParse(m).success, JSON.stringify(m)).toBe(true);
   });

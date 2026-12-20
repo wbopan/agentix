@@ -389,7 +389,7 @@ export class Board {
    *  eligibility (true iff pinned & unfolded), to one machine or all. */
   names(machine?: string): void {
     const wakes = this.upcomingWakes();
-    const allAgents = this.all("SELECT name, session_id, display_name, pin, pin_folded, working, messaging_active FROM agents WHERE session_id IS NOT NULL");
+    const allAgents = this.all("SELECT name, machine, session_id, display_name, brief_title, pin, pin_folded, working, messaging_active FROM agents WHERE session_id IS NOT NULL");
     // Also fetch any host without a session_id so child notify checks work accurately.
     const topFold = new Map<string, boolean>();
     for (const r of this.all("SELECT name, pin, pin_folded FROM agents WHERE pin = 'toplevel'")) {
@@ -416,7 +416,8 @@ export class Board {
     const explicitDefault = this.explicitMessagingEnabled();
     for (const m of machine ? [machine] : Object.keys(this.machines())) {
       if (this.link.connected(m)) {
-        this.link.send(m, { type: "names", agents, explicit_messaging_default: explicitDefault, caps: { recycle: 1 } });
+        const missing_titles = allAgents.filter(a => a.machine === m && !a.brief_title).map(a => String(a.session_id));
+        this.link.send(m, { type: "names", agents, missing_titles, explicit_messaging_default: explicitDefault, caps: { recycle: 1 } });
       }
     }
   }

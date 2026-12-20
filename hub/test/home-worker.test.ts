@@ -1,6 +1,6 @@
 import { build } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 // Exercise the deployed entry point. Workers SQLite limits compound SELECTs more strictly than node:sqlite.
 it("reserves and lists home on a SQLite Durable Object", async () => {
@@ -45,6 +45,8 @@ it("reserves and lists home on a SQLite Durable Object", async () => {
       session: { id: "home-everything", can_send: true, items: [] },
     });
     expect(await get("/api/agents")).toMatchObject([{ name: "everything", is_home: true }]);
+    socket.send(JSON.stringify({ type: "titles", entries: [["home-everything", "First brief"]] }));
+    await vi.waitFor(async () => expect(await get("/api/agents")).toMatchObject([{ brief_title: "First brief" }]));
     socket.close();
   } finally {
     await host.dispose();

@@ -90,6 +90,26 @@ it("rejects invalid session input at both the Hub and runner before creating any
   expect(readFileSync(join(dir, files[0]), "utf8")).toBe("ok");
 });
 
+it("sends individual titles only for current sessions on older hubs", async () => {
+  const f = setup();
+  const srv = createServer((_, res) => res.end('{"files":{}}'));
+  const ws = new WebSocketServer({ server: srv });
+  onTestFinished(() => { ws.close(); });
+  writeFileSync(join(f.state, "board.json"), JSON.stringify({ agents: { old: "a", live: "a" } }));
+  writeFileSync(join(f.state, "claude.json"), JSON.stringify({ old: { cwd: f.home }, live: { cwd: f.home } }));
+  writeFileSync(join(f.state, "organize.json"), JSON.stringify({ sessions: { old: { title: "Old" }, live: { title: "Live" } } }));
+  const received: unknown[] = [];
+  ws.on("connection", peer => peer.on("message", data => {
+    const frame = JSON.parse(String(data));
+    if (frame.type === "hello") peer.send(JSON.stringify({
+      type: "names", agents: { a: { session: "live", notify: true } }, explicit_messaging_default: true, caps: { recycle: 1 },
+    }));
+    if (frame.type === "title" || frame.type === "titles") received.push(frame);
+  }));
+  await f.runner("http://127.0.0.1:" + await listen(srv));
+  await vi.waitFor(() => expect(received).toEqual([{ type: "title", session_id: "live", title: "Live" }]), wait);
+});
+
 it("ignores invalid WebSocket frames and handles the next valid request", async () => {
   const f = setup();
   const srv = createServer((_, res) => res.end('{"files":{}}'));

@@ -4,15 +4,15 @@ import { join, resolve } from "node:path";
 import { buildSync } from "esbuild";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { WebSocketServer } from "ws";
+import WebSocket, { WebSocketServer } from "ws";
 import { dist, listen, port, setup, wait } from "./cli-fixture";
 
-function history({ home, state }: ReturnType<typeof setup>) {
+function history({ home, state }: ReturnType<typeof setup>, count = 800) {
   const projects = join(home, ".claude/projects", home.replace(/[^A-Za-z0-9]/g, "-"));
   const agy = join(home, ".gemini/antigravity-cli/conversations");
   const codex = join(home, ".codex/sessions");
   for (const dir of [projects, agy, codex]) mkdirSync(dir, { recursive: true });
-  const ids = Array.from({ length: 800 }, (_, i) => "chat-" + i);
+  const ids = Array.from({ length: count }, (_, i) => "chat-" + i);
   writeFileSync(join(state, "claude.json"), JSON.stringify(Object.fromEntries([...ids, "empty"].map(id => [id, { cwd: home }]))));
   writeFileSync(join(projects, "empty.jsonl"), '{"type":"ai-title","aiTitle":"No messages"}\n');
   const lines = Array.from({ length: 90 }, (_, i) => [
@@ -33,6 +33,84 @@ function history({ home, state }: ReturnType<typeof setup>) {
   for (let i = 1; i < 32; i++) linkSync(join(agy, "agy-0.db"), join(agy, "agy-" + i + ".db"));
   return [...ids, "thread", ...Array.from({ length: 32 }, (_, i) => "agy-" + i)].sort();
 }
+
+it("keeps Hub requests responsive while syncing 835 titles over a compression-capable socket", async () => {
+  const f = setup();
+  const ids = history(f, 802);
+  expect(ids).toHaveLength(835);
+  writeFileSync(join(f.state, "board.json"), JSON.stringify({ agents: Object.fromEntries(ids.map(id => [id, id])) }));
+  writeFileSync(join(f.state, "organize.json"), JSON.stringify({
+    sessions: Object.fromEntries(ids.map(id => [id, { title: "Title " + id }])),
+  }));
+  const hub = join(f.home, "hub.cjs");
+  buildSync({ entryPoints: [resolve(__dirname, "../../hub/src/node.ts")], platform: "node", bundle: true, outfile: hub });
+  const n = await port();
+  const url = "http://127.0.0.1:" + n;
+  const data = join(f.home, "data");
+  f.launch([hub, "--port", String(n), "--data", data], { AGENTIX_TOKEN: "tok" });
+  await vi.waitFor(async () => expect((await fetch(url + "/health")).ok).toBe(true), wait);
+  const db = new DatabaseSync(join(data, "hub.db"));
+  onTestFinished(() => db.close());
+  db.exec("BEGIN");
+  const add = db.prepare(`INSERT INTO agents(name, token, channel, session_id, machine, cwd, engine, model, delivered, created, brief_title)
+    VALUES (?, ?, ?, ?, 'm1', '~', 'claude-code', 'model', 0, 0, ?)`);
+  for (const id of ids) add.run(id, id, id, id, id === "thread" ? "Original" : "");
+  db.exec("COMMIT");
+
+  // Relay actual frames in both directions. The Node host itself does not offer this extension.
+  const proxy = createServer((_, res) => res.writeHead(404).end());
+  const relay = new WebSocketServer({ server: proxy, perMessageDeflate: true });
+  const frames: string[] = [];
+  let extensions = "";
+  let hello = 0;
+  let ready!: () => void;
+  const routed = new Promise<void>(resolve => { ready = resolve; });
+  relay.on("connection", (runner, req) => {
+    extensions = runner.extensions;
+    const upstream = new WebSocket(url.replace("http:", "ws:") + req.url, { headers: { Authorization: "Bearer tok" } });
+    const pending: string[] = [];
+    runner.on("message", raw => {
+      const text = String(raw);
+      const { type } = JSON.parse(text);
+      if (type === "hello") hello = performance.now();
+      frames.push(type);
+      if (upstream.readyState === WebSocket.OPEN) upstream.send(text);
+      else pending.push(text);
+    });
+    upstream.on("open", () => { for (const msg of pending) upstream.send(msg); });
+    upstream.on("message", raw => {
+      runner.send(String(raw));
+      if (JSON.parse(String(raw)).type === "http") ready();
+    });
+    runner.on("close", () => upstream.close());
+  });
+  onTestFinished(() => relay.close());
+  const config = join(f.home, ".config/agentix");
+  writeFileSync(join(config, "machine"), "m1");
+  writeFileSync(join(config, "runner.key"), "tok");
+  const local = await port();
+  f.launch([join(dist, "runner.mjs")], {
+    RUNNER_PORT: String(local), AGENTIX_RUNNER_URL: "http://127.0.0.1:" + local,
+    AGENTIX_SWARMD_HTTP: "http://127.0.0.1:" + await listen(proxy),
+  });
+  await routed;
+  const afterHello = performance.now() - hello;
+  const timings = await Promise.all(["meta", "processes"].map(async path => {
+    const start = performance.now();
+    const res = await fetch(url + "/v1/" + path, { headers: { Authorization: "Bearer tok" }, signal: AbortSignal.timeout(5000) });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    if (path === "meta") expect(body).toMatchObject({ machine: "m1", models: expect.any(Array) });
+    else expect(body).toMatchObject({ machines: [{ machine: "m1", groups: expect.any(Array) }] });
+    return performance.now() - start;
+  }));
+  await vi.waitFor(() => expect(db.prepare("SELECT count(*) AS n FROM agents WHERE brief_title = 'Title ' || session_id").get()?.n).toBe(834), wait);
+  expect(db.prepare("SELECT brief_title FROM agents WHERE session_id = 'thread'").get()?.brief_title).toBe("Original");
+  console.log({ afterHello, timings, extensions, frames: frames.length });
+  expect(extensions).toBe("");
+  expect(frames.length).toBeLessThan(24);
+  for (const ms of timings) expect(ms).toBeLessThan(1500);
+});
 
 async function expectStartupReset(base: string) {
   // The initial SSE reset follows a complete load. No earlier list event
