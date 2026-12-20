@@ -1237,7 +1237,7 @@ html[data-platform="mac"] .transcript-blocks [data-block-type="agent"] { padding
 @media (any-hover: hover) {
   html[data-platform="mac"] .msg-hover-bar {
     position: absolute;
-    top: -15px;
+    top: -18px;
     right: 8px;
     z-index: 3;
     display: inline-flex;
@@ -1253,13 +1253,13 @@ html[data-platform="mac"] .transcript-blocks [data-block-type="agent"] { padding
     transition: opacity var(--t-quick) ease;
   }
   html[data-platform="mac"] .transcript-blocks [data-block-type="agent"]:has(> .turn-source) .msg-hover-bar {
-    top: 8px;
+    top: 5px;
   }
   html[data-platform="mac"] .transcript-blocks [data-block-type="agent"]:has(> .time-sep) .msg-hover-bar {
-    top: 16px;
+    top: 13px;
   }
   html[data-platform="mac"] .transcript-blocks > :first-child[data-block-type="agent"]:has(> .time-sep) .msg-hover-bar {
-    top: 4px;
+    top: 2px;
   }
   html[data-platform="mac"] .transcript-blocks [data-block-type="agent"]:hover > .msg-hover-bar,
   html[data-platform="mac"] .transcript-blocks [data-block-type="agent"]:focus-within > .msg-hover-bar {
@@ -1275,8 +1275,8 @@ html[data-platform="mac"] .transcript-blocks [data-block-type="agent"] { padding
     pointer-events: none;
   }
   .msg-hover-btn {
-    width: 24px;
-    height: 24px;
+    width: 28px;
+    height: 28px;
     border-radius: 50%;
     display: inline-flex;
     align-items: center;
