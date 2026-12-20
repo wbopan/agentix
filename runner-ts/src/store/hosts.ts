@@ -269,6 +269,8 @@ export function collectSandboxBusyDirs(store: Store): string[] {
 export function handleAdoptedPromptDone(store: Store, sid: string, error?: Record<string, unknown> | string | null): void {
   const s = store.sessions.get(sid);
   if (s) {
+    // A completed inherited prompt has no local prompt loop to close its stream.
+    if (s.source === "cli" && !s.inflight && !store.hasAdoptedPrompt(s)) s.tailOpen = false;
     if (error && !(s.stoppedAt > s.lastSend)) {
       const msg = typeof error === "object" && error ? String((error as Record<string, unknown>).message || "") : String(error);
       if (msg && msg.trim().toLowerCase() !== "cancelled") {
