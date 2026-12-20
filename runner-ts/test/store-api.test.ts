@@ -109,6 +109,21 @@ describe("Store + Router + real HTTP/SSE server", () => {
     expect(store.org.sessions[sid].title).toBe("Custom Title");
 
     // 4. POST /v1/board/names & GET /v1/board & GET /v1/board/whose
+    // Pre-cutover legacy session (omitted explicit_messaging) keeps its visible plain-text assistant reply even when
+    // explicit_messaging_default is true.
+    const legacyNamesRes = await fetch(`${base}/v1/board/names`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        agents: { worker: { session: sid, label: "Worker", notify: true } },
+        explicit_messaging_default: true,
+        caps: { recycle: 2 },
+      }),
+    });
+    expect(legacyNamesRes.status).toBe(200);
+    const legacyChat: any = await (await fetch(`${base}/v1/sessions/${sid}?limit=10`)).json();
+    expect(legacyChat.session.items.some((it: any) => it.kind === "agent")).toBe(true);
+
     const namesRes = await fetch(`${base}/v1/board/names`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

@@ -47,7 +47,7 @@ LOCAL = ("127.0.0.1", int(os.environ.get("RUNNER_PORT") or 41120))  # the runner
 # What an engine offers until its first conversation on this machine reports the real list.
 FALLBACK = {
     "antigravity": {"models": ["gemini-4-neon-high", "gemini-4-neon-low"], "default": "gemini-4-neon-high", "family": "antigravity"},
-    "claude-code": {"models": ["default", "opus", "sonnet", "haiku"], "default": "default", "family": "claude-code"},
+    "claude-code": {"models": ["opus", "sonnet", "haiku"], "default": "opus", "family": "claude-code"},
     "codex": {"models": ["gpt-6.3-astra@high", "gpt-6.2-sol@high", "gpt-6.1-terra@high", "gpt-6-luna@high"], "default": "gpt-6.3-astra@high", "family": "codex"},
 }
 STEP_LIMIT = 200_000  # characters of one step sent to swarmd
@@ -382,7 +382,16 @@ class Link:
                     fam = "claude-code" if eid.startswith("claude") else ("codex" if eid.startswith("codex") else "antigravity")
                 e_listed = [m["id"] for m in eng.get("models") or []]
                 if e_listed:
-                    found[eid] = {"models": e_listed, "default": eng.get("model") or e_listed[0], **_extra(eng)}
+                    eng_model = eng.get("model")
+                    if eng_model and eng_model != "default" and eng_model in e_listed:
+                        preferred = eng_model
+                    elif fam == "claude-code" and "opus@high" in e_listed:
+                        preferred = "opus@high"
+                    elif fam == "claude-code" and "opus" in e_listed:
+                        preferred = "opus"
+                    else:
+                        preferred = eng_model or e_listed[0]
+                    found[eid] = {"models": e_listed, "default": preferred, **_extra(eng)}
                 elif fam == "antigravity" and has_agy:
                     found[eid] = {**FALLBACK["antigravity"], **_extra(eng)}
                 elif fam == "claude-code" and has_claude:

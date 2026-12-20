@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS agents (
   holding_due INTEGER NOT NULL DEFAULT 0,
   holding_max INTEGER NOT NULL DEFAULT 0,
   closed_turn INTEGER NOT NULL DEFAULT 0,
-  messaging_active INTEGER NOT NULL DEFAULT 0,
+  messaging_active INTEGER NOT NULL DEFAULT 1,
   context_used INTEGER NOT NULL DEFAULT 0,
   last_idle_at INTEGER NOT NULL DEFAULT 0,
   local_busy INTEGER NOT NULL DEFAULT 0,
@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS user_messages (
 CREATE INDEX IF NOT EXISTS user_messages_agent ON user_messages (agent, seq);
 CREATE INDEX IF NOT EXISTS user_messages_seq ON user_messages (seq);
 CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, body TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS posts (seq INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, cite TEXT NOT NULL DEFAULT '', cite_ref TEXT NOT NULL DEFAULT '', cite_items TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS posts (seq INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, cite TEXT NOT NULL DEFAULT '', cite_ref TEXT NOT NULL DEFAULT '', cite_items TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, silent INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS posts_channel ON posts (channel, n);
 CREATE INDEX IF NOT EXISTS posts_sender ON posts (sender);
 CREATE TABLE IF NOT EXISTS mentions (name TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (name, seq)) WITHOUT ROWID;
@@ -70,6 +70,17 @@ CREATE TABLE IF NOT EXISTS later (id INTEGER PRIMARY KEY AUTOINCREMENT, sender T
 -- back to the agent that wrote it (app-bugs#114) and prevents late calls from re-adopting retired sessions.
 CREATE TABLE IF NOT EXISTS retired (session TEXT PRIMARY KEY, machine TEXT NOT NULL, at INTEGER NOT NULL, agent TEXT);
 CREATE TABLE IF NOT EXISTS machines (name TEXT PRIMARY KEY, home TEXT NOT NULL, engines TEXT NOT NULL, seen INTEGER NOT NULL, is_default INTEGER NOT NULL DEFAULT 0, caps TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS issues (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  component TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  norm_key TEXT NOT NULL UNIQUE,
+  details TEXT NOT NULL DEFAULT '',
+  reporter TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 1,
+  first_seen INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL,
+  post_seq INTEGER NOT NULL DEFAULT 0);
 `;
 
 
@@ -97,6 +108,18 @@ export function migrate(sql: Sql): void {
   addCol("agents", "recycle_pending", "TEXT NOT NULL DEFAULT ''");
   addCol("machines", "caps", "TEXT NOT NULL DEFAULT '{}'");
   addCol("posts", "cite_items", "TEXT NOT NULL DEFAULT ''");
+  addCol("posts", "silent", "INTEGER NOT NULL DEFAULT 0");
   addCol("inbox", "message_id", "TEXT NOT NULL DEFAULT ''");
   sql.exec("CREATE INDEX IF NOT EXISTS user_messages_seq ON user_messages (seq)");
+  sql.exec(`CREATE TABLE IF NOT EXISTS issues (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    component TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    norm_key TEXT NOT NULL UNIQUE,
+    details TEXT NOT NULL DEFAULT '',
+    reporter TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 1,
+    first_seen INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL,
+    post_seq INTEGER NOT NULL DEFAULT 0)`);
 }

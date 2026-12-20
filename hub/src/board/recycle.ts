@@ -155,10 +155,9 @@ export function planUserRecycle(b: Board, sessionId: string, text: string, hasAt
   if (!b.machineSupportsRecycle(String(a.machine), 2)) return null;
   const idleMs = idleDurationMs(b, a, b.now());
   if (idleMs < RECYCLE_IDLE_MS || Number(a.context_used) < RECYCLE_CTX_MIN) return null;
-  const nextExplicit = b.nextMessagingActive(a, String(a.machine)) === 1;
   const summary = `Recycled idle conversation ${sessionId} (${Math.round(Number(a.context_used) / 1000)}k tokens, idle ${Math.round(idleMs / 60_000)}m) on user message to keep context lean.`;
   const displayName = String(a.display_name || a.brief_title || "").trim() || null;
-  const handoffText = handoff(b, a, summary, { silent: true, userMessage: true, nextExplicit });
+  const handoffText = handoff(b, a, summary, { silent: true, userMessage: true });
   const wrappedText = trimmed
     ? `${wrapHandoff(handoffText)}\n\n${text}`
     : wrapHandoff(handoffText);
@@ -244,7 +243,6 @@ export function planManualRecycle(
       ),
     );
   }
-  const nextExplicit = b.nextMessagingActive(a, String(a.machine)) === 1;
   const ctxK = Math.round(Number(a.context_used) / 1000);
   const ctxNote = ctxK > 0 ? ` (${ctxK}k tokens)` : "";
   const followUp = (opts.followUp ?? "").trim();
@@ -259,17 +257,17 @@ export function planManualRecycle(
 
   if (opts.initiator === "peer") {
     summary = `Manually recycled conversation ${oldSid}${ctxNote}${opts.requester ? ` by @${opts.requester}` : ""} to keep context lean.`;
-    handoffText = handoff(b, a, summary, { silent: true, peerManual: true, nextExplicit });
+    handoffText = handoff(b, a, summary, { silent: true, peerManual: true });
     wrappedText = handoffText;
     turnSource = "board";
     by = "board";
   } else {
     summary = `Manually recycled conversation ${oldSid}${ctxNote} by ${person.Name} to keep context lean.`;
     if (followUp || hasAttachments) {
-      handoffText = handoff(b, a, summary, { silent: true, userMessage: true, manual: true, nextExplicit });
+      handoffText = handoff(b, a, summary, { silent: true, userMessage: true, manual: true });
       wrappedText = followUp ? `${wrapHandoff(handoffText)}\n\n${followUp}` : wrapHandoff(handoffText);
     } else {
-      handoffText = handoff(b, a, summary, { silent: true, manualAck: true, nextExplicit });
+      handoffText = handoff(b, a, summary, { silent: true, manualAck: true });
       wrappedText = `${wrapHandoff(handoffText)}\n\n/recycle`;
     }
     turnSource = "person";
@@ -360,13 +358,12 @@ export function commitUserRecycle(
   const a = b.agent(agentName);
   if (!a || String(a.session_id || "") !== oldSid || !newSid || newSid === oldSid) return a;
   const machine = String(a.machine);
-  const nextActive = b.nextMessagingActive(a, machine);
   if (!reserved(b, a)) b.retireSession(oldSid, machine, agentName);
   // Atomically enter the new turn (working=2, matching link.py carry's own_turn/own_end lifecycle) so
   // concurrent pump() cannot collide and a fast send_message(last_message=true) cannot be overwritten.
   b.sql.exec(
-    "UPDATE agents SET session_id = ?, context_used = 0, local_busy = 0, recycle_pending = '', messaging_active = ?, working = 2, stopped_at = 0, closed_turn = 0, turn_targets = '[]', turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = ? WHERE name = ?",
-    newSid, nextActive, turnSource, agentName,
+    "UPDATE agents SET session_id = ?, context_used = 0, local_busy = 0, recycle_pending = '', messaging_active = 1, working = 2, stopped_at = 0, closed_turn = 0, turn_targets = '[]', turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = ? WHERE name = ?",
+    newSid, turnSource, agentName,
   );
   b.step(agentName, "system", null, summary, `recycle:${oldSid}:${b.now()}`);
   b.dress(a, machine, newSid);
@@ -379,12 +376,11 @@ export function handoff(
   b: Board,
   a: Row,
   summary: string,
-  opts: { silent?: boolean; userMessage?: boolean; manual?: boolean; manualAck?: boolean; peerManual?: boolean; nextExplicit?: boolean } = {},
+  opts: { silent?: boolean; userMessage?: boolean; manual?: boolean; manualAck?: boolean; peerManual?: boolean } = {},
 ): string {
-  const explicitOnly = Number(a.messaging_active) === 1;
   const record = opts.silent
-    ? b.transcript(a.name, 24_000, 16_000, 8, 1200, { explicitOnly, maxTurnTools: 10, toolTurnsLimit: 2 })
-    : b.transcript(a.name, 40_000, 30_000, 12, 3000, { explicitOnly, maxTurnTools: MAX_TURN_TOOLS });
+    ? b.transcript(a.name, 24_000, 16_000, 8, 1200, { explicitOnly: true, maxTurnTools: 10, toolTurnsLimit: 2 })
+    : b.transcript(a.name, 40_000, 30_000, 12, 3000, { explicitOnly: true, maxTurnTools: MAX_TURN_TOOLS });
   const snapshot = boardSnapshot(b, a);
   const roleSkill = a.name === b.link.homeAgent?.() ? "everything" : detectRoleSkill(b, String(a.name));
   const roleLine = roleSkill && !ablation.has("noskills")
@@ -395,14 +391,11 @@ export function handoff(
     }.`
     : "";
   const isPinned = Boolean(a.pin && String(a.pin) !== "none");
-  const explicit = opts.nextExplicit ?? b.usesExplicitMessaging(a);
   const omitLine = record.omitted
     ? `Older steps (1 to ${record.omitted}) and raw tool outputs were omitted; call read_conversation(agent="${a.name}", query="...") or read_conversation(agent="${a.name}", steps=[...]) or read(channel=...) if you need exact earlier details. `
     : `Raw tool outputs were omitted; call read_conversation(agent="${a.name}", query="...") or read_conversation(agent="${a.name}", steps=[...]) or read(channel=...) if you need exact earlier details. `;
   if (opts.manualAck) {
-    const replyLine = explicit
-      ? `Reply briefly to ${person.Name} in 1–2 concise lines via send_message(last_message=true) confirming context has been recycled and noting what open work you hold, then wait for ${person.his} next instruction.`
-      : `Reply briefly to ${person.Name} in 1–2 concise lines confirming context has been recycled and noting what open work you hold, then wait for ${person.his} next instruction.`;
+    const replyLine = `Reply briefly to ${person.Name} in 1–2 concise lines via send_message(last_message=true) confirming context has been recycled and noting what open work you hold, then wait for ${person.his} next instruction.`;
     return [
       `[agentix] You are ${a.name}${a.display_name ? ` (${a.display_name})` : ""} on the board: ${a.brief_title || "no brief title yet"}. ${summary} `
         + `This conversation was manually recycled by ${person.Name} to start a fresh lean session: intermediate tool outputs from the previous conversation were dropped, while resident shared memory (~/personal-wiki/), workspace files, board subscriptions, and scheduled wakes remain intact.`,
@@ -413,14 +406,12 @@ export function handoff(
     ].join("\n\n");
   }
   if (opts.peerManual) {
-    const closeLine = explicit
-      ? `Load your role skill if required above, verify you are ready to continue, and close this turn with no_reply_needed(reason="nothing_to_add") unless ${person.Name} needs to hear from you via send_message(last_message=true).`
-      : `Load your role skill if required above, verify you are ready to continue, and end this turn with only NO_REPLY unless ${person.Name} needs to hear from you.`;
+    const closeLine = `Load your role skill if required above, verify you are ready to continue, and close this turn with no_reply_needed(reason="nothing_to_add") unless ${person.Name} needs to hear from you via send_message(last_message=true).`;
     return [
       `[agentix] You are ${a.name}${a.display_name ? ` (${a.display_name})` : ""} on the board: ${a.brief_title || "no brief title yet"}. ${summary} `
         + "This conversation was manually recycled into a fresh lean session: intermediate tool outputs from the previous conversation were dropped, while resident shared memory (~/personal-wiki/), workspace files, board subscriptions, and scheduled wakes remain intact.",
       ...(roleLine ? [roleLine] : []),
-      `${person.Name} did not initiate a chat turn here: do NOT greet or repost earlier messages. ` + omitLine + closeLine,
+      `${person.Name} did not initiate a chat turn here: do not greet or repost earlier messages. ` + omitLine + closeLine,
       ...(snapshot ? [snapshot] : []),
       record.text,
     ].join("\n\n");
@@ -433,7 +424,7 @@ export function handoff(
       `[agentix] You are ${a.name}${a.display_name ? ` (${a.display_name})` : ""} on the board: ${a.brief_title || "no brief title yet"}. ${summary} `
         + reasonLine,
       ...(roleLine ? [roleLine] : []),
-      (opts.manual ? "" : `${person.Name} does not see this recycle: do NOT greet, announce the handover, or repost earlier messages. `)
+      (opts.manual ? "" : `${person.Name} does not see this recycle: do not greet, announce the handover, or repost earlier messages. `)
         + omitLine
         + (opts.userMessage
           ? `Respond to ${person.Name}'s message below seamlessly.`
@@ -442,13 +433,9 @@ export function handoff(
       record.text,
     ].join("\n\n");
   }
-  const ending = explicit
-    ? (isPinned
-      ? `Anything addressed to you meanwhile arrives in your next turn. Send two or three lines to ${person.name} with send_message(last_message=true): what you hold and what comes next.`
-      : `Anything addressed to you meanwhile arrives in your next turn. You are an unpinned background agent: handle any needed board posts or schedules and end this turn with no_reply_needed unless ${person.name} needs to hear from you via send_message(last_message=true).`)
-    : (isPinned
-      ? `Anything addressed to you meanwhile arrives in your next turn. End this turn with two or three lines to ${person.name}: what you hold and what comes next.`
-      : `Anything addressed to you meanwhile arrives in your next turn. You are an unpinned background agent: handle any needed board posts or schedules and end this turn with only NO_REPLY unless ${person.name} needs to hear from you.`);
+  const ending = isPinned
+    ? `Anything addressed to you meanwhile arrives in your next turn. Send two or three lines to ${person.name} with send_message(last_message=true): what you hold and what comes next.`
+    : `Anything addressed to you meanwhile arrives in your next turn. You are an unpinned background agent: handle any needed board posts or schedules and end this turn with no_reply_needed unless ${person.name} needs to hear from you via send_message(last_message=true).`;
   return [
     `[agentix] You are ${a.name}${a.display_name ? ` (${a.display_name})` : ""} on the board: ${a.brief_title || "no brief title yet"}. ${summary} `
       + "This is a new conversation that takes over from the old one: you do not remember it, but its record is below and the work is yours now.",
@@ -497,9 +484,8 @@ export function transcript(
   const explicitStartStep = explicitOnly
     ? Number(rows.find((r) => r.role === "tool" && (r.tool === "user_message" || r.tool === "no_reply_needed" || r.tool === "update_message"))?.step ?? 0)
     : 0;
-  const isExplicitTurn = (turn: Row[]) => explicitOnly && (
-    explicitStartStep === 0
-    || turn.some((r) => r.role === "tool" && (r.tool === "user_message" || r.tool === "no_reply_needed" || r.tool === "update_message"))
+  const isExplicitTurn = (turn: Row[]) => explicitOnly && explicitStartStep > 0 && (
+    turn.some((r) => r.role === "tool" && (r.tool === "user_message" || r.tool === "no_reply_needed" || r.tool === "update_message"))
     || Number(turn[0]?.step ?? 0) >= explicitStartStep
   );
   const isReplyIn = (r: Row, expTurn: boolean) => expTurn ? isUserMsg(r) : (r.role === "assistant" || isUserMsg(r));

@@ -10174,17 +10174,11 @@ class Store:
                     pass
             raise
         # The user's own messages carry the time/device they sent them; board posts carry theirs already,
-        # and a slash command must stay whole so the engine still reads it as one. The <agentix-reminder>
-        # block is appended only when explicit messaging is active for this session (never injected into
-        # pre-cutover sessions or before frontend rollout).
+        # and a slash command must stay whole so the engine still reads it as one.
         stamped = text
         if by is None and not text.lstrip().startswith("/"):
             stamp = sent_at_block(now(), device=device or "", message_id=message_id or "")
-            if self.uses_explicit_messaging(s.id):
-                tail_meta = "%s\n%s" % (stamp, messaging.USER_MESSAGE_REMINDER)
-            else:
-                tail_meta = stamp
-            stamped = "%s\n\n%s" % (text, tail_meta) if text else tail_meta
+            stamped = "%s\n\n%s" % (text, stamp) if text else stamp
         prompt = ([{"type": "text", "text": stamped}] if stamped else []) + blocks
         # invert (⌘⏎ in the app): queue when the setting steers, steer when it queues.
         steer = steering() != bool(invert)

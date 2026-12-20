@@ -52,12 +52,12 @@ export async function plugin(h: Hub, request: Request): Promise<Response> {
         protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18",
         capabilities: { tools: {} },
         serverInfo: { name: "agentix", version: "2" },
-        instructions: instructions(me ? { name: String(me.name) } : null, h.board.explicitMessagingFor(me ?? null)),
+        instructions: instructions(me ? { name: String(me.name) } : null),
       });
     case "ping":
       return reply({});
     case "tools/list":
-      return reply({ tools: tools(h.board.explicitMessagingFor(me ?? null)) });
+      return reply({ tools: tools() });
     case "tools/call": {
       if (!me) {
         const conversation = String(meta["antigravity.google/conversation_id"] ?? meta["agentix/session_id"] ?? "");

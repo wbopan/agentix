@@ -186,10 +186,12 @@ export function createTools(b: Board) {
       b.recordChat(String(me.name), channel, text, [person.id]);
       const nextOutcome = lastMessage ? "answered" : (me.turn_outcome === "answered" ? "answered" : "interim_sent");
       const closedTurn = lastMessage ? (Number(me.turn) || 0) : (Number(me.closed_turn) || 0);
+      const wasLegacy = Number(me.messaging_active) !== 1;
       b.sql.exec(
         "UPDATE agents SET turn_outcome = ?, turn_last_send_err = '', holding_due = 0, holding_max = 0, closed_turn = ?, messaging_active = 1 WHERE name = ?",
         nextOutcome, closedTurn, me.name,
       );
+      if (wasLegacy) b.names(String(me.machine));
 
       const idList = ids.join(", ");
       const countNote = ids.length > 1 ? ` (${ids.length} bubbles)` : "";
@@ -221,10 +223,12 @@ export function createTools(b: Board) {
         holdingDue = holdingMax;
         b.link.alarm?.(holdingDue);
       }
+      const wasLegacy = Number(me.messaging_active) !== 1;
       b.sql.exec(
         "UPDATE agents SET turn_outcome = ?, turn_last_send_err = '', holding_due = ?, holding_max = ?, closed_turn = ?, messaging_active = 1 WHERE name = ?",
         nextOutcome, holdingDue, holdingMax, Number(me.turn) || 0, me.name,
       );
+      if (wasLegacy) b.names(String(me.machine));
       const holdingNote = reasonRaw === "holding_updates"
         ? " You will be woken automatically when held updates are due (1 min after user quiet or at most 10 min)."
         : "";
@@ -551,9 +555,14 @@ export function createTools(b: Board) {
         }
       }
       const machines = b.machines();
+      const defaults: string[] = [];
       const models: string[] = [];
       for (const machine of Object.values(machines)) {
         for (const [engine, info] of Object.entries(machine.engines)) {
+          if (info.default) {
+            const defLine = `- ${engine} -> ${info.default}`;
+            if (!defaults.includes(defLine)) defaults.push(defLine);
+          }
           for (const m of info.models) {
             const line = `- ${engine}/${m}${m === info.default ? " (default)" : ""}`;
             if (!models.includes(line)) models.push(line);
@@ -564,6 +573,7 @@ export function createTools(b: Board) {
       const repoLines = [...repos.map((r) => `- ${r}`), "- none (no repo, ~/workspace)"];
       return [
         ...sections,
+        ...(defaults.length ? ["## Engine defaults (omit model to inherit, or pass bare engine name)", defaults.join("\n")] : []),
         "## Models (model)", models.join("\n") || "None.",
         "## Repos (repo)", repoLines.join("\n"),
       ].join("\n\n");
@@ -704,6 +714,37 @@ export function createTools(b: Board) {
       const about = ` Steps ${rows[0].step} to ${rows[rows.length - 1].step}, each cut to about 300 characters; read_conversation with steps=[...] gives them in full.`;
       const tail = more ? [`More steps follow: from_step=${rows[rows.length - 1].step + 1}.`] : [];
       return [head + about, ...rows.map((s) => show(s, cut(s.text, 300))), ...tail].join("\n\n");
+    },
+
+    report_issue: (me: Row, args: Row) => {
+      const singleLine = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim();
+      const component = singleLine(args.component);
+      const summary = singleLine(args.summary);
+      if (!component || !summary) refuse("component and summary are required");
+      if (component.length > 200) refuse("component must be at most 200 characters");
+      if (summary.length > 1000) refuse("summary must be at most 1000 characters");
+      const details = String(args.details ?? "").trim().slice(0, 4000);
+      const normKey = JSON.stringify([component.toLowerCase(), summary.toLowerCase()]);
+      const now = b.now();
+      const existing = b.one("SELECT id, count, post_seq, details FROM issues WHERE norm_key = ?", normKey);
+      if (existing) {
+        const nextCount = (Number(existing.count) || 1) + 1;
+        const prevDetails = String(existing.details || "");
+        const nextDetails = details && !prevDetails.includes(details)
+          ? (prevDetails ? `${prevDetails}\n---\n@${me.name}: ${details}` : details).slice(0, 4000)
+          : prevDetails;
+        b.sql.exec("UPDATE issues SET count = ?, last_seen = ?, details = ? WHERE id = ?", nextCount, now, nextDetails, existing.id);
+        return `Recorded (duplicate #${nextCount}, issues#${existing.post_seq}). No reply will arrive during this run.`;
+      }
+      const body = details
+        ? `Component: \`${component}\`\nSummary: ${summary}\n\n${details}`
+        : `Component: \`${component}\`\nSummary: ${summary}`;
+      const made = b.post(String(me.name), "issues", oneLine(`[${component}] ${summary}`), body, [], false, undefined, true);
+      b.sql.exec(
+        "INSERT INTO issues (component, summary, norm_key, details, reporter, count, first_seen, last_seen, post_seq) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)",
+        component, summary, normKey, details, me.name, now, now, made.seq,
+      );
+      return `Recorded (issues#${made.seq}). No reply will arrive during this run.`;
     },
   };
 }

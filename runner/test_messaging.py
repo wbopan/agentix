@@ -54,8 +54,7 @@ class MessagingHelpersTests(unittest.TestCase):
         wrapped = (
             user_body + "\n\n"
             + runner.sent_at_block(1796127240, device="iPhone", message_id="lead#42")
-            + "\n"
-            + messaging.USER_MESSAGE_REMINDER
+            + "\n<agentix-reminder>Legacy reminder text.</agentix-reminder>"
         )
         self.assertEqual(runner.strip_hidden_blocks(wrapped), user_body)
         if recall is not None:
@@ -838,7 +837,7 @@ class ExplicitMessagingSessionTests(unittest.TestCase):
             "</agentix-handoff>\n\n"
             "User quoted <sent-at>2026-12-18 11:00 (Asia/Shanghai), Mac, message_id: fake#2</sent-at>\n\n"
             "<sent-at>2026-12-19 07:52 (Asia/Shanghai), iPhone, message_id: duet-protocol-ui#35</sent-at>\n"
-            + messaging.USER_MESSAGE_REMINDER
+            "<agentix-reminder>Legacy reminder text.</agentix-reminder>"
         )
         self.assertEqual(messaging.extract_sent_at_message_id(handoff_quoted), "duet-protocol-ui#35")
         only_handoff = (
@@ -877,7 +876,7 @@ class ExplicitMessagingSessionTests(unittest.TestCase):
         raw_agy = (
             "这个518没有进入动画\n\n"
             "<sent-at>2026-12-19 07:52 (Asia/Shanghai), iPhone, message_id: duet-protocol-ui#35</sent-at>\n"
-            + messaging.USER_MESSAGE_REMINDER
+            "<agentix-reminder>Legacy reminder text.</agentix-reminder>"
         )
         step_pb = (
             pb_varint(1, 14)
@@ -943,6 +942,38 @@ class ExplicitMessagingSessionTests(unittest.TestCase):
         }, "sid-agy")
         self.assertEqual(note_items[0]["kind"], "inbox")
         self.assertNotIn("message_id", note_items[0])
+
+    def test_legacy_pre_cutover_session_keeps_visible_reply_under_explicit_default(self):
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.object(runner, "BOARD_SESSIONS", os.path.join(td, "board.json")), \
+             mock.patch.object(runner, "CLAUDE_PROJECTS", td):
+            sid = "legacy-pre-cutover-sid"
+            proj = runner.claude_project_dir(td)
+            os.makedirs(proj, exist_ok=True)
+            jsonl = os.path.join(proj, f"{sid}.jsonl")
+            with open(jsonl, "w", encoding="utf-8") as f:
+                f.write(json.dumps({
+                    "type": "user", "sessionId": sid, "cwd": td, "timestamp": "2026-12-18T02:00:00Z",
+                    "message": {"role": "user", "content": "old question\n\n<sent-at>2026-12-18 10:00 (Asia/Shanghai), Mac</sent-at>\n<agentix-reminder>old</agentix-reminder>"},
+                }) + "\n")
+                f.write(json.dumps({
+                    "type": "assistant", "sessionId": sid, "cwd": td, "timestamp": "2026-12-18T02:00:02Z",
+                    "message": {"id": "a1", "role": "assistant", "content": [{"type": "text", "text": "legacy visible answer"}]},
+                }) + "\n")
+            cs = runner.ClaudeSession(sid, td)
+            cs.read_db()
+            store = runner.Store()
+            store.sessions[sid] = cs
+            store.board_directory({
+                "agents": {"legacy": {"session": sid}},
+                "explicit_messaging_default": True,
+            })
+            with mock.patch.object(runner, "STORE", store):
+                chat = cs.chat_items()
+                self.assertEqual([(it["kind"], it["text"]) for it in chat], [
+                    ("user", "old question"),
+                    ("agent", "legacy visible answer"),
+                ])
 
 
 if __name__ == "__main__":

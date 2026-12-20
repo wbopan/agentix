@@ -260,11 +260,15 @@ describe("live ACP engine, Wiki injection, Gate, and mismatch enforcement", () =
     await realEng.ready.wait(10_000);
     hosts.push(realEng.hostPid!);
 
-    // 1. Live newSession + send (with timeoutMs: 0)
+    // 1. Live newSession + send (with timeoutMs: 0): appends <sent-at> without <agentix-reminder> even under explicit messaging
+    store.boardExplicitDefault = true;
     const s = await store.newSession({ text: "hello live store", cwd: dir, engine: "claude-code" });
     expect(s.id).toMatch(/^fake-/);
     await waitFor(() => !s.turn && s.inflight === 0);
     expect(s.tail.map((t) => t.text).join("")).toContain("chunk2");
+    const firstPromptText = JSON.stringify(readFakeLog(rpcLog).find((c) => c.method === "session/prompt")?.params?.prompt ?? "");
+    expect(firstPromptText).toContain("<sent-at>");
+    expect(firstPromptText).not.toContain("<agentix-reminder>");
 
     // 2. Live setModel
     await store.setModel(s, "sonnet@high");

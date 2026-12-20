@@ -47,7 +47,6 @@ export const RECENT_ACTIVE_MS = 7 * 86400_000;
 export const READ_POST_CHARS = 3_000;
 export const READ_TOTAL_CHARS = 24_000;
 export const SYSTEM = "agentix";
-export const NO_REPLY_RE = /^[\s`*_]*NO_REPLY/;
 /** Cap non-user subscription wakes per (agent, channel, sender) within a short window to break ping-pong loops. */
 export const SUB_LOOP_MAX = 8;
 export const SUB_LOOP_WINDOW = 5 * 60_000;

@@ -149,7 +149,13 @@ export async function startHub(): Promise<TestHub> {
       const id = `conv-${nextId++}`;
       sessions.set(id, { id, title: m.title, engine: m.engine, model: m.model, items: [] });
       send({ type: "session", agent: m.agent, session_id: id });
-      send({ type: "turn_end", agent: m.agent, turn: m.turn, stop: "end_turn" });
+      void fetch(`${url}/api/agents/${encodeURIComponent(m.agent)}/call`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ tool: "no_reply_needed", args: { reason: "nothing_to_add" } }),
+      }).finally(() => {
+        if (ws.readyState === ws.OPEN) send({ type: "turn_end", agent: m.agent, turn: m.turn, stop: "end_turn" });
+      });
     } else if (m.type === "http") {
       bodies.set(m.id, { method: m.method, path: m.path, chunks: m.chunks || 0, data: [] });
       if (!m.chunks) handle(m.id);
