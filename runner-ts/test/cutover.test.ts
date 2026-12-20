@@ -7,8 +7,9 @@ import { createServer as tcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { gunzipSync } from "node:zlib";
 import { buildSync } from "esbuild";
-import { expect, inject, it, onTestFinished, vi } from "vitest";
+import { describe, expect, inject, it, onTestFinished, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { EngineProcess } from "../src/acp/engine";
 import { connectViaProxy } from "../src/link/tunnel";
@@ -680,6 +681,57 @@ it.each(["org", "artifact", "retry", "signal"])("checks pending writes on Python
   expect.soft(frames.filter(t => t === "hello")).toHaveLength(2);
   expect.soft(frames.filter(t => t === "handed_off")).toHaveLength(mode === "retry" ? 1 : 0);
   expect(child.exitCode, f.output()).toBe(mode === "retry" ? 0 : 1);
+});
+
+describe.each(["python", "node"])("legacy pending conversations on %s", successor => {
+  it.each(["no-versions", "rejected", "empty"])("recovers after a cold restore (%s)", async mode => {
+    const f = setup();
+    const transcript = JSON.stringify({ type: "user", message: { role: "user", content: "local edit" } });
+    if (mode !== "empty") {
+      const dir = join(f.home, ".claude/projects", f.home.replace(/[^A-Za-z0-9]/g, "-"));
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "chat.jsonl"), transcript + "\n");
+      writeFileSync(join(f.state, "claude.json"), JSON.stringify({ chat: { cwd: f.home, created: Date.now() / 1000 } }));
+    }
+    if (mode === "rejected") writeFileSync(join(f.state, "r2-versions.json"), "{}");
+    writeFileSync(join(f.state, "in-place-restart.json"), JSON.stringify({
+      ts: Date.now() / 1000, pid: 1, pending_saves: ["chat"],
+    }));
+    const requests: string[] = [];
+    const uploads: Buffer[] = [];
+    const srv = createServer((req, res) => {
+      requests.push(req.method + " " + req.url);
+      const chunks: Buffer[] = [];
+      req.on("data", chunk => chunks.push(chunk));
+      req.on("end", () => {
+        if (req.method === "PUT" && req.url === "/state/m1/conv/chat") {
+          uploads.push(Buffer.concat(chunks));
+          if (mode === "rejected") res.statusCode = 503;
+        }
+        res.end('{"items":[]}');
+      });
+    });
+    const hub = "http://127.0.0.1:" + await listen(srv);
+    const ws = new WebSocketServer({ server: srv });
+    onTestFinished(() => { ws.close(); });
+    const frames: string[] = [];
+    ws.on("connection", peer => peer.on("message", data => {
+      const type = JSON.parse(String(data)).type;
+      frames.push(type);
+    }));
+    const { child } = successor === "python" ? await f.pythonRunner(hub) : await f.runner(hub, { AGENTIX_STATE: "r2" });
+    await vi.waitFor(() => expect(frames).toContain("hello"), wait);
+    for (const peer of ws.clients) peer.send('{"type":"handoff"}');
+    await vi.waitFor(() => expect(child.exitCode, f.output()).not.toBeNull(), wait);
+    expect(requests).toContain("GET /state/m1/");
+    expect(uploads, mode + f.output()).toHaveLength(mode === "empty" ? 0 : 1);
+    if (mode !== "empty") {
+      expect(requests.indexOf("GET /state/m1/")).toBeLessThan(requests.indexOf("PUT /state/m1/conv/chat"));
+      expect(gunzipSync(uploads[0]).includes(transcript)).toBe(true);
+    }
+    expect(frames.filter(t => t === "handed_off")).toHaveLength(mode === "rejected" ? 0 : 1);
+    expect(child.exitCode, f.output()).toBe(mode === "rejected" ? 1 : 0);
+  });
 });
 
 it("carries legacy pending saves through a failed restore and another restart", async () => {

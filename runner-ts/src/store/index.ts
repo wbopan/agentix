@@ -975,7 +975,12 @@ export class Store {
   stateBridge(): StateStoreBridge {
     const self = this;
     return {
-      get: (sid) => self.get(sid),
+      get: (sid) => {
+        try { return self.get(sid); } catch (error) {
+          if (error instanceof NotFoundError) return null;
+          throw error;
+        }
+      },
       exportConversation: (s) => self.exportConversation(s as Session),
       importConversation: (sid, blob, opts) => self.importConversation(sid, blob, { restore: opts.restore }),
       orgBlob: () => self.orgBlob(),

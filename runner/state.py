@@ -657,10 +657,19 @@ def consume_in_place_restart(max_age=IN_PLACE_MAX_AGE):
     if not -5.0 <= age <= max_age:
         return False, []
     versions = os.path.isfile(VERSIONS)
-    if not versions and "machine_restored" not in raw:
-        return False, []  # legacy marker on an empty disk
     pending = raw.get("pending_saves")
     pending_saves = [s for s in pending if isinstance(s, str) and s] if isinstance(pending, list) else []
+    if not versions and "machine_restored" not in raw:
+        # A legacy marker can predate the first successful write of the version
+        # index. Preserve local edits without re-uploading a remote-only session.
+        local = []
+        for sid in pending_saves:
+            try:
+                if _store is not None and _store.get(sid) is not None:
+                    local.append(sid)
+            except KeyError:
+                continue
+        return False, local
     verified = versions and raw.get("machine_restored") is True and raw.get("artifacts_restored") is True
     return verified, pending_saves
 

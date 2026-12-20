@@ -491,8 +491,15 @@ class StateTest(unittest.TestCase):
             self.assertEqual(state.consume_in_place_restart(), (False, []))
             self.assertFalse(os.path.exists(marker))
 
-            # Missing r2-versions.json rejects marker even if fresh (empty container).
+            # The version index may not exist yet even on a disk with local edits.
             os.remove(state.VERSIONS)
+            with open(marker, "w") as f:
+                json.dump({"ts": time.time(), "pid": 1, "pending_saves": ["s1", "absent"]}, f)
+            self.assertEqual(state.consume_in_place_restart(), (False, ["s1"]))
+            self.assertFalse(os.path.exists(marker))
+
+            # The same marker on an empty disk cannot skip recovery or upload anything.
+            self.store.sessions.clear()
             with open(marker, "w") as f:
                 json.dump({"ts": time.time(), "pid": 1, "pending_saves": ["s1"]}, f)
             self.assertEqual(state.consume_in_place_restart(), (False, []))
