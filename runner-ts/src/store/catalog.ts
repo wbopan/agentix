@@ -15,7 +15,7 @@ import { log } from "../env/log";
 import { HOME, UPLOADS } from "../env/paths";
 import { VALID_NAME_RE } from "../home/worktrees";
 import { type Item } from "../transcript/shape";
-import { BusyError } from "./errors";
+import { BusyError, ConflictError } from "./errors";
 import { indexHistory, inSlices, refreshHistory } from "./history";
 import { type Store } from "./index";
 
@@ -53,27 +53,41 @@ export function boardCwd(cwd: string | null | undefined): string {
 
 // Antigravity retains absolute workspace URIs when a board moves to another OS account.
 // Only relocate known board layouts, never arbitrary directories from a transcript.
-function migratedBoardCwd(cwd: string, agent: string): string {
+// null means the original is inaccessible and cannot safely be relocated.
+function migratedBoardCwd(cwd: string, agent: string): string | null {
   const match = /^\/(home|Users)\/([^/]+)(?:\/workspace|\/worktrees\/([^/]+)\/([^/]+))?\/?$/.exec(cwd);
   if (!match) return cwd;
   const [, root, user, owner, repo] = match;
   if (HOME === `/${root}/${user}` || !VALID_NAME_RE.test(user)) return cwd;
-  if (owner && (owner !== agent || !VALID_NAME_RE.test(owner) || !VALID_NAME_RE.test(repo))) return cwd;
   try {
     accessSync(cwd, constants.R_OK | constants.X_OK);
     return cwd;
   } catch {
     // A former home may still exist but only allow traversal.
   }
+  if (owner && (owner !== agent || !VALID_NAME_RE.test(owner) || !VALID_NAME_RE.test(repo))) return null;
   const relative = owner ? join("worktrees", owner, repo) : "workspace";
   const target = join(HOME, relative);
   try {
-    if (realpathSync(target) !== join(realpathSync(HOME), relative) || !statSync(target).isDirectory()) return cwd;
+    if (realpathSync(target) !== join(realpathSync(HOME), relative) || !statSync(target).isDirectory()) return null;
     accessSync(target, constants.R_OK | constants.X_OK);
     return target;
   } catch {
-    return cwd;
+    return null;
   }
+}
+
+// Check again when accepting a send and when servicing queued or restored turns.
+// A rejected migration must never take the generic missing-directory fallback.
+export function checkBoardCwd(store: Store, s: Session): string | undefined {
+  const original = s.meta.migratedFrom;
+  if (typeof original !== "string") return;
+  const agent = store.board.get(s.id);
+  const target = agent && migratedBoardCwd(original, agent);
+  if (!target || target !== s.effectiveCwd) {
+    throw new ConflictError("The migrated workspace is unavailable or redirected");
+  }
+  return target;
 }
 
 export function cleanupUploads(root: string = UPLOADS, maxAgeSec: number = UPLOADS_MAX_AGE_SEC): number {
@@ -268,7 +282,11 @@ export function runCatalog(store: Store): boolean {
     const s = store.catalogSession(sid, source);
     const meta: Record<string, unknown> = { ...(info.get(sid) || {}) };
     const agent = store.board.get(sid);
-    if (agent && typeof meta.cwd === "string") meta.cwd = migratedBoardCwd(meta.cwd, agent);
+    if (agent && typeof meta.cwd === "string") {
+      const target = migratedBoardCwd(meta.cwd, agent);
+      if (target !== meta.cwd) meta.migratedFrom = meta.cwd;
+      if (target) meta.cwd = target;
+    }
     const note = notes.get(sid);
     if (note) {
       for (const [k, v] of Object.entries(note)) if (v) meta[k] = v;

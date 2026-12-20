@@ -458,6 +458,7 @@ it.each([false, true])("checks the migrated workspace on delivery (redirected=%s
   mkdirSync(join(f.home, ".local/bin"), { recursive: true });
   writeFileSync(join(f.home, ".local/bin/agy"), `#!/bin/sh
 export FAKE_LOG="$HOME/calls"
+pwd -P > "$HOME/host-$$"
 exec node "${resolve(__dirname, "fixtures/fake-acp.mjs")}"
 `, { mode: 0o755 });
   writeFileSync(join(f.state, "board.json"), JSON.stringify({ agents: { "agy-0": "reader" } }));
@@ -483,7 +484,12 @@ exec node "${resolve(__dirname, "fixtures/fake-acp.mjs")}"
       params: expect.objectContaining({ sessionId: "agy-0", cwd: workspace }) }));
     expect(calls).toContainEqual(expect.objectContaining({ method: "session/prompt",
       params: expect.objectContaining({ sessionId: "agy-0" }) }));
+    const prompt = calls.find(call => call.method === "session/prompt" && call.params.sessionId === "agy-0");
+    expect(readFileSync(join(f.home, "host-" + prompt.pid), "utf8").trim()).toBe(workspace);
   }, { timeout: 20000 });
+  renameSync(workspace, join(f.home, "previous"));
+  symlinkSync(f.home, workspace);
+  expect((await post("/v1/sessions/agy-0/messages", { text: "second" })).status).toBe(409);
 });
 
 it("resolves migrated board workspaces when reading the Antigravity catalog", async () => {
@@ -509,13 +515,16 @@ it("resolves migrated board workspaces when reading the Antigravity catalog", as
     const add = db.prepare("INSERT INTO conversation_summaries(conversation_id, workspace_uris) VALUES (?, ?)");
     paths.forEach((path, i) => add.run("agy-" + i, JSON.stringify(["file://" + path])));
   } finally { db.close(); }
-  const { base } = await f.runner();
+  const { base, post } = await f.runner();
   const results = await Promise.all(paths.map(async (_, i) => {
     const r = await fetch(base + "/v1/sessions/agy-" + i + "?limit=1");
     expect(r.status).toBe(200);
     return (await r.json() as { session: { cwd: string } }).session.cwd;
   }));
   expect(results).toEqual([workspace, workspace, tree, ...paths.slice(3)]);
+  for (const i of [3, 7, 8, 9]) {
+    expect((await post("/v1/sessions/agy-" + i + "/messages", { text: "hello" })).status).toBe(409);
+  }
 });
 
 it("waits for the AGY parent index before listing top-level conversations", async () => {

@@ -63,7 +63,9 @@ After an OS account change, Antigravity may retain absolute paths in its convers
 For board conversations, the Node runner maps an inaccessible former home or its `workspace`
 to the current `~/workspace`. It also recognizes an existing `~/worktrees/<agent>/<repo>`
 for the same agent. The destination must be accessible and free of redirected path components.
-The runner leaves readable paths and the original index unchanged.
+If that destination is missing or redirected, sending fails with HTTP 409 instead of
+opening the conversation in another folder. The runner leaves readable paths and the
+original index unchanged.
 
 ## Node runner networking
 
