@@ -198,4 +198,30 @@ describe("EventLog", () => {
     log.take("mac", sse({ type: "items", session: "m", seq: 15 }));
     expect(log.number("mac", 10)).toBe(0);
   });
+
+  it("never reuses an older epoch after rollback to an older Hub resets hub_cursors.epoch to 0", () => {
+    const db = new DatabaseSync(":memory:");
+    const sql = {
+      exec(query: string, ...bindings: any[]) {
+        const statement = db.prepare(query);
+        const rows = /^\s*SELECT/i.test(query) ? statement.all(...bindings) : (statement.run(...bindings), []);
+        return { toArray: () => rows as any[] };
+      },
+    };
+    const log = new EventLog(sql);
+    log.take("mac", sse({ type: "reset", boot: "a", seq: 0 }));
+    log.take("mac", sse({ type: "items", session: "m", seq: 1 }) + sse({ type: "items", session: "m", seq: 2 }));
+    expect(log.number("mac", 1)).toBeGreaterThan(0);
+
+    // Simulate rollback to older Hub: omits epoch on cursor replace (resets epoch to 0) and event insert.
+    const nextG = log.head() + 1;
+    db.prepare("INSERT INTO hub_events (g, machine, rseq, body) VALUES (?, 'mac', 3, '{}')").run(nextG);
+    db.prepare("INSERT OR REPLACE INTO hub_cursors (machine, boot, seq) VALUES ('mac', 'a', 3)").run();
+
+    // Re-upgrade to new Hub: new boot reset must allocate an epoch strictly above all historical epochs.
+    log.take("mac", sse({ type: "reset", boot: "b", seq: 0 }));
+    log.take("mac", sse({ type: "items", session: "m", seq: 2 }));
+    expect(log.number("mac", 1)).toBe(0);
+    expect(log.number("mac", 2)).toBe(log.head());
+  });
 });

@@ -93,6 +93,7 @@ def main():
     manifest = {"stamps": {}, "counts": {}} if dry else call("GET", "manifest?versioned=1")
     have, counts = manifest["stamps"], manifest.get("counts") or {}
     versions = manifest.get("versions") or {}
+    allow_delete = manifest.get("delete_ids") is True
     sent = load_sent()
     sessions = sorted(store.sessions.values(), key=lambda s: -(s.updated or 0))
     print(len(sessions), "conversations here,", len(have), "in swarmd", flush=True)
@@ -126,7 +127,7 @@ def main():
             before = cached.get("digests") if cached.get("version") == version else None
             items, first, digests, removed_ids = to_send_delta(
                 [(it, zlib.crc32(text.encode())) for it, text in texts],
-                before, counts.get(s.id), allow_delete=True)
+                before, counts.get(s.id), allow_delete=allow_delete)
             runs, run, size = [], [], 0
             for it in items:
                 text = json.dumps(it, ensure_ascii=False)

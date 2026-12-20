@@ -335,6 +335,22 @@ describe("Mirror cost and write-amplification regression", () => {
     queries.length = 0;
     expect(mirror.counts("cloud")).toEqual({ "sess-1": 200 });
     expect(queries.some((q) => /\bFROM\s+items\b/i.test(q))).toBe(false);
+
+    // Rollback to older Hub: older Hub appends a 201st item and bumps mirror_versions without updating item_count/item_count_version.
+    db.exec("INSERT INTO items (session, id, ord, body) VALUES ('sess-1', 'old-hub-item', 201, '{}')");
+    db.exec("UPDATE mirror_versions SET version = version + 1 WHERE machine = 'cloud' AND session = 'sess-1'");
+    db.exec("UPDATE sessions SET stamp = 'old-hub-stamp' WHERE id = 'sess-1'");
+    expect(mirror.counts("cloud")).toEqual({ "sess-1": 201 });
+    queries.length = 0;
+    expect(mirror.counts("cloud")).toEqual({ "sess-1": 201 });
+    expect(queries.some((q) => /\bFROM\s+items\b/i.test(q))).toBe(false);
+
+    // Non-final batch with removed_ids must be rejected even on direct push().
+    expect(mirror.push({
+      machine: "cloud", id: "sess-1", summary: {}, detail: {},
+      upload_id: "u-bad", batch: 0, base_version: 3, stamp: "", first: false,
+      items: [], removed_ids: ["old-hub-item"],
+    })).toBeNull();
   });
 
   it("handles 850-session manifest and incremental ticks with minimal SQLite row writes and zero items full-scans", () => {
@@ -355,7 +371,7 @@ describe("Mirror cost and write-amplification regression", () => {
     const mirror = new Mirror(sql);
     // Seed 850 sessions × 20 items each = 17,000 items.
     db.exec("BEGIN");
-    const insSess = db.prepare("INSERT INTO sessions (id, machine, summary, detail, archived, worker, sort, stamp, item_count) VALUES (?, 'cloud', '{}', '{}', 0, 0, ?, ?, 20)");
+    const insSess = db.prepare("INSERT INTO sessions (id, machine, summary, detail, archived, worker, sort, stamp, item_count, item_count_version) VALUES (?, 'cloud', '{}', '{}', 0, 0, ?, ?, 20, 0)");
     const insItem = db.prepare("INSERT INTO items (session, id, ord, body) VALUES (?, ?, ?, '{}')");
     for (let s = 0; s < 850; s++) {
       const sid = `s-${s}`;
@@ -368,7 +384,9 @@ describe("Mirror cost and write-amplification regression", () => {
     const counts = mirror.counts("cloud");
     expect(Object.keys(counts)).toHaveLength(850);
     expect(counts["s-0"]).toBe(20);
-    const plan = db.prepare("EXPLAIN QUERY PLAN SELECT id, item_count FROM sessions WHERE machine = ?").all("cloud");
+    const plan = db.prepare(
+      "EXPLAIN QUERY PLAN SELECT s.id, s.item_count, s.item_count_version, coalesce(v.version, 0) AS cur_version FROM sessions s LEFT JOIN mirror_versions v ON v.machine = s.machine AND v.session = s.id WHERE s.machine = ?",
+    ).all("cloud");
     expect(JSON.stringify(plan)).not.toContain("items");
 
     // 2) Simulated 10-min tick: 9 active sessions each drop 1 transient item and append 2 items.

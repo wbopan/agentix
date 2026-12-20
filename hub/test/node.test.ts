@@ -543,7 +543,7 @@ it.each(["before", "during", "after"])("rejects legacy retries %s versioned publ
       expect.soft(await post(true, "", "original")).toBe(409);
       expect.soft(await post(false, "old", "stale")).toBe(409);
     }
-    expect.soft(await modern()).toEqual({ counts: { chat: 2 }, stamps: { chat: "v1" }, versions: { chat: 1 } });
+    expect.soft(await modern()).toEqual({ counts: { chat: 2 }, stamps: { chat: "v1" }, versions: { chat: 1 }, delete_ids: true });
     expect.soft(texts()).toEqual(["new", "correct"]);
     expect.soft(await manifest()).toEqual({ counts: {}, stamps: { chat: "v1" }, versions: { chat: 1 } });
     expect.soft(await post(false, "old", "stale")).toBe(409);

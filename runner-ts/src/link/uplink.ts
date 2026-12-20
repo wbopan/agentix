@@ -105,11 +105,12 @@ async function uploadSessions(store: Store, machine: string, opts: Options): Pro
   const sentPath = join(opts.stateDir ?? STATE, "uplink-sent-v2.json");
   const hubOpts = { hub: opts.hubUrl, key: opts.token, machine, timeoutMs: 120_000, retries: 4 };
 
-  const manifest: { stamps?: Record<string, string>; counts?: Record<string, number>; versions?: Record<string, number> } = dry
+  const manifest: { stamps?: Record<string, string>; counts?: Record<string, number>; versions?: Record<string, number>; delete_ids?: boolean } = dry
     ? { stamps: {}, counts: {} }
     : await hubCall("manifest?versioned=1", undefined, { ...hubOpts, method: "GET" });
   const have = manifest.stamps || {};
   const counts = manifest.counts || {};
+  const allowDelete = manifest.delete_ids === true;
   const sent: Record<string, { version: number; digests: Record<string, number> }> = readJson(sentPath, {}) || {};
 
   const sessions = [...store.sessions.values()].sort((a, b) => (b.updated || 0) - (a.updated || 0));
@@ -157,7 +158,7 @@ async function uploadSessions(store: Store, machine: string, opts: Options): Pro
         hashed,
         cached?.version === version ? cached.digests : undefined,
         counts[s.id],
-        true,
+        allowDelete,
       );
       const runs: Item[][] = [];
       let run: Item[] = [];

@@ -114,8 +114,14 @@ export class EventLog {
         // stays. Taking "" here made the next follow after a runner restart ask without one, the runner kept the old
         // number and sent nothing until it got past it: 20 minutes of a machine's changes lost (2026-12-03).
         // Bumping epoch isolates pre-reset rseqs in O(1) without rewriting all rows in hub_events.
+        // Taking max(g + 1, cursor.epoch + 1, max stored epoch + 1) guarantees uniqueness even after
+        // a rollback to an older Hub that resets hub_cursors.epoch back to 0.
         const first = at === null;
-        at = { boot: String(event.boot || at?.boot || ""), seq: rseq, epoch: (at?.epoch ?? 0) + 1 };
+        const maxEpoch = Number(
+          this.sql.exec("SELECT epoch FROM hub_events WHERE machine = ? ORDER BY epoch DESC LIMIT 1", machine).toArray()[0]?.epoch ?? 0,
+        );
+        const nextEpoch = Math.max(g + 1, (at?.epoch ?? 0) + 1, maxEpoch + 1);
+        at = { boot: String(event.boot || at?.boot || ""), seq: rseq, epoch: nextEpoch };
         if (first) continue;
         event = { type: "reset", boot: this.boot() };
       } else {
