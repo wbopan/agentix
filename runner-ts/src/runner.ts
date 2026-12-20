@@ -78,7 +78,7 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
   const readOnly = opts.readOnly ?? Boolean(process.env.RUNNER_NO_AGY);
   const machine = opts.machine ?? machineName();
 
-  mkdirSync(stateDir, { recursive: true });
+  if (!readOnly) mkdirSync(stateDir, { recursive: true });
 
   let lockProc: ChildProcess | null = null;
   if (!readOnly && !opts.skipLock) {
@@ -105,11 +105,12 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
 
   const pluginStats = new PluginStats({
     state: stateDir,
+    readOnly,
     convDirs: [agyDir],
     enabled: () => pluginsEnabled(),
   });
 
-  const agentUse = new AgentUse(join(stateDir, "usage.db"), [agyDir]);
+  const agentUse = new AgentUse(join(stateDir, "usage.db"), [agyDir], undefined, undefined, undefined, readOnly);
 
   const router = buildRouter({
     store,
@@ -156,7 +157,7 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
 
   store.startPump();
   accepting = true;
-  if (!opts.disableBackground) {
+  if (!readOnly && !opts.disableBackground) {
     pluginStats.start();
     agentUse.start();
   }
@@ -185,6 +186,7 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
     }
     if (!opts.disableLink) {
       link = startLink(store, router, {
+        onHandoff: () => exitAfter(shutdown("handoff", true)),
         machine: opts.machine,
         key: opts.runnerKey,
         hubUrl: opts.hubUrl,
@@ -205,6 +207,9 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
   }
 
   const stop = async (reason: string, full: boolean): Promise<void> => {
+    accepting = false;
+    const handoff = reason === "handoff" ? link : null;
+    const timeout = handoff ? await handoff.drainTurns() : 90_000;
     log(`${reason}: detaching engine hosts${full ? " and flushing state" : " (in-place restart)"}`);
     beginShutdown();
     store.events.close();
@@ -213,7 +218,7 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
     agentUse.stop();
     if (stopKeepalive) stopKeepalive();
     if (sharedStop) sharedStop();
-    if (link) link.halt();
+    link?.halt(Boolean(handoff));
 
     await new Promise<void>((resolve) => {
       server!.close(() => resolve());
@@ -231,13 +236,14 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
     if (!readOnly && r2State.enabled && !opts.disableR2) {
       if (full) {
         await r2State.runBeforeExit();
-        if (!await r2State.flush(90_000)) throw new Error("State flush failed");
+        if (!await r2State.flush(timeout)) throw new Error("State flush failed");
       } else {
         r2State.abortWaits();
         if (!r2State.markInPlaceRestart()) throw new Error("Failed to record in-place restart");
       }
     }
     if (!pendingSaved) throw new Error("Pending message save failed");
+    await handoff?.acknowledgeHandoff();
   };
 
   let stopping: Promise<void> | undefined;
@@ -246,6 +252,13 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
   });
 
   return { port, store, router, server, pluginStats, agentUse, link, shutdown };
+}
+
+function exitAfter(shutdown: Promise<void>): void {
+  void shutdown.then(() => process.exit(0), error => {
+    log("shutdown failed", error);
+    process.exit(1);
+  });
 }
 
 export async function runRunner(): Promise<void> {
@@ -259,10 +272,7 @@ export async function runRunner(): Promise<void> {
   }
 
   const onSig = (reason: string, full: boolean) => {
-    void inst.shutdown(reason, full).then(() => process.exit(0), error => {
-      log("shutdown failed", error);
-      process.exit(1);
-    });
+    exitAfter(inst.shutdown(reason, full));
   };
   process.on("SIGTERM", () => onSig("SIGTERM", true));
   process.on("SIGINT", () => onSig("SIGINT", true));

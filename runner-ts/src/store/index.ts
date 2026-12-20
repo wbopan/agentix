@@ -198,7 +198,7 @@ export class Store {
     this.agyDir = opts.agyDir ?? AGY_CLI;
     this.stateDir = opts.stateDir ?? STATE;
     this.events = opts.events ?? new Events();
-    this.telemetry = opts.telemetry ?? new Telemetry(join(this.stateDir, "telemetry.db"));
+    this.telemetry = opts.telemetry ?? new Telemetry(opts.readOnly ? ":memory:" : join(this.stateDir, "telemetry.db"));
     this.sandboxBackend = opts.sandboxBackend ?? "direct";
     this.readOnly = opts.readOnly ?? false;
     this.onRegisterBoard = opts.onRegisterBoard;
@@ -627,7 +627,7 @@ export class Store {
           }
         }
         if (shuttingDown()) return;
-        const [jobs, listChanged] = this.notifications.process(boot, t);
+        const [jobs, listChanged] = this.readOnly ? [[], false] : this.notifications.process(boot, t);
         for (const s of [...this.sessions.values()]) {
           let needPeriodic = false;
           if (doScan && s.snapshot.size) {

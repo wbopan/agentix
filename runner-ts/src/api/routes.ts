@@ -410,7 +410,7 @@ export function buildRouter(deps: RouteDeps): Router {
   );
 
   router.get("/v1/control", () => json(200, getControl(instPaths(), settingsView)));
-  router.get("/v1/usage", async () => json(200, await allUsage()));
+  router.get("/v1/usage", async () => json(200, await allUsage(deps.readOnly)));
 
   router.get("/v1/usage/agents", ({ query }) => {
     const days = Math.max(1, Math.min(intParam(query.get("days"), 7), 14));

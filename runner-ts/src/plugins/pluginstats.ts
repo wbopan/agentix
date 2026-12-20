@@ -16,12 +16,11 @@
 // event loop free in between.
 
 import { accessSync, closeSync, constants, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
-import { mkdirSync } from "node:fs";
-import { basename, dirname, extname, join, sep } from "node:path";
+import { basename, extname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate as yieldLoop } from "node:timers/promises";
 import { Msg, pb as decodeProto } from "../engines/agy-proto";
-import { withDb as withReadOnlyDb } from "../engines/sqlite";
+import { openStatsDb, withDb as withReadOnlyDb } from "../engines/sqlite";
 import { readJson } from "../env/fsx";
 import { logger, now, sleep } from "../env/log";
 import { AGY_CLI, HOME, STATE } from "../env/paths";
@@ -534,6 +533,7 @@ export interface PluginStatsOptions {
   /** The plugins' checks (default: the deployment overlay's, read at each use). */
   canaries?: () => Canaries;
   mcpTimeoutMs?: number;
+  readOnly?: boolean;
 }
 
 export class PluginStats {
@@ -549,7 +549,10 @@ export class PluginStats {
   private conn: DatabaseSync | null = null;
   private abort: AbortController | null = null;
 
+  private readonly readOnly: boolean;
+
   constructor(o: PluginStatsOptions = {}) {
+    this.readOnly = o.readOnly ?? false;
     const home = o.home ?? HOME;
     this.path = join(o.state ?? STATE, "plugins.db");
     this.convDirs = o.convDirs ?? [home === HOME ? AGY_CLI : join(home, ".gemini", "antigravity-cli")];
@@ -562,14 +565,7 @@ export class PluginStats {
   }
 
   private db(): DatabaseSync {
-    if (!this.conn) {
-      mkdirSync(dirname(this.path), { recursive: true });
-      const db = new DatabaseSync(this.path);
-      db.exec("PRAGMA busy_timeout = 10000");
-      db.exec(SCHEMA);
-      this.conn = db;
-    }
-    return this.conn;
+    return this.conn ??= openStatsDb(this.path, SCHEMA, this.readOnly);
   }
 
   close(): void {

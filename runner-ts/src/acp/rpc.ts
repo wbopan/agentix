@@ -17,6 +17,7 @@ export interface HostHello {
   sessions?: Record<string, Record<string, unknown>>;
   touched?: string[];
   active_prompts?: Record<string, number>;
+  prompt_receipts?: Record<string, string>;
   account_dir?: string;
   codex_home?: string;
   codex_auth_mtime?: number;
@@ -45,7 +46,9 @@ export interface RpcHandlers {
   hostEvent(event: Record<string, unknown>): void;
 }
 
-type Pending = { resolve: (m: RpcResponse) => void };
+export interface Delivery { id: string; accepted(): void }
+
+type Pending = { accepted?: () => void; resolve: (m: RpcResponse) => void };
 
 /** Connects to a host socket; resolves null when nothing listens there. */
 export function dial(path: string, timeoutMs = 2000): Promise<Socket | null> {
@@ -102,6 +105,10 @@ export class RpcConnection {
   private dispatch(raw: unknown): void {
     if (!raw || typeof raw !== "object") return;
     const msg = raw as Record<string, unknown>;
+    if (msg.agyhost_event === "accepted" && typeof msg.id === "number") {
+      this.pending.get(msg.id)?.accepted?.();
+      return;
+    }
     if (msg.agyhost_event) { this.h.hostEvent(msg); return; }
     if ("method" in msg && "id" in msg) {
       this.h.request(String(msg.method), (msg.params as Record<string, unknown>) || {}).then(
@@ -123,14 +130,18 @@ export class RpcConnection {
 
   /** Sends a request; resolves with the raw answer message ({result} or {error}), or {detached: true} when the
    * connection ends first. A non-positive `timeoutMs` (e.g. 0) waits without a timeout. */
-  request(method: string, params: unknown, timeoutMs: number): Promise<RpcResponse> {
+  request(method: string, params: unknown, timeoutMs: number, delivery?: Delivery): Promise<RpcResponse> {
     const id = ++this.nextId;
     return new Promise((resolve) => {
       const t = timeoutMs > 0
         ? setTimeout(() => { this.pending.delete(id); resolve({ timedOut: true }); }, timeoutMs)
         : null;
-      this.pending.set(id, { resolve: (m) => { if (t) clearTimeout(t); resolve(m); } });
-      try { this.send({ jsonrpc: "2.0", id, method, params }); } catch (e) {
+      this.pending.set(id, { accepted: delivery?.accepted, resolve: (m) => { if (t) clearTimeout(t); resolve(m); } });
+      try {
+        this.send({ jsonrpc: "2.0", id, method, params, agyhost_delivery: delivery?.id || undefined });
+        // Older hosts have no receipt channel. Do not replay a submitted prompt on them.
+        if (delivery && !delivery.id) delivery.accepted();
+      } catch (e) {
         if (t) clearTimeout(t);
         this.pending.delete(id);
         resolve({ sendError: String((e as Error).message) });

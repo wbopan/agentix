@@ -145,7 +145,8 @@ export class R2State {
   private pendingSids = new Set<string>();
   private artifactsQueued = new Set<string | null>();
   private orgBlobPending: Buffer | null = null;
-  private restored = false;
+  private restoreStatus: "pending" | "ready" | "failed" = "pending";
+  private get restored(): boolean { return this.restoreStatus === "ready"; }
   private stopping = false;
   private artifactsRestoreInProgress = false;
   private artifactsSyncChain: Promise<unknown> = Promise.resolve();
@@ -465,14 +466,14 @@ export class R2State {
 
   private enqueue(job: StateJob): void {
     this.queue.push(job);
-    if (!this.processing) void this.drain();
+    if (!this.processing && (!this.workerStarted || this.restored)) void this.drain();
   }
 
   private async drain(): Promise<void> {
     if (this.processing) return;
     this.processing = true;
     try {
-      while (this.queue.length) {
+      while (this.queue.length && (!this.workerStarted || this.restored)) {
         const job = this.queue.shift()!;
         const key = job.kind === "conv" ? "conv/" + job.sid : job.kind;
         try {
@@ -565,7 +566,7 @@ export class R2State {
   }
 
   markInPlaceRestart(): boolean {
-    if (!this.enabled) return false;
+    if (!this.enabled || (this.workerStarted && !this.restored)) return false;
     try {
       writeJsonAtomic(this.inPlaceMarkerPath, {
         ts: Date.now() / 1000,
@@ -589,8 +590,9 @@ export class R2State {
   }
 
   skipRestoreInPlace(pendingSaves: string[] = []): void {
-    this.restored = true;
+    this.restoreStatus = "ready";
     if (!this.enabled || !this.store) return;
+    if (this.queue.length) void this.drain();
     log("in-place restart, skipping blocking R2 restore");
     for (const sid of pendingSaves) this.save(sid);
     try {
@@ -603,10 +605,17 @@ export class R2State {
 
   async flush(timeoutMs = 120_000): Promise<boolean> {
     if (!this.enabled) return true;
+    if (this.workerStarted && !this.restored) {
+      log("refusing to flush while R2 restore is", this.restoreStatus);
+      return false;
+    }
+    if (this.orgBlobPending && !this.queue.some(job => job.kind === "org")) this.enqueue({ kind: "org" });
     if (this.workerStarted) this.syncArtifacts(null);
-    if (!this.processing && !this.queue.length) return !this.failedWrites.size;
+    const saved = () => !this.failedWrites.size && !this.queue.length && !this.orgBlobPending &&
+      (!this.workerStarted || this.restored);
+    if (!this.processing && !this.queue.length) return saved();
     return new Promise<boolean>((resolve) => {
-      const done = () => { clearTimeout(timer); resolve(!this.failedWrites.size); };
+      const done = () => { clearTimeout(timer); resolve(saved()); };
       const timer = setTimeout(() => {
         this.idleWaiters = this.idleWaiters.filter(w => w !== done);
         log("flush timed out after", timeoutMs, "ms");
@@ -620,9 +629,11 @@ export class R2State {
     const item = items.find((it) => it.key === ORG_KEY);
     const have = Number(this.versions[ORG_KEY]?.version || 0);
     if (item && Number(item.version || 0) > have) {
+      if (this.orgBlobPending) throw new Error("Local organization changed before restore");
       const res = await this.request("GET", ORG_KEY);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const blob = Buffer.from(await res.arrayBuffer());
+      if (this.orgBlobPending) throw new Error("Local organization changed during restore");
       this.store!.restoreOrg(JSON.parse(blob.toString("utf8")));
       this.orgBlobPending = null;
       this.versions[ORG_KEY] = { version: Number(item.version), fingerprint: createHash("sha256").update(blob).digest("hex") };
@@ -636,7 +647,7 @@ export class R2State {
 
   async restore(): Promise<number> {
     if (!this.enabled || !this.store) {
-      this.restored = true;
+      this.restoreStatus = "ready";
       return 0;
     }
     this.artifactsRestoreInProgress = true;
@@ -646,16 +657,19 @@ export class R2State {
 
   async catchUp(): Promise<number> {
     if (!this.enabled || !this.store) return 0;
+    this.restoreStatus = "pending";
     let items: Array<{ key: string; version?: number }>;
     try {
       const res = await this.request("GET", "");
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       items = ((await res.json()) as { items?: typeof items }).items ?? [];
     } catch (e) {
+      this.restoreStatus = "failed";
       log("could not list R2:", e);
       return 0;
     }
     let taken = 0;
+    let failed = false;
     for (const item of items) {
       const key = item.key;
       const version = Number(item.version || 0);
@@ -676,15 +690,18 @@ export class R2State {
         this.saveVersions();
         taken++;
       } catch (e) {
+        failed = true;
         log("restore failed", key, String(e));
       }
     }
     try {
       if (await this.takeOrg(items)) taken++;
     } catch (e) {
+      failed = true;
       log("restore failed", ORG_KEY, String(e));
     }
-    this.restored = true;
+    this.restoreStatus = failed ? "failed" : "ready";
+    if (this.restored && this.queue.length) void this.drain();
     if (taken) log("restored", taken, "of", items.length, "from R2");
     return taken;
   }

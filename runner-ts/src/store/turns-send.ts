@@ -268,11 +268,24 @@ export interface SendOptions {
   messageId?: string | null;
 }
 
+function publicMessage(item: Item): Item {
+  const pub = { ...item };
+  delete pub.base;
+  delete pub.steer;
+  return pub;
+}
+
 export function sendMessage(store: Store, s: Session, opts: SendOptions): Item | null {
   if (store.readOnly) throw new ReadOnlyError();
   if (!["cli", "claude", "codex"].includes(s.source)) throw new ReadOnlyError();
   if (s.compacting && (opts.by === "board" || opts.by === "runner")) {
     throw new BusyError("Conversation is auto-compacting context in the background; try again shortly");
+  }
+  const liveMid = !opts.by ? messaging.normalizePostRef(opts.messageId) : "";
+  if (liveMid) {
+    const existing = s.pending.find(item => item.message_id === liveMid);
+    if (existing) return publicMessage(existing);
+    if (s.hasMessageId(liveMid)) return null;
   }
   rememberAuthor(s.id, opts.text, opts.by);
   const q = s.question;
@@ -367,13 +380,12 @@ export function sendMessage(store: Store, s: Session, opts: SendOptions): Item |
   // A prompt inherited from the previous runner has no local turn or inflight counter.
   const adopted = store.hasAdoptedPrompt(s);
   const activeTurn = adopted || (ours && !idleOpen);
-  const busy = s.source === "cli" ? wasBusy : (s.working || s.turn) && !claudeAnswered;
+  const busy = adopted || (s.source === "cli" ? wasBusy : (s.working || s.turn) && !claudeAnswered);
   const shouldQueue = !native && (activeTurn || s.queue.length > 0);
   const showQueued = shouldQueue && !steer;
 
   const seq = store.nextLiveSeq();
   const liveId = `live${seq}`;
-  const liveMid = !opts.by ? messaging.normalizePostRef(opts.messageId) : "";
   const item: Item = {
     id: liveId,
     ord: 2_050_000_000 + seq,
@@ -398,22 +410,26 @@ export function sendMessage(store: Store, s: Session, opts: SendOptions): Item |
   if (names.length) item.attachments = names;
   if (savedImages.length) item.media = savedImages.map((m, idx) => ({ ...m, id: `${liveId}-${idx}` }));
 
+  if (showQueued) item.queued = true;
   s.sent.set(liveId, prompt);
+  s.pending.push(item);
+  // Persist the replayable request before returning 202 or starting any engine work.
+  if (!store.savePending()) {
+    s.pending.pop();
+    s.sent.delete(liveId);
+    throw new BusyError("Could not save pending message");
+  }
   if (!showQueued) {
     s.lastSend = item.ts;
     s.pending = s.pending.filter((p) => p.kind !== "error");
   }
-  s.pending.push(item);
   const t = store.now();
   if (!showQueued) s.updated = t;
   store.notifications.markUserActivity(s, t);
   s.dirty = true;
-  const pub: Item = { ...item };
-  delete pub.base;
-  delete pub.steer;
+  const pub = publicMessage(item);
 
   if (shouldQueue) {
-    if (showQueued) { item.queued = true; pub.queued = true; }
     s.queue.push(item);
   } else if (!(adopted && nativeSteer && busy)) {
     s.turn = true;

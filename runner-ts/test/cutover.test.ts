@@ -1,7 +1,7 @@
 // Real CLI processes, isolated homes and ephemeral loopback ports. Only the ACP provider is a fixture.
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { createServer as tcpServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -149,6 +149,14 @@ it.each(["restored", "extra", "read-only"])("preserves an active Python turn and
   } else {
     await vi.waitFor(() => expect(f.output()).toContain("active 1"), wait);
     const extra = mode === "extra" ? ["third", "fourth"] : [];
+    if (mode === "extra") {
+      expect((await post("/v1/sessions/" + sessionId + "/messages", { text: "steer" })).status).toBe(202);
+      await vi.waitFor(() => {
+        const calls = readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+        expect(calls.find(c => c.method === "_session/steering")).toMatchObject({ pid: e.pid, params: { sessionId } });
+        expect(calls.some(c => c.method === "finished")).toBe(false);
+      }, wait);
+    }
     for (const text of extra) {
       const response = await post("/v1/sessions/" + sessionId + "/messages", { text, invert: true });
       expect(response.status).toBe(202);
@@ -304,4 +312,131 @@ it("reports an expired flush deadline and allows a later successful drain", asyn
     release();
   }
   expect(await state.flush(5000)).toBe(true);
+});
+
+it.each(["resume", "prompt"])("delivers once across SIGUSR1 during %s", async phase => {
+  const f = setup();
+  const { e } = await f.engine();
+  const host = e.hostPid!;
+  const pid = e.pid;
+  e.detach();
+  writeFileSync(join(f.state, "claude.json"), JSON.stringify({ saved: { cwd: f.home, created: Date.now() / 1000 } }));
+  const calls = () => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  const prompts = () => calls().filter(c => c.method === "session/prompt");
+  const first = await f.runner();
+  if (phase === "resume") process.kill(host, "SIGSTOP");
+  try {
+    const res = await first.post("/v1/sessions/saved/messages", { text: "SLOW accepted", message_id: "test#222" });
+    expect(res.status).toBe(202);
+    if (phase === "prompt") await vi.waitFor(() => expect(prompts()).toHaveLength(1), wait);
+    else await vi.waitFor(() => {
+      const [pending] = JSON.parse(readFileSync(join(f.state, "pending.json"), "utf8")).saved;
+      expect(pending.starting).toBe("load");
+      expect(pending._queue).toEqual(expect.arrayContaining([expect.objectContaining({ type: "text" })]));
+    }, wait);
+    first.child.kill("SIGUSR1");
+    await vi.waitFor(() => expect(first.child.exitCode, f.output()).toBe(0), wait);
+    expect(prompts()).toHaveLength(phase === "resume" ? 0 : 1);
+  } finally {
+    if (phase === "resume") process.kill(host, "SIGCONT");
+  }
+  const next = await f.runner();
+  await vi.waitFor(() => expect(prompts()).toHaveLength(1), wait);
+  expect((await next.post("/v1/sessions/saved/messages", { text: "SLOW accepted", message_id: "test#222" })).status).toBe(202);
+  await vi.waitFor(() => expect(calls().some(c => c.method === "finished")).toBe(true), wait);
+  await delay(300);
+  expect(next.child.exitCode, f.output()).toBeNull();
+  expect(prompts()).toMatchObject([{ pid, params: { sessionId: "saved" } }]);
+  expect(JSON.stringify(prompts()[0])).toContain("SLOW accepted");
+});
+
+it.each(["node", "python"])("recovers a lost %s host receipt after the prompt already finished", async runtime => {
+  const f = setup();
+  const { e, sessionId } = await f.engine(runtime === "python");
+  const host = e.hostPid!;
+  e.detach();
+  const first = await f.runner();
+  const calls = () => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  process.kill(host, "SIGSTOP");
+  try {
+    const res = await first.post("/v1/sessions/" + sessionId + "/messages", { text: "receipt", message_id: "test#223" });
+    expect(res.status).toBe(202);
+    await vi.waitFor(() => {
+      const [pending] = JSON.parse(readFileSync(join(f.state, "pending.json"), "utf8"))[sessionId];
+      expect(pending._delivery).toMatchObject({ host, id: expect.any(String) });
+      expect(pending._queue).toBeDefined();
+    }, wait);
+    first.child.kill("SIGUSR1");
+    await vi.waitFor(() => expect(first.child.exitCode, f.output()).toBe(0), wait);
+    expect(calls().some(c => c.method === "session/prompt")).toBe(false);
+  } finally {
+    process.kill(host, "SIGCONT");
+  }
+  await vi.waitFor(() => expect(calls().some(c => c.method === "finished")).toBe(true), wait);
+  const next = await f.runner();
+  await vi.waitFor(() => expect(readFileSync(join(f.state, "pending.json"), "utf8")).not.toContain("_queue"), wait);
+  await delay(300);
+  expect(next.child.exitCode, f.output()).toBeNull();
+  expect(calls().filter(c => c.method === "session/prompt")).toHaveLength(1);
+});
+
+it.each([200, 503])("seals ingress and finishes one handoff after HTTP %i state listing", async status => {
+  const f = setup();
+  writeFileSync(join(f.state, "claude.json"), JSON.stringify({ chat: { cwd: f.home, created: Date.now() / 1000 } }));
+  const puts: string[] = [];
+  const srv = createServer((req, res) => {
+    req.resume();
+    if (req.method === "GET" && req.url === "/state/m1/") res.statusCode = status;
+    if (req.method === "PUT") puts.push(req.url!);
+    res.end('{"items":[]}');
+  });
+  const ws = new WebSocketServer({ server: srv });
+  onTestFinished(() => { ws.close(); });
+  const frames: string[] = [];
+  ws.on("connection", peer => peer.on("message", data => {
+    const type = JSON.parse(String(data)).type;
+    frames.push(type);
+    if (type === "handed_off") peer.close(1000);
+  }));
+  const { child, post } = await f.runner("http://127.0.0.1:" + await listen(srv), { AGENTIX_STATE: "r2" });
+  await vi.waitFor(() => expect(frames).toContain("hello"), wait);
+  expect((await post("/v1/sessions/chat/organize", { title: "changed" })).status).toBe(200);
+  expect(readFileSync(join(f.state, "organize.json"), "utf8")).toContain("changed");
+  for (const peer of ws.clients) peer.send('{"type":"handoff"}');
+  await vi.waitFor(() => expect(child.exitCode, f.output()).not.toBeNull(), { timeout: 8000 });
+  expect.soft(frames.filter(t => t === "hello")).toHaveLength(1);
+  expect.soft(frames.filter(t => t === "handed_off")).toHaveLength(status === 200 ? 1 : 0);
+  if (status === 200) expect(puts).toContain("/state/m1/org");
+  else expect(puts).toEqual([]);
+  expect(child.exitCode, f.output()).toBe(status === 200 ? 0 : 1);
+});
+
+it("only reads cached quotas and leaves inspection state unchanged", async () => {
+  const f = setup();
+  writeFileSync(join(f.state, "claude.json"), JSON.stringify({ chat: { cwd: f.home, created: Date.now() / 1000 } }));
+  writeFileSync(join(f.state, "claude-usage.json"), JSON.stringify({
+    "claude-code": { at: 123, data: { kind: "claude", limits: [{ used: 27 }] } },
+  }));
+  const before = readdirSync(f.state);
+  const { child, base } = await f.runner("", { RUNNER_NO_AGY: "1" });
+  const usage = await (await fetch(base + "/v1/usage")).json() as { accounts: unknown[] };
+  expect.soft(usage.accounts).toContainEqual(expect.objectContaining({ kind: "claude", stale: true, limits: [{ used: 27 }] }));
+  for (const path of ["plugins/overview", "usage/agents"]) expect((await fetch(base + "/v1/" + path)).status).toBe(200);
+  child.kill("SIGTERM");
+  await vi.waitFor(() => expect(child.exitCode).toBe(0), wait);
+  expect(readdirSync(f.state)).toEqual(before);
+});
+
+it("refuses a message when its pending state cannot be saved", async () => {
+  const f = setup();
+  const { e, sessionId } = await f.engine();
+  e.detach();
+  mkdirSync(join(f.state, "pending.json"));
+  const { post, child } = await f.runner();
+  const res = await post("/v1/sessions/" + sessionId + "/messages", { text: "cannot persist" });
+  expect(res.status).toBe(503);
+  expect(f.output()).toContain("pending save failed");
+  child.kill("SIGTERM");
+  await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(1), wait);
+  expect(readFileSync(f.log, "utf8")).not.toContain("session/prompt");
 });

@@ -53,6 +53,7 @@ class Host:
         self.client = None
         self.gen = 0  # connection generation
         self.next_id = 0
+        self.prompt_receipts = {}  # session -> last delivery accepted, even after completion
         self.calls = {}  # host id -> (gen, client id, method, params, started)
         self.asks = {}  # agy request id -> raw line, until a client answers it
         self.init = None
@@ -212,6 +213,7 @@ class Host:
                                      "started": self.started, "init": self.init, "sessions": self.sessions,
                                      "touched": sorted(self.touched),
                                      "active_prompts": self._active_prompts(),
+                                     "prompt_receipts": self.prompt_receipts,
                                      # The account it signs in with, which the runner checks against its list: the
                                      # Claude keychain slot, and for agy the HOME holding the Google login.
                                      "account_dir": os.environ.get("CLAUDE_SECURESTORAGE_CONFIG_DIR") or "",
@@ -239,6 +241,10 @@ class Host:
                     if gen != self.gen:
                         break
                     if "method" in msg and "id" in msg:
+                        receipt = msg.pop("agyhost_delivery", None)
+                        if receipt and msg["method"] == "session/prompt":
+                            self.prompt_receipts[msg["params"]["sessionId"]] = receipt
+                            self._to_client((json.dumps({"agyhost_event": "accepted", "id": msg["id"]}) + "\n").encode())
                         self.next_id += 1
                         self.calls[self.next_id] = (gen, msg["id"], msg["method"], msg.get("params") or {}, time.time())
                         msg["id"] = self.next_id

@@ -20,7 +20,7 @@ import {
   sessionContext,
   type ResidentFiles,
 } from "../home/wiki";
-import { AcpDetached, AcpError, dial, HostHello, RpcConnection } from "./rpc";
+import { AcpDetached, AcpError, dial, type Delivery, HostHello, RpcConnection } from "./rpc";
 
 export type EngineKind = "agy" | "claude" | "codex";
 
@@ -362,7 +362,7 @@ export class EngineProcess {
     c.send({ jsonrpc: "2.0", method, params });
   }
 
-  async call<T = Record<string, unknown>>(method: string, params: Record<string, unknown>, opts: { timeoutMs?: number; ready?: boolean } = {}): Promise<T> {
+  async call<T = Record<string, unknown>>(method: string, params: Record<string, unknown>, opts: { timeoutMs?: number; ready?: boolean; delivery?: Delivery } = {}): Promise<T> {
     const c = opts.ready === false ? this.liveConn(method) : await this.whenReady(method);
     let newWikiFiles: ResidentFiles | null = null;
     let callParams = params;
@@ -391,7 +391,7 @@ export class EngineProcess {
     }
     const t0 = now();
     const sid = callParams?.sessionId;
-    const msg = await c.request(method, callParams, opts.timeoutMs ?? 600_000);
+    const msg = await c.request(method, callParams, opts.timeoutMs ?? 600_000, opts.delivery);
     if (msg.detached || this.handingOff()) throw new AcpDetached(`${method} handed to the next runner`);
     if (msg.closed) throw new AcpError("agy restarted");
     if (msg.sendError) {

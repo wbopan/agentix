@@ -268,13 +268,14 @@ export function runCatalog(store: Store): void {
 export function saveStorePending(store: Store): boolean {
   const out: Record<string, Item[]> = {};
   for (const s of store.sessions.values()) {
-    const inQ = new Set<Item>(s.queue);
     const keep: Item[] = [];
     for (const p of s.pending) {
       if (p.kind !== "user") continue;
       const d: Item = {};
       for (const [k, v] of Object.entries(p)) if (k !== "restored") d[k] = v;
-      if (inQ.has(p)) d._queue = s.sent.get(p.id);
+      // _queue is replayable until the host accepts the prompt, including during load.
+      if (s.sent.has(p.id)) d._queue = s.sent.get(p.id);
+      if (s.deliveries.has(p.id)) d._delivery = s.deliveries.get(p.id);
       keep.push(d);
     }
     if (keep.length) out[s.id] = keep;
@@ -299,14 +300,24 @@ export function restoreStorePending(store: Store): void {
     if (!s || !Array.isArray(items)) continue;
     for (const raw of items) {
       const d: Item = { ...raw };
-      const hasQueue = "_queue" in d;
-      const prompt = hasQueue ? d._queue : false;
+      let prompt = "_queue" in d ? d._queue : false;
+      const delivery = d._delivery;
+      delete d._delivery;
       delete d._queue;
+      if (d.message_id && (s.hasMessageId(d.message_id) || s.pending.some(p => p.message_id === d.message_id))) continue;
+      if (delivery && prompt !== false) {
+        // A lost acknowledgement is not a lost prompt. Replay only when the same
+        // host can establish that it did not accept this delivery.
+        const host = store.hostAcpSync(s);
+        const receipts = host?.hello?.prompt_receipts;
+        if (!receipts || host?.hostPid !== delivery.host || receipts[sid] === delivery.id) prompt = false;
+      }
       if (prompt === false && s.pendingCommitted(d)) continue;
       if (s.pending.some((p) => p.id === d.id)) continue;
       if (prompt === null || prompt === undefined) continue;
       d.restored = true;
       if (prompt !== false) {
+        delete d.starting;
         s.sent.set(d.id, prompt);
         s.queue.push(d);
       }

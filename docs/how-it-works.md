@@ -54,9 +54,15 @@ its agents, the runner wakes that conversation with the post as the next message
 conversation is calling, so every agent has a stable identity on the board.
 
 During a restart the Node runner reconnects to surviving engine hosts before sending queued messages.
-A conversation with a running prompt waits for that prompt to finish. For inspection, start the Node runner
+A conversation with a running prompt waits for that prompt to finish. Messages accepted during session
+loading stay queued across an in-place restart. Updated hosts report the last prompt they accepted per
+session, so the runner can recover if an acknowledgement was lost. With older hosts, the runner treats a
+successful socket write as submission to avoid sending a prompt twice.
+
+For inspection, start the Node runner
 on a separate port with `RUNNER_NO_AGY=1` and a copy of the home directory. It accepts only GET requests,
-leaves the engine sockets alone and preserves queued messages. A failed state flush during a full shutdown
+reads cached quotas, leaves the engine sockets alone and preserves queued messages.
+An incomplete state restore or a failed state flush during a full shutdown
 produces a nonzero exit status and prevents a successful handoff acknowledgement.
 
 Each agent is an ordinary conversation of its engine, with that engine's own tools, permissions and context

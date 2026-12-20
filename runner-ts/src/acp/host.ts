@@ -53,6 +53,7 @@ export class EngineHost {
   private init: Json | null = null;
   private sessions: Record<string, Json> = {};
   private touched = new Set<string>();
+  private receipts = new Map<string, string>();
   proc: ChildProcess | null = null;
   private readonly started = Date.now() / 1000;
   private readonly isAgy: boolean;
@@ -205,6 +206,7 @@ export class EngineHost {
       agyhost: {
         pid: this.proc?.pid, host: process.pid, cwd: this.o.cwd, binary: this.binary, started: this.started,
         init: this.init, sessions: this.sessions, touched: [...this.touched].sort(), active_prompts: this.activePrompts(),
+        prompt_receipts: Object.fromEntries(this.receipts),
         // The account it signs in with, which the runner checks against its list: the Claude keychain slot, and for
         // agy the HOME holding the Google login.
         account_dir: this.env.CLAUDE_SECURESTORAGE_CONFIG_DIR || "",
@@ -226,6 +228,12 @@ export class EngineHost {
       try { msg = JSON.parse(line); } catch { return; }
       if (!msg || typeof msg !== "object") return;
       if ("method" in msg && "id" in msg) {
+        const receipt = asStr(msg.agyhost_delivery);
+        delete msg.agyhost_delivery;
+        if (receipt && msg.method === "session/prompt") {
+          this.receipts.set(asStr(asObj(msg.params).sessionId), receipt);
+          this.toClient(JSON.stringify({ agyhost_event: "accepted", id: msg.id }));
+        }
         const id = ++this.nextId;
         this.calls.set(id, { gen, cid: msg.id, method: asStr(msg.method), params: asObj(msg.params), started: Date.now() / 1000 });
         msg.id = id;
