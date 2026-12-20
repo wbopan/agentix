@@ -25,7 +25,7 @@ extension AppModel {
         let state = details[id]?.state
         let source = state?.source ?? summary(id)?.source
         let kind = EngineKind.of(source: source)
-        let slot = state?.account ?? pickerCatalog.accounts(kind).first?.id
+        let slot = state?.account ?? summary(id)?.account ?? pickerCatalog.accounts(kind).first?.id
         guard let m = state?.model ?? summary(id)?.model else { return nil }
         return PickerSelection(kind: kind, slot: slot, model: m)
     }
@@ -46,13 +46,19 @@ extension AppModel {
             } else {
                 details[id]?.state.account = slot
                 details[id]?.state.model = m
+                if let acctModels = pickerCatalog.account(slot)?.models, !acctModels.isEmpty {
+                    details[id]?.state.models = acctModels
+                }
                 if id == homeSessionID, id.hasPrefix("home-") {
                     let kind = EngineKind.of(slot: slot)
                     let source = kind == .agy ? "cli" : kind.rawValue
                     details[id]?.state.source = source
                     if let i = sessions.firstIndex(where: { $0.id == id }) { sessions[i].source = source }
                 }
-                if let i = sessions.firstIndex(where: { $0.id == id }) { sessions[i].model = m }
+                if let i = sessions.firstIndex(where: { $0.id == id }) {
+                    sessions[i].model = m
+                    sessions[i].account = slot
+                }
             }
         }
     }

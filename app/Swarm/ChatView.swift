@@ -156,6 +156,7 @@ struct ChatView: View {
         h.combine(currentPeers.map { model.agentState($0) })
         h.combine(title)
         h.combine(summary?.model)
+        h.combine(summary?.account)
         h.combine(model.meta?.models)
         h.combine(model.pickerUsage)
         h.combine(model.meta?.engines)
@@ -495,8 +496,9 @@ struct ChatView: View {
             : detail?.state.subagent == true ? "Subagent of \(detail?.state.swarm.flatMap { model.summary($0)?.title } ?? "another agent")"
             : "Read only: from the Antigravity app"
         let source = detail?.state.source ?? model.summary(sessionID)?.source
+        let account = detail?.state.account ?? model.summary(sessionID)?.account
         let models = (detail?.state.models?.isEmpty == false ? detail?.state.models : nil)
-            ?? model.meta?.fallbackModels(for: source) ?? []
+            ?? model.meta?.fallbackModels(for: source, account: account) ?? []
         let currentModel = resolvedModel(in: models)
         let currentPeers = peers
         let peerStates = Dictionary(currentPeers.map { ($0.id, model.agentState($0)) }, uniquingKeysWith: { a, _ in a })

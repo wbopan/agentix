@@ -3,7 +3,8 @@
 
 import { type EngineInfo } from "@agentix/protocol";
 import { agyAccounts } from "../engines/agy";
-import { claudeAccounts, claudeFamily, claudeGateway, gatewayModels } from "../engines/claude";
+import { claudeAccount, claudeAccounts, claudeFamily, claudeGateway, gatewayModel, gatewayModels } from "../engines/claude";
+import { type Item } from "../transcript/shape";
 import { CODEX_DEFAULT_MODEL, codexAccounts, codexCuratedModels } from "../engines/codex";
 import { modelId } from "../engines/common";
 import { readJson, writeJsonAtomic } from "../env/fsx";
@@ -189,10 +190,20 @@ export interface EngineMetaEntry {
   model: string | null;
 }
 
+export function claudeModelsForAccount(store: Store, account?: string | null): Item[] | null {
+  const acc = claudeAccount(account, { state: store.stateDir });
+  return claudeGateway(acc) ? gatewayModels(acc) : store.claudeModels;
+}
+
+export function claudeDefaultForAccount(store: Store, account?: string | null): string | null {
+  const acc = claudeAccount(account, { state: store.stateDir });
+  return claudeGateway(acc) ? gatewayModel(null) : store.claudeDefault;
+}
+
 export function buildClaudeEnginesMeta(store: Store): EngineMetaEntry[] {
   const models = store.claudeModels || [];
   const def = store.claudeDefault;
-  return claudeAccounts().map((a) => {
+  return claudeAccounts({ state: store.stateDir }).map((a) => {
     const gw = claudeGateway(a);
     return {
       id: a.slot,

@@ -5010,12 +5010,36 @@ class Session:
                 return parent.cwd or parent.meta.get("cwd")
         return None
 
+    def _session_account(self):
+        if self.source == "claude":
+            return getattr(self, "account", "claude-code")
+        if self.source == "codex":
+            return getattr(self, "account", "codex")
+        if self.source == "cli":
+            return STORE.agy_account_of(self.id)
+        return None
+
+    def _resolved_models(self):
+        if self.models:
+            return self.models
+        if self.source == "cli":
+            return STORE.models
+        if self.source == "claude":
+            acc = claude_account_by_id(getattr(self, "account", None))
+            return gateway_models(acc) if claude_gateway(acc) else STORE.claude_models
+        if self.source == "codex":
+            return STORE.codex_models
+        return None
+
     @property
     def effective_model(self):
-        default = (STORE.claude_default if self.source == "claude"
-                   else STORE.codex_default if self.source == "codex"
-                   else STORE.default_model if self.source == "cli" else None)
-        return resolve_model_id(self.model or self.mine.get("model") or default, self.models)
+        if self.source == "claude":
+            acc = claude_account_by_id(getattr(self, "account", None))
+            default = gateway_model(None) if claude_gateway(acc) else STORE.claude_default
+        else:
+            default = (STORE.codex_default if self.source == "codex"
+                       else STORE.default_model if self.source == "cli" else None)
+        return resolve_model_id(self.model or self.mine.get("model") or default, self._resolved_models())
 
     def summary(self):
         silent, desc_idx, _, _ = self._steps_meta()
@@ -5070,26 +5094,22 @@ class Session:
             "preview": short(preview_src or item_fallback_label(last), 140) if last else "",
             "model": self.effective_model,
             "engine": "claude" if self.source == "claude" else "codex" if self.source == "codex" else "agy",
+            **({"account": acct} if (acct := self._session_account()) else {}),
             "shape": self.mine.get("shape"),
             "color": self.mine.get("color"),
         }
 
     def state(self, summary=None):
         out = dict(summary) if summary is not None else self.summary()
-        out["models"] = self.models or (STORE.models if self.source == "cli" else
-                                        STORE.claude_models if self.source == "claude" else
-                                        STORE.codex_models if self.source == "codex" else None)
+        out["models"] = self._resolved_models()
         out["question"] = self.question
         out["can_send"] = self.source in ("cli", "claude", "codex") and not self.subagent_of
         out["next_wake"] = self.next_wake
         out["next_wake_title"] = self.next_wake_title
         out["background_tasks"] = self.background_tasks
-        if self.source == "claude":
-            out["account"] = getattr(self, "account", "claude-code")
-        elif self.source == "codex":
-            out["account"] = getattr(self, "account", "codex")
-        elif self.source == "cli":
-            out["account"] = STORE.agy_account_of(self.id)
+        acct = self._session_account()
+        if acct:
+            out["account"] = acct
         return out
 
     def _awaiting_reply(self):
@@ -5276,9 +5296,12 @@ class Session:
             self.models_sent = models_key
             self._models_obj_sent = models_val
             if not quiet:
+                base_models = (STORE.models if self.source == "cli" else
+                               STORE.claude_models if self.source == "claude" else
+                               STORE.codex_models if self.source == "codex" else None)
                 models_changed = (
                     (prev_models is not None and models_key != prev_models)
-                    or (prev_models is None and self.models is not None and self.models != STORE.models)
+                    or (prev_models is None and models_val is not None and models_val != base_models)
                 )
                 payload = state if (models_val is None or models_changed) else body
                 EVENTS.emit("state", session=self.id, state=payload)
