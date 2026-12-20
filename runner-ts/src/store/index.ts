@@ -28,6 +28,7 @@ import {
   boardCwd,
   claudeSessionOf,
   cleanupUploads,
+  emitStoreList,
   emitStoreSubagents,
   ensureHistory,
   listedSessions,
@@ -61,19 +62,10 @@ import {
 } from "./hosts";
 import { NotificationManager } from "./notifications";
 import {
-  buildAgyEnginesMeta,
-  buildClaudeEnginesMeta,
-  buildCodexEnginesMeta,
-  buildOrgBlob,
-  loadStoreCaches,
-  restoreStoreOrg,
-  saveStoreBoardSessions,
-  saveStoreOrg,
-  type AgySessionRec,
-  type ClaudeSessionRec,
-  type CodexSessionRec,
-  type EngineMetaEntry,
-  type OrgSessionRec,
+  buildAgyEnginesMeta, buildClaudeEnginesMeta, buildCodexEnginesMeta, buildOrgBlob,
+  claudeDefaultForAccount, claudeModelsForAccount, loadStoreCaches, restoreStoreOrg,
+  saveStoreBoardSessions, saveStoreOrg, type AgySessionRec, type ClaudeSessionRec,
+  type CodexSessionRec, type EngineMetaEntry, type OrgSessionRec,
 } from "./persist";
 
 export type { AgySessionRec, ClaudeSessionRec, CodexSessionRec, OrgSessionRec };
@@ -170,7 +162,7 @@ export class Store {
 
   readonly pendingRestore = new Map<string, Item[]>();
   pendingSaved: string | null = null;
-  private listSent: string | null = null;
+  private listSent: Map<string, string> | null = null;
   readonly subagentSnapsSent = new Map<string, string>();
   readonly summaryCache = new Map<string, { stamp: string; rows: Array<Record<string, unknown>> }>();
   readonly annCache = new Map<string, { stamp: string; note: Record<string, string> }>();
@@ -421,6 +413,8 @@ export class Store {
       get defaultModel() { return self.defaultModel; },
       get claudeModels() { return self.claudeModels; },
       get claudeDefault() { return self.claudeDefault; },
+      claudeModelsFor: (account) => claudeModelsForAccount(self, account),
+      claudeDefaultFor: (account) => claudeDefaultForAccount(self, account),
       get codexModels() { return self.codexModels; },
       get codexDefault() { return self.codexDefault; },
       nextLiveSeq: () => self.nextLiveSeq(),
@@ -544,11 +538,7 @@ export class Store {
 
   emitList(quiet = false): void {
     if (this.booting && this.pumpRunning && !quiet) return;
-    const rows = this.listed();
-    const snap = JSON.stringify(rows);
-    if (snap === this.listSent) return;
-    this.listSent = snap;
-    if (!quiet) this.events.emit("sessions", { sessions: rows });
+    this.listSent = emitStoreList(this, this.listSent, quiet);
   }
 
   // ---- Pump loop --------------------------------------------------------------------------

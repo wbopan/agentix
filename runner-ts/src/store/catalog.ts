@@ -316,6 +316,23 @@ export function listedSessions(store: Store): Item[] {
   return out;
 }
 
+export function emitStoreList(store: Store, previousRows: Map<string, string> | null, quiet: boolean): Map<string, string> {
+  // The hub projects its own pinned list. Row edits travel as state, and only
+  // membership changes need a list refresh, regardless of sort order.
+  const next = new Map<string, string>();
+  let changed = !previousRows;
+  for (const row of store.listed()) {
+    const id = String(row.id);
+    const previous = previousRows?.get(id);
+    if (previous === undefined) changed = true;
+    const snapshot = JSON.stringify(row);
+    next.set(id, snapshot);
+    if (previous !== snapshot) store.sessions.get(id)?.sendState(quiet, row);
+  }
+  if (!quiet && (changed || next.size !== previousRows?.size)) store.events.emit("list");
+  return next;
+}
+
 export function saveStorePending(store: Store): boolean {
   const out: Record<string, Item[]> = Object.fromEntries(store.pendingRestore);
   for (const s of store.sessions.values()) {

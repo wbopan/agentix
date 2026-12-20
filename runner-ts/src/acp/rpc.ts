@@ -17,6 +17,7 @@ export interface HostHello {
   sessions?: Record<string, Record<string, unknown>>;
   touched?: string[];
   active_prompts?: Record<string, number>;
+  inherited_prompt_done?: boolean;
   prompt_receipts?: Record<string, string>;
   steering_receipts?: Record<string, "pending" | "injected" | "promptRequired">;
   account_dir?: string;
@@ -64,6 +65,27 @@ export function dial(path: string, timeoutMs = 2000): Promise<Socket | null> {
 export class RpcConnection {
   private pending = new Map<number, Pending>();
   private nextId = 0;
+  private answering = 0;
+  private idleAction?: () => void;
+
+  // Rechecking a legacy host replaces its only connection. Wait for both
+  // directions of RPC, including permission requests on sibling sessions.
+  whenIdle(action: () => void): void {
+    this.idleAction = action;
+    this.checkIdle();
+  }
+
+  private checkIdle(): void {
+    if (!this.idleAction || this.pending.size || this.answering) return;
+    setImmediate(() => {
+      if (this.pending.size || this.answering || this.closedFlag) return;
+      if (this.sock.writableLength) { this.sock.write("", () => this.checkIdle()); return; }
+      const action = this.idleAction;
+      this.idleAction = undefined;
+      action?.();
+    });
+  }
+
   readonly closed: Promise<void>;
   private hello: Promise<HostHello>;
   private closedFlag = false;
@@ -112,15 +134,16 @@ export class RpcConnection {
     }
     if (msg.agyhost_event) { this.h.hostEvent(msg); return; }
     if ("method" in msg && "id" in msg) {
+      this.answering++;
       this.h.request(String(msg.method), (msg.params as Record<string, unknown>) || {}).then(
         (result) => this.send({ jsonrpc: "2.0", id: msg.id, result }),
         (e: unknown) => this.send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: e instanceof Error ? e.message : String(e) } }),
-      ).catch(() => { /* connection gone */ });
+      ).catch(() => { /* connection gone */ }).finally(() => { this.answering--; this.checkIdle(); });
     } else if ("method" in msg) {
       this.h.notify(String(msg.method), (msg.params as Record<string, unknown>) || {});
     } else if ("id" in msg && typeof msg.id === "number") {
       const p = this.pending.get(msg.id);
-      if (p) { this.pending.delete(msg.id); p.resolve(msg as RpcResponse); }
+      if (p) { this.pending.delete(msg.id); p.resolve(msg as RpcResponse); this.checkIdle(); }
     }
   }
 
@@ -135,7 +158,7 @@ export class RpcConnection {
     const id = ++this.nextId;
     return new Promise((resolve) => {
       const t = timeoutMs > 0
-        ? setTimeout(() => { this.pending.delete(id); resolve({ timedOut: true }); }, timeoutMs)
+        ? setTimeout(() => { this.pending.delete(id); resolve({ timedOut: true }); this.checkIdle(); }, timeoutMs)
         : null;
       this.pending.set(id, { accepted: delivery?.accepted, resolve: (m) => { if (t) clearTimeout(t); resolve(m); } });
       try {
@@ -145,6 +168,7 @@ export class RpcConnection {
       } catch (e) {
         if (t) clearTimeout(t);
         this.pending.delete(id);
+        this.checkIdle();
         resolve({ sendError: String((e as Error).message) });
       }
     });

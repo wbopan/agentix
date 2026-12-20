@@ -135,15 +135,17 @@ class Host:
                     self._to_client((json.dumps(msg, ensure_ascii=False) + "\n").encode())
                 elif method == "session/prompt":
                     sid = params.get("sessionId")
-                    if sid and sid not in self._active_prompts():
+                    if sid and sid not in self._active_prompts(inherited_only=True):
                         ev = {"agyhost_event": "prompt_done", "sessionId": sid}
                         if "error" in msg:
                             ev["error"] = msg["error"]
                         self._to_client((json.dumps(ev, ensure_ascii=False) + "\n").encode())
 
-    def _active_prompts(self):
+    def _active_prompts(self, inherited_only=False):
         out = {}
-        for _, _, method, params, started, _ in self.calls.values():
+        for gen, _, method, params, started, _ in self.calls.values():
+            if inherited_only and gen == self.gen:
+                continue
             if method == "session/prompt":
                 sid = params.get("sessionId")
                 if sid:
@@ -220,7 +222,7 @@ class Host:
                 hello = {"agyhost": {"pid": self.proc.pid, "host": os.getpid(), "cwd": self.cwd, "binary": self.binary,
                                      "started": self.started, "init": self.init, "sessions": self.sessions,
                                      "touched": sorted(self.touched),
-                                     "active_prompts": self._active_prompts(),
+                                     "active_prompts": self._active_prompts(), "inherited_prompt_done": True,
                                      "prompt_receipts": self.prompt_receipts,
                                      "steering_receipts": self.steering_receipts,
                                      # The account it signs in with, which the runner checks against its list: the

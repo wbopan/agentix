@@ -187,7 +187,13 @@ struct PickerCatalog: Sendable {
     func resolved(_ sel: PickerSelection) -> String? { sel.slot ?? best(sel.kind, model: sel.model) }
 
     func chip(_ sel: PickerSelection, models: [ModelInfo]) -> ModelChip {
-        let list = models.isEmpty ? (account(resolved(sel) ?? "")?.models ?? []) : models
+        let acct = resolved(sel).flatMap { account($0) }
+        let list: [ModelInfo]
+        if let acct, acct.isGateway, !acct.models.isEmpty {
+            list = acct.models
+        } else {
+            list = models.isEmpty ? (acct?.models ?? []) : models
+        }
         let (family, variant) = Self.family(of: sel.model, in: list)
         let warn = resolved(sel).flatMap { quota(slot: $0, model: sel.model)?.blocked } ?? false
         return ModelChip(title: family?.name ?? prettyModel(sel.model),

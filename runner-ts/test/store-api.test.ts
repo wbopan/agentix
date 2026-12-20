@@ -193,4 +193,111 @@ describe("Store + Router + real HTTP/SSE server", () => {
     expect(sess.pending.some((p) => p.id === "live99")).toBe(true);
     expect(sess.queue.length).toBe(1);
   });
+
+  it("returns gateway account models on unloaded Claude sessions over HTTP and first SSE state", async () => {
+    const root = makeTemp();
+    const state = join(root, "state");
+    const agyDir = join(root, "agy");
+    mkdirSync(state, { recursive: true });
+    mkdirSync(join(agyDir, "brain"), { recursive: true });
+
+    writeFileSync(
+      join(state, "claude-accounts.json"),
+      JSON.stringify([
+        { id: "claude-code", name: "Claude Code", default: true, account_id: "claude:default" },
+        {
+          id: "claude-acme",
+          name: "Acme Model",
+          default: false,
+          account_id: "claude:acme",
+          gateway: { base_url: "https://gateway.example.test/v1", key_env: "ACME_KEY", model: "acme/model-1" },
+        },
+      ]),
+    );
+    writeFileSync(
+      join(state, "claude-models.json"),
+      JSON.stringify({
+        models: [
+          { id: "opus@low", name: "Opus 5.5 (Low)" },
+          { id: "opus@high", name: "Opus 5.5 (High)" },
+          { id: "opus@xhigh", name: "Opus 5.5 (Xhigh)" },
+          { id: "sonnet@medium", name: "Sonnet 5.5 (Medium)" },
+        ],
+        model: "sonnet@medium",
+      }),
+    );
+
+    const gwSid = "11111111-2222-3333-4444-555555555555";
+    const gwDefaultSid = "11111111-2222-3333-4444-666666666666";
+    const stdSid = "11111111-2222-3333-4444-777777777777";
+    const now = Date.now() / 1000;
+    writeFileSync(
+      join(state, "claude.json"),
+      JSON.stringify({
+        [gwSid]: { cwd: root, created: now, account: "claude-acme", model: "opus@xhigh" },
+        [gwDefaultSid]: { cwd: root, created: now, account: "claude-acme" },
+        [stdSid]: { cwd: root, created: now, account: "claude-code", model: "opus@high" },
+      }),
+    );
+
+    const store = new Store({ agyDir, stateDir: state, artifactsDir: join(root, "artifacts"), readOnly: true });
+    store.booting = false;
+    for (const sid of [gwSid, gwDefaultSid, stdSid]) store.catalogSession(sid);
+
+    const pluginStats = new PluginStats({ state, convDirs: [agyDir], claudeDir: null, codexDir: null, enabled: () => ({}) });
+    const agentUse = new AgentUse(join(state, "usage.db"), [agyDir], undefined, "", "");
+    const router = buildRouter({ store, pluginStats, agentUse, startedAt: now, readOnly: true });
+
+    const server = await listen((req) => router.handle(req), 0, "127.0.0.1");
+    const port = (server.address() as AddressInfo).port;
+    const base = `http://127.0.0.1:${port}`;
+    cleanups.push(async () => {
+      await new Promise<void>((r) => server.close(() => r()));
+      pluginStats.stop();
+      agentUse.stop();
+      store.telemetry.close();
+    });
+
+    // Unloaded gateway session returns gateway models (not global claude-models.json)
+    const gwRes: any = await (await fetch(`${base}/v1/sessions/${gwSid}?limit=10`)).json();
+    expect(gwRes.session.account).toBe("claude-acme");
+    expect(gwRes.session.model).toBe("opus@xhigh");
+    expect(gwRes.session.models).toEqual([
+      { id: "opus@low", name: "Acme Model (Low)" },
+      { id: "opus@medium", name: "Acme Model (Medium)" },
+      { id: "opus@high", name: "Acme Model (High)" },
+      { id: "opus@xhigh", name: "Acme Model (Xhigh)" },
+    ]);
+
+    // Gateway session without a saved model defaults to opus@high rather than claude-models.json default
+    const gwDefRes: any = await (await fetch(`${base}/v1/sessions/${gwDefaultSid}?limit=10`)).json();
+    expect(gwDefRes.session.model).toBe("opus@high");
+    expect(gwDefRes.session.models[2]).toEqual({ id: "opus@high", name: "Acme Model (High)" });
+
+    // Standard Claude account still resolves global claude-models.json
+    const stdRes: any = await (await fetch(`${base}/v1/sessions/${stdSid}?limit=10`)).json();
+    expect(stdRes.session.account).toBe("claude-code");
+    expect(stdRes.session.models.some((m: any) => m.name === "Opus 5.5 (High)")).toBe(true);
+
+    // Session list summaries include account so clients resolve gateway models before detail loads
+    const listRes: any = await (await fetch(`${base}/v1/sessions?all=1`)).json();
+    const byId = Object.fromEntries(listRes.sessions.map((s: any) => [s.id, s]));
+    expect(byId[gwSid].account).toBe("claude-acme");
+    expect(byId[stdSid].account).toBe("claude-code");
+
+    // First SSE state event includes gateway models (distinct from claudeModels), while standard stays thin
+    const since = store.events.seq;
+    store.sessions.get(gwSid)!.sendState(false);
+    store.sessions.get(stdSid)!.sendState(false);
+    const events = store.events.since(since) ?? [];
+    const gwEv = events.find((e) => e.type === "state" && e.session === gwSid);
+    const stdEv = events.find((e) => e.type === "state" && e.session === stdSid);
+    expect((gwEv?.state as { models?: unknown } | undefined)?.models).toEqual([
+      { id: "opus@low", name: "Acme Model (Low)" },
+      { id: "opus@medium", name: "Acme Model (Medium)" },
+      { id: "opus@high", name: "Acme Model (High)" },
+      { id: "opus@xhigh", name: "Acme Model (Xhigh)" },
+    ]);
+    expect((stdEv?.state as { models?: unknown } | undefined)?.models).toBeUndefined();
+  });
 });
