@@ -943,6 +943,38 @@ class ExplicitMessagingSessionTests(unittest.TestCase):
         self.assertEqual(note_items[0]["kind"], "inbox")
         self.assertNotIn("message_id", note_items[0])
 
+    def test_legacy_pre_cutover_session_keeps_visible_reply_under_explicit_default(self):
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.object(runner, "BOARD_SESSIONS", os.path.join(td, "board.json")), \
+             mock.patch.object(runner, "CLAUDE_PROJECTS", td):
+            sid = "legacy-pre-cutover-sid"
+            proj = runner.claude_project_dir(td)
+            os.makedirs(proj, exist_ok=True)
+            jsonl = os.path.join(proj, f"{sid}.jsonl")
+            with open(jsonl, "w", encoding="utf-8") as f:
+                f.write(json.dumps({
+                    "type": "user", "sessionId": sid, "cwd": td, "timestamp": "2026-12-18T02:00:00Z",
+                    "message": {"role": "user", "content": "old question\n\n<sent-at>2026-12-18 10:00 (Asia/Shanghai), Mac</sent-at>\n<agentix-reminder>old</agentix-reminder>"},
+                }) + "\n")
+                f.write(json.dumps({
+                    "type": "assistant", "sessionId": sid, "cwd": td, "timestamp": "2026-12-18T02:00:02Z",
+                    "message": {"id": "a1", "role": "assistant", "content": [{"type": "text", "text": "legacy visible answer"}]},
+                }) + "\n")
+            cs = runner.ClaudeSession(sid, td)
+            cs.read_db()
+            store = runner.Store()
+            store.sessions[sid] = cs
+            store.board_directory({
+                "agents": {"legacy": {"session": sid}},
+                "explicit_messaging_default": True,
+            })
+            with mock.patch.object(runner, "STORE", store):
+                chat = cs.chat_items()
+                self.assertEqual([(it["kind"], it["text"]) for it in chat], [
+                    ("user", "old question"),
+                    ("agent", "legacy visible answer"),
+                ])
+
 
 if __name__ == "__main__":
     unittest.main()

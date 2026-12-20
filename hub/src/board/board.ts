@@ -370,7 +370,7 @@ export class Board {
       notify: isNotifiable(a),
       pinned: (a.pin && a.pin !== "none") || undefined,
       working: Number(a.working) > 0 || undefined,
-      explicit_messaging: true,
+      explicit_messaging: Number(a.messaging_active) === 1 || undefined,
     }]));
     for (const m of machine ? [machine] : Object.keys(this.machines())) {
       if (this.link.connected(m)) {

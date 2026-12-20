@@ -186,10 +186,12 @@ export function createTools(b: Board) {
       b.recordChat(String(me.name), channel, text, [person.id]);
       const nextOutcome = lastMessage ? "answered" : (me.turn_outcome === "answered" ? "answered" : "interim_sent");
       const closedTurn = lastMessage ? (Number(me.turn) || 0) : (Number(me.closed_turn) || 0);
+      const wasLegacy = Number(me.messaging_active) !== 1;
       b.sql.exec(
         "UPDATE agents SET turn_outcome = ?, turn_last_send_err = '', holding_due = 0, holding_max = 0, closed_turn = ?, messaging_active = 1 WHERE name = ?",
         nextOutcome, closedTurn, me.name,
       );
+      if (wasLegacy) b.names(String(me.machine));
 
       const idList = ids.join(", ");
       const countNote = ids.length > 1 ? ` (${ids.length} bubbles)` : "";
@@ -221,10 +223,12 @@ export function createTools(b: Board) {
         holdingDue = holdingMax;
         b.link.alarm?.(holdingDue);
       }
+      const wasLegacy = Number(me.messaging_active) !== 1;
       b.sql.exec(
         "UPDATE agents SET turn_outcome = ?, turn_last_send_err = '', holding_due = ?, holding_max = ?, closed_turn = ?, messaging_active = 1 WHERE name = ?",
         nextOutcome, holdingDue, holdingMax, Number(me.turn) || 0, me.name,
       );
+      if (wasLegacy) b.names(String(me.machine));
       const holdingNote = reasonRaw === "holding_updates"
         ? " You will be woken automatically when held updates are due (1 min after user quiet or at most 10 min)."
         : "";

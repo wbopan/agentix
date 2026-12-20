@@ -77,9 +77,21 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     expect(t.board.agent("fresh")!.working).toBe(1);
     expect(t.sent.at(-1).text).toContain("[agentix] [System check]");
 
-    // Directory payload exposes explicit_messaging flag and global default.
+    // Directory payload exposes explicit_messaging flag for new sessions and omits it for pre-cutover legacy rows
+    // (messaging_active = 0) until they actually emit an explicit messaging call, preserving old visible replies.
     expect(t.namesMsgs.at(-1)).toMatchObject({ explicit_messaging_default: true });
     expect(t.namesMsgs.at(-1).agents.fresh.explicit_messaging).toBe(true);
+
+    startAgent(t.board, { name: "legacy", text: "老会话", model: "claude-code/opus" });
+    t.board.receive("mac", { type: "session", agent: "legacy", session_id: "s-legacy" });
+    t.sql.exec("UPDATE agents SET messaging_active = 0 WHERE name = 'legacy'");
+    t.board.names("mac");
+    expect(t.namesMsgs.at(-1).agents.legacy.explicit_messaging).toBeUndefined();
+    expect(t.namesMsgs.at(-1).agents.fresh.explicit_messaging).toBe(true);
+    // Once the legacy session calls send_message, messaging_active flips to 1 and names updates immediately.
+    expect(t.call("legacy", "send_message", { text: "新回复", last_message: true }).isError).toBe(false);
+    expect(t.board.agent("legacy")!.messaging_active).toBe(1);
+    expect(t.namesMsgs.at(-1).agents.legacy.explicit_messaging).toBe(true);
   });
 
   it("P0-4: migrates pre-PR-#2077 SQLite schema cleanly without pragma_table_info and is idempotent on re-init", () => {
