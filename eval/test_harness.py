@@ -200,19 +200,22 @@ class LocalBoardTest(unittest.TestCase):
                 board.tool("agents", {})
                 agent = next(a["name"] for a in board.agents().values() if a["session_id"] == board.session_id)
                 # Replay the runner's names into the test hub without a live engine.
-                steps = [None, names[0], None, *names, None, names[1]]
+                steps = [("tool", "update_message"), ("user", None), ("tool", names[0]),
+                         ("user", None), ("tool", names[0]), ("tool", names[1]),
+                         ("user", None), ("tool", names[1]), ("user", None), ("system", None), ("tool", names[1])]
                 with closing(sqlite3.connect(board.home / ".agentix/hub/hub.db")) as db, db:
                     db.executemany("INSERT INTO steps(agent, step, role, tool, text, ts) VALUES (?, ?, ?, ?, ?, ?)",
-                                   [(agent, n, "tool" if name else "user", name, "sample", n * 1000)
-                                    for n, name in enumerate(steps, 1)])
+                                   [(agent, n, role, tool, "sample", n * 1000)
+                                    for n, (role, tool) in enumerate(steps, 1)])
                 snapshot = Path(parent) / "snapshot"
                 cli = [sys.executable, str(Path(__file__).with_name("board_stats.py"))]
                 subprocess.check_output([*cli, "fetch", f"http://127.0.0.1:{board.port}", snapshot],
                                         env={"AGENTIX_HUB_KEY": board.token}, timeout=15)
                 report = json.loads(subprocess.check_output([*cli, "stats", snapshot], timeout=10))
-                self.assertEqual(report["turns"], {"total": 3, "with_send": 2, "no_reply_without_send": 1,
+                self.assertEqual(report["turns"], {"total": 4, "with_send": 2, "no_reply_without_send": 2,
                                                    "neither_observed": 0})
-                self.assertEqual(report["recorded_tool_steps"], {"send_message": 2, "no_reply_needed": 2})
+                self.assertEqual(report["recorded_tool_steps"],
+                                 {"send_message": 2, "no_reply_needed": 3, "update_message": 1})
             finally:
                 board.stop()
 

@@ -148,11 +148,10 @@ def stats(snapshot, person="user", tz="+00:00", until=None):
                 turns.append(current)
                 if previous is not None:
                     gaps[name].append(ts - previous)
-            elif step["role"] == "system":
-                current = None
-            elif current and step.get("tool"):
-                current["tools"].add(step["tool"])
+            elif step.get("tool"):
                 tools[step["tool"]] += 1
+                if current is not None:
+                    current["tools"].add(step["tool"])
             previous = ts
 
     def counts(rows):

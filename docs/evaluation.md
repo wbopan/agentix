@@ -60,8 +60,9 @@ for a stable sample. The requests span multiple reads. A failed conversation fet
 nonzero exit status and appears in the coverage counts. `--until YYYY-MM-DD` filters the events
 through that day in the selected offset. Coverage describes the entire snapshot.
 
-- Each recorded user step starts a turn. Trigger labels come from the first line of the hub's wake
-  header. Unrecognized inputs, including ordinary typed text, stay unclassified.
+- A turn spans a user step through the step before the next user step. System notices such as
+  session recycling can occur within a turn. Tool totals also include steps before the first
+  recorded turn. Trigger labels come from the first line of the hub's wake header. Unrecognized inputs, including ordinary typed text, stay unclassified.
 - The exporter records the runner's `user_message` tool step as `send_message`.
   Each such step counts as a send attempt, including interim calls.
   `no_reply_without_send` requires a `no_reply_needed` step and no send in that turn.
