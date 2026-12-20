@@ -1,5 +1,6 @@
 // AGY can finish a failed generation but keep session/prompt waiting for
 // immediate inputs that it has already accepted. Silence alone is normal.
+import { existsSync } from "node:fs";
 import { open, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { agyLogDir } from "../engines/agy";
@@ -59,14 +60,43 @@ function stillFailed(s: Session, step: number, idle: number, after: number): boo
   return !immutable && ok;
 }
 
+// A cancellation reaches the whole cascade. The catalog and the individual
+// transcripts can independently retain stale idle snapshots during a write.
+function descendantsIdle(store: Store, s: Session): boolean {
+  const ids = new Set(store.children.get(s.id));
+  const index = join(store.agyDir, "conversation_summaries.db");
+  if (existsSync(index)) {
+    const [rows, immutable] = withDbInfo(index, db => {
+      const columns = new Set(db.prepare("PRAGMA table_info(conversation_summaries)").all().map(r => r.name));
+      const status = columns.has("status") ? "status" : "NULL";
+      const active = columns.has("not_fully_idle") ? "not_fully_idle" : "0";
+      return db.prepare(`
+      WITH RECURSIVE descendants(id) AS (
+        SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id=?
+        UNION
+        SELECT conversation_id FROM conversation_summaries JOIN descendants ON parent_conversation_id=descendants.id
+      ) SELECT conversation_id, ${status} AS state, ${active} AS active FROM conversation_summaries
+        WHERE conversation_id IN descendants`).all(s.id);
+    }, 0);
+    if (immutable) return false;
+    for (const row of rows) {
+      if (row.active || (row.state && row.state !== "CASCADE_RUN_STATUS_IDLE")) return false;
+      ids.add(String(row.conversation_id));
+    }
+  }
+  for (const id of ids) {
+    const child = store.sessions.get(id);
+    if (!child || child.dbStamp === null || child.working || child.recycleHeld || child.loading || child.streaming) return false;
+    for (const sub of store.children.get(id) ?? []) ids.add(sub);
+    const [snapshot, immutable] = withDbInfo(child.dbPath, db => db.prepare(`
+      SELECT count(*) AS n, sum(status NOT IN (${[...DONE].join(",")})) AS active FROM steps`).get(), 0);
+    if (immutable || !snapshot || snapshot.n !== child.steps.size || snapshot.active !== 0) return false;
+  }
+  return true;
+}
+
 function candidate(store: Store, s: Session) {
   if (s.question || s.compacting || s.loading || s.promptReceipt || s.streaming || s.running || s.backgroundTasks.length) return;
-  // session/cancel can stop the entire cascade, including a child that has
-  // already replied but still owns a running tool.
-  for (const id of store.children.get(s.id) ?? []) {
-    const child = store.sessions.get(id);
-    if (!child || child.dbStamp === null || child.working || child.recycleHeld) return;
-  }
   const host = store.hostAcpSync(s);
   if (!host || host.handingOff() || host.stopped || !host.ready.isOpen) return;
   const adopted = host.activePrompts[s.id];
@@ -105,6 +135,10 @@ export function checkAgyInputStall(store: Store, s: Session): void {
     const current = candidate(store, s);
     if (!current || current.host !== host || current.step !== step || current.count !== count) return;
     try {
+      if (!descendantsIdle(store, s)) {
+        probe.due = performance.now() + 5000;
+        return;
+      }
       if (!stillFailed(s, step, idle, current.after)) return;
     } catch (e) {
       // Only a failed read may retry. Never retry an ambiguous cancellation.

@@ -17,8 +17,8 @@ function metadata(d: Date) {
   return field(5, field(1, [8, ...uint(Math.floor(d.getTime() / 1000)), 16, ...uint(d.getMilliseconds() * 1e6)]));
 }
 
-const recover = ["local", "adopted", "no-queue", "burst", "locked"];
-const protect = ["thinking", "tool", "other-session", "new-input", "child", "resumed",
+const recover = ["local", "adopted", "no-queue", "burst", "locked", "child-idle-lock"];
+const protect = ["thinking", "tool", "other-session", "new-input", "child", "child-active-lock", "child-status", "resumed",
   "late-update", "early-update", "handoff-node", "handoff-python", "gap-node", "gap-python"];
 
 it.each([...recover, ...protect])("recovers only confirmed AGY input stalls (%s)", async mode => {
@@ -34,15 +34,21 @@ it.each([...recover, ...protect])("recovers only confirmed AGY input stalls (%s)
   const add = db.prepare("INSERT INTO steps VALUES (?,?,?,?)");
   const calls = (method: string) => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line))
     .filter(c => c.method === method);
-  if (mode === "child") {
+  let child: DatabaseSync | undefined;
+  if (mode.startsWith("child")) {
     const index = new DatabaseSync(join(dir, "conversation_summaries.db"));
     index.exec("CREATE TABLE conversation_summaries (conversation_id,title,workspace_uris,agent_name,parent_conversation_id,step_count,app_data_dir,raw_summary)");
     index.prepare("INSERT INTO conversation_summaries (conversation_id,parent_conversation_id) VALUES (?,?)").run("child", sessionId);
+    if (mode === "child-status") {
+      index.exec("ALTER TABLE conversation_summaries ADD COLUMN status TEXT");
+      index.exec("ALTER TABLE conversation_summaries ADD COLUMN not_fully_idle INTEGER");
+      index.exec("UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_IDLE', not_fully_idle=1");
+    }
     index.close();
-    const child = new DatabaseSync(join(dir, "conversations/child.db"));
+    child = new DatabaseSync(join(dir, "conversations/child.db"));
+    onTestFinished(() => child?.close());
     child.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)");
-    child.prepare("INSERT INTO steps VALUES (0,15,1,?)").run(Buffer.from(metadata(new Date())));
-    child.close();
+    child.prepare("INSERT INTO steps VALUES (0,15,?,?)").run(mode === "child" ? 1 : 3, Buffer.from(metadata(new Date())));
   }
   let r = await f.runner();
   const url = "/v1/sessions/" + sessionId;
@@ -74,6 +80,15 @@ it.each([...recover, ...protect])("recovers only confirmed AGY input stalls (%s)
   if (mode === "tool") add.run(1, 132, 1, Buffer.from(field(5, field(4, field(2, [...Buffer.from("run_command")])))));
   if (mode === "burst") commitFirst();
   if (mode === "early-update") await delay(2200);
+  if (child && mode.endsWith("-lock")) {
+    expect(await state()).toMatchObject({ background_tasks: [] });
+    if (mode === "child-active-lock") {
+      child.prepare("INSERT INTO steps VALUES (1,132,1,?)").run(Buffer.from([
+        ...metadata(new Date()), ...field(5, field(4, field(2, [...Buffer.from("run_command")]))),
+      ]));
+    }
+    child.exec("BEGIN EXCLUSIVE");
+  }
   const d = new Date();
   add.run(2, 15, mode === "thinking" ? 1 : 7, Buffer.from(metadata(d)));
   if (mode !== "thinking") add.run(3, 17, 3, Buffer.from([...metadata(d), ...field(24, field(3, field(2, [...Buffer.from(failure)])))]));
@@ -81,6 +96,12 @@ it.each([...recover, ...protect])("recovers only confirmed AGY input stalls (%s)
   const sid = mode === "other-session" ? "unrelated" : sessionId;
   writeFileSync(join(dir, "log/acp-server-20260101_010101-2.log"),
     `I${stamp} ${clock(d)}.${String(d.getMilliseconds()).padStart(3, "0")}000  123 prompt.go:386] Session ${sid}: IDLE while ${missing} of the turn's ${missing + 1} user inputs are still to arrive; waiting for the turn's run\n`);
+  if (child && mode.endsWith("-lock")) {
+    await delay(8000);
+    expect(calls("session/cancel")).toHaveLength(0);
+    expect(calls("session/prompt")).toHaveLength(2);
+    child.exec("COMMIT");
+  }
   if (mode === "locked") {
     await delay(3400);
     db.exec("BEGIN EXCLUSIVE");
@@ -114,7 +135,7 @@ it.each([...recover, ...protect])("recovers only confirmed AGY input stalls (%s)
     const current = await state();
     expect(current.working).toBe(true);
     if (mode.endsWith("-update")) expect(calls("tool-progress")).toHaveLength(1);
-    if (mode === "child") expect(current).toMatchObject({ background_tasks: [{ kind: "subagent" }] });
+    if (mode === "child" || mode === "child-active-lock") expect(current).toMatchObject({ background_tasks: [{ kind: "subagent" }] });
     expect(calls("session/cancel")).toHaveLength(0);
     expect(calls("session/prompt")).toHaveLength(mode === "new-input" ? 3 : 2);
     return;
