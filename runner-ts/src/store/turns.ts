@@ -670,8 +670,10 @@ export async function runPromptLoop(
       const dispatch = async (acp: EngineProcess) => {
         // Hosts retain only the most recent receipt per session. Never overwrite
         // it while an earlier socket write still needs recovery evidence.
-        while (s.promptReceipt) await s.promptReceipt;
-        if (sending.some(it => (it.ts ?? 0) <= s.stoppedAt)) return { stopReason: "cancelled" };
+        while (s.promptReceipt) {
+          await s.promptReceipt;
+          if (sending.some(it => (it.ts ?? 0) <= s.stoppedAt)) return { stopReason: "cancelled" };
+        }
         if (shuttingDown()) throw new AcpDetached("detaching");
         const id = acp.hello?.prompt_receipts ? randomUUID() : "";
         const delivery = { id, host: acp.hostPid };
