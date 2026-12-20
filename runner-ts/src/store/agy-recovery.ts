@@ -3,6 +3,7 @@
 import { existsSync } from "node:fs";
 import { open, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { type LegacyPromptCheck } from "../acp/engine";
 import { agyLogDir } from "../engines/agy";
 import { Msg } from "../engines/agy-proto";
 import { isDbBusy, withDbInfo } from "../engines/sqlite";
@@ -13,7 +14,7 @@ import { type Store } from "./index";
 
 const probes = new WeakMap<Session, { step: number; due: number }>();
 const exhausted = /generation error\s+Output retries exhausted after \d+ attempts\s*$/;
-const LEGACY_IDLE_GRACE_SEC = 2;
+const LEGACY_IDLE_GRACE_SEC = 5;
 
 // Sandboxed servers can share a PID suffix. Match the session, error time
 // and missing input count, never just a PID or an IDLE line during startup.
@@ -163,39 +164,42 @@ export function checkAgyInputStall(store: Store, s: Session): void {
 // Legacy AGY hosts suppress prompt_done when an inherited prompt ends while a
 // newer local prompt is still open, and EngineProcess.whenIdle() can starve on
 // a shared host while sibling sessions remain busy. Once the local prompt ends
-// and AGY's own SQLite state confirms zero unfinished steps and an idle summary,
-// clear the stale barrier without disturbing sibling RPCs.
-function legacySessionIdle(store: Store, s: Session, started: number): boolean {
+// and AGY's own SQLite state confirms zero unfinished steps, committed user
+// inputs, and an idle summary, clear the stale barrier without disturbing
+// sibling RPCs.
+function legacySessionIdle(store: Store, s: Session, started: number, check: LegacyPromptCheck): boolean {
   const index = join(store.agyDir, "conversation_summaries.db");
   if (!existsSync(s.dbPath) || !existsSync(index)) return false;
   const [stepsSnap, stepsImm] = withDbInfo(s.dbPath, db => {
     const row = db.prepare(`
-      SELECT count(*) AS n, sum(status NOT IN (${[...DONE].join(",")})) AS active FROM steps`).get() as
-      { n: number; active: number | null } | undefined;
-    const last = db.prepare("SELECT step_payload FROM steps ORDER BY idx DESC LIMIT 1").get() as
-      { step_payload?: Uint8Array } | undefined;
+      SELECT count(*) AS n,
+             sum(status NOT IN (${[...DONE].join(",")})) AS active,
+             sum(step_type = 14) AS user_steps
+      FROM steps`).get() as { n: number; active: number | null; user_steps: number | null } | undefined;
+    const last = db.prepare("SELECT step_type, status, step_payload FROM steps ORDER BY idx DESC LIMIT 1").get() as
+      { step_type: number; status: number; step_payload?: Uint8Array } | undefined;
     return { row, last };
   }, 0);
   if (stepsImm || !stepsSnap.row || stepsSnap.row.n <= 0 || stepsSnap.row.active !== 0 || !stepsSnap.last) return false;
+  if (check.minUserSteps > 0 && (stepsSnap.row.user_steps ?? 0) < check.minUserSteps) return false;
   const m = new Msg(stepsSnap.last.step_payload ?? new Uint8Array(0));
   const end = m.msg(5, 8);
   const stepTime = Math.max(
     m.int(5, 1, 1) + m.int(5, 1, 2) / 1e9,
     end.int(1) ? end.int(1) + end.int(2) / 1e9 : 0,
   );
-  if (stepTime <= started) return false;
+  if (stepTime <= started || stepTime < check.startedAt - 1) return false;
 
   const [sumRow, sumImm] = withDbInfo(index, db => {
     const columns = new Set(db.prepare("PRAGMA table_info(conversation_summaries)").all().map(r => r.name));
-    const status = columns.has("status") ? "status" : "NULL";
-    const active = columns.has("not_fully_idle") ? "not_fully_idle" : "0";
-    const count = columns.has("step_count") ? "step_count" : "NULL";
-    return db.prepare(`SELECT ${status} AS state, ${active} AS active, ${count} AS n
+    if (!columns.has("status") || !columns.has("not_fully_idle") || !columns.has("step_count")) return null;
+    return db.prepare(`SELECT status AS state, not_fully_idle AS active, step_count AS n
       FROM conversation_summaries WHERE conversation_id=?`).get(s.id) as
-      { state: string | null; active: number; n: number | null } | undefined;
+      { state: unknown; active: unknown; n: unknown } | undefined;
   }, 0);
-  if (sumImm || !sumRow || sumRow.active || sumRow.state !== "CASCADE_RUN_STATUS_IDLE") return false;
-  if (sumRow.n !== null && sumRow.n !== stepsSnap.row.n) return false;
+  if (sumImm || !sumRow || sumRow.state !== "CASCADE_RUN_STATUS_IDLE" || sumRow.active !== 0 || sumRow.n !== stepsSnap.row.n) {
+    return false;
+  }
   return descendantsIdle(store, s);
 }
 
@@ -204,18 +208,19 @@ export function reconcileLegacyAdoptedPrompt(store: Store, s: Session, notifyDon
   const host = store.hostAcpSync(s);
   if (!host || host.handingOff() || host.stopped || !host.ready.isOpen || host.hello?.inherited_prompt_done) return false;
   const started = host.activePrompts[s.id];
-  const localDoneAt = host.legacyPromptChecks.get(s.id);
-  if (started === undefined || localDoneAt === undefined) return false;
+  const check = host.legacyPromptChecks.get(s.id);
+  if (started === undefined || !check || check.doneAt === null) return false;
   if (s.inflight > 0 || s.loading || s.streaming || s.question || s.compacting || s.promptReceipt) return false;
-  const quietSince = Math.max(localDoneAt, s.lastAgyUpdate);
+  const quietSince = Math.max(check.doneAt, s.lastAgyUpdate);
   if (store.now() - quietSince < LEGACY_IDLE_GRACE_SEC) return false;
   try { s.readDb(); } catch { /* verified below via fresh SQLite snapshot */ }
   if (s.running || s.backgroundTasks.length > 0 || s.subagentsLive > 0) return false;
+  if (check.minUserSteps > 0 && s.userSteps < check.minUserSteps) return false;
   const inFlightUser = s.pending.some(p => p.kind === "user" && !p.queued && !s.queue.includes(p) &&
     !s.sent.has(p.id) && !s.pendingCommitted(p));
   if (inFlightUser) return false;
   try {
-    if (!legacySessionIdle(store, s, started)) return false;
+    if (!legacySessionIdle(store, s, started, check)) return false;
   } catch (e) {
     if (isDbBusy(e)) return false;
     throw e;

@@ -37,7 +37,7 @@ function userStep(d: Date, text: string): Buffer {
   return Buffer.from([...field(5, field(1, tsField(d))), ...field(19, field(2, [...Buffer.from(text)]))]);
 }
 
-it.each(["reconcile", "queued-first", "protect-bg", "protect-running", "protect-uncommitted"])("reconciles legacy adopted AGY prompts under busy sibling (%s)", async mode => {
+it.each(["reconcile", "queued-first", "protect-bg", "protect-running", "protect-uncommitted", "protect-null-summary"])("reconciles legacy adopted AGY prompts under busy sibling (%s)", async mode => {
   const f = setup();
   const sockPath = join(socketRoot(f.state), "acp", basename(agySocket(f.home, AGY_DEFAULT)));
   const legacy = resolve(__dirname, "fixtures/legacy-host.py");
@@ -121,14 +121,15 @@ it.each(["reconcile", "queued-first", "protect-bg", "protect-running", "protect-
   }
   targetDb.prepare("INSERT INTO steps VALUES (?,?,?,?)").run(stepCount++, 15, 3, plannerDone(doneAt, "finished"));
   upsertSummary.run(
-    targetId, JSON.stringify(["file://" + f.home]), stepCount,
+    targetId, JSON.stringify(["file://" + f.home]),
+    mode === "protect-null-summary" ? null : stepCount,
     mode === "protect-running" ? "CASCADE_RUN_STATUS_RUNNING" : "CASCADE_RUN_STATUS_IDLE",
-    mode === "protect-running" ? 1 : 0,
+    mode === "protect-null-summary" ? null : (mode === "protect-running" ? 1 : 0),
   );
 
   // In queued-first mode, send immediately before the grace period so the message enters s.queue first
   // and must be drained by pumpLoop/drainIdleQueues once the grace window elapses.
-  if (mode !== "queued-first") await delay(2500);
+  if (mode !== "queued-first") await delay(5500);
   const res = await post(`/v1/sessions/${targetId}/messages`, { text: "after-idle", invert: mode.startsWith("protect") });
   expect(res.status, f.output()).toBe(202);
 
@@ -136,17 +137,18 @@ it.each(["reconcile", "queued-first", "protect-bg", "protect-running", "protect-
     await vi.waitFor(() => {
       const targetPrompts = calls().filter(c => c.method === "session/prompt" && c.params.sessionId === targetId);
       expect(targetPrompts.map(c => c.params.prompt[0].text.split("\n")[0]), f.output()).toEqual(["PARKED", "busy2", "after-idle"]);
-    }, { timeout: 12_000 });
+    }, { timeout: 15_000 });
     await vi.waitFor(() => expect(readFileSync(join(f.state, "pending.json"), "utf8")).not.toContain("_queue"), wait);
     // Sibling must remain undisturbed on the same legacy host.
     expect(calls().filter(c => c.method === "finished" && c.params.sessionId === siblingId)).toHaveLength(0);
   } else {
-    await delay(3000);
+    // For protect-uncommitted, wait past the 30s s.pending prune window to prove minUserSteps still holds.
+    await delay(mode === "protect-uncommitted" ? 31_000 : 3000);
     const targetPrompts = calls().filter(c => c.method === "session/prompt" && c.params.sessionId === targetId);
     expect(targetPrompts).toHaveLength(2);
     expect(readFileSync(join(f.state, "pending.json"), "utf8")).toContain("_queue");
   }
-}, 40_000);
+}, 75_000);
 
 it("Link.follow() does not emit premature turn_end while messages remain queued", async () => {
   const f = setup();

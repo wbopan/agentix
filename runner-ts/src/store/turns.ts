@@ -706,6 +706,10 @@ export async function runPromptLoop(
         };
         const accepted = () => {
           for (const it of sending) s.sent.delete(it.id);
+          if (s.source === "cli" && !acp.hello?.inherited_prompt_done && s.id in acp.activePrompts) {
+            const minUserSteps = Math.max(base + 1, ...sending.map(it => (it.base ?? base) + 1));
+            acp.recordLegacyPromptUserSteps(s.id, store.now(), minUserSteps);
+          }
           release();
           store.wake();
         };
