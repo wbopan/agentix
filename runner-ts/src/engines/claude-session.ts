@@ -189,6 +189,14 @@ export class ClaudeSession extends JsonlSession {
     return Array.isArray(content) ? (content as Item[]) : [];
   }
 
+  // Parse into a disposable session so discovery cannot advance the live cursor.
+  previewUser(row: Record<string, unknown>): Item | undefined {
+    if (row.isSidechain || (row.type !== "user" && row.type !== "attachment")) return;
+    const probe = new ClaudeSession(this.id, this.bridge, this.cwd, this.account);
+    probe.userLine(row, isoSeconds(row.timestamp), 0, new Set());
+    return probe.steps.values().next().value?.items[0];
+  }
+
   protected userLine(m: Record<string, unknown>, ts: number, at: number, changed: Set<number>): void {
     const blocks = ClaudeSession.userBlocks(m);
     if (!blocks.length) return;

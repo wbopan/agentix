@@ -1,7 +1,7 @@
 // Central single-threaded Store holding sessions, board state, engine pools, notifications, artifacts, and persistence.
 // Port of runner/runner.py Store, minus Python threading locks and sync/async splits.
 
-import { existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { type EngineProcess } from "../acp/engine";
 import { agyPoolKey, EnginePools } from "../acp/pool";
@@ -29,8 +29,12 @@ import {
   claudeSessionOf,
   cleanupUploads,
   emitStoreSubagents,
+  ensureHistory,
+  listedSessions,
+  prepareDirectory,
   readAnnotation,
-  restoreStorePending,
+  restoreSessionPending,
+  stagePending,
   runCatalog,
   saveStorePending,
   subagentRole,
@@ -38,7 +42,8 @@ import {
 } from "./catalog";
 
 export { boardCwd, claudeSessionOf, cleanupUploads, readAnnotation, subagentRole, UPLOADS_MAX_AGE_SEC };
-import { NotFoundError } from "./errors";
+import { inSlices, readFiles } from "./history";
+import { BusyError, NotFoundError } from "./errors";
 import {
   acpBusyOthersFor,
   acpOtherInTurnFor,
@@ -157,11 +162,13 @@ export class Store {
   liveSeq = 0;
   booting = true;
   scanned = false;
+  directoryReady = Promise.resolve(true);
   private scannedResolvers: Array<() => void> = [];
   private pumpRunning = false;
   private wakeResolver: (() => void) | null = null;
   private releaseTimer: NodeJS.Timeout | null = null;
 
+  readonly pendingRestore = new Map<string, Item[]>();
   pendingSaved: string | null = null;
   private listSent: string | null = null;
   readonly subagentSnapsSent = new Map<string, string>();
@@ -246,6 +253,7 @@ export class Store {
         folderForSession: (sid, cwd) => this.acpFolder(sid, cwd),
         agyAccountOf: (sid) => this.agyAccountOf(sid),
         isSessionActive: (sid) => {
+          if (this.pendingRestore.has(sid)) return true;
           const s = this.sessions.get(sid);
           return !!s && (this.inTurn(s) || s.working || s.pending.length > 0 || !!s.question || s.loading || s.backgroundTasks.length > 0 || s.subagentsLive > 0);
         },
@@ -408,7 +416,7 @@ export class Store {
       get boardWakeTitles() { return self.boardWakeTitles; },
       get boardExplicit() { return self.boardExplicit; },
       get boardExplicitOrigin() { return self.boardExplicitOrigin; },
-      get claudeIds() { return new Set(Object.keys(self.claude)); },
+      claudeIds: { has: id => Object.hasOwn(self.claude, id) },
       get models() { return self.models; },
       get defaultModel() { return self.defaultModel; },
       get claudeModels() { return self.claudeModels; },
@@ -472,6 +480,14 @@ export class Store {
   // ---- Session lookup & catalog -----------------------------------------------------------
 
   get(sid: string, source?: string | null): Session {
+    if (this.pumpRunning && !this.scanned) throw new BusyError("Session directory is still loading");
+    const s = this.catalogSession(sid, source);
+    ensureHistory(this, s);
+    return s;
+  }
+
+  // Metadata discovery must not load transcripts or consume pending records.
+  catalogSession(sid: string, source?: string | null): Session {
     if (!validSid(sid)) throw new NotFoundError(sid);
     let s = this.sessions.get(sid);
     if (!s && sid in this.claude) {
@@ -520,24 +536,14 @@ export class Store {
     return s;
   }
 
-  catalog(): void { runCatalog(this); }
-
-  listed(): Item[] {
-    const out: Item[] = [];
-    for (const s of this.sessions.values()) {
-      if (s.subagentOf || !(s.dbItems.length || s.pending.length || s.turn)) continue;
-      out.push(s.summary());
-    }
-    out.sort((a, b) => {
-      const ka = Number(a.sort_at || a.updated || 0);
-      const kb = Number(b.sort_at || b.updated || 0);
-      if (ka !== kb) return kb - ka;
-      return String(a.id).localeCompare(String(b.id));
-    });
-    return out;
+  catalog(): void {
+    if (!runCatalog(this)) throw new BusyError("Conversation summaries are locked");
   }
 
+  listed(): Item[] { return listedSessions(this); }
+
   emitList(quiet = false): void {
+    if (this.booting && this.pumpRunning && !quiet) return;
     const rows = this.listed();
     const snap = JSON.stringify(rows);
     if (snap === this.listSent) return;
@@ -545,27 +551,14 @@ export class Store {
     if (!quiet) this.events.emit("sessions", { sessions: rows });
   }
 
-  readFiles(boot = false): void {
-    const sessions = [...this.sessions.values()];
-    if (boot) {
-      const mtime = (s: Session) => {
-        try { return statSync(s.dbPath).mtimeMs; } catch { return 0; }
-      };
-      sessions.sort((a, b) => mtime(b) - mtime(a));
-    }
-    for (const s of sessions) {
-      try {
-        if (s.readDb()) s.dirty = true;
-      } catch (e) {
-        log("read failed", s.id, e);
-      }
-    }
-  }
-
   // ---- Pump loop --------------------------------------------------------------------------
 
   startPump(): void {
     if (this.pumpRunning) return;
+    if (!this.scanned) {
+      stagePending(this);
+      this.directoryReady = Promise.resolve(false);
+    }
     this.pumpRunning = true;
     void this.pumpLoop();
   }
@@ -600,35 +593,47 @@ export class Store {
       try {
         const doScan = boot || t - lastScan >= PUMP_SCAN_INTERVAL_SEC;
         const doPoll = boot || doScan || t - lastPoll >= PUMP_POLL_INTERVAL_SEC;
-        if (doScan) {
-          this.catalog();
-          this.artifacts.scanAll();
+        if (doScan && (!boot || !this.scanned)) {
+          const complete = runCatalog(this);
+          // After boot we can keep polling the last complete catalog.
+          if (boot && !complete) {
+            await this.waitWake(PUMP_IDLE_INTERVAL_MS);
+            continue;
+          }
           if (boot) {
             this.scanned = true;
-            const resolvers = this.scannedResolvers.splice(0);
-            for (const fn of resolvers) fn();
+            for (const fn of this.scannedResolvers.splice(0)) fn();
           }
           lastScan = t;
         }
         if (doPoll) {
-          this.readFiles(boot);
+          if (boot) {
+            this.directoryReady = prepareDirectory(this);
+            const ready = await this.directoryReady;
+            if (shuttingDown() || !this.pumpRunning) return;
+            if (!this.readOnly) drainIdleQueues(this);
+            if (!ready) {
+              await this.waitWake(PUMP_IDLE_INTERVAL_MS);
+              continue;
+            }
+          }
+          await readFiles(this, boot);
+          if (doScan) await this.artifacts.scanAll();
         }
         if (shuttingDown()) return;
-        if (boot) this.restorePending();
         if (!this.readOnly) {
           this.savePending();
           drainIdleQueues(this);
         }
         if (doPoll) {
-          for (const [sid, s] of this.sessions) {
-            if (s.busy || s.dirty || s.tail.length) {
-              this.artifacts.scanSession(sid);
-            }
-          }
+          await inSlices(this.sessions, ([sid, s]) => {
+            if (s.busy || s.dirty || s.tail.length) this.artifacts.scanSession(sid);
+          });
         }
         if (shuttingDown()) return;
         const [jobs, listChanged] = this.readOnly ? [[], false] : this.notifications.process(boot, t);
-        for (const s of [...this.sessions.values()]) {
+        await inSlices([...this.sessions.values()], s => {
+          if (this.sessions.get(s.id) !== s) return;
           let needPeriodic = false;
           if (doScan && s.snapshot.size) {
             const bgKey = s.backgroundTasks.map((b) => `${b.id}:${b.title}`).join("|");
@@ -641,7 +646,8 @@ export class Store {
             s.flush(boot && !s.snapshotReady);
           }
           if (s.tail.length || s.dirty) hasActiveTail = true;
-        }
+        });
+        if (shuttingDown()) return;
         if (doPoll || listChanged) this.emitList(boot);
         if (doPoll) {
           this.emitSubagents(boot);
@@ -688,7 +694,10 @@ export class Store {
   }
 
   savePending(): boolean { return saveStorePending(this); }
-  restorePending(): void { restoreStorePending(this); }
+  restorePending(): void {
+    stagePending(this);
+    for (const s of this.sessions.values()) restoreSessionPending(this, s);
+  }
 
   // ---- Antigravity account & host staleness tracking --------------------------------------
 

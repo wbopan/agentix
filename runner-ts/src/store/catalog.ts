@@ -3,16 +3,19 @@
 
 import { closeSync, openSync, readdirSync, readFileSync, readSync, rmdirSync, statSync, unlinkSync } from "node:fs";
 import { basename, join } from "node:path";
+import { setImmediate as yieldToIO } from "node:timers/promises";
 import { Msg } from "../engines/agy-proto";
 import { CLAUDE_PROJECTS } from "../engines/claude";
 import { ClaudeSession } from "../engines/claude-session";
 import { CodexSession } from "../engines/codex-session";
 import { type Session } from "../transcript/session";
-import { withDb } from "../engines/sqlite";
+import { isDbBusy, withDbInfo } from "../engines/sqlite";
 import { readJson, writeJsonAtomic } from "../env/fsx";
 import { log } from "../env/log";
 import { HOME, UPLOADS } from "../env/paths";
 import { type Item } from "../transcript/shape";
+import { BusyError } from "./errors";
+import { indexHistory, inSlices, refreshHistory } from "./history";
 import { type Store } from "./index";
 
 export const UPLOADS_MAX_AGE_SEC = 7 * 86400;
@@ -121,7 +124,7 @@ export function claudeSessionOf(toolUseId: string, projectsDir: string = CLAUDE_
   return null;
 }
 
-export function runCatalog(store: Store): void {
+export function runCatalog(store: Store): boolean {
   const found = new Map<string, string>();
   const convDir = join(store.agyDir, "conversations");
   try {
@@ -142,7 +145,7 @@ export function runCatalog(store: Store): void {
       rows = cached.rows;
     } else {
       try {
-        rows = withDb(sumPath, (db) => {
+        const [summaries, immutable] = withDbInfo(sumPath, (db) => {
           const raw = db
             .prepare(
               "select conversation_id, title, workspace_uris, agent_name, parent_conversation_id, step_count, app_data_dir, raw_summary from conversation_summaries",
@@ -157,9 +160,13 @@ export function runCatalog(store: Store): void {
             steps: r.step_count ?? null,
             role: subagentRole(r.raw_summary),
           }));
-        });
+        }, 0);
+        if (immutable && statSync(sumPath + "-wal", { throwIfNoEntry: false })?.size) return false;
+        rows = summaries;
         store.summaryCache.set(sumPath, { stamp, rows });
       } catch (e) {
+        // A locked parent index would expose children as top-level sessions.
+        if (isDbBusy(e)) return false;
         log("summaries unreadable", e);
       }
     }
@@ -209,7 +216,7 @@ export function runCatalog(store: Store): void {
 
   const children = new Map<string, string[]>();
   for (const sid of Object.keys(store.claude)) {
-    const s = store.get(sid) as ClaudeSession;
+    const s = store.catalogSession(sid) as ClaudeSession;
     const meta: Record<string, unknown> = {};
     if (s.rawTitle) meta.title = s.rawTitle;
     if (s.cwd) meta.cwd = s.cwd;
@@ -220,7 +227,7 @@ export function runCatalog(store: Store): void {
     found.set(sid, "claude");
   }
   for (const sid of Object.keys(store.codex)) {
-    const s = store.get(sid) as CodexSession;
+    const s = store.catalogSession(sid) as CodexSession;
     const meta: Record<string, unknown> = {};
     if (s.rawTitle) meta.title = s.rawTitle;
     if (s.cwd) meta.cwd = s.cwd;
@@ -232,7 +239,7 @@ export function runCatalog(store: Store): void {
   }
   for (const [sid, source] of found) {
     if (source === "claude" || source === "codex") continue;
-    const s = store.get(sid, source);
+    const s = store.catalogSession(sid, source);
     const meta: Record<string, unknown> = { ...(info.get(sid) || {}) };
     const note = notes.get(sid);
     if (note) {
@@ -263,10 +270,26 @@ export function runCatalog(store: Store): void {
   }
   store.children.clear();
   for (const [k, v] of children) store.children.set(k, v);
+  return true;
+}
+
+export function listedSessions(store: Store): Item[] {
+  const out: Item[] = [];
+  for (const s of store.sessions.values()) {
+    if (s.subagentOf || !(s.catalogItem || s.dbItems.length || s.pending.length || s.turn)) continue;
+    out.push(s.summary());
+  }
+  out.sort((a, b) => {
+    const ka = Number(a.sort_at || a.updated || 0);
+    const kb = Number(b.sort_at || b.updated || 0);
+    if (ka !== kb) return kb - ka;
+    return String(a.id).localeCompare(String(b.id));
+  });
+  return out;
 }
 
 export function saveStorePending(store: Store): boolean {
-  const out: Record<string, Item[]> = {};
+  const out: Record<string, Item[]> = Object.fromEntries(store.pendingRestore);
   for (const s of store.sessions.values()) {
     const keep: Item[] = [];
     for (const p of s.pending) {
@@ -278,7 +301,7 @@ export function saveStorePending(store: Store): boolean {
       if (s.deliveries.has(p.id)) d._delivery = s.deliveries.get(p.id);
       keep.push(d);
     }
-    if (keep.length) out[s.id] = keep;
+    if (keep.length) out[s.id] = [...(store.pendingRestore.get(s.id) ?? []), ...keep];
   }
   const blob = JSON.stringify(out);
   if (blob === store.pendingSaved) return true;
@@ -292,44 +315,75 @@ export function saveStorePending(store: Store): boolean {
   }
 }
 
-export function restoreStorePending(store: Store): void {
+// Reserve every live ID before accepting new sends. Retain the original wire
+// records until each session has been checked against its history and host.
+export function stagePending(store: Store): void {
   const data = readJson<Record<string, Item[]>>(store.stateFile("pending.json"), {});
   if (!data || typeof data !== "object") return;
   for (const [sid, items] of Object.entries(data)) {
-    const s = store.sessions.get(sid);
-    if (!s || !Array.isArray(items)) continue;
-    for (const raw of items) {
-      const d: Item = { ...raw };
-      let prompt = "_queue" in d ? d._queue : false;
-      const delivery = d._delivery;
-      delete d._delivery;
-      delete d._queue;
-      if (d.message_id && (s.hasMessageId(d.message_id) || s.pending.some(p => p.message_id === d.message_id))) continue;
-      if (delivery?.steer && prompt !== false) {
-        // The engine may still be deciding whether it can inject this message.
-        s.deliveries.set(d.id, delivery);
-      } else if (delivery && prompt !== false) {
-        // A lost acknowledgement is not a lost prompt. Replay only when the same
-        // host can establish that it did not accept this delivery.
-        const host = store.hostAcpSync(s);
-        const receipts = host?.hello?.prompt_receipts;
-        if (!receipts || host?.hostPid !== delivery.host || receipts[sid] === delivery.id) prompt = false;
-      }
-      if (prompt === false && s.pendingCommitted(d)) continue;
-      if (s.pending.some((p) => p.id === d.id)) continue;
-      if (prompt === null || prompt === undefined) continue;
-      d.restored = true;
-      if (prompt !== false) {
-        delete d.starting;
-        s.sent.set(d.id, prompt);
-        s.queue.push(d);
-      }
-      s.pending.push(d);
-      const num = Number.parseInt(String(d.id || "").slice(4), 10);
+    if (!Array.isArray(items) || !items.length) continue;
+    store.pendingRestore.set(sid, items);
+    for (const item of items) {
+      const num = Number.parseInt(String(item?.id || "").slice(4), 10);
       if (Number.isFinite(num)) store.bumpLiveSeq(num);
-      s.dirty = true;
     }
   }
+}
+
+export function restoreSessionPending(store: Store, s: Session): void {
+  const items = store.pendingRestore.get(s.id);
+  if (!items) return;
+  if (s.dbStamp === null && !refreshHistory(s)) return;
+  const sid = s.id;
+  for (const raw of items) {
+    const d: Item = { ...raw };
+    let prompt = "_queue" in d ? d._queue : false;
+    const delivery = d._delivery;
+    delete d._delivery;
+    delete d._queue;
+    if (d.message_id && (s.hasMessageId(d.message_id) || s.pending.some(p => p.message_id === d.message_id))) continue;
+    if (delivery?.steer && prompt !== false) {
+      // The engine may still be deciding whether it can inject this message.
+      s.deliveries.set(d.id, delivery);
+    } else if (delivery && prompt !== false) {
+      // A lost acknowledgement is not a lost prompt. Replay only when the same
+      // host can establish that it did not accept this delivery.
+      const host = store.hostAcpSync(s);
+      const receipts = host?.hello?.prompt_receipts;
+      if (!receipts || host?.hostPid !== delivery.host || receipts[sid] === delivery.id) prompt = false;
+    }
+    if (prompt === false && s.pendingCommitted(d)) continue;
+    if (s.pending.some((p) => p.id === d.id)) continue;
+    if (prompt === null || prompt === undefined) continue;
+    d.restored = true;
+    if (prompt !== false) {
+      delete d.starting;
+      s.sent.set(d.id, prompt);
+      s.queue.push(d);
+    }
+    s.pending.push(d);
+    s.dirty = true;
+  }
+  store.pendingRestore.delete(sid);
+}
+
+export function ensureHistory(store: Store, s: Session): void {
+  // Direct reads and sends must see the full history even during warmup.
+  if (store.pendingRestore.has(s.id)) {
+    restoreSessionPending(store, s);
+    if (store.pendingRestore.has(s.id)) throw new BusyError("Pending messages are still loading");
+  } else if (store.booting && store.scanned && s.dbStamp === null && !refreshHistory(s)) {
+    throw new BusyError("Conversation history is still loading");
+  }
+}
+
+export async function prepareDirectory(store: Store): Promise<boolean> {
+  await yieldToIO();
+  await inSlices(store.pendingRestore.keys(), sid => {
+    const s = store.sessions.get(sid);
+    if (s) restoreSessionPending(store, s);
+  });
+  return indexHistory(store);
 }
 
 export function emitStoreSubagents(store: Store, quiet = false): void {

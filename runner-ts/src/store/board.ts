@@ -104,9 +104,16 @@ export function checkRecycleSourceFor(store: Store, oldSid?: string | null): { w
       for (const sid of Object.keys(a.activePrompts || {})) adoptedActive.add(sid);
     }
   }
-  const s = store.sessions.get(oldSid);
+  // Catalog entries can exist before their transcript and pending queue are
+  // loaded. Recycle also depends on the state of any child conversations.
+  const s = store.sessions.has(oldSid) ? store.get(oldSid) : undefined;
+  let unready = store.pendingRestore.has(oldSid) || (store.booting && (!s || s.dbStamp === null));
+  for (const child of store.children.get(oldSid) ?? []) {
+    const sub = store.sessions.has(child) ? store.get(child) : undefined;
+    if (store.pendingRestore.has(child) || (store.booting && (!sub || sub.dbStamp === null))) unready = true;
+  }
   const working = Boolean(
-    (s && (s.busy || s.working || s.pending.length > 0 || store.inTurn(s))) || adoptedActive.has(oldSid),
+    unready || (s && (s.busy || s.working || s.pending.length > 0 || store.inTurn(s))) || adoptedActive.has(oldSid),
   );
   const held = Boolean(s && s.recycleHeld);
   if (working || held) return { working, held };

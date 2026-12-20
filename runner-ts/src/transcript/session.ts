@@ -68,7 +68,7 @@ export interface SessionHostBridge {
   readonly boardWakeTitles: Map<string, string>;
   readonly boardExplicit: Set<string>;
   readonly boardExplicitOrigin: Set<string>;
-  readonly claudeIds: Set<string>;
+  readonly claudeIds: Pick<ReadonlySet<string>, "has">;
   readonly models: Item[] | null;
   readonly defaultModel: string | null;
   readonly claudeModels: Item[] | null;
@@ -101,6 +101,7 @@ export class Session {
   steps: Steps = new Map();
   stepTimes = new Map<number, number>();
   retriedSteps = new Set<number>();
+  catalogItem: Item | null = null; // Directory hint only. Never used for paging, deduplication or sync.
   dbItems: Item[] = [];
   stepsVer = 0;
   private stepsCache: { items: Item[]; steps: Steps; size: number; ver: number; val: [Set<number>, number[], number, number[]] } | null = null;
@@ -595,7 +596,7 @@ export class Session {
   get title(): string {
     let t = this.mine.title || this.meta.title || this.meta.role || this.meta.agent;
     if (!t) {
-      const first = this.dbItems.find((i) => i.kind === "user" || i.kind === "inbox") ?? this.pending[0];
+      const first = this.dbItems.find((i) => i.kind === "user" || i.kind === "inbox") ?? this.catalogItem ?? this.pending[0];
       t = first ? short(first.text || itemFallbackLabel(first), 40) : "";
       t = t || "New conversation";
     }

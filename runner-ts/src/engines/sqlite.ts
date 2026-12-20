@@ -24,13 +24,13 @@ export function isDbBusy(err: unknown): boolean {
 
 /** Run fn(db) on a SQLite file read-only. Returns [result, usedImmutable].
  *  Lock/busy errors are never retried with immutable=1 (which would skip -wal and hide recent writes). */
-export function withDbInfo<T>(path: string, fn: (db: DatabaseSync) => T): [T, boolean] {
+export function withDbInfo<T>(path: string, fn: (db: DatabaseSync) => T, busyTimeoutMs = DB_BUSY_TIMEOUT_MS): [T, boolean] {
   const encoded = path.replace(/%/g, "%25").replace(/\?/g, "%3F").replace(/#/g, "%23");
   let firstErr: unknown;
   try {
     const db = new DatabaseSync(`file:${encoded}?mode=ro`, { readOnly: true });
     try {
-      db.exec(`PRAGMA busy_timeout=${DB_BUSY_TIMEOUT_MS}`);
+      db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`);
       return [fn(db), false];
     } finally {
       db.close();
@@ -42,7 +42,7 @@ export function withDbInfo<T>(path: string, fn: (db: DatabaseSync) => T): [T, bo
   try {
     const db = new DatabaseSync(`file:${encoded}?mode=ro&immutable=1`, { readOnly: true });
     try {
-      db.exec(`PRAGMA busy_timeout=${DB_BUSY_TIMEOUT_MS}`);
+      db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`);
       return [fn(db), true];
     } finally {
       db.close();
