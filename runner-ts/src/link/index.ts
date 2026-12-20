@@ -697,7 +697,8 @@ export class Link {
         }
       }
       const nowMono = performance.now() / 1000;
-      if (!page.working && nowMono - started > 5) {
+      const pendingWork = Boolean(page.working) || s.queue.length > 0 || s.loading;
+      if (!pendingWork && nowMono - started > 5) {
         if (restStart === null || emittedThisPass) {
           restStart = nowMono;
           rested = 1;

@@ -23,7 +23,7 @@ import { Session, type AcpHostView, type SessionHostBridge } from "../transcript
 import { type Item } from "../transcript/shape";
 import { validSid, withinDir } from "../transcript/text";
 import { ArtifactsManager } from "./artifacts";
-import { checkAgyInputStall } from "./agy-recovery";
+import { checkAgyInputStall, reconcileLegacyAdoptedPrompt } from "./agy-recovery";
 import { applyBoardDirectory, checkRecycleSourceFor, computeBoardState, resolveWhose } from "./board";
 import {
   boardCwd,
@@ -616,7 +616,10 @@ export class Store {
         }
         if (doPoll) {
           await inSlices(this.sessions, ([sid, s]) => {
-            if (!this.readOnly) checkAgyInputStall(this, s);
+            if (!this.readOnly) {
+              reconcileLegacyAdoptedPrompt(this, s);
+              checkAgyInputStall(this, s);
+            }
             if (s.busy || s.dirty || s.tail.length) this.artifacts.scanSession(sid);
           });
         }
