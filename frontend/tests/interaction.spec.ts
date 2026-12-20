@@ -243,7 +243,7 @@ async function runInteractionTests(browser, baseUrl) {
         { id: "cb-1", ord: 101, kind: "agent", headId: "cb-h", text: "First stacked bubble above with 64.0%~83.9% numbers." },
         { id: "cb-2", ord: 102, kind: "agent", headId: "cb-h", text: "Second bubble middle selection start across two lines." },
         { id: "cb-3", ord: 103, kind: "agent", headId: "cb-h", text: "Third bubble selection end here. Trailing text." },
-        { id: "cb-4", ord: 104, kind: "agent", text: "Later message below.\n\nSecond paragraph below so the stacked cluster above can sit in the middle of the viewport.\n\nThird paragraph below.\n\nFourth paragraph below." },
+        { id: "cb-4", ord: 104, kind: "agent", text: Array.from({ length: 14 }, (_, i) => `Trailing paragraph ${i + 1} so the stacked cluster above can scroll into the upper viewport.`).join("\n\n") },
       ],
     });
   });
