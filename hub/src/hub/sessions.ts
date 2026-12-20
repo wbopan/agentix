@@ -1,7 +1,8 @@
 // Conversations: the list, a page of one (stitched across recycles), its peers, recycling, and requests about one.
 
+import { api as wire, parseOr } from "@agentix/protocol";
 import type { Hub } from "./hub";
-import { ManualRecycleError, parseManualRecycleCommand, type PeerAgent, type ReservedUserChat, type Row, type UserRecyclePlan } from "../board";
+import { refuse, ManualRecycleError, parseManualRecycleCommand, type PeerAgent, type ReservedUserChat, type Row, type UserRecyclePlan } from "../board";
 import { isVisiblePageItem } from "../mirror";
 import { say } from "../text";
 import { artifactKeysFor, json, objectOf, offline, withMachine } from "./base";
@@ -578,10 +579,10 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
   let organizeChange: Row | undefined;
   let forwardSent: Uint8Array = sent;
   if (request.method === "POST" && isSession && parts.length === 4 && parts[3] === "organize") {
-    try {
-      const parsed = JSON.parse(new TextDecoder().decode(sent) || "{}");
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) organizeChange = parsed;
-    } catch { /* fall through to runner validation */ }
+    let parsed: unknown;
+    try { parsed = JSON.parse(new TextDecoder().decode(sent) || "{}"); }
+    catch { return json({ error: "Invalid JSON" }, 400); }
+    organizeChange = parseOr(wire.SessionOrganize, parsed, refuse);
     if (organizeChange) {
       const ensureAgent = (): Row => {
         const existing = h.board.bySession(id);
@@ -605,7 +606,7 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
       }
       if ("pin_folded" in organizeChange) {
         const ag = h.board.bySession(id);
-        if (ag) h.board.setPinFolded(String(ag.name), Boolean(organizeChange.pin_folded));
+        if (ag) h.board.setPinFolded(String(ag.name), organizeChange.pin_folded === true);
       }
 
       const passthrough: Row = {};

@@ -71,6 +71,7 @@ async function prompt(id, params) {
     update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `chunk${i} ` } });
   }
   running.delete(sid);
+  if (process.env.FAKE_RECORD_DONE) record("finished", { sessionId: sid });
   out({ jsonrpc: "2.0", id, result: { stopReason: state.cancelled ? "cancelled" : "end_turn" } });
 }
 

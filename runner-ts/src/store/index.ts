@@ -131,7 +131,7 @@ export interface StoreOptions {
   telemetry?: Telemetry;
   sandboxBackend?: Backend;
   readOnly?: boolean;
-  onRegisterBoard?: (sid: string, cwd: string, engine: string) => void;
+  onRegisterBoard?: (sid: string, cwd: string, engine: string, model: string) => Promise<string | undefined>;
 }
 
 export class Store {
@@ -141,7 +141,7 @@ export class Store {
   readonly telemetry: Telemetry;
   sandboxBackend: Backend;
   readonly readOnly: boolean;
-  onRegisterBoard?: (sid: string, cwd: string, engine: string) => void;
+  onRegisterBoard?: (sid: string, cwd: string, engine: string, model: string) => Promise<string | undefined>;
 
   readonly sessions = new Map<string, Session>();
   readonly children = new Map<string, string[]>();
@@ -615,8 +615,10 @@ export class Store {
         }
         if (shuttingDown()) return;
         if (boot) this.restorePending();
-        this.savePending();
-        drainIdleQueues(this);
+        if (!this.readOnly) {
+          this.savePending();
+          drainIdleQueues(this);
+        }
         if (doPoll) {
           for (const [sid, s] of this.sessions) {
             if (s.busy || s.dirty || s.tail.length) {
@@ -650,8 +652,8 @@ export class Store {
           this.booting = false;
           this.events.emit("reset", { boot: this.events.boot });
         }
-        if (jobs.length) this.notifications.dispatchApns(jobs);
-        if (boot || t - lastCleanup >= 3600) {
+        if (!this.readOnly && jobs.length) this.notifications.dispatchApns(jobs);
+        if (!this.readOnly && (boot || t - lastCleanup >= 3600)) {
           cleanupUploads();
           if (this.sandboxBackend !== "direct") {
             void sandboxHousekeeping(this.sandboxBackend, () => this.sandboxBusyDirs()).catch((e) =>
@@ -685,7 +687,7 @@ export class Store {
     this.liveSeq = Math.max(this.liveSeq, n);
   }
 
-  savePending(): void { saveStorePending(this); }
+  savePending(): boolean { return saveStorePending(this); }
   restorePending(): void { restoreStorePending(this); }
 
   // ---- Antigravity account & host staleness tracking --------------------------------------
@@ -840,11 +842,12 @@ export class Store {
     this.saveCodexSessions();
   }
 
-  onBoard(s: Session, engine: string): void {
+  async onBoard(s: Session, engine: string): Promise<void> {
     if (!this.onRegisterBoard) return;
     const cwd = boardCwd(s.effectiveCwd || s.cwd);
     try {
-      this.onRegisterBoard(s.id, cwd, engine);
+      const name = await this.onRegisterBoard(s.id, cwd, engine, s.model || "");
+      if (name) this.markBoard(s.id, name);
     } catch (e) {
       log("onBoard failed", s.id, e);
     }

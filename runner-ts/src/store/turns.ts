@@ -580,13 +580,13 @@ export async function runPromptLoop(
     while (items.length) {
       while (s.compacting) await sleep(250);
       if (!s.loaded) {
-        const acp0 = await store.acpOf(s);
-        const kind = acp0.ready.isOpen ? "load" : "agy";
-        const tStart = store.now();
-        for (const it of items) it.starting = kind;
-        s.dirty = true;
-        store.wake();
         try {
+          const acp0 = await store.acpOf(s);
+          const kind = acp0.ready.isOpen ? "load" : "agy";
+          const tStart = store.now();
+          for (const it of items) it.starting = kind;
+          s.dirty = true;
+          store.wake();
           await ensureLoaded(store, s);
           const secs = Math.round((store.now() - tStart) * 1000) / 1000;
           s.lastStart = { at: tStart, secs, kind };
@@ -628,6 +628,18 @@ export async function runPromptLoop(
           log("cancel failed", s.id, e);
         }
         if (delayMs) await sleep(delayMs);
+      }
+
+      // Loading can reconnect to a host with a turn already in progress.
+      // Keep the prompt blocks until prompt_done wakes the queue pump.
+      if (store.hostAcpSync(s)?.activePrompts[s.id] !== undefined) {
+        for (const item of items) item.queued = true;
+        s.queue.unshift(...items);
+        s.turn = false;
+        s.dirty = true;
+        store.wake();
+        detached = true;
+        return;
       }
 
       const stopped = items.filter((it) => (it.ts ?? 0) <= s.stoppedAt);

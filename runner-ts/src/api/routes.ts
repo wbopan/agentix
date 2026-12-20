@@ -511,7 +511,7 @@ export function buildRouter(deps: RouteDeps): Router {
     return json(200, store.notifications.dismissNotifications(s, typeof body.device_id === "string" ? body.device_id : null));
   });
 
-  router.post("/v1/sessions/:id/messages", ({ req, params }) => {
+  router.post("/v1/sessions/:id/messages", async ({ req, params }) => {
     const body = bodyObject(req);
     const s = store.get(params.id);
     store.markBoard(s.id, typeof body.agent === "string" ? body.agent : null);
@@ -528,7 +528,7 @@ export function buildRouter(deps: RouteDeps): Router {
           : s.source === "codex"
             ? s.account || "codex"
             : store.agyAccountOf(s.id);
-      queueMicrotask(() => store.onBoard(s, eng));
+      await store.onBoard(s, eng);
     }
     const text = String(body.text || "").trim();
     const attachments = Array.isArray(body.attachments) ? body.attachments : null;

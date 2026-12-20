@@ -138,6 +138,8 @@ export class R2State {
   private store: StateStoreBridge | null = null;
   private versions: Record<string, VersionEntry> = {};
   private queue: StateJob[] = [];
+  // Draining the queue alone does not establish that its writes succeeded.
+  private failedWrites = new Set<string>();
   private processing = false;
   private idleWaiters: Array<() => void> = [];
   private pendingSids = new Set<string>();
@@ -244,7 +246,14 @@ export class R2State {
       try { entries.push(fileEntry(full, `files/${rel}`)); } catch { /* ignore */ }
     }
     if (!entries.length) return false;
-    return this.put(key, tarGzip(entries), { path: folder }, fp);
+    try {
+      const saved = await this.put(key, tarGzip(entries), { path: folder }, fp);
+      this.failedWrites.delete(key);
+      return saved;
+    } catch (error) {
+      this.failedWrites.add(key);
+      throw error;
+    }
   }
 
   private restoreFolder(key: string, blob: Uint8Array): string {
@@ -465,6 +474,7 @@ export class R2State {
     try {
       while (this.queue.length) {
         const job = this.queue.shift()!;
+        const key = job.kind === "conv" ? "conv/" + job.sid : job.kind;
         try {
           if (job.kind === "org") {
             const blob = this.orgBlobPending;
@@ -480,8 +490,10 @@ export class R2State {
               this.pendingSids.delete(job.sid);
             }
           }
+          if (job.kind !== "artifacts" || job.scope === null) this.failedWrites.delete(key);
         } catch (e) {
-          log("save failed", job, String(e));
+          this.failedWrites.add(key);
+          log("save failed", JSON.stringify(job), String(e));
         }
       }
     } finally {
@@ -545,7 +557,10 @@ export class R2State {
 
   async runBeforeExit(): Promise<void> {
     for (const hook of this.beforeExit) {
-      try { await hook(); } catch (e) { log("before-exit hook failed", String(e)); }
+      try { await hook(); } catch (e) {
+        this.failedWrites.add("before-exit");
+        log("before-exit hook failed", String(e));
+      }
     }
   }
 
@@ -589,10 +604,15 @@ export class R2State {
   async flush(timeoutMs = 120_000): Promise<boolean> {
     if (!this.enabled) return true;
     if (this.workerStarted) this.syncArtifacts(null);
-    if (!this.processing && !this.queue.length) return true;
+    if (!this.processing && !this.queue.length) return !this.failedWrites.size;
     return new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => resolve(false), timeoutMs);
-      this.idleWaiters.push(() => { clearTimeout(timer); resolve(true); });
+      const done = () => { clearTimeout(timer); resolve(!this.failedWrites.size); };
+      const timer = setTimeout(() => {
+        this.idleWaiters = this.idleWaiters.filter(w => w !== done);
+        log("flush timed out after", timeoutMs, "ms");
+        resolve(false);
+      }, timeoutMs);
+      this.idleWaiters.push(done);
     });
   }
 

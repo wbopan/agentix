@@ -43,18 +43,35 @@ export function connectViaProxy(
   targetHost: string,
   targetPort: number,
   secure: boolean,
+  timeoutMs = 20_000,
 ): Promise<import("node:stream").Duplex> {
   return new Promise((resolve, reject) => {
     const sock = netConnect(proxy.port, proxy.host);
-    const timer = setTimeout(() => {
-      sock.destroy(new Error("proxy CONNECT timed out"));
-    }, 20_000);
+    let stream = sock;
     let head = Buffer.alloc(0);
-    const onErr = (e: Error) => {
+    const fail = (error: Error) => {
       clearTimeout(timer);
-      reject(e);
+      stream.destroy();
+      reject(error);
     };
-    sock.once("error", onErr);
+    const closed = () => fail(new Error("proxy closed during handshake"));
+    const timer = setTimeout(() => fail(new Error("proxy CONNECT timed out")), timeoutMs);
+    const watch = () => {
+      stream.once("error", fail);
+      stream.once("end", closed);
+      stream.once("close", closed);
+    };
+    const unwatch = () => {
+      stream.off("error", fail);
+      stream.off("end", closed);
+      stream.off("close", closed);
+    };
+    const ready = () => {
+      clearTimeout(timer);
+      unwatch();
+      resolve(stream);
+    };
+    watch();
     sock.once("connect", () => {
       sock.write(`CONNECT ${targetHost}:${targetPort} HTTP/1.1\r\nHost: ${targetHost}:${targetPort}\r\n\r\n`);
     });
@@ -63,23 +80,19 @@ export function connectViaProxy(
       const idx = head.indexOf("\r\n\r\n");
       if (idx < 0) return;
       sock.off("data", onData);
-      sock.off("error", onErr);
-      clearTimeout(timer);
+
       const statusLine = head.subarray(0, head.indexOf("\r\n")).toString("latin1");
       if (!(`${statusLine} `).includes(" 200 ")) {
-        sock.destroy();
-        reject(new Error(`proxy refused: ${statusLine}`));
+        fail(new Error(`proxy refused: ${statusLine}`));
         return;
       }
       if (secure) {
-        const tlsSock = tlsConnect({ socket: sock, servername: targetHost });
-        tlsSock.once("error", reject);
-        tlsSock.once("secureConnect", () => {
-          tlsSock.off("error", reject);
-          resolve(tlsSock);
-        });
+        unwatch();
+        stream = tlsConnect({ socket: sock, servername: targetHost });
+        watch();
+        stream.once("secureConnect", ready);
       } else {
-        resolve(sock);
+        ready();
       }
     };
     sock.on("data", onData);

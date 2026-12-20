@@ -63,6 +63,7 @@ export interface NewSessionOpts {
 }
 
 export async function newSession(store: Store, opts: NewSessionOpts): Promise<Session> {
+  if (store.readOnly) throw new ReadOnlyError();
   let cwd = expandHome(opts.cwd || HOME);
   if (opts.repo || isWorktreeCwd(cwd)) cwd = await ensureSessionWorktree(cwd, { agent: opts.agent, repo: opts.repo });
   if (normalize(cwd) === normalize(DEFAULT_WORKSPACE)) mkdirSync(cwd, { recursive: true });
@@ -104,7 +105,7 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
     } else if (s.model) {
       store.rememberClaudeModel(s, s.model);
     }
-    if (!opts.agent) void store.onBoard(s, aid);
+    if (!opts.agent) await store.onBoard(s, aid);
     if (opts.text || opts.attachments) {
       sendMessage(store, s, { text: opts.text, attachments: opts.attachments, by: opts.by, device: opts.device, messageId: opts.messageId });
     }
@@ -157,7 +158,7 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
     } else if (s.model) {
       store.rememberCodexModel(s, s.model);
     }
-    if (!opts.agent) void store.onBoard(s, aid);
+    if (!opts.agent) await store.onBoard(s, aid);
     if (opts.text || opts.attachments) {
       sendMessage(store, s, { text: opts.text, attachments: opts.attachments, by: opts.by, device: opts.device, messageId: opts.messageId });
     }
@@ -228,7 +229,7 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
     store.telemetry.record("agy_new_session_offline", { session: sid, error: detail.slice(0, 200) });
     throw new BusyError(`Antigravity host is offline and cannot fetch available models (${detail}); try again later`);
   }
-  if (!opts.agent) void store.onBoard(s, aid);
+  if (!opts.agent) await store.onBoard(s, aid);
   if (opts.text || opts.attachments) {
     sendMessage(store, s, { text: opts.text, attachments: opts.attachments, by: opts.by, device: opts.device, messageId: opts.messageId });
   }
@@ -268,6 +269,7 @@ export interface SendOptions {
 }
 
 export function sendMessage(store: Store, s: Session, opts: SendOptions): Item | null {
+  if (store.readOnly) throw new ReadOnlyError();
   if (!["cli", "claude", "codex"].includes(s.source)) throw new ReadOnlyError();
   if (s.compacting && (opts.by === "board" || opts.by === "runner")) {
     throw new BusyError("Conversation is auto-compacting context in the background; try again shortly");
@@ -513,7 +515,7 @@ export function popQueue(s: Session): Item[] {
 
 export function drainIdleQueues(store: Store): void {
   for (const s of store.sessions.values()) {
-    if (!s.queue.length || s.question) continue;
+    if (!s.queue.length || s.question || store.hostAcpSync(s)?.activePrompts[s.id] !== undefined) continue;
     if (s.source === "claude" || s.source === "codex") {
       if (s.inflight || (!s.turn && s.busy)) continue;
     } else {

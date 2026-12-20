@@ -180,7 +180,7 @@ export class EngineHost {
   private toClient(line: string): void {
     const c = this.client;
     if (!c) return;
-    if (c.destroyed || !c.writable) { this.drop(c); return; }
+    if (c.destroyed || c.errored || !c.writable) { this.drop(c); return; }
     c.write(line + "\n");
   }
 
@@ -194,7 +194,7 @@ export class EngineHost {
   private accept(conn: Socket): void {
     if (this.client) {
       const old = this.client;
-      if (!old.destroyed) old.end('{"agyhost_event": "replaced"}\n');
+      if (!old.destroyed && !old.errored && old.writable) old.end('{"agyhost_event": "replaced"}\n');
       this.client = null;
       setTimeout(() => old.destroy(), 200);
     }
@@ -218,6 +218,8 @@ export class EngineHost {
     this.toClient(JSON.stringify(hello));
     for (const line of this.asks.values()) this.toClient(line);
     const rl = createInterface({ input: conn, crlfDelay: Infinity });
+    // A liveness probe may close before reading hello. readline forwards the socket error.
+    rl.on("error", () => this.drop(conn));
     rl.on("line", (line) => {
       if (gen !== this.gen) { rl.close(); return; }
       let msg: Json;

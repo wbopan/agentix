@@ -265,7 +265,7 @@ export function runCatalog(store: Store): void {
   for (const [k, v] of children) store.children.set(k, v);
 }
 
-export function saveStorePending(store: Store): void {
+export function saveStorePending(store: Store): boolean {
   const out: Record<string, Item[]> = {};
   for (const s of store.sessions.values()) {
     const inQ = new Set<Item>(s.queue);
@@ -280,12 +280,14 @@ export function saveStorePending(store: Store): void {
     if (keep.length) out[s.id] = keep;
   }
   const blob = JSON.stringify(out);
-  if (blob === store.pendingSaved) return;
+  if (blob === store.pendingSaved) return true;
   try {
     writeJsonAtomic(store.stateFile("pending.json"), out);
     store.pendingSaved = blob;
+    return true;
   } catch (e) {
     log("pending save failed", e);
+    return false;
   }
 }
 

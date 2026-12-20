@@ -241,6 +241,9 @@ export class EngineProcess {
         if (!sock) throw new AcpError("agyhost did not start in " + this.cwd);
       }
       const conn = new RpcConnection(sock!, {
+        hello: hello => {
+          this.activePrompts = Object.fromEntries(Object.entries(hello.active_prompts || {}).filter(([k]) => k).map(([k, v]) => [k, Number(v) || now()]));
+        },
         notify: (method, params) => this.onNotify(method, params),
         request: (method, params) => this.listener.request(this, method, params),
         hostEvent: (ev) => this.onHostEvent(ev),
@@ -250,7 +253,6 @@ export class EngineProcess {
       if (this.handingOff() || this.stopped) { conn.close(); throw new AcpDetached("detaching"); }
       this.conn = conn;
       this.hello = hello;
-      this.activePrompts = Object.fromEntries(Object.entries(hello.active_prompts || {}).filter(([k]) => k).map(([k, v]) => [k, Number(v) || now()]));
       this.pid = hello.pid;
       this.hostPid = hello.host ?? null;
       this.binary = Array.isArray(hello.binary) ? hello.binary : null;

@@ -232,3 +232,48 @@ describe("swarmd on Node", () => {
     second.close();
   });
 });
+
+it("rolls back an interrupted mirror replacement", async () => {
+  const data = tmp();
+  const host = start({ port: 0, host: "127.0.0.1", data, token: "tok" });
+  await new Promise((r) => host.server.once("listening", r));
+  const base = "http://127.0.0.1:" + (host.server.address() as { port: number }).port;
+  const db = new DatabaseSync(path.join(data, "hub.db"));
+  const post = (route: string, body: unknown) => fetch(base + route, {
+    method: "POST", headers: { Authorization: "Bearer tok", "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const push = (stamp: string, prefix: string) => post("/sync/session?machine=m1", {
+    machine: "m1", id: "chat", summary: {}, detail: {}, stamp, first: true,
+    items: [1, 2].map(ord => ({ id: prefix + ord, ord })),
+  });
+  try {
+    expect((await push("before", "old")).status).toBe(200);
+    db.exec("CREATE TRIGGER fail_second BEFORE INSERT ON items WHEN NEW.id='new2' BEGIN SELECT RAISE(ABORT,'interrupted'); END");
+    expect((await push("after", "new")).status).toBe(500);
+    expect(db.prepare("SELECT stamp FROM sessions").get()).toEqual({ stamp: "before" });
+    expect(db.prepare("SELECT id FROM items ORDER BY ord").all()).toEqual([{ id: "old1" }, { id: "old2" }]);
+    expect((await push("recovered", "next")).status).toBe(200);
+    expect(db.prepare("SELECT stamp FROM sessions").get()).toEqual({ stamp: "recovered" });
+  } finally {
+    db.close();
+    await host.close();
+  }
+});
+
+it("validates organize before changing pins", async () => {
+  const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
+  await new Promise((r) => host.server.once("listening", r));
+  const base = "http://127.0.0.1:" + (host.server.address() as { port: number }).port;
+  const post = (route: string, body: unknown) => fetch(base + route, {
+    method: "POST", headers: { Authorization: "Bearer tok", "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  try {
+    const route = "/v1/sessions/chat/organize";
+    expect((await post(route, { pin: "toplevel", pin_folded: false })).status).toBe(200);
+    expect.soft((await post(route, { pin_folded: "false" })).status).toBe(400);
+    const agents = await (await fetch(base + "/api/agents", { headers: { Authorization: "Bearer tok" } })).json();
+    expect(agents).toMatchObject([{ pin_folded: false }]);
+  } finally {
+    await host.close();
+  }
+});

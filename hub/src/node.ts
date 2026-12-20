@@ -132,6 +132,17 @@ function installRuntime(): void {
 /** `ctx.storage.sql` over node:sqlite, with the Durable Object's `exec(...).toArray()` shape. */
 function sqlOver(db: DatabaseSync) {
   return {
+    transaction<T>(run: () => T): T {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const result = run();
+        db.exec("COMMIT");
+        return result;
+      } catch (error) {
+        try { db.exec("ROLLBACK"); } catch { /* SQLite may have rolled back already. */ }
+        throw error;
+      }
+    },
     exec(query: string, ...bindings: unknown[]) {
       if (!bindings.length && query.trim().replace(/;\s*$/, "").includes(";")) {
         db.exec(query);

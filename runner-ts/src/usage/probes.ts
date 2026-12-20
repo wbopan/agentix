@@ -382,7 +382,7 @@ async function claudeRenewLogin(acc: Account, staleAccess: string): Promise<bool
   const fresh = String((await claudeCredentials(acc.auth.dir)).accessToken || "");
   const ok = Boolean(fresh) && fresh !== staleAccess;
   log("claude login renewal", acc.id, ok ? "renewed" : "unchanged", detail);
-  if (ok && r2State.enabled && acc.auth.dir) void r2State.saveFolder(acc.auth.dir);
+  if (ok && r2State.enabled && acc.auth.dir) void r2State.saveFolder(acc.auth.dir).catch(e => log("oauth save failed", acc.id, e));
   return ok;
 }
 

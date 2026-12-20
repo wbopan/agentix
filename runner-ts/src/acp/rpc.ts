@@ -36,6 +36,7 @@ export interface RpcResponse {
 }
 
 export interface RpcHandlers {
+  hello(hello: HostHello): void;
   /** A notification from the engine (session/update ...). */
   notify(method: string, params: Record<string, unknown>): void;
   /** A request from the engine (a permission prompt, a question); the result is sent back. */
@@ -68,6 +69,7 @@ export class RpcConnection {
     this.hello = new Promise((ok, fail) => { gotHello = ok; noHello = fail; });
     let first = true;
     const rl = createInterface({ input: sock, crlfDelay: Infinity });
+    rl.on("error", () => sock.destroy());
     rl.on("line", (line) => {
       let msg: unknown;
       try { msg = JSON.parse(line); } catch { return; }
@@ -75,6 +77,8 @@ export class RpcConnection {
         first = false;
         const hello = (msg as Record<string, unknown> | null)?.agyhost as HostHello | undefined;
         if (!hello?.pid) { noHello(new AcpError("agyhost sent no hello")); sock.destroy(); return; }
+        // A prompt_done may follow hello in the same read, before waitHello resumes.
+        this.h.hello(hello);
         gotHello(hello);
         return;
       }
@@ -113,7 +117,7 @@ export class RpcConnection {
   }
 
   send(obj: unknown): void {
-    if (this.closedFlag || this.sock.destroyed) throw new AcpError("agy is not running");
+    if (this.closedFlag || this.sock.destroyed || this.sock.errored || !this.sock.writable) throw new AcpError("agy is not running");
     this.sock.write(JSON.stringify(obj) + "\n");
   }
 

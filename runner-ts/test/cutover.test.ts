@@ -1,0 +1,285 @@
+// Real CLI processes, isolated homes and ephemeral loopback ports. Only the ACP provider is a fixture.
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { createServer as tcpServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { buildSync } from "esbuild";
+import { expect, inject, it, onTestFinished, vi } from "vitest";
+import { WebSocketServer } from "ws";
+import { EngineProcess } from "../src/acp/engine";
+import { connectViaProxy } from "../src/link/tunnel";
+import { R2State } from "../src/sync/state";
+import { socketRoot } from "../src/env/paths";
+
+const dist = inject("dist" as never) as string;
+const node = process.execPath;
+const wait = { timeout: 5000 };
+
+async function listen(server: Server | ReturnType<typeof tcpServer>) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  onTestFinished(() => { server.close(); });
+  return (server.address() as { port: number }).port;
+}
+
+async function port() {
+  const server = createServer();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const n = (server.address() as { port: number }).port;
+  await new Promise<void>(r => server.close(() => r()));
+  return n;
+}
+
+function setup() {
+  const home = mkdtempSync(join(tmpdir(), "ax-"));
+  const state = join(home, ".local/share/agentix");
+  const config = join(home, ".config/agentix");
+  const log = join(home, "calls");
+  for (const dir of [state, config]) mkdirSync(dir, { recursive: true });
+  const socketPath = join(socketRoot(state), "claude-acp.sock");
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  const env = { HOME: home, PATH: process.env.PATH, AGENTIX_SANDBOX: "direct", FAKE_LOG: log, FAKE_RECORD_DONE: "1" };
+  let output = "";
+  const launch = (args: string[], extra: NodeJS.ProcessEnv = {}, executable = node) => {
+    const child = spawn(executable, args, { cwd: home, env: { ...env, ...extra } });
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", d => { output += d; });
+    onTestFinished(async () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+        await once(child, "exit");
+      }
+    });
+    return child;
+  };
+  async function runner(hub = "", extra: NodeJS.ProcessEnv = {}) {
+    if (hub) {
+      writeFileSync(join(config, "machine"), "m1");
+      writeFileSync(join(config, "runner.key"), "tok");
+    }
+    const n = await port();
+    const base = "http://127.0.0.1:" + n;
+    const child = launch([join(dist, "runner.mjs")], { RUNNER_PORT: String(n), AGENTIX_SWARMD_HTTP: hub, ...extra });
+    await vi.waitFor(async () => {
+      expect(child.exitCode, output).toBeNull();
+      expect((await fetch(base + "/v1/sessions")).status).toBe(200);
+    }, wait);
+    const post = (path: string, body: unknown) => fetch(base + path, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    return { child, base, post };
+  }
+  async function engine(py = true) {
+    const argv = py ? ["python3", resolve(__dirname, "../../runner/agyhost.py")] : [node, join(dist, "agyhost.mjs")];
+    const e = new EngineProcess({
+      kind: "claude", cwd: home, home, stateDir: state, account: "claude-code", socketPath,
+      spawnHost: () => ({ argv: [...argv, home, socketPath, node, resolve(__dirname, "fixtures/fake-acp.mjs")], cwd: home, env }),
+    }, { notify() {}, request: async () => ({}), promptDone() {}, exited() {} });
+    e.start();
+    const { sessionId } = await e.call<{ sessionId: string }>("session/new", {});
+    const pid = e.hostPid!;
+    onTestFinished(() => { e.detach(); try { process.kill(pid); } catch { /* exited */ } });
+    writeFileSync(join(state, "claude.json"), JSON.stringify({ [sessionId]: { cwd: home, created: Date.now() / 1000 } }));
+    return { e, sessionId };
+  }
+  return { home, state, socketPath, launch, runner, engine, log, output: () => output };
+}
+
+it("survives Python connect-and-close probes during a turn", async () => {
+  const f = setup();
+  const { e, sessionId } = await f.engine(false);
+  const pending = e.call("session/prompt", { sessionId, prompt: [{ text: "SLOW" }] }).catch(String);
+  await vi.waitFor(() => expect(readFileSync(f.log, "utf8")).toContain("SLOW"));
+  e.detach();
+  await pending;
+  execFileSync("python3", ["-c", `
+import socket,sys,time
+for _ in range(10):
+    with socket.socket(socket.AF_UNIX) as s:
+        s.connect(sys.argv[1])
+    time.sleep(.01)
+with socket.socket(socket.AF_UNIX) as s:
+    s.settimeout(2)
+    s.connect(sys.argv[1])
+    hello = s.makefile().readline()
+    assert sys.argv[2] in hello and '"active_prompts"' in hello
+`, f.socketPath, sessionId]);
+  const n = await port();
+  const python = f.launch(["-B", "-u", resolve(__dirname, "../../runner/runner.py")], { RUNNER_PORT: String(n) }, "python3");
+  await vi.waitFor(() => expect(f.output()).toContain("pid " + e.pid + " conversations 1 active 1"), wait);
+  expect(python.exitCode).toBeNull();
+  expect((await fetch("http://127.0.0.1:" + n + "/v1/sessions")).ok).toBe(true);
+});
+
+it.each([false, true])("preserves an active Python turn and its queue, read-only=%s", async readOnly => {
+  const f = setup();
+  const { e, sessionId } = await f.engine();
+  const pending = e.call("session/prompt", { sessionId, prompt: [{ text: "SLOW" }] }).catch(String);
+  await vi.waitFor(() => expect(readFileSync(f.log, "utf8")).toContain("SLOW"));
+  const path = join(f.state, "pending.json");
+  const queued = JSON.stringify({ [sessionId]: [{ id: "live1", kind: "user", text: "second", queued: true,
+    ts: Date.now() / 1000, ord: 2e9, live: true, _queue: [{ type: "text", text: "second" }] }] });
+  writeFileSync(path, queued);
+  if (!readOnly) e.detach();
+  const { post, child } = await f.runner("", readOnly ? { RUNNER_NO_AGY: "1" } : {});
+  if (readOnly) {
+    expect((await post("/v1/sessions/" + sessionId + "/messages", { text: "new" })).status).toBe(403);
+    expect(await pending).toMatchObject({ stopReason: "end_turn" });
+    child.kill("SIGTERM");
+    await vi.waitFor(() => expect(child.exitCode).toBe(0), wait);
+    expect(readFileSync(path, "utf8")).toBe(queued);
+    expect(readFileSync(f.log, "utf8")).not.toContain("second");
+  } else {
+    await vi.waitFor(() => expect(f.output()).toContain("active 1"), wait);
+    await vi.waitFor(() => expect(readFileSync(f.log, "utf8").includes("second"), f.output()).toBe(true), wait);
+    const calls = readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(calls.filter(c => c.method === "session/prompt").map(c => c.params.sessionId)).toEqual([sessionId, sessionId]);
+    expect(calls.findIndex(c => c.method === "finished")).toBeGreaterThan(0);
+    expect(calls.findIndex(c => c.method === "finished")).toBeLessThan(calls.findIndex(c => JSON.stringify(c).includes("second")));
+  }
+});
+
+it.each(["claude", "codex"])("reports a retired %s account on the session", async engine => {
+  const f = setup();
+  const account = engine + "-retired";
+  writeFileSync(join(f.state, engine + ".json"), JSON.stringify({ chat: { account, cwd: f.home, created: Date.now() / 1000 } }));
+  const { child, post, base } = await f.runner();
+  expect((await post("/v1/sessions/chat/messages", { text: "hello" })).status).toBe(202);
+  await vi.waitFor(async () => {
+    expect(child.exitCode, f.output()).toBeNull();
+    expect(await (await fetch(base + "/v1/sessions/chat")).text()).toContain(account + " is not configured");
+  }, wait);
+});
+
+it("registers a direct session at the Node Hub before returning", async () => {
+  const f = setup();
+  const hub = join(f.home, "hub.cjs");
+  buildSync({ entryPoints: [resolve(__dirname, "../../hub/src/node.ts")], platform: "node", bundle: true, outfile: hub });
+  const n = await port();
+  const url = "http://127.0.0.1:" + n;
+  f.launch([hub, "--port", String(n)], { AGENTIX_TOKEN: "tok" });
+  await vi.waitFor(async () => expect((await fetch(url + "/health")).ok).toBe(true), wait);
+  const { e } = await f.engine();
+  e.detach();
+  const { post } = await f.runner(url);
+  const res = await post("/v1/sessions", { cwd: f.home, engine: "claude-code", model: "m1", text: "first" });
+  const body = await res.text();
+  expect(res.status, body + f.output()).toBe(200);
+  const sid = JSON.parse(body).session.id;
+  const agents = await (await fetch(url + "/api/agents", { headers: { Authorization: "Bearer tok" } })).json() as { name: string }[];
+  expect(agents, f.output()).toMatchObject([{ session_id: sid, engine: "claude-code", model: "m1" }]);
+  expect(JSON.parse(readFileSync(join(f.state, "board.json"), "utf8")).agents[sid]).toBe(agents[0].name);
+});
+
+it("backs off after 409 and 503 upgrades and sends hello on reconnect", async () => {
+  const f = setup();
+  const srv = createServer((_, res) => res.end("{}"));
+  const ws = new WebSocketServer({ noServer: true });
+  const attempts: number[] = [];
+  let hello = false;
+  srv.on("upgrade", (req, socket, head) => {
+    attempts.push(Date.now());
+    const status = [409, 503][attempts.length - 1];
+    if (status) socket.end("HTTP/1.1 " + status + " Busy\r\nContent-Length: 0\r\n\r\n");
+    else ws.handleUpgrade(req, socket, head, peer => {
+      peer.on("message", data => { if (data.toString().includes('"hello"')) hello = true; });
+    });
+  });
+  onTestFinished(() => { ws.close(); });
+  const { child } = await f.runner("http://127.0.0.1:" + await listen(srv));
+  await vi.waitFor(() => expect(hello, f.output()).toBe(true), { timeout: 10000 });
+  expect(child.exitCode).toBeNull();
+  expect(attempts[2] - attempts[0]).toBeGreaterThan(5000);
+});
+
+it.each([200, 503])("waits for the final PUT across repeated signals, HTTP %i", async status => {
+  const f = setup();
+  let uploading = false;
+  const srv = createServer((req, res) => {
+    req.resume();
+    if (req.method === "PUT" && req.url?.endsWith("/test/x.txt")) {
+      uploading = true;
+      setTimeout(() => res.writeHead(status).end("{}"), 500);
+    } else res.end('{"items":[],"keys":{}}');
+  });
+  const ws = new WebSocketServer({ server: srv });
+  onTestFinished(() => { ws.close(); });
+  const { child } = await f.runner("http://127.0.0.1:" + await listen(srv), { AGENTIX_STATE: "r2" });
+  await vi.waitFor(() => expect(f.output()).toContain("connected to ws"), wait);
+  mkdirSync(join(f.home, "artifacts/test"), { recursive: true });
+  writeFileSync(join(f.home, "artifacts/test/x.txt"), "payload");
+  child.kill("SIGTERM");
+  await vi.waitFor(() => expect(uploading, f.output()).toBe(true), wait);
+  child.kill("SIGINT");
+  await delay(100);
+  expect(child.exitCode, f.output()).toBeNull();
+  await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(status === 200 ? 0 : 1), wait);
+  if (status === 503) {
+    expect(f.output()).toContain("HTTP 503 putting artifact test/x.txt");
+    expect(f.output()).not.toContain("[object Object]");
+  }
+});
+
+it.each(["eof", "tls"])("bounds a proxy handshake ending in %s", async mode => {
+  const srv = tcpServer(sock => {
+    sock.on("error", () => sock.destroy());
+    sock.once("data", () => {
+      if (mode === "eof") sock.end();
+      else sock.write("HTTP/1.1 200 OK\r\n\r\n");
+    });
+  });
+  const proxy = { host: "127.0.0.1", port: await listen(srv) };
+  await expect(connectViaProxy(proxy, "hub.test", 443, true, 250)).rejects.toThrow(mode === "eof" ? /closed/ : /timed out/);
+}, 2000);
+
+it("does not acknowledge a failed WebSocket handoff", async () => {
+  const f = setup();
+  let failed = false;
+  const srv = createServer((req, res) => {
+    req.resume();
+    if (req.method === "PUT") {
+      failed = true;
+      res.writeHead(503);
+    }
+    res.end('{"items":[]}');
+  });
+  const ws = new WebSocketServer({ server: srv });
+  onTestFinished(() => { ws.close(); });
+  const frames: string[] = [];
+  ws.on("connection", peer => peer.on("message", data => frames.push(String(data))));
+  const { child } = await f.runner("http://127.0.0.1:" + await listen(srv), { AGENTIX_STATE: "r2" });
+  await vi.waitFor(() => expect(frames.some(frame => frame.includes('"hello"'))).toBe(true), wait);
+  mkdirSync(join(f.home, "artifacts/test"), { recursive: true });
+  writeFileSync(join(f.home, "artifacts/test/x.txt"), "payload");
+  for (const peer of ws.clients) peer.send(JSON.stringify({ type: "handoff" }));
+  await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(1), wait);
+  expect(failed).toBe(true);
+  expect(frames.join("")).not.toContain("handed_off");
+});
+
+it("reports an expired flush deadline and allows a later successful drain", async () => {
+  const f = setup();
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const srv = createServer(async (req, res) => {
+    req.resume();
+    await blocked;
+    res.end("{}");
+  });
+  const url = "http://127.0.0.1:" + await listen(srv);
+  const artifactsDir = join(f.home, "artifacts");
+  mkdirSync(join(artifactsDir, "test"), { recursive: true });
+  writeFileSync(join(artifactsDir, "test/x.txt"), "payload");
+  const state = new R2State({ enabled: true, stateDir: f.state, artifactsDir, baseUrl: () => url, key: () => "tok", machine: () => "m1" });
+  state.syncArtifacts(null);
+  try {
+    expect(await state.flush(100)).toBe(false);
+  } finally {
+    release();
+  }
+  expect(await state.flush(5000)).toBe(true);
+});

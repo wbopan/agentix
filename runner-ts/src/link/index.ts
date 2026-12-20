@@ -402,15 +402,14 @@ export class Link {
 
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(url, wsOpts);
-      const onErr = (err: Error) => {
-        ws.removeAllListeners();
-        reject(err);
-      };
-      ws.once("error", onErr);
+      const onErr = (err: Error) => reject(err);
+      ws.on("error", onErr);
+      ws.once("close", () => ws.off("error", onErr));
       ws.once("unexpected-response", (_req, res) => {
-        ws.removeAllListeners();
-        try { ws.terminate(); } catch { /* ignore */ }
         reject(new Error(`hub refused: HTTP ${res.statusCode}`));
+        // terminate() emits an asynchronous error while the handshake is pending.
+        res.resume();
+        ws.terminate();
       });
       ws.once("open", () => {
         ws.off("error", onErr);
@@ -549,7 +548,10 @@ export class Link {
       case "handoff":
         if (!this.handingOff) {
           this.handingOff = true;
-          void this.runHandoff();
+          void this.runHandoff().catch(error => {
+            log("handoff failed", error);
+            process.exit(1);
+          });
         }
         return;
       case "whose":
@@ -934,13 +936,15 @@ export class Link {
       await sleep(2000);
     }
     this.store.pools.detachAll();
-    try { this.store.savePending(); } catch { /* ignore */ }
+    const pendingSaved = this.store.savePending();
     try { this.store.telemetry.close(); } catch { /* ignore */ }
     if (this.enableServices) await servicesHalt(true);
     if (this.enableR2) {
       await r2State.runBeforeExit();
-      await r2State.flush(Math.max(10_000, deadline - performance.now() + 30_000));
+      const saved = await r2State.flush(Math.max(10_000, deadline - performance.now() + 30_000));
+      if (!saved) throw new Error("State flush failed");
     }
+    if (!pendingSaved) throw new Error("Pending message save failed");
     this.sendMessage({ type: "handed_off" });
     await sleep(5000);
     log("handed off: exiting");
