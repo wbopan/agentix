@@ -1233,43 +1233,51 @@ html[data-platform="mac"] .transcript-blocks [data-block-type="agent"] { padding
   border-bottom-left-radius: var(--r-small);
   -webkit-mask-box-image: none;
 }
-/* Mac hover floating action pill (Copy / Reply / More), tucked cleanly at top-right of bubble. */
+/* Mac hover floating Liquid Glass pill (Copy / Reply / More), tucked into the inter-bubble padding corridor. */
 .msg-hover-bar { display: none; }
 @media (any-hover: hover) {
   html[data-platform="mac"] .msg-hover-bar {
     position: absolute;
-    top: -13px;
-    right: 6px;
+    top: -18px;
+    right: 8px;
     z-index: 3;
     display: inline-flex;
     align-items: center;
-    gap: 1px;
-    padding: 2px;
+    gap: 2px;
+    padding: 3px;
     border-radius: var(--r-capsule);
-    background: var(--card);
-    border: var(--hairline) solid var(--icard-line);
-    box-shadow: var(--chip-shadow);
+    -webkit-user-select: none;
+    user-select: none;
+    visibility: hidden;
     opacity: 0;
     pointer-events: none;
     transition: opacity var(--t-quick) ease;
   }
   html[data-platform="mac"] .transcript-blocks [data-block-type="agent"]:has(> .turn-source) .msg-hover-bar {
-    top: 12px;
+    top: 5px;
   }
   html[data-platform="mac"] .transcript-blocks [data-block-type="agent"]:has(> .time-sep) .msg-hover-bar {
-    top: 20px;
+    top: 13px;
   }
   html[data-platform="mac"] .transcript-blocks > :first-child[data-block-type="agent"]:has(> .time-sep) .msg-hover-bar {
-    top: 8px;
+    top: 2px;
   }
   html[data-platform="mac"] .transcript-blocks [data-block-type="agent"]:hover > .msg-hover-bar,
   html[data-platform="mac"] .transcript-blocks [data-block-type="agent"]:focus-within > .msg-hover-bar {
+    visibility: visible;
     opacity: 1;
     pointer-events: auto;
   }
+  /* Suppress hover toolbars while selecting or when a transcript selection exists so only one Reply UI shows. */
+  html[data-platform="mac"].has-selection .transcript-blocks [data-block-type="agent"] > .msg-hover-bar,
+  html[data-platform="mac"].is-selecting .transcript-blocks [data-block-type="agent"] > .msg-hover-bar {
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+  }
   .msg-hover-btn {
-    width: 24px;
-    height: 24px;
+    width: 28px;
+    height: 28px;
     border-radius: 50%;
     display: inline-flex;
     align-items: center;
@@ -2647,34 +2655,74 @@ html[data-platform="mac"] .qr-chip { padding: 4px 11px; }
   transition: transform var(--t-slow) cubic-bezier(.25, 1.35, .45, 1), opacity var(--t-slow) ease;
 }
 
-/* ---- Floating Selection Reply Pill & Message Context Menu ---- */
+/* ---- Floating Liquid Glass Selection Pill & Message Context Menu ---- */
 
 .selection-reply {
   position: fixed;
   top: 0;
   left: 0;
   z-index: 45;
-  height: 32px;
-  padding: 0 12px 0 10px;
-  border-radius: 999px;
+  height: 34px;
+  padding: 3px;
+  border-radius: var(--r-capsule);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: var(--font-ui);
-  font-weight: 500;
-  color: var(--ink);
+  gap: 2px;
   white-space: nowrap;
+  -webkit-user-select: none;
+  user-select: none;
   opacity: 0;
   transform: translateY(3px) scale(0.97);
   transition: opacity var(--t-quick) ease, transform var(--t-quick) ease;
 }
 html[data-platform="ios"] .selection-reply {
-  height: 36px;
-  padding: 0 14px 0 11px;
+  height: 38px;
+  padding: 4px;
 }
 .selection-reply.visible {
   opacity: 1;
   transform: translateY(0) scale(1);
+}
+.sel-pill-btn {
+  height: 28px;
+  border-radius: var(--r-capsule);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color var(--t-quick) ease, color var(--t-quick) ease;
+}
+html[data-platform="ios"] .sel-pill-btn {
+  height: 30px;
+}
+.sel-pill-copy {
+  width: 30px;
+  color: var(--ink2);
+}
+.sel-pill-copy:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.sel-pill-copy.copied {
+  color: var(--ok);
+}
+.sel-pill-sep {
+  width: var(--hairline);
+  height: 16px;
+  background: var(--line);
+  margin: 0 2px;
+  flex: none;
+}
+.sel-pill-quote {
+  gap: 5px;
+  padding: 0 11px 0 8px;
+  font-size: var(--font-ui);
+  font-weight: 500;
+  color: var(--ink);
+  background: transparent;
+}
+.sel-pill-quote:hover {
+  background: var(--hover);
 }
 
 .msg-context-menu {

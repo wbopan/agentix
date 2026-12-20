@@ -1,6 +1,7 @@
 // Selection floating Reply pill, message context menu, swipe-to-quote (touch & trackpad),
 // rich selection copy (preserving KaTeX TeX and agent chip names), and transcript keyboard shortcuts.
 import { formatSpan, splitLeadingQuote } from "./format";
+import { HOVER_CHECK_SVG, HOVER_COPY_SVG } from "./TranscriptBlocks";
 import type { ChatBlock, MemberLook } from "./types";
 
 interface SwipeState {
@@ -91,6 +92,17 @@ export function createGestureController(deps: GestureDeps) {
   let contextMenuScrollY = 0;
   let lastPointerType = "";
   let selectionTurn: ChatBlock | null = null;
+  let isPointerSelecting = false;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let selCopyTimer = 0;
+
+  function setHasSelection(active: boolean) {
+    document.documentElement.classList.toggle("has-selection", active);
+  }
+  function setIsSelecting(active: boolean) {
+    document.documentElement.classList.toggle("is-selecting", active);
+  }
 
   document.addEventListener("pointerdown", (e) => {
     if (e && e.pointerType) lastPointerType = e.pointerType;
@@ -151,7 +163,18 @@ export function createGestureController(deps: GestureDeps) {
     const rect = range.getBoundingClientRect();
     if (!rect || (rect.width === 0 && rect.height === 0)) return null;
     if (rect.bottom < 0 || rect.top > window.innerHeight) return null;
-    return { text, rect, startEl, endEl };
+    const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0.5 && r.height > 0.5);
+    const caretRect = (toStart: boolean): DOMRect | null => {
+      const c = range.cloneRange();
+      c.collapse(toStart);
+      const r = c.getBoundingClientRect();
+      return r && r.height > 0.5 ? r : null;
+    };
+    const startCaret = caretRect(true);
+    const endCaret = caretRect(false);
+    const startRect = startCaret || rects[0] || rect;
+    const endRect = endCaret || rects[rects.length - 1] || rect;
+    return { text, rect, startRect, endRect, startEl, endEl };
   }
 
   function turnOfMessage(msgEl: Element | null) {
@@ -207,6 +230,10 @@ export function createGestureController(deps: GestureDeps) {
 
   function resetReplyGestures() {
     lastValidSelectionText = "";
+    isPointerSelecting = false;
+    setIsSelecting(false);
+    setHasSelection(false);
+    hideSelectionPill();
     // Lift and the wheel fallback can arrive after the original transcript is gone.
     // Keep the separate momentum timeout when no swipe is pending.
     if (swipe) {
@@ -215,11 +242,11 @@ export function createGestureController(deps: GestureDeps) {
     }
   }
 
-  function positionSelectionPill(rect: DOMRect) {
+  function positionSelectionPill(startRect: DOMRect, endRect: DOMRect, startEl: Element, endEl: Element) {
     if (!selectionReplyBtn) return;
     selectionReplyBtn.hidden = false;
-    const pillW = selectionReplyBtn.offsetWidth || 78;
-    const pillH = selectionReplyBtn.offsetHeight || 32;
+    const pillW = selectionReplyBtn.offsetWidth || 116;
+    const pillH = selectionReplyBtn.offsetHeight || 34;
     const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
     const dockRect = dock && !dock.hidden ? dock.getBoundingClientRect() : null;
     const bottomLimit = dockRect ? dockRect.top - 10 : vh - deps.getSafeBottom() - 16;
@@ -229,17 +256,40 @@ export function createGestureController(deps: GestureDeps) {
       ? false
       : (deps.getPlatform() === "ios" || Boolean(window.matchMedia?.("(pointer: coarse)").matches));
 
-    const aboveTop = rect.top - pillH - 8;
-    const belowTop = rect.bottom + (isCoarse ? 10 : 8);
+    const hasTightSibling = (el: Element | null, dir: "prev" | "next"): boolean => {
+      const slot = el?.closest<HTMLElement>("[data-block-id]");
+      const sib = (dir === "prev" ? slot?.previousElementSibling : slot?.nextElementSibling) as HTMLElement | null;
+      if (!slot || !sib || !sib.querySelector(".agent-body, .user-text, .inbox-body")) return false;
+      const a = slot.getBoundingClientRect();
+      const b = sib.getBoundingClientRect();
+      const gap = dir === "prev" ? a.top - b.bottom : b.top - a.bottom;
+      return gap >= -4 && gap < pillH + 14;
+    };
 
+    // Anchor below the end of the selection (near mouse release) so stacked/cross-bubble
+    // selections never cover the bubble above; when the selection sits right above a tightly
+    // stacked next bubble with open room above, place it cleanly above the start instead.
+    const gap = isCoarse ? 10 : 6;
+    const belowTop = endRect.bottom + gap;
+    const aboveTop = startRect.top - pillH - gap;
+    const preferAbove = !isCoarse && hasTightSibling(endEl, "next") && !hasTightSibling(startEl, "prev");
     let top: number;
-    if (isCoarse) {
-      top = belowTop + pillH <= bottomLimit ? belowTop : Math.max(topLimit, aboveTop);
+    if (preferAbove) {
+      top = aboveTop >= topLimit ? aboveTop : (belowTop + pillH <= bottomLimit ? belowTop : topLimit);
     } else {
-      top = aboveTop >= topLimit ? aboveTop : Math.min(bottomLimit - pillH, belowTop);
+      top = belowTop + pillH <= bottomLimit ? belowTop : (aboveTop >= topLimit ? aboveTop : bottomLimit - pillH);
     }
     top = clampNum(top, topLimit, Math.max(topLimit, bottomLimit - pillH));
-    const left = clampNum(rect.left + rect.width / 2 - pillW / 2, 12, window.innerWidth - pillW - 12);
+
+    const anchorRect = top >= endRect.bottom ? endRect : startRect;
+    const sameLine = Math.abs(startRect.top - endRect.top) < 6;
+    const lineSpan = sameLine ? Math.max(0, endRect.right - startRect.left) : anchorRect.width;
+    const desiredLeft = sameLine && lineSpan <= pillW
+      ? startRect.left + lineSpan / 2 - pillW / 2
+      : (anchorRect.width > 0.5 && anchorRect.width <= pillW
+        ? anchorRect.left + anchorRect.width / 2 - pillW / 2
+        : anchorRect.right - pillW * 0.65);
+    const left = clampNum(desiredLeft, 12, window.innerWidth - pillW - 12);
 
     selectionReplyBtn.style.left = `${Math.round(left)}px`;
     selectionReplyBtn.style.top = `${Math.round(top)}px`;
@@ -250,8 +300,13 @@ export function createGestureController(deps: GestureDeps) {
     selectionRaf = 0;
     const info = getMessageSelection();
     syncNativeSelectionState(Boolean(info), info);
+    setHasSelection(Boolean(info));
     if (!info) { hideSelectionPill(); return; }
     lastValidSelectionText = info.text;
+    if (isPointerSelecting) {
+      hideSelectionPill();
+      return;
+    }
     if (deps.getPlatform() === "ios" && nativeHandler && lastPointerType !== "mouse") {
       hideSelectionPill();
       return;
@@ -260,7 +315,7 @@ export function createGestureController(deps: GestureDeps) {
       hideSelectionPill();
       return;
     }
-    positionSelectionPill(info.rect);
+    positionSelectionPill(info.startRect, info.endRect, info.startEl, info.endEl);
   }
 
   function scheduleSelectionSync() {
@@ -268,6 +323,7 @@ export function createGestureController(deps: GestureDeps) {
     if (ae && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT")) {
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || (sel.anchorNode && ae.contains(sel.anchorNode))) {
+        setHasSelection(false);
         if (selectionReplyBtn && !selectionReplyBtn.hidden) hideSelectionPill();
         if (lastCanReplySent && lastCanReplySent !== "[false,[]]") syncNativeSelectionState(false);
         return;
@@ -283,6 +339,8 @@ export function createGestureController(deps: GestureDeps) {
     hideSelectionPill();
     hideContextMenu();
     syncNativeSelectionState(false);
+    setHasSelection(false);
+    setIsSelecting(false);
     lastValidSelectionText = "";
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) sel.removeAllRanges();
@@ -380,6 +438,23 @@ export function createGestureController(deps: GestureDeps) {
     selectionReplyBtn.addEventListener("pointerdown", keepSelection);
     selectionReplyBtn.addEventListener("click", (e) => {
       e.stopPropagation();
+      const actBtn = (e.target as HTMLElement).closest<HTMLElement>("[data-sel-action]");
+      if (actBtn?.dataset.selAction === "copy") {
+        const info = getMessageSelection();
+        const text = trimSelectionText((info && info.text) || lastValidSelectionText);
+        if (text) {
+          postToSwift({ action: "copyText", text });
+          navigator.clipboard?.writeText(text).catch(() => {});
+          actBtn.classList.add("copied");
+          actBtn.innerHTML = HOVER_CHECK_SVG;
+          clearTimeout(selCopyTimer);
+          selCopyTimer = window.setTimeout(() => {
+            actBtn.classList.remove("copied");
+            actBtn.innerHTML = HOVER_COPY_SVG;
+          }, 900); // design-lint: allow (brief copied checkmark feedback matching hover bar)
+        }
+        return;
+      }
       applyQuoteReply();
     });
   }
@@ -625,13 +700,39 @@ export function createGestureController(deps: GestureDeps) {
   }
 
   document.addEventListener("selectionchange", scheduleSelectionSync);
-  document.addEventListener("mouseup", scheduleSelectionSync);
   document.addEventListener("keyup", scheduleSelectionSync);
 
   document.addEventListener("mousedown", (e) => {
     const t = e.target as HTMLElement;
     if (msgContextMenu && !msgContextMenu.hidden && !t.closest<HTMLElement>("#msg-context-menu")) hideContextMenu();
     if (selectionReplyBtn && !selectionReplyBtn.hidden && !t.closest<HTMLElement>("#selection-reply")) hideSelectionPill();
+    if (e.button === 0 && t.closest("#root") && !t.closest("button, a, input, textarea, [contenteditable], .msg-hover-bar, #selection-reply, #msg-context-menu")) {
+      isPointerSelecting = true;
+      dragStartX = e.clientX;
+      dragStartY = e.clientY;
+    }
+  });
+
+  document.addEventListener("mousemove", (e) => {
+    if (!isPointerSelecting) return;
+    if ((e.buttons & 1) === 0) {
+      isPointerSelecting = false;
+      setIsSelecting(false);
+      scheduleSelectionSync();
+      return;
+    }
+    if (Math.hypot(e.clientX - dragStartX, e.clientY - dragStartY) > 3) {
+      setIsSelecting(true);
+      hideSelectionPill();
+    }
+  }, { passive: true });
+
+  document.addEventListener("mouseup", () => {
+    if (isPointerSelecting) {
+      isPointerSelecting = false;
+      setIsSelecting(false);
+    }
+    scheduleSelectionSync();
   });
 
   function pageOwnsKey(): boolean {
@@ -655,6 +756,8 @@ export function createGestureController(deps: GestureDeps) {
       e.preventDefault();
       hideSelectionPill();
       syncNativeSelectionState(false);
+      setHasSelection(false);
+      setIsSelecting(false);
       lastValidSelectionText = "";
       const sel = window.getSelection();
       if (sel && !sel.isCollapsed) sel.removeAllRanges();
@@ -676,6 +779,8 @@ export function createGestureController(deps: GestureDeps) {
   }, { passive: true });
 
   window.addEventListener("blur", () => {
+    isPointerSelecting = false;
+    setIsSelecting(false);
     hideSelectionPill();
     hideContextMenu();
   });

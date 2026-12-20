@@ -156,18 +156,53 @@ async function runInteractionTests(browser, baseUrl) {
     document.dispatchEvent(new Event("selectionchange"));
   });
   await page.waitForSelector("#selection-reply.visible", { timeout: 3000 });
+  const pillState = await page.evaluate(() => {
+    const sel = window.getSelection();
+    const rects = sel && sel.rangeCount
+      ? [...sel.getRangeAt(0).getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5)
+      : [];
+    const endRect = rects[rects.length - 1];
+    const pill = document.getElementById("selection-reply");
+    const hoverBar = document.querySelector('.transcript-blocks [data-block-type="agent"] .msg-hover-bar');
+    const hbStyle = hoverBar ? getComputedStyle(hoverBar) : null;
+    return {
+      hasSelClass: document.documentElement.classList.contains("has-selection"),
+      pillGlass: Boolean(pill?.classList.contains("glass")),
+      hoverGlass: Boolean(hoverBar?.classList.contains("glass")),
+      hoverVisibility: hbStyle?.visibility,
+      hoverOpacity: hbStyle?.opacity,
+      pillTop: pill ? pill.getBoundingClientRect().top : -1,
+      endBottom: endRect ? endRect.bottom : -1,
+    };
+  });
+  assert(pillState.hasSelClass && pillState.pillGlass && pillState.hoverGlass,
+    `Selection pill and hover bar must share Liquid Glass and set has-selection: ${JSON.stringify(pillState)}`);
+  assert(pillState.hoverVisibility === "hidden" && pillState.hoverOpacity === "0",
+    `Bubble hover bar must hide while text is selected: ${JSON.stringify(pillState)}`);
+  assert(pillState.pillTop >= pillState.endBottom - 1,
+    `Selection pill should anchor below selection end instead of covering text above: ${JSON.stringify(pillState)}`);
   const pillBox = await page.locator("#selection-reply").boundingBox();
   assert(pillBox && pillBox.x >= 0 && pillBox.y >= 0 && pillBox.x + pillBox.width <= 980,
     `Selection Reply pill out of viewport: ${JSON.stringify(pillBox)}`);
 
-  // Click floating Reply pill -> the quote goes to the composer (focused), the selection clears
+  // Click Copy button on the selection pill -> posts copyText while keeping selection ready to Quote
+  await page.click('#selection-reply [data-sel-action="copy"]');
+  const copiedSel = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "copyText"));
+  assert(copiedSel.length === 1 && /Liquid Glass/.test(copiedSel[0].text),
+    `Selection pill Copy must copy selected text, got ${JSON.stringify(copiedSel)}`);
+
+  // Click Quote button on the selection pill -> the quote goes to the composer (focused), selection & has-selection clear
   const quotes = () => page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "composerQuote"));
-  await page.click("#selection-reply");
+  await page.click('#selection-reply [data-sel-action="quote"]');
   const quoted = await quotes();
   assert(quoted.length === 1 && quoted[0].focus === true && /Liquid Glass/.test(quoted[0].text) && !quoted[0].text.startsWith(">"),
     `Expected the selection as one composerQuote, got ${JSON.stringify(quoted)}`);
-  const selectionCollapsed = await page.evaluate(() => window.getSelection().isCollapsed);
-  assert(selectionCollapsed, "Selection should clear after clicking Reply");
+  const afterQuote = await page.evaluate(() => ({
+    collapsed: window.getSelection().isCollapsed,
+    hasSelClass: document.documentElement.classList.contains("has-selection"),
+  }));
+  assert(afterQuote.collapsed && !afterQuote.hasSelClass,
+    `Selection and has-selection class should clear after clicking Quote: ${JSON.stringify(afterQuote)}`);
 
   // A sent quoted message -> the leading "> " quote detaches into the gray pill above the bubble
   // (gestures.spec "user bubble"), and the bubble holds only the reply
@@ -198,6 +233,77 @@ async function runInteractionTests(browser, baseUrl) {
   const ctxQuote = (await quotes()).at(-1);
   assert((await quotes()).length === 2 && ctxQuote.text === "Looks crisp!" && ctxQuote.focus === true,
     `Context menu Reply quoted the clicked message: ${JSON.stringify(ctxQuote)}`);
+
+  // Cross-bubble drag selection: mid-drag hides pill & hover bar; mouseup shows pill anchored below Bubble 3 end (never covering Bubble 1)
+  await page.evaluate(() => {
+    window.SwarmChat.receive({
+      type: "patch",
+      sessionId: "demo-chat-1",
+      upsert: [
+        { id: "cb-1", ord: 101, kind: "agent", headId: "cb-h", text: "First stacked bubble above with 64.0%~83.9% numbers." },
+        { id: "cb-2", ord: 102, kind: "agent", headId: "cb-h", text: "Second bubble middle selection start across two lines." },
+        { id: "cb-3", ord: 103, kind: "agent", headId: "cb-h", text: "Third bubble selection end here. Trailing text." },
+        { id: "cb-4", ord: 104, kind: "agent", text: Array.from({ length: 14 }, (_, i) => `Trailing paragraph ${i + 1} so the stacked cluster above can scroll into the upper viewport.`).join("\n\n") },
+      ],
+    });
+  });
+  await page.waitForSelector('[data-block-id="cb-4"] .agent-body p', { timeout: 3000 });
+  await page.evaluate(() => {
+    const b1 = document.querySelector('[data-block-id="cb-1"] .agent-body');
+    window.dispatchEvent(new Event("wheel"));
+    b1.scrollIntoView({ block: "start" });
+    window.scrollBy(0, -40);
+  });
+  await page.waitForTimeout(120);
+  await page.evaluate(() => {
+    const b1 = document.querySelector('[data-block-id="cb-1"] .agent-body');
+    const b2 = document.querySelector('[data-block-id="cb-2"] .agent-body');
+    const b3 = document.querySelector('[data-block-id="cb-3"] .agent-body');
+    const p2 = b2.querySelector("p");
+    const p3 = b3.querySelector("p");
+    const r2 = b2.getBoundingClientRect();
+    b2.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: r2.left + 12, clientY: r2.top + 12 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, button: 0, buttons: 1, clientX: r2.left + 60, clientY: r2.top + 48 }));
+    const range = document.createRange();
+    range.setStart(p2.firstChild, 0);
+    range.setEnd(p3.firstChild, 25);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+    window.__midDragCheck = {
+      isSelecting: document.documentElement.classList.contains("is-selecting"),
+      b1Bottom: b1.getBoundingClientRect().bottom,
+      b3Bottom: b3.getBoundingClientRect().bottom,
+    };
+  });
+  await page.waitForTimeout(50);
+  const midDragHidden = await page.evaluate(() => ({
+    hidden: document.getElementById("selection-reply").hidden,
+    isSelecting: window.__midDragCheck.isSelecting,
+  }));
+  assert(midDragHidden.isSelecting && midDragHidden.hidden,
+    `Selection pill must stay hidden while actively dragging: ${JSON.stringify(midDragHidden)}`);
+  await page.evaluate(() => {
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, buttons: 0 }));
+  });
+  await page.waitForSelector("#selection-reply.visible", { timeout: 3000 });
+  const crossCheck = await page.evaluate(() => {
+    const pill = document.getElementById("selection-reply").getBoundingClientRect();
+    const b1 = document.querySelector('[data-block-id="cb-1"] .agent-body').getBoundingClientRect();
+    const b2Hover = getComputedStyle(document.querySelector('[data-block-id="cb-2"] .msg-hover-bar'));
+    const b3 = document.querySelector('[data-block-id="cb-3"] .agent-body').getBoundingClientRect();
+    return {
+      pillTop: pill.top,
+      b1Bottom: b1.bottom,
+      b3Top: b3.top,
+      hoverVis: b2Hover.visibility,
+    };
+  });
+  assert(crossCheck.pillTop > crossCheck.b3Top && crossCheck.pillTop > crossCheck.b1Bottom && crossCheck.hoverVis === "hidden",
+    `Cross-bubble pill must anchor below end bubble and keep hover bar hidden: ${JSON.stringify(crossCheck)}`);
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(50);
 
   // 9. iOS Home (393px): no overflow, and an empty Home is one screen tall
   await page.setViewportSize({ width: 393, height: 852 });

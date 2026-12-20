@@ -12,7 +12,7 @@
   "use strict";
 
   const LIQUID = [
-    ".embed-expand-btn", ".selection-reply",
+    ".embed-expand-btn",
   ].join(",");
   const ROW = [
     ".checklist", ".artifact-card", ".question-opt", ".question-btn", ".icard-btn",
@@ -21,6 +21,7 @@
   ].join(",");
   const DIM = [
     ".md-copy-btn", ".md-carousel-btn", ".md-carousel-dot",
+    ".msg-hover-btn", ".sel-pill-btn",
     ".pending-retry", ".pending-discard", ".empty-retry",
     ".user-media-tile", ".pending-media-tile", ".member-ref", ".md a", ".board-who[role=link]", "[data-open-member]",
   ].join(",");
