@@ -125,11 +125,45 @@ function buildFingerprint(h: Hub, input: ClientSendFingerprintInput): string {
   return `${input.op}:${scope}:${sha256HexSync(JSON.stringify(canonical))}`;
 }
 
-/** Deduplicates a logical client send/recycle by `client_msg_id` across both persisted committed
- *  responses (SQLite `client_sends`, 7d TTL) and concurrent in-flight attempts (`clientSendInFlight`).
- *  Validates operation, target scope, and payload digest (returning 409 on conflict), commits a
- *  fallback 2xx record immediately upon receiving a 2xx head before draining streamed runner bodies
- *  so a mid-body stream drop cannot cause duplicate dispatch, and never caches non-2xx failures. */
+const PERSIST_OUTCOME_HEADER = "X-Agentix-Persist-Outcome";
+
+function stripInternalHeaders(resp: Response): Response {
+  if (!resp.headers.has(PERSIST_OUTCOME_HEADER)) return resp;
+  const headers = new Headers(resp.headers);
+  headers.delete(PERSIST_OUTCOME_HEADER);
+  return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers });
+}
+
+function saveAndPrune(
+  h: Hub,
+  clientMsgId: string,
+  session: string,
+  fingerprint: string,
+  status: number,
+  body: string,
+  savedAt: number,
+): void {
+  h.board.sql.exec(
+    "INSERT OR REPLACE INTO client_sends (id, session, fingerprint, status, body, ts) VALUES (?, ?, ?, ?, ?, ?)",
+    clientMsgId,
+    session,
+    fingerprint,
+    status,
+    body,
+    savedAt,
+  );
+  if (savedAt - h.lastClientSendPrune >= CLIENT_SEND_PRUNE_INTERVAL_MS) {
+    h.board.sql.exec("DELETE FROM client_sends WHERE ts < ?", savedAt - CLIENT_SEND_TTL_MS);
+    h.lastClientSendPrune = savedAt;
+  }
+}
+
+/** Deduplicates a logical client send/recycle by `client_msg_id` across both concurrent in-flight
+ *  attempts (`clientSendInFlight`) and persisted SQLite records (`client_sends`, 7d TTL).
+ *  Validates operation, target scope, and payload digest (returning 409 on conflict), awaits any
+ *  in-flight matching request before reading persisted fallback rows, protects post-2xx-head
+ *  stream-loss windows (including unconfirmed recycles without fabricating 200), and never caches
+ *  ordinary non-2xx failures. */
 export async function withClientSendIdempotency(
   h: Hub,
   rawClientMsgId: string | null | undefined,
@@ -137,11 +171,21 @@ export async function withClientSendIdempotency(
   run: () => Promise<Response>,
 ): Promise<Response> {
   const clientMsgId = typeof rawClientMsgId === "string" ? rawClientMsgId.trim() : "";
-  if (!clientMsgId) return run();
+  if (!clientMsgId) return stripInternalHeaders(await run());
 
   const fingerprint = buildFingerprint(h, input);
 
   while (true) {
+    // Check in-flight FIRST so concurrent retries await the full response instead of reading
+    // an intermediate fallback row written between a 2xx head and a slow streamed body.
+    const existing = h.clientSendInFlight.get(clientMsgId);
+    if (existing) {
+      if (existing.fingerprint !== fingerprint) return conflictResponse();
+      const settled = await existing.promise;
+      if (settled) return replayClientSend(h, settled);
+      continue;
+    }
+
     const now = h.board.now();
     const row = h.board.one(
       "SELECT session, fingerprint, status, body, ts FROM client_sends WHERE id = ?",
@@ -149,19 +193,39 @@ export async function withClientSendIdempotency(
     );
     if (row && now - Number(row.ts) < CLIENT_SEND_TTL_MS) {
       if (String(row.fingerprint) !== fingerprint) return conflictResponse();
+      const rowStatus = Number(row.status);
+      const rowSession = String(row.session);
+      if (rowStatus >= 500) {
+        // An earlier recycle accepted a 200 head but lost its body stream before Hub saw newSid.
+        // If the session has since retired to a confirmed active session, upgrade and replay 200.
+        const moved = h.board.activeSessionForRetired(rowSession);
+        if (moved && moved.sessionId !== rowSession) {
+          const recoveredBody = JSON.stringify({
+            ok: true,
+            recycled_to: moved.sessionId,
+            agent: moved.agent,
+            already_recycled: true,
+          });
+          h.board.sql.exec(
+            "UPDATE client_sends SET session = ?, status = 200, body = ? WHERE id = ?",
+            moved.sessionId,
+            recoveredBody,
+            clientMsgId,
+          );
+          return replayClientSend(h, {
+            status: 200,
+            body: recoveredBody,
+            session: moved.sessionId,
+            fingerprint,
+          });
+        }
+      }
       return replayClientSend(h, {
-        status: Number(row.status),
+        status: rowStatus,
         body: String(row.body),
-        session: String(row.session),
+        session: rowSession,
         fingerprint,
       });
-    }
-    const existing = h.clientSendInFlight.get(clientMsgId);
-    if (existing) {
-      if (existing.fingerprint !== fingerprint) return conflictResponse();
-      const settled = await existing.promise;
-      if (settled) return replayClientSend(h, settled);
-      continue;
     }
 
     let resolveInFlight!: (result: ClientSendResult | null) => void;
@@ -172,26 +236,31 @@ export async function withClientSendIdempotency(
     let settled: ClientSendResult | null = null;
     try {
       const resp = await run();
-      if (!resp.ok) return resp;
+      const persistUnconfirmed = resp.headers.get(PERSIST_OUTCOME_HEADER) === "1";
+      if (!resp.ok && !persistUnconfirmed) return resp;
 
       const savedAt = h.board.now();
-      const fallbackBody = JSON.stringify({ ok: true });
       const machine = resp.headers.get("X-Agentix-Machine") ?? undefined;
-      // Persist immediately on 2xx head before awaiting streamed body: runner and board
-      // have already accepted the request, so a lost response stream must not allow replay.
-      h.board.sql.exec(
-        "INSERT OR REPLACE INTO client_sends (id, session, fingerprint, status, body, ts) VALUES (?, ?, ?, ?, ?, ?)",
-        clientMsgId,
-        input.sessionId,
-        fingerprint,
-        resp.status,
-        fallbackBody,
-        savedAt,
-      );
-      if (savedAt - h.lastClientSendPrune >= CLIENT_SEND_PRUNE_INTERVAL_MS) {
-        h.board.sql.exec("DELETE FROM client_sends WHERE ts < ?", savedAt - CLIENT_SEND_TTL_MS);
-        h.lastClientSendPrune = savedAt;
+      if (persistUnconfirmed) {
+        const bodyText = await resp.text();
+        saveAndPrune(h, clientMsgId, input.sessionId, fingerprint, resp.status, bodyText, savedAt);
+        settled = {
+          status: resp.status,
+          body: bodyText,
+          session: input.sessionId,
+          fingerprint,
+          machine,
+        };
+        const headers = new Headers(resp.headers);
+        headers.delete(PERSIST_OUTCOME_HEADER);
+        headers.delete("Content-Length");
+        return new Response(bodyText, { status: resp.status, statusText: resp.statusText, headers });
       }
+
+      const fallbackBody = JSON.stringify({ ok: true });
+      // Persist immediately on 2xx head before awaiting streamed body: runner and board
+      // have already accepted the request, so a lost response stream must not allow re-dispatch.
+      saveAndPrune(h, clientMsgId, input.sessionId, fingerprint, resp.status, fallbackBody, savedAt);
       settled = {
         status: resp.status,
         body: fallbackBody,

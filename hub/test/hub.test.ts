@@ -2094,7 +2094,7 @@ describe("client_msg_id idempotency", () => {
     (hub.board as unknown as { now: () => number }).now = () => clock;
     const calls: { method: string; path: string; body: Record<string, unknown> | null }[] = [];
     let createdSeq = 0;
-    let nextMode: "ok" | "defer" | "503" | "drop-body" = "ok";
+    let nextMode: "ok" | "defer" | "503" | "drop-body" | "slow-body" = "ok";
     let releaseDeferred: (() => void) | null = null;
 
     let attachment: unknown = null;
@@ -2141,6 +2141,17 @@ describe("client_msg_id idempotency", () => {
         return;
       }
       if (method === "POST" && path === "/v1/sessions") {
+        if (nextMode === "drop-body") {
+          queueMicrotask(() => {
+            hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({
+              type: "http_head", id, status: 200, headers: { "Content-Type": "application/json" },
+            }));
+            hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({
+              type: "http_end", id, error: "response stream lost",
+            }));
+          });
+          return;
+        }
         createdSeq += 1;
         const newSid = `S-NEW-${createdSeq}`;
         const emit = () => sendHttp(id, 200, {
@@ -2161,6 +2172,21 @@ describe("client_msg_id idempotency", () => {
               type: "http_end", id, error: "response stream lost",
             }));
           });
+          return;
+        }
+        if (nextMode === "slow-body") {
+          const payloadText = JSON.stringify({ ok: true, item: { id: `msg-${calls.length}`, kind: "user", text: String(body?.text ?? "") } });
+          queueMicrotask(() => {
+            hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({
+              type: "http_head", id, status: 202, headers: { "Content-Type": "application/json" },
+            }));
+          });
+          releaseDeferred = () => {
+            hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({
+              type: "http_body", id, data: Buffer.from(payloadText).toString("base64"),
+            }));
+            hub.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({ type: "http_end", id }));
+          };
           return;
         }
         sendHttp(id, 202, { ok: true, item: { id: `msg-${calls.length}`, kind: "user", text: String(body?.text ?? "") } });
@@ -2207,7 +2233,7 @@ describe("client_msg_id idempotency", () => {
       sql,
       agentName: String(ag.name),
       calls,
-      setMode: (m: "ok" | "defer" | "503" | "drop-body") => { nextMode = m; },
+      setMode: (m: "ok" | "defer" | "503" | "drop-body" | "slow-body") => { nextMode = m; },
       release: () => { const fn = releaseDeferred; releaseDeferred = null; fn?.(); },
       hasDeferred: () => typeof releaseDeferred === "function",
       advance: (ms: number) => { clock += ms; },
@@ -2506,5 +2532,116 @@ describe("client_msg_id idempotency", () => {
     expect(r.status).toBe(202);
     expect(queries.filter((q) => q.includes("client_sends"))).toHaveLength(0);
     expect(queries.filter((q) => q.includes("GROUP BY machine"))).toHaveLength(1);
+  });
+
+  it("never fabricates 200 or duplicates POST /v1/sessions when a recycle stream drops after a 200 head", async () => {
+    const t = setupIdemHub();
+    t.setMode("drop-body");
+
+    // 1) Cold auto-recycle drops body after 200 head: returns 502 unconfirmed (not fake 200) and blocks second session creation.
+    const r1 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
+      body: JSON.stringify({ text: "cold recycle drop", device: "iPhone", client_msg_id: "cid-rec-drop" }),
+    }));
+    expect(r1.status).toBe(502);
+    expect(r1.headers.get("X-Agentix-Persist-Outcome")).toBeNull();
+    const b1 = await r1.json() as Record<string, unknown>;
+    expect(b1.unconfirmed).toBe(true);
+    expect(String(b1.error)).toContain("response stream lost");
+    expect(t.calls.map((c) => c.path)).toEqual(["/v1/sessions"]);
+    expect(t.board.agent(t.agentName)!.session_id).toBe("S-OLD");
+    expect(t.sql.exec("SELECT n FROM posts WHERE channel = ?", t.agentName).toArray()).toHaveLength(0);
+
+    // Retry while still unconfirmed replays 502 without calling POST /v1/sessions a second time.
+    t.setMode("ok");
+    const r2 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
+      body: JSON.stringify({ text: "cold recycle drop", device: "iPhone", client_msg_id: "cid-rec-drop" }),
+    }));
+    expect(r2.status).toBe(502);
+    expect(r2.headers.get("X-Agentix-Idempotent-Replay")).toBe("1");
+    expect(await r2.json()).toEqual(b1);
+    expect(t.calls).toHaveLength(1);
+
+    // Once the agent moves to the confirmed new session, retrying the same client_msg_id recovers 200 with recycled_to.
+    t.board.commitUserRecycle(t.agentName, "S-OLD", "S-NEW-RECOVERED", "recovered", "person");
+    const r3 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agentix-Recycle": "1" },
+      body: JSON.stringify({ text: "cold recycle drop", device: "iPhone", client_msg_id: "cid-rec-drop" }),
+    }));
+    expect(r3.status).toBe(200);
+    expect(r3.headers.get("X-Agentix-Idempotent-Replay")).toBe("1");
+    expect(await r3.json()).toEqual({
+      ok: true,
+      recycled_to: "S-NEW-RECOVERED",
+      agent: t.agentName,
+      already_recycled: true,
+    });
+    expect(t.calls).toHaveLength(1);
+
+    // 2) Explicit POST /v1/sessions/<id>/recycle dropping body after 200 head behaves identically.
+    t.sql.exec("UPDATE agents SET working = 0, local_busy = 0 WHERE name = ?", t.agentName);
+    t.setMode("drop-body");
+    const m1 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-NEW-RECOVERED/recycle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ device: "Web", client_msg_id: "cid-manual-drop" }),
+    }));
+    expect(m1.status).toBe(502);
+    expect(m1.headers.get("X-Agentix-Persist-Outcome")).toBeNull();
+    const mb1 = await m1.json() as Record<string, unknown>;
+    expect(mb1.unconfirmed).toBe(true);
+    expect(t.calls).toHaveLength(2);
+
+    t.setMode("ok");
+    const m2 = await t.hub.fetch(new Request("https://hub.test/v1/sessions/S-NEW-RECOVERED/recycle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ device: "Web", client_msg_id: "cid-manual-drop" }),
+    }));
+    expect(m2.status).toBe(502);
+    expect(m2.headers.get("X-Agentix-Idempotent-Replay")).toBe("1");
+    expect(await m2.json()).toEqual(mb1);
+    expect(t.calls).toHaveLength(2);
+  });
+
+  it("awaits the in-flight response body so concurrent retries receive the full payload instead of an intermediate fallback", async () => {
+    const t = setupIdemHub();
+    t.setMode("slow-body");
+
+    const p1 = t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "slow body payload", device: "iPhone", client_msg_id: "cid-slow-body" }),
+    }));
+    // Wait until http_head 202 has been handled and the intermediate fallback row is already in SQLite.
+    for (let i = 0; i < 15 && (!t.hasDeferred() || !t.sql.exec("SELECT id FROM client_sends WHERE id = ?", "cid-slow-body").toArray().length); i++) {
+      await Promise.resolve();
+    }
+    expect(t.hasDeferred()).toBe(true);
+    expect(t.sql.exec("SELECT body FROM client_sends WHERE id = ?", "cid-slow-body").toArray()).toEqual([{ body: '{"ok":true}' }]);
+
+    // Concurrent retry arrives while body is still streaming: must wait for in-flight promise, not return '{"ok":true}'.
+    const p2 = t.hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "slow body payload", device: "iPhone", client_msg_id: "cid-slow-body" }),
+    }));
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(t.calls).toHaveLength(1);
+
+    t.release();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.status).toBe(202);
+    expect(r2.status).toBe(202);
+    expect(r2.headers.get("X-Agentix-Idempotent-Replay")).toBe("1");
+    const b1 = await r1.json() as { ok: boolean; item?: { id: string; text: string } };
+    const b2 = await r2.json() as { ok: boolean; item?: { id: string; text: string } };
+    expect(b1.item?.id).toBe("msg-1");
+    expect(b2).toEqual(b1);
+    expect(t.calls).toHaveLength(1);
   });
 });

@@ -329,7 +329,17 @@ export async function executeSessionRecycle(
       return { kind: "response", response: json(errBody ?? { error: "conflict" }, 409) };
     }
     if (recResp.ok) {
-      const made = await objectOf(recResp);
+      let made: Row | null = null;
+      let readError = "";
+      try {
+        const raw = await recResp.text();
+        const parsed: unknown = raw ? JSON.parse(raw) : null;
+        if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+          made = parsed as Row;
+        }
+      } catch (e) {
+        readError = e instanceof Error ? e.message : String(e);
+      }
       const newSid = typeof made?.session?.id === "string" ? made.session.id : "";
       if (made && newSid && newSid !== plan.oldSid) {
         const updated = h.board.commitUserRecycle(plan.agent, plan.oldSid, newSid, plan.summary, plan.turnSource);
@@ -358,7 +368,20 @@ export async function executeSessionRecycle(
           ...(made.item ? { item: made.item } : {}),
         };
       }
-      return { kind: "response", response: json(made ?? { ok: true }, recResp.status) };
+      const detail = readError || "runner returned 2xx without a new session id";
+      return {
+        kind: "response",
+        response: new Response(
+          JSON.stringify({ error: `recycle outcome unconfirmed: ${detail}`, unconfirmed: true }),
+          {
+            status: 502,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Agentix-Persist-Outcome": "1",
+            },
+          },
+        ),
+      };
     }
     return { kind: "response", response: recResp };
   } finally {
