@@ -724,7 +724,7 @@ export function createTools(b: Board) {
       if (component.length > 200) refuse("component must be at most 200 characters");
       if (summary.length > 1000) refuse("summary must be at most 1000 characters");
       const details = String(args.details ?? "").trim().slice(0, 4000);
-      const normKey = `${component.toLowerCase()}::${summary.toLowerCase()}`;
+      const normKey = JSON.stringify([component.toLowerCase(), summary.toLowerCase()]);
       const now = b.now();
       const existing = b.one("SELECT id, count, post_seq, details FROM issues WHERE norm_key = ?", normKey);
       if (existing) {

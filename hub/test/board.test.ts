@@ -1926,6 +1926,14 @@ describe("auto-resume on restart", () => {
     expect(longA.text).not.toContain("duplicate");
     expect(longB.text).not.toContain("duplicate");
     expect(longA.text).not.toBe(longB.text);
+    // Delimiter characters inside component/summary cannot collide across field boundaries.
+    const sepA = t.call("worker", "report_issue", { component: "a::b", summary: "c" });
+    const sepB = t.call("worker", "report_issue", { component: "a", summary: "b::c" });
+    expect(sepA.isError).toBe(false);
+    expect(sepB.isError).toBe(false);
+    expect(sepA.text).not.toContain("duplicate");
+    expect(sepB.text).not.toContain("duplicate");
+    expect(sepA.text).not.toBe(sepB.text);
     expect(t.call("worker", "report_issue", { component: "runner", summary: "z".repeat(1001) }).isError).toBe(true);
   });
 
