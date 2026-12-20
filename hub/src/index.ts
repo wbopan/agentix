@@ -2,7 +2,7 @@
 
 import { feedResponse } from "./feed";
 import { setPersonFrom } from "./text";
-import { fsPage, hardenFileHeaders } from "./fspage";
+import { fsPage, hardenResponse } from "./fspage";
 import { state } from "./state";
 import { authorizeApi, isApi, matchesKey, web } from "./web";
 
@@ -68,18 +68,6 @@ export default {
       return answer.webSocket ? feedResponse(answer.webSocket) : answer;
     }
     const answer = await hub.fetch(request);
-    if (answer.status >= 200 && answer.status < 300) {
-      if (path.startsWith("/v1/fs/")) {
-        const headers = new Headers(answer.headers);
-        hardenFileHeaders(headers, { htmlScripts: false, attachHtml: true, attachSvg: true });
-        return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers });
-      }
-      if (/^\/v1\/sessions\/[^/]+\/brain\//.test(path)) {
-        const headers = new Headers(answer.headers);
-        hardenFileHeaders(headers, { htmlScripts: true, attachHtml: false, attachSvg: true });
-        return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers });
-      }
-    }
-    return answer;
+    return hardenResponse(path, answer);
   },
 };

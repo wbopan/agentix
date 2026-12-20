@@ -7,10 +7,11 @@ import { Artifacts } from "../artifacts";
 import { BADGE_COLORS } from "../badges";
 import { reservationID } from "../board/home";
 import { Board, Refusal, type Row } from "../board";
+import { exportPage } from "../export";
 import { Mirror } from "../mirror";
 import { Shared } from "../shared";
 import { AppState } from "../appstate";
-import { Pusher } from "../push";
+import { Pusher, type PushPost } from "../push";
 import { EventLog } from "../events";
 import { Configs, type ConfigFile } from "../configs";
 import { say, setPersonFrom, uniqueName } from "../text";
@@ -49,7 +50,7 @@ export class Hub implements DurableObject {
     return (this.pusherStore ??= new Pusher(this.ctx.storage.sql, this.env.APNS, (kind, data) => {
       this.trace(kind, data);
       console.log(kind, JSON.stringify(data));
-    }, this.env.APNS_TOPIC));
+    }, this.env.APNS_TOPIC, this.env.pushPost));
   }
 
   telemetryStore?: Telemetry;
@@ -123,7 +124,7 @@ export class Hub implements DurableObject {
     return out;
   }
 
-  constructor(readonly ctx: DurableObjectState, readonly env: { APNS?: string; CLOUD?: DurableObjectNamespace; STATE?: R2Bucket; PERSON?: string; APNS_TOPIC?: string; EXPLICIT_MESSAGING?: string } = {}) {
+  constructor(readonly ctx: DurableObjectState, readonly env: { HUB_KEY?: string; APNS?: string; pushPost?: PushPost; CLOUD?: DurableObjectNamespace; STATE?: R2Bucket; PERSON?: string; APNS_TOPIC?: string; EXPLICIT_MESSAGING?: string } = {}) {
     // PERSON is "<id>/<name>/<pronoun>/<lang>", the person the board works for (src/text.ts).
     setPersonFrom(env.PERSON);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
@@ -273,10 +274,15 @@ export class Hub implements DurableObject {
     return this.ctx.getWebSockets(machine).filter((ws) => this.isReady(ws) && !this.state(ws).handoff);
   }
 
+  private readonly instance = crypto.randomUUID();
+
   async fetch(request: Request): Promise<Response> {
-    this.shared ??= new Shared(this.ctx.storage.sql);
-    this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS mcp_sessions (id TEXT PRIMARY KEY, agent TEXT, client TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL)");
     const url = new URL(request.url);
+    if (url.pathname === "/api/admin/export") {
+      return exportPage(request, this.env.HUB_KEY, this.ctx.storage.sql, this.instance);
+    }
+    this.shared ??= new Shared(this.ctx.storage.sql);
+    mcp.ensureMcpSessions(this.ctx.storage.sql);
     const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
     try {
       if (parts[0] === "exec" && parts.length === 2 && parts[1]) {

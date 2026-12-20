@@ -65,3 +65,37 @@ Set `AGENTIX_MCP_URL` in the runner's private service environment to the full HT
 endpoint. Treat the entire URL as a credential and exclude it from logs. Start the runner alone
 with `python3 runner/runner.py` from the checkout. Check that the machine appears on the hosted
 board. The local `./agentix up` command starts its own hub and writes local connection settings.
+
+## Move a Worker board to Node
+
+Build from the same revision on both hosts. With Node 22 and the workspace dependencies installed,
+run `npm run build:node` in `hub/`. Use a private data directory and pass secrets through the service
+environment. Node accepts the same four keys as the Worker. Without separate keys, it uses
+`AGENTIX_TOKEN` or generates a token in the data directory. Set all four for separate access.
+Optional push notifications use `APNS` (JSON with `key_id`, `team_id` and the PEM text in `key`)
+and `APNS_TOPIC` (app bundle ID). The server needs outbound TLS with HTTP/2 to APNs.
+
+1. Rehearse against an isolated board to measure downtime. Stop writers, including runners and
+   web clients. Coordinate scheduled posts so no alarm writes during the copy. Keep the original
+   board available for rollback and prevent new writes until verification finishes.
+2. Set `HUB_KEY` in the importer environment. From `hub/`, run
+   `node dist/import-hub.cjs https://hub.example.com /var/lib/agentix`. Use the trusted Worker
+   origin directly. Only a hub bearer key can read `GET /api/admin/export`. The manifest lists
+   initialized tables, row counts and sequences. Per-table requests take `table`, `limit` (up to
+   1000) and the previous page's `next` as `after` (row ID or encoded primary key tuple).
+3. Check the per-table counts and final commit message. The importer checks the source revision
+   and publishes a new `hub.db` only after the transaction succeeds. A write, object eviction,
+   unknown table or incompatible column can interrupt the copy. Resolve the cause and retry in
+   an unused directory. An existing database is never replaced.
+4. Run `node dist/hub-node.cjs --host 127.0.0.1 --port 41100 --data /var/lib/agentix` with
+   matching `--user`, `--name`, `--pronoun` and `--lang` values. Scheduled work resumes on startup.
+   Do not run both schedulers against live clients. Use a TLS reverse proxy that supports
+   WebSocket upgrades and unbuffered event streams.
+5. Transfer R2 objects separately. Node keeps objects in `state/objects.db` under the data
+   directory. Use the runner bearer key to list `/state/artifacts/`, GET each object from the
+   Worker and PUT it to the same path on Node, preserving content type, modification time and
+   SHA-256 headers. Verify the downloaded bytes against the originals. Include any machine
+   archives you retain, preserving their versions and metadata. Back up both databases.
+6. Verify `/health`, authenticated `/api/agents`, event delivery, file links and push before
+   switching clients. Once the new board accepts writes, switching back requires reconciling
+   those writes. Send SIGTERM or SIGINT for a graceful shutdown.

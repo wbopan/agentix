@@ -9,7 +9,7 @@
 
 import { ClientInfo, JsonRpcRequest, ToolsCallParams, issueText, type WhoseAnswer } from "@agentix/protocol";
 import type { Hub } from "./hub";
-import { Refusal, type Row, type UserRecyclePlan } from "../board";
+import { Refusal, type Row, type Sql, type UserRecyclePlan } from "../board";
 import { instructions, tools } from "../prompts";
 import { person, retried, say } from "../text";
 import { json, objectOf, type Whose } from "./base";
@@ -20,6 +20,10 @@ import * as sessions from "./sessions";
 export const TOOL_USE_RETRY = [500, 1500, 3000, 5000];
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+export function ensureMcpSessions(sql: Sql) {
+  sql.exec("CREATE TABLE IF NOT EXISTS mcp_sessions (id TEXT PRIMARY KEY, agent TEXT, client TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL)");
+}
 
 export async function plugin(h: Hub, request: Request): Promise<Response> {
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });

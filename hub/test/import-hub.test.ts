@@ -1,0 +1,126 @@
+import { buildSync } from "esbuild";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { promisify } from "node:util";
+import { expect, it } from "vitest";
+import WebSocket from "ws";
+import { tables, type Manifest } from "../src/export";
+
+it("copies a real SQLite DO through the Worker, verifies pages and sequences and boots the Node CLI", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "hub-transfer-"));
+  const data = join(directory, "data");
+  const target = join(data, "hub.db");
+  const script = buildSync({
+    stdin: { resolveDir: process.cwd(), contents: `
+      import { Hub } from "./src/hub";
+      import worker from "./src/index";
+      export class SeedHub extends Hub {
+        async fetch(req) {
+          if (new URL(req.url).pathname === "/api/seed") {
+            await super.fetch(req);
+            this.mirror; this.pusher; this.events; this.configs; this.artifacts; this.telemetry;
+            this.ctx.storage.sql.exec(\`
+              INSERT INTO later VALUES(9,'a','c','t','test','[]',4102444800000);
+              INSERT INTO posts(seq,channel,sender,text,ts) VALUES(7,'c','a','hello',0),(1001,'c','a','gone',0);
+              DELETE FROM posts WHERE seq=1001;
+              WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1002)
+                INSERT INTO steps(agent,step,role,text,ts) SELECT 'a',i,'assistant','🌅'||i,0 FROM seq;
+              INSERT INTO mentions VALUES('a',7);
+              INSERT INTO mirror_versioned_writers VALUES('m');
+              INSERT INTO shared VALUES('a','hash','text',0,1);
+            \`);
+            return new Response("ok");
+          }
+          if (new URL(req.url).pathname === "/api/interrupt") {
+            this.interrupt = true;
+            return new Response("ok");
+          }
+          if (this.interrupt && new URL(req.url).searchParams.get("table") === "steps") {
+            this.interrupt = false;
+            this.ctx.storage.sql.exec("UPDATE shared SET ts=ts+1");
+          }
+          if (new URL(req.url).pathname === "/api/change") {
+            this.ctx.storage.sql.exec("UPDATE shared SET ts=ts+1");
+            return new Response("ok");
+          }
+          return super.fetch(req);
+        }
+      }
+      export default worker;
+    ` },
+    bundle: true, write: false, format: "esm", treeShaking: true, external: ["cloudflare:*"],
+  }).outputFiles[0].text;
+  const mf = new Miniflare(convertV4MiniflareOptions({
+    cf: false, modules: true, script, compatibilityDate: "2026-01-01",
+    bindings: { HUB_KEY: "admin", APP_KEY: "app", RUNNER_KEY: "runner" },
+    durableObjects: { HUB: { className: "SeedHub", useSQLite: true } },
+  }));
+  try {
+    for (const [name, entry] of [["hub-node", "node"], ["import-hub", "import-hub"]]) {
+      buildSync({ entryPoints: ["src/" + entry + ".ts"], bundle: true, platform: "node", target: "node22",
+        outfile: join(directory, name + ".cjs") });
+    }
+    const origin = (await mf.ready).origin;
+    const headers = { Authorization: "Bearer admin" };
+    const url = origin + "/api/admin/export";
+    expect(await (await fetch(origin + "/api/seed", { headers })).text()).toBe("ok");
+    for (const auth of [new Headers({ Authorization: "Bearer app" }), new Headers({ Cookie: "agentix_web=admin" })]) {
+      expect((await fetch(url, { headers: auth })).status).toBe(401);
+    }
+    expect((await fetch(url + "?table=sqlite_master", { headers })).status).toBe(400);
+    expect((await fetch(url + "?table=steps&after=1", { headers })).status).toBe(400);
+    const posts = await (await fetch(url + "?table=posts&after=0&limit=1", { headers })).json();
+    expect(posts).toMatchObject({ next: "7" });
+    const manifest = await (await fetch(url, { headers })).json() as Manifest;
+    expect(Object.keys(manifest.counts).sort()).toEqual([...tables].sort());
+    await fetch(origin + "/api/change", { headers });
+    expect((await fetch(url + "?table=posts&revision=" + manifest.revision, { headers })).status).toBe(409);
+    const run = (key: string) => promisify(execFile)(process.execPath, [join(directory, "import-hub.cjs"), origin, data],
+      { env: { HUB_KEY: key }, timeout: 12000 });
+    await expect(run("app")).rejects.toThrow("HTTP 401");
+    expect(existsSync(target)).toBe(false);
+    await fetch(origin + "/api/interrupt", { headers });
+    await expect(run("admin")).rejects.toThrow("steps: HTTP 409");
+    expect(existsSync(target)).toBe(false);
+    const { stdout } = await run("admin");
+    for (const [table, n] of Object.entries(manifest.counts)) expect(stdout).toContain(`${table}: ${n}/${n}\n`);
+    await expect(run("admin")).rejects.toThrow("Refusing to replace");
+    const db = new DatabaseSync(target);
+    expect(db.prepare("SELECT name,seq FROM sqlite_sequence ORDER BY name").all()).toEqual(manifest.sequences);
+    expect(db.prepare("SELECT text FROM steps WHERE step=1002").get()?.text).toBe("🌅1002");
+    expect(db.prepare("SELECT at FROM host_alarm").get()?.at).toBe(4102444800000);
+    db.exec("DELETE FROM host_alarm");
+    db.close();
+    const child = spawn(process.execPath, [join(directory, "hub-node.cjs"), "--data", data, "--port", "0"],
+      { env: { AGENTIX_TOKEN: "local" }, timeout: 10000 });
+    try {
+      const [line] = await once(child.stdout, "data");
+      const base = String(line).match(/http:\/\/127\.0\.0\.1:\d+/)![0];
+      const auth = { Authorization: "Bearer local" };
+      expect(await (await fetch(base + "/health")).text()).toBe("agentix\n");
+      expect((await fetch(base + "/api/agents", { headers: auth })).status).toBe(200);
+      const sockets = ["/exec/m", "/v1/events"].map(path => new WebSocket(base.replace("http", "ws") + path, { headers: auth }));
+      await Promise.all(sockets.map(s => once(s, "open")));
+      const closed = sockets.map(s => once(s, "close"));
+      const exited = once(child, "exit");
+      child.kill("SIGTERM");
+      for (const [code, reason] of await Promise.all(closed)) {
+        expect(code).toBe(1001);
+        expect(String(reason)).toBe("Going Away");
+      }
+      expect(await exited).toEqual([0, null]);
+      const live = new DatabaseSync(target);
+      expect(live.prepare("SELECT at FROM host_alarm").get()?.at).toBe(4102444800000);
+      expect(live.prepare("INSERT INTO posts(channel,sender,text,ts) VALUES('c','a','next',1)").run().lastInsertRowid).toBe(1002);
+      live.close();
+    } finally { if (child.exitCode === null) child.kill("SIGKILL"); }
+  } finally {
+    await mf.dispose();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}, 30000);

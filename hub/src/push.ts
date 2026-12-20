@@ -19,9 +19,12 @@ export interface ApnsKey { key_id: string; team_id: string; key: string }
 /** A notification a runner hands over (`POST /sync/push`). */
 export type Push = api.SyncPush;
 
+export type PushPost = (url: string, init: { method: "POST"; headers: Record<string, string>; body: string }) => Promise<Response>;
+
 export class Pusher {
   /** `topic` is the app's bundle id (APNS_TOPIC in wrangler.jsonc). */
-  constructor(private sql: Sql, private secret: string | undefined, private log: (kind: string, data: Row) => void, private topic = "") {
+  constructor(private sql: Sql, private secret: string | undefined, private log: (kind: string, data: Row) => void, private topic = "",
+              private post: PushPost = (url, init) => fetch(url, init)) {
     sql.exec("CREATE TABLE IF NOT EXISTS push_devices (id TEXT PRIMARY KEY, token TEXT NOT NULL, platform TEXT NOT NULL DEFAULT '', env TEXT NOT NULL DEFAULT 'production', updated REAL NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS push_unread (machine TEXT PRIMARY KEY, n INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS push_jwt (id INTEGER PRIMARY KEY CHECK (id = 1), token TEXT NOT NULL, iat INTEGER NOT NULL)");
@@ -86,7 +89,7 @@ export class Pusher {
       let status = 0;
       let reason = "";
       try {
-        const response = await fetch(`${HOSTS[device.env] ?? HOSTS.production}/3/device/${encodeURIComponent(device.token)}`, { method: "POST", headers, body });
+        const response = await this.post(`${HOSTS[device.env] ?? HOSTS.production}/3/device/${encodeURIComponent(device.token)}`, { method: "POST", headers, body });
         status = response.status;
         if (status !== 200) reason = String(((await response.json().catch(() => ({}))) as Row).reason ?? "");
         else await response.body?.cancel();

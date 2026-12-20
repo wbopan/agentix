@@ -9,7 +9,7 @@
     "test": "vitest run",
     "check": "tsc --noEmit && vitest run",
     "build:web": "node scripts/web.mjs",
-    "build:node": "node scripts/web.mjs && esbuild src/node.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/hub-node.cjs --log-level=warning",
+    "build:node": "node scripts/web.mjs && esbuild src/node.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/hub-node.cjs --log-level=warning && esbuild src/import-hub.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/import-hub.cjs --log-level=warning",
     "node": "npm run build:node && node dist/hub-node.cjs"
   },
   "devDependencies": {
