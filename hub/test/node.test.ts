@@ -272,7 +272,7 @@ it.each(["legacy", "versioned"])("publishes only a complete multi-batch mirror (
       body: JSON.stringify({
         machine: "m1", id: "chat", summary: { title: upload }, detail: {}, stamp, first,
         items: ids.map(id => ({ id, ord: Number(id.slice(-1)) })),
-        ...(mode === "versioned" ? { upload_id: upload, batch } : {}),
+        ...(mode === "versioned" ? { upload_id: upload, batch, base_version: upload === "old" ? 0 : upload === "delta" ? 2 : 1 } : {}),
       }),
     });
     await response.text();
@@ -331,6 +331,52 @@ it("validates organize before changing pins", async () => {
     const agents = await (await fetch(base + "/api/agents", { headers: { Authorization: "Bearer tok" } })).json();
     expect(agents).toMatchObject([{ pin_folded: false }]);
   } finally {
+    await host.close();
+  }
+});
+
+it("rejects replayed mirror starts and invalid item IDs without disturbing a newer upload", async () => {
+  const data = tmp();
+  const host = start({ port: 0, host: "127.0.0.1", data, token: "tok" });
+  await new Promise(r => host.server.once("listening", r));
+  const url = "http://127.0.0.1:" + (host.server.address() as { port: number }).port + "/sync/";
+  const headers = { Authorization: "Bearer tok", "Content-Type": "application/json" };
+  const db = new DatabaseSync(path.join(data, "hub.db"));
+  const post = async (body: object) => {
+    const response = await fetch(url + "session?machine=m", { method: "POST", headers, body: JSON.stringify(body) });
+    await response.text();
+    return response.status;
+  };
+  const manifest = async () => (await fetch(url + "manifest?machine=m", { headers })).json();
+  const items = () => db.prepare("SELECT id FROM items WHERE session='s' ORDER BY id").all().map(r => r.id);
+  const base = { machine: "m", id: "s", summary: {}, detail: {}, first: true };
+  const a = { ...base, upload_id: "a", batch: 0, base_version: 0, stamp: "old", items: [{ id: "old" }] };
+  try {
+    expect(await post(a)).toBe(200);
+    expect(await post(a)).toBe(200);
+    expect.soft(await manifest()).toMatchObject({ versions: { s: 1 } });
+    const b = { ...base, upload_id: "b", batch: 0, base_version: 1, stamp: "", items: [{ id: "new1" }] };
+    expect(await post(b)).toBe(200);
+    expect(await manifest()).toMatchObject({ stamps: { s: "old" }, versions: { s: 1 } });
+    expect.soft(await post(a)).toBe(409);
+    expect.soft(await post({ ...b, first: false, batch: 1, stamp: "new", items: [{ id: "new2" }] })).toBe(200);
+    expect.soft(await post(a)).toBe(409);
+    expect.soft(items()).toEqual(["new1", "new2"]);
+    for (const invalid of [[{ text: "a" }, { text: "b" }], [{ id: "" }], [{ id: null }], [{ id: {} }]]) {
+      expect.soft(await post({ ...base, stamp: "broken", items: invalid })).toBe(400);
+    }
+    expect.soft(items()).toEqual(["new1", "new2"]);
+    expect.soft(await manifest()).toMatchObject({ stamps: { s: "new" }, versions: { s: 2 } });
+    expect(await post({ ...base, first: false, stamp: "", items: [{ id: "abandoned" }] })).toBe(200);
+    // The next manifest must require a full legacy snapshot. Even a late tail
+    // of the previous upload cannot be mistaken for the new run's delta.
+    expect.soft(await manifest()).toEqual({ stamps: { s: "new" }, counts: {}, versions: { s: 2 } });
+    expect.soft(await post({ ...base, first: false, stamp: "late", items: [{ id: "tail" }] })).toBe(409);
+    expect.soft(items()).toEqual(["new1", "new2"]);
+    expect(await post({ ...base, stamp: "final", items: [{ id: "fresh" }, { id: "new1" }, { id: "new2" }] })).toBe(200);
+    expect.soft(items()).toEqual(["fresh", "new1", "new2"]);
+  } finally {
+    db.close();
     await host.close();
   }
 });

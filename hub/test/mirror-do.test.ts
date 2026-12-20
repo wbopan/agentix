@@ -29,7 +29,7 @@ it("rolls back mirror publication in a SQLite Durable Object", async () => {
   }));
   const push = (stamp: string, batch: number, id: string) => mf.dispatchFetch("http://hub.test/sync/session?machine=m", {
     method: "POST", body: JSON.stringify({
-      machine: "m", id: "s", first: !batch, batch, upload_id: stamp === "old" ? "a" : "b",
+      machine: "m", id: "s", first: !batch, batch, upload_id: stamp === "old" ? "a" : "b", base_version: stamp === "old" ? 0 : 1,
       stamp, summary: {}, detail: {}, items: [{ id, ord: batch }],
     }),
   });

@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, normalize } from "node:path";
+import { api, parseOr } from "@agentix/protocol";
 import { type EngineProcess } from "../acp/engine";
 import { AcpDetached, AcpError } from "../acp/rpc";
 import { agyFind, agyMcpServers } from "../engines/agy";
@@ -62,8 +63,14 @@ export interface NewSessionOpts {
   messageId?: string | null;
 }
 
+function checkedAttachments(raw: unknown) {
+  if (raw == null) return null;
+  return parseOr(api.SessionAttachments, raw, message => { throw new ValidationError(message); });
+}
+
 export async function newSession(store: Store, opts: NewSessionOpts): Promise<Session> {
   if (store.readOnly) throw new ReadOnlyError();
+  const attachments = checkedAttachments(opts.attachments);
   let cwd = expandHome(opts.cwd || HOME);
   if (opts.repo || isWorktreeCwd(cwd)) cwd = await ensureSessionWorktree(cwd, { agent: opts.agent, repo: opts.repo });
   if (normalize(cwd) === normalize(DEFAULT_WORKSPACE)) mkdirSync(cwd, { recursive: true });
@@ -106,8 +113,8 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
       store.rememberClaudeModel(s, s.model);
     }
     if (!opts.agent) await store.onBoard(s, aid);
-    if (opts.text || opts.attachments) {
-      sendMessage(store, s, { text: opts.text, attachments: opts.attachments, by: opts.by, device: opts.device, messageId: opts.messageId });
+    if (opts.text || attachments?.length) {
+      sendMessage(store, s, { text: opts.text, attachments, by: opts.by, device: opts.device, messageId: opts.messageId });
     }
     return s;
   }
@@ -159,8 +166,8 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
       store.rememberCodexModel(s, s.model);
     }
     if (!opts.agent) await store.onBoard(s, aid);
-    if (opts.text || opts.attachments) {
-      sendMessage(store, s, { text: opts.text, attachments: opts.attachments, by: opts.by, device: opts.device, messageId: opts.messageId });
+    if (opts.text || attachments?.length) {
+      sendMessage(store, s, { text: opts.text, attachments, by: opts.by, device: opts.device, messageId: opts.messageId });
     }
     return s;
   }
@@ -230,8 +237,8 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
     throw new BusyError(`Antigravity host is offline and cannot fetch available models (${detail}); try again later`);
   }
   if (!opts.agent) await store.onBoard(s, aid);
-  if (opts.text || opts.attachments) {
-    sendMessage(store, s, { text: opts.text, attachments: opts.attachments, by: opts.by, device: opts.device, messageId: opts.messageId });
+  if (opts.text || attachments?.length) {
+    sendMessage(store, s, { text: opts.text, attachments, by: opts.by, device: opts.device, messageId: opts.messageId });
   }
   return s;
 }
@@ -287,9 +294,10 @@ export function sendMessage(store: Store, s: Session, opts: SendOptions): Item |
     if (existing) return publicMessage(existing);
     if (s.hasMessageId(liveMid)) return null;
   }
+  const attachments = checkedAttachments(opts.attachments) ?? [];
   rememberAuthor(s.id, opts.text, opts.by);
   const q = s.question;
-  if (q && opts.text && !opts.attachments) {
+  if (q && opts.text && !attachments.length) {
     const answers = questionTextAnswer(q, opts.text);
     if (answers !== null) {
       if (dropQuestion(store, s, { answers })) {
@@ -304,23 +312,12 @@ export function sendMessage(store: Store, s: Session, opts: SendOptions): Item |
     dropQuestion(store, s, { decline: true });
   }
 
-  if (opts.attachments !== undefined && opts.attachments !== null && !Array.isArray(opts.attachments)) {
-    throw new ValidationError("attachments must be a list");
-  }
-  const decoded: Array<{ i: number; name: string; b64: string; data: Buffer; mime: string }> = [];
-  for (let i = 0; i < ((opts.attachments as unknown[]) ?? []).length; i++) {
-    const a = (opts.attachments as unknown[])[i];
-    if (!a || typeof a !== "object" || Array.isArray(a)) throw new ValidationError("invalid attachment");
-    const rec = a as Record<string, unknown>;
-    const name = cleanFilename(rec.name || "file", "file");
-    const rawB64 = rec.data === undefined || rec.data === null ? "" : rec.data;
-    if (typeof rawB64 !== "string") throw new ValidationError("attachment data must be a base64 string");
-    const b64Clean = rawB64.replace(/\s+/g, "");
-    if (b64Clean && !/^[A-Za-z0-9+/]*={0,2}$/.test(b64Clean)) throw new ValidationError("invalid base64 attachment data");
-    const data = Buffer.from(b64Clean, "base64");
-    const mime = String(rec.mime || "").trim() || sniffMime(data);
-    decoded.push({ i, name, b64: b64Clean, data, mime });
-  }
+  const decoded = attachments.map((attachment, i) => {
+    const name = cleanFilename(attachment.name || "file", "file");
+    const data = Buffer.from(attachment.data, "base64");
+    const mime = attachment.mime?.trim() || sniffMime(data);
+    return { i, name, b64: attachment.data, data, mime };
+  });
 
   const blocks: Item[] = [];
   const names: string[] = [];

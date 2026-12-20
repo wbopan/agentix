@@ -10,6 +10,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   archived INTEGER NOT NULL, worker INTEGER NOT NULL, sort REAL NOT NULL, stamp TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS items (session TEXT NOT NULL, id TEXT NOT NULL, ord REAL NOT NULL, body TEXT NOT NULL, PRIMARY KEY (session, id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS items_ord ON items (session, ord);
+CREATE TABLE IF NOT EXISTS mirror_versions (
+  machine TEXT NOT NULL, session TEXT NOT NULL, version INTEGER NOT NULL,
+  PRIMARY KEY (machine, session)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS mirror_uploads (
   session TEXT PRIMARY KEY, machine TEXT NOT NULL, upload TEXT NOT NULL,
   batch INTEGER NOT NULL, replace_all INTEGER NOT NULL, stamp TEXT NOT NULL);
@@ -152,12 +155,35 @@ export class Mirror {
     return Object.fromEntries(this.all("SELECT id, stamp FROM sessions WHERE machine = ?", machine).map((s) => [s.id, s.stamp]));
   }
 
+  /** Legacy clients start every run by reading the manifest. They cannot identify an
+   * abandoned delta otherwise. Versioned uploads can span any number of manifest reads. */
+  beginSync(machine: string) {
+    return this.atomic(() => {
+      // Missing counts tell old clients to send a complete replacement. Mark the slot
+      // interrupted until then so a late batch cannot silently publish a partial delta.
+      const counts = this.counts(machine);
+      const interrupted = this.all("SELECT session FROM mirror_uploads WHERE machine = ? AND upload = '' AND stamp = ''", machine);
+      for (const row of interrupted) {
+        delete counts[row.session];
+        this.sql.exec("DELETE FROM mirror_stage WHERE session = ?", row.session);
+        this.sql.exec("UPDATE mirror_uploads SET batch = -1 WHERE session = ?", row.session);
+      }
+      const versions = Object.fromEntries(this.all("SELECT session, version FROM mirror_versions WHERE machine = ?", machine)
+        .map(row => [row.session, row.version]));
+      return { stamps: this.manifest(machine), counts, versions };
+    });
+  }
+
   push(p: Push): { items: number } | null {
-    if (this.transaction) return this.transaction(() => this.writeBatch(p));
+    return this.atomic(() => this.writeBatch(p));
+  }
+
+  private atomic<T>(run: () => T): T {
+    if (this.transaction) return this.transaction(run);
     // Standalone SQLite callers only have exec. Both hosts supply transactionSync.
     this.sql.exec("SAVEPOINT mirror_batch");
     try {
-      return this.writeBatch(p);
+      return run();
     } catch (e) {
       this.sql.exec("ROLLBACK TO mirror_batch");
       throw e;
@@ -171,12 +197,17 @@ export class Mirror {
     const prev = this.all("SELECT * FROM mirror_uploads WHERE session = ?", p.id)[0];
     const upload = p.upload_id ?? "";
     const same = prev && prev.machine === p.machine && prev.upload === upload;
+    const version = this.all("SELECT version FROM mirror_versions WHERE machine = ? AND session = ?", p.machine, p.id)[0]?.version ?? 0;
     const count = () => ({ items: this.all("SELECT count(*) AS n FROM items WHERE session = ?", p.id)[0].n });
     if (upload && same && p.batch !== undefined && p.batch <= prev.batch) {
       // A retry after a lost HTTP response must not restart or republish the upload.
-      return p.batch === prev.batch && p.stamp === prev.stamp ? count() : null;
+      const expected = p.stamp ? version - 1 : version;
+      return p.base_version === expected && p.batch === prev.batch && p.stamp === prev.stamp ? count() : null;
     }
+    // Check the writer's snapshot before touching the staging slot, including on batch zero.
+    if (upload && p.base_version !== version) return null;
     // Legacy runners only signal replacement and the final stamp, without batch numbers.
+    if (!upload && !p.first && same && prev.batch === -1) return null;
     const start = p.batch === undefined ? p.first || !same || !!prev.stamp : p.batch === 0;
     if (!start && (!same || prev.stamp || (upload && p.batch !== prev.batch + 1))) return null;
     if (start) this.sql.exec("DELETE FROM mirror_stage WHERE session = ?", p.id);
@@ -189,6 +220,7 @@ export class Mirror {
       this.sql.exec("INSERT OR REPLACE INTO mirror_stage (session, id, ord, body) VALUES (?, ?, ?, ?)", p.id, String(item.id), Number(item.ord) || 0, JSON.stringify(item));
     }
     if (!p.stamp) return count();
+    this.sql.exec("INSERT OR REPLACE INTO mirror_versions (machine, session, version) VALUES (?, ?, ?)", p.machine, p.id, version + 1);
     if (replace) this.sql.exec("DELETE FROM items WHERE session = ?", p.id);
     this.sql.exec("INSERT OR REPLACE INTO items (session, id, ord, body) SELECT session, id, ord, body FROM mirror_stage WHERE session = ?", p.id);
     this.sql.exec("DELETE FROM mirror_stage WHERE session = ?", p.id);

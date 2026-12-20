@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { once } from "node:events";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as httpsServer } from "node:https";
 import { connect, createServer as tcpServer } from "node:net";
@@ -8,7 +9,7 @@ import { buildSync } from "esbuild";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { connectViaProxy } from "../src/env/proxy";
-import { listen, port, setup, wait } from "./cli-fixture";
+import { dist, listen, port, setup, wait } from "./cli-fixture";
 
 it("rejects invalid session input at both the Hub and runner before creating anything", async () => {
   const f = setup();
@@ -41,6 +42,52 @@ it("rejects invalid session input at both the Hub and runner before creating any
     }
   }
   expect(readFileSync(f.log, "utf8")).not.toContain('"session/prompt"');
+  const headers = { Authorization: "Bearer tok", "Content-Type": "application/json" };
+  const agents = async () => (await (await fetch(url + "/api/agents", { headers })).json() as { session_id: string }[])
+    .map(a => a.session_id).sort();
+  const sessions = async () => {
+    const list = await (await fetch(base + "/v1/sessions")).json() as { sessions: { id: string }[] };
+    return list.sessions.map(s => s.id).sort();
+  };
+  await vi.waitFor(async () => expect(await agents()).toContain("home-everything"), wait);
+  const before = [await agents(), await sessions()];
+  const invalid = [null, { data: 123 }, { data: "%%%" }, { data: "abc" }, { name: [], data: "AA==" }];
+  for (const server of [url, base]) {
+    for (const attachment of invalid) {
+      const res = await fetch(server + "/v1/sessions", {
+        method: "POST", headers, body: JSON.stringify({ engine: "claude-code", attachments: [attachment] }),
+      });
+      expect.soft(res.status, await res.text()).toBe(400);
+      expect.soft([await agents(), await sessions()]).toEqual(before);
+    }
+  }
+  expect.soft(readFileSync(f.log, "utf8").split('"session/new"')).toHaveLength(2);
+  const path = "/v1/sessions/" + sessionId;
+  const ask = await fetch(base + path + "/messages", {
+    method: "POST", headers, body: JSON.stringify({ text: "ASK_USER" }),
+  });
+  expect(ask.status).toBe(202);
+  const question = async () => {
+    const detail = await (await fetch(base + path)).json() as { session: { question: unknown } };
+    return detail.session.question;
+  };
+  await vi.waitFor(async () => expect(await question(), f.output()).toMatchObject({ options: [{ id: "review" }] }), wait);
+  const pending = await question();
+  for (const server of [url, base]) {
+    const res = await fetch(server + path + "/messages", {
+      method: "POST", headers, body: JSON.stringify({ text: "invalid", attachments: [{ data: 123 }] }),
+    });
+    expect(res.status).toBe(400);
+    expect.soft(await question()).toEqual(pending);
+  }
+  const valid = await fetch(url + path + "/messages", {
+    method: "POST", headers, body: JSON.stringify({ attachments: [{ name: "test.txt", data: "b2s=\n" }] }),
+  });
+  expect(valid.status, await valid.text()).toBe(202);
+  const dir = join(f.state, "uploads", sessionId);
+  const files = readdirSync(dir);
+  expect(files).toHaveLength(1);
+  expect(readFileSync(join(dir, files[0]), "utf8")).toBe("ok");
 });
 
 it("ignores invalid WebSocket frames and handles the next valid request", async () => {
@@ -142,3 +189,35 @@ it.each(["eof", "tls"])("bounds a proxy handshake ending in %s", async mode => {
   const proxy = new URL("http://127.0.0.1:" + await listen(srv));
   await expect(connectViaProxy(proxy, new URL("wss://hub.test"), { timeoutMs: 250 })).rejects.toThrow(mode === "eof" ? /closed/ : /timed out/);
 }, 2000);
+
+it.each(["python", "node"])("binds %s CLI uploads to the manifest version", async mode => {
+  const f = setup();
+  const dir = join(f.home, ".claude/projects", f.home.replace(/[^A-Za-z0-9]/g, "-"));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(f.state, "claude.json"), JSON.stringify({ chat: { cwd: f.home, created: Date.now() / 1000 } }));
+  writeFileSync(join(dir, "chat.jsonl"), JSON.stringify({
+    type: "user", sessionId: "chat", cwd: f.home, timestamp: "2026-01-01T00:00:00Z",
+    message: { role: "user", content: "pending" },
+  }) + "\n");
+  for (const [name, value] of [["machine", "m"], ["runner.key", "tok"]]) {
+    writeFileSync(join(f.home, ".config/agentix", name), value);
+  }
+  const pushes: unknown[] = [];
+  const server = createServer(async (req, res) => {
+    if (req.url?.startsWith("/sync/manifest")) {
+      res.end(JSON.stringify({ versions: { chat: 7 }, stamps: { chat: "v1" }, counts: { chat: 1 } }));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const data of req) chunks.push(data);
+    pushes.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    res.end("{}");
+  });
+  const env = { AGENTIX_SWARMD_HTTP: "http://127.0.0.1:" + await listen(server), AGENTIX_RUNNER_URL: "http://127.0.0.1:0" };
+  const child = mode === "python"
+    ? f.launch(["-B", resolve(__dirname, "../../runner/uplink.py"), "m"], env, "python3")
+    : f.launch([join(dist, "runner.mjs"), "uplink", "m"], env);
+  await once(child, "exit");
+  expect(child.exitCode, f.output()).toBe(0);
+  expect(pushes, f.output()).toMatchObject([{ id: "chat", batch: 0, base_version: 7, upload_id: expect.any(String) }]);
+});

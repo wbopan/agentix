@@ -86,15 +86,15 @@ export async function runUplink(store: Store, machine: string, opts: Options = {
 
 async function uploadSessions(store: Store, machine: string, opts: Options): Promise<UplinkResult> {
   const dry = Boolean(opts.dry);
-  const sentPath = join(opts.stateDir ?? STATE, "uplink-sent.json");
+  const sentPath = join(opts.stateDir ?? STATE, "uplink-sent-v2.json");
   const hubOpts = { hub: opts.hubUrl, key: opts.token, machine, timeoutMs: 120_000, retries: 4 };
 
-  const manifest: { stamps?: Record<string, string>; counts?: Record<string, number> } = dry
+  const manifest: { stamps?: Record<string, string>; counts?: Record<string, number>; versions?: Record<string, number> } = dry
     ? { stamps: {}, counts: {} }
     : await hubCall("manifest", undefined, { ...hubOpts, method: "GET" });
   const have = manifest.stamps || {};
   const counts = manifest.counts || {};
-  const sent: Record<string, Record<string, number>> = readJson(sentPath, {}) || {};
+  const sent: Record<string, { version: number; digests: Record<string, number> }> = readJson(sentPath, {}) || {};
 
   const sessions = [...store.sessions.values()].sort((a, b) => (b.updated || 0) - (a.updated || 0));
   const total: UplinkResult = { pushed: 0, whole: 0, skipped: 0, items: 0, characters: 0, cut: 0, failed: 0 };
@@ -129,7 +129,9 @@ async function uploadSessions(store: Store, machine: string, opts: Options): Pro
         }
         hashed.push([it, crc32(Buffer.from(text, "utf8")) >>> 0]);
       }
-      const { items, first, digests } = toSend(hashed, sent[s.id], counts[s.id]);
+      const version = manifest.versions?.[s.id] ?? 0;
+      const cached = sent[s.id];
+      const { items, first, digests } = toSend(hashed, cached?.version === version ? cached.digests : undefined, counts[s.id]);
       const runs: Item[][] = [];
       let run: Item[] = [];
       let size = 0;
@@ -157,6 +159,7 @@ async function uploadSessions(store: Store, machine: string, opts: Options): Pro
               id: s.id,
               summary,
               detail,
+              base_version: version,
               upload_id: uploadId,
               batch: i,
               stamp: last ? stamp : "",
@@ -166,7 +169,7 @@ async function uploadSessions(store: Store, machine: string, opts: Options): Pro
             { ...hubOpts, method: "POST" },
           );
         }
-        sent[s.id] = digests;
+        sent[s.id] = { version: version + 1, digests };
       }
       total.pushed += 1;
       total.whole += first ? 1 : 0;

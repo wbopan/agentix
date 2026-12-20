@@ -31,12 +31,22 @@ export const SessionOrganize = z.looseObject({
 });
 export type SessionOrganize = z.infer<typeof SessionOrganize>;
 
+/** Strip line wraps before checking the alphabet and padding, including for empty files. */
+export const SessionAttachments = z.array(z.looseObject({
+  name: z.string().nullish(),
+  mime: z.string().nullish(),
+  data: z.string().transform(value => value.replace(/\s+/g, "")).refine(
+    value => value.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(value),
+    "invalid base64 attachment data",
+  ),
+}));
+
 /** `POST /v1/sessions/<id>/messages`: the person's message (`by` set: one from the board or a runner). */
 export const SessionMessage = z.looseObject({
   text: z.string().nullish(),
   agent: z.string().nullish(),
   invert: flag,
-  attachments: z.array(z.unknown()).nullish(),
+  attachments: SessionAttachments.nullish(),
   by: z.string().nullable().optional(),
   device: z.string().nullish(),
   /** The client follows `recycled_to` (also the X-Agentix-Recycle: 1 header). */
@@ -126,7 +136,9 @@ export const SyncSession = z.looseObject({
   first: z.boolean(),
   upload_id: z.string().min(1).optional(),
   batch: z.int().nonnegative().optional(),
-  items: z.array(z.record(z.string(), z.unknown())),
-}).refine(p => (p.upload_id === undefined) === (p.batch === undefined) && (!p.batch || !p.first),
-  "upload_id and batch must occur together, with first only on batch zero");
+  base_version: z.int().nonnegative().optional(),
+  items: z.array(z.looseObject({ id: z.union([z.string().regex(/\S/), z.int()]) })),
+}).refine(p => (p.upload_id === undefined && p.batch === undefined && p.base_version === undefined) ||
+  (p.upload_id !== undefined && p.batch !== undefined && p.base_version !== undefined && (!p.first || p.batch === 0)),
+  "upload_id, base_version and batch must occur together, with first only on batch zero");
 export type SyncSession = z.infer<typeof SyncSession>;

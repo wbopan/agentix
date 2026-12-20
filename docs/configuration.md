@@ -47,4 +47,10 @@ The runner supports HTTP and HTTPS proxies, including credentials in the proxy U
 It allows 20 seconds for proxy connection setup, including CONNECT and TLS negotiation.
 
 The hub keeps the previous offline transcript visible until the last batch of a mirror update
-commits. A failed batch leaves the previous transcript and its version intact.
+commits. A failed batch leaves the previous transcript and its version intact. Both runners
+send an upload ID, a batch number and the version they read from the manifest. The hub
+rejects outdated batches with HTTP 409.
+
+Older runners have no upload IDs. Run only one legacy upload at a time per machine.
+Reading a new manifest during a legacy upload interrupts that upload and requests a
+complete replacement on the next sync.
