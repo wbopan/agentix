@@ -97,7 +97,8 @@ extension BugReport {
         guard let layer = view.layer else { return nil }
         let scale = view.bounds.width > 1400 ? 1 : min(window.backingScaleFactor, 2)
         let width = Int(view.bounds.width * scale), height = Int(view.bounds.height * scale)
-        guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+        guard width > 0, height > 0,
+              let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { return nil }
         ctx.setFillColor(NSColor.windowBackgroundColor.cgColor)
@@ -115,7 +116,7 @@ extension BugReport {
     /// Draws each visible page's own snapshot over its place in the window picture.
     private static func pastePages(_ image: NSImage, window: NSWindow, pages: [WKWebView]) async -> NSImage {
         guard let content = window.contentView else { return image }
-        var pastes: [(CGRect, NSImage)] = []
+        var pastes: [(rect: CGRect, image: CGImage)] = []
         for page in pages {
             // In the content view's bottom-left based coordinates, which is how the picture is drawn.
             var rect = page.convert(page.bounds, to: nil).intersection(content.bounds)
@@ -123,15 +124,15 @@ extension BugReport {
             rect.origin.y = max(0, rect.origin.y)
             let config = WKSnapshotConfiguration()
             config.afterScreenUpdates = false
-            if let shot = try? await page.takeSnapshot(configuration: config) { pastes.append((rect, shot)) }
+            if let shot = try? await page.takeSnapshot(configuration: config), let shotCG = shot.cgImage {
+                pastes.append((rect: rect, image: shotCG))
+            }
         }
         Trace.log("bug_report_pasted", ["pages": pastes.count])
-        guard !pastes.isEmpty else { return image }
-        return NSImage(size: image.size, flipped: false) { box in
-            image.draw(in: box)
-            for (rect, shot) in pastes { shot.draw(in: rect) }
-            return true
-        }
+        guard !pastes.isEmpty, let baseCG = image.cgImage,
+              let composited = BugReportScreenshotCompositor.composite(base: baseCG, pointSize: image.size, overlays: pastes)
+        else { return image }
+        return NSImage(cgImage: composited, size: image.size)
     }
 }
 

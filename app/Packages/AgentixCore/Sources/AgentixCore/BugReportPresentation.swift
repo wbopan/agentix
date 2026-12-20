@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Pure policy, presenter-chain resolution, and presentation lifecycle state machine for
@@ -265,5 +266,44 @@ public struct BugReportPresentationState: Equatable, Sendable {
 
     public init(phase: BugReportPresentationPhase = .idle) {
         self.phase = phase
+    }
+}
+
+/// Eagerly composites web-view overlay snapshots onto a captured window screenshot in a bitmap
+/// `CGContext` so the resulting image never retains a lazy `@MainActor` drawing closure
+/// (`NSImage(size:flipped:drawingHandler:)` crashes with `_swift_task_checkIsolatedSwift` when
+/// rasterized or JPEG-encoded on a background thread under Swift 6).
+public enum BugReportScreenshotCompositor {
+    public static func composite(
+        base: CGImage,
+        pointSize: CGSize,
+        overlays: [(rect: CGRect, image: CGImage)]
+    ) -> CGImage? {
+        let pixelWidth = base.width
+        let pixelHeight = base.height
+        guard pixelWidth > 0, pixelHeight > 0, pointSize.width > 0, pointSize.height > 0,
+              let ctx = CGContext(
+                  data: nil,
+                  width: pixelWidth,
+                  height: pixelHeight,
+                  bitsPerComponent: 8,
+                  bytesPerRow: 0,
+                  space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              )
+        else { return nil }
+        let sx = CGFloat(pixelWidth) / pointSize.width
+        let sy = CGFloat(pixelHeight) / pointSize.height
+        ctx.draw(base, in: CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+        for overlay in overlays {
+            let target = CGRect(
+                x: overlay.rect.origin.x * sx,
+                y: overlay.rect.origin.y * sy,
+                width: overlay.rect.size.width * sx,
+                height: overlay.rect.size.height * sy
+            )
+            ctx.draw(overlay.image, in: target)
+        }
+        return ctx.makeImage()
     }
 }

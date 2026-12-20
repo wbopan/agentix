@@ -524,7 +524,18 @@ enum BugReport {
         ]
         do {
             if let image = draft.fullImage {
+#if os(macOS)
+                let jpeg: Data?
+                if let cg = image.cgImage {
+                    jpeg = await Task.detached(priority: .userInitiated) {
+                        PlatformImage.jpegData(of: cg, compressionQuality: 0.7)
+                    }.value
+                } else {
+                    jpeg = nil
+                }
+#else
                 let jpeg = await Task.detached(priority: .userInitiated) { image.jpegData(compressionQuality: 0.7) }.value
+#endif
                 if let jpeg { body["screenshot"] = jpeg.base64EncodedString() }
             }
             let data = try await Task.detached(priority: .userInitiated) { [body = Box(body)] in

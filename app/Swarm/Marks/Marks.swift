@@ -223,6 +223,11 @@ extension Look {
     func image(size: CGFloat, scale: CGFloat, dark: Bool = false) -> NSImage? {
         renderer(size: size, scale: scale, dark: dark).nsImage
     }
+
+    @MainActor
+    func cgImage(size: CGFloat, scale: CGFloat, dark: Bool = false) -> CGImage? {
+        renderer(size: size, scale: scale, dark: dark).cgImage
+    }
 #else
     @MainActor
     func image(size: CGFloat, scale: CGFloat, dark: Bool = false) -> UIImage? {

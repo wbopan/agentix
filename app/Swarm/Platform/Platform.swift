@@ -246,6 +246,10 @@ extension PlatformImage {
 #if os(macOS)
     var cgImage: CGImage? { cgImage(forProposedRect: nil, context: nil, hints: nil) }
 
+    nonisolated static func jpegData(of cgImage: CGImage, compressionQuality: CGFloat) -> Data? {
+        NSBitmapImageRep(cgImage: cgImage).representation(using: .jpeg, properties: [.compressionFactor: compressionQuality])
+    }
+
     func pngData() -> Data? {
         guard let cgImage else { return nil }
         return NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:])
@@ -253,7 +257,7 @@ extension PlatformImage {
 
     func jpegData(compressionQuality: CGFloat) -> Data? {
         guard let cgImage else { return nil }
-        return NSBitmapImageRep(cgImage: cgImage).representation(using: .jpeg, properties: [.compressionFactor: compressionQuality])
+        return Self.jpegData(of: cgImage, compressionQuality: compressionQuality)
     }
 #endif
 }
