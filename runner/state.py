@@ -62,6 +62,7 @@ _idle = threading.Event()
 _idle.set()
 _pending = 0
 _failed_writes = set()  # jobs that have not been superseded by a successful write
+_sync_conversations = True
 _pending_sids = set()  # conversation ids queued or uploading to R2, carried across SIGUSR1 in-place restarts
 _lock = threading.Lock()
 _artifacts_lock = threading.Lock()
@@ -562,6 +563,8 @@ def save(sid):
     global _pending
     if not ENABLED or not sid or _store is None:
         return
+    if not _sync_conversations:
+        return sync_artifacts()
     with _lock:
         if sid in _deferred_saves and not _restored.is_set():
             return  # never upload over an unresolved remote conversation
@@ -647,7 +650,9 @@ def consume_in_place_restart(max_age=IN_PLACE_MAX_AGE):
     """Consume (atomically unlink) the one-shot SIGUSR1 marker. Returns (True, pending_saves) only for
     a fresh restart with both restores complete. Keep interrupted saves on legacy markers."""
     verified, pending = _read_restart(max_age)
-    if ENABLED:
+    if not _sync_conversations:
+        pending = []
+    elif ENABLED:
         # Record the recovery work before removing its only durable source.
         if defer_saves(pending):
             verified = False
@@ -779,7 +784,7 @@ def catch_up():
     taken = 0
     for item in items:
         key, version = item["key"], int(item.get("version") or 0)
-        if not (key.startswith("conv/") or key.startswith("files/")):
+        if not (key.startswith("files/") or (_sync_conversations and key.startswith("conv/"))):
             continue
         with _lock:
             have = int((_versions.get(key) or {}).get("version") or 0)
@@ -836,7 +841,8 @@ def catch_up():
 
 def start(store, register_signal=True):
     """Called once by runner.py's main, before the link connects."""
-    global _store, _versions, _worker_started
+    global _store, _versions, _worker_started, _sync_conversations
+    _sync_conversations = getattr(shared.personal, "SYNC_CONVERSATIONS", True)
     _store = store
     _stopping.clear()
     if not ENABLED:

@@ -69,7 +69,7 @@ export function setup() {
     });
     return { child, base, post };
   }
-  async function pythonRunner(hub = "") {
+  async function pythonRunner(hub = "", extra: NodeJS.ProcessEnv = {}) {
     const n = await port();
     const env: NodeJS.ProcessEnv = { RUNNER_PORT: String(n) };
     if (hub) {
@@ -78,7 +78,7 @@ export function setup() {
       env.AGENTIX_SWARMD_HTTP = hub;
       env.AGENTIX_STATE = "r2";
     }
-    const child = launch(["-B", "-u", resolve(__dirname, "../../runner/runner.py")], env, "python3");
+    const child = launch(["-B", "-u", resolve(__dirname, "../../runner/runner.py")], { ...env, ...extra }, "python3");
     const base = "http://127.0.0.1:" + n;
     await vi.waitFor(async () => {
       expect(child.exitCode, output).toBeNull();

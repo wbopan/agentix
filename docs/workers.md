@@ -5,6 +5,13 @@ client and routes requests to one SQLite-backed `Hub` Durable Object. A private 
 artifacts and runner state. Engines still run on your own machines. For a temporary tunnel to an
 existing local board, see [Remote access](remote-access.md).
 
+By default, runners with `AGENTIX_STATE=r2` back up conversations for replacement machines.
+On a persistent host, set `syncConversations: false` in the Node runner overlay and
+`SYNC_CONVERSATIONS = False` in the Python runner’s `personal.py` to disable R2 conversation
+archives. Both runners skip uploads, restores and retries for these archives. Existing archives
+remain in R2. The runners still mirror transcript items to the hub for offline viewing and
+continue syncing artifacts, service folders and session organization.
+
 ## Check the bundle locally
 
 From a clean checkout, run:

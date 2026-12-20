@@ -20,6 +20,7 @@ import { dirname, extname, join, relative, sep } from "node:path";
 import { readJson, realpathLoose, writeAtomic, writeJsonAtomic } from "../env/fsx";
 import { hubAddress, machineName, runnerKey } from "../env/identity";
 import { log as baseLog } from "../env/log";
+import { overlay } from "../overlay";
 import { ARTIFACTS, expandHome, STATE } from "../env/paths";
 import { fileEntry, isPlainFile, keepPendingArchive, readMeta, safeRel, tarGzip, type TarEntry, untarGzip } from "./moving";
 
@@ -557,6 +558,7 @@ export class R2State {
 
   save(sid: string): void {
     if (!this.enabled || !sid || !this.store) return;
+    if (overlay.syncConversations === false) return this.syncArtifacts();
     this.pendingSids.add(sid);
     this.enqueue({ kind: "conv", sid });
   }
@@ -601,6 +603,10 @@ export class R2State {
 
   consumeInPlaceRestart(maxAge = IN_PLACE_MAX_AGE): [boolean, string[]] {
     const [verified, pending] = this.readRestart(maxAge);
+    if (overlay.syncConversations === false) {
+      try { unlinkSync(this.inPlaceMarkerPath); } catch { /* ignore */ }
+      return [verified, []];
+    }
     // Persist interrupted saves before removing their only durable source.
     for (const [key, entry] of Object.entries(this.versions)) {
       if (key.startsWith("conv/") && entry.pending) this.deferredSaves.add(key.slice(5));
@@ -716,7 +722,8 @@ export class R2State {
     for (const item of items) {
       const key = item.key;
       const version = Number(item.version || 0);
-      if (!key.startsWith("conv/") && !key.startsWith("files/")) continue;
+      const conversation = key.startsWith("conv/") && overlay.syncConversations !== false;
+      if (!conversation && !key.startsWith("files/")) continue;
       const have = Number(this.versions[key]?.version || 0);
       if (version <= have) continue;
       try {
