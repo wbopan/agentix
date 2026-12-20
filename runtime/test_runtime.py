@@ -1,4 +1,6 @@
 """Start the actual local hub and both runners with no credentials or external engines."""
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -6,9 +8,11 @@ import plistlib
 import shlex
 import shutil
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import time
+import threading
 import unittest
 import urllib.request
 
@@ -55,6 +59,39 @@ class RuntimeTest(unittest.TestCase):
         self.cli("python3", "runtime/plugin.py", "--build", target)
         self.assertEqual(json.loads((target / ".mcp.json").read_text())["mcpServers"]["agentix"]["url"],
                          "${AGENTIX_MCP_URL}")
+
+    def test_long_lived_instructions(self):
+        stop = threading.Event()
+
+        class Events(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                try:
+                    if self.path == "/result":
+                        self.wfile.write(b'data: {"id":2,"result":{}}\n\n')
+                        self.wfile.write(b'data: {"id":1,\ndata: "result":{"instructions":"streamed"}}\n\n')
+                    while not stop.wait(.2):
+                        self.wfile.write(b": heartbeat\n\n")
+                except OSError:
+                    pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Events) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            config = self.home / ".gemini/config/mcp_config.json"
+            config.parent.mkdir(parents=True)
+            base = f"http://127.0.0.1:{server.server_port}"
+            config.write_text(json.dumps({"mcpServers": {key: {"url": base + "/" + key}
+                                                        for key in ("result", "heartbeat")}}))
+            try:
+                result = subprocess.run(["python3", "runtime/_mcp_instructions_hook.py"], cwd=ROOT,
+                                        env=self.env, input="{}", text=True, capture_output=True, timeout=7, check=True)
+                self.assertIn("streamed", json.loads(result.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"])
+            finally:
+                stop.set()
+                server.shutdown()
 
     def test_conflicts(self):
         other = self.bin / "agentix-acct"
@@ -156,8 +193,35 @@ class RuntimeTest(unittest.TestCase):
                     self.stop(runner)
                 self.wait(hub, lambda: not online())
 
+        # Seed a registered conversation and a batch awaiting delivery. The real
+        # runner receives the names update, and the real board must record the post.
+        names = self.home / ".local/share/agentix/board.json"
+        names.write_text(json.dumps({"agents": {"maintainer-session": "memory-maintainer"}}))
+        wiki = self.home / "personal-wiki/MEMORY.md"
+        wiki.parent.mkdir(exist_ok=True)
+        wiki.touch()
+        with closing(sqlite3.connect(self.home / ".agentix/hub/hub.db")) as db, db:
+            db.execute("""INSERT INTO agents
+                (name,token,channel,machine,cwd,engine,model,session_id,delivered,created)
+                VALUES ('memory-maintainer','fixture','memory-maintainer',?,'~/workspace',
+                        'test','test','maintainer-session',0,?)""", (machine, int(time.time() * 1000)))
+            db.execute("""INSERT INTO posts (channel,n,sender,text,ts)
+                VALUES ('memory-maintainer',1,'memory-maintainer','Ready',?)""", (int(time.time() * 1000),))
         keep = self.start("runtime/keep.sh", "runner")
         self.wait(keep, online)
+        state = self.home / ".local/state/memory-maintainer/watch.json"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({"pending": {"sample": {"count": 10, "last": int(time.time())}}}))
+        self.cli("python3", "runtime/watch_memory.py", "--once")
+        self.assertEqual(json.loads(state.read_text())["pending"]["sample"]["count"], 10)
+        self.cli("agentix-board", "--session", "maintainer-session", "post", "--json",
+                 json.dumps({"channel": "memory-maintainer", "to": ["memory-maintainer"],
+                             "title": "Dream", "text": "Dream", "at": "2099-01-01T00:00:00Z"}))
+        self.wait(keep, lambda: "maintainer-session" in json.loads(names.read_text())["wakes"])
+        self.assertIn("Posted memory-maintainer#", self.cli("python3", "runtime/watch_memory.py", "--once"))
+        self.assertEqual(json.loads(state.read_text())["pending"], {})
+        history = self.cli("agentix-board", "--session", "test", "read", "--json", '{"channel":"memory-maintainer"}')
+        self.assertIn("Memory catch-up for 10 messages", history)
         self.stop(keep)
         self.wait(hub, lambda: not online())
 

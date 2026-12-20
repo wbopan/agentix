@@ -10,11 +10,13 @@ plugin.py installs it as ~/.gemini/bin/mcp-instructions-hook and registers it in
 Python standard library only. A server that does not answer within a few seconds is left out; a failure never
 stops the conversation.
 """
-import concurrent.futures
 import glob
 import json
 import os
+import queue
 import sys
+import threading
+import time
 import urllib.request
 
 CONFIG = os.path.join(os.path.expanduser("~"), ".gemini", "config")
@@ -39,19 +41,25 @@ def servers():
     return out
 
 
-def answer(raw, content_type):
-    text = raw.decode("utf-8", "replace")
-    if "text/event-stream" in content_type:
-        datas = [line[5:].strip() for line in text.splitlines() if line.startswith("data:")]
-        for data in datas:
+def answer(response):
+    if response.headers.get_content_type() != "text/event-stream":
+        return json.load(response)
+    # SSE streams may continue indefinitely after the matching response.
+    data = []
+    for raw in response:
+        line = raw.decode("utf-8", "replace").rstrip("\r\n")
+        if line.startswith("data:"):
+            data.append(line[5:].removeprefix(" "))
+        if not line and data:
             try:
-                message = json.loads(data)
+                message = json.loads("\n".join(data))
             except ValueError:
                 continue
+            finally:
+                data.clear()
             if isinstance(message, dict) and message.get("id") == 1:
                 return message
-        return {}
-    return json.loads(text)
+    return {}
 
 
 def instructions(url, headers, conversation):
@@ -63,7 +71,7 @@ def instructions(url, headers, conversation):
         "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
         "User-Agent": "mcp-instructions-hook", **headers})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-        result = answer(r.read(), r.headers.get("content-type", "")).get("result") or {}
+        result = answer(r).get("result") or {}
     return (result.get("instructions") or "").strip()
 
 
@@ -73,19 +81,29 @@ def main():
     found = servers()
     if not found:
         return {}
-    texts = {}
-    pool = concurrent.futures.ThreadPoolExecutor(len(found))
-    futures = {pool.submit(instructions, url, headers, conversation): name for name, (url, headers) in found.items()}
-    done, _ = concurrent.futures.wait(futures, timeout=TIMEOUT + 1)
-    pool.shutdown(wait=False, cancel_futures=True)  # a server still answering is left out, not waited for
-    for future in done:
+    # Socket timeouts only bound an individual read. A peer sending heartbeats
+    # must not hold the hook open during interpreter shutdown.
+    deadline = time.monotonic() + TIMEOUT
+    replies = queue.Queue()
+
+    def fetch(name, url, headers):
         try:
-            text = future.result()
+            replies.put((name, instructions(url, headers, conversation), None))
         except Exception as e:
-            print("mcp-instructions: %s: %s" % (futures[future], type(e).__name__), file=sys.stderr)
-            continue
+            replies.put((name, "", type(e).__name__))
+
+    for name, (url, headers) in found.items():
+        threading.Thread(target=fetch, args=(name, url, headers), daemon=True).start()
+    texts = {}
+    for _ in found:
+        try:
+            name, text, error = replies.get(timeout=max(0, deadline - time.monotonic()))
+        except queue.Empty:
+            break
+        if error:
+            print("mcp-instructions: %s: %s" % (name, error), file=sys.stderr)
         if text:
-            texts[futures[future]] = text
+            texts[name] = text
     if not texts:
         return {}
     body = "\n\n".join("## %s\n%s" % (name, texts[name]) for name in sorted(texts))
