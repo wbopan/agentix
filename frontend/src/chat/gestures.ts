@@ -245,8 +245,8 @@ export function createGestureController(deps: GestureDeps) {
   function positionSelectionPill(startRect: DOMRect, endRect: DOMRect, startEl: Element, endEl: Element) {
     if (!selectionReplyBtn) return;
     selectionReplyBtn.hidden = false;
-    const pillW = selectionReplyBtn.offsetWidth || 106;
-    const pillH = selectionReplyBtn.offsetHeight || 30;
+    const pillW = selectionReplyBtn.offsetWidth || 116;
+    const pillH = selectionReplyBtn.offsetHeight || 34;
     const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
     const dockRect = dock && !dock.hidden ? dock.getBoundingClientRect() : null;
     const bottomLimit = dockRect ? dockRect.top - 10 : vh - deps.getSafeBottom() - 16;

@@ -1237,13 +1237,13 @@ html[data-platform="mac"] .transcript-blocks [data-block-type="agent"] { padding
 @media (any-hover: hover) {
   html[data-platform="mac"] .msg-hover-bar {
     position: absolute;
-    top: -14px;
+    top: -15px;
     right: 8px;
     z-index: 3;
     display: inline-flex;
     align-items: center;
-    gap: 1px;
-    padding: 2px;
+    gap: 2px;
+    padding: 3px;
     border-radius: var(--r-capsule);
     -webkit-user-select: none;
     user-select: none;
@@ -1253,13 +1253,13 @@ html[data-platform="mac"] .transcript-blocks [data-block-type="agent"] { padding
     transition: opacity var(--t-quick) ease;
   }
   html[data-platform="mac"] .transcript-blocks [data-block-type="agent"]:has(> .turn-source) .msg-hover-bar {
-    top: 10px;
+    top: 8px;
   }
   html[data-platform="mac"] .transcript-blocks [data-block-type="agent"]:has(> .time-sep) .msg-hover-bar {
-    top: 18px;
+    top: 16px;
   }
   html[data-platform="mac"] .transcript-blocks > :first-child[data-block-type="agent"]:has(> .time-sep) .msg-hover-bar {
-    top: 6px;
+    top: 4px;
   }
   html[data-platform="mac"] .transcript-blocks [data-block-type="agent"]:hover > .msg-hover-bar,
   html[data-platform="mac"] .transcript-blocks [data-block-type="agent"]:focus-within > .msg-hover-bar {
@@ -1275,8 +1275,8 @@ html[data-platform="mac"] .transcript-blocks [data-block-type="agent"] { padding
     pointer-events: none;
   }
   .msg-hover-btn {
-    width: 20px;
-    height: 20px;
+    width: 24px;
+    height: 24px;
     border-radius: 50%;
     display: inline-flex;
     align-items: center;
@@ -2661,7 +2661,7 @@ html[data-platform="mac"] .qr-chip { padding: 4px 11px; }
   top: 0;
   left: 0;
   z-index: 45;
-  height: 30px;
+  height: 34px;
   padding: 3px;
   border-radius: var(--r-capsule);
   display: inline-flex;
@@ -2675,7 +2675,7 @@ html[data-platform="mac"] .qr-chip { padding: 4px 11px; }
   transition: opacity var(--t-quick) ease, transform var(--t-quick) ease;
 }
 html[data-platform="ios"] .selection-reply {
-  height: 36px;
+  height: 38px;
   padding: 4px;
 }
 .selection-reply.visible {
@@ -2683,7 +2683,7 @@ html[data-platform="ios"] .selection-reply {
   transform: translateY(0) scale(1);
 }
 .sel-pill-btn {
-  height: 24px;
+  height: 28px;
   border-radius: var(--r-capsule);
   display: inline-flex;
   align-items: center;
@@ -2692,10 +2692,10 @@ html[data-platform="ios"] .selection-reply {
   transition: background-color var(--t-quick) ease, color var(--t-quick) ease;
 }
 html[data-platform="ios"] .sel-pill-btn {
-  height: 28px;
+  height: 30px;
 }
 .sel-pill-copy {
-  width: 26px;
+  width: 30px;
   color: var(--ink2);
 }
 .sel-pill-copy:hover {
@@ -2707,30 +2707,21 @@ html[data-platform="ios"] .sel-pill-btn {
 }
 .sel-pill-sep {
   width: var(--hairline);
-  height: 14px;
+  height: 16px;
   background: var(--line);
-  margin: 0 1px;
+  margin: 0 2px;
   flex: none;
 }
 .sel-pill-quote {
-  gap: 4px;
-  padding: 0 10px 0 7px;
-  font-size: 12.5px;
+  gap: 5px;
+  padding: 0 11px 0 8px;
+  font-size: var(--font-ui);
   font-weight: 500;
-  color: var(--accent);
-  background: var(--accent-soft);
+  color: var(--ink);
+  background: transparent;
 }
 .sel-pill-quote:hover {
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
-}
-@media (prefers-color-scheme: dark) {
-  .sel-pill-quote { color: var(--user-link); }
-}
-html[data-theme="dark"] .sel-pill-quote {
-  color: var(--user-link);
-}
-html[data-theme="light"] .sel-pill-quote {
-  color: var(--accent);
+  background: var(--hover);
 }
 
 .msg-context-menu {
