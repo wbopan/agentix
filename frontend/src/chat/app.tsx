@@ -261,7 +261,7 @@ import "../fileview/main";
     dismissLiveCard: () => liveArea.dismissCard(),
   });
   const {
-    hideSelectionPill, hideContextMenu, syncNativeSelectionState, clearLastSelection,
+    hideSelectionPill, hideContextMenu, syncNativeSelectionState, resetReplyGestures,
     applyQuoteReply, pickSelectionAction, pickContextAction, trackpad,
     openLiveAvatarMenu, extractMessageText, turnOfMessage, showContextMenu,
   } = gestures;
@@ -305,7 +305,7 @@ import "../fileview/main";
     hideSelectionPill();
     hideContextMenu();
     syncNativeSelectionState(false);
-    clearLastSelection();
+    resetReplyGestures();
   }
 
   const renderArtifact = createArtifactRenderer({
@@ -499,7 +499,9 @@ import "../fileview/main";
         if (dock) dock.hidden = false;
         delete root.dataset.pane;
         appState.sessionId = sid;
-        appState.draftId = typeof msg.draftId === "string" ? msg.draftId : undefined;
+        const draftId = typeof msg.draftId === "string" ? msg.draftId : undefined;
+        if (changed || appState.draftId !== draftId) resetReplyGestures();
+        appState.draftId = draftId;
         window.SwarmMarkdown.sessionId = sid;
         appState.question = null;
         appState.error = null;
@@ -533,7 +535,6 @@ import "../fileview/main";
           hideSelectionPill();
           hideContextMenu();
           syncNativeSelectionState(false);
-          clearLastSelection();
         }
 
         const prevFirst = appState.itemsOrder[0] ? appState.itemsOrder[0].id : null;

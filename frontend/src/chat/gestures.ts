@@ -5,6 +5,7 @@ import type { ChatBlock, MemberLook } from "./types";
 
 interface SwipeState {
   hit: { el: HTMLElement; kind: string };
+  text: string;
   x0: number;
   y0: number;
   touch: boolean;
@@ -204,8 +205,14 @@ export function createGestureController(deps: GestureDeps) {
     activeContextTurn = null;
   }
 
-  function clearLastSelection() {
+  function resetReplyGestures() {
     lastValidSelectionText = "";
+    // Lift and the wheel fallback can arrive after the original transcript is gone.
+    // Keep the separate momentum timeout when no swipe is pending.
+    if (swipe) {
+      if (!swipe.touch) clearTimeout(wheelQuiet);
+      swipeEnd(false);
+    }
   }
 
   function positionSelectionPill(rect: DOMRect) {
@@ -491,8 +498,7 @@ export function createGestureController(deps: GestureDeps) {
       setTimeout(() => { if (!swipe) { swipeMark.hidden = true; swipeMark.classList.remove("swipe-back", "armed"); } }, 300); // design-lint: allow (hides the mark after its --t-slow fade)
     }
     if (commit && s.armed) {
-      const text = swipeQuoteText(s.hit);
-      if (text) deps.insertQuote(text, { focus: !s.touch, unique: true });
+      deps.insertQuote(s.text, { focus: !s.touch, unique: true });
     }
   }
 
@@ -501,10 +507,13 @@ export function createGestureController(deps: GestureDeps) {
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed && sel.toString().trim()) return;
     const hit = swipeBlockAt(target);
-    if (!hit || !swipeQuoteText(hit)) return;
+    if (!hit) return;
+    // An in-place promotion can reuse the element before the finger lifts.
+    const text = swipeQuoteText(hit);
+    if (!text) return;
     const tEl = target as HTMLElement | null;
     swipe = {
-      hit, x0: x, y0: y, touch, engaged: false, armed: false,
+      hit, text, x0: x, y0: y, touch, engaged: false, armed: false,
       scroller: swipeScrollerWants(tEl?.closest ? tEl : tEl?.parentElement || null),
       targets: swipeTargets(hit), rect: null, wheelX: 0,
     };
@@ -750,7 +759,7 @@ export function createGestureController(deps: GestureDeps) {
     hideSelectionPill,
     hideContextMenu,
     syncNativeSelectionState,
-    clearLastSelection,
+    resetReplyGestures,
     applyQuoteReply,
     pickSelectionAction,
     pickContextAction,

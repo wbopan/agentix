@@ -1434,3 +1434,32 @@ async function runChatUxUpgradesTest(browser, baseUrl) {
   console.log("chat ux upgrades test: PASSED");
 }
 
+
+test("swipe replies stay with the original draft @gate", async ({ page }) => {
+  await page.goto("/index.html?demo=chat&platform=mac", { waitUntil: "networkidle" });
+  for (const phased of [true, false]) {
+    for (const promote of [false, true]) {
+      const result = await page.evaluate(async ({ phased, promote }) => {
+        const chat = (sessionId, draftId, promotedFrom?) => window.SwarmChat.receive({
+          type: "setSession", sessionId, draftId, promotedFrom,
+          items: [{ id: "u1", ord: 1, kind: "user", text: "chat-" + sessionId }],
+        });
+        chat("a", "first");
+        window.__swarmSent = [];
+        if (phased) window.SwarmChat.trackpad("down");
+        document.querySelector(".user-bubble").dispatchEvent(new WheelEvent("wheel", {
+          deltaX: 150, bubbles: true, cancelable: true,
+        }));
+        const armed = document.querySelector(".swipe-mark").classList.contains("armed");
+        chat("b", promote ? "first" : "second", promote ? "a" : undefined);
+        if (phased) window.SwarmChat.trackpad("lift");
+        await new Promise(resolve => setTimeout(resolve, 350));
+        return { armed, quotes: window.__swarmSent.filter(m => m.action === "composerQuote") };
+      }, { phased, promote });
+      const { armed, quotes } = result;
+      assert(armed && (promote
+        ? quotes.length === 1 && quotes[0].draftId === "first" && quotes[0].text === "chat-a"
+        : quotes.length === 0), JSON.stringify({ phased, promote, result }));
+    }
+  }
+});
