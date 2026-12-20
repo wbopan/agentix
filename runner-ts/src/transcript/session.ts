@@ -123,6 +123,7 @@ export class Session {
   ttft = new Map<number, Record<string, unknown>>();
   ttftAsked = new Set<number>();
   lastSend = 0;
+  lastAgyUpdate = 0;
   stoppedAt = 0;
   lastStart: { at: number; secs: number; kind: string } | null = null;
   seenUserStep = 0;

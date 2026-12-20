@@ -54,6 +54,7 @@ class Host:
         self.gen = 0  # connection generation
         self.next_id = 0
         self.prompt_receipts = {}  # session -> last delivery accepted, even after completion
+        self.activity = {}  # session -> last engine activity, including between runner connections
         self.steering_receipts = {}  # delivery -> pending, injected or promptRequired
         self.calls = {}  # host id -> (gen, client id, method, params, started, steer)
         self.asks = {}  # agy request id -> raw line, until a client answers it
@@ -109,6 +110,10 @@ class Host:
         except ValueError:
             return
         with self.lock:
+            if "method" in msg and ("id" in msg or msg["method"] == "session/update"):
+                sid = (msg.get("params") or {}).get("sessionId")
+                if sid:
+                    self.activity[sid] = time.time()
             if "method" in msg and "id" in msg:
                 self.asks[msg["id"]] = line
                 self._to_client(line)
@@ -223,6 +228,7 @@ class Host:
                                      "started": self.started, "init": self.init, "sessions": self.sessions,
                                      "touched": sorted(self.touched),
                                      "active_prompts": self._active_prompts(), "inherited_prompt_done": True,
+                                     "guarded_cancel": True,
                                      "prompt_receipts": self.prompt_receipts,
                                      "steering_receipts": self.steering_receipts,
                                      # The account it signs in with, which the runner checks against its list: the
@@ -255,6 +261,20 @@ class Host:
                         self.steering_receipts.pop(msg["agyhost_forget"], None)
                         continue
                     if "method" in msg and "id" in msg:
+                        if msg["method"] == "agentix/cancel_idle":
+                            params = msg.get("params") or {}
+                            sid, idle = params.get("sessionId"), params.get("idle")
+                            prompts = [started for _, _, method, p, started, _ in self.calls.values()
+                                       if method == "session/prompt" and p.get("sessionId") == sid]
+                            sent = bool(sid and isinstance(idle, (int, float)) and len(prompts) == 1
+                                        and prompts[0] <= idle and self.activity.get(sid, 0) < idle)
+                            if sent:
+                                self.activity[sid] = time.time()
+                                cancel = {"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}}
+                                self._to_agy((json.dumps(cancel) + "\n").encode())
+                            reply = {"jsonrpc": "2.0", "id": msg["id"], "result": {"sent": sent}}
+                            self._to_client((json.dumps(reply) + "\n").encode())
+                            continue
                         receipt = msg.pop("agyhost_delivery", None)
                         if receipt and msg["method"] == "session/prompt":
                             self.prompt_receipts[msg["params"]["sessionId"]] = receipt

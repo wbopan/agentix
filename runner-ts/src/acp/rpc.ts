@@ -18,6 +18,7 @@ export interface HostHello {
   touched?: string[];
   active_prompts?: Record<string, number>;
   inherited_prompt_done?: boolean;
+  guarded_cancel?: boolean;
   prompt_receipts?: Record<string, string>;
   steering_receipts?: Record<string, "pending" | "injected" | "promptRequired">;
   account_dir?: string;

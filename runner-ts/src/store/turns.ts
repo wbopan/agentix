@@ -368,6 +368,7 @@ export function onAcpNotify(store: Store, method: string, params: Record<string,
   const sid = typeof params.sessionId === "string" ? params.sessionId : "";
   const s = store.sessions.get(sid);
   if (!s || s.loading || s.compacting) return;
+  if (s.source === "cli") s.lastAgyUpdate = store.now();
 
   let retryHandled = false;
   if (s.source === "codex" && kind === "session_info_update") {
@@ -678,6 +679,17 @@ export async function runPromptLoop(
           if (sending.some(it => (it.ts ?? 0) <= s.stoppedAt)) return { stopReason: "cancelled" };
         }
         if (shuttingDown()) throw new AcpDetached("detaching");
+        if (s.source === "cli" && s.inflight > 1) {
+          // Two immediate prompts can be accepted before SQLite records either.
+          // Reserve one user step per RPC, including across a runner handoff.
+          let next = s.userSteps;
+          for (const p of s.pending) {
+            if (p.kind === "user" && !s.sent.has(p.id) && !s.queue.includes(p) && !s.pendingCommitted(p)) {
+              next = Math.max(next, (p.base ?? -1) + 1);
+            }
+          }
+          for (const item of sending) item.base = next;
+        }
         const id = acp.hello?.prompt_receipts ? randomUUID() : "";
         const delivery = { id, host: acp.hostPid };
         for (const it of sending) s.deliveries.set(it.id, delivery);
