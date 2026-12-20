@@ -76,8 +76,14 @@ Optional push notifications use `APNS` (JSON with `key_id`, `team_id` and the PE
 and `APNS_TOPIC` (app bundle ID). The server needs outbound TLS with HTTP/2 to APNs.
 
 1. Rehearse against an isolated board to measure downtime. Stop writers, including runners and
-   web clients. Coordinate scheduled posts so no alarm writes during the copy. Keep the original
-   board available for rollback and prevent new writes until verification finishes.
+   web clients, and drain outstanding uploads. Copy any machine archives you retain to a temporary
+   isolated Node host, preserving versions and metadata. Deploy the Worker with its entry point changed
+   from `src/index.ts` to `src/export-only.ts`, retaining the Worker name, bindings, secrets and
+   migration history. Route all traffic to this version. Read the export manifest with the hub
+   bearer key to activate the frozen object and verify `X-Agentix-Export-Only: 1`. This closes
+   existing sockets and cancels the alarm without consuming pending jobs. Only authenticated
+   export and artifact GET requests remain available. Check that ordinary routes return 503.
+   Keep the original board frozen until verification finishes.
 2. Set `HUB_KEY` in the importer environment. From `hub/`, run
    `node dist/import-hub.cjs https://hub.example.com /var/lib/agentix`. Use the trusted Worker
    origin directly. Only a hub bearer key can read `GET /api/admin/export`. The manifest lists
@@ -87,15 +93,22 @@ and `APNS_TOPIC` (app bundle ID). The server needs outbound TLS with HTTP/2 to A
    and publishes a new `hub.db` only after the transaction succeeds. A write, object eviction,
    unknown table or incompatible column can interrupt the copy. Resolve the cause and retry in
    an unused directory. An existing database is never replaced.
-4. Run `node dist/hub-node.cjs --host 127.0.0.1 --port 41100 --data /var/lib/agentix` with
+4. Copy artifacts into a temporary Node host with an empty board. Node keeps objects in `state/objects.db` under the data
+   directory. Use the runner bearer key to list `/state/artifacts/`, GET each object from the
+   Worker and PUT it to the same path on Node, preserving content type, modification time and
+   SHA-256 headers. Verify the downloaded bytes against the originals.
+   Compare the source artifact list before and after copying. Stop that host and move
+   only its `state/` directory beside the imported `hub.db`. Back up both databases.
+5. Run `node dist/hub-node.cjs --host 127.0.0.1 --port 41100 --data /var/lib/agentix` with
    matching `--user`, `--name`, `--pronoun` and `--lang` values. Scheduled work resumes on startup.
    Do not run both schedulers against live clients. Use a TLS reverse proxy that supports
    WebSocket upgrades and unbuffered event streams.
-5. Transfer R2 objects separately. Node keeps objects in `state/objects.db` under the data
-   directory. Use the runner bearer key to list `/state/artifacts/`, GET each object from the
-   Worker and PUT it to the same path on Node, preserving content type, modification time and
-   SHA-256 headers. Verify the downloaded bytes against the originals. Include any machine
-   archives you retain, preserving their versions and metadata. Back up both databases.
 6. Verify `/health`, authenticated `/api/agents`, event delivery, file links and push before
    switching clients. Once the new board accepts writes, switching back requires reconciling
    those writes. Send SIGTERM or SIGINT for a graceful shutdown.
+
+For a rehearsal or rollback before Node starts, redeploy the matching normal `src/index.ts`
+and request `/api/agents` with valid credentials. The first normal object activation uses a
+private storage marker to rearm the scheduler, including overdue work. Verify the result before
+reconnecting clients. After Node starts, reconcile new writes and scheduled jobs before
+reactivating the original board.

@@ -1,5 +1,7 @@
 import { bearerOf, matchesKey } from "./web";
 
+export const PAUSED = "agentix:export-only";
+
 export const tables = [
   "agents", "user_messages", "app_state", "posts", "mentions", "subscriptions", "steps", "inbox", "seen",
   "later", "retired", "machines", "issues", "push_devices", "push_unread", "push_jwt", "artifact_approvals",

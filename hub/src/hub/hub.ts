@@ -7,7 +7,7 @@ import { Artifacts } from "../artifacts";
 import { BADGE_COLORS } from "../badges";
 import { reservationID } from "../board/home";
 import { Board, Refusal, type Row } from "../board";
-import { exportPage } from "../export";
+import { exportPage, PAUSED } from "../export";
 import { Mirror } from "../mirror";
 import { Shared } from "../shared";
 import { AppState } from "../appstate";
@@ -127,6 +127,13 @@ export class Hub implements DurableObject {
   constructor(readonly ctx: DurableObjectState, readonly env: { HUB_KEY?: string; APNS?: string; pushPost?: PushPost; CLOUD?: DurableObjectNamespace; STATE?: R2Bucket; PERSON?: string; APNS_TOPIC?: string; EXPLICIT_MESSAGING?: string } = {}) {
     // PERSON is "<id>/<name>/<pronoun>/<lang>", the person the board works for (src/text.ts).
     setPersonFrom(env.PERSON);
+    // The first normal activation after an export-only deployment resumes overdue work.
+    if (ctx.storage.kv?.get(PAUSED)) {
+      ctx.blockConcurrencyWhile(async () => {
+        await ctx.storage.setAlarm(Date.now());
+        ctx.storage.kv.delete(PAUSED);
+      });
+    }
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.board = new Board(ctx.storage.sql, {
       connected: (machine) => this.taking(machine).length > 0,
