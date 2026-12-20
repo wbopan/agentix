@@ -260,6 +260,63 @@ it("rolls back an interrupted mirror replacement", async () => {
   }
 });
 
+it.each(["legacy", "versioned"])("publishes only a complete multi-batch mirror (%s)", async mode => {
+  const data = tmp();
+  const host = start({ port: 0, host: "127.0.0.1", data, token: "tok" });
+  await new Promise(r => host.server.once("listening", r));
+  const url = "http://127.0.0.1:" + (host.server.address() as { port: number }).port;
+  const db = new DatabaseSync(path.join(data, "hub.db"));
+  const push = async (stamp: string, first: boolean, ids: string[], batch: number, upload: string) => {
+    const response = await fetch(url + "/sync/session?machine=m1", {
+      method: "POST", headers: { Authorization: "Bearer tok", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        machine: "m1", id: "chat", summary: { title: upload }, detail: {}, stamp, first,
+        items: ids.map(id => ({ id, ord: Number(id.slice(-1)) })),
+        ...(mode === "versioned" ? { upload_id: upload, batch, base_version: upload === "old" ? 0 : upload === "delta" ? 2 : 1 } : {}),
+      }),
+    });
+    await response.text();
+    return response.status;
+  };
+  const snapshot = () => ({
+    session: db.prepare("SELECT stamp, summary FROM sessions WHERE id='chat'").get(),
+    items: db.prepare("SELECT id FROM items WHERE session='chat' ORDER BY ord").all(),
+  });
+  try {
+    expect(await push("before", true, ["old1", "old2"], 0, "old")).toBe(200);
+    const before = snapshot();
+    db.exec("CREATE TRIGGER fail_final BEFORE INSERT ON items WHEN NEW.id='new2' BEGIN SELECT RAISE(ABORT,'interrupted'); END");
+    expect(await push("", true, ["new1"], 0, "new")).toBe(200);
+    expect.soft(snapshot()).toEqual(before);
+    expect(await push("after", false, ["new2"], 1, "new")).toBe(500);
+    expect.soft(snapshot()).toEqual(before);
+    expect(await push("", true, ["next1"], 0, "next")).toBe(200);
+    expect(await push("complete", false, ["next2"], 1, "next")).toBe(200);
+    expect(snapshot()).toEqual({
+      session: { stamp: "complete", summary: '{"title":"next"}' },
+      items: [{ id: "next1" }, { id: "next2" }],
+    });
+    const complete = snapshot();
+    expect(await push("", false, ["extra3"], 0, "delta")).toBe(200);
+    if (mode === "versioned") {
+      expect(await push("bad", false, ["bad4"], 1, "new")).toBe(409);
+      expect(await push("gap", false, ["bad5"], 2, "delta")).toBe(409);
+      expect(await push("", false, ["extra3"], 0, "delta")).toBe(200);
+    }
+    expect(snapshot()).toEqual(complete);
+    expect(await push("updated", false, ["extra4"], 1, "delta")).toBe(200);
+    expect(await push("updated", false, ["extra4"], 1, "delta")).toBe(200);
+    if (mode === "versioned") expect(await push("", false, ["stale1"], 0, "delta")).toBe(409);
+    expect(snapshot()).toEqual({
+      session: { stamp: "updated", summary: '{"title":"delta"}' },
+      items: [{ id: "next1" }, { id: "next2" }, { id: "extra3" }, { id: "extra4" }],
+    });
+  } finally {
+    db.close();
+    await host.close();
+  }
+});
+
 it("validates organize before changing pins", async () => {
   const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
   await new Promise((r) => host.server.once("listening", r));
@@ -274,6 +331,156 @@ it("validates organize before changing pins", async () => {
     const agents = await (await fetch(base + "/api/agents", { headers: { Authorization: "Bearer tok" } })).json();
     expect(agents).toMatchObject([{ pin_folded: false }]);
   } finally {
+    await host.close();
+  }
+});
+
+it("rejects replayed mirror starts and invalid item IDs without disturbing a newer upload", async () => {
+  const data = tmp();
+  const host = start({ port: 0, host: "127.0.0.1", data, token: "tok" });
+  await new Promise(r => host.server.once("listening", r));
+  const url = "http://127.0.0.1:" + (host.server.address() as { port: number }).port + "/sync/";
+  const headers = { Authorization: "Bearer tok", "Content-Type": "application/json" };
+  const db = new DatabaseSync(path.join(data, "hub.db"));
+  const post = async (body: object) => {
+    const response = await fetch(url + "session?machine=m", { method: "POST", headers, body: JSON.stringify(body) });
+    await response.text();
+    return response.status;
+  };
+  const manifest = async () => (await fetch(url + "manifest?machine=m", { headers })).json();
+  const items = () => db.prepare("SELECT id FROM items WHERE session='s' ORDER BY id").all().map(r => r.id);
+  const base = { machine: "m", id: "s", summary: {}, detail: {}, first: true };
+  const a = { ...base, upload_id: "a", batch: 0, base_version: 0, stamp: "old", items: [{ id: "old" }] };
+  try {
+    expect(await post(a)).toBe(200);
+    expect(await post(a)).toBe(200);
+    expect.soft(await manifest()).toMatchObject({ versions: { s: 1 } });
+    const b = { ...base, upload_id: "b", batch: 0, base_version: 1, stamp: "", items: [{ id: "new1" }] };
+    expect(await post(b)).toBe(200);
+    expect(await manifest()).toMatchObject({ stamps: { s: "old" }, versions: { s: 1 } });
+    expect.soft(await post(a)).toBe(409);
+    expect.soft(await post({ ...b, first: false, batch: 1, stamp: "new", items: [{ id: "new2" }] })).toBe(200);
+    expect.soft(await post(a)).toBe(409);
+    expect.soft(items()).toEqual(["new1", "new2"]);
+    for (const invalid of [[{ text: "a" }, { text: "b" }], [{ id: "" }], [{ id: null }], [{ id: {} }]]) {
+      expect.soft(await post({ ...base, stamp: "broken", items: invalid })).toBe(400);
+    }
+    expect.soft(items()).toEqual(["new1", "new2"]);
+    expect.soft(await manifest()).toEqual({ stamps: { s: "new" }, counts: {}, versions: { s: 2 } });
+    expect.soft(await post({ ...base, first: false, stamp: "stale", items: [{ id: "wrong" }] })).toBe(409);
+    expect.soft(items()).toEqual(["new1", "new2"]);
+    // Refresh the legacy cache before testing interruption of an incremental upload.
+    expect(await post({ ...base, stamp: "legacy", items: [{ id: "new1" }, { id: "new2" }] })).toBe(200);
+    expect(await manifest()).toEqual({ stamps: { s: "legacy" }, counts: { s: 2 }, versions: { s: 3 } });
+    expect(await post({ ...base, first: false, stamp: "", items: [{ id: "abandoned" }] })).toBe(200);
+    // The next manifest must require a full legacy snapshot. Even a late tail
+    // of the previous upload cannot be mistaken for the new run's delta.
+    expect.soft(await manifest()).toEqual({ stamps: { s: "legacy" }, counts: {}, versions: { s: 3 } });
+    expect.soft(await post({ ...base, first: false, stamp: "late", items: [{ id: "tail" }] })).toBe(409);
+    expect.soft(items()).toEqual(["new1", "new2"]);
+    expect(await post({ ...base, stamp: "final", items: [{ id: "fresh" }, { id: "new1" }, { id: "new2" }] })).toBe(200);
+    expect.soft(items()).toEqual(["fresh", "new1", "new2"]);
+  } finally {
+    db.close();
+    await host.close();
+  }
+});
+
+it.each(["before", "during", "after"])("rejects legacy retries %s versioned publication", async timing => {
+  const data = tmp();
+  const host = start({ port: 0, host: "127.0.0.1", data, token: "tok" });
+  await new Promise(r => host.server.once("listening", r));
+  const url = "http://127.0.0.1:" + (host.server.address() as { port: number }).port + "/sync/";
+  const headers = { Authorization: "Bearer tok", "Content-Type": "application/json" };
+  const db = new DatabaseSync(path.join(data, "hub.db"));
+  const post = async (first: boolean, stamp: string, text: string, batch?: number) => {
+    const body = {
+      machine: "m", id: "chat", summary: { title: stamp }, detail: {}, first, stamp,
+      items: [{ id: first ? "one" : "two", text }],
+      ...(batch === undefined ? {} : { batch, base_version: 0, upload_id: "next" }),
+    };
+    const res = await fetch(url + "session?machine=m", { method: "POST", headers, body: JSON.stringify(body) });
+    await res.text();
+    return res.status;
+  };
+  const manifest = async () => (await fetch(url + "manifest?machine=m", { headers })).json();
+  const texts = () => db.prepare("SELECT body FROM items WHERE session = 'chat' ORDER BY id").all()
+    .map(row => JSON.parse(String(row.body)).text);
+  try {
+    const modern = async () => (await fetch(url + "manifest?machine=m&versioned=1", { headers })).json();
+    await manifest();
+    expect(await post(true, "", "original")).toBe(200);
+    await modern();
+    if (timing === "before") expect.soft(await post(true, "", "original")).toBe(409);
+    expect(await post(true, "", "new", 0)).toBe(200);
+    if (timing === "during") {
+      expect.soft(await post(true, "", "original")).toBe(409);
+      expect.soft(await post(false, "old", "stale")).toBe(409);
+    }
+    expect.soft(await post(false, "v1", "correct", 1)).toBe(200);
+    if (timing === "after") {
+      expect.soft(await post(true, "", "original")).toBe(409);
+      expect.soft(await post(false, "old", "stale")).toBe(409);
+    }
+    expect.soft(await modern()).toEqual({ counts: { chat: 2 }, stamps: { chat: "v1" }, versions: { chat: 1 } });
+    expect.soft(texts()).toEqual(["new", "correct"]);
+    expect.soft(await manifest()).toEqual({ counts: {}, stamps: { chat: "v1" }, versions: { chat: 1 } });
+    expect.soft(await post(false, "old", "stale")).toBe(409);
+    expect.soft(texts()).toEqual(["new", "correct"]);
+    expect(await post(true, "", "replacement")).toBe(200);
+    expect(await post(false, "v2", "complete")).toBe(200);
+    expect(texts()).toEqual(["replacement", "complete"]);
+    expect(await manifest()).toEqual({ counts: { chat: 2 }, stamps: { chat: "v2" }, versions: { chat: 2 } });
+  } finally {
+    db.close();
+    await host.close();
+  }
+});
+
+it("invalidates legacy digests after a versioned edit with the same item count", async () => {
+  const data = tmp();
+  const host = start({ port: 0, host: "127.0.0.1", data, token: "tok" });
+  await new Promise(r => host.server.once("listening", r));
+  const url = "http://127.0.0.1:" + (host.server.address() as { port: number }).port + "/sync/";
+  const headers = { Authorization: "Bearer tok", "Content-Type": "application/json" };
+  const db = new DatabaseSync(path.join(data, "hub.db"));
+  const manifest = async (versioned = false) => (
+    await fetch(url + "manifest?machine=m" + (versioned ? "&versioned=1" : ""), { headers })
+  ).json();
+  const post = async (stamp: string, first: boolean, items: object[], extra = {}) => {
+    const body = { machine: "m", id: "chat", summary: {}, detail: {}, first, stamp, items, ...extra };
+    const res = await fetch(url + "session?machine=m", { method: "POST", headers, body: JSON.stringify(body) });
+    await res.text();
+    return res.status;
+  };
+  const texts = () => db.prepare("SELECT body FROM items WHERE session = 'chat' ORDER BY id").all()
+    .map(row => JSON.parse(String(row.body)).text);
+  const original = { id: "one", text: "original" };
+  const added = { id: "two", text: "added" };
+  try {
+    await manifest();
+    expect(await post("initial", true, [original])).toBe(200);
+    expect(await manifest(true)).toMatchObject({ counts: { chat: 1 }, versions: { chat: 1 } });
+    const edit = { upload_id: "edit", batch: 0, base_version: 1 };
+    db.exec("CREATE TRIGGER fail_edit BEFORE INSERT ON items BEGIN SELECT RAISE(ABORT,'interrupted'); END");
+    expect(await post("edited", false, [{ id: "one", text: "edited" }], edit)).toBe(500);
+    expect(await manifest()).toEqual({ counts: { chat: 1 }, stamps: { chat: "initial" }, versions: { chat: 1 } });
+    expect(texts()).toEqual(["original"]);
+    db.exec("DROP TRIGGER fail_edit");
+    expect(await post("edited", false, [{ id: "one", text: "edited" }], edit)).toBe(200);
+    expect(await manifest(true)).toMatchObject({ counts: { chat: 1 }, versions: { chat: 2 } });
+    for (let i = 0; i < 2; ++i) {
+      expect.soft(await manifest()).toEqual({ counts: {}, stamps: { chat: "edited" }, versions: { chat: 2 } });
+    }
+    expect.soft(await post("stale", false, [added])).toBe(409);
+    expect.soft(texts()).toEqual(["edited"]);
+    expect(await post("restored", true, [original, added])).toBe(200);
+    expect(texts()).toEqual(["original", "added"]);
+    expect(await manifest()).toEqual({ counts: { chat: 2 }, stamps: { chat: "restored" }, versions: { chat: 3 } });
+    expect(await post("delta", false, [{ id: "z", text: "last" }])).toBe(200);
+    expect(texts()).toEqual(["original", "added", "last"]);
+  } finally {
+    db.close();
     await host.close();
   }
 });

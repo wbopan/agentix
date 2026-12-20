@@ -16,7 +16,7 @@ export function shouldBypassProxy(hostname: string, noProxyRaw = process.env.no_
     const entry = raw.trim().toLowerCase();
     if (!entry) continue;
     if (entry === "*") return true;
-    const pat = entry.replace(/:\d+$/, "");
+    const pat = net.isIPv6(entry) ? entry : entry.replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
     if (pat.startsWith(".")) {
       if (host === pat.slice(1) || host.endsWith(pat)) return true;
     } else if (host === pat || host.endsWith(`.${pat}`)) {
@@ -27,12 +27,12 @@ export function shouldBypassProxy(hostname: string, noProxyRaw = process.env.no_
 }
 
 export function proxyForUrl(target: URL, env: NodeJS.ProcessEnv = process.env): URL | null {
-  if (target.protocol !== "http:" && target.protocol !== "https:") return null;
+  const secure = target.protocol === "https:" || target.protocol === "wss:";
+  if (!secure && target.protocol !== "http:" && target.protocol !== "ws:") return null;
   if (shouldBypassProxy(target.hostname, env.no_proxy || env.NO_PROXY || "")) return null;
-  const raw =
-    target.protocol === "https:"
-      ? env.https_proxy || env.HTTPS_PROXY || env.all_proxy || env.ALL_PROXY || ""
-      : env.http_proxy || env.HTTP_PROXY || env.all_proxy || env.ALL_PROXY || "";
+  const raw = secure
+    ? env.https_proxy || env.HTTPS_PROXY || env.all_proxy || env.ALL_PROXY || ""
+    : env.http_proxy || env.HTTP_PROXY || env.all_proxy || env.ALL_PROXY || "";
   if (!raw.trim()) return null;
   try {
     const u = new URL(raw.includes("://") ? raw : `http://${raw}`);
@@ -49,68 +49,79 @@ function proxyAuthHeader(proxy: URL): string | null {
   return `Basic ${Buffer.from(cred).toString("base64")}`;
 }
 
-function connectTunnel(proxy: URL, targetHost: string, targetPort: number, signal?: AbortSignal | null): Promise<net.Socket> {
+const HANDSHAKE_MS = 20_000;
+const hostOf = (url: URL) => url.hostname.replace(/^\[|\]$/g, "");
+
+/** HTTP CONNECT for HTTPS and WebSockets. One deadline covers the proxy and target TLS handshakes. */
+export function connectViaProxy(
+  proxy: URL, target: URL, { signal, timeoutMs = HANDSHAKE_MS }: { signal?: AbortSignal | null; timeoutMs?: number } = {},
+): Promise<net.Socket> {
   return new Promise((resolve, reject) => {
-    const proxyPort = Number(proxy.port) || (proxy.protocol === "https:" ? 443 : 80);
-    const sock: net.Socket =
-      proxy.protocol === "https:"
-        ? tls.connect({ host: proxy.hostname, port: proxyPort, servername: net.isIP(proxy.hostname) ? undefined : proxy.hostname })
-        : net.connect({ host: proxy.hostname, port: proxyPort });
-    let done = false;
-    const finish = (err: Error | null) => {
-      if (done) return;
-      done = true;
-      signal?.removeEventListener("abort", onAbort);
-      if (err) {
-        sock.destroy();
-        reject(err);
-      } else {
-        resolve(sock);
-      }
-    };
-    const onAbort = () => finish(new Error("aborted"));
-    if (signal) {
-      if (signal.aborted) { finish(new Error("aborted")); return; }
-      signal.addEventListener("abort", onAbort, { once: true });
-    }
-    sock.on("error", (e) => finish(e));
-    sock.once("close", () => finish(new Error("proxy closed connection before CONNECT completed")));
-    const onConnect = () => {
-      const auth = proxyAuthHeader(proxy);
-      const lines = [
-        `CONNECT ${targetHost}:${targetPort} HTTP/1.1`,
-        `Host: ${targetHost}:${targetPort}`,
-        ...(auth ? [`Proxy-Authorization: ${auth}`] : []),
-        "Proxy-Connection: Keep-Alive",
-        "",
-        "",
-      ];
-      sock.write(lines.join("\r\n"));
-    };
-    sock.once(proxy.protocol === "https:" ? "secureConnect" : "connect", onConnect);
+    signal?.throwIfAborted();
+    const secure = target.protocol === "https:" || target.protocol === "wss:";
+    const authority = target.hostname + ":" + (target.port || (secure ? 443 : 80));
+    const auth = proxyAuthHeader(proxy);
+    const host = hostOf(proxy);
+    const port = Number(proxy.port) || (proxy.protocol === "https:" ? 443 : 80);
+    const socket = proxy.protocol === "https:"
+      ? tls.connect({ host, port, servername: net.isIP(host) ? undefined : host })
+      : net.connect({ host, port });
+    let stream: net.Socket = socket;
     let buf = Buffer.alloc(0);
-    const onData = (chunk: Buffer) => {
+    const abort = () => fail(new Error("aborted"));
+    const closed = () => fail(new Error("proxy closed during handshake"));
+    const timer = setTimeout(() => fail(new Error("proxy CONNECT timed out")), timeoutMs);
+    function watch() {
+      stream.once("error", fail);
+      stream.once("end", closed);
+      stream.once("close", closed);
+    }
+    function unwatch() {
+      stream.off("error", fail);
+      stream.off("end", closed);
+      stream.off("close", closed);
+    }
+    function cleanup() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      socket.off("readable", readHead);
+      unwatch();
+    }
+    function fail(err: Error) {
+      cleanup();
+      stream.destroy();
+      reject(err);
+    }
+    function ready() {
+      cleanup();
+      resolve(stream);
+    }
+    function readHead() {
+      const chunk: Buffer | null = socket.read();
+      if (!chunk) return;
       buf = Buffer.concat([buf, chunk]);
       const end = buf.indexOf("\r\n\r\n");
-      if (end < 0) {
-        if (buf.length > 65536) {
-          sock.off("data", onData);
-          finish(new Error("proxy CONNECT header too large"));
-        }
-        return;
-      }
-      sock.off("data", onData);
-      const statusLine = buf.subarray(0, end).toString("latin1").split("\r\n")[0] || "";
-      const m = /^HTTP\/\d\.\d\s+(\d+)/.exec(statusLine);
-      if (!m || Number(m[1]) < 200 || Number(m[1]) >= 300) {
-        finish(new Error(`proxy CONNECT failed: ${statusLine}`));
-        return;
-      }
-      const leftover = buf.subarray(end + 4);
-      if (leftover.length) sock.unshift(leftover);
-      finish(null);
-    };
-    sock.on("data", onData);
+      if ((end < 0 ? buf.length : end) > 65536) return fail(new Error("proxy CONNECT header too large"));
+      if (end < 0) return;
+      socket.off("readable", readHead);
+      const line = buf.subarray(0, buf.indexOf("\r\n")).toString("latin1");
+      if (!/^HTTP\/\d\.\d\s+2\d\d(?:\s|$)/.test(line)) return fail(new Error(`proxy CONNECT failed: ${line}`));
+      if (buf.length > end + 4) socket.unshift(buf.subarray(end + 4));
+      if (!secure) return ready();
+      unwatch();
+      const host = hostOf(target);
+      const encrypted = tls.connect({ socket, host, servername: net.isIP(host) ? undefined : host });
+      stream = encrypted;
+      watch();
+      encrypted.once("secureConnect", ready);
+    }
+    watch();
+    signal?.addEventListener("abort", abort, { once: true });
+    socket.once(proxy.protocol === "https:" ? "secureConnect" : "connect", () => {
+      const authLine = auth ? `Proxy-Authorization: ${auth}\r\n` : "";
+      socket.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${authLine}Proxy-Connection: Keep-Alive\r\n\r\n`);
+      socket.on("readable", readHead);
+    });
   });
 }
 
@@ -139,8 +150,7 @@ async function sendProxied(target: URL, proxy: URL, init: RequestInit, redirects
   let res: http.IncomingMessage;
   if (target.protocol === "https:") {
     const port = Number(target.port) || 443;
-    const tunnel = await connectTunnel(proxy, target.hostname, port, signal);
-    const tlsSock = tls.connect({ socket: tunnel, servername: net.isIP(target.hostname) ? undefined : target.hostname });
+    const tlsSock = await connectViaProxy(proxy, target, { signal });
     res = await new Promise<http.IncomingMessage>((resolve, reject) => {
       let settled = false;
       const fail = (e: Error) => {
@@ -182,7 +192,7 @@ async function sendProxied(target: URL, proxy: URL, init: RequestInit, redirects
     res = await new Promise<http.IncomingMessage>((resolve, reject) => {
       const req = mod.request(
         {
-          host: proxy.hostname,
+          host: hostOf(proxy),
           port: proxyPort,
           path: target.href,
           method,
@@ -192,6 +202,11 @@ async function sendProxied(target: URL, proxy: URL, init: RequestInit, redirects
         },
         resolve,
       );
+      const timer = setTimeout(() => req.destroy(new Error("proxy connection timed out")), HANDSHAKE_MS);
+      req.once("socket", socket => {
+        socket.once(proxy.protocol === "https:" ? "secureConnect" : "connect", () => clearTimeout(timer));
+      });
+      req.once("close", () => clearTimeout(timer));
       req.on("error", reject);
       if (bodyBuf !== null) req.write(bodyBuf);
       req.end();

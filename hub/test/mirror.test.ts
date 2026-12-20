@@ -139,7 +139,7 @@ describe("Mirror.organize, item and markRead", () => {
       first: false,
       items: [],
     });
-    expect(res.items).toBe(2);
+    expect(res).toEqual({ items: 2 });
     expect(mirror.manifest("work-mac")["old-chat"]).toBe("new-stamp");
     expect(mirror.allSummaries().get("old-chat")?.title).toBe("Live Title");
   });

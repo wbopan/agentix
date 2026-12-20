@@ -35,3 +35,27 @@ the sign-in token and QR code again.
 
 The hub also exposes the runner's conversations over HTTP at `/v1/sessions`, signed in with the same token
 (`Authorization: Bearer <token>`). The web client and the native app are both built on it.
+The hub and Node runner reject malformed JSON and incorrectly typed session fields with HTTP 400.
+For example, send `{"text":"123"}` for a numeric message and `{"invert":false}` for a boolean option.
+
+## Node runner networking
+
+The Node runner uses `HTTP_PROXY` for HTTP and WS, `HTTPS_PROXY` for HTTPS and WSS, and
+`ALL_PROXY` as a fallback. Lowercase names take precedence. Set `NO_PROXY` to a comma-separated
+list of hosts or domain suffixes to bypass the proxy, or to `*` for all connections.
+The runner supports HTTP and HTTPS proxies, including credentials in the proxy URL.
+It allows 20 seconds for proxy connection setup, including CONNECT and TLS negotiation.
+
+The hub keeps the previous offline transcript visible until the last batch of a mirror update
+commits. A failed batch leaves the previous transcript and its version intact. Both runners
+send an upload ID, a batch number and the version they read from the manifest. The hub
+rejects outdated batches with HTTP 409.
+
+Older runners have no upload IDs. Run only one legacy upload at a time per machine.
+New runners request `/sync/manifest` with `versioned=1`. Once a versioned runner
+reads the manifest or writes a batch, the hub rejects legacy batches for that
+machine, including retries of the first batch. To switch back, let the legacy
+runner start a fresh sync by reading its own manifest. A legacy runner must
+resend a session in full after an interrupted upload or a versioned publication,
+even if the item count stayed the same. After that replacement it can send
+deltas again. Versioned runners still receive the item counts for incremental sync.

@@ -12,6 +12,26 @@ describe("MCP requests", () => {
 });
 
 describe("app request bodies", () => {
+  it("checks attachment objects before session creation or delivery", () => {
+    for (const schema of [api.SessionMessage, api.SessionCreate]) {
+      for (const bad of [null, {}, { data: null }, { data: 0 }, { data: "abc" }, { data: "a=b=" }, { data: "!!!!" }]) {
+        expect(schema.safeParse({ attachments: [bad] }).success).toBe(false);
+      }
+      const files = [{ data: "AA==\n" }, { data: "" }];
+      expect(schema.parse({ attachments: files }).attachments).toEqual([{ data: "AA==" }, { data: "" }]);
+    }
+  });
+  it("rejects partial or inconsistent upload identifiers", () => {
+    const base = { machine: "m", id: "s", summary: {}, detail: {}, items: [], first: true, stamp: "" };
+    expect(api.SyncSession.safeParse(base).success).toBe(true);
+    expect(api.SyncSession.safeParse({ ...base, upload_id: "u", base_version: 0, batch: 0 }).success).toBe(true);
+    for (const fields of [
+      { batch: 0 }, { upload_id: "u" }, { upload_id: "u", batch: 0 }, { base_version: 0 },
+      { upload_id: "u", batch: 1, base_version: 0 }, { upload_id: "u", batch: -1, base_version: 0 },
+    ]) {
+      expect(api.SyncSession.safeParse({ ...base, ...fields }).success).toBe(false);
+    }
+  });
   it("names the push device device_id, as the app sends it", () => {
     const body = api.PushDevice.parse({ device_id: "d1", token: "t", platform: "ios", env: "production" });
     expect(body.device_id).toBe("d1");

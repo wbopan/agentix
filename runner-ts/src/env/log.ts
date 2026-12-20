@@ -16,11 +16,16 @@ export function clock(d = new Date()): string {
   return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
 }
 
-export function log(...parts: unknown[]): void {
+function writeLog(stream: NodeJS.WritableStream, parts: unknown[]): void {
   const text = parts.map((p) => (p instanceof Error ? p.stack || p.message : typeof p === "string" ? p : String(p))).join(" ");
   remember("log", { text: text.slice(0, 2000) });
-  try { process.stdout.write(`${clock()} ${text}\n`); } catch { /* the log may be on a full disk */ }
+  try { stream.write(`${clock()} ${text}\n`); } catch { /* the log may be on a full disk */ }
 }
+
+export function log(...parts: unknown[]): void { writeLog(process.stdout, parts); }
+
+/** Keep diagnostics out of command output, including JSON and streaming responses. */
+export function diagnostic(...parts: unknown[]): void { writeLog(process.stderr, parts); }
 
 /** A logger whose lines start with a module name ("shared:", "state:"). */
 export const logger = (name: string) => (...parts: unknown[]) => log(`${name}:`, ...parts);

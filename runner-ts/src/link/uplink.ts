@@ -1,6 +1,7 @@
 // In-process mirror of changed conversations to the hub (/sync/manifest, /sync/session).
 // Port of runner/uplink.py — runs in-process against the live Store (no subprocess re-importing runner).
 
+import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
@@ -71,21 +72,29 @@ export interface UplinkResult {
   failed: number;
 }
 
-export async function runUplink(
-  store: Store,
-  machine: string,
-  opts: { dry?: boolean; stateDir?: string; hubUrl?: string; token?: string } = {},
-): Promise<UplinkResult> {
+type Options = { dry?: boolean; stateDir?: string; hubUrl?: string; token?: string };
+const uploads = new Map<string, Promise<UplinkResult>>();
+
+export async function runUplink(store: Store, machine: string, opts: Options = {}): Promise<UplinkResult> {
+  // Serialize the manifest read, batches and local digest update as a single operation.
+  const run = () => uploadSessions(store, machine, opts);
+  const pending = uploads.get(machine)?.then(run, run) ?? run();
+  uploads.set(machine, pending);
+  try { return await pending; }
+  finally { if (uploads.get(machine) === pending) uploads.delete(machine); }
+}
+
+async function uploadSessions(store: Store, machine: string, opts: Options): Promise<UplinkResult> {
   const dry = Boolean(opts.dry);
-  const sentPath = join(opts.stateDir ?? STATE, "uplink-sent.json");
+  const sentPath = join(opts.stateDir ?? STATE, "uplink-sent-v2.json");
   const hubOpts = { hub: opts.hubUrl, key: opts.token, machine, timeoutMs: 120_000, retries: 4 };
 
-  const manifest: { stamps?: Record<string, string>; counts?: Record<string, number> } = dry
+  const manifest: { stamps?: Record<string, string>; counts?: Record<string, number>; versions?: Record<string, number> } = dry
     ? { stamps: {}, counts: {} }
-    : await hubCall("manifest", undefined, { ...hubOpts, method: "GET" });
+    : await hubCall("manifest?versioned=1", undefined, { ...hubOpts, method: "GET" });
   const have = manifest.stamps || {};
   const counts = manifest.counts || {};
-  const sent: Record<string, Record<string, number>> = readJson(sentPath, {}) || {};
+  const sent: Record<string, { version: number; digests: Record<string, number> }> = readJson(sentPath, {}) || {};
 
   const sessions = [...store.sessions.values()].sort((a, b) => (b.updated || 0) - (a.updated || 0));
   const total: UplinkResult = { pushed: 0, whole: 0, skipped: 0, items: 0, characters: 0, cut: 0, failed: 0 };
@@ -120,7 +129,9 @@ export async function runUplink(
         }
         hashed.push([it, crc32(Buffer.from(text, "utf8")) >>> 0]);
       }
-      const { items, first, digests } = toSend(hashed, sent[s.id], counts[s.id]);
+      const version = manifest.versions?.[s.id] ?? 0;
+      const cached = sent[s.id];
+      const { items, first, digests } = toSend(hashed, cached?.version === version ? cached.digests : undefined, counts[s.id]);
       const runs: Item[][] = [];
       let run: Item[] = [];
       let size = 0;
@@ -138,6 +149,7 @@ export async function runUplink(
       runs.push(run);
       total.items += items.length;
       if (!dry) {
+        const uploadId = randomUUID();
         for (let i = 0; i < runs.length; i += 1) {
           const last = i === runs.length - 1;
           await hubCall(
@@ -147,6 +159,9 @@ export async function runUplink(
               id: s.id,
               summary,
               detail,
+              base_version: version,
+              upload_id: uploadId,
+              batch: i,
               stamp: last ? stamp : "",
               first: first && i === 0,
               items: runs[i],
@@ -154,7 +169,7 @@ export async function runUplink(
             { ...hubOpts, method: "POST" },
           );
         }
-        sent[s.id] = digests;
+        sent[s.id] = { version: version + 1, digests };
       }
       total.pushed += 1;
       total.whole += first ? 1 : 0;

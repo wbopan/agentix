@@ -10,7 +10,7 @@ const flag = z.boolean().nullish();
 export const PinsReorder = z.object({ host: z.unknown().nullish(), order: z.array(z.unknown()).nullish() });
 
 /** `POST /v1/sessions/<id>/engine`: another account or engine for a conversation. */
-export const SessionEngine = z.looseObject({ engine: z.unknown().nullish(), model: z.unknown().nullish() });
+export const SessionEngine = z.looseObject({ engine: z.string().nullish(), model: z.string().nullish(), lazy: flag });
 
 /** `POST /v1/sessions/<id>/recycle`: start a fresh lean conversation, optionally with a first message. */
 export const SessionRecycle = z.looseObject({ text: z.string().nullish(), device: z.string().nullish() });
@@ -31,10 +31,22 @@ export const SessionOrganize = z.looseObject({
 });
 export type SessionOrganize = z.infer<typeof SessionOrganize>;
 
+/** Strip line wraps before checking the alphabet and padding, including for empty files. */
+export const SessionAttachments = z.array(z.looseObject({
+  name: z.string().nullish(),
+  mime: z.string().nullish(),
+  data: z.string().transform(value => value.replace(/\s+/g, "")).refine(
+    value => value.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(value),
+    "invalid base64 attachment data",
+  ),
+}));
+
 /** `POST /v1/sessions/<id>/messages`: the person's message (`by` set: one from the board or a runner). */
 export const SessionMessage = z.looseObject({
   text: z.string().nullish(),
-  attachments: z.array(z.unknown()).nullish(),
+  agent: z.string().nullish(),
+  invert: flag,
+  attachments: SessionAttachments.nullish(),
   by: z.string().nullable().optional(),
   device: z.string().nullish(),
   /** The client follows `recycled_to` (also the X-Agentix-Recycle: 1 header). */
@@ -45,13 +57,17 @@ export const SessionMessage = z.looseObject({
 export type SessionMessage = z.infer<typeof SessionMessage>;
 
 /** `POST /v1/sessions`: a new conversation (`agent` set: one the board starts for an agent). */
-export const SessionCreate = z.looseObject({
-  text: z.string().nullish(),
-  engine: z.string().nullable().optional(),
+export const SessionCreate = SessionMessage.extend({
+  engine: z.string().nullish(),
   model: z.string().nullish(),
-  agent: z.string().nullish(),
   cwd: z.string().nullish(),
+  title: z.string().nullish(),
+  repo: z.string().nullish(),
+  recycle_from: z.string().nullish(),
 });
+
+export const TextBody = z.object({ text: z.string() });
+export const JsonObject = z.record(z.string(), z.unknown());
 
 /** `GET/POST /v1/control`: one setting changed. */
 export const ControlChange = z.looseObject({ key: z.string().nullish(), value: z.unknown().nullish() });
@@ -118,6 +134,11 @@ export const SyncSession = z.looseObject({
   detail: z.record(z.string(), z.unknown()),
   stamp: z.string(),
   first: z.boolean(),
-  items: z.array(z.record(z.string(), z.unknown())),
-});
+  upload_id: z.string().min(1).optional(),
+  batch: z.int().nonnegative().optional(),
+  base_version: z.int().nonnegative().optional(),
+  items: z.array(z.looseObject({ id: z.union([z.string().regex(/\S/), z.int()]) })),
+}).refine(p => (p.upload_id === undefined && p.batch === undefined && p.base_version === undefined) ||
+  (p.upload_id !== undefined && p.batch !== undefined && p.base_version !== undefined && (!p.first || p.batch === 0)),
+  "upload_id, base_version and batch must occur together, with first only on batch zero");
 export type SyncSession = z.infer<typeof SyncSession>;

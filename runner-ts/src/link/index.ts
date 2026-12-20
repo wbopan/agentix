@@ -5,7 +5,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import WebSocket from "ws";
-import { type EngineInfo, type HubMessage, type RunnerMessage } from "@agentix/protocol";
+import { type EngineInfo, HubMessage, issueText, type RunnerMessage } from "@agentix/protocol";
 import { type Router } from "../api/router";
 import { hubAddress, machineName, runnerKey } from "../env/identity";
 import { shuttingDown } from "../env/lifecycle";
@@ -33,7 +33,8 @@ import {
   type PendingTunnelReq,
   type TurnState,
 } from "./env-ops";
-import { connectViaProxy, proxyFor, runTunnelRequest } from "./tunnel";
+import { connectViaProxy, proxyForUrl } from "../env/proxy";
+import { runTunnelRequest } from "./tunnel";
 import { acknowledgeHandoff } from "./handoff";
 import { runUplink } from "./uplink";
 
@@ -391,9 +392,7 @@ export class Link {
 
   private async dial(url: string): Promise<WebSocket> {
     const u = new URL(url);
-    const secure = u.protocol === "wss:";
-    const port = Number(u.port) || (secure ? 443 : 80);
-    const proxy = proxyFor(u.hostname);
+    const proxy = proxyForUrl(u);
     const headers = {
       Authorization: `Bearer ${this.key}`,
       "User-Agent": "agentix-runner",
@@ -401,8 +400,8 @@ export class Link {
 
     let wsOpts: WebSocket.ClientOptions = { headers, handshakeTimeout: 20_000, maxPayload: 64 * 1024 * 1024 };
     if (proxy) {
-      const sock = await connectViaProxy(proxy, u.hostname, port, secure);
-      wsOpts = { ...wsOpts, createConnection: () => sock } as unknown as WebSocket.ClientOptions;
+      const sock = await connectViaProxy(proxy, u);
+      wsOpts = { ...wsOpts, createConnection: () => sock };
     }
 
     return new Promise((resolve, reject) => {
@@ -462,16 +461,15 @@ export class Link {
       ws.on("message", (data: WebSocket.RawData) => {
         resetPongTimeout();
         if (this.halted) return;
-        const text = typeof data === "string" ? data : Buffer.isBuffer(data) ? data.toString("utf8") : Buffer.concat(data as Buffer[]).toString("utf8");
+        const bytes = Array.isArray(data) ? Buffer.concat(data) : data;
+        const text = Buffer.isBuffer(bytes) ? bytes.toString("utf8") : Buffer.from(bytes).toString("utf8");
         if (text === "pong") return;
-        let msg: HubMessage;
-        try {
-          msg = JSON.parse(text) as HubMessage;
-        } catch (e) {
-          log("invalid hub message", e);
-          return;
-        }
-        this.handleHubMessage(msg);
+        let raw: unknown;
+        try { raw = JSON.parse(text); }
+        catch { log("invalid hub JSON"); return; }
+        const msg = HubMessage.safeParse(raw);
+        if (!msg.success) { log("invalid hub message", issueText(msg.error)); return; }
+        this.handleHubMessage(msg.data);
       });
 
       ws.once("close", (code, reason) => finish(`closed (${code} ${reason.toString("utf8")})`));
@@ -526,7 +524,7 @@ export class Link {
         return;
       case "names":
         this.swarmdRecycle = Boolean(m.caps?.recycle);
-        this.store.boardDirectory(m as unknown as Record<string, unknown>);
+        this.store.boardDirectory(m);
         void this.syncBoardState();
         return;
       case "organize": {

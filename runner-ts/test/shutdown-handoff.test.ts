@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import type { SendTurn } from "@agentix/protocol";
 import { WebSocketServer } from "ws";
 import { buildRouter } from "../src/api/routes";
 import { Link } from "../src/link/index";
@@ -182,13 +183,14 @@ describe("shutdown, R2 flush, services serialization, and Link follow/gateway sw
     client.send(JSON.stringify({
       type: "send",
       agent: "test-agent",
-      turn: "t1",
+      turn: 1,
+      by: null,
       session_id: sid,
       engine: "claude-deepseek",
       model: "opus@high",
       cwd: dir,
       text: "ping",
-    }));
+    } satisfies SendTurn));
 
     for (let i = 0; i < 40 && !setModelArgs; i++) await new Promise((r) => setTimeout(r, 25));
     expect(setModelArgs).toEqual(["opus@high", "claude-deepseek"]);
@@ -205,29 +207,31 @@ describe("shutdown, R2 flush, services serialization, and Link follow/gateway sw
     client.send(JSON.stringify({
       type: "send",
       agent: "burst-agent",
-      turn: "t-burst",
+      turn: 2,
+      by: null,
+      model: "",
       session_id: burstSid,
       engine: "claude-code",
       cwd: dir,
       text: "burst check",
-    }));
+    } satisfies SendTurn));
 
     // Wait past the 5s initial follow window, then fire 8 rapid session events 40ms apart (320ms total).
     // Under the old bug, 3 rapid wakes finished follow() in ~120ms (<5.5s). Monotonic 3s rest must hold until >= ~7.0s!
     await new Promise((r) => setTimeout(r, 5150));
-    expect(received.some((m) => m.type === "turn_end" && m.turn === "t-burst")).toBe(false);
+    expect(received.some((m) => m.type === "turn_end" && m.turn === 2)).toBe(false);
     for (let i = 0; i < 8; i++) {
       store.events.emit("session", { session: burstSid });
       await new Promise((r) => setTimeout(r, 40));
     }
     // Right after the 8-event burst (~5.5s), follow() must STILL be open!
-    expect(received.some((m) => m.type === "turn_end" && m.turn === "t-burst")).toBe(false);
+    expect(received.some((m) => m.type === "turn_end" && m.turn === 2)).toBe(false);
     // Wait for genuine quiet rest to complete and emit turn_end.
-    for (let i = 0; i < 120 && !received.some((m) => m.type === "turn_end" && m.turn === "t-burst"); i++) {
+    for (let i = 0; i < 120 && !received.some((m) => m.type === "turn_end" && m.turn === 2); i++) {
       await new Promise((r) => setTimeout(r, 50));
     }
     const elapsed = Date.now() - tStart;
-    expect(received.some((m) => m.type === "turn_end" && m.turn === "t-burst")).toBe(true);
+    expect(received.some((m) => m.type === "turn_end" && m.turn === 2)).toBe(true);
     expect(elapsed).toBeGreaterThanOrEqual(7000);
 
     store.send = origSend;

@@ -3,6 +3,7 @@
 
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
+import { api as wire } from "@agentix/protocol";
 import { AcpDetached, AcpError } from "../acp/rpc";
 import { shuttingDown } from "../env/lifecycle";
 import { log, now as nowSec, RECENT, remember } from "../env/log";
@@ -42,7 +43,7 @@ import { AgentUse, dayStart } from "../usage/agentuse";
 import { sessionCalls, sessionInfo, turnStats } from "../usage/info";
 import { allUsage } from "../usage/probes";
 import { serveFile, statNs, type Thumbnailer } from "./files";
-import { badRequest, bodyObject, bytes, HttpError, intParam, json, notFound, truthy, type ApiRequest, type ApiResponse } from "./http";
+import { badRequest, bodyObject, requestBody, bytes, HttpError, intParam, json, notFound, truthy, type ApiRequest, type ApiResponse } from "./http";
 import {
   archiveInfo,
   FileNotFoundError,
@@ -472,26 +473,25 @@ export function buildRouter(deps: RouteDeps): Router {
   });
 
   router.post("/v1/sessions", async ({ req }) => {
-    const optStr = (v: unknown): string | null => (typeof v === "string" ? v : null);
-    const body = bodyObject(req);
-    const recycleFrom = String(body.recycle_from || "").trim() || null;
+    const body = requestBody(req, wire.SessionCreate);
+    const recycleFrom = body.recycle_from?.trim() || null;
     if (recycleFrom) {
       const blocked = store.checkRecycleSource(recycleFrom);
       if (blocked) return json(409, { error: "recycle_busy", ...blocked });
     }
-    const device = String(body.device || req.headers["x-agentix-device"] || "").trim() || null;
+    const device = (body.device || req.headers["x-agentix-device"] || "").trim() || null;
     const s = await store.newSession({
-      text: String(body.text || "").trim(),
-      cwd: optStr(body.cwd),
-      model: optStr(body.model),
-      attachments: Array.isArray(body.attachments) ? body.attachments : null,
-      engine: optStr(body.engine),
-      agent: optStr(body.agent),
-      by: optStr(body.by),
-      title: optStr(body.title),
-      repo: optStr(body.repo),
+      text: (body.text ?? "").trim(),
+      cwd: body.cwd ?? null,
+      model: body.model ?? null,
+      attachments: body.attachments ?? null,
+      engine: body.engine ?? null,
+      agent: body.agent ?? null,
+      by: body.by ?? null,
+      title: body.title ?? null,
+      repo: body.repo ?? null,
       device,
-      messageId: optStr(body.message_id),
+      messageId: body.message_id ?? null,
     });
     const sentItem = [...s.pending].reverse().find((p) => p.kind === "user");
     const res: Record<string, unknown> = { session: s.summary() };
@@ -512,9 +512,12 @@ export function buildRouter(deps: RouteDeps): Router {
   });
 
   router.post("/v1/sessions/:id/messages", async ({ req, params }) => {
-    const body = bodyObject(req);
+    const body = requestBody(req, wire.SessionMessage);
+    const text = (body.text ?? "").trim();
+    const attachments = body.attachments ?? null;
+    if (!text && !attachments?.length) return json(400, { error: "text is empty" });
     const s = store.get(params.id);
-    store.markBoard(s.id, typeof body.agent === "string" ? body.agent : null);
+    store.markBoard(s.id, body.agent ?? null);
     if (
       !body.agent &&
       !store.board.has(s.id) &&
@@ -530,25 +533,22 @@ export function buildRouter(deps: RouteDeps): Router {
             : store.agyAccountOf(s.id);
       await store.onBoard(s, eng);
     }
-    const text = String(body.text || "").trim();
-    const attachments = Array.isArray(body.attachments) ? body.attachments : null;
-    if (!text && !attachments?.length) return json(400, { error: "text is empty" });
-    const device = String(body.device || req.headers["x-agentix-device"] || "").trim() || null;
+    const device = (body.device || req.headers["x-agentix-device"] || "").trim() || null;
     const item = store.send(s, {
       text,
       attachments,
-      invert: Boolean(body.invert),
-      by: typeof body.by === "string" ? body.by : null,
+      invert: body.invert ?? false,
+      by: body.by ?? null,
       device,
-      messageId: typeof body.message_id === "string" ? body.message_id : null,
+      messageId: body.message_id ?? null,
     });
     return json(202, { ok: true, item });
   });
 
   router.post("/v1/sessions/:id/error", ({ req, params }) => {
-    const body = bodyObject(req);
+    const body = requestBody(req, wire.TextBody);
     const s = store.get(params.id);
-    const text = String(body.text || "").trim();
+    const text = (body.text ?? "").trim();
     if (!text) return json(400, { error: "text is empty" });
     store.recordError(s, text);
     return json(200, { ok: true });
@@ -561,7 +561,8 @@ export function buildRouter(deps: RouteDeps): Router {
   });
 
   router.post("/v1/sessions/:id/organize", ({ req, params }) => {
-    store.organize(store.get(params.id), bodyObject(req));
+    const body = requestBody(req, wire.SessionOrganize);
+    store.organize(store.get(params.id), body);
     return json(200, { ok: true });
   });
 
@@ -571,12 +572,12 @@ export function buildRouter(deps: RouteDeps): Router {
   });
 
   router.post("/v1/sessions/:id/model", async ({ req, params }) => {
-    const body = bodyObject(req);
+    const body = requestBody(req, wire.SessionEngine);
     await store.setModel(
       store.get(params.id),
-      typeof body.model === "string" ? body.model : null,
-      typeof body.engine === "string" ? body.engine : null,
-      Boolean(body.lazy),
+      body.model ?? null,
+      body.engine ?? null,
+      body.lazy ?? false,
     );
     return json(200, { ok: true });
   });
@@ -612,7 +613,7 @@ export function buildRouter(deps: RouteDeps): Router {
   router.post("/v1/prefs", ({ req }) => json(200, writeAppPrefs(bodyObject(req), { store: settingsView })));
 
   router.post("/v1/control", ({ req }) => {
-    const body = bodyObject(req);
+    const body = requestBody(req, wire.ControlChange);
     return json(200, writeControl(typeof body.key === "string" ? body.key : "", body.value, instPaths(), settingsView));
   });
 

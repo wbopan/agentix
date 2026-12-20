@@ -1,6 +1,7 @@
 // A copy of every machine's conversations as the runners serve them (summaries and slim transcript items),
 // so they can be read while the machine is off. Filled by server/uplink.py.
 
+import type { api } from "@agentix/protocol";
 import type { Row, Sql } from "./board";
 
 const SCHEMA = `
@@ -9,13 +10,23 @@ CREATE TABLE IF NOT EXISTS sessions (
   archived INTEGER NOT NULL, worker INTEGER NOT NULL, sort REAL NOT NULL, stamp TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS items (session TEXT NOT NULL, id TEXT NOT NULL, ord REAL NOT NULL, body TEXT NOT NULL, PRIMARY KEY (session, id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS items_ord ON items (session, ord);
+CREATE TABLE IF NOT EXISTS mirror_versions (
+  machine TEXT NOT NULL, session TEXT NOT NULL, version INTEGER NOT NULL,
+  PRIMARY KEY (machine, session)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS mirror_versioned_writers (
+  machine TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS mirror_legacy_reset (
+  machine TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (machine, session)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS mirror_uploads (
+  session TEXT PRIMARY KEY, machine TEXT NOT NULL, upload TEXT NOT NULL,
+  batch INTEGER NOT NULL, replace_all INTEGER NOT NULL, stamp TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS mirror_stage (
+  session TEXT NOT NULL, id TEXT NOT NULL, ord REAL NOT NULL, body TEXT NOT NULL,
+  PRIMARY KEY (session, id)) WITHOUT ROWID;
 `;
 
 /** One request of the uplink: a conversation's record and a run of its items. `first` starts the conversation over. */
-export interface Push {
-  machine: string; id: string; summary: Row; detail: Row; stamp: string;
-  first: boolean; items: Row[];
-}
+export type Push = api.SyncSession;
 
 export interface SearchHit {
   id: string;
@@ -137,7 +148,7 @@ function extractSnippet(text: string, terms: string[], maxLen = 110): string {
 }
 
 export class Mirror {
-  constructor(private sql: Sql & { transaction?<T>(run: () => T): T }) {
+  constructor(private sql: Sql, private transaction?: <T>(run: () => T) => T) {
     sql.exec(SCHEMA);
   }
 
@@ -148,16 +159,107 @@ export class Mirror {
     return Object.fromEntries(this.all("SELECT id, stamp FROM sessions WHERE machine = ?", machine).map((s) => [s.id, s.stamp]));
   }
 
-  push(p: Push): { items: number } {
-    return this.sql.transaction ? this.sql.transaction(() => this.writeBatch(p)) : this.writeBatch(p);
+  /** Legacy clients start every run by reading the manifest. They cannot identify an
+   * abandoned delta otherwise. Versioned uploads can span any number of manifest reads. */
+  beginSync(machine: string, versioned: boolean) {
+    return this.atomic(() => {
+      // A legacy retry carries no upload ID, even when it repeats the first batch.
+      // Only a fresh legacy manifest can reopen writes after a versioned takeover.
+      if (versioned) this.claimVersioned(machine);
+      else this.sql.exec("DELETE FROM mirror_versioned_writers WHERE machine = ?", machine);
+      for (const row of this.all("SELECT session FROM mirror_uploads WHERE machine = ? AND upload = '' AND stamp = ''", machine)) {
+        this.interruptLegacy(machine, row.session);
+      }
+      // A missing count forces the legacy uploader to send a complete replacement.
+      const counts = this.counts(machine);
+      if (!versioned) {
+        for (const row of this.all("SELECT session FROM mirror_legacy_reset WHERE machine = ?", machine)) {
+          delete counts[row.session];
+        }
+      }
+      const versions = Object.fromEntries(this.all("SELECT session, version FROM mirror_versions WHERE machine = ?", machine)
+        .map(row => [row.session, row.version]));
+      return { stamps: this.manifest(machine), counts, versions };
+    });
   }
 
-  private writeBatch(p: Push): { items: number } {
-    if (p.first) this.sql.exec("DELETE FROM items WHERE session = ?", p.id);
-    for (const item of p.items) {
-      this.sql.exec("INSERT OR REPLACE INTO items (session, id, ord, body) VALUES (?, ?, ?, ?)", p.id, String(item.id), Number(item.ord) || 0, JSON.stringify(item));
+  private claimVersioned(machine: string): void {
+    this.sql.exec("INSERT OR IGNORE INTO mirror_versioned_writers (machine) VALUES (?)", machine);
+  }
+
+  private invalidateLegacyCache(machine: string, session: string): void {
+    // Legacy clients only compare counts. A versioned edit can change the text
+    // without changing the count, invalidating the old client's cached digests.
+    this.sql.exec("INSERT OR IGNORE INTO mirror_legacy_reset (machine, session) VALUES (?, ?)", machine, session);
+  }
+
+  private interruptLegacy(machine: string, session: string): void {
+    this.invalidateLegacyCache(machine, session);
+    this.sql.exec("DELETE FROM mirror_stage WHERE session = ?", session);
+    this.sql.exec("DELETE FROM mirror_uploads WHERE session = ?", session);
+  }
+
+  push(p: Push): { items: number } | null {
+    return this.atomic(() => this.writeBatch(p));
+  }
+
+  private atomic<T>(run: () => T): T {
+    if (this.transaction) return this.transaction(run);
+    // Standalone SQLite callers only have exec. Both hosts supply transactionSync.
+    this.sql.exec("SAVEPOINT mirror_batch");
+    try {
+      return run();
+    } catch (e) {
+      this.sql.exec("ROLLBACK TO mirror_batch");
+      throw e;
+    } finally {
+      this.sql.exec("RELEASE mirror_batch");
     }
-    // The stamp is written with the last run of items, so a conversation cut short is pushed again.
+  }
+
+  private writeBatch(p: Push): { items: number } | null {
+    // Exactly one staging slot per conversation. A new upload supersedes abandoned batches.
+    const prev = this.all("SELECT * FROM mirror_uploads WHERE session = ?", p.id)[0];
+    const upload = p.upload_id ?? "";
+    if (!upload && this.all("SELECT 1 FROM mirror_versioned_writers WHERE machine = ?", p.machine).length) return null;
+    const same = prev && prev.machine === p.machine && prev.upload === upload;
+    const version = this.all("SELECT version FROM mirror_versions WHERE machine = ? AND session = ?", p.machine, p.id)[0]?.version ?? 0;
+    const count = () => ({ items: this.all("SELECT count(*) AS n FROM items WHERE session = ?", p.id)[0].n });
+    if (upload && same && p.batch !== undefined && p.batch <= prev.batch) {
+      // A retry after a lost HTTP response must not restart or republish the upload.
+      const expected = p.stamp ? version - 1 : version;
+      return p.base_version === expected && p.batch === prev.batch && p.stamp === prev.stamp ? count() : null;
+    }
+    // Check the writer's snapshot before touching the staging slot, including on batch zero.
+    if (upload && p.base_version !== version) return null;
+    // Legacy runners only signal replacement and the final stamp, without batch numbers.
+    const continuingFull = same && prev.replace_all && !prev.stamp;
+    if (!upload && !p.first && !continuingFull &&
+        this.all("SELECT 1 FROM mirror_legacy_reset WHERE machine = ? AND session = ?", p.machine, p.id).length) return null;
+    const start = p.batch === undefined ? p.first || !same || !!prev.stamp : p.batch === 0;
+    if (!start && (!same || prev.stamp || (upload && p.batch !== prev.batch + 1))) return null;
+    // A versioned writer may have read its manifest before a legacy run started.
+    if (upload) this.claimVersioned(p.machine);
+    if (start && prev?.upload === "" && !prev.stamp && !same) {
+      this.interruptLegacy(prev.machine, p.id);
+    } else if (start) {
+      this.sql.exec("DELETE FROM mirror_stage WHERE session = ?", p.id);
+    }
+    const replace = start ? Number(p.first) : prev.replace_all;
+    this.sql.exec(
+      "INSERT OR REPLACE INTO mirror_uploads (session, machine, upload, batch, replace_all, stamp) VALUES (?, ?, ?, ?, ?, ?)",
+      p.id, p.machine, upload, p.batch ?? 0, replace, p.stamp,
+    );
+    for (const item of p.items) {
+      this.sql.exec("INSERT OR REPLACE INTO mirror_stage (session, id, ord, body) VALUES (?, ?, ?, ?)", p.id, String(item.id), Number(item.ord) || 0, JSON.stringify(item));
+    }
+    if (!p.stamp) return count();
+    if (upload) this.invalidateLegacyCache(p.machine, p.id);
+    else if (replace) this.sql.exec("DELETE FROM mirror_legacy_reset WHERE machine = ? AND session = ?", p.machine, p.id);
+    this.sql.exec("INSERT OR REPLACE INTO mirror_versions (machine, session, version) VALUES (?, ?, ?)", p.machine, p.id, version + 1);
+    if (replace) this.sql.exec("DELETE FROM items WHERE session = ?", p.id);
+    this.sql.exec("INSERT OR REPLACE INTO items (session, id, ord, body) SELECT session, id, ord, body FROM mirror_stage WHERE session = ?", p.id);
+    this.sql.exec("DELETE FROM mirror_stage WHERE session = ?", p.id);
     this.sql.exec(
       `INSERT INTO sessions (id, machine, summary, detail, archived, worker, sort, stamp) VALUES (?, ?, ?, ?, 0, 0, ?, ?)
        ON CONFLICT (id) DO UPDATE SET machine = excluded.machine, summary = excluded.summary, detail = excluded.detail,
@@ -165,7 +267,7 @@ export class Mirror {
       p.id, p.machine, JSON.stringify(p.summary), JSON.stringify(p.detail),
       Number(p.summary.sort_at ?? p.summary.updated) || 0, p.stamp,
     );
-    return { items: this.all("SELECT count(*) AS n FROM items WHERE session = ?", p.id)[0].n };
+    return count();
   }
 
   // The same answers a runner gives, from the copy, for when its machine is off -----------------------

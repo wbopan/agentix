@@ -2,7 +2,7 @@
 // export is an Overlay. Everything is optional; without an overlay the runner has its public defaults.
 
 import { pathToFileURL } from "node:url";
-import { log } from "./env/log";
+import { diagnostic } from "./env/log";
 
 export type RowHelpers = Record<string, unknown>;
 export type RowFormatter = (args: Record<string, unknown>, helpers?: RowHelpers) => [[string, string] | string, string];
@@ -56,9 +56,9 @@ export async function loadOverlay(path = process.env.AGENTIX_RUNNER_OVERLAY): Pr
     const mod = await import(spec);
     overlay = (mod.default ?? mod) as Overlay;
     loadedPath = path;
-    log("overlay:", path);
+    diagnostic("overlay:", path);
   } catch (e) {
-    log("overlay failed to load:", path, e);
+    diagnostic("overlay failed to load:", path, e);
   }
   return overlay;
 }

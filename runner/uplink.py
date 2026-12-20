@@ -16,6 +16,7 @@ The key is the one line in ~/.config/agentix/runner.key.
 import json
 import os
 import sys
+import uuid
 import zlib
 
 import runner  # noqa: E402
@@ -23,7 +24,7 @@ import shared  # noqa: E402
 
 CHUNK = 1_500_000  # characters of items in one request
 ITEM_MAX = 900_000  # swarmd stores one item in one row, which SQLite there caps at 2 MB
-SENT = os.path.join(runner.STATE, "uplink-sent.json")  # conversation -> {item id: digest} as swarmd holds it
+SENT = os.path.join(runner.STATE, "uplink-sent-v2.json")  # conversation -> committed version and item digests
 
 
 def call(method, path, body=None):
@@ -57,9 +58,10 @@ def load_sent():
 
 
 def save_sent(sent):
-    with open(SENT + ".tmp", "w") as f:
+    tmp = SENT + ".%s.tmp" % os.getpid()
+    with open(tmp, "w") as f:
         json.dump(sent, f, separators=(",", ":"))
-    os.replace(SENT + ".tmp", SENT)
+    os.replace(tmp, SENT)
 
 
 def to_send(items, before, held):
@@ -79,8 +81,9 @@ def main():
     store = runner.STORE
     store.catalog()
     store.scan()
-    manifest = {"stamps": {}, "counts": {}} if dry else call("GET", "manifest")
+    manifest = {"stamps": {}, "counts": {}} if dry else call("GET", "manifest?versioned=1")
     have, counts = manifest["stamps"], manifest.get("counts") or {}
+    versions = manifest.get("versions") or {}
     sent = load_sent()
     sessions = sorted(store.sessions.values(), key=lambda s: -(s.updated or 0))
     print(len(sessions), "conversations here,", len(have), "in swarmd", flush=True)
@@ -107,8 +110,11 @@ def main():
                     it["text"] = "(too long to store in hub: %d chars)" % len(text)
                     text = json.dumps(it, ensure_ascii=False)
                 texts.append((it, text))
+            version = versions.get(s.id, 0)
+            cached = sent.get(s.id) or {}
+            before = cached.get("digests") if cached.get("version") == version else None
             items, first, digests = to_send([(it, zlib.crc32(text.encode())) for it, text in texts],
-                                            sent.get(s.id), counts.get(s.id))
+                                            before, counts.get(s.id))
             runs, run, size = [], [], 0
             for it in items:
                 text = json.dumps(it, ensure_ascii=False)
@@ -121,12 +127,14 @@ def main():
             runs.append(run)
             total["items"] += len(items)
             if not dry:
+                upload_id = uuid.uuid4().hex
                 for i, run in enumerate(runs):
                     last = i == len(runs) - 1
                     call("POST", "session", {
                         "machine": machine, "id": s.id, "summary": summary, "detail": detail,
+                        "upload_id": upload_id, "batch": i, "base_version": version,
                         "stamp": stamp if last else "", "first": first and i == 0, "items": run})
-                sent[s.id] = digests
+                sent[s.id] = {"version": version + 1, "digests": digests}
             total["pushed"] += 1
             total["whole"] += first
             # A conversation read here is not needed again: let go of its steps so memory stays flat.

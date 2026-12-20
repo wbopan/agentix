@@ -69,8 +69,10 @@ describe("Link (in-process tunnel + event-driven watch) & Uplink", () => {
 
     // Real HTTP + WebSocket mock Hub
     const syncedSessions: any[] = [];
+    const order: string[] = [];
     const httpSrv = createServer((req, res) => {
       if (req.url?.startsWith("/sync/manifest")) {
+        order.push("manifest");
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ stamps: {}, counts: {} }));
         return;
@@ -79,6 +81,7 @@ describe("Link (in-process tunnel + event-driven watch) & Uplink", () => {
         const chunks: Buffer[] = [];
         req.on("data", (c) => chunks.push(c));
         req.on("end", () => {
+          order.push("push");
           syncedSessions.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true }));
@@ -185,6 +188,14 @@ describe("Link (in-process tunnel + event-driven watch) & Uplink", () => {
     expect(up.pushed).toBe(1);
     expect(syncedSessions.length).toBe(1);
     expect(syncedSessions[0].id).toBe(sid);
+    const upload = () => runUplink(store, "test-box", {
+      stateDir: state, hubUrl: `http://127.0.0.1:${port}`, token: "test-secret",
+    });
+    const results = await Promise.all([upload(), upload()]);
+    expect(results.map(r => r.pushed)).toEqual([1, 1]);
+    expect(order).toEqual(["manifest", "push", "manifest", "push", "manifest", "push"]);
+    expect(new Set(syncedSessions.map(p => p.upload_id)).size).toBe(3);
+    for (const push of syncedSessions) expect(push).toMatchObject({ upload_id: expect.any(String), batch: 0 });
   });
 });
 

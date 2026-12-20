@@ -1,7 +1,7 @@
 // What the hub's parts share: JSON answers and bodies, the feed sockets' tag, a runner socket's state, the answering
 // machine.
 
-import { parseOr, type WhoseAnswer, type z } from "@agentix/protocol";
+import { parseJsonOr, type WhoseAnswer, type z } from "@agentix/protocol";
 import { refuse, type Row } from "../board";
 import { say } from "../text";
 import type { Hub } from "./hub";
@@ -17,10 +17,9 @@ export async function objectOf(body: Request | Response): Promise<Row | null> {
 }
 
 /** A request's JSON body read with its protocol schema: one that does not fit is refused (400 with the reason). An
- *  empty or unreadable body reads as `{}`. */
+ *  empty body reads as `{}`. */
 export async function bodyOf<S extends z.ZodType>(request: Request, schema: S): Promise<z.output<S>> {
-  const raw: unknown = await request.json().catch(() => undefined);
-  return parseOr(schema, raw ?? {}, refuse);
+  return parseJsonOr(schema, await request.text(), refuse);
 }
 /** The channels page asks to show the person's own posts with ?person=1. */
 export const showsPerson = (url: URL) => url.searchParams.get("person") === "1";

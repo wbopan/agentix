@@ -61,7 +61,8 @@ async function prompt(id, params) {
   if (text.includes("ASK")) {
     const askId = nextAsk++;
     const answer = new Promise((resolve) => asks.set(askId, resolve));
-    out({ jsonrpc: "2.0", id: askId, method: "session/request_permission", params: { sessionId: sid, options: [{ optionId: "allow", kind: "allow_once" }] } });
+    const options = text.includes("ASK_USER") ? [{ optionId: "review", name: "Review" }] : [{ optionId: "allow", kind: "allow_once" }];
+    out({ jsonrpc: "2.0", id: askId, method: "session/request_permission", params: { sessionId: sid, options } });
     const r = await answer;
     update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `answered:${JSON.stringify(r)}` } });
   }

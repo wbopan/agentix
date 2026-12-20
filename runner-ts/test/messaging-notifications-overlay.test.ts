@@ -2,11 +2,12 @@
 // setNotice/clearNotice single-emit wire hygiene (P1-8), Store.catalog() untitled preservation (P1-7),
 // and TZ/overlay.timezone in <sent-at> (P1-9).
 
+import { spawnSync } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, inject, it } from "vitest";
 import { loadOverlay, overlay, resetOverlay } from "../src/overlay";
 import { Store } from "../src/store/index";
 import { onAcpNotify, sendMessage } from "../src/store/turns";
@@ -29,6 +30,35 @@ afterEach(() => {
 });
 
 describe("overlay loading, APNs dispatch, notices, catalog, and timezone", () => {
+  function runWithOverlay(args: string[], source = "export default {}") {
+    const home = makeTemp();
+    const path = join(home, "overlay.mjs");
+    writeFileSync(path, source);
+    const runner = join(inject("dist" as never) as string, "runner.mjs");
+    const result = spawnSync(process.execPath, [runner, ...args], {
+      cwd: home, env: { HOME: home, PATH: process.env.PATH, AGENTIX_RUNNER_OVERLAY: path, AGENTIX_RUNNER_URL: "http://127.0.0.1:0" },
+      encoding: "utf8", timeout: 5000,
+    });
+    return { path, result };
+  }
+
+  it.each(["loaded", "failed"])("keeps account JSON clean when the overlay %s", mode => {
+    const { path, result } = runWithOverlay(["acct", "list", "--json"],
+      mode === "loaded" ? "export default { plugins: [] }" : 'throw new Error("broken overlay")');
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ accounts: expect.any(Array) });
+    expect(result.stderr).toContain((mode === "loaded" ? "overlay: " : "overlay failed to load: ") + path);
+    if (mode === "failed") expect(result.stderr).toContain("broken overlay");
+  });
+
+  it.each([["headless"], ["acct", "guard", "claude", "--print"]])("keeps %s usage errors off stdout", (...args) => {
+    const { path, result } = runWithOverlay(args);
+    expect(result.status, result.stderr).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("overlay: " + path);
+    expect(result.stderr).toContain("error:");
+  });
+
   it("loads a real ES module overlay via $AGENTIX_RUNNER_OVERLAY and applies toolRows/wikiOrigin/person/timezone (P0-4)", async () => {
     const dir = makeTemp();
     const overlayFile = join(dir, "custom-overlay.mjs");

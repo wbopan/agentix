@@ -1,6 +1,6 @@
 // Conversations: the list, a page of one (stitched across recycles), its peers, recycling, and requests about one.
 
-import { api as wire, parseOr } from "@agentix/protocol";
+import { api as wire, parseJsonOr } from "@agentix/protocol";
 import type { Hub } from "./hub";
 import { refuse, ManualRecycleError, parseManualRecycleCommand, type PeerAgent, type ReservedUserChat, type Row, type UserRecyclePlan } from "../board";
 import { isVisiblePageItem } from "../mirror";
@@ -592,19 +592,17 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
   const home = homeName && id === reservationID(homeName) ? h.board.agent(homeName) : undefined;
   if (home?.session_id === id && request.method === "POST" && parts[3] === "read") return json({ ok: true });
 
-  if (home?.session_id === id && request.method === "POST" && parts[3] === "model") {
-    let body;
-    try { body = JSON.parse(new TextDecoder().decode(sent)); } catch { return json({ error: "invalid json" }, 400); }
-    if (!body?.model || typeof body.model !== "string") return json({ error: "model is required" }, 400);
-    return json(h.board.setModel(home.name, home.engine + "/" + body.model));
+  if (request.method === "POST" && isSession && parts.length === 4 && parts[3] === "model") {
+    const body = parseJsonOr(wire.SessionEngine, new TextDecoder().decode(sent), refuse);
+    if (home?.session_id === id) {
+      if (!body.model) return json({ error: "model is required" }, 400);
+      return json(h.board.setModel(home.name, home.engine + "/" + body.model));
+    }
   }
   let organizeChange: Row | undefined;
   let forwardSent: Uint8Array = sent;
   if (request.method === "POST" && isSession && parts.length === 4 && parts[3] === "organize") {
-    let parsed: unknown;
-    try { parsed = JSON.parse(new TextDecoder().decode(sent) || "{}"); }
-    catch { return json({ error: "Invalid JSON" }, 400); }
-    organizeChange = parseOr(wire.SessionOrganize, parsed, refuse);
+    organizeChange = parseJsonOr(wire.SessionOrganize, new TextDecoder().decode(sent), refuse);
     if (organizeChange) {
       const ensureAgent = (): Row => {
         const existing = h.board.bySession(id);
@@ -649,21 +647,18 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
   let directUserMsgBody: Record<string, unknown> | null = null;
   let directUserText = "";
   if (request.method === "POST" && isSession && parts.length === 4 && parts[3] === "messages") {
+    const msgBody = parseJsonOr(wire.SessionMessage, new TextDecoder().decode(sent), refuse);
+    const rawText = msgBody.text ?? "";
+    const hasAttachments = !!msgBody.attachments?.length;
+    if (!rawText.trim() && !hasAttachments) return json({ error: "text is empty" }, 400);
     h.board.clearStopped(id);
-    let msgBody: Record<string, unknown> | null = null;
-    try {
-      const parsed = JSON.parse(new TextDecoder().decode(sent) || "{}");
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) msgBody = parsed as Record<string, unknown>;
-    } catch { /* fall through to runner validation */ }
-    const rawText = typeof msgBody?.text === "string" ? msgBody.text : "";
-    const hasAttachments = Array.isArray(msgBody?.attachments) && msgBody.attachments.length > 0;
-    const manualCmd = msgBody && !msgBody.by ? parseManualRecycleCommand(rawText) : { matched: false as const };
+    const manualCmd = !msgBody.by ? parseManualRecycleCommand(rawText) : { matched: false as const };
     const redirectToActive = async (targetSid: string, targetAgent: string, overrideText?: string): Promise<Response> => {
       const redirUrl = new URL(url.toString());
       redirUrl.pathname = `/v1/sessions/${encodeURIComponent(targetSid)}/messages`;
       const redirHeaders = new Headers(request.headers);
       redirHeaders.delete("X-Agentix-Recycle");
-      const redirBody = overrideText !== undefined && msgBody
+      const redirBody = overrideText !== undefined
         ? new TextEncoder().encode(JSON.stringify({ ...msgBody, text: overrideText }))
         : sent.slice();
       const redirReq = new Request(redirUrl.toString(), {
@@ -698,7 +693,6 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
     if (home) {
       const current = h.board.agent(home.name);
       if (current?.session_id && current.session_id !== id) return redirectToActive(current.session_id, home.name);
-      if (!rawText.trim() && !hasAttachments) return json({ error: "text is empty" }, 400);
       if (!home.engine) return json({ error: "Configure a runner engine to start Everything." }, 503);
       if (current?.working || h.userRecycleInFlight.has(id)) return json({ error: "home is starting" }, 409);
       const handoffText = homeRole();
@@ -707,8 +701,8 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
         postEngine: runnerPostEngine(home.engine), model: home.model, displayName: home.display_name,
         summary: "Opened the home conversation.", handoffText, turnSource: "person",
         wrappedText: handoffText ? `${wrapHandoff(handoffText)}\n\n${rawText}` : rawText,
-      }, { attachments: msgBody?.attachments, userText: rawText, copied,
-        device: String(msgBody?.device || request.headers.get("X-Agentix-Device") || "") });
+      }, { attachments: msgBody.attachments, userText: rawText, copied,
+        device: String(msgBody.device || request.headers.get("X-Agentix-Device") || "") });
       if (res.kind === "response") return res.response;
       if (res.kind === "busy") return json({ error: "home is busy" }, 409);
       return json({ ok: true, recycled_to: res.newSid, agent: res.agent, session: res.session, item: res.item });
@@ -725,8 +719,8 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
       return redirectToActive(retiredActive.sessionId, retiredActive.agent);
     }
     // P0-3: Only trigger direct-message recycle when the client declares support for `recycled_to`.
-    const headerSupportsRecycle = request.headers.get("X-Agentix-Recycle") === "1" || msgBody?.supports_recycle === true;
-    const device = (typeof msgBody?.device === "string" ? msgBody.device : request.headers.get("X-Agentix-Device") || "").trim();
+    const headerSupportsRecycle = request.headers.get("X-Agentix-Recycle") === "1" || msgBody.supports_recycle === true;
+    const device = (typeof msgBody.device === "string" ? msgBody.device : request.headers.get("X-Agentix-Device") || "").trim();
     if (manualCmd.matched) {
       if (!headerSupportsRecycle) {
         return json({
@@ -744,7 +738,7 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
         throw e;
       }
       const res = await executeSessionRecycle(h, plan, {
-        attachments: hasAttachments ? msgBody?.attachments : undefined,
+        attachments: hasAttachments ? msgBody.attachments : undefined,
         device,
         userText: manualCmd.followUp || undefined,
         copied,
@@ -764,7 +758,7 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
       return res.response;
     }
     const clientSupportsAutoRecycle = !skipAutoRecycle && headerSupportsRecycle;
-    if (clientSupportsAutoRecycle && msgBody && !msgBody.by) {
+    if (clientSupportsAutoRecycle && !msgBody.by) {
       const plan = h.board.planUserRecycle(id, rawText, hasAttachments);
       if (plan && h.live(plan.machine)) {
         const res = await executeSessionRecycle(h, plan, {
@@ -792,7 +786,7 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
         }
       }
     }
-    if (msgBody && !msgBody.by && rawText.trim() && !rawText.trimStart().startsWith("/")) {
+    if (!msgBody.by && rawText.trim() && !rawText.trimStart().startsWith("/")) {
       directUserMsgBody = msgBody;
       directUserText = rawText;
     }
