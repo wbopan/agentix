@@ -1,6 +1,8 @@
 // The runner's /v1 API as plain values: a request in, a response out. The localhost HTTP server (server.ts) and the
 // hub tunnel (link/tunnel.ts) both drive the same router, so a request from the app never makes a loopback hop.
 
+import { api, parseJsonOr, type z } from "@agentix/protocol";
+
 export interface ApiRequest {
   method: string;
   /** Path with its query string, as sent ("/v1/sessions/x?limit=40"). */
@@ -34,13 +36,12 @@ export function bytes(status: number, data: Buffer, contentType: string, extra: 
   return { status, headers: { "Content-Type": contentType, ...extra }, body: data };
 }
 
-/** The request body as a JSON object, `{}` when empty or not an object. */
+export function requestBody<S extends z.ZodType>(req: ApiRequest, schema: S): z.output<S> {
+  return parseJsonOr(schema, req.body.toString("utf8"), message => { throw badRequest(message); });
+}
+
 export function bodyObject(req: ApiRequest): Record<string, unknown> {
-  if (!req.body.length) return {};
-  try {
-    const v = JSON.parse(req.body.toString("utf8"));
-    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
-  } catch { return {}; }
+  return requestBody(req, api.JsonObject);
 }
 
 export const truthy = (v: string | null | undefined) => ["1", "true", "yes"].includes(String(v ?? "").trim().toLowerCase());

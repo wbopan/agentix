@@ -12,6 +12,14 @@ describe("MCP requests", () => {
 });
 
 describe("app request bodies", () => {
+  it("rejects partial or inconsistent upload identifiers", () => {
+    const base = { machine: "m", id: "s", summary: {}, detail: {}, items: [], first: true, stamp: "" };
+    expect(api.SyncSession.safeParse(base).success).toBe(true);
+    expect(api.SyncSession.safeParse({ ...base, upload_id: "u", batch: 0 }).success).toBe(true);
+    for (const fields of [{ batch: 0 }, { upload_id: "u" }, { upload_id: "u", batch: 1 }, { upload_id: "u", batch: -1 }]) {
+      expect(api.SyncSession.safeParse({ ...base, ...fields }).success).toBe(false);
+    }
+  });
   it("names the push device device_id, as the app sends it", () => {
     const body = api.PushDevice.parse({ device_id: "d1", token: "t", platform: "ios", env: "production" });
     expect(body.device_id).toBe("d1");

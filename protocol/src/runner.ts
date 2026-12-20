@@ -155,7 +155,7 @@ export const HubMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("handoff") }),
   z.object({
     type: z.literal("http"), id: z.number(), method: z.string(), path: z.string(), content_type: z.string().nullable(),
-    chunks: z.number(), z: opt(z.number()), range: opt(z.string()),
+    chunks: z.int().nonnegative(), z: opt(z.number()), range: opt(z.string()),
   }),
   z.object({ type: z.literal("http_data"), id: z.number(), data: z.string() }),
   z.object({ type: z.literal("http_abort"), id: z.number() }),

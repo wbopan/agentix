@@ -35,3 +35,16 @@ the sign-in token and QR code again.
 
 The hub also exposes the runner's conversations over HTTP at `/v1/sessions`, signed in with the same token
 (`Authorization: Bearer <token>`). The web client and the native app are both built on it.
+The hub and Node runner reject malformed JSON and incorrectly typed session fields with HTTP 400.
+For example, send `{"text":"123"}` for a numeric message and `{"invert":false}` for a boolean option.
+
+## Node runner networking
+
+The Node runner uses `HTTP_PROXY` for HTTP and WS, `HTTPS_PROXY` for HTTPS and WSS, and
+`ALL_PROXY` as a fallback. Lowercase names take precedence. Set `NO_PROXY` to a comma-separated
+list of hosts or domain suffixes to bypass the proxy, or to `*` for all connections.
+The runner supports HTTP and HTTPS proxies, including credentials in the proxy URL.
+It allows 20 seconds for proxy connection setup, including CONNECT and TLS negotiation.
+
+The hub keeps the previous offline transcript visible until the last batch of a mirror update
+commits. A failed batch leaves the previous transcript and its version intact.

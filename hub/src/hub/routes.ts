@@ -162,7 +162,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
     return response;
   }
   if (request.method === "POST" && parts.length === 1 && parts[0] === "prefs") {
-    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const body = await bodyOf(request, wire.JsonObject);
     const answer = h.appState.setPrefs(body);
     await machines.toEveryMachine(h, "/v1/prefs", answer);
     return json(answer);
@@ -237,6 +237,8 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   }
   // Anything not about one conversation (a new conversation, settings) goes to the main machine.
   const online = (machine: string) => h.live(machine);
+  const create = request.method === "POST" && parts.length === 1 && parts[0] === "sessions"
+    ? await bodyOf(request, wire.SessionCreate) : undefined;
   let socket = h.mainSocket();
   // `/v1/file`, `/v1/fs/...`, `/v1/archive` also fall back to R2 for `~/artifacts/` (and legacy `~/durable/`) paths when runners are offline.
   if (request.method === "GET" && (parts[0] === "file" || parts[0] === "fs" || parts[0] === "archive")) {
@@ -250,14 +252,9 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   if (request.method === "GET" && parts.length === 2 && parts[0] === "notifications" && parts[1] === "state") {
     return machines.notificationState(h, url);
   }
-  let sent: Uint8Array = request.body ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array();
-  if (request.method === "POST" && parts.length === 1 && parts[0] === "sessions") {
+  if (create) {
     // Every new conversation starts in the default cloud machine's ~/workspace, ignoring any cwd from older app builds.
-    let body: Record<string, unknown> = {};
-    try {
-      const parsed = JSON.parse(new TextDecoder().decode(sent) || "{}");
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed;
-    } catch { /* fall through to runner validation */ }
+    const body = create;
     socket = h.newSocket() ?? socket;
     const rewritten = new TextEncoder().encode(JSON.stringify({ ...body, cwd: "~/workspace" }));
     const response = await relay.carry(h, socket, "POST", url.pathname + url.search, request.headers.get("Content-Type") || "application/json", rewritten, copied);
@@ -291,6 +288,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
     }
     return response;
   }
+  const sent = request.body ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array();
   const carry = (to: WebSocket, path = url.pathname + url.search) => relay.carry(h, to, request.method, path, request.headers.get("Content-Type"), sent, copied);
   if (request.method === "GET" && parts.length === 1 && parts[0] === "meta") {
     // Meta comes solely from the default cloud machine; no folder list is offered for new conversations.
@@ -386,7 +384,7 @@ export async function sync(h: Hub, request: Request, parts: string[], url: URL):
 }
 
 export async function api(h: Hub, request: Request, parts: string[], url: URL): Promise<Response> {
-  const body: Row = (request.method === "POST" ? JSON.parse((await request.text()) || "{}") : null) ?? {};
+  const body: Row = request.method === "POST" ? await bodyOf(request, wire.JsonObject) : {};
   const route = `${request.method} ${parts[0]}${parts.length > 1 ? "/*" : ""}${parts[2] ? `/${parts[2]}` : ""}`;
   const agent = () => h.board.agent(parts[1]) ?? (() => { throw new Refusal(`no agent named ${parts[1]}`); })();
   switch (route) {
@@ -403,7 +401,7 @@ export async function api(h: Hub, request: Request, parts: string[], url: URL): 
     case "POST agents/*/cwd":
       return json(h.board.adminSetCwd(agent().name, String(body?.cwd ?? "")));
     case "POST agents/*/messages":
-      h.board.say(agent().name, String(body.text));
+      h.board.say(agent().name, parseOr(wire.TextBody, body, refuse).text);
       return json({ ok: true });
     case "POST agents/*/stop":
       h.board.stop(agent());

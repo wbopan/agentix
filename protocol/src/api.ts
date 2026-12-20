@@ -10,7 +10,7 @@ const flag = z.boolean().nullish();
 export const PinsReorder = z.object({ host: z.unknown().nullish(), order: z.array(z.unknown()).nullish() });
 
 /** `POST /v1/sessions/<id>/engine`: another account or engine for a conversation. */
-export const SessionEngine = z.looseObject({ engine: z.unknown().nullish(), model: z.unknown().nullish() });
+export const SessionEngine = z.looseObject({ engine: z.string().nullish(), model: z.string().nullish(), lazy: flag });
 
 /** `POST /v1/sessions/<id>/recycle`: start a fresh lean conversation, optionally with a first message. */
 export const SessionRecycle = z.looseObject({ text: z.string().nullish(), device: z.string().nullish() });
@@ -34,6 +34,8 @@ export type SessionOrganize = z.infer<typeof SessionOrganize>;
 /** `POST /v1/sessions/<id>/messages`: the person's message (`by` set: one from the board or a runner). */
 export const SessionMessage = z.looseObject({
   text: z.string().nullish(),
+  agent: z.string().nullish(),
+  invert: flag,
   attachments: z.array(z.unknown()).nullish(),
   by: z.string().nullable().optional(),
   device: z.string().nullish(),
@@ -45,13 +47,17 @@ export const SessionMessage = z.looseObject({
 export type SessionMessage = z.infer<typeof SessionMessage>;
 
 /** `POST /v1/sessions`: a new conversation (`agent` set: one the board starts for an agent). */
-export const SessionCreate = z.looseObject({
-  text: z.string().nullish(),
-  engine: z.string().nullable().optional(),
+export const SessionCreate = SessionMessage.extend({
+  engine: z.string().nullish(),
   model: z.string().nullish(),
-  agent: z.string().nullish(),
   cwd: z.string().nullish(),
+  title: z.string().nullish(),
+  repo: z.string().nullish(),
+  recycle_from: z.string().nullish(),
 });
+
+export const TextBody = z.object({ text: z.string() });
+export const JsonObject = z.record(z.string(), z.unknown());
 
 /** `GET/POST /v1/control`: one setting changed. */
 export const ControlChange = z.looseObject({ key: z.string().nullish(), value: z.unknown().nullish() });

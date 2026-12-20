@@ -1,8 +1,6 @@
-// In-process HTTP/SSE tunnel, raw-deflate framing, and HTTP CONNECT proxy helpers for Link.
+// In-process HTTP/SSE tunnel and raw-deflate framing for Link.
 // Extracted from link/index.ts to keep modules cohesive and under 1,000 LOC.
 
-import { connect as netConnect } from "node:net";
-import { connect as tlsConnect } from "node:tls";
 import { createDeflateRaw, constants as zlibConstants, type DeflateRaw } from "node:zlib";
 import { type HubMessage, type RunnerMessage } from "@agentix/protocol";
 import { type Router } from "../api/router";
@@ -21,83 +19,6 @@ export const KEEP_HEADERS = new Set([
   "content-length",
   "location",
 ]);
-
-export function proxyFor(host: string): { host: string; port: number } | null {
-  const raw = process.env.https_proxy || process.env.HTTPS_PROXY;
-  if (!raw) return null;
-  const noProxy = (process.env.no_proxy || process.env.NO_PROXY || "").split(",");
-  for (const item of noProxy) {
-    const entry = item.trim().replace(/^\.+/, "");
-    if (entry && (host === entry || host.endsWith("." + entry))) return null;
-  }
-  try {
-    const u = new URL(raw.includes("://") ? raw : `http://${raw}`);
-    return { host: u.hostname, port: Number(u.port) || 8080 };
-  } catch {
-    return null;
-  }
-}
-
-export function connectViaProxy(
-  proxy: { host: string; port: number },
-  targetHost: string,
-  targetPort: number,
-  secure: boolean,
-  timeoutMs = 20_000,
-): Promise<import("node:stream").Duplex> {
-  return new Promise((resolve, reject) => {
-    const sock = netConnect(proxy.port, proxy.host);
-    let stream = sock;
-    let head = Buffer.alloc(0);
-    const fail = (error: Error) => {
-      clearTimeout(timer);
-      stream.destroy();
-      reject(error);
-    };
-    const closed = () => fail(new Error("proxy closed during handshake"));
-    const timer = setTimeout(() => fail(new Error("proxy CONNECT timed out")), timeoutMs);
-    const watch = () => {
-      stream.once("error", fail);
-      stream.once("end", closed);
-      stream.once("close", closed);
-    };
-    const unwatch = () => {
-      stream.off("error", fail);
-      stream.off("end", closed);
-      stream.off("close", closed);
-    };
-    const ready = () => {
-      clearTimeout(timer);
-      unwatch();
-      resolve(stream);
-    };
-    watch();
-    sock.once("connect", () => {
-      sock.write(`CONNECT ${targetHost}:${targetPort} HTTP/1.1\r\nHost: ${targetHost}:${targetPort}\r\n\r\n`);
-    });
-    const onData = (chunk: Buffer) => {
-      head = Buffer.concat([head, chunk]);
-      const idx = head.indexOf("\r\n\r\n");
-      if (idx < 0) return;
-      sock.off("data", onData);
-
-      const statusLine = head.subarray(0, head.indexOf("\r\n")).toString("latin1");
-      if (!(`${statusLine} `).includes(" 200 ")) {
-        fail(new Error(`proxy refused: ${statusLine}`));
-        return;
-      }
-      if (secure) {
-        unwatch();
-        stream = tlsConnect({ socket: sock, servername: targetHost });
-        watch();
-        stream.once("secureConnect", ready);
-      } else {
-        ready();
-      }
-    };
-    sock.on("data", onData);
-  });
-}
 
 export function deflateChunk(d: DeflateRaw, data: Buffer, syncFlush: boolean): Promise<Buffer> {
   return new Promise((resolve, reject) => {

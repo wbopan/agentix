@@ -1,111 +1,14 @@
-// Real CLI processes, isolated homes and ephemeral loopback ports. Only the ACP provider is a fixture.
-import { execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import { createServer as tcpServer } from "node:net";
-import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { gunzipSync } from "node:zlib";
 import { buildSync } from "esbuild";
-import { describe, expect, inject, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocketServer } from "ws";
-import { EngineProcess } from "../src/acp/engine";
-import { connectViaProxy } from "../src/link/tunnel";
 import { R2State } from "../src/sync/state";
-import { socketRoot } from "../src/env/paths";
-
-const dist = inject("dist" as never) as string;
-const node = process.execPath;
-const wait = { timeout: 5000 };
-
-async function listen(server: Server | ReturnType<typeof tcpServer>) {
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  onTestFinished(() => { server.close(); });
-  return (server.address() as { port: number }).port;
-}
-
-async function port() {
-  const server = createServer();
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const n = (server.address() as { port: number }).port;
-  await new Promise<void>(r => server.close(() => r()));
-  return n;
-}
-
-function setup() {
-  const home = mkdtempSync(join(tmpdir(), "ax-"));
-  const state = join(home, ".local/share/agentix");
-  const config = join(home, ".config/agentix");
-  const log = join(home, "calls");
-  for (const dir of [state, config]) mkdirSync(dir, { recursive: true });
-  const socketPath = join(socketRoot(state), "claude-acp.sock");
-  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
-  const env = { HOME: home, PATH: process.env.PATH, AGENTIX_SANDBOX: "direct", FAKE_LOG: log, FAKE_RECORD_DONE: "1" };
-  let output = "";
-  const launch = (args: string[], extra: NodeJS.ProcessEnv = {}, executable = node) => {
-    const child = spawn(executable, args, { cwd: home, env: { ...env, ...extra } });
-    for (const stream of [child.stdout, child.stderr]) stream.on("data", d => { output += d; });
-    onTestFinished(async () => {
-      if (child.exitCode === null && child.signalCode === null) {
-        child.kill("SIGKILL");
-        await once(child, "exit");
-      }
-    });
-    return child;
-  };
-  async function runner(hub = "", extra: NodeJS.ProcessEnv = {}) {
-    if (hub) {
-      writeFileSync(join(config, "machine"), "m1");
-      writeFileSync(join(config, "runner.key"), "tok");
-    }
-    const n = await port();
-    const base = "http://127.0.0.1:" + n;
-    const child = launch([join(dist, "runner.mjs")], { RUNNER_PORT: String(n), AGENTIX_SWARMD_HTTP: hub, ...extra });
-    await vi.waitFor(async () => {
-      expect(child.exitCode, output).toBeNull();
-      expect((await fetch(base + "/v1/sessions")).status).toBe(200);
-    }, wait);
-    const post = (path: string, body: unknown) => fetch(base + path, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
-    return { child, base, post };
-  }
-  async function pythonRunner(hub = "") {
-    const n = await port();
-    const env: NodeJS.ProcessEnv = { RUNNER_PORT: String(n) };
-    if (hub) {
-      writeFileSync(join(config, "machine"), "m1");
-      writeFileSync(join(config, "runner.key"), "tok");
-      env.AGENTIX_SWARMD_HTTP = hub;
-      env.AGENTIX_STATE = "r2";
-    }
-    const child = launch(["-B", "-u", resolve(__dirname, "../../runner/runner.py")], env, "python3");
-    const base = "http://127.0.0.1:" + n;
-    await vi.waitFor(async () => {
-      expect(child.exitCode, output).toBeNull();
-      expect((await fetch(base + "/v1/sessions")).status).toBe(200);
-    }, wait);
-    return { child, base };
-  }
-  async function engine(py = true, extra: NodeJS.ProcessEnv = {}) {
-    const argv = py ? ["python3", resolve(__dirname, "../../runner/agyhost.py")] : [node, join(dist, "agyhost.mjs")];
-    const e = new EngineProcess({
-      kind: "claude", cwd: home, home, stateDir: state, account: "claude-code", socketPath,
-      spawnHost: () => ({ argv: [...argv, home, socketPath, node, resolve(__dirname, "fixtures/fake-acp.mjs")], cwd: home, env: { ...env, ...extra } }),
-    }, { notify() {}, request: async () => ({}), promptDone() {}, exited() {} });
-    e.start();
-    const { sessionId } = await e.call<{ sessionId: string }>("session/new", {});
-    const pid = e.hostPid!;
-    onTestFinished(() => { e.detach(); try { process.kill(pid); } catch { /* exited */ } });
-    writeFileSync(join(state, "claude.json"), JSON.stringify({ [sessionId]: { cwd: home, created: Date.now() / 1000 } }));
-    return { e, sessionId };
-  }
-  return { home, state, socketPath, launch, runner, pythonRunner, engine, log, output: () => output };
-}
+import { dist, listen, node, port, setup, wait } from "./cli-fixture";
 
 it("survives Python connect-and-close probes during a turn", async () => {
   const f = setup();
@@ -285,18 +188,6 @@ it.each([200, 503])("waits for the final PUT across repeated signals, HTTP %i", 
     expect(f.output()).not.toContain("[object Object]");
   }
 });
-
-it.each(["eof", "tls"])("bounds a proxy handshake ending in %s", async mode => {
-  const srv = tcpServer(sock => {
-    sock.on("error", () => sock.destroy());
-    sock.once("data", () => {
-      if (mode === "eof") sock.end();
-      else sock.write("HTTP/1.1 200 OK\r\n\r\n");
-    });
-  });
-  const proxy = { host: "127.0.0.1", port: await listen(srv) };
-  await expect(connectViaProxy(proxy, "hub.test", 443, true, 250)).rejects.toThrow(mode === "eof" ? /closed/ : /timed out/);
-}, 2000);
 
 it("does not acknowledge a failed WebSocket handoff", async () => {
   const f = setup();
