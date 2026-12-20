@@ -34,6 +34,21 @@ function history({ home, state }: ReturnType<typeof setup>) {
   return [...ids, "thread", ...Array.from({ length: 32 }, (_, i) => "agy-" + i)].sort();
 }
 
+async function expectStartupReset(base: string) {
+  // The initial SSE reset follows a complete load. No earlier list event
+  // should expose just the sessions that happened to finish first.
+  const res = await fetch(base + "/v1/events?since=0", { signal: AbortSignal.timeout(15000) });
+  const reader = res.body!.getReader();
+  let stream = "";
+  while (!stream.includes('"type":"reset"')) {
+    const chunk = await reader.read();
+    expect(chunk.done).toBe(false);
+    stream += Buffer.from(chunk.value!).toString();
+  }
+  await reader.cancel();
+  expect(stream.split('"type":"reset"')[0]).not.toContain('"type":"sessions"');
+}
+
 it.each([true, false])("serves metadata and the complete directory during history loading (readOnly=%s)", async readOnly => {
   const f = setup();
   const ids = history(f);
@@ -86,18 +101,7 @@ it.each([true, false])("serves metadata and the complete directory during histor
     if (sid === "chat-799") expect(detail.session.items.at(-1)?.text).toBe("pending edit");
   }
   if (readOnly) {
-    // The initial SSE reset follows a complete load. No earlier list event
-    // should expose just the sessions that happened to finish first.
-    const res = await fetch(base + "/v1/events?since=0", { signal: AbortSignal.timeout(15000) });
-    const reader = res.body!.getReader();
-    let stream = "";
-    while (!stream.includes('"type":"reset"')) {
-      const chunk = await reader.read();
-      expect(chunk.done).toBe(false);
-      stream += Buffer.from(chunk.value!).toString();
-    }
-    await reader.cancel();
-    expect(stream.split('"type":"reset"')[0]).not.toContain('"type":"sessions"');
+    await expectStartupReset(base);
     expect(await sessions()).toEqual(ids);
   }
   child.kill(readOnly ? "SIGTERM" : "SIGUSR1");
@@ -242,6 +246,13 @@ it("keeps the last complete mirror on a locked source and retries after unlock",
   expect(snapshot().rows).toHaveLength(61);
   expect(snapshot().version).toBe(2);
   expect(await upload()).toMatchObject({ skipped: 1, failed: 0 });
+  const latest = snapshot();
+  db.exec("ALTER TABLE steps RENAME COLUMN step_payload TO data");
+  expect(await upload()).toMatchObject({ pushed: 0, failed: 1, skipped: 0 });
+  expect(snapshot()).toEqual(latest);
+  db.exec("DELETE FROM steps");
+  expect(await upload()).toMatchObject({ pushed: 0, failed: 1, skipped: 0 });
+  expect(snapshot()).toEqual(latest);
 });
 
 it.each([true, false])("keeps the directory unavailable while a transcript is locked (readOnly=%s)", async readOnly => {
@@ -326,6 +337,70 @@ it("waits for the AGY parent index before listing top-level conversations", asyn
     const data = await response.json() as { sessions: { id: string }[] };
     expect(data.sessions.map(row => row.id).sort()).toEqual(ids);
   }, wait);
+  child.kill("SIGTERM");
+  await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(0), wait);
+});
+
+const legacySchema = `
+  CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, data BLOB, metadata BLOB);
+  CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+`;
+
+it.each(["legacy", "tableless"])("completes discovery with an empty %s AGY database", async kind => {
+  const f = setup();
+  const ids = history(f);
+  const db = new DatabaseSync(join(f.home, ".gemini/antigravity-cli/conversations/new-chat.db"));
+  try {
+    db.exec(kind === "legacy" ? legacySchema : "VACUUM");
+    expect(db.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
+  } finally { db.close(); }
+  const n = await port();
+  const base = "http://127.0.0.1:" + n;
+  const child = f.launch([join(dist, "runner.mjs")], {
+    RUNNER_PORT: String(n), AGENTIX_RUNNER_URL: base, RUNNER_NO_AGY: "1",
+  });
+  await vi.waitFor(async () => expect((await fetch(base + "/v1/meta")).status).toBe(200), wait);
+  const list = async (suffix = "") => {
+    const res = await fetch(base + "/v1/sessions" + suffix);
+    expect(res.status, f.output()).toBe(200);
+    const data = await res.json() as { sessions: { id: string }[] };
+    return data.sessions.map(row => row.id).sort();
+  };
+  expect(await list()).toEqual(ids);
+  expect(await list("?all=1")).toEqual([...ids, "empty", "new-chat"].sort());
+  const detail = await fetch(base + "/v1/sessions/new-chat");
+  expect(detail.status).toBe(200);
+  expect(await detail.json()).toMatchObject({ session: { items: [] } });
+  await expectStartupReset(base);
+  expect(await list()).toEqual(ids);
+  child.kill("SIGTERM");
+  await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(0), wait);
+});
+
+it("does not mistake unreadable rows in the WAL for an empty conversation", async () => {
+  const f = setup();
+  const dir = join(f.home, ".gemini/antigravity-cli/conversations");
+  mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(join(dir, "recent.db"));
+  onTestFinished(() => { db.close(); });
+  db.exec("PRAGMA journal_mode=WAL;" + legacySchema + "PRAGMA wal_checkpoint(TRUNCATE)");
+  db.prepare("INSERT INTO steps VALUES (1,14,3,?,NULL)").run(Buffer.from([0x9a, 1, 4, 0x12, 2, 104, 105]));
+  const n = await port();
+  const base = "http://127.0.0.1:" + n;
+  const child = f.launch([join(dist, "runner.mjs")], {
+    RUNNER_PORT: String(n), AGENTIX_RUNNER_URL: base, RUNNER_NO_AGY: "1",
+  });
+  await vi.waitFor(async () => expect((await fetch(base + "/v1/meta")).status).toBe(200), wait);
+  expect((await fetch(base + "/v1/sessions")).status).toBe(503);
+  expect((await fetch(base + "/v1/sessions/recent")).status).toBe(503);
+  db.exec("ALTER TABLE steps RENAME COLUMN data TO step_payload");
+  await vi.waitFor(async () => {
+    const res = await fetch(base + "/v1/sessions");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ sessions: [{ id: "recent" }] });
+  }, wait);
+  const res = await fetch(base + "/v1/sessions/recent");
+  expect(await res.json()).toMatchObject({ session: { items: [{ text: "hi" }] } });
   child.kill("SIGTERM");
   await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(0), wait);
 });

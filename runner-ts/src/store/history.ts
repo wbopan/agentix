@@ -55,12 +55,31 @@ function firstMessage(s: Session, path: string): Item | undefined {
   return item;
 }
 
+// A newly created DB may not have tables yet. Older schemas can have a
+// steps table without step_payload. Only a normal SQLite read can prove
+// either is empty. This is a directory check, never a mirror stamp.
+function emptyAgyHistory(path: string): boolean {
+  try {
+    const [empty, immutable] = withDbInfo(path, db => {
+      if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' LIMIT 1").get()) return true;
+      return !db.prepare("SELECT 1 FROM steps LIMIT 1").get();
+    }, 0);
+    return !immutable && empty;
+  } catch {
+    return false;
+  }
+}
+
 // readDb() reports changes. Only a successful stamp or an absent/empty
 // transcript establishes that the session can be used during discovery.
 export function refreshHistory(s: Session): boolean {
   try {
     if (s.readDb()) s.dirty = true;
-    if (s.dbStamp === null) return !statSync(s.dbPath, { throwIfNoEntry: false })?.size;
+    if (s.dbStamp === null) {
+      const path = s.dbPath;
+      if (!statSync(path, { throwIfNoEntry: false })?.size) return true;
+      return s.source === "cli" && emptyAgyHistory(path);
+    }
     s.catalogItem = null;
     return true;
   } catch (e) {
