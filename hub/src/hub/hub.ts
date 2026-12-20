@@ -36,7 +36,8 @@ export class Hub implements DurableObject {
   board: Board;
   private mirrorStore?: Mirror;
   get mirror(): Mirror {
-    return (this.mirrorStore ??= new Mirror(this.ctx.storage.sql));
+    const storage = this.ctx.storage;
+    return (this.mirrorStore ??= new Mirror(storage.sql, storage.transactionSync?.bind(storage)));
   }
   shared!: Shared;
   appStateStore?: AppState;

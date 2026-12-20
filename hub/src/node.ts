@@ -197,6 +197,7 @@ export function hostState(db: DatabaseSync, getHub: () => Pick<Hub, "alarm" | "w
   const state = {
     storage: {
       sql,
+      transactionSync: sql.transaction,
       async getAlarm() { return alarmAt(); },
       async setAlarm(at: number | Date) {
         db.prepare("INSERT INTO host_alarm (id, at) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET at = excluded.at").run(Number(at));

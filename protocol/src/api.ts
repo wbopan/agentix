@@ -118,6 +118,9 @@ export const SyncSession = z.looseObject({
   detail: z.record(z.string(), z.unknown()),
   stamp: z.string(),
   first: z.boolean(),
+  upload_id: z.string().min(1).optional(),
+  batch: z.int().nonnegative().optional(),
   items: z.array(z.record(z.string(), z.unknown())),
-});
+}).refine(p => (p.upload_id === undefined) === (p.batch === undefined) && (!p.batch || !p.first),
+  "upload_id and batch must occur together, with first only on batch zero");
 export type SyncSession = z.infer<typeof SyncSession>;

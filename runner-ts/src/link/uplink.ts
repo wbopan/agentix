@@ -1,6 +1,7 @@
 // In-process mirror of changed conversations to the hub (/sync/manifest, /sync/session).
 // Port of runner/uplink.py — runs in-process against the live Store (no subprocess re-importing runner).
 
+import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
@@ -71,11 +72,19 @@ export interface UplinkResult {
   failed: number;
 }
 
-export async function runUplink(
-  store: Store,
-  machine: string,
-  opts: { dry?: boolean; stateDir?: string; hubUrl?: string; token?: string } = {},
-): Promise<UplinkResult> {
+type Options = { dry?: boolean; stateDir?: string; hubUrl?: string; token?: string };
+const uploads = new Map<string, Promise<UplinkResult>>();
+
+export async function runUplink(store: Store, machine: string, opts: Options = {}): Promise<UplinkResult> {
+  // Serialize the manifest read, batches and local digest update as a single operation.
+  const run = () => uploadSessions(store, machine, opts);
+  const pending = uploads.get(machine)?.then(run, run) ?? run();
+  uploads.set(machine, pending);
+  try { return await pending; }
+  finally { if (uploads.get(machine) === pending) uploads.delete(machine); }
+}
+
+async function uploadSessions(store: Store, machine: string, opts: Options): Promise<UplinkResult> {
   const dry = Boolean(opts.dry);
   const sentPath = join(opts.stateDir ?? STATE, "uplink-sent.json");
   const hubOpts = { hub: opts.hubUrl, key: opts.token, machine, timeoutMs: 120_000, retries: 4 };
@@ -138,6 +147,7 @@ export async function runUplink(
       runs.push(run);
       total.items += items.length;
       if (!dry) {
+        const uploadId = randomUUID();
         for (let i = 0; i < runs.length; i += 1) {
           const last = i === runs.length - 1;
           await hubCall(
@@ -147,6 +157,8 @@ export async function runUplink(
               id: s.id,
               summary,
               detail,
+              upload_id: uploadId,
+              batch: i,
               stamp: last ? stamp : "",
               first: first && i === 0,
               items: runs[i],

@@ -347,7 +347,12 @@ export async function sync(h: Hub, request: Request, parts: string[], url: URL):
   const machine = url.searchParams.get("machine") ?? "";
   if (request.method === "GET" && parts[0] === "manifest") return json({ stamps: h.mirror.manifest(machine), counts: h.mirror.counts(machine) });
   if (request.method === "GET" && parts[0] === "census") return json(h.mirror.census());
-  if (request.method === "POST" && parts[0] === "session") return json(h.mirror.push(await bodyOf(request, wire.SyncSession)));
+  if (request.method === "POST" && parts[0] === "session") {
+    const push = await bodyOf(request, wire.SyncSession);
+    if (push.machine !== machine) return json({ error: "machine mismatch" }, 400);
+    const result = h.mirror.push(push);
+    return result ? json(result) : json({ error: "stale or out-of-order mirror batch" }, 409);
+  }
   if (request.method === "POST" && parts[0] === "agent") return json(h.board.adopt(machine, await bodyOf(request, wire.SyncAgent)));
   if (request.method === "GET" && parts[0] === "shared") return json({ files: h.shared.manifest() });
   if (request.method === "POST" && parts[0] === "shared") {

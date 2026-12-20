@@ -260,6 +260,63 @@ it("rolls back an interrupted mirror replacement", async () => {
   }
 });
 
+it.each(["legacy", "versioned"])("publishes only a complete multi-batch mirror (%s)", async mode => {
+  const data = tmp();
+  const host = start({ port: 0, host: "127.0.0.1", data, token: "tok" });
+  await new Promise(r => host.server.once("listening", r));
+  const url = "http://127.0.0.1:" + (host.server.address() as { port: number }).port;
+  const db = new DatabaseSync(path.join(data, "hub.db"));
+  const push = async (stamp: string, first: boolean, ids: string[], batch: number, upload: string) => {
+    const response = await fetch(url + "/sync/session?machine=m1", {
+      method: "POST", headers: { Authorization: "Bearer tok", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        machine: "m1", id: "chat", summary: { title: upload }, detail: {}, stamp, first,
+        items: ids.map(id => ({ id, ord: Number(id.slice(-1)) })),
+        ...(mode === "versioned" ? { upload_id: upload, batch } : {}),
+      }),
+    });
+    await response.text();
+    return response.status;
+  };
+  const snapshot = () => ({
+    session: db.prepare("SELECT stamp, summary FROM sessions WHERE id='chat'").get(),
+    items: db.prepare("SELECT id FROM items WHERE session='chat' ORDER BY ord").all(),
+  });
+  try {
+    expect(await push("before", true, ["old1", "old2"], 0, "old")).toBe(200);
+    const before = snapshot();
+    db.exec("CREATE TRIGGER fail_final BEFORE INSERT ON items WHEN NEW.id='new2' BEGIN SELECT RAISE(ABORT,'interrupted'); END");
+    expect(await push("", true, ["new1"], 0, "new")).toBe(200);
+    expect.soft(snapshot()).toEqual(before);
+    expect(await push("after", false, ["new2"], 1, "new")).toBe(500);
+    expect.soft(snapshot()).toEqual(before);
+    expect(await push("", true, ["next1"], 0, "next")).toBe(200);
+    expect(await push("complete", false, ["next2"], 1, "next")).toBe(200);
+    expect(snapshot()).toEqual({
+      session: { stamp: "complete", summary: '{"title":"next"}' },
+      items: [{ id: "next1" }, { id: "next2" }],
+    });
+    const complete = snapshot();
+    expect(await push("", false, ["extra3"], 0, "delta")).toBe(200);
+    if (mode === "versioned") {
+      expect(await push("bad", false, ["bad4"], 1, "new")).toBe(409);
+      expect(await push("gap", false, ["bad5"], 2, "delta")).toBe(409);
+      expect(await push("", false, ["extra3"], 0, "delta")).toBe(200);
+    }
+    expect(snapshot()).toEqual(complete);
+    expect(await push("updated", false, ["extra4"], 1, "delta")).toBe(200);
+    expect(await push("updated", false, ["extra4"], 1, "delta")).toBe(200);
+    if (mode === "versioned") expect(await push("", false, ["stale1"], 0, "delta")).toBe(409);
+    expect(snapshot()).toEqual({
+      session: { stamp: "updated", summary: '{"title":"delta"}' },
+      items: [{ id: "next1" }, { id: "next2" }, { id: "extra3" }, { id: "extra4" }],
+    });
+  } finally {
+    db.close();
+    await host.close();
+  }
+});
+
 it("validates organize before changing pins", async () => {
   const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
   await new Promise((r) => host.server.once("listening", r));
