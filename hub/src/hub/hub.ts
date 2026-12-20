@@ -4,6 +4,8 @@
 
 import { RunnerMessage, issueText } from "@agentix/protocol";
 import { Artifacts } from "../artifacts";
+import { BADGE_COLORS } from "../badges";
+import { reservationID } from "../board/home";
 import { Board, Refusal, type Row } from "../board";
 import { Mirror } from "../mirror";
 import { Shared } from "../shared";
@@ -123,6 +125,7 @@ export class Hub implements DurableObject {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.board = new Board(ctx.storage.sql, {
       connected: (machine) => this.taking(machine).length > 0,
+      homeAgent: () => this.appState.homeAgent(),
       defaultMachine: () => this.appState.defaultMachine(),
       repos: () => this.environmentRepos(),
       send: (machine, message) => {
@@ -370,7 +373,33 @@ export class Hub implements DurableObject {
         ws.serializeAttachment({ ...this.state(ws), ready: true } satisfies RunnerState);
       }
       this.board.receive(machine, message);
+      if ((message.type === "hello" || message.type === "engines") && machine === this.appState.defaultMachine()) {
+        this.ensureHome(machine);
+      }
     }
+  }
+
+  /** Reserve only a board identity. Never take over an unrelated agent with the preferred name. */
+  private ensureHome(machine: string): void {
+    const name = this.appState.homeAgent();
+    const current = name ? this.board.agent(name) : undefined;
+    if (current && current.session_id !== reservationID(current.name)) return;
+    const engines = this.board.machines()[machine]?.engines ?? {};
+    const engine = Object.keys(engines)[0];
+    if (current) {
+      if (engine && (!engines[current.engine] || current.machine !== machine)) {
+        this.board.sql.exec("UPDATE agents SET machine = ?, engine = ?, model = ? WHERE name = ?",
+          machine, engine, engines[engine].default, current.name);
+        this.broadcastEvent({ type: "list" });
+      }
+      return;
+    }
+    const a = this.board.create(name || "everything", { machine, path: "~/workspace" },
+      { engine: engine ?? "", model: engines[engine]?.default ?? "" }, null);
+    this.appState.setHomeAgent(a.name);
+    this.board.sql.exec("UPDATE agents SET display_name = ?, look = ?, session_id = ? WHERE name = ?",
+      "Everything", JSON.stringify({ shape: "sparkle", color: BADGE_COLORS.indigo }), reservationID(a.name), a.name);
+    this.board.setPin(a.name, "toplevel");
   }
 
   webSocketClose(ws: WebSocket): void {

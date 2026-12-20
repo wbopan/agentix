@@ -135,6 +135,7 @@ extension AppModel {
             guard !id.isEmpty, seen.insert(id).inserted else { return }
             order.append(id)
         }
+        if let homeSessionID { add(homeSessionID) }
         for top in topLevelPins {
             add(top.id)
             if !top.isFolded {
@@ -262,6 +263,7 @@ extension AppModel {
         Perf.begin("refreshList")
         defer { Perf.end("refreshList") }
 
+        homeAgent = list.homeAgent
         if var ids = list.agents {
             let now = Date().timeIntervalSince1970
             var kept: [String: (agent: String, at: Double)] = [:]
@@ -339,7 +341,6 @@ extension AppModel {
     }
 
     func load(_ id: String, force: Bool = false, warm: Bool = false) async {
-        if Self.isPendingNew(id) { return }
         let isStale = stale.contains(id)
         if !force, details[id] != nil {
             touchDetail(id)
@@ -489,7 +490,7 @@ extension AppModel {
     }
 
     func loadPeers(_ sessionID: String) async {
-        guard !sessionID.isEmpty, !Self.isPendingNew(sessionID) else { return }
+        guard !sessionID.isEmpty else { return }
         guard !loadingPeers.contains(sessionID) else { return }
         loadingPeers.insert(sessionID)
         defer { loadingPeers.remove(sessionID) }

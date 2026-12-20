@@ -6,6 +6,7 @@ import { PinTarget } from "./board";
 
 /** One row of the sidebar (`GET /v1/sessions`). */
 export const SessionSummary = z.looseObject({
+  is_home: z.boolean().optional(),
   id: z.string(),
   title: z.string(),
   cwd: z.string(),
@@ -43,6 +44,7 @@ export type PinTree = z.infer<typeof PinTree>;
 
 /** `GET /v1/sessions`: the list at stream number `seq` of log `boot` (resume `/v1/events` from there). */
 export const SessionList = z.object({
+  home_agent: z.string().optional(),
   boot: z.string(),
   seq: z.number(),
   sessions: z.array(SessionSummary),

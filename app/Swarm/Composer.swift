@@ -428,7 +428,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private static var voiceShotOnly = false
 #endif
 
-    /// Promoting a pending New Chat to its real id keeps the draft and attachments in place.
+    /// Promoting Everything to its real id keeps the draft and attachments in place.
     func promote(to sessionId: String) {
         config.sessionId = sessionId
     }
@@ -441,10 +441,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     func setPageState(_ next: ComposerPageState) {
         guard next != page else { return }
-        let roomChanged = next.homeActive != page.homeActive
         page = next
         renderChrome()
-        if roomChanged { relayout() }
     }
 
     var isEditing: Bool { textView.isFirstResponder }
@@ -506,21 +504,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         } else {
             content = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         }
-        var lines = CGFloat(m.maxLines)
-        if let room = homeRoom { lines = min(lines, max(1, (room - quoteH - 2 * inset) / line).rounded(.down)) }
+        let lines = CGFloat(m.maxLines)
         return quoteH + max(m.field, min(content, line * lines + 2 * inset))
-    }
-
-    /// iPhone New Chat with active chats: the height the field may take so the title, the heading and
-    /// one two-line chat stay on screen above it (DESIGN.md "Composer"), with the keyboard up or down.
-    private var homeRoom: CGFloat? {
-        guard ComposerMetrics.isPhone, config.screen == .home, page.homeActive,
-              let host = superview as? HostContainerView else { return nil }
-        let m = ComposerMetrics.self
-        let top = window?.safeAreaInsets.top ?? host.safeAreaInsets.top
-        let space = host.bounds.height - top - 12 - 22 - 44 - 42 - 24 - 62
-        let below = host.keyboardOverlap > 1 ? host.keyboardOverlap + m.keyboardGap : bottomPadding(safeBottom: 0)
-        return space - m.toolbar - 2 * m.pad - m.rowGap - below
     }
 
     private var stripHeight: CGFloat { attachments.isEmpty ? 0 : 56 + 12 }
@@ -885,7 +870,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     private func scheduleDraftSync() {
-        guard config.screen == .home || (config.screen == .chat && config.sessionId != nil) else { return }
+        guard (config.screen == .chat && config.sessionId != nil) else { return }
         draftTask?.cancel()
         draftTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
@@ -974,7 +959,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     func submit(_ mode: String) {
-        guard !config.readOnly, !config.sending, config.screen != .none else { return }
+        guard !config.readOnly, config.screen != .none else { return }
         let raw = expandMentions(text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !raw.isEmpty || !attachments.isEmpty else { return }
         closeComplete()
@@ -983,13 +968,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let body = Self.appendVoiceRecordings(composed, voiceRecordings)
         voiceRecordings = []
         let atts = attachments.map { IncomingAttachment(id: $0.id, name: $0.attachment.name, mime: $0.attachment.mime, dataBase64: nil) }
-        if config.screen == .home {
-            config.sending = true
-            errorText = nil
-            renderChrome()
-            onEvent?(.createSession(text: body, attachments: atts))
-            return
-        }
         onEvent?(.send(text: body, mode: mode == "queue" ? "queue" : "steer", attachments: atts))
         clearDraft(animated: true)
         onEvent?(.draftChanged(""))
@@ -1009,7 +987,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let canAnimate = animated && !suppressChromeAnimation && window != nil
         let progressWasShown = showsProgress
         readOnlyLabel.text = config.readOnlyText.isEmpty ? "Read only: from the Antigravity app" : config.readOnlyText
-        let errorNow = errorText ?? (config.screen == .home ? config.error : nil)
+        let errorNow = errorText
         let errorShouldShow = errorNow != nil && errorNow?.isEmpty == false
         let errorChanged = errorShouldShow != showsErrorPill
         errorPill.text = errorNow
@@ -1055,10 +1033,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         if errorChanged { relayout(animated: canAnimate) }
     }
 
-    private enum ActionKind: Equatable { case sending, send, stop, stopping, continueTurn, voice }
+    private enum ActionKind: Equatable { case send, stop, stopping, continueTurn, voice }
 
     private var actionKind: ActionKind {
-        if config.sending { return .sending }
         if canSendNow { return .send }
         if config.screen == .chat, config.working { return page.stopping ? .stopping : .stop }
         if config.screen == .chat, !config.readOnly, page.canContinue { return .continueTurn }
@@ -1080,7 +1057,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         Motion.setVisible(continueButton, visible: nextContinue, offsetY: 0, scale: 0.86, animated: canAnimate)
         Motion.setVisible(actionButton, visible: nextAction, offsetY: 0, scale: 0.86, animated: canAnimate)
         switch kind {
-        case .sending: actionButton.show(.spinner(onAccent: true), label: "Sending", animated: canAnimate)
         case .send: actionButton.show(.send, label: "Send", animated: canAnimate)
         case .stop: actionButton.show(.stop, label: "Stop", animated: canAnimate)
         case .stopping: actionButton.show(.spinner(onAccent: false), label: "Stopping", animated: canAnimate)
@@ -1130,7 +1106,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             UIAction(title: "Photos", image: UIImage(systemName: "photo")) { [weak self] _ in self?.onEvent?(.pickPhotos) },
             UIAction(title: "Files", image: UIImage(systemName: "paperclip")) { [weak self] _ in self?.onEvent?(.pickFiles) },
         ]
-        if actionKind != .voice, !config.sending {
+        if actionKind != .voice {
             items.append(UIAction(title: "Voice input", image: UIImage(systemName: "waveform")) { [weak self] _ in
                 self?.startVoice(hold: false, at: nil)
             })
@@ -1487,7 +1463,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     private var canStartVoice: Bool {
-        (config.screen == .chat || config.screen == .home) && !config.readOnly && !config.sending && voice.phase == .idle && !isHidden
+        config.screen == .chat && !config.readOnly && voice.phase == .idle && !isHidden
     }
 
     private func startVoice(hold: Bool, at point: CGPoint?) {

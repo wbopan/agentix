@@ -358,32 +358,28 @@ async function runKeyboardMotionTest(browser, baseUrl) {
     `running chat stays between top bar and keyboard: ${JSON.stringify({ during, after })}`);
   await short.close();
 
-  // iPhone Home rides up with the composer as the keyboard comes (--kb-offset), stays below the top
-  // bar, and comes back to the same place when it goes down.
+  // The empty home thread keeps the dock above the keyboard and returns without drift.
   const home = await webkitPage(browser, { viewport: { width: 402, height: 874 } });
   await home.goto(`${baseUrl}/index.html?demo=home&platform=ios`, { waitUntil: "networkidle" });
   await home.evaluate(() => {
     window.SwarmChat.receive({ type: "init", platform: "ios", phone: true });
     window.SwarmChat.receive({ type: "inset", top: 116 });
-    window.SwarmChat.receive({ type: "setHome", active: [
-      { id: "one", title: "First chat", preview: "One", working: true },
-      { id: "two", title: "Second chat", preview: "Two", working: true },
-    ] });
+    window.SwarmChat.receive({ type: "setSession", sessionId: "home-everything", title: "Everything", items: [] });
   });
   await sendDock(home, { height: REST });
   await home.waitForTimeout(450);
-  const title = () => home.evaluate(async () => {
+  const homeDock = () => home.evaluate(async () => {
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    return document.querySelector(".home-title").getBoundingClientRect().top;
+    return innerHeight - window.SwarmChat.getState().dock.covers;
   });
-  const down = await title();
+  const down = await homeDock();
   await sendDock(home, { height: REST + KB, keyboard: KB, duration: 0.3 });
   await home.waitForTimeout(450);
-  const up = await title();
+  const up = await homeDock();
   assert(up < down - 40 && up >= 116, `Home must ride up with the keyboard and stay below the top bar: ${JSON.stringify({ down, up })}`);
   await sendDock(home, { height: REST, keyboard: 0, duration: 0.3 });
   await home.waitForTimeout(450);
-  const back = await title();
+  const back = await homeDock();
   assert(Math.abs(back - down) < 1, `Home drifted after keyboard dismissal: ${JSON.stringify({ down, up, back })}`);
   await home.close();
   console.log("keyboard motion test: PASSED");

@@ -56,7 +56,7 @@ enum EngineKind: String, CaseIterable, Sendable {
         return brand
     }
 
-    /// An engine slot (`claude-code-2`, `antigravity`, `codex`) or a new-chat mode (`chat` is Antigravity).
+    /// An engine slot (`claude-code-2`, `antigravity`, `codex`) or a mode (`chat` is Antigravity).
     nonisolated static func of(slot: String) -> EngineKind {
         if slot == "claude" || slot.hasPrefix("claude-") { return .claude }
         if slot == "codex" || slot.hasPrefix("codex-") { return .codex }
@@ -81,7 +81,7 @@ struct Quota: Equatable, Sendable {
     var blocked: Bool { out != nil }
 }
 
-/// A choice in the picker. `slot` nil is Auto (new chats only): the account with the most left.
+/// A choice in the picker. `slot` can be nil while selecting a handoff account.
 struct PickerSelection: Equatable, Sendable {
     var kind: EngineKind
     var slot: String?
@@ -89,7 +89,6 @@ struct PickerSelection: Equatable, Sendable {
 }
 
 enum ModelPickerTarget: Equatable, Sendable {
-    case home
     case chat(String)
 }
 
@@ -225,16 +224,18 @@ struct ModelPickerPanel: View {
     @State private var showAccounts = false
 
     private var catalog: PickerCatalog { model.pickerCatalog }
-    private var sessionID: String? { if case .chat(let id) = target { return id } else { return nil } }
-    private var applied: PickerSelection? { sessionID.map { model.chatSelection($0) } ?? model.homeSelection }
-    private var working: Bool { sessionID.flatMap { model.details[$0]?.state.working } ?? false }
+    private var sessionID: String {
+        switch target { case .chat(let id): return id }
+    }
+    private var applied: PickerSelection? { model.chatSelection(sessionID) }
+    private var working: Bool { model.details[sessionID]?.state.working ?? false }
 
     var body: some View {
         GeometryReader { geometry in
             if let sel = draft ?? applied, !catalog.kinds.isEmpty {
                 // The list yields first. With a keyboard in landscape the entire panel can scroll.
                 ScrollView {
-                    content(sel, height: max(geometry.size.height, ui(sessionID == nil ? 258 : 326)))
+                    content(sel, height: max(geometry.size.height, ui(326)))
                 }
                 .scrollBounceBehavior(.basedOnSize)
             } else {
@@ -246,7 +247,7 @@ struct ModelPickerPanel: View {
 
     private func content(_ sel: PickerSelection, height: CGFloat) -> some View {
         let kinds = catalog.kinds
-        let convKind = sessionID == nil ? nil : applied?.kind
+        let convKind = applied?.kind
         return VStack(spacing: ui(10)) {
             Segmented(items: kinds.map(\.short), selected: kinds.firstIndex(of: sel.kind),
                       enabled: kinds.map { !(working && convKind != nil && $0 != convKind) }) { pickKind(kinds[$0]) }
@@ -263,9 +264,7 @@ struct ModelPickerPanel: View {
             .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: Corner.tile))
             .clipShape(.rect(cornerRadius: Corner.tile))
             effort(sel).frame(height: ui(34))
-            if sessionID != nil {
-                footer(sel).frame(height: ui(58))
-            }
+            footer(sel).frame(height: ui(58))
         }
         .padding(ui(12))
         .frame(height: height)
@@ -349,10 +348,6 @@ struct ModelPickerPanel: View {
     private func accountList(_ sel: PickerSelection) -> some View {
         ScrollView {
             VStack(spacing: 0) {
-                if sessionID == nil {
-                    accountRow(title: "Auto", subtitle: catalog.best(sel.kind, model: sel.model).map { catalog.handle($0) } ?? "",
-                               quota: nil, checked: sel.slot == nil) { pickAccount(nil) }
-                }
                 ForEach(catalog.accounts(sel.kind), id: \.id) { a in
                     let q = catalog.quota(slot: a.id, model: sel.model)
                     Divider().padding(.leading, 12)
@@ -492,15 +487,9 @@ struct ModelPickerPanel: View {
     private func pickKind(_ kind: EngineKind) {
         showAccounts = false
         guard let applied else { return }
-        if sessionID != nil {
-            if kind == applied.kind { draft = nil; return }
-            let m = defaultModel(kind, slot: nil)
-            draft = PickerSelection(kind: kind, slot: catalog.best(kind, model: m), model: m)
-            return
-        }
-        guard kind != applied.kind else { return }
+        if kind == applied.kind { draft = nil; return }
         let m = defaultModel(kind, slot: nil)
-        model.applyHome(PickerSelection(kind: kind, slot: applied.slot == nil ? nil : catalog.best(kind, model: m), model: m))
+        draft = PickerSelection(kind: kind, slot: catalog.best(kind, model: m), model: m)
     }
 
     private func pickFamily(_ f: ModelFamily, from current: ModelFamily?) {
@@ -515,31 +504,15 @@ struct ModelPickerPanel: View {
             draft = d
             return
         }
-        guard var sel = applied, sel.model != id else { return }
-        sel.model = id
-        if let sid = sessionID {
-            Task { await model.setModel(sid, model: id) }
-            return
-        }
-        // A pinned account that cannot run this model (its pool is out) gives way to one that can.
-        if let slot = sel.slot, catalog.quota(slot: slot, model: id)?.blocked == true, !catalog.blockedEverywhere(sel.kind, model: id) {
-            sel.slot = catalog.best(sel.kind, model: id)
-        }
-        model.applyHome(sel)
+        guard let applied, applied.model != id else { return }
+        Task { await model.setModel(sessionID, model: id) }
     }
 
     private func pickAccount(_ slot: String?) {
         withAnimation(Motion.standard) { showAccounts = false }
         if var d = draft { d.slot = slot; d.model = modelOn(slot, d.model); draft = d; return }
-        guard var sel = applied else { return }
-        if let sid = sessionID {
-            guard let slot, slot != sel.slot else { return }
-            Task { await model.switchEngine(sid, slot: slot, model: modelOn(slot, sel.model)) }
-            return
-        }
-        sel.slot = slot
-        sel.model = modelOn(slot, sel.model)
-        model.applyHome(sel)
+        guard let sel = applied, let slot, slot != sel.slot else { return }
+        Task { await model.switchEngine(sessionID, slot: slot, model: modelOn(slot, sel.model)) }
     }
 
     /// The model to keep on an account: the same one when it offers it, else its default (Kimi and GLM offer one model).
@@ -550,9 +523,9 @@ struct ModelPickerPanel: View {
     }
 
     private func handoff(_ d: PickerSelection) {
-        guard let sid = sessionID, let slot = d.slot ?? catalog.best(d.kind, model: d.model) else { return }
+        guard let slot = d.slot ?? catalog.best(d.kind, model: d.model) else { return }
         close()
-        Task { await model.switchEngine(sid, slot: slot, model: d.model) }
+        Task { await model.switchEngine(sessionID, slot: slot, model: d.model) }
     }
 }
 
@@ -665,7 +638,7 @@ enum ModelPickerPresenter {
         let popover = NSPopover()
         popover.behavior = .transient
         let width = min(rect.width, ui(400))
-        let preferred = ui(target == .home ? 398 : 466)
+        let preferred = ui(466)
         let room = (view.window?.contentLayoutRect.height ?? 800) - 80
         let panel = ModelPickerPanel(target: target) { [weak popover] in popover?.close() }.environment(model)
         let host = NSHostingController(rootView: panel)
@@ -757,7 +730,7 @@ enum ModelPickerPresenter {
         let room = max(anchor.minY - inset.top, height - inset.bottom - anchor.maxY) - 40
         let phone = Idiom.isPhone
         let width = phone ? rect.width : min(rect.width, ui(400))
-        let preferred = ui(target == .home ? 398 : 466)
+        let preferred = ui(466)
         let panel = ModelPickerPanel(target: target) { box.controller?.dismiss(animated: true) }.environment(model)
         let host = UIHostingController(rootView: panel)
         host.preferredContentSize = CGSize(width: width, height: min(preferred, max(room, ui(200))))

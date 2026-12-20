@@ -21,40 +21,6 @@ extension AppModel {
         if let usage = try? await api.usage(), usage != pickerUsage { pickerUsage = usage }
     }
 
-    /// The new-chat mode for an engine slot: Antigravity's first account is the plain `chat` mode.
-    func newChatMode(forSlot slot: String) -> String {
-        slot == meta?.resolvedAgyEngines.first?.id ? "chat" : slot
-    }
-
-    private func slot(forNewMode mode: String) -> String {
-        if mode == "chat" { return meta?.resolvedAgyEngines.first?.id ?? "antigravity" }
-        return mode
-    }
-
-    var homeSelection: PickerSelection? {
-        let catalog = pickerCatalog
-        var slot = slot(forNewMode: newMode)
-        if catalog.account(slot) == nil, let first = catalog.kinds.first.flatMap({ catalog.accounts($0).first }) { slot = first.id }
-        let kind = EngineKind.of(slot: slot)
-        guard let m = newModel ?? newDefaultModel ?? catalog.account(slot)?.models.first?.id else { return nil }
-        return PickerSelection(kind: kind, slot: newAuto ? nil : slot, model: m)
-    }
-
-    func applyHome(_ sel: PickerSelection) {
-        let catalog = pickerCatalog
-        guard let slot = sel.slot ?? catalog.best(sel.kind, model: sel.model) else { return }
-        newAuto = sel.slot == nil
-        let mode = newChatMode(forSlot: slot)
-        if newMode != mode { newMode = mode }
-        newModel = sel.model
-    }
-
-    /// The mode a new chat starts in: with Auto, the account that has the most left right now.
-    var resolvedNewMode: String {
-        guard newAuto, let sel = homeSelection, let best = pickerCatalog.best(sel.kind, model: sel.model) else { return newMode }
-        return newChatMode(forSlot: best)
-    }
-
     func chatSelection(_ id: String) -> PickerSelection? {
         let state = details[id]?.state
         let source = state?.source ?? summary(id)?.source
@@ -105,6 +71,7 @@ extension AppModel {
             boardIDs[newID] = agentName
         }
         if var nextSummary = session {
+            nextSummary.isHome = nextSummary.isHome ?? oldSummary?.isHome
             nextSummary.sortAt = max(nextSummary.effectiveSortAt, now)
             nextSummary.readAt = max(nextSummary.readAt ?? 0, now)
             if nextSummary.pin == nil { nextSummary.pin = oldSummary?.pin }
@@ -134,7 +101,7 @@ extension AppModel {
 
     /// Manually recycles an idle agent's context into a fresh lean session and switches open views to it.
     func recycle(_ id: String) async {
-        guard !Self.isPendingNew(id), !recyclingSessions.contains(id) else { return }
+        guard !recyclingSessions.contains(id) else { return }
         recyclingSessions.insert(id)
         defer { recyclingSessions.remove(id) }
         let started = Date()

@@ -4,6 +4,7 @@ import { apiCamel, api } from "./hub";
 import { changed, S, type PinEntry, type ShellSession } from "./store";
 
 interface SessionsResponse {
+  homeAgent?: string;
   boot?: string;
   seq?: number;
   sessions?: ShellSession[];
@@ -18,6 +19,12 @@ export async function loadList() {
   S.sessions = new Map((d.sessions || []).map((s) => [s.id, s]));
   S.pins = (d.pins && d.pins.toplevel) || [];
   S.agents = d.agents || {};
+  const previous = S.homeID;
+  S.homeID = d.sessions?.find(s => s.isHome || (d.homeAgent && S.agents[s.id] === d.homeAgent))?.id || "";
+  if (S.homeID && previous !== S.homeID && (S.route.name === "waiting" && ["", "#/", "#/new"].includes(location.hash) ||
+      S.route.name === "chat" && S.route.id === previous)) {
+    location.replace('#/chat/' + encodeURIComponent(S.homeID));
+  }
   await loadBoard();
   changed();
 }

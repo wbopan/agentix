@@ -4,6 +4,11 @@ import Foundation
 /// folding is stored server-side on each top-level host (`pin_folded`), never in `UserDefaults`.
 /// A folded host hides all of its children (no badge, no floating rows, chevron only).
 public enum SidebarFolds {
+    /// Home is a navigation destination outside every drag and fold group.
+    public static func movableRoots(_ sessions: [SessionSummary], homeID: String?) -> [SessionSummary] {
+        sessions.filter { $0.isPinnedTopLevel && $0.isHome != true && $0.id != homeID }
+    }
+
     /// A default pin is resolved by the hub, including the exact rank between siblings.
     public struct Placement: Decodable, Sendable {
         public let pin: String

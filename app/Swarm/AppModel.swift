@@ -38,7 +38,12 @@ final class AppModel {
     var sessions: [SessionSummary] = [] {
         didSet { indexSessions(was: oldValue) }
     }
-    /// Top-level pinned sessions in manual `pin_order` order.
+    var homeAgent: String?
+    var homeSession: SessionSummary? {
+        sessions.first { $0.isHome == true || (homeAgent != nil && boardIDs[$0.id] == homeAgent) }
+    }
+    var homeSessionID: String? { homeSession?.id }
+    /// Movable top-level pins in manual order.
     private(set) var topLevelPins: [SessionSummary] = []
     /// Children pinned under each top-level host session id, in manual `pin_order` order.
     private(set) var childrenByHostID: [String: [SessionSummary]] = [:]
@@ -129,7 +134,7 @@ final class AppModel {
         for old in was where !now.contains(old.id) { listed[old.id] = nil }
         for s in sessions { listed[s.id] = s }
 
-        let tops = sessions.filter(\.isPinnedTopLevel).sorted(by: pinSort)
+        let tops = SidebarFolds.movableRoots(sessions, homeID: homeSessionID).sorted(by: pinSort)
         let topIDs = Set(tops.map(\.id))
 
         var nameToTopID: [String: String] = [:]
@@ -198,7 +203,6 @@ final class AppModel {
     /// (`Looks`), so it holds through restarts and engine changes; a chat that is no agent draws
     /// from its conversation id.
     func look(of id: String) -> Look {
-        if Self.isPendingNew(id) { return Look(hex: Badge.unknownInk) }
         if let s = summary(id) {
             if s.isSubagent, let parentID = details.peek(id)?.state.swarm {
                 var l = look(of: parentID)
@@ -344,7 +348,7 @@ final class AppModel {
     }
 
     func markRead(_ id: String, force: Bool = false) {
-        guard !id.isEmpty, !Self.isPendingNew(id) else { return }
+        guard !id.isEmpty else { return }
         let idx = sessions.firstIndex(where: { $0.id == id })
         let existing = idx.map { sessions[$0] } ?? details[id]?.state.summary
         let wasUnread = existing.map { ( $0.unreadAt ?? 0 ) > max($0.readAt ?? 0, optimisticReadAt[id] ?? 0) } ?? false
@@ -448,7 +452,7 @@ final class AppModel {
         }
     }
 
-    /// Unsent composer text keyed by session id (empty string for Home).
+    /// Unsent composer text keyed by session id.
     var drafts: [String: String] = [:]
     /// Bumped whenever a failed background notification reply injects a draft.
     var draftRevision = 0
@@ -488,52 +492,8 @@ final class AppModel {
         if changed { draftRevision += 1 }
     }
 
-    /// A model picked in the new-conversation composer, for the next conversation only.
-    var newModel: String?
-    static func isClaudeMode(_ mode: String) -> Bool {
-        mode == "claude" || mode.hasPrefix("claude-")
-    }
-    static func isCodexMode(_ mode: String) -> Bool {
-        mode == "codex" || mode.hasPrefix("codex-")
-    }
-    static func isAgyAccountMode(_ mode: String) -> Bool {
-        mode == "antigravity" || mode.hasPrefix("antigravity-")
-    }
-
-    var newMode: String {
-        didSet {
-            UserDefaults.standard.set(newMode, forKey: "newMode")
-            if newMode != oldValue { newModel = nil }
-        }
-    }
-    private var newEngine: EngineAccount? {
-        if let eng = meta?.resolvedClaudeEngines.first(where: { $0.id == newMode }) {
-            return eng
-        }
-        if let eng = meta?.resolvedCodexEngines.first(where: { $0.id == newMode }) {
-            return eng
-        }
-        return meta?.resolvedAgyEngines.first(where: { $0.id == newMode })
-    }
-    var newModels: [ModelInfo] {
-        if let eng = newEngine { return eng.models }
-        if Self.isClaudeMode(newMode) { return meta?.resolvedClaudeEngines.first?.models ?? [] }
-        if Self.isCodexMode(newMode) { return meta?.resolvedCodexEngines.first?.models ?? [] }
-        return meta?.models ?? []
-    }
-    var newDefaultModel: String? {
-        if let eng = newEngine { return eng.model }
-        if Self.isClaudeMode(newMode) { return meta?.resolvedClaudeEngines.first?.model }
-        if Self.isCodexMode(newMode) { return meta?.resolvedCodexEngines.first?.model }
-        return meta?.model
-    }
-
     // MARK: Stored state for extensions (picker, connection, stream, sends)
 
-    /// New chats take the account with the most left (Auto) unless the user pinned one in the picker.
-    var newAuto: Bool = UserDefaults.standard.object(forKey: "newAuto") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(newAuto, forKey: "newAuto") }
-    }
     /// Every account's plan as `/v1/usage` last said, for the picker and its chip.
     var pickerUsage: Usage?
     @ObservationIgnored var pickerUsageAt: Date?
@@ -608,11 +568,8 @@ final class AppModel {
     init() {
         _ = Cellular.now
         Task.detached(priority: .background) { ChatMediaCache.trimDisk() }
-        let d = UserDefaults.standard
         base = API.configuredBase
         token = API.configuredToken
-        let savedMode = d.string(forKey: "newMode") ?? "chat"
-        newMode = (Self.isClaudeMode(savedMode) || Self.isCodexMode(savedMode) || Self.isAgyAccountMode(savedMode)) ? savedMode : "chat"
         Looks.sessionLook = { [weak self] id in self.flatMap { m in m.summary(id).map { Looks.session($0, agent: m.boardIDs[id]) } } }
         details.onChange = { [weak self] id in self?.refreshSummary(id) }
         listed.onChange = { [weak self] id in self?.refreshSummary(id) }
@@ -735,105 +692,10 @@ final class AppModel {
         return pool.first(where: { $0.id == canonical })?.label ?? prettyModel(canonical)
     }
 
-    // MARK: New conversation without waiting
-
-    struct PendingNew {
-        var text: String
-        var attachments: [Attachment]
-        var model: String?
-        var mode: String
-        var key: String
-        var draftKeys: [String]
-        var task: Task<Void, Never>?
-    }
-    @ObservationIgnored var pendingNew: [String: PendingNew] = [:]
-    /// Recently adopted board ids from `POST /v1/sessions`, kept briefly so a stale in-flight
+    /// Board ids after a session handoff, kept briefly so a stale in-flight
     /// `GET /v1/sessions` cannot erase the id before the next list snapshot catches up.
     @ObservationIgnored var recentCreatedBoardIDs: [String: (agent: String, at: Double)] = [:]
     var createdNew: [String: String] = [:]
-
-    nonisolated static func isPendingNew(_ id: String) -> Bool { id.hasPrefix("new-") }
-
-    func startNew(text: String, attachments: [Attachment]) -> String {
-        NotificationManager.shared.recordInteraction()
-        let pid = "new-\(UUID().uuidString)"
-        let (mine, _, draftKeys) = localMessage(text, attachments)
-        let now = Date().timeIntervalSince1970
-        let mode = resolvedNewMode
-        let optSource = Self.isClaudeMode(mode) ? "claude" : (Self.isCodexMode(mode) ? "codex" : "cli")
-        let state = SessionState(id: pid, title: "", cwd: nil,
-                                 source: optSource, working: true,
-                                 waitingOnYou: false, pin: "toplevel", updated: now, readAt: now,
-                                 preview: text, model: newModel, shape: nil, color: nil,
-                                 models: nil, question: nil, canSend: true, offline: nil)
-        details[pid] = SessionDetail(state: state, items: [mine])
-        pendingNew[pid] = PendingNew(text: text, attachments: attachments, model: newModel,
-                                     mode: mode, key: mine.id, draftKeys: draftKeys)
-        newModel = nil
-        runCreate(pid)
-        return pid
-    }
-
-    func runCreate(_ pid: String) {
-        guard let p = pendingNew[pid], let detail = details[pid],
-              var mine = detail.items.first(where: { $0.id == p.key }) else { return }
-        mine.local = "sending"
-        details[pid]?.apply(upsert: [mine], remove: [])
-        details[pid]?.state.working = true
-        let task = Task { [weak self] in
-            guard let self else { return }
-            let started = Date()
-            do {
-                let created = try await self.api.create(text: p.text, model: p.model, mode: p.mode,
-                                                        attachments: p.attachments)
-                try Task.checkCancellation()
-                var s = created.session
-                Telemetry.log("create", session: s.id, ms: Date().timeIntervalSince(started) * 1000,
-                              ["attachments": p.attachments.count])
-                let now = Date().timeIntervalSince1970
-                if s.sortAt == nil { s.sortAt = now }
-                s.readAt = max(s.readAt ?? 0, s.sortAt ?? now)
-                if s.pin == nil || s.pin == "none" { s.pin = "toplevel" }
-                if s.pinOrder == nil || s.pinOrder == 0 {
-                    s.pinOrder = (self.topLevelPins.map { $0.pinOrder ?? 0 }.max() ?? 0) + 1000
-                }
-                if let agent = created.agent, !agent.isEmpty {
-                    self.recentCreatedBoardIDs[s.id] = (agent: agent, at: now)
-                    if self.boardIDs[s.id] != agent {
-                        self.boardIDs[s.id] = agent
-                    }
-                }
-                if !self.serverSessions.contains(where: { $0.id == s.id }) {
-                    self.serverSessions.append(s)
-                }
-                if !self.sessions.contains(where: { $0.id == s.id }) {
-                    self.sessions.append(s)
-                }
-                self.syncBadge()
-                await self.load(s.id, force: true)
-                if let pendingDraft = self.drafts.removeValue(forKey: pid), !pendingDraft.isEmpty,
-                   (self.drafts[s.id] ?? "").isEmpty {
-                    self.drafts[s.id] = pendingDraft
-                }
-                self.pendingNew[pid] = nil
-                self.createdNew[pid] = s.id
-                try? await Task.sleep(for: .seconds(2))
-                self.details[pid] = nil
-                ChatMediaCache.shared.removeDrafts(p.draftKeys)
-            } catch {
-                guard self.pendingNew[pid] != nil else { return }
-                mine.local = "failed"
-                self.details[pid]?.apply(upsert: [mine], remove: [])
-                self.details[pid]?.state.working = false
-                if !(error is CancellationError), (error as? URLError)?.code != .cancelled {
-                    self.lastError = error.localizedDescription
-                }
-                Telemetry.log("create_error", ms: Date().timeIntervalSince(started) * 1000,
-                              ["error": error.localizedDescription])
-            }
-        }
-        pendingNew[pid]?.task = task
-    }
 
     func organize(_ id: String, _ change: [String: Any]) async {
         if let pin = change["pin"] as? String {

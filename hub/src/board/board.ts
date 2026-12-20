@@ -10,6 +10,7 @@ import { NO_REPLY_RE, PAGE, RECYCLE_CTX_MIN, RECYCLE_IDLE_MS, RETIRED_PER_AGENT_
 import { SCHEMA, migrate } from "./schema";
 import { wakeHeader, type WakeKind } from "./wake";
 import * as format from "./format";
+import * as home from "./home";
 import * as pins from "./pins";
 import * as recycle from "./recycle";
 import * as runner from "./runner";
@@ -627,11 +628,13 @@ export class Board {
       : text;
     // The `fresh` ablation: work from the board starts on a new conversation (the runner reports its id as usual).
     const fresh = ablation.has("fresh") && !resumed && !(direct.length && !directIsSystem && !intro);
-    const startNewSession = fresh || triggerRecycle || !a.session_id;
+    const firstHome = home.reserved(this, a);
+    const startNewSession = fresh || triggerRecycle || !a.session_id || firstHome;
     const sent = this.link.send(a.machine, {
       type: "send", agent: name, turn: a.turn + 1, engine: a.engine, cwd: a.cwd, model: a.model,
       ...(a.repo ? { repo: a.repo } : {}),
-      session_id: startNewSession ? null : a.session_id, text: sendText,
+      session_id: startNewSession ? null : a.session_id,
+      text: firstHome ? `${wrapHandoff(home.HOME_ROLE)}\n\n${sendText}` : sendText,
       ...(directMessageId ? { message_id: directMessageId } : {}),
       ...(triggerRecycle && a.session_id ? { recycle_from: a.session_id, fallback_text: fallbackText } : {}),
       ...(startNewSession && a.display_name ? { title: a.display_name } : {}),
@@ -819,6 +822,7 @@ export class Board {
    *  when idle, else from the next turn); another engine family moves it to a new conversation that picks up from
    *  its record, which only an idle agent can do. */
   applyModel(a: Row, model: { engine: string; model: string }): "moved" | "set" {
+    if (home.reserved(this, a)) return home.selectModel(this, a, model);
     const engineChanged = model.engine !== a.engine;
     const moving = engineChanged && !sameEngineFamily(a.engine, model.engine, this.machines()[String(a.machine)]?.engines);
     if (moving) {

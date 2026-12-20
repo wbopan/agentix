@@ -140,12 +140,14 @@ export function list(b: Board): Row[] {
   for (const r of b.all("SELECT a.name, p.ts FROM agents a JOIN posts p ON p.seq = a.last_post")) {
     lastPost.set(String(r.name), Number(r.ts) || 0);
   }
+  const home = b.link.homeAgent?.();
   return b.all(`SELECT *, ${WORK} FROM agents ORDER BY channel, created`).map((a) => {
     const name = String(a.name);
     const pin = String(a.pin || "none");
     const lastActiveMs = Math.max(Number(a.created) || 0, lastStep.get(name) ?? 0, lastPost.get(name) ?? 0);
     return {
       ...a,
+      ...(name === home && { is_home: true }),
       pin,
       pin_order: Number(a.pin_order) || 0,
       pin_folded: Boolean(a.pin_folded),

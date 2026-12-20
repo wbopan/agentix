@@ -22,7 +22,6 @@
 .md-carousel, .artifact-card { -webkit-mask-box-image: var(--sq-14); border-image: var(--sqb-line-14); }
 .bpanel { -webkit-mask-box-image: var(--sq-24); border-image: var(--sqb-line-24); }
 .md-alert { -webkit-mask-box-image: var(--sq-12); }
-.home-active-row { -webkit-mask-box-image: var(--sq-14); }
 
 /* Questions (.question-card and interactive.icard keep their elevation drop shadows unmasked, like floating menus) */
 .question-opt { -webkit-mask-box-image: var(--sq-12); }

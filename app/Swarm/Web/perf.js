@@ -170,7 +170,7 @@
         probe["receive." + type + "_ms"] = (probe["receive." + type + "_ms"] || 0) + took;
         probe.receive_max = Math.max(probe.receive_max || 0, took);
       }
-      if (!hiddenAtStart && (type === "setSession" || type === "patch" || type === "setHome")) {
+      if (!hiddenAtStart && (type === "setSession" || type === "patch")) {
         const sync = performance.now() - start;
         const upserts = (msg.upsert && msg.upsert.length) || (msg.items && msg.items.length) || 0;
         watchFrames(1);

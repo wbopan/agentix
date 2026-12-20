@@ -6,23 +6,12 @@ import { useSyncExternalStore } from "react";
 import type { ChatItem } from "../chat/types";
 import { normalizeQuote } from "./quote";
 
-export type Route = { name: "new" | "channels" | "wiki" } | { name: "chat"; id: string };
+export type Route = { name: "waiting" | "channels" | "wiki" } | { name: "chat"; id: string };
 export type PageName = "chat" | "channels" | "wiki";
 
 export interface ShellModelOption {
   id: string;
   name: string;
-}
-
-export interface ShellEngineMeta {
-  id: string;
-  name: string;
-  model?: string;
-  models?: ShellModelOption[];
-}
-
-export interface ShellMeta {
-  engines?: ShellEngineMeta[];
 }
 
 export interface ShellBackgroundTask {
@@ -31,6 +20,7 @@ export interface ShellBackgroundTask {
 }
 
 export interface ShellSession {
+  isHome?: boolean;
   id: string;
   title?: string;
   cwd?: string;
@@ -124,14 +114,13 @@ export const S = {
   agents: {} as Record<string, string>,
   board: [] as AgentRecord[],
   boardAt: 0,
-  meta: null as ShellMeta | null,
+  homeID: "",
   person: null as { id: string; name: string; lang?: string } | null,
-  route: { name: "new" } as Route,
+  route: { name: "waiting" } as Route,
   chat: null as Chat | null,
   // The app's pages, in the order they were first opened: each stays loaded once opened.
   frames: new Map<PageName, Frame>(),
   sending: false,
-  homeError: null as string | null,
   note: "",
   drawer: false,
   lightbox: "",
@@ -140,7 +129,7 @@ export const S = {
   quoteFocusTick: 0,
 };
 
-export const draftKey = (r: Route = S.route): string => (r.name === "chat" ? `chat:${r.id}` : "new");
+export const draftKey = (r: Route = S.route): string => (r.name === "chat" ? `chat:${r.id}` : r.name);
 
 export function getDraft(r: Route = S.route): DraftEntry {
   return S.drafts.get(draftKey(r)) || { text: "", quote: null };

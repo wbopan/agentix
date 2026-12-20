@@ -67,6 +67,7 @@ There is no built-in orchestrator. A role is a Markdown skill that an agent load
 
 | Skill | The agent... |
 |---|---|
+| `everything` | answers quick questions in the permanent home thread, routes domain requests and starts workers. |
 | `orchestrate` | splits work across peers, starts them and routes updates between them. |
 | `worker` | owns one piece of work end to end and reports back to the channel. |
 | `monitor` | keeps watch over something for hours or days on a schedule. |

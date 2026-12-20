@@ -44,9 +44,8 @@ test("sign-in page, then the shell @gate", async ({ page }) => {
   await page.fill('input[name="token"]', hub.token);
   await page.click('button[type="submit"]');
   await expect(page.locator("#shell")).toBeVisible();
-  await expect(page.locator("#bar-title")).toHaveText("New Chat");
-  await expect(page).toHaveTitle("Agentix");
-  // New Chat hosts the app's transcript page, opened by bridge.js, which the shell answers as the app would.
+  await expect(page.locator("#bar-title")).toHaveText("Everything");
+  await expect(page).toHaveTitle("Everything - Agentix");
   const frame = page.locator("#frames iframe");
   await expect(frame).toHaveAttribute("src", "/app/index.html");
   await expect.poll(() => page.evaluate(() => {
@@ -55,22 +54,20 @@ test("sign-in page, then the shell @gate", async ({ page }) => {
   })).toBe(true);
 });
 
-test("the model picker lists every engine on New Chat @gate", async ({ page }) => {
+test("legacy links open the single ready home without starting an engine @gate", async ({ page }) => {
   await signIn(page, "#/new");
-  const groups = await page.locator("#model optgroup").evaluateAll((els) => els.map((g) => [g.getAttribute("label"), [...g.querySelectorAll("option")].map((o) => o.textContent)]));
-  expect(groups).toEqual([["Claude Code", ["Opus", "Sonnet"]], ["Codex", ["GPT"]]]);
-  await expect(page.locator("#model-name")).toHaveText("Opus");
-  await expect(page.locator("#draft")).toHaveAttribute("placeholder", "What are we working on?");
+  await expect(page).toHaveURL(/#\/chat\/home-everything$/);
+  await expect(page.locator("#new-chat")).toHaveCount(0);
+  await expect(page.locator("#side nav > a").first()).toContainText("Everything");
+  await expect(page.locator("#side .row-title", { hasText: "Everything" })).toHaveCount(1);
+  await expect(page.locator("#draft")).toHaveAttribute("placeholder", "Ask anything");
   await expect(page.locator("#send")).toBeDisabled();
-  // The pick is remembered for the next New Chat.
-  await page.selectOption("#model", "codex|gpt");
-  await expect(page.locator("#model-name")).toHaveText("GPT");
   await page.reload();
-  await expect(page.locator("#model-name")).toHaveText("GPT");
-  await page.selectOption("#model", "claude-code|opus");
+  await expect(page.locator("#bar-title")).toHaveText("Everything");
+  expect(hub.sessions.size).toBe(0);
 });
 
-test("a new chat from the composer opens it and lists it on the left @gate", async ({ page }) => {
+test("first send binds the home agent and keeps its row selected @gate", async ({ page }) => {
   await signIn(page, "#/new");
   await page.fill("#draft", "Plan the release notes");
   await expect(page.locator("#send")).toBeEnabled();
@@ -78,15 +75,23 @@ test("a new chat from the composer opens it and lists it on the left @gate", asy
   await expect(page).toHaveURL(/#\/chat\/conv-\d+$/);
   const id = decodeURIComponent(page.url().split("#/chat/")[1]);
   const made = hub.seen.find((r) => r.method === "POST" && r.path === "/v1/sessions");
-  expect(made?.body).toMatchObject({ text: "Plan the release notes", engine: "claude-code", model: "opus", device: "Web" });
-  const row = page.locator(`#agents a.row.agent[href="#/chat/${encodeURIComponent(id)}"]`);
+  expect(made?.body).toMatchObject({ text: expect.stringContaining("Plan the release notes"), agent: "everything", engine: "claude", model: "opus", device: "Web" });
+  expect(made?.body.text).toContain("Load the everything skill");
+  const row = page.locator('#side nav > a.agent').first();
+  await expect(row).toHaveAttribute("href", "#/chat/" + id);
   await expect(row).toHaveClass(/\bon\b/);
-  await expect(row.locator(".row-title")).toHaveText("Plan the release notes");
+  await expect(row.locator(".row-title")).toHaveText("Everything");
+  await expect(row.locator(".row-sub")).toHaveText("Plan the release notes");
   await expect(row.locator(".row-mark svg.badge")).toHaveCount(1);
-  await expect(page.locator("#bar-title")).toHaveText("Plan the release notes");
+  await expect(page.locator("#bar-title")).toHaveText("Everything");
   await expect(page.locator("#bar-mark svg.badge")).toHaveCount(1);
   await expect(chatFrame(page).locator(".block-user").first()).toContainText("Plan the release notes");
+  await expect(chatFrame(page).locator(".block-user").first()).not.toContainText("agentix-handoff");
   await expect(page.locator("#draft")).toHaveValue("");
+  await page.goto(hub.url + "/#/chat/home-everything");
+  await expect(page).toHaveURL(new RegExp("#/chat/" + id + "$"));
+  await expect(page.locator("#side .row-title", { hasText: "Everything" })).toHaveCount(1);
+  expect(hub.sessions.size).toBe(1);
 });
 
 test("a message in a chat reaches the hub and shows in the transcript @gate", async ({ page }) => {
@@ -134,8 +139,8 @@ test("Channels and the Wiki load their app pages @gate", async ({ page }) => {
     const w = (document.querySelector('#frames iframe[src="/app/pages.html"]') as HTMLIFrameElement).contentWindow as any;
     return document.documentElement && w.document.documentElement.dataset.platform;
   })).toBe("mac");
-  await page.click("#new-chat");
-  await expect(page.locator("#bar-title")).toHaveText("New Chat");
+  await page.click("#side nav > a.agent");
+  await expect(page.locator("#bar-title")).toHaveText("Everything");
   await expect(page.locator("#composer")).toBeVisible();
 });
 

@@ -4,7 +4,7 @@ import { sym, type AgentHelpers } from "./agents";
 import { blockKey, blockSignature, latestTurnFailed, partitionItems, transcriptTailKey } from "./block-meta";
 import { buildBlocks } from "./blocks";
 import { AnsweredCard, LiveQuestionCard, type CardRenderCtx } from "./Cards";
-import { ChatPlaceholder, type RootSurface } from "./HomeView";
+import { ChatPlaceholder, type RootSurface } from "./RootSurface";
 import type { LiveAreaController } from "./live";
 import { anchorAbove, keptAtTop, skipLeaving, type createMotionController } from "./motion";
 import type { createSendTracker } from "./phases";

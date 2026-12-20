@@ -2,14 +2,13 @@ import AgentixCore
 import SwiftUI
 
 /// Pure manual-ordered 2-level pin tree sidebar (RFC flat-agent-model):
-/// top fixed pages (Wiki / Environment / Channels), followed directly by top-level pinned chats
+/// Everything, fixed pages (Wiki / Environment / Channels), followed directly by top-level pinned chats
 /// and their 1-level indented pinned children. No Pinned/Section/Recent/Archived headers.
 /// Same-level drag-to-reorder calls `POST /v1/pins/reorder`; cross-level drops set pin and order together.
 /// Folding is synced server-side via `pin_folded`; a folded host hides its children completely.
 struct ThreadsView: View {
     @Environment(AppModel.self) private var model
     let open: (String) -> Void
-    let newChat: () -> Void
     /// A column that is always visible (iPad, Mac): the system's sidebar look and selection.
     var sidebar = false
     @State private var drag = PinDrag()
@@ -136,7 +135,7 @@ struct ThreadsView: View {
             .inlineNavigationTitle()
             .refreshable { try? await model.refreshList() }
             .modifier(ReorderBarChrome(canReorder: !searchingNow && rows.count >= 2, isEditing: isReordering, toggle: toggleReordering))
-            .modifier(FootChrome(sidebar: sidebar, newChat: newChat))
+            .modifier(FootChrome(sidebar: sidebar))
             .onChange(of: nav.keys.reorderingSidebar) { _, want in
                 syncReorderingFromNav(want, canReorder: !searchingNow && rows.count >= 2)
             }
@@ -213,7 +212,7 @@ struct ThreadsView: View {
 
     @ViewBuilder
     private func chatList(rows: [RenderedRow]) -> some View {
-        let localIDs = Set(rows.map(\.id))
+        let localIDs = Set(rows.map(\.id) + [model.homeSessionID].compactMap { $0 })
         let nameHits = searchingNow ? agentHits(excluding: localIDs) : []
         let shownIDs = localIDs.union(nameHits.map(\.id))
         let remoteHits = searchingNow ? contentHits.filter { !shownIDs.contains($0.id) } : []
@@ -287,6 +286,16 @@ struct ThreadsView: View {
                                      children: model.childrenByHostID.mapValues { $0.map(\.id) })
         let core = List {
             Section {
+                if let home = model.homeSession {
+                    SidebarRow(session: home, selected: selection == home.id, sidebar: sidebar,
+                               reordering: false, open: {
+                        guard !editing, !nav.isIgnoringDrawerTap else { return }
+                        open(home.id)
+                    }, fold: nil) { AgentMenu(id: home.id) }
+                    .modifier(RowChrome(sidebar: sidebar, side: Self.rowSide))
+                    .deleteDisabled(true)
+                    .moveDisabled(true)
+                }
                 ForEach(Page.allCases, id: \.self) { page in
                     PageRow(page: page, selected: nav.page == page, reordering: editing) {
                         guard !editing, !nav.isIgnoringDrawerTap else { return }
@@ -502,7 +511,6 @@ private struct FootChrome: ViewModifier {
     @Environment(Nav.self) private var nav
     @Environment(\.settingsOpener) private var openWindow
     let sidebar: Bool
-    let newChat: () -> Void
 
     func body(content: Content) -> some View {
 #if os(macOS)
@@ -523,12 +531,6 @@ private struct FootChrome: ViewModifier {
                 }
                 ToolbarSpacer(.flexible, placement: .bottomBar)
                 DefaultToolbarItem(kind: .search, placement: .bottomBar)
-                ToolbarSpacer(.flexible, placement: .bottomBar)
-                ToolbarItem(placement: .bottomBar) {
-                    Button(action: newChat) { RoundIcon(symbol: "square.and.pencil") }
-                        .buttonBorderShape(.circle)
-                        .accessibilityLabel("New chat")
-                }
             }
         }
 #endif
@@ -547,7 +549,7 @@ private struct FootChrome: ViewModifier {
                 .ignoresSafeArea()
             }
             .safeAreaBar(edge: .bottom) {
-                SidebarFoot(newChat: newChat)
+                SidebarFoot()
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { footTop = $0 }
             }
     }
@@ -567,19 +569,15 @@ private struct FootChrome: ViewModifier {
     }
 }
 
-/// The iPad and Mac sidebar's foot: Settings at the left, New Chat at the right, round glass buttons
-/// over the list fading out behind them (`FootChrome.fadingFoot`).
 private struct SidebarFoot: View {
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
     @Environment(\.settingsOpener) private var openWindow
-    let newChat: () -> Void
 
     var body: some View {
         HStack {
             button("gearshape", label: "Settings") { model.openSettings(openWindow) }
             Spacer(minLength: 0)
-            button("square.and.pencil", label: "New chat", action: newChat)
         }
         .padding(.horizontal, PaneSafariBar.horizontalPad)
         .padding(.bottom, PaneSafariBar.bottomPad)

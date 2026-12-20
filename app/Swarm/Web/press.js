@@ -15,7 +15,7 @@
     ".embed-expand-btn", ".selection-reply",
   ].join(",");
   const ROW = [
-    ".checklist", ".artifact-card", ".home-active-row", ".question-opt", ".question-btn", ".icard-btn",
+    ".checklist", ".artifact-card", ".question-opt", ".question-btn", ".icard-btn",
     ".icard-radio", ".att-output-row", ".qr-chip", ".earlier-btn",
     ".live-card", ".pop-item", ".bpanel-row[data-open-board-msg]", ".msg-context-menu [role=menuitem]",
   ].join(",");

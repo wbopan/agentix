@@ -2,6 +2,7 @@
 // the shell's specs. The shell, the hub and the app pages all run their real code; only the runner (the
 // Python process that owns conversations and engines) is replaced, at its WebSocket protocol (/exec/<machine>,
 // `http` requests tunneled by the hub, answered with `http_head`/`http_body`/`http_end`).
+import { stripHiddenBlocks } from "../../../runner-ts/src/transcript/text";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
@@ -89,8 +90,8 @@ export async function startHub(): Promise<TestHub> {
     if (method === "GET" && parts.length === 1 && parts[0] === "sessions") return [200, { sessions: [...sessions.values()].map(summary) }];
     if (method === "POST" && parts.length === 1 && parts[0] === "sessions") {
       const id = `conv-${nextId++}`;
-      const s: Session = { id, title: String(body.text || "New chat").slice(0, 40), engine: body.engine, model: body.model, items: [] };
-      s.items.push({ id: `${id}-u1`, ord: 1, kind: "user", text: body.text, ts: Date.now() / 1000 });
+      const s: Session = { id, title: body.title || String(body.text || "New chat").slice(0, 40), engine: body.engine, model: body.model, items: [] };
+      s.items.push({ id: `${id}-u1`, ord: 1, kind: "user", text: stripHiddenBlocks(body.text), ts: Date.now() / 1000 });
       sessions.set(id, s);
       return [200, { session: summary(s) }];
     }
@@ -139,7 +140,7 @@ export async function startHub(): Promise<TestHub> {
       if (r.data.length >= r.chunks) handle(m.id);
     }
   });
-  send({ type: "hello", busy: [], default: true, always_on: true });
+  send({ type: "hello", engines: Object.fromEntries(ENGINES.map(e => [e.id, { models: e.models.map(m => m.id), default: e.model }])), busy: [], default: true, always_on: true });
 
   return {
     url, token, seen, sessions,

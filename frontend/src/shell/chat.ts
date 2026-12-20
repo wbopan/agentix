@@ -133,14 +133,6 @@ export async function loadOlder() {
   chat.loadingOlder = false;
 }
 
-export function openHome() {
-  S.chat = null;
-  const active = [...S.sessions.values()].filter((s) => s.working || s.waitingOnYou).slice(0, 6)
-    .map((s) => ({ id: s.id, title: plain(s.title), preview: plain(s.preview), working: !!s.working, waitingOnYou: !!s.waitingOnYou, updated: s.updated }));
-  toChat({ type: "setHome", active, error: S.homeError || null });
-  changed();
-}
-
 // ---- What the composer does ---------------------------------------------------------------------
 
 let noteTimer = 0;
@@ -156,38 +148,24 @@ function followRecycle(from: string, d: RecycleResponse) {
   if (!d.recycledTo) return;
   if (d.session) {
     const s = camel<ShellSession>(d.session);
+    if (S.homeID === from) S.homeID = s.id;
     S.sessions.delete(from);
     S.sessions.set(s.id, s);
   }
   if (d.agent) S.agents[d.recycledTo] = d.agent;
   location.hash = `#/chat/${encodeURIComponent(d.recycledTo)}`;
   refreshList();
-  flashNote("Context recycled");
+  if (!from.startsWith("home-")) flashNote("Context recycled");
 }
 
-// The engine|model picked on New Chat.
-export const NEW_CHOICE = "agentix.engine";
-
-export async function send(text: string, queue: boolean, pick?: string): Promise<boolean> {
+export async function send(text: string, queue: boolean): Promise<boolean> {
   const r = S.route;
-  if (!text.trim() || S.sending) return false;
+  if (r.name !== "chat" || !text.trim() || S.sending) return false;
   S.sending = true;
   S.note = "";
   changed();
   try {
-    if (r.name === "new") {
-      const [engine, model] = (pick || "|").split("|");
-      const body: Record<string, unknown> = { text, device: "Web" };
-      if (engine) body.engine = engine;
-      if (model) body.model = model;
-      S.homeError = null;
-      const d = await api<{ session?: Record<string, unknown>; agent?: string }>("POST", "/v1/sessions", body);
-      const s = camel<ShellSession>(d.session);
-      S.sessions.set(s.id, s);
-      if (d.agent) S.agents[s.id] = d.agent;
-      location.hash = `#/chat/${encodeURIComponent(s.id)}`;
-      refreshList();
-    } else if (r.name === "chat") {
+    if (r.name === "chat") {
       const body: Record<string, unknown> = { text, device: "Web" };
       if (queue) body.invert = true;
       const d = await apiCamel<RecycleResponse>("POST", `/v1/sessions/${encodeURIComponent(r.id)}/messages`, body, { "X-Agentix-Recycle": "1" });
@@ -204,7 +182,6 @@ export async function send(text: string, queue: boolean, pick?: string): Promise
     return true;
   } catch (e) {
     S.note = (e as Error).message;
-    if (r.name === "new") { S.homeError = (e as Error).message; openHome(); }
     return false;
   } finally {
     S.sending = false;

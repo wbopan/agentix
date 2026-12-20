@@ -4,6 +4,7 @@ import Foundation
 /// An agent on the board, as swarmd's `GET /api/agents` lists it (flat model, no parent/archived).
 /// `API` decodes snake_case keys into camelCase.
 struct BoardAgent: Decodable, Sendable {
+    var isHome: Bool?
     var name: String
     var label: String
     var briefTitle: String
@@ -16,10 +17,11 @@ struct BoardAgent: Decodable, Sendable {
     /// The conversations it left behind (a move to another engine, machine or directory), newest first.
     var retired: [String]
 
-    enum CodingKeys: String, CodingKey { case name, displayName, briefTitle, sessionId, pin, retired, spawnedBy, lastWork, state }
+    enum CodingKeys: String, CodingKey { case isHome, name, displayName, briefTitle, sessionId, pin, retired, spawnedBy, lastWork, state }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        isHome = try c.decodeIfPresent(Bool.self, forKey: .isHome)
         spawnedBy = try c.decodeIfPresent(String.self, forKey: .spawnedBy)
         lastWork = try c.decodeIfPresent(Double.self, forKey: .lastWork)
         state = try c.decodeIfPresent(String.self, forKey: .state)

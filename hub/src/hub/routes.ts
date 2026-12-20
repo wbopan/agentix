@@ -96,6 +96,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
     const sid = parts[1];
     const body = await bodyOf(request, wire.SessionKill);
     const a = h.board.bySession(sid) ?? h.board.agent(sid);
+    if (body.unpin && a && a.name === h.appState.homeAgent()) return json({ error: "cannot archive home" }, 409);
     const res = a ? h.board.kill(a) : { ok: true, cleared: { subs: 0, later: 0, inbox: 0 } };
     const unpin = body.unpin === true;
     if (unpin && a) {
@@ -388,7 +389,7 @@ export async function api(h: Hub, request: Request, parts: string[], url: URL): 
     case "POST agents":
       return json(h.board.start(parseOr(wire.AgentStart, body, refuse)));
     case "GET agents/*":
-      return json({ ...agent(), state: h.board.state(agent()) });
+      return json({ ...agent(), ...(parts[1] === h.appState.homeAgent() && { is_home: true }), state: h.board.state(agent()) });
     case "POST agents/*/move":
       return json(h.board.adminMove(agent().name, body ?? {}));
     case "POST agents/*/cwd":

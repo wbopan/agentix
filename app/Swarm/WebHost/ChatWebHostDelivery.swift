@@ -523,13 +523,6 @@ extension ChatWebHost {
             let mode = (body["mode"] as? String) ?? "steer"
             let rawAtts = (body["attachments"] as? [[String: Any]]) ?? []
             onAction?(.send(text: text, mode: mode, attachments: Self.parseAttachments(rawAtts)))
-        case "createSession":
-            onInteraction?()
-            let mode = (body["mode"] as? String) ?? "chat"
-            let model = body["model"] as? String
-            let text = (body["text"] as? String) ?? ""
-            let rawAtts = (body["attachments"] as? [[String: Any]]) ?? []
-            onAction?(.createSession(mode: mode, model: model, text: text, attachments: Self.parseAttachments(rawAtts)))
         case "stop":
             onInteraction?()
             onAction?(.stop)
@@ -695,7 +688,6 @@ extension ChatWebHost {
         state.canContinue = (body["canContinue"] as? Bool) ?? false
         state.stopping = (body["stopping"] as? Bool) ?? false
         state.history = (body["history"] as? [String]) ?? []
-        state.homeActive = (body["homeActive"] as? Bool) ?? false
         state.below = body["below"] as? String
         if let p = body["progress"] as? [String: Any] {
             state.progress = .init(count: (p["count"] as? String) ?? "", expanded: (p["expanded"] as? Bool) ?? false,

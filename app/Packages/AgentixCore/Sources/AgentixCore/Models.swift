@@ -3,6 +3,7 @@ import Foundation
 /// One conversation as swarmd / the runner lists it.
 public struct SessionSummary: Codable, Identifiable, Hashable, Sendable {
     public var id: String
+    public var isHome: Bool? = nil
     public var title: String
     public var cwd: String? = nil
     public var source: String? = nil
@@ -1249,6 +1250,7 @@ public struct Meta: Codable, Sendable {
 }
 
 public struct SessionList: Codable, Sendable {
+    public var homeAgent: String?
     public var boot: String
     public var seq: Int
     /// All pinned sessions (both `toplevel` and 1-level children), returned by `GET /v1/sessions?v=2`.
@@ -1258,13 +1260,14 @@ public struct SessionList: Codable, Sendable {
     /// The app's shared settings (Settings > General and Display) as swarmd keeps them; only keys someone set.
     public var prefs: [String: PrefValue]?
 
-    public enum CodingKeys: String, CodingKey { case boot, seq, sessions, agents, appPrefs }
+    public enum CodingKeys: String, CodingKey { case boot, seq, sessions, agents, appPrefs, homeAgent }
 
     /// Only the rows are required: an extra the app cannot read is dropped, so one odd field never takes the list down.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         boot = (try? c.decode(String.self, forKey: .boot)) ?? ""
         seq = (try? c.decode(Int.self, forKey: .seq)) ?? 0
+        homeAgent = try? c.decodeIfPresent(String.self, forKey: .homeAgent)
         sessions = try c.decode(Lossy<SessionSummary>.self, forKey: .sessions).items
         agents = try? c.decodeIfPresent([String: String].self, forKey: .agents)
         prefs = (try? c.decodeIfPresent(LossyDict<PrefValue>.self, forKey: .appPrefs))?.items
@@ -1274,6 +1277,7 @@ public struct SessionList: Codable, Sendable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(boot, forKey: .boot)
         try c.encode(seq, forKey: .seq)
+        try c.encodeIfPresent(homeAgent, forKey: .homeAgent)
         try c.encode(sessions, forKey: .sessions)
         try c.encodeIfPresent(agents, forKey: .agents)
         try c.encodeIfPresent(prefs, forKey: .appPrefs)

@@ -471,12 +471,14 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
     // 1) GET /v1/sessions (with or without ?v=2) returns flat pinned list (host + kid)
     const v2: any = await (await hub.fetch(new Request("https://hub.test/v1/sessions?v=2"))).json();
     expect(v2.sessions.map((s: any) => [s.id, s.pin, s.has_subs])).toEqual([
+      ["home-everything", "toplevel", false],
       ["S-HOST", "toplevel", false],
       ["S-KID", host, true],
     ]);
-    expect(v2.pins.toplevel[0].children).toHaveLength(1);
+    expect(v2.pins.toplevel[0].children).toHaveLength(0);
+    expect(v2.pins.toplevel[1].children).toHaveLength(1);
     const plain: any = await (await hub.fetch(new Request("https://hub.test/v1/sessions"))).json();
-    expect(plain.sessions.map((s: any) => s.id)).toEqual(["S-HOST", "S-KID"]);
+    expect(plain.sessions.map((s: any) => s.id)).toEqual(["home-everything", "S-HOST", "S-KID"]);
     expect(plain.archived).toBeUndefined();
     expect(plain.sections).toBeUndefined();
 

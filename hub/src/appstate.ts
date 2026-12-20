@@ -41,6 +41,15 @@ export class AppState {
     this.sql.exec("INSERT OR REPLACE INTO app_state (key, body) VALUES (?, ?)", key, JSON.stringify(value));
   }
 
+  homeAgent(): string | undefined {
+    const value = this.read("home_agent");
+    return typeof value === "string" ? value : undefined;
+  }
+
+  setHomeAgent(name: string): void {
+    this.write("home_agent", name);
+  }
+
   /** The machine whose runner says it is the default one (the cloud runtime). */
   defaultMachine(): string | undefined {
     const value = this.read("default_machine");

@@ -1,5 +1,8 @@
 // Conversations: the list, a page of one (stitched across recycles), its peers, recycling, and requests about one.
 
+import { HOME_ROLE, reservationID } from "../board/home";
+import { runnerPostEngine } from "../board/recycle";
+import { wrapHandoff } from "../messages";
 import type { Hub } from "./hub";
 import { ManualRecycleError, parseManualRecycleCommand, type PeerAgent, type ReservedUserChat, type Row, type UserRecyclePlan } from "../board";
 import { isVisiblePageItem } from "../mirror";
@@ -59,6 +62,7 @@ export function buildSessionList(h: Hub, runnerLists: Row[], answered: string[],
     if (!summaryById.has(id)) summaryById.set(id, sum);
   }
 
+  const home = h.appState.homeAgent();
   const pinned = h.board.pinnedAgents();
   const subsSet = h.board.subscribedAgents();
   const wakesMap = h.board.upcomingWakes();
@@ -83,6 +87,7 @@ export function buildSessionList(h: Hub, runnerLists: Row[], answered: string[],
     const waitingOnYou = Boolean(base.waiting_on_you);
     const row: Row = {
       ...base,
+      ...(a.name === home && { is_home: true }),
       id: sid,
       title: String(base.title || a.display_name || a.name),
       cwd: base.cwd ?? a.cwd ?? "~/workspace",
@@ -121,7 +126,7 @@ export function buildSessionList(h: Hub, runnerLists: Row[], answered: string[],
   const pins = { toplevel: topMeta };
   const appPrefs = h.appState.prefs() ?? {};
   const boot = h.events.boot();
-  return { boot, seq: head, sessions: flatSessions, pins, agents: idsBySession, appPrefs };
+  return { boot, seq: head, home_agent: home, sessions: flatSessions, pins, agents: idsBySession, appPrefs };
 }
 
 /** Fetches `/v1/board` across online runners with singleflight dedupe, short fresh cache, and
@@ -329,6 +334,7 @@ export async function executeSessionRecycle(
         reservedChat = null;
         h.found.set(newSid, plan.machine);
         if (updated && made.session && typeof made.session === "object") {
+          if (updated.name === h.appState.homeAgent()) made.session.is_home = true;
           made.session.pin = updated.pin ?? "none";
           made.session.pin_order = Number(updated.pin_order) || 0;
           made.session.pin_folded = Boolean(updated.pin_folded);
@@ -458,6 +464,12 @@ export async function walkRetiredLineage(
 
 /** Serves `GET /v1/sessions/<sid>` with seamless cross-recycle transcript stitching and scroll-up pagination. */
 export async function sessionDetail(h: Hub, request: Request, sid: string, url: URL, copied: () => Response): Promise<Response> {
+  if (sid.startsWith("home-") && sid === reservationID(h.appState.homeAgent() ?? "")) {
+    const session = buildSessionList(h, [], [], h.events.head()).sessions.find((s: Row) => s.id === sid && s.is_home);
+    const agent = h.board.bySession(sid);
+    if (session && agent) return json({ boot: h.events.boot(), seq: h.events.head(), has_older: false,
+      session: { ...session, account: agent.engine, can_send: true, items: [] } });
+  }
   const rawLimit = url.searchParams.get("limit");
   const parsedLimit = rawLimit !== null && rawLimit !== "" ? Number(rawLimit) : null;
   const limit = parsedLimit !== null && Number.isFinite(parsedLimit) ? Math.floor(parsedLimit) : null;
@@ -575,6 +587,16 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
   const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   const isSession = parts[0] === "v1" && parts[1] === "sessions" && parts[2] === id;
 
+  const homeName = id.startsWith("home-") && h.appState.homeAgent();
+  const home = homeName && id === reservationID(homeName) ? h.board.agent(homeName) : undefined;
+  if (home?.session_id === id && request.method === "POST" && parts[3] === "read") return json({ ok: true });
+
+  if (home?.session_id === id && request.method === "POST" && parts[3] === "model") {
+    let body;
+    try { body = JSON.parse(new TextDecoder().decode(sent)); } catch { return json({ error: "invalid json" }, 400); }
+    if (!body?.model || typeof body.model !== "string") return json({ error: "model is required" }, 400);
+    return json(h.board.setModel(home.name, home.engine + "/" + body.model));
+  }
   let organizeChange: Row | undefined;
   let forwardSent: Uint8Array = sent;
   if (request.method === "POST" && isSession && parts.length === 4 && parts[3] === "organize") {
@@ -614,6 +636,7 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
       }
       if (Object.keys(passthrough).length) {
         h.board.restyleConversation(id, passthrough);
+        if (home?.session_id === id) { h.broadcastEvent({ type: "list" }); return json({ ok: true }); }
         forwardSent = new TextEncoder().encode(JSON.stringify(passthrough));
         organizeChange = passthrough;
       } else {
@@ -670,6 +693,24 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
         return redirectToActive(settled.newSid, settled.agent);
       }
       skipAutoRecycle = true;
+    }
+    if (home) {
+      const current = h.board.agent(home.name);
+      if (current?.session_id && current.session_id !== id) return redirectToActive(current.session_id, home.name);
+      if (!rawText.trim() && !hasAttachments) return json({ error: "text is empty" }, 400);
+      if (!home.engine) return json({ error: "Configure a runner engine to start Everything." }, 503);
+      if (current?.working || h.userRecycleInFlight.has(id)) return json({ error: "home is starting" }, 409);
+      const handoffText = HOME_ROLE;
+      const res = await executeSessionRecycle(h, {
+        agent: home.name, oldSid: id, machine: home.machine, cwd: home.cwd, repo: null,
+        postEngine: runnerPostEngine(home.engine), model: home.model, displayName: home.display_name,
+        summary: "Opened the home conversation.", handoffText, turnSource: "person",
+        wrappedText: `${wrapHandoff(handoffText)}\n\n${rawText}`,
+      }, { attachments: msgBody?.attachments, userText: rawText, copied,
+        device: String(msgBody?.device || request.headers.get("X-Agentix-Device") || "") });
+      if (res.kind === "response") return res.response;
+      if (res.kind === "busy") return json({ error: "home is busy" }, 409);
+      return json({ ok: true, recycled_to: res.newSid, agent: res.agent, session: res.session, item: res.item });
     }
     // P0-1: Never deliver a user message into a retired session when its agent already moved to a newer session.
     const retiredActive = h.board.activeSessionForRetired(id);
