@@ -3,21 +3,24 @@
 By default, engines run directly on your machine with the full access of your user account. This is the same as
 running Claude Code or Codex yourself in a terminal.
 
-To confine each agent, start Agentix with `--sandbox`:
+To select a sandbox, start Agentix with `--sandbox`:
 
 ```bash
 ./agentix up --sandbox auto      # bubblewrap on Linux, Seatbelt on macOS
 ./agentix up --sandbox direct    # turn sandboxing off again
 ```
 
+`auto` falls back to direct execution when neither backend works. For a required sandbox, select
+`bwrap` or `seatbelt` explicitly. The launcher refuses an unavailable named backend.
+
 With the sandbox on, each agent:
 
 - sees the system and everything outside your home folder as read-only,
-- sees only its own folder under `~/worktrees`, never another agent's,
+- sees only its own agent folder when started inside `~/worktrees/<agent>/`,
 - gets its own `/tmp` (on macOS only `TMPDIR` is redirected, since Seatbelt cannot remount `/tmp`),
 - has its whole process tree cleaned up when the engine exits.
 
-The rest of your home folder stays writable, because engines need their logins, caches and toolchains there.
+Most of your home folder stays writable, because engines need their logins, caches and toolchains there.
 
 On Linux this needs bubblewrap (`apt install bubblewrap`). On macOS it uses the built-in `sandbox-exec`, so there is
 nothing to install. You can also pick one explicitly with `--sandbox bwrap` or `--sandbox seatbelt`.
@@ -27,3 +30,17 @@ nothing to install. You can also pick one explicitly with `--sandbox bwrap` or `
 The sandbox keeps parallel agents out of each other's work and protects the system from accidents. It does not
 limit network access, and engine logins stay available inside it. It is not isolation from hostile code.
 For untrusted work, run Agentix in a container or a VM.
+
+## Verify the boundary
+
+Run `python3 runner/sandbox.py status` to see the saved choice, resolved backend and available
+backends. Then run the real process tests from the checkout:
+
+```sh
+cd runner
+python3 -m unittest test_sandbox.RealSandboxTest -v
+```
+
+The tests check a commit in the agent's own worktree, denial of access to a sibling worktree,
+and cleanup of child processes. They also check that a command started **outside** the worktrees
+directory can see the worktrees. A skipped suite means the machine could not exercise a real backend.

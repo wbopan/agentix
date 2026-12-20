@@ -24,6 +24,14 @@ jobs:
           npm run check
           npm run build:node
           npm run build:web
+      - name: Verify the Workers template without deploying
+        working-directory: hub
+        env:
+          WRANGLER_SEND_METRICS: "false"
+        run: npx wrangler deploy --dry-run --config wrangler.example.jsonc
+      - name: Exercise the local evaluation harness and snapshot CLI
+        timeout-minutes: 5
+        run: python3 -m unittest discover -s eval
       - name: Open Everything on a clean standalone install
         run: python3 scripts/test-home.py
       - name: Exercise the installed services and board CLI
