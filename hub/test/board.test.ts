@@ -1888,6 +1888,45 @@ describe("auto-resume on restart", () => {
     expect(row.count).toBe(2);
     expect(row.details).toContain("401 Unauthorized");
     expect(row.details).toContain("Reproduced on cloud runner too");
+
+    // Silent report_issue posts never wake channel or wildcard subscribers and never consume once=true subscriptions.
+    t.call("lead", "spawn", { id: "once-sub", name: "OnceSub", channel: "watch", brief_title: "Watch", brief: "watch", repo: "none" });
+    t.call("lead", "spawn", { id: "wild-sub", name: "WildSub", channel: "watch", brief_title: "Wild", brief: "watch", repo: "none" });
+    t.end("once-sub");
+    t.end("wild-sub");
+    expect(t.call("once-sub", "subscribe", { channel: "issues", once: true }).isError).toBe(false);
+    expect(t.call("lead", "subscribe", { channel: "issues" }).isError).toBe(false);
+    expect(t.call("wild-sub", "subscribe", { channel: "*", from: "worker" }).isError).toBe(false);
+
+    const beforeSilent = t.sent.length;
+    const r3 = t.call("worker", "report_issue", { component: "runner", summary: "second silent issue" });
+    expect(r3.isError).toBe(false);
+    expect(r3.text).toBe("Recorded (issues#2). No reply will arrive during this run.");
+    expect(t.sent.length).toBe(beforeSilent);
+    // Subsequent pump / reconnect never replays the silent issue to subscribers either.
+    t.board.pump("once-sub");
+    t.board.pump("lead");
+    t.board.pump("wild-sub");
+    expect(t.sent.length).toBe(beforeSilent);
+    expect(t.call("once-sub", "subscribe").text).toContain("issues (once)");
+
+    // A normal post to `issues` still fires and consumes the preserved once=true subscription.
+    expect(t.call("worker", "post", { channel: "issues", title: "Normal post", text: "manual triage note" }).isError).toBe(false);
+    const wokeAgents = t.sent.slice(beforeSilent).filter((m) => m.type === "send").map((m) => m.agent).sort();
+    expect(wokeAgents).toEqual(["lead", "once-sub", "wild-sub"]);
+    expect(t.call("once-sub", "subscribe").text).toBe("No active subscriptions.");
+    expect(t.sent.slice(beforeSilent).every((m) => !String(m.text || "").includes("second silent issue"))).toBe(true);
+
+    // Long summaries (>80 chars) differing only after character 80 stay distinct (no silent collision from 80-char title truncation).
+    const prefix = "x".repeat(80);
+    const longA = t.call("worker", "report_issue", { component: "runner", summary: `${prefix} A` });
+    const longB = t.call("worker", "report_issue", { component: "runner", summary: `${prefix} B` });
+    expect(longA.isError).toBe(false);
+    expect(longB.isError).toBe(false);
+    expect(longA.text).not.toContain("duplicate");
+    expect(longB.text).not.toContain("duplicate");
+    expect(longA.text).not.toBe(longB.text);
+    expect(t.call("worker", "report_issue", { component: "runner", summary: "z".repeat(1001) }).isError).toBe(true);
   });
 
   it("returns upcoming scheduled wakes and active subscriptions in triggersFor", () => {

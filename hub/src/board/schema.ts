@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS user_messages (
 CREATE INDEX IF NOT EXISTS user_messages_agent ON user_messages (agent, seq);
 CREATE INDEX IF NOT EXISTS user_messages_seq ON user_messages (seq);
 CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, body TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS posts (seq INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, cite TEXT NOT NULL DEFAULT '', cite_ref TEXT NOT NULL DEFAULT '', cite_items TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS posts (seq INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, cite TEXT NOT NULL DEFAULT '', cite_ref TEXT NOT NULL DEFAULT '', cite_items TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, silent INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS posts_channel ON posts (channel, n);
 CREATE INDEX IF NOT EXISTS posts_sender ON posts (sender);
 CREATE TABLE IF NOT EXISTS mentions (name TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (name, seq)) WITHOUT ROWID;
@@ -108,6 +108,7 @@ export function migrate(sql: Sql): void {
   addCol("agents", "recycle_pending", "TEXT NOT NULL DEFAULT ''");
   addCol("machines", "caps", "TEXT NOT NULL DEFAULT '{}'");
   addCol("posts", "cite_items", "TEXT NOT NULL DEFAULT ''");
+  addCol("posts", "silent", "INTEGER NOT NULL DEFAULT 0");
   addCol("inbox", "message_id", "TEXT NOT NULL DEFAULT ''");
   sql.exec("CREATE INDEX IF NOT EXISTS user_messages_seq ON user_messages (seq)");
   sql.exec(`CREATE TABLE IF NOT EXISTS issues (

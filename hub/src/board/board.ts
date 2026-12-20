@@ -203,18 +203,20 @@ export class Board {
   // Posts and waking -----------------------------------------------------------------------------
 
   /** Appends a post and wakes whoever it is addressed to, and whoever subscribes to it. An @name in the text
-   *  calls nobody. Returns its number in the channel, each addressee's state before waking, and any subscribers woken. */
-  post(sender: string, channel: string, title: string, text: string, to: string[], self = false, cited?: ResolvedContext): { seq: number; to?: Record<string, string>; sub?: string[] } {
+   *  calls nobody. When `silent` is true, records the post without mentions, broadcast, or waking any subscriber.
+   *  Returns its number in the channel, each addressee's state before waking, and any subscribers woken. */
+  post(sender: string, channel: string, title: string, text: string, to: string[], self = false, cited?: ResolvedContext, silent = false): { seq: number; to?: Record<string, string>; sub?: string[] } {
     const n = this.head(channel) + 1;
     const citeText = cited?.cite ?? "";
     const citeRef = cited?.citeRef ?? "";
     const citeItems = cited?.items?.length ? JSON.stringify(cited.items) : "";
     const seq: number = this.one(
-      "INSERT INTO posts (channel, n, sender, title, text, cite, cite_ref, cite_items, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq",
-      channel, n, sender, title, text, citeText, citeRef, citeItems, this.now(),
+      "INSERT INTO posts (channel, n, sender, title, text, cite, cite_ref, cite_items, ts, silent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq",
+      channel, n, sender, title, text, citeText, citeRef, citeItems, this.now(), silent ? 1 : 0,
     )!.seq;
     this.sql.exec("UPDATE agents SET last_post = ? WHERE name = ?", seq, sender);
     this.touch(sender, channel);
+    if (silent) return { seq: n };
     const states: Record<string, string> = {};
     const wake: string[] = [];
     const ids = to.map((t) => t.replace(/^@/, "").trim()).filter(Boolean).map((t) => this.find(t)?.name ?? t);
@@ -407,7 +409,7 @@ export class Board {
     const mention = this.one("SELECT min(seq) AS seq FROM mentions WHERE name = ? AND seq > ?", name, delivered)?.seq;
     if (mention != null) firsts.push(Number(mention));
     for (const s of this.all("SELECT channel, sender, since FROM subscriptions WHERE agent = ?", name)) {
-      const where = ["seq > ?"];
+      const where = ["seq > ?", "silent = 0"];
       const args: unknown[] = [s.since];
       if (s.channel !== "*") { where.push("channel = ?"); args.push(s.channel); }
       if (s.sender) { where.push("sender = ?"); args.push(s.sender); }
@@ -482,7 +484,8 @@ export class Board {
          WHERE p.seq > ? AND (
            (p.seq > ? AND p.sender != ? AND EXISTS (SELECT 1 FROM mentions m WHERE m.name = ? AND m.seq = p.seq))
            OR (
-             p.sender != ?
+             p.silent = 0
+             AND p.sender != ?
              AND NOT (p.sender = ? AND EXISTS (SELECT 1 FROM mentions m WHERE m.name = ? AND m.seq = p.seq))
              AND EXISTS (
                SELECT 1 FROM subscriptions s
@@ -518,7 +521,8 @@ export class Board {
       const now = this.now();
       for (const s of prevSubs) {
         const matched = batch.filter((p) =>
-          (p.channel === s.channel || s.channel === "*")
+          !Number(p.silent)
+          && (p.channel === s.channel || s.channel === "*")
           && (!s.sender || s.sender === p.sender)
           && p.seq > s.since
           && p.sender !== name

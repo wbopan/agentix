@@ -713,11 +713,14 @@ export function createTools(b: Board) {
     },
 
     report_issue: (me: Row, args: Row) => {
-      const component = oneLine(args.component);
-      const summary = oneLine(args.summary);
+      const singleLine = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim();
+      const component = singleLine(args.component);
+      const summary = singleLine(args.summary);
       if (!component || !summary) refuse("component and summary are required");
+      if (component.length > 200) refuse("component must be at most 200 characters");
+      if (summary.length > 1000) refuse("summary must be at most 1000 characters");
       const details = String(args.details ?? "").trim().slice(0, 4000);
-      const normKey = `${component.toLowerCase()}::${summary.toLowerCase().replace(/\s+/g, " ")}`;
+      const normKey = `${component.toLowerCase()}::${summary.toLowerCase()}`;
       const now = b.now();
       const existing = b.one("SELECT id, count, post_seq, details FROM issues WHERE norm_key = ?", normKey);
       if (existing) {
@@ -729,8 +732,10 @@ export function createTools(b: Board) {
         b.sql.exec("UPDATE issues SET count = ?, last_seen = ?, details = ? WHERE id = ?", nextCount, now, nextDetails, existing.id);
         return `Recorded (duplicate #${nextCount}, issues#${existing.post_seq}). No reply will arrive during this run.`;
       }
-      const body = details ? `Component: \`${component}\`\n\n${details}` : `Component: \`${component}\`\n\n${summary}`;
-      const made = b.post(String(me.name), "issues", `[${component}] ${summary}`, body, [], false);
+      const body = details
+        ? `Component: \`${component}\`\nSummary: ${summary}\n\n${details}`
+        : `Component: \`${component}\`\nSummary: ${summary}`;
+      const made = b.post(String(me.name), "issues", oneLine(`[${component}] ${summary}`), body, [], false, undefined, true);
       b.sql.exec(
         "INSERT INTO issues (component, summary, norm_key, details, reporter, count, first_seen, last_seen, post_seq) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)",
         component, summary, normKey, details, me.name, now, now, made.seq,
