@@ -127,11 +127,16 @@ it.each(["reconcile", "queued-first", "protect-bg", "protect-running", "protect-
     mode === "protect-null-summary" ? null : (mode === "protect-running" ? 1 : 0),
   );
 
-  // In queued-first mode, send immediately before the grace period so the message enters s.queue first
-  // and must be drained by pumpLoop/drainIdleQueues once the grace window elapses.
+  // In queued-first mode, send immediately before the grace period with invert:true so the message enters
+  // s.queue first and must be drained by pumpLoop/drainIdleQueues once the grace window elapses.
   if (mode !== "queued-first") await delay(5500);
-  const res = await post(`/v1/sessions/${targetId}/messages`, { text: "after-idle", invert: mode.startsWith("protect") });
+  const res = await post(`/v1/sessions/${targetId}/messages`, { text: "after-idle", invert: true });
   expect(res.status, f.output()).toBe(202);
+  if (mode === "queued-first") {
+    await delay(900);
+    expect(calls().filter(c => c.method === "session/prompt" && c.params.sessionId === targetId)).toHaveLength(2);
+    expect(readFileSync(join(f.state, "pending.json"), "utf8")).toContain("_queue");
+  }
 
   if (!mode.startsWith("protect")) {
     await vi.waitFor(() => {
@@ -147,8 +152,33 @@ it.each(["reconcile", "queued-first", "protect-bg", "protect-running", "protect-
     const targetPrompts = calls().filter(c => c.method === "session/prompt" && c.params.sessionId === targetId);
     expect(targetPrompts).toHaveLength(2);
     expect(readFileSync(join(f.state, "pending.json"), "utf8")).toContain("_queue");
+    if (mode === "protect-uncommitted") {
+      // Send a second immediate prompt after busy2 was pruned from s.pending while still uncommitted.
+      // It must reserve a distinct user step so committing only busy2 still keeps after-idle queued.
+      expect((await post(`/v1/sessions/${targetId}/messages`, { text: "second-immediate" })).status, f.output()).toBe(202);
+      await vi.waitFor(() => expect(calls().filter(c => c.method === "finished" && c.params.sessionId === targetId)).toHaveLength(3), { timeout: 10_000 });
+      const commitBusy2At = new Date();
+      targetDb.prepare("INSERT INTO steps VALUES (?,?,?,?)").run(stepCount++, 14, 3, userStep(commitBusy2At, "busy2"));
+      targetDb.prepare("INSERT INTO steps VALUES (?,?,?,?)").run(stepCount++, 15, 3, plannerDone(commitBusy2At, "busy2-done"));
+      upsertSummary.run(targetId, JSON.stringify(["file://" + f.home]), stepCount, "CASCADE_RUN_STATUS_IDLE", 0);
+      await delay(7500);
+      const afterBusy2 = calls().filter(c => c.method === "session/prompt" && c.params.sessionId === targetId);
+      expect(afterBusy2.map(c => c.params.prompt[0].text.split("\n")[0]), f.output()).toEqual(["PARKED", "busy2", "second-immediate"]);
+      expect(readFileSync(join(f.state, "pending.json"), "utf8")).toContain("_queue");
+
+      // Once second-immediate's user step is also committed and idle, after-idle must drain.
+      const commitSecondAt = new Date();
+      targetDb.prepare("INSERT INTO steps VALUES (?,?,?,?)").run(stepCount++, 14, 3, userStep(commitSecondAt, "second-immediate"));
+      targetDb.prepare("INSERT INTO steps VALUES (?,?,?,?)").run(stepCount++, 15, 3, plannerDone(commitSecondAt, "second-done"));
+      upsertSummary.run(targetId, JSON.stringify(["file://" + f.home]), stepCount, "CASCADE_RUN_STATUS_IDLE", 0);
+      await vi.waitFor(() => {
+        const drained = calls().filter(c => c.method === "session/prompt" && c.params.sessionId === targetId);
+        expect(drained.map(c => c.params.prompt[0].text.split("\n")[0]), f.output()).toEqual(["PARKED", "busy2", "second-immediate", "after-idle"]);
+      }, { timeout: 15_000 });
+      await vi.waitFor(() => expect(readFileSync(join(f.state, "pending.json"), "utf8")).not.toContain("_queue"), wait);
+    }
   }
-}, 75_000);
+}, 90_000);
 
 it("Link.follow() does not emit premature turn_end while messages remain queued", async () => {
   const f = setup();
@@ -207,3 +237,69 @@ it("Link.follow() does not emit premature turn_end while messages remain queued"
   store.wake();
   await vi.waitFor(() => expect(received.some(m => m.type === "turn_end" && m.turn === 1)).toBe(true), { timeout: 6000 });
 }, 25_000);
+
+it.each(["node", "legacy"])("sends immediate AGY message without Queued badge during an active adopted turn (%s)", async hostKind => {
+  const f = setup();
+  const sockPath = join(socketRoot(f.state), "acp", basename(agySocket(f.home, AGY_DEFAULT)));
+  const legacy = resolve(__dirname, "fixtures/legacy-host.py");
+  const fake = resolve(__dirname, "fixtures/fake-acp.mjs");
+  const env = { HOME: f.home, PATH: process.env.PATH, AGENTIX_SANDBOX: "direct", FAKE_LOG: f.log, FAKE_RECORD_DONE: "1" };
+  let sessionId: string;
+  if (hostKind === "legacy") {
+    const old = new EngineProcess({
+      kind: "agy", cwd: f.home, home: f.home, stateDir: f.state, account: AGY_DEFAULT, socketPath: sockPath,
+      spawnHost: () => ({ argv: ["python3", "-B", legacy, f.home, sockPath, node, fake], cwd: f.home, env }),
+    }, { notify() {}, request: async () => ({}), promptDone() {}, exited() {} });
+    old.start();
+    sessionId = (await old.call<{ sessionId: string }>("session/new", {})).sessionId;
+    const hostPid = old.hostPid!;
+    onTestFinished(() => { old.detach(); try { process.kill(hostPid); } catch { /* exited */ } });
+    const pending = old.call("session/prompt", { sessionId, prompt: [{ text: "AGY_HOLD active" }] }).catch(String);
+    await vi.waitFor(() => expect(readFileSync(f.log, "utf8")).toContain("AGY_HOLD active"), wait);
+    old.detach();
+    await pending;
+    writeFileSync(join(f.state, "agy.json"), JSON.stringify({ [sessionId]: { cwd: f.home, created: Date.now() / 1000 } }));
+  } else {
+    const { e, sessionId: sid } = await f.engine(false, {}, "agy");
+    sessionId = sid;
+    const pending = e.call("session/prompt", { sessionId, prompt: [{ text: "AGY_HOLD active" }] }).catch(String);
+    await vi.waitFor(() => expect(readFileSync(f.log, "utf8")).toContain("AGY_HOLD active"), wait);
+    e.detach();
+    await pending;
+  }
+
+  const dir = join(f.home, ".gemini/antigravity-cli");
+  mkdirSync(join(dir, "conversations"), { recursive: true });
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ queuedMessages: "send-immediately" }));
+  const db = new DatabaseSync(join(dir, "conversations", sessionId + ".db"));
+  onTestFinished(() => db.close());
+  db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)");
+  db.prepare("INSERT INTO steps VALUES (?,?,?,?)").run(0, 14, 3, userStep(new Date(), "AGY_HOLD active"));
+  db.prepare("INSERT INTO steps VALUES (?,?,?,?)").run(1, 132, 1, bgStep(new Date()));
+
+  const { post, base } = await f.runner();
+  expect((await (await fetch(`${base}/v1/sessions/${sessionId}`)).json())).toMatchObject({
+    session: { working: true, background: false },
+  });
+
+  // Directly send an immediate message while the adopted turn is actively running.
+  const res = await post(`/v1/sessions/${sessionId}/messages`, { text: "steer-now" });
+  expect(res.status, f.output()).toBe(202);
+  const body = await res.json() as { item?: { queued?: boolean; behind?: boolean } };
+  expect(body.item?.queued).not.toBe(true);
+  expect(body.item?.behind).toBe(true);
+
+  const calls = () => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  await vi.waitFor(() => {
+    const prompts = calls().filter(c => c.method === "session/prompt" && c.params.sessionId === sessionId);
+    expect(prompts.map(c => c.params.prompt[0].text.split("\n")[0]), f.output()).toEqual(["AGY_HOLD active", "steer-now"]);
+  }, wait);
+  expect(readFileSync(join(f.state, "pending.json"), "utf8")).not.toContain('"queued":true');
+
+  // Explicitly queued messages (invert: true) must still wait behind the active turn.
+  const qRes = await post(`/v1/sessions/${sessionId}/messages`, { text: "wait-for-turn", invert: true });
+  expect(qRes.status, f.output()).toBe(202);
+  expect(await qRes.json()).toMatchObject({ item: { queued: true } });
+  await delay(500);
+  expect(calls().filter(c => c.method === "session/prompt" && c.params.sessionId === sessionId)).toHaveLength(2);
+}, 30_000);

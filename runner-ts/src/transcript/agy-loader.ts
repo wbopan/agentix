@@ -62,7 +62,6 @@ export function readAgySessionDb(s: Session, wantTtft: (heads: Array<{ idx: numb
     s.stepsVer++;
     s.dbSlimSnap.clear();
     s.lastStep = null;
-    s.agyReplyEndedAt = null;
     s.plannerFinishedAt = null;
     s.running = false;
     s.dirty = true;
@@ -112,12 +111,10 @@ export function readAgySessionDb(s: Session, wantTtft: (heads: Array<{ idx: numb
 
   const firstRead = s.dbStamp === null;
   let plannerFinishedAt: number | null = null;
-  let replyEndedAt: number | null = null;
   if (heads.length) {
     const lastH = heads[heads.length - 1];
     if (lastH.step_type === 15 && DONE.has(lastH.status) && !rows.has(lastH.idx) && lastH.idx === s.plannerDone) {
       plannerFinishedAt = s.plannerFinishedAt;
-      replyEndedAt = s.agyReplyEndedAt;
     }
   }
 
@@ -138,7 +135,7 @@ export function readAgySessionDb(s: Session, wantTtft: (heads: Array<{ idx: numb
     s.stepTimes.set(h.idx, Math.max(m.int(5, 1, 1), m.int(5, 8, 1)));
     if (h.idx === heads[heads.length - 1].idx && h.step_type === 15 && DONE.has(h.status)) {
       const end = m.msg(5, 8);
-      replyEndedAt = end.int(1) ? end.int(1) + end.int(2) / 1e9 : null;
+      const replyEndedAt = end.int(1) ? end.int(1) + end.int(2) / 1e9 : null;
       plannerFinishedAt = replyEndedAt ?? changed;
     }
     let items: Item[] = [];
@@ -206,7 +203,6 @@ export function readAgySessionDb(s: Session, wantTtft: (heads: Array<{ idx: numb
   if (rows.size > 0 || s.steps.size !== prevCount || !s.steps.size) {
     s.updated = usedImmutable ? Math.max(s.updated, changed) : changed;
   }
-  s.agyReplyEndedAt = replyEndedAt;
   s.plannerFinishedAt = plannerFinishedAt;
   s.retriedSteps = retried;
   s.dbItems = dbItems;
