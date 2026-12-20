@@ -364,9 +364,11 @@ export function sendMessage(store: Store, s: Session, opts: SendOptions): Item |
     Boolean(s.lastStep) &&
     ((s.lastStep![0] === 15 && DONE.has(s.lastStep![1])) || (s as unknown as { lastStepIsTerminalMessaging(): boolean }).lastStepIsTerminalMessaging());
   const idleOpen = (s.source === "cli" && ours && !s.queue.length && (wasAnswered || wasWaitingSchedule)) || claudeAnswered;
-  const activeTurn = ours && !idleOpen;
+  // A prompt inherited from the previous runner has no local turn or inflight counter.
+  const adopted = store.hasAdoptedPrompt(s);
+  const activeTurn = adopted || (ours && !idleOpen);
   const busy = s.source === "cli" ? wasBusy : (s.working || s.turn) && !claudeAnswered;
-  const shouldQueue = activeTurn && !native;
+  const shouldQueue = !native && (activeTurn || s.queue.length > 0);
   const showQueued = shouldQueue && !steer;
 
   const seq = store.nextLiveSeq();
@@ -413,7 +415,7 @@ export function sendMessage(store: Store, s: Session, opts: SendOptions): Item |
   if (shouldQueue) {
     if (showQueued) { item.queued = true; pub.queued = true; }
     s.queue.push(item);
-  } else {
+  } else if (!(adopted && nativeSteer && busy)) {
     s.turn = true;
   }
 
@@ -458,7 +460,7 @@ async function runNativeSteer(store: Store, s: Session, item: Item): Promise<voi
   const prompt = s.sent.get(item.id);
   if (!prompt) return;
   const ready = s.source === "claude" ? store.pools.claudeReadyFor(s.account) : store.pools.codexReadyFor(s.account);
-  if (s.loaded && ready) {
+  if ((s.loaded || store.hasAdoptedPrompt(s)) && ready) {
     try {
       const acp = await store.acpOf(s);
       const res = (await acp.call(
@@ -486,7 +488,7 @@ async function runNativeSteer(store: Store, s: Session, item: Item): Promise<voi
   }
   delete item.behind;
   item.turn_start = true;
-  if (s.inflight > 0) {
+  if (s.inflight > 0 || store.hasAdoptedPrompt(s) || s.queue.length) {
     item.held = true;
     s.queue.push(item);
     s.dirty = true;
@@ -515,7 +517,7 @@ export function popQueue(s: Session): Item[] {
 
 export function drainIdleQueues(store: Store): void {
   for (const s of store.sessions.values()) {
-    if (!s.queue.length || s.question || store.hostAcpSync(s)?.activePrompts[s.id] !== undefined) continue;
+    if (!s.queue.length || s.question || s.loading || store.hasAdoptedPrompt(s)) continue;
     if (s.source === "claude" || s.source === "codex") {
       if (s.inflight || (!s.turn && s.busy)) continue;
     } else {

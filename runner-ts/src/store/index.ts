@@ -753,6 +753,10 @@ export class Store {
     return this.pools.agyForSession(s.id);
   }
 
+  hasAdoptedPrompt(s: Session): boolean {
+    return this.hostAcpSync(s)?.activePrompts[s.id] !== undefined;
+  }
+
   inTurn(s: Session): boolean {
     return Boolean(s.turn || s.inflight || s.queue.length || s.running || s.compacting);
   }

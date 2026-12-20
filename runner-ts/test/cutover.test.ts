@@ -109,13 +109,26 @@ with socket.socket(socket.AF_UNIX) as s:
     assert sys.argv[2] in hello and '"active_prompts"' in hello
 `, f.socketPath, sessionId]);
   const n = await port();
+  writeFileSync(join(f.state, "board.json"), JSON.stringify({ agents: { [sessionId]: "test-agent" } }));
   const python = f.launch(["-B", "-u", resolve(__dirname, "../../runner/runner.py")], { RUNNER_PORT: String(n) }, "python3");
-  await vi.waitFor(() => expect(f.output()).toContain("pid " + e.pid + " conversations 1 active 1"), wait);
+  const api = "http://127.0.0.1:" + n + "/v1";
+  await vi.waitFor(async () => {
+    const board = await (await fetch(api + "/board")).json() as { working: string[] };
+    expect(board.working, f.output()).toContain(sessionId);
+  }, wait);
+  const cancelled = await fetch(api + "/sessions/" + sessionId + "/cancel", { method: "POST", body: "{}" });
+  expect(cancelled.status).toBe(200);
+  await vi.waitFor(() => {
+    const calls = readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(calls.find(c => c.method === "session/cancel")).toMatchObject({ pid: e.pid, params: { sessionId } });
+    expect(calls.findIndex(c => c.method === "finished")).toBeGreaterThan(calls.findIndex(c => c.method === "session/cancel"));
+  }, wait);
   expect(python.exitCode).toBeNull();
   expect((await fetch("http://127.0.0.1:" + n + "/v1/sessions")).ok).toBe(true);
 });
 
-it.each([false, true])("preserves an active Python turn and its queue, read-only=%s", async readOnly => {
+it.each(["restored", "extra", "read-only"])("preserves an active Python turn and its queue (%s)", async mode => {
+  const readOnly = mode === "read-only";
   const f = setup();
   const { e, sessionId } = await f.engine();
   const pending = e.call("session/prompt", { sessionId, prompt: [{ text: "SLOW" }] }).catch(String);
@@ -135,11 +148,20 @@ it.each([false, true])("preserves an active Python turn and its queue, read-only
     expect(readFileSync(f.log, "utf8")).not.toContain("second");
   } else {
     await vi.waitFor(() => expect(f.output()).toContain("active 1"), wait);
-    await vi.waitFor(() => expect(readFileSync(f.log, "utf8").includes("second"), f.output()).toBe(true), wait);
-    const calls = readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line));
-    expect(calls.filter(c => c.method === "session/prompt").map(c => c.params.sessionId)).toEqual([sessionId, sessionId]);
-    expect(calls.findIndex(c => c.method === "finished")).toBeGreaterThan(0);
-    expect(calls.findIndex(c => c.method === "finished")).toBeLessThan(calls.findIndex(c => JSON.stringify(c).includes("second")));
+    const extra = mode === "extra" ? ["third", "fourth"] : [];
+    for (const text of extra) {
+      const response = await post("/v1/sessions/" + sessionId + "/messages", { text, invert: true });
+      expect(response.status).toBe(202);
+      expect.soft(await response.json()).toMatchObject({ item: { queued: true } });
+    }
+    const expected = ["SLOW", "second", ...extra];
+    await vi.waitFor(() => {
+      const calls = readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line))
+        .filter(c => c.method === "session/prompt" || c.method === "finished");
+      expect(calls.map(c => c.params.sessionId)).toEqual(expected.flatMap(() => [sessionId, sessionId]));
+      expect(calls.map(c => c.method === "finished" ? "finished" : JSON.stringify(c.params.prompt)))
+        .toEqual(expected.flatMap(text => [expect.stringContaining(text), "finished"]));
+    }, wait);
   }
 });
 

@@ -632,7 +632,7 @@ export async function runPromptLoop(
 
       // Loading can reconnect to a host with a turn already in progress.
       // Keep the prompt blocks until prompt_done wakes the queue pump.
-      if (store.hostAcpSync(s)?.activePrompts[s.id] !== undefined) {
+      if (store.hasAdoptedPrompt(s)) {
         for (const item of items) item.queued = true;
         s.queue.unshift(...items);
         s.turn = false;
