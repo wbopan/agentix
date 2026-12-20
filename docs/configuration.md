@@ -55,6 +55,10 @@ conversation does not block reads of other conversations. Previews and sort orde
 can change as transcripts load. Opening a conversation loads its history immediately.
 The runner sends a reset event after the initial scan and only then starts periodic mirroring.
 
+When a client reconnects to `/v1/events`, the hub replays up to 300 missed events
+with a combined JSON size of at most 4 MiB. For larger gaps or a missed reset,
+the hub sends a single reset so the client fetches fresh snapshots.
+
 ## Node runner networking
 
 On reconnect, the hub requests missing conversation titles and the Node runner sends
