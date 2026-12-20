@@ -3,12 +3,11 @@
 // The Hub only uses a small part of the Durable Object runtime: SQLite (`ctx.storage.sql`), one alarm, WebSockets it
 // accepts with tags (dispatched back to `webSocketMessage`/`webSocketClose`), a ping/pong auto-response and
 // `WebSocketPair` with 101 responses. This file supplies exactly that, so `hub.ts` and `board.ts` run unchanged:
-// one process, one SQLite file, no Cloudflare account. R2 (conversation copies, artifacts), APNs push and the Cloud
-// Container fallback are Workers-only extras and stay off here; the Hub already treats them as optional.
+// one process with local SQLite for the board and object store. APNs is optional.
 //
 //   node dist/hub-node.cjs [--port 41100] [--host 127.0.0.1] [--data ~/.agentix/hub] [--user id --name Name --pronoun they]
 //
-// One token (AGENTIX_TOKEN, or `<data>/token`, created on first start) stands in for the Worker's keys: runners,
+// By default one token (AGENTIX_TOKEN, or `<data>/token`, created on first start) stands in for the Worker's keys: runners,
 // the app, the MCP address (/mcp/<token>) and the web client (src/web.ts, files from ../public) all use it.
 
 import http from "node:http";
@@ -17,14 +16,19 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { Readable } from "node:stream";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { WebSocketServer, type WebSocket as NodeSocket } from "ws";
+import { ensureAlarm, restoreAlarm, sqlOver } from "./node-db";
 import { Hub } from "./hub";
 import { feedResponse } from "./feed";
 import { setPerson } from "./text";
 import { setAblation } from "./ablation";
 import { authorizeApi, isApi, matchesKey, web } from "./web";
-import { mimeOf } from "./fspage";
+import { fsPage, hardenResponse, mimeOf } from "./fspage";
+import { state } from "./state";
+import { DiskBucket, StaleArchive } from "./disk-bucket";
+import { NodeApns } from "./node-apns";
+import { FEED } from "./hub/base";
 
 /** What a pair end's listeners get: `data` on a message, `code` and `reason` on a close. */
 type PairEvent = { data?: string | ArrayBuffer; code?: number; reason?: string };
@@ -129,38 +133,10 @@ function installRuntime(): void {
   }
 }
 
-/** `ctx.storage.sql` over node:sqlite, with the Durable Object's `exec(...).toArray()` shape. */
-function sqlOver(db: DatabaseSync) {
-  return {
-    transaction<T>(run: () => T): T {
-      db.exec("BEGIN IMMEDIATE");
-      try {
-        const result = run();
-        db.exec("COMMIT");
-        return result;
-      } catch (error) {
-        try { db.exec("ROLLBACK"); } catch { /* SQLite may have rolled back already. */ }
-        throw error;
-      }
-    },
-    exec(query: string, ...bindings: unknown[]) {
-      if (!bindings.length && query.trim().replace(/;\s*$/, "").includes(";")) {
-        db.exec(query);
-        return { toArray: () => [] };
-      }
-      const statement = db.prepare(query);
-      // The Hub binds only what SQLite takes (strings, numbers, null); node:sqlite checks each value itself.
-      const values = bindings as SQLInputValue[];
-      const rows = statement.columns().length ? statement.all(...values) : (statement.run(...values), []);
-      return { toArray: () => rows };
-    },
-  };
-}
-
 /** The Durable Object state the Hub sees: storage, tagged WebSockets, auto-response, waitUntil. */
 export function hostState(db: DatabaseSync, getHub: () => Pick<Hub, "alarm" | "webSocketMessage" | "webSocketClose">) {
   const sql = sqlOver(db);
-  db.exec("CREATE TABLE IF NOT EXISTS host_alarm (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL)");
+  ensureAlarm(db);
   const sockets: { ws: PairEnd; tags: string[]; pong: Date | null }[] = [];
   let auto: { request: string; response: string } | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -225,12 +201,16 @@ export function hostState(db: DatabaseSync, getHub: () => Pick<Hub, "alarm" | "w
         }
       };
       ws.onRemoteClose = () => {
-        drop(ws);
+        // The close handler still needs the tags to distinguish a feed from the default runner.
         try { getHub().webSocketClose(asWorkerSocket(ws)); } catch (e) { console.error("webSocketClose failed", e); }
+        finally { drop(ws); }
       };
       // The Hub closing its own end: forget it without telling the Hub, as the Workers runtime does.
       const close = ws.close.bind(ws);
-      ws.close = (code?: number, reason?: string) => { drop(ws); close(code, reason); };
+      ws.close = (code?: number, reason?: string) => {
+        if (ws.readyState !== CLOSED) drop(ws);
+        close(code, reason);
+      };
     },
     getWebSockets(tag?: string) {
       return sockets.filter((s) => s.ws.readyState === OPEN && (!tag || s.tags.includes(tag))).map((s) => s.ws);
@@ -238,6 +218,10 @@ export function hostState(db: DatabaseSync, getHub: () => Pick<Hub, "alarm" | "w
     getTags(ws: PairEnd) { return sockets.find((s) => s.ws === ws)?.tags ?? []; },
     getWebSocketAutoResponseTimestamp(ws: PairEnd) { return sockets.find((s) => s.ws === ws)?.pong ?? null; },
     waitUntil(promise: Promise<unknown>) { promise.catch((e) => console.error("waitUntil failed", e)); },
+    restoreAlarm() {
+      restoreAlarm(db);
+      arm();
+    },
     /** Host only: stop the alarm timer before the database closes. */
     stop() { clearTimeout(timer); },
   };
@@ -357,15 +341,27 @@ export function start(options: HostOptions): { server: http.Server; token: strin
     fs.writeFileSync(tokenFile, token + "\n", { mode: 0o600 });
   }
   const db = new DatabaseSync(path.join(options.data, "hub.db"));
-  db.exec("PRAGMA journal_mode = WAL");
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000");
+  const bucket = new DiskBucket(path.join(options.data, "state"));
+  const apns = new NodeApns();
+  const runnerKey = process.env.RUNNER_KEY || token;
+  const pluginKey = process.env.PLUGIN_KEY || token;
+  const env = {
+    STATE: bucket as unknown as R2Bucket,
+    APP_KEY: process.env.APP_KEY || process.env.HUB_KEY || token,
+    HUB_KEY: process.env.HUB_KEY || token,
+  };
   let hub!: Hub;
   const ctx = hostState(db, () => hub);
-  hub = new Hub(ctx as unknown as ConstructorParameters<typeof Hub>[0]);
+  hub = new Hub(ctx as unknown as ConstructorParameters<typeof Hub>[0], {
+    STATE: env.STATE, APNS: process.env.APNS, APNS_TOPIC: process.env.APNS_TOPIC, pushPost: apns.post,
+  });
+  ctx.restoreAlarm();
   const base = `http://${hostForUrl(options.host)}:${options.port}`;
   const sockets = new WebSocketServer({ noServer: true });
 
   const root = path.resolve(options.web ?? path.join(typeof __dirname === "string" ? __dirname : process.cwd(), "..", "public"));
-  const site = { keys: [token], asset: assetFrom(root) };
+  const site = { keys: [env.HUB_KEY, env.APP_KEY], asset: assetFrom(root) };
 
   const handle = async (request: Request, upgrading: boolean): Promise<Response> => {
     const url = new URL(request.url);
@@ -373,7 +369,7 @@ export function start(options: HostOptions): { server: http.Server; token: strin
     const plugin = /^\/mcp\/([^/]+)$/.exec(p);
     if (plugin) {
       if (upgrading) return new Response("bad request\n", { status: 400 });
-      if (!matchesKey(plugin[1], [token])) return new Response("unauthorized\n", { status: 401 });
+      if (!matchesKey(plugin[1], [pluginKey])) return new Response("unauthorized\n", { status: 401 });
       url.pathname = "/mcp";
       return hub.fetch(asWorkerRequest(new Request(url, request)));
     }
@@ -381,9 +377,10 @@ export function start(options: HostOptions): { server: http.Server; token: strin
       if (upgrading) return new Response("bad request\n", { status: 400 });
       return web(request, url, site);
     }
-    if (p.startsWith("/state/") || p.startsWith("/__fs/") || p.startsWith("/mcp/")) return new Response("not available on this host\n", { status: 404 });
-    const runnerPath = p.startsWith("/exec/") || p.startsWith("/sync/");
-    const denied = authorizeApi(request, url, [token], { allowCookie: !runnerPath, isUpgrade: upgrading });
+    if (p.startsWith("/__fs/") && !upgrading) return fsPage(request, env, url, (inner) => hub.fetch(asWorkerRequest(inner)));
+    if (p.startsWith("/__fs/") || p.startsWith("/mcp/")) return new Response("not available on this host\n", { status: 404 });
+    const runnerPath = p.startsWith("/exec/") || p.startsWith("/sync/") || p.startsWith("/state/");
+    const denied = authorizeApi(request, url, runnerPath ? [runnerKey] : site.keys, { allowCookie: !runnerPath, isUpgrade: upgrading });
     if (denied) return denied;
     if (p.startsWith("/exec/") && !upgrading) return new Response("websocket upgrade required\n", { status: 400 });
     if (request.method === "GET" && p === "/v1/events") {
@@ -398,10 +395,17 @@ export function start(options: HostOptions): { server: http.Server; token: strin
       return end ? feedResponse(end) : answer;
     }
     if (upgrading && !p.startsWith("/exec/")) return new Response("bad request\n", { status: 400 });
-    return hub.fetch(asWorkerRequest(request));
+    if (p.startsWith("/state/")) {
+      try { return await state(request, env, p); }
+      catch (e) {
+        if (e instanceof StaleArchive) return Response.json({ error: e.message, version: e.version }, { status: 409 });
+        throw e;
+      }
+    }
+    return hardenResponse(p, await hub.fetch(asWorkerRequest(request)));
   };
 
-  const safePath = (raw: string | undefined) => (raw ?? "/").split("?")[0];
+  const safePath = (raw: string | undefined) => (raw ?? "/").split("?")[0].replace(/^\/(mcp|__fs)\/.*/, "/$1/…");
 
   const server = http.createServer((req, res) => {
     handle(toRequest(req, base), false)
@@ -431,20 +435,31 @@ export function start(options: HostOptions): { server: http.Server; token: strin
       });
   });
 
+  server.requestTimeout = 0;
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 70_000;
   server.listen(options.port, options.host);
   return {
     server,
     token,
     hub,
-    close: () => new Promise<void>((resolve) => {
-      for (const client of sockets.clients) client.terminate();
-      server.close(() => {
-        ctx.stop();
-        db.close();
-        resolve();
-      });
-      server.closeAllConnections?.();
-    }),
+    async close() {
+      const stopped = new Promise<void>((done) => server.close(() => done()));
+      const disconnected = new Promise<void>((done) => sockets.close(() => done()));
+      for (const client of sockets.clients) client.close(1001, "Going Away");
+      for (const feed of ctx.getWebSockets(FEED)) feed.close(1001, "Going Away");
+      const deadline = setTimeout(() => {
+        for (const client of sockets.clients) client.terminate();
+        server.closeAllConnections();
+      }, 3000);
+      await Promise.all([stopped, disconnected]);
+      clearTimeout(deadline);
+      ctx.stop();
+      apns.close();
+      bucket.close();
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      db.close();
+    },
   };
 }
 
@@ -465,7 +480,19 @@ if (typeof require !== "undefined" && require.main === module) {
     ablate: arg("ablate", ""),
     web: process.argv.includes("--web") ? arg("web", "") : undefined,
   };
-  const { token } = start(options);
-  console.log(`swarmd listening on http://${hostForUrl(options.host)}:${options.port} (data ${data})`);
-  console.log(`token in ${path.join(data, "token")}${process.env.AGENTIX_TOKEN ? " (from AGENTIX_TOKEN)" : ""}, MCP at /mcp/${token.slice(0, 4)}…`);
+  const host = start(options);
+  let closing = false;
+  const shutdown = () => {
+    if (closing) return;
+    closing = true;
+    host.close().then(() => process.exit(0), (err) => { console.error(err); process.exit(1); });
+  };
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
+  host.server.once("listening", () => {
+    const address = host.server.address();
+    const port = address && typeof address === "object" ? address.port : options.port;
+    console.log(`swarmd listening on http://${hostForUrl(options.host)}:${port} (data ${data})`);
+    if (!process.env.AGENTIX_TOKEN && !process.env.HUB_KEY) console.log(`token in ${path.join(data, "token")}`);
+  });
 }

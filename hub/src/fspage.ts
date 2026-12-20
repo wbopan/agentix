@@ -365,3 +365,19 @@ export async function fsPage(request: Request, env: FsEnv, url: URL, hub: (reque
   if (url.pathname === "/__fs/open") return open(env, url);
   return serve(request, env, url, hub);
 }
+
+export function hardenResponse(path: string, answer: Response): Response {
+  if (answer.status >= 200 && answer.status < 300) {
+    if (path.startsWith("/v1/fs/")) {
+      const headers = new Headers(answer.headers);
+      hardenFileHeaders(headers, { htmlScripts: false, attachHtml: true, attachSvg: true });
+      return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers });
+    }
+    if (/^\/v1\/sessions\/[^/]+\/brain\//.test(path)) {
+      const headers = new Headers(answer.headers);
+      hardenFileHeaders(headers, { htmlScripts: true, attachHtml: false, attachSvg: true });
+      return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers });
+    }
+  }
+  return answer;
+}

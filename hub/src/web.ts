@@ -21,7 +21,7 @@ const OPEN = new Set(["/icon.svg", "/icon-192.png", "/icon-512.png", "/apple-tou
 const UTF8 = new TextEncoder();
 
 export interface WebHost {
-  /** The keys that sign in (Node: its one token; Workers: APP_KEY and HUB_KEY). */
+  /** The app and hub keys, or the shared token on a single-key host. */
   keys: string[];
   /** A file of public/ by its path ("/index.html"), 404 when there is none. */
   asset(path: string, request: Request): Promise<Response>;

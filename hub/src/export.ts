@@ -1,0 +1,79 @@
+import { bearerOf, matchesKey } from "./web";
+
+export const PAUSED = "agentix:export-only";
+
+export const tables = [
+  "agents", "user_messages", "app_state", "posts", "mentions", "subscriptions", "steps", "inbox", "seen",
+  "later", "retired", "machines", "issues", "push_devices", "push_unread", "push_jwt", "artifact_approvals",
+  "shared", "configs", "config_status", "config_history", "telemetry", "mcp_sessions", "hub_cursors", "hub_meta",
+  "hub_events", "sessions", "items", "mirror_versions", "mirror_versioned_writers", "mirror_legacy_reset",
+  "mirror_uploads", "mirror_stage",
+];
+
+export interface Manifest {
+  revision: string;
+  counts: Record<string, number>;
+  sequences: { name: string; seq: number }[];
+}
+
+export interface Page {
+  columns: string[];
+  rows: (string | number | null)[][];
+  next: string | null;
+}
+
+const reply = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
+
+// total_changes includes updates that would be invisible to row counts. A different DO instance
+// means a different SQLite connection, so fail closed on eviction as well as on writes.
+export function exportPage(request: Request, key: string | undefined, sql: SqlStorage, instance: string): Response {
+  if (!key || !matchesKey(bearerOf(request), [key])) return reply({ error: "unauthorized" }, 401);
+  if (request.method !== "GET") return reply({ error: "GET required" }, 405);
+  const params = new URL(request.url).searchParams;
+  const table = params.get("table");
+  const revision = instance + ":" + sql.exec("SELECT total_changes() AS n").one().n;
+  if (!table) {
+    const counts: Record<string, number> = {};
+    for (const { name } of sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")) {
+      if (name.startsWith("_cf_") || name.startsWith("sqlite_")) continue;
+      if (!tables.includes(name)) return reply({ error: "unrecognized table", name }, 409);
+      counts[name] = Number(sql.exec(`SELECT count(*) AS n FROM "${name}"`).one().n);
+    }
+    const sequences = sql.exec<{ name: string; seq: number }>("SELECT name,seq FROM sqlite_sequence ORDER BY name").toArray();
+    return reply({ revision, counts, sequences } satisfies Manifest);
+  }
+  if (params.has("revision") && params.get("revision") !== revision) return reply({ error: "source changed" }, 409);
+  const limit = Number(params.get("limit") ?? 1000);
+  if (!tables.includes(table) || !Number.isInteger(limit) || limit < 1 || limit > 1000) return reply({ error: "invalid page" }, 400);
+  const ddl = sql.exec("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", table).toArray()[0];
+  if (!ddl) return reply({ error: "table not initialized" }, 404);
+  const rowid = !/WITHOUT\s+ROWID/i.test(String(ddl.sql));
+  const keys = rowid ? ["rowid"] : sql.exec(`PRAGMA table_info("${table}")`).toArray()
+    .filter(r => r.pk).sort((a, b) => Number(a.pk) - Number(b.pk)).map(r => String(r.name));
+  const after = params.get("after");
+  let values: (string | number)[] = [];
+  if (after !== null) {
+    try { values = rowid ? [JSON.parse(after)] : JSON.parse(after); }
+    catch { return reply({ error: "invalid cursor" }, 400); }
+    if (!Array.isArray(values) || values.length !== keys.length || values.some(v => typeof v !== "string" && !Number.isSafeInteger(v))
+      || (rowid && !Number.isSafeInteger(values[0]))) return reply({ error: "invalid cursor" }, 400);
+  }
+  const order = keys.map(k => `"${k}"`).join(",");
+  const where = values.length ? `WHERE (${order}) > (${keys.map(() => "?").join(",")})` : "";
+  const result = sql.exec(`SELECT ${rowid ? "rowid AS __rid," : ""} * FROM "${table}" ${where} ORDER BY ${order} LIMIT ?`, ...values, limit);
+  const columns = result.columnNames;
+  const rows = [];
+  let size = 0;
+  for (const row of result.raw()) {
+    if (row.some(v => v instanceof ArrayBuffer || (Number.isInteger(v) && !Number.isSafeInteger(v)))) {
+      return reply({ error: "unsupported value" }, 422);
+    }
+    rows.push(row);
+    for (const v of row) if (typeof v === "string") size += v.length;
+    if (size >= 2_000_000) break;
+  }
+  const last = rows.at(-1);
+  const next = last && (rows.length === limit || size >= 2_000_000)
+    ? JSON.stringify(rowid ? last[0] : keys.map(k => last[columns.indexOf(k)])) : null;
+  return reply({ columns, rows, next });
+}
