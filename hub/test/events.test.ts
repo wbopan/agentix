@@ -3,8 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { EventLog, MAX_REPLAY } from "../src/events";
 
-function makeLog() {
-  const db = new DatabaseSync(":memory:");
+function makeLog(db = new DatabaseSync(":memory:")) {
   const sql = {
     exec(query: string, ...bindings: any[]) {
       const statement = db.prepare(query);
@@ -91,6 +90,41 @@ describe("EventLog", () => {
     expect(log.number("mac", 30)).toBe(log.head());  // not here yet
     expect(log.number("mac", 5)).toBe(0);  // before the log
     expect(log.number("gce", 5)).toBe(log.head());  // never followed
+  });
+
+  it("invalidates one runner's old numbers across restarts without rewriting history", () => {
+    const db = new DatabaseSync(":memory:");
+    const log = makeLog(db);
+    log.take("a", sse({ type: "reset", boot: "one", seq: 0 }));
+    log.take("b", sse({ type: "reset", boot: "other", seq: 0 }));
+    log.take("b", sse({ type: "state", seq: 1 }) + sse({ type: "state", seq: 2 }));
+    const other = log.head() - 1;
+    for (let seq = 1; seq <= 100; seq++) log.take("a", sse({ type: "state", seq }));
+    const old = log.head();
+    expect(log.number("a", 1)).toBe(old - 99);
+    const changes = () => Number(db.prepare("SELECT total_changes() AS n").get()?.n);
+    const before = changes();
+    log.take("a", sse({ type: "reset", boot: "two", seq: 0 }) +
+      sse({ type: "state", seq: 3 }) + sse({ type: "state", seq: 4 }));
+    expect(changes() - before).toBeLessThan(10);
+    const resumed = makeLog(db);
+    expect(resumed.number("a", 1)).toBe(0);
+    expect(resumed.number("a", 3)).toBe(old + 2);
+    expect(resumed.number("b", 1)).toBe(other);
+    expect(resumed.since(old, resumed.boot())).toBeNull();
+    expect(resumed.since(old + 1, resumed.boot())).toHaveLength(2);
+    db.close();
+  });
+
+  it("requests a reload for a short replay with too many UTF-8 bytes", () => {
+    const log = makeLog();
+    log.take("a", sse({ type: "reset", boot: "one", seq: 0 }));
+    const start = log.head();
+    const text = "界".repeat(200_000);
+    for (let seq = 1; seq <= 8; seq++) log.take("a", sse({ type: "items", seq, upsert: [{ text }] }));
+    expect(log.since(start, log.boot())).toBeNull();
+    expect(log.since(start + 2, log.boot())).toHaveLength(6);
+    expect(log.number("a", 1)).toBe(start + 1);
   });
 
   it("returns null instead of replaying when the missed range contains a reset", () => {

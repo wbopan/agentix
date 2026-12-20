@@ -14,6 +14,8 @@ const FIRST = 1e12;
 const KEEP = 20_000;
 /** Maximum missed events replayed on SSE resume; larger gaps or an intervening reset send one reset at head. */
 export const MAX_REPLAY = 300;
+/** Bound the event bodies materialized by toArray() even for short gaps with large updates. */
+const MAX_REPLAY_BYTES = 4 * 1024 * 1024;
 
 function isResetBody(body: string): boolean {
   if (!body.includes('"type":"reset"')) return false;
@@ -94,7 +96,9 @@ export class EventLog {
         // number and sent nothing until it got past it: 20 minutes of a machine's changes lost (2026-12-03).
         const first = at === null;
         at = { boot: String(event.boot || at?.boot || ""), seq: rseq };
-        this.sql.exec("UPDATE hub_events SET rseq = NULL WHERE machine = ?", machine);
+        // Runner sequence numbers can be reused after a reset. Keep the last invalid global
+        // number per machine instead of updating up to KEEP rows (including large bodies).
+        this.sql.exec("INSERT OR REPLACE INTO hub_meta (key, value) VALUES (?, ?)", "reset:" + machine, String(g));
         if (first) continue;
         event = { type: "reset", boot: this.boot() };
       } else {
@@ -131,6 +135,10 @@ export class EventLog {
     const head = this.head();
     if (boot !== this.boot() || since < this.oldest() - 1 || since > head) return null;
     if (head - since > MAX_REPLAY) return null;
+    if (head === since) return [];
+    // SQLite can get octet_length directly from each record header without loading the text.
+    const size = this.sql.exec("SELECT sum(octet_length(body)) AS bytes FROM hub_events WHERE g > ?", since).toArray()[0];
+    if (Number(size?.bytes) > MAX_REPLAY_BYTES) return null;
     const rows = this.sql.exec("SELECT body FROM hub_events WHERE g > ? ORDER BY g LIMIT ?", since, MAX_REPLAY + 1).toArray();
     if (rows.length > MAX_REPLAY) return null;
     const out: string[] = [];
@@ -152,7 +160,10 @@ export class EventLog {
   number(machine: string, rseq: number): number {
     const at = this.cursor(machine);
     if (!at || rseq >= at.seq) return this.head();
-    const row = this.sql.exec("SELECT max(g) AS g FROM hub_events WHERE machine = ? AND rseq <= ?", machine, rseq).toArray()[0] as Row | undefined;
+    // Older databases already cleared rseq on reset and need no backfill.
+    const row = this.sql.exec(`SELECT max(g) AS g FROM hub_events WHERE machine = ? AND rseq <= ?
+      AND g > COALESCE((SELECT CAST(value AS INTEGER) FROM hub_meta WHERE key = ?), 0)`,
+      machine, rseq, "reset:" + machine).toArray()[0];
     return row?.g == null ? 0 : Number(row.g);
   }
 }

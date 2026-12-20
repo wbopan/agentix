@@ -42,6 +42,11 @@ For example, `agentix-headless --account ACCOUNT -- --help` sends the literal pr
 
 The hub also exposes the runner's conversations over HTTP at `/v1/sessions`, signed in with the same token
 (`Authorization: Bearer <token>`). The web client and the native app are both built on it.
+
+When a client reconnects to `/v1/events`, the hub replays up to 300 missed events
+with a combined JSON size of at most 4 MiB. For larger gaps or a missed reset,
+the hub sends a single reset so the client fetches fresh snapshots.
+
 The hub and Node runner reject malformed JSON and incorrectly typed session fields with HTTP 400.
 For example, send `{"text":"123"}` for a numeric message and `{"invert":false}` for a boolean option.
 
