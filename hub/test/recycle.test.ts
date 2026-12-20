@@ -13,7 +13,7 @@ import {
 import { stripHiddenBlocks, wrapHandoff } from "../src/messages";
 import { tools } from "../src/prompts";
 
-function setup(opts: { explicitMessaging?: boolean; messaging?: number; recycleCap?: number } = {}) {
+function setup(opts: { messaging?: number; recycleCap?: number } = {}) {
   const db = new DatabaseSync(":memory:");
   const sql = {
     exec(query: string, ...bindings: any[]) {
@@ -37,7 +37,7 @@ function setup(opts: { explicitMessaging?: boolean; messaging?: number; recycleC
     },
     repos: () => ["infra"],
     alarm: (at) => alarms.push(at),
-  }, () => (clock += 1000), { explicitMessaging: opts.explicitMessaging ?? false });
+  }, () => (clock += 1000));
   const engines = {
     antigravity: { models: ["gemini-4-neon-high"], default: "gemini-4-neon-high" },
     "claude-code": { models: ["opus"], default: "opus" },
@@ -56,15 +56,22 @@ function setup(opts: { explicitMessaging?: boolean; messaging?: number; recycleC
   const end = (
     agent: string,
     extra: { stop?: string; error?: string; undelivered?: boolean; context_used?: number } = {},
-  ) => board.receive("mac", {
-    type: "turn_end",
-    agent,
-    turn: board.agent(agent)!.turn,
-    stop: extra.stop ?? "end_turn",
-    error: extra.error,
-    undelivered: extra.undelivered ?? false,
-    ...(extra.context_used !== undefined ? { context_used: extra.context_used } : {}),
-  });
+  ) => {
+    const a = board.agent(agent);
+    const stop = extra.stop ?? "end_turn";
+    if (a && stop === "end_turn" && (a.turn_outcome === "pending" || a.turn_outcome === "interim_sent")) {
+      board.call(a, "no_reply_needed", { reason: "nothing_to_add" });
+    }
+    board.receive("mac", {
+      type: "turn_end",
+      agent,
+      turn: board.agent(agent)!.turn,
+      stop,
+      error: extra.error,
+      undelivered: extra.undelivered ?? false,
+      ...(extra.context_used !== undefined ? { context_used: extra.context_used } : {}),
+    });
+  };
   const call = (agent: string, tool: string, args: any = {}) => board.call(board.agent(agent)!, tool, args);
   const tick = (ms: number) => { clock += ms; };
   return { board, db, sql, sent, namesMsgs, alarms, end, call, tick, now: () => clock, engines };
@@ -146,7 +153,7 @@ describe("idle cold-session recycle", () => {
     expect(coldSend.fallback_text).toContain("Deploy finished on build 42");
     expect(coldSend.fallback_text).not.toContain("Recycled idle conversation");
     expect(coldSend.text).toContain("Recycled idle conversation s-lead-1");
-    expect(coldSend.text).toContain("do NOT greet, announce the handover, or repost earlier messages");
+    expect(coldSend.text).toContain("do not greet, announce the handover, or repost earlier messages");
     expect(coldSend.text).toContain("## Active subscriptions (still armed)");
     expect(coldSend.text).toContain("## Armed scheduled wakes (still pending)");
     expect(coldSend.text).toContain("## Active & pinned peers");
@@ -245,6 +252,7 @@ describe("idle cold-session recycle", () => {
 
     // User's own_turn completes on s-lead-1 -> last_idle_at resets to now, and queued Alert delivers cleanly to s-lead-1!
     t.board.receive("mac", { type: "own_turn", session_id: "s-lead-1" });
+    t.call("lead", "send_message", { text: "done", last_message: true });
     const beforeOwnEnd = t.sent.length;
     t.board.receive("mac", { type: "own_end", session_id: "s-lead-1", stop: "end_turn" });
     const followSend = t.sent.slice(beforeOwnEnd).find((m) => m.type === "send" && m.agent === "lead");
@@ -419,7 +427,7 @@ describe("idle cold-session recycle", () => {
   });
 
   it("P0-2B: fast send_message(last_message=true) before own_turn after commitUserRecycle does not trigger a false Reply Gate nudge", () => {
-    const t = setup({ explicitMessaging: true, messaging: 2, recycleCap: 2 });
+    const t = setup({ messaging: 2, recycleCap: 2 });
     startAgent(t.board, { name: "fast", text: "Help user.", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "fast", session_id: "s-fast-1" });
     t.call("fast", "send_message", { text: "Ready.", last_message: true });
@@ -563,7 +571,7 @@ describe("idle cold-session recycle", () => {
   });
 
   it("preserves explicit messaging_active, user_messages, full user_message replies, update_message edits, and omits private scratchpad", () => {
-    const t = setup({ explicitMessaging: true, messaging: 2 });
+    const t = setup({ messaging: 2 });
     startAgent(t.board, { name: "coord", text: "Own release pipeline.", model: "antigravity/gemini-4-neon-high" });
     t.board.receive("mac", { type: "session", agent: "coord", session_id: "s-coord-1" });
     const privateDraft = "PRIVATE_SCRATCHPAD_NEVER_DELIVERED_TO_USER";
@@ -657,7 +665,7 @@ describe("idle cold-session recycle", () => {
     expect(r6.text).toContain("No steps matching \"no_such_phrase_xyz\"");
 
     // 6) Tool schema advertises `query`.
-    const byName = Object.fromEntries(tools(false).map((tl) => [tl.name, tl]));
+    const byName = Object.fromEntries(tools().map((tl) => [tl.name, tl]));
     expect((byName.read_conversation.inputSchema.properties as any).query.description).toContain("keyword");
   });
 
@@ -669,7 +677,7 @@ describe("idle cold-session recycle", () => {
     expect(parseManualRecycleCommand("/compact")).toEqual({ matched: false });
     expect(parseManualRecycleCommand("please /recycle")).toEqual({ matched: false });
 
-    const t = setup({ explicitMessaging: true, messaging: 2, recycleCap: 2 });
+    const t = setup({ messaging: 2, recycleCap: 2 });
     seedAgent(t, "ops", "claude-code/opus", "s-ops-1", 12_000);
     // Close the initial turn cleanly under explicit messaging so ops is idle.
     t.sql.exec("UPDATE agents SET working = 0, turn_outcome = 'no_reply', closed_turn = turn WHERE name = 'ops'");
@@ -724,7 +732,7 @@ describe("idle cold-session recycle", () => {
     expect((err as ManualRecycleError).status).toBe(409);
 
     // Tool schema advertises `update.recycle`.
-    const byName = Object.fromEntries(tools(true).map((tl) => [tl.name, tl]));
+    const byName = Object.fromEntries(tools().map((tl) => [tl.name, tl]));
     expect((byName.update.inputSchema.properties as any).recycle.type).toBe("boolean");
   });
 
@@ -789,15 +797,12 @@ describe("idle cold-session recycle", () => {
     expect(header3).not.toContain("Role requirement: load the `worker` skill");
   });
 
-  it("documents unified 45m / 180k idle recycle in post, post.at, and subscribe tool schemas", () => {
-    const byName = Object.fromEntries(tools(false).map((t) => [t.name, t]));
-    expect(byName.post.description).toContain("180k");
-    expect(byName.post.description).toContain("45m");
-    expect((byName.post.inputSchema.properties as any).at.description).toContain("180k");
-    expect((byName.post.inputSchema.properties as any).at.description).toContain("45m");
+  it("notes idle recycle concisely in post, post.at, and subscribe tool schemas without stale 65m wording", () => {
+    const byName = Object.fromEntries(tools().map((t) => [t.name, t]));
+    expect(byName.post.description).toContain("recycled");
+    expect((byName.post.inputSchema.properties as any).at.description).toContain("recycles");
     expect((byName.post.inputSchema.properties as any).at.description).not.toContain("65m");
-    expect(byName.subscribe.description).toContain("180k");
-    expect(byName.subscribe.description).toContain("45m");
+    expect(byName.subscribe.description).toContain("recycles");
     expect(byName.subscribe.description).not.toContain("65m");
   });
 

@@ -28,6 +28,8 @@ import {
 } from "../src/transcript/shape";
 import { boardInput } from "../src/transcript/board";
 import { claudeRow, codexRow, row, sentence } from "../src/text/tools";
+import { buildOfferedEngines } from "../src/link/env-ops";
+import { stripHiddenBlocks } from "../src/transcript/text";
 
 describe("explicit messaging", () => {
   it("splits prose into bubbles while keeping lead-in lines with lists and fences intact", () => {
@@ -176,5 +178,23 @@ describe("transcript shaping & midstream 400", () => {
     expect(sentence(r)).toBeTruthy();
     expect(claudeRow("Bash", { command: "ls -la" })).not.toBeNull();
     expect(codexRow("exec_command", { cmd: "git status" })).not.toBeNull();
+  });
+
+  it("strips legacy <agentix-reminder> tags from old transcripts and picks real flagship defaults", () => {
+    const legacy = "Hello\n\n<sent-at>2026-12-20 10:00 (UTC), Mac</sent-at>\n<agentix-reminder>Old reminder</agentix-reminder>";
+    expect(stripHiddenBlocks(legacy)).toBe("Hello");
+
+    const offered = buildOfferedEngines([
+      {
+        id: "claude-code",
+        family: "claude-code",
+        account_id: "",
+        name: "Claude",
+        email: "",
+        models: [{ id: "sonnet@high" }, { id: "opus@high" }, { id: "haiku" }],
+        model: "default",
+      },
+    ]);
+    expect(offered["claude-code"].default).toBe("opus@high");
   });
 });

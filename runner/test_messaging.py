@@ -54,8 +54,7 @@ class MessagingHelpersTests(unittest.TestCase):
         wrapped = (
             user_body + "\n\n"
             + runner.sent_at_block(1796127240, device="iPhone", message_id="lead#42")
-            + "\n"
-            + messaging.USER_MESSAGE_REMINDER
+            + "\n<agentix-reminder>Legacy reminder text.</agentix-reminder>"
         )
         self.assertEqual(runner.strip_hidden_blocks(wrapped), user_body)
         if recall is not None:
@@ -838,7 +837,7 @@ class ExplicitMessagingSessionTests(unittest.TestCase):
             "</agentix-handoff>\n\n"
             "User quoted <sent-at>2026-12-18 11:00 (Asia/Shanghai), Mac, message_id: fake#2</sent-at>\n\n"
             "<sent-at>2026-12-19 07:52 (Asia/Shanghai), iPhone, message_id: duet-protocol-ui#35</sent-at>\n"
-            + messaging.USER_MESSAGE_REMINDER
+            "<agentix-reminder>Legacy reminder text.</agentix-reminder>"
         )
         self.assertEqual(messaging.extract_sent_at_message_id(handoff_quoted), "duet-protocol-ui#35")
         only_handoff = (
@@ -877,7 +876,7 @@ class ExplicitMessagingSessionTests(unittest.TestCase):
         raw_agy = (
             "这个518没有进入动画\n\n"
             "<sent-at>2026-12-19 07:52 (Asia/Shanghai), iPhone, message_id: duet-protocol-ui#35</sent-at>\n"
-            + messaging.USER_MESSAGE_REMINDER
+            "<agentix-reminder>Legacy reminder text.</agentix-reminder>"
         )
         step_pb = (
             pb_varint(1, 14)

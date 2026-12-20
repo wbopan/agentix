@@ -2,7 +2,7 @@
 
 Normalizes `send_message`, `update_message`, and `no_reply_needed` MCP tool calls into the
 structured `tool.msg` wire shape rendered by the Agentix app, formats per-message `<sent-at>`
-and `<system-reminder>` wrappers, and extracts preview/notification text.
+wrappers, and extracts preview/notification text.
 """
 
 import datetime
@@ -20,15 +20,6 @@ MSG_ID_RE = re.compile(r"\bmsg_\d+\b")
 DEVICE_SAFE_RE = re.compile(r"[^A-Za-z0-9 _-]")
 
 POST_REF_RE = re.compile(r"^[a-z0-9][a-z0-9-]*#\d+$", re.I)
-
-USER_MESSAGE_REMINDER = (
-    "<agentix-reminder>"
-    "Plain text is not delivered to the user; only send_message reaches them. "
-    "For a quick lookup, answer directly with send_message(last_message=true). "
-    "When entering multi-step or longer work, call send_message (without last_message=true) in parallel with your first batch of tools, "
-    "then close your turn with send_message(last_message=true) or no_reply_needed."
-    "</agentix-reminder>"
-)
 
 
 def _is_list_block(block):

@@ -148,7 +148,7 @@ export class Hub implements DurableObject {
       onPinsChanged: () => {
         this.broadcastEvent({ type: "pins" });
       },
-    }, Date.now, { explicitMessaging: env.EXPLICIT_MESSAGING === "1" });
+    }, Date.now);
   }
 
   /** True when a WebSocket is still open (accepts test mocks that omit readyState). */

@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS agents (
   holding_due INTEGER NOT NULL DEFAULT 0,
   holding_max INTEGER NOT NULL DEFAULT 0,
   closed_turn INTEGER NOT NULL DEFAULT 0,
-  messaging_active INTEGER NOT NULL DEFAULT 0,
+  messaging_active INTEGER NOT NULL DEFAULT 1,
   context_used INTEGER NOT NULL DEFAULT 0,
   last_idle_at INTEGER NOT NULL DEFAULT 0,
   local_busy INTEGER NOT NULL DEFAULT 0,
@@ -70,6 +70,17 @@ CREATE TABLE IF NOT EXISTS later (id INTEGER PRIMARY KEY AUTOINCREMENT, sender T
 -- back to the agent that wrote it (app-bugs#114) and prevents late calls from re-adopting retired sessions.
 CREATE TABLE IF NOT EXISTS retired (session TEXT PRIMARY KEY, machine TEXT NOT NULL, at INTEGER NOT NULL, agent TEXT);
 CREATE TABLE IF NOT EXISTS machines (name TEXT PRIMARY KEY, home TEXT NOT NULL, engines TEXT NOT NULL, seen INTEGER NOT NULL, is_default INTEGER NOT NULL DEFAULT 0, caps TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS issues (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  component TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  norm_key TEXT NOT NULL UNIQUE,
+  details TEXT NOT NULL DEFAULT '',
+  reporter TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 1,
+  first_seen INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL,
+  post_seq INTEGER NOT NULL DEFAULT 0);
 `;
 
 
@@ -99,4 +110,15 @@ export function migrate(sql: Sql): void {
   addCol("posts", "cite_items", "TEXT NOT NULL DEFAULT ''");
   addCol("inbox", "message_id", "TEXT NOT NULL DEFAULT ''");
   sql.exec("CREATE INDEX IF NOT EXISTS user_messages_seq ON user_messages (seq)");
+  sql.exec(`CREATE TABLE IF NOT EXISTS issues (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    component TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    norm_key TEXT NOT NULL UNIQUE,
+    details TEXT NOT NULL DEFAULT '',
+    reporter TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 1,
+    first_seen INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL,
+    post_seq INTEGER NOT NULL DEFAULT 0)`);
 }

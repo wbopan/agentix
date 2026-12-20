@@ -46,7 +46,7 @@ export const BOOTSTRAP_PATH = "/opt/agentix/bootstrap.py";
 
 export const FALLBACK_ENGINES: Record<string, { models: string[]; default: string; family: string }> = {
   antigravity: { models: ["gemini-4-neon-high", "gemini-4-neon-low"], default: "gemini-4-neon-high", family: "antigravity" },
-  "claude-code": { models: ["default", "opus", "sonnet", "haiku"], default: "default", family: "claude-code" },
+  "claude-code": { models: ["opus", "sonnet", "haiku"], default: "opus", family: "claude-code" },
   codex: { models: ["gpt-6.3-astra@high", "gpt-6.2-sol@high", "gpt-6.1-terra@high", "gpt-6-luna@high"], default: "gpt-6.3-astra@high", family: "codex" },
 };
 
@@ -125,7 +125,13 @@ export function buildOfferedEngines(unified: EngineMetaEntry[]): Record<string, 
     const modelsRaw = Array.isArray(eng.models) ? eng.models : [];
     const listed = modelsRaw.map((m) => String((m as Record<string, unknown>)?.id || "")).filter(Boolean);
     if (listed.length) {
-      found[eid] = { models: listed, default: eng.model || listed[0], ...extra(eng) } as EngineInfo;
+      const preferred =
+        eng.model && eng.model !== "default" && listed.includes(eng.model)
+          ? eng.model
+          : (fam === "claude-code" ? (listed.find((m) => m === "opus@high") || listed.find((m) => m === "opus")) : undefined) ||
+            eng.model ||
+            listed[0];
+      found[eid] = { models: listed, default: preferred, ...extra(eng) } as EngineInfo;
     } else if (fam === "antigravity" && hasAgy) {
       found[eid] = { ...FALLBACK_ENGINES.antigravity, ...extra(eng) } as EngineInfo;
     } else if (fam === "claude-code" && hasClaude) {

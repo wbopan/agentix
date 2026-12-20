@@ -6,28 +6,10 @@ import { buildReplyGateBounce, extractSentAtMessageId, stripHiddenBlocks } from 
 import { cut, person, say } from "../text";
 import { AUTO_RESUME_MAX, AUTO_RESUME_WINDOW, HOLDING_QUIET_MS, RETRY_BASE, RETRY_MAX, STOP_GRACE, type Row } from "./base";
 
-/** Records the agent's final visible reply to the user when a legacy turn finishes normally (skipping NO_REPLY).
- *  Explicit-messaging agents (`send_message` / `no_reply_needed`) already record via `send_message`, so plain text is ignored. */
-export function recordFinalReply(b: Board, a: Row): void {
-  if (b.usesExplicitMessaging(a) || a.turn_outcome === "answered" || a.turn_outcome === "no_reply") return;
-  const turnStart = Number(b.one("SELECT max(step) AS step FROM steps WHERE agent = ? AND role IN ('user', 'system')", a.name)?.step ?? 0);
-  const floor = Math.max(Number(a.chat_step) || 0, turnStart);
-  const last = b.one(
-    "SELECT step, text FROM steps WHERE agent = ? AND role = 'assistant' AND step > ? ORDER BY step DESC LIMIT 1",
-    a.name, floor,
-  );
-  if (!last) return;
-  b.sql.exec("UPDATE agents SET chat_step = ? WHERE name = ?", last.step, a.name);
-  const text = String(last.text ?? "").trim();
-  if (!text || b.isNoReply(text)) return;
-  b.recordChat(a.name, b.chatChannel(a), text, [person.id]);
-}
-
-/** Reply Gate: when an explicit-messaging agent ends a turn cleanly without calling `send_message(last_message=true)`
+/** Reply Gate: when an agent ends a turn cleanly without calling `send_message(last_message=true)`
  *  or `no_reply_needed`, injects a bounce check (capped by wake source) so plain-text drafts are never silently dropped. */
 export function maybeNudgeUnclosedTurn(b: Board, a: Row, stop: string): boolean {
   if (stop === "cancelled" || stop === "error") return false;
-  if (!b.usesExplicitMessaging(a)) return false;
   if (Number(a.turn) > 0 && Number(a.closed_turn) === Number(a.turn)) return false;
   const outcome = String(a.turn_outcome || "idle");
   if (outcome !== "pending" && outcome !== "interim_sent") return false;
@@ -260,7 +242,6 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
         const fresh = b.agent(a.name)!;
         if (m.stop !== "error" && m.stop !== "cancelled") {
           nudged = maybeNudgeUnclosedTurn(b, fresh, String(m.stop ?? "end_turn"));
-          if (!nudged) recordFinalReply(b, b.agent(a.name)!);
         } else {
           b.sql.exec("UPDATE agents SET turn_outcome = ? WHERE name = ?", m.stop === "cancelled" ? "stopped" : "failed", a.name);
         }
@@ -294,11 +275,10 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
     if (recycledFrom) {
       const summary = String(a.recycle_pending || "").trim()
         || `Recycled idle conversation ${recycledFrom} to keep context lean.`;
-      const nextActive = b.nextMessagingActive(a, machine);
       b.retireSession(recycledFrom, machine, String(a.name));
       b.sql.exec(
-        "UPDATE agents SET session_id = ?, context_used = 0, local_busy = 0, recycle_pending = '', messaging_active = ? WHERE name = ?",
-        m.session_id, nextActive, a.name,
+        "UPDATE agents SET session_id = ?, context_used = 0, local_busy = 0, recycle_pending = '', messaging_active = 1 WHERE name = ?",
+        m.session_id, a.name,
       );
       b.step(a.name, "system", null, summary, `recycle:${recycledFrom}:${b.now()}`);
     } else {
@@ -400,7 +380,6 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       if (m.stop !== "cancelled") {
         const nudged = maybeNudgeUnclosedTurn(b, fresh, String(m.stop ?? "end_turn"));
         if (nudged) return;
-        recordFinalReply(b, b.agent(a.name)!);
       } else {
         b.sql.exec("UPDATE agents SET turn_outcome = 'stopped' WHERE name = ?", a.name);
       }

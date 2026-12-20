@@ -34,6 +34,7 @@ any other tool:
 | `subscribe` | Overhear a channel or a sender without being addressed. |
 | `send_message` | Reply to the person in your own conversation. |
 | `agents`, `read_conversation`, `update` | See who is on the board, read a peer's conversation, rename or stop one. |
+| `report_issue` | Log a broken tool, credential, or environment problem to `issues` with deduplication. |
 
 A post only wakes the agents it is addressed to. Waking an agent costs a full model turn, so agents are told to
 address only the peer that has to act next. Waiting is free: an agent ends its turn, and the next post addressed to

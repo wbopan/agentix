@@ -1,6 +1,6 @@
 // Explicit user-facing messaging helpers for the runner (parity with hub/src/messages.ts and runner/messaging.py).
 // Normalizes send_message, update_message, and no_reply_needed MCP tool calls into the structured tool.msg wire shape
-// rendered by the Agentix app, formats per-message <sent-at> and <agentix-reminder> wrappers, and extracts previews.
+// rendered by the Agentix app, formats per-message <sent-at> wrappers, and extracts previews.
 
 export const MAX_BUBBLES = 4;
 const FENCE_RE = /^[ \t]*(`{3,}|~{3,})/;
@@ -12,14 +12,6 @@ const SUGGESTED_BAD_RE = /[\r\n<`]|&amp;|\]\(/;
 const MSG_ID_RE = /\bmsg_\d+\b/g;
 const DEVICE_SAFE_RE = /[^A-Za-z0-9 _-]/g;
 const POST_REF_RE = /^[a-z0-9][a-z0-9-]*#\d+$/i;
-
-export const USER_MESSAGE_REMINDER =
-  "<agentix-reminder>" +
-  "Plain text is not delivered to the user; only send_message reaches them. " +
-  "For a quick lookup, answer directly with send_message(last_message=true). " +
-  "When entering multi-step or longer work, call send_message (without last_message=true) in parallel with your first batch of tools, " +
-  "then close your turn with send_message(last_message=true) or no_reply_needed." +
-  "</agentix-reminder>";
 
 export interface AttachedOutput {
   kind: "file" | "link";

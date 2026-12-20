@@ -351,8 +351,7 @@ export function sendMessage(store: Store, s: Session, opts: SendOptions): Item |
   if (!opts.by && !opts.text.trimStart().startsWith("/")) {
     const tz = process.env.TZ || overlay.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     const stamp = messaging.formatSentAt(store.now(), tz, opts.device || "", opts.messageId || "");
-    const tailMeta = store.usesExplicitMessaging(s.id) ? `${stamp}\n${messaging.USER_MESSAGE_REMINDER}` : stamp;
-    stamped = opts.text ? `${opts.text}\n\n${tailMeta}` : tailMeta;
+    stamped = opts.text ? `${opts.text}\n\n${stamp}` : stamp;
   }
   const prompt: Item[] = [...(stamped ? [{ type: "text", text: stamped }] : []), ...blocks];
 

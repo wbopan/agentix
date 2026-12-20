@@ -248,6 +248,7 @@ describe("Hub /v1/sessions and /v1/meta", () => {
     expect(requests.some(r => r.path === "/v1/sessions/real-1/messages")).toBe(true);
     expect(await list()).toMatchObject({ home_agent: "everything", sessions: [{ id: "real-1", is_home: true }] });
     expect(hub.board.retiredLineage("real-1")).toEqual([]);
+    hub.board.call(hub.board.agent("everything")!, "send_message", { text: "ok", last_message: true });
     hub.board.receive("cloud", { type: "own_end", session_id: "real-1", stop: "end_turn" });
     hub.board.sql.exec("UPDATE agents SET context_used = 180000, last_idle_at = ? WHERE name = 'everything'", Date.now() - 46 * 60000);
     expect(await (await post("real-1/messages", { text: "again" })).json()).toMatchObject({ agent: "everything", recycled_to: "real-2" });
@@ -1383,20 +1384,16 @@ describe("MCP explicit messaging _meta forwarding", () => {
       return (((await res.json()) as any).result.tools as any[]).map((t) => t.name);
     };
 
-    // P0 gate: before explicit_messaging is enabled, tools/list hides send_message / no_reply_needed / update_message.
+    // Explicit messaging tools are always exposed in tools/list.
     const defaultNames = await listTools(10, "sess-lead");
-    expect(defaultNames).not.toContain("send_message");
-    expect(defaultNames).not.toContain("no_reply_needed");
-    expect(defaultNames).not.toContain("update_message");
+    expect(defaultNames).toContain("send_message");
+    expect(defaultNames).toContain("no_reply_needed");
+    expect(defaultNames).toContain("update_message");
+    expect(defaultNames).toContain("report_issue");
 
-    // Once explicit messaging is active for this session (canary call or rollout flag), tools/list exposes them.
     const interim = await callTool(1, "send_message", { text: "先看一眼。" });
     expect(interim.isError).toBe(false);
     expect(interim._meta).toBeUndefined();
-    const activeNames = await listTools(11, "sess-lead");
-    expect(activeNames).toContain("send_message");
-    expect(activeNames).toContain("no_reply_needed");
-    expect(activeNames).toContain("update_message");
 
     const bad = await callTool(2, "send_message", { text: "   ", last_message: true });
     expect(bad.isError).toBe(true);
@@ -1413,6 +1410,14 @@ describe("MCP explicit messaging _meta forwarding", () => {
     const silent = await callTool(5, "no_reply_needed", { reason: "duplicate" });
     expect(silent.isError).toBe(false);
     expect(silent._meta).toEqual({ "claude/endTurn": true });
+
+    const issue1 = await callTool(6, "report_issue", { component: "mcp:calendar", summary: "401 expired" });
+    expect(issue1.isError).toBe(false);
+    expect(issue1.content[0].text).toBe("Recorded (issues#1). No reply will arrive during this run.");
+
+    const issue2 = await callTool(7, "report_issue", { component: "mcp:calendar", summary: "401 expired", details: "second hit" });
+    expect(issue2.isError).toBe(false);
+    expect(issue2.content[0].text).toBe("Recorded (duplicate #2, issues#1). No reply will arrive during this run.");
   });
 });
 
@@ -1484,8 +1489,8 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
     board.receive("cloud", { type: "session", agent: "lead", session_id: "S-LEAD-1" });
     startAgent(hub.board, { name: "ops", text: "watch deploys", model: "claude-code/opus@high" });
     board.receive("cloud", { type: "session", agent: "ops", session_id: "S-OPS-1" });
-    // Finish initial turn cleanly so ops is idle with small context (10k), 0 idle time, and legacy messaging_active=0.
-    sql.exec("UPDATE agents SET messaging_active = 0 WHERE name = 'ops'");
+    // Finish initial turn cleanly so ops is idle with small context (10k) and 0 idle time.
+    board.call(board.agent("ops"), "no_reply_needed", { reason: "nothing_to_add" });
     board.receive("cloud", { type: "turn_end", agent: "ops", turn: board.agent("ops").turn, stop: "end_turn", context_used: 10_000 });
     expect(board.agent("ops").working).toBe(0);
 

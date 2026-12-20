@@ -8,7 +8,7 @@ import { extractSentAtMessageId, splitMessageBubbles, stripHiddenBlocks } from "
 import { isVisiblePageItem, Mirror } from "../src/mirror";
 import { instructions, tools } from "../src/prompts";
 
-function setup(messaging = 2, explicitMessaging = true) {
+function setup(messaging = 2) {
   const db = new DatabaseSync(":memory:");
   const sql = {
     exec(query: string, ...bindings: any[]) {
@@ -32,7 +32,7 @@ function setup(messaging = 2, explicitMessaging = true) {
     },
     repos: () => ["infra"],
     alarm: (at) => alarms.push(at),
-  }, () => (clock += 1000), { explicitMessaging });
+  }, () => (clock += 1000));
   const engines = {
     antigravity: { models: ["gemini-4-neon-high"], default: "gemini-4-neon-high" },
     "claude-code": { models: ["opus"], default: "opus" },
@@ -46,16 +46,12 @@ function setup(messaging = 2, explicitMessaging = true) {
 }
 
 describe("explicit messaging protocol (send_message / no_reply_needed / update_message)", () => {
-  it("exposes approved Duet/Projects tools only when explicitMessaging=true and excludes voice_offer, decision_ids, react, status_nudge", () => {
-    const legacyNames = tools(false).map((t) => t.name);
-    expect(legacyNames).not.toContain("send_message");
-    expect(legacyNames).not.toContain("no_reply_needed");
-    expect(legacyNames).not.toContain("update_message");
-
-    const byName = Object.fromEntries(tools(true).map((t) => [t.name, t]));
+  it("always exposes explicit messaging tools and excludes voice_offer, decision_ids, react, status_nudge", () => {
+    const byName = Object.fromEntries(tools().map((t) => [t.name, t]));
     expect(byName).toHaveProperty("send_message");
     expect(byName).toHaveProperty("no_reply_needed");
     expect(byName).toHaveProperty("update_message");
+    expect(byName).toHaveProperty("report_issue");
     expect(byName).not.toHaveProperty("react");
     expect(byName).not.toHaveProperty("unreact");
     const smProps = byName.send_message.inputSchema.properties;
@@ -65,55 +61,25 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     for (const excluded of ["voice_offer", "decision_ids", "react", "status_nudge"]) {
       expect(smProps).not.toHaveProperty(excluded);
     }
-    // instructions() respects explicitMessaging rollout toggle.
-    expect(instructions(null, false)).toContain("NO_REPLY");
-    expect(instructions(null, true)).toContain("send_message(last_message=true)");
+    expect(instructions(null)).toContain("send_message(last_message=true)");
+    expect(instructions(null)).not.toContain("NO_REPLY");
   });
 
-  it("P0-1: defaults explicit messaging OFF and scopes activation per session so pre-existing live sessions are never hijacked", () => {
-    const t = setup(2, false);
-    expect(t.board.explicitMessagingEnabled()).toBe(false);
-
-    // Pre-cutover session created while flag is OFF stays messaging_active=0 even on a messaging=2 runner.
-    startAgent(t.board, { name: "legacy", text: "旧会话测试", model: "claude-code/opus" });
-    t.board.receive("mac", { type: "session", agent: "legacy", session_id: "s-legacy" });
-    expect(t.board.agent("legacy")!.messaging_active).toBe(0);
-
-    // Legacy session ends turn with plain text -> NOT bounced by Reply Gate and records reply normally.
-    t.board.receive("mac", { type: "step", agent: "legacy", role: "assistant", text: "旧会话纯文本回复" });
-    const beforeEnd = t.sent.length;
-    t.end("legacy");
-    expect(t.sent.length).toBe(beforeEnd);
-    expect(t.board.agent("legacy")!.working).toBe(0);
-    const posts = t.sql.exec("SELECT text FROM posts WHERE sender = 'legacy'").toArray();
-    expect(posts.map((p: any) => p.text)).toContain("旧会话纯文本回复");
-
-    // Now enable rollout globally -> pre-existing `legacy` STILL stays messaging_active=0, while brand-new `fresh` gets 1.
-    t.board.setExplicitMessaging(true);
-    expect(t.board.explicitMessagingEnabled()).toBe(true);
-    expect(t.board.agent("legacy")!.messaging_active).toBe(0);
-
+  it("P0-1: activates explicit messaging unconditionally for all sessions and enforces Reply Gate", () => {
+    const t = setup(2);
     startAgent(t.board, { name: "fresh", text: "新会话测试", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "fresh", session_id: "s-fresh" });
     expect(t.board.agent("fresh")!.messaging_active).toBe(1);
 
-    // Legacy session continues working on NO_REPLY without Reply Gate interference.
-    t.board.say("legacy", "再问一句");
-    t.board.receive("mac", { type: "step", agent: "legacy", role: "assistant", text: "继续纯文本" });
-    const beforeLegacy2 = t.sent.length;
-    t.end("legacy");
-    expect(t.sent.length).toBe(beforeLegacy2);
-
-    // Fresh session gets Reply Gate protection.
+    // Unclosed turn gets Reply Gate protection.
     t.board.receive("mac", { type: "step", agent: "fresh", role: "assistant", text: "忘了调工具" });
     t.end("fresh");
     expect(t.board.agent("fresh")!.working).toBe(1);
     expect(t.sent.at(-1).text).toContain("[agentix] [System check]");
 
-    // Directory payload exposes per-session explicit_messaging flag and global default.
+    // Directory payload exposes explicit_messaging flag and global default.
     expect(t.namesMsgs.at(-1)).toMatchObject({ explicit_messaging_default: true });
     expect(t.namesMsgs.at(-1).agents.fresh.explicit_messaging).toBe(true);
-    expect(t.namesMsgs.at(-1).agents.legacy.explicit_messaging).toBeUndefined();
   });
 
   it("P0-4: migrates pre-PR-#2077 SQLite schema cleanly without pragma_table_info and is idempotent on re-init", () => {
@@ -147,9 +113,9 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
       },
     };
     const link = { connected: () => true, send: () => true };
-    const b1 = new Board(sql, link, () => 1_800_000_000_000, { explicitMessaging: true });
+    const b1 = new Board(sql, link, () => 1_800_000_000_000);
     // Second cold start on already-migrated DB must succeed idempotently.
-    const b2 = new Board(sql, link, () => 1_800_000_000_000, { explicitMessaging: true });
+    const b2 = new Board(sql, link, () => 1_800_000_000_000);
     b2.receive("cloud", { type: "hello", home: "~", engines: { "claude-code": { models: ["opus"], default: "opus" } }, busy: [], messaging: 2 });
     startAgent(b2, { name: "migrated", text: "hi", model: "claude-code/opus" });
     const res = b2.call(b2.agent("migrated")!, "send_message", { text: "迁移成功", last_message: true });
@@ -195,7 +161,7 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
   });
 
   it("send_message, update_message, and P2-1 card/attachment/byte limits work end to end", () => {
-    const t = setup(2, true);
+    const t = setup(2);
     startAgent(t.board, { name: "lead", text: "总结进展", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "s-lead" });
     t.call("lead", "spawn", { id: "worker-a", name: "Worker A", channel: "work", brief_title: "Work", brief: "do work", repo: "none" });
@@ -255,7 +221,7 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
   });
 
   it("Reply Gate bounces with [agentix] [System check], respects P1-1 ask_question re-arming, P1-3 taken clear, and P1-5 concurrent user step", () => {
-    const t = setup(2, true);
+    const t = setup(2);
     startAgent(t.board, { name: "lead", text: "帮我查一下", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "s-lead" });
 
@@ -344,7 +310,7 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
   });
 
   it("P1-2: holding_updates slides 1-min quiet window, delivers privately without waking subscribers, and clears on kill()", () => {
-    const t = setup(2, true);
+    const t = setup(2);
     startAgent(t.board, { name: "lead", text: "盯一下", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "s-lead" });
     t.call("lead", "spawn", { id: "watcher", name: "Watcher", channel: "lead", brief_title: "Watch", brief: "watch", repo: "none" });
@@ -444,7 +410,7 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
   });
 
   it("treats context_message_ids posts as binary user messages (turn_source=person, 2 Reply Gate bounces, parallel first-batch prompt) and deduplicates <sent-at> message_id on step", () => {
-    const t = setup(2, true);
+    const t = setup(2);
     startAgent(t.board, { name: "lead", text: "帮我查一下线上错误日志", model: "claude-code/opus" });
     t.end("lead");
     t.call("lead", "spawn", {
@@ -464,8 +430,8 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     expect(t.board.agent("worker")!.turn_source).toBe("person");
     const wake = t.sent.filter((m) => m.type === "send" && m.agent === "worker").pop();
     expect(wake.text).toContain("[Message from Ada]");
-    expect(wake.text).toContain("For a quick lookup, answer directly with send_message(last_message=true).");
-    expect(wake.text).toContain("in parallel with your first batch of tools");
+    expect(wake.text).toContain("reply to Ada here via send_message(last_message=true)");
+    expect(wake.text).toContain("interim send_message");
 
     // 2. Reply Gate gives cited user-message turns 2 bounces (identical to direct user messages).
     const before1 = t.sent.length;

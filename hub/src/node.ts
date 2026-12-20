@@ -360,7 +360,7 @@ export function start(options: HostOptions): { server: http.Server; token: strin
   db.exec("PRAGMA journal_mode = WAL");
   let hub!: Hub;
   const ctx = hostState(db, () => hub);
-  hub = new Hub(ctx as unknown as ConstructorParameters<typeof Hub>[0], { EXPLICIT_MESSAGING: "1" });
+  hub = new Hub(ctx as unknown as ConstructorParameters<typeof Hub>[0]);
   const base = `http://${hostForUrl(options.host)}:${options.port}`;
   const sockets = new WebSocketServer({ noServer: true });
 

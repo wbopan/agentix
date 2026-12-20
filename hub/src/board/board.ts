@@ -6,7 +6,7 @@ import { ablation } from "../ablation";
 import { GLYPHS, autoGlyph } from "../badges";
 import { stripHiddenBlocks, wrapHandoff } from "../messages";
 import { channelOf, engineFamily, parseModel, person, sameEngineFamily, uniqueName } from "../text";
-import { NO_REPLY_RE, PAGE, RECYCLE_CTX_MIN, RECYCLE_IDLE_MS, RETIRED_PER_AGENT_MAX, SUB_LOOP_MAX, SUB_LOOP_WINDOW, SYSTEM, oneLine, refuse, type EngineInfo, type Link, type PeerAgent, type ReservedUserChat, type ResolvedContext, type Row, type Sql, type ToolResult, type TurnTarget, type UserRecyclePlan } from "./base";
+import { PAGE, RECYCLE_CTX_MIN, RECYCLE_IDLE_MS, RETIRED_PER_AGENT_MAX, SUB_LOOP_MAX, SUB_LOOP_WINDOW, SYSTEM, oneLine, refuse, type EngineInfo, type Link, type PeerAgent, type ReservedUserChat, type ResolvedContext, type Row, type Sql, type ToolResult, type TurnTarget, type UserRecyclePlan } from "./base";
 import { SCHEMA, migrate } from "./schema";
 import { wakeHeader, type WakeKind } from "./wake";
 import * as format from "./format";
@@ -27,7 +27,6 @@ export class Board {
     readonly sql: Sql,
     readonly link: Link,
     readonly now: () => number = Date.now,
-    readonly options: { explicitMessaging?: boolean } = {},
   ) {
     sql.exec(SCHEMA);
     migrate(sql);
@@ -86,7 +85,6 @@ export class Board {
   /** A post as agents cite it: its number inside `home`, channel#n elsewhere. */
   cite(p: Row, home: string): number | string { return p.channel === home ? p.n : `${p.channel}#${p.n}`; }
   chatChannel(a: Row): string { return String(a.channel || a.name); }
-  isNoReply(text: string): boolean { return NO_REPLY_RE.test(text); }
   isSystemInput(text: string): boolean {
     const t = text.trim();
     return !t || t.startsWith("New posts for you") || t.startsWith("[agentix]") || t.startsWith("[System check]");
@@ -109,45 +107,6 @@ export class Board {
       "DELETE FROM retired WHERE agent = ? AND session NOT IN (SELECT session FROM retired WHERE agent = ? ORDER BY at DESC, rowid DESC LIMIT ?)",
       agent, agent, RETIRED_PER_AGENT_MAX,
     );
-  }
-  /** Global rollout gate for newly created sessions (defaults false until frontend ships). */
-  explicitMessagingEnabled(): boolean {
-    const row = this.one("SELECT body FROM app_state WHERE key = 'explicit_messaging'");
-    if (row?.body) {
-      try {
-        const parsed = JSON.parse(String(row.body));
-        if (typeof parsed?.enabled === "boolean") return parsed.enabled;
-      } catch {
-        // ignore malformed state
-      }
-    }
-    return Boolean(this.options.explicitMessaging);
-  }
-
-  /** Toggle explicit messaging rollout for newly created sessions and push directory update to runners. */
-  setExplicitMessaging(enabled: boolean): void {
-    this.sql.exec(
-      "INSERT OR REPLACE INTO app_state (key, body) VALUES ('explicit_messaging', ?)",
-      JSON.stringify({ enabled: Boolean(enabled) }),
-    );
-    this.names();
-  }
-
-  /** `messaging_active` for an agent's next conversation on `machine`: explicit messaging once it is rolled out and
-   *  that runner speaks it (v2), else what the agent had (never switched off by a move). */
-  nextMessagingActive(a: Row, machine: string): number {
-    return this.explicitMessagingEnabled() && this.machineMessagingVersion(machine) >= 2 ? 1 : Number(a.messaging_active) || 0;
-  }
-
-  /** Whether MCP initialize instructions for `a` should describe explicit messaging. */
-  explicitMessagingFor(a: Row | null): boolean {
-    return a ? this.usesExplicitMessaging(a) : this.explicitMessagingEnabled();
-  }
-
-  /** Session-level explicit messaging gate: never retroactively flips pre-existing live sessions
-   *  just because their machine upgraded to runner messaging v2. */
-  usesExplicitMessaging(a: Row): boolean {
-    return Number(a.messaging_active) === 1;
   }
   subsOf(agent: string): Row[] {
     return this.all("SELECT * FROM subscriptions WHERE agent = ? ORDER BY created, channel, sender", agent);
@@ -208,10 +167,9 @@ export class Board {
   create(name: string, place: { machine: string; path: string }, model: { engine: string; model: string }, channel: string | null, repo = ""): Row {
     const token = [...crypto.getRandomValues(new Uint8Array(20))].map((b) => b.toString(16).padStart(2, "0")).join("");
     const cwd = repo ? `~/worktrees/${name}/${repo}` : place.path;
-    const messagingActive = this.explicitMessagingEnabled() && this.machineMessagingVersion(place.machine) >= 2 ? 1 : 0;
     this.sql.exec(
-      "INSERT INTO agents (name, token, channel, machine, cwd, engine, model, repo, delivered, created, pin, pin_order, pin_folded, turn_targets, messaging_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'none', 0, 0, '[]', ?)",
-      name, token, channel ?? "", place.machine, cwd, model.engine, model.model, repo, this.top(), this.now(), messagingActive,
+      "INSERT INTO agents (name, token, channel, machine, cwd, engine, model, repo, delivered, created, pin, pin_order, pin_folded, turn_targets, messaging_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'none', 0, 0, '[]', 1)",
+      name, token, channel ?? "", place.machine, cwd, model.engine, model.model, repo, this.top(), this.now(),
     );
     return this.agent(name)!;
   }
@@ -410,13 +368,12 @@ export class Board {
       notify: isNotifiable(a),
       pinned: (a.pin && a.pin !== "none") || undefined,
       working: Number(a.working) > 0 || undefined,
-      explicit_messaging: Number(a.messaging_active) === 1 || undefined,
+      explicit_messaging: true,
     }]));
-    const explicitDefault = this.explicitMessagingEnabled();
     for (const m of machine ? [machine] : Object.keys(this.machines())) {
       if (this.link.connected(m)) {
         const missing_titles = allAgents.filter(a => a.machine === m && !a.brief_title).map(a => String(a.session_id));
-        this.link.send(m, { type: "names", agents, missing_titles, explicit_messaging_default: explicitDefault, caps: { recycle: 1 } });
+        this.link.send(m, { type: "names", agents, missing_titles, explicit_messaging_default: true, caps: { recycle: 1 } });
       }
     }
   }
@@ -483,7 +440,6 @@ export class Board {
     let triggerRecycle = false;
     let wrapRecycleHandoff = false;
     let recycleSummary = "";
-    let recycleNextActive = Number(a.messaging_active) || 0;
     let fallbackText = "";
     if (intro) {
       text = intro;
@@ -511,7 +467,6 @@ export class Board {
         wrapRecycleHandoff = true;
         fallbackText = text;
         recycleSummary = `Recycled idle conversation ${a.session_id} (${Math.round(Number(a.context_used) / 1000)}k tokens, idle ${Math.round(idleMs / 60_000)}m) to keep context lean.`;
-        recycleNextActive = this.nextMessagingActive(a, String(a.machine));
       }
     } else {
       // The scan starts just before the first post that could be due: the first mention after `delivered`, or the
@@ -608,23 +563,20 @@ export class Board {
       ) {
         triggerRecycle = true;
         recycleSummary = `Recycled idle conversation ${a.session_id} (${Math.round(Number(a.context_used) / 1000)}k tokens, idle ${Math.round(idleMs / 60_000)}m) to keep context lean.`;
-        recycleNextActive = this.nextMessagingActive(a, String(a.machine));
       }
       const wakeBody = batch.map((p) => format.formatPost(this, p, "", undefined, Boolean(p.is_direct))).join("\n\n")
         + (due.length > PAGE ? "\n\nMore posts came than fit here: read their channels for the rest." : "")
         + (loopNotices.length ? `\n\n${loopNotices.join("\n")}` : "");
       const wakeKind: WakeKind = selfWake ? "self" : personSubOnly ? "person_sub" : peerSubOnly ? "peer_sub" : hasCitedHuman ? "cited" : "board";
-      const currentExplicit = this.usesExplicitMessaging(a);
-      const nextExplicit = triggerRecycle ? recycleNextActive === 1 : currentExplicit;
-      text = wakeHeader(name, wakeKind, nextExplicit) + wakeBody;
+      text = wakeHeader(name, wakeKind) + wakeBody;
       if (triggerRecycle) {
-        fallbackText = wakeHeader(name, wakeKind, currentExplicit) + wakeBody;
+        fallbackText = text;
       }
     }
     const sendText = triggerRecycle
       ? (wrapRecycleHandoff
-        ? `${wrapHandoff(recycle.handoff(this, a, recycleSummary, { silent: true, userMessage: true, nextExplicit: recycleNextActive === 1 }))}\n\n${text}`
-        : `${recycle.handoff(this, a, recycleSummary, { silent: true, nextExplicit: recycleNextActive === 1 })}\n\n---\n\n${text}`)
+        ? `${wrapHandoff(recycle.handoff(this, a, recycleSummary, { silent: true, userMessage: true }))}\n\n${text}`
+        : `${recycle.handoff(this, a, recycleSummary, { silent: true })}\n\n---\n\n${text}`)
       : text;
     // The `fresh` ablation: work from the board starts on a new conversation (the runner reports its id as usual).
     const fresh = ablation.has("fresh") && !resumed && !(direct.length && !directIsSystem && !intro);
@@ -686,10 +638,9 @@ export class Board {
       this.link.send(a.machine, { type: "cancel", agent: a.name, session_id: a.session_id });
       this.retireSession(String(a.session_id), String(a.machine), String(a.name));
     }
-    const nextActive = this.nextMessagingActive(a, place.machine);
     this.sql.exec(
-      "UPDATE agents SET machine = ?, cwd = ?, engine = ?, model = ?, session_id = NULL, context_used = 0, local_busy = 0, recycle_pending = '', messaging_active = ? WHERE name = ?",
-      place.machine, place.path, model.engine, model.model, nextActive, a.name,
+      "UPDATE agents SET machine = ?, cwd = ?, engine = ?, model = ?, session_id = NULL, context_used = 0, local_busy = 0, recycle_pending = '', messaging_active = 1 WHERE name = ?",
+      place.machine, place.path, model.engine, model.model, a.name,
     );
     this.step(a.name, "system", null, summary, `move:${this.now()}`);
     this.pump(a.name);

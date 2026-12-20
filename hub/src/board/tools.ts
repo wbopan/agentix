@@ -551,9 +551,14 @@ export function createTools(b: Board) {
         }
       }
       const machines = b.machines();
+      const defaults: string[] = [];
       const models: string[] = [];
       for (const machine of Object.values(machines)) {
         for (const [engine, info] of Object.entries(machine.engines)) {
+          if (info.default) {
+            const defLine = `- ${engine} -> ${info.default}`;
+            if (!defaults.includes(defLine)) defaults.push(defLine);
+          }
           for (const m of info.models) {
             const line = `- ${engine}/${m}${m === info.default ? " (default)" : ""}`;
             if (!models.includes(line)) models.push(line);
@@ -564,6 +569,7 @@ export function createTools(b: Board) {
       const repoLines = [...repos.map((r) => `- ${r}`), "- none (no repo, ~/workspace)"];
       return [
         ...sections,
+        ...(defaults.length ? ["## Engine defaults (omit model to inherit, or pass bare engine name)", defaults.join("\n")] : []),
         "## Models (model)", models.join("\n") || "None.",
         "## Repos (repo)", repoLines.join("\n"),
       ].join("\n\n");
@@ -704,6 +710,32 @@ export function createTools(b: Board) {
       const about = ` Steps ${rows[0].step} to ${rows[rows.length - 1].step}, each cut to about 300 characters; read_conversation with steps=[...] gives them in full.`;
       const tail = more ? [`More steps follow: from_step=${rows[rows.length - 1].step + 1}.`] : [];
       return [head + about, ...rows.map((s) => show(s, cut(s.text, 300))), ...tail].join("\n\n");
+    },
+
+    report_issue: (me: Row, args: Row) => {
+      const component = oneLine(args.component);
+      const summary = oneLine(args.summary);
+      if (!component || !summary) refuse("component and summary are required");
+      const details = String(args.details ?? "").trim().slice(0, 4000);
+      const normKey = `${component.toLowerCase()}::${summary.toLowerCase().replace(/\s+/g, " ")}`;
+      const now = b.now();
+      const existing = b.one("SELECT id, count, post_seq, details FROM issues WHERE norm_key = ?", normKey);
+      if (existing) {
+        const nextCount = (Number(existing.count) || 1) + 1;
+        const prevDetails = String(existing.details || "");
+        const nextDetails = details && !prevDetails.includes(details)
+          ? (prevDetails ? `${prevDetails}\n---\n@${me.name}: ${details}` : details).slice(0, 4000)
+          : prevDetails;
+        b.sql.exec("UPDATE issues SET count = ?, last_seen = ?, details = ? WHERE id = ?", nextCount, now, nextDetails, existing.id);
+        return `Recorded (duplicate #${nextCount}, issues#${existing.post_seq}). No reply will arrive during this run.`;
+      }
+      const body = details ? `Component: \`${component}\`\n\n${details}` : `Component: \`${component}\`\n\n${summary}`;
+      const made = b.post(String(me.name), "issues", `[${component}] ${summary}`, body, [], false);
+      b.sql.exec(
+        "INSERT INTO issues (component, summary, norm_key, details, reporter, count, first_seen, last_seen, post_seq) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)",
+        component, summary, normKey, details, me.name, now, now, made.seq,
+      );
+      return `Recorded (issues#${made.seq}). No reply will arrive during this run.`;
     },
   };
 }
