@@ -449,22 +449,7 @@ final class ComposerView: NSView {
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         state.isDropTargeted = false
-        guard !config.readOnly, config.screen != .none else { return false }
-        let pb = sender.draggingPasteboard
-        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
-            prepareAttachments { await ImagePrep.files(urls) }
-            return true
-        }
-        if let image = pb.readObjects(forClasses: [NSImage.self], options: nil)?.first as? NSImage,
-           let data = image.pngData() {
-            prepareAttachments {
-                let name = ImageCounter.nextName(prefix: "image", ext: "png")
-                guard let att = await ImagePrep.normalizeAsync(data: data, name: name, mime: "image/png") else { return [] }
-                return [att]
-            }
-            return true
-        }
-        return false
+        return importAttachments(from: sender.draggingPasteboard)
     }
 
     // MARK: Internal actions & state wiring
@@ -506,7 +491,7 @@ final class ComposerView: NSView {
             }
         }
         state.onSpecialKey = { [weak self] key in self?.handleSpecialKey(key) ?? false }
-        state.onPasteImages = { [weak self] in self?.pasteImages() ?? false }
+        state.onAttachments = { [weak self] in self?.importAttachments(from: $0) ?? false }
         state.onDismissQuote = { [weak self] in
             guard let self else { return }
             self.state.pendingQuote = nil
@@ -609,7 +594,7 @@ final class ComposerView: NSView {
 
     /// True when the pasteboard carries a genuine image/screenshot rather than rich text from
     /// spreadsheets or document editors that also export `.pdf` or `.rtf` alongside `.string`.
-    static func hasPasteableImage(_ pb: NSPasteboard = .general) -> Bool {
+    static func hasPasteableImage(_ pb: NSPasteboard) -> Bool {
         guard pb.canReadObject(forClasses: [NSImage.self], options: nil) else { return false }
         let types = pb.types ?? []
         let hasString = types.contains(.string)
@@ -619,14 +604,14 @@ final class ComposerView: NSView {
         return true
     }
 
-    private func pasteImages() -> Bool {
-        guard !config.readOnly else { return false }
-        if let urls = NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+    private func importAttachments(from pb: NSPasteboard) -> Bool {
+        guard !config.readOnly, config.screen == .chat else { return false }
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
             prepareAttachments { await ImagePrep.files(urls) }
             return true
         }
-        guard Self.hasPasteableImage() else { return false }
-        let images = (NSPasteboard.general.readObjects(forClasses: [NSImage.self], options: nil) as? [NSImage]) ?? []
+        guard Self.hasPasteableImage(pb) else { return false }
+        let images = (pb.readObjects(forClasses: [NSImage.self], options: nil) as? [NSImage]) ?? []
         guard !images.isEmpty else { return false }
         prepareAttachments {
             var out: [Attachment] = []

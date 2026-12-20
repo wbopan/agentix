@@ -6,6 +6,9 @@ conversations, channels and Wiki as the web client, and shares its conversation 
 On Mac, the window toolbar holds the conversation list toggle on the left and the pane
 controls on the right. Click the four dots at the upper right or press ⌘I to toggle the pane.
 In a narrow web pane, use the ellipsis menu for Back and Forward.
+
+To attach files on Mac, choose **+ → Files**, drag files onto the conversation or directly
+into the message field, or paste them there. Check the attachment chips before sending.
 If you switch conversations while a file is being prepared, it won't attach to the new chat.
 
 ## Build it
