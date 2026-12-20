@@ -6,7 +6,7 @@ import { camel } from "../shared/hub-data";
 import { openChat, sessionMeta, serializeItem, toChat } from "./chat";
 import { loadList, refreshList } from "./data";
 import { renderDetailIfOpen } from "./detail";
-import { changed, S, type ShellItem, type ShellSession } from "./store";
+import { changed, routeChat, S, type ShellItem, type ShellSession } from "./store";
 
 interface FeedFrame {
   h?: number;
@@ -30,6 +30,7 @@ interface StreamEvent {
 let stream: WebSocket | null = null;
 let pinger = 0;
 let reconnectTimer = 0;
+let resetTimer = 0;
 let reconnectDelay = 1000;
 
 function scheduleReconnect() {
@@ -99,7 +100,13 @@ function event(e: StreamEvent) {
     case "reset":
       if (e.boot) S.boot = e.boot;
       refreshList();
-      if (chat) setTimeout(() => openChat(chat.id, true), 400);
+      clearTimeout(resetTimer);
+      if (chat) resetTimer = window.setTimeout(() => {
+        // A newer navigation or reload owns the transcript now. A hidden chat refreshes on return.
+        if (S.chat !== chat) return;
+        if (routeChat() === chat) void openChat(chat.id, true);
+        else chat.loaded = false;
+      }, 400);
       break;
     case "list": case "pins": refreshList(); break;
     case "items":

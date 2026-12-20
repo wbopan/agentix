@@ -171,6 +171,31 @@ test("a message in a chat reaches the hub and shows in the transcript @gate", as
   await expect.poll(() => hub.seen.find((r) => r.path === `/v1/sessions/${id}/model`)?.body).toEqual({ model: "sonnet" });
 });
 
+test("a delayed reset cannot reopen a chat after navigation", async ({ page }) => {
+  const a = await newConversation("First transcript");
+  const b = await newConversation("Second transcript");
+  const socket = page.waitForEvent("websocket");
+  await signIn(page, `#/chat/${a}`);
+  const first = chatFrame(page).locator(".block-user").first();
+  await expect(first).toContainText("First transcript");
+  const feed = await socket;
+  const reset = async () => {
+    const received = feed.waitForEvent("framereceived", frame => String(frame.payload).includes("reset"));
+    hub.emit({ type: "reset", boot: "test-boot" });
+    await received;
+  };
+  await reset();
+  await page.evaluate(id => { location.hash = "#/chat/" + id; }, b);
+  await page.fill("#draft", "Reply to second");
+  await expect(first).toContainText("Second transcript");
+  // Let the delayed reload and its HTTP request finish before checking the target.
+  await page.waitForTimeout(700);
+  await expect(first).toContainText("Second transcript");
+  await expect(page.locator("#draft")).toHaveValue("Reply to second");
+  await page.click("#send");
+  await expect.poll(() => hub.seen.find(r => r.body?.text === "Reply to second")?.path).toBe(`/v1/sessions/${b}/messages`);
+});
+
 test("sending a message that triggers auto-recycle never swallows the bubble or reloads the page @gate", async ({ page }) => {
   const oldId = await newConversation("Old turn before cold gap");
   hub.sessions.get(oldId)!.items.push({
