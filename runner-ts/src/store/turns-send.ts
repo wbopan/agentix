@@ -569,11 +569,19 @@ function reconcileSteering(store: Store, s: Session): void {
   }
 }
 
+// AGY accepts immediate messages through session/prompt even while a previous
+// prompt is open for background work. Adoption does not change that contract.
+export function immediateAgyMessage(s: Session, item: Item): boolean {
+  return s.source === "cli" && Boolean(item.steer) && agySteers();
+}
+
 export function drainIdleQueues(store: Store): void {
   for (const s of store.sessions.values()) {
     if (s.queue.length && s.deliveries.size) reconcileSteering(store, s);
-    if (!s.queue.length || s.question || s.loading || store.hasAdoptedPrompt(s)) continue;
-    if (s.source === "claude" || s.source === "codex") {
+    if (!s.queue.length || s.question || s.loading) continue;
+    if (store.hasAdoptedPrompt(s)) {
+      if (!immediateAgyMessage(s, s.queue[0])) continue;
+    } else if (s.source === "claude" || s.source === "codex") {
       if (s.inflight || (!s.turn && s.busy)) continue;
     } else {
       if (s.busy) continue;

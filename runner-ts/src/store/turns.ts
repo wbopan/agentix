@@ -65,6 +65,7 @@ import { type Store } from "./index";
 import {
   cancelSession,
   drainIdleQueues,
+  immediateAgyMessage,
   newSession,
   popQueue,
   sendMessage,
@@ -632,7 +633,7 @@ export async function runPromptLoop(
 
       // Loading can reconnect to a host with a turn already in progress.
       // Keep the prompt blocks until prompt_done wakes the queue pump.
-      if (store.hasAdoptedPrompt(s)) {
+      if (store.hasAdoptedPrompt(s) && !immediateAgyMessage(s, items[0])) {
         for (const item of items) item.queued = true;
         s.queue.unshift(...items);
         s.turn = false;

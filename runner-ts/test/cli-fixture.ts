@@ -5,9 +5,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { type Server as TcpServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { expect, inject, onTestFinished, vi } from "vitest";
 import { EngineProcess } from "../src/acp/engine";
+import { agySocket, AGY_DEFAULT } from "../src/engines/agy";
 import { socketRoot } from "../src/env/paths";
 
 export const dist = inject("dist" as never) as string;
@@ -85,17 +86,18 @@ export function setup() {
     }, wait);
     return { child, base };
   }
-  async function engine(py = true, extra: NodeJS.ProcessEnv = {}) {
+  async function engine(py = true, extra: NodeJS.ProcessEnv = {}, kind: "claude" | "agy" = "claude") {
+    const path = kind === "agy" ? join(socketRoot(state), "acp", basename(agySocket(home, AGY_DEFAULT))) : socketPath;
     const argv = py ? ["python3", resolve(__dirname, "../../runner/agyhost.py")] : [node, join(dist, "agyhost.mjs")];
     const e = new EngineProcess({
-      kind: "claude", cwd: home, home, stateDir: state, account: "claude-code", socketPath,
-      spawnHost: () => ({ argv: [...argv, home, socketPath, node, resolve(__dirname, "fixtures/fake-acp.mjs")], cwd: home, env: { ...env, ...extra } }),
+      kind, cwd: home, home, stateDir: state, account: kind === "agy" ? AGY_DEFAULT : "claude-code", socketPath: path,
+      spawnHost: () => ({ argv: [...argv, home, path, node, resolve(__dirname, "fixtures/fake-acp.mjs")], cwd: home, env: { ...env, ...extra } }),
     }, { notify() {}, request: async () => ({}), promptDone() {}, exited() {} });
     e.start();
     const { sessionId } = await e.call<{ sessionId: string }>("session/new", {});
     const pid = e.hostPid!;
     onTestFinished(() => { e.detach(); try { process.kill(pid); } catch { /* exited */ } });
-    writeFileSync(join(state, "claude.json"), JSON.stringify({ [sessionId]: { cwd: home, created: Date.now() / 1000 } }));
+    writeFileSync(join(state, kind + ".json"), JSON.stringify({ [sessionId]: { cwd: home, created: Date.now() / 1000 } }));
     return { e, sessionId };
   }
   return { home, state, socketPath, launch, runner, pythonRunner, engine, log, output: () => output };
