@@ -248,13 +248,18 @@ async function runInteractionTests(browser, baseUrl) {
     });
   });
   await page.waitForSelector('[data-block-id="cb-4"] .agent-body p', { timeout: 3000 });
-  await page.evaluate(() => {
+  // Wait for staggered growHeight / bubble-pop entrance animations on cb-1..cb-4 to settle
+  // before scrolling and positioning the fixed selection pill.
+  await page.evaluate(async () => {
+    const slots = [...document.querySelectorAll('[data-block-id^="cb-"]')];
+    await Promise.allSettled(slots.flatMap((el) => el.getAnimations({ subtree: true }).map((a) => a.finished)));
     const b1 = document.querySelector('[data-block-id="cb-1"] .agent-body');
     window.dispatchEvent(new Event("wheel"));
     b1.scrollIntoView({ block: "start" });
     window.scrollBy(0, -40);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   });
-  await page.waitForTimeout(120);
+  await page.waitForTimeout(80);
   await page.evaluate(() => {
     const b1 = document.querySelector('[data-block-id="cb-1"] .agent-body');
     const b2 = document.querySelector('[data-block-id="cb-2"] .agent-body');
