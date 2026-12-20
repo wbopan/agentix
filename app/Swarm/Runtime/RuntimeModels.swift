@@ -666,14 +666,12 @@ enum RuntimeFormat {
     }
 
     static func engineDisplay(_ engine: String?) -> (label: String, color: Color) {
-        switch (engine ?? "").lowercased() {
-        case "claude": return ("Claude", .engineClaude)
-        case "codex", "openai": return ("Codex", .engineCodex)
-        case "antigravity", "agy": return ("Antigravity", .engineAntigravity)
-        default:
-            let label = (engine?.isEmpty == false) ? engine! : "Other"
-            return (label, Color(.tertiaryLabel))
-        }
+        let lower = (engine ?? "").lowercased()
+        if lower.hasPrefix("claude") { return ("Claude", .engineClaude) }
+        if lower.hasPrefix("codex") || lower == "openai" { return ("Codex", .engineCodex) }
+        if lower.hasPrefix("antigravity") || lower.hasPrefix("agy") { return ("Antigravity", .engineAntigravity) }
+        let label = (engine?.isEmpty == false) ? engine! : "Other"
+        return (label, Color(.tertiaryLabel))
     }
 
     static func procKindDisplay(_ kind: String) -> (label: String, color: Color) {

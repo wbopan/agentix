@@ -94,7 +94,10 @@ final class RuntimeStore {
     // MARK: - Plugins
 
     func plugin(named name: String) -> RuntimePlugin? {
-        plugins?.first { $0.name == name }
+        let lower = name.lowercased()
+        return plugins?.first {
+            $0.name == name || $0.server == name || $0.iconKey == lower
+        }
     }
 
     var orderedPlugins: [RuntimePlugin] {
@@ -231,18 +234,19 @@ final class RuntimeStore {
     }
 
     func loadPluginIcon(name: String, iconKey: String, hasRemoteIcon: Bool, api: API) {
-        guard pluginIcons[name] == nil, !iconTried.contains(name) else { return }
-        iconTried.insert(name)
+        guard pluginIcons[name] == nil else { return }
 
         // Try bundled plugin icon under Swarm/Web/plugins/<key>.png first (no network round-trip).
         if let webRoot = Bundle.main.url(forResource: "Web", withExtension: nil) {
             let bundled = webRoot.appendingPathComponent("plugins/\(iconKey).png")
             if let data = try? Data(contentsOf: bundled), let img = PlatformImage.decoded(data) {
                 pluginIcons[name] = img
+                iconTried.insert(name)
                 return
             }
         }
-        guard hasRemoteIcon else { return }
+        guard hasRemoteIcon, !iconTried.contains(name) else { return }
+        iconTried.insert(name)
         let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
         Task { [weak self] in
             guard let data = try? await api.data("/v1/plugins/\(encoded)/icon", timeout: 15),

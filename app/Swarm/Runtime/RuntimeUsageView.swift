@@ -99,6 +99,7 @@ struct RuntimeUsageView: View {
                     Text("Today").tag(1)
                     Text("7 Days").tag(7)
                 }
+                .labelsHidden()
                 .pickerStyle(.segmented)
                 .frame(maxWidth: 180)
                 .onChange(of: store.usageDays) { _, _ in
@@ -264,7 +265,7 @@ struct RuntimeUsageView: View {
                     let p = store.plugin(named: call.name)
                     RuntimePluginIconView(
                         store: store,
-                        name: call.name,
+                        name: p?.name ?? call.name,
                         iconKey: p?.iconKey ?? call.name.lowercased(),
                         hasRemoteIcon: p?.icon == true,
                         size: 16

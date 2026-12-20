@@ -30,6 +30,7 @@ struct EnvironmentView: View {
             Text("Processes").tag("processes")
             Text("Settings").tag("settings")
         }
+        .labelsHidden()
         .pickerStyle(.segmented)
     }
 

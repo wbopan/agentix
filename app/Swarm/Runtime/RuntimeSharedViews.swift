@@ -130,7 +130,7 @@ struct RuntimeMetricTile: View {
             }
         }
         .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color.paper, in: .rect(cornerRadius: Corner.tile))
         .overlay(
             RoundedRectangle(cornerRadius: Corner.tile, style: .continuous)
@@ -238,7 +238,7 @@ struct RuntimePluginIconView: View {
                 RuntimeSquareIcon(symbol: "puzzlepiece.extension.fill", tint: Color(.secondaryLabel), size: size)
             }
         }
-        .onAppear {
+        .task(id: "\(name)#\(hasRemoteIcon)") {
             store.loadPluginIcon(name: name, iconKey: iconKey, hasRemoteIcon: hasRemoteIcon, api: model.api)
         }
     }
