@@ -9065,6 +9065,8 @@ class Store:
         merged_explicit_origin = self.board_explicit_origin - (active_sids - explicit_sids)
         if (not self._board_save_pending and not self._look_save_pending
                 and names == self.board_names and labels == self.board_labels
+                # Local discovery can finish after the first copy of this directory arrives.
+                and not any(sid in self.sessions and sid not in self.board for sid in active_sids)
                 and wakes == self.board_wakes and wake_titles == self.board_wake_titles
                 and notify == self.board_notify
                 and merged_explicit == self.board_explicit

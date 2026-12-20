@@ -106,6 +106,32 @@ it.each(["claude", "codex"])("reports a retired %s account on the session", asyn
   }, wait);
 });
 
+it.each(["python", "node"])("%s binds a late local session on an unchanged directory after restart", async runtime => {
+  const f = setup();
+  const launch = runtime === "python" ? f.pythonRunner : f.runner;
+  const sid = "11111111-2222-3333-4444-555555555555";
+  const directory = { agents: { localpeer: { session: sid }, remote: { session: "elsewhere" } } };
+  const replay = async (base: string) => {
+    const res = await fetch(base + "/v1/board/names", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(directory),
+    });
+    expect(res.status, f.output()).toBe(200);
+  };
+  const persisted = () => JSON.parse(readFileSync(join(f.state, "board.json"), "utf8")).agents;
+  const first = await launch();
+  await replay(first.base);
+  expect(persisted()).toEqual({});
+  first.child.kill("SIGTERM");
+  await vi.waitFor(() => expect(first.child.exitCode ?? first.child.signalCode).not.toBeNull(), wait);
+  writeFileSync(join(f.state, "claude.json"), JSON.stringify({ [sid]: { cwd: f.home, created: Date.now() / 1000 } }));
+  const { base } = await launch();
+  expect((await fetch(base + "/v1/sessions/" + sid)).status).toBe(200);
+  await replay(base);
+  const whose = await fetch(base + "/v1/board/whose?conversation_id=" + sid);
+  expect.soft(await whose.json()).toMatchObject({ session_id: sid, agent: "localpeer" });
+  expect(persisted()).toEqual({ [sid]: "localpeer" });
+});
+
 it("keeps direct sessions local until their first MCP call and binds them once", async () => {
   const f = setup();
   const hub = join(f.home, "hub.cjs");
