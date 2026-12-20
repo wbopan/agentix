@@ -33,7 +33,8 @@ the sign-in token and QR code again.
 Both home installers render the [Codex](../home/.codex/CODEX.md) and [Antigravity](../home/.gemini/AGENTS.md)
 templates with your name and reply language when the destination is missing. Existing guides, engine files
 and symlinks take precedence. Claude Code reads the shared guides through `~/.claude/rules/` and keeps
-any local `~/.claude/CLAUDE.md`. Role skills refresh on each install.
+any local `~/.claude/CLAUDE.md`. If a file or unrelated symlink occupies a required Wiki rule path,
+installation stops and reports the path, preserving the original. Role skills refresh on each install.
 
 ## Account commands
 

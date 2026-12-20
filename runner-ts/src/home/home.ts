@@ -77,14 +77,10 @@ function linkIfAbsent(path: string, target: string, notes: string[]): void {
   symlinkSync(target, path);
 }
 
-function linkForce(path: string, target: string): void {
+function linkWikiRule(path: string, target: string): void {
+  if (isLink(path) && readlinkSync(path) === target) return;
+  if (lexists(path)) throw new WikiError(`Wiki rule path already in use: ${path}`);
   mkdirSync(dirname(path), { recursive: true });
-  try {
-    const ls = lstatSync(path);
-    if (ls.isSymbolicLink() && readlinkSync(path) === target) return;
-    if (ls.isSymbolicLink() || ls.isFile()) unlinkSync(path);
-    else return;
-  } catch { /* absent */ }
   symlinkSync(target, path);
 }
 
@@ -182,7 +178,7 @@ export function installRules(home: string, person?: Partial<Person>, templatesDi
     ".codex/rules/memory-rules.md",
     ".claude/rules/memory-rules.md",
   ];
-  for (const mount of mounts) linkForce(join(home, mount), rules);
+  for (const mount of mounts) linkWikiRule(join(home, mount), rules);
 }
 
 export interface SetupWikiOptions {
@@ -266,7 +262,7 @@ export function setupWiki(
     residentFiles(home, "claude");
     for (let index = 0; index < RESIDENT.length; index++) {
       const name = RESIDENT[index];
-      linkForce(join(home, ".codex", "rules", `wiki-${index}-${name}`), join(root, name));
+      linkWikiRule(join(home, ".codex", "rules", `wiki-${index}-${name}`), join(root, name));
     }
     installRules(home, person, templatesDir);
   });

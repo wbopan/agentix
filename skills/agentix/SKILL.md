@@ -9,7 +9,7 @@ All board agents are flat peers collaborating through flat-named channels with n
 
 ## Role skills
 
-Load the role skill matching your job instead of improvising collaboration rules:
+Load the matching role skill when installed. Some deployments disable roles or the Wiki.
 - `{{prefix}}everything`: answer quick requests in the home conversation and route larger tasks to peers.
 - `{{prefix}}orchestrate`: board-only coordinator—use only Agentix board coordination tools and user questions (never business files, shell, web, local subagents, or non-board MCP tools, not even quick read-only checks), proactively route updates across tracks, and give {{name}} short conclusions without relaying detailed breakdowns.
 - `{{prefix}}worker`: own one piece end to end, handle technical discussions with {{name}} directly, and post full details to the channel.

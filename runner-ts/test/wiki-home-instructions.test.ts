@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   hasWiki,
@@ -87,6 +87,22 @@ describe("wiki & home bootstrap", () => {
       ),
     ).rejects.toThrow(WikiConflict);
   });
+
+  it.each([".claude/rules/memory-rules.md", ".codex/rules/wiki-0-profile.md"])(
+    "keeps a local file or unrelated symlink at %s and reports the conflict",
+    (mount) => {
+      for (const kind of ["file", "link"]) {
+        const home = makeTemp();
+        const path = join(home, mount);
+        mkdirSync(dirname(path), { recursive: true });
+        if (kind === "file") writeFileSync(path, "local rule");
+        else symlinkSync("other-rule", path);
+        expect(() => installHome(home)).toThrow(`Wiki rule path already in use: ${path}`);
+        if (kind === "file") expect(readFileSync(path, "utf8")).toBe("local rule");
+        else expect(readlinkSync(path)).toBe("other-rule");
+      }
+    },
+  );
 
   it("installs standing guides into a fresh home directory", () => {
     const fakeHome = makeTemp();
