@@ -4,6 +4,8 @@
 
 import { RunnerMessage, issueText } from "@agentix/protocol";
 import { Artifacts } from "../artifacts";
+import { BADGE_COLORS } from "../badges";
+import { reservationID } from "../board/home";
 import { Board, Refusal, type Row } from "../board";
 import { Mirror } from "../mirror";
 import { Shared } from "../shared";
@@ -11,7 +13,7 @@ import { AppState } from "../appstate";
 import { Pusher } from "../push";
 import { EventLog } from "../events";
 import { Configs, type ConfigFile } from "../configs";
-import { say, setPersonFrom } from "../text";
+import { say, setPersonFrom, uniqueName } from "../text";
 import { Telemetry } from "../telemetry";
 import { type UsagePayload } from "../usage";
 import { FEED, json, WS_OPEN, type RunnerState, type Whose } from "./base";
@@ -32,7 +34,10 @@ const FALLBACK_MS = 3 * 60_000;
 
 export class Hub implements DurableObject {
   board: Board;
-  mirror!: Mirror;
+  private mirrorStore?: Mirror;
+  get mirror(): Mirror {
+    return (this.mirrorStore ??= new Mirror(this.ctx.storage.sql));
+  }
   shared!: Shared;
   appStateStore?: AppState;
 
@@ -123,6 +128,7 @@ export class Hub implements DurableObject {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.board = new Board(ctx.storage.sql, {
       connected: (machine) => this.taking(machine).length > 0,
+      homeAgent: () => this.appState.homeAgent(),
       defaultMachine: () => this.appState.defaultMachine(),
       repos: () => this.environmentRepos(),
       send: (machine, message) => {
@@ -269,7 +275,6 @@ export class Hub implements DurableObject {
   }
 
   async fetch(request: Request): Promise<Response> {
-    this.mirror ??= new Mirror(this.ctx.storage.sql);
     this.shared ??= new Shared(this.ctx.storage.sql);
     this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS mcp_sessions (id TEXT PRIMARY KEY, agent TEXT, client TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL)");
     const url = new URL(request.url);
@@ -370,7 +375,45 @@ export class Hub implements DurableObject {
         ws.serializeAttachment({ ...this.state(ws), ready: true } satisfies RunnerState);
       }
       this.board.receive(machine, message);
+      if (message.type === "hello" || message.type === "engines") this.ensureHome();
     }
+  }
+
+  /** Standalone runners do not declare a cloud default. Route the unused slot like a new session. */
+  ensureHome(): void {
+    const name = this.appState.homeAgent();
+    const current = name ? this.board.agent(name) : undefined;
+    if (current && (current.session_id !== reservationID(current.name) || current.working ||
+        this.userRecycleInFlight.has(current.session_id))) return;
+    const socket = this.newSocket();
+    if (!socket) return;
+    const [machine] = this.ctx.getTags(socket);
+    const engines = this.board.machines()[machine]?.engines ?? {};
+    const engine = Object.keys(engines)[0];
+    if (current) {
+      if (engine && (!engines[current.engine] || current.machine !== machine)) {
+        this.board.sql.exec("UPDATE agents SET machine = ?, engine = ?, model = ? WHERE name = ?",
+          machine, engine, engines[engine].default, current.name);
+        this.broadcastEvent({ type: "list" });
+      }
+      return;
+    }
+    // The name doubles as a chat channel, and the placeholder id is a real routing key.
+    const free = uniqueName(name || "everything", candidate => {
+      const sid = reservationID(candidate);
+      return this.board.machineOf(sid) !== undefined || this.mirror.owner(sid) !== undefined ||
+        !!this.board.one(`SELECT 1 FROM (
+          SELECT name AS channel FROM agents UNION ALL SELECT channel FROM agents
+          UNION ALL SELECT channel FROM posts UNION ALL SELECT channel FROM subscriptions
+          UNION ALL SELECT channel FROM seen UNION ALL SELECT channel FROM later
+        ) WHERE channel = ? LIMIT 1`, candidate);
+    });
+    const a = this.board.create(free, { machine, path: "~/workspace" },
+      { engine: engine ?? "", model: engines[engine]?.default ?? "" }, null);
+    this.appState.setHomeAgent(a.name);
+    this.board.sql.exec("UPDATE agents SET display_name = ?, look = ?, session_id = ? WHERE name = ?",
+      "Everything", JSON.stringify({ shape: "sparkle", color: BADGE_COLORS.indigo }), reservationID(a.name), a.name);
+    this.board.setPin(a.name, "toplevel");
   }
 
   webSocketClose(ws: WebSocket): void {

@@ -1,7 +1,7 @@
 import CoreGraphics
 
 /// Coordinates vertical scroll-indicator suppression on `WKWebView.scrollView` across cold
-/// zero-width mounts, page swaps (`setSession` / `setHome` / `setArtifact` / `setFile` /
+/// zero-width mounts, page swaps (`setSession` / `setArtifact` / `setFile` /
 /// `setBoard`), and iPhone drawer-close slides.
 ///
 /// Programmatic `window.scrollTo` / `page_shrink` jumps during a page swap or while a shifted

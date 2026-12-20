@@ -11,9 +11,11 @@ export function nextPinOrder(b: Board, host: string): number {
 /** Resolves a pin target string ("none" | "toplevel" | "<host>") and enforces the 1-layer invariant. */
 export function resolvePinTarget(b: Board, selfName: string, rawTarget: unknown): string {
   const cleaned = String(rawTarget ?? "").trim().replace(/^@/, "");
+  if (selfName === b.link.homeAgent?.() && cleaned.toLowerCase() !== "toplevel") refuse("the home agent is permanently pinned");
   if (!cleaned || cleaned.toLowerCase() === "none") return "none";
   if (cleaned.toLowerCase() === "toplevel") return "toplevel";
   const host = b.existing(cleaned);
+  if (host.name === b.link.homeAgent?.()) return "toplevel";
   if (host.name === selfName) refuse("an agent cannot be pinned under itself");
   if (host.pin !== "toplevel") {
     refuse(`${host.name} is not pinned at top level; only top-level pinned agents can host children (max 1 nesting level)`);
@@ -26,10 +28,10 @@ export function resolvePinTarget(b: Board, selfName: string, rawTarget: unknown)
 export function pinByCreator(b: Board, a: Row): Row {
   if (a.pin !== "none") return a;
   const creator = a.spawned_by ? b.agent(a.spawned_by) : undefined;
-  if (creator?.session_id && creator.pin === "toplevel") {
+  if (creator?.session_id && creator.pin === "toplevel" && creator.name !== b.link.homeAgent?.()) {
     return b.setPin(a.name, creator.name).agent;
   }
-  if (creator?.session_id && creator.pin !== "none") {
+  if (creator?.session_id && creator.pin !== "none" && creator.pin !== "toplevel") {
     const host = b.agent(creator.pin);
     if (host?.session_id && host.pin === "toplevel") {
       // Only two levels: insert immediately after the creator in its group.
@@ -45,7 +47,7 @@ export function pinByCreator(b: Board, a: Row): Row {
       return b.setPin(a.name, host.name, order).agent;
     }
   }
-  const first = b.one("SELECT min(pin_order) AS m FROM agents WHERE pin = 'toplevel'")?.m;
+  const first = b.one("SELECT min(pin_order) AS m FROM agents WHERE pin = 'toplevel' AND name != ?", b.link.homeAgent?.() ?? "")?.m;
   const order = first == null ? PIN_STEP : first > 0 ? first / 2 : first - PIN_STEP;
   return b.setPin(a.name, "toplevel", order).agent;
 }
@@ -55,6 +57,10 @@ export function pinByCreator(b: Board, a: Row): Row {
 export function setPin(b: Board, name: string, target: unknown, order?: number): { agent: Row; promoted: string[] } {
   const a = b.existing(name);
   const resolved = resolvePinTarget(b, String(a.name), target);
+  if (a.name === b.link.homeAgent?.()) {
+    if (resolved !== "toplevel" || order !== undefined) refuse("the home agent is permanently pinned");
+    order = 0;
+  }
   const promoted: string[] = [];
 
   if (a.pin === "toplevel" && resolved !== "toplevel") {
@@ -101,7 +107,7 @@ export function reorderPins(b: Board, host: unknown, order: unknown): { host: st
     if (h.pin !== "toplevel") refuse(`${h.name} is not pinned at top level`);
     resolvedHost = String(h.name);
   }
-  const members = b.all("SELECT name, session_id FROM agents WHERE pin = ? ORDER BY pin_order ASC, name ASC", resolvedHost);
+  const members = b.all("SELECT name, session_id FROM agents WHERE pin = ? AND name != ? ORDER BY pin_order ASC, name ASC", resolvedHost, b.link.homeAgent?.() ?? "");
   const memberNames = new Set(members.map((m) => String(m.name)));
   const wanted = Array.isArray(order) ? order : [];
   const ordered: string[] = [];
@@ -165,6 +171,7 @@ export function notifiableBySession(b: Board, sid: string | undefined): boolean 
 export function pinnedAgents(b: Board): Row[] {
   return b.all(
     `SELECT * FROM agents WHERE pin != 'none'
-     ORDER BY CASE WHEN pin = 'toplevel' THEN 0 ELSE 1 END, pin_order ASC, name ASC`,
+     ORDER BY CASE WHEN name = ? THEN 0 WHEN pin = 'toplevel' THEN 1 ELSE 2 END, pin_order ASC, name ASC`,
+    b.link.homeAgent?.() ?? "",
   );
 }

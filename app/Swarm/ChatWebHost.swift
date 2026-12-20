@@ -38,17 +38,8 @@ struct IncomingAttachment: Sendable {
     }
 }
 
-/// One engine on Home's model picker: its models and the one chosen for it.
-struct HomeEngine {
-    var mode: String
-    var name: String
-    var models: [ModelInfo]
-    var model: String?
-}
-
 enum WebAction: Sendable {
     case send(text: String, mode: String, attachments: [IncomingAttachment])
-    case createSession(mode: String, model: String?, text: String, attachments: [IncomingAttachment])
     case stop
     case retry(itemId: String)
     case discard(itemId: String)
@@ -402,9 +393,6 @@ final class ChatWebHost {
     /// The native composer over the page (none on an artifact page).
     let composer: ComposerView?
     private var composerConfig = ComposerConfig()
-    /// Home's engine and model, for New Chat.
-    private var homeMode = "chat"
-    private var homeModel: String?
     /// What the page was last told the composer covers (`--dock-height`).
     var sentCovers: [CGFloat] = []
     /// The latest keyboard move; its `settled` message is sent only if no later move started.
@@ -692,7 +680,7 @@ final class ChatWebHost {
         let isPromoted = promotedFrom != nil && prevSession == promotedFrom
         let swapping: Bool
         if isPromoted {
-            // Promoting a pending `new-*` conversation to its real session id keeps the live
+            // Promoting the home conversation to its real session id keeps the live
             // transcript and composer intact in place without a full-page swap flash.
             contentKey = "session:" + sessionId
             presentedSession = sessionId
@@ -755,7 +743,7 @@ final class ChatWebHost {
 
     // MARK: Page transition (DESIGN.md "Page transitions")
 
-    /// What the page shows as a whole: a chat, Home, a board, an artifact. When it changes, the old
+    /// What the page shows as a whole: a chat, a board, an artifact. When it changes, the old
     /// content fades out and the new fades in (`PageTransition`).
     var contentKey: String?
     private var swapMark = 0
@@ -939,56 +927,6 @@ final class ChatWebHost {
         sendOrQueue(["type": "setTheme", "theme": theme])
     }
 
-    func setHome(mode: String,
-                 model: String?, models: [ModelInfo], engines: [HomeEngine] = [], chip: ModelChip? = nil,
-                 active: [SessionSummary], sending: Bool, error: String?, draft: String = "") {
-        clearPendingPatch()
-        webView.canReplySelection = false
-        if (latestBootstrap?["type"] as? String) != "setHome" {
-            suspendVoiceInput()
-        }
-        currentVoiceSessionID = nil
-        homeMode = mode
-        homeModel = model
-        configureComposer(ComposerConfig(screen: .home, sending: sending, chip: chip, hasModels: !models.isEmpty, error: error),
-                          draft: composerConfig.screen == .home ? nil : draft)
-        defer { pushVoiceDrafts() }
-        let payload: [String: Any] = [
-            "type": "setHome",
-            "mode": mode,
-            "model": model ?? "",
-            "models": models.map { ["id": $0.id, "name": $0.label] },
-            "chip": chip?.json ?? NSNull(),
-            "engines": engines.map { e in
-                [
-                    "mode": e.mode,
-                    "name": e.name,
-                    "models": e.models.map { ["id": $0.id, "name": $0.label] },
-                    "model": e.model ?? "",
-                ] as [String: Any]
-            },
-            "active": active.map { s in
-                [
-                    "id": s.id,
-                    "title": plain(s.title),
-                    "preview": plain(s.preview),
-                    "working": s.working,
-                    "waitingOnYou": s.waitingOnYou,
-                    "updated": s.updated,
-                ] as [String: Any]
-            },
-            "sending": sending,
-            "error": error ?? NSNull(),
-            "draft": draft,
-        ]
-        let swapping = swap(to: "home")
-        latestBootstrap = payload
-        if ready {
-            deliver(payload)
-            if swapping { armSwap() }
-        }
-    }
-
     func enqueuePatch(sessionId: String, fields: [String: Any] = [:], upsert: [Item] = [], remove: [String] = []) {
         patchComposer(sessionId: sessionId, fields: fields)
         guard ready else { return }
@@ -1073,9 +1011,6 @@ final class ChatWebHost {
             onAction?(.send(text: text, mode: mode, attachments: attachments))
             // The page holds the room of the emptied draft until the sent message comes back.
             sendOrQueue(["type": "composerSent"])
-        case .createSession(let text, let attachments):
-            onInteraction?()
-            onAction?(.createSession(mode: homeMode, model: homeModel, text: text, attachments: attachments))
         case .stop:
             onInteraction?()
             // Through the page, which shows Stopping on the button and the reasoning card at once.
@@ -1090,7 +1025,7 @@ final class ChatWebHost {
             onInteraction?()
             sendOrQueue(["type": "command", "name": "scrollToBottom"])
         case .draftChanged(let text):
-            onAction?(.draftChanged(sessionId: composerConfig.screen == .home ? "" : composerConfig.sessionId ?? "", text: text))
+            onAction?(.draftChanged(sessionId: composerConfig.sessionId ?? "", text: text))
         case .pickPhotos:
             onInteraction?()
             onAction?(.pickPhotos)

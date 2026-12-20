@@ -114,7 +114,7 @@ final class HostContainerView: UIView {
             if webView.superview !== self {
                 // Leaving the window hierarchy resigns first responder, and the composer is often
                 // focused just before SwiftUI moves the shared page into the screen that asked for it
-                // (New Chat: Home's `onAppear` focuses, then Home's container takes the page). Keep it.
+                // Keep the focus through the move.
                 let hadFocus = webView.composer?.isEditing == true
                 webView.removeFromSuperview()
                 webView.translatesAutoresizingMaskIntoConstraints = true
@@ -122,7 +122,7 @@ final class HostContainerView: UIView {
                 webView.frame = target
                 insertSubview(webView, at: 0)
                 adoptComposer(webView.composer)
-                // The page went to another screen (a chat switch, New Chat): the cursor stays in
+                // The page went to another screen: the cursor stays in
                 // the composer but the software keyboard goes down, as WebKit's focus did.
                 if hadFocus { webView.composer?.focus(quiet: true) }
                 adopted = true

@@ -36,8 +36,8 @@ const boardLook = (a: AgentRecord): { shape?: string; color?: string } => {
 };
 
 export function lookOf(conv: string): Look & { conversation: string; shape: string; color: string } {
-  const s = S.sessions.get(conv);
-  const agent = S.agents[conv];
+  const s = S.sessions.get(conv) || (S.chat && S.chat.id === conv ? S.chat.state : undefined);
+  const agent = S.agents[conv] || S.retiredAgents[conv];
   const a = agent && S.board.find((b) => b.name === agent);
   const picked = a ? boardLook(a) : {};
   return {

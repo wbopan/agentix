@@ -2587,10 +2587,8 @@ html[data-platform="mac"] .qr-chip { padding: 4px 11px; }
 
 /* Spinner styles live in tokens.css so chat, board, progress, composer, Memory and Plugins share one. */
 
-/* ---- Home View ---- */
-
 /* What hangs from the composer glides with the keyboard: each of these boxes animates its own copy. */
-.home-view, .composer-dock, .composer-mask {
+.composer-dock, .composer-mask {
   --dock-float-a: var(--dock-float);
   --kb-offset-a: var(--kb-offset);
   --panel-x-a: var(--panel-x);
@@ -2600,106 +2598,6 @@ html[data-platform="mac"] .qr-chip { padding: 4px 11px; }
     --panel-x-a var(--dock-dur) var(--ease-keyboard), --panel-w-a var(--dock-dur) var(--ease-keyboard),
     --composer-mask-height-a var(--dock-dur) var(--ease-keyboard);
 }
-.home-view {
-  /* Exactly the viewport minus #root's own padding, so an empty Home never scrolls. */
-  min-height: calc(var(--vp-h, 100dvh) - var(--inset-top) - var(--safe-top) - 12px - var(--dock-float-a) - 22px);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 24px;
-  text-align: center;
-}
-/* iPhone: New Chat is laid out for the screen without the keyboard and hangs from the
-   composer, like a transcript. When the keyboard comes up it rides up with the composer as one
-   piece (--kb-offset glides in the keyboard's time); centred in the shorter view it moved against
-   the keyboard's animation and dipped first. */
-html[data-phone="1"] .home-view {
-  /* The empty composer's resting height (--composer-rest-h), not --dock-height: a taller
-     composer (more lines, kept recordings) must not push the lifted title into the top bar. */
-  min-height: calc(var(--vp-h, 100dvh) - var(--inset-top) - var(--safe-top) - 12px - var(--composer-rest-h) - 22px);
-  --lift: var(--kb-offset-a);
-  --above-kb: calc(var(--dock-float-a) - var(--kb-offset-a));
-  margin-top: calc(-1 * var(--lift));
-  margin-bottom: calc(var(--composer-rest-h) - max(var(--above-kb), var(--composer-rest-h)));
-  gap: 0;
-}
-html[data-phone="1"] .home-view > * + * { margin-top: 24px; }
-/* A long Home draft shares the remaining screen with the active chats.
-   Leave room for one full row and scroll the list independently of the field. */
-html[data-phone="1"] .home-view:has(.home-active) {
-  min-height: 0;
-  height: calc(var(--vp-h, 100dvh) - var(--inset-top) - var(--safe-top)
-    - 12px - max(var(--above-kb), var(--composer-rest-h)) - 22px);
-  margin-bottom: 0;
-  justify-content: flex-start;
-}
-html[data-phone="1"] .home-active { overflow-y: auto; }
-
-/* Split spare space around the group with the same 108 pt bias as at rest.
-   Stop lifting at the drawer button by giving up space below the active rows. */
-html[data-phone="1"] .home-view::before {
-  content: "";
-  flex: 1 0 108px;
-  min-height: calc(var(--lift) + 44px);
-}
-html[data-phone="1"] .home-view::after {
-  content: "";
-  flex: 1 0 0;
-}
-.home-title {
-  margin: 0;
-  font-size: 28px;
-  font-weight: 500;
-  letter-spacing: -0.02em;
-  color: var(--ink);
-}
-html[data-platform="mac"] .home-title { font-size: 22px; }
-
-.home-active {
-  width: 100%;
-  max-width: 480px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  text-align: left;
-}
-.home-active-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  border-radius: var(--r-block);
-  width: 100%;
-  text-align: left;
-}
-.home-active-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.home-active-title {
-  font-size: var(--font-ui);
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.home-active-sub {
-  font-size: var(--font-sub);
-  color: var(--ink2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.home-error {
-  color: var(--danger);
-  font-size: var(--font-sub);
-  max-width: 480px;
-}
-
 /* ---- Composer Bottom Background Mask (midline to viewport bottom) ---- */
 
 .composer-mask {
@@ -2795,7 +2693,7 @@ html[data-platform="ios"] .selection-reply {
 
 /* Fixed boxes hang from the page's own size (--vp-w / --vp-h, viewport.js), never from
    `right:` / `bottom:` / `inset:` or vw/dvh. When the web view changes size (a chat with the right
-   pane open and one without, New Chat), WebKit lays the page out at the new size at once but places
+   pane open and one without), WebKit lays the page out at the new size at once but places
    fixed boxes by a viewport rect the app process sends later, seconds later on a busy Mac: a box
    anchored to the foot sat at the old place, then jumped. `design-lint.js` enforces this.
    The dock holds what hangs above the native composer (the queued messages, the connection pill,
@@ -3500,7 +3398,6 @@ html[data-mode="artifact"] #root.artifact-kind-html {
 @media (any-hover: hover) {
   .earlier-btn:hover,
   .empty-retry:hover,
-  .home-active-row:hover,
   .md-copy-btn:hover,
   .md-carousel-btn:hover:not(:disabled),
   .artifact-card:hover,
@@ -3920,11 +3817,11 @@ html[data-theme="dark"] .press-glow {
   background: radial-gradient(circle at var(--px, 50%) var(--py, 50%), rgba(255, 255, 255, .6), rgba(255, 255, 255, .18) 40%, rgba(255, 255, 255, .04) 75%, transparent);
 }
 [data-pressing="row"] { background-color: var(--press-fill) !important; transition: none !important; }
-:is(.question-opt, .question-btn, .icard-btn, .icard-radio, .att-output-row, .qr-chip, .artifact-card, .home-active-row, .checklist)[data-pressing="row"] { scale: .985; }
+:is(.question-opt, .question-btn, .icard-btn, .icard-radio, .att-output-row, .qr-chip, .artifact-card, .checklist)[data-pressing="row"] { scale: .985; }
 [data-pressing="dim"] { opacity: .3 !important; transition: none !important; }
 [data-press-fade] { transition: background-color var(--t-slow) ease-out, opacity var(--t-slow) ease-out, scale var(--t-slow) var(--ease-spring-soft) !important; }
 @media (prefers-reduced-motion: reduce) {
-  :is(.question-opt, .question-btn, .icard-btn, .icard-radio, .att-output-row, .qr-chip, .artifact-card, .home-active-row, .checklist)[data-pressing="row"] { scale: none; }
+  :is(.question-opt, .question-btn, .icard-btn, .icard-radio, .att-output-row, .qr-chip, .artifact-card, .checklist)[data-pressing="row"] { scale: none; }
 }
 
 /* Floating menus grow out of the control they belong to. `scale`, not `transform`: a menu placed

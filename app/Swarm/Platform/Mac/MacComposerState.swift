@@ -44,7 +44,7 @@ struct MacCompletion {
 @MainActor @Observable
 final class MacComposerState {
     enum VoicePhase: Equatable { case idle, recording, finalizing }
-    enum ActionKind: Equatable { case sending, send, stop, stopping, continueTurn, voice }
+    enum ActionKind: Equatable { case send, stop, stopping, continueTurn, voice }
 
     var config = ComposerConfig()
     var page = ComposerPageState()
@@ -99,7 +99,7 @@ final class MacComposerState {
     @ObservationIgnored var onHoverCompletion: ((Int) -> Void)?
 
     var activeError: String? {
-        let e = errorText ?? (config.screen == .home ? config.error : nil)
+        let e = errorText
         return (e?.isEmpty == false) ? e : nil
     }
 
@@ -108,7 +108,6 @@ final class MacComposerState {
     }
 
     var actionKind: ActionKind {
-        if config.sending { return .sending }
         if canSendNow { return .send }
         if config.screen == .chat, config.working { return page.stopping ? .stopping : .stop }
         if config.screen == .chat, !config.readOnly, page.canContinue { return .continueTurn }

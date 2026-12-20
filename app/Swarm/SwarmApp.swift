@@ -1171,9 +1171,6 @@ struct RootView: View {
                             ThreadsView(open: { id in
                                 guard !nav.isIgnoringDrawerTap else { return }
                                 nav.open(id)
-                            }, newChat: {
-                                guard !nav.isIgnoringDrawerTap else { return }
-                                nav.startNewChat()
                             })
                         }
                         .frame(width: leftWidth)
@@ -1333,7 +1330,7 @@ struct RootView: View {
             } else {
 #if os(macOS)
                 NavigationSplitView(columnVisibility: sidebarColumns) {
-                    ThreadsView(open: { nav.open($0) }, newChat: { nav.startNewChat() }, sidebar: true)
+                    ThreadsView(open: { nav.open($0) }, sidebar: true)
                         .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
                 } detail: {
                     NavigationStack {
@@ -1351,7 +1348,7 @@ struct RootView: View {
                 FrozenWhileAway(live: live) {
                     SplitDetail(active: true) {
                         NavigationSplitView(columnVisibility: sidebarColumns) {
-                            ThreadsView(open: { nav.open($0) }, newChat: { nav.startNewChat() }, sidebar: true)
+                            ThreadsView(open: { nav.open($0) }, sidebar: true)
                         } detail: {
                             NavigationStack {
                                 Detail()
@@ -1404,7 +1401,7 @@ struct RootView: View {
 #endif
         }
         .task {
-            // Launch arguments for screenshots: -open <id> [-push <worker id>] [-web <url>] [-file <file:// link>] [-threads YES] [-drawerDrag <pt>] [-members YES] [-settings YES] [-bugReport YES] [-say <first message of a new chat>] [-send <message to the opened chat>]
+            // Launch arguments for screenshots: -open <id> [-push <worker id>] [-web <url>] [-file <file:// link>] [-threads YES] [-drawerDrag <pt>] [-members YES] [-settings YES] [-bugReport YES] [-send <message to the opened chat>]
             // -threads opens the Chats drawer over the opened chat (after -open, which closes it);
             // -drawerDrag holds the chat that many points aside, as a finger mid-swipe would.
             let d = UserDefaults.standard
@@ -1413,10 +1410,6 @@ struct RootView: View {
             if d.bool(forKey: "bugReport") {
                 try? await Task.sleep(for: .seconds(6))
                 BugReport.begin(model: model, nav: nav)
-            }
-            if let say = d.string(forKey: "say") {
-                try? await Task.sleep(for: .seconds(2))
-                nav.open(model.startNew(text: say, attachments: []))
             }
             if let id = d.string(forKey: "open") {
                 try? await Task.sleep(for: .seconds(1))
@@ -1507,8 +1500,7 @@ struct RootView: View {
                         MotionProbe.log("cycle open \(id)")
                         MotionProbe.shared.capture("\(i)-\(id)")
                     }
-                    if id == "new" { nav.startNewChat() }
-                    else if let page = Page.named(id) { nav.openPage(page) }
+                    if let page = Page.named(id) { nav.openPage(page) }
                     else { nav.open(id) }
                     // A busy main thread (as on the user's Mac) holds back WebKit's viewport update.
                     let stall = d.double(forKey: "motionStall")
@@ -1586,16 +1578,13 @@ struct RootView: View {
     }
 }
 
-/// The root of the detail stack: the picked conversation, or the new-chat screen.
+/// The root of the detail stack: the picked conversation, or connection status.
 private struct Detail: View {
     @Environment(Nav.self) private var nav
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let _ = Perf.count("body.Detail")
-        // One container, so the fade's view outlives the swap. A chat and Home share a web view,
-        // which fades between them itself (`ChatWebHost.swap`); Wiki and Environment are views of
-        // their own, so the column's old content fades out here.
         ZStack {
             if let page = nav.page {
                 switch page {
@@ -1605,18 +1594,31 @@ private struct Detail: View {
                 }
             } else if let current = nav.current {
                 ChatView(sessionID: current, sharedHost: nav.rootHost)
-                    // A new conversation opened before the runner made it moves to the real one.
+                    // Follow first send and later recycles.
                     .onChange(of: model.createdNew[current]) { _, real in
                         if let real, nav.current == current { nav.open(real) }
                     }
             } else {
-                HomeView(host: nav.rootHost) { nav.open($0) }
+                ContentUnavailableView {
+                    Label(model.connected ? "Waiting for Everything" : "Not connected", systemImage: "network")
+                } description: {
+                    Text(model.lastError ?? "Connect a runner to start.")
+                } actions: {
+                    Button("Show Sidebar") { nav.toggle() }
+                }
             }
         }
 #if os(iOS)
         .splitCover(nav.pendingSplit)
 #endif
         .fadeSwap(nav.page)
+        .onChange(of: model.homeSessionID, initial: true) { previous, home in
+            guard let home, nav.page == nil, nav.current == nil || nav.current == previous else { return }
+            nav.open(home)
+        }
+        .onChange(of: nav.current) { _, current in
+            if current == nil, nav.page == nil, let home = model.homeSessionID { nav.open(home) }
+        }
         .onChange(of: nav.paneMember.flatMap { model.createdNew[$0] }) { _, real in
             if let member = nav.paneMember, let real {
                 nav.followRecycledMember(from: member, to: real)

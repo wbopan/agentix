@@ -8,6 +8,28 @@ private typealias F = SidebarFolds
 @Suite("Sidebar folds")
 @MainActor
 struct SidebarFoldsTests {
+    @Test("Home is outside the movable pin tree even after the runner replaces its summary.")
+    func homeSlot() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let data = Data(#"{"home_agent":"front","sessions":[{"id":"s","is_home":true,"title":"Home","working":false,"waiting_on_you":false,"updated":1,"preview":"","pin":"toplevel"}]}"#.utf8)
+        let list = try decoder.decode(SessionList.self, from: data)
+        #expect(list.homeAgent == "front")
+        #expect(list.homeSessionID == "s")
+        var refreshed = list
+        refreshed.sessions[0].id = "real"
+        refreshed.sessions[0].isHome = nil
+        refreshed.agents = ["real": "front"]
+        #expect(refreshed.homeSessionID == "real")
+        var home = try #require(list.sessions.first)
+        #expect(home.isHome == true)
+        #expect(F.movableRoots([home], homeID: nil).isEmpty)
+        home.isHome = nil
+        var worker = home
+        worker.id = "w"
+        #expect(F.movableRoots([home, worker], homeID: "s") == [worker])
+    }
+
     @Test("Default Pin uses the hub's host and rank, including a fractional insertion after a sibling.")
     func defaultPinUsesTheHubSHost() throws {
         let decoder = JSONDecoder()

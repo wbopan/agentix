@@ -2,7 +2,7 @@
 import { useEffect, useRef } from "react";
 import { resolveMediaUrl, sym } from "./agents";
 import { inferArtifactKind, langFromPath, sameOriginFetchUrl } from "./format";
-import type { RootSurface } from "./HomeView";
+import type { RootSurface } from "./RootSurface";
 import type { AppState } from "./types";
 import { buildSandboxedHtml } from "./theme";
 

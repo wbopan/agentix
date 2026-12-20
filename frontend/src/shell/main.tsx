@@ -3,7 +3,6 @@
 // hands each page what the app would (`SwarmChat.receive` for the transcript, `Page.init` and
 // `Page.reply` for Channels and the Wiki).
 import { createRoot } from "react-dom/client";
-import { camel } from "../shared/hub-data";
 import { App } from "./App";
 import { closeAgentDetail } from "./detail";
 import { loadList } from "./data";
@@ -44,7 +43,6 @@ window.addEventListener("resize", () => {
 
 (async () => {
   try { S.person = await api("GET", "/person.json"); } catch (_) { /* marks only */ }
-  try { S.meta = camel(await api("GET", "/v1/meta")); } catch (_) { S.meta = { engines: [] }; }
   try { await loadList(); } catch (e) { S.note = (e as Error).message; }
   go();
   connect();

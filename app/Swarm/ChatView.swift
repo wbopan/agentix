@@ -210,9 +210,8 @@ struct ChatView: View {
     private let headerRoom: Double = 6
 
     /// The same look the chat list draws for this conversation: a worker's comes from its swarm's
-    /// member looks (unique icons and colors), not from its own title. Nil while `POST /v1/sessions`
-    /// is still in flight so the web view shows a neutral placeholder instead of a random badge.
-    private var look: Look? { AppModel.isPendingNew(sessionID) ? nil : model.look(of: sessionID) }
+    /// member looks (unique icons and colors), not from its own title.
+    private var look: Look? { model.look(of: sessionID) }
 
     /// What the live area's avatar shows, as in the chat list and the swarm's views.
     private var headerState: AgentState? { model.agentState(sessionID) }
@@ -300,10 +299,10 @@ struct ChatView: View {
                 if inPane { nav.keys.paneFocused = false }
             }
             .onChange(of: sessionID) { oldID, newID in
-                let promoted = AppModel.isPendingNew(oldID) && model.createdNew[oldID] == newID
+                let promoted = model.createdNew[oldID] == newID
                 if !promoted { host.suspendVoiceInput() }
                 updateVisibleSession(to: newID)
-                shown = 80
+                if !promoted { shown = 80 }
                 host.claimOwner(hostOwnerID)
                 bindHost()
                 syncHost(forceFull: true)
@@ -546,10 +545,10 @@ struct ChatView: View {
         if needsFull {
             let placeholder = inPane && !title.isEmpty ? "Message \(title)" : "Reply"
             let promotedFrom: String? = {
-                if let prev = lastSessionID, AppModel.isPendingNew(prev), model.createdNew[prev] == sessionID {
+                if let prev = lastSessionID, model.createdNew[prev] == sessionID {
                     return prev
                 }
-                return model.createdNew.first(where: { $0.value == sessionID && AppModel.isPendingNew($0.key) })?.key
+                return model.createdNew.first(where: { $0.value == sessionID })?.key
             }()
             host.setSession(
                 sessionId: sessionID,
@@ -671,9 +670,6 @@ struct ChatView: View {
             let invert = (mode == "queue")
             Task { await model.send(sessionID, text: text, attachments: files, invert: invert) }
 
-        case .createSession:
-            break
-
         case .stop:
             // The page already shows Stopping; a stop the runner never got turns that into a failure.
             Task { if !(await model.cancel(sessionID)) { host.sendCommand("stopFailed") } }
@@ -683,8 +679,6 @@ struct ChatView: View {
 
         case .discard(let itemId):
             model.discard(itemId)
-            // A new conversation that was never made: back to Home with the text in the composer.
-            if AppModel.isPendingNew(sessionID), model.details[sessionID] == nil, !inPane { nav.home() }
 
         case .loadOlder:
             shown += 80

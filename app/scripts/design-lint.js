@@ -522,6 +522,9 @@ if (fs.existsSync(tokensPath) && fs.existsSync(themePath)) {
     }
     if (!/StepGlyph\(step: step, size: StepRow.glyph\)/.test(line))
       problems.push("progress: draw the native step's state with StepGlyph");
+    const progBody = between(swift, "private func progressBody(", "private func progressStepRow(");
+    if (/\b(?:Capsule|ProgressView|GeometryReader)\b/.test(progBody))
+      problems.push("progress: Overview progressBody must not render a horizontal progress bar");
     for (const f of jsFiles) {
       const file = path.join(web, f);
       const base = path.basename(f);
@@ -533,6 +536,17 @@ if (fs.existsSync(tokensPath) && fs.existsSync(themePath)) {
         if (/class=\\?"progress-(?:title|chip)/.test(l) && !((base === "app.js" || base === "phases.ts") && owner === "progressRowHtml"))
           report(file, i + 1, l, "a second progress renderer: draw steps with progressRowHtml (the Overview's card), not your own");
       });
+    }
+  }
+  const traceExplorer = path.join(root, "AgentDetail", "TraceExplorerView.swift");
+  if (fs.existsSync(traceExplorer)) {
+    const traceSrc = fs.readFileSync(traceExplorer, "utf8");
+    const start = traceSrc.indexOf("private func activeChecklistCard(");
+    if (start >= 0) {
+      const nextFn = traceSrc.indexOf("\n    private func ", start + 1);
+      const cardBody = nextFn >= 0 ? traceSrc.slice(start, nextFn) : traceSrc.slice(start);
+      if (/\b(?:Capsule|ProgressView|GeometryReader)\b/.test(cardBody))
+        problems.push("progress: Agent Detail activeChecklistCard must not render a horizontal progress bar");
     }
   }
 }

@@ -31,7 +31,7 @@ GUIDES = {
 SKILL_DIRS = (".claude/skills", ".codex/skills", ".gemini/config/skills")
 # The roles `noskills` takes away. The memory maintainer belongs to the Wiki (`nowiki`), and the agentix skill is the
 # board's own manual, so each ablation changes one thing.
-ROLES = ("orchestrate", "worker", "monitor", "swarm-maintainer")
+ROLES = ("everything", "orchestrate", "worker", "monitor", "swarm-maintainer")
 MEMORY_LINE = re.compile(r"MEMORY-RULES|personal-wiki|memory-maintainer")
 
 

@@ -2,6 +2,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { Hub } from "../src/hub";
+import { setAblation } from "../src/ablation";
 import * as mcp from "../src/hub/mcp";
 import { TOOL_USE_RETRY } from "../src/hub/mcp";
 import { person, setPerson } from "../src/text";
@@ -117,6 +118,135 @@ function makeHub(env: Record<string, unknown> = {}) {
 }
 
 describe("Hub /v1/sessions and /v1/meta", () => {
+  it("does not ask for an uninstalled home skill when skills are disabled", async () => {
+    const { hub, connectRunner, requests } = makeHub();
+    setAblation("noskills");
+    try {
+      connectRunner("local", { recycle: 2, message_id: 2, engines: { codex: { default: "m", models: ["m"] } } },
+        () => ({ body: { session: { id: "first" } } }));
+      const sent = await hub.fetch(new Request("https://hub.test/v1/sessions/home-everything/messages", {
+        method: "POST", body: JSON.stringify({ text: "Hello" }), headers: { "Content-Type": "application/json" },
+      }));
+      expect(sent.status).toBe(200);
+      const start = requests.find(r => r.method === "POST" && r.path === "/v1/sessions")!;
+      expect(JSON.parse(start.body).text).toBe("Hello");
+    } finally {
+      setAblation("");
+    }
+  });
+
+  it("backfills home once on list reads after an upgrade with a live runner", async () => {
+    const { hub, connectRunner, requests } = makeHub();
+    connectRunner("local", { default: false, engines: { codex: { default: "m", models: ["m"] } } },
+      () => ({ body: { sessions: [] } }));
+    // Restore the pre-upgrade database shape while leaving the socket ready.
+    hub.board.sql.exec("DELETE FROM agents WHERE name = 'everything'");
+    hub.board.sql.exec("DELETE FROM app_state WHERE key = 'home_agent'");
+    for (let read = 0; read < 2; read++) {
+      const response = await hub.fetch(new Request("https://hub.test/v1/sessions"));
+      expect(await response.json()).toMatchObject({ home_agent: "everything",
+        sessions: [{ id: "home-everything", is_home: true, model: "m" }] });
+    }
+    expect(requests.filter(r => r.method === "POST" && r.path === "/v1/sessions")).toEqual([]);
+  });
+
+  it("opens home on an ordinary runner and prefers a later default until the first send", async () => {
+    const { hub, connectRunner } = makeHub();
+    const engines = { codex: { default: "m", models: ["m"] } };
+    const connect = (name: string, fixed: boolean) => connectRunner(name, { default: fixed, engines },
+      () => ({ body: { sessions: [] } }));
+    connect("local", false);
+    expect(hub.appState.defaultMachine()).toBeUndefined();
+    expect(hub.board.agent("everything")).toMatchObject({ machine: "local", engine: "codex" });
+    connect("cloud", true);
+    connect("other", false);
+    expect(hub.board.agent("everything")).toMatchObject({ machine: "cloud", session_id: "home-everything" });
+  });
+
+  it("keeps home messages out of existing channels and active, retired or mirrored sessions", async () => {
+    const { hub, connectRunner } = makeHub();
+    const b = hub.board;
+    b.post("owner", "everything", "Existing thread", "Keep separate", []);
+    const owner = b.adopt("local", { session_id: "home-everything-2" });
+    b.retireSession("home-everything-3", "local", owner.name);
+    await hub.fetch(new Request("https://hub.test/v1/sessions"));
+    hub.mirror.push({ machine: "local", id: "home-everything-4", summary: {}, detail: {}, stamp: "1", first: true, items: [] });
+    b.sql.exec("INSERT INTO subscriptions (agent, channel, since, created) VALUES (?, 'everything-5', 0, 1)", owner.name);
+    connectRunner("local", { default: true, recycle: 2, message_id: 2, engines: { codex: { default: "m", models: ["m"] } } },
+      () => ({ body: { session: { id: "first" } } }));
+    expect(hub.appState.homeAgent()).toBe("everything-6");
+    const sent = await hub.fetch(new Request("https://hub.test/v1/sessions/home-everything-6/messages", {
+      method: "POST", body: JSON.stringify({ text: "Private question" }), headers: { "Content-Type": "application/json" },
+    }));
+    expect(sent.status).toBe(200);
+    expect(b.bySession("first")?.name).toBe("everything-6");
+    expect(b.head("everything-6")).toBe(1);
+    expect(b.head("everything")).toBe(1);
+    expect(b.head("everything-5")).toBe(0);
+    expect(b.bySession("home-everything-2")?.name).toBe(owner.name);
+    expect(b.isRetired("home-everything-3")).toBe(true);
+  });
+
+  it("keeps a dormant home through engine discovery, name collisions and model changes", async () => {
+    const { hub, requests, connectRunner } = makeHub();
+    hub.board.create("everything", { machine: "local", path: "~" }, { engine: "codex", model: "m" }, null);
+    connectRunner("cloud", { default: true }, () => ({ body: {} }));
+    const name = hub.appState.homeAgent()!;
+    expect(name).toBe("everything-2");
+    expect(hub.board.agent("everything")?.pin).toBe("none");
+    expect(hub.board.agent(name)?.session_id).toBe("home-everything-2");
+    connectRunner("cloud", { default: true, engines: {
+      codex: { models: ["m"], default: "m" }, "claude-code": { models: ["n", "p"], default: "n" },
+    } }, () => ({ body: {} }));
+    for (const [route, body] of [["engine", { engine: "claude-code", model: "n" }], ["model", { model: "p" }]]) {
+      const result = await hub.fetch(new Request("https://hub.test/v1/sessions/home-" + name + "/" + route, {
+        method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" },
+      }));
+      expect(result.status).toBe(200);
+    }
+    expect(hub.board.agent(name)).toMatchObject({ engine: "claude-code", model: "p", working: 0, session_id: "home-everything-2" });
+    expect(requests.filter(r => r.method === "POST" && r.path === "/v1/sessions")).toEqual([]);
+  });
+
+  it("reserves one permanent home, binds the first send and preserves its identity across cold recycle", async () => {
+    const { hub, requests, connectRunner } = makeHub();
+    const hello = { default: true, recycle: 2, message_id: 2, engines: { codex: { default: "m", models: ["m"] } } };
+    let starts = 0;
+    const connect = () => connectRunner("cloud", hello, req => {
+      if (req.method === "POST" && req.path === "/v1/sessions") return { body: { session: { id: "real-" + ++starts } } };
+      return { body: { sessions: [] } };
+    });
+    connect();
+    connect();
+    const post = (path: string, body: object) => hub.fetch(new Request("https://hub.test/v1/sessions/" + path,
+      { method: "POST", body: JSON.stringify(body), headers: { "X-Agentix-Recycle": "1", "Content-Type": "application/json" } }));
+    const list = async () => (await hub.fetch(new Request("https://hub.test/v1/sessions"))).json();
+    expect(await list()).toMatchObject({ home_agent: "everything", sessions: [
+      { id: "home-everything", title: "Everything", is_home: true, shape: "sparkle", color: "#39429E" },
+    ] });
+    expect(starts).toBe(0);
+    expect((await post("home-everything/messages", { text: " " })).status).toBe(400);
+    expect((await post("home-everything/kill", { unpin: true })).status).toBe(409);
+    expect((await post("home-everything/organize", { pin: "none" })).status).toBe(400);
+    expect(hub.board.agent("everything")).toMatchObject({ stopped_at: 0, pin: "toplevel" });
+    const [first, second] = await Promise.all(["hello", "next"].map(text => post("home-everything/messages", { text })));
+    expect(first.ok && second.ok).toBe(true);
+    expect(starts).toBe(1);
+    expect(requests.some(r => r.path === "/v1/sessions/real-1/messages")).toBe(true);
+    expect(await list()).toMatchObject({ home_agent: "everything", sessions: [{ id: "real-1", is_home: true }] });
+    expect(hub.board.retiredLineage("real-1")).toEqual([]);
+    hub.board.receive("cloud", { type: "own_end", session_id: "real-1", stop: "end_turn" });
+    hub.board.sql.exec("UPDATE agents SET context_used = 180000, last_idle_at = ? WHERE name = 'everything'", Date.now() - 46 * 60000);
+    expect(await (await post("real-1/messages", { text: "again" })).json()).toMatchObject({ agent: "everything", recycled_to: "real-2" });
+    expect(JSON.parse(requests.filter(r => r.method === "POST" && r.path === "/v1/sessions").at(-1)!.body).text).toContain("load the `everything` skill");
+    expect(await list()).toMatchObject({ home_agent: "everything", sessions: [{ id: "real-2", is_home: true }] });
+    const worker = hub.board.adopt("cloud", { session_id: "w" });
+    hub.board.sql.exec("UPDATE agents SET spawned_by = 'everything' WHERE name = ?", worker.name);
+    expect(hub.board.pinByCreator(hub.board.agent(worker.name)!).pin).toBe("toplevel");
+    expect(hub.board.reorderPins("toplevel", ["real-2", "w"]).order).toEqual([worker.name]);
+    expect(() => hub.board.setPin("everything", worker.name)).toThrow(/permanently pinned/);
+  });
+
   it("POST /v1/sessions always routes to the default cloud runner with cwd ~ (including legacy app cwd values)", async () => {
     const { hub, requests, connectRunner } = makeHub();
     connectRunner("mac", { always_on: false, default: false }, () => ({ body: { session: { id: "mac-s" } } }));
@@ -824,9 +954,9 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
     expect(feedEvents.some((e) => typeof e.e === "string" && e.e.includes('"type":"pins"'))).toBe(true);
 
     let list: any = await (await hub.fetch(new Request("https://hub.test/v1/sessions?v=2"))).json();
-    expect(list.sessions.map((s: any) => s.id)).toEqual(["S-PONG"]);
-    expect(list.sessions[0]).toMatchObject({ id: "S-PONG", title: "Old Pong", pin: "toplevel", pin_order: 1000 });
-    expect(list.sessions[0].unread_at).toBeGreaterThan(list.sessions[0].read_at);
+    expect(list.sessions.map((s: any) => s.id)).toEqual(["home-everything", "S-PONG"]);
+    expect(list.sessions[1]).toMatchObject({ id: "S-PONG", title: "Old Pong", pin: "toplevel", pin_order: 1000 });
+    expect(list.sessions[1].unread_at).toBeGreaterThan(list.sessions[1].read_at);
 
     // Marking read clears unread dot and broadcasts list.
     feedEvents.length = 0;
@@ -834,7 +964,7 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
     expect(readRes.status).toBe(200);
     expect(feedEvents.some((e) => typeof e.e === "string" && e.e.includes('"type":"list"'))).toBe(true);
     list = await (await hub.fetch(new Request("https://hub.test/v1/sessions?v=2"))).json();
-    expect(list.sessions[0].read_at).toBeGreaterThanOrEqual(list.sessions[0].unread_at);
+    expect(list.sessions[1].read_at).toBeGreaterThanOrEqual(list.sessions[1].unread_at);
 
     // Unpin removes it from the sidebar.
     feedEvents.length = 0;
@@ -848,7 +978,7 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
     expect(feedEvents.some((e) => typeof e.e === "string" && e.e.includes('"type":"pins"'))).toBe(true);
 
     list = await (await hub.fetch(new Request("https://hub.test/v1/sessions?v=2"))).json();
-    expect(list.sessions).toEqual([]);
+    expect(list.sessions.map((s: { id: string }) => s.id)).toEqual(["home-everything"]);
   });
 
   it("excludes unpinned retired sessions from pin sidebar while still allowing direct Mirror reads", async () => {
@@ -874,7 +1004,7 @@ describe("Hub offline mirror fallback and organize (app-bugs#304)", () => {
 
     // Pin sidebar only lists pinned sessions.
     const list: any = await (await hub.fetch(new Request("https://hub.test/v1/sessions?v=2"))).json();
-    expect(list.sessions.map((s: any) => s.id)).toEqual(["S-LEAD"]);
+    expect(list.sessions.map((s: any) => s.id)).toEqual(["home-everything", "S-LEAD"]);
 
     // Opening the retired session directly still serves Mirror instead of 404.
     const detailRes = await hub.fetch(new Request("https://hub.test/v1/sessions/S-OLD-RW?limit=10"));

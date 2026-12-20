@@ -56,13 +56,19 @@ without stepping on each other.
 
 ## 4. Start your first agents
 
-Start a conversation in the web client and ask for what you want, as you would ask a colleague:
+The app opens **Everything**, the permanent conversation at the top of the sidebar. The hub
+reserves it when a runner connects, preferring the default machine if available.
+Opening it uses no model turn. The first message
+starts a session in `~/workspace` with the first advertised engine and its default model.
 
-> Load the orchestrate skill. In ~/projects/tool, add a `--json` flag to the CLI and update the docs. Use one worker
-> for the code and one for the docs.
+Ask quick questions here or give Everything a task:
 
-The orchestrator starts two workers, each in its own worktree, and they report back to it through a channel. You
-can open any of them from the sidebar and talk to it directly.
+> In the tool repository, add a `--json` flag to the CLI and update the docs.
+
+Everything routes requests to existing coordinators or starts workers for new projects. Open any
+worker directly from the sidebar once pinned. A worker pinned from Everything sits at the top level.
+Everything keeps its identity across context recycles. You can rename it and change its avatar,
+but it cannot be moved, unpinned or archived. The web routes `#/` and `#/new` open this same thread.
 
 To keep the shared memory in order, it is worth starting one more agent early:
 

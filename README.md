@@ -45,13 +45,13 @@ git clone https://github.com/wbopan/agentix && cd agentix
 ./agentix up
 ```
 
-`up` starts everything and prints a `Web` address. Open it, start a conversation, and ask for what you want:
+Open the `Web` address printed by `up`. The app opens **Everything**, a permanent conversation at the top
+of the sidebar. Ask a question or give it a task.
 
-> Load the orchestrate skill. In ~/projects/tool, add a `--json` flag to the CLI and update the docs. Use one worker
-> for the code and one for the docs.
+> Add a `--json` flag to the CLI in the tool repository and update the docs.
 
-The orchestrator starts two workers, each in its own git worktree, and they report back to it as they go. You can
-open any of them from the sidebar and talk to it directly. `./agentix down` stops everything.
+Everything answers quick questions directly and routes larger requests to coordinators or workers.
+You can open pinned agents from the sidebar and talk to them directly. `./agentix down` stops everything.
 
 The [getting started guide](docs/getting-started.md) covers adding repositories, reaching the board from your phone,
 and connecting other MCP clients.

@@ -7,8 +7,7 @@ import UniformTypeIdentifiers
 // MARK: - Native macOS Composer (SwiftUI Liquid Glass chrome + AppKit NSTextView field)
 
 /// Native macOS composer laid over `SwarmWebView` inside `HostContainerView`.
-/// Keeps the same public interface as the iOS `ComposerView` so `ChatWebHost`, `ChatView`, and
-/// `HomeView` share one call surface across both platforms.
+/// Keeps the same public interface as the iOS `ComposerView` so `ChatWebHost` and `ChatView` share one call surface across both platforms.
 @MainActor
 final class ComposerView: NSView {
     var onEvent: ((ComposerEvent) -> Void)?
@@ -253,7 +252,7 @@ final class ComposerView: NSView {
     }
 
     func submit(_ mode: String) {
-        guard !config.readOnly, !config.sending, config.screen != .none else { return }
+        guard !config.readOnly, config.screen != .none else { return }
         let raw = expandMentions(state.text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !raw.isEmpty || !state.attachments.isEmpty else { return }
         closeComplete()
@@ -263,13 +262,6 @@ final class ComposerView: NSView {
         voiceRecordings = []
         let atts = state.attachments.map {
             IncomingAttachment(id: $0.id, name: $0.attachment.name, mime: $0.attachment.mime, dataBase64: nil)
-        }
-        if config.screen == .home {
-            config.sending = true
-            state.config.sending = true
-            state.errorText = nil
-            onEvent?(.createSession(text: body, attachments: atts))
-            return
         }
         onEvent?(.send(text: body, mode: mode == "queue" ? "queue" : "steer", attachments: atts))
         clearDraft(animated: true)
@@ -599,7 +591,7 @@ final class ComposerView: NSView {
     }
 
     private func scheduleDraftSync() {
-        guard config.screen == .home || (config.screen == .chat && config.sessionId != nil) else { return }
+        guard (config.screen == .chat && config.sessionId != nil) else { return }
         draftTask?.cancel()
         draftTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
@@ -823,8 +815,8 @@ final class ComposerView: NSView {
     // MARK: Voice
 
     private func startVoice() {
-        guard (config.screen == .chat || config.screen == .home),
-              !config.readOnly, !config.sending, state.voicePhase == .idle, !isHidden else { return }
+        guard config.screen == .chat,
+              !config.readOnly, state.voicePhase == .idle, !isHidden else { return }
         closeComplete()
         showError(nil)
         let draft = state.text

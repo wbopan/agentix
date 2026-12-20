@@ -1,8 +1,8 @@
-// Chat WebKit entry point: wires the Swift <-> JS bridge, React 19 views (HomeView, ArtifactView,
+// Chat WebKit entry point: wires the Swift <-> JS bridge, React 19 views (ArtifactView,
 // PendingTray, TranscriptBlocks, Cards, FileView), scroll/WAAPI/live-area controllers, and demo mode.
 import {
   attSingleBox, cachedImgDims, createAgentHelpers, esc, installImageArrivalListener,
-  installSpinnerObserver, reloadSessionImgDims, renderStateGlyph, resolveMediaUrl, sym,
+  installSpinnerObserver, reloadSessionImgDims, resolveMediaUrl, sym,
 } from "./agents";
 import { createArtifactRenderer } from "./ArtifactHost";
 import { findSessionArtifact } from "./blocks";
@@ -10,7 +10,7 @@ import type { CardRenderCtx } from "./Cards";
 import { attachTranscriptEvents } from "./events";
 import { lookSig, normalizeItem } from "./format";
 import { createGestureController } from "./gestures";
-import { HomeView, RootSurface } from "./HomeView";
+import { RootSurface } from "./RootSurface";
 import { createLiveArea, type LiveAreaController } from "./live";
 import { createMotionController, syncAnimStart } from "./motion";
 import { PendingTrayController } from "./PendingTray";
@@ -20,7 +20,7 @@ import { createScrollController, type ScrollController } from "./scroll";
 import { createThemeAndRichHost } from "./theme";
 import { createUserClampController } from "./TranscriptBlocks";
 import type {
-  AppState, BlockEntry, BoardPost, CardReceipt, ChatItem, HomeActiveSession, MemberLook,
+  AppState, BlockEntry, BoardPost, CardReceipt, ChatItem, MemberLook,
   ProgressState, QuestionState, ToolArtifact,
 } from "./types";
 import "../fileview/main";
@@ -85,7 +85,6 @@ import "../fileview/main";
     itemsMap: new Map(),
     itemsOrder: [],
     display: { showEvents: false, hideRevive: false, showAgentMessages: false },
-    home: { active: [], error: null },
   };
 
   let hostHidden = false;
@@ -296,27 +295,6 @@ import "../fileview/main";
   document.addEventListener("visibilitychange", () => {
     liveArea.setHidden(hostHidden || document.hidden);
   });
-
-  // ---- Home & Artifact Hosts -----------------------------------------------
-  function renderHome(): void {
-    scroll.syncTopFade();
-    scroll.pushComposerState();
-    const fresh = !root.querySelector(".home-view");
-    if (fresh) {
-      reconciler.resetTranscript();
-      clearPendingTray();
-      scroll.composer.syncHeight();
-    }
-    rootSurface.render(
-      <HomeView
-        active={appState.home.active || []}
-        error={appState.home.error || ""}
-        renderStateGlyph={renderStateGlyph}
-        agentTextHtml={agents.agentTextHtml}
-      />,
-    );
-    if (fresh) window.scrollTo(0, 0);
-  }
 
   function enterArtifactChrome(): void {
     document.documentElement.dataset.mode = "artifact";
@@ -537,6 +515,9 @@ import "../fileview/main";
           if (window.Badge) window.Badge.reset();
         } else if (promoted) {
           sendTracker.promoteSession(promotedFrom, sid);
+          if (appState.closedThrough && !appState.closedThrough.startsWith("sh~")) {
+            appState.closedThrough = `sh~${promotedFrom}~${appState.closedThrough}`;
+          }
         }
         applySessionMeta(msg);
 
@@ -556,6 +537,15 @@ import "../fileview/main";
 
         const prevFirst = appState.itemsOrder[0] ? appState.itemsOrder[0].id : null;
         patchBatch += 1;
+        if (promoted && promotedFrom) {
+          const histPrefix = `sh~${promotedFrom}~`;
+          for (const [id, batch] of Array.from(itemSeenBatch.entries())) {
+            if (!id.startsWith("sh~")) {
+              const mapped = `${histPrefix}${id}`;
+              if (!itemSeenBatch.has(mapped)) itemSeenBatch.set(mapped, batch);
+            }
+          }
+        }
         appState.itemsMap.clear();
         for (const raw of (Array.isArray(msg.items) ? msg.items : [])) {
           const it = normalizeItem(raw) as ChatItem;
@@ -579,6 +569,7 @@ import "../fileview/main";
           preservePrepend: prepended,
           noAnimate: !sameSessionRefresh,
           tailEntranceOnly: sameSessionRefresh,
+          promotedFrom: promoted ? promotedFrom : undefined,
         });
         if (changed || coldArrival) scroll.arrive();
         break;
@@ -642,38 +633,6 @@ import "../fileview/main";
           (checkMembers && agents.membersKey() !== prevMembers) ||
           (checkArtifacts && JSON.stringify(appState.artifacts) !== prevArtifacts);
         if (transcriptDirty) reconciler.scheduleChatRender({ preservePrepend: prepended });
-        break;
-      }
-
-      case "setHome": {
-        scroll.hideChatNav();
-        const changed = appState.screen !== "home";
-        delete document.documentElement.dataset.mode;
-        root.classList.remove("artifact-kind-html");
-        appState.artifactKey = "";
-        appState.artifact = null;
-        appState.screen = "home";
-        if (dock) dock.hidden = false;
-        delete root.dataset.pane;
-        appState.sessionId = null;
-        window.SwarmMarkdown.sessionId = null;
-        appState.artifacts = [];
-        appState.itemsMap.clear();
-        appState.itemsOrder = [];
-        itemSeenBatch.clear();
-        hideSelectionPill();
-        hideContextMenu();
-        syncNativeSelectionState(false);
-        clearLastSelection();
-        if (changed) {
-          reconciler.resetTranscript();
-          if (window.Badge) window.Badge.reset();
-        }
-        appState.home = {
-          active: Array.isArray(msg.active) ? (msg.active as HomeActiveSession[]) : [],
-          error: (msg.error as string) || null,
-        };
-        renderHome();
         break;
       }
 

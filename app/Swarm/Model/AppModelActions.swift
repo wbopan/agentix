@@ -171,12 +171,19 @@ extension AppModel {
                     }
                 }
                 if let newID = result.recycledTo, !newID.isEmpty, newID != id {
-                    details[id]?.apply(upsert: [], remove: [key])
-                    ChatMediaCache.shared.removeDrafts(draftKeys)
                     Telemetry.log("send", session: newID, ms: Date().timeIntervalSince(started) * 1000,
                                   ["recycled": true, "invert": invert,
                                    "attachments": attachments.count, "retries": attempt])
-                    await applyRecycledSession(from: id, to: newID, agent: result.agent, session: result.session, started: started)
+                    await applyRecycledSession(
+                        from: id,
+                        to: newID,
+                        agent: result.agent,
+                        session: result.session,
+                        started: started,
+                        sentItem: sent,
+                        localItem: mine,
+                        draftKeys: draftKeys
+                    )
                     return
                 }
                 if sent?.queued == true { awaitingReply[id] = nil }
@@ -219,10 +226,6 @@ extension AppModel {
     }
 
     func retry(_ key: String) async {
-        if let pid = pendingNew.first(where: { $0.value.key == key })?.key {
-            runCreate(pid)
-            return
-        }
         guard sendGuard.claimForManualRetry(key) != nil,
               let payload = unsentPayloads.removeValue(forKey: key) else { return }
         ChatMediaCache.shared.removeDrafts(payload.draftKeys)
@@ -231,14 +234,6 @@ extension AppModel {
     }
 
     func discard(_ key: String) {
-        if let (pid, p) = pendingNew.first(where: { $0.value.key == key }) {
-            pendingNew[pid] = nil
-            ChatMediaCache.shared.removeDrafts(p.draftKeys)
-            details[pid] = nil
-            drafts[""] = p.text
-            draftRevision += 1
-            return
-        }
         sendGuard.discard(key)
         sendSleepTasks.removeValue(forKey: key)?.cancel()
         if let payload = unsentPayloads.removeValue(forKey: key) {
@@ -255,10 +250,6 @@ extension AppModel {
     /// Turn-level Stop: interrupts only the active turn (keeps subscriptions, scheduled wakes, pin & history).
     @discardableResult
     func cancel(_ id: String) async -> Bool {
-        if Self.isPendingNew(id) {
-            pendingNew[id]?.task?.cancel()
-            return pendingNew[id] != nil
-        }
         do {
             try await api.cancel(id)
             return true
@@ -272,11 +263,7 @@ extension AppModel {
     /// Applies optimistically so the sidebar responds immediately, guards against stale in-flight
     /// snapshots, and rolls back completely if the server rejects the stop/unpin.
     func archiveAgent(_ id: String) async -> String? {
-        if Self.isPendingNew(id) {
-            pendingNew[id]?.task?.cancel()
-            return nil
-        }
-
+        guard id != homeSessionID else { return "Everything cannot be archived." }
         let prevSessions = sessions
         let prevDetailState = details.peek(id)?.state
         let prevReport = agentStates.reports[id]

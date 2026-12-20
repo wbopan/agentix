@@ -394,9 +394,8 @@ export function createScrollController(deps: ScrollDeps) {
     stopping: boolean;
     progress: { count: string; expanded: boolean; wide: boolean } | null;
     history: string[];
-    homeActive: boolean;
     below: string | null;
-  } = { canContinue: false, stopping: false, progress: null, history: [], homeActive: false, below: null };
+  } = { canContinue: false, stopping: false, progress: null, history: [], below: null };
   let composerStateKey = "";
   let composerStateQueued = false;
 
@@ -418,7 +417,6 @@ export function createScrollController(deps: ScrollDeps) {
     queueMicrotask(() => {
       composerStateQueued = false;
       composerState.history = appState.screen === "chat" ? userHistory() : [];
-      composerState.homeActive = appState.screen === "home" && (appState.home.active || []).length > 0;
       const key = JSON.stringify(composerState);
       if (key === composerStateKey) return;
       composerStateKey = key;

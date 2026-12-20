@@ -288,33 +288,37 @@ if (bad) process.exit(1);
   console.log("bug report presenter lint: PASSED");
 }
 
-// New-chat avatar stability guards:
-// 1. API.create decodes the adopted board `agent` id from POST /v1/sessions.
-// 2. AppModel.runCreate writes boardIDs[s.id] from created.agent before appending/opening the real session.
-// 3. ChatView sends ChatWebHost.pendingLook (not a hashed new-* badge) while AppModel.isPendingNew(sessionID).
+// First-send avatar stability: the home identity precedes the engine conversation.
 {
   const apiSrc = fs.readFileSync(swiftPath("API.swift"), "utf8");
-  const modelSrc = fs.readFileSync(swiftPath("AppModel.swift"), "utf8");
+  const modelSrc = fs.readFileSync(swiftPath("Model/AppModelPicker.swift"), "utf8");
   const chatSrc = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
   const avatarProblems = [];
-  if (!/struct\s+CreatedSession\s*:\s*Decodable/.test(apiSrc) || !/var\s+agent\s*:\s*String\?/.test(apiSrc)) {
-    avatarProblems.push("API.swift: create() must decode CreatedSession with optional `agent` board id");
+  if (!/struct SendResult: Decodable[^}]*var recycledTo: String\?[^}]*var agent: String\?[^}]*var session: SessionSummary\?/.test(apiSrc)) {
+    avatarProblems.push("API.swift: send must decode the replacement session and its board id");
   }
-  const runCreateStart = modelSrc.indexOf("func runCreate");
-  const runCreateSlice = runCreateStart >= 0 ? modelSrc.slice(runCreateStart, runCreateStart + 4000) : "";
-  const boardWriteIdx = runCreateSlice.indexOf("self.boardIDs[s.id] = agent");
-  const appendIdx = runCreateSlice.indexOf("self.sessions.append(s)");
-  if (boardWriteIdx < 0 || appendIdx < 0 || boardWriteIdx > appendIdx) {
-    avatarProblems.push("AppModel.swift: runCreate must write boardIDs[s.id] = agent before appending s to sessions");
+  const boardWriteIdx = modelSrc.indexOf("boardIDs[newID] = agentName");
+  const connection = fs.readFileSync(swiftPath("Model/AppModelConnection.swift"), "utf8");
+  if (!connection.includes("recordReplacement(from: oldID, to: newID)") ||
+      connection.indexOf("recordReplacement(from: oldID, to: newID)") > connection.indexOf("sessions = pinnedRows") ||
+      !modelSrc.includes("recordReplacement(from: oldID, to: newID)") ||
+      modelSrc.indexOf("recordReplacement(from: oldID, to: newID)") > modelSrc.indexOf("sessions[idx] = nextSummary")) {
+    avatarProblems.push("Record home promotion before publishing the replacement row on either list refresh or send");
   }
-  if (!/AppModel\.isPendingNew\(sessionID\)\s*\?\s*nil/.test(chatSrc) || !/ChatWebHost\.pendingLook/.test(chatSrc)) {
-    avatarProblems.push("ChatView.swift: pending new-* sessions must pass ChatWebHost.pendingLook instead of hashing new-UUID");
+  for (const update of ["sessions[idx] = nextSummary", "sessions.append(nextSummary)", "createdNew[oldID] = newID"]) {
+    if (boardWriteIdx < 0 || boardWriteIdx >= modelSrc.indexOf(update)) {
+      avatarProblems.push("AppModelPicker.swift: bind the board id before " + update);
+    }
+  }
+  if (!chatSrc.includes("model.look(of: sessionID)") || !chatSrc.includes("promotedFrom: promotedFrom") ||
+      !modelSrc.includes("nextSummary.color = oldSummary?.color") || !modelSrc.includes("nextSummary.shape = oldSummary?.shape")) {
+    avatarProblems.push("Keep the home agent's existing badge when its first send supplies a runner id");
   }
   if (avatarProblems.length) {
-    console.error("new-chat avatar check FAILED:\n  " + avatarProblems.join("\n  "));
+    console.error("home avatar check FAILED:\n  " + avatarProblems.join("\n  "));
     process.exit(1);
   }
-  console.log("new-chat avatar lint: PASSED");
+  console.log("home avatar lint: PASSED");
 }
 
 // Agent Detail card presentation guard:

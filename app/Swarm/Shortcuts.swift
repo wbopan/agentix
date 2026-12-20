@@ -112,6 +112,7 @@ enum Cmd {
 
     private static let chat: @MainActor (CommandContext) -> Bool = { $0.nav.active != nil }
     private static let agent: @MainActor (CommandContext) -> Bool = { $0.target != nil }
+    private static let movableAgent: @MainActor (CommandContext) -> Bool = { liveAgent($0) && $0.target != $0.model.homeSessionID }
     private static let liveAgent: @MainActor (CommandContext) -> Bool = { $0.agent.map { !$0.isSubagent } ?? false }
     private static let hasPeers: @MainActor (CommandContext) -> Bool = { ctx in
         !ctx.nav.keys.memberCycle.isEmpty || ctx.activePeers.contains { !$0.isSubagent && $0.session != nil }
@@ -129,10 +130,6 @@ enum Cmd {
     }
     static let goToAgent = make("goToAgent", "Go to Agent", ["打开 Agent", "切换 Agent", "跳转"], "at", .general, "o", listed: false) {
         $0.nav.keys.openPalette("@")
-        return nil
-    }
-    static let newChat = make("newChat", "New Chat", ["新对话", "新建"], "square.and.pencil", .general, "n") {
-        $0.nav.newChat()
         return nil
     }
     static let memory = make("memory", "Open Wiki", ["维基", "记忆", "Memory", "指令", "Instructions", "AGENTS.md", "CLAUDE.md"], Page.memory.symbol, .general) {
@@ -218,14 +215,14 @@ enum Cmd {
     }
     static let pin = make("pin", "Pin", ["置顶", "取消置顶", "固定"], "pin", .chats, "p", [.command, .option],
                           name: { $0.agent?.pinned == true ? "Unpin" : "Pin" },
-                          needs: liveAgent) { ctx in
+                          needs: movableAgent) { ctx in
         guard let id = ctx.target, let agent = ctx.agent, !agent.isSubagent else { return nil }
         Task { await ctx.model.togglePin(id, pinned: agent.pinned) }
         return nil
     }
     static let pinUnder = make("pinUnder", "Pin Under…", ["挂到下面", "归属", "移到顶层"], "arrow.turn.down.right", .chats,
                                needs: { ctx in
-                                   guard let id = ctx.target, let agent = ctx.agent, !agent.isSubagent else { return false }
+                                   guard let id = ctx.target, let agent = ctx.agent, !agent.isSubagent, id != ctx.model.homeSessionID else { return false }
                                    if agent.pinState != "none" && agent.pinState != "toplevel" { return true }
                                    return ctx.model.topLevelPins.contains { $0.id != id }
                                }) { ctx in
@@ -277,8 +274,8 @@ enum Cmd {
         return .pick("Model", rows)
     }
     static let recycle = make("recycle", "Recycle Context", ["回收上下文", "重置上下文", "Recycle"], "arrow.clockwise", .chats,
-                              needs: { ctx in liveAgent(ctx) && !(ctx.target.map(AppModel.isPendingNew) ?? true) }) { ctx in
-        guard let id = ctx.target, !AppModel.isPendingNew(id) else { return nil }
+                              needs: liveAgent) { ctx in
+        guard let id = ctx.target else { return nil }
         Task { await ctx.model.recycle(id) }
         return nil
     }
@@ -294,7 +291,7 @@ enum Cmd {
     }
     static let archiveHint = "Stop the agent and remove it from the sidebar."
     static let archive = make("archive", "Archive", ["归档", "终止", "Kill"], "archivebox", .chats, "a", [.command, .shift],
-                              needs: liveAgent) { ctx in
+                              needs: movableAgent) { ctx in
         guard let id = ctx.target else { return nil }
         ctx.nav.archive(id, model: ctx.model)
         return nil
@@ -405,7 +402,7 @@ enum Cmd {
 
     /// In the command center's order.
     static let all: [AppCommand] = [
-        commandCenter, showCommands, goToAgent, newChat, memory, environment, channels, settings, appearance, voice, chatList, searchChats, members, messageBox, reportBug,
+        commandCenter, showCommands, goToAgent, memory, environment, channels, settings, appearance, voice, chatList, searchChats, members, messageBox, reportBug,
         nextChat, previousChat, chatN, back, forward, pin, pinUnder, rename, avatar, changeModel, recycle, stop, archive, copyID,
         memberN, goToMember, nextMember, previousMember, overview, artifact, newTab, desktop, closeTab,
         queue, attach,
@@ -472,8 +469,6 @@ final class Keys {
     @ObservationIgnored fileprivate var archiving = Set<String>()
     var archiveError: String?
 
-    /// The new-chat screen takes the focus when it next appears.
-    var focusHome = false
     /// True when the user last interacted with (or currently focuses) the right-hand member pane.
     var paneFocused = false
     var memberCycle: [String] = []
@@ -523,7 +518,7 @@ extension Nav {
     /// Capture the target at invocation and navigate away immediately so archiving an open chat
     /// responds with zero wait; `archiveAgent` rolls back the sidebar row and reports an error on failure.
     func archive(_ id: String, model: AppModel) {
-        guard !AgentFacts(id: id, model: model).isSubagent, keys.archiving.insert(id).inserted else { return }
+        guard id != model.homeSessionID, !AgentFacts(id: id, model: model).isSubagent, keys.archiving.insert(id).inserted else { return }
         if current == id {
             home()
         } else if pane == .member(id) {
@@ -542,7 +537,7 @@ extension Nav {
     /// The sidebar's pure 2-level pin tree order as `ThreadsView` draws it: each top-level pinned
     /// agent followed by its pinned children (skipped when `skipFolded` and the host is folded).
     func order(_ model: AppModel, skipFolded: Bool = true) -> [String] {
-        model.topLevelPins.flatMap { host in
+        [model.homeSessionID].compactMap { $0 } + model.topLevelPins.flatMap { host in
             let kids = model.pinnedChildren(of: host.id).map(\.id)
             let expanded = !skipFolded || SidebarFolds.isExpanded(folded: model.isFolded(host.id), searching: false)
             return [host.id] + SidebarFolds.shownChildren(kids, expanded: expanded)
@@ -565,22 +560,6 @@ extension Nav {
     func chat(_ n: Int, _ model: AppModel) {
         let ids = order(model)
         if n < ids.count { openEntry(ids[n], model) }
-    }
-
-    func newChat() {
-        startNewChat()
-        close()
-    }
-
-    /// Shows the new-chat screen with the cursor in its composer (the sidebar's New Chat button and ⌘N).
-    func startNewChat() {
-        if current == nil, page == nil {
-            slideClosed()
-            keys.send(.focus)
-        } else {
-            keys.focusHome = true
-            home()
-        }
     }
 
     func goBack() {
@@ -656,7 +635,6 @@ struct SwarmCommands: Commands {
         }
 #endif
         CommandGroup(replacing: .newItem) {
-            item(Cmd.newChat)
             item(Cmd.commandCenter)
             item(Cmd.showCommands)
             item(Cmd.goToAgent)

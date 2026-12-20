@@ -34,6 +34,7 @@ export type Machines = z.infer<typeof Machines>;
 
 /** An agent as `GET /api/agents` lists it: its row, plus what the board derives. */
 export const AgentRecord = z.looseObject({
+  is_home: z.boolean().optional(),
   name: z.string(),
   display_name: z.string(),
   brief_title: z.string(),
