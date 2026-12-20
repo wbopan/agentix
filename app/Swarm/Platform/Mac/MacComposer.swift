@@ -24,6 +24,8 @@ final class ComposerView: NSView {
     }
 
     private(set) var config = ComposerConfig()
+    // A promotion changes the session ID in place and keeps the same draft.
+    private(set) var draftID = UUID()
     private(set) var page = ComposerPageState()
     let state = MacComposerState()
 
@@ -143,6 +145,7 @@ final class ComposerView: NSView {
         let changed = next.screen != config.screen || next.sessionId != config.sessionId
         if changed {
             flushDraft()
+            draftID = UUID()
             if state.voicePhase != .idle { exitVoice(restore: true) }
             state.attachments = []
             state.pendingQuote = nil

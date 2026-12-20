@@ -348,6 +348,7 @@ export interface AppState {
   theme: string;
   screen: Screen;
   sessionId: string | null;
+  draftId?: string;
   title: string;
   working: boolean;
   linkDown: boolean;

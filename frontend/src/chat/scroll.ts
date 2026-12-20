@@ -497,7 +497,7 @@ export function createScrollController(deps: ScrollDeps) {
     },
     insertQuote(text: string, opts: { focus?: boolean; unique?: boolean } = {}) {
       if (appState.screen !== "chat" || appState.readOnly) return;
-      postToSwift({ action: "composerQuote", text: String(text || ""), focus: opts.focus !== false, unique: Boolean(opts.unique) });
+      postToSwift({ action: "composerQuote", draftId: appState.draftId, text: String(text || ""), focus: opts.focus !== false, unique: Boolean(opts.unique) });
     },
     syncHeight: () => syncDock(),
   };
@@ -693,6 +693,7 @@ export function createScrollController(deps: ScrollDeps) {
       resetDrag();
       if (!hasFiles(e) || !canDrop()) return;
       e.preventDefault();
+      const draftId = appState.draftId;
       const files = Array.from(e.dataTransfer!.files || []).slice(0, 10);
       Promise.all(files.map((f) => new Promise((resolve) => {
         const reader = new FileReader();
@@ -701,7 +702,7 @@ export function createScrollController(deps: ScrollDeps) {
         reader.readAsDataURL(f);
       }))).then((list) => {
         const out = list.filter(Boolean);
-        if (out.length) postToSwift({ action: "composerFiles", files: out });
+        if (out.length && draftId === appState.draftId && canDrop()) postToSwift({ action: "composerFiles", draftId, files: out });
       });
     });
   }

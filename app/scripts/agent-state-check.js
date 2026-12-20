@@ -515,7 +515,7 @@ if (bad) process.exit(1);
     problems.push("ChatWebHost.swift: let configure flush the outgoing draft before switching session IDs");
   }
   const composerModel = fs.readFileSync(swiftPath("ComposerModel.swift"), "utf8");
-  if (!/await load\(\)\s+guard let self, config\.sessionId == session/.test(composerModel)) {
+  if (!/await load\(\)\s+guard let self, draftID == destination/.test(composerModel)) {
     problems.push("ComposerModel.swift: recheck the destination after loading attachments");
   }
   const syncCoversStart = hostSrc.indexOf("func syncComposerCovers(");

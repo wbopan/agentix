@@ -499,6 +499,7 @@ import "../fileview/main";
         if (dock) dock.hidden = false;
         delete root.dataset.pane;
         appState.sessionId = sid;
+        appState.draftId = typeof msg.draftId === "string" ? msg.draftId : undefined;
         window.SwarmMarkdown.sessionId = sid;
         appState.question = null;
         appState.error = null;

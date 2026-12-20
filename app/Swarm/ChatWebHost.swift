@@ -731,6 +731,7 @@ final class ChatWebHost {
             "nextWakeTitle": nextWakeTitle ?? NSNull(),
             "backgroundTasks": Self.serializeBackgroundTasks(backgroundTasks),
         ]
+        payload["draftId"] = composer?.draftID.uuidString
         if isPromoted, let promotedFrom {
             payload["promotedFrom"] = promotedFrom
         }
