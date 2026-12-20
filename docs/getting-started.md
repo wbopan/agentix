@@ -56,8 +56,9 @@ without stepping on each other.
 
 ## 4. Start your first agents
 
-The app opens **Everything**, the permanent conversation at the top of the sidebar. The default
-runner reserves it when it connects. Opening it uses no model turn. The first message
+The app opens **Everything**, the permanent conversation at the top of the sidebar. The hub
+reserves it when a runner connects, preferring the default machine if available.
+Opening it uses no model turn. The first message
 starts a session in `~/workspace` with the first advertised engine and its default model.
 
 Ask quick questions here or give Everything a task:

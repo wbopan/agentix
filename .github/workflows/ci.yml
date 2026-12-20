@@ -24,6 +24,8 @@ jobs:
           npm run check
           npm run build:node
           npm run build:web
+      - name: Open Everything on a clean standalone install
+        run: python3 scripts/test-home.py
 
   guardrails:
     runs-on: ubuntu-latest

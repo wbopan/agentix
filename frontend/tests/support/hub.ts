@@ -140,7 +140,7 @@ export async function startHub(): Promise<TestHub> {
       if (r.data.length >= r.chunks) handle(m.id);
     }
   });
-  send({ type: "hello", engines: Object.fromEntries(ENGINES.map(e => [e.id, { models: e.models.map(m => m.id), default: e.model }])), busy: [], default: true, always_on: true });
+  send({ type: "hello", engines: Object.fromEntries(ENGINES.map(e => [e.id, { models: e.models.map(m => m.id), default: e.model }])), busy: [], default: false, always_on: true });
 
   return {
     url, token, seen, sessions,

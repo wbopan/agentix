@@ -117,6 +117,43 @@ function makeHub(env: Record<string, unknown> = {}) {
 }
 
 describe("Hub /v1/sessions and /v1/meta", () => {
+  it("opens home on an ordinary runner and prefers a later default until the first send", async () => {
+    const { hub, connectRunner } = makeHub();
+    const engines = { codex: { default: "m", models: ["m"] } };
+    const connect = (name: string, fixed: boolean) => connectRunner(name, { default: fixed, engines },
+      () => ({ body: { sessions: [] } }));
+    connect("local", false);
+    expect(hub.appState.defaultMachine()).toBeUndefined();
+    expect(hub.board.agent("everything")).toMatchObject({ machine: "local", engine: "codex" });
+    connect("cloud", true);
+    connect("other", false);
+    expect(hub.board.agent("everything")).toMatchObject({ machine: "cloud", session_id: "home-everything" });
+  });
+
+  it("keeps home messages out of existing channels and active, retired or mirrored sessions", async () => {
+    const { hub, connectRunner } = makeHub();
+    const b = hub.board;
+    b.post("owner", "everything", "Existing thread", "Keep separate", []);
+    const owner = b.adopt("local", { session_id: "home-everything-2" });
+    b.retireSession("home-everything-3", "local", owner.name);
+    await hub.fetch(new Request("https://hub.test/v1/sessions"));
+    hub.mirror.push({ machine: "local", id: "home-everything-4", summary: {}, detail: {}, stamp: "1", first: true, items: [] });
+    b.sql.exec("INSERT INTO subscriptions (agent, channel, since, created) VALUES (?, 'everything-5', 0, 1)", owner.name);
+    connectRunner("local", { default: true, recycle: 2, message_id: 2, engines: { codex: { default: "m", models: ["m"] } } },
+      () => ({ body: { session: { id: "first" } } }));
+    expect(hub.appState.homeAgent()).toBe("everything-6");
+    const sent = await hub.fetch(new Request("https://hub.test/v1/sessions/home-everything-6/messages", {
+      method: "POST", body: JSON.stringify({ text: "Private question" }), headers: { "Content-Type": "application/json" },
+    }));
+    expect(sent.status).toBe(200);
+    expect(b.bySession("first")?.name).toBe("everything-6");
+    expect(b.head("everything-6")).toBe(1);
+    expect(b.head("everything")).toBe(1);
+    expect(b.head("everything-5")).toBe(0);
+    expect(b.bySession("home-everything-2")?.name).toBe(owner.name);
+    expect(b.isRetired("home-everything-3")).toBe(true);
+  });
+
   it("keeps a dormant home through engine discovery, name collisions and model changes", async () => {
     const { hub, requests, connectRunner } = makeHub();
     hub.board.create("everything", { machine: "local", path: "~" }, { engine: "codex", model: "m" }, null);
