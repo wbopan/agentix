@@ -461,7 +461,8 @@ export class Link {
       ws.on("message", (data: WebSocket.RawData) => {
         resetPongTimeout();
         if (this.halted) return;
-        const text = (Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data)).toString("utf8");
+        const bytes = Array.isArray(data) ? Buffer.concat(data) : data;
+        const text = Buffer.isBuffer(bytes) ? bytes.toString("utf8") : Buffer.from(bytes).toString("utf8");
         if (text === "pong") return;
         let raw: unknown;
         try { raw = JSON.parse(text); }
