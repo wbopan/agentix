@@ -274,7 +274,7 @@ export async function ensureLoaded(store: Store, s: Session): Promise<void> {
         const method = s.source === "claude" || s.source === "codex" ? "session/resume" : "session/load";
         if (s.source === "claude") {
           params.configOptions = claudeConfigOptions(want);
-          params._meta = claudeSessionMeta(want || s.effectiveModel);
+          params._meta = claudeSessionMeta(want || s.effectiveModel, s.bridge.claudeGatewayWindow?.(s.account));
         } else if (s.source === "codex") {
           params.configOptions = codexConfigOptions(want);
           const codexWiki = loadSessionResident(HOME, "codex", s.id, STATE);

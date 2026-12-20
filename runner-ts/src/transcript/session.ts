@@ -74,6 +74,7 @@ export interface SessionHostBridge {
   readonly claudeModels: Item[] | null;
   readonly claudeDefault: string | null;
   claudeModelsFor?(account?: string | null): Item[] | null;
+  claudeGatewayWindow?(account?: string | null): number | undefined;
   claudeDefaultFor?(account?: string | null): string | null;
   readonly codexModels: Item[] | null;
   readonly codexDefault: string | null;

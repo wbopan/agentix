@@ -4,6 +4,7 @@
 
 import { readFileSync } from "node:fs";
 import { QUIET_TOOLS } from "../engines/agy-steps";
+import { claudeCompactTokens } from "../engines/claude";
 import { codexInfo } from "../engines/codex-rollout";
 import { agyCallContextUsed, agyGeneratorMetadata, agyTrajectorySteps } from "../engines/sqlite";
 import { type Session } from "../transcript/session";
@@ -177,7 +178,7 @@ function claudeContext(lines: ClaudeLine[], used: number) {
   return groups.filter((g) => g.tokens > 0);
 }
 
-export function claudeInfo(path: string, model?: string | null): { info: Record<string, unknown>; calls: Array<Record<string, unknown>> } {
+export function claudeInfo(path: string, model?: string | null, gatewayWindow?: number): { info: Record<string, unknown>; calls: Array<Record<string, unknown>> } {
   let lines: ClaudeLine[];
   try {
     lines = readFileSync(path, "utf8")
@@ -286,7 +287,10 @@ export function claudeInfo(path: string, model?: string | null): { info: Record<
   }
   const last = calls.get(order[order.length - 1])!.usage;
   const used = (Number(last.input_tokens) || 0) + (Number(last.cache_creation_input_tokens) || 0) + (Number(last.cache_read_input_tokens) || 0);
-  const window = (model || "").includes("[1m]") || used > 200_000 ? 1_000_000 : 200_000;
+  // Claude Code reports the smaller of the provider window and --autocompact in /context.
+  const window = gatewayWindow
+    ? Math.min(gatewayWindow, claudeCompactTokens(gatewayWindow))
+    : (model || "").includes("[1m]") || used > 200_000 ? 1_000_000 : 200_000;
   const spent = parts.first_token + parts.output + parts.tools;
   const result: Record<string, unknown> = {
     calls: order.length,
@@ -541,7 +545,7 @@ function buildInfoAndCalls(s: Session, nowTs?: number, agentId?: string | null) 
   out.activity48h = act;
 
   if (s.source === "claude") {
-    const { info: cinfo, calls: cRecords } = claudeInfo(s.dbPath, s.effectiveModel);
+    const { info: cinfo, calls: cRecords } = claudeInfo(s.dbPath, s.effectiveModel, s.bridge.claudeGatewayWindow?.(s.account));
     const cCompacts = cinfo._compactions as number[] | undefined;
     delete cinfo._compactions;
     if (cCompacts?.length) {

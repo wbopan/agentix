@@ -14,11 +14,16 @@ Describe the account in `~/.local/share/agentix/claude-accounts.json`:
       "base_url": "https://gateway.example/v1",
       "key_env": "MY_GATEWAY_KEY",
       "model": "provider/model-name",
-      "context": 200000
+      "context": 500000
     }
   }
 ]
 ```
+
+`context` is the provider window in tokens. It defaults to 500,000. Set a smaller value if your endpoint requires it.
+Agentix reports the active window shown by Claude Code's `/context`, capped by `--autocompact` at 500,000 tokens.
+For smaller windows, Agentix requests compaction at 80% of the window, subject to the CLI minimum of 100,000.
+The reported window never exceeds the configured provider limit.
 
 Put the key in `~/.env` under the name given in `key_env`:
 

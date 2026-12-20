@@ -1622,6 +1622,23 @@ class GatewayAccountTest(unittest.TestCase):
         self.assertNotIn("CLAUDE_SECURESTORAGE_CONFIG_DIR", env)
         self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", env)
 
+    def test_gateway_default_window_and_session_info(self):
+        cfg = Path(runner.CLAUDE_ACCOUNTS_FILE)
+        accounts = json.loads(cfg.read_text())
+        gateway = accounts[1]["gateway"]
+        session = runner.ClaudeSession("demo", cwd=self.home, account="claude-kimi", model="opus@high")
+        session._path = os.path.join(self.home, "demo.jsonl")
+        Path(session._path).write_text(line(type="assistant", timestamp="2026-11-28T14:00:03Z",
+                                           message={"id": "m1", "model": "acme/model", "usage": {"input_tokens": 5000},
+                                                    "content": [{"type": "text", "text": "ok"}]}))
+        for context, expected in [(None, 500000), (1000000, 500000), (200000, 160000), (64000, 64000)]:
+            with self.subTest(context=context):
+                gateway["context"] = context
+                cfg.write_text(json.dumps(accounts))
+                self.assertEqual(runner.session_info(session)["context"]["max"], expected)
+                self.assertEqual(runner.claude_env(session.account)["CLAUDE_CODE_MAX_CONTEXT_TOKENS"],
+                                 str(context or 500000))
+
     def test_claude_accounts_never_get_gateway_routing(self):
         env = runner.claude_env("claude-code")
         for name in ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR", "ANTHROPIC_DEFAULT_OPUS_MODEL"):

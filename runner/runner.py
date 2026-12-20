@@ -5468,7 +5468,9 @@ CLAUDE_ROUTE_VARS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_AP
 
 def claude_gateway(acc):
     gw = (acc or {}).get("gateway")
-    return gw if isinstance(gw, dict) and gw.get("base_url") and gw.get("model") else None
+    if not isinstance(gw, dict) or not gw.get("base_url") or not gw.get("model"):
+        return None
+    return gw if (gw.get("context") or 0) > 0 else {**gw, "context": DEFAULT_COMPACT_AT}
 
 
 def claude_family(acc):
@@ -5593,8 +5595,7 @@ def gateway_env(acc, env):
         out["ANTHROPIC_DEFAULT_%s_MODEL" % family] = gw["model"]
         out["ANTHROPIC_DEFAULT_%s_MODEL_NAME" % family] = acc.get("name") or gw["model"]
         out["ANTHROPIC_DEFAULT_%s_MODEL_SUPPORTED_CAPABILITIES" % family] = GATEWAY_CAPABILITIES
-    if gw.get("context"):
-        out["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = str(gw["context"])
+    out["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = str(gw["context"])
     return out
 
 
@@ -5723,14 +5724,16 @@ def _cap_compact_threshold(threshold, window=0):
     return threshold
 
 
+def _claude_compact_tokens(window):
+    return max(CLAUDE_AUTOCOMPACT_MIN, _cap_compact_threshold(DEFAULT_COMPACT_AT, window))
+
+
 def claude_session_meta(model=None, window=None):
     """Build `_meta` for claude-agent-acp (`session/new` and `session/resume`).
     Always passes native `--autocompact <tokens>` via `extraArgs` (fixed 500k, safely capped
     to int(window * 0.8) for smaller-window models such as Haiku 200k)."""
     win = _claude_model_window(model) if window is None else window
-    tokens = _cap_compact_threshold(DEFAULT_COMPACT_AT, win)
-    if win and win > 0:
-        tokens = max(CLAUDE_AUTOCOMPACT_MIN, tokens)
+    tokens = _claude_compact_tokens(win)
     opts = {
         "env": {"CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS": "1800000"},
         "extraArgs": {"autocompact": str(tokens)},
@@ -9490,7 +9493,8 @@ class Store:
                     method = "session/resume" if s.source in ("claude", "codex") else "session/load"
                     if s.source == "claude":
                         params["configOptions"] = claude_config_options(want)
-                        params["_meta"] = claude_session_meta(model=want or s.effective_model)
+                        gateway = claude_gateway(claude_account_find(s.account))
+                        params["_meta"] = claude_session_meta(model=want or s.effective_model, window=gateway and gateway["context"])
                     elif s.source == "codex":
                         params["configOptions"] = codex_engine.codex_config_options(want)
                         codex_wiki = wiki.load_session_resident(Path(codex_engine.HOME), "codex", s.id, state_dir=STATE)
@@ -9859,12 +9863,13 @@ class Store:
             raise AcpError("Claude Code account %s is not configured on this machine" % engine)
         aid = hit["id"]
         want = model or (self.claude_default if self.claude_default and claude_split_model(self.claude_default)[0] != "default" else None)
-        if claude_gateway(hit):
+        gateway = claude_gateway(hit)
+        if gateway:
             want = gateway_model(want)
         acp = CLAUDE.get(aid)
         result = acp.call("session/new", {"cwd": cwd, "mcpServers": account_mcp_servers(aid),
                                           "configOptions": claude_config_options(want),
-                                          "_meta": claude_session_meta(model=want)},
+                                          "_meta": claude_session_meta(model=want, window=gateway and gateway["context"])},
                           timeout=120) or {}
         sid = result["sessionId"]
         self.mark_board(sid, agent)
@@ -15073,7 +15078,9 @@ def _build_info_and_calls(s, now_ts=None, agent_id=None):
     act72 = activity_48h(items, now_ts=end_ts, compactions=step_compactions, agent_id=resolved_agent_id, start_ts=start_72)
     act = out["activity48h"]
     if s.source == "claude":
-        cinfo, c_records = claude_info(s.db_path, s.effective_model, with_calls=True)
+        gateway = claude_gateway(claude_account_find(s.account))
+        cinfo, c_records = claude_info(s.db_path, s.effective_model, with_calls=True,
+                                       gateway_window=gateway and gateway["context"])
         c_compacts = cinfo.pop("_compactions", None)
         if c_compacts:
             act["compactions"] = _dedup_event_timestamps(step_compactions + c_compacts, act["start"], act["end"])
@@ -15259,7 +15266,7 @@ def session_info(s, also_ids=None):
     return out
 
 
-def claude_info(path, model=None, with_calls=False):
+def claude_info(path, model=None, with_calls=False, gateway_window=None):
     """Tokens, context and where the time went for a Claude Code conversation, from its transcript.
     Claude Code writes one line per content block of a reply, all with the reply's id and usage, and
     stamps each line when it is written, not when the call began. A call starts at the line before its
@@ -15369,7 +15376,10 @@ def claude_info(path, model=None, with_calls=False):
         })
     last = calls[order[-1]]["usage"]
     used = sum(int(last.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
-    window = 1_000_000 if "[1m]" in (model or "") or used > 200_000 else 200_000
+    if gateway_window:
+        window = min(gateway_window, _claude_compact_tokens(gateway_window))
+    else:
+        window = 1_000_000 if "[1m]" in (model or "") or used > 200_000 else 200_000
     spent = sum(parts.values())
     result = {"calls": len(order), "tokens": total, "model_name": calls[order[-1]].get("model"),
               "cost": cost.result(),
