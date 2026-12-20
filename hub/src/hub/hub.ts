@@ -402,11 +402,13 @@ export class Hub implements DurableObject {
     const free = uniqueName(name || "everything", candidate => {
       const sid = reservationID(candidate);
       return this.board.machineOf(sid) !== undefined || this.mirror.owner(sid) !== undefined ||
-        !!this.board.one(`SELECT 1 FROM (
-          SELECT name AS channel FROM agents UNION ALL SELECT channel FROM agents
-          UNION ALL SELECT channel FROM posts UNION ALL SELECT channel FROM subscriptions
-          UNION ALL SELECT channel FROM seen UNION ALL SELECT channel FROM later
-        ) WHERE channel = ? LIMIT 1`, candidate);
+        // Workers SQLite rejects a six-way compound SELECT. Check each namespace independently.
+        !!this.board.one(`SELECT 1 FROM (SELECT ? AS candidate) WHERE
+          EXISTS (SELECT 1 FROM agents WHERE name = candidate OR channel = candidate)
+          OR EXISTS (SELECT 1 FROM posts WHERE channel = candidate)
+          OR EXISTS (SELECT 1 FROM subscriptions WHERE channel = candidate)
+          OR EXISTS (SELECT 1 FROM seen WHERE channel = candidate)
+          OR EXISTS (SELECT 1 FROM later WHERE channel = candidate)`, candidate);
     });
     const a = this.board.create(free, { machine, path: "~/workspace" },
       { engine: engine ?? "", model: engines[engine]?.default ?? "" }, null);
