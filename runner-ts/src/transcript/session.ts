@@ -110,7 +110,7 @@ export class Session {
 
   dbStamp: unknown = null;
   updated = 0;
-  agyHistoryUpdated = 0;
+  agyReplyEndedAt: number | null = null;
   plannerFinishedAt: number | null = null;
   plannerDone = -1;
   openPlanner = new Set<string>();
@@ -462,10 +462,15 @@ export class Session {
   // has entered pending. A running planner must keep its adoption barrier.
   get parkedAgyPrompt(): boolean {
     if (this.source !== "cli" || !this.quietPlanner || this.streaming) return false;
-    // Sending a new message also advances updated. Only transcript changes can
-    // show that the completed reply belongs to the adopted prompt.
+    // Neither user sends nor progress writes from old background tools prove
+    // that this prompt has replied. Require the actual reply completion time.
     const started = this.adoptedPromptSince();
-    return started !== null && this.agyHistoryUpdated > started && this.backgroundTasks.length > 0;
+    if (started === null || this.agyReplyEndedAt === null || this.agyReplyEndedAt <= started) return false;
+    // The host reports the oldest open prompt. A newer foreground submission
+    // may still be waiting for its first transcript step.
+    const foreground = this.pending.some(p => p.kind === "user" && !p.behind && !p.queued &&
+      !this.sent.has(p.id) && !this.pendingCommitted(p));
+    return !foreground && this.backgroundTasks.length > 0;
   }
 
   get answered(): boolean {

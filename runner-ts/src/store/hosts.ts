@@ -13,6 +13,7 @@ import { DEFAULT_WORKSPACE, expandHome, HOME } from "../env/paths";
 import { DEPS_IDLE } from "../sandbox/index";
 import { type Session } from "../transcript/session";
 import { RELEASE_IDLE_SEC, type Store } from "./index";
+import { startQueuedPrompt } from "./turns-send";
 
 export function agyAccountOfSession(store: Store, sid: string | null | undefined): string {
   if (!sid) return AGY_DEFAULT;
@@ -269,8 +270,6 @@ export function collectSandboxBusyDirs(store: Store): string[] {
 export function handleAdoptedPromptDone(store: Store, sid: string, error?: Record<string, unknown> | string | null): void {
   const s = store.sessions.get(sid);
   if (s) {
-    // A completed inherited prompt has no local prompt loop to close its stream.
-    if (s.source === "cli" && !s.inflight && !store.hasAdoptedPrompt(s)) s.tailOpen = false;
     if (error && !(s.stoppedAt > s.lastSend)) {
       const msg = typeof error === "object" && error ? String((error as Record<string, unknown>).message || "") : String(error);
       if (msg && msg.trim().toLowerCase() !== "cancelled") {
@@ -286,6 +285,12 @@ export function handleAdoptedPromptDone(store: Store, sid: string, error?: Recor
           planner_base: s.plannerDone,
         });
       }
+    }
+    // A completed inherited prompt has no local prompt loop to close its stream
+    // or drain its queue. The transcript may still show the previous input as busy.
+    if (s.source === "cli" && !s.inflight && !store.hasAdoptedPrompt(s)) {
+      s.tailOpen = false;
+      if (!store.readOnly && !s.turn && !s.question && !s.loading) startQueuedPrompt(store, s);
     }
     s.dirty = true;
   }

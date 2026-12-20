@@ -587,16 +587,20 @@ export function drainIdleQueues(store: Store): void {
       if (s.busy) continue;
       if (s.waiting && s.lastStep?.[2] === "schedule" && store.now() - s.updated < ANSWERED_AFTER) continue;
     }
-    const nextItems = popQueue(s);
-    if (!nextItems.length) continue;
-    const t = store.now();
-    s.updated = t;
-    s.lastSend = t;
-    s.turn = true;
-    for (const it of nextItems) { delete it.queued; it.base = s.userSteps; it.ts = t; }
-    s.dirty = true;
-    void runPromptLoop(store, s, nextItems);
+    startQueuedPrompt(store, s);
   }
+}
+
+export function startQueuedPrompt(store: Store, s: Session): void {
+  const nextItems = popQueue(s);
+  if (!nextItems.length) return;
+  const t = store.now();
+  s.updated = t;
+  s.lastSend = t;
+  s.turn = true;
+  for (const it of nextItems) { delete it.queued; it.base = s.userSteps; it.ts = t; }
+  s.dirty = true;
+  void runPromptLoop(store, s, nextItems);
 }
 
 export async function cancelSession(store: Store, s: Session): Promise<void> {
