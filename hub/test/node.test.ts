@@ -13,6 +13,75 @@ const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "agentix-nod
 afterEach(() => { for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
 
 describe("swarmd on Node", () => {
+  it("invalidates read-only snapshots when an idle runner resumes the same event stream", async () => {
+    const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
+    await new Promise(r => host.server.once("listening", r));
+    const base = "http://127.0.0.1:" + (host.server.address() as { port: number }).port;
+    const headers = { Authorization: "Bearer tok" };
+    const sockets: WebSocket[] = [];
+    const open = (path: string) => {
+      const socket = new WebSocket(base.replace("http", "ws") + path, { headers });
+      sockets.push(socket);
+      return socket;
+    };
+    const detail = () => fetch(base + "/v1/sessions/chat?limit=80", { headers }).then(r => r.json());
+    const connect = async (machine: string) => {
+      const socket = open("/exec/" + machine);
+      const paths: string[] = [];
+      socket.on("message", data => {
+        const m = JSON.parse(String(data));
+        if (m.type !== "http") return;
+        paths.push(m.path);
+        socket.send(JSON.stringify({ type: "http_head", id: m.id, status: 200 }));
+        if (m.path.startsWith("/v1/events")) return;
+        const body = { boot: "same", seq: 7, session: { id: "chat", can_send: true, items: [] } };
+        socket.send(JSON.stringify({ type: "http_body", id: m.id, data: Buffer.from(JSON.stringify(body)).toString("base64") }));
+        socket.send(JSON.stringify({ type: "http_end", id: m.id }));
+      });
+      await new Promise((r, j) => { socket.once("open", r); socket.once("error", j); });
+      socket.send(JSON.stringify({ type: "hello", engines: {}, busy: [] }));
+      await vi.waitFor(() => expect(paths.some(p => p.startsWith("/v1/events"))).toBe(true));
+      return paths;
+    };
+    try {
+      const seed = await fetch(base + "/sync/session?machine=m1", {
+        method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ machine: "m1", id: "chat", summary: {}, detail: { id: "chat" }, stamp: "s", first: true, items: [] }),
+      });
+      expect(seed.status).toBe(200);
+      const { events } = host.hub;
+      events.take("m1", 'data: {"type":"reset","boot":"same","seq":7}\n\n');
+      const since = events.head(), boot = events.boot();
+      const feed = open("/v1/events?since=" + since + "&boot=" + boot);
+      const resets: number[] = [];
+      feed.on("message", data => {
+        const text = JSON.parse(String(data)).e ?? "";
+        for (const block of text.split("\n\n")) {
+          if (!block.startsWith("data: ")) continue;
+          const event = JSON.parse(block.slice(6));
+          if (event.type === "reset" && event.boot === boot) resets.push(event.seq);
+        }
+      });
+      await new Promise((r, j) => { feed.once("open", r); feed.once("error", j); });
+      for (let i = 0; i < 2; i++) {
+        expect(await detail()).toMatchObject({ session: { offline: true, can_send: false } });
+      }
+      await connect("m2");
+      expect(resets).toEqual([]);
+      expect(await connect("m1")).toContain("/v1/events?since=7&boot=same");
+      await vi.waitFor(() => expect(resets).toHaveLength(1));
+      expect(resets[0]).toBeGreaterThan(since);
+      expect(events.since(since, boot)).toBeNull();
+      expect(await detail()).toMatchObject({ session: { id: "chat", can_send: true } });
+      await connect("m1");
+      expect(events.since(resets[0], boot)).not.toBeNull();
+    } finally {
+      await Promise.all(sockets.filter(s => s.readyState !== WebSocket.CLOSED).map(s =>
+        new Promise(r => { s.once("close", r); s.close(); })));
+      await host.close();
+    }
+  });
+
   it("checks idle agents together on hello without losing offline deliveries or overwriting briefs", async () => {
     const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
     await new Promise(r => host.server.once("listening", r));

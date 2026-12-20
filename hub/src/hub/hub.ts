@@ -374,6 +374,9 @@ export class Hub implements DurableObject {
         // Its changes are followed again from where they stopped, then mark the socket ready for routing.
         relay.follow(this, ws);
         ws.serializeAttachment({ ...this.state(ws), ready: true } satisfies RunnerState);
+        // An idle runner can resume from the same cursor without sending any state changes.
+        // Invalidate cached mirror details only once it can answer the clients' reloads.
+        if (this.events.takeOfflineReads(machine)) this.broadcastEvent({ type: "reset", boot: this.events.boot() });
       }
       this.board.receive(machine, message);
       if (message.type === "hello" || message.type === "engines") this.ensureHome();

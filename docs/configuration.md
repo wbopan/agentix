@@ -68,6 +68,9 @@ list of hosts or domain suffixes to bypass the proxy, or to `*` for all connecti
 The runner supports HTTP and HTTPS proxies, including credentials in the proxy URL.
 It allows 20 seconds for proxy connection setup, including CONNECT and TLS negotiation.
 
+If you open a conversation while its runner is disconnected, the transcript is read-only.
+When the runner reconnects, the hub tells clients to refresh even if the conversation is idle.
+
 The hub keeps the previous offline transcript visible until the last batch of a mirror update
 commits. A failed batch leaves the previous transcript and its version intact. Both runners
 send an upload ID, a batch number and the version they read from the manifest. The hub
