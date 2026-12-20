@@ -84,11 +84,12 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
     if (!hit) throw new AcpError(`Claude Code account ${engine} is not configured on this machine`);
     const aid = hit.slot;
     let want = opts.model || (store.claudeDefault && splitModel(store.claudeDefault)[0] !== "default" ? store.claudeDefault : null);
-    if (claudeGateway(hit)) want = gatewayModel(want);
+    const gateway = claudeGateway(hit);
+    if (gateway) want = gatewayModel(want);
     const acp = store.pools.getClaude(aid);
     const result = (await acp.call(
       "session/new",
-      { cwd: realCwd, mcpServers: accountMcpServers(aid), configOptions: claudeConfigOptions(want), _meta: claudeSessionMeta(want) },
+      { cwd: realCwd, mcpServers: accountMcpServers(aid), configOptions: claudeConfigOptions(want), _meta: claudeSessionMeta(want, gateway?.context) },
       { timeoutMs: 120_000 },
     )) || {};
     const sid = String(result.sessionId);

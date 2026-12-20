@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
+import { claudeFind, claudeGateway, claudeSessionMeta } from "../src/engines/claude";
 import { ClaudeSession } from "../src/engines/claude-session";
 import { CodexSession } from "../src/engines/codex-session";
 import { Store } from "../src/store/index";
@@ -123,6 +124,29 @@ describe("transcript readers (Claude, Codex, Agy) & PR #26 idle pose", () => {
 
     const sInfo = sessionInfo(sess);
     expect((sInfo.context as any).used).toBeGreaterThan(0);
+    store.telemetry.close();
+  });
+
+  it.each([
+    [undefined, 500_000, 500_000],
+    [1_000_000, 500_000, 500_000],
+    [200_000, 160_000, 160_000],
+    [64_000, 100_000, 64_000],
+  ] as const)("reports the active Claude gateway window for context %s", (context, compact, max) => {
+    const state = makeTemp();
+    const gateway = { base_url: "https://gateway.example", model: "acme/model", context };
+    writeFileSync(join(state, "claude-accounts.json"), JSON.stringify([
+      { id: "claude-code" }, { id: "claude-acme", gateway },
+    ]));
+    const store = new Store({ stateDir: state, agyDir: state, readOnly: true });
+    const sess = new ClaudeSession("demo", store.sessionBridge(), state, "claude-acme", "opus@high");
+    const filePath = join(state, "demo.jsonl");
+    Object.assign(sess, { filePath });
+    writeClaudeTranscript(filePath, sess.id, state);
+    expect(sessionInfo(sess).context).toMatchObject({ used: 8000, max });
+    const window = claudeGateway(claudeFind(sess.account, { state }))?.context;
+    expect(window).toBe(context ?? 500_000);
+    expect(claudeSessionMeta(sess.model, window).claudeCode.options.extraArgs.autocompact).toBe(String(compact));
     store.telemetry.close();
   });
 

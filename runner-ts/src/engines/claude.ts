@@ -32,7 +32,7 @@ export const claudeFind = (id?: string | null, o?: AccountFiles) => findAccount(
 
 export function claudeGateway(acc: Account | null | undefined) {
   const a = acc?.auth;
-  return a && a.kind === GATEWAY_KIND && a.base_url && a.model ? { base_url: a.base_url, key_env: a.key_env, model: a.model, context: a.context } : null;
+  return a && a.kind === GATEWAY_KIND && a.base_url && a.model ? { base_url: a.base_url, key_env: a.key_env, model: a.model, context: a.context && a.context > 0 ? a.context : DEFAULT_COMPACT_AT } : null;
 }
 /** The family the board sees: a gateway account is its own, so moving a conversation between it and a Claude account
  * starts a new one (other providers' thinking blocks carry no Anthropic signature). */
@@ -166,7 +166,7 @@ export function claudeEnv(id?: string | null): NodeJS.ProcessEnv {
       env[`ANTHROPIC_DEFAULT_${f}_MODEL_NAME`] = acc.ui_name || gw.model;
       env[`ANTHROPIC_DEFAULT_${f}_MODEL_SUPPORTED_CAPABILITIES`] = GATEWAY_CAPABILITIES;
     }
-    if (gw.context) env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(gw.context);
+    env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(gw.context);
     return env;
   }
   if (acc.auth.dir) env.CLAUDE_SECURESTORAGE_CONFIG_DIR = acc.auth.dir;
@@ -198,12 +198,15 @@ export function claudeSpec(id: string | null | undefined, o: SpecOptions = {}): 
 
 export const claudeModelWindow = (model?: string | null) => (splitModel(model)[0].toLowerCase().includes("haiku") ? 200_000 : 0);
 
+export function claudeCompactTokens(window: number) {
+  return window > 0 && window < DEFAULT_COMPACT_AT ? Math.max(AUTOCOMPACT_MIN, Math.trunc(window * 0.8)) : DEFAULT_COMPACT_AT;
+}
+
 /** `_meta` for session/new and session/resume: Claude Code's own auto-compact at 500k tokens (80% of a smaller
  * window), and a long dialog timeout. */
 export function claudeSessionMeta(model?: string | null, window?: number) {
   const win = window ?? claudeModelWindow(model);
-  let tokens = win > 0 && win < DEFAULT_COMPACT_AT ? Math.trunc(win * 0.8) : DEFAULT_COMPACT_AT;
-  if (win > 0) tokens = Math.max(AUTOCOMPACT_MIN, tokens);
+  const tokens = claudeCompactTokens(win);
   return { claudeCode: { options: { env: { CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS: "1800000" }, extraArgs: { autocompact: String(tokens) } } } };
 }
 

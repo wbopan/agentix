@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { type EngineProcess } from "../acp/engine";
 import { agyPoolKey, EnginePools } from "../acp/pool";
+import { claudeFind, claudeGateway } from "../engines/claude";
 import { ClaudeSession, ClaudeSubagent } from "../engines/claude-session";
 import { CODEX_DEFAULT_MODEL, codexCuratedModels } from "../engines/codex";
 import { findCodexSubagentParent } from "../engines/codex-rollout";
@@ -413,6 +414,7 @@ export class Store {
       get claudeModels() { return self.claudeModels; },
       get claudeDefault() { return self.claudeDefault; },
       claudeModelsFor: (account) => claudeModelsForAccount(self, account),
+      claudeGatewayWindow: account => claudeGateway(claudeFind(account, { state: self.stateDir }))?.context,
       claudeDefaultFor: (account) => claudeDefaultForAccount(self, account),
       get codexModels() { return self.codexModels; },
       get codexDefault() { return self.codexDefault; },
