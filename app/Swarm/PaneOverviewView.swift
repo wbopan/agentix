@@ -278,25 +278,10 @@ struct PaneOverviewView: View {
 #endif
     }
 
-    /// The conversation's latest checklist from its engine, one flat list with a slim completion track.
+    /// The conversation's latest checklist from its engine, one flat list.
     private func progressBody(_ progress: WorkProgress) -> some View {
         let steps = progress.groups.flatMap(\.steps)
-        let activeSteps = steps.filter { $0.status != "cancelled" }
-        let doneCount = activeSteps.filter { $0.status == "completed" }.count
-        let fraction: Double = activeSteps.isEmpty ? 0 : Double(doneCount) / Double(activeSteps.count)
         return VStack(spacing: 0) {
-            if !activeSteps.isEmpty {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.line.opacity(0.45))
-                        Capsule()
-                            .fill(Color.green)
-                            .frame(width: max(fraction > 0 ? 4 : 0, geo.size.width * fraction))
-                    }
-                }
-                .frame(height: 4)
-                .padding(.bottom, 8)
-            }
             ForEach(steps) { step in
                 progressStepRow(step)
             }
