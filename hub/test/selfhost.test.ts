@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { request } from "node:http";
 import { createSecureServer } from "node:http2";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,6 +56,32 @@ async function listen() {
   return { host, base };
 }
 const auth = (key: string) => ({ Authorization: "Bearer " + key });
+
+it("rejects a slow archive upload that finishes after a newer version", async () => {
+  const { host, base } = await listen();
+  const url = base + "/state/m/conv/s";
+  const headers = auth("single");
+  const put = (version: string) => fetch(url, {
+    method: "PUT", headers: { ...headers, "X-State-Version": version }, body: "v" + version,
+  });
+  try {
+    expect((await put("1")).status).toBe(200);
+    const started = new Promise<void>(resolve => host.server.once("request", req => req.once("data", () => resolve())));
+    const slow = request(url, { method: "PUT", headers: { ...headers, "X-State-Version": "2", "Content-Length": "2" } });
+    const late = once(slow, "response");
+    slow.write("v");
+    await started;
+    expect((await put("3")).status).toBe(200);
+    slow.end("2");
+    const [response] = await late;
+    let body = "";
+    for await (const chunk of response) body += chunk;
+    expect(response.statusCode).toBe(409);
+    expect(JSON.parse(body).version).toBe(3);
+    expect(await (await fetch(url, { headers })).text()).toBe("v3");
+    expect(await (await fetch(base + "/state/m/", { headers })).json()).toMatchObject({ items: [{ version: 3 }] });
+  } finally { await host.close(); }
+});
 
 it("separates runner, app, hub and plugin access and serves scoped HTML grants from disk", async () => {
   for (const key of ["runner", "app", "hub", "plugin"]) vi.stubEnv(key.toUpperCase() + "_KEY", key);

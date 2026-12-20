@@ -26,7 +26,7 @@ import { setAblation } from "./ablation";
 import { authorizeApi, isApi, matchesKey, web } from "./web";
 import { fsPage, hardenResponse, mimeOf } from "./fspage";
 import { state } from "./state";
-import { DiskBucket } from "./disk-bucket";
+import { DiskBucket, StaleArchive } from "./disk-bucket";
 import { NodeApns } from "./node-apns";
 import { FEED } from "./hub/base";
 
@@ -395,7 +395,13 @@ export function start(options: HostOptions): { server: http.Server; token: strin
       return end ? feedResponse(end) : answer;
     }
     if (upgrading && !p.startsWith("/exec/")) return new Response("bad request\n", { status: 400 });
-    if (p.startsWith("/state/")) return state(request, env, p);
+    if (p.startsWith("/state/")) {
+      try { return await state(request, env, p); }
+      catch (e) {
+        if (e instanceof StaleArchive) return Response.json({ error: e.message, version: e.version }, { status: 409 });
+        throw e;
+      }
+    }
     return hardenResponse(p, await hub.fetch(asWorkerRequest(request)));
   };
 

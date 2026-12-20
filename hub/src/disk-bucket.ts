@@ -10,6 +10,10 @@ function describe(row: Record<string, unknown>) {
   return { key: String(row.key), uploaded: new Date(Number(row.uploaded)), size: Number(row.size), ...metadata };
 }
 
+export class StaleArchive extends Error {
+  constructor(readonly version: number) { super("older than what is kept"); }
+}
+
 /** The R2 operations used by the Hub. Range reads and listings leave unrelated bytes on disk. */
 export class DiskBucket {
   private db: DatabaseSync;
@@ -28,7 +32,14 @@ export class DiskBucket {
     const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(await new Response(data).arrayBuffer());
     const uploaded = Date.now();
     const metadata = JSON.stringify({ customMetadata: options.customMetadata, httpMetadata: options.httpMetadata });
-    this.db.prepare("INSERT OR REPLACE INTO objects VALUES(?,?,?,coalesce(?,zeroblob(0)))").run(key, uploaded, metadata, bytes);
+    // The preflight HEAD in state.ts can be stale by the time a streamed upload finishes.
+    // Compare archive versions in the write itself. Unversioned artifacts replace normally.
+    const version = options.customMetadata?.version;
+    const result = this.db.prepare(`INSERT INTO objects VALUES(?,?,?,coalesce(?,zeroblob(0)))
+      ON CONFLICT(key) DO UPDATE SET uploaded=excluded.uploaded, metadata=excluded.metadata, body=excluded.body
+      WHERE ? IS NULL OR CAST(coalesce(json_extract(objects.metadata, '$.customMetadata.version'), 0) AS REAL) < ?`)
+      .run(key, uploaded, metadata, bytes, version ?? null, Number(version ?? 0));
+    if (!result.changes) throw new StaleArchive(Number(this.lookup(key)?.customMetadata?.version));
     return describe({ key, uploaded, metadata, size: bytes.length });
   }
 
