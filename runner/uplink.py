@@ -16,6 +16,8 @@ The key is the one line in ~/.config/agentix/runner.key.
 import json
 import os
 import sys
+import time
+import urllib.error
 import uuid
 import zlib
 
@@ -29,6 +31,35 @@ SENT = os.path.join(runner.STATE, "uplink-sent-v2.json")  # conversation -> comm
 
 def call(method, path, body=None):
     return shared.swarmd(path, body, method=method, timeout=120, retries=4)
+
+
+def post_delta(body):
+    """POST to /sync/session-delta, failing fast on 404 (older Hub) while retrying transient errors."""
+    for attempt in range(5):
+        try:
+            return shared.swarmd("session-delta", body, method="POST", timeout=120, retries=0)
+        except urllib.error.HTTPError as e:
+            if e.code == 404 or attempt == 4:
+                raise
+            time.sleep(3 * (attempt + 1))
+        except Exception:
+            if attempt == 4:
+                raise
+            time.sleep(3 * (attempt + 1))
+
+
+def chunk_items(items):
+    runs, run, size, chars = [], [], 0, 0
+    for it in items:
+        text = json.dumps(it, ensure_ascii=False)
+        if run and size + len(text) > CHUNK:
+            runs.append(run)
+            run, size = [], 0
+        run.append(it)
+        size += len(text)
+        chars += len(text)
+    runs.append(run)
+    return runs, chars
 
 
 def stamp_of(s):
@@ -125,36 +156,45 @@ def main():
             version = versions.get(s.id, 0)
             cached = sent.get(s.id) or {}
             before = cached.get("digests") if cached.get("version") == version else None
+            hashed = [(it, zlib.crc32(text.encode())) for it, text in texts]
             items, first, digests, removed_ids = to_send_delta(
-                [(it, zlib.crc32(text.encode())) for it, text in texts],
-                before, counts.get(s.id), allow_delete=allow_delete)
-            runs, run, size = [], [], 0
-            for it in items:
-                text = json.dumps(it, ensure_ascii=False)
-                if run and size + len(text) > CHUNK:
-                    runs.append(run)
-                    run, size = [], 0
-                run.append(it)
-                size += len(text)
-                total["characters"] += len(text)
-            runs.append(run)
-            total["items"] += len(items)
+                hashed, before, counts.get(s.id), allow_delete=allow_delete)
+            runs, chars = chunk_items(items)
             if not dry:
-                upload_id = uuid.uuid4().hex
-                last_resp = None
-                for i, run in enumerate(runs):
-                    last = i == len(runs) - 1
-                    payload = {
-                        "machine": machine, "id": s.id, "summary": summary, "detail": detail,
-                        "upload_id": upload_id, "batch": i, "base_version": version,
-                        "stamp": stamp if last else "", "first": first and i == 0, "items": run}
-                    if last and removed_ids:
-                        payload["removed_ids"] = removed_ids
-                    last_resp = call("POST", "session", payload)
-                if removed_ids and isinstance(last_resp, dict) and isinstance(last_resp.get("items"), int) and last_resp["items"] != len(digests):
-                    sent.pop(s.id, None)
-                else:
-                    sent[s.id] = {"version": version + 1, "digests": digests}
+                def push_runs(batch_runs, is_first, base_ver, rem):
+                    upload_id = uuid.uuid4().hex
+                    for i, run in enumerate(batch_runs):
+                        last = i == len(batch_runs) - 1
+                        use_delta = last and bool(rem)
+                        payload = {
+                            "machine": machine, "id": s.id, "summary": summary, "detail": detail,
+                            "upload_id": upload_id, "batch": i, "base_version": base_ver,
+                            "stamp": stamp if last else "", "first": is_first and i == 0, "items": run}
+                        if use_delta:
+                            payload["removed_ids"] = rem
+                            post_delta(payload)
+                        else:
+                            call("POST", "session", payload)
+
+                try:
+                    push_runs(runs, first, version, removed_ids)
+                except urllib.error.HTTPError as e:
+                    if removed_ids and e.code == 404:
+                        # Hub rolled back mid-sync to a version without /sync/session-delta: re-read manifest and replace.
+                        allow_delete = False
+                        fresh = call("GET", "manifest?versioned=1")
+                        versions.update(fresh.get("versions") or {})
+                        version = versions.get(s.id, 0)
+                        items = [it for it, _ in hashed]
+                        first = True
+                        removed_ids = []
+                        runs, chars = chunk_items(items)
+                        push_runs(runs, True, version, [])
+                    else:
+                        raise
+                sent[s.id] = {"version": version + 1, "digests": digests}
+            total["items"] += len(items)
+            total["characters"] += chars
             total["pushed"] += 1
             total["whole"] += first
             # A conversation read here is not needed again: let go of its steps so memory stays flat.

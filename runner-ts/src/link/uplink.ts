@@ -9,7 +9,7 @@ import { readJson, writeJsonAtomic } from "../env/fsx";
 import { log } from "../env/log";
 import { STATE } from "../env/paths";
 import { type Store } from "../store/index";
-import { hubCall } from "../sync/shared";
+import { hubCall, HubHttpError } from "../sync/shared";
 import { agyFileStamp } from "../transcript/agy-loader";
 import { type Session } from "../transcript/session";
 import { type Item } from "../transcript/shape";
@@ -110,8 +110,42 @@ async function uploadSessions(store: Store, machine: string, opts: Options): Pro
     : await hubCall("manifest?versioned=1", undefined, { ...hubOpts, method: "GET" });
   const have = manifest.stamps || {};
   const counts = manifest.counts || {};
-  const allowDelete = manifest.delete_ids === true;
+  let allowDelete = manifest.delete_ids === true;
   const sent: Record<string, { version: number; digests: Record<string, number> }> = readJson(sentPath, {}) || {};
+
+  const chunkItems = (list: Item[]): { runs: Item[][]; chars: number } => {
+    const runs: Item[][] = [];
+    let run: Item[] = [];
+    let size = 0;
+    let chars = 0;
+    for (const it of list) {
+      const text = JSON.stringify(it);
+      if (run.length && size + text.length > CHUNK_CHARS) {
+        runs.push(run);
+        run = [];
+        size = 0;
+      }
+      run.push(it);
+      size += text.length;
+      chars += text.length;
+    }
+    runs.push(run);
+    return { runs, chars };
+  };
+
+  const postDeltaBatch = async (body: Record<string, unknown>): Promise<unknown> => {
+    // Fail fast on HTTP 404 (older Hub without /sync/session-delta); retry transient errors.
+    const maxRetries = hubOpts.retries ?? 0;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await hubCall("session-delta", body, { ...hubOpts, method: "POST", retries: 0 });
+      } catch (e) {
+        if (e instanceof HubHttpError && e.status === 404) throw e;
+        if (attempt >= maxRetries) throw e;
+        await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
+      }
+    }
+  };
 
   const sessions = [...store.sessions.values()].sort((a, b) => (b.updated || 0) - (a.updated || 0));
   const total: UplinkResult = { pushed: 0, whole: 0, skipped: 0, items: 0, characters: 0, cut: 0, failed: 0 };
@@ -152,60 +186,62 @@ async function uploadSessions(store: Store, machine: string, opts: Options): Pro
         }
         hashed.push([it, crc32(Buffer.from(text, "utf8")) >>> 0]);
       }
-      const version = manifest.versions?.[s.id] ?? 0;
+      let version = manifest.versions?.[s.id] ?? 0;
       const cached = sent[s.id];
-      const { items, first, digests, removedIds } = toSend(
+      const delta = toSend(
         hashed,
         cached?.version === version ? cached.digests : undefined,
         counts[s.id],
         allowDelete,
       );
-      const runs: Item[][] = [];
-      let run: Item[] = [];
-      let size = 0;
-      for (const it of items) {
-        const text = JSON.stringify(it);
-        if (run.length && size + text.length > CHUNK_CHARS) {
-          runs.push(run);
-          run = [];
-          size = 0;
-        }
-        run.push(it);
-        size += text.length;
-        total.characters += text.length;
-      }
-      runs.push(run);
-      total.items += items.length;
+      let { items, first, removedIds } = delta;
+      const { digests } = delta;
+      let chunked = chunkItems(items);
       if (!dry) {
-        const uploadId = randomUUID();
-        let lastResp: { items?: unknown } | undefined;
-        for (let i = 0; i < runs.length; i += 1) {
-          const last = i === runs.length - 1;
-          lastResp = await hubCall(
-            "session",
-            {
+        const pushRuns = async (runs: Item[][], isFirst: boolean, baseVersion: number, rem: string[]) => {
+          const uploadId = randomUUID();
+          for (let i = 0; i < runs.length; i += 1) {
+            const last = i === runs.length - 1;
+            const useDelta = last && rem.length > 0;
+            const payload: Record<string, unknown> = {
               machine,
               id: s.id,
               summary,
               detail,
-              base_version: version,
+              base_version: baseVersion,
               upload_id: uploadId,
               batch: i,
               stamp: last ? stamp : "",
-              first: first && i === 0,
+              first: isFirst && i === 0,
               items: runs[i],
-              ...(last && removedIds.length ? { removed_ids: removedIds } : {}),
-            },
-            { ...hubOpts, method: "POST" },
-          );
+              ...(useDelta ? { removed_ids: rem } : {}),
+            };
+            if (useDelta) await postDeltaBatch(payload);
+            else await hubCall("session", payload, { ...hubOpts, method: "POST" });
+          }
+        };
+        try {
+          await pushRuns(chunked.runs, first, version, removedIds);
+        } catch (e) {
+          if (removedIds.length && e instanceof HubHttpError && e.status === 404) {
+            // Hub rolled back mid-sync to a version without /sync/session-delta: re-read manifest and push full replacement.
+            allowDelete = false;
+            const fresh: { versions?: Record<string, number> } = await hubCall("manifest?versioned=1", undefined, { ...hubOpts, method: "GET" });
+            manifest.versions = { ...(manifest.versions ?? {}), ...(fresh.versions ?? {}) };
+            version = manifest.versions[s.id] ?? 0;
+            items = hashed.map(([it]) => it);
+            first = true;
+            removedIds = [];
+            chunked = chunkItems(items);
+            await pushRuns(chunked.runs, true, version, []);
+          } else {
+            throw e;
+          }
         }
-        const expectedCount = Object.keys(digests).length;
-        if (removedIds.length && typeof lastResp?.items === "number" && lastResp.items !== expectedCount) {
-          delete sent[s.id];
-        } else {
-          sent[s.id] = { version: version + 1, digests };
-        }
+        sent[s.id] = { version: version + 1, digests };
       }
+      total.items += items.length;
+      total.characters += chunked.chars;
       total.pushed += 1;
       total.whole += first ? 1 : 0;
     } catch (e) {

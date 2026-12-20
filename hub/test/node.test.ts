@@ -600,6 +600,17 @@ it("invalidates legacy digests after a versioned edit with the same item count",
     expect(await manifest()).toEqual({ counts: { chat: 2 }, stamps: { chat: "restored" }, versions: { chat: 3 } });
     expect(await post("delta", false, [{ id: "z", text: "last" }])).toBe(200);
     expect(texts()).toEqual(["original", "added", "last"]);
+    // /sync/session-delta applies removed_ids atomically on the final incremental batch.
+    const deltaRes = await fetch(url + "session-delta?machine=m", {
+      method: "POST", headers,
+      body: JSON.stringify({
+        machine: "m", id: "chat", summary: {}, detail: {}, first: false, stamp: "pruned",
+        upload_id: "del1", batch: 0, base_version: 4, items: [], removed_ids: ["z"],
+      }),
+    });
+    expect(deltaRes.status).toBe(200);
+    expect(await deltaRes.json()).toEqual({ items: 2 });
+    expect(texts()).toEqual(["original", "added"]);
   } finally {
     db.close();
     await host.close();
