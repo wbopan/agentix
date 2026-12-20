@@ -477,19 +477,28 @@ async function runNativeSteer(store: Store, s: Session, item: Item): Promise<voi
   if (!prompt) return;
   const ready = s.source === "claude" ? store.pools.claudeReadyFor(s.account) : store.pools.codexReadyFor(s.account);
   if ((s.loaded || store.hasAdoptedPrompt(s)) && ready) {
+    let acp: EngineProcess | undefined;
+    let id = "";
     try {
-      const acp = await store.acpOf(s);
+      acp = await store.acpOf(s);
+      const receipts = acp.hello?.steering_receipts;
+      id = receipts ? randomUUID() : "";
+      s.deliveries.set(item.id, { id, host: acp.hostPid, steer: true });
+      if (!store.savePending()) throw new AcpError("Could not save steering delivery");
+      if (receipts) receipts[id] = "pending";
       const res = (await acp.call(
         "_session/steering",
         { sessionId: s.id, prompt, _meta: { steering: { idleBehavior: "promptRequired" } } },
-        { timeoutMs: 30_000 },
+        { timeoutMs: 30_000, delivery: { id } },
       )) || {};
+      s.deliveries.delete(item.id);
       if (res.outcome === "injected") {
         s.sent.delete(item.id);
         delete item.behind;
         item.held = true;
         if (s.source === "claude") item.ord = LIVE_STREAM_ORD + Number(String(item.id).slice(4));
         s.dirty = true;
+        if (store.savePending()) acp.forgetSteering(id);
         store.telemetry.record("steer", { session: s.id, source: s.source, outcome: "injected" });
         store.wake();
         return;
@@ -498,9 +507,17 @@ async function runNativeSteer(store: Store, s: Session, item: Item): Promise<voi
       store.telemetry.record("steer", { session: s.id, source: s.source, outcome: String(res.outcome || "fallback") });
     } catch (e) {
       if (e instanceof AcpDetached) return;
+      if (acp?.hello?.steering_receipts?.[id] === "pending" || (e instanceof AcpError && e.message === "_session/steering timed out")) {
+        // A timeout is not a refusal. Wait for the host event or a fresh hello.
+        s.queue.push(item);
+        store.wake();
+        return;
+      }
+      s.deliveries.delete(item.id);
       log(s.source, "_session/steering failed, falling back:", s.id, e);
       store.telemetry.record("steer", { session: s.id, source: s.source, outcome: "error" });
     }
+    if (acp && store.savePending()) acp.forgetSteering(id);
   }
   delete item.behind;
   item.turn_start = true;
@@ -518,7 +535,7 @@ async function runNativeSteer(store: Store, s: Session, item: Item): Promise<voi
 }
 
 export function popQueue(s: Session): Item[] {
-  if (!s.queue.length) return [];
+  if (!s.queue.length || s.queue.some(it => s.deliveries.get(it.id)?.steer)) return [];
   let items: Item[];
   if (s.queue[0].steer) {
     let n = 0;
@@ -531,8 +548,33 @@ export function popQueue(s: Session): Item[] {
   return items;
 }
 
+function reconcileSteering(store: Store, s: Session): void {
+  for (const item of [...s.queue]) {
+    const delivery = s.deliveries.get(item.id);
+    if (!delivery?.steer) continue;
+    const host = store.hostAcpSync(s);
+    const receipts = host?.hostPid === delivery.host ? host?.hello?.steering_receipts : undefined;
+    const outcome = receipts?.[delivery.id];
+    if (outcome === "pending") continue;
+    s.deliveries.delete(item.id);
+    delete item.behind;
+    // A matching host can also prove it never saw this request. If we have
+    // neither that evidence nor an explicit refusal, never inject a second time.
+    if (!receipts || !delivery.id || outcome === "injected" || (item.message_id && s.hasMessageId(item.message_id))) {
+      s.queue = s.queue.filter(q => q !== item);
+      s.sent.delete(item.id);
+      item.held = true;
+    } else {
+      item.turn_start = true;
+    }
+    s.dirty = true;
+    if (receipts && store.savePending()) host?.forgetSteering(delivery.id);
+  }
+}
+
 export function drainIdleQueues(store: Store): void {
   for (const s of store.sessions.values()) {
+    if (s.queue.length && s.deliveries.size) reconcileSteering(store, s);
     if (!s.queue.length || s.question || s.loading || store.hasAdoptedPrompt(s)) continue;
     if (s.source === "claude" || s.source === "codex") {
       if (s.inflight || (!s.turn && s.busy)) continue;
@@ -558,6 +600,7 @@ export async function cancelSession(store: Store, s: Session): Promise<void> {
   for (const q of s.queue) {
     s.pending = s.pending.filter((p) => p !== q);
     s.sent.delete(q.id);
+    s.deliveries.delete(q.id);
   }
   s.queue = [];
   s.dirty = true;

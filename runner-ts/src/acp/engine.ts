@@ -242,6 +242,8 @@ export class EngineProcess {
       }
       const conn = new RpcConnection(sock!, {
         hello: hello => {
+          // A completion can follow hello in the very same socket read.
+          this.hello = hello;
           this.activePrompts = Object.fromEntries(Object.entries(hello.active_prompts || {}).filter(([k]) => k).map(([k, v]) => [k, Number(v) || now()]));
         },
         notify: (method, params) => this.onNotify(method, params),
@@ -252,7 +254,6 @@ export class EngineProcess {
       try { hello = await conn.waitHello(); } catch (e) { conn.close(); throw e; }
       if (this.handingOff() || this.stopped) { conn.close(); throw new AcpDetached("detaching"); }
       this.conn = conn;
-      this.hello = hello;
       this.pid = hello.pid;
       this.hostPid = hello.host ?? null;
       this.binary = Array.isArray(hello.binary) ? hello.binary : null;
@@ -295,9 +296,19 @@ export class EngineProcess {
     });
   }
 
+  forgetSteering(id: string): void {
+    if (!id || !this.hello?.steering_receipts) return;
+    delete this.hello.steering_receipts[id];
+    try { this.conn?.send({ agyhost_forget: id }); } catch { /* retained until host exit */ }
+  }
+
   private onHostEvent(ev: Record<string, unknown>): void {
     if (ev.agyhost_event === "replaced") { this.replaced = true; this.stopped = true; return; }
     if (this.handingOff()) return;
+    if (ev.agyhost_event === "steering_done" && this.hello?.steering_receipts &&
+        typeof ev.delivery === "string" && (ev.outcome === "injected" || ev.outcome === "promptRequired")) {
+      this.hello.steering_receipts[ev.delivery] = ev.outcome;
+    }
     if (ev.agyhost_event === "prompt_done" && typeof ev.sessionId === "string" && ev.sessionId) {
       delete this.activePrompts[ev.sessionId];
       this.listener.promptDone(this, ev.sessionId, ev.error);

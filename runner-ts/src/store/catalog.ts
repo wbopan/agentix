@@ -305,7 +305,10 @@ export function restoreStorePending(store: Store): void {
       delete d._delivery;
       delete d._queue;
       if (d.message_id && (s.hasMessageId(d.message_id) || s.pending.some(p => p.message_id === d.message_id))) continue;
-      if (delivery && prompt !== false) {
+      if (delivery?.steer && prompt !== false) {
+        // The engine may still be deciding whether it can inject this message.
+        s.deliveries.set(d.id, delivery);
+      } else if (delivery && prompt !== false) {
         // A lost acknowledgement is not a lost prompt. Replay only when the same
         // host can establish that it did not accept this delivery.
         const host = store.hostAcpSync(s);

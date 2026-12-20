@@ -18,6 +18,7 @@ export interface HostHello {
   touched?: string[];
   active_prompts?: Record<string, number>;
   prompt_receipts?: Record<string, string>;
+  steering_receipts?: Record<string, "pending" | "injected" | "promptRequired">;
   account_dir?: string;
   codex_home?: string;
   codex_auth_mtime?: number;
@@ -46,7 +47,7 @@ export interface RpcHandlers {
   hostEvent(event: Record<string, unknown>): void;
 }
 
-export interface Delivery { id: string; accepted(): void }
+export interface Delivery { id: string; accepted?(): void }
 
 type Pending = { accepted?: () => void; resolve: (m: RpcResponse) => void };
 
@@ -140,7 +141,7 @@ export class RpcConnection {
       try {
         this.send({ jsonrpc: "2.0", id, method, params, agyhost_delivery: delivery?.id || undefined });
         // Older hosts have no receipt channel. Do not replay a submitted prompt on them.
-        if (delivery && !delivery.id) delivery.accepted();
+        if (delivery && !delivery.id) delivery.accepted?.();
       } catch (e) {
         if (t) clearTimeout(t);
         this.pending.delete(id);

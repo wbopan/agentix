@@ -83,11 +83,11 @@ function setup() {
     }, wait);
     return { child, base };
   }
-  async function engine(py = true) {
+  async function engine(py = true, extra: NodeJS.ProcessEnv = {}) {
     const argv = py ? ["python3", resolve(__dirname, "../../runner/agyhost.py")] : [node, join(dist, "agyhost.mjs")];
     const e = new EngineProcess({
       kind: "claude", cwd: home, home, stateDir: state, account: "claude-code", socketPath,
-      spawnHost: () => ({ argv: [...argv, home, socketPath, node, resolve(__dirname, "fixtures/fake-acp.mjs")], cwd: home, env }),
+      spawnHost: () => ({ argv: [...argv, home, socketPath, node, resolve(__dirname, "fixtures/fake-acp.mjs")], cwd: home, env: { ...env, ...extra } }),
     }, { notify() {}, request: async () => ({}), promptDone() {}, exited() {} });
     e.start();
     const { sessionId } = await e.call<{ sessionId: string }>("session/new", {});
@@ -477,4 +477,81 @@ it("refuses a message when its pending state cannot be saved", async () => {
   child.kill("SIGTERM");
   await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(1), wait);
   expect(readFileSync(f.log, "utf8")).not.toContain("session/prompt");
+});
+
+it.each([
+  ["node", "node", "early", "injected"], ["python", "node", "early", "injected"],
+  ["node", "node", "late", "injected"], ["python", "node", "late", "promptRequired"],
+  ["python", "python", "late", "injected"], ["node", "python", "late", "promptRequired"],
+])("recovers steering on a %s host with a %s successor (%s %s result)", async (runtime, successor, timing, outcome) => {
+  const f = setup();
+  const { e, sessionId } = await f.engine(runtime === "python", { FAKE_SLOW_MS: "1600", FAKE_STEER_OUTCOME: outcome });
+  const pid = e.pid!;
+  const calls = () => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  const pending = e.call("session/prompt", { sessionId, prompt: [{ text: "SLOW" }] }).catch(String);
+  await vi.waitFor(() => expect(readFileSync(f.log, "utf8")).toContain("SLOW"), wait);
+  e.detach();
+  await pending;
+  process.kill(pid, "SIGSTOP");
+  const startNext = () => successor === "python" ? f.pythonRunner() : f.runner();
+  let next;
+  try {
+    const first = await f.runner();
+    const res = await first.post("/v1/sessions/" + sessionId + "/messages", { text: "once", message_id: "test#225" });
+    expect(res.status).toBe(202);
+    expect(await res.json()).toMatchObject({ item: { behind: true } });
+    await delay(120);
+    first.child.kill("SIGUSR1");
+    await vi.waitFor(() => expect(first.child.exitCode, f.output()).toBe(0), wait);
+    if (timing === "late") next = await startNext();
+  } finally {
+    process.kill(pid, "SIGCONT");
+  }
+  await vi.waitFor(() => expect(calls().filter(c => c.method === "_session/steering")).toHaveLength(1), wait);
+  next ??= await startNext();
+  const expected = outcome === "injected" ? 1 : 2;
+  await vi.waitFor(() => expect(calls().filter(c => c.method === "finished").length).toBeGreaterThanOrEqual(expected), wait);
+  await vi.waitFor(() => expect(readFileSync(join(f.state, "pending.json"), "utf8")).not.toContain("_queue"), wait);
+  await delay(350);
+  const sends = calls().filter(c => ["session/prompt", "_session/steering"].includes(c.method));
+  expect(next.child.exitCode, f.output()).toBeNull();
+  expect(sends.map(c => c.method)).toEqual(["session/prompt", "_session/steering", ...(expected === 2 ? ["session/prompt"] : [])]);
+  for (const c of sends.slice(1)) {
+    expect(c).toMatchObject({ pid, params: { sessionId } });
+    expect(JSON.stringify(c.params.prompt)).toContain("once");
+  }
+});
+
+it.each(["list", "file", "known", "delayed", "success"])("gates artifact deletion and handoff on restore (%s)", async mode => {
+  const f = setup();
+  const requests: string[] = [];
+  const path = "/state/artifacts/demo/x.txt";
+  if (["known", "delayed", "success"].includes(mode)) {
+    writeFileSync(join(f.state, "r2-versions.json"), JSON.stringify({ "artifacts/demo/x.txt": { sha256: "old" } }));
+  }
+  const srv = createServer((req, res) => {
+    req.resume();
+    requests.push(req.method + " " + req.url);
+    if (req.url === "/state/artifacts/") {
+      if (mode === "list") res.writeHead(503);
+      res.end('{"items":[{"key":"demo/x.txt"}]}');
+    } else if (req.url === path && req.method === "GET") {
+      if (mode !== "success") res.writeHead(503);
+      if (mode === "delayed") setTimeout(() => res.end("restored"), 550);
+      else res.end("restored");
+    } else res.end('{"items":[]}');
+  });
+  const ws = new WebSocketServer({ server: srv });
+  onTestFinished(() => { ws.close(); });
+  const frames: string[] = [];
+  ws.on("connection", peer => peer.on("message", data => frames.push(JSON.parse(String(data)).type)));
+  const { child } = await f.runner("http://127.0.0.1:" + await listen(srv), { AGENTIX_STATE: "r2" });
+  await vi.waitFor(() => expect(frames).toContain("hello"), wait);
+  await vi.waitFor(() => expect(requests).toContain("GET " + (mode === "list" ? "/state/artifacts/" : path)), wait);
+  for (const peer of ws.clients) peer.send('{"type":"handoff"}');
+  await vi.waitFor(() => expect(child.exitCode, f.output()).not.toBeNull(), wait);
+  expect.soft(requests).not.toContain("DELETE " + path);
+  expect.soft(frames.filter(t => t === "handed_off")).toHaveLength(mode === "success" ? 1 : 0);
+  expect(child.exitCode, f.output()).toBe(mode === "success" ? 0 : 1);
+  if (mode === "success") expect(readFileSync(join(f.home, "artifacts/demo/x.txt"), "utf8")).toBe("restored");
 });

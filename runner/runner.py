@@ -1015,6 +1015,7 @@ class Acp:
         self.host_pid = None
         self.host_proc = None  # when this runner started the host: reaps it once it exits
         self.adopted = {}  # conversation id -> load result, for ones agy had loaded before we connected
+        self.steering_receipts = None
         self.prompt_receipts = None  # None for hosts without delivery support, {} before the first receipt
         self.active_prompts = {}  # conversation id -> prompt start ts for in-flight prompts inherited from a previous runner
         self.ready = threading.Event()
@@ -1207,6 +1208,8 @@ class Acp:
                 self.sock = sock
                 receipts = hello.get("prompt_receipts")
                 self.prompt_receipts = receipts if isinstance(receipts, dict) else None
+                steering = hello.get("steering_receipts")
+                self.steering_receipts = steering if isinstance(steering, dict) else None
                 raw_active = hello.get("active_prompts")
                 if isinstance(raw_active, dict):
                     self.active_prompts = {str(k): float(v or now()) for k, v in raw_active.items() if k}
@@ -1331,6 +1334,11 @@ class Acp:
                 self.stopped = True
                 return
             if self.handing_off():
+                return
+            if ev == "steering_done":
+                if self.steering_receipts is not None:
+                    self.steering_receipts[msg["delivery"]] = msg["outcome"]
+                    STORE.wake()
                 return
             if ev == "prompt_done":
                 sid = msg.get("sessionId")
@@ -10938,16 +10946,26 @@ class Store:
             host = s._host_acp()
             if host and not host.stopped and not host.ready.is_set():
                 return []
-            receipts = host.prompt_receipts if host and host.ready.is_set() else None
+            ready = host and host.ready.is_set()
+            receipts = host.prompt_receipts if ready else None
+            steering = host.steering_receipts if ready else None
+            if steering and any(isinstance(d, dict) and d.get("steer") and steering.get(d.get("id")) == "pending"
+                                for d in s.pending_deliveries.values()):
+                return []
             for item in list(s.queue):
                 delivery = s.pending_deliveries.pop(item["id"], None)
                 if delivery is None:
                     continue
                 # Replay only on positive evidence from the same receipt-capable host.
-                if (receipts is not None and isinstance(delivery, dict) and delivery.get("id")
-                        and host.host_pid == delivery.get("host") and receipts.get(s.id) != delivery["id"]
-                        and item.get("message_id") not in s._saved_message_ids()):
-                    continue
+                if (ready and isinstance(delivery, dict) and delivery.get("id")
+                        and host.host_pid == delivery.get("host") and item.get("message_id") not in s._saved_message_ids()):
+                    if delivery.get("steer"):
+                        item.pop("behind", None)
+                        if steering is not None and steering.get(delivery["id"]) in (None, "promptRequired"):
+                            item["turn_start"] = True
+                            continue
+                    elif receipts is not None and receipts.get(s.id) != delivery["id"]:
+                        continue
                 s.queue.remove(item)
                 s.sent.pop(item["id"], None)
                 item.pop("queued", None)

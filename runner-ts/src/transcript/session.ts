@@ -134,7 +134,7 @@ export class Session {
   pending: Item[] = [];
   sent = new Map<string, Item>();
   // Keep transport metadata out of transcript items and API responses.
-  deliveries = new Map<string, { id: string; host: number | null }>();
+  deliveries = new Map<string, { id: string; host: number | null; steer?: boolean }>();
 
   loadedIn: string | null = null;
   loadedHost: AcpHostView | null = null;
