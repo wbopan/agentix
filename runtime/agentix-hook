@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""Hook of the agentix plugin.
+
+  agentix-hook pre-tool --client antigravity
+      Refuses Antigravity's built-in swarm tools so groups work through Agentix channels, and its
+      in-process `schedule` timer, which dies with the process: timed wakes are the board's `post(at)`.
+
+Python standard library only; failures always fail open so a hook never blocks a tool.
+"""
+import json
+import sys
+
+REFUSED = (
+    "Antigravity's own swarm is turned off. Use the agentix MCP tools instead: "
+    "spawn, post, read, subscribe, agents, update, settings, configs, read_conversation."
+)
+REFUSED_SCHEDULE = (
+    "The built-in schedule timer is turned off: it dies when this process restarts. To be woken later, "
+    "call the agentix post tool addressed to yourself with `at` (a time with its zone), then end your turn."
+)
+
+
+def _tool_name() -> str:
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+        tc = payload.get("toolCall") if isinstance(payload, dict) else None
+        return str(tc.get("name") or "") if isinstance(tc, dict) else ""
+    except Exception:
+        return ""
+
+
+def main(argv: list[str]) -> dict:
+    command = argv[0] if argv else ""
+    client = argv[argv.index("--client") + 1] if "--client" in argv else "antigravity"
+    tool = _tool_name()
+    if command == "pre-tool" and client == "antigravity" and tool in ("swarm", "swarm_wait", "read_board", "post_message", "schedule"):
+        return {"decision": "deny", "reason": REFUSED_SCHEDULE if tool == "schedule" else REFUSED}
+    return {}
+
+
+if __name__ == "__main__":
+    try:
+        out = main(sys.argv[1:])
+    except Exception as e:  # fail open: the conversation goes on either way
+        print("agentix: %s" % e, file=sys.stderr)
+        out = {}
+    print(json.dumps(out))
