@@ -138,14 +138,16 @@ Use these; do not draw another version. Names are where the one implementation l
  a plain text label in normal primary ink (`.semibold` weight, `.primary`, matching standard inline
  navigation titles and `PaneTitle`, with no glass capsule, no chevron, no menu, and non-interactive
  so Mac titlebar dragging passes through). It is the toolbar's `.principal` item on iPhone/iPad
- (with `.sharedBackgroundVisibility(.hidden)`), centred over the titlebar on the Mac, and reused
+ (with `.sharedBackgroundVisibility(.hidden)`), centred over the chat on the Mac, and reused
  for worker titles in the right pane and iPhone drawer.
 - **Native macOS `.principal` toolbar items:** Native macOS supports `ToolbarItem(placement:.principal)`
  inside `NavigationSplitView`'s detail column directly, so chat titles, Channels switcher, and
  Runtime section pickers use native toolbar items on both iOS/iPadOS and macOS (zero Catalyst
  titlebar overlays or private AppKit reflection, enforced by `agent-state-check.js`).
-- Keep interactive Mac pane controls within the detail safe area, including the closed toggle.
- AppKit receives clicks in the title bar even when the pane is visible underneath it.
+- Put the Mac pane controls and closed toggle in native toolbar items alongside the chat title.
+ AppKit receives clicks in the title bar even when a button is visible underneath it.
+ Keep the content clear of the toolbar without adding another row. In narrow web panes,
+ keep the address editable and move history navigation into the page menu.
 - Pane page title: `PaneTitle` (Overview), the same in the iPad/Mac pane bar and the iPhone drawer.
 - Custom glass control: `.glassControl(shape)` (`.glassEffect(.regular.interactive)`), which
  gives native press feedback (brightens and grows). Never hand-roll glass or its press. Over a

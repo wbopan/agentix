@@ -42,6 +42,9 @@ private struct Watch<Value: Equatable>: View {
 }
 
 struct ChatView: View {
+#if os(macOS)
+    @Environment(\.chatColumnWidth) private var chatColumnWidth
+#endif
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
     @Environment(\.colorScheme) private var colorScheme
@@ -805,14 +808,39 @@ struct ChatView: View {
 
     // MARK: Toolbar & navigation helpers
 
-    @ToolbarContentBuilder
-    private var toolbar: some ToolbarContent {
+    private var principalTitle: some ToolbarContent {
         ToolbarItem(placement: .principal) {
             ChatHeader(title: title)
                 .frame(maxWidth: 360)
                 .transaction(value: sessionID) { $0.animation = nil }
         }
         .sharedBackgroundVisibility(.hidden)
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+#if os(macOS)
+        if let width = chatColumnWidth {
+            ToolbarSpacer(.flexible, placement: .primaryAction)
+            // A principal item centers on the window, potentially right over a divider.
+            // Align with the chat instead, keeping the leading system controls clear.
+            if width > 0 {
+                let inset = PaneToolbar.leadingInset
+                let available = max(0, width - inset)
+                ToolbarItem(placement: .primaryAction) {
+                    ChatHeader(title: title)
+                        .padding(.trailing, min(inset, max(0, available - 120)))
+                        .frame(width: available)
+                        .transaction(value: sessionID) { $0.animation = nil }
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
+        } else {
+            principalTitle
+        }
+#else
+        principalTitle
+#endif
         if nav.hasDrawer {
             ToolbarItem(placement: .barLeading) {
                 Button { nav.toggle() } label: { RoundIcon(glyph: .chats) }
