@@ -32,6 +32,8 @@ import { type Person, type Pronoun, render } from "../text/render";
 import { RESIDENT, residentFiles, residentText, WikiError } from "./wiki";
 
 const GUIDES: Record<string, readonly string[]> = {
+  ".codex/CODEX.md": [],
+  ".gemini/AGENTS.md": [],
   "AGENTS.md": [".claude/rules/agentix.md", ".codex/AGENTS.md", ".gemini/config/rules/agentix.md"],
   "PRINCIPLES.md": [".claude/rules/principles.md", ".gemini/config/rules/principles.md"],
 };
@@ -75,14 +77,10 @@ function linkIfAbsent(path: string, target: string, notes: string[]): void {
   symlinkSync(target, path);
 }
 
-function linkForce(path: string, target: string): void {
+function linkWikiRule(path: string, target: string): void {
+  if (isLink(path) && readlinkSync(path) === target) return;
+  if (lexists(path)) throw new WikiError(`Wiki rule path already in use: ${path}`);
   mkdirSync(dirname(path), { recursive: true });
-  try {
-    const ls = lstatSync(path);
-    if (ls.isSymbolicLink() && readlinkSync(path) === target) return;
-    if (ls.isSymbolicLink() || ls.isFile()) unlinkSync(path);
-    else return;
-  } catch { /* absent */ }
   symlinkSync(target, path);
 }
 
@@ -154,11 +152,14 @@ function gitSync(cwd: string, ...args: string[]): string {
 export function seedWiki(root: string, person: Partial<Person>, templatesDir = join(repoRoot(), "home")): void {
   mkdirSync(root, { recursive: true });
   gitSync(root, "init", "--quiet");
-  for (const name of RESIDENT) {
+  for (const folder of ["people", "areas", "topics"]) mkdirSync(join(root, folder), { recursive: true });
+  const guides = ["README.md", "SPEC.md"].filter(name => existsSync(join(templatesDir, "wiki", name)));
+  const pages = [...RESIDENT, ...guides];
+  for (const name of pages) {
     const raw = readFileSync(join(templatesDir, "wiki", name), "utf8");
     writeAtomic(join(root, name), render(raw, person));
   }
-  gitSync(root, "add", "--", ...RESIDENT);
+  gitSync(root, "add", "--", ...pages);
   gitSync(root, "-c", "user.name=agentix", "-c", "user.email=agentix@localhost", "commit", "--quiet", "-m", "New Wiki");
 }
 
@@ -177,7 +178,7 @@ export function installRules(home: string, person?: Partial<Person>, templatesDi
     ".codex/rules/memory-rules.md",
     ".claude/rules/memory-rules.md",
   ];
-  for (const mount of mounts) linkForce(join(home, mount), rules);
+  for (const mount of mounts) linkWikiRule(join(home, mount), rules);
 }
 
 export interface SetupWikiOptions {
@@ -261,7 +262,7 @@ export function setupWiki(
     residentFiles(home, "claude");
     for (let index = 0; index < RESIDENT.length; index++) {
       const name = RESIDENT[index];
-      linkForce(join(home, ".codex", "rules", `wiki-${index}-${name}`), join(root, name));
+      linkWikiRule(join(home, ".codex", "rules", `wiki-${index}-${name}`), join(root, name));
     }
     installRules(home, person, templatesDir);
   });

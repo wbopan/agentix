@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   hasWiki,
@@ -12,6 +12,7 @@ import {
   wikiRoot,
 } from "../src/home/wiki";
 import { installHome, personOf, setupWiki } from "../src/home/home";
+import { codexSystemPrompt } from "../src/engines/codex";
 import {
   defaultInstructionPaths,
   deleteInstructionRule,
@@ -87,12 +88,42 @@ describe("wiki & home bootstrap", () => {
     ).rejects.toThrow(WikiConflict);
   });
 
+  it.each([".claude/rules/memory-rules.md", ".codex/rules/wiki-0-profile.md"])(
+    "keeps a local file or unrelated symlink at %s and reports the conflict",
+    (mount) => {
+      for (const kind of ["file", "link"]) {
+        const home = makeTemp();
+        const path = join(home, mount);
+        mkdirSync(dirname(path), { recursive: true });
+        if (kind === "file") writeFileSync(path, "local rule");
+        else symlinkSync("other-rule", path);
+        expect(() => installHome(home)).toThrow(`Wiki rule path already in use: ${path}`);
+        if (kind === "file") expect(readFileSync(path, "utf8")).toBe("local rule");
+        else expect(readlinkSync(path)).toBe("other-rule");
+      }
+    },
+  );
+
   it("installs standing guides into a fresh home directory", () => {
     const fakeHome = makeTemp();
-    installHome(fakeHome, personOf("ada", "Ada", "she"));
+    installHome(fakeHome, personOf("ada", "Ada", "she", "en"));
     expect(existsSync(join(fakeHome, "AGENTS.md"))).toBe(true);
     expect(existsSync(join(fakeHome, "PRINCIPLES.md"))).toBe(true);
     expect(readFileSync(join(fakeHome, "AGENTS.md"), "utf8")).toContain("Ada");
+    const root = wikiRoot(fakeHome);
+    for (const folder of ["people", "areas", "topics"]) expect(existsSync(join(root, folder))).toBe(true);
+    expect(readFileSync(join(root, "SPEC.md"), "utf8")).toContain("proj-<name>/<slug>.md");
+    expect(readFileSync(join(root, "README.md"), "utf8")).toContain("Ada");
+    expect(Object.keys(residentFiles(fakeHome, "codex"))).toEqual(["profile.md", "preferences.md", "MEMORY.md", "recent.md"]);
+    const blocks = codexSystemPrompt(undefined, fakeHome)!.content;
+    expect(blocks.filter(b => b.text.includes("Reply to Ada in English"))).toHaveLength(1);
+    const gemini = join(fakeHome, ".gemini", "AGENTS.md");
+    expect(readFileSync(gemini, "utf8")).toContain("Write to Ada in English");
+    writeFileSync(gemini, "Local instructions");
+    writeFileSync(join(root, "SPEC.md"), "Custom format");
+    installHome(fakeHome);
+    expect(readFileSync(gemini, "utf8")).toBe("Local instructions");
+    expect(readFileSync(join(root, "SPEC.md"), "utf8")).toBe("Custom format");
   });
 });
 

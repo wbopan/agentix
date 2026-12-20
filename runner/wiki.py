@@ -226,12 +226,15 @@ def resident_text(text):
 
 
 def seed(root, person):
-    """A new Wiki of the user's own, when there is none to clone: the resident files and one commit."""
+    """Create the startup files and topic guide in a new local Wiki."""
     root.mkdir(parents=True)
     git(root, "init", "--quiet")
-    for name in RESIDENT:
+    for folder in ("people", "areas", "topics"):
+        (root / folder).mkdir()
+    pages = (*RESIDENT, "README.md", "SPEC.md")
+    for name in pages:
         atomic_text(root / name, render.render((HOME_TEMPLATES / "wiki" / name).read_text(encoding="utf8"), person))
-    git(root, "add", "--", *RESIDENT)
+    git(root, "add", "--", *pages)
     git(root, "-c", "user.name=agentix", "-c", "user.email=agentix@localhost", "commit", "--quiet", "-m", "New Wiki")
 
 

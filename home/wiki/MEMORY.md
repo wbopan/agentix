@@ -4,4 +4,12 @@ trigger: always_on
 
 # Index
 
-One line per topic file in this Wiki: `[path](path) — what it covers`. Open a file before relying on it.
+One line per topic page: `[Title](folder/slug.md) — when to read it`. Open the page before relying on it.
+
+## Projects
+
+## Areas
+
+## People
+
+## Topics

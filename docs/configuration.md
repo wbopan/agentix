@@ -25,11 +25,16 @@ the sign-in token and QR code again.
 | `~/.config/agentix` | This machine's name, the hub it uses, its token, and the saved person and sandbox settings. |
 | `~/.local/share/agentix` | Runner state, rendered role skills and the engines' ACP adapters. |
 | `~/AGENTS.md`, `~/PRINCIPLES.md`, `~/MEMORY-RULES.md` | What every agent reads. Written once, then yours to edit. |
+| `~/.codex/CODEX.md`, `~/.gemini/AGENTS.md` | Engine instructions for Codex and Antigravity, respectively. |
 | `~/personal-wiki` | The shared memory. |
 | `~/projects/<name>` | Repositories agents can work in. |
 | `~/worktrees/<agent>/<name>` | Each agent's own worktree. |
 
-`up` never replaces a file that is already there.
+Both home installers render the [Codex](../home/.codex/CODEX.md) and [Antigravity](../home/.gemini/AGENTS.md)
+templates with your name and reply language when the destination is missing. Existing guides, engine files
+and symlinks take precedence. Claude Code reads the shared guides through `~/.claude/rules/` and keeps
+any local `~/.claude/CLAUDE.md`. If a file or unrelated symlink occupies a required Wiki rule path,
+installation stops and reports the path, preserving the original. Role skills refresh on each install.
 
 ## Account commands
 
