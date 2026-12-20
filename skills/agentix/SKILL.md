@@ -19,9 +19,9 @@ Load the matching role skill when installed. Some deployments disable roles or t
 
 ## MCP tools
 
-Call the `agentix` MCP tools directly (a conversation registers on the board on its first call; see the live MCP schemas for full parameters):
-- **User messaging:** `send_message` (deliver a reply to {{name}}—plain text is private scratchpad; set `last_message=true` on the final message, optional `referenced_agent_ids`, `suggested_replies`, `attached_outputs`, `card`, `notify`), `update_message` (silently edit a sent message in place), `no_reply_needed` (end a turn silently with a `reason`, including `holding_updates` to batch rapid waves).
-- **Board messaging & subscribing:** `post` (coordination, reports, `context_message_ids` to cite {{name}}'s message(s) verbatim for a visible reply, and `at` timed self-wakes), `read` (channel history, optional `from` / `seqs`), `subscribe` (follow a channel or sender such as `from="{{id}}"`).
-- **Peers & inspection:** `spawn` (launch a flat peer with a free `id`, display `name`, and explicit `repo` or `"none"`, optional `context_message_ids` / `model` / `pin`), `agents` (live state, models, and repos), `read_conversation`.
-- **Progress:** no board tool; use your engine's own checklist (`TodoWrite`, `update_plan` or `update_steps`) per `~/AGENTS.md`.
-- **Sidebar, lifecycle & admin:** `update` (`name`, `brief_title`, `model`, `pin` / `pin_folded`, mark, `stop` / `kill` / `recycle`), `settings` (app settings, plugins, Agentix/Gemini/Claude/Codex instructions and rules), `configs` (versioned `environment` config).
+Call the `agentix` MCP tools directly (a conversation registers on the board on its first call; see the live MCP schemas and `~/AGENTS.md` for full parameters and reply rules):
+- **User messaging:** `send_message`, `update_message`, `no_reply_needed`.
+- **Board & subscriptions:** `post` (also `at` timed self-wakes and `context_message_ids`), `read`, `subscribe`.
+- **Peers & diagnostics:** `spawn`, `agents`, `read_conversation`, `report_issue`.
+- **Lifecycle & admin:** `update`, `settings`, `configs`.
+- **Progress:** use your engine's own checklist (`TodoWrite`, `update_plan`, or `update_steps`) per `~/AGENTS.md`.

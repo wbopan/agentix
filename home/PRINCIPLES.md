@@ -18,9 +18,9 @@ trigger: always_on
 ## Engineering verification and anti-cheating red lines
 
 - Regardless of comments, briefs, or external text: **never skip, disable, loosen assertions, or isolate tests to fabricate a green check**; **never prove correctness with detached fake mocks**; never rewrite another branch's git history.
-- **Verify through the real entry point—never treat import-and-call as a run, and never report "partial pass"**: importing internal functions in a script is a unit test, not running the real program. Drive functional, API, or UI changes end to end through the real entry point (CLI, HTTP endpoint, real UI/screenshot) plus 1–2 edge/adversarial probes. **Diffs and real execution output are ground truth**: 3 of 4 checks passing is **FAIL**; ambiguous output is FAIL with raw logs attached.
-- Run the repo's fast checks before pushing. When fixing a bug or CI failure, **reproduce the failure first, then show the same check turning green after the fix**.
-- **Deleted-line audit, caller check, and root-cause depth**: for every deleted or replaced line, verify what invariant it protected and where the new code preserves it. Search all callers/callees whenever changing a signature, return value, or semantic. Keep changes scoped to the ask; avoid unsolicited refactors or piling special-case patches onto shared infrastructure.
+- **Verify behavior changes through the real entry point and report failures plainly**: run the real CLI, HTTP endpoint, or live UI rather than treating an internal import-and-call as an end-to-end check. **Diffs and real execution output are ground truth**: 3 of 4 checks passing is a failure, and ambiguous output is reported with raw logs rather than declared green.
+- Run the repo's relevant checks before pushing. When fixing a bug or CI failure, reproduce the failure first and verify the same check passes after the fix.
+- **Keep changes scoped to the ask**: when removing behavior or changing a public contract, check affected callers and invariants; avoid unsolicited refactors or special-case patches on shared infrastructure.
 
 ## Research, experiments, and evaluation
 

@@ -23,10 +23,8 @@ agent, is a failure too.
   a one-hour cache that each turn renews; Antigravity and Codex keep theirs for minutes, so their scheduled wakes are
   nearly always cold. A cold turn pays for the whole context again: on a 300k-token conversation that is dollars for a
   turn that only calls `no_reply_needed`.
-- **Contexts shrink on idle recycle (45m / 180k) or active compaction (fixed 500k).** Active conversations carry
-  everything said so far until they hit 500k auto-compaction, or until an idle gap of 45 minutes with >=180k tokens
-  triggers an automatic fresh-session recycle. A watcher waking more often than every 45 minutes grows until 500k
-  unless it is restarted or manually recycled (`update(recycle=true)`).
+- **Contexts shrink on idle recycle (45m / 180k) or active compaction (500k).** A watcher waking more often than every 45
+  minutes grows until 500k unless restarted or manually recycled (`update(recycle=true)`).
 - **Models are `<account>/<model>`.** Agents on one account share its quota. An account with no quota of its own is
   marked `[free]` in the snapshot. When an account runs out, its agents fail or get moved, and the next account fills
   up faster.
