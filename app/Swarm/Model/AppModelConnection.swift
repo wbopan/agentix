@@ -212,7 +212,9 @@ extension AppModel {
         let visible = Array(visibleSessionIDs)
         guard !visible.isEmpty else { return }
         await withTaskGroup(of: Void.self) { group in
-            for id in visible where details[id] != nil || failed[id] != nil {
+            // A first mirror request can still be in flight when its runner reconnects.
+            // Supersede it so its old generation cannot install a read-only detail.
+            for id in visible where details[id] != nil || failed[id] != nil || loading[id] != nil {
                 group.addTask { await self.load(id, force: true) }
                 group.addTask { await self.loadPeers(id) }
             }
@@ -348,7 +350,8 @@ extension AppModel {
 
     func load(_ id: String, force: Bool = false, warm: Bool = false) async {
         let isStale = stale.contains(id)
-        if !force, details[id] != nil {
+        // A hidden mirror request can finish after a reset. Revalidate it on return.
+        if !force, let cached = details[id], cached.state.offline != true {
             touchDetail(id)
             if isStale, loading[id] == nil {
                 refreshStaleDetail(id)
@@ -356,7 +359,14 @@ extension AppModel {
             return
         }
         if !force, let running = loading[id] {
-            return await running.value
+            // Returning before a hidden request finishes can join a pre-reset mirror read.
+            // Only its first foreground waiter retries, and a forced load never joins again.
+            let joined = loadGeneration[id]
+            await running.value
+            if !warm, !Task.isCancelled, loadGeneration[id] == joined, details.peek(id)?.state.offline == true {
+                await load(id, force: true)
+            }
+            return
         }
         if force {
             loading[id]?.cancel()

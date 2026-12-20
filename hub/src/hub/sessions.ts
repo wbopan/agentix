@@ -505,6 +505,10 @@ export async function sessionDetail(h: Hub, request: Request, sid: string, url: 
   if (!response.ok) return response;
 
   const machineHdr = response.headers.get("X-Agentix-Machine");
+  if (!machineHdr && !before) {
+    const owner = h.board.machineOf(sid) ?? h.found.get(sid) ?? h.mirror.owner(sid);
+    if (owner && !h.live(owner)) h.events.noteOfflineRead(owner);
+  }
   const needsOfflineArtifacts = !machineHdr && Boolean(h.env.STATE);
   const lineage = limit === 1 ? [] : h.board.retiredLineage(sid);
 

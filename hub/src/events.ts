@@ -56,6 +56,15 @@ export class EventLog {
     return row?.g == null ? FIRST : Number(row.g);
   }
 
+  /** Read-only snapshots can outlive both the outage and this Hub instance. Coalesce them per owner. */
+  noteOfflineRead(machine: string): void {
+    this.sql.exec("INSERT OR IGNORE INTO hub_meta (key, value) VALUES (?, '1')", "offline:" + machine);
+  }
+
+  takeOfflineReads(machine: string): boolean {
+    return this.sql.exec("DELETE FROM hub_meta WHERE key = ? RETURNING key", "offline:" + machine).toArray().length > 0;
+  }
+
   /** Where this log stopped on a machine's own stream, or null when it never followed it. */
   cursor(machine: string): Cursor | null {
     const row = this.sql.exec("SELECT boot, seq FROM hub_cursors WHERE machine = ?", machine).toArray()[0] as Row | undefined;
