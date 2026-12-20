@@ -137,7 +137,7 @@ function extractSnippet(text: string, terms: string[], maxLen = 110): string {
 }
 
 export class Mirror {
-  constructor(private sql: Sql) {
+  constructor(private sql: Sql & { transaction?<T>(run: () => T): T }) {
     sql.exec(SCHEMA);
   }
 
@@ -149,6 +149,10 @@ export class Mirror {
   }
 
   push(p: Push): { items: number } {
+    return this.sql.transaction ? this.sql.transaction(() => this.writeBatch(p)) : this.writeBatch(p);
+  }
+
+  private writeBatch(p: Push): { items: number } {
     if (p.first) this.sql.exec("DELETE FROM items WHERE session = ?", p.id);
     for (const item of p.items) {
       this.sql.exec("INSERT OR REPLACE INTO items (session, id, ord, body) VALUES (?, ?, ?, ?)", p.id, String(item.id), Number(item.ord) || 0, JSON.stringify(item));

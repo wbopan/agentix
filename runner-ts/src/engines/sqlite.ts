@@ -1,10 +1,21 @@
-// Read-only SQLite access on Node 22 (`node:sqlite`) and Antigravity generator-metadata / trajectory decoders.
+// SQLite access on Node 22 (`node:sqlite`) and Antigravity generator-metadata / trajectory decoders.
 
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
+import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Msg } from "./agy-proto";
 
 export const DB_BUSY_TIMEOUT_MS = 2000;
+
+/** Inspection can query an existing cache or an empty schema without creating files. */
+export function openStatsDb(path: string, schema: string, readOnly: boolean): DatabaseSync {
+  if (!readOnly) mkdirSync(dirname(path), { recursive: true });
+  const existing = readOnly && existsSync(path);
+  const db = new DatabaseSync(readOnly && !existing ? ":memory:" : path, { readOnly: existing });
+  db.exec("PRAGMA busy_timeout = 10000");
+  if (!existing) db.exec(schema);
+  return db;
+}
 
 export function isDbBusy(err: unknown): boolean {
   const msg = String(err || "").toLowerCase();

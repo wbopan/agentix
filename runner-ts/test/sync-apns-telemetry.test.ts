@@ -108,7 +108,10 @@ describe("sync/shared, sync/state, apns, and telemetry", () => {
     const stateDir = makeTemp();
     writeFileSync(join(stateDir, "r2-versions.json"), "{}");
     const r2 = new R2State({ stateDir, enabled: true });
-    r2.markInPlaceRestart();
+    expect(r2.markInPlaceRestart()).toBe(false);
+    expect(r2.consumeInPlaceRestart()[0]).toBe(false);
+    r2.skipRestoreInPlace();
+    expect(r2.markInPlaceRestart()).toBe(true);
     const [inPlace, pending] = r2.consumeInPlaceRestart();
     expect(inPlace).toBe(true);
     expect(Array.isArray(pending)).toBe(true);

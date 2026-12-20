@@ -17,6 +17,8 @@ export interface HostHello {
   sessions?: Record<string, Record<string, unknown>>;
   touched?: string[];
   active_prompts?: Record<string, number>;
+  prompt_receipts?: Record<string, string>;
+  steering_receipts?: Record<string, "pending" | "injected" | "promptRequired">;
   account_dir?: string;
   codex_home?: string;
   codex_auth_mtime?: number;
@@ -36,6 +38,7 @@ export interface RpcResponse {
 }
 
 export interface RpcHandlers {
+  hello(hello: HostHello): void;
   /** A notification from the engine (session/update ...). */
   notify(method: string, params: Record<string, unknown>): void;
   /** A request from the engine (a permission prompt, a question); the result is sent back. */
@@ -44,7 +47,9 @@ export interface RpcHandlers {
   hostEvent(event: Record<string, unknown>): void;
 }
 
-type Pending = { resolve: (m: RpcResponse) => void };
+export interface Delivery { id: string; accepted?(): void }
+
+type Pending = { accepted?: () => void; resolve: (m: RpcResponse) => void };
 
 /** Connects to a host socket; resolves null when nothing listens there. */
 export function dial(path: string, timeoutMs = 2000): Promise<Socket | null> {
@@ -68,6 +73,7 @@ export class RpcConnection {
     this.hello = new Promise((ok, fail) => { gotHello = ok; noHello = fail; });
     let first = true;
     const rl = createInterface({ input: sock, crlfDelay: Infinity });
+    rl.on("error", () => sock.destroy());
     rl.on("line", (line) => {
       let msg: unknown;
       try { msg = JSON.parse(line); } catch { return; }
@@ -75,6 +81,8 @@ export class RpcConnection {
         first = false;
         const hello = (msg as Record<string, unknown> | null)?.agyhost as HostHello | undefined;
         if (!hello?.pid) { noHello(new AcpError("agyhost sent no hello")); sock.destroy(); return; }
+        // A prompt_done may follow hello in the same read, before waitHello resumes.
+        this.h.hello(hello);
         gotHello(hello);
         return;
       }
@@ -98,6 +106,10 @@ export class RpcConnection {
   private dispatch(raw: unknown): void {
     if (!raw || typeof raw !== "object") return;
     const msg = raw as Record<string, unknown>;
+    if (msg.agyhost_event === "accepted" && typeof msg.id === "number") {
+      this.pending.get(msg.id)?.accepted?.();
+      return;
+    }
     if (msg.agyhost_event) { this.h.hostEvent(msg); return; }
     if ("method" in msg && "id" in msg) {
       this.h.request(String(msg.method), (msg.params as Record<string, unknown>) || {}).then(
@@ -113,20 +125,24 @@ export class RpcConnection {
   }
 
   send(obj: unknown): void {
-    if (this.closedFlag || this.sock.destroyed) throw new AcpError("agy is not running");
+    if (this.closedFlag || this.sock.destroyed || this.sock.errored || !this.sock.writable) throw new AcpError("agy is not running");
     this.sock.write(JSON.stringify(obj) + "\n");
   }
 
   /** Sends a request; resolves with the raw answer message ({result} or {error}), or {detached: true} when the
    * connection ends first. A non-positive `timeoutMs` (e.g. 0) waits without a timeout. */
-  request(method: string, params: unknown, timeoutMs: number): Promise<RpcResponse> {
+  request(method: string, params: unknown, timeoutMs: number, delivery?: Delivery): Promise<RpcResponse> {
     const id = ++this.nextId;
     return new Promise((resolve) => {
       const t = timeoutMs > 0
         ? setTimeout(() => { this.pending.delete(id); resolve({ timedOut: true }); }, timeoutMs)
         : null;
-      this.pending.set(id, { resolve: (m) => { if (t) clearTimeout(t); resolve(m); } });
-      try { this.send({ jsonrpc: "2.0", id, method, params }); } catch (e) {
+      this.pending.set(id, { accepted: delivery?.accepted, resolve: (m) => { if (t) clearTimeout(t); resolve(m); } });
+      try {
+        this.send({ jsonrpc: "2.0", id, method, params, agyhost_delivery: delivery?.id || undefined });
+        // Older hosts have no receipt channel. Do not replay a submitted prompt on them.
+        if (delivery && !delivery.id) delivery.accepted?.();
+      } catch (e) {
         if (t) clearTimeout(t);
         this.pending.delete(id);
         resolve({ sendError: String((e as Error).message) });

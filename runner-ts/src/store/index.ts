@@ -131,7 +131,7 @@ export interface StoreOptions {
   telemetry?: Telemetry;
   sandboxBackend?: Backend;
   readOnly?: boolean;
-  onRegisterBoard?: (sid: string, cwd: string, engine: string) => void;
+  onRegisterBoard?: (sid: string, cwd: string, engine: string, model: string) => Promise<string | undefined>;
 }
 
 export class Store {
@@ -141,7 +141,7 @@ export class Store {
   readonly telemetry: Telemetry;
   sandboxBackend: Backend;
   readonly readOnly: boolean;
-  onRegisterBoard?: (sid: string, cwd: string, engine: string) => void;
+  onRegisterBoard?: (sid: string, cwd: string, engine: string, model: string) => Promise<string | undefined>;
 
   readonly sessions = new Map<string, Session>();
   readonly children = new Map<string, string[]>();
@@ -198,7 +198,7 @@ export class Store {
     this.agyDir = opts.agyDir ?? AGY_CLI;
     this.stateDir = opts.stateDir ?? STATE;
     this.events = opts.events ?? new Events();
-    this.telemetry = opts.telemetry ?? new Telemetry(join(this.stateDir, "telemetry.db"));
+    this.telemetry = opts.telemetry ?? new Telemetry(opts.readOnly ? ":memory:" : join(this.stateDir, "telemetry.db"));
     this.sandboxBackend = opts.sandboxBackend ?? "direct";
     this.readOnly = opts.readOnly ?? false;
     this.onRegisterBoard = opts.onRegisterBoard;
@@ -615,8 +615,10 @@ export class Store {
         }
         if (shuttingDown()) return;
         if (boot) this.restorePending();
-        this.savePending();
-        drainIdleQueues(this);
+        if (!this.readOnly) {
+          this.savePending();
+          drainIdleQueues(this);
+        }
         if (doPoll) {
           for (const [sid, s] of this.sessions) {
             if (s.busy || s.dirty || s.tail.length) {
@@ -625,7 +627,7 @@ export class Store {
           }
         }
         if (shuttingDown()) return;
-        const [jobs, listChanged] = this.notifications.process(boot, t);
+        const [jobs, listChanged] = this.readOnly ? [[], false] : this.notifications.process(boot, t);
         for (const s of [...this.sessions.values()]) {
           let needPeriodic = false;
           if (doScan && s.snapshot.size) {
@@ -650,8 +652,8 @@ export class Store {
           this.booting = false;
           this.events.emit("reset", { boot: this.events.boot });
         }
-        if (jobs.length) this.notifications.dispatchApns(jobs);
-        if (boot || t - lastCleanup >= 3600) {
+        if (!this.readOnly && jobs.length) this.notifications.dispatchApns(jobs);
+        if (!this.readOnly && (boot || t - lastCleanup >= 3600)) {
           cleanupUploads();
           if (this.sandboxBackend !== "direct") {
             void sandboxHousekeeping(this.sandboxBackend, () => this.sandboxBusyDirs()).catch((e) =>
@@ -685,7 +687,7 @@ export class Store {
     this.liveSeq = Math.max(this.liveSeq, n);
   }
 
-  savePending(): void { saveStorePending(this); }
+  savePending(): boolean { return saveStorePending(this); }
   restorePending(): void { restoreStorePending(this); }
 
   // ---- Antigravity account & host staleness tracking --------------------------------------
@@ -749,6 +751,10 @@ export class Store {
     if (s.source === "claude") return this.pools.getClaude(s.account);
     if (s.source === "codex") return this.pools.getCodex(s.account);
     return this.pools.agyForSession(s.id);
+  }
+
+  hasAdoptedPrompt(s: Session): boolean {
+    return this.hostAcpSync(s)?.activePrompts[s.id] !== undefined;
   }
 
   inTurn(s: Session): boolean {
@@ -840,11 +846,12 @@ export class Store {
     this.saveCodexSessions();
   }
 
-  onBoard(s: Session, engine: string): void {
+  async onBoard(s: Session, engine: string): Promise<void> {
     if (!this.onRegisterBoard) return;
     const cwd = boardCwd(s.effectiveCwd || s.cwd);
     try {
-      this.onRegisterBoard(s.id, cwd, engine);
+      const name = await this.onRegisterBoard(s.id, cwd, engine, s.model || "");
+      if (name) this.markBoard(s.id, name);
     } catch (e) {
       log("onBoard failed", s.id, e);
     }
@@ -968,7 +975,12 @@ export class Store {
   stateBridge(): StateStoreBridge {
     const self = this;
     return {
-      get: (sid) => self.get(sid),
+      get: (sid) => {
+        try { return self.get(sid); } catch (error) {
+          if (error instanceof NotFoundError) return null;
+          throw error;
+        }
+      },
       exportConversation: (s) => self.exportConversation(s as Session),
       importConversation: (sid, blob, opts) => self.importConversation(sid, blob, { restore: opts.restore }),
       orgBlob: () => self.orgBlob(),

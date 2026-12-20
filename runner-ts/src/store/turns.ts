@@ -580,13 +580,13 @@ export async function runPromptLoop(
     while (items.length) {
       while (s.compacting) await sleep(250);
       if (!s.loaded) {
-        const acp0 = await store.acpOf(s);
-        const kind = acp0.ready.isOpen ? "load" : "agy";
-        const tStart = store.now();
-        for (const it of items) it.starting = kind;
-        s.dirty = true;
-        store.wake();
         try {
+          const acp0 = await store.acpOf(s);
+          const kind = acp0.ready.isOpen ? "load" : "agy";
+          const tStart = store.now();
+          for (const it of items) it.starting = kind;
+          s.dirty = true;
+          store.wake();
           await ensureLoaded(store, s);
           const secs = Math.round((store.now() - tStart) * 1000) / 1000;
           s.lastStart = { at: tStart, secs, kind };
@@ -630,6 +630,18 @@ export async function runPromptLoop(
         if (delayMs) await sleep(delayMs);
       }
 
+      // Loading can reconnect to a host with a turn already in progress.
+      // Keep the prompt blocks until prompt_done wakes the queue pump.
+      if (store.hasAdoptedPrompt(s)) {
+        for (const item of items) item.queued = true;
+        s.queue.unshift(...items);
+        s.turn = false;
+        s.dirty = true;
+        store.wake();
+        detached = true;
+        return;
+      }
+
       const stopped = items.filter((it) => (it.ts ?? 0) <= s.stoppedAt);
       for (const it of stopped) {
         s.sent.delete(it.id);
@@ -647,12 +659,28 @@ export async function runPromptLoop(
         item.ts = store.now();
         s.lastSend = item.ts;
         const blocks = s.sent.get(item.id);
-        s.sent.delete(item.id);
         if (Array.isArray(blocks)) prompt.push(...blocks);
       }
       s.tailOpen = false;
       s.dirty = true;
+      const sending = items;
+      const originalBlocks = sending.map(it => s.sent.get(it.id));
       items = [];
+      const dispatch = (acp: EngineProcess) => {
+        if (shuttingDown()) throw new AcpDetached("detaching");
+        const id = acp.hello?.prompt_receipts ? randomUUID() : "";
+        const delivery = { id, host: acp.hostPid };
+        for (const it of sending) s.deliveries.set(it.id, delivery);
+        // A restart between the socket write and the receipt must see the same delivery ID.
+        if (!store.savePending()) throw new AcpError("Could not save prompt delivery");
+        const accepted = () => {
+          for (const it of sending) s.sent.delete(it.id);
+          store.wake();
+        };
+        return acp.call<{ stopReason?: string }>("session/prompt", { sessionId: s.id, prompt }, {
+          timeoutMs: 0, delivery: { id, accepted },
+        });
+      };
 
       let error: string | null = null;
       let stop: string | null = null;
@@ -660,6 +688,7 @@ export async function runPromptLoop(
       const t0 = store.now();
       const isCompactCmd = prompt.some((b) => b.type === "text" && String(b.text || "").trimStart().startsWith("/compact"));
 
+      if (!prompt.length) for (const it of sending) s.sent.delete(it.id);
       if (prompt.length) {
         s.inflight++;
         if (!s.stream || s.inflight === 1) s.stream = newStreamState(t0);
@@ -669,7 +698,7 @@ export async function runPromptLoop(
           let result: { stopReason?: string };
           try {
             await ensureAgyModelBeforePrompt(store, s, acp);
-            result = ((await acp.call("session/prompt", { sessionId: s.id, prompt }, { timeoutMs: 0 })) || {}) as { stopReason?: string };
+            result = (await dispatch(acp)) || {};
           } catch (e) {
             if (!(e instanceof AcpError)) throw e;
             const msg = e.message;
@@ -679,10 +708,16 @@ export async function runPromptLoop(
             store.telemetry.record("acp_session_reload", { session: s.id, source: s.source, error: msg.slice(0, 200) });
             s.loaded = false;
             delete acp.adopted[s.id];
+            // The engine rejected this attempt before starting a turn. Keep the retry replayable during load.
+            sending.forEach((it, index) => {
+              s.deliveries.delete(it.id);
+              const blocks = originalBlocks[index];
+              if (blocks) s.sent.set(it.id, blocks);
+            });
             await ensureLoaded(store, s);
             acp = await store.acpOf(s);
             await ensureAgyModelBeforePrompt(store, s, acp);
-            result = ((await acp.call("session/prompt", { sessionId: s.id, prompt }, { timeoutMs: 0 })) || {}) as { stopReason?: string };
+            result = (await dispatch(acp)) || {};
           }
           stop = result.stopReason ?? null;
           if (stop !== null && stop !== "end_turn" && stop !== "cancelled") error = stop;
@@ -697,6 +732,12 @@ export async function runPromptLoop(
             error = String(e instanceof Error ? e.message : e) || "Failed to send message";
           }
         } finally {
+          if (!detached) {
+            for (const it of sending) {
+              s.sent.delete(it.id);
+              s.deliveries.delete(it.id);
+            }
+          }
           s.inflight = Math.max(0, s.inflight - 1);
           st = s.stream ?? st;
           overlapping = s.inflight;

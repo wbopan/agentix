@@ -20,7 +20,7 @@ import {
   sessionContext,
   type ResidentFiles,
 } from "../home/wiki";
-import { AcpDetached, AcpError, dial, HostHello, RpcConnection } from "./rpc";
+import { AcpDetached, AcpError, dial, type Delivery, HostHello, RpcConnection } from "./rpc";
 
 export type EngineKind = "agy" | "claude" | "codex";
 
@@ -241,6 +241,11 @@ export class EngineProcess {
         if (!sock) throw new AcpError("agyhost did not start in " + this.cwd);
       }
       const conn = new RpcConnection(sock!, {
+        hello: hello => {
+          // A completion can follow hello in the very same socket read.
+          this.hello = hello;
+          this.activePrompts = Object.fromEntries(Object.entries(hello.active_prompts || {}).filter(([k]) => k).map(([k, v]) => [k, Number(v) || now()]));
+        },
         notify: (method, params) => this.onNotify(method, params),
         request: (method, params) => this.listener.request(this, method, params),
         hostEvent: (ev) => this.onHostEvent(ev),
@@ -249,8 +254,6 @@ export class EngineProcess {
       try { hello = await conn.waitHello(); } catch (e) { conn.close(); throw e; }
       if (this.handingOff() || this.stopped) { conn.close(); throw new AcpDetached("detaching"); }
       this.conn = conn;
-      this.hello = hello;
-      this.activePrompts = Object.fromEntries(Object.entries(hello.active_prompts || {}).filter(([k]) => k).map(([k, v]) => [k, Number(v) || now()]));
       this.pid = hello.pid;
       this.hostPid = hello.host ?? null;
       this.binary = Array.isArray(hello.binary) ? hello.binary : null;
@@ -293,9 +296,19 @@ export class EngineProcess {
     });
   }
 
+  forgetSteering(id: string): void {
+    if (!id || !this.hello?.steering_receipts) return;
+    delete this.hello.steering_receipts[id];
+    try { this.conn?.send({ agyhost_forget: id }); } catch { /* retained until host exit */ }
+  }
+
   private onHostEvent(ev: Record<string, unknown>): void {
     if (ev.agyhost_event === "replaced") { this.replaced = true; this.stopped = true; return; }
     if (this.handingOff()) return;
+    if (ev.agyhost_event === "steering_done" && this.hello?.steering_receipts &&
+        typeof ev.delivery === "string" && (ev.outcome === "injected" || ev.outcome === "promptRequired")) {
+      this.hello.steering_receipts[ev.delivery] = ev.outcome;
+    }
     if (ev.agyhost_event === "prompt_done" && typeof ev.sessionId === "string" && ev.sessionId) {
       delete this.activePrompts[ev.sessionId];
       this.listener.promptDone(this, ev.sessionId, ev.error);
@@ -360,7 +373,7 @@ export class EngineProcess {
     c.send({ jsonrpc: "2.0", method, params });
   }
 
-  async call<T = Record<string, unknown>>(method: string, params: Record<string, unknown>, opts: { timeoutMs?: number; ready?: boolean } = {}): Promise<T> {
+  async call<T = Record<string, unknown>>(method: string, params: Record<string, unknown>, opts: { timeoutMs?: number; ready?: boolean; delivery?: Delivery } = {}): Promise<T> {
     const c = opts.ready === false ? this.liveConn(method) : await this.whenReady(method);
     let newWikiFiles: ResidentFiles | null = null;
     let callParams = params;
@@ -389,7 +402,7 @@ export class EngineProcess {
     }
     const t0 = now();
     const sid = callParams?.sessionId;
-    const msg = await c.request(method, callParams, opts.timeoutMs ?? 600_000);
+    const msg = await c.request(method, callParams, opts.timeoutMs ?? 600_000, opts.delivery);
     if (msg.detached || this.handingOff()) throw new AcpDetached(`${method} handed to the next runner`);
     if (msg.closed) throw new AcpError("agy restarted");
     if (msg.sendError) {

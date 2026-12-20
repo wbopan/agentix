@@ -13,7 +13,7 @@
 //   `initialize` result (a new client skips the handshake), every conversation created or loaded with its last
 //   result and model, and the prompts still running.
 // - Client request ids are renumbered, so a new client's ids never meet an old client's answers; an answer for a
-//   client that is gone is dropped, except a prompt's end, which goes out as {"agyhost_event": "prompt_done"}.
+//   client that is gone is dropped, except prompt completion and steering results by delivery ID.
 // - The engine's own requests (a permission prompt, a question) that no client answered yet are sent again to each
 //   new connection.
 // - Notifications while nobody is connected are dropped: the runner reads transcripts from the engine's files.
@@ -28,7 +28,7 @@ import { createInterface } from "node:readline";
 type Json = Record<string, unknown>;
 const asObj = (v: unknown): Json => (v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : {});
 const asStr = (v: unknown): string => (typeof v === "string" ? v : "");
-interface Call { gen: number; cid: unknown; method: string; params: Json; started: number }
+interface Call { gen: number; cid: unknown; method: string; params: Json; started: number; steer?: string }
 
 export interface HostOptions {
   cwd: string;
@@ -53,6 +53,8 @@ export class EngineHost {
   private init: Json | null = null;
   private sessions: Record<string, Json> = {};
   private touched = new Set<string>();
+  private receipts = new Map<string, string>();
+  private steering = new Map<string, string>();
   proc: ChildProcess | null = null;
   private readonly started = Date.now() / 1000;
   private readonly isAgy: boolean;
@@ -125,6 +127,11 @@ export class EngineHost {
       if (!call) return;
       this.calls.delete(msg.id);
       if ("result" in msg) this.track(call.method, call.params, asObj(msg.result));
+      if (call.steer) {
+        const outcome = asObj(msg.result).outcome === "injected" ? "injected" : "promptRequired";
+        this.steering.set(call.steer, outcome);
+        this.toClient(JSON.stringify({ agyhost_event: "steering_done", delivery: call.steer, outcome }));
+      }
       if (call.gen === this.gen) {
         msg.id = call.cid;
         this.toClient(JSON.stringify(msg));
@@ -180,7 +187,7 @@ export class EngineHost {
   private toClient(line: string): void {
     const c = this.client;
     if (!c) return;
-    if (c.destroyed || !c.writable) { this.drop(c); return; }
+    if (c.destroyed || c.errored || !c.writable) { this.drop(c); return; }
     c.write(line + "\n");
   }
 
@@ -194,7 +201,7 @@ export class EngineHost {
   private accept(conn: Socket): void {
     if (this.client) {
       const old = this.client;
-      if (!old.destroyed) old.end('{"agyhost_event": "replaced"}\n');
+      if (!old.destroyed && !old.errored && old.writable) old.end('{"agyhost_event": "replaced"}\n');
       this.client = null;
       setTimeout(() => old.destroy(), 200);
     }
@@ -205,6 +212,8 @@ export class EngineHost {
       agyhost: {
         pid: this.proc?.pid, host: process.pid, cwd: this.o.cwd, binary: this.binary, started: this.started,
         init: this.init, sessions: this.sessions, touched: [...this.touched].sort(), active_prompts: this.activePrompts(),
+        prompt_receipts: Object.fromEntries(this.receipts),
+        steering_receipts: Object.fromEntries(this.steering),
         // The account it signs in with, which the runner checks against its list: the Claude keychain slot, and for
         // agy the HOME holding the Google login.
         account_dir: this.env.CLAUDE_SECURESTORAGE_CONFIG_DIR || "",
@@ -218,14 +227,28 @@ export class EngineHost {
     this.toClient(JSON.stringify(hello));
     for (const line of this.asks.values()) this.toClient(line);
     const rl = createInterface({ input: conn, crlfDelay: Infinity });
+    // A liveness probe may close before reading hello. readline forwards the socket error.
+    rl.on("error", () => this.drop(conn));
     rl.on("line", (line) => {
       if (gen !== this.gen) { rl.close(); return; }
       let msg: Json;
       try { msg = JSON.parse(line); } catch { return; }
       if (!msg || typeof msg !== "object") return;
+      if (typeof msg.agyhost_forget === "string") {
+        this.steering.delete(msg.agyhost_forget);
+        return;
+      }
       if ("method" in msg && "id" in msg) {
+        const receipt = asStr(msg.agyhost_delivery);
+        delete msg.agyhost_delivery;
+        if (receipt && msg.method === "session/prompt") {
+          this.receipts.set(asStr(asObj(msg.params).sessionId), receipt);
+          this.toClient(JSON.stringify({ agyhost_event: "accepted", id: msg.id }));
+        }
+        const steer = msg.method === "_session/steering" ? receipt : undefined;
+        if (steer) this.steering.set(steer, "pending");
         const id = ++this.nextId;
-        this.calls.set(id, { gen, cid: msg.id, method: asStr(msg.method), params: asObj(msg.params), started: Date.now() / 1000 });
+        this.calls.set(id, { gen, steer, cid: msg.id, method: asStr(msg.method), params: asObj(msg.params), started: Date.now() / 1000 });
         msg.id = id;
         line = JSON.stringify(msg);
       } else if ("id" in msg) {

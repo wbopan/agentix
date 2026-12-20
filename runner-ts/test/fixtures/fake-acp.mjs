@@ -71,6 +71,7 @@ async function prompt(id, params) {
     update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `chunk${i} ` } });
   }
   running.delete(sid);
+  if (process.env.FAKE_RECORD_DONE) record("finished", { sessionId: sid });
   out({ jsonrpc: "2.0", id, result: { stopReason: state.cancelled ? "cancelled" : "end_turn" } });
 }
 
@@ -92,7 +93,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "session/new": return ok({ sessionId: `fake-${process.pid}-${++nextSession}`, models: { currentModelId: "m1", availableModels: [{ modelId: "m1" }, { modelId: "m2" }] } });
     case "session/load": case "session/resume": return ok({ models: { currentModelId: "m1", availableModels: [{ modelId: "m1" }, { modelId: "m2" }] } });
     case "session/close": case "session/set_model": case "session/set_config_option": return ok({});
-    case "_session/steering": return ok({ outcome: "injected" });
+    case "_session/steering": return ok({ outcome: process.env.FAKE_STEER_OUTCOME || "injected" });
     case "session/prompt": return void prompt(m.id, m.params || {});
     case "session/cancel": { const s = running.get(m.params?.sessionId); if (s) s.cancelled = true; return; }
     default: if (m.id !== undefined) out({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: `no method ${m.method}` } });

@@ -63,6 +63,7 @@ export interface NewSessionOpts {
 }
 
 export async function newSession(store: Store, opts: NewSessionOpts): Promise<Session> {
+  if (store.readOnly) throw new ReadOnlyError();
   let cwd = expandHome(opts.cwd || HOME);
   if (opts.repo || isWorktreeCwd(cwd)) cwd = await ensureSessionWorktree(cwd, { agent: opts.agent, repo: opts.repo });
   if (normalize(cwd) === normalize(DEFAULT_WORKSPACE)) mkdirSync(cwd, { recursive: true });
@@ -104,7 +105,7 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
     } else if (s.model) {
       store.rememberClaudeModel(s, s.model);
     }
-    if (!opts.agent) void store.onBoard(s, aid);
+    if (!opts.agent) await store.onBoard(s, aid);
     if (opts.text || opts.attachments) {
       sendMessage(store, s, { text: opts.text, attachments: opts.attachments, by: opts.by, device: opts.device, messageId: opts.messageId });
     }
@@ -157,7 +158,7 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
     } else if (s.model) {
       store.rememberCodexModel(s, s.model);
     }
-    if (!opts.agent) void store.onBoard(s, aid);
+    if (!opts.agent) await store.onBoard(s, aid);
     if (opts.text || opts.attachments) {
       sendMessage(store, s, { text: opts.text, attachments: opts.attachments, by: opts.by, device: opts.device, messageId: opts.messageId });
     }
@@ -228,7 +229,7 @@ export async function newSession(store: Store, opts: NewSessionOpts): Promise<Se
     store.telemetry.record("agy_new_session_offline", { session: sid, error: detail.slice(0, 200) });
     throw new BusyError(`Antigravity host is offline and cannot fetch available models (${detail}); try again later`);
   }
-  if (!opts.agent) void store.onBoard(s, aid);
+  if (!opts.agent) await store.onBoard(s, aid);
   if (opts.text || opts.attachments) {
     sendMessage(store, s, { text: opts.text, attachments: opts.attachments, by: opts.by, device: opts.device, messageId: opts.messageId });
   }
@@ -267,10 +268,24 @@ export interface SendOptions {
   messageId?: string | null;
 }
 
+function publicMessage(item: Item): Item {
+  const pub = { ...item };
+  delete pub.base;
+  delete pub.steer;
+  return pub;
+}
+
 export function sendMessage(store: Store, s: Session, opts: SendOptions): Item | null {
+  if (store.readOnly) throw new ReadOnlyError();
   if (!["cli", "claude", "codex"].includes(s.source)) throw new ReadOnlyError();
   if (s.compacting && (opts.by === "board" || opts.by === "runner")) {
     throw new BusyError("Conversation is auto-compacting context in the background; try again shortly");
+  }
+  const liveMid = !opts.by ? messaging.normalizePostRef(opts.messageId) : "";
+  if (liveMid) {
+    const existing = s.pending.find(item => item.message_id === liveMid);
+    if (existing) return publicMessage(existing);
+    if (s.hasMessageId(liveMid)) return null;
   }
   rememberAuthor(s.id, opts.text, opts.by);
   const q = s.question;
@@ -362,14 +377,15 @@ export function sendMessage(store: Store, s: Session, opts: SendOptions): Item |
     Boolean(s.lastStep) &&
     ((s.lastStep![0] === 15 && DONE.has(s.lastStep![1])) || (s as unknown as { lastStepIsTerminalMessaging(): boolean }).lastStepIsTerminalMessaging());
   const idleOpen = (s.source === "cli" && ours && !s.queue.length && (wasAnswered || wasWaitingSchedule)) || claudeAnswered;
-  const activeTurn = ours && !idleOpen;
-  const busy = s.source === "cli" ? wasBusy : (s.working || s.turn) && !claudeAnswered;
-  const shouldQueue = activeTurn && !native;
+  // A prompt inherited from the previous runner has no local turn or inflight counter.
+  const adopted = store.hasAdoptedPrompt(s);
+  const activeTurn = adopted || (ours && !idleOpen);
+  const busy = adopted || (s.source === "cli" ? wasBusy : (s.working || s.turn) && !claudeAnswered);
+  const shouldQueue = !native && (activeTurn || s.queue.length > 0);
   const showQueued = shouldQueue && !steer;
 
   const seq = store.nextLiveSeq();
   const liveId = `live${seq}`;
-  const liveMid = !opts.by ? messaging.normalizePostRef(opts.messageId) : "";
   const item: Item = {
     id: liveId,
     ord: 2_050_000_000 + seq,
@@ -394,24 +410,28 @@ export function sendMessage(store: Store, s: Session, opts: SendOptions): Item |
   if (names.length) item.attachments = names;
   if (savedImages.length) item.media = savedImages.map((m, idx) => ({ ...m, id: `${liveId}-${idx}` }));
 
+  if (showQueued) item.queued = true;
   s.sent.set(liveId, prompt);
+  s.pending.push(item);
+  // Persist the replayable request before returning 202 or starting any engine work.
+  if (!store.savePending()) {
+    s.pending.pop();
+    s.sent.delete(liveId);
+    throw new BusyError("Could not save pending message");
+  }
   if (!showQueued) {
     s.lastSend = item.ts;
     s.pending = s.pending.filter((p) => p.kind !== "error");
   }
-  s.pending.push(item);
   const t = store.now();
   if (!showQueued) s.updated = t;
   store.notifications.markUserActivity(s, t);
   s.dirty = true;
-  const pub: Item = { ...item };
-  delete pub.base;
-  delete pub.steer;
+  const pub = publicMessage(item);
 
   if (shouldQueue) {
-    if (showQueued) { item.queued = true; pub.queued = true; }
     s.queue.push(item);
-  } else {
+  } else if (!(adopted && nativeSteer && busy)) {
     s.turn = true;
   }
 
@@ -456,20 +476,29 @@ async function runNativeSteer(store: Store, s: Session, item: Item): Promise<voi
   const prompt = s.sent.get(item.id);
   if (!prompt) return;
   const ready = s.source === "claude" ? store.pools.claudeReadyFor(s.account) : store.pools.codexReadyFor(s.account);
-  if (s.loaded && ready) {
+  if ((s.loaded || store.hasAdoptedPrompt(s)) && ready) {
+    let acp: EngineProcess | undefined;
+    let id = "";
     try {
-      const acp = await store.acpOf(s);
+      acp = await store.acpOf(s);
+      const receipts = acp.hello?.steering_receipts;
+      id = receipts ? randomUUID() : "";
+      s.deliveries.set(item.id, { id, host: acp.hostPid, steer: true });
+      if (!store.savePending()) throw new AcpError("Could not save steering delivery");
+      if (receipts) receipts[id] = "pending";
       const res = (await acp.call(
         "_session/steering",
         { sessionId: s.id, prompt, _meta: { steering: { idleBehavior: "promptRequired" } } },
-        { timeoutMs: 30_000 },
+        { timeoutMs: 30_000, delivery: { id } },
       )) || {};
+      s.deliveries.delete(item.id);
       if (res.outcome === "injected") {
         s.sent.delete(item.id);
         delete item.behind;
         item.held = true;
         if (s.source === "claude") item.ord = LIVE_STREAM_ORD + Number(String(item.id).slice(4));
         s.dirty = true;
+        if (store.savePending()) acp.forgetSteering(id);
         store.telemetry.record("steer", { session: s.id, source: s.source, outcome: "injected" });
         store.wake();
         return;
@@ -478,13 +507,21 @@ async function runNativeSteer(store: Store, s: Session, item: Item): Promise<voi
       store.telemetry.record("steer", { session: s.id, source: s.source, outcome: String(res.outcome || "fallback") });
     } catch (e) {
       if (e instanceof AcpDetached) return;
+      if (acp?.hello?.steering_receipts?.[id] === "pending" || (e instanceof AcpError && e.message === "_session/steering timed out")) {
+        // A timeout is not a refusal. Wait for the host event or a fresh hello.
+        s.queue.push(item);
+        store.wake();
+        return;
+      }
+      s.deliveries.delete(item.id);
       log(s.source, "_session/steering failed, falling back:", s.id, e);
       store.telemetry.record("steer", { session: s.id, source: s.source, outcome: "error" });
     }
+    if (acp && store.savePending()) acp.forgetSteering(id);
   }
   delete item.behind;
   item.turn_start = true;
-  if (s.inflight > 0) {
+  if (s.inflight > 0 || store.hasAdoptedPrompt(s) || s.queue.length) {
     item.held = true;
     s.queue.push(item);
     s.dirty = true;
@@ -498,7 +535,7 @@ async function runNativeSteer(store: Store, s: Session, item: Item): Promise<voi
 }
 
 export function popQueue(s: Session): Item[] {
-  if (!s.queue.length) return [];
+  if (!s.queue.length || s.queue.some(it => s.deliveries.get(it.id)?.steer)) return [];
   let items: Item[];
   if (s.queue[0].steer) {
     let n = 0;
@@ -511,9 +548,34 @@ export function popQueue(s: Session): Item[] {
   return items;
 }
 
+function reconcileSteering(store: Store, s: Session): void {
+  for (const item of [...s.queue]) {
+    const delivery = s.deliveries.get(item.id);
+    if (!delivery?.steer) continue;
+    const host = store.hostAcpSync(s);
+    const receipts = host?.hostPid === delivery.host ? host?.hello?.steering_receipts : undefined;
+    const outcome = receipts?.[delivery.id];
+    if (outcome === "pending") continue;
+    s.deliveries.delete(item.id);
+    delete item.behind;
+    // A matching host can also prove it never saw this request. If we have
+    // neither that evidence nor an explicit refusal, never inject a second time.
+    if (!receipts || !delivery.id || outcome === "injected" || (item.message_id && s.hasMessageId(item.message_id))) {
+      s.queue = s.queue.filter(q => q !== item);
+      s.sent.delete(item.id);
+      item.held = true;
+    } else {
+      item.turn_start = true;
+    }
+    s.dirty = true;
+    if (receipts && store.savePending()) host?.forgetSteering(delivery.id);
+  }
+}
+
 export function drainIdleQueues(store: Store): void {
   for (const s of store.sessions.values()) {
-    if (!s.queue.length || s.question) continue;
+    if (s.queue.length && s.deliveries.size) reconcileSteering(store, s);
+    if (!s.queue.length || s.question || s.loading || store.hasAdoptedPrompt(s)) continue;
     if (s.source === "claude" || s.source === "codex") {
       if (s.inflight || (!s.turn && s.busy)) continue;
     } else {
@@ -538,6 +600,7 @@ export async function cancelSession(store: Store, s: Session): Promise<void> {
   for (const q of s.queue) {
     s.pending = s.pending.filter((p) => p !== q);
     s.sent.delete(q.id);
+    s.deliveries.delete(q.id);
   }
   s.queue = [];
   s.dirty = true;

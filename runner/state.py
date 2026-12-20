@@ -61,6 +61,7 @@ _jobs = queue.Queue()
 _idle = threading.Event()
 _idle.set()
 _pending = 0
+_failed_writes = set()  # jobs that have not been superseded by a successful write
 _pending_sids = set()  # conversation ids queued or uploading to R2, carried across SIGUSR1 in-place restarts
 _lock = threading.Lock()
 _artifacts_lock = threading.Lock()
@@ -68,6 +69,8 @@ _artifacts_queued = set()
 _org_blob = None  # the chat list's organization (archived, pinned, sections) still to be written to R2
 _artifacts_restore_in_progress = False
 _artifacts_restore_thread = None
+_artifacts_restored = threading.Event()
+_deferred_saves = set()  # interrupted uploads from a restart that still needs recovery
 _worker_started = False
 _stopping = threading.Event()
 _versions = {}
@@ -126,7 +129,7 @@ def _put(key, blob, meta, fingerprint=None):
                                         "Content-Type": "application/gzip"}).read()
             break
         except urllib.error.HTTPError as e:
-            if e.code != 409:
+            if e.code != 409 or known.get("pending"):
                 raise
             version = int(json.loads(e.read() or b"{}").get("version") or version) + 1
     else:
@@ -351,8 +354,8 @@ def sync_artifacts_now(scope=None):
                 _save_versions()
             uploaded += 1
 
-        # Defer deletions while startup background restore is still downloading missing files.
-        if not _artifacts_restore_in_progress:
+        # Missing files can only mean deletion after a successful inventory and download.
+        if not _artifacts_restore_in_progress and _artifacts_restored.is_set():
             prefix = "artifacts/" + scope + "/" if scope is not None else "artifacts/"
             with _lock:
                 stale = [k for k in list(_versions.keys())
@@ -382,18 +385,22 @@ def _restore_artifacts():
         if not ENABLED:
             return 0
         try:
-            items = json.loads(_artifacts_request("GET", "").read()).get("items") or []
+            items = json.loads(_artifacts_request("GET", "").read())["items"]
+            if not isinstance(items, list):
+                raise ValueError("invalid artifact listing")
         except Exception as e:
             log("could not list artifacts R2:", e)
             return 0
         root = artifacts_dir()
         os.makedirs(root, exist_ok=True)
+        failed = False
         for item in items:
             key = str(item.get("key") or "")
             remote_sha = str(item.get("sha256") or "").lower()
             remote_mtime = float(item.get("mtime") or item.get("uploaded") or 0)
             target = _safe_artifact_target(root, key)
             if not target:
+                failed = True
                 continue
             vkey = "artifacts/" + key
             try:
@@ -435,7 +442,10 @@ def _restore_artifacts():
                         _save_versions()
                 taken += 1
             except Exception:
+                failed = True
                 log("artifacts restore failed", key, traceback.format_exc().strip().splitlines()[-1])
+        if not failed:
+            _artifacts_restored.set()
         if taken:
             log("restored", taken, "artifact files of", len(items), "from R2")
         return taken
@@ -490,6 +500,11 @@ def _save(sid):
     try:
         s = _store.get(sid)
     except KeyError:
+        # Neither the local catalog nor a successful restore has this session.
+        with _lock:
+            entry = _versions.get("conv/" + sid)
+            if entry and entry.pop("pending", False):
+                _save_versions()
         return
     if s is None or s.source not in ("claude", "cli", "codex") or type(s).__name__ == "ClaudeSubagent":
         return
@@ -513,20 +528,28 @@ def _work():
         job = _jobs.get()
         try:
             if job == ("org",):
-                _save_org()
-            elif isinstance(job, tuple) and job[0] == "artifacts":
+                if not _save_org():
+                    continue
+            elif job[0] == "artifacts":
                 scope = job[1]
                 with _lock:
                     _artifacts_queued.discard(scope)
                 sync_artifacts_now(scope)
             else:
-                try:
-                    _save(job[1])
-                finally:
-                    with _lock:
-                        _pending_sids.discard(job[1])
+                _save(job[1])
         except Exception:
+            with _lock:
+                _failed_writes.add(job)
             log("save failed", job, traceback.format_exc().strip().splitlines()[-1])
+        else:
+            with _lock:
+                if job[0] == "conv":
+                    _pending_sids.discard(job[1])
+                if job == ("artifacts", None):
+                    # A full sync covers every previously failed scope.
+                    _failed_writes.difference_update({j for j in _failed_writes if j[0] == "artifacts"})
+                else:
+                    _failed_writes.discard(job)
         finally:
             with _lock:
                 _pending -= 1
@@ -540,6 +563,8 @@ def save(sid):
     if not ENABLED or not sid or _store is None:
         return
     with _lock:
+        if sid in _deferred_saves and not _restored.is_set():
+            return  # never upload over an unresolved remote conversation
         _pending += 1
         _pending_sids.add(sid)
         _idle.clear()
@@ -572,6 +597,7 @@ def _save_org():
         blob, _org_blob = _org_blob, None
     if blob is not None:
         _put(ORG_KEY, blob, {}, hashlib.sha256(blob).hexdigest())
+    return blob is not None
 
 
 def _take_org(items):
@@ -603,8 +629,9 @@ def mark_in_place_restart():
     if not ENABLED:
         return False
     with _lock:
-        pending_saves = sorted(_pending_sids)
-    payload = {"ts": time.time(), "pid": os.getpid(), "pending_saves": pending_saves}
+        pending_saves = sorted(_pending_sids | _deferred_saves)
+    payload = {"ts": time.time(), "pid": os.getpid(), "pending_saves": pending_saves,
+               "machine_restored": _restored.is_set(), "artifacts_restored": _artifacts_restored.is_set()}
     try:
         os.makedirs(os.path.dirname(IN_PLACE_MARKER), exist_ok=True)
         tmp = IN_PLACE_MARKER + ".tmp"
@@ -618,37 +645,77 @@ def mark_in_place_restart():
 
 def consume_in_place_restart(max_age=IN_PLACE_MAX_AGE):
     """Consume (atomically unlink) the one-shot SIGUSR1 marker. Returns (True, pending_saves) only for
-    a fresh same-machine in-place restart on a disk that already has `r2-versions.json`."""
+    a fresh restart with both restores complete. Keep interrupted saves on legacy markers."""
+    verified, pending = _read_restart(max_age)
+    if ENABLED:
+        # Record the recovery work before removing its only durable source.
+        if defer_saves(pending):
+            verified = False
+    try:
+        os.unlink(IN_PLACE_MARKER)
+    except OSError:
+        pass
+    return verified, pending
+
+
+def _read_restart(max_age):
     try:
         with open(IN_PLACE_MARKER) as f:
             raw = json.load(f)
     except (OSError, ValueError):
         raw = None
-    try:
-        os.unlink(IN_PLACE_MARKER)
-    except OSError:
-        pass
-    if not ENABLED or not isinstance(raw, dict) or not os.path.isfile(VERSIONS):
+    if not ENABLED or not isinstance(raw, dict):
         return False, []
     try:
         age = time.time() - float(raw.get("ts") or 0.0)
     except (TypeError, ValueError):
         return False, []
-    if age < -5.0 or age > max_age:
+    if not -5.0 <= age <= max_age:
         return False, []
-    pending_saves = [str(s) for s in (raw.get("pending_saves") or []) if isinstance(s, str) and s]
-    return True, pending_saves
+    versions = os.path.isfile(VERSIONS)
+    pending = raw.get("pending_saves")
+    pending_saves = [s for s in pending if isinstance(s, str) and s] if isinstance(pending, list) else []
+    if "machine_restored" not in raw:
+        # A legacy marker cannot establish that a local session exists. The
+        # version index may itself contain only interrupted saves.
+        local = []
+        for sid in pending_saves:
+            try:
+                if _store is not None and _store.get(sid) is not None:
+                    local.append(sid)
+            except KeyError:
+                continue
+        return False, local
+    verified = versions and raw.get("machine_restored") is True and raw.get("artifacts_restored") is True
+    return verified, pending_saves
+
+
+def defer_saves(pending_saves):
+    # The restart marker is one-shot. Retain unresolved saves in the version
+    # index until a successful PUT or a verified newer remote copy replaces them.
+    with _lock:
+        _deferred_saves.update(k[5:] for k, v in _versions.items() if k.startswith("conv/") and v.get("pending"))
+        unresolved = bool(_deferred_saves)
+        _deferred_saves.update(pending_saves)
+        for sid in pending_saves:
+            _versions.setdefault("conv/" + sid, {})["pending"] = True
+        if pending_saves:
+            _save_versions()
+        return unresolved
 
 
 def skip_restore_in_place(pending_saves=()):
     """Fast path for same-machine SIGUSR1 restarts: local disk and agyhosts stayed intact, so mark R2
     restored immediately and sync any interrupted saves/org/artifacts asynchronously in the background."""
     _restored.set()
+    _artifacts_restored.set()
     if not ENABLED or _store is None:
         return
     log("in-place restart, skipping blocking R2 restore")
     for sid in pending_saves or ():
         save(sid)
+        with _lock:
+            _deferred_saves.discard(sid)
     try:
         blob = _store.org_blob()
         fp = hashlib.sha256(blob).hexdigest()
@@ -666,9 +733,18 @@ def flush(timeout=120):
     """Waits until every save asked for (including pending ~/artifacts changes) is written. True when it was."""
     if not ENABLED:
         return True
+    deadline = time.monotonic() + timeout
+    if _artifacts_restore_thread is not None:
+        _artifacts_restore_thread.join(max(0, timeout))
+    if not _restored.is_set() or not _artifacts_restored.is_set():
+        return False
     if _worker_started:
         sync_artifacts(None)
-    return _idle.wait(timeout)
+    if not _idle.wait(max(0, deadline - time.monotonic())):
+        return False
+    with _lock:
+        return (not _pending and not _failed_writes and _org_blob is None and not _deferred_saves
+                and _restored.is_set() and _artifacts_restored.is_set())
 
 
 def restore():
@@ -678,6 +754,7 @@ def restore():
     if not ENABLED or _store is None:
         _restored.set()
         return 0
+    _artifacts_restored.clear()
     _artifacts_restore_in_progress = True
     _artifacts_restore_thread = threading.Thread(target=_restore_artifacts, daemon=True)
     _artifacts_restore_thread.start()
@@ -690,8 +767,12 @@ def catch_up():
     container kept three conversations' last turns in R2 after the listing, 2026-12-06)."""
     if not ENABLED or _store is None:
         return 0
+    _restored.clear()
+    failed = False
     try:
         items = json.loads(_request("GET", "").read())["items"]
+        if not isinstance(items, list):
+            raise ValueError("invalid machine state listing")
     except Exception as e:
         log("could not list R2:", e)
         return 0  # folders stay unsaved: what is on this disk may be emptier than what R2 keeps
@@ -706,22 +787,48 @@ def catch_up():
             continue
         try:
             blob = _request("GET", key).read()
+            keep_local = False
             if key.startswith("files/"):
                 fingerprint = _restore_folder(key, blob)
             else:
-                _store.import_conversation(key[len("conv/"):], blob, restore=True)
+                sid = key[len("conv/"):]
+                with _lock:
+                    pending = sid in _deferred_saves or sid in _pending_sids
+                if pending:
+                    try:
+                        session = _store.get(sid)
+                    except KeyError:
+                        session = None
+                    if session is not None:
+                        keep_local = moving.keep_pending_archive(sid, _store.export_conversation(session), blob)
+                if not keep_local:
+                    _store.import_conversation(sid, blob, restore=True)
                 fingerprint = None
             with _lock:
                 _versions[key] = {"version": version, "fingerprint": fingerprint}
+                if keep_local:
+                    _versions[key]["pending"] = True
+                elif key.startswith("conv/"):
+                    _deferred_saves.discard(sid)
                 _save_versions()
-            taken += 1
+            if not keep_local:
+                taken += 1
         except Exception:
+            failed = True
             log("restore failed", key, traceback.format_exc().strip().splitlines()[-1])
     try:
         taken += _take_org(items)
     except Exception:
+        failed = True
         log("restore failed", ORG_KEY, traceback.format_exc().strip().splitlines()[-1])
-    _restored.set()
+    if not failed:
+        _restored.set()
+        with _lock:
+            pending = list(_deferred_saves)
+        for sid in pending:
+            save(sid)
+            with _lock:
+                _deferred_saves.discard(sid)
     if taken:
         log("restored", taken, "of", len(items), "from R2")
     return taken
@@ -746,6 +853,5 @@ def start(store, register_signal=True):
         def term(signum, frame):
             log("SIGTERM: writing what is left to R2")
             run_before_exit()
-            flush(90)
-            os._exit(0)
+            os._exit(0 if flush(90) else 1)
         signal.signal(signal.SIGTERM, term)

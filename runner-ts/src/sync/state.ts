@@ -21,7 +21,7 @@ import { readJson, realpathLoose, writeAtomic, writeJsonAtomic } from "../env/fs
 import { hubAddress, machineName, runnerKey } from "../env/identity";
 import { log as baseLog } from "../env/log";
 import { ARTIFACTS, expandHome, STATE } from "../env/paths";
-import { fileEntry, isPlainFile, readMeta, safeRel, tarGzip, type TarEntry, untarGzip } from "./moving";
+import { fileEntry, isPlainFile, keepPendingArchive, readMeta, safeRel, tarGzip, type TarEntry, untarGzip } from "./moving";
 
 export const IN_PLACE_MAX_AGE = 60.0;
 export const ARTIFACT_MAX_BYTES = 50 * 1024 * 1024;
@@ -54,6 +54,7 @@ export interface StateStoreBridge {
 
 interface VersionEntry {
   version?: number;
+  pending?: boolean;
   fingerprint?: string | null;
   sha256?: string;
   size?: number;
@@ -138,14 +139,18 @@ export class R2State {
   private store: StateStoreBridge | null = null;
   private versions: Record<string, VersionEntry> = {};
   private queue: StateJob[] = [];
+  // Draining the queue alone does not establish that its writes succeeded.
+  private failedWrites = new Set<string>();
   private processing = false;
   private idleWaiters: Array<() => void> = [];
   private pendingSids = new Set<string>();
+  private deferredSaves = new Set<string>();
   private artifactsQueued = new Set<string | null>();
   private orgBlobPending: Buffer | null = null;
-  private restored = false;
+  private restoreStatus: "pending" | "ready" | "failed" = "pending";
+  private get restored(): boolean { return this.restoreStatus === "ready"; }
   private stopping = false;
-  private artifactsRestoreInProgress = false;
+  private artifactRestoreStatus: "pending" | "ready" | "failed" = "pending";
   private artifactsSyncChain: Promise<unknown> = Promise.resolve();
   private workerStarted = false;
 
@@ -213,7 +218,7 @@ export class R2State {
         ok = true;
         break;
       }
-      if (res.status !== 409) throw new Error(`HTTP ${res.status} putting ${key}`);
+      if (res.status !== 409 || known.pending) throw new Error(`HTTP ${res.status} putting ${key}`);
       const errJson = (await res.json().catch(() => ({}))) as { version?: number };
       version = Number(errJson.version || version) + 1;
     }
@@ -244,7 +249,14 @@ export class R2State {
       try { entries.push(fileEntry(full, `files/${rel}`)); } catch { /* ignore */ }
     }
     if (!entries.length) return false;
-    return this.put(key, tarGzip(entries), { path: folder }, fp);
+    try {
+      const saved = await this.put(key, tarGzip(entries), { path: folder }, fp);
+      this.failedWrites.delete(key);
+      return saved;
+    } catch (error) {
+      this.failedWrites.add(key);
+      throw error;
+    }
   }
 
   private restoreFolder(key: string, blob: Uint8Array): string {
@@ -315,6 +327,11 @@ export class R2State {
     const run = async () => {
       if (!this.enabled) return { uploaded: 0, deleted: 0 };
       if (scope !== null && !validScope(scope)) return { uploaded: 0, deleted: 0 };
+      // Restore and sync share this chain. A missing file is evidence of deletion
+      // only after the entire remote inventory was restored successfully.
+      if (this.workerStarted && this.artifactRestoreStatus !== "ready") {
+        throw new Error("Artifact restore is " + this.artifactRestoreStatus);
+      }
       let uploaded = 0;
       let deleted = 0;
       const seen = new Set<string>();
@@ -361,7 +378,7 @@ export class R2State {
         uploaded++;
       }
 
-      if (!this.artifactsRestoreInProgress) {
+      if (!this.workerStarted || this.artifactRestoreStatus === "ready") {
         const prefix = scope !== null ? `artifacts/${scope}/` : "artifacts/";
         const stale = Object.keys(this.versions).filter((k) => k.startsWith(prefix) && !seen.has(k) && !oversized.has(k));
         for (const vkey of stale) {
@@ -390,23 +407,24 @@ export class R2State {
       let taken = 0;
       try {
         if (!this.enabled) return 0;
-        let items: Array<{ key?: string; sha256?: string; mtime?: number; uploaded?: number }>;
-        try {
-          const res = await this.artifactsRequest("GET", "");
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const data = (await res.json()) as { items?: typeof items };
-          items = data.items ?? [];
-        } catch (e) {
-          log("could not list artifacts R2:", e);
-          return 0;
-        }
+        let failed = false;
+        const listing = await this.artifactsRequest("GET", "");
+        if (!listing.ok) throw new Error(`HTTP ${listing.status} listing artifacts`);
+        const { items } = await listing.json() as {
+          items: Array<{ key?: string; sha256?: string; mtime?: number; uploaded?: number }>;
+        };
+        if (!Array.isArray(items)) throw new Error("Invalid artifact listing");
         mkdirSync(this.artifactsRoot, { recursive: true });
         for (const item of items) {
           const key = String(item.key || "");
           const remoteSha = String(item.sha256 || "").toLowerCase();
           const remoteMtime = Number(item.mtime || item.uploaded || 0);
           const target = safeArtifactTarget(this.artifactsRoot, key);
-          if (!target) continue;
+          if (!target) {
+            failed = true;
+            log("invalid artifact restore target", key);
+            continue;
+          }
           const vkey = `artifacts/${key}`;
           try {
             if (existsSync(target) && statSync(target).isFile()) {
@@ -440,13 +458,17 @@ export class R2State {
             this.saveVersions();
             taken++;
           } catch (e) {
+            failed = true;
             log("artifacts restore failed", key, String(e));
           }
         }
         if (taken) log("restored", taken, "artifact files of", items.length, "from R2");
+        this.artifactRestoreStatus = failed ? "failed" : "ready";
         return taken;
-      } finally {
-        this.artifactsRestoreInProgress = false;
+      } catch (e) {
+        this.artifactRestoreStatus = "failed";
+        log("artifact restore failed", String(e));
+        return taken;
       }
     };
     const next = this.artifactsSyncChain.then(run, run);
@@ -456,15 +478,16 @@ export class R2State {
 
   private enqueue(job: StateJob): void {
     this.queue.push(job);
-    if (!this.processing) void this.drain();
+    if (!this.processing && (!this.workerStarted || this.restored)) void this.drain();
   }
 
   private async drain(): Promise<void> {
     if (this.processing) return;
     this.processing = true;
     try {
-      while (this.queue.length) {
+      while (this.queue.length && (!this.workerStarted || this.restored)) {
         const job = this.queue.shift()!;
+        const key = job.kind === "conv" ? "conv/" + job.sid : job.kind;
         try {
           if (job.kind === "org") {
             const blob = this.orgBlobPending;
@@ -474,14 +497,13 @@ export class R2State {
             this.artifactsQueued.delete(job.scope);
             await this.syncArtifactsNow(job.scope);
           } else {
-            try {
-              await this.saveConvNow(job.sid);
-            } finally {
-              this.pendingSids.delete(job.sid);
-            }
+            await this.saveConvNow(job.sid);
+            this.pendingSids.delete(job.sid);
           }
+          if (job.kind !== "artifacts" || job.scope === null) this.failedWrites.delete(key);
         } catch (e) {
-          log("save failed", job, String(e));
+          this.failedWrites.add(key);
+          log("save failed", JSON.stringify(job), String(e));
         }
       }
     } finally {
@@ -508,7 +530,15 @@ export class R2State {
   private async saveConvNow(sid: string): Promise<void> {
     if (!this.store) return;
     const s = this.store.get(sid);
-    if (!s || !["claude", "cli", "codex"].includes(String(s.source || "")) || s.constructor?.name === "ClaudeSubagent") return;
+    if (!s) {
+      const entry = this.versions["conv/" + sid];
+      if (entry?.pending) {
+        delete entry.pending;
+        this.saveVersions();
+      }
+      return;
+    }
+    if (!["claude", "cli", "codex"].includes(String(s.source || "")) || s.constructor?.name === "ClaudeSubagent") return;
     const started = Date.now();
     const blob = await this.exportWhenIdle(s);
     if (!blob) return;
@@ -545,39 +575,66 @@ export class R2State {
 
   async runBeforeExit(): Promise<void> {
     for (const hook of this.beforeExit) {
-      try { await hook(); } catch (e) { log("before-exit hook failed", String(e)); }
+      try { await hook(); } catch (e) {
+        this.failedWrites.add("before-exit");
+        log("before-exit hook failed", String(e));
+      }
     }
   }
 
   markInPlaceRestart(): boolean {
     if (!this.enabled) return false;
+    // Even an incomplete restart must pass on interrupted uploads. Only a
+    // successful restore of both inventories permits skipping the next restore.
+    const artifactsRestored = this.artifactRestoreStatus === "ready";
     try {
       writeJsonAtomic(this.inPlaceMarkerPath, {
+        machine_restored: this.restored,
+        artifacts_restored: artifactsRestored,
         ts: Date.now() / 1000,
         pid: process.pid,
-        pending_saves: [...this.pendingSids].sort(),
+        pending_saves: [...new Set([...this.pendingSids, ...this.deferredSaves])].sort(),
       });
-      return true;
+      return this.restored && artifactsRestored;
     } catch { return false; }
   }
 
   consumeInPlaceRestart(maxAge = IN_PLACE_MAX_AGE): [boolean, string[]] {
-    const raw = readJson<Record<string, unknown> | null>(this.inPlaceMarkerPath, null);
+    const [verified, pending] = this.readRestart(maxAge);
+    // Persist interrupted saves before removing their only durable source.
+    for (const [key, entry] of Object.entries(this.versions)) {
+      if (key.startsWith("conv/") && entry.pending) this.deferredSaves.add(key.slice(5));
+    }
+    const skip = verified && !this.deferredSaves.size;
+    for (const sid of pending) {
+      this.deferredSaves.add(sid);
+      (this.versions["conv/" + sid] ??= {}).pending = true;
+    }
+    if (pending.length) this.saveVersions();
     try { unlinkSync(this.inPlaceMarkerPath); } catch { /* ignore */ }
-    if (!this.enabled || !raw || typeof raw !== "object" || !existsSync(this.versionsPath)) return [false, []];
+    return [skip, pending];
+  }
+
+  private readRestart(maxAge: number): [boolean, string[]] {
+    const raw = readJson<Record<string, unknown> | null>(this.inPlaceMarkerPath, null);
+    if (!this.enabled || !raw || typeof raw !== "object") return [false, []];
     const age = Date.now() / 1000 - Number(raw.ts || 0);
     if (!Number.isFinite(age) || age < -5.0 || age > maxAge) return [false, []];
     const pending = Array.isArray(raw.pending_saves)
       ? raw.pending_saves.filter((s): s is string => typeof s === "string" && s.length > 0)
       : [];
-    return [true, pending];
+    const verified = raw.machine_restored === true && raw.artifacts_restored === true && existsSync(this.versionsPath);
+    return [verified, pending];
   }
 
   skipRestoreInPlace(pendingSaves: string[] = []): void {
-    this.restored = true;
+    this.restoreStatus = "ready";
+    this.artifactRestoreStatus = "ready";
     if (!this.enabled || !this.store) return;
+    if (this.queue.length) void this.drain();
     log("in-place restart, skipping blocking R2 restore");
     for (const sid of pendingSaves) this.save(sid);
+    this.deferredSaves.clear();
     try {
       const blob = this.store.orgBlob();
       const fp = createHash("sha256").update(blob).digest("hex");
@@ -588,11 +645,23 @@ export class R2State {
 
   async flush(timeoutMs = 120_000): Promise<boolean> {
     if (!this.enabled) return true;
+    if (this.workerStarted && (!this.restored || this.artifactRestoreStatus === "failed")) {
+      log("refusing to flush while R2 restore is", this.restoreStatus, "and artifact restore is", this.artifactRestoreStatus);
+      return false;
+    }
+    if (this.orgBlobPending && !this.queue.some(job => job.kind === "org")) this.enqueue({ kind: "org" });
     if (this.workerStarted) this.syncArtifacts(null);
-    if (!this.processing && !this.queue.length) return true;
+    const saved = () => !this.failedWrites.size && !this.queue.length && !this.orgBlobPending &&
+      (!this.workerStarted || (this.restored && this.artifactRestoreStatus === "ready"));
+    if (!this.processing && !this.queue.length) return saved();
     return new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => resolve(false), timeoutMs);
-      this.idleWaiters.push(() => { clearTimeout(timer); resolve(true); });
+      const done = () => { clearTimeout(timer); resolve(saved()); };
+      const timer = setTimeout(() => {
+        this.idleWaiters = this.idleWaiters.filter(w => w !== done);
+        log("flush timed out after", timeoutMs, "ms");
+        resolve(false);
+      }, timeoutMs);
+      this.idleWaiters.push(done);
     });
   }
 
@@ -600,9 +669,11 @@ export class R2State {
     const item = items.find((it) => it.key === ORG_KEY);
     const have = Number(this.versions[ORG_KEY]?.version || 0);
     if (item && Number(item.version || 0) > have) {
+      if (this.orgBlobPending) throw new Error("Local organization changed before restore");
       const res = await this.request("GET", ORG_KEY);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const blob = Buffer.from(await res.arrayBuffer());
+      if (this.orgBlobPending) throw new Error("Local organization changed during restore");
       this.store!.restoreOrg(JSON.parse(blob.toString("utf8")));
       this.orgBlobPending = null;
       this.versions[ORG_KEY] = { version: Number(item.version), fingerprint: createHash("sha256").update(blob).digest("hex") };
@@ -616,26 +687,32 @@ export class R2State {
 
   async restore(): Promise<number> {
     if (!this.enabled || !this.store) {
-      this.restored = true;
+      this.restoreStatus = "ready";
       return 0;
     }
-    this.artifactsRestoreInProgress = true;
+    // Keep machine startup independent of large downloads. The final artifact
+    // sync in flush waits on this same chain, within the shutdown deadline.
+    this.artifactRestoreStatus = "pending";
     void this.restoreArtifacts();
     return this.catchUp();
   }
 
   async catchUp(): Promise<number> {
     if (!this.enabled || !this.store) return 0;
+    this.restoreStatus = "pending";
     let items: Array<{ key: string; version?: number }>;
     try {
       const res = await this.request("GET", "");
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      items = ((await res.json()) as { items?: typeof items }).items ?? [];
+      items = ((await res.json()) as { items: typeof items }).items;
+      if (!Array.isArray(items)) throw new Error("Invalid machine state listing");
     } catch (e) {
+      this.restoreStatus = "failed";
       log("could not list R2:", e);
       return 0;
     }
     let taken = 0;
+    let failed = false;
     for (const item of items) {
       const key = item.key;
       const version = Number(item.version || 0);
@@ -647,24 +724,40 @@ export class R2State {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const blob = Buffer.from(await res.arrayBuffer());
         let fp: string | null = null;
+        let keepLocal = false;
         if (key.startsWith("files/")) {
           fp = this.restoreFolder(key, blob);
         } else {
-          await this.store.importConversation(key.slice("conv/".length), blob, { restore: true });
+          const sid = key.slice("conv/".length);
+          if (this.deferredSaves.has(sid) || this.pendingSids.has(sid)) {
+            const session = this.store.get(sid);
+            if (session) keepLocal = keepPendingArchive(sid, await this.store.exportConversation(session), blob);
+          }
+          if (!keepLocal) {
+            await this.store.importConversation(sid, blob, { restore: true });
+            this.deferredSaves.delete(sid);
+          }
         }
-        this.versions[key] = { version, fingerprint: fp };
+        this.versions[key] = keepLocal ? { version, pending: true } : { version, fingerprint: fp };
         this.saveVersions();
-        taken++;
+        if (!keepLocal) taken++;
       } catch (e) {
+        failed = true;
         log("restore failed", key, String(e));
       }
     }
     try {
       if (await this.takeOrg(items)) taken++;
     } catch (e) {
+      failed = true;
       log("restore failed", ORG_KEY, String(e));
     }
-    this.restored = true;
+    this.restoreStatus = failed ? "failed" : "ready";
+    if (this.restored) {
+      for (const sid of this.deferredSaves) this.save(sid);
+      this.deferredSaves.clear();
+    }
+    if (this.restored && this.queue.length) void this.drain();
     if (taken) log("restored", taken, "of", items.length, "from R2");
     return taken;
   }

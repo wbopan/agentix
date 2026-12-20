@@ -297,6 +297,8 @@ class Link:
         self.backlog = []  # messages for swarmd written while it was unreachable
         self.turns = {}  # agent -> Turn
         self.handing_off = False
+        self._handoff_ready = threading.Event()
+        self._handoff_sent = threading.Event()
         self.own = {}  # conversation -> Turn, for the turns the user started from the app
         self._last_ended = {}  # session_id -> monotonic ts when our own/board turn last finished
         self.requests = {}  # tunnelled request id -> {head, chunks: [bytes], left}
@@ -443,7 +445,7 @@ class Link:
         self.wake = asyncio.Event()
         with open(os.path.join(HOME, ".config", "agentix", "runner.key")) as f:
             key = f.read().strip()
-        # Same-machine SIGUSR1 restarts keep local disk and agyhosts intact: skip blocking R2 restore.
+        # Only a verified same-machine restart can skip the blocking R2 restore.
         # Cold starts / container rebuilds / fallback takeovers still restore from R2 before connecting.
         in_place, pending_saves = await asyncio.to_thread(state.consume_in_place_restart)
         if in_place:
@@ -454,7 +456,7 @@ class Link:
         asyncio.create_task(self.mirror())
         threading.Thread(target=self.watch, args=(asyncio.get_running_loop(),), daemon=True).start()
         need_catch_up = False
-        while not self._halted():
+        while not self._halted() and not self.handing_off:
             try:
                 # Build `hello` BEFORE opening the WebSocket so the moment WS upgrades (101) we send
                 # `hello` and enter `_receive()` immediately with zero half-open dead zone.
@@ -479,7 +481,7 @@ class Link:
                 self._tasks = []
                 for task in tasks:
                     task.cancel()
-                if self._halted():
+                if self._halted() or self.handing_off:
                     break
                 log("connection to swarmd lost:", repr(next(iter(done)).exception()))
                 services.disconnected()
@@ -504,7 +506,7 @@ class Link:
             # swarmd has given up on every request this connection carried.
             self.aborted |= self.carrying
             self.backlog = [text for text in self.backlog if not text.startswith('{"type": "http_')]
-            if self._halted():
+            if self._halted() or self.handing_off:
                 break
             await asyncio.sleep(3)
         if self.socket:
@@ -521,6 +523,11 @@ class Link:
                 await socket.send(self.backlog[0])
                 self.backlog.pop(0)
             if self._halted():
+                return
+            # Drain earlier frames first. This is the final write on the original socket.
+            if self._handoff_ready.is_set():
+                await socket.send(json.dumps({"type": "handed_off"}))
+                self._handoff_sent.set()
                 return
             # swarmd answers every ping, which is what tells _receive the connection is alive; so one goes out
             # every 20 seconds however busy the stream to swarmd is.
@@ -883,9 +890,21 @@ class Link:
         while (self.turns or self.own) and time.monotonic() < deadline:
             time.sleep(2)
         services.halt(shutdown=True)
-        state.flush(deadline - time.monotonic() + 30)
-        loop.call_soon_threadsafe(self.out, {"type": "handed_off"})
-        time.sleep(5)
+        if not state.flush(deadline - time.monotonic() + 30):
+            log("handoff failed: state recovery or flush incomplete")
+            os._exit(1)
+            return
+        self._handoff_ready.set()
+        try:
+            loop.call_soon_threadsafe(self.wake.set)
+        except RuntimeError:
+            log("handoff failed: link closed")
+            os._exit(1)
+            return
+        if not self._handoff_sent.wait(5):
+            log("handoff failed: acknowledgement not sent")
+            os._exit(1)
+            return
         log("handed off: exiting")
         os._exit(0)
 

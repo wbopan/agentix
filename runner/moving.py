@@ -80,6 +80,38 @@ def read_meta(blob):
         return json.loads(tar.extractfile("meta.json").read())
 
 
+def keep_pending_archive(sid, local, remote):
+    """Compare payload files before extraction. Only whole JSONL lines can be appended."""
+    def payload(blob):
+        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+            files = {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
+        meta = json.loads(files.pop("meta.json"))
+        engine = meta.get("engine")
+        main = {"claude-code": "transcript.jsonl", "codex": "rollout.jsonl", "antigravity": "agy.db"}.get(engine)
+        if meta.get("session_id") != sid or main not in files:
+            raise ValueError("invalid pending conversation archive")
+        return engine, files
+
+    def contains(newer, older):
+        for name, data in older.items():
+            current = newer.get(name)
+            if current == data:
+                continue
+            if (current is None or not name.endswith(".jsonl") or not current.startswith(data)
+                    or (data and not data.endswith(b"\n")) or not current.endswith(b"\n")):
+                return False
+        return True
+
+    local_engine, here = payload(local)
+    remote_engine, there = payload(remote)
+    if local_engine == remote_engine:
+        if contains(here, there):
+            return True
+        if contains(there, here):
+            return False
+    raise ValueError("pending conversation conflicts with remote archive: " + sid)
+
+
 def _add_bytes(tar, name, data):
     info = tarfile.TarInfo(name)
     info.size = len(data)

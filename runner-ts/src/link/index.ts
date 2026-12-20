@@ -14,7 +14,7 @@ import { HOME, STATE } from "../env/paths";
 import { type RunnerEvent } from "../events";
 import { BusyError } from "../store/errors";
 import { type Store } from "../store/index";
-import { servicesConnected, servicesDisconnected, servicesHalt, startServices } from "../sync/services";
+import { servicesConnected, servicesDisconnected, startServices } from "../sync/services";
 import { nudge as nudgeShared } from "../sync/shared";
 import { r2State } from "../sync/state";
 import * as messaging from "../transcript/messaging";
@@ -34,6 +34,7 @@ import {
   type TurnState,
 } from "./env-ops";
 import { connectViaProxy, proxyFor, runTunnelRequest } from "./tunnel";
+import { acknowledgeHandoff } from "./handoff";
 import { runUplink } from "./uplink";
 
 export { stepText };
@@ -45,6 +46,7 @@ export interface LinkOptions {
   key?: string;
   hubUrl?: string;
   instance?: string;
+  onHandoff?: () => void;
   enableServices?: boolean;
   enableR2?: boolean;
   enableMirror?: boolean;
@@ -73,6 +75,7 @@ export class Link {
 
   private haltedFlag = false;
   private handingOff = false;
+  private readonly onHandoff?: () => void;
   private swarmdRecycle = false;
   private titlesSeen = new Map<string, string>();
   private modelsSeen = new Map<string, string>();
@@ -94,6 +97,7 @@ export class Link {
     private readonly router: Router,
     opts: LinkOptions = {},
   ) {
+    this.onHandoff = opts.onHandoff;
     this.machine = opts.machine ?? machineName();
     this.key = opts.key ?? runnerKey();
     this.hubHttpUrl = (opts.hubUrl ?? hubAddress()).replace(/\/+$/, "");
@@ -109,7 +113,7 @@ export class Link {
     return this.haltedFlag || shuttingDown();
   }
 
-  halt(): void {
+  halt(keepSocket = false): void {
     this.haltedFlag = true;
     this.backlog = [];
     for (const ac of this.carrying.values()) ac.abort();
@@ -124,6 +128,7 @@ export class Link {
     if (this.mirrorTimer) { clearInterval(this.mirrorTimer); this.mirrorTimer = null; }
     for (const set of this.followWaiters.values()) for (const fn of set) fn();
     this.followWaiters.clear();
+    if (keepSocket) return;
     const sock = this.ws;
     this.ws = null;
     if (sock) {
@@ -334,7 +339,7 @@ export class Link {
     }
 
     let needCatchUp = false;
-    while (!this.halted) {
+    while (!this.halted && !this.handingOff) {
       try {
         const helloMsg = await this.buildHello();
         if (this.halted) break;
@@ -379,7 +384,7 @@ export class Link {
         this.pendingReqs.clear();
         this.backlog = this.backlog.filter((t) => !t.startsWith('{"type":"http_'));
       }
-      if (this.halted) break;
+      if (this.halted || this.handingOff) break;
       await sleep(3000);
     }
   }
@@ -402,15 +407,14 @@ export class Link {
 
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(url, wsOpts);
-      const onErr = (err: Error) => {
-        ws.removeAllListeners();
-        reject(err);
-      };
-      ws.once("error", onErr);
+      const onErr = (err: Error) => reject(err);
+      ws.on("error", onErr);
+      ws.once("close", () => ws.off("error", onErr));
       ws.once("unexpected-response", (_req, res) => {
-        ws.removeAllListeners();
-        try { ws.terminate(); } catch { /* ignore */ }
         reject(new Error(`hub refused: HTTP ${res.statusCode}`));
+        // terminate() emits an asynchronous error while the handshake is pending.
+        res.resume();
+        ws.terminate();
       });
       ws.once("open", () => {
         ws.off("error", onErr);
@@ -478,6 +482,15 @@ export class Link {
   // ---- Hub → Runner message dispatch ------------------------------------------------------
 
   private handleHubMessage(m: HubMessage): void {
+    if (this.handingOff && m.type !== "cancel" && m.type !== "http_abort") {
+      if (m.type === "send") this.sendMessage({ type: "turn_end", agent: m.agent, turn: m.turn,
+        stop: "error", error: "Runner is handing off", undelivered: true });
+      if (m.type === "http") {
+        this.sendMessage({ type: "http_head", id: m.id, status: 503, headers: {} });
+        this.sendMessage({ type: "http_end", id: m.id });
+      }
+      return;
+    }
     switch (m.type) {
       case "http": {
         const entry: PendingTunnelReq = { head: m, chunks: [], left: m.chunks || 0 };
@@ -547,10 +560,8 @@ export class Link {
         }
         return;
       case "handoff":
-        if (!this.handingOff) {
-          this.handingOff = true;
-          void this.runHandoff();
-        }
+        this.handingOff = true;
+        this.onHandoff?.();
         return;
       case "whose":
         this.handleWhose(m);
@@ -927,24 +938,17 @@ export class Link {
 
   // ---- Handoff & environment reconciliation -----------------------------------------------
 
-  private async runHandoff(): Promise<void> {
+  async drainTurns(): Promise<number> {
     log("handing off: waiting for", this.turns.size + this.own.size, "turns");
     const deadline = performance.now() + 14 * 60_000;
     while ((this.turns.size || this.own.size) && performance.now() < deadline) {
       await sleep(2000);
     }
-    this.store.pools.detachAll();
-    try { this.store.savePending(); } catch { /* ignore */ }
-    try { this.store.telemetry.close(); } catch { /* ignore */ }
-    if (this.enableServices) await servicesHalt(true);
-    if (this.enableR2) {
-      await r2State.runBeforeExit();
-      await r2State.flush(Math.max(10_000, deadline - performance.now() + 30_000));
-    }
-    this.sendMessage({ type: "handed_off" });
-    await sleep(5000);
-    log("handed off: exiting");
-    process.exit(0);
+    return Math.max(10_000, deadline - performance.now() + 30_000);
+  }
+
+  acknowledgeHandoff(): Promise<void> {
+    return acknowledgeHandoff(this.ws);
   }
 
   private reconcileEnvironment(version?: number): void {

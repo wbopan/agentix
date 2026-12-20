@@ -380,6 +380,7 @@ export class EnginePools {
   // ---- Adoption, lifecycle, reaping, updater ---------------------------------------------------------------------
 
   async adoptAll(): Promise<void> {
+    const adopting: EngineProcess[] = [];
     // 1. Antigravity sockets
     const dir = agySocketDir();
     let names: string[] = [];
@@ -409,7 +410,7 @@ export class EnginePools {
         log("adopted idle agy host has mismatched sandbox, restarting", k, primary.hello.sandbox || "direct", "->", this.backend);
         if (primary.hello.host) { try { process.kill(primary.hello.host, "SIGTERM"); } catch { /* ignore */ } }
         host.restart();
-      }
+      } else adopting.push(host);
       const primarySids = new Set(Object.keys(primary.hello.sessions || {}));
       for (const extra of entries.slice(1)) {
         if (shuttingDown()) break;
@@ -422,6 +423,7 @@ export class EnginePools {
         this.agyDraining.push(d);
         for (const sid of pinSids) if (!primarySids.has(sid)) this.agyPinned.set(sid, d);
         d.start();
+        adopting.push(d);
       }
     }
 
@@ -435,7 +437,7 @@ export class EnginePools {
           log("adopted idle claude host has mismatched sandbox, restarting", acc.slot, hello.sandbox || "direct", "->", this.backend);
           if (hello.host) { try { process.kill(hello.host, "SIGTERM"); } catch { /* ignore */ } }
           host.restart();
-        }
+        } else adopting.push(host);
       }
     }
 
@@ -449,9 +451,15 @@ export class EnginePools {
           log("adopted idle codex host has mismatched sandbox, restarting", acc.slot, hello.sandbox || "direct", "->", this.backend);
           if (hello.host) { try { process.kill(hello.host, "SIGTERM"); } catch { /* ignore */ } }
           host.restart();
-        }
+        } else adopting.push(host);
       }
     }
+
+    // Probe connections are short-lived. Only the persistent client sees prompt_done
+    // and installs the authoritative active prompt set before pending.json is drained.
+    await Promise.all(adopting.map(async host => {
+      if (!await host.ready.wait(15_000)) throw new AcpError(`Timed out adopting ${host.kind} host`);
+    }));
   }
 
   async start(): Promise<void> {

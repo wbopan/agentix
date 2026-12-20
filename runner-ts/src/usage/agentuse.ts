@@ -2,11 +2,11 @@
 // Port of runner/agentuse.py using node:sqlite.
 
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, statSync } from "node:fs";
-import { basename, dirname, extname, join, sep } from "node:path";
+import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import { basename, extname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Msg } from "../engines/agy-proto";
-import { withDb } from "../engines/sqlite";
+import { openStatsDb, withDb } from "../engines/sqlite";
 import { shuttingDown } from "../env/lifecycle";
 import { log } from "../env/log";
 import { HOME } from "../env/paths";
@@ -157,15 +157,11 @@ export class AgentUse {
     readonly costFn: UnitCost = unitCost,
     readonly claudeDir: string = CLAUDE_PROJECTS,
     readonly codexDir: string = CODEX_SESSIONS,
+    readonly readOnly = false,
   ) {}
 
   private open(): DatabaseSync {
-    if (this.db) return this.db;
-    mkdirSync(dirname(this.path), { recursive: true });
-    const db = new DatabaseSync(this.path, { timeout: 10_000 } as ConstructorParameters<typeof DatabaseSync>[1]);
-    db.exec(SCHEMA);
-    this.db = db;
-    return db;
+    return this.db ??= openStatsDb(this.path, SCHEMA, this.readOnly);
   }
 
   private changed(paths: string[]): Array<[string, number, number, string | null]> {

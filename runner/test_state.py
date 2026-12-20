@@ -81,6 +81,9 @@ class FakeR2(http.server.BaseHTTPRequestHandler):
     def do_PUT(self):
         kind, key = self._parsed()
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if key == getattr(self.server, "reject_put", None):
+            self.send_error(503)
+            return
         if kind == "artifacts":
             sha = self.headers.get("X-Artifact-Sha256") or hashlib.sha256(body).hexdigest()
             mtime = float(self.headers.get("X-Artifact-Mtime") or time.time())
@@ -196,6 +199,10 @@ class StateTest(unittest.TestCase):
             mock.patch.object(state, "_artifacts_queued", set()),
             mock.patch.object(state, "_worker_started", False),
             mock.patch.object(state, "_restored", threading.Event()),
+            mock.patch.object(state, "_artifacts_restored", threading.Event()),
+            mock.patch.object(state, "_deferred_saves", set()),
+            mock.patch.object(state, "_pending_sids", set()),
+            mock.patch.object(state, "_failed_writes", set()),
             mock.patch.object(state, "_org_blob", None),
             mock.patch.object(state, "_jobs", queue.Queue()),
             mock.patch.object(state, "_pending", 0),
@@ -205,6 +212,7 @@ class StateTest(unittest.TestCase):
         self.store = Store(self.repo)
         state._store = self.store
         state._restored.set()
+        state._artifacts_restored.set()
 
     def tearDown(self):
         if state._artifacts_restore_thread is not None:
@@ -248,6 +256,20 @@ class StateTest(unittest.TestCase):
         self.assertTrue(state.flush(30))
         self.assertIn("conv/s1", FakeR2.objects)
         self.assertIn("ws-art/notes.md", FakeR2.artifacts)
+
+    def test_failed_conversation_write_needs_a_successful_save_of_the_same_conversation(self):
+        threading.Thread(target=state._work, daemon=True).start()
+        self.server.reject_put = "conv/s1"
+        state.save("s1")
+        self.assertFalse(state.flush(10))
+        self.assertNotIn("conv/s1", FakeR2.objects)
+        self.server.reject_put = None
+        state.save_org(self.store.org_blob())
+        self.assertFalse(state.flush(10))
+        self.assertIn("org", FakeR2.objects)
+        state.save("s1")
+        self.assertTrue(state.flush(10))
+        self.assertIn("conv/s1", FakeR2.objects)
 
     def test_a_services_folder_goes_to_r2_when_it_changed_and_comes_back(self):
         folder = os.path.join(self.tmp.name, "coord")
@@ -447,6 +469,8 @@ class StateTest(unittest.TestCase):
     def test_in_place_restart_marker_is_one_shot_and_preserves_pending_saves(self):
         marker = os.path.join(self.tmp.name, "in-place-restart.json")
         with mock.patch.object(state, "IN_PLACE_MARKER", marker):
+            state.restore()
+            state._artifacts_restore_thread.join(timeout=5)
             # Needs r2-versions.json on disk (cold/fresh disk must never skip restore).
             state._save_versions()
             with state._lock:
@@ -467,12 +491,40 @@ class StateTest(unittest.TestCase):
             self.assertEqual(state.consume_in_place_restart(), (False, []))
             self.assertFalse(os.path.exists(marker))
 
-            # Missing r2-versions.json rejects marker even if fresh (empty container).
+            # The version index may not exist yet even on a disk with local edits.
             os.remove(state.VERSIONS)
+            with open(marker, "w") as f:
+                json.dump({"ts": time.time(), "pid": 1, "pending_saves": ["s1", "absent"]}, f)
+            self.assertEqual(state.consume_in_place_restart(), (False, ["s1"]))
+            self.assertFalse(os.path.exists(marker))
+
+            # The same marker on an empty disk cannot skip recovery or upload anything.
+            self.store.sessions.clear()
             with open(marker, "w") as f:
                 json.dump({"ts": time.time(), "pid": 1, "pending_saves": ["s1"]}, f)
             self.assertEqual(state.consume_in_place_restart(), (False, []))
             self.assertFalse(os.path.exists(marker))
+
+    def test_unverified_restart_keeps_pending_saves_until_recovery(self):
+        marker = os.path.join(self.tmp.name, "in-place-restart.json")
+        with mock.patch.object(state, "IN_PLACE_MARKER", marker):
+            state._save_versions()
+            with open(marker, "w") as f:
+                json.dump({"ts": time.time(), "pending_saves": ["s1"]}, f)
+            ok, pending = state.consume_in_place_restart()
+            self.assertFalse(ok)
+            self.assertEqual(pending, ["s1"])
+            state.defer_saves(pending)
+            state._restored.clear()
+            os.remove(state.VERSIONS)
+            self.assertTrue(state.mark_in_place_restart())
+            self.assertEqual(state.consume_in_place_restart(), (False, ["s1"]))
+            self.assertFalse(state.flush(0))
+            state.restore()
+            self.assertFalse(state._deferred_saves)
+            threading.Thread(target=state._work, daemon=True).start()
+            self.assertTrue(state.flush(10))
+            self.assertIn("conv/s1", FakeR2.objects)
 
     def test_skip_restore_in_place_sets_restored_and_queues_async_sync(self):
         state._restored.clear()

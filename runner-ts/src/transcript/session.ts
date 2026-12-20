@@ -133,6 +133,8 @@ export class Session {
   waveStepBase = -1;
   pending: Item[] = [];
   sent = new Map<string, Item>();
+  // Keep transport metadata out of transcript items and API responses.
+  deliveries = new Map<string, { id: string; host: number | null; steer?: boolean }>();
 
   loadedIn: string | null = null;
   loadedHost: AcpHostView | null = null;
@@ -319,7 +321,7 @@ export class Session {
 
     const inQ = new Set(this.queue);
     const keepPending = (p: Item): boolean => {
-      if (p.queued || inQ.has(p)) return true;
+      if (p.queued || inQ.has(p) || this.sent.has(p.id)) return true;
       if (p.kind === "error") {
         if (this.userSteps > p.base) return false;
         if (p.planner_base !== undefined && p.planner_base !== null && this.plannerDone > p.planner_base) return false;
@@ -421,6 +423,8 @@ export class Session {
     this.savedMidsCache = { items: this.dbItems, mids };
     return mids;
   }
+
+  hasMessageId(id: string): boolean { return this.savedMessageIds().has(id); }
 
   pendingCommitted(p: Item): boolean {
     if (this.userSteps > (p.base ?? -1)) return true;

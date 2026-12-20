@@ -234,7 +234,7 @@ export function warmAgyUsage(): void {
   for (const acc of agyAccounts()) startAgyRefresh(acc);
 }
 
-function agyRowFromCache(acc: Account): Record<string, unknown> {
+function agyRowFromCache(acc: Account, cacheOnly = false): Record<string, unknown> {
   loadAgyCache();
   const key = acc.slot || acc.id;
   const cached = agyCache.get(key) ?? agyCache.get(acc.id);
@@ -259,7 +259,7 @@ function agyRowFromCache(acc: Account): Record<string, unknown> {
     plan: null,
     limits: [],
     note: acc.email || "",
-    error: `Antigravity quota unavailable: ${cached?.error || "fetching quota"}`,
+    error: `Antigravity quota unavailable: ${cached?.error || (cacheOnly ? "no cached quota" : "fetching quota")}`,
   };
   if (acc.id) row.account_id = acc.id;
   if (acc.slot) row.slot = acc.slot;
@@ -382,7 +382,7 @@ async function claudeRenewLogin(acc: Account, staleAccess: string): Promise<bool
   const fresh = String((await claudeCredentials(acc.auth.dir)).accessToken || "");
   const ok = Boolean(fresh) && fresh !== staleAccess;
   log("claude login renewal", acc.id, ok ? "renewed" : "unchanged", detail);
-  if (ok && r2State.enabled && acc.auth.dir) void r2State.saveFolder(acc.auth.dir);
+  if (ok && r2State.enabled && acc.auth.dir) void r2State.saveFolder(acc.auth.dir).catch(e => log("oauth save failed", acc.id, e));
   return ok;
 }
 
@@ -630,8 +630,21 @@ export async function codexAccountUsage(acc: Account, timeoutMs = 15_000): Promi
 
 // ---- Combined /v1/usage & OAuth keepalive ----------------------------------------------------------------------
 
-export async function allUsage(): Promise<{ accounts: Array<Record<string, unknown>> }> {
+export async function allUsage(cacheOnly = false): Promise<{ accounts: Array<Record<string, unknown>> }> {
   const agyAccs = agyAccounts();
+  if (cacheOnly) {
+    loadClaudeCache();
+    const claude = claudeAccounts().filter(a => !claudeGateway(a)).map(a => {
+      const entry = claudeCache.get(a.slot) ?? claudeCache.get(a.id);
+      return { kind: "claude", name: a.ui_name || a.label, account_id: a.id, slot: a.slot, stale: true,
+        plan: entry?.data?.plan ?? null, limits: entry?.data?.limits ?? [], updated: entry?.at };
+    });
+    const codex = codexAccounts().map(a => ({
+      kind: "codex", name: a.ui_name || a.label, account_id: a.id, slot: a.slot, limits: [],
+      ...codexCache.get(a.id || a.slot || "codex")?.row, stale: true,
+    }));
+    return { accounts: [...claude, ...agyAccs.map(a => ({ ...agyRowFromCache(a, true), stale: true })), ...codex] };
+  }
   const agyJobs = agyAccs.map((a) => startAgyRefresh(a)).filter((p): p is Promise<void> => p !== null);
   const claudeRows = await Promise.all(claudeAccounts().filter((a) => !claudeGateway(a)).map((a) => claudeAccountUsage(a)));
   if (agyJobs.length) {

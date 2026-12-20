@@ -14,7 +14,7 @@ What makes a reconnect seamless:
   `initialize` result (so a new client skips the handshake), and every conversation agy has
   created or loaded with its last load result and model (so the client need not load it again).
 - Client request ids are renumbered, so a new client's ids never meet an old client's answers;
-  an answer for a client that is gone is dropped.
+  the next runner receives prompt completion events and steering outcomes by delivery ID.
 - agy's own requests (a permission prompt, ask_question) that no client answered yet are sent
   again to each new connection.
 - Notifications while nobody is connected are dropped: The runner reads the transcripts from agy's
@@ -53,7 +53,9 @@ class Host:
         self.client = None
         self.gen = 0  # connection generation
         self.next_id = 0
-        self.calls = {}  # host id -> (gen, client id, method, params, started)
+        self.prompt_receipts = {}  # session -> last delivery accepted, even after completion
+        self.steering_receipts = {}  # delivery -> pending, injected or promptRequired
+        self.calls = {}  # host id -> (gen, client id, method, params, started, steer)
         self.asks = {}  # agy request id -> raw line, until a client answers it
         self.init = None
         self.sessions = {}  # conversation id -> last session/new or session/load result
@@ -118,7 +120,14 @@ class Host:
                 call = self.calls.pop(msg["id"], None)
                 if call is None:
                     return
-                gen, cid, method, params, _ = call
+                gen, cid, method, params, _, steer = call
+                if steer:
+                    result = msg.get("result")
+                    injected = isinstance(result, dict) and result.get("outcome") == "injected"
+                    outcome = "injected" if injected else "promptRequired"
+                    self.steering_receipts[steer] = outcome
+                    ev = {"agyhost_event": "steering_done", "delivery": steer, "outcome": outcome}
+                    self._to_client((json.dumps(ev) + "\n").encode())
                 if "result" in msg:
                     self._track(method, params, msg.get("result"))
                 if gen == self.gen:
@@ -134,7 +143,7 @@ class Host:
 
     def _active_prompts(self):
         out = {}
-        for _, _, method, params, started in self.calls.values():
+        for _, _, method, params, started, _ in self.calls.values():
             if method == "session/prompt":
                 sid = params.get("sessionId")
                 if sid:
@@ -212,6 +221,8 @@ class Host:
                                      "started": self.started, "init": self.init, "sessions": self.sessions,
                                      "touched": sorted(self.touched),
                                      "active_prompts": self._active_prompts(),
+                                     "prompt_receipts": self.prompt_receipts,
+                                     "steering_receipts": self.steering_receipts,
                                      # The account it signs in with, which the runner checks against its list: the
                                      # Claude keychain slot, and for agy the HOME holding the Google login.
                                      "account_dir": os.environ.get("CLAUDE_SECURESTORAGE_CONFIG_DIR") or "",
@@ -238,9 +249,19 @@ class Host:
                 with self.lock:
                     if gen != self.gen:
                         break
+                    if isinstance(msg.get("agyhost_forget"), str):
+                        self.steering_receipts.pop(msg["agyhost_forget"], None)
+                        continue
                     if "method" in msg and "id" in msg:
+                        receipt = msg.pop("agyhost_delivery", None)
+                        if receipt and msg["method"] == "session/prompt":
+                            self.prompt_receipts[msg["params"]["sessionId"]] = receipt
+                            self._to_client((json.dumps({"agyhost_event": "accepted", "id": msg["id"]}) + "\n").encode())
+                        steer = receipt if msg["method"] == "_session/steering" else None
+                        if steer:
+                            self.steering_receipts[steer] = "pending"
                         self.next_id += 1
-                        self.calls[self.next_id] = (gen, msg["id"], msg["method"], msg.get("params") or {}, time.time())
+                        self.calls[self.next_id] = (gen, msg["id"], msg["method"], msg.get("params") or {}, time.time(), steer)
                         msg["id"] = self.next_id
                         line = (json.dumps(msg, ensure_ascii=False) + "\n").encode()
                     elif "id" in msg:
