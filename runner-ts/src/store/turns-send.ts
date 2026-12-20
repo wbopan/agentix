@@ -569,26 +569,38 @@ function reconcileSteering(store: Store, s: Session): void {
   }
 }
 
+// AGY accepts immediate messages through session/prompt even while a previous
+// prompt is open for background work. Adoption does not change that contract.
+export function immediateAgyMessage(s: Session, item: Item): boolean {
+  return Boolean(item.steer) && s.parkedAgyPrompt && agySteers();
+}
+
 export function drainIdleQueues(store: Store): void {
   for (const s of store.sessions.values()) {
     if (s.queue.length && s.deliveries.size) reconcileSteering(store, s);
-    if (!s.queue.length || s.question || s.loading || store.hasAdoptedPrompt(s)) continue;
-    if (s.source === "claude" || s.source === "codex") {
+    if (!s.queue.length || s.question || s.loading) continue;
+    if (store.hasAdoptedPrompt(s)) {
+      if (!immediateAgyMessage(s, s.queue[0])) continue;
+    } else if (s.source === "claude" || s.source === "codex") {
       if (s.inflight || (!s.turn && s.busy)) continue;
     } else {
       if (s.busy) continue;
       if (s.waiting && s.lastStep?.[2] === "schedule" && store.now() - s.updated < ANSWERED_AFTER) continue;
     }
-    const nextItems = popQueue(s);
-    if (!nextItems.length) continue;
-    const t = store.now();
-    s.updated = t;
-    s.lastSend = t;
-    s.turn = true;
-    for (const it of nextItems) { delete it.queued; it.base = s.userSteps; it.ts = t; }
-    s.dirty = true;
-    void runPromptLoop(store, s, nextItems);
+    startQueuedPrompt(store, s);
   }
+}
+
+export function startQueuedPrompt(store: Store, s: Session): void {
+  const nextItems = popQueue(s);
+  if (!nextItems.length) return;
+  const t = store.now();
+  s.updated = t;
+  s.lastSend = t;
+  s.turn = true;
+  for (const it of nextItems) { delete it.queued; it.base = s.userSteps; it.ts = t; }
+  s.dirty = true;
+  void runPromptLoop(store, s, nextItems);
 }
 
 export async function cancelSession(store: Store, s: Session): Promise<void> {

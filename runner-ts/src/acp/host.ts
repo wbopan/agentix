@@ -137,7 +137,8 @@ export class EngineHost {
         this.toClient(JSON.stringify(msg));
       } else if (call.method === "session/prompt") {
         const sid = asStr(call.params.sessionId);
-        if (sid && !(sid in this.activePrompts())) {
+        // Local prompt responses are tracked separately by the current runner.
+        if (sid && !(sid in this.activePrompts(true))) {
           const ev: Json = { agyhost_event: "prompt_done", sessionId: sid };
           if ("error" in msg) ev.error = msg.error;
           this.toClient(JSON.stringify(ev));
@@ -146,10 +147,10 @@ export class EngineHost {
     }
   }
 
-  private activePrompts(): Record<string, number> {
+  private activePrompts(inheritedOnly = false): Record<string, number> {
     const out: Record<string, number> = {};
     for (const c of this.calls.values()) {
-      if (c.method !== "session/prompt") continue;
+      if (c.method !== "session/prompt" || (inheritedOnly && c.gen === this.gen)) continue;
       const sid = asStr(c.params.sessionId);
       if (sid) out[sid] = sid in out ? Math.min(out[sid], c.started) : c.started;
     }
@@ -212,6 +213,7 @@ export class EngineHost {
       agyhost: {
         pid: this.proc?.pid, host: process.pid, cwd: this.o.cwd, binary: this.binary, started: this.started,
         init: this.init, sessions: this.sessions, touched: [...this.touched].sort(), active_prompts: this.activePrompts(),
+        inherited_prompt_done: true,
         prompt_receipts: Object.fromEntries(this.receipts),
         steering_receipts: Object.fromEntries(this.steering),
         // The account it signs in with, which the runner checks against its list: the Claude keychain slot, and for
