@@ -33,19 +33,29 @@ it("rolls back mirror publication in a SQLite Durable Object", async () => {
       stamp, summary: {}, detail: {}, items: [{ id, ord: batch }],
     }),
   });
+  const legacy = (stamp: string, first: boolean, id: string) => mf.dispatchFetch("http://hub.test/sync/session?machine=m", {
+    method: "POST", body: JSON.stringify({
+      machine: "m", id: "s", first, stamp, summary: {}, detail: {}, items: [{ id, ord: 0 }],
+    }),
+  });
   const snapshot = async () => (await mf.dispatchFetch("http://hub.test/snapshot")).json();
   try {
     expect((await push("old", 0, "original")).status).toBe(200);
     const before = [{ s: "old" }, [{ id: "original", ord: 0 }]];
     expect(await snapshot()).toEqual(before);
     expect(await (await mf.dispatchFetch("http://hub.test/fault")).text()).toBe("ready");
+    expect((await legacy("", true, "interrupted")).status).toBe(200);
+    // A writer that already has its manifest may take over the staging slot directly.
     expect((await push("", 0, "new")).status).toBe(200);
+    expect((await legacy("late", false, "stale")).status).toBe(409);
     expect(await snapshot()).toEqual(before);
     const failed = await push("next", 1, "bad");
     expect(failed.status).toBe(500);
     expect(await failed.text()).toContain("interrupted");
     expect(await snapshot()).toEqual(before);
     expect((await push("next", 1, "retry")).status).toBe(200);
+    expect((await legacy("failed", true, "bad")).status).toBe(500);
+    expect((await legacy("late", false, "stale")).status).toBe(409);
     expect(await snapshot()).toEqual([{ s: "next" }, [{ id: "new", ord: 0 }, { id: "retry", ord: 1 }]]);
   } finally {
     await mf.dispose();

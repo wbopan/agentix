@@ -53,4 +53,6 @@ rejects outdated batches with HTTP 409.
 
 Older runners have no upload IDs. Run only one legacy upload at a time per machine.
 Reading a new manifest during a legacy upload interrupts that upload and requests a
-complete replacement on the next sync.
+complete replacement on the next sync. The hub rejects late legacy batches even if
+a newer runner publishes in the meantime. Only a complete legacy upload restores
+incremental uploads for that client.
