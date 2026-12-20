@@ -45,6 +45,11 @@ The hub also exposes the runner's conversations over HTTP at `/v1/sessions`, sig
 The hub and Node runner reject malformed JSON and incorrectly typed session fields with HTTP 400.
 For example, send `{"text":"123"}` for a numeric message and `{"invert":false}` for a boolean option.
 
+During startup, the Node runner serves metadata and connects to the hub while it loads
+conversation history. The session list waits for directory discovery. Previews and sort
+order can change as transcripts load. Opening a conversation loads its history immediately.
+The runner sends a reset event after the initial scan and only then starts periodic mirroring.
+
 ## Node runner networking
 
 The Node runner uses `HTTP_PROXY` for HTTP and WS, `HTTPS_PROXY` for HTTPS and WSS, and

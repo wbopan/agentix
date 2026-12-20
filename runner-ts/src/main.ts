@@ -60,7 +60,7 @@ async function main(): Promise<void> {
     }
     const store = new Store({ readOnly: true });
     store.catalog();
-    store.artifacts.scanAll();
+    await store.artifacts.scanAll();
     const res = await runUplink(store, machine, { dry });
     console.log("done", JSON.stringify(res));
     process.exit(0);

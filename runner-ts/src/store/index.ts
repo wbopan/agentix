@@ -1,8 +1,9 @@
 // Central single-threaded Store holding sessions, board state, engine pools, notifications, artifacts, and persistence.
 // Port of runner/runner.py Store, minus Python threading locks and sync/async splits.
 
-import { existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { setImmediate as yieldToIO } from "node:timers/promises";
 import { type EngineProcess } from "../acp/engine";
 import { agyPoolKey, EnginePools } from "../acp/pool";
 import { ClaudeSession, ClaudeSubagent } from "../engines/claude-session";
@@ -30,7 +31,8 @@ import {
   cleanupUploads,
   emitStoreSubagents,
   readAnnotation,
-  restoreStorePending,
+  restoreSessionPending,
+  stagePending,
   runCatalog,
   saveStorePending,
   subagentRole,
@@ -38,6 +40,7 @@ import {
 } from "./catalog";
 
 export { boardCwd, claudeSessionOf, cleanupUploads, readAnnotation, subagentRole, UPLOADS_MAX_AGE_SEC };
+import { indexHistory, inSlices, readFiles, refreshHistory } from "./history";
 import { NotFoundError } from "./errors";
 import {
   acpBusyOthersFor,
@@ -157,11 +160,13 @@ export class Store {
   liveSeq = 0;
   booting = true;
   scanned = false;
+  directoryReady = Promise.resolve();
   private scannedResolvers: Array<() => void> = [];
   private pumpRunning = false;
   private wakeResolver: (() => void) | null = null;
   private releaseTimer: NodeJS.Timeout | null = null;
 
+  readonly pendingRestore = new Map<string, Item[]>();
   pendingSaved: string | null = null;
   private listSent: string | null = null;
   readonly subagentSnapsSent = new Map<string, string>();
@@ -408,7 +413,7 @@ export class Store {
       get boardWakeTitles() { return self.boardWakeTitles; },
       get boardExplicit() { return self.boardExplicit; },
       get boardExplicitOrigin() { return self.boardExplicitOrigin; },
-      get claudeIds() { return new Set(Object.keys(self.claude)); },
+      claudeIds: { has: id => Object.hasOwn(self.claude, id) },
       get models() { return self.models; },
       get defaultModel() { return self.defaultModel; },
       get claudeModels() { return self.claudeModels; },
@@ -517,6 +522,9 @@ export class Store {
         throw new NotFoundError(sid);
       }
     }
+    // Direct reads and sends must see the full history even during warmup.
+    if (this.pendingRestore.has(sid)) restoreSessionPending(this, s);
+    else if (this.booting && this.scanned && s.dbStamp === null) refreshHistory(s);
     return s;
   }
 
@@ -525,7 +533,7 @@ export class Store {
   listed(): Item[] {
     const out: Item[] = [];
     for (const s of this.sessions.values()) {
-      if (s.subagentOf || !(s.dbItems.length || s.pending.length || s.turn)) continue;
+      if (s.subagentOf || !(s.catalogItem || s.dbItems.length || s.pending.length || s.turn)) continue;
       out.push(s.summary());
     }
     out.sort((a, b) => {
@@ -538,28 +546,12 @@ export class Store {
   }
 
   emitList(quiet = false): void {
+    if (this.booting && this.pumpRunning && !quiet) return;
     const rows = this.listed();
     const snap = JSON.stringify(rows);
     if (snap === this.listSent) return;
     this.listSent = snap;
     if (!quiet) this.events.emit("sessions", { sessions: rows });
-  }
-
-  readFiles(boot = false): void {
-    const sessions = [...this.sessions.values()];
-    if (boot) {
-      const mtime = (s: Session) => {
-        try { return statSync(s.dbPath).mtimeMs; } catch { return 0; }
-      };
-      sessions.sort((a, b) => mtime(b) - mtime(a));
-    }
-    for (const s of sessions) {
-      try {
-        if (s.readDb()) s.dirty = true;
-      } catch (e) {
-        log("read failed", s.id, e);
-      }
-    }
   }
 
   // ---- Pump loop --------------------------------------------------------------------------
@@ -602,33 +594,34 @@ export class Store {
         const doPoll = boot || doScan || t - lastPoll >= PUMP_POLL_INTERVAL_SEC;
         if (doScan) {
           this.catalog();
-          this.artifacts.scanAll();
-          if (boot) {
+          if (boot && !this.scanned) {
+            stagePending(this);
             this.scanned = true;
+            this.directoryReady = this.prepareDirectory();
             const resolvers = this.scannedResolvers.splice(0);
             for (const fn of resolvers) fn();
           }
           lastScan = t;
         }
         if (doPoll) {
-          this.readFiles(boot);
+          if (boot) await this.directoryReady;
+          await readFiles(this, boot);
+          if (doScan) await this.artifacts.scanAll();
         }
         if (shuttingDown()) return;
-        if (boot) this.restorePending();
         if (!this.readOnly) {
           this.savePending();
           drainIdleQueues(this);
         }
         if (doPoll) {
-          for (const [sid, s] of this.sessions) {
-            if (s.busy || s.dirty || s.tail.length) {
-              this.artifacts.scanSession(sid);
-            }
-          }
+          await inSlices(this.sessions, ([sid, s]) => {
+            if (s.busy || s.dirty || s.tail.length) this.artifacts.scanSession(sid);
+          });
         }
         if (shuttingDown()) return;
         const [jobs, listChanged] = this.readOnly ? [[], false] : this.notifications.process(boot, t);
-        for (const s of [...this.sessions.values()]) {
+        await inSlices([...this.sessions.values()], s => {
+          if (this.sessions.get(s.id) !== s) return;
           let needPeriodic = false;
           if (doScan && s.snapshot.size) {
             const bgKey = s.backgroundTasks.map((b) => `${b.id}:${b.title}`).join("|");
@@ -641,7 +634,8 @@ export class Store {
             s.flush(boot && !s.snapshotReady);
           }
           if (s.tail.length || s.dirty) hasActiveTail = true;
-        }
+        });
+        if (shuttingDown()) return;
         if (doPoll || listChanged) this.emitList(boot);
         if (doPoll) {
           this.emitSubagents(boot);
@@ -688,7 +682,20 @@ export class Store {
   }
 
   savePending(): boolean { return saveStorePending(this); }
-  restorePending(): void { restoreStorePending(this); }
+  restorePending(): void {
+    stagePending(this);
+    for (const s of this.sessions.values()) restoreSessionPending(this, s);
+  }
+
+  private async prepareDirectory(): Promise<void> {
+    await yieldToIO();
+    await inSlices(this.pendingRestore.keys(), sid => {
+      const s = this.sessions.get(sid);
+      if (s) restoreSessionPending(this, s);
+    });
+    if (!this.readOnly && !shuttingDown()) drainIdleQueues(this);
+    await indexHistory(this);
+  }
 
   // ---- Antigravity account & host staleness tracking --------------------------------------
 

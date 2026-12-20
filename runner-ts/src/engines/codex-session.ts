@@ -111,6 +111,13 @@ export class CodexSession extends JsonlSession {
     return super.addStep(kind, status, items, ts);
   }
 
+  previewUser(row: Record<string, unknown>): Item | undefined {
+    if (row.type !== "event_msg" || (row.payload as { type?: string } | null)?.type !== "user_message") return;
+    const probe = new CodexSession(this.id, this.bridge, this.cwd, this.account);
+    probe.applyRecord(row, isoSeconds(row.timestamp), new Set());
+    return probe.steps.values().next().value?.items[0];
+  }
+
   private applyRecord(rec: Record<string, unknown>, ts: number, changed: Set<number>): void {
     const typ = rec.type;
     const payload = (rec.payload && typeof rec.payload === "object" ? rec.payload : {}) as Record<string, unknown>;

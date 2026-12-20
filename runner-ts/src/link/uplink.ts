@@ -108,6 +108,7 @@ async function uploadSessions(store: Store, machine: string, opts: Options): Pro
         continue;
       }
       s.readDb();
+      if (s.catalogItem && s.dbStamp === null) throw new Error("Transcript is not readable yet");
       const detail: Record<string, unknown> = s.detail();
       const summary: Record<string, unknown> = s.summary();
       const rawItems: Item[] = Array.isArray(detail.items) ? detail.items : [];

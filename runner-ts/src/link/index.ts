@@ -326,7 +326,7 @@ export class Link {
 
     if (this.enableMirror) {
       this.mirrorTimer = setInterval(() => {
-        if (this.ws && this.ws.readyState === WebSocket.OPEN && !this.halted) {
+        if (!this.store.booting && this.ws && this.ws.readyState === WebSocket.OPEN && !this.halted) {
           void runUplink(this.store, this.machine, {
             stateDir: this.stateDir,
             hubUrl: this.hubHttpUrl,

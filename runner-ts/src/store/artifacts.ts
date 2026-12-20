@@ -11,6 +11,7 @@ import { type Session } from "../transcript/session";
 import { type Item } from "../transcript/shape";
 import { validSid, withinDir } from "../transcript/text";
 import { BodyTooLargeError, ForbiddenError, NotFoundError, ReadOnlyError } from "./errors";
+import { inSlices } from "./history";
 
 export const BRAIN_MAX_BYTES = 16 * 1024 * 1024;
 export const ARTIFACTS_MAX_FILES = 300;
@@ -475,17 +476,17 @@ export class ArtifactsManager {
     return out;
   }
 
-  scanAll(): void {
+  async scanAll(): Promise<void> {
     const brainRoot = join(this.host.agyDir || AGY_CLI, "brain");
     let convs: string[];
     try { convs = readdirSync(brainRoot); } catch { return; }
-    for (const conv of convs) {
-      if (!validSid(conv)) continue;
+    await inSlices(convs, conv => {
+      if (!validSid(conv)) return;
       const s = this.host.sessions.get(conv);
       const stamp = `${s?.dbItems.length ?? 0}:${fileStamp(this.artifactsDirFor(conv))}:${fileStamp(join(brainRoot, conv))}:${Object.keys(this.approvals[conv] ?? {}).length}`;
-      if (this.scanStamps.get(conv) === stamp) continue;
+      if (this.scanStamps.get(conv) === stamp) return;
       this.scanSession(conv, "cli");
       this.scanStamps.set(conv, stamp);
-    }
+    });
   }
 }
