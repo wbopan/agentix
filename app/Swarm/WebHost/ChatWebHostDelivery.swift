@@ -639,10 +639,12 @@ extension ChatWebHost {
         case "composerState":
             composer?.setPageState(Self.composerPageState(body))
         case "composerQuote":
+            guard let composer, body["draftId"] as? String == composer.draftID.uuidString else { break }
             if let text = body["text"] as? String {
-                composer?.insertQuote(text, focus: (body["focus"] as? Bool) ?? true, unique: (body["unique"] as? Bool) ?? false)
+                composer.insertQuote(text, focus: (body["focus"] as? Bool) ?? true, unique: (body["unique"] as? Bool) ?? false)
             }
         case "composerFiles":
+            guard let composer, body["draftId"] as? String == composer.draftID.uuidString else { break }
             // Files dropped on the transcript (the page's drop ring); a drop on the panel is the composer's own.
             let files = ((body["files"] as? [[String: Any]]) ?? []).compactMap { d -> (Data, String, String)? in
                 guard let b64 = d["data"] as? String, let data = Data(base64Encoded: b64) else { return nil }
@@ -650,12 +652,12 @@ extension ChatWebHost {
             }
             guard !files.isEmpty else { break }
             onInteraction?()
-            Task { @MainActor [weak self] in
+            composer.prepareAttachments {
                 var out: [Attachment] = []
                 for (data, name, mime) in files.prefix(ImagePrep.maxAttachments) {
                     if let att = await ImagePrep.normalizeAsync(data: data, name: name, mime: mime) { out.append(att) }
                 }
-                self?.composer?.addFiles(out)
+                return out
             }
         case "composerKey":
             // A key pressed while the page has the keyboard focus (the transcript was clicked).

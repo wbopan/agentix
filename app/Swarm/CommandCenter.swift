@@ -18,6 +18,9 @@ struct CommandCenter: View {
     /// Moves when the field gets a mode prefix (">", "@") that the caret must stay after.
     @State private var prefixSignal: Int
     @State private var picked = 0
+#if os(macOS)
+    @State private var paletteKeys = MacKeyMonitor()
+#endif
     @State private var moveStep = 0
     @State private var moveSignal = 0
     @State private var target: String?
@@ -246,16 +249,15 @@ struct CommandCenter: View {
             typeForPerf()
 #endif
 #if os(macOS)
-            MacPaletteKeyMonitor.shared.start(owner: request.id) { delta in
+            paletteKeys.startPalette { delta in
                 moveStep = delta
                 moveSignal &+= 1
             }
 #endif
         }
 #if os(macOS)
-        .onDisappear {
-            MacPaletteKeyMonitor.shared.stop(owner: request.id)
-        }
+        .macWindow { paletteKeys.window = $0 }
+        .onDisappear { paletteKeys.stop() }
         .onChange(of: moveSignal) { _, _ in
             if moveStep != 0 { move(moveStep, rows) }
         }
@@ -580,16 +582,10 @@ private struct PaletteField: View {
 /// `.keyboardShortcut` ever sees them. Allows key repeat so holding ⌃N / ⌃P steps smoothly
 /// through results and sub-step pickers.
 @MainActor
-private final class MacPaletteKeyMonitor {
-    static let shared = MacPaletteKeyMonitor()
-    private let monitor = MacKeyMonitor()
-    private var activeOwner: UUID?
-
-    func start(owner: UUID, _ action: @escaping (Int) -> Void) {
-        activeOwner = owner
-        monitor.start { event in
-            guard !NSApp.keyWindowIsSheet,
-                  let delta = SwarmRouting.paletteControlMove(
+private extension MacKeyMonitor {
+    func startPalette(_ action: @escaping (Int) -> Void) {
+        start { event in
+            guard let delta = SwarmRouting.paletteControlMove(
                       modifierFlags: UInt64(event.modifierFlags.rawValue),
                       charactersIgnoringModifiers: event.charactersIgnoringModifiers,
                       keyCode: event.keyCode
@@ -598,12 +594,6 @@ private final class MacPaletteKeyMonitor {
             action(delta)
             return true
         }
-    }
-
-    func stop(owner: UUID) {
-        guard activeOwner == owner else { return }
-        activeOwner = nil
-        monitor.stop()
     }
 }
 #endif

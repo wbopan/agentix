@@ -63,6 +63,8 @@ struct ChatView: View {
     @State private var previewImages: PreviewRequest?
     @State private var agentCard: AgentCardTarget?
     @State private var pendingAgentCardAction: (@MainActor () -> Void)?
+    @State private var photoDraftID: UUID?
+    @State private var fileDraftID: UUID?
     @State private var showPhotos = false
     @State private var showFiles = false
     @State private var photos: [PhotosPickerItem] = []
@@ -258,11 +260,12 @@ struct ChatView: View {
             .onChange(of: photos) { _, items in
                 guard !items.isEmpty else { return }
                 photos = []
-                Task { await stagePhotos(items) }
+                guard let composer = host.composer, composer.draftID == photoDraftID else { return }
+                composer.prepareAttachments { await ImagePrep.photos(items) }
             }
             .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-                if case .success(let urls) = result {
-                    Task { await stageFiles(urls) }
+                if case .success(let urls) = result, let composer = host.composer, composer.draftID == fileDraftID {
+                    composer.prepareAttachments { await ImagePrep.files(urls) }
                 }
             }
             .onChange(of: nav.keys.signal) { _, signal in
@@ -735,9 +738,11 @@ struct ChatView: View {
             }
 
         case .pickPhotos:
+            photoDraftID = host.composer?.draftID
             showPhotos = true
 
         case .pickFiles:
+            fileDraftID = host.composer?.draftID
             showFiles = true
 
         case .previewImage(let urls, let index):
@@ -798,22 +803,6 @@ struct ChatView: View {
         }
     }
 
-    // MARK: Native pickers -> staged draft attachments
-
-    private func stagePhotos(_ items: [PhotosPickerItem]) async {
-        let targetSession = sessionID
-        let attachments = await ImagePrep.photos(items)
-        guard sessionID == targetSession else { return }
-        host.stage(attachments)
-    }
-
-    private func stageFiles(_ urls: [URL]) async {
-        let targetSession = sessionID
-        let attachments = await ImagePrep.files(urls)
-        guard sessionID == targetSession else { return }
-        host.stage(attachments)
-    }
-
     // MARK: Toolbar & navigation helpers
 
     @ToolbarContentBuilder
@@ -862,7 +851,7 @@ struct ChatView: View {
         switch command {
         case .members: toggleMembers()
         case .focus: host.sendCommand("focus")
-        case .attach: showFiles = true
+        case .attach: handleWebAction(.pickFiles)
         case .queue: host.sendCommand("submitQueue")
         case .stop: host.sendCommand("stop")  // through the page, which shows it at once
         case .voice: host.sendCommand("toggleVoice")

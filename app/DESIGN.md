@@ -144,6 +144,8 @@ Use these; do not draw another version. Names are where the one implementation l
  inside `NavigationSplitView`'s detail column directly, so chat titles, Channels switcher, and
  Runtime section pickers use native toolbar items on both iOS/iPadOS and macOS (zero Catalyst
  titlebar overlays or private AppKit reflection, enforced by `agent-state-check.js`).
+- Keep interactive Mac pane controls within the detail safe area, including the closed toggle.
+ AppKit receives clicks in the title bar even when the pane is visible underneath it.
 - Pane page title: `PaneTitle` (Overview), the same in the iPad/Mac pane bar and the iPhone drawer.
 - Custom glass control: `.glassControl(shape)` (`.glassEffect(.regular.interactive)`), which
  gives native press feedback (brightens and grows). Never hand-roll glass or its press. Over a

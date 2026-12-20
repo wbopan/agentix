@@ -15,6 +15,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     weak var lockedScroll: UIScrollView?
 
     private(set) var config = ComposerConfig()
+    // A promotion changes the session ID in place and keeps the same draft.
+    private(set) var draftID = UUID()
     private(set) var page = ComposerPageState()
     /// The chat's agent (`AppModel.look(of:)`): its badge is the way back to the end of the chat.
     var agentLook: Look? {
@@ -370,6 +372,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         defer { suppressChromeAnimation = wasSuppressed }
         if changed {
             flushDraft()
+            draftID = UUID()
             // The host keeps the recording (`suspendVoiceInput`); its text comes back as a kept draft.
             if voice.phase != .idle { exitVoice(restore: true) }
             attachments = []
@@ -1234,14 +1237,14 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         guard board.hasImages, !config.readOnly else { return false }
         let images = board.images ?? []
         guard !images.isEmpty else { return false }
-        Task { @MainActor [weak self] in
+        prepareAttachments {
             var out: [Attachment] = []
             for image in images.prefix(ImagePrep.maxAttachments) {
                 guard let data = image.pngData() else { continue }
                 let name = ImageCounter.nextName(prefix: "image", ext: "png")
                 if let att = await ImagePrep.normalizeAsync(data: data, name: name, mime: "image/png") { out.append(att) }
             }
-            self?.addFiles(out)
+            return out
         }
         return true
     }
@@ -1880,7 +1883,7 @@ extension ComposerView: UIDropInteractionDelegate {
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
         dropRing.isHidden = true
         let providers = session.items.map(\.itemProvider)
-        Task { @MainActor [weak self] in
+        prepareAttachments {
             var out: [Attachment] = []
             for provider in providers.prefix(ImagePrep.maxAttachments) {
                 guard let type = provider.registeredTypeIdentifiers.first else { continue }
@@ -1892,7 +1895,7 @@ extension ComposerView: UIDropInteractionDelegate {
                 let mime = UTType(type)?.preferredMIMEType ?? ImagePrep.sniffMIME(data) ?? "application/octet-stream"
                 if let att = await ImagePrep.normalizeAsync(data: data, name: name, mime: mime) { out.append(att) }
             }
-            self?.addFiles(out)
+            return out
         }
     }
 }

@@ -1099,7 +1099,12 @@ struct RootView: View {
         Binding(get: { nav.keys.columns }, set: { value in
             let shown: NavigationSplitViewVisibility = value == .detailOnly ? .detailOnly : .all
             splitShows = shown
+#if os(macOS)
+            // No iPad snapshot resizes. Accept the first click even as the window activates.
+            let settled = true
+#else
             let settled = Date().timeIntervalSince(activeSince) > 1
+#endif
             Telemetry.log("sidebar", ["shown": shown == .all, "want": nav.keys.columns == .all,
                                       "phase": "\(scenePhase)", "settled": settled, "kept": live && settled])
             guard live, settled else { return }

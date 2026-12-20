@@ -131,8 +131,7 @@ struct PaneResizeHandle: NSViewRepresentable {
     }
 }
 
-/// The Mac window's titlebar and toolbar height above the content (0 in full screen), so the pane's
-/// own bar lines up with the window's toolbar buttons.
+/// Height above the content for resize handles and previews that extend under the toolbar.
 struct WindowTopSafeAreaObserver: NSViewRepresentable {
     let onChange: (CGFloat) -> Void
 

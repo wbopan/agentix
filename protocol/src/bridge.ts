@@ -57,9 +57,9 @@ export const SwarmAction = z.discriminatedUnion("action", [
     history: z.array(z.string()),
     below: z.string().nullable(),
   }),
-  act("composerQuote", { text: z.string(), focus: z.boolean(), unique: z.boolean() }),
+  act("composerQuote", { draftId: z.string().optional(), text: z.string(), focus: z.boolean(), unique: z.boolean() }),
   /** `data` is base64 without a `data:` prefix. */
-  act("composerFiles", { files: z.array(z.object({ name: z.string(), mime: z.string(), data: z.string() })) }),
+  act("composerFiles", { draftId: z.string().optional(), files: z.array(z.object({ name: z.string(), mime: z.string(), data: z.string() })) }),
   act("composerKey", { key: z.enum(["enter", "escape", "queue"]) }),
   act("menu", { menu: z.literal("message"), rect: Rect, title: z.string().optional(), items: z.array(MenuItem) }),
   act("agentMenu", { sessionId: z.string(), tab: z.enum(["status", "steps"]), rect: Rect }),
@@ -156,6 +156,7 @@ export const ChatMessage = z.discriminatedUnion("type", [
     isWorker: z.boolean().optional(),
     draft: z.string().optional(),
     promotedFrom: z.string().optional(),
+    draftId: z.string().optional(),
   }),
   msg("patch", {
     sessionId: z.string(),

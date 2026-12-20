@@ -769,3 +769,37 @@ async function runImageBoxTest(browser, baseUrl, outDir) {
   console.log("image box test: PASSED (sized before loading, same length after)");
 }
 
+
+test("transcript drops follow the draft through promotion but never switch chats @gate", async ({ page }) => {
+  await page.goto("/index.html?demo=chat&platform=mac");
+  await page.waitForFunction(() => Boolean(window.SwarmChat));
+  await page.evaluate(async () => {
+    // Observe actual FileReader completion so a late rejected drop cannot evade the assertion.
+    const reads: Promise<void>[] = [];
+    const read = FileReader.prototype.readAsDataURL;
+    FileReader.prototype.readAsDataURL = function (file) {
+      reads.push(new Promise(resolve => this.addEventListener("loadend", () => resolve(), { once: true })));
+      return read.call(this, file);
+    };
+    const open = (sessionId, draftId, promotedFrom?) =>
+      window.SwarmChat.receive({ type: "setSession", sessionId, draftId, promotedFrom, items: [] });
+    const drop = (name) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File(["hello"], name, { type: "text/plain" }));
+      window.dispatchEvent(new DragEvent("drop", { dataTransfer, cancelable: true }));
+    };
+    window.__swarmSent = [];
+    open("a", "first");
+    drop("old.txt");
+    open("b", "second");
+    drop("promoted.txt");
+    open("c", "second", "b");
+    drop("current.txt");
+    await Promise.all(reads);
+    FileReader.prototype.readAsDataURL = read;
+  });
+  await page.waitForFunction(() => window.__swarmSent.filter(m => m.action === "composerFiles").length >= 2);
+  const files = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerFiles")
+    .map(m => [m.files[0].name, m.draftId]).sort());
+  assert(JSON.stringify(files) === JSON.stringify([["current.txt", "second"], ["promoted.txt", "second"]]), JSON.stringify(files));
+});

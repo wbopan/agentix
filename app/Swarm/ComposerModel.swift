@@ -21,6 +21,20 @@ struct ComposerConfig: Equatable {
     var hasModels = false
 }
 
+extension ComposerView {
+    /// The host reuses one composer across conversations. Capture the destination before
+    /// starting asynchronous file access or image conversion, including for transcript drops.
+    func prepareAttachments(_ load: @escaping @MainActor () async -> [Attachment]) {
+        guard config.screen == .chat, !config.readOnly else { return }
+        let destination = draftID
+        Task { [weak self] in
+            let files = await load()
+            guard let self, draftID == destination, !config.readOnly else { return }
+            addFiles(files)
+        }
+    }
+}
+
 /// The page's own view of the chat that the composer shows (`composerState` from app.js).
 struct ComposerPageState: Equatable {
     var canContinue = false

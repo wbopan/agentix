@@ -24,6 +24,8 @@ final class ComposerView: NSView {
     }
 
     private(set) var config = ComposerConfig()
+    // A promotion changes the session ID in place and keeps the same draft.
+    private(set) var draftID = UUID()
     private(set) var page = ComposerPageState()
     let state = MacComposerState()
 
@@ -143,6 +145,7 @@ final class ComposerView: NSView {
         let changed = next.screen != config.screen || next.sessionId != config.sessionId
         if changed {
             flushDraft()
+            draftID = UUID()
             if state.voicePhase != .idle { exitVoice(restore: true) }
             state.attachments = []
             state.pendingQuote = nil
@@ -449,19 +452,15 @@ final class ComposerView: NSView {
         guard !config.readOnly, config.screen != .none else { return false }
         let pb = sender.draggingPasteboard
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
-            Task { @MainActor [weak self] in
-                let files = await ImagePrep.files(urls)
-                self?.addFiles(files)
-            }
+            prepareAttachments { await ImagePrep.files(urls) }
             return true
         }
         if let image = pb.readObjects(forClasses: [NSImage.self], options: nil)?.first as? NSImage,
            let data = image.pngData() {
-            Task { @MainActor [weak self] in
+            prepareAttachments {
                 let name = ImageCounter.nextName(prefix: "image", ext: "png")
-                if let att = await ImagePrep.normalizeAsync(data: data, name: name, mime: "image/png") {
-                    self?.addFiles([att])
-                }
+                guard let att = await ImagePrep.normalizeAsync(data: data, name: name, mime: "image/png") else { return [] }
+                return [att]
             }
             return true
         }
@@ -623,23 +622,20 @@ final class ComposerView: NSView {
     private func pasteImages() -> Bool {
         guard !config.readOnly else { return false }
         if let urls = NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
-            Task { @MainActor [weak self] in
-                let files = await ImagePrep.files(urls)
-                self?.addFiles(files)
-            }
+            prepareAttachments { await ImagePrep.files(urls) }
             return true
         }
         guard Self.hasPasteableImage() else { return false }
         let images = (NSPasteboard.general.readObjects(forClasses: [NSImage.self], options: nil) as? [NSImage]) ?? []
         guard !images.isEmpty else { return false }
-        Task { @MainActor [weak self] in
+        prepareAttachments {
             var out: [Attachment] = []
             for image in images.prefix(ImagePrep.maxAttachments) {
                 guard let data = image.pngData() else { continue }
                 let name = ImageCounter.nextName(prefix: "image", ext: "png")
                 if let att = await ImagePrep.normalizeAsync(data: data, name: name, mime: "image/png") { out.append(att) }
             }
-            self?.addFiles(out)
+            return out
         }
         return true
     }

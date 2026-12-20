@@ -35,15 +35,12 @@ struct SplitDetail<Content: View>: View {
     }
 
     /// Top inset inside `PaneSafariBar`:
-    /// - Mac: vertically centers the 32pt bar inside the ~52pt window titlebar (`topPad = 10`,
-    ///   `midY = 26pt`) while staying comfortable in fullscreen (`windowTopInset == 0`).
+    /// - Mac: keep both pane bars and the closed toggle in the detail safe area.
+    ///   AppKit routes clicks above it to the window toolbar, even over visible controls.
     /// - iPadOS: places 44pt Liquid Glass buttons at `midY = 54pt` when `window.safeAreaInsets.top == 32pt`,
     ///   matching native toolbar buttons at 0.0pt error.
     private var paneBarTopPad: CGFloat {
 #if os(macOS)
-        if windowTopInset >= PaneSafariBar.circleSize {
-            return ((windowTopInset - PaneSafariBar.circleSize) / 2).rounded()
-        }
         return PaneSafariBar.topPad
 #else
         if windowTopInset >= 30 { return 0 }
@@ -65,11 +62,7 @@ struct SplitDetail<Content: View>: View {
     }
 
     private var resizeHandleTopInset: CGFloat {
-#if os(macOS)
-        paneBarHeight
-#else
         paneTopSafeInset + paneBarHeight
-#endif
     }
 
     init(active: Bool = true, @ViewBuilder content: () -> Content) {
@@ -140,14 +133,6 @@ struct SplitDetail<Content: View>: View {
                 }
             }()
 
-            let overlayLeadingClearance: CGFloat = {
-#if os(macOS)
-                (over && !nav.keys.sidebarVisible) ? 108 : 0
-#else
-                0
-#endif
-            }()
-
             ZStack(alignment: .trailing) {
                 HStack(spacing: 0) {
                     content.frame(maxWidth: .infinity)
@@ -165,9 +150,6 @@ struct SplitDetail<Content: View>: View {
                                 titlebarInteractive: true
                             )
                                 .frame(width: agentWidth)
-#if os(macOS)
-                                .ignoresSafeArea(.container, edges: .top)
-#endif
                             Divider()
                                 .ignoresSafeArea()
                                 .allowsHitTesting(false)
@@ -182,9 +164,6 @@ struct SplitDetail<Content: View>: View {
                         )
                             .frame(width: three ? contentWidth : width)
                             .transition(reduceMotion ? .opacity : .move(edge: .trailing))
-#if os(macOS)
-                            .ignoresSafeArea(.container, edges: .top)
-#endif
                     }
                 }
                 .offset(x: over ? -(overlayWidth * overlayProgress) : 0)
@@ -277,14 +256,10 @@ struct SplitDetail<Content: View>: View {
                         topSafeInset: paneTopSafeInset,
                         barTopPad: paneBarTopPad,
                         isFullWidthOverlay: true,
-                        leadingClearance: overlayLeadingClearance,
                         titlebarInteractive: visible && !isDraggingOverlay
                     )
                         .frame(width: overlayWidth)
                         .background(Color.paper.ignoresSafeArea())
-#if os(macOS)
-                        .ignoresSafeArea(.container, edges: .top)
-#endif
                         .offset(x: overlayOffset)
                         .opacity(overlayProgress > 0 ? 1 : 0)
                         .allowsHitTesting(visible && !isDraggingOverlay)
@@ -312,9 +287,6 @@ struct SplitDetail<Content: View>: View {
                         .padding(.trailing, PaneSafariBar.horizontalPad)
                         Spacer(minLength: 0)
                     }
-#if os(macOS)
-                    .ignoresSafeArea(.container, edges: .top)
-#endif
                     .opacity(over ? max(0, 1 - overlayProgress * 3) : 1)
                     .zIndex(3)
                 }
@@ -822,7 +794,6 @@ struct SwarmPane: View {
     var topSafeInset: CGFloat = 0
     var barTopPad: CGFloat = PaneSafariBar.topPad
     var isFullWidthOverlay: Bool = false
-    var leadingClearance: CGFloat = 0
     var titlebarInteractive: Bool = true
 
     @State private var desktopSession = DesktopSession()
@@ -848,24 +819,8 @@ struct SwarmPane: View {
         PaneSafariBar.barHeight(topPad: barTopPad)
     }
 
-    private var artifactTopPadding: CGFloat {
-#if os(macOS)
-        // SwarmPane ignores top safe area on macOS, so ArtifactWebView sits at y = 0 and
-        // already receives `env(safe-area-inset-top) == topSafeInset` (~52pt windowed, 0 fullscreen).
-        // Subtracting `topSafeInset` directly avoids queuing a stale pre-attach inset in `ChatWebHost`.
-        max(0, effectiveBarHeight + 6 - topSafeInset)
-#else
-        effectiveBarHeight + 6
-#endif
-    }
-
-    private var artifactMinTopClearance: CGFloat {
-#if os(macOS)
-        0
-#else
-        topSafeInset + effectiveBarHeight + 6
-#endif
-    }
+    private var artifactTopPadding: CGFloat { effectiveBarHeight + 6 }
+    private var artifactMinTopClearance: CGFloat { topSafeInset + artifactTopPadding }
 
     var body: some View {
         let _ = Perf.count("body.SwarmPane")
@@ -891,7 +846,6 @@ struct SwarmPane: View {
                 onFileReload: { fileReload += 1 },
                 topPadOverride: barTopPad,
                 isFullWidthOverlay: isFullWidthOverlay,
-                leadingClearance: leadingClearance,
                 titlebarInteractive: titlebarInteractive
             )
         }
@@ -979,19 +933,11 @@ private struct MemberPane: View {
     var topSafeInset: CGFloat = 0
     var barHeight: CGFloat = PaneSafariBar.barHeight
 
-    private var paneTopInset: Double {
-#if os(macOS)
-        // `SwarmPane` ignores top safe area so the peer WKWebView sits at y = 0 and already
-        // receives `env(safe-area-inset-top) == topSafeInset` (~52pt windowed, 0 fullscreen).
-        // Subtracting `topSafeInset` directly ensures `ChatWebHost` queues the exact inset before `ready`.
-        max(0, Double(barHeight + 6 - topSafeInset))
-#else
-        Double(barHeight + 6)
-#endif
-    }
+    private var paneTopInset: Double { Double(barHeight + 6) }
 
     private var paneMinTopClearance: Double {
 #if os(macOS)
+        // The member chat starts below the toolbar and only needs space for the pane bar.
         0
 #else
         Double(topSafeInset + barHeight + 6)
