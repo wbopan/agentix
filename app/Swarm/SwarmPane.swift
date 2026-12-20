@@ -1,6 +1,19 @@
 import AgentixCore
 import SwiftUI
 
+#if os(macOS)
+enum PaneToolbar {
+    /// Reserve the traffic lights, sidebar toggle and toolbar margins even during
+    /// a sidebar transition. AppKit can overflow an item before its new width arrives.
+    static let leadingInset: CGFloat = 156
+}
+
+extension EnvironmentValues {
+    /// A visible split has its own chat column. Zero means the pane covers it.
+    @Entry var chatColumnWidth: CGFloat? = nil
+}
+#endif
+
 // iPad and Mac: a two-level right pane beside any conversation.
 // Level 1 is native SwiftUI `PaneOverviewView` (Progress -> Artifacts -> Threads -> Webpages/Remote Desktop, optional sections omitted when empty).
 // Level 2 is the selected subpage (Peer Agent, Webpage, Artifact, File, or Remote Desktop) under a
@@ -35,22 +48,17 @@ struct SplitDetail<Content: View>: View {
     }
 
     /// Top inset inside `PaneSafariBar`:
-    /// - Mac: keep both pane bars and the closed toggle in the detail safe area.
-    ///   AppKit routes clicks above it to the window toolbar, even over visible controls.
+    /// - Mac: the system toolbar centers its own items.
     /// - iPadOS: places 44pt Liquid Glass buttons at `midY = 54pt` when `window.safeAreaInsets.top == 32pt`,
     ///   matching native toolbar buttons at 0.0pt error.
     private var paneBarTopPad: CGFloat {
 #if os(macOS)
-        return PaneSafariBar.topPad
+        return 0
 #else
         if windowTopInset >= 30 { return 0 }
         if windowTopInset >= 20 { return 4 }
         return 6
 #endif
-    }
-
-    private var paneBarHeight: CGFloat {
-        PaneSafariBar.barHeight(topPad: paneBarTopPad)
     }
 
     private var handleHitWidth: CGFloat {
@@ -62,7 +70,11 @@ struct SplitDetail<Content: View>: View {
     }
 
     private var resizeHandleTopInset: CGFloat {
-        paneTopSafeInset + paneBarHeight
+#if os(macOS)
+        paneTopSafeInset
+#else
+        paneTopSafeInset + PaneSafariBar.barHeight(topPad: paneBarTopPad)
+#endif
     }
 
     init(active: Bool = true, @ViewBuilder content: () -> Content) {
@@ -105,6 +117,9 @@ struct SplitDetail<Content: View>: View {
             let contentWidth = draggingContent ?? shares.content
             let mainWidth = draggingMain ?? min(shares.main, detailSpace - contentWidth - Nav.minAgentColumn)
             let agentWidth = max(Nav.minAgentColumn, detailSpace - mainWidth - contentWidth - 2)
+#if os(macOS)
+            let chatWidth = three ? mainWidth : detailSpace - width - 1
+#endif
             let overlayWidth = geo.size.width
             let overlayOffset: CGFloat = {
                 guard over else { return overlayWidth }
@@ -136,6 +151,9 @@ struct SplitDetail<Content: View>: View {
             ZStack(alignment: .trailing) {
                 HStack(spacing: 0) {
                     content.frame(maxWidth: .infinity)
+#if os(macOS)
+                        .environment(\.chatColumnWidth, visible ? (over ? 0 : chatWidth) : nil)
+#endif
                     if visible, !over, let scopeID {
                         Divider()
                             .ignoresSafeArea()
@@ -145,6 +163,7 @@ struct SplitDetail<Content: View>: View {
                                 scopeID: scopeID,
                                 shown: agent,
                                 column: .agent,
+                                barWidth: agentWidth,
                                 topSafeInset: paneTopSafeInset,
                                 barTopPad: paneBarTopPad,
                                 titlebarInteractive: true
@@ -158,6 +177,7 @@ struct SplitDetail<Content: View>: View {
                             scopeID: scopeID,
                             shown: currentPane,
                             column: three ? .content : .single,
+                            barWidth: three ? contentWidth : width,
                             topSafeInset: paneTopSafeInset,
                             barTopPad: paneBarTopPad,
                             titlebarInteractive: true
@@ -253,6 +273,7 @@ struct SplitDetail<Content: View>: View {
                     SwarmPane(
                         scopeID: scopeID,
                         shown: currentPane,
+                        barWidth: overlayWidth,
                         topSafeInset: paneTopSafeInset,
                         barTopPad: paneBarTopPad,
                         isFullWidthOverlay: true,
@@ -272,6 +293,7 @@ struct SplitDetail<Content: View>: View {
                             }
                         }
                 }
+#if os(iOS)
                 // Right-sidebar toggle pinned at identical top/trailing coordinates when pane is closed.
                 if canShow, !visible {
                     VStack {
@@ -290,7 +312,19 @@ struct SplitDetail<Content: View>: View {
                     .opacity(over ? max(0, 1 - overlayProgress * 3) : 1)
                     .zIndex(3)
                 }
+#endif
             }
+#if os(macOS)
+            .toolbar {
+                if canShow, !visible {
+                    ToolbarItem(placement: .primaryAction) {
+                        PaneSidebarToggle(statusColor: closedStatusColor)
+                            .padding(.trailing, PaneSafariBar.horizontalPad)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+            }
+#endif
             .animation(reduceMotion || !nav.paneTransitionAnimated ? nil : Motion.slow, value: visible)
             .animation(reduceMotion || isDraggingOverlay ? nil : Motion.slow, value: overlayDrag)
             .background {
@@ -791,6 +825,7 @@ struct SwarmPane: View {
     /// The page this pane shows: `nav.pane`, or `nav.agentPane` for the agent column.
     let shown: Nav.Pane
     var column: PaneColumn = .single
+    let barWidth: CGFloat
     var topSafeInset: CGFloat = 0
     var barTopPad: CGFloat = PaneSafariBar.topPad
     var isFullWidthOverlay: Bool = false
@@ -816,7 +851,12 @@ struct SwarmPane: View {
     }
 
     private var effectiveBarHeight: CGFloat {
+#if os(macOS)
+        // The toolbar already reserves this space above the content.
+        0
+#else
         PaneSafariBar.barHeight(topPad: barTopPad)
+#endif
     }
 
     private var artifactTopPadding: CGFloat { effectiveBarHeight + 6 }
@@ -836,19 +876,20 @@ struct SwarmPane: View {
             if showsTopEdge {
                 TopEdgeBlur(depth: effectiveBarHeight + 22)
             }
-            PaneSafariBar(
-                scopeID: scopeID,
-                shown: shown,
-                column: column,
-                desktopSession: desktopSession,
-                fileController: fileController,
-                onArtifactReload: { artifactReload += 1 },
-                onFileReload: { fileReload += 1 },
-                topPadOverride: barTopPad,
-                isFullWidthOverlay: isFullWidthOverlay,
-                titlebarInteractive: titlebarInteractive
-            )
+#if os(iOS)
+            paneBar
+#endif
         }
+#if os(macOS)
+        .toolbar {
+            if titlebarInteractive {
+                ToolbarItem(placement: .primaryAction) {
+                    paneBar.frame(width: toolbarWidth)
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
+        }
+#endif
         .background((isDesktop ? Color.black : Color.paper).ignoresSafeArea())
         .onChange(of: shown, initial: true) { _, pane in
             if case .web(let id) = pane { nav.touch(id) }
@@ -856,6 +897,33 @@ struct SwarmPane: View {
         .onChange(of: nav.machines) { _, _ in
             nav.validateRestoredPane(for: scopeID)
         }
+    }
+
+#if os(macOS)
+    private var toolbarWidth: CGFloat {
+        // Leave room for the traffic lights and sidebar toggle when the pane covers the chat.
+        // In a split, adjacent toolbar items have no gap and the last item ends 4pt from the edge.
+        if isFullWidthOverlay {
+            // Three 32pt controls plus a readable title, spacing and edge padding.
+            return max(220, barWidth - PaneToolbar.leadingInset)
+        }
+        return barWidth - (column == .agent ? 0 : 4)
+    }
+#endif
+
+    private var paneBar: some View {
+        PaneSafariBar(
+            scopeID: scopeID,
+            shown: shown,
+            column: column,
+            desktopSession: desktopSession,
+            fileController: fileController,
+            onArtifactReload: { artifactReload += 1 },
+            onFileReload: { fileReload += 1 },
+            topPadOverride: barTopPad,
+            isFullWidthOverlay: isFullWidthOverlay,
+            titlebarInteractive: titlebarInteractive
+        )
     }
 
     @ViewBuilder private var content: some View {
@@ -937,7 +1005,7 @@ private struct MemberPane: View {
 
     private var paneMinTopClearance: Double {
 #if os(macOS)
-        // The member chat starts below the toolbar and only needs space for the pane bar.
+        // The member chat already starts below the window toolbar.
         0
 #else
         Double(topSafeInset + barHeight + 6)

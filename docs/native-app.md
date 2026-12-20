@@ -3,8 +3,8 @@
 [`app/`](../app) holds a native SwiftUI client for iPhone, iPad (UIKit) and Mac (native AppKit). It shows the same agents,
 conversations, channels and Wiki as the web client, and shares its conversation views with it.
 
-On Mac, use the window toolbar to toggle the conversation list. The right pane has its own
-controls below the toolbar. Click the four dots at the upper right or press ⌘I to toggle it.
+On Mac, the window toolbar holds the conversation list toggle on the left and the pane
+controls on the right. Click the four dots at the upper right or press ⌘I to toggle the pane.
 If you switch conversations while a file is being prepared, it won't attach to the new chat.
 
 ## Build it

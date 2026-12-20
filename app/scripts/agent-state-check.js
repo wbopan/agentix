@@ -593,10 +593,22 @@ if (bad) process.exit(1);
   const paneSrc = fs.readFileSync(swiftPath("SwarmPane.swift"), "utf8");
   const problems = [];
   // AppKit handles pointer events in the title bar even when a SwiftUI button
-  // underneath it is visible. Keep both the open pane and closed toggle below it.
+  // underneath it is visible. Both states belong in the toolbar itself.
   const split = paneSrc.slice(paneSrc.indexOf("struct SplitDetail"), paneSrc.indexOf(".animation(reduceMotion"));
   if (/\.ignoresSafeArea\(\.container, edges: \.top\)/.test(split)) {
-    problems.push("SwarmPane.swift: keep interactive split controls inside the window content area");
+    problems.push("SwarmPane.swift: never put split controls underneath the window toolbar");
+  }
+  const pane = paneSrc.slice(paneSrc.indexOf("struct SwarmPane:"));
+  const chat = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
+  // Without a flexible spacer AppKit packs actions against the leading controls,
+  // shifting the right toggle away from the edge whenever the sidebar opens.
+  if (!/ToolbarSpacer\(\.flexible, placement: \.primaryAction\)/.test(chat) ||
+      !/var effectiveBarHeight: CGFloat \{\s*#if os\(macOS\)\s*(?:\/\/[^\n]*\s*)*0\b/.test(pane)) {
+    problems.push("Mac pane controls must align to the trailing edge without reserving a second row");
+  }
+  if (!/ToolbarItem\(placement: \.primaryAction\)\s*\{\s*PaneSidebarToggle\(/.test(split) ||
+      !/ToolbarItem\(placement: \.primaryAction\)\s*\{\s*paneBar\b/.test(pane)) {
+    problems.push("SwarmPane.swift: host both the closed toggle and open pane bar in native toolbar items on Mac");
   }
   if (!/private\(set\)\s+var\s+showPane\s*=\s*true/.test(appSrc)) {
     problems.push("SwarmApp.swift: Nav.showPane must be private(set) so all writes route through setShowPane(_:animated:)");
