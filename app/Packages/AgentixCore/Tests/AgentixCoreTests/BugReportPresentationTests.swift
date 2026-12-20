@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import AgentixCore
@@ -205,5 +206,63 @@ struct BugReportPresentationTests {
         #expect(state.failPresentation(draftID: d1) == true, "matching draftID fails cleanly")
         #expect(state.phase == .idle && !state.isActive && !state.isShakePaused, "idle after failure")
         #expect(state.begin(draftID: d2) == true, "subsequent report can open right away after a failure")
+    }
+
+    @MainActor
+    @Test("Eager screenshot compositing scales overlays cleanly and stays safe to encode off MainActor.")
+    func eagerScreenshotCompositingIsOffMainActorSafe() async throws {
+        func solidImage(width: Int, height: Int, r: CGFloat, g: CGFloat, b: CGFloat) -> CGImage {
+            let ctx = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            ctx.setFillColor(red: r, green: g, blue: b, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            return ctx.makeImage()!
+        }
+
+        // 2x Retina base (200x100 px for 100x50 pt) with an overlay on the right half (50..100 pt).
+        let base = solidImage(width: 200, height: 100, r: 0, g: 0, b: 1)
+        let overlay = solidImage(width: 100, height: 100, r: 1, g: 0, b: 0)
+        let composited = try #require(
+            BugReportScreenshotCompositor.composite(
+                base: base,
+                pointSize: CGSize(width: 100, height: 50),
+                overlays: [(rect: CGRect(x: 50, y: 0, width: 50, height: 50), image: overlay)]
+            )
+        )
+        #expect(composited.width == 200)
+        #expect(composited.height == 100)
+
+        // Read back pixels on a detached background task (mirroring BugReport.send off-main-thread JPEG encoding).
+        let (leftPixel, rightPixel) = await Task.detached(priority: .userInitiated) {
+            var buf = [UInt8](repeating: 0, count: 200 * 100 * 4)
+            buf.withUnsafeMutableBytes { raw in
+                let ctx = CGContext(
+                    data: raw.baseAddress,
+                    width: 200,
+                    height: 100,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 200 * 4,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )!
+                ctx.draw(composited, in: CGRect(x: 0, y: 0, width: 200, height: 100))
+            }
+            let leftIdx = (50 * 200 + 25) * 4
+            let rightIdx = (50 * 200 + 150) * 4
+            return (
+                [buf[leftIdx], buf[leftIdx + 1], buf[leftIdx + 2]],
+                [buf[rightIdx], buf[rightIdx + 1], buf[rightIdx + 2]]
+            )
+        }.value
+
+        #expect(leftPixel[2] > 240 && leftPixel[0] < 15, "left half preserves blue base")
+        #expect(rightPixel[0] > 240 && rightPixel[2] < 15, "right half shows red overlay")
     }
 }

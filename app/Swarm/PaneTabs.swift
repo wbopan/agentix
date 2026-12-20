@@ -129,9 +129,17 @@ final class WebTab: Identifiable {
             self.lastCapturedScrollY = scrollY
             Self.shotCache.setObject(image, forKey: self.id as NSUUID)
             let file = self.shotFile
+#if os(macOS)
+            if let cg = image.cgImage {
+                Task.detached(priority: .utility) {
+                    if let data = PlatformImage.jpegData(of: cg, compressionQuality: 0.75) { try? data.write(to: file, options: .atomic) }
+                }
+            }
+#else
             Task.detached(priority: .utility) {
                 if let data = image.jpegData(compressionQuality: 0.75) { try? data.write(to: file, options: .atomic) }
             }
+#endif
         }
     }
 

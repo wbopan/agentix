@@ -647,6 +647,9 @@ if (bad) process.exit(1);
       if (/\b(?:NSClassFromString|UINSWindow|UINSMouseEventTranslator|UINSInputView|NSTitlebarContainerView|NSThemeFrame)\b/.test(line)) {
         problems.push(`${rel}:${i + 1}: private AppKit/Catalyst runtime reflection remaining (use public AppKit APIs)`);
       }
+      if (/\bNSImage\s*\(\s*size\s*:[^)]*flipped\s*:/.test(line)) {
+        problems.push(`${rel}:${i + 1}: lazy NSImage(size:flipped:drawingHandler:) crashes under Swift 6 when rasterized off MainActor (render eagerly into CGContext -> NSImage(cgImage:size:))`);
+      }
     });
   }
   if (problems.length) {

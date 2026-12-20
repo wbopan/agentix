@@ -36,15 +36,27 @@ struct MessageSender: Equatable, Sendable {
 #if os(macOS)
     @MainActor
     func avatar(side: CGFloat = 120) -> NSImage? {
-        let mark = look.image(size: side, scale: 3, dark: false)
-        let tint = NSColor(Badge.colors(look.hex, dark: false).tint)
-        let box = CGRect(x: 0, y: 0, width: side, height: side)
-        return NSImage(size: box.size, flipped: false) { _ in
-            tint.setFill()
-            box.fill()
-            mark?.draw(in: box)
-            return true
+        let scale: CGFloat = 3
+        let px = Int(side * scale)
+        guard px > 0,
+              let ctx = CGContext(
+                  data: nil,
+                  width: px,
+                  height: px,
+                  bitsPerComponent: 8,
+                  bytesPerRow: 0,
+                  space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              )
+        else { return nil }
+        let full = CGRect(x: 0, y: 0, width: px, height: px)
+        ctx.setFillColor(NSColor(Badge.colors(look.hex, dark: false).tint).cgColor)
+        ctx.fill(full)
+        if let mark = look.cgImage(size: side, scale: scale, dark: false) {
+            ctx.draw(mark, in: full)
         }
+        guard let cg = ctx.makeImage() else { return nil }
+        return NSImage(cgImage: cg, size: CGSize(width: side, height: side))
     }
 #else
     @MainActor
