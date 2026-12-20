@@ -1,0 +1,685 @@
+import AgentixCore
+import Foundation
+import Network
+import Observation
+import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+extension AppModel {
+    // MARK: Actions
+
+    func attempt(_ work: () async throws -> Void) async {
+        do {
+            try await work()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func localMessage(_ text: String, _ attachments: [Attachment], queued: Bool = false) -> (item: Item, images: [Attachment], draftKeys: [String]) {
+        localSeq += 1
+        let key = "local\(localSeq)"
+        var localMedia: [MediaItem] = []
+        var imageAttachments: [Attachment] = []
+        var draftKeys: [String] = []
+        for (idx, att) in attachments.enumerated() where att.isImage {
+            let draftKey = "local-\(key)-\(idx)"
+            ChatMediaCache.shared.saveDraft(att, key: draftKey)
+            draftKeys.append(draftKey)
+            let draftURL = "swarm://draft/\(draftKey)"
+            let mediaKey = ChatMediaCache.key(of: att.data)
+            ChatMediaCache.shared.storeKeyed(att.data, mime: att.mime, key: mediaKey)
+            let size = PlatformImage(data: att.data).map { ($0.pixelSize.width, $0.pixelSize.height) }
+            localMedia.append(MediaItem(id: "\(key)-\(idx)", name: att.name, mime: att.mime, url: draftURL, thumbUrl: draftURL,
+                                        w: size.map { Int($0.0) }, h: size.map { Int($0.1) }, key: mediaKey))
+            imageAttachments.append(att)
+        }
+        let mine = Item(id: key, ord: 3_000_000_000 + Double(localSeq), kind: "user", text: text,
+                        ts: Date().timeIntervalSince1970, live: true, queued: queued ? true : nil,
+                        attachments: attachments.isEmpty ? nil : attachments.map(\.name),
+                        media: localMedia.isEmpty ? nil : localMedia, local: "sending")
+        return (mine, imageAttachments, draftKeys)
+    }
+
+    private static func isRetryableSendError(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
+        if case APIError.status(let code, _) = error {
+            return SendRetry.isRetryable(statusCode: code, urlErrorCode: nil, isCancelled: false)
+        }
+        if let urlError = error as? URLError {
+            return SendRetry.isRetryable(statusCode: nil, urlErrorCode: urlError.code, isCancelled: urlError.code == .cancelled)
+        }
+        return false
+    }
+
+    private func sleepForSendRetry(key: String, seconds: Double) async {
+        let sleeper = Task<Void, Never> {
+            try? await Task.sleep(for: .seconds(seconds))
+        }
+        sendSleepTasks[key] = sleeper
+        await sleeper.value
+        if sendSleepTasks[key] == sleeper {
+            sendSleepTasks.removeValue(forKey: key)
+        }
+    }
+
+    private func wakeSendRetries() {
+        for (_, sleeper) in sendSleepTasks {
+            sleeper.cancel()
+        }
+    }
+
+    func handleConnectionRecovered() {
+        wakeSendRetries()
+        flushRetryableUnsent()
+    }
+
+    private func flushRetryableUnsent() {
+        let ready = sendGuard.claimRetryableForReconnect()
+        guard !ready.isEmpty else { return }
+        for entry in ready {
+            guard let payload = unsentPayloads.removeValue(forKey: entry.key) else { continue }
+            let placeholderPresent = details.peek(payload.sessionID).map { d in
+                d.items.contains { $0.id == entry.key }
+            } ?? true
+            guard placeholderPresent else {
+                ChatMediaCache.shared.removeDrafts(payload.draftKeys)
+                continue
+            }
+            ChatMediaCache.shared.removeDrafts(payload.draftKeys)
+            details[payload.sessionID]?.apply(upsert: [], remove: [entry.key])
+            Task { [weak self] in
+                await self?.send(payload.sessionID, text: payload.text, attachments: payload.attachments, invert: payload.invert)
+            }
+        }
+    }
+
+    func send(_ id: String, text: String, attachments: [Attachment], invert: Bool = false) async {
+        NotificationManager.shared.recordInteraction()
+        let now = Date().timeIntervalSince1970
+        if let i = sessions.firstIndex(where: { $0.id == id }) {
+            sessions[i].sortAt = max(sessions[i].effectiveSortAt, now)
+            sessions[i].readAt = max(sessions[i].readAt ?? 0, now)
+        }
+        markRead(id, force: true)
+        let working = details[id]?.state.working ?? listed[id]?.working ?? false
+        let hasQuestion = details[id]?.state.question != nil
+        let defaultSteers = meta?.steering ?? true
+        let steer = defaultSteers != invert
+        let expectQueued = working && !hasQuestion && !steer
+        let (mine, imageAttachments, draftKeys) = localMessage(text, attachments, queued: expectQueued)
+        let seqNum = localSeq
+        let key = mine.id
+        guard sendGuard.begin(key) else { return }
+        details[id]?.apply(upsert: [mine], remove: [])
+        let started = Date()
+        if !expectQueued { awaitingReply[id] = started }
+        let prevTask = sessionSendTail[id]
+        let task = Task<Void, Never> { [weak self] in
+            await prevTask?.value
+            await self?.performSend(
+                id: id, key: key, seqNum: seqNum, mine: mine,
+                text: text, attachments: attachments, invert: invert,
+                imageAttachments: imageAttachments, draftKeys: draftKeys,
+                started: started
+            )
+        }
+        sessionSendTail[id] = task
+        await task.value
+        if sessionSendTail[id] == task {
+            sessionSendTail.removeValue(forKey: id)
+        }
+    }
+
+    private func performSend(
+        id: String,
+        key: String,
+        seqNum: Int,
+        mine: Item,
+        text: String,
+        attachments: [Attachment],
+        invert: Bool,
+        imageAttachments: [Attachment],
+        draftKeys: [String],
+        started: Date
+    ) async {
+        var attempt = 0
+        while true {
+            let placeholderPresent = details.peek(id).map { d in d.items.contains { $0.id == key } } ?? true
+            guard sendGuard.shouldContinueRetry(key, localPlaceholderPresent: placeholderPresent) else {
+                sendGuard.succeed(key)
+                unsentPayloads.removeValue(forKey: key)
+                ChatMediaCache.shared.removeDrafts(draftKeys)
+                awaitingReply[id] = nil
+                return
+            }
+            do {
+                let result = try await api.send(id, text: text, attachments: attachments, invert: invert)
+                let sent = result.item
+                sendGuard.succeed(key)
+                unsentPayloads.removeValue(forKey: key)
+                if let serverMedia = sent?.media {
+                    for (m, att) in zip(serverMedia, imageAttachments) {
+                        ChatMediaCache.shared.storeRemote(att.data, mime: att.mime, for: m.url)
+                        if let thumb = m.thumbUrl {
+                            ChatMediaCache.shared.storeRemote(att.data, mime: att.mime, for: thumb)
+                        }
+                    }
+                }
+                if let newID = result.recycledTo, !newID.isEmpty, newID != id {
+                    details[id]?.apply(upsert: [], remove: [key])
+                    ChatMediaCache.shared.removeDrafts(draftKeys)
+                    Telemetry.log("send", session: newID, ms: Date().timeIntervalSince(started) * 1000,
+                                  ["recycled": true, "invert": invert,
+                                   "attachments": attachments.count, "retries": attempt])
+                    await applyRecycledSession(from: id, to: newID, agent: result.agent, session: result.session, started: started)
+                    return
+                }
+                if sent?.queued == true { awaitingReply[id] = nil }
+                Telemetry.log("send", session: id, ms: Date().timeIntervalSince(started) * 1000,
+                              ["queued": sent?.queued ?? false, "invert": invert,
+                               "attachments": attachments.count, "retries": attempt])
+                let known = details[id]?.items.contains { $0.id == sent?.id } ?? false
+                let fresh = sent.flatMap { known || removedItems.contains("\(id)/\($0.id)") ? nil : $0 }
+                details[id]?.apply(upsert: fresh.map { [$0] } ?? [], remove: [key])
+                ChatMediaCache.shared.removeDrafts(draftKeys)
+                return
+            } catch {
+                let retryable = Self.isRetryableSendError(error)
+                if retryable, let delay = SendRetry.delay(afterFailure: attempt) {
+                    Telemetry.log("send_retry", session: id, ms: Date().timeIntervalSince(started) * 1000,
+                                  ["attempt": attempt + 1, "delay_s": delay, "error": error.localizedDescription])
+                    attempt += 1
+                    await sleepForSendRetry(key: key, seconds: delay)
+                    continue
+                }
+                let entry = SendQueueGuard.Entry(key: key, sessionID: id, seq: seqNum, retryable: retryable)
+                if sendGuard.fail(entry) {
+                    var failed = mine
+                    failed.local = "failed"
+                    details[id]?.apply(upsert: [failed], remove: [])
+                    unsentPayloads[key] = PendingSend(
+                        key: key, sessionID: id, seq: seqNum,
+                        text: text, attachments: attachments, invert: invert, draftKeys: draftKeys
+                    )
+                    lastError = error.localizedDescription
+                } else {
+                    ChatMediaCache.shared.removeDrafts(draftKeys)
+                }
+                awaitingReply[id] = nil
+                Telemetry.log("send_error", session: id, ms: Date().timeIntervalSince(started) * 1000,
+                              ["error": error.localizedDescription, "retries": attempt, "retryable": retryable])
+                return
+            }
+        }
+    }
+
+    func retry(_ key: String) async {
+        if let pid = pendingNew.first(where: { $0.value.key == key })?.key {
+            runCreate(pid)
+            return
+        }
+        guard sendGuard.claimForManualRetry(key) != nil,
+              let payload = unsentPayloads.removeValue(forKey: key) else { return }
+        ChatMediaCache.shared.removeDrafts(payload.draftKeys)
+        details[payload.sessionID]?.apply(upsert: [], remove: [key])
+        await send(payload.sessionID, text: payload.text, attachments: payload.attachments, invert: payload.invert)
+    }
+
+    func discard(_ key: String) {
+        if let (pid, p) = pendingNew.first(where: { $0.value.key == key }) {
+            pendingNew[pid] = nil
+            ChatMediaCache.shared.removeDrafts(p.draftKeys)
+            details[pid] = nil
+            drafts[""] = p.text
+            draftRevision += 1
+            return
+        }
+        sendGuard.discard(key)
+        sendSleepTasks.removeValue(forKey: key)?.cancel()
+        if let payload = unsentPayloads.removeValue(forKey: key) {
+            ChatMediaCache.shared.removeDrafts(payload.draftKeys)
+            details[payload.sessionID]?.apply(upsert: [], remove: [key])
+            return
+        }
+        ChatMediaCache.shared.removeDrafts(withPrefix: "local-\(key)-")
+        for (sid, detail) in details.all where detail.items.contains(where: { $0.id == key }) {
+            details[sid]?.apply(upsert: [], remove: [key])
+        }
+    }
+
+    /// Turn-level Stop: interrupts only the active turn (keeps subscriptions, scheduled wakes, pin & history).
+    @discardableResult
+    func cancel(_ id: String) async -> Bool {
+        if Self.isPendingNew(id) {
+            pendingNew[id]?.task?.cancel()
+            return pendingNew[id] != nil
+        }
+        do {
+            try await api.cancel(id)
+            return true
+        } catch {
+            Telemetry.log("stop_failed", session: id, ["error": String(describing: error)])
+            return false
+        }
+    }
+
+    /// Archive is a client action (kill + unpin), never a separate stored state.
+    /// Applies optimistically so the sidebar responds immediately, guards against stale in-flight
+    /// snapshots, and rolls back completely if the server rejects the stop/unpin.
+    func archiveAgent(_ id: String) async -> String? {
+        if Self.isPendingNew(id) {
+            pendingNew[id]?.task?.cancel()
+            return nil
+        }
+
+        let prevSessions = sessions
+        let prevDetailState = details.peek(id)?.state
+        let prevReport = agentStates.reports[id]
+        let promoted = promotedChildrenForHost(id)
+        var prevChildDetails: [String: SessionState] = [:]
+        for child in promoted {
+            if let st = details.peek(child.id)?.state { prevChildDetails[child.id] = st }
+        }
+        var prevPeers: [String: [PeerAgent]] = [:]
+        for (sid, list) in peersBySession.all where list.contains(where: { $0.session == id || $0.id == id }) {
+            prevPeers[sid] = list
+        }
+
+        let token = optimistic.begin(.archive(id: id, promotedChildren: promoted))
+        applyArchiveLocally(id, promoted: promoted)
+
+        let started = Date()
+        do {
+            let res = try await api.kill(id, unpin: true)
+            guard res.ok == true else {
+                throw APIError.status(500, "The agent did not confirm stopping.")
+            }
+            if res.unpinned != true {
+                try await api.organize(id, ["pin": "none"])
+            }
+            optimistic.commit(token, now: Date().timeIntervalSince1970)
+            Telemetry.log("archive", session: id, ms: Date().timeIntervalSince(started) * 1000)
+            return nil
+        } catch {
+            let message = error.localizedDescription
+            optimistic.fail(token)
+            let now = Date().timeIntervalSince1970
+            rollbackList(fallback: prevSessions, now: now)
+            restoreDetailState(id, previous: prevDetailState, now: now)
+            for (cid, prev) in prevChildDetails {
+                restoreDetailState(cid, previous: prev, now: now)
+            }
+            if !optimistic.isArchived(id, now: now), let prevReport {
+                if agentStates.report(id, working: prevReport.working, pose: prevReport.pose, asking: prevReport.asking) {
+                    agentStatesVersion += 1
+                }
+            }
+            for (sid, list) in prevPeers {
+                let projected = optimistic.applyToPeers(list, now: now)
+                if peersBySession.peek(sid) != projected { peersBySession[sid] = projected }
+            }
+            lastError = message
+            Telemetry.log("kill_failed", session: id, ms: Date().timeIntervalSince(started) * 1000,
+                          ["error": String(describing: error)])
+            Task { [weak self] in try? await self?.refreshList() }
+            return message
+        }
+    }
+
+    private func applyArchiveLocally(_ id: String, promoted: [PromotedChild]) {
+        var next = sessions
+        for child in promoted {
+            if let idx = next.firstIndex(where: { $0.id == child.id }) {
+                next[idx].pin = "toplevel"
+                next[idx].pinOrder = child.order
+                next[idx].pinFolded = false
+            }
+            if details.peek(child.id) != nil {
+                details[child.id]?.state.pin = "toplevel"
+                details[child.id]?.state.pinOrder = child.order
+                details[child.id]?.state.pinFolded = false
+            }
+        }
+        next.removeAll { $0.id == id }
+        if details.peek(id) != nil {
+            details[id]?.state.working = false
+            details[id]?.state.waitingOnYou = false
+            details[id]?.state.question = nil
+            details[id]?.state.hasSubs = false
+            details[id]?.state.nextWake = nil
+            details[id]?.state.nextWakeTitle = nil
+            details[id]?.state.pose = nil
+            details[id]?.state.pin = "none"
+            details[id]?.state.pinOrder = 0
+            details[id]?.state.pinFolded = false
+        }
+        if agentStates.report(id, working: false, pose: nil, asking: false) {
+            agentStatesVersion += 1
+        }
+        for (sid, list) in peersBySession.all where list.contains(where: { $0.session == id || $0.id == id }) {
+            var copy = list
+            for i in copy.indices where copy[i].session == id || copy[i].id == id {
+                copy[i].state = "idle"
+                copy[i].pose = nil
+            }
+            peersBySession[sid] = copy
+        }
+        sessions = next
+        NotificationManager.shared.clearDelivered(sessionID: id)
+        syncBadge(force: true)
+    }
+
+    func setModel(_ id: String, model: String) async {
+        let prevSessions = sessions
+        let prevDetailState = details.peek(id)?.state
+        let token = optimistic.begin(.setModel(id: id, model: model))
+        details[id]?.state.model = model
+        if let i = sessions.firstIndex(where: { $0.id == id }) {
+            sessions[i].model = model
+        }
+        do {
+            try await api.setModel(id, model: model)
+            optimistic.commit(token, now: Date().timeIntervalSince1970)
+        } catch {
+            optimistic.fail(token)
+            let now = Date().timeIntervalSince1970
+            rollbackList(fallback: prevSessions, now: now)
+            restoreDetailState(id, previous: prevDetailState, now: now)
+            reportActionError(title: "Model Switch Failed", error: error)
+        }
+    }
+
+    func answer(_ questionID: String, payload: String, in id: String) async {
+        NotificationManager.shared.recordInteraction()
+        await attempt {
+            try await api.answer(questionID, payload: Data(payload.utf8))
+            if details[id]?.state.question?.id == questionID { details[id]?.state.question = nil }
+            markRead(id, force: true)
+        }
+    }
+
+    // MARK: Pin Tree mutations (optimistic + anti-snapback + server sync)
+
+    /// The menu and keyboard share this action. An unpinned agent's creator may not be
+    /// cached here. Show the committed placement once, never a provisional top-level row.
+    func togglePin(_ id: String, pinned: Bool) async {
+        if pinned {
+            await setPin(id, to: "none")
+            return
+        }
+        do {
+            let placement = try await api.pinByCreator(id)
+            // The pins event can arrive before the HTTP response.
+            guard listed.peek(id) == nil else { return }
+            if placement.pin != "toplevel" {
+                // Another device may have just pinned the host. Fetch both rows together.
+                guard let host = sessionID(forAgentName: placement.pin), listed.peek(host)?.isPinnedTopLevel == true else {
+                    try await refreshList()
+                    return
+                }
+            }
+            let applied = applyPin(id, to: placement.pin, order: placement.pinOrder)
+            optimistic.commitImmediate(
+                .setPin(id: id, target: placement.pin, order: applied.order,
+                        promotedChildren: applied.promoted, fallbackRow: applied.row),
+                now: Date().timeIntervalSince1970
+            )
+        } catch {
+            try? await refreshList()
+            reportActionError(title: "Pin Failed", error: error)
+        }
+    }
+
+    /// Sets an agent's pin target (`"none"`, `"toplevel"`, or `"<host_agent_name>"`).
+    /// Enforces 1-level nesting and promotes a demoted/unpinned host's children to the end of `toplevel`.
+    @discardableResult
+    func setPin(_ id: String, to target: String, order: Double? = nil) async -> Bool {
+        let prevSessions = sessions
+        let prevDetailState = details.peek(id)?.state
+        let promoted = target == "toplevel" ? [] : promotedChildrenForHost(id)
+        var prevChildDetails: [String: SessionState] = [:]
+        for child in promoted {
+            if let st = details.peek(child.id)?.state { prevChildDetails[child.id] = st }
+        }
+
+        let applied = applyPin(id, to: target, order: order, promoted: promoted)
+        let token = optimistic.begin(.setPin(
+            id: id, target: target, order: applied.order,
+            promotedChildren: applied.promoted, fallbackRow: applied.row
+        ))
+        do {
+            var change: [String: Any] = ["pin": target]
+            if let order { change["pin_order"] = order }
+            try await api.organize(id, change)
+            optimistic.commit(token, now: Date().timeIntervalSince1970)
+            return true
+        } catch {
+            optimistic.fail(token)
+            let now = Date().timeIntervalSince1970
+            rollbackList(fallback: prevSessions, now: now)
+            restoreDetailState(id, previous: prevDetailState, now: now)
+            for (cid, prev) in prevChildDetails {
+                restoreDetailState(cid, previous: prev, now: now)
+            }
+            try? await refreshList()
+            reportActionError(title: target == "none" ? "Unpin Failed" : "Pin Failed", error: error)
+            return false
+        }
+    }
+
+    private func promotedChildrenForHost(_ id: String) -> [PromotedChild] {
+        guard isPinnedTopLevel(id) else { return [] }
+        let kids = childrenByHostID[id] ?? []
+        guard !kids.isEmpty else { return [] }
+        var tailOrder = sessions.filter(\.isPinnedTopLevel).map { $0.pinOrder ?? 0 }.max() ?? 0
+        return kids.map { kid in
+            tailOrder += 1000
+            return PromotedChild(id: kid.id, order: tailOrder)
+        }
+    }
+
+    @discardableResult
+    private func applyPin(
+        _ id: String,
+        to target: String,
+        order: Double?,
+        promoted: [PromotedChild]? = nil
+    ) -> (order: Double, promoted: [PromotedChild], row: SessionSummary?) {
+        var next = sessions
+        let promotedChildren = promoted ?? (target == "toplevel" ? [] : promotedChildrenForHost(id))
+
+        // Promote children if a toplevel host is unpinned or demoted under another host.
+        for child in promotedChildren {
+            if let idx = next.firstIndex(where: { $0.id == child.id }) {
+                next[idx].pin = "toplevel"
+                next[idx].pinOrder = child.order
+                next[idx].pinFolded = false
+            }
+            if details.peek(child.id) != nil {
+                details[child.id]?.state.pin = "toplevel"
+                details[child.id]?.state.pinOrder = child.order
+                details[child.id]?.state.pinFolded = false
+            }
+        }
+
+        var committedOrder: Double = 0
+        var fallbackRow: SessionSummary?
+        if target == "none" {
+            next.removeAll { $0.id == id }
+            if details.peek(id) != nil {
+                details[id]?.state.pin = "none"
+                details[id]?.state.pinOrder = 0
+                details[id]?.state.pinFolded = false
+            }
+            NotificationManager.shared.clearDelivered(sessionID: id)
+        } else {
+            let siblingMax: Double
+            if target == "toplevel" {
+                siblingMax = next.filter { $0.isPinnedTopLevel && $0.id != id }.map { $0.pinOrder ?? 0 }.max() ?? 0
+            } else {
+                siblingMax = next.filter { $0.pinHostName == target && $0.id != id }.map { $0.pinOrder ?? 0 }.max() ?? 0
+            }
+            let newOrder = order ?? (siblingMax + 1000)
+            committedOrder = newOrder
+            if let idx = next.firstIndex(where: { $0.id == id }) {
+                next[idx].pin = target
+                next[idx].pinOrder = newOrder
+                if target != "toplevel" { next[idx].pinFolded = false }
+                fallbackRow = next[idx]
+            } else if var row = summary(id) {
+                row.pin = target
+                row.pinOrder = newOrder
+                row.pinFolded = false
+                next.append(row)
+                fallbackRow = row
+            } else {
+                let p = peer(for: id)
+                let row = SessionSummary(
+                    id: id,
+                    title: p?.label ?? boardLabels.values.first(where: { $0.session == id })?.label ?? "Agent",
+                    cwd: nil,
+                    source: nil,
+                    working: agentState(id)?.isBusy ?? false,
+                    pose: agentState(id)?.wire.pose,
+                    waitingOnYou: agentState(id) == .asking,
+                    pin: target,
+                    pinOrder: newOrder,
+                    pinFolded: false,
+                    updated: Date().timeIntervalSince1970,
+                    preview: "",
+                    shape: p?.shape,
+                    color: p?.color
+                )
+                next.append(row)
+                fallbackRow = row
+            }
+            if details.peek(id) != nil {
+                details[id]?.state.pin = target
+                details[id]?.state.pinOrder = newOrder
+                if target != "toplevel" { details[id]?.state.pinFolded = false }
+            }
+        }
+
+        sessions = next
+        syncBadge(force: true)
+        return (committedOrder, promotedChildren, fallbackRow)
+    }
+
+    func setFolded(_ hostID: String, folded: Bool) async {
+        let prevSessions = sessions
+        let prevDetailState = details.peek(hostID)?.state
+        let token = optimistic.begin(.setFolded(hostID: hostID, folded: folded))
+        if let idx = sessions.firstIndex(where: { $0.id == hostID }) {
+            sessions[idx].pinFolded = folded
+        }
+        if details.peek(hostID) != nil {
+            details[hostID]?.state.pinFolded = folded
+        }
+        syncBadge(force: true)
+        do {
+            try await api.organize(hostID, ["pin_folded": folded])
+            optimistic.commit(token, now: Date().timeIntervalSince1970)
+        } catch {
+            optimistic.fail(token)
+            let now = Date().timeIntervalSince1970
+            rollbackList(fallback: prevSessions, now: now)
+            restoreDetailState(hostID, previous: prevDetailState, now: now)
+            try? await refreshList()
+            reportActionError(title: "Fold Failed", error: error)
+        }
+    }
+
+    func toggleFold(_ hostID: String) async {
+        await setFolded(hostID, folded: !isFolded(hostID))
+    }
+
+    /// Preserve the server's cascade when demoting a host. Send the new pin and its
+    /// exact position together so other devices never see a temporary append.
+    func movePin(_ drop: SidebarFolds.Drop, in tree: SidebarFolds.Tree) async {
+        func stillCurrent() -> Bool {
+            tree.top == topLevelPins.map(\.id) && tree.children == childrenByHostID.mapValues { $0.map(\.id) }
+        }
+        guard stillCurrent(), let index = drop.order.firstIndex(of: drop.source) else { return }
+        let host = drop.hostID.map { hostKey(for: $0) } ?? "toplevel"
+        if hostSessionID(of: drop.source) == drop.hostID {
+            guard await reorderPins(host: host, order: drop.order) else { return }
+        } else {
+            let siblings = drop.hostID.map { pinnedChildren(of: $0) } ?? topLevelPins
+            let positions = siblings.map { $0.pinOrder ?? 0 }
+            var position = SidebarFolds.position(in: positions, at: index)
+            if position == nil {
+                // Normalize tied or exhausted ranks before moving, while every ID is
+                // still a sibling in the server's tree.
+                guard await reorderPins(host: host, order: siblings.map(\.id)), stillCurrent() else { return }
+                position = Double(index) * 1000 + 500
+            }
+            guard await setPin(drop.source, to: host, order: position) else { return }
+        }
+        if let id = drop.hostID, isFolded(id) {
+            await setFolded(id, folded: false)
+        }
+    }
+
+    /// Reorders siblings within one pin level (`host == "toplevel"` or `"<host_agent_name>"`).
+    private func reorderPins(host: String, order: [String]) async -> Bool {
+        guard !order.isEmpty else { return false }
+        let prevSessions = sessions
+        var prevDetails: [String: SessionState] = [:]
+        for sid in order {
+            if let st = details.peek(sid)?.state { prevDetails[sid] = st }
+        }
+        let token = optimistic.begin(.reorder(order: order))
+        var next = sessions
+        for (i, sid) in order.enumerated() {
+            let newOrder = Double((i + 1) * 1000)
+            if let idx = next.firstIndex(where: { $0.id == sid }) {
+                next[idx].pinOrder = newOrder
+            }
+            if details.peek(sid) != nil {
+                details[sid]?.state.pinOrder = newOrder
+            }
+        }
+        sessions = next
+        do {
+            try await api.reorderPins(host: host, order: order)
+            optimistic.commit(token, now: Date().timeIntervalSince1970)
+            return true
+        } catch {
+            optimistic.fail(token)
+            let now = Date().timeIntervalSince1970
+            rollbackList(fallback: prevSessions, now: now)
+            for (sid, prev) in prevDetails {
+                restoreDetailState(sid, previous: prev, now: now)
+            }
+            try? await refreshList()
+            reportActionError(title: "Reorder Failed", error: error)
+            return false
+        }
+    }
+
+    func rollbackList(fallback: [SessionSummary], now: Double) {
+        let baseline = loadedOnce ? serverSessions : fallback
+        let restored = optimistic.projectList(baseline, now: now).map(applyingOptimisticRead)
+        if sessions != restored { sessions = restored }
+        syncBadge(force: true)
+    }
+
+    func restoreDetailState(_ id: String, previous: SessionState?, now: Double) {
+        guard let previous, details.peek(id) != nil else { return }
+        var restored = optimistic.applyToSSEState(previous, now: now)
+        restored.readAt = applyingOptimisticRead(restored.summary).readAt
+        details[id]?.state = restored
+    }
+
+    func reportActionError(title: String, error: Error) {
+        let msg = error.localizedDescription
+        lastError = msg
+        actionError = ActionError(title: title, message: msg)
+    }
+
+}

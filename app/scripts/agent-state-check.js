@@ -13,11 +13,26 @@ const path = require("path");
 const dir = path.resolve(__dirname, "../Swarm");
 // The app's Swift sources: the app target and its platform-neutral core package.
 const swiftDirs = [dir, path.resolve(__dirname, "../Packages/AgentixCore/Sources/AgentixCore")];
-const swiftNames = () => swiftDirs.flatMap((d) => fs.readdirSync(d).filter((f) => f.endsWith(".swift")));
+const walkSwift = (root) => {
+  const out = [];
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (entry.name === "Web") continue;
+      out.push(...walkSwift(path.join(root, entry.name)).map((f) => path.join(entry.name, f)));
+    } else if (entry.name.endsWith(".swift")) {
+      out.push(entry.name);
+    }
+  }
+  return out;
+};
+const swiftNames = () => swiftDirs.flatMap((d) => walkSwift(d));
 const swiftPath = (name) => swiftDirs.map((d) => path.join(d, name)).find((p) => fs.existsSync(p)) || path.join(dir, name);
 // Where state may be read from the raw copies: the store and its feeders, and structural uses
 // (a member that is gone: archived in the menu, laid out gray in Looks).
-const ALLOWED = new Set(["AgentStates.swift", "AppModel.swift", "Models.swift", "API.swift"]);
+const ALLOWED = new Set([
+  "AgentStates.swift", "AppModel.swift", "Models.swift", "API.swift",
+  "Model/AppModelActions.swift", "Model/AppModelConnection.swift", "Model/AppModelPicker.swift", "Model/AppModelStream.swift",
+]);
 const RULES = [
   [/AgentState\((member|peer|session):/, "build AgentState from a row: ask model.agentState"],
   [/AgentState\.live\(/, "derive a live state: ask model.agentState"],
@@ -57,7 +72,7 @@ const WEB_NAME_RULES = [
 ];
 const nameProblems = [];
 for (const f of swiftNames()) {
-  if (f === "Models.swift" || f === "AppModel.swift") continue;
+  if (f === "Models.swift" || f === "AppModel.swift" || f.startsWith("Model/AppModel")) continue;
   fs.readFileSync(swiftPath(f), "utf8").split("\n").forEach((line, i) => {
     if (/^\s*\/\//.test(line)) return;
     for (const [re, why] of NAME_RULES) if (re.test(line)) nameProblems.push(`${f}:${i + 1}: ${why}\n    ${line.trim()}`);
@@ -158,7 +173,8 @@ if (bad) process.exit(1);
 // WKWebView scroll-indicator left-flash guards: pin LTR semantics, disable automatic
 // scroll-indicator insets, skip zero-width adoption frames, and suppress vertical indicators during swaps.
 {
-  const hostSrc = fs.readFileSync(swiftPath("ChatWebHost.swift"), "utf8");
+  const hostSrc = fs.readFileSync(swiftPath("ChatWebHost.swift"), "utf8")
+    + "\n" + fs.readFileSync(swiftPath("WebHost/IOSChatWebHost.swift"), "utf8");
   const pagesSrc = fs.readFileSync(swiftPath("PagesWeb.swift"), "utf8");
   const indexHtml = fs.readFileSync(path.join(dir, "Web", "index.html"), "utf8");
   const scrollProblems = [];
@@ -284,7 +300,8 @@ if (bad) process.exit(1);
   if (!/struct\s+CreatedSession\s*:\s*Decodable/.test(apiSrc) || !/var\s+agent\s*:\s*String\?/.test(apiSrc)) {
     avatarProblems.push("API.swift: create() must decode CreatedSession with optional `agent` board id");
   }
-  const runCreateSlice = modelSrc.slice(modelSrc.indexOf("private func runCreate"), modelSrc.indexOf("func organize("));
+  const runCreateStart = modelSrc.indexOf("func runCreate");
+  const runCreateSlice = runCreateStart >= 0 ? modelSrc.slice(runCreateStart, runCreateStart + 4000) : "";
   const boardWriteIdx = runCreateSlice.indexOf("self.boardIDs[s.id] = agent");
   const appendIdx = runCreateSlice.indexOf("self.sessions.append(s)");
   if (boardWriteIdx < 0 || appendIdx < 0 || boardWriteIdx > appendIdx) {
@@ -404,8 +421,12 @@ if (bad) process.exit(1);
 // keeps its own fill apart from the panel on every device.
 {
   const src = fs.readFileSync(swiftPath("Composer.swift"), "utf8");
+  const controlsSrc = fs.readFileSync(swiftPath("Composer/IOSComposerControls.swift"), "utf8");
+  const composerAll = src + "\n" + controlsSrc;
   const modelSrc = fs.readFileSync(swiftPath("ComposerModel.swift"), "utf8");
-  const macSrc = fs.readFileSync(path.join(dir, "Platform/Mac/MacComposer.swift"), "utf8");
+  const macSrc = ["MacComposer.swift", "MacComposerState.swift", "MacComposerViews.swift", "MacComposerTextField.swift"]
+    .map((f) => fs.readFileSync(path.join(dir, "Platform/Mac", f), "utf8"))
+    .join("\n");
   const problems = [];
   if (!/private let progressButton = ProgressCapsule\(\)/.test(src) || !/final class ProgressCapsule: UIControl/.test(src)) {
     problems.push("Composer.swift: progressButton must be the hand-laid ProgressCapsule, not a configured UIButton");
@@ -430,7 +451,7 @@ if (bad) process.exit(1);
     problems.push("Composer.swift: the field keeps one ComposerFill.field on every device, at rest and recording");
   }
   // Neutral light grays (the user picked option B, 2026-12-16): no system fills on the composer's chrome.
-  if (/\.(tertiary|quaternary|secondary)?[sS]ystemFill\b/.test(src.replace(/\/\/[^\n]*/g, "")) ||
+  if (/\.(tertiary|quaternary|secondary)?[sS]ystemFill\b/.test(composerAll.replace(/\/\/[^\n]*/g, "")) ||
       !/static let field = PlatformColor\.dynamic\(light: PlatformColor\.black\.withAlphaComponent\(0\.035\), dark: PlatformColor\.white\.withAlphaComponent\(0\.07\)\)/.test(modelSrc) ||
       !/static let control = PlatformColor\.dynamic\(light: PlatformColor\.black\.withAlphaComponent\(0\.05\), dark: PlatformColor\.white\.withAlphaComponent\(0\.1\)\)/.test(modelSrc)) {
     problems.push("ComposerModel.swift: the composer's grays are ComposerFill (neutral 3.5%/5% black, 7%/10% white), never a system fill");
@@ -438,7 +459,7 @@ if (bad) process.exit(1);
   if (!/glass\.isInteractive = interactive/.test(src) || !/updateGlassPress\(\)/.test(src.slice(src.indexOf("func textViewDidBeginEditing"), src.indexOf("func textViewDidBeginEditing") + 200))) {
     problems.push("Composer.swift: the panel's glass must be interactive while the text has no focus");
   }
-  if (/\.systemBackground\b/.test(src.replace(/\/\/[^\n]*/g, ""))) {
+  if (/\.systemBackground\b/.test(composerAll.replace(/\/\/[^\n]*/g, ""))) {
     problems.push("Composer.swift: no .systemBackground glyphs on the glass (it drew Stop as an empty circle); use ComposerActionButton.onLabel");
   }
   // One text style for the draft (the user: dictating changed the text's size and
@@ -484,11 +505,16 @@ if (bad) process.exit(1);
       !/quotePill\.frame\.contains\(/.test(src)) {
     problems.push("Composer.swift: single embedded reply quote must live in ComposerQuotePill, laid out with setUnscaledFrame in layoutPanel and excluded from holdRecognizer");
   }
-  const hostSrc = fs.readFileSync(swiftPath("ChatWebHost.swift"), "utf8");
-  const syncCoversStart = hostSrc.indexOf("private func syncComposerCovers(");
-  const syncCoversSrc = hostSrc.slice(syncCoversStart, syncCoversStart + 900);
-  if (/next\s*!=\s*sentCovers\s*\|\|\s*animated\s*!=\s*nil/.test(syncCoversSrc)) {
-    problems.push("ChatWebHost.swift: syncComposerCovers must not bypass dedup on bare animated != nil (use keyboardMoving || settled)");
+  const hostSrc = fs.readFileSync(swiftPath("ChatWebHost.swift"), "utf8")
+    + "\n" + fs.readFileSync(swiftPath("WebHost/IOSChatWebHost.swift"), "utf8");
+  const syncCoversStart = hostSrc.indexOf("func syncComposerCovers(");
+  if (syncCoversStart < 0) {
+    problems.push("ChatWebHost.swift: syncComposerCovers(_:) not found");
+  } else {
+    const syncCoversSrc = hostSrc.slice(syncCoversStart, syncCoversStart + 900);
+    if (/next\s*!=\s*sentCovers\s*\|\|\s*animated\s*!=\s*nil/.test(syncCoversSrc)) {
+      problems.push("ChatWebHost.swift: syncComposerCovers must not bypass dedup on bare animated != nil (use keyboardMoving || settled)");
+    }
   }
   if (problems.length) {
     console.error("composer chrome check FAILED:\n  " + problems.join("\n  "));
@@ -586,7 +612,7 @@ if (bad) process.exit(1);
 // The page reads behind/held and the send times off your message: serializeItem must pass them on
 //.
 {
-  const host = fs.readFileSync(swiftPath("ChatWebHost.swift"), "utf8");
+  const host = fs.readFileSync(swiftPath("WebHost/ChatWebHostSerialization.swift"), "utf8");
   const models = fs.readFileSync(swiftPath("Models.swift"), "utf8");
   const problems = [];
   if (!/out\.merge\(item\.sendPhaseFields\)/.test(host)) problems.push("ChatWebHost.serializeItem must merge item.sendPhaseFields");
@@ -605,7 +631,7 @@ if (bad) process.exit(1);
 // hacks (`NSClassFromString`, `UINSWindow`, `UINSMouseEventTranslator`, `NSTitlebarContainerView`).
 {
   const allSwarmSwift = fs.readdirSync(dir, { recursive: true })
-    .filter((f) => f.endsWith(".swift") && !f.startsWith("Web"));
+    .filter((f) => f.endsWith(".swift") && f !== "Web" && !f.startsWith("Web" + path.sep));
   const problems = [];
   for (const rel of allSwarmSwift) {
     const file = path.join(dir, rel);

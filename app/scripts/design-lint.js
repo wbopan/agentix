@@ -169,7 +169,7 @@ const jsFiles = [
 // beside it, as paths under root.
 const core = path.join(root, "../Packages/AgentixCore/Sources/AgentixCore");
 const swiftFiles = fs.existsSync(root)
-  ? fs.readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".swift") && !f.startsWith("Web"))
+  ? fs.readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".swift") && f !== "Web" && !f.startsWith("Web" + path.sep))
       .concat(opts.root || !fs.existsSync(core) ? [] : fs.readdirSync(core).filter((f) => f.endsWith(".swift"))
         .map((f) => path.relative(root, path.join(core, f))))
   : [];
@@ -239,7 +239,7 @@ for (const name of cssFiles) {
   }
 }
 
-const CANVAS_OWNERS = new Set(["BadgeMark.swift", "Marks.swift", "AgentScanCard.swift"]);
+const CANVAS_OWNERS = new Set(["BadgeMark.swift", "Marks.swift", "TrajectoryTimelineView.swift"]);
 for (const name of swiftFiles) {
   const file = path.join(root, name);
   const text = fs.readFileSync(file, "utf8");
@@ -275,7 +275,7 @@ for (const name of swiftFiles) {
       if (/\bUIActivityIndicatorView\b/.test(line))
         report(file, i + 1, line, "UIActivityIndicatorView outside Icons.swift: use NativeSpinner(size:) or ProgressView()");
       if (!CANVAS_OWNERS.has(path.basename(name)) && /\bCanvas\s*(?:\(|\{)/.test(line))
-        report(file, i + 1, line, "Canvas outside BadgeMark.swift/Marks.swift/AgentScanCard.swift: never hand-draw spinners or avatar badges; use NativeSpinner, ProgressView or AgentIcon");
+        report(file, i + 1, line, "Canvas outside BadgeMark.swift/Marks.swift/TrajectoryTimelineView.swift: never hand-draw spinners or avatar badges; use NativeSpinner, ProgressView or AgentIcon");
     });
   }
   if (/\.rotationEffect\(/.test(text) && /\.repeatForever\(/.test(text) && !text.includes("design-lint: allow")) {

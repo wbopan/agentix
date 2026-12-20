@@ -9,7 +9,6 @@
   "reflection": {
     "app/Swarm/BugReport.swift": 3,
     "app/Swarm/ChatWebHost.swift": 10,
-    "app/Swarm/PaneTabs.swift": 1,
     "app/Swarm/Theme.swift": 1
   },
   "lines": {}

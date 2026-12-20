@@ -1,0 +1,733 @@
+import AgentixCore
+import Foundation
+import SwiftUI
+import WebKit
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+extension ChatWebHost {
+#if os(iOS)
+    // MARK: Link menu
+
+    /// The menu a link in the page gets on long press or right click: open it as a tap would, open it
+    /// in the system browser, copy it, share it.
+    func linkMenu(for url: URL) -> UIContextMenuConfiguration {
+        let scheme = url.scheme?.lowercased() ?? ""
+        var items: [UIMenuElement] = []
+        switch scheme {
+        case "http", "https":
+            // An outside link already opens in the browser, so it has no second "Open in Browser".
+            items = [
+                UIAction(title: "Open", image: UIImage(systemName: "safari")) { [weak self] _ in
+                    guard let self else { return }
+                    if let onAction { onAction(.openLink(url: url)) } else { PlatformApp.open(url) }
+                },
+            ]
+            if LinkRoute.opensInApp(url) {
+                items.append(UIAction(title: "Open in Browser", image: UIImage(systemName: "arrow.up.right.square")) { _ in
+                    PlatformApp.open(url)
+                })
+            }
+            items += [
+                UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { _ in
+                    Pasteboard.copy(url)
+                },
+                UIAction(title: "Share…", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
+                    self?.share(url)
+                },
+            ]
+        case "mailto":
+            let address = String(url.absoluteString.dropFirst("mailto:".count)).components(separatedBy: "?")[0]
+            items = [
+                UIAction(title: "New Mail", image: UIImage(systemName: "envelope")) { _ in PlatformApp.open(url) },
+                UIAction(title: "Copy Address", image: UIImage(systemName: "doc.on.doc")) { _ in
+                    Pasteboard.string = address.removingPercentEncoding ?? address
+                },
+            ]
+        default:
+            // file://, sidecar:// and the like: the page knows how to open them, so open means a tap.
+            let copy = scheme == "file"
+                ? UIAction(title: "Copy Path", image: UIImage(systemName: "doc.on.doc")) { _ in
+                    Pasteboard.string = url.path(percentEncoded: false)
+                }
+                : UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { _ in
+                    Pasteboard.string = url.absoluteString
+                }
+            items = [
+                UIAction(title: "Open", image: UIImage(systemName: "arrow.up.forward.app")) { [weak self] _ in
+                    self?.clickLink(url)
+                },
+                copy,
+            ]
+        }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+            UIMenu(title: "", children: items)
+        }
+    }
+
+    private func clickLink(_ url: URL) {
+        webView.callAsyncJavaScript(
+            """
+            for (const a of document.querySelectorAll("a[href]")) {
+              if (a.href === href || a.getAttribute("href") === href) { a.click(); break; }
+            }
+            """,
+            arguments: ["href": url.absoluteString],
+            in: nil,
+            in: .page,
+            completionHandler: nil
+        )
+    }
+
+    private func share(_ url: URL) {
+        guard var top = webView.window?.rootViewController else { return }
+        while let next = top.presentedViewController { top = next }
+        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = webView
+            pop.sourceRect = CGRect(x: webView.bounds.midX, y: webView.bounds.midY, width: 1, height: 1)
+        }
+        top.present(sheet, animated: true)
+    }
+#endif
+
+    func sendCommand(_ name: String, payload: Any? = nil) {
+        if let composer {
+            // The composer's own commands never go through the page.
+            switch name {
+            case "focus":
+                onInteraction?()
+                composer.focus(quiet: true)
+                return
+            case "openMenu":
+                if (payload as? String) == "model" { handleComposer(.modelPicker(composer.panelFrame)) }
+                return
+            case "toggleVoice": composer.toggleVoice(); return
+            case "voiceEnter": _ = composer.handleVoiceEnter(); return
+            case "voiceCancel": _ = composer.handleVoiceEscape(); return
+            case "submitSteer": composer.submit("steer"); return
+            case "clearDraft": composer.clearDraft(); return
+            case "submitQueue":
+                // A question's free-form field in the page takes ⌘⏎ first (app.js hands it back otherwise).
+                if composer.isEditing { composer.submit("queue"); return }
+            default: break
+            }
+        }
+        var msg: [String: Any] = ["type": "command", "name": name]
+        if let payload { msg["payload"] = payload }
+        sendOrQueue(msg)
+    }
+
+    var effectiveTopInset: Double {
+        guard minTopClearance > 0 else { return topInset }
+        let safeTop = Double(webView.safeAreaInsets.top)
+        return max(topInset, max(0, minTopClearance - safeTop))
+    }
+
+    func updateEffectiveTopInset(force: Bool = false) {
+        let next = effectiveTopInset
+        guard force || abs(next - lastSentTopInset) > 0.5 else { return }
+        lastSentTopInset = next
+        sendInset(top: next, bottom: bottomInset)
+    }
+
+    func sendInset(top: Double? = nil, bottom: Double? = nil) {
+        var msg: [String: Any] = ["type": "inset"]
+        if let top { msg["top"] = top }
+        if let bottom { msg["bottom"] = bottom }
+        sendOrQueue(msg)
+    }
+
+    // MARK: Internal delivery & lifecycle
+
+    func sendOrQueue(_ msg: [String: Any]) {
+        if ready {
+            deliver(msg)
+        } else {
+            queuedMessages.append(msg)
+        }
+    }
+
+    func clearPendingPatch() {
+        patchTask?.cancel()
+        patchTask = nil
+        pendingPatchSession = nil
+        pendingPatchFields.removeAll()
+        pendingUpsertOrder.removeAll()
+        pendingUpsertByID.removeAll()
+        pendingRemove.removeAll()
+    }
+
+    func flushPatch() {
+        patchTask = nil
+        guard let sessionId = pendingPatchSession else { return }
+        var msg = pendingPatchFields
+        msg["type"] = "patch"
+        msg["sessionId"] = sessionId
+        if !pendingUpsertOrder.isEmpty {
+            msg["upsert"] = pendingUpsertOrder.compactMap { pendingUpsertByID[$0] }
+        }
+        if !pendingRemove.isEmpty {
+            msg["remove"] = Array(pendingRemove)
+        }
+        pendingPatchSession = nil
+        pendingPatchFields.removeAll()
+        pendingUpsertOrder.removeAll()
+        pendingUpsertByID.removeAll()
+        pendingRemove.removeAll()
+        deliver(msg)
+    }
+
+    func deliver(_ payload: [String: Any]) {
+        let type = payload["type"] as? String ?? ""
+        Perf.count("deliver." + type)
+        do {
+            Trace.log("to_web", ["type": type, "page": hostMode ?? "chat",
+                                 "session": payload["sessionId"] as? String ?? "",
+                                 "upsert": (payload["upsert"] as? [Any])?.count ?? (payload["items"] as? [Any])?.count ?? 0])
+        }
+        webView.callAsyncJavaScript(
+            "window.SwarmChat?.receive(msg)",
+            arguments: ["msg": payload],
+            in: nil,
+            in: .page,
+            completionHandler: nil
+        )
+    }
+
+    func injectIconNamesIfReady() {
+        guard let script = IconIndex.shared.webScript else { return }
+        if !hasUserScriptIcons {
+            webView.configuration.userContentController.addUserScript(
+                WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+            )
+            hasUserScriptIcons = true
+        }
+        guard ready, !sentIcons else { return }
+        sentIcons = true
+        webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    func setVoiceRecording(_ recording: Bool) {
+        guard isVoiceRecording != recording else { return }
+        isVoiceRecording = recording
+        onVoiceRecordingChanged?(recording)
+    }
+
+    /// The chat is going away: the recording is kept and transcribed for when it comes back.
+    func suspendVoiceInput() {
+        setVoiceRecording(false)
+        voiceController?.suspend()
+    }
+
+    /// Recordings of the shown chat that outlived their composer (`VoiceDrafts`): finished ones go into
+    /// the draft, the rest show as a row above the composer while they are transcribed or wait for a retry.
+    func pushVoiceDrafts() {
+        guard let composer else { return }
+        let chat = currentVoiceSessionID ?? ""
+        let store = VoiceDrafts.shared
+        if voiceController?.isActive != true {
+            for d in store.readyToInsert(chat: chat) {
+                guard let text = d.text else { continue }
+                store.handOver(d.id, result: .init(text: text, audioPath: d.audioPath))
+                var event: [String: Any] = ["type": "voice", "kind": "final", "text": text, "mode": "stop", "draftId": d.id]
+                if let path = d.audioPath { event["audioPath"] = path }
+                composer.handleVoiceEvent(event)
+            }
+        }
+        let pending = store.pending(chat: chat)
+        let signature = chat + "/" + pending.map { "\($0.draft.id):\(Int($0.seconds.rounded())):\($0.state.rawValue)" }.joined(separator: ",")
+        if signature != lastVoiceDraftsSignature {
+            lastVoiceDraftsSignature = signature
+            let items: [[String: Any]] = pending.map {
+                ["id": $0.draft.id, "seconds": Int($0.seconds.rounded()), "state": $0.state.rawValue]
+            }
+            composer.handleVoiceEvent(["type": "voice", "kind": "drafts", "items": items])
+        }
+        if !pending.isEmpty {
+            store.resume(chat: chat)
+        }
+    }
+
+    func ensureVoiceController() -> VoiceInputController {
+        if let existing = voiceController { return existing }
+        let ctrl = VoiceInputController(
+            apiProvider: { [weak self] in self?.apiProvider?() },
+            deliver: { [weak self] msg in
+                if let kind = msg["kind"] as? String, kind != "level" {
+                    Trace.log("voice", ["kind": kind, "chars": (msg["text"] as? String)?.count ?? 0,
+                                        "message": msg["message"] as? String ?? ""])
+                    if kind == "final" || kind == "cancelled" || kind == "error" || kind == "finalizing" {
+                        self?.setVoiceRecording(false)
+                    }
+                }
+                self?.composer?.handleVoiceEvent(msg)
+            }
+        )
+        voiceController = ctrl
+        return ctrl
+    }
+
+    func handleProcessTerminated() {
+        ready = false
+        sentIcons = hasUserScriptIcons
+        lastVoiceDraftsSignature = nil
+        needsFullResync = true
+        clearPendingPatch()
+        queuedMessages.removeAll()
+        webView.canReplySelection = false
+        sentCovers = []
+        scrollIndicatorPolicy.markProcessTerminated()
+        syncVerticalScrollIndicator()
+        Telemetry.log("web_process_terminated")
+        if webView.window != nil {
+            needsReloadOnAttach = false
+            webView.load(URLRequest(url: self.initialURL))
+        } else {
+            needsReloadOnAttach = true
+        }
+    }
+
+    fileprivate func handleReady() {
+        ready = true
+        if MotionProbe.enabled { MotionProbe.log("ready \(hostMode ?? "chat") pending=\(swapPending)") }
+        if !sentIcons {
+            injectIconNamesIfReady()
+        }
+        sentDisplay = Self.display
+#if os(macOS)
+        var initMsg: [String: Any] = [
+            "type": "init",
+            "platform": "mac",
+            "hardwareKeyboard": true,
+            "display": sentDisplay,
+        ]
+#else
+        lastHardwareKeyboard = HardwareKeyboard.isConnected
+        var initMsg: [String: Any] = [
+            "type": "init",
+            "platform": "ios",
+            "hardwareKeyboard": lastHardwareKeyboard,
+            "display": sentDisplay,
+            "phone": Idiom.isPhone,
+            "screenRadius": Double(Corner.screen),
+        ]
+#endif
+        initMsg["lang"] = AppModel.configuredLang
+        if let hostMode { initMsg["mode"] = hostMode }
+        if let currentTheme { initMsg["theme"] = currentTheme }
+        if Perf.on { initMsg["perf"] = true }
+        deliver(initMsg)
+        sentCovers = []
+        syncComposerCovers(animated: nil)
+        if isHidden {
+            deliver(["type": "setHidden", "hidden": true])
+        }
+#if DEBUG
+        // Simulator screenshots of states that need a tap: `-webEval '<js>'` runs once the page is up.
+        if let js = UserDefaults.standard.string(forKey: "webEval"), !js.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                self?.webView.evaluateJavaScript(js, completionHandler: nil)
+            }
+        }
+#endif
+        let top = effectiveTopInset
+        lastSentTopInset = top
+        if top != 0 || bottomInset != 0 {
+            var insetMsg: [String: Any] = ["type": "inset"]
+            if top != 0 { insetMsg["top"] = top }
+            if bottomInset != 0 { insetMsg["bottom"] = bottomInset }
+            deliver(insetMsg)
+        }
+        defaultsObserver = defaultsObserver ?? NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncDisplay() }
+        }
+        if needsFullResync {
+            needsFullResync = false
+            if let onReloadReady {
+                onReloadReady()
+            } else if let latestBootstrap {
+                deliver(latestBootstrap)
+            }
+        } else if let latestBootstrap {
+            deliver(latestBootstrap)
+        }
+        armSwap()
+        scrollIndicatorPolicy.markReady(now: CACurrentMediaTime())
+        syncVerticalScrollIndicator()
+        if !queuedMessages.isEmpty {
+            let pending = queuedMessages
+            queuedMessages.removeAll()
+            for msg in pending {
+                if (msg["type"] as? String) == "command", (msg["name"] as? String) == "focus" {
+                    webView.becomeFirstResponder()
+                }
+                deliver(msg)
+            }
+        }
+        lastVoiceDraftsSignature = nil
+        pushVoiceDrafts()
+    }
+
+    private func syncDisplay() {
+        let d = Self.display
+        guard ready, d != sentDisplay else { return }
+        sentDisplay = d
+        deliver(["type": "display", "display": d])
+    }
+
+#if os(iOS)
+    func syncHardwareKeyboard(force: Bool = false) {
+        let connected = HardwareKeyboard.isConnected
+        guard force || connected != lastHardwareKeyboard else { return }
+        lastHardwareKeyboard = connected
+        guard ready else { return }
+        deliver(["type": "hardwareKeyboard", "connected": connected])
+    }
+
+    /// How far a docked software keyboard (or a hardware keyboard's shortcut bar) reaches over
+    /// `view`'s foot; 0 for a floating or split iPad keyboard, which the composer does not ride.
+    static func dockedKeyboardOverlap(endFrame: CGRect, in view: UIView) -> CGFloat {
+        guard endFrame.height > 1, let window = view.window else { return 0 }
+        let kb = window.convert(endFrame, from: nil)
+        guard kb.maxY >= window.bounds.maxY - 20, kb.width >= window.bounds.width * 0.6 else { return 0 }
+        let bottom = view.convert(view.bounds, to: window).maxY
+        return max(0, bottom - kb.minY)
+    }
+
+    // MARK: Interactive keyboard dismissal
+
+    @objc func transcriptPanned(_ pan: UIPanGestureRecognizer) {
+        switch pan.state {
+        case .began:
+            guard let owner = webView.owner, owner.hostWebView === webView, owner.keyboardOverlap > 1,
+                  keyboardTrack == nil else { return }
+            keyboardTrackEnds = .infinity
+            let link = CADisplayLink(target: self, selector: #selector(trackKeyboard))
+            link.add(to: .main, forMode: .common)
+            keyboardTrack = link
+        case .changed:
+            // UIKit moved the keyboard for this touch in the scroll view's own handler, just before.
+            if keyboardTrack != nil { trackKeyboard() }
+        case .ended, .cancelled, .failed:
+            // The keyboard settles on its own if UIKit has no notification for it (it sprang back).
+            if keyboardTrack != nil { keyboardTrackEnds = CACurrentMediaTime() + 0.8 }
+        default:
+            break
+        }
+    }
+
+    private func stopKeyboardTrack() {
+        keyboardTrack?.invalidate()
+        keyboardTrack = nil
+    }
+
+    @objc private func trackKeyboard() {
+        guard CACurrentMediaTime() < keyboardTrackEnds, let owner = webView.owner, owner.hostWebView === webView,
+              let window = owner.window, let top = keyboardTop(in: window) else { return stopKeyboardTrack() }
+        let overlap = max(0, owner.convert(owner.bounds, to: window).maxY - top)
+        guard abs(overlap - owner.keyboardOverlap) > 0.5 else { return }
+        owner.keyboardChanged(overlap: overlap, duration: 0, curveRaw: 7)
+        syncComposerCovers(animated: nil)
+    }
+
+    /// The top of the keyboard as drawn this frame, from the placeholder this process keeps for the
+    /// keyboard of another process (in the text effects window).
+    private func keyboardTop(in window: UIWindow) -> CGFloat? {
+        if keyboardPlaceholder?.window == nil {
+            keyboardPlaceholder = nil
+            let windows = window.windowScene?.windows ?? []
+            search: for w in windows where w !== window {
+                var stack: [UIView] = [w]
+                while let v = stack.popLast() {
+                    if String(describing: type(of: v)).contains("KeyboardPlaceholder") { keyboardPlaceholder = v; break search }
+                    if stack.count < 400 { stack.append(contentsOf: v.subviews) }
+                }
+            }
+        }
+        guard let view = keyboardPlaceholder, let host = view.window, let parent = view.superview else { return nil }
+        let shown = view.layer.presentation()?.frame ?? view.frame
+        guard shown.height > 1 else { return nil }
+        return window.convert(host.convert(parent.convert(shown, to: host), to: nil), from: nil).minY
+    }
+
+    func handleKeyboardNotification(name: Notification.Name, endFrame: CGRect, duration: Double, curveRaw: UInt) {
+        stopKeyboardTrack()
+        let hiding = name == UIResponder.keyboardWillHideNotification
+        lastKeyboardEndFrame = hiding ? .zero : endFrame
+        guard let owner = webView.owner, owner.hostWebView === webView, owner.window != nil else { return }
+        let overlap = hiding ? 0 : Self.dockedKeyboardOverlap(endFrame: endFrame, in: owner)
+        // A full keyboard on screen means typing is on it; a connected keyboard's shortcut bar means not.
+        if MotionProbe.enabled {
+            MotionProbe.log("kb \(name.rawValue.replacingOccurrences(of: "UIKeyboard", with: "")) end=\(NSCoder.string(for: endFrame)) overlap=\(overlap)")
+        }
+        guard abs(overlap - owner.keyboardOverlap) > 0.5 else { return }
+        let before = owner.composerCovers
+        owner.keyboardChanged(overlap: overlap, duration: duration, curveRaw: curveRaw)
+        keyboardMoved(from: before, to: owner.composerCovers, duration: duration, curveRaw: curveRaw)
+        syncComposerCovers(animated: (duration, curveRaw), keyboardMoving: true)
+        keyboardSettleMark &+= 1
+        let mark = keyboardSettleMark
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, duration)) { [weak self] in
+            guard let self, self.keyboardSettleMark == mark else { return }
+            self.syncComposerCovers(animated: nil, settled: true)
+        }
+    }
+#endif
+
+    func handleLayoutChange() {
+        guard webView.window != nil else { return }
+        if minTopClearance > 0 {
+            updateEffectiveTopInset()
+        }
+#if os(iOS)
+        // While a drag pulls the keyboard down, its place is the one tracked, not the last notification's.
+        if keyboardTrack == nil, let owner = webView.owner, owner.hostWebView === webView {
+            let overlap = lastKeyboardEndFrame.isEmpty ? 0 : Self.dockedKeyboardOverlap(endFrame: lastKeyboardEndFrame, in: owner)
+            if abs(overlap - owner.keyboardOverlap) > 0.5 { owner.keyboardChanged(overlap: overlap, duration: 0, curveRaw: 7) }
+        }
+#endif
+        syncComposerCovers(animated: nil)
+    }
+
+    func didFinishNavigation() {
+#if os(iOS)
+        webView.suppressFormAccessoryBar()
+#endif
+    }
+
+    func handleJSMessage(_ body: [String: Any]) {
+        guard let action = body["action"] as? String else { return }
+        if action != "telemetry", action != "perf", action != "motionProbe" {
+            Trace.log("from_web", ["action": action, "page": hostMode ?? "chat"])
+        }
+        switch action {
+        case "ready":
+            handleReady()
+        case "arrived":
+            guard let id = body["sessionId"] as? String, contentKey == "session:" + id else { return }
+            endSwap()
+            if body["loading"] as? Bool != true {
+                presentedSession = id
+                onTranscriptReady?()
+                Perf.end("switch")
+            }
+        case "send":
+            onInteraction?()
+            let text = (body["text"] as? String) ?? ""
+            let mode = (body["mode"] as? String) ?? "steer"
+            let rawAtts = (body["attachments"] as? [[String: Any]]) ?? []
+            onAction?(.send(text: text, mode: mode, attachments: Self.parseAttachments(rawAtts)))
+        case "createSession":
+            onInteraction?()
+            let mode = (body["mode"] as? String) ?? "chat"
+            let model = body["model"] as? String
+            let text = (body["text"] as? String) ?? ""
+            let rawAtts = (body["attachments"] as? [[String: Any]]) ?? []
+            onAction?(.createSession(mode: mode, model: model, text: text, attachments: Self.parseAttachments(rawAtts)))
+        case "stop":
+            onInteraction?()
+            onAction?(.stop)
+        case "retry":
+            onInteraction?()
+            if let id = body["itemId"] as? String { onAction?(.retry(itemId: id)) }
+        case "discard":
+            onInteraction?()
+            if let id = body["itemId"] as? String { onAction?(.discard(itemId: id)) }
+        case "loadOlder":
+            guard let id = body["sessionId"] as? String, contentKey == "session:" + id else { return }
+            onAction?(.loadOlder)
+        case "setModel":
+            onInteraction?()
+            if let m = body["model"] as? String { onAction?(.setModel(model: m)) }
+        case "setMode":
+            if let m = body["mode"] as? String { onAction?(.setMode(mode: m)) }
+        case "openSession":
+            if let sid = body["sessionId"] as? String { onAction?(.openSession(sessionId: sid)) }
+        case "answer":
+            onInteraction?()
+            if let qid = body["questionId"] as? String, let payload = body["payload"] as? String {
+                onAction?(.answer(questionId: qid, payload: payload))
+            }
+        case "openStep":
+            onInteraction?()
+            if let id = body["itemId"] as? String { onAction?(.openStep(itemId: id)) }
+        case "openReasoning":
+            onInteraction?()
+            if let id = body["fromId"] as? String { onAction?(.openReasoning(fromId: id)) }
+        case "openBoardMessage":
+            onInteraction?()
+            if let m = (body["message"] as? [String: Any]).flatMap(BoardMessage.init) { onAction?(.openBoardMessage(m)) }
+        case "openMember":
+            if let sid = body["sessionId"] as? String { onAction?(.openMember(sessionId: sid)) }
+        case "openArtifact":
+            onInteraction?()
+            if let relPath = (body["relPath"] as? String) ?? (body["path"] as? String), !relPath.isEmpty {
+                let sid = body["sessionId"] as? String
+                let url = body["url"] as? String
+                onAction?(.openArtifact(sessionId: sid, relPath: relPath, url: url))
+            }
+        case "openSwarmPane":
+            onInteraction?()
+            let target = body["target"] as? String
+            let seq = body["seq"] as? Int
+            let channel = body["channel"] as? String
+            let focus = body["focus"] as? String
+            onAction?(.openSwarmPane(target: target, seq: seq, channel: channel, focus: focus))
+        case "openFileLink":
+            onInteraction?()
+            if let path = body["path"] as? String, !path.isEmpty {
+                let lineStart = body["lineStart"] as? Int
+                let lineEnd = body["lineEnd"] as? Int
+                let href = body["href"] as? String
+                onAction?(.openFileLink(path: path, lineStart: lineStart, lineEnd: lineEnd, href: href))
+            }
+        case "fileState":
+            let viewKind = (body["viewKind"] as? String) ?? "code"
+            let mode = (body["mode"] as? String) ?? "source"
+            let canToggle = (body["canToggleMode"] as? Bool) ?? false
+            let wrap = (body["wrap"] as? Bool) ?? true
+            let headings = (body["headingCount"] as? Int) ?? 0
+            let source = (body["source"] as? String) ?? ""
+            onAction?(.fileState(viewKind: viewKind, mode: mode, canToggleMode: canToggle, wrap: wrap, headingCount: headings, source: source))
+        case "loadFileChunk":
+            let kind = (body["kind"] as? String) ?? "next"
+            let offset = (body["offset"] as? Int) ?? 0
+            let nextOffset = (body["nextOffset"] as? Int) ?? 0
+            onAction?(.loadFileChunk(kind: kind, offset: offset, nextOffset: nextOffset))
+        case "openArchiveMember":
+            if let archivePath = body["archivePath"] as? String, !archivePath.isEmpty,
+               let member = body["member"] as? String, !member.isEmpty {
+                onAction?(.openArchiveMember(archivePath: archivePath, member: member))
+            }
+        case "pickPhotos":
+            onInteraction?()
+            onAction?(.pickPhotos)
+        case "pickFiles":
+            onInteraction?()
+            onAction?(.pickFiles)
+        case "previewImage":
+            let urls = (body["urls"] as? [String]) ?? []
+            let idx = (body["index"] as? Int) ?? 0
+            if !urls.isEmpty { onAction?(.previewImage(urls: urls, index: idx)) }
+        case "copyText":
+            onInteraction?()
+            if let text = body["text"] as? String { onAction?(.copyText(text: text)) }
+        case "haptic":
+#if os(iOS)
+            // Swipe to quote crossing its threshold (app.js swipeMove).
+            quoteHaptic.impactOccurred()
+#endif
+        case "showMarkdown":
+            onInteraction?()
+            if let text = body["text"] as? String { onAction?(.showMarkdown(text: text)) }
+        case "retryLoad":
+            onInteraction?()
+            onAction?(.retryLoad)
+        case "motionProbe":
+            MotionProbe.log("page \(body["line"] as? String ?? "")")
+        case "telemetry":
+            if let events = body["events"] as? [[String: Any]] { Telemetry.shared.add(events) }
+        case "perf":
+            if let stats = body["stats"] as? [String: Any] { Perf.merge(web: stats) }
+        case "selectionState":
+            let canReply = (body["canReply"] as? Bool) ?? false
+            webView.canReplySelection = canReply
+            webView.selectionActions = ((body["actions"] as? [[String: Any]]) ?? []).compactMap {
+                guard let id = $0["id"] as? String, let title = $0["title"] as? String else { return nil }
+                return (id, title, ($0["icon"] as? String) ?? "")
+            }
+            if canReply { onInteraction?() }
+        case "composerState":
+            composer?.setPageState(Self.composerPageState(body))
+        case "composerQuote":
+            if let text = body["text"] as? String {
+                composer?.insertQuote(text, focus: (body["focus"] as? Bool) ?? true, unique: (body["unique"] as? Bool) ?? false)
+            }
+        case "composerFiles":
+            // Files dropped on the transcript (the page's drop ring); a drop on the panel is the composer's own.
+            let files = ((body["files"] as? [[String: Any]]) ?? []).compactMap { d -> (Data, String, String)? in
+                guard let b64 = d["data"] as? String, let data = Data(base64Encoded: b64) else { return nil }
+                return (data, (d["name"] as? String) ?? "file", (d["mime"] as? String) ?? "application/octet-stream")
+            }
+            guard !files.isEmpty else { break }
+            onInteraction?()
+            Task { @MainActor [weak self] in
+                var out: [Attachment] = []
+                for (data, name, mime) in files.prefix(ImagePrep.maxAttachments) {
+                    if let att = await ImagePrep.normalizeAsync(data: data, name: name, mime: mime) { out.append(att) }
+                }
+                self?.composer?.addFiles(out)
+            }
+        case "composerKey":
+            // A key pressed while the page has the keyboard focus (the transcript was clicked).
+            switch body["key"] as? String {
+            case "enter": _ = composer?.handleUnfocusedEnter()
+            case "escape": _ = composer?.handleEscape()
+            case "queue": composer?.submit("queue")
+            default: break
+            }
+        case "menu":
+            onInteraction?()
+            guard let rect = Self.rect(body), let menu = body["menu"] as? String else { break }
+            NativeMenu.present(in: webView, rect: rect, title: body["title"] as? String, rows: NativeMenu.rows(body)) { [weak self] row in
+                var payload: [String: Any] = ["menu": menu]
+                if let index = row.id as? NSNumber { payload["index"] = index } else { payload["id"] = row.id ?? "" }
+                self?.sendCommand("menuPick", payload: payload)
+            }
+        case "agentMenu":
+            onInteraction?()
+            guard let rect = Self.rect(body) else { break }
+            onAction?(.openAgentMenu(sessionId: body["sessionId"] as? String, rect: rect, tab: body["tab"] as? String))
+        default:
+            break
+        }
+    }
+
+    /// The chat as the page sees it, for the composer (`composerState` from app.js).
+    static func composerPageState(_ body: [String: Any]) -> ComposerPageState {
+        var state = ComposerPageState()
+        state.canContinue = (body["canContinue"] as? Bool) ?? false
+        state.stopping = (body["stopping"] as? Bool) ?? false
+        state.history = (body["history"] as? [String]) ?? []
+        state.homeActive = (body["homeActive"] as? Bool) ?? false
+        state.below = body["below"] as? String
+        if let p = body["progress"] as? [String: Any] {
+            state.progress = .init(count: (p["count"] as? String) ?? "", expanded: (p["expanded"] as? Bool) ?? false,
+                                   wide: (p["wide"] as? Bool) ?? false)
+        }
+        return state
+    }
+
+    private static func parseAttachments(_ raw: [[String: Any]]) -> [IncomingAttachment] {
+        raw.map { d in
+            IncomingAttachment(
+                id: d["id"] as? String,
+                name: (d["name"] as? String) ?? "image.jpg",
+                mime: (d["mime"] as? String) ?? "application/octet-stream",
+                dataBase64: (d["dataBase64"] as? String) ?? (d["data"] as? String)
+            )
+        }
+    }
+
+
+    // MARK: Local bundle resource serving
+
+    fileprivate static var webRoot: URL? {
+        Bundle.main.url(forResource: "Web", withExtension: nil)
+    }
+
+    func localAppResource(for url: URL) -> (Data, String)? {
+        guard let root = Self.webRoot?.standardizedFileURL else { return nil }
+        let relative = url.path.isEmpty || url.path == "/" ? "/index.html" : url.path
+        let file = root.appendingPathComponent(relative).standardizedFileURL
+        guard file.path.hasPrefix(root.path + "/") || file.path == root.path,
+              let data = try? Data(contentsOf: file) else { return nil }
+        return (data, ChatMediaCache.mimeFromPath(file.path))
+    }
+}

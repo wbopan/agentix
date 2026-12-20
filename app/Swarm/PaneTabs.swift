@@ -229,11 +229,7 @@ final class WebTab: Identifiable {
     private static func enableSystemAppearance(on page: WebPage) {
         _ = page.customUserAgent
         guard let webView = backingWebView(of: page) else { return }
-        let prefs = webView.configuration.preferences
-        let selector = NSSelectorFromString("_setUseSystemAppearance:")
-        guard prefs.responds(to: selector) else { return }
-        typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
-        unsafeBitCast(prefs.method(for: selector), to: Setter.self)(prefs, selector, true)
+        ChatWebHost.enableSystemAppearance(webView.configuration.preferences)
     }
 
     private static func backingWebView(of page: WebPage) -> WKWebView? {
