@@ -1,0 +1,103 @@
+import Foundation
+import XCTest
+
+/// Taps custom glass buttons on their visible edge (not on the glyph or text) and checks that each
+/// one still responds. Guards against hit areas that shrink to the label.
+@MainActor
+final class HitAreaUITests: XCTestCase {
+    private func wait(_ seconds: TimeInterval) {
+        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    /// Taps a point inside the element's frame, away from its centered glyph.
+    private func tapEdge(_ el: XCUIElement, dx: CGFloat = 0.14, dy: CGFloat = 0.5) {
+        el.coordinate(withNormalizedOffset: CGVector(dx: dx, dy: dy)).tap()
+    }
+
+    private func shot(_ name: String) {
+        let env = ProcessInfo.processInfo.environment
+        let dir = URL(fileURLWithPath: env["SIM_SHOT_DIR"] ?? NSTemporaryDirectory(), isDirectory: true)
+        let prefix = env["SIM_PREFIX"] ?? "sim"
+        try? XCUIScreen.main.screenshot().pngRepresentation
+            .write(to: dir.appendingPathComponent("\(prefix)-hit-\(name).png"))
+    }
+
+    func testEdgeTaps() throws {
+        continueAfterFailure = true
+        let env = ProcessInfo.processInfo.environment
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        XCUIDevice.shared.orientation = isPad ? .landscapeLeft : .portrait
+
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-base", env["SIM_BASE_URL"] ?? "http://127.0.0.1:41180",
+            "-token", "mock", "-noNotifyPrompt", "YES",
+            "-paneTabs", "",
+        ]
+        app.launch()
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20))
+
+        if !isPad {
+            let chats = app.buttons["Chats"].firstMatch
+            XCTAssertTrue(chats.waitForExistence(timeout: 10))
+            tapEdge(chats)
+        }
+        let row = app.sidebarRow("Fast Pipeline Swarm")
+        if !row.waitForExistence(timeout: 10), isPad {
+            for name in ["Toggle Sidebar", "Show Sidebar"] where app.buttons[name].firstMatch.exists {
+                app.buttons[name].firstMatch.tap()
+                break
+            }
+        }
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "swarm row missing (sidebar did not open)")
+        row.tap()
+        wait(3)
+
+        // Open the right pane if it is closed (iPhone, or a collapsed iPad pane).
+        let show = app.buttons["Show Right Pane"].firstMatch
+        let hide = app.buttons["Hide Right Pane"].firstMatch
+        if !hide.waitForExistence(timeout: 4), show.exists {
+            tapEdge(show)
+            XCTAssertTrue(hide.waitForExistence(timeout: 5), "Show Right Pane: edge tap did nothing")
+        }
+        wait(1)
+        shot("1-pane")
+
+        // + menu: edge tap must open the menu.
+        let add = app.buttons["Add"].firstMatch
+        if add.waitForExistence(timeout: 5) {
+            tapEdge(add)
+            let item = app.buttons["New Web Page"].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 4), "Add: edge tap did not open the menu")
+            shot("2-add-menu")
+            if item.exists {
+                // Dismiss the menu without choosing.
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).tap()
+                wait(1)
+            }
+        } else {
+            XCTFail("Add button not found")
+        }
+
+        // Agent row: tap the blank space right of the name.
+        let agent = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'ui-builder' OR label BEGINSWITH 'table-fixer'")).firstMatch
+        if agent.exists {
+            tapEdge(agent, dx: 0.7, dy: 0.5)
+            let back = app.buttons["Back to Overview"].firstMatch
+            XCTAssertTrue(back.waitForExistence(timeout: 5), "Agent row: tap on blank space did nothing")
+            shot("3-worker")
+            if back.exists {
+                tapEdge(back)
+                XCTAssertTrue(app.staticTexts["Overview"].firstMatch.waitForExistence(timeout: 5),
+                              "Back to Overview: edge tap did nothing")
+            }
+        }
+
+        // Pane toggle: edge tap must close the pane.
+        if hide.exists {
+            tapEdge(hide)
+            XCTAssertTrue(show.waitForExistence(timeout: 5), "Hide Right Pane: edge tap did nothing")
+            shot("4-closed")
+        }
+    }
+}

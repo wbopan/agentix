@@ -30,8 +30,10 @@ jobs:
         include:
           - name: iOS
             destination: generic/platform=iOS
+            products: Release-iphoneos
           - name: macOS
             destination: generic/platform=macOS
+            products: Release
     name: build (${{ matrix.name }})
     steps:
       - uses: actions/checkout@v4
@@ -50,7 +52,7 @@ jobs:
         working-directory: app
         run: |
           set -o pipefail
-          xcodebuild build -project Swarm.xcodeproj -scheme Swarm \
+          xcodebuild build -configuration Release -project Swarm.xcodeproj -scheme Swarm \
             -destination "${{ matrix.destination }}" \
             -derivedDataPath "$RUNNER_TEMP/dd" \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E "error:|warning: .*AgentixCore|BUILD (SUCCEEDED|FAILED)" || true
@@ -58,3 +60,22 @@ jobs:
             tail -n 60 "$RUNNER_TEMP/build.log"
             exit 1
           fi
+      - name: Verify embedded notification service and runpaths
+        working-directory: app
+        run: |
+          bundle="$RUNNER_TEMP/dd/Build/Products/${{ matrix.products }}/Agentix.app"
+          plugins="$bundle/PlugIns"
+          if [[ -d "$bundle/Contents" ]]; then plugins="$bundle/Contents/PlugIns"; fi
+          test -d "$plugins/NotificationService.appex"
+          python3 scripts/verify-rpath.py "$bundle"
+      - name: Compile simulator tests and verify staged services
+        if: matrix.name == 'iOS'
+        working-directory: app
+        run: |
+          scripts/stage_sim.sh
+          python3 build/SimulatorServices/app/scripts/sim/services.py
+          xcodegen generate --spec simulator.yml
+          xcodebuild build-for-testing -quiet -project Swarm.xcodeproj -scheme Swarm \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/sim" CODE_SIGNING_ALLOWED=NO
+          test -n "$(find "$RUNNER_TEMP/sim/Build/Products" -name SwarmUITests.xctest -print -quit)"

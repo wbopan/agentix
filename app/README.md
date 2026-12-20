@@ -1,0 +1,32 @@
+# Native app checks
+
+Run the commands here from `app/`. The app uses Xcode 27 and XcodeGen. Generate the regular project with `xcodegen`. The simulator spec adds an iOS UI test target to the same project.
+
+## Notifications and runpaths
+
+The iOS and macOS apps embed `NotificationService.appex`. It uses the app's badge data and the push payload's `sender` to display a communication notification. Missing or invalid senders fall back to the original notification.
+
+For a signed Release build, set your team and unique app identifier in `Config/Local.xcconfig` as described in `Config/Defaults.xcconfig`. The extension identifier appends `.NotificationService`. Provision the app for push, communication and time-sensitive notifications. Configure APNs on the server. The unsigned CI builds only check embedding and library resolution. To check an existing bundle on a Mac, run `python3 scripts/verify-rpath.py /path/to/Agentix.app`.
+
+## Simulator regression tests
+
+Use a fresh English iOS simulator with the software keyboard enabled. Run one device at a time. The harness uses loopback ports 41180–41185 for a sample board, the read-only Python runner with a temporary home, and isolated archive and voice scenarios. It needs no account or microphone service credentials.
+
+```sh
+scripts/stage_sim.sh
+xcodegen generate --spec simulator.yml
+python3 scripts/sim/services.py xcodebuild test -project Swarm.xcodeproj \
+  -scheme Swarm -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+  -parallel-testing-enabled NO
+```
+
+Set `SIMULATOR_UDID` to an available device from `xcrun simctl list devices available`. Repeat with an iPad. The eight default tests are listed in `simulator.yml`. To run one method, including a device-specific probe, generate its spec before the test command. This requires Node.js.
+
+```sh
+node scripts/sim-spec.js testSmokeFlow > simulator.selected.yml
+xcodegen generate --spec simulator.selected.yml
+```
+
+Some individual probes require interaction. For `testDockStaysWhole`, lock and unlock the iPhone simulator when prompted. Motion probes read the app's shared simulator log, so avoid concurrent runs.
+
+CI compiles all UI tests and starts the packaged fixtures. To run without a checkout, use the copy of `app/scripts/sim/services.py` inside the test product's `SimulatorServices` folder to wrap `xcodebuild test-without-building`. To inspect zipped Xcode Cloud build logs, iPhone and iPad test logs, result bundles and crash logs on Linux, install Python 3.11+ and `zstandard`, then run `python3 scripts/sim/xcresult.py /path/to/archives 8` with the expected test count per device. Use a fresh directory for each run.
