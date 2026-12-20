@@ -73,6 +73,16 @@ function setup() {
     });
     return { child, base, post };
   }
+  async function pythonRunner() {
+    const n = await port();
+    const child = launch(["-B", "-u", resolve(__dirname, "../../runner/runner.py")], { RUNNER_PORT: String(n) }, "python3");
+    const base = "http://127.0.0.1:" + n;
+    await vi.waitFor(async () => {
+      expect(child.exitCode, output).toBeNull();
+      expect((await fetch(base + "/v1/sessions")).status).toBe(200);
+    }, wait);
+    return { child, base };
+  }
   async function engine(py = true) {
     const argv = py ? ["python3", resolve(__dirname, "../../runner/agyhost.py")] : [node, join(dist, "agyhost.mjs")];
     const e = new EngineProcess({
@@ -86,7 +96,7 @@ function setup() {
     writeFileSync(join(state, "claude.json"), JSON.stringify({ [sessionId]: { cwd: home, created: Date.now() / 1000 } }));
     return { e, sessionId };
   }
-  return { home, state, socketPath, launch, runner, engine, log, output: () => output };
+  return { home, state, socketPath, launch, runner, pythonRunner, engine, log, output: () => output };
 }
 
 it("survives Python connect-and-close probes during a turn", async () => {
@@ -350,7 +360,9 @@ it.each(["resume", "prompt"])("delivers once across SIGUSR1 during %s", async ph
   expect(JSON.stringify(prompts()[0])).toContain("SLOW accepted");
 });
 
-it.each(["node", "python"])("recovers a lost %s host receipt after the prompt already finished", async runtime => {
+it.each([
+  ["node", "node"], ["python", "node"], ["node", "python"], ["python", "python"],
+])("recovers a lost %s host receipt after completion with a %s successor", async (runtime, successor) => {
   const f = setup();
   const { e, sessionId } = await f.engine(runtime === "python");
   const host = e.hostPid!;
@@ -373,11 +385,37 @@ it.each(["node", "python"])("recovers a lost %s host receipt after the prompt al
     process.kill(host, "SIGCONT");
   }
   await vi.waitFor(() => expect(calls().some(c => c.method === "finished")).toBe(true), wait);
-  const next = await f.runner();
+  const next = successor === "python" ? await f.pythonRunner() : await f.runner();
   await vi.waitFor(() => expect(readFileSync(join(f.state, "pending.json"), "utf8")).not.toContain("_queue"), wait);
   await delay(300);
   expect(next.child.exitCode, f.output()).toBeNull();
   expect(calls().filter(c => c.method === "session/prompt")).toHaveLength(1);
+});
+
+it("keeps an unconfirmed delivery on disk until the Python successor receives hello", async () => {
+  const f = setup();
+  const { e, sessionId } = await f.engine(false);
+  const host = e.hostPid!;
+  e.detach();
+  const path = join(f.state, "pending.json");
+  const delivery = { host, id: "never-submitted" };
+  writeFileSync(path, JSON.stringify({ [sessionId]: [{
+    id: "live7", kind: "user", message_id: "test#224", text: "recover me", ts: Date.now() / 1000, base: 0,
+    ord: 2e9, live: true, _queue: [{ type: "text", text: "recover me" }], _delivery: delivery,
+  }] }));
+  process.kill(host, "SIGSTOP");
+  try {
+    await f.pythonRunner();
+    await delay(750);
+    expect(JSON.parse(readFileSync(path, "utf8"))[sessionId][0]._delivery).toEqual(delivery);
+  } finally {
+    process.kill(host, "SIGCONT");
+  }
+  const calls = () => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  await vi.waitFor(() => expect(calls().some(c => c.method === "finished")).toBe(true), wait);
+  expect(calls().filter(c => c.method === "session/prompt")).toMatchObject([
+    { pid: e.pid, params: { sessionId, prompt: [{ text: "recover me" }] } },
+  ]);
 });
 
 it.each([200, 503])("seals ingress and finishes one handoff after HTTP %i state listing", async status => {

@@ -1015,6 +1015,7 @@ class Acp:
         self.host_pid = None
         self.host_proc = None  # when this runner started the host: reaps it once it exits
         self.adopted = {}  # conversation id -> load result, for ones agy had loaded before we connected
+        self.prompt_receipts = None  # None for hosts without delivery support, {} before the first receipt
         self.active_prompts = {}  # conversation id -> prompt start ts for in-flight prompts inherited from a previous runner
         self.ready = threading.Event()
         self.generation = 0
@@ -1204,6 +1205,8 @@ class Acp:
                     sock.close()
                     raise AcpDetached("detaching")
                 self.sock = sock
+                receipts = hello.get("prompt_receipts")
+                self.prompt_receipts = receipts if isinstance(receipts, dict) else None
                 raw_active = hello.get("active_prompts")
                 if isinstance(raw_active, dict):
                     self.active_prompts = {str(k): float(v or now()) for k, v in raw_active.items() if k}
@@ -4158,6 +4161,7 @@ class Session:
         self._wave_step_base = -1  # highest step idx before the current prompt/tool wave
         self.pending = []  # messages sent from here that the file does not hold yet
         self.sent = {}  # item id -> what was sent
+        self.pending_deliveries = {}  # item id -> delivery awaiting reconciliation with a surviving host
         self.loaded_in = None  # (account, folder) of the agy process that has it loaded (see `loaded`)
         self.loaded_host = None  # specific pooled Acp instance holding it (invalidates on host stop/replace)
         self.loaded_gen = 0  # generation of `loaded_host` when loaded (invalidates on in-place restart)
@@ -8520,6 +8524,8 @@ class Store:
                     d = {k: v for k, v in p.items() if k != "restored"}
                     if id(p) in in_q:
                         d["_queue"] = s.sent.get(p["id"])
+                        if p["id"] in s.pending_deliveries:
+                            d["_delivery"] = s.pending_deliveries[p["id"]]
                     keep.append(d)
                 if keep:
                     out[s.id] = keep
@@ -8547,6 +8553,10 @@ class Store:
                     continue
                 for d in items:
                     prompt = d.pop("_queue", None) if "_queue" in d else False
+                    delivery = d.pop("_delivery", None)
+                    mid = d.get("message_id")
+                    if mid and (mid in s._saved_message_ids() or any(p.get("message_id") == mid for p in s.pending)):
+                        continue
                     if prompt is False and s._pending_committed(d):
                         continue  # the file holds it now
                     if any(p.get("id") == d.get("id") for p in s.pending):
@@ -8555,6 +8565,9 @@ class Store:
                         continue  # queued, but what to send is gone
                     d["restored"] = True
                     if prompt is not False:
+                        d.pop("starting", None)
+                        if delivery is not None:
+                            s.pending_deliveries[d["id"]] = delivery
                         s.sent[d["id"]] = prompt
                         s.queue.append(d)
                     s.pending.append(d)
@@ -10379,6 +10392,7 @@ class Store:
                         with self.lock:
                             all_items = list(items) + list(s.queue)
                             s.queue.clear()
+                            s.pending_deliveries.clear()
                             for it in all_items:
                                 it.pop("queued", None)
                                 s.sent.pop(it["id"], None)
@@ -10725,22 +10739,21 @@ class Store:
                 it.pop("queued", None)
                 s.sent.pop(it["id"], None)
             if not s.inflight:
-                if s.queue:
-                    next_items = self._pop_queue_locked(s)
-                    if next_items:
-                        t = now()
-                        s.updated = t
-                        s.last_send = t
-                        for it in next_items:
-                            it.pop("queued", None)
-                            it["base"] = s.user_steps
-                            it["ts"] = t
-                        threading.Thread(target=self._prompt, args=(s, next_items), daemon=True).start()
+                next_items = self._pop_queue_locked(s)
+                if next_items:
+                    t = now()
+                    s.updated = t
+                    s.last_send = t
+                    for it in next_items:
+                        it.pop("queued", None)
+                        it["base"] = s.user_steps
+                        it["ts"] = t
+                    threading.Thread(target=self._prompt, args=(s, next_items), daemon=True).start()
                 else:
                     if s.turn:
                         s._turn_dropped_at = time.monotonic()
                     s.turn = False
-                    turn_finished_idle = True
+                    turn_finished_idle = not s.queue
                 s.dirty = True
             s._retry_count = 0
             cleared = self.notices.pop(s.id, None) is not None
@@ -10919,6 +10932,28 @@ class Store:
     def _pop_queue_locked(s):
         if not s.queue:
             return []
+        if s.pending_deliveries:
+            # Do not wait under the store lock. The pump retries and keeps both fields on
+            # disk until hello distinguishes a missing request from a lost receipt.
+            host = s._host_acp()
+            if host and not host.stopped and not host.ready.is_set():
+                return []
+            receipts = host.prompt_receipts if host and host.ready.is_set() else None
+            for item in list(s.queue):
+                delivery = s.pending_deliveries.pop(item["id"], None)
+                if delivery is None:
+                    continue
+                # Replay only on positive evidence from the same receipt-capable host.
+                if (receipts is not None and isinstance(delivery, dict) and delivery.get("id")
+                        and host.host_pid == delivery.get("host") and receipts.get(s.id) != delivery["id"]
+                        and item.get("message_id") not in s._saved_message_ids()):
+                    continue
+                s.queue.remove(item)
+                s.sent.pop(item["id"], None)
+                item.pop("queued", None)
+                s.dirty = True
+            if not s.queue:
+                return []
         # Steered messages waiting on cancel merge into one turn; queued messages go one at a time.
         if s.queue[0].get("steer"):
             n = 0
@@ -10941,6 +10976,9 @@ class Store:
             for s in list(self.sessions.values()):
                 if not s.queue or s.question:
                     continue
+                host = s._host_acp()
+                if getattr(host, "_adopted", False) and not host.stopped and not host.ready.is_set():
+                    continue  # hello also tells us which earlier prompts are still active
                 if s.source in ("claude", "codex"):
                     # Claude Code and Codex return from session/prompt at turn end; only recover if nothing is in flight.
                     # After a runner restart the turn runs on without a call of ours: wait until it is done.
@@ -10993,6 +11031,7 @@ class Store:
                 s.pending = [p for p in s.pending if p is not q]
                 s.sent.pop(q["id"], None)
             s.queue = []
+            s.pending_deliveries.clear()
             s.dirty = True
             sent = s.inflight > 0
         TELEMETRY.record("cancel", session=s.id, reason="stop")
