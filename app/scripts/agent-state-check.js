@@ -601,6 +601,13 @@ if (bad) process.exit(1);
   const pane = paneSrc.slice(paneSrc.indexOf("struct SwarmPane:"));
   const chat = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
   const bar = fs.readFileSync(swiftPath("PaneSafariBar.swift"), "utf8");
+  // An opaque toolbar adds a bright seam. Hiding it alone lets scrolled text cross the title.
+  const chatLayout = chat.slice(chat.indexOf('Perf.count("body.ChatView")'), chat.indexOf(".navigationTitle(title)"));
+  const macLayout = chatLayout.replace(/#if os\(macOS\)([\s\S]*?)#else[\s\S]*?#endif/g, "$1");
+  if (!chat.includes(".toolbarBackgroundVisibility(.hidden, for: .windowToolbar)") ||
+      /ignoresSafeArea\(\.container, edges: [^)]*\.top|TopEdgeBlur\(/.test(macLayout)) {
+    problems.push("ChatView.swift: keep the Mac transcript below the transparent toolbar without a second fade");
+  }
   // A named return button and inline history can crowd the address out of a narrow toolbar.
   if (!/let agent = stackedAgent, availableWidth >=/.test(bar) ||
       !bar.includes("nav.pane = stackedAgent ?? .members") ||

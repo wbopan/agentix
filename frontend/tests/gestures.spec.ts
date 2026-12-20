@@ -970,6 +970,8 @@ async function runUserBubbleTest(browser, baseUrl, outDir) {
       const pr = pill?.getBoundingClientRect();
       const cr = card?.getBoundingClientRect();
       return {
+        ink: getComputedStyle(pill.querySelector(".user-quote-body")).color,
+        bg: getComputedStyle(pill).backgroundColor,
         above: Boolean(pr && cr && pr.bottom <= cr.top + 1),
         quote: pill?.querySelector(".user-quote-body")?.textContent?.trim() || "",
         body: text?.textContent?.trim() || "",
@@ -977,6 +979,12 @@ async function runUserBubbleTest(browser, baseUrl, outDir) {
     });
     assert(detachedQ.above && detachedQ.quote === "引用回复拆成独立灰胶囊" && detachedQ.body === "不要暖白，保持苹果原生配色。",
       `${c.name}: leading quote must render as detached pill above .user-card (${JSON.stringify(detachedQ)})`);
+
+    if (c.name === "mac-dark") {
+      const pillBg = parseRgba(detachedQ.bg);
+      const pillCR = contrast(blend(parseRgba(detachedQ.ink), pillBg), pillBg);
+      assert(pillCR >= 7, `${c.name}: small detached quote contrast ${pillCR.toFixed(2)} < 7`);
+    }
 
     // Tap collapsed quote -> expands without abruptly clamping parent bubble; tap Hide Quote -> collapses back
     await page.locator('[data-block-id="u7"] .user-quote-fold').click();
