@@ -465,11 +465,97 @@ describe("headless & acct CLI guards", () => {
     expect(r2).toMatchObject({ pushed: 1, whole: 1, failed: 0 });
     expect(stored.size).toBe(2);
     expect(seenUrls.some((u) => u.startsWith("/sync/session-delta"))).toBe(true);
-    expect(manifestCalls).toBe(3);
+    expect(manifestCalls).toBe(2);
 
     // Round 3: unchanged -> cleanly skipped with 2 items still in mirror.
     const r3 = await runUplink(store, "cloud", opts);
     expect(r3).toMatchObject({ pushed: 0, skipped: 1, failed: 0 });
     expect(stored.size).toBe(2);
+  });
+
+  it("uplink 404 fallback preserves original base_version and yields 409 if a concurrent writer won", async () => {
+    const root = makeTemp();
+    const state = join(root, "state");
+    const agyDir = join(root, "agy");
+    mkdirSync(state, { recursive: true });
+    mkdirSync(agyDir, { recursive: true });
+    const sid = "ffffffff-0000-1111-2222-333333333333";
+    const jsonl = join(root, `${sid}.jsonl`);
+    const lines = [
+      JSON.stringify({ type: "user", sessionId: sid, cwd: root, timestamp: "2026-12-20T00:00:00Z", message: { role: "user", content: "one" } }),
+      JSON.stringify({ type: "assistant", sessionId: sid, cwd: root, timestamp: "2026-12-20T00:00:01Z", message: { id: "m1", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "two" }] } }),
+      JSON.stringify({ type: "user", sessionId: sid, cwd: root, timestamp: "2026-12-20T00:00:02Z", message: { role: "user", content: "three" } }),
+    ];
+    writeFileSync(jsonl, lines.join("\n") + "\n");
+
+    const store = new Store({ agyDir, stateDir: state, readOnly: true });
+    store.claude[sid] = { cwd: root, created: Date.now() / 1000, account: "claude-code" };
+    const sess = new ClaudeSession(sid, store.sessionBridge(), root, "claude-code");
+    (sess as any).filePath = jsonl;
+    store.sessions.set(sid, sess);
+    sess.readDb();
+
+    const stored = new Map<string, Record<string, unknown>>();
+    let curStamp = "";
+    let version = 0;
+    let rolledBack = false;
+    let manifestCalls = 0;
+    const srv = createServer((req, res) => {
+      if (req.url?.startsWith("/sync/manifest")) {
+        manifestCalls += 1;
+        const advertiseDelete = !rolledBack;
+        const respBody = JSON.stringify({
+          stamps: curStamp ? { [sid]: curStamp } : {},
+          counts: stored.size ? { [sid]: stored.size } : {},
+          versions: version ? { [sid]: version } : {},
+          ...(advertiseDelete ? { delete_ids: true } : {}),
+        });
+        if (manifestCalls === 2) {
+          // After manifest #2 returns v1+delete_ids=true, Hub rolls back AND concurrent writer B commits 4 items / v2.
+          rolledBack = true;
+          stored.set("concurrent-4", { id: "concurrent-4", ord: 4, kind: "user", text: "four" });
+          version += 1;
+          curStamp = "concurrent-stamp";
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(respBody);
+        return;
+      }
+      if (req.url?.startsWith("/sync/session-delta") && rolledBack) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "not found" }));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if (body.base_version !== version) {
+          res.writeHead(409, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "stale version" }));
+          return;
+        }
+        if (body.first) stored.clear();
+        for (const it of body.items) stored.set(String(it.id), it);
+        if (body.stamp) { curStamp = body.stamp; version += 1; }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ items: stored.size }));
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    cleanups.push(() => new Promise<void>((r) => srv.close(() => r())));
+    const port = (srv.address() as AddressInfo).port;
+    const opts = { stateDir: state, hubUrl: `http://127.0.0.1:${port}`, token: "tok" };
+
+    expect(await runUplink(store, "cloud", opts)).toMatchObject({ pushed: 1, whole: 1, failed: 0 });
+    expect(stored.size).toBe(3);
+
+    // Truncate locally to 2 items, while manifest #2 returns v1+delete_ids=true right before B commits v2 (4 items).
+    // Fallback MUST keep base_version=1, receive 409, and preserve B's 4 items.
+    writeFileSync(jsonl, lines.slice(0, 2).join("\n") + "\n");
+    const r2 = await runUplink(store, "cloud", opts);
+    expect(r2).toMatchObject({ pushed: 0, failed: 1 });
+    expect(stored.size).toBe(4);
+    expect(version).toBe(2);
   });
 });

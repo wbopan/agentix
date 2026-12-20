@@ -33,13 +33,13 @@ def call(method, path, body=None):
     return shared.swarmd(path, body, method=method, timeout=120, retries=4)
 
 
-def post_delta(body):
-    """POST to /sync/session-delta, failing fast on 404 (older Hub) while retrying transient errors."""
+def post_batch(route, body):
+    """POST to /sync/<route>, failing fast on 400/404/409 while retrying transient errors."""
     for attempt in range(5):
         try:
-            return shared.swarmd("session-delta", body, method="POST", timeout=120, retries=0)
+            return shared.swarmd(route, body, method="POST", timeout=120, retries=0)
         except urllib.error.HTTPError as e:
-            if e.code == 404 or attempt == 4:
+            if e.code in (400, 404, 409) or attempt == 4:
                 raise
             time.sleep(3 * (attempt + 1))
         except Exception:
@@ -172,19 +172,17 @@ def main():
                             "stamp": stamp if last else "", "first": is_first and i == 0, "items": run}
                         if use_delta:
                             payload["removed_ids"] = rem
-                            post_delta(payload)
+                            post_batch("session-delta", payload)
                         else:
-                            call("POST", "session", payload)
+                            post_batch("session", payload)
 
                 try:
                     push_runs(runs, first, version, removed_ids)
                 except urllib.error.HTTPError as e:
                     if removed_ids and e.code == 404:
-                        # Hub rolled back mid-sync to a version without /sync/session-delta: re-read manifest and replace.
+                        # Hub rolled back mid-sync to a version without /sync/session-delta.
+                        # Keep the original base_version so any concurrent write wins (409) instead of being overwritten.
                         allow_delete = False
-                        fresh = call("GET", "manifest?versioned=1")
-                        versions.update(fresh.get("versions") or {})
-                        version = versions.get(s.id, 0)
                         items = [it for it, _ in hashed]
                         first = True
                         removed_ids = []

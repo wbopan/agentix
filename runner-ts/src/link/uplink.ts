@@ -133,14 +133,14 @@ async function uploadSessions(store: Store, machine: string, opts: Options): Pro
     return { runs, chars };
   };
 
-  const postDeltaBatch = async (body: Record<string, unknown>): Promise<unknown> => {
-    // Fail fast on HTTP 404 (older Hub without /sync/session-delta); retry transient errors.
+  const postBatch = async (route: "session" | "session-delta", body: Record<string, unknown>): Promise<unknown> => {
+    // Fail fast on deterministic client/version statuses (400/404/409); retry transient errors.
     const maxRetries = hubOpts.retries ?? 0;
     for (let attempt = 0; ; attempt += 1) {
       try {
-        return await hubCall("session-delta", body, { ...hubOpts, method: "POST", retries: 0 });
+        return await hubCall(route, body, { ...hubOpts, method: "POST", retries: 0 });
       } catch (e) {
-        if (e instanceof HubHttpError && e.status === 404) throw e;
+        if (e instanceof HubHttpError && (e.status === 400 || e.status === 404 || e.status === 409)) throw e;
         if (attempt >= maxRetries) throw e;
         await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
       }
@@ -186,7 +186,7 @@ async function uploadSessions(store: Store, machine: string, opts: Options): Pro
         }
         hashed.push([it, crc32(Buffer.from(text, "utf8")) >>> 0]);
       }
-      let version = manifest.versions?.[s.id] ?? 0;
+      const version = manifest.versions?.[s.id] ?? 0;
       const cached = sent[s.id];
       const delta = toSend(
         hashed,
@@ -216,19 +216,16 @@ async function uploadSessions(store: Store, machine: string, opts: Options): Pro
               items: runs[i],
               ...(useDelta ? { removed_ids: rem } : {}),
             };
-            if (useDelta) await postDeltaBatch(payload);
-            else await hubCall("session", payload, { ...hubOpts, method: "POST" });
+            await postBatch(useDelta ? "session-delta" : "session", payload);
           }
         };
         try {
           await pushRuns(chunked.runs, first, version, removedIds);
         } catch (e) {
           if (removedIds.length && e instanceof HubHttpError && e.status === 404) {
-            // Hub rolled back mid-sync to a version without /sync/session-delta: re-read manifest and push full replacement.
+            // Hub rolled back mid-sync to a version without /sync/session-delta.
+            // Keep the original base_version so any concurrent write wins (409) rather than being overwritten.
             allowDelete = false;
-            const fresh: { versions?: Record<string, number> } = await hubCall("manifest?versioned=1", undefined, { ...hubOpts, method: "GET" });
-            manifest.versions = { ...(manifest.versions ?? {}), ...(fresh.versions ?? {}) };
-            version = manifest.versions[s.id] ?? 0;
             items = hashed.map(([it]) => it);
             first = true;
             removedIds = [];
