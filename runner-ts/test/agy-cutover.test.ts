@@ -63,8 +63,10 @@ it.each(["fresh", "restored", "queued", "mixed", "stale", "progress", "receipts"
       session: { working: true, background: false, background_tasks: [{ kind: "task" }] },
     });
     for (const text of ["second", "third"]) expect(await (await send(text, true)).json()).toMatchObject({ item: { queued: true } });
-    expect((await send("interrupt")).status).toBe(202);
-    await vi.waitFor(() => expect(eventsOf()).toEqual([first, "done", "interrupt", "done", "second", "done", "third", "done"]), wait);
+    const immediateRes = await send("interrupt");
+    expect(immediateRes.status).toBe(202);
+    expect((await immediateRes.json() as { item?: { queued?: boolean } }).item?.queued).not.toBe(true);
+    await vi.waitFor(() => expect(eventsOf()).toEqual([first, "interrupt", "done", "done", "second", "done", "third", "done"]), wait);
     return;
   }
   if (mode === "overlap") {

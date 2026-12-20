@@ -640,9 +640,11 @@ export async function runPromptLoop(
       // Keep the prompt blocks until prompt_done wakes the queue pump.
       if (store.hasAdoptedPrompt(s)) reconcileLegacyAdoptedPrompt(store, s, false);
       if (store.hasAdoptedPrompt(s) && !immediateAgyMessage(s, items[0])) {
-        for (const item of items) item.queued = true;
+        for (const item of items) {
+          if (!item.steer) item.queued = true;
+        }
         s.queue.unshift(...items);
-        s.turn = false;
+        if (!s.inflight) s.turn = false;
         s.dirty = true;
         store.wake();
         detached = true;
@@ -681,7 +683,7 @@ export async function runPromptLoop(
           if (sending.some(it => (it.ts ?? 0) <= s.stoppedAt)) return { stopReason: "cancelled" };
         }
         if (shuttingDown()) throw new AcpDetached("detaching");
-        if (s.source === "cli" && s.inflight > 1) {
+        if (s.source === "cli" && (s.inflight > 1 || store.hasAdoptedPrompt(s))) {
           // Two immediate prompts can be accepted before SQLite records either.
           // Reserve one user step per RPC, including across a runner handoff.
           let next = s.userSteps;
