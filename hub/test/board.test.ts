@@ -1971,4 +1971,23 @@ describe("auto-resume on restart", () => {
     expect(triggers.subscriptions.some((s: { channel: string; sender: string; once: boolean }) => s.channel === "proj" && s.sender === "lead" && !s.once)).toBe(true);
     expect(triggers.subscriptions.some((s: { channel: string; sender: string; once: boolean }) => s.channel === "proj" && s.sender === "" && s.once)).toBe(true);
   });
+
+  it("uses covering mentions_seq index for peersOf and avoids scanning steps in list()", () => {
+    let db!: any;
+    const t = setup((d) => { db = d; });
+    startAgent(t.board, { name: "lead", text: "Start", model: "claude-code/haiku" });
+    t.call("lead", "spawn", { id: "worker-a", name: "Worker A", channel: "proj", brief_title: "Work", brief: "Go", repo: "none" });
+    const planMentions = db.prepare(
+      "EXPLAIN QUERY PLAN SELECT m.name AS peer, max(p.ts) AS ts FROM posts p JOIN mentions m ON m.seq = p.seq WHERE p.sender = ? GROUP BY m.name",
+    ).all("lead");
+    expect(JSON.stringify(planMentions)).toContain("mentions_seq");
+
+    const planLastStep = db.prepare(
+      "EXPLAIN QUERY PLAN SELECT ts FROM steps WHERE agent = ? ORDER BY step DESC LIMIT 1",
+    ).all("lead");
+    expect(JSON.stringify(planLastStep)).toContain("SEARCH steps USING PRIMARY KEY (agent=?)");
+
+    const listed = t.board.list();
+    expect(listed.some((a: Record<string, unknown>) => a.name === "lead" && !("last_step_at" in a))).toBe(true);
+  });
 });

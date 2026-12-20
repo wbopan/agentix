@@ -58,21 +58,24 @@ export function toSend(
   items: Array<[Item, number]>,
   before: Record<string, number> | undefined,
   held: number | undefined,
-): { items: Item[]; first: boolean; digests: Record<string, number> } {
+  allowDelete = false,
+): { items: Item[]; first: boolean; digests: Record<string, number>; removedIds: string[] } {
   const digests: Record<string, number> = {};
   for (const [it, d] of items) digests[String(it.id)] = d;
-  if (
-    before &&
-    held === Object.keys(before).length &&
-    Object.keys(before).every((k) => k in digests)
-  ) {
-    return {
-      items: items.filter(([it, d]) => before[String(it.id)] !== d).map(([it]) => it),
-      first: false,
-      digests,
-    };
+  const beforeKeys = before ? Object.keys(before) : [];
+  const heldCount = held ?? 0;
+  if (before && heldCount === beforeKeys.length) {
+    const removedIds = beforeKeys.filter((k) => !(k in digests));
+    if (removedIds.length === 0 || (allowDelete && removedIds.length <= items.length)) {
+      return {
+        items: items.filter(([it, d]) => before[String(it.id)] !== d).map(([it]) => it),
+        first: false,
+        digests,
+        removedIds,
+      };
+    }
   }
-  return { items: items.map(([it]) => it), first: true, digests };
+  return { items: items.map(([it]) => it), first: true, digests, removedIds: [] };
 }
 
 export interface UplinkResult {
@@ -134,6 +137,9 @@ async function uploadSessions(store: Store, machine: string, opts: Options): Pro
       }
       const hashed: Array<[Item, number]> = [];
       for (let it of rawItems) {
+        // Never mirror transient in-progress streaming items (`live: true`); they disappear once committed
+        // and would otherwise force churn on the next uplink tick.
+        if (it.live === true) continue;
         let text = JSON.stringify(it);
         if (text.length > ITEM_MAX_CHARS) {
           total.cut += 1;
@@ -147,7 +153,12 @@ async function uploadSessions(store: Store, machine: string, opts: Options): Pro
       }
       const version = manifest.versions?.[s.id] ?? 0;
       const cached = sent[s.id];
-      const { items, first, digests } = toSend(hashed, cached?.version === version ? cached.digests : undefined, counts[s.id]);
+      const { items, first, digests, removedIds } = toSend(
+        hashed,
+        cached?.version === version ? cached.digests : undefined,
+        counts[s.id],
+        true,
+      );
       const runs: Item[][] = [];
       let run: Item[] = [];
       let size = 0;
@@ -166,9 +177,10 @@ async function uploadSessions(store: Store, machine: string, opts: Options): Pro
       total.items += items.length;
       if (!dry) {
         const uploadId = randomUUID();
+        let lastResp: { items?: unknown } | undefined;
         for (let i = 0; i < runs.length; i += 1) {
           const last = i === runs.length - 1;
-          await hubCall(
+          lastResp = await hubCall(
             "session",
             {
               machine,
@@ -181,11 +193,17 @@ async function uploadSessions(store: Store, machine: string, opts: Options): Pro
               stamp: last ? stamp : "",
               first: first && i === 0,
               items: runs[i],
+              ...(last && removedIds.length ? { removed_ids: removedIds } : {}),
             },
             { ...hubOpts, method: "POST" },
           );
         }
-        sent[s.id] = { version: version + 1, digests };
+        const expectedCount = Object.keys(digests).length;
+        if (removedIds.length && typeof lastResp?.items === "number" && lastResp.items !== expectedCount) {
+          delete sent[s.id];
+        } else {
+          sent[s.id] = { version: version + 1, digests };
+        }
       }
       total.pushed += 1;
       total.whole += first ? 1 : 0;

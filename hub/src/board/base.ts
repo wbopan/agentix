@@ -28,6 +28,7 @@ export interface Link {
 // primary key lets SQLite walk backwards to the latest output without scanning all steps.
 export const WORK = `(SELECT ts / 1000.0 FROM steps WHERE agent = agents.name
   AND role IN ('assistant', 'tool') ORDER BY step DESC LIMIT 1) AS last_work`;
+export const LAST_STEP = `(SELECT ts FROM steps WHERE agent = agents.name ORDER BY step DESC LIMIT 1) AS last_step_at`;
 
 export const PAGE = 30;
 /** Auto-resume cap for turns interrupted by a machine/runner restart or engine crash (`agy restarted`). */

@@ -26,7 +26,9 @@ export function record(b: Board, a: Row, me?: Row): string {
 export function line(b: Board, a: Row, me?: Row): string {
   const label = [a.display_name && a.display_name !== a.name ? a.display_name : "", me?.name === a.name ? "you" : ""].filter(Boolean).join(", ");
   const wake = b.one("SELECT min(at) AS at FROM later WHERE sender = ? AND recipients LIKE ?", a.name, `%"${a.name}"%`)?.at as number | null;
-  const last = b.one("SELECT max(ts) AS ts FROM steps WHERE agent = ?", a.name)?.ts as number | null;
+  const last = (a.last_step_at !== undefined
+    ? (a.last_step_at as number | null)
+    : (b.one("SELECT ts FROM steps WHERE agent = ? ORDER BY step DESC LIMIT 1", a.name)?.ts as number | null));
   const quiet = !a.working && last ? Math.floor((b.now() - last) / 60_000) : 0;
   const subs = b.subsOf(a.name);
   const subText = !subs.length ? ""

@@ -5,7 +5,7 @@ import { AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REA
 import { BADGE_COLORS, GLYPHS } from "../badges";
 import { splitMessageBubbles } from "../messages";
 import { channelOf, cut, mentions, person, sameEngineFamily, RESERVED, stamp } from "../text";
-import { AGENTS_DEFAULT_LIMIT, END_TURN_META, HOLDING_MAX_MS, PAGE, READ_POST_CHARS, READ_TOTAL_CHARS, RECENT_ACTIVE_MS, Refusal, SYSTEM, integer, integers, list, oneLine, refuse, type CitedItem, type ResolvedContext, type Row, type ToolResult, type ToolReturn } from "./base";
+import { AGENTS_DEFAULT_LIMIT, END_TURN_META, HOLDING_MAX_MS, LAST_STEP, PAGE, READ_POST_CHARS, READ_TOTAL_CHARS, RECENT_ACTIVE_MS, Refusal, SYSTEM, integer, integers, list, oneLine, refuse, type CitedItem, type ResolvedContext, type Row, type ToolResult, type ToolReturn } from "./base";
 import * as format from "./format";
 import * as pins from "./pins";
 
@@ -501,17 +501,13 @@ export function createTools(b: Board) {
       const subsSet = b.subscribedAgents();
       const wakesMap = b.upcomingWakes();
       const now = b.now();
-      const lastStepMap = new Map<string, number>();
-      for (const r of b.all("SELECT agent, max(ts) AS ts FROM steps GROUP BY agent")) {
-        lastStepMap.set(String(r.agent), Number(r.ts) || 0);
-      }
       const lastPostMap = new Map<string, number>();
       for (const r of b.all("SELECT a.name, p.ts FROM agents a JOIN posts p ON p.seq = a.last_post")) {
         lastPostMap.set(String(r.name), Number(r.ts) || 0);
       }
       const enrich = (a: Row) => {
         const n = String(a.name);
-        const lastActive = Math.max(Number(a.created) || 0, lastStepMap.get(n) ?? 0, lastPostMap.get(n) ?? 0);
+        const lastActive = Math.max(Number(a.created) || 0, Number(a.last_step_at) || 0, lastPostMap.get(n) ?? 0);
         const active = Boolean(a.working) || subsSet.has(n) || wakesMap.has(n);
         const pinned = String(a.pin || "none") !== "none";
         return { a, lastActive, active, pinned };
@@ -527,7 +523,7 @@ export function createTools(b: Board) {
       if (channel) {
         const rows = sortEnriched(
           b.all(
-            `SELECT * FROM agents WHERE (name IN (SELECT sender FROM posts WHERE channel = ?)
+            `SELECT *, ${LAST_STEP} FROM agents WHERE (name IN (SELECT sender FROM posts WHERE channel = ?)
                OR name IN (SELECT m.name FROM mentions m JOIN posts p ON p.seq = m.seq WHERE p.channel = ?))`,
             channel, channel,
           ).map(enrich),
@@ -535,7 +531,7 @@ export function createTools(b: Board) {
         const body = rows.map((r) => b.record(r.a, me)).join("\n") || "None.";
         sections.push(`## Agents in ${channel}`, body);
       } else {
-        const allRows = sortEnriched(b.all("SELECT * FROM agents").map(enrich));
+        const allRows = sortEnriched(b.all(`SELECT *, ${LAST_STEP} FROM agents`).map(enrich));
         const filtered = showAll
           ? allRows
           : allRows.filter((r) => r.a.name === me.name || r.active || r.pinned || (now - r.lastActive <= RECENT_ACTIVE_MS));

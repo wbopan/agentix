@@ -11,7 +11,7 @@ import { acctCli } from "../src/cli/acct";
 import { buildTempAgyHome, buildTempCodexHome, enforceQuotaGuard, QuotaGuardError } from "../src/cli/headless";
 import { ClaudeSession } from "../src/engines/claude-session";
 import { Link } from "../src/link/index";
-import { runUplink } from "../src/link/uplink";
+import { runUplink, toSend } from "../src/link/uplink";
 import { PluginStats } from "../src/plugins/pluginstats";
 import { Store } from "../src/store/index";
 import { AgentUse } from "../src/usage/agentuse";
@@ -237,5 +237,66 @@ describe("headless & acct CLI guards", () => {
         { minWeekly: 20, live: true, realHome: fakeHome },
       ),
     ).rejects.toThrow(QuotaGuardError);
+  });
+
+  it("uplink toSend emits removedIds incrementally instead of forcing whole rewrites, and runUplink skips live items", async () => {
+    const items: Array<[Record<string, unknown>, number]> = [
+      [{ id: "s1" }, 11],
+      [{ id: "s2" }, 22],
+      [{ id: "s3" }, 33],
+    ];
+    const inc = toSend(items, { s1: 11, s2: 20, live9: 99 }, 3, true);
+    expect(inc.first).toBe(false);
+    expect(inc.items.map((it) => it.id)).toEqual(["s2", "s3"]);
+    expect(inc.removedIds).toEqual(["live9"]);
+
+    const empty = toSend([[{ id: "s1" }, 11]], {}, undefined, true);
+    expect(empty.first).toBe(false);
+    expect(empty.items.map((it) => it.id)).toEqual(["s1"]);
+    expect(empty.removedIds).toEqual([]);
+
+    // Verify runUplink filters out transient live:true streaming items.
+    const root = makeTemp();
+    const state = join(root, "state");
+    const agyDir = join(root, "agy");
+    mkdirSync(state, { recursive: true });
+    mkdirSync(agyDir, { recursive: true });
+    const sid = "cccccccc-dddd-eeee-ffff-111111111111";
+    const jsonl = join(root, `${sid}.jsonl`);
+    writeFileSync(
+      jsonl,
+      JSON.stringify({ type: "user", sessionId: sid, cwd: root, timestamp: "2026-12-20T00:00:00Z", message: { role: "user", content: "Hello" } }) + "\n",
+    );
+    const store = new Store({ agyDir, stateDir: state, readOnly: true });
+    store.claude[sid] = { cwd: root, created: Date.now() / 1000, account: "claude-code" };
+    const sess = new ClaudeSession(sid, store.sessionBridge(), root, "claude-code");
+    (sess as any).filePath = jsonl;
+    store.sessions.set(sid, sess);
+    sess.readDb();
+    sess.tail.push({ id: "live1", ord: 2_000_000_001, kind: "agent", text: "streaming...", ts: Date.now() / 1000, live: true, base: -1, group: 1 });
+
+    const pushed: Array<{ items: Array<{ id: string }>; first: boolean; removed_ids?: string[] }> = [];
+    const srv = createServer((req, res) => {
+      if (req.url?.startsWith("/sync/manifest")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ stamps: {}, counts: {}, versions: {} }));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        pushed.push(body);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ items: body.items.length }));
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    cleanups.push(() => new Promise<void>((r) => srv.close(() => r())));
+    const port = (srv.address() as AddressInfo).port;
+    const res = await runUplink(store, "cloud", { stateDir: state, hubUrl: `http://127.0.0.1:${port}`, token: "tok" });
+    expect(res.pushed).toBe(1);
+    expect(pushed).toHaveLength(1);
+    expect(pushed[0].items.some((it) => it.id === "live1")).toBe(false);
   });
 });

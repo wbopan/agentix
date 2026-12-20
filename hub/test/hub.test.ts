@@ -2063,4 +2063,26 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
       { n: 2, text: "成功回收消息" },
     ]);
   });
+
+  it("never schedules or starts the retired CLOUD container on default machine disconnect or alarm", async () => {
+    const startCalls: string[] = [];
+    const cloudNs = {
+      idFromName: (name: string) => name,
+      get: (id: string) => ({ start: async () => { startCalls.push(id); } }),
+    };
+    const { hub, connectRunner } = makeHub({ CLOUD: cloudNs as any });
+    const runner = connectRunner("cloud", { always_on: true, default: true, engines: { agy: { default: "g", models: ["g"] } } }, () => ({ body: {} }));
+    // Seed a stale legacy fallback_at row as if left over from an earlier deployment.
+    hub.appState.setFallbackAt(Date.now() - 10_000);
+    await hub.alarm();
+    expect(startCalls).toEqual([]);
+    expect(hub.appState.fallbackAt()).toBeUndefined();
+
+    // Disconnecting the default machine must NOT schedule fallback_at or start CLOUD.
+    hub.webSocketClose(runner as any);
+    expect(hub.appState.fallbackAt()).toBeUndefined();
+    expect(await hub.ctx.storage.getAlarm()).toBeNull();
+    await hub.alarm();
+    expect(startCalls).toEqual([]);
+  });
 });

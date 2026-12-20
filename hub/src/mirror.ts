@@ -7,7 +7,8 @@ import type { Row, Sql } from "./board";
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, machine TEXT NOT NULL, summary TEXT NOT NULL, detail TEXT NOT NULL,
-  archived INTEGER NOT NULL, worker INTEGER NOT NULL, sort REAL NOT NULL, stamp TEXT NOT NULL);
+  archived INTEGER NOT NULL, worker INTEGER NOT NULL, sort REAL NOT NULL, stamp TEXT NOT NULL,
+  item_count INTEGER NOT NULL DEFAULT -1);
 CREATE TABLE IF NOT EXISTS items (session TEXT NOT NULL, id TEXT NOT NULL, ord REAL NOT NULL, body TEXT NOT NULL, PRIMARY KEY (session, id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS items_ord ON items (session, ord);
 CREATE TABLE IF NOT EXISTS mirror_versions (
@@ -150,6 +151,11 @@ function extractSnippet(text: string, terms: string[], maxLen = 110): string {
 export class Mirror {
   constructor(private sql: Sql, private transaction?: <T>(run: () => T) => T) {
     sql.exec(SCHEMA);
+    try {
+      sql.exec("ALTER TABLE sessions ADD COLUMN item_count INTEGER NOT NULL DEFAULT -1");
+    } catch (e) {
+      if (!/duplicate column/i.test(String(e))) throw e;
+    }
   }
 
   private all(query: string, ...bindings: unknown[]): Row[] { return this.sql.exec(query, ...bindings).toArray(); }
@@ -224,7 +230,14 @@ export class Mirror {
     if (!upload && this.all("SELECT 1 FROM mirror_versioned_writers WHERE machine = ?", p.machine).length) return null;
     const same = prev && prev.machine === p.machine && prev.upload === upload;
     const version = this.all("SELECT version FROM mirror_versions WHERE machine = ? AND session = ?", p.machine, p.id)[0]?.version ?? 0;
-    const count = () => ({ items: this.all("SELECT count(*) AS n FROM items WHERE session = ?", p.id)[0].n });
+    const cachedCount = (): number => {
+      const row = this.all("SELECT item_count FROM sessions WHERE id = ?", p.id)[0];
+      return row && Number(row.item_count) >= 0 ? Number(row.item_count) : -1;
+    };
+    const count = () => {
+      const n = cachedCount();
+      return { items: n >= 0 ? n : Number(this.all("SELECT count(*) AS n FROM items WHERE session = ?", p.id)[0].n) };
+    };
     if (upload && same && p.batch !== undefined && p.batch <= prev.batch) {
       // A retry after a lost HTTP response must not restart or republish the upload.
       const expected = p.stamp ? version - 1 : version;
@@ -240,34 +253,80 @@ export class Mirror {
     if (!start && (!same || prev.stamp || (upload && p.batch !== prev.batch + 1))) return null;
     // A versioned writer may have read its manifest before a legacy run started.
     if (upload) this.claimVersioned(p.machine);
+    const hadStaged = Boolean(prev && !prev.stamp);
     if (start && prev?.upload === "" && !prev.stamp && !same) {
       this.interruptLegacy(prev.machine, p.id);
-    } else if (start) {
+    } else if (start && hadStaged) {
       this.sql.exec("DELETE FROM mirror_stage WHERE session = ?", p.id);
     }
     const replace = start ? Number(p.first) : prev.replace_all;
+    const singleBatch = start && Boolean(p.stamp);
     this.sql.exec(
       "INSERT OR REPLACE INTO mirror_uploads (session, machine, upload, batch, replace_all, stamp) VALUES (?, ?, ?, ?, ?, ?)",
       p.id, p.machine, upload, p.batch ?? 0, replace, p.stamp,
     );
-    for (const item of p.items) {
-      this.sql.exec("INSERT OR REPLACE INTO mirror_stage (session, id, ord, body) VALUES (?, ?, ?, ?)", p.id, String(item.id), Number(item.ord) || 0, JSON.stringify(item));
+    if (!singleBatch) {
+      for (const item of p.items) {
+        this.sql.exec("INSERT OR REPLACE INTO mirror_stage (session, id, ord, body) VALUES (?, ?, ?, ?)", p.id, String(item.id), Number(item.ord) || 0, JSON.stringify(item));
+      }
+      if (!p.stamp) return count();
     }
-    if (!p.stamp) return count();
     if (upload) this.invalidateLegacyCache(p.machine, p.id);
     else if (replace) this.sql.exec("DELETE FROM mirror_legacy_reset WHERE machine = ? AND session = ?", p.machine, p.id);
     this.sql.exec("INSERT OR REPLACE INTO mirror_versions (machine, session, version) VALUES (?, ?, ?)", p.machine, p.id, version + 1);
-    if (replace) this.sql.exec("DELETE FROM items WHERE session = ?", p.id);
-    this.sql.exec("INSERT OR REPLACE INTO items (session, id, ord, body) SELECT session, id, ord, body FROM mirror_stage WHERE session = ?", p.id);
-    this.sql.exec("DELETE FROM mirror_stage WHERE session = ?", p.id);
+    const removedIds = !replace && p.removed_ids?.length ? [...new Set(p.removed_ids)] : [];
+    let nextCount: number;
+    if (singleBatch) {
+      // Single-batch uploads are already atomic inside transactionSync/SAVEPOINT: write directly to items
+      // without the 3x mirror_stage copy-and-delete round trip.
+      if (replace) {
+        this.sql.exec("DELETE FROM items WHERE session = ?", p.id);
+        const seen = new Set<string>();
+        for (const item of p.items) {
+          const itemId = String(item.id);
+          seen.add(itemId);
+          this.sql.exec("INSERT OR REPLACE INTO items (session, id, ord, body) VALUES (?, ?, ?, ?)", p.id, itemId, Number(item.ord) || 0, JSON.stringify(item));
+        }
+        nextCount = seen.size;
+      } else {
+        const existingCount = cachedCount();
+        let deleted = 0;
+        if (removedIds.length) {
+          const remJson = JSON.stringify(removedIds);
+          if (existingCount >= 0) {
+            deleted = this.all("SELECT id FROM items WHERE session = ? AND id IN (SELECT value FROM json_each(?))", p.id, remJson).length;
+          }
+          this.sql.exec("DELETE FROM items WHERE session = ? AND id IN (SELECT value FROM json_each(?))", p.id, remJson);
+        }
+        const uniqueIds = [...new Set(p.items.map((item) => String(item.id)))];
+        let existed = 0;
+        if (existingCount >= 0 && uniqueIds.length) {
+          existed = this.all("SELECT id FROM items WHERE session = ? AND id IN (SELECT value FROM json_each(?))", p.id, JSON.stringify(uniqueIds)).length;
+        }
+        for (const item of p.items) {
+          this.sql.exec("INSERT OR REPLACE INTO items (session, id, ord, body) VALUES (?, ?, ?, ?)", p.id, String(item.id), Number(item.ord) || 0, JSON.stringify(item));
+        }
+        nextCount = existingCount >= 0
+          ? Math.max(0, existingCount - deleted + (uniqueIds.length - existed))
+          : Number(this.all("SELECT count(*) AS n FROM items WHERE session = ?", p.id)[0].n);
+      }
+    } else {
+      if (replace) this.sql.exec("DELETE FROM items WHERE session = ?", p.id);
+      else if (removedIds.length) {
+        this.sql.exec("DELETE FROM items WHERE session = ? AND id IN (SELECT value FROM json_each(?))", p.id, JSON.stringify(removedIds));
+      }
+      this.sql.exec("INSERT OR REPLACE INTO items (session, id, ord, body) SELECT session, id, ord, body FROM mirror_stage WHERE session = ?", p.id);
+      this.sql.exec("DELETE FROM mirror_stage WHERE session = ?", p.id);
+      nextCount = Number(this.all("SELECT count(*) AS n FROM items WHERE session = ?", p.id)[0].n);
+    }
     this.sql.exec(
-      `INSERT INTO sessions (id, machine, summary, detail, archived, worker, sort, stamp) VALUES (?, ?, ?, ?, 0, 0, ?, ?)
+      `INSERT INTO sessions (id, machine, summary, detail, archived, worker, sort, stamp, item_count) VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?)
        ON CONFLICT (id) DO UPDATE SET machine = excluded.machine, summary = excluded.summary, detail = excluded.detail,
-         sort = excluded.sort, stamp = excluded.stamp`,
+         sort = excluded.sort, stamp = excluded.stamp, item_count = excluded.item_count`,
       p.id, p.machine, JSON.stringify(p.summary), JSON.stringify(p.detail),
-      Number(p.summary.sort_at ?? p.summary.updated) || 0, p.stamp,
+      Number(p.summary.sort_at ?? p.summary.updated) || 0, p.stamp, nextCount,
     );
-    return count();
+    return { items: nextCount };
   }
 
   // The same answers a runner gives, from the copy, for when its machine is off -----------------------
@@ -402,7 +461,28 @@ export class Mirror {
   }
 
   counts(machine: string): Record<string, number> {
-    return Object.fromEntries(this.all("SELECT session, count(*) AS n FROM items WHERE session IN (SELECT id FROM sessions WHERE machine = ?) GROUP BY session", machine).map((r) => [r.session, r.n]));
+    const out: Record<string, number> = {};
+    const missing: string[] = [];
+    for (const r of this.all("SELECT id, item_count FROM sessions WHERE machine = ?", machine)) {
+      const n = Number(r.item_count);
+      if (n < 0) missing.push(String(r.id));
+      else if (n > 0) out[String(r.id)] = n;
+    }
+    if (missing.length) {
+      const actual = new Map<string, number>();
+      for (const r of this.all(
+        "SELECT session, count(*) AS n FROM items WHERE session IN (SELECT value FROM json_each(?)) GROUP BY session",
+        JSON.stringify(missing),
+      )) {
+        actual.set(String(r.session), Number(r.n) || 0);
+      }
+      for (const id of missing) {
+        const n = actual.get(id) ?? 0;
+        this.sql.exec("UPDATE sessions SET item_count = ? WHERE id = ?", n, id);
+        if (n > 0) out[id] = n;
+      }
+    }
+    return out;
   }
 
   /** Search across ALL mirrored conversations: titles first, then messages (user/agent/inbox), newest match per chat. */

@@ -2,7 +2,7 @@
 
 import type { Board } from "./board";
 import { person, say } from "../text";
-import { RETIRED_PER_AGENT_MAX, SYSTEM, WORK, type PeerAgent, type Row } from "./base";
+import { LAST_STEP, RETIRED_PER_AGENT_MAX, SYSTEM, WORK, type PeerAgent, type Row } from "./base";
 
 /** Interacted peers of an agent (direct @/reply pairs prioritized + same-channel co-participants). */
 export function peersOf(b: Board, sessionOrName: string): PeerAgent[] {
@@ -132,21 +132,18 @@ export function list(b: Board): Row[] {
   const retired = b.retiredByAgent();
   const subs = b.subscribedAgents();
   const wakes = b.upcomingWakes();
-  const lastStep = new Map<string, number>();
-  for (const r of b.all("SELECT agent, max(ts) AS ts FROM steps GROUP BY agent")) {
-    lastStep.set(String(r.agent), Number(r.ts) || 0);
-  }
   const lastPost = new Map<string, number>();
   for (const r of b.all("SELECT a.name, p.ts FROM agents a JOIN posts p ON p.seq = a.last_post")) {
     lastPost.set(String(r.name), Number(r.ts) || 0);
   }
   const home = b.link.homeAgent?.();
-  return b.all(`SELECT *, ${WORK} FROM agents ORDER BY channel, created`).map((a) => {
+  return b.all(`SELECT *, ${WORK}, ${LAST_STEP} FROM agents ORDER BY channel, created`).map((a) => {
     const name = String(a.name);
     const pin = String(a.pin || "none");
-    const lastActiveMs = Math.max(Number(a.created) || 0, lastStep.get(name) ?? 0, lastPost.get(name) ?? 0);
+    const lastActiveMs = Math.max(Number(a.created) || 0, Number(a.last_step_at) || 0, lastPost.get(name) ?? 0);
+    const { last_step_at: _ls, ...rest } = a;
     return {
-      ...a,
+      ...rest,
       ...(name === home && { is_home: true }),
       pin,
       pin_order: Number(a.pin_order) || 0,

@@ -64,15 +64,24 @@ def save_sent(sent):
     os.replace(tmp, SENT)
 
 
+def to_send_delta(items, before, held, allow_delete=False):
+    """The items to push, whether they start over, current digests, and removed IDs."""
+    digests = {str(it["id"]): d for it, d in items}
+    held_count = 0 if held is None else held
+    if before is not None and held_count == len(before):
+        removed = [k for k in before.keys() if k not in digests]
+        if not removed or (allow_delete and len(removed) <= len(items)):
+            return [it for it, d in items if before.get(str(it["id"])) != d], False, digests, removed
+    return [it for it, _ in items], True, digests, []
+
+
 def to_send(items, before, held):
     """The items to push and whether they start the conversation over.
 
     `before` is what SENT says swarmd holds ({id: digest}), `held` how many items swarmd says it has. When they
     agree and nothing it holds has gone, only new and changed items go; otherwise everything does."""
-    digests = {str(it["id"]): d for it, d in items}
-    if before is not None and held == len(before) and before.keys() <= digests.keys():
-        return [it for it, d in items if before.get(str(it["id"])) != d], False, digests
-    return [it for it, _ in items], True, digests
+    sent, first, digests, _ = to_send_delta(items, before, held, allow_delete=False)
+    return sent, first, digests
 
 
 def main():
@@ -103,6 +112,8 @@ def main():
                 summary["updated"] = detail["updated"] = max([it.get("ts") or 0 for it in items] or [0])
             texts = []
             for it in items:
+                if it.get("live") is True:
+                    continue
                 text = json.dumps(it, ensure_ascii=False)
                 if len(text) > ITEM_MAX:
                     total["cut"] += 1
@@ -113,8 +124,9 @@ def main():
             version = versions.get(s.id, 0)
             cached = sent.get(s.id) or {}
             before = cached.get("digests") if cached.get("version") == version else None
-            items, first, digests = to_send([(it, zlib.crc32(text.encode())) for it, text in texts],
-                                            before, counts.get(s.id))
+            items, first, digests, removed_ids = to_send_delta(
+                [(it, zlib.crc32(text.encode())) for it, text in texts],
+                before, counts.get(s.id), allow_delete=True)
             runs, run, size = [], [], 0
             for it in items:
                 text = json.dumps(it, ensure_ascii=False)
@@ -128,13 +140,20 @@ def main():
             total["items"] += len(items)
             if not dry:
                 upload_id = uuid.uuid4().hex
+                last_resp = None
                 for i, run in enumerate(runs):
                     last = i == len(runs) - 1
-                    call("POST", "session", {
+                    payload = {
                         "machine": machine, "id": s.id, "summary": summary, "detail": detail,
                         "upload_id": upload_id, "batch": i, "base_version": version,
-                        "stamp": stamp if last else "", "first": first and i == 0, "items": run})
-                sent[s.id] = {"version": version + 1, "digests": digests}
+                        "stamp": stamp if last else "", "first": first and i == 0, "items": run}
+                    if last and removed_ids:
+                        payload["removed_ids"] = removed_ids
+                    last_resp = call("POST", "session", payload)
+                if removed_ids and isinstance(last_resp, dict) and isinstance(last_resp.get("items"), int) and last_resp["items"] != len(digests):
+                    sent.pop(s.id, None)
+                else:
+                    sent[s.id] = {"version": version + 1, "digests": digests}
             total["pushed"] += 1
             total["whole"] += first
             # A conversation read here is not needed again: let go of its steps so memory stays flat.
