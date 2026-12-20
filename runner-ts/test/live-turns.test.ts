@@ -48,8 +48,8 @@ function makeSpec(opts: {
     account: opts.account,
     cwd: opts.cwd,
     socketPath: opts.socketPath,
-    home: opts.home,
-    stateDir: opts.stateDir,
+    home: opts.home ?? opts.cwd,
+    stateDir: opts.stateDir ?? join(opts.cwd, "state"),
     spawnHost: () => ({
       argv: [process.execPath, join(dist, "agyhost.mjs"), opts.cwd, opts.socketPath, process.execPath, FAKE],
       env: { ...process.env, ...(opts.env ?? {}) },
