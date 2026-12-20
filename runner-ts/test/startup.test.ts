@@ -170,6 +170,24 @@ it("does not invalidate healthy chats when an engine fails to start", async () =
   expect(snapshot.seq).toBe(1); // Only the startup reset.
 });
 
+it.each(["initialize", "authenticate"])("keeps the event cursor stable across failed %s retries", async method => {
+  const f = setup();
+  mkdirSync(join(f.home, ".local/bin"), { recursive: true });
+  writeFileSync(join(f.home, ".local/bin/agy"), `#!/usr/bin/env node
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const req = JSON.parse(line);
+  const reply = req.method === "${method}" ? { error: { code: -32000, message: "startup rejected" } } : { result: {} };
+  console.log(JSON.stringify({ jsonrpc: "2.0", id: req.id, ...reply }));
+});
+`, { mode: 0o755 });
+  const { base } = await f.runner();
+  await expectStartupReset(base);
+  await vi.waitFor(() => expect(f.output().match(/agy acp failed Error: startup rejected/g)?.length).toBeGreaterThanOrEqual(2),
+    { timeout: 15000 });
+  const snapshot = await (await fetch(base + "/v1/sessions")).json() as { seq: number };
+  expect(snapshot.seq).toBe(1);
+});
+
 it.each([true, false])("serves metadata and the complete directory during history loading (readOnly=%s)", async readOnly => {
   const f = setup();
   const ids = history(f);

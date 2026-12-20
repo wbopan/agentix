@@ -46,8 +46,8 @@ The hub and Node runner reject malformed JSON and incorrectly typed session fiel
 For example, send `{"text":"123"}` for a numeric message and `{"invert":false}` for a boolean option.
 
 The event stream reports row edits as `state` and directory membership changes as `list`.
-Fetch the current list from `/v1/sessions` on a `list` event. Failed engine starts before
-the first handshake no longer trigger a global refresh.
+Fetch the current list from `/v1/sessions` on a `list` event. Engine startup failures,
+including initialization and authentication errors, no longer trigger a global refresh.
 
 During startup, the Node runner serves metadata and connects to the hub while it loads
 conversation history. The session list waits for directory discovery. The runner scans
