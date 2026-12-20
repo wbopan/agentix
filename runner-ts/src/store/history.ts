@@ -6,7 +6,7 @@ import { setImmediate } from "node:timers/promises";
 import { stepItems } from "../engines/agy-steps";
 import { ClaudeSession } from "../engines/claude-session";
 import { CodexSession } from "../engines/codex-session";
-import { withDb } from "../engines/sqlite";
+import { isDbBusy, withDbInfo } from "../engines/sqlite";
 import { shuttingDown } from "../env/lifecycle";
 import { log } from "../env/log";
 import type { Session } from "../transcript/session";
@@ -45,26 +45,39 @@ function firstMessage(s: Session, path: string): Item | undefined {
     } finally { closeSync(fd); }
     return;
   }
-  return withDb(path, db => {
+  const [item, immutable] = withDbInfo(path, db => {
     const row = db.prepare("SELECT idx, status, step_payload FROM steps WHERE step_type = 14 ORDER BY idx LIMIT 1").get();
     if (row?.step_payload instanceof Uint8Array) {
       return stepItems(Number(row.idx), 14, Number(row.status), row.step_payload, false, s.id)[0];
     }
-  });
+  }, 0);
+  if (immutable && statSync(path + "-wal", { throwIfNoEntry: false })?.size) return;
+  return item;
 }
 
-export function refreshHistory(s: Session): void {
+// readDb() reports changes. Only a successful stamp or an absent/empty
+// transcript establishes that the session can be used during discovery.
+export function refreshHistory(s: Session): boolean {
   try {
     if (s.readDb()) s.dirty = true;
-    if (s.dbStamp !== null) s.catalogItem = null;
+    if (s.dbStamp === null) return !statSync(s.dbPath, { throwIfNoEntry: false })?.size;
+    s.catalogItem = null;
+    return true;
   } catch (e) {
     log("read failed", s.id, e);
+    return false;
   }
 }
 
-export async function indexHistory(store: Store): Promise<void> {
+export async function indexHistory(store: Store): Promise<boolean> {
+  let ready = true;
   await inSlices([...store.sessions.values()], s => {
-    if (store.sessions.get(s.id) !== s || s.subagentOf || s.dbStamp !== null) return;
+    if (store.sessions.get(s.id) !== s) return;
+    if (store.pendingRestore.has(s.id)) {
+      ready = false;
+      return;
+    }
+    if (s.subagentOf || s.dbStamp !== null || s.catalogItem) return;
     try {
       const path = s.dbPath;
       const st = statSync(path, { throwIfNoEntry: false });
@@ -75,9 +88,16 @@ export async function indexHistory(store: Store): Promise<void> {
         s.updated = Math.max(s.updated, st.mtimeMs / 1000);
         return;
       }
-    } catch { /* use the full reader */ }
-    refreshHistory(s);
+    } catch (e) {
+      if (isDbBusy(e)) {
+        ready = false;
+        return;
+      }
+      // An inconclusive preview still needs the full reader.
+    }
+    if (!refreshHistory(s)) ready = false;
   });
+  return ready && !shuttingDown();
 }
 
 export async function readFiles(store: Store, boot: boolean): Promise<void> {

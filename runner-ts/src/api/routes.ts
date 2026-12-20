@@ -251,7 +251,9 @@ export function buildRouter(deps: RouteDeps): Router {
   // ---- Sessions ---------------------------------------------------------------------------
 
   router.get("/v1/sessions", async ({ query }) => {
-    await store.directoryReady;
+    if (!await store.directoryReady) {
+      return json(503, { error: "Session directory is still loading" }, { "Retry-After": "1" });
+    }
     const wantAll = truthy(query.get("all"));
     const rows = wantAll
       ? [...store.sessions.values()].filter((s) => !s.subagentOf).map((s) => s.summary())

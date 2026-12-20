@@ -1,4 +1,4 @@
-import { appendFileSync, linkSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, linkSync, mkdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { buildSync } from "esbuild";
@@ -242,4 +242,90 @@ it("keeps the last complete mirror on a locked source and retries after unlock",
   expect(snapshot().rows).toHaveLength(61);
   expect(snapshot().version).toBe(2);
   expect(await upload()).toMatchObject({ skipped: 1, failed: 0 });
+});
+
+it.each([true, false])("keeps the directory unavailable while a transcript is locked (readOnly=%s)", async readOnly => {
+  const f = setup();
+  const ids = history(f);
+  const file = join(f.home, ".gemini/antigravity-cli/conversations/agy-0.db");
+  // Give just one of the hard-linked fixture databases an independent lock.
+  copyFileSync(file, file + ".copy");
+  renameSync(file + ".copy", file);
+  const db = new DatabaseSync(file);
+  onTestFinished(() => { db.close(); });
+  db.exec("BEGIN EXCLUSIVE");
+  const path = join(f.state, "pending.json");
+  const pending = { "agy-0": [{ id: "live91", kind: "user", text: "pending", base: 1000, ts: Date.now() / 1000,
+    _queue: [{ type: "text", text: "pending" }], _delivery: { host: 123, id: "pending" } }] };
+  if (!readOnly) writeFileSync(path, JSON.stringify(pending));
+  const n = await port();
+  const base = "http://127.0.0.1:" + n;
+  const start = performance.now();
+  const child = f.launch([join(dist, "runner.mjs")], {
+    RUNNER_PORT: String(n), AGENTIX_RUNNER_URL: base, RUNNER_NO_AGY: readOnly ? "1" : "",
+  });
+  const meta = async () => expect((await fetch(base + "/v1/meta")).status).toBe(200);
+  await vi.waitFor(meta, { timeout: 15000 });
+  const first = fetch(base + "/v1/sessions");
+  await new Promise(resolve => setTimeout(resolve, 400));
+  await meta();
+  expect.soft(performance.now() - start).toBeLessThan(2000);
+  const blocked = await first;
+  expect(blocked.status, f.output()).toBe(503);
+  expect(blocked.headers.get("retry-after")).toBe("1");
+  expect(await blocked.json()).not.toHaveProperty("sessions");
+  expect((await fetch(base + "/v1/sessions?all=1")).status).toBe(503);
+  expect((await fetch(base + "/v1/sessions/agy-0")).status).toBe(503);
+  const other = await fetch(base + "/v1/sessions/agy-1");
+  expect(other.status).toBe(200);
+  expect((await other.json() as { session: { items: unknown[] } }).session.items).toHaveLength(1000);
+  if (!readOnly) {
+    child.kill("SIGUSR1");
+    await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(0), wait);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(pending);
+    return;
+  }
+  db.exec("ROLLBACK");
+  await vi.waitFor(async () => {
+    const res = await fetch(base + "/v1/sessions");
+    expect(res.status).toBe(200);
+    const data = await res.json() as { sessions: { id: string }[] };
+    expect(data.sessions.map(row => row.id).sort()).toEqual(ids);
+  }, wait);
+  const restored = await fetch(base + "/v1/sessions/agy-0");
+  expect(restored.status).toBe(200);
+  expect((await restored.json() as { session: { items: unknown[] } }).session.items).toHaveLength(1000);
+  child.kill("SIGTERM");
+  await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(0), wait);
+});
+
+it("waits for the AGY parent index before listing top-level conversations", async () => {
+  const f = setup();
+  const ids = history(f).filter(id => id !== "agy-1");
+  const db = new DatabaseSync(join(f.home, ".gemini/antigravity-cli/conversation_summaries.db"));
+  onTestFinished(() => { db.close(); });
+  db.exec(`
+    CREATE TABLE conversation_summaries(conversation_id, title, workspace_uris, agent_name,
+      parent_conversation_id, step_count, app_data_dir, raw_summary);
+    INSERT INTO conversation_summaries(conversation_id, parent_conversation_id) VALUES ('agy-1', 'agy-0');
+    BEGIN EXCLUSIVE;
+  `);
+  const n = await port();
+  const base = "http://127.0.0.1:" + n;
+  const start = performance.now();
+  const child = f.launch([join(dist, "runner.mjs")], {
+    RUNNER_PORT: String(n), AGENTIX_RUNNER_URL: base, RUNNER_NO_AGY: "1",
+  });
+  await vi.waitFor(async () => expect((await fetch(base + "/v1/meta")).status).toBe(200), wait);
+  expect.soft(performance.now() - start).toBeLessThan(2000);
+  expect((await fetch(base + "/v1/sessions")).status).toBe(503);
+  db.exec("ROLLBACK");
+  await vi.waitFor(async () => {
+    const response = await fetch(base + "/v1/sessions");
+    expect(response.status).toBe(200);
+    const data = await response.json() as { sessions: { id: string }[] };
+    expect(data.sessions.map(row => row.id).sort()).toEqual(ids);
+  }, wait);
+  child.kill("SIGTERM");
+  await vi.waitFor(() => expect(child.exitCode, f.output()).toBe(0), wait);
 });

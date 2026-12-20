@@ -91,7 +91,7 @@ export function readAgySessionDb(s: Session, wantTtft: (heads: Array<{ idx: numb
         }
       }
       return { hs, fetched };
-    });
+    }, 0); // The pump retries asynchronously. Never block the event loop on a writer.
     heads = res.hs;
     for (const [k, v] of res.fetched) rows.set(k, v);
     usedImmutable = imm;
