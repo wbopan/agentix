@@ -1,8 +1,9 @@
 // A home reservation has a routable id before its first engine turn, but no runner transcript.
 import type { Board } from "./board";
 import { refuse, type Row } from "./base";
+import { ablation } from "../ablation";
 
-export const HOME_ROLE = "Load the everything skill before taking any other action.";
+export const homeRole = () => ablation.has("noskills") ? "" : "Load the everything skill before taking any other action.";
 export const reservationID = (name: string) => "home-" + name;
 
 export function reserved(b: Board, agent: Row): boolean {

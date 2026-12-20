@@ -69,7 +69,9 @@ struct AgentMenu: View {
             })
 
 #if os(iOS)
-            if pinState != "none", model.sessions.count >= 2 {
+            if pinState != "none", model.topLevelPins.count >= 2 || model.topLevelPins.contains(where: {
+                !$0.isFolded && !model.pinnedChildren(of: $0.id).isEmpty
+            }) {
                 if nav.keys.reorderingSidebar {
                     out.append(Action(title: "Done Reordering", icon: "checkmark") {
                         nav.keys.reorderingSidebar = false

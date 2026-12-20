@@ -387,7 +387,7 @@ export function handoff(
     : b.transcript(a.name, 40_000, 30_000, 12, 3000, { explicitOnly, maxTurnTools: MAX_TURN_TOOLS });
   const snapshot = boardSnapshot(b, a);
   const roleSkill = a.name === b.link.homeAgent?.() ? "everything" : detectRoleSkill(b, String(a.name));
-  const roleLine = roleSkill
+  const roleLine = roleSkill && !ablation.has("noskills")
     ? `Role requirement: load the \`${roleSkill}\` skill before taking any other action${
       roleSkill === "orchestrate"
         ? " (board-only orchestrator: delegate all file, shell, web, and non-board MCP work to peers)"

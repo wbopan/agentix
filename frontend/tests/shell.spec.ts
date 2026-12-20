@@ -16,7 +16,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await hub?.close(); });
 
-// A conversation made the way the app makes one (POST /v1/sessions through the hub, which pins it).
+// Seed an existing pinned conversation through the low-level session API.
 async function newConversation(text: string): Promise<string> {
   const r = await fetch(`${hub.url}/v1/sessions`, {
     method: "POST",
@@ -87,6 +87,8 @@ test("first send binds the home agent and keeps its row selected @gate", async (
   await expect(page.locator("#bar-mark svg.badge")).toHaveCount(1);
   await expect(chatFrame(page).locator(".block-user").first()).toContainText("Plan the release notes");
   await expect(chatFrame(page).locator(".block-user").first()).not.toContainText("agentix-handoff");
+  await expect(chatFrame(page).locator(".block-user")).toHaveCount(1);
+  await expect(chatFrame(page).locator('[data-event-kind="recycled"]')).toHaveCount(0);
   await expect(page.locator("#draft")).toHaveValue("");
   await page.goto(hub.url + "/#/chat/home-everything");
   await expect(page).toHaveURL(new RegExp("#/chat/" + id + "$"));

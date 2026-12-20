@@ -3,7 +3,7 @@
 import type { Hub } from "./hub";
 import { ManualRecycleError, parseManualRecycleCommand, type PeerAgent, type ReservedUserChat, type Row, type UserRecyclePlan } from "../board";
 import { isVisiblePageItem } from "../mirror";
-import { HOME_ROLE, reservationID } from "../board/home";
+import { homeRole, reservationID } from "../board/home";
 import { runnerPostEngine } from "../board/recycle";
 import { wrapHandoff } from "../messages";
 import { say } from "../text";
@@ -700,12 +700,12 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
       if (!rawText.trim() && !hasAttachments) return json({ error: "text is empty" }, 400);
       if (!home.engine) return json({ error: "Configure a runner engine to start Everything." }, 503);
       if (current?.working || h.userRecycleInFlight.has(id)) return json({ error: "home is starting" }, 409);
-      const handoffText = HOME_ROLE;
+      const handoffText = homeRole();
       const res = await executeSessionRecycle(h, {
         agent: home.name, oldSid: id, machine: home.machine, cwd: home.cwd, repo: null,
         postEngine: runnerPostEngine(home.engine), model: home.model, displayName: home.display_name,
         summary: "Opened the home conversation.", handoffText, turnSource: "person",
-        wrappedText: `${wrapHandoff(handoffText)}\n\n${rawText}`,
+        wrappedText: handoffText ? `${wrapHandoff(handoffText)}\n\n${rawText}` : rawText,
       }, { attachments: msgBody?.attachments, userText: rawText, copied,
         device: String(msgBody?.device || request.headers.get("X-Agentix-Device") || "") });
       if (res.kind === "response") return res.response;

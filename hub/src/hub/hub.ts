@@ -380,7 +380,7 @@ export class Hub implements DurableObject {
   }
 
   /** Standalone runners do not declare a cloud default. Route the unused slot like a new session. */
-  private ensureHome(): void {
+  ensureHome(): void {
     const name = this.appState.homeAgent();
     const current = name ? this.board.agent(name) : undefined;
     if (current && (current.session_id !== reservationID(current.name) || current.working ||

@@ -46,6 +46,12 @@ extension AppModel {
             } else {
                 details[id]?.state.account = slot
                 details[id]?.state.model = m
+                if id == homeSessionID, id.hasPrefix("home-") {
+                    let kind = EngineKind.of(slot: slot)
+                    let source = kind == .agy ? "cli" : kind.rawValue
+                    details[id]?.state.source = source
+                    if let i = sessions.firstIndex(where: { $0.id == id }) { sessions[i].source = source }
+                }
                 if let i = sessions.firstIndex(where: { $0.id == id }) { sessions[i].model = m }
             }
         }
@@ -96,6 +102,7 @@ extension AppModel {
             boardIDs.removeValue(forKey: oldID)
             boardIDs[newID] = agentName
         }
+        recordReplacement(from: oldID, to: newID)
         if var nextSummary = session {
             nextSummary.isHome = nextSummary.isHome ?? oldSummary?.isHome
             let commitNow = Date().timeIntervalSince1970
@@ -116,11 +123,6 @@ extension AppModel {
                 sessions.append(nextSummary)
             }
         }
-        if let carryDraft = drafts.removeValue(forKey: oldID), !carryDraft.isEmpty,
-           (drafts[newID] ?? "").isEmpty {
-            drafts[newID] = carryDraft
-        }
-        createdNew[oldID] = newID
         if localItem != nil || !draftKeys.isEmpty {
             let localKey = localItem?.id
             Task { [weak self] in
@@ -134,6 +136,15 @@ extension AppModel {
             }
         }
         Task { [weak self] in try? await self?.refreshList() }
+    }
+
+    /// Both the session list and the send response can be first to announce a replacement.
+    func recordReplacement(from oldID: String, to newID: String) {
+        if let carryDraft = drafts.removeValue(forKey: oldID), !carryDraft.isEmpty,
+           (drafts[newID] ?? "").isEmpty {
+            drafts[newID] = carryDraft
+        }
+        createdNew[oldID] = newID
     }
 
     /// Manually recycles an idle agent's context into a fresh lean session and switches open views to it.

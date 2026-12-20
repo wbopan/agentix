@@ -298,6 +298,13 @@ if (bad) process.exit(1);
     avatarProblems.push("API.swift: send must decode the replacement session and its board id");
   }
   const boardWriteIdx = modelSrc.indexOf("boardIDs[newID] = agentName");
+  const connection = fs.readFileSync(swiftPath("Model/AppModelConnection.swift"), "utf8");
+  if (!connection.includes("recordReplacement(from: oldID, to: newID)") ||
+      connection.indexOf("recordReplacement(from: oldID, to: newID)") > connection.indexOf("sessions = pinnedRows") ||
+      !modelSrc.includes("recordReplacement(from: oldID, to: newID)") ||
+      modelSrc.indexOf("recordReplacement(from: oldID, to: newID)") > modelSrc.indexOf("sessions[idx] = nextSummary")) {
+    avatarProblems.push("Record home promotion before publishing the replacement row on either list refresh or send");
+  }
   for (const update of ["sessions[idx] = nextSummary", "sessions.append(nextSummary)", "createdNew[oldID] = newID"]) {
     if (boardWriteIdx < 0 || boardWriteIdx >= modelSrc.indexOf(update)) {
       avatarProblems.push("AppModelPicker.swift: bind the board id before " + update);

@@ -263,6 +263,12 @@ extension AppModel {
         Perf.begin("refreshList")
         defer { Perf.end("refreshList") }
 
+        // A list event can beat the send response. Bind the composer before publishing a new home ID.
+        if let oldID = homeSessionID, homeAgent == list.homeAgent,
+           let newID = list.homeSessionID, newID != oldID {
+            if createdNew[newID] != nil { return } // A late list still points at a replaced session.
+            recordReplacement(from: oldID, to: newID)
+        }
         homeAgent = list.homeAgent
         if var ids = list.agents {
             let now = Date().timeIntervalSince1970

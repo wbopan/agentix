@@ -1336,6 +1336,9 @@ public struct Meta: Codable, Sendable {
 
 public struct SessionList: Codable, Sendable {
     public var homeAgent: String?
+    public var homeSessionID: String? {
+        sessions.first { $0.isHome == true || (homeAgent != nil && agents?[$0.id] == homeAgent) }?.id
+    }
     public var boot: String
     public var seq: Int
     /// All pinned sessions (both `toplevel` and 1-level children), returned by `GET /v1/sessions?v=2`.

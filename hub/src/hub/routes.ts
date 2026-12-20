@@ -303,6 +303,9 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   }
   if (request.method !== "GET" || parts.length !== 1 || parts[0] !== "sessions") return carry(socket);
 
+  // A restored socket may already be ready when the hub upgrades, without a new hello.
+  if (!h.appState.homeAgent()) h.ensureHome();
+
   // The conversation list asks every online machine for all non-subagent summaries, then projects Board's pin tree.
   const main = h.ctx.getTags(socket)[0];
   const names = [main, ...new Set(h.runners().map((ws) => h.ctx.getTags(ws)[0]).filter((name) => name !== main && h.live(name)))];

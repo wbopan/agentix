@@ -2,6 +2,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { Hub } from "../src/hub";
+import { setAblation } from "../src/ablation";
 import * as mcp from "../src/hub/mcp";
 import { TOOL_USE_RETRY } from "../src/hub/mcp";
 import { person, setPerson } from "../src/text";
@@ -117,6 +118,38 @@ function makeHub(env: Record<string, unknown> = {}) {
 }
 
 describe("Hub /v1/sessions and /v1/meta", () => {
+  it("does not ask for an uninstalled home skill when skills are disabled", async () => {
+    const { hub, connectRunner, requests } = makeHub();
+    setAblation("noskills");
+    try {
+      connectRunner("local", { recycle: 2, message_id: 2, engines: { codex: { default: "m", models: ["m"] } } },
+        () => ({ body: { session: { id: "first" } } }));
+      const sent = await hub.fetch(new Request("https://hub.test/v1/sessions/home-everything/messages", {
+        method: "POST", body: JSON.stringify({ text: "Hello" }), headers: { "Content-Type": "application/json" },
+      }));
+      expect(sent.status).toBe(200);
+      const start = requests.find(r => r.method === "POST" && r.path === "/v1/sessions")!;
+      expect(JSON.parse(start.body).text).toBe("Hello");
+    } finally {
+      setAblation("");
+    }
+  });
+
+  it("backfills home once on list reads after an upgrade with a live runner", async () => {
+    const { hub, connectRunner, requests } = makeHub();
+    connectRunner("local", { default: false, engines: { codex: { default: "m", models: ["m"] } } },
+      () => ({ body: { sessions: [] } }));
+    // Restore the pre-upgrade database shape while leaving the socket ready.
+    hub.board.sql.exec("DELETE FROM agents WHERE name = 'everything'");
+    hub.board.sql.exec("DELETE FROM app_state WHERE key = 'home_agent'");
+    for (let read = 0; read < 2; read++) {
+      const response = await hub.fetch(new Request("https://hub.test/v1/sessions"));
+      expect(await response.json()).toMatchObject({ home_agent: "everything",
+        sessions: [{ id: "home-everything", is_home: true, model: "m" }] });
+    }
+    expect(requests.filter(r => r.method === "POST" && r.path === "/v1/sessions")).toEqual([]);
+  });
+
   it("opens home on an ordinary runner and prefers a later default until the first send", async () => {
     const { hub, connectRunner } = makeHub();
     const engines = { codex: { default: "m", models: ["m"] } };

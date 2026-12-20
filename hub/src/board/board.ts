@@ -629,12 +629,13 @@ export class Board {
     // The `fresh` ablation: work from the board starts on a new conversation (the runner reports its id as usual).
     const fresh = ablation.has("fresh") && !resumed && !(direct.length && !directIsSystem && !intro);
     const firstHome = home.reserved(this, a);
+    const homeInstruction = firstHome && home.homeRole();
     const startNewSession = fresh || triggerRecycle || !a.session_id || firstHome;
     const sent = this.link.send(a.machine, {
       type: "send", agent: name, turn: a.turn + 1, engine: a.engine, cwd: a.cwd, model: a.model,
       ...(a.repo ? { repo: a.repo } : {}),
       session_id: startNewSession ? null : a.session_id,
-      text: firstHome ? `${wrapHandoff(home.HOME_ROLE)}\n\n${sendText}` : sendText,
+      text: homeInstruction ? `${wrapHandoff(homeInstruction)}\n\n${sendText}` : sendText,
       ...(directMessageId ? { message_id: directMessageId } : {}),
       ...(triggerRecycle && a.session_id ? { recycle_from: a.session_id, fallback_text: fallbackText } : {}),
       ...(startNewSession && a.display_name ? { title: a.display_name } : {}),
