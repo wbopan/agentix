@@ -13,6 +13,8 @@ CREATE INDEX IF NOT EXISTS items_ord ON items (session, ord);
 CREATE TABLE IF NOT EXISTS mirror_versions (
   machine TEXT NOT NULL, session TEXT NOT NULL, version INTEGER NOT NULL,
   PRIMARY KEY (machine, session)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS mirror_versioned_writers (
+  machine TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS mirror_legacy_reset (
   machine TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (machine, session)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS mirror_uploads (
@@ -159,20 +161,30 @@ export class Mirror {
 
   /** Legacy clients start every run by reading the manifest. They cannot identify an
    * abandoned delta otherwise. Versioned uploads can span any number of manifest reads. */
-  beginSync(machine: string) {
+  beginSync(machine: string, versioned: boolean) {
     return this.atomic(() => {
+      // A legacy retry carries no upload ID, even when it repeats the first batch.
+      // Only a fresh legacy manifest can reopen writes after a versioned takeover.
+      if (versioned) this.claimVersioned(machine);
+      else this.sql.exec("DELETE FROM mirror_versioned_writers WHERE machine = ?", machine);
       for (const row of this.all("SELECT session FROM mirror_uploads WHERE machine = ? AND upload = '' AND stamp = ''", machine)) {
         this.interruptLegacy(machine, row.session);
       }
       // A missing count forces the legacy uploader to send a complete replacement.
       const counts = this.counts(machine);
-      for (const row of this.all("SELECT session FROM mirror_legacy_reset WHERE machine = ?", machine)) {
-        delete counts[row.session];
+      if (!versioned) {
+        for (const row of this.all("SELECT session FROM mirror_legacy_reset WHERE machine = ?", machine)) {
+          delete counts[row.session];
+        }
       }
       const versions = Object.fromEntries(this.all("SELECT session, version FROM mirror_versions WHERE machine = ?", machine)
         .map(row => [row.session, row.version]));
       return { stamps: this.manifest(machine), counts, versions };
     });
+  }
+
+  private claimVersioned(machine: string): void {
+    this.sql.exec("INSERT OR IGNORE INTO mirror_versioned_writers (machine) VALUES (?)", machine);
   }
 
   private interruptLegacy(machine: string, session: string): void {
@@ -205,6 +217,7 @@ export class Mirror {
     // Exactly one staging slot per conversation. A new upload supersedes abandoned batches.
     const prev = this.all("SELECT * FROM mirror_uploads WHERE session = ?", p.id)[0];
     const upload = p.upload_id ?? "";
+    if (!upload && this.all("SELECT 1 FROM mirror_versioned_writers WHERE machine = ?", p.machine).length) return null;
     const same = prev && prev.machine === p.machine && prev.upload === upload;
     const version = this.all("SELECT version FROM mirror_versions WHERE machine = ? AND session = ?", p.machine, p.id)[0]?.version ?? 0;
     const count = () => ({ items: this.all("SELECT count(*) AS n FROM items WHERE session = ?", p.id)[0].n });
@@ -221,6 +234,8 @@ export class Mirror {
         this.all("SELECT 1 FROM mirror_legacy_reset WHERE machine = ? AND session = ?", p.machine, p.id).length) return null;
     const start = p.batch === undefined ? p.first || !same || !!prev.stamp : p.batch === 0;
     if (!start && (!same || prev.stamp || (upload && p.batch !== prev.batch + 1))) return null;
+    // A versioned writer may have read its manifest before a legacy run started.
+    if (upload) this.claimVersioned(p.machine);
     if (start && prev?.upload === "" && !prev.stamp && !same) {
       this.interruptLegacy(prev.machine, p.id);
     } else if (start) {

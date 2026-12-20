@@ -91,7 +91,7 @@ async function uploadSessions(store: Store, machine: string, opts: Options): Pro
 
   const manifest: { stamps?: Record<string, string>; counts?: Record<string, number>; versions?: Record<string, number> } = dry
     ? { stamps: {}, counts: {} }
-    : await hubCall("manifest", undefined, { ...hubOpts, method: "GET" });
+    : await hubCall("manifest?versioned=1", undefined, { ...hubOpts, method: "GET" });
   const have = manifest.stamps || {};
   const counts = manifest.counts || {};
   const sent: Record<string, { version: number; digests: Record<string, number> }> = readJson(sentPath, {}) || {};

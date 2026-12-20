@@ -81,7 +81,7 @@ def main():
     store = runner.STORE
     store.catalog()
     store.scan()
-    manifest = {"stamps": {}, "counts": {}} if dry else call("GET", "manifest")
+    manifest = {"stamps": {}, "counts": {}} if dry else call("GET", "manifest?versioned=1")
     have, counts = manifest["stamps"], manifest.get("counts") or {}
     versions = manifest.get("versions") or {}
     sent = load_sent()

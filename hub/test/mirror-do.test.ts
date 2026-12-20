@@ -44,6 +44,8 @@ it("rolls back mirror publication in a SQLite Durable Object", async () => {
     const before = [{ s: "old" }, [{ id: "original", ord: 0 }]];
     expect(await snapshot()).toEqual(before);
     expect(await (await mf.dispatchFetch("http://hub.test/fault")).text()).toBe("ready");
+    const resume = () => mf.dispatchFetch("http://hub.test/sync/manifest?machine=m");
+    expect((await resume()).status).toBe(200);
     expect((await legacy("", true, "interrupted")).status).toBe(200);
     // A writer that already has its manifest may take over the staging slot directly.
     expect((await push("", 0, "new")).status).toBe(200);
@@ -54,6 +56,8 @@ it("rolls back mirror publication in a SQLite Durable Object", async () => {
     expect(await failed.text()).toContain("interrupted");
     expect(await snapshot()).toEqual(before);
     expect((await push("next", 1, "retry")).status).toBe(200);
+    expect((await legacy("", true, "interrupted")).status).toBe(409);
+    expect(await (await resume()).json()).toMatchObject({ counts: {}, versions: { s: 2 } });
     expect((await legacy("failed", true, "bad")).status).toBe(500);
     expect((await legacy("late", false, "stale")).status).toBe(409);
     expect(await snapshot()).toEqual([{ s: "next" }, [{ id: "new", ord: 0 }, { id: "retry", ord: 1 }]]);

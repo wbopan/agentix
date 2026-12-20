@@ -381,7 +381,7 @@ it("rejects replayed mirror starts and invalid item IDs without disturbing a new
   }
 });
 
-it.each(["during", "after"])("rejects a late legacy tail %s versioned publication", async timing => {
+it.each(["before", "during", "after"])("rejects legacy retries %s versioned publication", async timing => {
   const data = tmp();
   const host = start({ port: 0, host: "127.0.0.1", data, token: "tok" });
   await new Promise(r => host.server.once("listening", r));
@@ -402,12 +402,22 @@ it.each(["during", "after"])("rejects a late legacy tail %s versioned publicatio
   const texts = () => db.prepare("SELECT body FROM items WHERE session = 'chat' ORDER BY id").all()
     .map(row => JSON.parse(String(row.body)).text);
   try {
-    expect(await post(true, "", "original")).toBe(200);
+    const modern = async () => (await fetch(url + "manifest?machine=m&versioned=1", { headers })).json();
     await manifest();
+    expect(await post(true, "", "original")).toBe(200);
+    await modern();
+    if (timing === "before") expect.soft(await post(true, "", "original")).toBe(409);
     expect(await post(true, "", "new", 0)).toBe(200);
-    if (timing === "during") expect.soft(await post(false, "old", "stale")).toBe(409);
+    if (timing === "during") {
+      expect.soft(await post(true, "", "original")).toBe(409);
+      expect.soft(await post(false, "old", "stale")).toBe(409);
+    }
     expect.soft(await post(false, "v1", "correct", 1)).toBe(200);
-    if (timing === "after") expect.soft(await post(false, "old", "stale")).toBe(409);
+    if (timing === "after") {
+      expect.soft(await post(true, "", "original")).toBe(409);
+      expect.soft(await post(false, "old", "stale")).toBe(409);
+    }
+    expect.soft(await modern()).toEqual({ counts: { chat: 2 }, stamps: { chat: "v1" }, versions: { chat: 1 } });
     expect.soft(texts()).toEqual(["new", "correct"]);
     expect.soft(await manifest()).toEqual({ counts: {}, stamps: { chat: "v1" }, versions: { chat: 1 } });
     expect.soft(await post(false, "old", "stale")).toBe(409);

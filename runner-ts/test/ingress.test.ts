@@ -203,8 +203,10 @@ it.each(["python", "node"])("binds %s CLI uploads to the manifest version", asyn
     writeFileSync(join(f.home, ".config/agentix", name), value);
   }
   const pushes: unknown[] = [];
+  const manifests: string[] = [];
   const server = createServer(async (req, res) => {
     if (req.url?.startsWith("/sync/manifest")) {
+      manifests.push(req.url);
       res.end(JSON.stringify({ versions: { chat: 7 }, stamps: { chat: "v1" }, counts: { chat: 1 } }));
       return;
     }
@@ -219,5 +221,6 @@ it.each(["python", "node"])("binds %s CLI uploads to the manifest version", asyn
     : f.launch([join(dist, "runner.mjs"), "uplink", "m"], env);
   await once(child, "exit");
   expect(child.exitCode, f.output()).toBe(0);
+  expect(manifests).toEqual(["/sync/manifest?versioned=1&machine=m"]);
   expect(pushes, f.output()).toMatchObject([{ id: "chat", batch: 0, base_version: 7, upload_id: expect.any(String) }]);
 });

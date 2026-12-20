@@ -343,7 +343,9 @@ export function feed(h: Hub, request: Request, url: URL): Response {
 
 export async function sync(h: Hub, request: Request, parts: string[], url: URL): Promise<Response> {
   const machine = url.searchParams.get("machine") ?? "";
-  if (request.method === "GET" && parts[0] === "manifest") return json(h.mirror.beginSync(machine));
+  if (request.method === "GET" && parts[0] === "manifest") {
+    return json(h.mirror.beginSync(machine, url.searchParams.get("versioned") === "1"));
+  }
   if (request.method === "GET" && parts[0] === "census") return json(h.mirror.census());
   if (request.method === "POST" && parts[0] === "session") {
     const push = await bodyOf(request, wire.SyncSession);

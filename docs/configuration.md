@@ -52,7 +52,9 @@ send an upload ID, a batch number and the version they read from the manifest. T
 rejects outdated batches with HTTP 409.
 
 Older runners have no upload IDs. Run only one legacy upload at a time per machine.
-Reading a new manifest during a legacy upload interrupts that upload and requests a
-complete replacement on the next sync. The hub rejects late legacy batches even if
-a newer runner publishes in the meantime. Only a complete legacy upload restores
-incremental uploads for that client.
+New runners request `/sync/manifest` with `versioned=1`. Once a versioned runner
+reads the manifest or writes a batch, the hub rejects legacy batches for that
+machine, including retries of the first batch. To switch back, let the legacy
+runner start a fresh sync by reading its own manifest. If a legacy upload was
+interrupted, the legacy runner must replace that session in full before sending
+deltas again. Versioned runners still receive the item counts for incremental sync.
