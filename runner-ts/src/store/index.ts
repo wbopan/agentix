@@ -28,6 +28,7 @@ import {
   boardCwd,
   claudeSessionOf,
   cleanupUploads,
+  emitStoreList,
   emitStoreSubagents,
   ensureHistory,
   listedSessions,
@@ -161,7 +162,7 @@ export class Store {
 
   readonly pendingRestore = new Map<string, Item[]>();
   pendingSaved: string | null = null;
-  private listSent: string | null = null;
+  private listSent: Map<string, string> | null = null;
   readonly subagentSnapsSent = new Map<string, string>();
   readonly summaryCache = new Map<string, { stamp: string; rows: Array<Record<string, unknown>> }>();
   readonly annCache = new Map<string, { stamp: string; note: Record<string, string> }>();
@@ -537,11 +538,7 @@ export class Store {
 
   emitList(quiet = false): void {
     if (this.booting && this.pumpRunning && !quiet) return;
-    const rows = this.listed();
-    const snap = JSON.stringify(rows);
-    if (snap === this.listSent) return;
-    this.listSent = snap;
-    if (!quiet) this.events.emit("sessions", { sessions: rows });
+    this.listSent = emitStoreList(this, this.listSent, quiet);
   }
 
   // ---- Pump loop --------------------------------------------------------------------------

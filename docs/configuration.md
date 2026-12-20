@@ -45,6 +45,10 @@ The hub also exposes the runner's conversations over HTTP at `/v1/sessions`, sig
 The hub and Node runner reject malformed JSON and incorrectly typed session fields with HTTP 400.
 For example, send `{"text":"123"}` for a numeric message and `{"invert":false}` for a boolean option.
 
+The event stream reports row edits as `state` and directory membership changes as `list`.
+Fetch the current list from `/v1/sessions` on a `list` event. Failed engine starts before
+the first handshake no longer trigger a global refresh.
+
 During startup, the Node runner serves metadata and connects to the hub while it loads
 conversation history. The session list waits for directory discovery. The runner scans
 complete JSONL records past long instruction headers and stops once it finds a visible

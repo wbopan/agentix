@@ -358,5 +358,9 @@ export function handleAcpExit(store: Store, acp: EngineProcess): void {
     if (s instanceof ClaudeSession) s.clearRuntimeState();
     s.dirty = true;
   }
-  store.events.emit("reset", { boot: store.events.boot, ...(store.models ? { models: store.models } : {}) });
+  // A host that never completed a handshake cannot have served a session.
+  // Keep the cleanup above, but don't reload every client on each startup retry.
+  if (acp.generation > 0) {
+    store.events.emit("reset", { boot: store.events.boot, ...(store.models ? { models: store.models } : {}) });
+  }
 }

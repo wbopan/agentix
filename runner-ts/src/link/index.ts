@@ -222,7 +222,7 @@ export class Link {
       if (ev.type === "reset") {
         for (const set of this.followWaiters.values()) for (const fn of set) fn();
       }
-      if (ev.type === "state" || ev.type === "sessions" || ev.type === "reset") {
+      if (ev.type === "state" || ev.type === "list" || ev.type === "reset") {
         this.scheduleBoardCheck();
       }
     });
