@@ -1,0 +1,103 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { clock } from "../src/env/log";
+import { setup, wait } from "./cli-fixture";
+
+const failure = "agent executor error: generating and executing: A response attempt was discarded due to a generation error\nOutput retries exhausted after 4 attempts";
+function uint(n: number): number[] {
+  return n < 128 ? [n] : [128 | (n & 127), ...uint(Math.floor(n / 128))];
+}
+function field(k: number, bytes: number[]) {
+  return [...uint(8 * k + 2), ...uint(bytes.length), ...bytes];
+}
+function metadata(d: Date) {
+  return field(5, field(1, [8, ...uint(Math.floor(d.getTime() / 1000)), 16, ...uint(d.getMilliseconds() * 1e6)]));
+}
+
+it.each(["local", "adopted", "thinking", "tool", "other-session", "new-input", "child", "resumed", "late-update", "no-queue"])("recovers only confirmed AGY input stalls (%s)", async mode => {
+  const f = setup();
+  const { e, sessionId } = await f.engine(mode === "adopted", {}, "agy");
+  e.detach();
+  const dir = join(f.home, ".gemini/antigravity-cli");
+  for (const part of ["conversations", "log"]) mkdirSync(join(dir, part), { recursive: true });
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ queuedMessages: "send-immediately" }));
+  const db = new DatabaseSync(join(dir, "conversations", sessionId + ".db"));
+  onTestFinished(() => db.close());
+  db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)");
+  const add = db.prepare("INSERT INTO steps VALUES (?,?,?,?)");
+  const calls = (method: string) => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line))
+    .filter(c => c.method === method);
+  if (mode === "child") {
+    const index = new DatabaseSync(join(dir, "conversation_summaries.db"));
+    index.exec("CREATE TABLE conversation_summaries (conversation_id,title,workspace_uris,agent_name,parent_conversation_id,step_count,app_data_dir,raw_summary)");
+    index.prepare("INSERT INTO conversation_summaries (conversation_id,parent_conversation_id) VALUES (?,?)").run("child", sessionId);
+    index.close();
+    const child = new DatabaseSync(join(dir, "conversations/child.db"));
+    child.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)");
+    child.prepare("INSERT INTO steps VALUES (0,15,1,?)").run(Buffer.from(metadata(new Date())));
+    child.close();
+  }
+  let r = await f.runner();
+  const url = "/v1/sessions/" + sessionId;
+  const state = async () => (await (await fetch(r.base + url)).json() as { session: { working: boolean } }).session;
+  const send = async (text: string, invert = false) => {
+    const res = await r.post(url + "/messages", { text, invert });
+    expect(res.status, f.output()).toBe(202);
+    return (await res.json() as { item: { queued?: boolean } }).item;
+  };
+  await send("AGY_HOLD first");
+  await vi.waitFor(() => expect(calls("session/prompt"), f.output()).toHaveLength(1), wait);
+  add.run(0, 14, 3, Buffer.from([...metadata(new Date()), ...field(19, field(2, [...Buffer.from("first")]))]));
+  await vi.waitFor(() => expect(readFileSync(join(f.state, "pending.json"), "utf8")).not.toContain("AGY_HOLD first"), wait);
+  await send(mode === "late-update" ? "AGY_HOLD update" : "AGY_HOLD second");
+  if (mode === "adopted") await send("AGY_HOLD third");
+  const missing = mode === "adopted" ? 2 : 1;
+  await vi.waitFor(() => expect(calls("finished")).toHaveLength(missing), wait);
+  if (mode !== "no-queue") expect((await send("queued", true)).queued).toBe(true);
+  if (mode === "tool") add.run(1, 132, 1, Buffer.from(field(5, field(4, field(2, [...Buffer.from("run_command")])))));
+  const d = new Date();
+  add.run(2, 15, mode === "thinking" ? 1 : 7, Buffer.from(metadata(d)));
+  if (mode !== "thinking") add.run(3, 17, 3, Buffer.from([...metadata(d), ...field(24, field(3, field(2, [...Buffer.from(failure)])))]));
+  const stamp = [d.getMonth() + 1, d.getDate()].map(x => String(x).padStart(2, "0")).join("");
+  const sid = mode === "other-session" ? "unrelated" : sessionId;
+  writeFileSync(join(dir, "log/acp-server-20260101_010101-2.log"),
+    `I${stamp} ${clock(d)}.${String(d.getMilliseconds()).padStart(3, "0")}000  123 prompt.go:386] Session ${sid}: IDLE while ${missing} of the turn's ${missing + 1} user inputs are still to arrive; waiting for the turn's run\n`);
+  if (mode === "adopted") {
+    r.child.kill("SIGUSR1");
+    await vi.waitFor(() => expect(r.child.exitCode).toBe(0), wait);
+    r = await f.runner();
+  }
+  if (mode === "new-input") {
+    await delay(200);
+    await send("AGY_HOLD fresh");
+    await vi.waitFor(() => expect(calls("finished")).toHaveLength(2), wait);
+  }
+  if (mode === "resumed") {
+    await delay(2800);
+    add.run(4, 15, 1, Buffer.from(metadata(new Date())));
+  }
+  if (mode !== "local" && mode !== "adopted" && mode !== "no-queue") {
+    await delay(8000);
+    const current = await state();
+    expect(current.working).toBe(true);
+    if (mode === "child") expect(current).toMatchObject({ background_tasks: [{ kind: "subagent" }] });
+    expect(calls("session/cancel")).toHaveLength(0);
+    expect(calls("session/prompt")).toHaveLength(mode === "new-input" ? 3 : 2);
+    return;
+  }
+  await vi.waitFor(() => expect(calls("session/cancel").map(c => c.params.sessionId), f.output()).toEqual([sessionId]), { timeout: 12000 });
+  if (mode === "no-queue") {
+    await vi.waitFor(async () => expect((await state()).working).toBe(false), wait);
+    expect(calls("session/prompt")).toHaveLength(2);
+    expect(JSON.stringify(await (await fetch(r.base + url)).json())).toContain("Output retries exhausted");
+    return;
+  }
+  await vi.waitFor(() => expect(calls("finished")).toHaveLength(missing + 2), wait);
+  expect(calls("session/prompt").map(c => c.params.prompt[0].text.split("\n")[0])).toEqual([
+    "AGY_HOLD first", "AGY_HOLD second", ...(missing === 2 ? ["AGY_HOLD third"] : []), "queued",
+  ]);
+  await vi.waitFor(async () => expect((await state()).working).toBe(false), wait);
+});

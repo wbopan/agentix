@@ -34,6 +34,20 @@ const update = (sessionId, upd) => out({ jsonrpc: "2.0", method: "session/update
 async function prompt(id, params) {
   const sid = params.sessionId;
   const text = (params.prompt || []).map((b) => b.text || "").join("");
+  // AGY transfers the outstanding RPC to the newest immediate input. A failed
+  // generation can leave that RPC pending even after the terminal SQLite step.
+  if (text.startsWith("AGY_HOLD")) {
+    running.get(sid)?.finish?.("end_turn");
+    if (text.startsWith("AGY_HOLD update")) {
+      setTimeout(() => update(sid, { sessionUpdate: "tool_call_update", toolCallId: "pending", status: "in_progress" }), 3000);
+    }
+    running.set(sid, { finish(stopReason) {
+      running.delete(sid);
+      record("finished", { sessionId: sid, stopReason });
+      out({ jsonrpc: "2.0", id, result: { stopReason } });
+    } });
+    return;
+  }
   const state = { cancelled: false };
   running.set(sid, state);
   if (text.includes("FAIL400_ONCE") && !failedOnce.has(`400:${sid}`)) {
@@ -99,7 +113,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "session/close": case "session/set_model": case "session/set_config_option": return ok({});
     case "_session/steering": return ok({ outcome: process.env.FAKE_STEER_OUTCOME || "injected" });
     case "session/prompt": return void prompt(m.id, m.params || {});
-    case "session/cancel": { const s = running.get(m.params?.sessionId); if (s) s.cancelled = true; return; }
+    case "session/cancel": {
+      const s = running.get(m.params?.sessionId);
+      if (s?.finish) s.finish("cancelled");
+      else if (s) s.cancelled = true;
+      return;
+    }
     default: if (m.id !== undefined) out({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: `no method ${m.method}` } });
   }
 });

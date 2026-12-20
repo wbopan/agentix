@@ -63,6 +63,12 @@ the next runner checks whether the engine injected each message or requested a s
 With older hosts, the runner treats a
 successful socket write as submission to avoid sending a prompt twice.
 
+If Antigravity exhausts generation retries while messages are arriving, it can remain idle waiting
+for inputs it already accepted. The Node runner checks the terminal error against the same session's
+ACP log and outstanding inputs. With no active work, it requests cancellation of that prompt and
+waits for the engine to finish before draining the queue. The generation error stays in the transcript.
+Already accepted inputs are never resent. Silence or missing evidence alone does not trigger cancellation.
+
 For inspection, start the Node runner
 on a separate port with `RUNNER_NO_AGY=1` and a copy of the home directory. It accepts only GET requests,
 reads cached quotas, leaves the engine sockets alone and preserves queued messages.

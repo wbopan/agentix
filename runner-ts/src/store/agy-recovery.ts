@@ -1,0 +1,111 @@
+// AGY can finish a failed generation but keep session/prompt waiting for
+// immediate inputs that it has already accepted. Silence alone is normal.
+import { open, readdir, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { agyLogDir } from "../engines/agy";
+import { Msg } from "../engines/agy-proto";
+import { withDbInfo } from "../engines/sqlite";
+import { clock, log } from "../env/log";
+import { type Session } from "../transcript/session";
+import { DONE } from "../transcript/shape";
+import { type Store } from "./index";
+
+const probes = new WeakMap<Session, { step: number; since: number; checked: boolean }>();
+const exhausted = /generation error\s+Output retries exhausted after \d+ attempts\s*$/;
+
+// Sandboxed servers can share a PID suffix. Match the session, error time
+// and missing input count, never just a PID or an IDLE line during startup.
+async function waitingForInputs(dir: string, sid: string, at: number, count: number): Promise<number | null> {
+  const stamps = [0, 1].map(offset => {
+    const d = new Date((at + offset) * 1000);
+    const date = [d.getMonth() + 1, d.getDate()].map(x => String(x).padStart(2, "0")).join("");
+    return "I" + date + " " + clock(d) + ".";
+  });
+  const marker = `] Session ${sid}: IDLE while ${count} of the turn's `;
+  const names = (await readdir(dir)).filter(n => /^acp-server-.*\.log$/.test(n));
+  for (const name of names.reverse()) {
+    const path = join(dir, name);
+    const info = await stat(path).catch(() => null);
+    if (!info?.isFile() || info.mtimeMs < at * 1000) continue;
+    const file = await open(path, "r").catch(() => null);
+    if (!file) continue;
+    try {
+      const tail = Buffer.alloc(Math.min(info.size, 128 * 1024));
+      const { bytesRead } = await file.read(tail, 0, tail.length, info.size - tail.length);
+      for (const line of tail.toString("utf8", 0, bytesRead).split("\n")) {
+        if (!line.includes(marker)) continue;
+        const offset = stamps.findIndex(stamp => line.startsWith(stamp));
+        if (offset < 0) continue;
+        const match = /\.(\d{6})\s+\d+ prompt\.go:\d+\] Session \S+: IDLE while \d+ of the turn's (\d+) user inputs are still to arrive; waiting for the turn's run$/.exec(line);
+        if (match && Number(match[2]) > count) return at + offset + Number(match[1]) / 1e6;
+      }
+    } finally { await file.close(); }
+  }
+  return null;
+}
+
+// A cached transcript can lag the WAL or miss a same-size update. Check the
+// terminal error and every unfinished step in one fresh snapshot before cancel.
+function stillFailed(s: Session, step: number, idle: number, after: number): boolean {
+  const [ok, immutable] = withDbInfo(s.dbPath, db => {
+    const last = db.prepare(`SELECT step_payload FROM steps
+      WHERE idx=? AND step_type=17 AND status=3
+      AND NOT EXISTS (SELECT 1 FROM steps WHERE idx>? OR status NOT IN (${[...DONE].join(",")}))`).get(step, step);
+    if (!last) return false;
+    const m = new Msg(last.step_payload);
+    const time = m.int(5, 1, 1) + m.int(5, 1, 2) / 1e9;
+    return time >= after && idle >= time && idle - time < 1 && exhausted.test(m.str(24, 3, 2));
+  }, 0);
+  return !immutable && ok;
+}
+
+function candidate(store: Store, s: Session) {
+  if (s.question || s.compacting || s.loading || s.promptReceipt || s.streaming || s.running || s.backgroundTasks.length) return;
+  // session/cancel can stop the entire cascade, including a child that has
+  // already replied but still owns a running tool.
+  for (const id of store.children.get(s.id) ?? []) {
+    const child = store.sessions.get(id);
+    if (!child || child.dbStamp === null || child.working || child.recycleHeld) return;
+  }
+  const host = store.hostAcpSync(s);
+  if (!host || host.handingOff() || host.stopped || !host.ready.isOpen) return;
+  const adopted = host.activePrompts[s.id];
+  if (adopted ? s.inflight || s.turn : s.inflight !== 1) return;
+  const started = adopted ?? s.stream?.start;
+  if (!started || s.stoppedAt >= started) return;
+  const inputs = s.pending.filter(p => p.kind === "user" && !p.queued && !s.queue.includes(p) && !s.pendingCommitted(p));
+  if (!inputs.length || inputs.some(p => s.sent.has(p.id) || !p.ts)) return;
+  let step = -1;
+  for (const idx of s.steps.keys()) step = Math.max(step, idx);
+  const at = s.stepTimes.get(step);
+  const after = Math.max(started, s.lastSend, ...inputs.map(p => Number(p.ts)));
+  if (!at || after >= at + 1 || s.lastAgyUpdate > at + 2 || !exhausted.test(s.steps.get(step)?.items[0]?.text || "")) return;
+  return { host, step, at, after, count: inputs.length };
+}
+
+export function checkAgyInputStall(store: Store, s: Session): void {
+  if (s.source !== "cli" || s.lastStep?.[0] !== 17 || !s.pending.length) return;
+  const suspect = candidate(store, s);
+  if (!suspect) return;
+  const { host, step, at, count } = suspect;
+  const probe = probes.get(s);
+  if (!probe || probe.step !== step) {
+    probes.set(s, { step, since: performance.now(), checked: false });
+    return;
+  }
+  if (probe.checked || performance.now() - probe.since < 5000) return;
+  probe.checked = true;
+  const generation = host.generation;
+  const lastUpdate = s.lastAgyUpdate;
+  void waitingForInputs(agyLogDir(host.account), s.id, at, count).then(async waiting => {
+    if (!waiting || store.sessions.get(s.id) !== s || host.generation !== generation || s.lastAgyUpdate !== lastUpdate) return;
+    const current = candidate(store, s);
+    if (!current || current.host !== host || current.step !== step || current.count !== count ||
+        !stillFailed(s, step, waiting, current.after)) return;
+    // Do not use cancelSession: it drops queued messages. Let the real RPC
+    // response release the queue. AGY owns accepted inputs, never resend them.
+    await host.notify("session/cancel", { sessionId: s.id });
+    store.telemetry.record("cancel", { session: s.id, reason: "agy_idle_after_error", step, count });
+    log("requested cancellation of stalled AGY prompt after generation failure", s.id, step);
+  }).catch(e => log("AGY stalled prompt check failed", s.id, e));
+}

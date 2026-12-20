@@ -368,6 +368,7 @@ export function onAcpNotify(store: Store, method: string, params: Record<string,
   const sid = typeof params.sessionId === "string" ? params.sessionId : "";
   const s = store.sessions.get(sid);
   if (!s || s.loading || s.compacting) return;
+  if (s.source === "cli") s.lastAgyUpdate = store.now();
 
   let retryHandled = false;
   if (s.source === "codex" && kind === "session_info_update") {
