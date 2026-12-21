@@ -203,8 +203,20 @@ function legacySessionIdle(store: Store, s: Session, started: number, check: Leg
   return descendantsIdle(store, s);
 }
 
+function hasLegacyPromptCheck(store: Store, sid: string): boolean {
+  const pinned = store.pools.agyPinned.get(sid);
+  if (pinned?.legacyPromptChecks.has(sid)) return true;
+  for (const h of store.pools.agyByKey.values()) {
+    if (h.legacyPromptChecks.size && h.legacyPromptChecks.has(sid)) return true;
+  }
+  for (const h of store.pools.agyDraining) {
+    if (h.legacyPromptChecks.size && h.legacyPromptChecks.has(sid)) return true;
+  }
+  return false;
+}
+
 export function reconcileLegacyAdoptedPrompt(store: Store, s: Session, notifyDone = true): boolean {
-  if (s.source !== "cli") return false;
+  if (s.source !== "cli" || !hasLegacyPromptCheck(store, s.id)) return false;
   const host = store.hostAcpSync(s);
   if (!host || host.handingOff() || host.stopped || !host.ready.isOpen || host.hello?.inherited_prompt_done) return false;
   const started = host.activePrompts[s.id];

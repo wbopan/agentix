@@ -15,6 +15,7 @@ import { inSlices } from "./history";
 
 export const BRAIN_MAX_BYTES = 16 * 1024 * 1024;
 export const ARTIFACTS_MAX_FILES = 300;
+export const ARTIFACTS_SCAN_INTERVAL_SEC = 15.0;
 
 export const BRAIN_ALLOWED_EXT: Record<string, string> = {
   ".md": "text/markdown; charset=utf-8",
@@ -67,6 +68,7 @@ export class ArtifactsManager {
   private sentSnap = new Map<string, string>();
   private sentObj = new Map<string, Item[]>();
   private scanStamps = new Map<string, string>();
+  private lastScanAllAt = -Infinity;
   private boardBySidCache: { ref: Map<string, string>; size: number; bySid: Map<string, string> } | null = null;
   private transcriptCache = new WeakMap<Session, { items: Item[]; brainDir: string | null; toolMeta: Record<string, Item>; rawCands: Array<[string, number]> }>();
 
@@ -487,15 +489,24 @@ export class ArtifactsManager {
     return out;
   }
 
+  async maybeScanAll(nowSec: number, force = false): Promise<void> {
+    if (!force && nowSec - this.lastScanAllAt < ARTIFACTS_SCAN_INTERVAL_SEC) return;
+    this.lastScanAllAt = nowSec;
+    await this.scanAll();
+  }
+
   async scanAll(): Promise<void> {
     const brainRoot = join(this.host.agyDir || AGY_CLI, "brain");
     let convs: string[];
     try { convs = readdirSync(brainRoot); } catch { return; }
+    let existingArtKeys: Set<string> | null = null;
+    try { existingArtKeys = new Set(readdirSync(this.artifactsDir)); } catch { existingArtKeys = null; }
     await inSlices(convs, conv => {
       if (!validSid(conv)) return;
       const s = this.host.sessions.get(conv);
       const artKey = this.artifactKeyFor(conv);
-      const stamp = `${artKey}:${s?.dbItems.length ?? 0}:${fileStamp(join(this.artifactsDir, artKey))}:${fileStamp(join(brainRoot, conv))}:${Object.keys(this.approvals[conv] ?? {}).length}`;
+      const artStamp = existingArtKeys?.has(artKey) ? fileStamp(join(this.artifactsDir, artKey)) : null;
+      const stamp = `${artKey}:${s?.dbItems.length ?? 0}:${artStamp}:${fileStamp(join(brainRoot, conv))}:${Object.keys(this.approvals[conv] ?? {}).length}`;
       if (this.scanStamps.get(conv) === stamp) return;
       this.scanSession(conv, "cli");
       this.scanStamps.set(conv, stamp);

@@ -706,7 +706,9 @@ export class ClaudeSession extends JsonlSession {
   }
 
   override get backgroundTasks(): Item[] {
-    if (!this.bgTasks.size && !this.hasSubagents) return [];
+    if (!this.bgTasks.size && (this.sidechain || (!this.hasSubagents) || (!this.runningAgents().size && !this.watchedBackground().size))) {
+      return [];
+    }
     if (this.hostDeadForBg()) return [];
     const cutoff = this.bgCutoff();
     const out: Item[] = [];
@@ -731,6 +733,12 @@ export class ClaudeSession extends JsonlSession {
 
   override get recycleHeld(): boolean {
     if (this.question) return true;
+    let hasLiveAgent = false;
+    if (!this.sidechain) {
+      if (this.runningAgents().size) hasLiveAgent = true;
+      else for (const a of this.agents.values()) if (a.live && !a.reported) { hasLiveAgent = true; break; }
+    }
+    if (!hasLiveAgent && !this.bgTasks.size) return false;
     if (this.hostDeadForBg()) return false;
     const cutoff = this.bgCutoff();
     if (!this.sidechain) {

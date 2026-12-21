@@ -623,7 +623,7 @@ export class Store {
             }
           }
           await readFiles(this, boot);
-          if (doScan) await this.artifacts.scanAll();
+          if (doScan) await this.artifacts.maybeScanAll(t, boot);
         }
         if (shuttingDown()) return;
         if (!this.readOnly) {
@@ -645,7 +645,8 @@ export class Store {
           if (this.sessions.get(s.id) !== s) return;
           let needPeriodic = false;
           if (doScan && s.snapshot.size) {
-            const bgKey = s.backgroundTasks.map((b) => `${b.id}:${b.title}`).join("|");
+            const bg = s.backgroundTasks;
+            const bgKey = bg.length ? bg.map((b) => `${b.id}:${b.title}`).join("|") : "";
             needPeriodic =
               s.busy !== s.lastWorking ||
               s.pose !== s.lastPose ||
