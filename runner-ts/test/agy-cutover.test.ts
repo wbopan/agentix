@@ -10,7 +10,7 @@ it.each(["fresh", "restored", "queued", "mixed", "stale", "progress", "receipts"
   const f = setup();
   const stale = mode === "stale" || mode === "progress";
   const active = mode === "queued" || mode === "mixed" || stale;
-  const { e, sessionId } = await f.engine(!active, { FAKE_SLOW_MS: active ? "2000" : mode === "overlap" ? "14500" : "20000" }, "agy");
+  const { e, sessionId } = await f.engine({ FAKE_SLOW_MS: active ? "2000" : mode === "overlap" ? "14500" : "20000" }, "agy");
   const dir = join(f.home, ".gemini/antigravity-cli");
   mkdirSync(join(dir, "conversations"), { recursive: true });
   writeFileSync(join(dir, "settings.json"), JSON.stringify({ queuedMessages: "send-immediately" }));

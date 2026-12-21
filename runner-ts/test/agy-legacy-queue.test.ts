@@ -14,7 +14,7 @@ import { PluginStats } from "../src/plugins/pluginstats";
 import { Store } from "../src/store/index";
 import { ANSWERED_AFTER } from "../src/transcript/session";
 import { AgentUse } from "../src/usage/agentuse";
-import { node, setup, wait } from "./cli-fixture";
+import { dist, node, setup, wait } from "./cli-fixture";
 
 function uint(n: number): number[] {
   return n < 128 ? [n] : [128 | (n & 127), ...uint(Math.floor(n / 128))];
@@ -40,12 +40,12 @@ function userStep(d: Date, text: string): Buffer {
 it.each(["reconcile", "queued-first", "protect-bg", "protect-running", "protect-uncommitted", "protect-null-summary"])("reconciles legacy adopted AGY prompts under busy sibling (%s)", async mode => {
   const f = setup();
   const sockPath = join(socketRoot(f.state), "acp", basename(agySocket(f.home, AGY_DEFAULT)));
-  const legacy = resolve(__dirname, "fixtures/legacy-host.py");
+  const legacy = resolve(__dirname, "fixtures/legacy-host.mjs");
   const fake = resolve(__dirname, "fixtures/fake-acp.mjs");
-  const env = { HOME: f.home, PATH: process.env.PATH, AGENTIX_SANDBOX: "direct", FAKE_LOG: f.log, FAKE_RECORD_DONE: "1", FAKE_SLOW_MS: "11800" };
+  const env = { HOME: f.home, PATH: process.env.PATH, AGENTIX_SANDBOX: "direct", FAKE_LOG: f.log, FAKE_RECORD_DONE: "1", FAKE_SLOW_MS: "11800", LEGACY_AGYHOST: join(dist, "agyhost.mjs") };
   const old = new EngineProcess({
     kind: "agy", cwd: f.home, home: f.home, stateDir: f.state, account: AGY_DEFAULT, socketPath: sockPath,
-    spawnHost: () => ({ argv: ["python3", "-B", legacy, f.home, sockPath, node, fake], cwd: f.home, env }),
+    spawnHost: () => ({ argv: [node, legacy, f.home, sockPath, node, fake], cwd: f.home, env }),
   }, { notify() {}, request: async () => ({}), promptDone() {}, exited() {} });
   old.start();
   const { sessionId: targetId } = await old.call<{ sessionId: string }>("session/new", {});
@@ -81,7 +81,7 @@ it.each(["reconcile", "queued-first", "protect-bg", "protect-running", "protect-
     (conversation_id, title, workspace_uris, agent_name, parent_conversation_id, step_count, app_data_dir, raw_summary, status, not_fully_idle)
     VALUES (?, '', ?, '', '', ?, 'antigravity-cli', X'', ?, ?)`);
 
-  // Start inherited prompt on target, then detach so the runner adopts legacy-host.py with active_prompts[targetId].
+  // Start inherited prompt on target, then detach so the runner adopts legacy-host.mjs with active_prompts[targetId].
   const inherited = old.call("session/prompt", { sessionId: targetId, prompt: [{ text: "PARKED" }] }).catch(String);
   const calls = () => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line));
   await vi.waitFor(() => expect(calls().some(c => c.method === "session/prompt" && c.params.sessionId === targetId)).toBe(true), wait);
@@ -98,7 +98,7 @@ it.each(["reconcile", "queued-first", "protect-bg", "protect-running", "protect-
   await delay(ANSWERED_AFTER * 1000);
 
   const { post, base } = await f.runner();
-  // Confirm the runner adopted the still-running PARKED prompt on legacy-host.py.
+  // Confirm the runner adopted the still-running PARKED prompt on legacy-host.mjs.
   expect(calls().filter(c => c.method === "finished" && c.params.sessionId === targetId)).toHaveLength(0);
   expect((await (await fetch(`${base}/v1/sessions/${targetId}`)).json())).toMatchObject({
     session: { working: false, background: true },
@@ -108,7 +108,7 @@ it.each(["reconcile", "queued-first", "protect-bg", "protect-running", "protect-
   await vi.waitFor(() => expect(calls().some(c => c.method === "session/prompt" && c.params.sessionId === siblingId)).toBe(true), wait);
 
   // Send immediate busy2 (2s) on target while PARKED (~11.8s) is still open: PARKED finishes first,
-  // legacy-host.py suppresses prompt_done, then busy2 finishes while sibling keeps the connection busy.
+  // legacy-host.mjs suppresses prompt_done, then busy2 finishes while sibling keeps the connection busy.
   expect((await post(`/v1/sessions/${targetId}/messages`, { text: "busy2" })).status, f.output()).toBe(202);
   await vi.waitFor(() => expect(calls().filter(c => c.method === "finished" && c.params.sessionId === targetId)).toHaveLength(2), { timeout: 10_000 });
 
@@ -241,14 +241,14 @@ it("Link.follow() does not emit premature turn_end while messages remain queued"
 it.each(["node", "legacy"])("sends immediate AGY message without Queued badge during an active adopted turn (%s)", async hostKind => {
   const f = setup();
   const sockPath = join(socketRoot(f.state), "acp", basename(agySocket(f.home, AGY_DEFAULT)));
-  const legacy = resolve(__dirname, "fixtures/legacy-host.py");
+  const legacy = resolve(__dirname, "fixtures/legacy-host.mjs");
   const fake = resolve(__dirname, "fixtures/fake-acp.mjs");
-  const env = { HOME: f.home, PATH: process.env.PATH, AGENTIX_SANDBOX: "direct", FAKE_LOG: f.log, FAKE_RECORD_DONE: "1" };
+  const env = { HOME: f.home, PATH: process.env.PATH, AGENTIX_SANDBOX: "direct", FAKE_LOG: f.log, FAKE_RECORD_DONE: "1", LEGACY_AGYHOST: join(dist, "agyhost.mjs") };
   let sessionId: string;
   if (hostKind === "legacy") {
     const old = new EngineProcess({
       kind: "agy", cwd: f.home, home: f.home, stateDir: f.state, account: AGY_DEFAULT, socketPath: sockPath,
-      spawnHost: () => ({ argv: ["python3", "-B", legacy, f.home, sockPath, node, fake], cwd: f.home, env }),
+      spawnHost: () => ({ argv: [node, legacy, f.home, sockPath, node, fake], cwd: f.home, env }),
     }, { notify() {}, request: async () => ({}), promptDone() {}, exited() {} });
     old.start();
     sessionId = (await old.call<{ sessionId: string }>("session/new", {})).sessionId;
@@ -260,7 +260,7 @@ it.each(["node", "legacy"])("sends immediate AGY message without Queued badge du
     await pending;
     writeFileSync(join(f.state, "agy.json"), JSON.stringify({ [sessionId]: { cwd: f.home, created: Date.now() / 1000 } }));
   } else {
-    const { e, sessionId: sid } = await f.engine(false, {}, "agy");
+    const { e, sessionId: sid } = await f.engine({}, "agy");
     sessionId = sid;
     const pending = e.call("session/prompt", { sessionId, prompt: [{ text: "AGY_HOLD active" }] }).catch(String);
     await vi.waitFor(() => expect(readFileSync(f.log, "utf8")).toContain("AGY_HOLD active"), wait);

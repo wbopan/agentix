@@ -69,26 +69,9 @@ export function setup() {
     });
     return { child, base, post };
   }
-  async function pythonRunner(hub = "", extra: NodeJS.ProcessEnv = {}) {
-    const n = await port();
-    const env: NodeJS.ProcessEnv = { RUNNER_PORT: String(n) };
-    if (hub) {
-      writeFileSync(join(config, "machine"), "m1");
-      writeFileSync(join(config, "runner.key"), "tok");
-      env.AGENTIX_SWARMD_HTTP = hub;
-      env.AGENTIX_STATE = "r2";
-    }
-    const child = launch(["-B", "-u", resolve(__dirname, "../../runner/runner.py")], { ...env, ...extra }, "python3");
-    const base = "http://127.0.0.1:" + n;
-    await vi.waitFor(async () => {
-      expect(child.exitCode, output).toBeNull();
-      expect((await fetch(base + "/v1/sessions")).status).toBe(200);
-    }, wait);
-    return { child, base };
-  }
-  async function engine(py = true, extra: NodeJS.ProcessEnv = {}, kind: "claude" | "agy" = "claude") {
+  async function engine(extra: NodeJS.ProcessEnv = {}, kind: "claude" | "agy" = "claude") {
     const path = kind === "agy" ? join(socketRoot(state), "acp", basename(agySocket(home, AGY_DEFAULT))) : socketPath;
-    const argv = py ? ["python3", resolve(__dirname, "../../runner/agyhost.py")] : [node, join(dist, "agyhost.mjs")];
+    const argv = [node, join(dist, "agyhost.mjs")];
     const e = new EngineProcess({
       kind, cwd: home, home, stateDir: state, account: kind === "agy" ? AGY_DEFAULT : "claude-code", socketPath: path,
       spawnHost: () => ({ argv: [...argv, home, path, node, resolve(__dirname, "fixtures/fake-acp.mjs")], cwd: home, env: { ...env, ...extra } }),
@@ -100,5 +83,5 @@ export function setup() {
     writeFileSync(join(state, kind + ".json"), JSON.stringify({ [sessionId]: { cwd: home, created: Date.now() / 1000 } }));
     return { e, sessionId };
   }
-  return { home, state, socketPath, launch, runner, pythonRunner, engine, log, output: () => output };
+  return { home, state, socketPath, launch, runner, engine, log, output: () => output };
 }

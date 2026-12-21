@@ -18,8 +18,8 @@ Run the tests for each area you change:
 # hub/ and web/
 npm ci && (cd protocol && npm run check) && (cd hub && npm run check && npm run build:node)
 
-# runner/
-cd runner && python3 -m unittest discover -p "test_*.py"
+# runner-ts/
+cd runner-ts && npm run check && npm run build
 
 # app/ (design rules, no Xcode needed)
 cd app && node scripts/design-lint.js && node scripts/design-lint-tests.js \

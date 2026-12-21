@@ -6,7 +6,7 @@ import { WebSocketServer } from "ws";
 import { tarGzip } from "../src/sync/moving";
 import { listen, setup, wait } from "./cli-fixture";
 
-describe.each(["python", "node"])("local history on %s", runtime => {
+describe("local history", () => {
   it.each(["remote", "pending", "restart"])("preserves other state on %s recovery", async mode => {
     const f = setup();
     const dir = join(f.home, ".claude/projects", f.home.replace(/[^A-Za-z0-9]/g, "-"));
@@ -19,7 +19,6 @@ describe.each(["python", "node"])("local history on %s", runtime => {
     writeFileSync(join(f.state, "in-place-restart.json"), JSON.stringify({
       ts: Date.now() / 1000, pending_saves: ["chat"], machine_restored: mode === "restart", artifacts_restored: true,
     }));
-    writeFileSync(join(f.home, "personal.py"), "SYNC_CONVERSATIONS = False\n");
     const overlay = join(f.home, "overlay.mjs");
     writeFileSync(overlay, "export default { syncConversations: false };");
     const folder = join(f.home, "service");
@@ -41,9 +40,7 @@ describe.each(["python", "node"])("local history on %s", runtime => {
     onTestFinished(() => { ws.close(); });
     const frames: string[] = [];
     ws.on("connection", peer => peer.on("message", data => frames.push(JSON.parse(String(data)).type)));
-    const { child, base } = runtime === "python"
-      ? await f.pythonRunner(hub, { PYTHONPATH: f.home })
-      : await f.runner(hub, { AGENTIX_STATE: "r2", AGENTIX_RUNNER_OVERLAY: overlay });
+    const { child, base } = await f.runner(hub, { AGENTIX_STATE: "r2", AGENTIX_RUNNER_OVERLAY: overlay });
     await vi.waitFor(() => expect(frames, f.output()).toContain("hello"), wait);
     mkdirSync(join(f.home, "artifacts/demo"), { recursive: true });
     writeFileSync(join(f.home, "artifacts/demo/item.txt"), "example");

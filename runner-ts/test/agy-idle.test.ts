@@ -21,11 +21,11 @@ function metadata(d: Date) {
 
 const recover = ["local", "adopted", "no-queue", "burst", "locked", "child-idle-lock"];
 const protect = ["thinking", "tool", "other-session", "new-input", "child", "child-active-lock", "child-status", "resumed",
-  "late-update", "early-update", "handoff-node", "handoff-python", "gap-node", "gap-python"];
+  "late-update", "early-update", "handoff-node", "gap-node"];
 
 it.each([...recover, ...protect])("recovers only confirmed AGY input stalls (%s)", async mode => {
   const f = setup();
-  const { e, sessionId } = await f.engine(mode === "adopted" || mode.endsWith("python"), {}, "agy");
+  const { e, sessionId } = await f.engine({}, "agy");
   e.detach();
   const dir = join(f.home, ".gemini/antigravity-cli");
   for (const part of ["conversations", "log"]) mkdirSync(join(dir, part), { recursive: true });
@@ -156,9 +156,9 @@ it.each([...recover, ...protect])("recovers only confirmed AGY input stalls (%s)
   await vi.waitFor(async () => expect((await state()).working).toBe(false), wait);
 });
 
-async function retryFixture(python: boolean, delayMs: number) {
+async function retryFixture(delayMs: number) {
   const f = setup();
-  const { e, sessionId } = await f.engine(python, { FAKE_SLOW_MS: String(delayMs) }, "agy");
+  const { e, sessionId } = await f.engine({ FAKE_SLOW_MS: String(delayMs) }, "agy");
   e.detach();
   const dir = join(f.home, ".gemini/antigravity-cli");
   mkdirSync(join(dir, "conversations"), { recursive: true });
@@ -174,7 +174,7 @@ async function retryFixture(python: boolean, delayMs: number) {
 }
 
 it("keeps a board turn open between failed AGY attempts and reports the final error", async () => {
-  const { f, sessionId, add, fail } = await retryFixture(true, 12000);
+  const { f, sessionId, add, fail } = await retryFixture(12000);
   const srv = createServer((_, res) => res.end('{"files":{}}'));
   const ws = new WebSocketServer({ server: srv });
   onTestFinished(() => { ws.close(); });
@@ -205,7 +205,7 @@ it("keeps a board turn open between failed AGY attempts and reports the final er
 it.each(["failure", "background"])("delivers an immediate input once after a handoff during an AGY retry (%s)", async mode => {
   const first = mode === "failure" ? "PARKED" : "AGY_HOLD first";
   const follow = mode === "failure" ? "follow-up" : "AGY_HOLD follow-up";
-  const { f, sessionId, add, fail } = await retryFixture(false, 5000);
+  const { f, sessionId, add, fail } = await retryFixture(5000);
   const url = "/v1/sessions/" + sessionId;
   const r = await f.runner();
   expect((await r.post(url + "/messages", { text: first, by: "board" })).status).toBe(202);

@@ -28,9 +28,9 @@ describe("runner lock", () => {
     expect(next).not.toBeNull();
   });
 
-  it.each(["Node", "Python"])("keeps a %s writer in control when another port is used", async engine => {
+  it("keeps the active writer in control when another port is used", async () => {
     const f = setup();
-    const owner = engine === "Python" ? await f.pythonRunner() : await f.runner();
+    const owner = await f.runner();
     const n = await port();
     const second = f.launch([join(dist, "runner.mjs")], { RUNNER_PORT: String(n) });
     await vi.waitFor(() => expect(second.exitCode, f.output()).toBe(1), { timeout: 8000 });

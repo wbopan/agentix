@@ -10,9 +10,9 @@ import { WebSocketServer } from "ws";
 import { R2State } from "../src/sync/state";
 import { dist, listen, node, port, setup, wait } from "./cli-fixture";
 
-it("survives Python connect-and-close probes during a turn", async () => {
+it("survives connect-and-close probes during a turn", async () => {
   const f = setup();
-  const { e, sessionId } = await f.engine(false);
+  const { e, sessionId } = await f.engine({ FAKE_SLOW_MS: "5000" });
   const pending = e.call("session/prompt", { sessionId, prompt: [{ text: "SLOW" }] }).catch(String);
   await vi.waitFor(() => expect(readFileSync(f.log, "utf8")).toContain("SLOW"));
   e.detach();
@@ -29,10 +29,9 @@ with socket.socket(socket.AF_UNIX) as s:
     hello = s.makefile().readline()
     assert sys.argv[2] in hello and '"active_prompts"' in hello
 `, f.socketPath, sessionId]);
-  const n = await port();
   writeFileSync(join(f.state, "board.json"), JSON.stringify({ agents: { [sessionId]: "test-agent" } }));
-  const python = f.launch(["-B", "-u", resolve(__dirname, "../../runner/runner.py")], { RUNNER_PORT: String(n) }, "python3");
-  const api = "http://127.0.0.1:" + n + "/v1";
+  const { child, base } = await f.runner();
+  const api = base + "/v1";
   await vi.waitFor(async () => {
     const board = await (await fetch(api + "/board")).json() as { working: string[] };
     expect(board.working, f.output()).toContain(sessionId);
@@ -44,11 +43,11 @@ with socket.socket(socket.AF_UNIX) as s:
     expect(calls.find(c => c.method === "session/cancel")).toMatchObject({ pid: e.pid, params: { sessionId } });
     expect(calls.findIndex(c => c.method === "finished")).toBeGreaterThan(calls.findIndex(c => c.method === "session/cancel"));
   }, wait);
-  expect(python.exitCode).toBeNull();
-  expect((await fetch("http://127.0.0.1:" + n + "/v1/sessions")).ok).toBe(true);
+  expect(child.exitCode).toBeNull();
+  expect((await fetch(base + "/v1/sessions")).ok).toBe(true);
 });
 
-it.each(["restored", "extra", "read-only"])("preserves an active Python turn and its queue (%s)", async mode => {
+it.each(["restored", "extra", "read-only"])("preserves an active turn and its queue (%s)", async mode => {
   const readOnly = mode === "read-only";
   const f = setup();
   const { e, sessionId } = await f.engine();
@@ -106,9 +105,8 @@ it.each(["claude", "codex"])("reports a retired %s account on the session", asyn
   }, wait);
 });
 
-it.each(["python", "node"])("%s binds a late local session on an unchanged directory after restart", async runtime => {
+it("binds a late local session on an unchanged directory after restart", async () => {
   const f = setup();
-  const launch = runtime === "python" ? f.pythonRunner : f.runner;
   const sid = "11111111-2222-3333-4444-555555555555";
   const directory = { agents: { localpeer: { session: sid }, remote: { session: "elsewhere" } } };
   const replay = async (base: string) => {
@@ -118,13 +116,13 @@ it.each(["python", "node"])("%s binds a late local session on an unchanged direc
     expect(res.status, f.output()).toBe(200);
   };
   const persisted = () => JSON.parse(readFileSync(join(f.state, "board.json"), "utf8")).agents;
-  const first = await launch();
+  const first = await f.runner();
   await replay(first.base);
   expect(persisted()).toEqual({});
   first.child.kill("SIGTERM");
   await vi.waitFor(() => expect(first.child.exitCode ?? first.child.signalCode).not.toBeNull(), wait);
   writeFileSync(join(f.state, "claude.json"), JSON.stringify({ [sid]: { cwd: f.home, created: Date.now() / 1000 } }));
-  const { base } = await launch();
+  const { base } = await f.runner();
   expect((await fetch(base + "/v1/sessions/" + sid)).status).toBe(200);
   await replay(base);
   const whose = await fetch(base + "/v1/board/whose?conversation_id=" + sid);
@@ -314,11 +312,9 @@ it.each(["resume", "prompt"])("delivers once across SIGUSR1 during %s", async ph
   expect(JSON.stringify(prompts()[0])).toContain("SLOW accepted");
 });
 
-it.each([
-  ["node", "node"], ["python", "node"], ["node", "python"], ["python", "python"],
-])("recovers a lost %s host receipt after completion with a %s successor", async (runtime, successor) => {
+it("recovers a lost host receipt after completion", async () => {
   const f = setup();
-  const { e, sessionId } = await f.engine(runtime === "python");
+  const { e, sessionId } = await f.engine();
   const host = e.hostPid!;
   e.detach();
   const first = await f.runner();
@@ -339,16 +335,16 @@ it.each([
     process.kill(host, "SIGCONT");
   }
   await vi.waitFor(() => expect(calls().some(c => c.method === "finished")).toBe(true), wait);
-  const next = successor === "python" ? await f.pythonRunner() : await f.runner();
+  const next = await f.runner();
   await vi.waitFor(() => expect(readFileSync(join(f.state, "pending.json"), "utf8")).not.toContain("_queue"), wait);
   await delay(300);
   expect(next.child.exitCode, f.output()).toBeNull();
   expect(calls().filter(c => c.method === "session/prompt")).toHaveLength(1);
 });
 
-it("keeps an unconfirmed delivery on disk until the Python successor receives hello", async () => {
+it("keeps an unconfirmed delivery on disk until the successor receives hello", async () => {
   const f = setup();
-  const { e, sessionId } = await f.engine(false);
+  const { e, sessionId } = await f.engine();
   const host = e.hostPid!;
   e.detach();
   const path = join(f.state, "pending.json");
@@ -357,14 +353,21 @@ it("keeps an unconfirmed delivery on disk until the Python successor receives he
     id: "live7", kind: "user", message_id: "test#224", text: "recover me", ts: Date.now() / 1000, base: 0,
     ord: 2e9, live: true, _queue: [{ type: "text", text: "recover me" }], _delivery: delivery,
   }] }));
+  const n = await port();
+  const base = "http://127.0.0.1:" + n;
   process.kill(host, "SIGSTOP");
   try {
-    await f.pythonRunner();
+    const child = f.launch([join(dist, "runner.mjs")], { RUNNER_PORT: String(n) });
+    await vi.waitFor(async () => {
+      expect(child.exitCode, f.output()).toBeNull();
+      expect((await fetch(base + "/v1/sessions")).status).toBe(503);
+    }, wait);
     await delay(750);
     expect(JSON.parse(readFileSync(path, "utf8"))[sessionId][0]._delivery).toEqual(delivery);
   } finally {
     process.kill(host, "SIGCONT");
   }
+  await vi.waitFor(async () => expect((await fetch(base + "/v1/sessions")).status).toBe(200), wait);
   const calls = () => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line));
   await vi.waitFor(() => expect(calls().some(c => c.method === "finished")).toBe(true), wait);
   expect(calls().filter(c => c.method === "session/prompt")).toMatchObject([
@@ -449,12 +452,12 @@ it("refuses a message when its pending state cannot be saved", async () => {
 });
 
 it.each([
-  ["node", "node", "early", "injected"], ["python", "node", "early", "injected"],
-  ["node", "node", "late", "injected"], ["python", "node", "late", "promptRequired"],
-  ["python", "python", "late", "injected"], ["node", "python", "late", "promptRequired"],
-])("recovers steering on a %s host with a %s successor (%s %s result)", async (runtime, successor, timing, outcome) => {
+  ["early", "injected"],
+  ["late", "injected"],
+  ["late", "promptRequired"],
+])("recovers steering across restart (%s %s result)", async (timing, outcome) => {
   const f = setup();
-  const { e, sessionId } = await f.engine(runtime === "python", { FAKE_SLOW_MS: "1600", FAKE_STEER_OUTCOME: outcome });
+  const { e, sessionId } = await f.engine({ FAKE_SLOW_MS: "1600", FAKE_STEER_OUTCOME: outcome });
   const pid = e.pid!;
   const calls = () => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line));
   const pending = e.call("session/prompt", { sessionId, prompt: [{ text: "SLOW" }] }).catch(String);
@@ -462,7 +465,6 @@ it.each([
   e.detach();
   await pending;
   process.kill(pid, "SIGSTOP");
-  const startNext = () => successor === "python" ? f.pythonRunner() : f.runner();
   let next;
   try {
     const first = await f.runner();
@@ -472,12 +474,12 @@ it.each([
     await delay(120);
     first.child.kill("SIGUSR1");
     await vi.waitFor(() => expect(first.child.exitCode, f.output()).toBe(0), wait);
-    if (timing === "late") next = await startNext();
+    if (timing === "late") next = await f.runner();
   } finally {
     process.kill(pid, "SIGCONT");
   }
   await vi.waitFor(() => expect(calls().filter(c => c.method === "_session/steering")).toHaveLength(1), wait);
-  next ??= await startNext();
+  next ??= await f.runner();
   const expected = outcome === "injected" ? 1 : 2;
   await vi.waitFor(() => expect(calls().filter(c => c.method === "finished").length).toBeGreaterThanOrEqual(expected), wait);
   await vi.waitFor(() => expect(readFileSync(join(f.state, "pending.json"), "utf8")).not.toContain("_queue"), wait);
@@ -525,7 +527,7 @@ it.each(["list", "file", "known", "delayed", "success"])("gates artifact deletio
   if (mode === "success") expect(readFileSync(join(f.home, "artifacts/demo/x.txt"), "utf8")).toBe("restored");
 });
 
-it.each(["machine", "list", "file", "legacy", "rollback", "success"])("validates Python SIGUSR1 recovery before handoff (%s)", async mode => {
+it.each(["machine", "list", "file", "legacy", "success"])("validates SIGUSR1 recovery before handoff (%s)", async mode => {
   const f = setup();
   const marker = join(f.state, "in-place-restart.json");
   const machine = "/state/m1/";
@@ -547,22 +549,22 @@ it.each(["machine", "list", "file", "legacy", "rollback", "success"])("validates
   onTestFinished(() => { ws.close(); });
   const frames: string[] = [];
   ws.on("connection", peer => peer.on("message", data => frames.push(JSON.parse(String(data)).type)));
-  const old = await f.pythonRunner(hub);
+  const old = await f.runner(hub, { AGENTIX_STATE: "r2" });
   await vi.waitFor(() => {
     expect(frames, f.output()).toContain("hello");
     expect(requests).toContain("GET " + failed);
     if (mode === "success") expect(readFileSync(join(f.home, "artifacts/demo/x.txt"), "utf8")).toBe("content");
   }, wait);
   old.child.kill("SIGUSR1");
-  await vi.waitFor(() => expect(old.child.exitCode, f.output()).toBe(0), wait);
+  await vi.waitFor(() => expect(old.child.exitCode, f.output()).toBe(mode === "success" ? 0 : 1), wait);
   const recorded = JSON.parse(readFileSync(marker, "utf8"));
   if (mode === "success") expect(recorded).toMatchObject({ machine_restored: true, artifacts_restored: true });
   else expect(recorded[mode === "machine" ? "machine_restored" : "artifacts_restored"]).toBe(false);
-  if (mode === "legacy" || mode === "rollback") {
+  if (mode === "legacy") {
     writeFileSync(marker, JSON.stringify({ ts: recorded.ts, pid: recorded.pid, pending_saves: ["pending-chat"] }));
   }
   const cut = requests.length;
-  const next = mode === "rollback" ? await f.pythonRunner(hub) : await f.runner(hub, { AGENTIX_STATE: "r2" });
+  const next = await f.runner(hub, { AGENTIX_STATE: "r2" });
   await vi.waitFor(() => expect(frames.filter(t => t === "hello"), f.output()).toHaveLength(2), wait);
   for (const peer of ws.clients) peer.send('{"type":"handoff"}');
   await vi.waitFor(() => expect(next.child.exitCode, f.output()).not.toBeNull(), { timeout: 8000 });
@@ -579,7 +581,7 @@ it.each(["machine", "list", "file", "legacy", "rollback", "success"])("validates
   expect(next.child.exitCode, f.output()).toBe(mode === "success" ? 0 : 1);
 });
 
-it.each(["org", "artifact", "retry", "signal"])("checks pending writes on Python rollback (%s)", async mode => {
+it.each(["org", "artifact", "retry", "signal"])("checks pending writes after in-place SIGUSR1 restart (%s)", async mode => {
   const f = setup();
   writeFileSync(join(f.state, "claude.json"), JSON.stringify({ chat: { cwd: f.home, created: Date.now() / 1000 } }));
   const org = "/state/m1/org";
@@ -613,7 +615,7 @@ it.each(["org", "artifact", "retry", "signal"])("checks pending writes on Python
   }, wait);
   old.child.kill("SIGUSR1");
   await vi.waitFor(() => expect(old.child.exitCode, f.output()).toBe(0), wait);
-  const { child, base } = await f.pythonRunner(hub);
+  const { child, base } = await f.runner(hub, { AGENTIX_STATE: "r2" });
   await vi.waitFor(() => expect(frames.filter(t => t === "hello")).toHaveLength(2), wait);
   expect(f.output()).toContain("skipping blocking R2 restore");
   const rename = async (title: string) => {
@@ -629,7 +631,7 @@ it.each(["org", "artifact", "retry", "signal"])("checks pending writes on Python
     mkdirSync(join(f.home, "artifacts/demo"), { recursive: true });
     writeFileSync(join(f.home, "artifacts/demo/new.txt"), "upload");
   } else {
-    await vi.waitFor(() => expect(f.output()).toContain("HTTP Error 503"), wait);
+    await vi.waitFor(() => expect(f.output()).toContain("HTTP 503 putting org"), wait);
     if (mode === "retry") {
       failing = "";
       await rename("second-edit");
@@ -644,7 +646,7 @@ it.each(["org", "artifact", "retry", "signal"])("checks pending writes on Python
   expect(child.exitCode, f.output()).toBe(mode === "retry" ? 0 : 1);
 });
 
-describe.each(["python", "node"])("legacy pending conversations on %s", successor => {
+describe("legacy pending conversations", () => {
   it.each(["no-versions", "rejected", "empty"])("recovers after a cold restore (%s)", async mode => {
     const f = setup();
     const transcript = JSON.stringify({ type: "user", message: { role: "user", content: "local edit" } });
@@ -680,7 +682,7 @@ describe.each(["python", "node"])("legacy pending conversations on %s", successo
       const type = JSON.parse(String(data)).type;
       frames.push(type);
     }));
-    const { child } = successor === "python" ? await f.pythonRunner(hub) : await f.runner(hub, { AGENTIX_STATE: "r2" });
+    const { child } = await f.runner(hub, { AGENTIX_STATE: "r2" });
     await vi.waitFor(() => expect(frames).toContain("hello"), wait);
     for (const peer of ws.clients) peer.send('{"type":"handoff"}');
     await vi.waitFor(() => expect(child.exitCode, f.output()).not.toBeNull(), wait);
@@ -695,7 +697,7 @@ describe.each(["python", "node"])("legacy pending conversations on %s", successo
   });
 });
 
-describe.each(["python", "node"])("overlapping archives on %s", successor => {
+describe("overlapping archives", () => {
   it.each(["legacy", "restart", "conflict", "remote", "longer-remote", "fast-race"])("reconciles the transcript before import (%s)", async mode => {
     const f = setup();
     const dir = join(f.home, ".claude/projects", f.home.replace(/[^A-Za-z0-9]/g, "-"));
@@ -745,17 +747,16 @@ describe.each(["python", "node"])("overlapping archives on %s", successor => {
     onTestFinished(() => { ws.close(); });
     const frames: string[] = [];
     ws.on("connection", peer => peer.on("message", data => frames.push(JSON.parse(String(data)).type)));
-    const run = async (engine: string, restart = false) => {
+    const run = async (restart = false) => {
       frames.length = 0;
-      const { child } = engine === "python" ? await f.pythonRunner(hub) : await f.runner(hub, { AGENTIX_STATE: "r2" });
+      const { child } = await f.runner(hub, { AGENTIX_STATE: "r2" });
       await vi.waitFor(() => expect(frames, f.output()).toContain("hello"), wait);
       if (restart) child.kill("SIGUSR1");
       else for (const peer of ws.clients) peer.send('{"type":"handoff"}');
       await vi.waitFor(() => expect(child.exitCode, f.output()).not.toBeNull(), wait);
       return child.exitCode;
     };
-    const other = successor === "python" ? "node" : "python";
-    expect(await run(other), f.output()).toBe(0);
+    expect(await run(), f.output()).toBe(0);
     expect(writes).toEqual(["1"]);
     expect(gunzipSync(uploads[0]).includes(remote)).toBe(true);
     if (mode === "fast-race") {
@@ -763,7 +764,7 @@ describe.each(["python", "node"])("overlapping archives on %s", successor => {
         ts: Date.now() / 1000, machine_restored: true, artifacts_restored: true, pending_saves: ["chat"],
       }));
       writeFileSync(local, edited);
-      expect.soft(await run(successor)).toBe(1);
+      expect.soft(await run()).toBe(1);
       expect.soft(frames).not.toContain("handed_off");
       expect.soft(readFileSync(local, "utf8")).toBe(edited);
       expect(writes).toEqual(["1", "2"]);
@@ -777,14 +778,14 @@ describe.each(["python", "node"])("overlapping archives on %s", successor => {
     } else writeFileSync(local, mode === "longer-remote" ? original : edited);
     if (mode === "restart") {
       offline = true;
-      expect(await run(other, true)).toBe(other === "python" ? 0 : 1);
+      expect(await run(true)).toBe(1);
       expect(JSON.parse(readFileSync(marker, "utf8"))).toMatchObject({ machine_restored: false, pending_saves: ["chat"] });
       offline = false;
     }
     const conflict = mode === "conflict";
     const keep = mode === "legacy" || mode === "restart";
-    for (const engine of conflict ? [successor, other] : [successor]) {
-      const code = await run(engine);
+    for (let i = 0; i < (conflict ? 2 : 1); i++) {
+      const code = await run();
       expect.soft(code, f.output()).toBe(conflict ? 1 : 0);
       expect.soft(frames.filter(t => t === "handed_off")).toHaveLength(conflict ? 0 : 1);
       expect.soft(readFileSync(local, "utf8")).toBe(keep || conflict ? edited : remote);

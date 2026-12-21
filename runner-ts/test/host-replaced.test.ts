@@ -6,7 +6,7 @@ import { setup, wait } from "./cli-fixture";
 describe("unexpected ACP host replacement", () => {
   it("exits in-place instead of staying a zombie so the supervisor can recover the host", async () => {
     const f = setup();
-    const { e, sessionId } = await f.engine(false);
+    const { e, sessionId } = await f.engine();
     e.detach();
     const first = await f.runner();
     await vi.waitFor(() => expect(f.output()).toContain("claude acp taken over"), wait);
@@ -32,7 +32,7 @@ describe("unexpected ACP host replacement", () => {
 
   it("preserves an in-flight turn without killing the engine host when unexpectedly replaced", async () => {
     const f = setup();
-    const { e, sessionId } = await f.engine(false);
+    const { e, sessionId } = await f.engine();
     e.detach();
     const first = await f.runner();
     await vi.waitFor(() => expect(f.output()).toContain("claude acp taken over"), wait);

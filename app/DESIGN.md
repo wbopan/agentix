@@ -879,7 +879,7 @@ Unified out-of-the-box preview for every `file://` link and `~/artifacts/` item:
 - **Native specialist views:** images keep `ZoomableImageView` (with Copy Image and Share), standalone HTML/SVG/PDF keep `WebTab` (plus `View Source` into `FileViewerView` for HTML/SVG), audio/video stream natively via `AVPlayerViewController` / `AVPlayerView` over `/v1/fs` HTTP `Range` (206), and Office/iWork/RTF/EPUB preview via native `QuickLook` (embedded `QLPreviewController` on iOS/iPadOS; `QLPreviewView` on macOS).
 - **Restrained top bar (`FileCapsule` + single `FileQuickActionButton`):** dual-view files (Markdown, CSV, JSON, JSONL, Diff) place one Preview/Source toggle circle button on the right, code/folder views place a Search circle button, and media/QuickLook place Share; Find, Outline, Wrap Lines, Copy Path, Copy Content/Image, Share, and Reload live in the `FileCapsule` system menu.
 - **Offline R2 fallback:** `swarmd` `/v1/file` and `/v1/fs` fall back directly to the `STATE` R2 bucket for `~/artifacts/` files and directories whenever runners are offline or return 404/503/5xx.
-- Regression gate: the `file viewer` spec in `frontend/tests/pages.spec.ts`, plus `markdown-cases.js`, `swarmd/test/artifacts.test.ts`, and `runner/test_runner.py`.
+- Regression gate: the `file viewer` spec in `frontend/tests/pages.spec.ts`, plus `markdown-cases.js`, `hub/test/artifacts.test.ts`, and `runner-ts/test/store-api.test.ts`.
 
 ## Before you ship
 

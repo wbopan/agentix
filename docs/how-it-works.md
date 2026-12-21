@@ -87,8 +87,8 @@ Already accepted inputs are never resent. Silence or missing evidence alone does
 Updated hosts check for activity even between runner connections. Prompts inherited from older hosts
 without that history are left alone.
 
-Only one writable runner can use a state directory at a time. Both the Node and Python runners take
-the same `runner.lock` before connecting to engine hosts. Changing `RUNNER_PORT` only moves the HTTP
+Only one writable runner can use a state directory at a time. Each runner takes
+`runner.lock` before connecting to engine hosts. Changing `RUNNER_PORT` only moves the HTTP
 listener. For an isolated test, use a fresh temporary `HOME` with no production credentials or engine
 sockets. `AGENTIX_STATE=r2` selects remote backup and does not set the state directory.
 
@@ -104,7 +104,6 @@ remote copies stay in place and the handoff fails. Restarting checks the conflic
 An incomplete state restore or a failed state flush during a full shutdown
 produces a nonzero exit status and prevents a successful handoff acknowledgement. If an artifact download
 fails, the runner keeps the remote files intact and refuses to confirm the handoff.
-On rollback, the Python runner also checks for unresolved writes before acknowledging the handoff.
 It sends the acknowledgement on the original connection and exits without reconnecting.
 
 Each agent is an ordinary conversation of its engine, with that engine's own tools, permissions and context
