@@ -147,7 +147,7 @@ export function createGestureController(deps: GestureDeps) {
     e.preventDefault();
   });
 
-  function getMessageSelection() {
+  function getMessageSelection(includeLines = false) {
     if (deps.getScreen() !== "chat" || deps.isReadOnly()) return null;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
@@ -160,17 +160,31 @@ export function createGestureController(deps: GestureDeps) {
     if (!rawStartEl || !rawEndEl) return null;
     if (rawStartEl.closest("#composer-dock, .md-code-head") || rawEndEl.closest("#composer-dock, .md-code-head")) return null;
 
-    const { lines, firstEl, lastEl } = collectSelectionLines(range);
+    const bbox = range.getBoundingClientRect();
+    if (!bbox || (bbox.width === 0 && bbox.height === 0)) return null;
+    if (bbox.bottom < 0 || bbox.top > window.innerHeight) return null;
+
+    if (!includeLines) {
+      if (!rawStartEl.closest("#root") || !rawEndEl.closest("#root")) return null;
+      if (!rawStartEl.closest(MSG_SELECTABLE_SELECTOR) && !rawEndEl.closest(MSG_SELECTABLE_SELECTOR)) return null;
+      return {
+        text,
+        lines: [] as LineRect[],
+        startEl: rawStartEl,
+        endEl: rawEndEl,
+        hasOffscreenAbove: bbox.top < 0,
+        hasOffscreenBelow: bbox.bottom > window.innerHeight,
+      };
+    }
+
+    const { lines, firstEl, lastEl, hasOffscreenAbove, hasOffscreenBelow } = collectSelectionLines(range);
     if (!lines.length) return null;
-    const startEl = firstEl || rawStartEl;
-    const endEl = lastEl || rawEndEl;
+    const startEl = (!hasOffscreenAbove && firstEl) ? firstEl : rawStartEl;
+    const endEl = (!hasOffscreenBelow && lastEl) ? lastEl : rawEndEl;
     if (!startEl.closest("#root") || !endEl.closest("#root")) return null;
     if (!startEl.closest(MSG_SELECTABLE_SELECTOR) && !endEl.closest(MSG_SELECTABLE_SELECTOR)) return null;
 
-    const selTop = lines[0].top;
-    const selBottom = lines[lines.length - 1].bottom;
-    if (selBottom < 0 || selTop > window.innerHeight) return null;
-    return { text, lines, startEl, endEl };
+    return { text, lines, startEl, endEl, hasOffscreenAbove, hasOffscreenBelow };
   }
 
   function turnOfMessage(msgEl: Element | null) {
@@ -239,7 +253,7 @@ export function createGestureController(deps: GestureDeps) {
     }
   }
 
-  function positionSelectionPill(lines: LineRect[], startEl: Element, endEl: Element) {
+  function positionSelectionPill(lines: LineRect[], startEl: Element, endEl: Element, hasOffscreen = false) {
     if (!selectionReplyBtn || !lines.length) return;
     selectionReplyBtn.hidden = false;
     const pillWidth = selectionReplyBtn.offsetWidth || 116;
@@ -264,7 +278,7 @@ export function createGestureController(deps: GestureDeps) {
     // the bubble and no tightly stacked previous bubble) whose below position would cover a
     // tightly stacked next bubble (e.g. a 1-line bubble sitting 4px above another bubble).
     let preferAbove = false;
-    if (!isCoarse && lines.length <= 2) {
+    if (!isCoarse && !hasOffscreen && lines.length <= 2) {
       const startSlot = startEl.closest<HTMLElement>("[data-block-id]");
       const endSlot = endEl.closest<HTMLElement>("[data-block-id]");
       const startBubble = startEl.closest<HTMLElement>(".agent-body, .user-card, .block-user, .inbox-card");
@@ -304,24 +318,30 @@ export function createGestureController(deps: GestureDeps) {
 
   function syncSelectionUI() {
     selectionRaf = 0;
-    const info = getMessageSelection();
+    if (isPointerSelecting) {
+      // Avoid measuring full range geometry or serializing large selections during active drag;
+      // mouseup immediately re-runs full geometry + native state sync.
+      const sel = window.getSelection();
+      const active = Boolean(
+        deps.getScreen() === "chat" && !deps.isReadOnly() && sel && !sel.isCollapsed && sel.rangeCount > 0,
+      );
+      setHasSelection(active);
+      hideSelectionPill();
+      return;
+    }
+    const willShowPill = !pillSuppressed &&
+      !(deps.getPlatform() === "ios" && nativeHandler && lastPointerType !== "mouse") &&
+      !(msgContextMenu && !msgContextMenu.hidden);
+    const info = getMessageSelection(willShowPill);
     syncNativeSelectionState(Boolean(info), info);
     setHasSelection(Boolean(info));
     if (!info) { hideSelectionPill(); return; }
     lastValidSelectionText = info.text;
-    if (isPointerSelecting || pillSuppressed) {
+    if (!willShowPill) {
       hideSelectionPill();
       return;
     }
-    if (deps.getPlatform() === "ios" && nativeHandler && lastPointerType !== "mouse") {
-      hideSelectionPill();
-      return;
-    }
-    if (msgContextMenu && !msgContextMenu.hidden) {
-      hideSelectionPill();
-      return;
-    }
-    positionSelectionPill(info.lines, info.startEl, info.endEl);
+    positionSelectionPill(info.lines, info.startEl, info.endEl, info.hasOffscreenAbove || info.hasOffscreenBelow);
   }
 
   function scheduleSelectionSync() {

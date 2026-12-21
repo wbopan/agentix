@@ -16,6 +16,8 @@ export interface SelectionGeometry {
   lines: LineRect[];
   firstEl: Element | null;
   lastEl: Element | null;
+  hasOffscreenAbove: boolean;
+  hasOffscreenBelow: boolean;
 }
 
 export interface PillPlacementInput {
@@ -31,17 +33,26 @@ export interface PillPlacementInput {
 }
 
 const NON_SELECTABLE_CHROME = ".katex-mathml, .sr-only, .md-code-head, .msg-hover-bar, .md-carousel-nav, .embed-expand-btn, button";
+const CULL_BLOCK_TAGS = new Set([
+  "LI", "P", "DIV", "PRE", "BLOCKQUOTE", "TR", "TABLE", "UL", "OL",
+  "H1", "H2", "H3", "H4", "H5", "H6", "SECTION", "ARTICLE",
+]);
 
 function clampNum(v: number, lo: number, hi: number): number {
   return Math.min(Math.max(v, lo), Math.max(lo, hi));
 }
 
-export function collectSelectionLines(range: Range): SelectionGeometry {
+export function collectSelectionLines(range: Range, viewportHeight = window.innerHeight): SelectionGeometry {
   const rawRects: LineRect[] = [];
   let firstEl: Element | null = null;
   let lastEl: Element | null = null;
   let sawSelectedText = false;
   const sub = document.createRange();
+  const bbox = range.getBoundingClientRect();
+  const hasOffscreenAbove = bbox.top < 0;
+  const hasOffscreenBelow = bbox.bottom > viewportHeight;
+  const cullTop = -16;
+  const cullBottom = viewportHeight + 16;
 
   const clipBounds = (el: Element | null): { left: number; right: number } | null => {
     const scroller = el?.closest<HTMLElement>("pre, .md-table-wrap, .md-math");
@@ -68,6 +79,7 @@ export function collectSelectionLines(range: Range): SelectionGeometry {
     let added = false;
     for (const r of Array.from(sub.getClientRects())) {
       if (r.width <= 0.5 || r.height <= 4) continue;
+      if (r.bottom <= 0 || r.top >= viewportHeight) continue;
       let left = r.left;
       let right = r.right;
       if (clip) {
@@ -88,7 +100,20 @@ export function collectSelectionLines(range: Range): SelectionGeometry {
   if (anc.nodeType === Node.TEXT_NODE) {
     pushTextNode(anc as Text);
   } else {
-    const walker = document.createTreeWalker(anc, NodeFilter.SHOW_TEXT);
+    const walker = document.createTreeWalker(anc, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode(node: Node): number {
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          const el = node as Element;
+          if (el.matches(NON_SELECTABLE_CHROME)) return NodeFilter.FILTER_REJECT;
+          if (CULL_BLOCK_TAGS.has(el.tagName)) {
+            const r = el.getBoundingClientRect();
+            if (r.bottom <= cullTop || r.top >= cullBottom) return NodeFilter.FILTER_REJECT;
+          }
+          return NodeFilter.FILTER_SKIP;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
     if (range.startContainer.nodeType === Node.TEXT_NODE && anc.contains(range.startContainer)) {
       pushTextNode(range.startContainer as Text);
       walker.currentNode = range.startContainer;
@@ -113,9 +138,8 @@ export function collectSelectionLines(range: Range): SelectionGeometry {
       }
     }
     if (!rawRects.length) {
-      const b = range.getBoundingClientRect();
-      if (b && (b.width > 0.5 || b.height > 4)) {
-        rawRects.push({ top: b.top, bottom: b.bottom, left: b.left, right: b.right });
+      if (bbox && (bbox.width > 0.5 || bbox.height > 4)) {
+        rawRects.push({ top: bbox.top, bottom: bbox.bottom, left: bbox.left, right: bbox.right });
       }
     }
   }
@@ -145,7 +169,7 @@ export function collectSelectionLines(range: Range): SelectionGeometry {
     }
   }
 
-  return { lines, firstEl, lastEl };
+  return { lines, firstEl, lastEl, hasOffscreenAbove, hasOffscreenBelow };
 }
 
 export function computeSelectionPillPosition(input: PillPlacementInput): { left: number; top: number } | null {
