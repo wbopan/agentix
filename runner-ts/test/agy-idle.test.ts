@@ -1,10 +1,12 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { WebSocketServer } from "ws";
 import { clock } from "../src/env/log";
-import { setup, wait } from "./cli-fixture";
+import { listen, setup, wait } from "./cli-fixture";
 
 const failure = "agent executor error: generating and executing: A response attempt was discarded due to a generation error\nOutput retries exhausted after 4 attempts";
 function uint(n: number): number[] {
@@ -152,4 +154,85 @@ it.each([...recover, ...protect])("recovers only confirmed AGY input stalls (%s)
     "AGY_HOLD first", "AGY_HOLD second", ...(missing === 2 ? ["AGY_HOLD third"] : []), "queued",
   ]);
   await vi.waitFor(async () => expect((await state()).working).toBe(false), wait);
+});
+
+async function retryFixture(python: boolean, delayMs: number) {
+  const f = setup();
+  const { e, sessionId } = await f.engine(python, { FAKE_SLOW_MS: String(delayMs) }, "agy");
+  e.detach();
+  const dir = join(f.home, ".gemini/antigravity-cli");
+  mkdirSync(join(dir, "conversations"), { recursive: true });
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ queuedMessages: "send-immediately" }));
+  const db = new DatabaseSync(join(dir, "conversations", sessionId + ".db"));
+  onTestFinished(() => db.close());
+  db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)");
+  const add = db.prepare("INSERT INTO steps VALUES (?,?,?,?)");
+  const fail = () => add.run(2, 17, 3, Buffer.from([
+    ...metadata(new Date()), ...field(24, field(3, field(2, [...Buffer.from(failure)]))),
+  ]));
+  return { f, sessionId, add, fail };
+}
+
+it("keeps a board turn open between failed AGY attempts and reports the final error", async () => {
+  const { f, sessionId, add, fail } = await retryFixture(true, 12000);
+  const srv = createServer((_, res) => res.end('{"files":{}}'));
+  const ws = new WebSocketServer({ server: srv });
+  onTestFinished(() => { ws.close(); });
+  const ends: unknown[] = [];
+  ws.on("connection", peer => peer.on("message", data => {
+    if (String(data) === "ping") return peer.send("pong");
+    const frame = JSON.parse(String(data));
+    if (frame.type === "hello") peer.send(JSON.stringify({
+      type: "send", agent: "test", turn: 1, engine: "antigravity", cwd: f.home,
+      model: "", by: "board", text: "PARKED", session_id: sessionId,
+    }));
+    if (frame.type === "turn_end") ends.push(frame);
+  }));
+  const { base } = await f.runner("http://127.0.0.1:" + await listen(srv));
+  await vi.waitFor(() => expect(readFileSync(f.log, "utf8"), f.output()).toContain("PARKED"), wait);
+  // The failed attempt has been quiet long enough for the answered heuristic.
+  // AGY won't write the next attempt until it finishes generating.
+  const past = Math.floor(Date.now() / 1000) - 15;
+  add.run(0, 14, 3, Buffer.from([...metadata(new Date((past - 1) * 1000)), ...field(19, field(2, [...Buffer.from("PARKED")]))]));
+  add.run(1, 15, 7, Buffer.from(field(5, field(8, [8, ...uint(past)]))));
+  await delay(8500); // pass the board's initial wait and quiet window
+  expect(ends).toEqual([]);
+  expect(await (await fetch(base + "/v1/sessions/" + sessionId)).json()).toMatchObject({ session: { working: true } });
+  fail();
+  await vi.waitFor(() => expect(ends).toMatchObject([{ turn: 1, stop: "error", error: failure }]), { timeout: 12000 });
+});
+
+it.each(["failure", "background"])("delivers an immediate input once after a handoff during an AGY retry (%s)", async mode => {
+  const first = mode === "failure" ? "PARKED" : "AGY_HOLD first";
+  const follow = mode === "failure" ? "follow-up" : "AGY_HOLD follow-up";
+  const { f, sessionId, add, fail } = await retryFixture(false, 5000);
+  const url = "/v1/sessions/" + sessionId;
+  const r = await f.runner();
+  expect((await r.post(url + "/messages", { text: first, by: "board" })).status).toBe(202);
+  const calls = () => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line))
+    .filter(c => ["session/prompt", "session/cancel", "finished"].includes(c.method))
+    .map(c => c.params.prompt?.[0].text.split("\n")[0] ?? c.method);
+  await vi.waitFor(() => expect(calls()).toEqual([first]), wait);
+  add.run(0, 14, 3, Buffer.from([...metadata(new Date()), ...field(19, field(2, [...Buffer.from(first)]))]));
+  add.run(1, 15, 7, Buffer.from(metadata(new Date())));
+  const second = await r.post(url + "/messages", { text: follow, message_id: "test#456" });
+  expect(await second.json()).toMatchObject({ item: { queued: true } });
+  r.child.kill("SIGUSR1");
+  await vi.waitFor(() => expect(r.child.exitCode).toBe(0), wait);
+  const next = await f.runner();
+  expect(calls()).toEqual([first]);
+  if (mode === "background") {
+    // A successful retry can leave the inherited RPC open for background work.
+    // Only the immediate input should resume before the RPC returns.
+    expect((await next.post(url + "/messages", { text: "queued", invert: true })).status).toBe(202);
+    const past = Math.floor(Date.now() / 1000) - 15;
+    add.run(2, 15, 3, Buffer.from(field(5, field(8, [8, ...uint(past)]))));
+    await vi.waitFor(() => expect(calls()).toEqual([first, follow, "finished"]), wait);
+    const pending = JSON.parse(readFileSync(join(f.state, "pending.json"), "utf8"));
+    expect(pending[sessionId]).toContainEqual(expect.objectContaining({ text: "queued", queued: true }));
+    return;
+  }
+  fail();
+  await vi.waitFor(() => expect(calls()).toEqual([first, "finished", follow, "finished"]), { timeout: 9000 });
+  await vi.waitFor(async () => expect(await (await fetch(next.base + url)).json()).toMatchObject({ session: { working: false } }), wait);
 });
