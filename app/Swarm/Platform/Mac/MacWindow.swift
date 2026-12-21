@@ -8,11 +8,45 @@ import SwiftUI
 enum MacWindows {
     private static let frameName = "AgentixChatWindow"
     private static var tracked = NSHashTable<NSWindow>.weakObjects()
+    private static var hasAdoptedAnyChatWindow = false
     private static var sizedForScreenshots = false
 
     /// Chat windows that are open now, frontmost first.
     static var chatWindows: [NSWindow] {
         NSApp.orderedWindows.filter { tracked.contains($0) }
+    }
+
+    /// Stable process-local identifier for a window used to track per-window session focus.
+    static func windowID(for window: NSWindow) -> String {
+        String(UInt(bitPattern: ObjectIdentifier(window)))
+    }
+
+    /// Visible, non-miniaturized chat window IDs ordered front-to-back (key window first, then main,
+    /// then remaining visible chat windows). Excludes `closing` during `willCloseNotification`.
+    static func visibleChatWindowIDs(excluding closing: NSWindow? = nil) -> [String] {
+        var ordered: [NSWindow] = []
+        var seen: Set<String> = []
+        func appendIfVisible(_ w: NSWindow?) {
+            guard let w, w !== closing, w.isVisible, !w.isMiniaturized else { return }
+            let id = windowID(for: w)
+            if seen.insert(id).inserted { ordered.append(w) }
+        }
+        if hasAdoptedAnyChatWindow {
+            let trackedSet = Set(chatWindows.map { ObjectIdentifier($0) })
+            if let key = NSApp?.keyWindow, trackedSet.contains(ObjectIdentifier(key)) { appendIfVisible(key) }
+            if let main = NSApp?.mainWindow, trackedSet.contains(ObjectIdentifier(main)) { appendIfVisible(main) }
+            for w in chatWindows { appendIfVisible(w) }
+        } else {
+            // Before the first chat window is adopted during launch, fall back to AppKit's live windows.
+            appendIfVisible(NSApp?.keyWindow)
+            appendIfVisible(NSApp?.mainWindow)
+        }
+        return ordered.map { windowID(for: $0) }
+    }
+
+    /// True while at least one chat window is on screen (not closed or miniaturized).
+    static func hasVisibleChatWindow(excluding closing: NSWindow? = nil) -> Bool {
+        !visibleChatWindowIDs(excluding: closing).isEmpty
     }
 
     /// Before the first window shows.
@@ -30,12 +64,14 @@ enum MacWindows {
     /// keeps it on a connected screen); later ones open at their default place.
     static func adopt(_ window: NSWindow) {
         guard !tracked.contains(window) else { return }
+        hasAdoptedAnyChatWindow = true
         tracked.add(window)
         window.tabbingMode = .disallowed
         if UserDefaults.standard.string(forKey: "macWindow") == nil, window.setFrameAutosaveName(frameName) {
             window.setFrameUsingName(frameName)
         }
         applyWindowSizeArgument(window)
+        NotificationManager.shared.syncMacActivityState()
     }
 
     /// Self-check screenshots: `-macWindow 1440x900` sizes the chat window once at launch, since a

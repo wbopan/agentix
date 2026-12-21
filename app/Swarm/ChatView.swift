@@ -361,7 +361,7 @@ struct ChatView: View {
     private func updateVisibleSession(to newID: String?) {
         guard trackedVisibleID != newID else { return }
         if let old = trackedVisibleID { model.releaseVisible(old) }
-        if let newID { model.retainVisible(newID) }
+        if let newID { model.retainVisible(newID, windowID: nav.presenceWindowID) }
         trackedVisibleID = newID
     }
 
@@ -377,7 +377,11 @@ struct ChatView: View {
         }
         host.onInteraction = { [nav, inPane] in
             nav.keys.paneFocused = inPane
-            NotificationManager.shared.recordInteraction()
+            NotificationManager.shared.recordInteraction(
+                activeSession: nav.focusedSessionID ?? nav.active,
+                visibleSessions: nav.windowVisibleSessionIDs,
+                windowID: nav.presenceWindowID
+            )
         }
     }
 

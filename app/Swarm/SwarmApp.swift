@@ -28,7 +28,6 @@ struct SwarmApp: App {
                 if ["cycle", "open", "palette", "bugReport"].allSatisfy({ UserDefaults.standard.string(forKey: $0) == nil }) {
                     NotificationManager.shared.requestAuthorizationAndRegister()
                 }
-                NotificationManager.shared.updateScenePhase(scenePhase)
                 model.consumePendingNotificationDrafts()
                 model.start()
             }
@@ -44,15 +43,18 @@ struct SwarmApp: App {
         .commands {
             SwarmCommands(model: model)
         }
-        .onChange(of: scenePhase) { _, phase in
-            Telemetry.log("phase", ["phase": "\(phase)", "connected": model.connected])
+        .onChange(of: scenePhase, initial: true) { old, phase in
             NotificationManager.shared.updateScenePhase(phase)
+            guard old != phase else { return }
+            Telemetry.log("phase", ["phase": "\(phase)", "connected": model.connected])
             if phase != .active { Telemetry.shared.flush() }
             if phase == .active {
                 model.consumePendingNotificationDrafts()
                 NotificationManager.shared.refreshAuthorizationStatus()
-                for id in model.visibleSessionIDs {
-                    model.markRead(id)
+                if NotificationManager.shared.isAppActive {
+                    for id in NotificationManager.shared.activelyVisibleSessionIDs {
+                        model.markRead(id)
+                    }
                 }
                 model.syncBadge(force: true)
                 NotificationManager.shared.reconcileDelivered(sessions: model.sessions)
@@ -130,6 +132,27 @@ final class Nav {
         }
     }
     let keys = Keys()
+#if os(macOS)
+    /// Stable ID of the `NSWindow` hosting this `RootView`, used to scope focus & read-ack per window.
+    var macWindowID: String?
+#endif
+    var presenceWindowID: String? {
+#if os(macOS)
+        macWindowID
+#else
+        AppActivityState.primaryWindowID
+#endif
+    }
+    /// Every conversation currently shown inside this window (main column + open split pane).
+    var windowVisibleSessionIDs: Set<String> {
+        guard page == nil else { return [] }
+        var out: Set<String> = []
+        if let current, !current.isEmpty { out.insert(current) }
+        if (split ? showPane : drawer == .swarm), let member = paneMember, !member.isEmpty {
+            out.insert(member)
+        }
+        return out
+    }
     /// Mac: the step shown over the whole window (a sheet there cannot be clicked closed).
     var step: StepRef?
     /// Persistent web view for the root detail area (Home and root chats) so switching threads never reloads.
@@ -1326,7 +1349,7 @@ struct RootView: View {
                         NavigationStack {
                             ThreadsView(open: { id in
                                 guard !nav.isIgnoringDrawerTap else { return }
-                                nav.open(id)
+                                openFromSidebar(id)
                             })
                         }
                         .frame(width: leftWidth)
@@ -1486,7 +1509,7 @@ struct RootView: View {
             } else {
 #if os(macOS)
                 NavigationSplitView(columnVisibility: sidebarColumns) {
-                    ThreadsView(open: { nav.open($0) }, sidebar: true)
+                    ThreadsView(open: { openFromSidebar($0) }, sidebar: true)
                         .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
                 } detail: {
                     NavigationStack {
@@ -1504,7 +1527,7 @@ struct RootView: View {
                 FrozenWhileAway(live: live) {
                     SplitDetail(active: true) {
                         NavigationSplitView(columnVisibility: sidebarColumns) {
-                            ThreadsView(open: { nav.open($0) }, sidebar: true)
+                            ThreadsView(open: { openFromSidebar($0) }, sidebar: true)
                         } detail: {
                             NavigationStack {
                                 Detail()
@@ -1689,32 +1712,94 @@ struct RootView: View {
             }
         }
         .onChange(of: nav.focusedSessionID ?? nav.active, initial: true) { _, focused in
-            NotificationManager.shared.updateActiveSession(focused)
+            syncWindowPresenceState(focused: focused)
         }
+        .onChange(of: nav.windowVisibleSessionIDs, initial: true) { _, _ in
+            syncWindowPresenceState(focused: nav.focusedSessionID ?? nav.active)
+        }
+#if os(macOS)
+        .macWindow { window in
+            let wid = MacWindows.windowID(for: window)
+            if nav.macWindowID != wid {
+                let previous = nav.macWindowID
+                nav.macWindowID = wid
+                if let previous { NotificationManager.shared.removeWindow(previous) }
+            }
+            syncWindowPresenceState(focused: nav.focusedSessionID ?? nav.active)
+            if NotificationManager.shared.isWindowActive(wid) {
+                for id in nav.windowVisibleSessionIDs {
+                    model.markRead(id)
+                }
+            }
+        }
+        .onDisappear {
+            if let wid = nav.macWindowID {
+                NotificationManager.shared.removeWindow(wid)
+            }
+        }
+#endif
         .onChange(of: model.connected) { _, connected in Trace.log("connected", ["connected": connected]) }
         .onChange(of: nav.focusedSessionID) { _, focused in Trace.log("focus_chat", ["session": focused ?? ""]) }
         .onChange(of: "\(nav.pane)") { _, pane in Trace.log("pane", ["pane": pane]) }
         .onChange(of: nav.current) { _, current in
-            NotificationManager.shared.recordInteraction()
-            if let current, NotificationManager.shared.isAppActive {
+            let focused = nav.focusedSessionID ?? nav.active ?? current
+            NotificationManager.shared.recordInteraction(
+                activeSession: focused,
+                visibleSessions: nav.windowVisibleSessionIDs,
+                windowID: nav.presenceWindowID
+            )
+            if let current, NotificationManager.shared.isWindowActive(nav.presenceWindowID) {
                 model.markRead(current)
             }
         }
         .onChange(of: nav.pane) { _, _ in
-            NotificationManager.shared.recordInteraction()
+            NotificationManager.shared.recordInteraction(
+                activeSession: nav.focusedSessionID ?? nav.active,
+                visibleSessions: nav.windowVisibleSessionIDs,
+                windowID: nav.presenceWindowID
+            )
         }
         .onChange(of: NotificationManager.shared.isAppActive) { _, active in
             guard active else { return }
-            if let current = nav.current {
-                model.markRead(current)
-            }
-            for id in model.visibleSessionIDs {
-                model.markRead(id)
+            if NotificationManager.shared.isWindowActive(nav.presenceWindowID) {
+                for id in nav.windowVisibleSessionIDs {
+                    model.markRead(id)
+                }
             }
             model.syncBadge(force: true)
             NotificationManager.shared.reconcileDelivered(sessions: model.sessions)
         }
         .preferredColorScheme(Prefs.colorScheme(appearance))
+    }
+
+    private func syncWindowPresenceState(focused: String?) {
+#if os(macOS)
+        guard let wid = nav.macWindowID else { return }
+        NotificationManager.shared.updateWindowState(
+            windowID: wid,
+            focusedSession: focused,
+            visibleSessions: nav.windowVisibleSessionIDs
+        )
+#else
+        NotificationManager.shared.updateWindowState(
+            windowID: AppActivityState.primaryWindowID,
+            focusedSession: focused,
+            visibleSessions: nav.windowVisibleSessionIDs
+        )
+#endif
+    }
+
+    private func openFromSidebar(_ id: String) {
+        nav.open(id)
+        let focused = nav.focusedSessionID ?? nav.active ?? nav.current
+        NotificationManager.shared.recordInteraction(
+            activeSession: focused,
+            visibleSessions: nav.windowVisibleSessionIDs,
+            windowID: nav.presenceWindowID
+        )
+        if let current = nav.current, NotificationManager.shared.isWindowActive(nav.presenceWindowID) {
+            model.markRead(current)
+        }
     }
 
     private func handleNotificationRoute(_ route: NotificationRoute) {

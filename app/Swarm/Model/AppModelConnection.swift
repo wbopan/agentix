@@ -326,7 +326,7 @@ extension AppModel {
         loadedOnce = true
         syncSharedPrefs(list.prefs ?? [:])
         if NotificationManager.shared.isAppActive {
-            for id in visibleSessionIDs {
+            for id in NotificationManager.shared.activelyVisibleSessionIDs {
                 if let s = sessions.first(where: { $0.id == id }), isUnread(s) {
                     markRead(id)
                 }

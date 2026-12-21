@@ -666,7 +666,7 @@ private struct PinnedChildRow: View {
         .background(RowMetrics.fill(selected: selected, hovering: !reordering && hovering), in: .rect(cornerRadius: RowMetrics.radius))
         .onHover { hovering = $0 }
         .onChange(of: selected ? (session.unreadAt ?? session.effectiveSortAt) : nil, initial: true) { _, _ in
-            if selected, NotificationManager.shared.isAppActive {
+            if selected, NotificationManager.shared.isSessionActivelyVisible(session.id) {
                 model.markRead(session.id)
             }
         }
@@ -945,7 +945,7 @@ struct SidebarRow<Items: View>: View {
         .background(RowMetrics.fill(selected: selected, hovering: !reordering && hovering), in: .rect(cornerRadius: RowMetrics.radius))
         .onHover { hovering = $0 }
         .onChange(of: selected ? (session.unreadAt ?? session.effectiveSortAt) : nil, initial: true) { _, _ in
-            if selected, NotificationManager.shared.isAppActive {
+            if selected, NotificationManager.shared.isSessionActivelyVisible(session.id) {
                 model.markRead(session.id)
             }
         }

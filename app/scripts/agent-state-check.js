@@ -768,3 +768,46 @@ if (bad) process.exit(1);
   }
   console.log("agent detail stack-safety lint: PASSED");
 }
+
+// Native macOS activity must not let a stale `App`-level `scenePhase` captured in `rootView.onAppear`
+// poison `NotificationManager.isAppActive` and silently block read-acks and presence, must serialize
+// presence updates without flashing an old session on idle A -> B switches, and must scope focus and
+// read-acks to visible non-miniaturized windows.
+{
+  const appSrc = fs.readFileSync(swiftPath("SwarmApp.swift"), "utf8");
+  const notifSrc = fs.readFileSync(swiftPath("Notifications.swift"), "utf8");
+  const winSrc = fs.readFileSync(swiftPath("Platform/Mac/MacWindow.swift"), "utf8");
+  const problems = [];
+  const rootViewSlice = appSrc.split("private var rootView:")[1]?.split("var body: some Scene")[0] || "";
+  if (rootViewSlice.includes("updateScenePhase(")) {
+    problems.push("SwarmApp.swift: rootView.onAppear must not call updateScenePhase(scenePhase) with a captured App scenePhase");
+  }
+  if (!appSrc.includes(".onChange(of: scenePhase, initial: true)")) {
+    problems.push("SwarmApp.swift: WindowGroup must seed scenePhase via .onChange(of: scenePhase, initial: true)");
+  }
+  const phaseSlice = appSrc.split(".onChange(of: scenePhase, initial: true)")[1]?.split("if phase == .background")[0] || "";
+  if (!phaseSlice.includes("NotificationManager.shared.isAppActive") || !phaseSlice.includes("activelyVisibleSessionIDs")) {
+    problems.push("SwarmApp.swift: scenePhase .active handler must guard markRead on isAppActive and activelyVisibleSessionIDs");
+  }
+  const sidebarOpens = appSrc.match(/ThreadsView\s*\(\s*open:\s*\{[\s\S]*?\}\s*(?:,\s*sidebar:\s*true)?\)/g) || [];
+  if (sidebarOpens.length < 3 || sidebarOpens.some((call) => !call.includes("openFromSidebar(") || call.includes("nav.open("))) {
+    problems.push("SwarmApp.swift: every ThreadsView(open:) call site must route through openFromSidebar instead of raw nav.open");
+  }
+  const openHelperSlice = appSrc.split("private func openFromSidebar(")[1]?.split("private func handleNotificationRoute(")[0] || "";
+  const openPos = openHelperSlice.indexOf("nav.open(id)");
+  const interactPos = openHelperSlice.search(/recordInteraction\s*\(\s*activeSession:/);
+  if (openPos < 0 || interactPos < 0 || interactPos < openPos) {
+    problems.push("SwarmApp.swift: openFromSidebar must navigate via nav.open(id) before recordInteraction(activeSession:windowID:)");
+  }
+  if (!notifSrc.includes("AppActivityState(isMac: true)") || !notifSrc.includes("NSWindow.willCloseNotification") || !notifSrc.includes("PresenceDeliveryQueue") || !notifSrc.includes("newlyVisibleSessions(") || !notifSrc.includes("ensurePresenceBackgroundTask()")) {
+    problems.push("Notifications.swift: macOS activity must use AppActivityState, observe NSWindow visibility, mark newly restored windows read, serialize presence via PresenceDeliveryQueue, and acquire iOS background assertions on enqueue");
+  }
+  if (!winSrc.includes("func visibleChatWindowIDs(") || !winSrc.includes("NotificationManager.shared.syncMacActivityState()")) {
+    problems.push("MacWindow.swift: chat window adoption and visibleChatWindowIDs must feed NotificationManager.syncMacActivityState()");
+  }
+  if (problems.length) {
+    console.error("macOS activity and read-ack check FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("macOS activity and read-ack lint: PASSED");
+}

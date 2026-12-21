@@ -153,7 +153,7 @@ extension AppModel {
             }
             let isUnreadAfter = isUnread(updatedSummary)
             let freshForRead = hasDetail ? freshForDetail : freshForList
-            if freshForRead, visibleSessionIDs.contains(st.id), NotificationManager.shared.isAppActive, isUnreadAfter {
+            if freshForRead, visibleSessionIDs.contains(st.id), NotificationManager.shared.isSessionActivelyVisible(st.id), isUnreadAfter {
                 markRead(st.id)
             } else if inPinnedList {
                 badgeDirty = true
