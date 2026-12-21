@@ -232,6 +232,12 @@ export function applyBoardDirectory(store: Store, body: Record<string, unknown>)
   for (const sid of new Set([...mergedExplicitOrigin, ...store.boardExplicitOrigin])) {
     if (mergedExplicitOrigin.has(sid) !== store.boardExplicitOrigin.has(sid)) changedExplicit.add(sid);
   }
+  const changedNotify = new Set<string>();
+  for (const sid of new Set([...store.boardNotify.keys(), ...notify.keys()])) {
+    if (Boolean(store.boardNotify.get(sid)) !== Boolean(notify.get(sid))) {
+      changedNotify.add(sid);
+    }
+  }
 
   carryBoardLooks(store, names);
   store.boardNames = names;
@@ -253,7 +259,7 @@ export function applyBoardDirectory(store: Store, body: Record<string, unknown>)
     }
   }
   if (listDirty) store.emitList();
-  if (changedWakes.size || changedExplicit.size) store.wake();
+  if (changedWakes.size || changedExplicit.size || changedNotify.size) store.wake();
 }
 
 function carryBoardLooks(store: Store, names: Map<string, string>): void {

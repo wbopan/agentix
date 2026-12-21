@@ -205,29 +205,30 @@ export class Store {
     this._bridge = this.buildSessionBridge();
     this.loadCaches();
 
+    const self = this;
     this.notifications = new NotificationManager(
       {
-        now: () => this.now(),
-        sessions: this.sessions,
-        boardNames: this.boardNames,
-        boardNotify: this.boardNotify,
-        emitList: (quiet) => this.emitList(quiet),
-        recordTelemetry: (kind, data) => this.telemetry.record(kind, data),
+        now: () => self.now(),
+        get sessions() { return self.sessions; },
+        get boardNames() { return self.boardNames; },
+        get boardNotify() { return self.boardNotify; },
+        emitList: (quiet) => self.emitList(quiet),
+        recordTelemetry: (kind, data) => self.telemetry.record(kind, data),
       },
       this.stateDir,
     );
 
     this.artifacts = new ArtifactsManager(
       {
-        now: () => this.now(),
-        agyDir: this.agyDir,
-        sessions: this.sessions,
-        boardNames: this.boardNames,
-        hasRequest: (rid) => this.requests.has(rid),
-        getSession: (sid) => this.get(sid),
-        dropQuestion: (s, ans) => dropQuestion(this, s, ans ?? null),
-        send: (s, text) => sendMessage(this, s, { text }),
-        emit: (type, data) => this.events.emit(type, data),
+        now: () => self.now(),
+        get agyDir() { return self.agyDir; },
+        get sessions() { return self.sessions; },
+        get boardNames() { return self.boardNames; },
+        hasRequest: (rid) => self.requests.has(rid),
+        getSession: (sid) => self.get(sid),
+        dropQuestion: (s, ans) => dropQuestion(self, s, ans ?? null),
+        send: (s, text) => sendMessage(self, s, { text }),
+        emit: (type, data) => self.events.emit(type, data),
       },
       this.stateDir,
       opts.artifactsDir,
