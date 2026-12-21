@@ -166,6 +166,23 @@ class ArgvTest(HomeCase):
         self.assertNotIn(other, profile)
         self.assertEqual(sandbox.git_admin_dirs(os.path.join(self.wt, "agent-a"), self.h), [(shared, mine)])
 
+    def test_other_project_protected_even_without_a_valid_local_registration(self):
+        self.worktree("agent-b")
+        shared = os.path.join(self.base, ".git", "worktrees")
+        self.forge("agent-a", "other", os.path.join(shared, "missing"))
+        cwd = os.path.join(self.wt, "agent-a", "other")
+        os.symlink(self.base, os.path.join(self.h, "projects", "link-project"))
+        os.makedirs(os.path.join(self.h, "projects", "link-git"))
+        os.symlink(os.path.join(self.base, ".git"), os.path.join(self.h, "projects", "link-git", ".git"))
+        os.makedirs(os.path.join(self.h, "projects", "link-admin", ".git"))
+        os.symlink(shared, os.path.join(self.h, "projects", "link-admin", ".git", "worktrees"))
+        argv = sandbox.bwrap_argv(["true"], cwd, "1.ab", h=self.h, env={})
+        self.assertIn("--ro-bind %s %s" % (shared, shared), " ".join(argv))
+        self.assertNotIn("projects/link-", " ".join(argv))
+        profile = sandbox.seatbelt_argv(["true"], cwd, h=self.h, env={})[-4]
+        self.assertIn('(deny file-write* (subpath "%s"))' % shared, profile)
+        self.assertNotIn("projects/link-", profile)
+
     def test_two_worktrees_of_one_repo_both_writable(self):
         a = self.worktree("agent-a")
         a2 = os.path.join(self.wt, "agent-a", "repo2")
@@ -298,6 +315,17 @@ class ReclaimTest(HomeCase):
         self.assertEqual(report["deps"], [])
         self.assertEqual(sandbox.worktrees.scan_worktrees(home=sandbox.Path(self.h)), [])
 
+    def test_invalid_checkout_keeps_even_ignored_dependencies(self):
+        nested = os.path.join(self.wt, "agent-a", "broken", "child")
+        git(self.h, "init", "-q", nested)
+        with open(os.path.join(nested, ".gitignore"), "w") as f:
+            f.write("node_modules/\n")
+        deps = os.path.join(nested, "node_modules")
+        os.mkdir(deps)
+        report = sandbox.reclaim(h=self.h, now=time.time() + 30 * 86400, used=0.1)
+        self.assertEqual(report["deps"], [])
+        self.assertTrue(os.path.isdir(deps))
+
     def test_scratch_kept_while_its_tmp_is_written(self):
         sr = sandbox.scratch_root(self.h)
         old = time.time() - 3 * 86400
@@ -383,6 +411,14 @@ class RealSandboxTest(HomeCase):
         self.assertFalse(os.path.exists(os.path.join(b, "pwn.txt")))
         listed = subprocess.run(["git", "-C", self.base, "worktree", "list"], capture_output=True, text=True).stdout
         self.assertIn(b, listed)  # prune inside could not drop the other thread's entry
+
+    def test_prune_in_another_project_cannot_drop_a_hidden_worktree(self):
+        b = self.worktree("agent-b")
+        cwd = os.path.join(self.wt, "agent-a", "other")
+        os.makedirs(cwd)
+        result = self.run_in(cwd, 'git -C "$HOME/projects/repo" worktree prune --expire now; echo finished')
+        self.assertIn("finished", result.stdout, result.stderr)
+        git(b, "rev-parse", "--git-dir")
 
     def test_outside_worktrees_sees_them(self):
         b = self.worktree("agent-b")

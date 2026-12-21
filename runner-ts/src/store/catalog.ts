@@ -13,7 +13,7 @@ import { isDbBusy, withDbInfo } from "../engines/sqlite";
 import { readJson, writeJsonAtomic } from "../env/fsx";
 import { log } from "../env/log";
 import { HOME, UPLOADS } from "../env/paths";
-import { VALID_NAME_RE } from "../home/worktrees";
+import { hasMismatchedRegistration, isWorktreeCwd, VALID_NAME_RE } from "../home/worktrees";
 import { type Item } from "../transcript/shape";
 import { BusyError, ConflictError } from "./errors";
 import { indexHistory, inSlices, refreshHistory } from "./history";
@@ -80,6 +80,10 @@ function migratedBoardCwd(cwd: string, agent: string): string | null {
 // Check again when accepting a send and when servicing queued or restored turns.
 // A rejected migration must never take the generic missing-directory fallback.
 export function checkBoardCwd(store: Store, s: Session): string | undefined {
+  const cwd = s.effectiveCwd;
+  if (cwd && isWorktreeCwd(cwd) && hasMismatchedRegistration(cwd)) {
+    throw new ConflictError("This Git worktree registration belongs to another checkout");
+  }
   const original = s.meta.migratedFrom;
   if (typeof original !== "string") return;
   const agent = store.board.get(s.id);

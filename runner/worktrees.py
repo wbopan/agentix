@@ -45,6 +45,10 @@ class WorktreeError(RuntimeError):
     """Expected operational error during worktree management."""
 
 
+class WorktreeRegistrationError(WorktreeError):
+    """The directory exists but cannot be reused as the requested worktree."""
+
+
 @dataclass
 class WorktreeInfo:
     agent: str
@@ -213,6 +217,39 @@ def _git_dir(repo_dir: Path) -> Path | None:
     return p.resolve()
 
 
+def _registration(path: Path) -> tuple[Path, bool] | None:
+    """Git may reuse a pruned worktree ID. Distinguish a missing backlink from a mismatch."""
+    dot = path / ".git"
+    try:
+        if dot.is_symlink() or not dot.is_file():
+            return None
+        line = dot.read_text(encoding="utf-8").strip()
+        if not line.startswith("gitdir:"):
+            return None
+        admin = (path / line[7:].strip()).resolve(strict=True)
+        if admin.parent.name != "worktrees":
+            return None
+        back = admin / "gitdir"
+        if back.is_symlink() or not back.is_file():
+            return None
+        target = back.read_text(encoding="utf-8").strip()
+        if not target:
+            return None
+        return admin, (admin / target).resolve() == dot.resolve(strict=True)
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def has_mismatched_registration(path: str | Path) -> bool:
+    entry = _registration(Path(path))
+    return entry is not None and not entry[1]
+
+
+def _registered_here(path: Path, common: Path | None) -> bool:
+    entry = _registration(path)
+    return common is not None and entry is not None and entry[1] and entry[0].parent == common / "worktrees"
+
+
 def default_branch(base_repo: Path) -> str:
     res = run_git(
         base_repo,
@@ -343,13 +380,14 @@ def ensure_worktree(
     if wt_path.exists():
         inside = run_git(wt_path, "rev-parse", "--is-inside-work-tree", check=False, no_optional_locks=True)
         wt_common = _git_common_dir(wt_path)
-        if inside.returncode == 0 and inside.stdout.strip() == "true" and wt_common == base_common:
+        if (inside.returncode == 0 and inside.stdout.strip() == "true" and wt_common == base_common
+                and _registered_here(wt_path, wt_common)):
             return wt_path.resolve(), True
         # An empty placeholder directory (e.g. left by a legacy restore) can be replaced cleanly.
         if wt_path.is_dir() and not any(wt_path.iterdir()):
             wt_path.rmdir()
         else:
-            raise WorktreeError(f"path already exists and is not a valid worktree of {repo_name}: {wt_path}")
+            raise WorktreeRegistrationError(f"path already exists and is not a valid worktree of {repo_name}: {wt_path}")
 
     if fetch:
         fetch_res = run_git(base_repo, "fetch", "--prune", "origin", check=False, timeout=120)
@@ -410,7 +448,8 @@ def inspect_worktree(wt_path: Path, agent: str) -> WorktreeInfo:
     last_mod = _compute_last_modified(wt_path, git_dir)
 
     inside = run_git(wt_path, "rev-parse", "--is-inside-work-tree", check=False, no_optional_locks=True)
-    if inside.returncode != 0 or inside.stdout.strip() != "true" or git_dir is None or base_repo is None:
+    if (inside.returncode != 0 or inside.stdout.strip() != "true" or git_dir is None or base_repo is None
+            or (git_dir != common_dir and not _registered_here(wt_path, common_dir))):
         return WorktreeInfo(
             agent=agent,
             repo=repo_name,
@@ -533,6 +572,9 @@ def close_worktree_path(
         raise WorktreeError(f"worktree does not exist: {resolved}")
 
     common_dir = _git_common_dir(resolved)
+    # Even force must not remove a different checkout or prune its metadata.
+    if (resolved / ".git").exists() and not _registered_here(resolved, common_dir):
+        raise WorktreeError(f"refusing to close {resolved}: invalid worktree registration")
     base_repo = _base_repo_from_common_dir(common_dir)
     if fetch_before_check and base_repo is not None and (base_repo / ".git").exists():
         run_git(base_repo, "fetch", "--prune", "origin", check=not force, timeout=60)

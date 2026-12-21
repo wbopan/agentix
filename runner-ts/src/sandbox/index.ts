@@ -157,6 +157,22 @@ export function scratch(root: string, h?: string): string {
   return path;
 }
 
+// All other threads disappear inside the sandbox, even in projects this
+// thread doesn't use. Protect their registrations independently of its .git.
+function projectAdminDirs(h: string): Set<string> {
+  const projects = join(h, "projects");
+  const shared = new Set<string>();
+  const directory = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory();
+  if (!directory(projects)) return shared;
+  for (const entry of readdirSync(projects, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const git = join(projects, entry.name, ".git");
+    const admin = join(git, "worktrees");
+    if (directory(git) && directory(admin)) shared.add(admin);
+  }
+  return shared;
+}
+
 /** The worktrees under root: [<repo>/.git/worktrees, <repo>/.git/worktrees/<name>]. Git keeps every worktree's admin
  * folder side by side in the base repository; a sandbox sees the other worktrees as missing, and `git worktree prune`
  * run in it would drop their entries. So that folder is read-only inside, except the thread's own entries (commits
@@ -166,10 +182,12 @@ export function scratch(root: string, h?: string): string {
  * is really <base>/.git/worktrees/<name> under ~/projects, and its `gitdir` points back at this very `.git` file.
  * Anything else (a forged pointer at another thread or another admin entry) is ignored. */
 export function gitAdminDirs(root: string, h?: string): [string, string][] {
-  h = h || home();
-  const projects = join(h, "projects") + sep;
+  return ownAdminDirs(root, projectAdminDirs(h || home()));
+}
+
+function ownAdminDirs(root: string, allowed: Set<string>): [string, string][] {
   const out: [string, string][] = [];
-  const names = isDir(root) ? readdirSync(root).sort(byName) : [];
+  const names = !isLink(root) && isDir(root) ? readdirSync(root).sort(byName) : [];
   for (const name of names) {
     const wtPath = join(root, name);
     const dot = join(wtPath, ".git");
@@ -177,12 +195,14 @@ export function gitAdminDirs(root: string, h?: string): [string, string][] {
     let line: string;
     try { line = readFileSync(dot, "utf8").trim(); } catch { continue; }
     if (!line.startsWith("gitdir:")) continue;
-    const admin = realpathLoose(resolve(wtPath, line.slice(7).trim()));
+    const admin = resolve(wtPath, line.slice(7).trim());
     const shared = dirname(admin);
-    if (!shared.endsWith(sep + "worktrees") || !dirname(shared).endsWith(sep + ".git") || !shared.startsWith(projects) || !isDir(admin)) continue;
+    if (!allowed.has(shared) || isLink(admin) || !isDir(admin)) continue;
+    const gitdir = join(admin, "gitdir");
+    if (isLink(gitdir) || !isFile(gitdir)) continue;
     let back: string;
-    try { back = readFileSync(join(admin, "gitdir"), "utf8").trim(); } catch { continue; }
-    if (realpathLoose(resolve(admin, back)) !== realpathLoose(dot)) continue;
+    try { back = readFileSync(gitdir, "utf8").trim(); } catch { continue; }
+    if (resolve(admin, back) !== dot) continue;
     out.push([shared, admin]);
   }
   return out;
@@ -191,8 +211,9 @@ export function gitAdminDirs(root: string, h?: string): [string, string][] {
 /** Every shared admin folder once, then every own entry: the own entries must come last, or a second worktree of the
  * same repository would close the first one's entry again. */
 function adminRules(root: string, h: string): [string[], string[]] {
-  const pairs = gitAdminDirs(root, h);
-  return [[...new Set(pairs.map(([s]) => s))].sort(byName), [...new Set(pairs.map(([, o]) => o))].sort(byName)];
+  const shared = projectAdminDirs(h);
+  const pairs = ownAdminDirs(root, shared);
+  return [[...shared].sort(byName), [...new Set(pairs.map(([, o]) => o))].sort(byName)];
 }
 
 /** The sandbox's own switches, read-only inside: the shims and the saved choice. */
@@ -663,7 +684,7 @@ export async function reclaim(o: ReclaimOptions = {}): Promise<ReclaimReport> {
     const idle = now - info.last_modified;
     if (info.valid && !info.dirty && !info.has_unpushed) removable.push([info.last_modified, path, idle, info.base_repo]);
     else if (idle >= expireIdle) report.kept_dirty.push({ path, status: info.dirty ? "dirty" : info.unpushed_status });
-    if (idle >= depsIdle) {
+    if (info.valid && idle >= depsIdle) {
       for (const d of await regenerable(path)) {
         if (!realpathLoose(d).startsWith(path + sep)) continue;
         const size = sizeOf(d);

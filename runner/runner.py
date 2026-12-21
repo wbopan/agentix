@@ -702,6 +702,11 @@ def _is_worktree_cwd(cwd):
     return _parse_worktree_cwd(cwd) is not None
 
 
+def _check_worktree_registration(cwd):
+    if _is_worktree_cwd(cwd) and _worktrees.has_mismatched_registration(_expand_home(cwd)):
+        raise ConflictError("This Git worktree registration belongs to another checkout")
+
+
 def ensure_session_worktree(cwd, agent=None, repo=None):
     """If cwd targets ~/worktrees/<agent>/<repo> (or repo is given for an agent), ensure a valid
     git worktree exists there via the internal worktrees module. Falls back to DEFAULT_WORKSPACE
@@ -716,6 +721,8 @@ def ensure_session_worktree(cwd, agent=None, repo=None):
     try:
         wt_path, _ = _worktrees.ensure_worktree(wt_agent, wt_repo, home=Path(HOME))
         return str(wt_path)
+    except _worktrees.WorktreeRegistrationError as e:
+        raise ConflictError(str(e)) from e
     except _worktrees.WorktreeError as e:
         log("ensure_worktree failed for", wt_agent, wt_repo, ":", e)
         if "base repo not found" in str(e):
@@ -9444,6 +9451,7 @@ class Store:
             raise ReadOnly()
         if SHUTTING_DOWN.is_set():
             raise AcpDetached("the runner is letting go of agy")
+        _check_worktree_registration(getattr(s, "effective_cwd", None))
         s.used = now()
         for _ in range(250):  # a session/close in flight: load it again after it
             if not getattr(s, "releasing", False):
@@ -10117,6 +10125,7 @@ class Store:
             raise ReadOnly()
         if getattr(s, "compacting", False) and by in ("board", "runner"):
             raise Busy("Conversation is auto-compacting context in the background; try again shortly")
+        _check_worktree_registration(getattr(s, "effective_cwd", None))
         remember_author(s.id, text, by)
         q = s.question
         if q and text and not attachments:

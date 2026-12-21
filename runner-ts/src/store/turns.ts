@@ -241,6 +241,7 @@ export async function ensureLoaded(store: Store, s: Session): Promise<void> {
     let adopted = false;
     let acp: EngineProcess | null = null;
     try {
+      checkBoardCwd(store, s);
       const rawLoadCwd = s.effectiveCwd || DEFAULT_WORKSPACE;
       let healedCwd: string | null = null;
       if (isWorktreeCwd(rawLoadCwd)) {

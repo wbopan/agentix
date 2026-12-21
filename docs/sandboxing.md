@@ -20,6 +20,13 @@ With the sandbox on, each agent:
 - gets its own `/tmp` (on macOS only `TMPDIR` is redirected, since Seatbelt cannot remount `/tmp`),
 - has its whole process tree cleaned up when the engine exits.
 
+When other threads are hidden, the sandbox protects existing Git worktree registrations in
+all repositories under `~/projects`. Only the current thread's matching entries stay writable.
+This keeps Git maintenance from pruning hidden checkouts. If an old checkout points to a Git
+registration now owned by another thread, the runner refuses to use that checkout. Check
+`git worktree list --porcelain` in the base repository before repairing the registration.
+Keep any uncommitted files in place.
+
 Most of your home folder stays writable, because engines need their logins, caches and toolchains there.
 
 On Linux this needs bubblewrap (`apt install bubblewrap`). On macOS it uses the built-in `sandbox-exec`, so there is

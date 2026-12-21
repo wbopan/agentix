@@ -162,6 +162,23 @@ def scratch(root, h=None):
     return path
 
 
+def _project_admin_dirs(h):
+    """All other threads disappear inside the sandbox, even in projects this thread doesn't use."""
+    projects = os.path.join(h, "projects")
+    shared = set()
+    if os.path.islink(projects) or not os.path.isdir(projects):
+        return shared
+    with os.scandir(projects) as entries:
+        for entry in entries:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            git = os.path.join(entry.path, ".git")
+            admin = os.path.join(git, "worktrees")
+            if not os.path.islink(git) and not os.path.islink(admin) and os.path.isdir(admin):
+                shared.add(admin)
+    return shared
+
+
 def git_admin_dirs(root, h=None):
     """The worktrees under root: [(<repo>/.git/worktrees, <repo>/.git/worktrees/<name>)]. Git keeps every
     worktree's admin folder side by side in the base repository; a sandbox sees the other worktrees as
@@ -171,10 +188,14 @@ def git_admin_dirs(root, h=None):
     A `.git` file is written by whoever runs in the thread, so it is trusted only when both ends agree: the
     admin folder is really <base>/.git/worktrees/<name> under ~/projects, and its `gitdir` points back at
     this very `.git` file. Anything else (a forged pointer at another thread or another admin entry) is ignored."""
-    h = h or home()
-    projects = os.path.join(h, "projects") + os.sep
+    return _own_admin_dirs(root, _project_admin_dirs(h or home()))
+
+
+def _own_admin_dirs(root, allowed):
     out = []
-    for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+    if os.path.islink(root) or not os.path.isdir(root):
+        return out
+    for name in sorted(os.listdir(root)):
         wt_path = os.path.join(root, name)
         dot = os.path.join(wt_path, ".git")
         if os.path.islink(wt_path) or os.path.islink(dot) or not os.path.isfile(dot):
@@ -186,17 +207,19 @@ def git_admin_dirs(root, h=None):
             continue
         if not line.startswith("gitdir:"):
             continue
-        admin = os.path.realpath(os.path.join(wt_path, line[7:].strip()))
+        admin = os.path.abspath(os.path.join(wt_path, line[7:].strip()))
         shared = os.path.dirname(admin)
-        if (os.path.basename(shared) != "worktrees" or os.path.basename(os.path.dirname(shared)) != ".git"
-                or not shared.startswith(projects) or not os.path.isdir(admin)):
+        if shared not in allowed or os.path.islink(admin) or not os.path.isdir(admin):
+            continue
+        gitdir = os.path.join(admin, "gitdir")
+        if os.path.islink(gitdir) or not os.path.isfile(gitdir):
             continue
         try:
-            with open(os.path.join(admin, "gitdir"), encoding="utf-8") as f:
+            with open(gitdir, encoding="utf-8") as f:
                 back = f.read().strip()
         except OSError:
             continue
-        if os.path.realpath(os.path.join(admin, back)) != os.path.realpath(dot):
+        if os.path.abspath(os.path.join(admin, back)) != dot:
             continue
         out.append((shared, admin))
     return out
@@ -205,10 +228,10 @@ def git_admin_dirs(root, h=None):
 def _admin_rules(root, h):
     """Every shared admin folder once, then every own entry: the own entries must come last, or a second
     worktree of the same repository would close the first one's entry again."""
-    pairs = git_admin_dirs(root, h)
-    shared = sorted({s for s, _ in pairs})
+    shared = _project_admin_dirs(h)
+    pairs = _own_admin_dirs(root, shared)
     own = sorted({o for _, o in pairs})
-    return shared, own
+    return sorted(shared), own
 
 
 def protected(h):
@@ -604,7 +627,7 @@ def reclaim(h=None, busy=(), busy_fn=None, now=None, dry_run=False, deps_idle=DE
             removable.append((info.last_modified, path, idle, info.base_repo))
         elif idle >= expire_idle:
             report["kept_dirty"].append({"path": path, "status": "dirty" if info.dirty else info.unpushed_status})
-        if idle >= deps_idle:
+        if info.valid and idle >= deps_idle:
             for d in regenerable(path):
                 if not os.path.realpath(d).startswith(path + os.sep):
                     continue
