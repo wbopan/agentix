@@ -468,10 +468,10 @@ final class AppModel {
     @ObservationIgnored var visibleCounts: [String: Int] = [:]
     var visibleSessionIDs: Set<String> { Set(visibleCounts.keys) }
 
-    func retainVisible(_ id: String) {
+    func retainVisible(_ id: String, windowID: String? = nil) {
         visibleCounts[id, default: 0] += 1
         touchDetail(id)
-        if NotificationManager.shared.isAppActive {
+        if NotificationManager.shared.isWindowActive(windowID) {
             markRead(id)
         }
     }

@@ -179,6 +179,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     @ObservationIgnored private var lastReportedSession: String?
     @ObservationIgnored private var lastPresenceSentAt: Date = .distantPast
     @ObservationIgnored private var presenceTask: Task<Void, Never>?
+    @ObservationIgnored private var presenceQueue = PresenceDeliveryQueue()
     @ObservationIgnored private nonisolated(unsafe) var appObservers: [NSObjectProtocol] = []
     @ObservationIgnored private nonisolated(unsafe) var distributedObservers: [NSObjectProtocol] = []
 
@@ -598,8 +599,45 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func isCurrentlyViewing(sessionID: String) -> Bool {
+#if os(macOS)
+        return activity.isViewing(sessionID, visibleWindowOrder: Self.queryVisibleWindowOrder())
+#else
         guard let model else { return false }
         return model.visibleSessionIDs.contains(sessionID) || activeSessionID == sessionID
+#endif
+    }
+
+    /// Sessions currently displayed in a visible, non-miniaturized window while the app is active.
+    var activelyVisibleSessionIDs: Set<String> {
+        guard isAppActive else { return [] }
+#if os(macOS)
+        return activity.effectiveVisibleSessions(visibleWindowOrder: Self.queryVisibleWindowOrder())
+#else
+        var out = model?.visibleSessionIDs ?? []
+        if let sid = activeSessionID, !sid.isEmpty { out.insert(sid) }
+        return out
+#endif
+    }
+
+    /// True while the app is active and `sessionID` is visible in an on-screen, non-miniaturized window.
+    func isSessionActivelyVisible(_ sessionID: String) -> Bool {
+        guard isAppActive, !sessionID.isEmpty else { return false }
+#if os(macOS)
+        return activity.isViewing(sessionID, visibleWindowOrder: Self.queryVisibleWindowOrder())
+#else
+        return (model?.visibleSessionIDs.contains(sessionID) ?? false) || activeSessionID == sessionID
+#endif
+    }
+
+    /// True while the app is active and the given window (when provided on macOS) is visible and not miniaturized.
+    func isWindowActive(_ windowID: String?) -> Bool {
+        guard isAppActive else { return false }
+#if os(macOS)
+        guard let windowID, !windowID.isEmpty else { return true }
+        return Self.queryVisibleWindowOrder().contains(windowID)
+#else
+        return true
+#endif
     }
 
     private func dispatchNotificationResponse(
@@ -808,22 +846,67 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         }
         activity.sceneActive = active
 #if os(macOS)
+        let visibleIDs = Self.queryVisibleWindowOrder()
         activity.macAppActive = Self.queryMacAppIsActive()
-        activity.macHasVisibleWindow = Self.queryMacHasVisibleWindow()
+        activity.macHasVisibleWindow = !visibleIDs.isEmpty
+        activeSessionID = activity.effectiveSession(visibleWindowOrder: visibleIDs)
 #endif
         recomputePresence(immediate: true)
     }
 
-    func updateActiveSession(_ sessionID: String?) {
-        guard activeSessionID != sessionID else { return }
-        activeSessionID = sessionID
+    func updateActiveSession(_ sessionID: String?, windowID: String = AppActivityState.primaryWindowID) {
+        let previousEffective = activeSessionID
+        activity.setFocusedSession(sessionID, forWindow: windowID)
+#if os(macOS)
+        let visibleIDs = Self.queryVisibleWindowOrder()
+        let nextEffective = activity.effectiveSession(visibleWindowOrder: visibleIDs)
+        guard previousEffective != nextEffective else { return }
+        activeSessionID = nextEffective
+        activity.macAppActive = Self.queryMacAppIsActive()
+        activity.macHasVisibleWindow = !visibleIDs.isEmpty
+#else
+        let nextEffective = activity.effectiveSession(visibleWindowOrder: [])
+        guard previousEffective != nextEffective else { return }
+        activeSessionID = nextEffective
+#endif
         lastInteractionAt = Date()
         activity.isIdle = false
-#if os(macOS)
-        activity.macAppActive = Self.queryMacAppIsActive()
-        activity.macHasVisibleWindow = Self.queryMacHasVisibleWindow()
-#endif
         recomputePresence(immediate: true)
+    }
+
+    func updateWindowState(windowID: String, focusedSession: String?, visibleSessions: Set<String>) {
+        let previousEffective = activeSessionID
+        activity.setFocusedSession(focusedSession, forWindow: windowID)
+        activity.setVisibleSessions(visibleSessions, forWindow: windowID)
+#if os(macOS)
+        let visibleIDs = Self.queryVisibleWindowOrder()
+        let nextEffective = activity.effectiveSession(visibleWindowOrder: visibleIDs)
+        let appActive = Self.queryMacAppIsActive()
+        let hasWindow = !visibleIDs.isEmpty
+        let changed = previousEffective != nextEffective
+            || activity.macAppActive != appActive
+            || activity.macHasVisibleWindow != hasWindow
+        guard changed else { return }
+        activeSessionID = nextEffective
+        activity.macAppActive = appActive
+        activity.macHasVisibleWindow = hasWindow
+        recomputePresence(immediate: true)
+#else
+        let nextEffective = activity.effectiveSession(visibleWindowOrder: [])
+        guard previousEffective != nextEffective else { return }
+        activeSessionID = nextEffective
+        recomputePresence(immediate: true)
+#endif
+    }
+
+    func removeWindow(_ windowID: String) {
+        activity.removeWindow(windowID)
+#if os(macOS)
+        syncMacActivityState()
+#else
+        activeSessionID = activity.effectiveSession(visibleWindowOrder: [])
+        recomputePresence(immediate: true)
+#endif
     }
 
     func recordInteraction() {
@@ -834,11 +917,58 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             needsRecompute = true
         }
 #if os(macOS)
+        let visibleIDs = Self.queryVisibleWindowOrder()
         let appActive = Self.queryMacAppIsActive()
-        let hasWindow = Self.queryMacHasVisibleWindow()
-        if activity.macAppActive != appActive || activity.macHasVisibleWindow != hasWindow {
+        let hasWindow = !visibleIDs.isEmpty
+        let nextEffective = activity.effectiveSession(visibleWindowOrder: visibleIDs)
+        if activity.macAppActive != appActive || activity.macHasVisibleWindow != hasWindow || activeSessionID != nextEffective {
             activity.macAppActive = appActive
             activity.macHasVisibleWindow = hasWindow
+            activeSessionID = nextEffective
+            needsRecompute = true
+        }
+#endif
+        if needsRecompute {
+            recomputePresence(immediate: true)
+        }
+    }
+
+    /// Atomically updates the target window's focused and visible sessions and clears idle before
+    /// emitting a single presence update, preventing an idle A -> B navigation from reporting stale A.
+    func recordInteraction(activeSession: String?, visibleSessions: Set<String>? = nil, windowID: String?) {
+        lastInteractionAt = Date()
+        var needsRecompute = false
+        if activity.isIdle {
+            activity.isIdle = false
+            needsRecompute = true
+        }
+#if os(macOS)
+        let visibleIDs = Self.queryVisibleWindowOrder()
+        let resolvedWindowID = windowID ?? visibleIDs.first
+        if let resolvedWindowID {
+            activity.setFocusedSession(activeSession, forWindow: resolvedWindowID)
+            if let visibleSessions {
+                activity.setVisibleSessions(visibleSessions, forWindow: resolvedWindowID)
+            }
+        }
+        let appActive = Self.queryMacAppIsActive()
+        let hasWindow = !visibleIDs.isEmpty
+        let nextEffective = activity.effectiveSession(visibleWindowOrder: visibleIDs)
+        if activity.macAppActive != appActive || activity.macHasVisibleWindow != hasWindow || activeSessionID != nextEffective {
+            activity.macAppActive = appActive
+            activity.macHasVisibleWindow = hasWindow
+            activeSessionID = nextEffective
+            needsRecompute = true
+        }
+#else
+        let resolvedWindowID = windowID ?? AppActivityState.primaryWindowID
+        activity.setFocusedSession(activeSession, forWindow: resolvedWindowID)
+        if let visibleSessions {
+            activity.setVisibleSessions(visibleSessions, forWindow: resolvedWindowID)
+        }
+        let nextEffective = activity.effectiveSession(visibleWindowOrder: [])
+        if activeSessionID != nextEffective {
+            activeSessionID = nextEffective
             needsRecompute = true
         }
 #endif
@@ -848,13 +978,27 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
 #if os(macOS)
-    func syncMacActivityState(activeOverride: Bool? = nil, excluding closingWindow: NSWindow? = nil) {
+    func syncMacActivityState(
+        activeOverride: Bool? = nil,
+        excluding closingWindow: NSWindow? = nil,
+        removingClosedWindow: Bool = false
+    ) {
+        if removingClosedWindow, let closingWindow {
+            activity.removeWindow(MacWindows.windowID(for: closingWindow))
+        }
         let nextAppActive = activeOverride ?? Self.queryMacAppIsActive()
-        let nextVisible = Self.queryMacHasVisibleWindow(excluding: closingWindow)
+        let visibleIDs = Self.queryVisibleWindowOrder(excluding: closingWindow)
+        let nextVisible = !visibleIDs.isEmpty
+        let nextSession = activity.effectiveSession(visibleWindowOrder: visibleIDs)
         let becameActive = nextAppActive && nextVisible && (!activity.macAppActive || !activity.macHasVisibleWindow || activeOverride == true)
-        guard activity.macAppActive != nextAppActive || activity.macHasVisibleWindow != nextVisible || (becameActive && activity.isIdle) else { return }
+        let stateChanged = activity.macAppActive != nextAppActive
+            || activity.macHasVisibleWindow != nextVisible
+            || activeSessionID != nextSession
+            || (becameActive && activity.isIdle)
+        guard stateChanged else { return }
         activity.macAppActive = nextAppActive
         activity.macHasVisibleWindow = nextVisible
+        activeSessionID = nextSession
         if becameActive {
             lastInteractionAt = Date()
             activity.isIdle = false
@@ -922,19 +1066,30 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         lastReportedActive = active
         lastReportedSession = sessionID
         lastPresenceSentAt = Date()
-        let deviceID = Self.deviceID
-        Task {
-            let bgID = useBackgroundTask ? self.beginBackgroundTask(name: "swarm-presence-inactive") : .invalid
-            defer { if bgID != .invalid { self.endBackgroundTask(bgID) } }
-            do {
-                if let model = self.model {
-                    try await model.api.updatePresence(deviceID: deviceID, activeSession: sessionID, active: active)
-                } else {
-                    try await API.updateBackgroundPresence(deviceID: deviceID, activeSession: sessionID, active: active)
-                }
-            } catch {
-                // Presence is best-effort and leases expire automatically on the server.
+        let payload = PresencePayload(active: active, sessionID: sessionID, useBackgroundTask: useBackgroundTask)
+        guard let initial = presenceQueue.enqueue(payload) else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            var current: PresencePayload? = initial
+            while let next = current {
+                await self.transmitPresence(next)
+                current = self.presenceQueue.finishCurrent()
             }
+        }
+    }
+
+    private func transmitPresence(_ payload: PresencePayload) async {
+        let deviceID = Self.deviceID
+        let bgID = payload.useBackgroundTask ? beginBackgroundTask(name: "swarm-presence-inactive") : .invalid
+        defer { if bgID != .invalid { endBackgroundTask(bgID) } }
+        do {
+            if let model {
+                try await model.api.updatePresence(deviceID: deviceID, activeSession: payload.sessionID, active: payload.active)
+            } else {
+                try await API.updateBackgroundPresence(deviceID: deviceID, activeSession: payload.sessionID, active: payload.active)
+            }
+        } catch {
+            // Presence is best-effort and leases expire automatically on the server.
         }
     }
 
@@ -963,14 +1118,18 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
                 }
             )
         }
-        for name in [NSWindow.willCloseNotification, NSWindow.didMiniaturizeNotification] {
-            appObservers.append(
-                center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
-                    nonisolated(unsafe) let window = note.object as? NSWindow
-                    MainActor.assumeIsolated { self?.syncMacActivityState(excluding: window) }
-                }
-            )
-        }
+        appObservers.append(
+            center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] note in
+                nonisolated(unsafe) let window = note.object as? NSWindow
+                MainActor.assumeIsolated { self?.syncMacActivityState(excluding: window, removingClosedWindow: true) }
+            }
+        )
+        appObservers.append(
+            center.addObserver(forName: NSWindow.didMiniaturizeNotification, object: nil, queue: .main) { [weak self] note in
+                nonisolated(unsafe) let window = note.object as? NSWindow
+                MainActor.assumeIsolated { self?.syncMacActivityState(excluding: window) }
+            }
+        )
         let dist = DistributedNotificationCenter.default()
         distributedObservers.append(
             dist.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
@@ -1024,8 +1183,12 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         NSApp?.isActive ?? false
     }
 
+    private static func queryVisibleWindowOrder(excluding closingWindow: NSWindow? = nil) -> [String] {
+        MacWindows.visibleChatWindowIDs(excluding: closingWindow)
+    }
+
     private static func queryMacHasVisibleWindow(excluding closingWindow: NSWindow? = nil) -> Bool {
-        MacWindows.hasVisibleChatWindow(excluding: closingWindow)
+        !queryVisibleWindowOrder(excluding: closingWindow).isEmpty
     }
 
     private static func hasActiveMacWindow() -> Bool {
