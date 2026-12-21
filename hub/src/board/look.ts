@@ -143,13 +143,20 @@ export function refreshAutoShape(b: Board, name: string, notifyRunner = true): b
   return true;
 }
 
-function resolveCollisionWithStats(b: Board, a: Row, sib: SiblingStats): void {
+function resolveCollisionWithStats(
+  b: Board,
+  a: Row,
+  sib: SiblingStats,
+  preseeded?: { manualShape: boolean; manualColor: boolean },
+): void {
   const name = String(a.name);
   if (name === b.link.homeAgent?.()) return;
   const look = parseLook(a.look);
+  const fixedShape = preseeded ? preseeded.manualShape : isManualShape(look);
+  const fixedColor = preseeded ? preseeded.manualColor : isManualColor(look);
   let dirty = false;
 
-  if (!isManualShape(look)) {
+  if (!fixedShape) {
     const curValid = Boolean(look.shape && GLYPHS.includes(look.shape));
     if (!curValid || sib.glyphs.has(look.shape!)) {
       const nextShape = pickAutoShape(b, a, sib.glyphs);
@@ -161,7 +168,7 @@ function resolveCollisionWithStats(b: Board, a: Row, sib: SiblingStats): void {
     }
   }
 
-  if (!isManualColor(look)) {
+  if (!fixedColor) {
     const current = look.color || autoColor(name);
     const nextColor = pickSiblingColor(name, sib.colors, current);
     if (nextColor !== look.color) {
@@ -178,9 +185,11 @@ function resolveCollisionWithStats(b: Board, a: Row, sib: SiblingStats): void {
     }
   }
 
-  if (look.shape && GLYPHS.includes(look.shape)) sib.glyphs.add(look.shape);
-  const effectiveInk = (look.color || autoColor(name)).toUpperCase();
-  sib.colors.set(effectiveInk, (sib.colors.get(effectiveInk) ?? 0) + 1);
+  if (!preseeded?.manualShape && look.shape && GLYPHS.includes(look.shape)) sib.glyphs.add(look.shape);
+  if (!preseeded?.manualColor) {
+    const effectiveInk = (look.color || autoColor(name)).toUpperCase();
+    sib.colors.set(effectiveInk, (sib.colors.get(effectiveInk) ?? 0) + 1);
+  }
 }
 
 /** Resolves color (and close-runner-up glyph) collisions when an agent is pinned into a group.
@@ -194,13 +203,32 @@ export function avoidSiblingCollisions(b: Board, name: string): void {
   resolveCollisionWithStats(b, a, sib);
 }
 
-/** Batch variant for promoting multiple children into the same pin group with a single sibling query. */
+/** Batch variant for promoting multiple children into the same pin group with a single sibling query.
+ *  Pre-seeds every fixed (manual/home) shape and color in the batch before resolving automatic fields
+ *  so earlier automatic siblings never collide with later manual picks. */
 export function avoidSiblingCollisionsBatch(b: Board, names: string[], pinGroup: string): void {
   if (!names.length || !pinGroup || pinGroup === "none") return;
   const sib = siblingStats(b, new Set(names), pinGroup);
+  const home = b.link.homeAgent?.();
+  const entries: { row: Row; manualShape: boolean; manualColor: boolean }[] = [];
+
   for (const name of names) {
-    const a = b.agent(name);
-    if (a && String(a.pin || "none") === pinGroup) resolveCollisionWithStats(b, a, sib);
+    const row = b.agent(name);
+    if (!row || String(row.pin || "none") !== pinGroup) continue;
+    const look = parseLook(row.look);
+    const isHome = name === home;
+    const manualShape = isHome || isManualShape(look);
+    const manualColor = isHome || isManualColor(look);
+    if (manualShape && look.shape && GLYPHS.includes(look.shape)) sib.glyphs.add(look.shape);
+    if (manualColor) {
+      const ink = (look.color || autoColor(name)).toUpperCase();
+      sib.colors.set(ink, (sib.colors.get(ink) ?? 0) + 1);
+    }
+    entries.push({ row, manualShape, manualColor });
+  }
+
+  for (const entry of entries) {
+    resolveCollisionWithStats(b, entry.row, sib, entry);
   }
 }
 

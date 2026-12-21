@@ -2729,5 +2729,22 @@ describe("client_msg_id idempotency", () => {
     expect(runnerOrganizeBodies).toHaveLength(2);
     expect(runnerOrganizeBodies[1]).toEqual({ title: "Keynote Slides", shape: "slides" });
     expect(wsSent.filter((m) => m.type === "organize")).toHaveLength(0);
+
+    // Combined rename + manual color (without explicit shape) still refreshes the automatic glyph and forwards all three.
+    const res3 = await hub.fetch(new Request("https://hub.test/v1/sessions/S-ORG/organize", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Visa Passport", color: "#9A3550" }),
+    }));
+    expect(res3.status).toBe(200);
+    expect(runnerOrganizeBodies).toHaveLength(3);
+    expect(runnerOrganizeBodies[2]).toEqual({ title: "Visa Passport", color: "#9A3550", shape: "passport" });
+    expect(JSON.parse(String(hub.board.agent(String(adopted.name))!.look))).toMatchObject({
+      shape: "passport",
+      color: "#9A3550",
+      manualShape: false,
+      manualColor: true,
+    });
+    expect(wsSent.filter((m) => m.type === "organize")).toHaveLength(0);
   });
 });

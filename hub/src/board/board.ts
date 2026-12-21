@@ -856,7 +856,8 @@ export class Board {
         }
         if (Object.keys(echo).length) this.link.send(a.machine, { type: "organize", session, ...echo });
       }
-    } else if (titleChanged && look.refreshAutoShape(this, String(a.name), sendEcho)) {
+    }
+    if (titleChanged && !("shape" in lookChange) && look.refreshAutoShape(this, String(a.name), sendEcho)) {
       const refreshed = look.parseLook(this.agent(a.name)?.look);
       if (refreshed.shape) resolved.shape = refreshed.shape;
     }

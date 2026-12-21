@@ -306,4 +306,51 @@ describe("board look selection, sibling dedup, and spawn options", () => {
     }
     expect(topColors.size).toBe(9);
   });
+
+  it("pre-seeds manual fields during batch promotion so earlier auto siblings never collide with later manual picks", () => {
+    const t = setup();
+    const lead = t.board.adopt("mac", { cwd: "~", engine: "codex", model: "gpt-5", session_id: "S-LEAD" }).name as string;
+    t.call(lead, "update", { pin: "toplevel" });
+
+    // Top-level already occupies coffee + rose.
+    t.call(lead, "spawn", {
+      id: "top-coffee", name: "Top", channel: "tc", brief_title: "Work", brief: "go", repo: "none",
+      pin: "toplevel", shape: "coffee", color: "rose",
+    });
+
+    // Another host has an auto child ordered BEFORE a manual child (chat + peach) and a half-manual child (amber).
+    t.call(lead, "spawn", {
+      id: "host-a", name: "Host", channel: "ha", brief_title: "Host", brief: "go", repo: "none", pin: "toplevel",
+    });
+    t.call(lead, "spawn", {
+      id: "kid-2", name: "X", channel: "k2", brief_title: "Coffee chat", brief: "go", repo: "none", pin: "host-a",
+    });
+    // Force kid-2's auto color to rose (colliding with top-coffee) so promotion must pick a fresh sibling color.
+    t.board.sql.exec(
+      "UPDATE agents SET look = ? WHERE name = ?",
+      JSON.stringify({ shape: "coffee", color: BADGE_COLORS.rose, manualShape: false, manualColor: false }),
+      "kid-2",
+    );
+    t.call(lead, "spawn", {
+      id: "manual-kid", name: "Manual", channel: "mk", brief_title: "Work", brief: "go", repo: "none",
+      pin: "host-a", shape: "chat", color: "peach",
+    });
+    t.call(lead, "spawn", {
+      id: "half-manual", name: "Half", channel: "hm", brief_title: "Work", brief: "go", repo: "none",
+      pin: "host-a", color: "amber",
+    });
+
+    // Unpinning host-a promotes kid-2, manual-kid, and half-manual to toplevel together.
+    t.call(lead, "update", { agent: "host-a", pin: "none" });
+    const kid2 = JSON.parse(String(t.board.agent("kid-2")!.look));
+    const manual = JSON.parse(String(t.board.agent("manual-kid")!.look));
+    const half = JSON.parse(String(t.board.agent("half-manual")!.look));
+    expect(manual.shape).toBe("chat");
+    expect(manual.color).toBe(BADGE_COLORS.peach);
+    expect(half.color).toBe(BADGE_COLORS.amber);
+    expect(kid2.color).not.toBe(BADGE_COLORS.rose);
+    expect(kid2.color).not.toBe(BADGE_COLORS.peach);
+    expect(kid2.color).not.toBe(BADGE_COLORS.amber);
+    expect(kid2.shape).not.toBe("chat");
+  });
 });
