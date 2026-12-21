@@ -4,7 +4,7 @@
 // for the rebuild inventory and read by the private deployment's scripts.
 
 import { execFile } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { lstat, readdir, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { HOME } from "../env/paths";
@@ -18,6 +18,7 @@ export const IN_PROGRESS_SENTINELS = ["rebase-merge", "rebase-apply", "MERGE_HEA
 
 /** Expected operational error during worktree management. */
 export class WorktreeError extends Error {}
+export class WorktreeRegistrationError extends WorktreeError {}
 
 export interface WorktreeInfo {
   agent: string;
@@ -160,6 +161,33 @@ async function revParsePath(repoDir: string, flag: string): Promise<string | nul
 const gitCommonDir = (repoDir: string) => revParsePath(repoDir, "--git-common-dir");
 const gitDir = (repoDir: string) => revParsePath(repoDir, "--git-dir");
 
+// Git can reuse a pruned worktree ID. rev-parse then succeeds against the
+// sibling's index. A missing registration is distinct from a known mismatch.
+function registration(path: string): { admin: string; matches: boolean } | null {
+  const dot = join(path, ".git");
+  try {
+    if (!lstatSync(dot).isFile()) return null;
+    const line = readFileSync(dot, "utf8").trim();
+    if (!line.startsWith("gitdir:")) return null;
+    const admin = realpathSync.native(resolve(path, line.slice(7).trim()));
+    if (basename(dirname(admin)) !== "worktrees") return null;
+    const back = join(admin, "gitdir");
+    if (!lstatSync(back).isFile()) return null;
+    const target = readFileSync(back, "utf8").trim();
+    if (!target) return null;
+    return { admin, matches: realpathLoose(resolve(admin, target)) === realpathSync.native(dot) };
+  } catch { return null; }
+}
+
+export function hasMismatchedRegistration(path: string): boolean {
+  return registration(path)?.matches === false;
+}
+
+function registeredHere(path: string, common: string | null): boolean {
+  const entry = registration(path);
+  return !!common && !!entry?.matches && dirname(entry.admin) === join(common, "worktrees");
+}
+
 async function originHead(baseRepo: string): Promise<string | null> {
   const res = await runGit(baseRepo, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], quiet);
   const ref = res.stdout.trim();
@@ -270,10 +298,13 @@ export async function ensureWorktree(agent: string, repo: string, o: EnsureOptio
   if (existsSync(wtPath)) {
     const inside = await runGit(wtPath, ["rev-parse", "--is-inside-work-tree"], quiet);
     const wtCommon = await gitCommonDir(wtPath);
-    if (inside.code === 0 && inside.stdout.trim() === "true" && wtCommon === baseCommon) return { path: realpathLoose(wtPath), reused: true };
+    if (inside.code === 0 && inside.stdout.trim() === "true" && wtCommon === baseCommon &&
+        registeredHere(wtPath, wtCommon)) {
+      return { path: realpathLoose(wtPath), reused: true };
+    }
     // An empty placeholder folder (left by a legacy restore) can be replaced cleanly.
     if (isDir(wtPath) && readdirSync(wtPath).length === 0) rmdirSync(wtPath);
-    else throw new WorktreeError(`path already exists and is not a valid worktree of ${repoName}: ${wtPath}`);
+    else throw new WorktreeRegistrationError(`path already exists and is not a valid worktree of ${repoName}: ${wtPath}`);
   }
 
   if (fetch) {
@@ -339,7 +370,8 @@ export async function inspectWorktree(path: string, agent: string): Promise<Work
   const lastMod = await computeLastModified(wtPath, gd);
 
   const inside = await runGit(wtPath, ["rev-parse", "--is-inside-work-tree"], quiet);
-  if (inside.code !== 0 || inside.stdout.trim() !== "true" || gd === null || baseRepo === null) {
+  if (inside.code !== 0 || inside.stdout.trim() !== "true" || gd === null || baseRepo === null ||
+      (gd !== commonDir && !registeredHere(wtPath, commonDir))) {
     return {
       agent, repo: repoName, path: wtPath, base_repo: baseRepo, branch: null, dirty: true, has_unpushed: true,
       unpushed_status: "invalid", ahead: 0, unpushed_commits: 0, last_modified: lastMod,
@@ -441,7 +473,12 @@ export async function closeWorktreePath(path: string, o: CloseOptions = {}): Pro
   const agentName = parts[0];
   if (!existsSync(resolved)) throw new WorktreeError(`worktree does not exist: ${resolved}`);
 
-  const baseRepo = baseRepoFromCommonDir(await gitCommonDir(resolved));
+  const commonDir = await gitCommonDir(resolved);
+  // Even force must not remove a different checkout or prune its metadata.
+  if (existsSync(join(resolved, ".git")) && !registeredHere(resolved, commonDir)) {
+    throw new WorktreeError(`refusing to close ${resolved}: invalid worktree registration`);
+  }
+  const baseRepo = baseRepoFromCommonDir(commonDir);
   const baseOk = () => baseRepo !== null && existsSync(join(baseRepo, ".git"));
   if (fetchBeforeCheck && baseOk()) await runGit(baseRepo!, ["fetch", "--prune", "origin"], { check: !force, timeout: 60 });
 

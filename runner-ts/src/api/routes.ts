@@ -35,6 +35,7 @@ import {
   type AsrStoreView,
   type SettingsStoreView,
 } from "../plugins/settings";
+import { WorktreeRegistrationError } from "../home/worktrees";
 import { BodyTooLargeError, BusyError, ConflictError, ForbiddenError, NotFoundError, ReadOnlyError, ValidationError } from "../store/errors";
 import { type Store } from "../store/index";
 import { nudge as nudgeShared } from "../sync/shared";
@@ -165,7 +166,7 @@ export function buildRouter(deps: RouteDeps): Router {
       return json(404, { error: "not found" });
     }
     if (e instanceof ReadOnlyError) return json(409, { error: "This conversation is read-only" });
-    if (e instanceof ConflictError || e instanceof WikiConflict) return json(409, { error: e.message });
+    if (e instanceof ConflictError || e instanceof WikiConflict || e instanceof WorktreeRegistrationError) return json(409, { error: e.message });
     if (e instanceof BusyError) return json(503, { error: e.message });
     if (e instanceof AcpDetached) return json(503, { error: e.message });
     if (e instanceof AcpError) return json(502, { error: e.message });
