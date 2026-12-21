@@ -74,17 +74,18 @@ enum Badge {
     static func glyph(_ name: String) -> Glyph? { tables.glyphs[name] }
     static func valid(_ shape: String?) -> String? { shape.flatMap { tables.glyphs[$0] != nil ? $0 : nil } }
 
-    /// The glyph an agent's id (and name and brief, where known) points to, the same rules swarmd
-    /// uses when it first dresses an agent: hits in the id or name count twice, in the brief once,
-    /// times the rule's weight; the most wins, ties go to the earlier rule.
+    /// The glyph an agent's id (and name and brief, where known) points to, the same rules the hub
+    /// uses when it first dresses an agent: hits in the id or name count 2x and in the brief 1.2x
+    /// (each capped at 2 per rule), times the rule's weight; the highest score wins, ties go to the
+    /// earlier rule.
     static func auto(_ id: String, name: String = "", brief: String = "") -> String {
         let strong = "\(id) \(name)"
         let count = { (re: NSRegularExpression, s: String) in
-            Double(re.numberOfMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length)))
+            min(2.0, Double(re.numberOfMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length))))
         }
         var best = fallback, score = 0.0
         for (re, glyph, w) in tables.rules {
-            let n = w * (2 * count(re, strong) + count(re, brief))
+            let n = w * (2 * count(re, strong) + 1.2 * count(re, brief))
             if n > score { score = n; best = glyph }
         }
         return best

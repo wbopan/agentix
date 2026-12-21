@@ -151,6 +151,8 @@ export function tools() {
       repo: str("A repository from `environment.repos` (listed by `agents`), or `\"none\"` for non-code tasks. A repo gives it an isolated worktree at `~/worktrees/<id>/<repo>` as its working directory. Always pass explicitly."),
       model: str(`Optional. Omit to inherit yours, pass a bare engine name (\`codex\`, \`claude-code\`, \`antigravity\`) for its backend-maintained default, or \`engine/model\` for a specific model/effort from \`agents\`. Leave unset unless ${P} asked for another or the task clearly calls for one.`),
       pin: str(`\`"none"\` (default, silent), \`"toplevel"\`, or \`"<host>"\` (under a \`toplevel\` agent). Only pinned, unfolded agents notify ${P}.`),
+      shape: str("Optional badge glyph (any glyph listed on `update`). Omit for automatic selection from id, name and brief."),
+      color: str("Optional badge color name or hex (same values as `update`). Omit for automatic color (avoids collisions among pinned siblings)."),
     },
     ["id", "name", "brief_title", "channel", "brief", "repo"],
   ),

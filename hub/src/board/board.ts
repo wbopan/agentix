@@ -3,7 +3,6 @@
 
 import type { BoardMessage, Hello } from "@agentix/protocol";
 import { ablation } from "../ablation";
-import { GLYPHS, autoGlyph } from "../badges";
 import { stripHiddenBlocks, wrapHandoff } from "../messages";
 import { channelOf, engineFamily, parseModel, person, sameEngineFamily, uniqueName } from "../text";
 import { PAGE, RECYCLE_CTX_MIN, RECYCLE_IDLE_MS, RETIRED_PER_AGENT_MAX, SUB_LOOP_MAX, SUB_LOOP_WINDOW, SYSTEM, oneLine, refuse, type EngineInfo, type Link, type PeerAgent, type ReservedUserChat, type ResolvedContext, type Row, type Sql, type ToolResult, type TurnTarget, type UserRecyclePlan } from "./base";
@@ -11,6 +10,7 @@ import { SCHEMA, migrate } from "./schema";
 import { wakeHeader, type WakeKind } from "./wake";
 import * as format from "./format";
 import * as home from "./home";
+import * as look from "./look";
 import * as pins from "./pins";
 import * as recycle from "./recycle";
 import * as runner from "./runner";
@@ -32,16 +32,9 @@ export class Board {
     migrate(sql);
   }
 
-  /** The agent's glyph, chosen from its id, name and brief the first time it needs one, then kept. */
+  /** The agent's badge look, chosen from its id, name, brief and pinned siblings the first time it needs one. */
   private glyphOf(name: string): Row {
-    const a = this.agent(name)!;
-    let look: Row = {};
-    try { look = JSON.parse(String(a.look || "{}")); } catch { /* empty */ }
-    if (!GLYPHS.includes(look.shape)) {
-      look.shape = autoGlyph(String(a.name), String(a.display_name || ""), String(a.brief_title || ""));
-      this.sql.exec("UPDATE agents SET look = ? WHERE name = ?", JSON.stringify(look), a.name);
-    }
-    return look;
+    return look.ensureLook(this, name);
   }
 
   all(query: string, ...bindings: unknown[]): Row[] { return this.sql.exec(query, ...bindings).toArray(); }
@@ -684,9 +677,8 @@ export class Board {
 
   /** Applies an agent's badge (`shape`, the glyph, and `color`) to its conversation. */
   dress(a: Row, machine: string, session: string): void {
-    const raw = this.glyphOf(String(a.name));
-    const look = Object.fromEntries((["shape", "color"] as const).filter((k) => raw[k]).map((k) => [k, raw[k]]));
-    this.link.send(machine, { type: "organize", session, ...look });
+    const raw = look.ensureLook(this, String(a.name));
+    this.link.send(machine, { type: "organize", session, ...look.wireLook(raw) });
   }
 
   /** Resolve an MCP caller. Bind a runner's known agent or allocate an external caller's address once. */
@@ -833,36 +825,50 @@ export class Board {
     }
   }
 
-  /** The app changed a conversation's badge (`shape`, the glyph, and `color`) or display name (`title`). */
-  restyleConversation(session: string, change: Row): void {
+  /** The app changed a conversation's badge (`shape`, the glyph, and `color`) or display name (`title`).
+   *  Returns the resolved payload (`title`/`shape`/`color`) so callers forwarding to a runner never overwrite
+   *  a hub-resolved automatic mark with a raw `null`. */
+  restyleConversation(session: string, change: Row, opts?: { sendEcho?: boolean }): Row {
     const a = this.bySession(session);
-    if (!a) return;
-    const lookChange = Object.fromEntries(["shape", "color"].filter((k) => k in change).map((k) => [k, change[k]]));
-    if (Object.keys(lookChange).length) this.restyle(a, lookChange);
-    if ("shape" in lookChange) {
-      // Automatic (or a name that is no glyph): the conversation gets the glyph swarmd picked back.
-      const shape = JSON.parse(this.agent(a.name)?.look || "{}").shape;
-      if (shape !== String(lookChange.shape ?? "").trim()) this.link.send(a.machine, { type: "organize", session, shape });
-    }
+    if (!a) return { ...change };
+    const resolved: Row = { ...change };
+    const sendEcho = opts?.sendEcho !== false;
+    let titleChanged = false;
     if ("title" in change && typeof change.title === "string") {
       const next = oneLine(change.title);
       if (next !== a.display_name) {
         this.sql.exec("UPDATE agents SET display_name = ? WHERE name = ?", next, a.name);
-        this.names();
+        titleChanged = true;
       }
     }
+    const lookChange = Object.fromEntries(["shape", "color"].filter((k) => k in change).map((k) => [k, change[k]]));
+    if (Object.keys(lookChange).length) {
+      const next = this.restyle(a, lookChange);
+      if ("shape" in lookChange) resolved.shape = next.shape ?? null;
+      if ("color" in lookChange) resolved.color = next.color ?? null;
+      if (sendEcho) {
+        const echo: { shape?: string; color?: string } = {};
+        if ("shape" in lookChange && next.shape && next.shape !== String(lookChange.shape ?? "").trim()) {
+          echo.shape = next.shape;
+        }
+        if ("color" in lookChange && next.color && next.color !== String(lookChange.color ?? "").trim()) {
+          echo.color = next.color;
+        }
+        if (Object.keys(echo).length) this.link.send(a.machine, { type: "organize", session, ...echo });
+      }
+    }
+    if (titleChanged && !("shape" in lookChange) && look.refreshAutoShape(this, String(a.name), sendEcho)) {
+      const refreshed = look.parseLook(this.agent(a.name)?.look);
+      if (refreshed.shape) resolved.shape = refreshed.shape;
+    }
+    if (titleChanged) this.names();
+    return resolved;
   }
 
   /** Records the badge (`shape`/`color`) a conversation was given; an empty glyph goes back to the one its id, name and brief point to. */
-  restyle(a: Row, change: Row): void {
-    if (!Object.keys(change).length) return;
-    const look = JSON.parse(this.agent(a.name)?.look || "{}");
-    for (const [k, v] of Object.entries(change)) {
-      if (v === null || v === undefined || String(v).trim() === "") delete look[k];
-      else look[k] = String(v).trim();
-    }
-    if (!GLYPHS.includes(look.shape)) look.shape = autoGlyph(String(a.name), String(a.display_name || ""), String(a.brief_title || ""));
-    this.sql.exec("UPDATE agents SET look = ? WHERE name = ?", JSON.stringify(look), a.name);
+  restyle(a: Row, change: Row): look.StoredLook {
+    if (!Object.keys(change).length) return look.parseLook(this.agent(a.name)?.look);
+    return look.applyRestyle(this, a, change);
   }
 
   channel(input: unknown): string {
