@@ -40,10 +40,11 @@ export function collectSelectionLines(range: Range): SelectionGeometry {
   const rawRects: LineRect[] = [];
   let firstEl: Element | null = null;
   let lastEl: Element | null = null;
+  let sawSelectedText = false;
   const sub = document.createRange();
 
   const clipBounds = (el: Element | null): { left: number; right: number } | null => {
-    const scroller = el?.closest<HTMLElement>("pre, .md-table-wrap");
+    const scroller = el?.closest<HTMLElement>("pre, .md-table-wrap, .md-math");
     if (!scroller) return null;
     const sr = scroller.getBoundingClientRect();
     return sr.width > 0.5 ? { left: sr.left, right: sr.right } : null;
@@ -59,6 +60,7 @@ export function collectSelectionLines(range: Range): SelectionGeometry {
     while (s < e && /\s/.test(data[s])) s += 1;
     while (e > s && /\s/.test(data[e - 1])) e -= 1;
     if (e <= s) return;
+    sawSelectedText = true;
 
     sub.setStart(node, s);
     sub.setEnd(node, e);
@@ -104,7 +106,7 @@ export function collectSelectionLines(range: Range): SelectionGeometry {
     }
   }
 
-  if (!rawRects.length) {
+  if (!rawRects.length && !sawSelectedText) {
     for (const r of Array.from(range.getClientRects())) {
       if (r.width > 0.5 && r.height > 4) {
         rawRects.push({ top: r.top, bottom: r.bottom, left: r.left, right: r.right });

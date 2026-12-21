@@ -1161,3 +1161,171 @@ test("selection quote pill anchors tightly across list/code, boundaries, scroll,
     `Reverse upward drag must still show pill tightly below selection end: pill=${JSON.stringify(pill5)} li3=${JSON.stringify(reverseBoxes[1])}`,
   );
 });
+
+test("selection pill hides on horizontal table scroll, stays hidden when clipped out, and tracks viewport/dock round-trips @gate", async ({ page }) => {
+  await page.setViewportSize({ width: 700, height: 640 });
+  await page.goto("/index.html?demo=none&platform=mac", { waitUntil: "networkidle" });
+  await page.waitForFunction(() => Boolean(window.SwarmChat));
+
+  const cols = Array.from({ length: 18 }, (_, i) => `Col${i}`);
+  const header = `| ${cols.join(" | ")} |`;
+  const sep = `| ${cols.map(() => "---").join(" | ")} |`;
+  const row = `| ${cols.map((_, i) => `Column${i}value`).join(" | ")} |`;
+  const tableMd = `${header}\n${sep}\n${row}`;
+
+  const filler = Array.from({ length: 6 }, (_, i) => ({
+    id: `rt-pad-${i}`,
+    ord: i + 1,
+    kind: i % 2 ? "agent" : "user",
+    text: `Spacer paragraph ${i + 1} to position the table and target message in the lower half of a 700x640 viewport.`,
+  }));
+
+  const belowFiller = Array.from({ length: 8 }, (_, i) => ({
+    id: `rt-bot-${i}`,
+    ord: 30 + i,
+    kind: "agent",
+    text: `Trailing spacer ${i + 1} so dock-target stays away from the bottom edge and off-screen when height shrinks to 390px.`,
+  }));
+
+  await page.evaluate(({ filler, tableMd, belowFiller }) => {
+    window.SwarmChat.receive({
+      type: "setSession",
+      sessionId: "sel-scroll-dock-rt",
+      state: "idle",
+      items: [
+        { id: "wide-table-msg", ord: 0, kind: "agent", text: tableMd },
+        ...filler,
+        { id: "dock-target", ord: 20, kind: "agent", text: "Target sentence for viewport shrink-restore and standalone dock height change verification." },
+        ...belowFiller,
+      ],
+    });
+    window.SwarmChat.receive({ type: "dock", height: 70, keyboard: 0, panel: [10, 680, 60] });
+  }, { filler, tableMd, belowFiller });
+
+  await page.waitForSelector('[data-block-id="wide-table-msg"] .md-table-wrap td', { timeout: 3000 });
+  await page.evaluate(async () => {
+    const slots = [...document.querySelectorAll("[data-block-id]")];
+    await Promise.allSettled(slots.flatMap((el) => el.getAnimations({ subtree: true }).map((a) => a.finished)));
+    window.dispatchEvent(new Event("wheel"));
+    document.querySelector('[data-block-id="wide-table-msg"]')!.scrollIntoView({ block: "start" });
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+
+  const settlePill = async () => {
+    await page.waitForSelector("#selection-reply.visible", { timeout: 3000 });
+    return page.evaluate(async () => {
+      const pill = document.getElementById("selection-reply") as HTMLElement;
+      await Promise.allSettled(pill.getAnimations().map((a) => a.finished));
+      const r = pill.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+    });
+  };
+
+  // 1. Horizontal scroll inside .md-table-wrap hides the pill immediately, and once the selected
+  // cell scrolls completely past the left clip edge, even selectionchange + swarm:viewport must
+  // keep the pill hidden (never clamp an unclipped off-screen rect to left=12).
+  const cellBox = await page.evaluate(() => {
+    const td = document.querySelectorAll('[data-block-id="wide-table-msg"] tbody td')[4] as HTMLElement;
+    const r = td.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, left: r.left, right: r.right };
+  });
+  await page.mouse.dblclick(cellBox.x, cellBox.y);
+  const tablePill = await settlePill();
+  assert(tablePill.left < cellBox.right && tablePill.right > cellBox.left,
+    `Table selection pill should align with Column4value: pill=${JSON.stringify(tablePill)} cell=${JSON.stringify(cellBox)}`);
+
+  await page.mouse.move(cellBox.x, cellBox.y);
+  await page.mouse.wheel(320, 0);
+  await page.waitForTimeout(80);
+  const afterScroll1 = await page.evaluate(() => {
+    const wrap = document.querySelector('[data-block-id="wide-table-msg"] .md-table-wrap') as HTMLElement;
+    return { scrollLeft: wrap.scrollLeft, hidden: document.getElementById("selection-reply")!.hidden };
+  });
+  assert(afterScroll1.scrollLeft > 0 && afterScroll1.hidden,
+    `Horizontal table scroll must hide the floating pill immediately: ${JSON.stringify(afterScroll1)}`);
+
+  await page.mouse.wheel(500, 0);
+  await page.waitForTimeout(80);
+  const afterClipOut = await page.evaluate(async () => {
+    const wrap = document.querySelector('[data-block-id="wide-table-msg"] .md-table-wrap') as HTMLElement;
+    const td = document.querySelectorAll('[data-block-id="wide-table-msg"] tbody td')[4] as HTMLElement;
+    document.dispatchEvent(new Event("selectionchange"));
+    window.dispatchEvent(new Event("swarm:viewport"));
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return {
+      cellRight: td.getBoundingClientRect().right,
+      wrapLeft: wrap.getBoundingClientRect().left,
+      hidden: document.getElementById("selection-reply")!.hidden,
+    };
+  });
+  assert(afterClipOut.cellRight <= afterClipOut.wrapLeft + 1 && afterClipOut.hidden,
+    `Clipped-out horizontal selection must stay hidden after selectionchange/swarm:viewport: ${JSON.stringify(afterClipOut)}`);
+
+  // 2. Viewport shrink -> restore (640 -> 390 -> 640): pill hides while selection is off-screen
+  // and recovers cleanly when viewport restores, while active window scroll stays dismissed.
+  const targetBox = await page.evaluate(async () => {
+    const p = document.querySelector('[data-block-id="dock-target"] p') as HTMLElement;
+    window.dispatchEvent(new Event("wheel"));
+    window.scrollBy(0, p.getBoundingClientRect().top - 435);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const r = document.createRange();
+    r.selectNodeContents(p);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+    document.dispatchEvent(new Event("selectionchange"));
+    const b = p.getBoundingClientRect();
+    return { top: b.top, bottom: b.bottom };
+  });
+  assert(targetBox.top > 400 && targetBox.bottom < 540, `Expected target in lower viewport: ${JSON.stringify(targetBox)}`);
+  await settlePill();
+
+  await page.setViewportSize({ width: 700, height: 390 });
+  await page.waitForTimeout(100);
+  const shrunkHidden = await page.evaluate(() => document.getElementById("selection-reply")!.hidden);
+  assert(shrunkHidden, "Pill must hide when viewport shrinks above selection");
+
+  await page.setViewportSize({ width: 700, height: 640 });
+  const restoredPill = await settlePill();
+  assert(restoredPill.top >= targetBox.bottom && restoredPill.top <= targetBox.bottom + 12,
+    `Pill must recover below selection after viewport height restores: pill=${JSON.stringify(restoredPill)} target=${JSON.stringify(targetBox)}`);
+
+  // 3. Standalone dock expansion (height 70 -> 161 without viewport resize) must flip pill above
+  // selection so it never overlaps the composer dock, and shrinking dock back returns it below.
+  await page.evaluate(() => {
+    window.SwarmChat.receive({ type: "dock", height: 161, keyboard: 0, panel: [10, 680, 151] });
+  });
+  await page.waitForTimeout(80);
+  const dockRaised = await page.evaluate(async () => {
+    const pill = document.getElementById("selection-reply") as HTMLElement;
+    await Promise.allSettled(pill.getAnimations().map((a) => a.finished));
+    const p = document.querySelector('[data-block-id="dock-target"] p') as HTMLElement;
+    return {
+      hidden: pill.hidden,
+      pill: pill.getBoundingClientRect().toJSON(),
+      text: p.getBoundingClientRect().toJSON(),
+      dockTop: document.getElementById("composer-dock")!.getBoundingClientRect().top,
+    };
+  });
+  assert(!dockRaised.hidden && dockRaised.pill.bottom <= dockRaised.text.top - 2 && dockRaised.pill.bottom <= dockRaised.dockTop,
+    `Standalone dock growth must flip pill above selection clear of dock: ${JSON.stringify(dockRaised)}`);
+
+  await page.evaluate(() => {
+    window.SwarmChat.receive({ type: "dock", height: 70, keyboard: 0, panel: [10, 680, 60] });
+  });
+  await page.waitForTimeout(80);
+  const dockRestored = await settlePill();
+  assert(dockRestored.top >= dockRaised.text.bottom && dockRestored.top <= dockRaised.text.bottom + 12,
+    `Shrinking dock back should place pill below selection again: ${JSON.stringify(dockRestored)} text=${JSON.stringify(dockRaised.text)}`);
+
+  // 4. Active user scroll dismisses the pill and viewport resize must NOT resurrect it.
+  await page.evaluate(async () => {
+    window.dispatchEvent(new Event("wheel"));
+    window.scrollBy(0, -10);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+  await page.setViewportSize({ width: 700, height: 620 });
+  await page.waitForTimeout(80);
+  const staysHiddenAfterScroll = await page.evaluate(() => document.getElementById("selection-reply")!.hidden);
+  assert(staysHiddenAfterScroll, "Viewport resize must not resurrect a pill dismissed by active user scroll");
+});

@@ -94,6 +94,7 @@ export function createGestureController(deps: GestureDeps) {
   let lastPointerType = "";
   let selectionTurn: ChatBlock | null = null;
   let isPointerSelecting = false;
+  let pillSuppressed = false;
   let dragStartX = 0;
   let dragStartY = 0;
   let selCopyTimer = 0;
@@ -226,6 +227,7 @@ export function createGestureController(deps: GestureDeps) {
   function resetReplyGestures() {
     lastValidSelectionText = "";
     isPointerSelecting = false;
+    pillSuppressed = false;
     setIsSelecting(false);
     setHasSelection(false);
     hideSelectionPill();
@@ -245,9 +247,13 @@ export function createGestureController(deps: GestureDeps) {
     const viewportHeight = window.visualViewport ? window.visualViewport.height : window.innerHeight;
     const topLimit = deps.getSafeTop() + 10;
     const dockRect = dock && !dock.hidden ? dock.getBoundingClientRect() : null;
-    const hasDock = Boolean(dockRect && dockRect.top > topLimit);
-    const bottomLimit = hasDock && dockRect ? dockRect.top - 10 : viewportHeight - deps.getSafeBottom() - 16;
-    const visibleBottom = hasDock && dockRect ? dockRect.top : viewportHeight;
+    const dockFloat = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--dock-float")) || 0;
+    const dockTargetTop = dockFloat > 0 ? viewportHeight - dockFloat : viewportHeight;
+    const effectiveDockTop = dockRect && dockRect.top > topLimit
+      ? Math.min(dockRect.top, dockTargetTop)
+      : (dockFloat > 0 && dockTargetTop > topLimit ? dockTargetTop : null);
+    const bottomLimit = effectiveDockTop !== null ? effectiveDockTop - 10 : viewportHeight - deps.getSafeBottom() - 16;
+    const visibleBottom = effectiveDockTop !== null ? effectiveDockTop : viewportHeight;
 
     const isCoarse = lastPointerType === "mouse"
       ? false
@@ -303,7 +309,7 @@ export function createGestureController(deps: GestureDeps) {
     setHasSelection(Boolean(info));
     if (!info) { hideSelectionPill(); return; }
     lastValidSelectionText = info.text;
-    if (isPointerSelecting) {
+    if (isPointerSelecting || pillSuppressed) {
       hideSelectionPill();
       return;
     }
@@ -411,6 +417,7 @@ export function createGestureController(deps: GestureDeps) {
         const secs = turn.secs || 0;
         title = deps.metaClock(turn.ts) + (secs >= 1 ? `, took ${formatSpan(secs)}` : "");
       }
+      pillSuppressed = true;
       hideSelectionPill();
       postToSwift({ action: "menu", menu: "message", rect: { x: Math.round(x), y: Math.round(y), w: 1, h: 1 }, title, items: actions });
       return;
@@ -418,6 +425,7 @@ export function createGestureController(deps: GestureDeps) {
     msgContextMenu.innerHTML = items.join("");
     window.SwarmMotion?.present?.(msgContextMenu, true, "pop");
     contextMenuScrollY = window.scrollY;
+    pillSuppressed = true;
     hideSelectionPill();
 
     const menuW = msgContextMenu.offsetWidth || 150;
@@ -699,13 +707,23 @@ export function createGestureController(deps: GestureDeps) {
     });
   }
 
-  document.addEventListener("selectionchange", scheduleSelectionSync);
-  document.addEventListener("keyup", scheduleSelectionSync);
+  document.addEventListener("selectionchange", () => {
+    pillSuppressed = false;
+    scheduleSelectionSync();
+  });
+  document.addEventListener("keyup", () => {
+    if (!pillSuppressed) scheduleSelectionSync();
+  });
 
   document.addEventListener("mousedown", (e) => {
     const t = e.target as HTMLElement;
     if (msgContextMenu && !msgContextMenu.hidden && !t.closest<HTMLElement>("#msg-context-menu")) hideContextMenu();
-    if (selectionReplyBtn && !selectionReplyBtn.hidden && !t.closest<HTMLElement>("#selection-reply")) hideSelectionPill();
+    if (!t.closest<HTMLElement>("#selection-reply")) {
+      if (selectionReplyBtn && !selectionReplyBtn.hidden) {
+        pillSuppressed = true;
+        hideSelectionPill();
+      }
+    }
     if (e.button === 0 && t.closest("#root") && !t.closest("button, a, input, textarea, [contenteditable], .msg-hover-bar, #selection-reply, #msg-context-menu")) {
       isPointerSelecting = true;
       dragStartX = e.clientX;
@@ -718,6 +736,7 @@ export function createGestureController(deps: GestureDeps) {
     if ((e.buttons & 1) === 0) {
       isPointerSelecting = false;
       setIsSelecting(false);
+      pillSuppressed = false;
       scheduleSelectionSync();
       return;
     }
@@ -728,10 +747,10 @@ export function createGestureController(deps: GestureDeps) {
   }, { passive: true });
 
   const endPointerSelection = () => {
-    if (isPointerSelecting) {
-      isPointerSelecting = false;
-      setIsSelecting(false);
-    }
+    if (!isPointerSelecting) return;
+    isPointerSelecting = false;
+    setIsSelecting(false);
+    pillSuppressed = false;
     scheduleSelectionSync();
   };
 
@@ -740,11 +759,14 @@ export function createGestureController(deps: GestureDeps) {
   document.addEventListener("dragend", endPointerSelection);
   document.addEventListener("pointercancel", endPointerSelection);
 
-  const repositionOnResize = () => {
-    if (selectionReplyBtn && !selectionReplyBtn.hidden) scheduleSelectionSync();
+  const repositionOnLayout = () => {
+    if (pillSuppressed || isPointerSelecting) return;
+    scheduleSelectionSync();
   };
-  window.addEventListener("resize", repositionOnResize, { passive: true });
-  window.addEventListener("swarm:viewport", repositionOnResize);
+  window.addEventListener("resize", repositionOnLayout, { passive: true });
+  window.addEventListener("swarm:viewport", repositionOnLayout);
+  window.addEventListener("swarm:dock", repositionOnLayout);
+  dock?.addEventListener("transitionend", repositionOnLayout);
 
   function pageOwnsKey(): boolean {
     const el = document.activeElement;
@@ -785,12 +807,20 @@ export function createGestureController(deps: GestureDeps) {
   window.addEventListener("scroll", () => {
     deps.syncTopFade();
     if (deps.isAutoScrolling()) return;
+    pillSuppressed = true;
     hideSelectionPill();
     if (msgContextMenu && !msgContextMenu.hidden && Math.abs(window.scrollY - contextMenuScrollY) > 6) hideContextMenu();
   }, { passive: true });
 
+  root.addEventListener("scroll", (e) => {
+    if (e.target === root) return;
+    pillSuppressed = true;
+    hideSelectionPill();
+  }, { capture: true, passive: true });
+
   window.addEventListener("blur", () => {
     isPointerSelecting = false;
+    pillSuppressed = true;
     setIsSelecting(false);
     hideSelectionPill();
     hideContextMenu();
@@ -857,6 +887,7 @@ export function createGestureController(deps: GestureDeps) {
     if (nativeHandler && selInfo) {
       lastValidSelectionText = selInfo.text;
       syncNativeSelectionState(true, selInfo);
+      pillSuppressed = true;
       hideSelectionPill();
       return;
     }
