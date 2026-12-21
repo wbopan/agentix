@@ -37,7 +37,7 @@ swarm running on Agentix.
 
 ## Quick start
 
-You need Linux or macOS, Python 3.9+, Node.js 22+, and at least one engine installed and signed in
+You need Linux or macOS, Python 3.9+, Node.js 22.13+, Perl, and at least one engine installed and signed in
 ([Claude Code](https://github.com/anthropics/claude-code), [Codex](https://github.com/openai/codex) or Antigravity).
 
 ```bash

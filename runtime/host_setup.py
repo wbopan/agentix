@@ -9,7 +9,7 @@ import shutil
 import sys
 
 from bootstrap import ROOT, DATA, LAUNCH, command, person
-from wiki import atomic_text
+from common import atomic_text
 
 HOME = Path.home()
 BIN = HOME / ".local/bin"
@@ -47,14 +47,13 @@ WantedBy=default.target
 """
 
 
-def scripts(runner):
-    node = [shutil.which("node"), str(ROOT / "runner-ts/dist/runner.mjs")]
-    python = [sys.executable, str(ROOT / "runner/acct_cli.py")]
-    acct = node + ["acct"] if runner == "node" else python
+def scripts():
+    node = [shutil.which("node"), LAUNCH["RUNNER"]]
+    acct = node + ["acct"]
     commands = {
         BIN / "agentix-board": [sys.executable, str(HERE / "board.py")],
         BIN / "agentix-acct": acct,
-        BIN / "agentix-headless": node + ["headless"] if runner == "node" else python + ["run"],
+        BIN / "agentix-headless": node + ["headless"],
     }
     for engine in ("agy", "claude", "codex"):
         commands[Path(LAUNCH["STATE"]) / "shims" / engine] = acct + ["guard", engine]
@@ -64,7 +63,7 @@ def scripts(runner):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--runner", choices=["python", "node"], default="python")
+    p.add_argument("--runner", choices=["node"], default="node")
     p.add_argument("--manager", choices=["launchd", "systemd", "none"],
                    default="launchd" if sys.platform == "darwin" else "systemd")
     p.add_argument("--runner-only", action="store_true", help="connect to an existing hub")
@@ -73,11 +72,11 @@ def main():
     args = p.parse_args()
     if os.getenv("AGENTIX_SANDBOX_RUN"):
         p.error("install from a host shell")
-    if args.runner == "node" and not shutil.which("perl"):
+    if not shutil.which("perl"):
         p.error("the Node runner requires Perl for the process lock")
     if not shutil.which("node"):
         p.error("node is required")
-    commands = scripts(args.runner)
+    commands = scripts()
     components = [] if args.commands_only else (["runner"] if args.runner_only else ["hub", "runner"])
     if args.watch_memory and components:
         components.append("watch")
@@ -89,19 +88,18 @@ def main():
         if any(LAUNCH["pid_of"](c) for c in components):
             p.error("stop the manual launch with ./agentix down before switching to services")
         LAUNCH["need_tools"]()
-        for c in components:
-            command(c, args.runner)
         if "hub" in components:
             LAUNCH["build_hub"]()
+        LAUNCH["build_runner"]()
+        for c in components:
+            command(c, args.runner)
         LAUNCH["install_adapters"]()
         LAUNCH["install_home"](person(), LAUNCH["read"](LAUNCH["ABLATE"]).split(","))
         (DATA / "logs").mkdir(parents=True, exist_ok=True)
         for folder in ("projects", "worktrees", "workspace", "artifacts"):
             (HOME / folder).mkdir(exist_ok=True)
-    if args.runner == "node":
-        if not (ROOT / "node_modules/.package-lock.json").exists():
-            LAUNCH["run"](["npm", "ci", "--no-audit", "--no-fund"], cwd=ROOT)
-        LAUNCH["run"](["npm", "run", "build", "-w", "runner-ts"], cwd=ROOT)
+    else:
+        LAUNCH["build_runner"]()
     for target, contents in {**commands, **units}.items():
         atomic_text(target, contents)
         if target in commands:

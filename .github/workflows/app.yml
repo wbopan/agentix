@@ -68,6 +68,10 @@ jobs:
           if [[ -d "$bundle/Contents" ]]; then plugins="$bundle/Contents/PlugIns"; fi
           test -d "$plugins/NotificationService.appex"
           python3 scripts/verify-rpath.py "$bundle"
+      - uses: actions/setup-node@v4
+        if: matrix.name == 'iOS'
+        with:
+          node-version: "22"
       - name: Compile simulator tests and verify staged services
         if: matrix.name == 'iOS'
         working-directory: app

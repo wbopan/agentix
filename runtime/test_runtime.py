@@ -1,5 +1,6 @@
-"""Start the actual local hub and both runners with no credentials or external engines."""
+"""Start the actual local hub and Node runner with no credentials or external engines."""
 from contextlib import closing
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -100,6 +101,145 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(other.read_text(), "mine")
         self.assertFalse((self.bin / "agentix-board").exists())
 
+    def test_commands_only_and_qr_and_sandbox_validation(self):
+        self.cli("runtime/install.sh", "--commands-only")
+        self.assertIn("list", self.cli("agentix-acct", "-h"))
+        self.cli("agentix-headless", "-h")
+        self.assertIn("runner-ts/dist/runner.mjs", (self.bin / "agentix-acct").read_text())
+
+        # Unavailable platform backend is rejected by both ./agentix and runtime/bootstrap.py.
+        bad_backend = "bwrap" if os.uname().sysname == "Darwin" else "seatbelt"
+        self.cli("./agentix", "up", "--port", self.port, "--sandbox", bad_backend, ok=False)
+        cfg = self.home / ".config/agentix"
+        cfg.mkdir(parents=True, exist_ok=True)
+        (cfg / "machine").write_text("test-box\n")
+        (cfg / "runner.key").write_text("k" * 32 + "\n")
+        (cfg / "hub").write_text(f"http://127.0.0.1:{self.port}\n")
+        (cfg / "sandbox").write_text(bad_backend + "\n")
+        self.cli("python3", "runtime/bootstrap.py", "runner", ok=False)
+
+        # ./agentix status --show-token prints a QR code via runtime/qr.py when an address is exposed.
+        data = self.home / ".agentix"
+        (data / "hub").mkdir(parents=True, exist_ok=True)
+        (data / "hub/token").write_text("t" * 32 + "\n")
+        (data / "hub.pid").write_text(f"{os.getpid()}\n")
+        (data / "expose.json").write_text(json.dumps({"addresses": [{"kind": "lan", "url": "http://192.0.2.10:41100"}]}))
+        out = self.cli("./agentix", "status", "--show-token")
+        self.assertIn("http://192.0.2.10:41100/?token=" + "t" * 32, out)
+        self.assertIn("\033[30;107m", out)
+
+    def test_down_preserves_symlinked_state_and_removes_only_temp_socket_root(self):
+        # 1. Symlinked HOME whose realpath(STATE) is <= 60 bytes must NEVER be deleted by `./agentix down`.
+        short_base = Path(tempfile.mkdtemp(prefix="ax-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, short_base, True)
+        real_home = short_base / "r"
+        link_home = short_base / "l"
+        real_state = real_home / ".local/share/agentix"
+        real_state.mkdir(parents=True)
+        sentinel = real_state / "board.json"
+        sentinel.write_text('{"keep": true}\n')
+        link_home.symlink_to(real_home)
+        self.assertLessEqual(len(os.path.realpath(str(link_home / ".local/share/agentix")).encode("utf-8")), 60)
+        res = subprocess.run(
+            ["./agentix", "down"],
+            cwd=ROOT,
+            env={**self.env, "HOME": str(link_home), "TMPDIR": str(short_base)},
+            capture_output=True, text=True, timeout=30, check=True,
+        )
+        self.assertIn("Nothing was running", res.stdout)
+        self.assertTrue(real_state.is_dir())
+        self.assertEqual(sentinel.read_text(), '{"keep": true}\n')
+
+        # 2. Symlinked .local/share/agentix under a non-symlink HOME must also survive `./agentix down`.
+        plain_home = short_base / "p"
+        target_state = short_base / "s"
+        target_state.mkdir(parents=True)
+        (target_state / "pending.json").write_text("{}\n")
+        (plain_home / ".local/share").mkdir(parents=True)
+        (plain_home / ".local/share/agentix").symlink_to(target_state)
+        subprocess.run(
+            ["./agentix", "down"],
+            cwd=ROOT,
+            env={**self.env, "HOME": str(plain_home), "TMPDIR": str(short_base)},
+            capture_output=True, text=True, timeout=30, check=True,
+        )
+        self.assertTrue(target_state.is_dir())
+        self.assertEqual((target_state / "pending.json").read_text(), "{}\n")
+
+        # 3. Long-path HOME (> 60 bytes): `./agentix down` cleans only the generated agx-<hash> temp dir.
+        long_home = short_base / ("very-long-home-directory-name-" * 2)
+        long_state = long_home / ".local/share/agentix"
+        long_state.mkdir(parents=True)
+        (long_state / "board.json").write_text('{"safe": true}\n')
+        real_long_state = os.path.realpath(str(long_state))
+        self.assertGreater(len(real_long_state.encode("utf-8")), 60)
+        tag = hashlib.sha256(real_long_state.encode("utf-8")).hexdigest()[:12]
+        tmp_sock = short_base / f"agx-{tag}"
+        tmp_sock.mkdir()
+        (tmp_sock / "stale.sock").write_text("")
+        subprocess.run(
+            ["./agentix", "down"],
+            cwd=ROOT,
+            env={**self.env, "HOME": str(long_home), "TMPDIR": str(short_base)},
+            capture_output=True, text=True, timeout=30, check=True,
+        )
+        self.assertFalse(tmp_sock.exists())
+        self.assertTrue(long_state.is_dir())
+        self.assertEqual((long_state / "board.json").read_text(), '{"safe": true}\n')
+
+        # 4. Long symlink (> 60 bytes) pointing to a short real state dir (<= 60 bytes):
+        #    cleans the transitional agx-<hash> temp dir without touching the short real state dir.
+        long_link_home = short_base / ("very-long-symlink-home-directory-" * 2)
+        long_link_home.symlink_to(real_home)
+        self.assertGreater(len(str(long_link_home / ".local/share/agentix").encode("utf-8")), 60)
+        self.assertLessEqual(len(os.path.realpath(str(long_link_home / ".local/share/agentix")).encode("utf-8")), 60)
+        real_tag = hashlib.sha256(os.path.realpath(str(real_state)).encode("utf-8")).hexdigest()[:12]
+        trans_tmp = short_base / f"agx-{real_tag}"
+        trans_tmp.mkdir()
+        (trans_tmp / "legacy.sock").write_text("")
+        subprocess.run(
+            ["./agentix", "down"],
+            cwd=ROOT,
+            env={**self.env, "HOME": str(long_link_home), "TMPDIR": str(short_base)},
+            capture_output=True, text=True, timeout=30, check=True,
+        )
+        self.assertFalse(trans_tmp.exists())
+        self.assertTrue(real_state.is_dir())
+        self.assertEqual(sentinel.read_text(), '{"keep": true}\n')
+
+    def test_bootstrap_accepts_legacy_runner_python_flag(self):
+        # Existing systemd/launchd service files generated before this PR pass `--runner python`
+        # for hub, runner, and watch; bootstrap.py must warn and continue on the Node runner.
+        cfg = self.home / ".config/agentix"
+        cfg.mkdir(parents=True, exist_ok=True)
+        (cfg / "machine").write_text("legacy-box\n")
+        (cfg / "runner.key").write_text("k" * 32 + "\n")
+        (cfg / "hub").write_text(f"http://127.0.0.1:{self.port}\n")
+        (self.home / ".agentix/hub").mkdir(parents=True, exist_ok=True)
+        (self.home / ".agentix/hub/token").write_text("k" * 32 + "\n")
+        self.cli("runtime/install.sh", "--commands-only")
+        for component in ("hub", "runner", "watch"):
+            res = subprocess.run(
+                [
+                    "python3", "-c",
+                    "import json, sys; sys.path.insert(0, 'runtime'); import bootstrap; "
+                    f"print(json.dumps(bootstrap.command({component!r}, 'python')))",
+                ],
+                cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=30, check=True,
+            )
+            cmd = json.loads(res.stdout)
+            if component == "runner":
+                self.assertEqual(cmd[0], "node")
+                self.assertTrue(cmd[1].endswith("runner-ts/dist/runner.mjs"))
+        # Also verify CLI arg parsing does not exit 2 with `--runner python` when the launcher lock is held.
+        (self.home / ".agentix/watch.pid").write_text(f"{os.getpid()}\n")
+        res = subprocess.run(
+            ["python3", "runtime/bootstrap.py", "watch", "--runner", "python"],
+            cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=30,
+        )
+        self.assertIn("launcher already running", res.stderr)
+        self.assertNotIn("invalid choice", res.stderr)
+
     def start(self, *cmd):
         proc = subprocess.Popen(cmd, cwd=ROOT, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.addCleanup(self.stop, proc)
@@ -168,30 +308,28 @@ class RuntimeTest(unittest.TestCase):
         def online():
             return any(row["machine"] == machine for row in api("/v1/processes")["machines"])
 
-        for engine in ("python", "node"):
-            with self.subTest(engine=engine):
-                self.cli("runtime/install.sh", "--manager", "launchd", "--runner", engine)
-                plist = self.home / "Library/LaunchAgents/org.agentix.runner.plist"
-                args = plistlib.loads(plist.read_bytes())["ProgramArguments"]
-                self.assertEqual(args[-1], engine)
-                self.assertIn("list", self.cli("agentix-acct", "-h"))
-                self.cli("agentix-headless", "-h")
-                runner = self.start(*args)
-                try:
-                    self.wait(runner, online)
-                    self.cli("python3", "runtime/bootstrap.py", "runner", ok=False)
-                    self.assertIn("sessions", api("/v1/sessions"))
-                    self.cli("python3", "runtime/watch_memory.py", "--preview", ok=False)
-                    self.assertFalse((self.home / ".local/state/memory-maintainer/watch.json").exists())
-                    repo = self.home / "projects" / engine
-                    origin = self.home / (engine + ".git")
-                    self.cli("git", "init", "--bare", origin)
-                    self.cli("git", "clone", origin, repo)
-                    api("/v1/configs/environment", {"body": {"repos": [{"name": engine, "url": str(origin)}]}})
-                    self.wait(runner, lambda: (repo / ".git/FETCH_HEAD").exists())
-                finally:
-                    self.stop(runner)
-                self.wait(hub, lambda: not online())
+        self.cli("runtime/install.sh", "--manager", "launchd", "--runner", "node")
+        plist = self.home / "Library/LaunchAgents/org.agentix.runner.plist"
+        args = plistlib.loads(plist.read_bytes())["ProgramArguments"]
+        self.assertEqual(args[-1], "node")
+        self.assertIn("list", self.cli("agentix-acct", "-h"))
+        self.cli("agentix-headless", "-h")
+        runner = self.start(*args)
+        try:
+            self.wait(runner, online)
+            self.cli("python3", "runtime/bootstrap.py", "runner", ok=False)
+            self.assertIn("sessions", api("/v1/sessions"))
+            self.cli("python3", "runtime/watch_memory.py", "--preview", ok=False)
+            self.assertFalse((self.home / ".local/state/memory-maintainer/watch.json").exists())
+            repo = self.home / "projects" / "node"
+            origin = self.home / "node.git"
+            self.cli("git", "init", "--bare", origin)
+            self.cli("git", "clone", origin, repo)
+            api("/v1/configs/environment", {"body": {"repos": [{"name": "node", "url": str(origin)}]}})
+            self.wait(runner, lambda: (repo / ".git/FETCH_HEAD").exists())
+        finally:
+            self.stop(runner)
+        self.wait(hub, lambda: not online())
 
         # Seed a registered conversation and a batch awaiting delivery. The real
         # runner receives the names update, and the real board must record the post.

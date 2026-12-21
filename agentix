@@ -18,13 +18,14 @@ their logs to ~/.agentix/logs. The runner keeps its own state in ~/.local/share/
 An engine is used when it is installed: Claude Code (`claude`), Codex (`codex`) or Antigravity (`agy`). `up` installs
 the ACP adapter each one needs into ~/.local/share/agentix with npm.
 
-`up` also gives the home what its agents read (runner/home.py): the guide ~/AGENTS.md, ~/PRINCIPLES.md, the role skills
-and a Wiki of your own in ~/personal-wiki, written for the person given by --user/--name/--pronoun/--lang (kept in
-~/.config/agentix/person for the next `up`). Each git clone in ~/projects becomes a repository agents can be started in.
+`up` also gives the home what its agents read (`runner-ts/dist/runner.mjs home`): the guide ~/AGENTS.md,
+~/PRINCIPLES.md, the role skills and a Wiki of your own in ~/personal-wiki, written for the person given by
+--user/--name/--pronoun/--lang (kept in ~/.config/agentix/person for the next `up`). Each git clone in ~/projects
+becomes a repository agents can be started in.
 
-`up --sandbox auto|bwrap|seatbelt|direct` runs every engine process in a sandbox of its own thread (runner/sandbox.py):
-bubblewrap on Linux, Seatbelt on macOS, `auto` for the platform's own. The choice is kept in ~/.config/agentix/sandbox
-for the next `up`; `direct`, no sandbox, is the default.
+`up --sandbox auto|bwrap|seatbelt|direct` runs every engine process in a sandbox of its own thread
+(`runner-ts/dist/runner.mjs sandbox`): bubblewrap on Linux, Seatbelt on macOS, `auto` for the platform's own. The
+choice is kept in ~/.config/agentix/sandbox for the next `up`; `direct`, no sandbox, is the default.
 """
 
 import argparse
@@ -48,7 +49,9 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 HUB_DIR = next(d for d in (os.path.join(ROOT, "hub"), os.path.join(ROOT, "swarmd")) if os.path.isdir(d))
 # The web client: the shell, and the app's pages (ios/Swarm/Web here, web/app in the public repo).
 WEB_DIRS = [os.path.join(ROOT, "web"), os.path.join(ROOT, "ios", "Swarm", "Web")]
-RUNNER = os.path.join(ROOT, "runner", "runner.py")
+RUNNER_DIR = os.path.join(ROOT, "runner-ts")
+RUNNER = os.path.join(RUNNER_DIR, "dist", "runner.mjs")
+AGYHOST = os.path.join(RUNNER_DIR, "dist", "agyhost.mjs")
 HOME = os.path.expanduser("~")
 DATA = os.path.join(HOME, ".agentix")
 HUB_DATA = os.path.join(DATA, "hub")
@@ -56,7 +59,7 @@ LOGS = os.path.join(DATA, "logs")
 CONFIG = os.path.join(HOME, ".config", "agentix")
 STATE = os.path.join(HOME, ".local", "share", "agentix")
 BUNDLE = os.path.join(HUB_DIR, "dist", "hub-node.cjs")
-# The ACP adapters, at the versions the runner is tested with (runner/install.sh pins the same).
+# The ACP adapters, at the versions the runner is tested with.
 ADAPTERS = {
     "claude": ("claude-acp", ["@agentclientprotocol/claude-agent-acp@0.117.1"]),
     "codex": ("codex-acp", ["@agentclientprotocol/codex-acp@2.15.0", "@openai/codex@0.177.4"]),
@@ -99,31 +102,65 @@ def need_tools():
     if not shutil.which("git"):
         fail("git is needed")
     if not shutil.which("node") or not shutil.which("npm"):
-        fail("Node.js 22 or newer (with npm) is needed: https://nodejs.org")
+        fail("Node.js 22.13 or newer (with npm) is needed: https://nodejs.org")
     version = subprocess.run(["node", "--version"], capture_output=True, text=True).stdout.strip()
-    major = int(re.match(r"v(\d+)", version).group(1)) if re.match(r"v(\d+)", version) else 0
-    if major < 22:
-        fail("Node.js 22 or newer is needed (found %s): the hub uses node:sqlite" % version)
+    m = re.match(r"v(\d+)\.(\d+)", version)
+    ver = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+    if ver < (22, 13):
+        fail("Node.js 22.13 or newer is needed (found %s): the hub and runner use node:sqlite" % version)
+    if not shutil.which("perl"):
+        fail("Perl is needed for the runner process lock")
 
 
-def newest(folder):
-    return max((os.path.getmtime(os.path.join(d, n)) for d, _, names in os.walk(folder) for n in names), default=0)
+def newest(path):
+    if os.path.isfile(path):
+        return os.path.getmtime(path)
+    return max((os.path.getmtime(os.path.join(d, n)) for d, _, names in os.walk(path) for n in names), default=0)
 
 
-def build_hub():
-    """Install the hub's packages and bundle it (with the web client), when the sources are newer than the bundle."""
-    # The hub and @agentix/protocol are npm workspaces installed at the root; a lockfile newer than the install (a pull
-    # that added a package) installs again.
+def ensure_packages():
+    # The hub, runner-ts and @agentix/protocol are npm workspaces installed at the root; a lockfile newer than the
+    # install (a pull that added a package) installs again.
     lock = os.path.join(ROOT, "package-lock.json")
     installed = os.path.join(ROOT, "node_modules", ".package-lock.json")
     if not os.path.exists(installed) or (os.path.exists(lock) and os.path.getmtime(installed) < os.path.getmtime(lock)):
-        say("Installing the hub's packages ...")
+        say("Installing workspace packages ...")
         run(["npm", "ci", "--no-audit", "--no-fund"], cwd=ROOT)
-    latest = max(newest(d) for d in [os.path.join(HUB_DIR, "src"), os.path.join(ROOT, "protocol", "src")] + WEB_DIRS)
+
+
+def build_hub():
+    """Install workspace packages and bundle the hub (with the web client), when sources are newer than the bundle."""
+    ensure_packages()
+    inputs = [
+        os.path.join(HUB_DIR, "src"),
+        os.path.join(HUB_DIR, "package.json"),
+        os.path.join(ROOT, "protocol", "src"),
+        os.path.join(ROOT, "package-lock.json"),
+        os.path.join(ROOT, "node_modules", ".package-lock.json"),
+    ] + WEB_DIRS
+    latest = max(newest(p) for p in inputs)
     public = os.path.join(HUB_DIR, "public", "index.html")
     if not os.path.exists(BUNDLE) or not os.path.exists(public) or os.path.getmtime(BUNDLE) < latest:
         say("Building the hub ...")
         run(["npm", "run", "build:node"], cwd=HUB_DIR)
+
+
+def build_runner():
+    """Bundle the Node 22 runner and engine host when their sources are newer than the bundles."""
+    ensure_packages()
+    inputs = [
+        os.path.join(RUNNER_DIR, "src"),
+        os.path.join(RUNNER_DIR, "scripts", "build.mjs"),
+        os.path.join(RUNNER_DIR, "package.json"),
+        os.path.join(ROOT, "protocol", "src"),
+        os.path.join(ROOT, "package-lock.json"),
+        os.path.join(ROOT, "node_modules", ".package-lock.json"),
+    ]
+    latest = max(newest(p) for p in inputs)
+    if (not os.path.exists(RUNNER) or not os.path.exists(AGYHOST)
+            or min(os.path.getmtime(RUNNER), os.path.getmtime(AGYHOST)) < latest):
+        say("Building the runner ...")
+        run(["npm", "run", "build"], cwd=RUNNER_DIR)
 
 
 def claude_binary():
@@ -278,31 +315,36 @@ def ablation(args):
     return off
 
 
-def sandbox_module():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("agentix_sandbox", os.path.join(ROOT, "runner", "sandbox.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def sandbox_status():
+    """Ask the Node runner for the configured and available sandbox backends."""
+    proc = subprocess.run(["node", RUNNER, "sandbox", "status"], capture_output=True, text=True, timeout=30)
+    if proc.returncode:
+        fail("checking sandbox failed:\n" + (proc.stderr or proc.stdout)[-2000:])
+    try:
+        return json.loads(proc.stdout)
+    except ValueError:
+        fail("checking sandbox returned invalid JSON:\n" + proc.stdout[-2000:])
 
 
 def sandbox_choice(args):
     """The sandbox engines run in on this machine: what was given now, else the last one, else direct. A named
     backend this machine cannot start is refused here rather than by the runner later."""
-    sb = sandbox_module()
-    choice = args.sandbox or sb.configured()
-    try:
-        backend = sb.resolve(choice)
-    except sb.SandboxError as e:
-        fail(str(e))
-    write(sb.config_path(), choice)
+    info = sandbox_status()
+    choice = args.sandbox or info.get("configured") or "direct"
+    available = info.get("available") or ["direct"]
+    if choice == "auto":
+        backend = next((b for b in ("bwrap", "seatbelt") if b in available), "direct")
+    elif choice in available:
+        backend = choice
+    else:
+        fail("sandbox %s is not available on this machine" % choice)
+    write(os.path.join(CONFIG, "sandbox"), choice)
     return choice if choice == backend else "%s (%s)" % (choice, backend)
 
 
 def install_home(who, off):
-    """The guide, the principles, the role skills and the Wiki, written for who (runner/home.py)."""
-    home = os.path.join(ROOT, "runner", "home.py")
-    proc = subprocess.run([sys.executable, home, "--id", who["user"], "--name", who["name"], "--pronoun", who["pronoun"],
+    """The guide, the principles, the role skills and the Wiki, written for who (`runner-ts/dist/runner.mjs home`)."""
+    proc = subprocess.run(["node", RUNNER, "home", "--id", who["user"], "--name", who["name"], "--pronoun", who["pronoun"],
                            "--lang", who["lang"], "--ablate", ",".join(off)], capture_output=True, text=True, timeout=120)
     if proc.returncode:
         fail("setting up the home failed:\n" + (proc.stderr or proc.stdout)[-2000:])
@@ -540,8 +582,9 @@ def up(args):
     tailnet = tailscale_name() if args.expose == "tailscale" else ""
     who = person(args)
     off = ablation(args)
-    box = sandbox_choice(args)
     build_hub()
+    build_runner()
+    box = sandbox_choice(args)
     install_adapters()
     install_home(who, off)
     hub, token = identity(args.port, args.host)
@@ -563,7 +606,7 @@ def up(args):
             say("Ablate  %s" % ", ".join(off))
         say("Sandbox %s" % box)
         mcp_url = "%s/mcp/%s" % (hub.rstrip("/"), token)
-        spawn("runner", [sys.executable, RUNNER], os.path.dirname(RUNNER), extra_env={"AGENTIX_MCP_URL": mcp_url})
+        spawn("runner", ["node", RUNNER], ROOT, extra_env={"AGENTIX_MCP_URL": mcp_url})
         connected = lambda: machine in json.loads(get(hub + "/api/machines", token))  # noqa: E731
         wait("The runner", connected, 60, "runner.log")
         addresses = []
@@ -584,20 +627,25 @@ def up(args):
     status(args, show_token=True)
 
 
-def _socket_root():
-    if len(STATE.encode("utf-8")) <= 60:
-        return STATE
-    tag = hashlib.sha256(os.path.realpath(STATE).encode("utf-8")).hexdigest()[:12]
+def _temp_socket_root():
+    """Temporary socket directory under /tmp used when STATE or realpath(STATE) exceeds 60 UTF-8 bytes, else None."""
+    real = os.path.realpath(STATE)
+    if len(STATE.encode("utf-8")) <= 60 and len(real.encode("utf-8")) <= 60:
+        return None
+    tag = hashlib.sha256(real.encode("utf-8")).hexdigest()[:12]
     return os.path.join(tempfile.gettempdir(), "agx-%s" % tag)
 
 
 def engine_hosts():
-    """The process groups that keep this HOME's engines running across runner restarts (runner/agyhost.py)."""
-    host = os.path.join(ROOT, "runner", "agyhost.py")
-    markers = {STATE, os.path.realpath(STATE), _socket_root()}
+    """The process groups that keep this HOME's engines running across runner restarts."""
+    hosts = (AGYHOST, os.path.join(ROOT, "runner", "agyhost.py"))
+    markers = {STATE, os.path.realpath(STATE)}
+    tmp_sock = _temp_socket_root()
+    if tmp_sock:
+        markers.add(tmp_sock)
     out = subprocess.run(["ps", "-eo", "pid=,pgid=,args="], capture_output=True, text=True).stdout
     return sorted({int(line.split()[1]) for line in out.splitlines()
-                   if host in line and any(m in line for m in markers) and line.split()[0] == line.split()[1]})
+                   if any(h in line for h in hosts) and any(m in line for m in markers) and line.split()[0] == line.split()[1]})
 
 
 def down(_args):
@@ -611,9 +659,9 @@ def down(_args):
             pass
     if hosts:
         stopped.append("%d engine host%s" % (len(hosts), "" if len(hosts) == 1 else "s"))
-    sock_root = _socket_root()
-    if sock_root != STATE:
-        shutil.rmtree(sock_root, ignore_errors=True)
+    tmp_sock = _temp_socket_root()
+    if tmp_sock and os.path.realpath(tmp_sock) != os.path.realpath(STATE):
+        shutil.rmtree(tmp_sock, ignore_errors=True)
     say("Stopped " + ", ".join(stopped) if stopped else "Nothing was running")
 
 
@@ -652,7 +700,7 @@ def status(args, show_token=False):
             else:
                 say("Phone   %s  (%s, pass --show-token for QR)" % (a["url"], where.get(a["kind"], a["kind"])))
         if show:
-            sys.path.insert(0, os.path.join(ROOT, "runner"))
+            sys.path.insert(0, os.path.join(ROOT, "runtime"))
             import qr
             say("")
             say(qr.terminal("%s/?token=%s" % (phone["url"], token)))

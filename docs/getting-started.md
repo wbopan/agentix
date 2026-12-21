@@ -6,7 +6,8 @@ This page takes you from a fresh clone to your first agents working together on 
 
 - Linux or macOS
 - Python 3.9 or newer
-- Node.js 22 or newer, with npm
+- Node.js 22.13 or newer, with npm
+- Perl (for the runner's single-instance lock)
 - At least one engine, installed and signed in:
   - [Claude Code](https://github.com/anthropics/claude-code): `claude`, then sign in
   - [Codex](https://github.com/openai/codex): `codex login`

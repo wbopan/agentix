@@ -1,9 +1,9 @@
-"""Run the Python runner on loopback with a temporary home for FoldedChatUITests."""
+"""Run the Node runner on loopback with a temporary home for FoldedChatUITests."""
 
 import json
 import os
 from pathlib import Path
-import sys
+import shutil
 import tempfile
 import time
 
@@ -23,12 +23,19 @@ def main():
     write_chat(sessions, waiting, history=False)
     write_chat(sessions, active, history=False, active=True)
     here = Path(__file__).resolve()
-    runner = here.parents[3] / "runner/runner.py"
+    runner = here.parents[3] / "runner-ts/dist/runner.mjs"
+    if not runner.is_file():
+        raise SystemExit(
+            f"Missing Node runner bundle: {runner} (run npm run build -w runner-ts or app/scripts/stage_sim.sh)"
+        )
+    node = shutil.which("node")
+    if not node:
+        raise SystemExit("node is required to run folded_chat.py")
     env = {
-        "PATH": os.environ["PATH"], "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1",
+        "PATH": os.environ["PATH"], "HOME": str(home),
         "RUNNER_NO_AGY": "1", "RUNNER_PORT": "41181",
     }
-    os.execve(sys.executable, [sys.executable, str(runner)], env)
+    os.execve(node, [node, str(runner)], env)
 
 
 def write_chat(sessions, sid, history, active=False):
