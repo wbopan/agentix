@@ -799,8 +799,8 @@ if (bad) process.exit(1);
   if (openPos < 0 || interactPos < 0 || interactPos < openPos) {
     problems.push("SwarmApp.swift: openFromSidebar must navigate via nav.open(id) before recordInteraction(activeSession:windowID:)");
   }
-  if (!notifSrc.includes("AppActivityState(isMac: true)") || !notifSrc.includes("NSWindow.willCloseNotification") || !notifSrc.includes("PresenceDeliveryQueue")) {
-    problems.push("Notifications.swift: macOS activity must use AppActivityState, observe NSWindow visibility, and serialize presence via PresenceDeliveryQueue");
+  if (!notifSrc.includes("AppActivityState(isMac: true)") || !notifSrc.includes("NSWindow.willCloseNotification") || !notifSrc.includes("PresenceDeliveryQueue") || !notifSrc.includes("newlyVisibleSessions(") || !notifSrc.includes("ensurePresenceBackgroundTask()")) {
+    problems.push("Notifications.swift: macOS activity must use AppActivityState, observe NSWindow visibility, mark newly restored windows read, serialize presence via PresenceDeliveryQueue, and acquire iOS background assertions on enqueue");
   }
   if (!winSrc.includes("func visibleChatWindowIDs(") || !winSrc.includes("NotificationManager.shared.syncMacActivityState()")) {
     problems.push("MacWindow.swift: chat window adoption and visibleChatWindowIDs must feed NotificationManager.syncMacActivityState()");

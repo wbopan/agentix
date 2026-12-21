@@ -123,6 +123,19 @@ public struct AppActivityState: Equatable, Sendable {
         guard !sessionID.isEmpty else { return false }
         return effectiveVisibleSessions(visibleWindowOrder: visibleWindowOrder).contains(sessionID)
     }
+
+    /// Sessions shown in windows that newly appeared in `nextVisibleWindows` (such as a
+    /// deminiaturized chat window while another chat window was already active), gated on `isActive`
+    /// so locked or idle states never mark unread chats read.
+    public func newlyVisibleSessions(
+        previouslyVisibleWindows: Set<String>,
+        nextVisibleWindows: [String]
+    ) -> Set<String> {
+        guard isActive else { return [] }
+        let appeared = nextVisibleWindows.filter { !previouslyVisibleWindows.contains($0) }
+        guard !appeared.isEmpty else { return [] }
+        return effectiveVisibleSessions(visibleWindowOrder: appeared)
+    }
 }
 
 /// Outbound `/v1/presence` payload queued by `PresenceDeliveryQueue`.
@@ -139,21 +152,29 @@ public struct PresencePayload: Equatable, Sendable {
 }
 
 /// Single-flight coalescer ensuring `/v1/presence` requests run strictly in order so an older
-/// request can never overtake a newer session focus or inactive transition on the runner.
+/// request can never overtake a newer session focus or inactive transition on the runner, while
+/// tracking whether an active or queued payload needs an iOS background execution assertion.
 public struct PresenceDeliveryQueue: Equatable, Sendable {
-    public private(set) var inFlight = false
+    public private(set) var inFlightPayload: PresencePayload?
     public private(set) var pending: PresencePayload?
+
+    public var inFlight: Bool { inFlightPayload != nil }
+
+    /// True whenever the in-flight or queued payload requires a background task assertion.
+    public var needsBackgroundTask: Bool {
+        (inFlightPayload?.useBackgroundTask ?? false) || (pending?.useBackgroundTask ?? false)
+    }
 
     public init() {}
 
     /// Enqueues a presence update. Returns the payload to transmit immediately when idle, or `nil`
     /// when a request is already in flight (coalescing over any earlier queued payload).
     public mutating func enqueue(_ payload: PresencePayload) -> PresencePayload? {
-        if inFlight {
+        if inFlightPayload != nil {
             pending = payload
             return nil
         }
-        inFlight = true
+        inFlightPayload = payload
         return payload
     }
 
@@ -161,9 +182,10 @@ public struct PresenceDeliveryQueue: Equatable, Sendable {
     public mutating func finishCurrent() -> PresencePayload? {
         if let next = pending {
             pending = nil
+            inFlightPayload = next
             return next
         }
-        inFlight = false
+        inFlightPayload = nil
         return nil
     }
 }

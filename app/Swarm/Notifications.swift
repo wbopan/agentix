@@ -180,6 +180,10 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     @ObservationIgnored private var lastPresenceSentAt: Date = .distantPast
     @ObservationIgnored private var presenceTask: Task<Void, Never>?
     @ObservationIgnored private var presenceQueue = PresenceDeliveryQueue()
+    @ObservationIgnored private var presenceBackgroundTaskID: BackgroundTaskID = .invalid
+#if os(macOS)
+    @ObservationIgnored private var lastVisibleMacWindowIDs: Set<String> = []
+#endif
     @ObservationIgnored private nonisolated(unsafe) var appObservers: [NSObjectProtocol] = []
     @ObservationIgnored private nonisolated(unsafe) var distributedObservers: [NSObjectProtocol] = []
 
@@ -986,8 +990,12 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         if removingClosedWindow, let closingWindow {
             activity.removeWindow(MacWindows.windowID(for: closingWindow))
         }
+        let previousVisibleWindows = lastVisibleMacWindowIDs
         let nextAppActive = activeOverride ?? Self.queryMacAppIsActive()
         let visibleIDs = Self.queryVisibleWindowOrder(excluding: closingWindow)
+        let nextVisibleSet = Set(visibleIDs)
+        lastVisibleMacWindowIDs = nextVisibleSet
+        let newlyAppeared = !nextVisibleSet.subtracting(previousVisibleWindows).isEmpty
         let nextVisible = !visibleIDs.isEmpty
         let nextSession = activity.effectiveSession(visibleWindowOrder: visibleIDs)
         let becameActive = nextAppActive && nextVisible && (!activity.macAppActive || !activity.macHasVisibleWindow || activeOverride == true)
@@ -995,15 +1003,25 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             || activity.macHasVisibleWindow != nextVisible
             || activeSessionID != nextSession
             || (becameActive && activity.isIdle)
-        guard stateChanged else { return }
-        activity.macAppActive = nextAppActive
-        activity.macHasVisibleWindow = nextVisible
-        activeSessionID = nextSession
-        if becameActive {
-            lastInteractionAt = Date()
-            activity.isIdle = false
+        if stateChanged {
+            activity.macAppActive = nextAppActive
+            activity.macHasVisibleWindow = nextVisible
+            activeSessionID = nextSession
+            if becameActive {
+                lastInteractionAt = Date()
+                activity.isIdle = false
+            }
+            recomputePresence(immediate: true)
         }
-        recomputePresence(immediate: true)
+        if newlyAppeared, let model {
+            let sessionsToRead = activity.newlyVisibleSessions(
+                previouslyVisibleWindows: previousVisibleWindows,
+                nextVisibleWindows: visibleIDs
+            )
+            for sid in sessionsToRead {
+                model.markRead(sid)
+            }
+        }
     }
 #endif
 
@@ -1067,21 +1085,43 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         lastReportedSession = sessionID
         lastPresenceSentAt = Date()
         let payload = PresencePayload(active: active, sessionID: sessionID, useBackgroundTask: useBackgroundTask)
-        guard let initial = presenceQueue.enqueue(payload) else { return }
+        let initial = presenceQueue.enqueue(payload)
+        if presenceQueue.needsBackgroundTask {
+            ensurePresenceBackgroundTask()
+        } else {
+            endPresenceBackgroundTaskIfNeeded()
+        }
+        guard let initial else { return }
         Task { [weak self] in
             guard let self else { return }
             var current: PresencePayload? = initial
             while let next = current {
                 await self.transmitPresence(next)
                 current = self.presenceQueue.finishCurrent()
+                if !self.presenceQueue.needsBackgroundTask {
+                    self.endPresenceBackgroundTaskIfNeeded()
+                }
             }
+            self.endPresenceBackgroundTaskIfNeeded()
         }
+    }
+
+    private func ensurePresenceBackgroundTask() {
+        guard presenceBackgroundTaskID == .invalid else { return }
+        presenceBackgroundTaskID = beginBackgroundTask(name: "swarm-presence-inactive") { [weak self] in
+            self?.endPresenceBackgroundTaskIfNeeded()
+        }
+    }
+
+    private func endPresenceBackgroundTaskIfNeeded() {
+        let id = presenceBackgroundTaskID
+        guard id != .invalid else { return }
+        presenceBackgroundTaskID = .invalid
+        endBackgroundTask(id)
     }
 
     private func transmitPresence(_ payload: PresencePayload) async {
         let deviceID = Self.deviceID
-        let bgID = payload.useBackgroundTask ? beginBackgroundTask(name: "swarm-presence-inactive") : .invalid
-        defer { if bgID != .invalid { endBackgroundTask(bgID) } }
         do {
             if let model {
                 try await model.api.updatePresence(deviceID: deviceID, activeSession: payload.sessionID, active: payload.active)
@@ -1099,7 +1139,9 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 
 #if os(macOS)
         activity.macAppActive = Self.queryMacAppIsActive()
-        activity.macHasVisibleWindow = Self.queryMacHasVisibleWindow()
+        let initialVisibleIDs = Self.queryVisibleWindowOrder()
+        lastVisibleMacWindowIDs = Set(initialVisibleIDs)
+        activity.macHasVisibleWindow = !initialVisibleIDs.isEmpty
         let center = NotificationCenter.default
         appObservers.append(
             center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -1149,13 +1191,15 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 
 #if os(macOS)
     /// The Mac app keeps running without being asked: nothing to begin or end.
-    private func beginBackgroundTask(name: String) -> BackgroundTaskID { .invalid }
+    private func beginBackgroundTask(name: String, onExpire: (@MainActor @Sendable () -> Void)? = nil) -> BackgroundTaskID { .invalid }
     private func endBackgroundTask(_ id: BackgroundTaskID) {}
 #else
-    private func beginBackgroundTask(name: String) -> BackgroundTaskID {
+    private func beginBackgroundTask(name: String, onExpire: (@MainActor @Sendable () -> Void)? = nil) -> BackgroundTaskID {
         var taskID: UIBackgroundTaskIdentifier = .invalid
         taskID = UIApplication.shared.beginBackgroundTask(withName: name) {
-            if taskID != .invalid {
+            if let onExpire {
+                onExpire()
+            } else if taskID != .invalid {
                 UIApplication.shared.endBackgroundTask(taskID)
                 taskID = .invalid
             }

@@ -155,4 +155,58 @@ struct AppActivityStateTests {
         #expect(queue.finishCurrent() == nil)
         #expect(!queue.inFlight)
     }
+
+    @Test("Restoring a minimized macOS window while another stays active returns only newly visible sessions when unlocked and not idle")
+    func macNewlyVisibleWindowReadBackfill() {
+        var state = AppActivityState(
+            isMac: true,
+            sceneActive: true,
+            macAppActive: true,
+            macHasVisibleWindow: true
+        )
+        state.setFocusedSession("sess-a", forWindow: "win-a")
+        state.setVisibleSessions(["sess-a", "sess-a-pane"], forWindow: "win-a")
+        state.setFocusedSession("sess-b", forWindow: "win-b")
+        state.setVisibleSessions(["sess-b"], forWindow: "win-b")
+
+        // Deminiaturizing win-a while win-b stayed active returns win-a's visible sessions only.
+        #expect(state.newlyVisibleSessions(previouslyVisibleWindows: ["win-b"], nextVisibleWindows: ["win-a", "win-b"]) == ["sess-a", "sess-a-pane"])
+        // Switching key between already-visible windows returns empty.
+        #expect(state.newlyVisibleSessions(previouslyVisibleWindows: ["win-a", "win-b"], nextVisibleWindows: ["win-b", "win-a"]).isEmpty)
+
+        // Screen lock and idle block read backfill even when a window appears.
+        state.screenLocked = true
+        #expect(state.newlyVisibleSessions(previouslyVisibleWindows: ["win-b"], nextVisibleWindows: ["win-a", "win-b"]).isEmpty)
+        state.screenLocked = false
+        state.isIdle = true
+        #expect(state.newlyVisibleSessions(previouslyVisibleWindows: ["win-b"], nextVisibleWindows: ["win-a", "win-b"]).isEmpty)
+    }
+
+    @Test("PresenceDeliveryQueue requests background assertion immediately when inactive enqueues behind an active request")
+    func presenceQueueBackgroundAssertionLifecycle() {
+        var queue = PresenceDeliveryQueue()
+        let active = PresencePayload(active: true, sessionID: "sess-a", useBackgroundTask: false)
+        let inactive = PresencePayload(active: false, sessionID: nil, useBackgroundTask: true)
+        let activeAgain = PresencePayload(active: true, sessionID: "sess-b", useBackgroundTask: false)
+
+        #expect(queue.enqueue(active) == active)
+        #expect(!queue.needsBackgroundTask)
+
+        // Enqueuing inactive while active is still in flight immediately requires background task assertion.
+        #expect(queue.enqueue(inactive) == nil)
+        #expect(queue.needsBackgroundTask)
+
+        // Draining active promotes inactive and keeps background task assertion active until inactive finishes.
+        #expect(queue.finishCurrent() == inactive)
+        #expect(queue.needsBackgroundTask)
+        #expect(queue.finishCurrent() == nil)
+        #expect(!queue.needsBackgroundTask)
+
+        // Coalescing a queued inactive away with a foreground active drops the background requirement immediately.
+        #expect(queue.enqueue(active) == active)
+        #expect(queue.enqueue(inactive) == nil)
+        #expect(queue.needsBackgroundTask)
+        #expect(queue.enqueue(activeAgain) == nil)
+        #expect(!queue.needsBackgroundTask)
+    }
 }
