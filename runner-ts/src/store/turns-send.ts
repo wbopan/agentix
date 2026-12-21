@@ -288,6 +288,9 @@ export function sendMessage(store: Store, s: Session, opts: SendOptions): Item |
   if (s.compacting && (opts.by === "board" || opts.by === "runner")) {
     throw new BusyError("Conversation is auto-compacting context in the background; try again shortly");
   }
+  // Direct sends can arrive before the next transcript poll.
+  const adopted = store.hasAdoptedPrompt(s);
+  if (s.source === "cli" && (s.turn || adopted)) s.readDb();
   const liveMid = !opts.by ? messaging.normalizePostRef(opts.messageId) : "";
   if (liveMid) {
     const existing = s.pending.find(item => item.message_id === liveMid);
@@ -375,11 +378,13 @@ export function sendMessage(store: Store, s: Session, opts: SendOptions): Item |
     ((s.lastStep![0] === 15 && DONE.has(s.lastStep![1])) || (s as unknown as { lastStepIsTerminalMessaging(): boolean }).lastStepIsTerminalMessaging());
   const idleOpen = (s.source === "cli" && ours && !s.queue.length && (wasAnswered || wasWaitingSchedule)) || claudeAnswered;
   // A prompt inherited from the previous runner has no local turn or inflight counter.
-  const adopted = store.hasAdoptedPrompt(s);
   const activeTurn = adopted || (ours && !idleOpen);
   const busy = adopted || (s.source === "cli" ? wasBusy : (s.working || s.turn) && !claudeAnswered);
-  const shouldQueue = !native && (activeTurn || s.queue.length > 0);
-  const showQueued = shouldQueue && !steer;
+  // AGY can acknowledge input between attempts but never consume it when
+  // retries run out. Preserve immediate delivery intent across handoffs.
+  const deferImmediate = native && activeTurn && s.agyAttemptFailed;
+  const shouldQueue = deferImmediate || (!native && (activeTurn || s.queue.length > 0));
+  const showQueued = shouldQueue && (!steer || deferImmediate);
 
   const seq = store.nextLiveSeq();
   const liveId = `live${seq}`;
@@ -395,7 +400,7 @@ export function sendMessage(store: Store, s: Session, opts: SendOptions): Item |
   };
   if (opts.by) item.by = opts.by;
   if (liveMid) item.message_id = liveMid;
-  if (native && activeTurn && busy) {
+  if (native && activeTurn && busy && !deferImmediate) {
     item.behind = true;
     item.turn_start = false;
     if (s.source === "claude") {
@@ -534,9 +539,9 @@ async function runNativeSteer(store: Store, s: Session, item: Item): Promise<voi
 export function popQueue(s: Session): Item[] {
   if (!s.queue.length || s.queue.some(it => s.deliveries.get(it.id)?.steer)) return [];
   let items: Item[];
-  if (s.queue[0].steer) {
+  if (s.queue[0].steer && !s.queue[0].queued) {
     let n = 0;
-    while (n < s.queue.length && s.queue[n].steer) n++;
+    while (n < s.queue.length && s.queue[n].steer && !s.queue[n].queued) n++;
     items = s.queue.splice(0, n);
   } else {
     items = [s.queue.shift()!];
@@ -569,10 +574,10 @@ function reconcileSteering(store: Store, s: Session): void {
   }
 }
 
-// AGY accepts immediate messages through session/prompt even while a previous
-// prompt is open (active turn or background work). Adoption does not change that contract.
+// A queued immediate input was held during an AGY retry. An inherited
+// prompt can stay open for background work after a successful answer.
 export function immediateAgyMessage(s: Session, item: Item): boolean {
-  return s.source === "cli" && Boolean(item.steer) && agySteers();
+  return s.source === "cli" && Boolean(item.steer) && agySteers() && (!item.queued || s.answered);
 }
 
 export function drainIdleQueues(store: Store): void {

@@ -449,7 +449,14 @@ export class Session {
     return Boolean(this.lastStep && QUIET_TOOLS.has(this.lastStep[2] || "") && !this.streaming && !this.hasUnqueuedUser());
   }
 
+  // AGY records each failed generation separately. The next attempt may
+  // still be running long after this step's end time passes ANSWERED_AFTER.
+  get agyAttemptFailed(): boolean {
+    return this.source === "cli" && this.lastStep?.[0] === 15 && this.lastStep[1] === 7;
+  }
+
   protected get quietPlanner(): boolean {
+    if (this.agyAttemptFailed) return false;
     if (this.lastStepIsTerminalMessaging() && this.source === "claude") {
       return this.now() - (this.plannerFinishedAt ?? this.updated) >= ANSWERED_AFTER;
     }
