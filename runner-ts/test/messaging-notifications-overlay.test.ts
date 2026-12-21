@@ -277,4 +277,82 @@ describe("overlay loading, APNs dispatch, notices, catalog, and timezone", () =>
     expect(explicitJobs[0].body).toContain("Done!");
     store.telemetry.close();
   });
+
+  it("tracks live boardNotify and boardNames across boardDirectory updates (spawn, recycle, pin/unpin, fold/unfold)", () => {
+    const dir = makeTemp();
+    const stateDir = join(dir, "state");
+    mkdirSync(stateDir, { recursive: true });
+    const preSid = "00000000-0000-4000-8000-000000000501";
+    const postSid = "00000000-0000-4000-8000-000000000502";
+    writeFileSync(
+      join(stateDir, "board.json"),
+      JSON.stringify({
+        agents: { [preSid]: "pre" },
+        names: { pre: preSid },
+        notify: { [preSid]: true },
+      }),
+    );
+
+    const store = new Store({ stateDir, agyDir: join(dir, "agy"), readOnly: true });
+    const now = Date.now() / 1000;
+    store.claude[preSid] = { cwd: dir, created: now - 120 };
+    store.claude[postSid] = { cwd: dir, created: now - 20 };
+    const pre = store.get(preSid);
+    const post = store.get(postSid);
+
+    let wakes = 0;
+    const origWake = store.wake.bind(store);
+    store.wake = () => { wakes += 1; origWake(); };
+
+    // Hub sends a directory update adding a newly spawned/recycled pinned session (`post`) and folding/unpinning `pre`.
+    store.boardDirectory({
+      agents: {
+        pre: { session: preSid, notify: false },
+        post: { session: postSid, notify: true },
+      },
+    });
+    expect(wakes).toBeGreaterThan(0);
+    expect(store.artifacts.artifactKeyFor(postSid)).toBe("post");
+
+    const msgPayload = buildUserMessagePayload({ text: "Finished the task", last_message: true, notify: true }, "Sent msg_10");
+    // Seed initial user turn and finish with a visible send_message on both sessions.
+    pre.steps.set(1, { kind: 14, status: 3, size: 1, items: [{ id: "u-pre", kind: "user", text: "go", step: 1, ts: now - 10 }] });
+    pre.steps.set(2, { kind: 132, status: 3, size: 1, items: [{ id: "m-pre", kind: "tool", tool: { name: "user_message", status: "done", msg: msgPayload }, step: 2, ts: now - 5 }] });
+    pre.stepsVer++;
+
+    post.steps.set(1, { kind: 14, status: 3, size: 1, items: [{ id: "u-post", kind: "user", text: "go", step: 1, ts: now - 10 }] });
+    post.steps.set(2, { kind: 132, status: 3, size: 1, items: [{ id: "m-post", kind: "tool", tool: { name: "user_message", status: "done", msg: msgPayload }, step: 2, ts: now - 5 }] });
+    post.stepsVer++;
+
+    store.notifications.process(false, 200);
+    const [jobs, listChanged] = store.notifications.process(false, 210);
+
+    // Only `post` (notify=true after boardDirectory) must notify and become unread; `pre` (flipped to notify=false) must not.
+    expect(listChanged).toBe(true);
+    expect(jobs.length).toBe(1);
+    expect(jobs[0].kind).toBe("alert");
+    expect(jobs[0].session_id).toBe(postSid);
+    const sender = (jobs[0].user_info as { sender?: Record<string, unknown> } | undefined)?.sender;
+    expect(sender?.key).toBe("post");
+    expect(sender?.member).toBe(true);
+
+    const postSummary = post.summary();
+    expect(Number(postSummary.unread_at)).toBeGreaterThan(Number(postSummary.read_at));
+    const preSummary = pre.summary();
+    expect(Number(preSummary.unread_at)).toBe(0);
+    expect(store.notifications.unreadCount()).toBe(1);
+
+    // Flipping `post` to notify=false excludes it from unreadCount and wakes the store again.
+    wakes = 0;
+    store.boardDirectory({
+      agents: {
+        pre: { session: preSid, notify: false },
+        post: { session: postSid, notify: false },
+      },
+    });
+    expect(wakes).toBeGreaterThan(0);
+    expect(store.notifications.unreadCount()).toBe(0);
+
+    store.telemetry.close();
+  });
 });

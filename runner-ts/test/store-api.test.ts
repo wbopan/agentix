@@ -58,11 +58,11 @@ describe("Store + Router + real HTTP/SSE server", () => {
     sess.readDb();
     store.booting = false;
 
-    // Create a brain file and a standalone artifact file for this session
+    // Create a brain file and a standalone artifact file under the board agent's key (`worker`)
     const brainDir = join(agyDir, "brain", sid);
     mkdirSync(brainDir, { recursive: true });
     writeFileSync(join(brainDir, "report.html"), "<html><body><h1>Demo</h1></body></html>");
-    const ownArtDir = join(artifactsDir, sid);
+    const ownArtDir = join(artifactsDir, "worker");
     mkdirSync(ownArtDir, { recursive: true });
     writeFileSync(join(ownArtDir, "plan.md"), "# Plan\nStep 1\n");
 
