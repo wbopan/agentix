@@ -7,6 +7,7 @@ import { splitMessageBubbles } from "../messages";
 import { channelOf, cut, mentions, person, sameEngineFamily, RESERVED, stamp } from "../text";
 import { AGENTS_DEFAULT_LIMIT, END_TURN_META, HOLDING_MAX_MS, LAST_STEP, PAGE, READ_POST_CHARS, READ_TOTAL_CHARS, RECENT_ACTIVE_MS, Refusal, SYSTEM, integer, integers, list, oneLine, refuse, type CitedItem, type ResolvedContext, type Row, type ToolResult, type ToolReturn } from "./base";
 import * as format from "./format";
+import { ensureLook, refreshAutoShape } from "./look";
 import * as pins from "./pins";
 
 /** Resolves `context_message_ids` strictly from server-side DB records (no literal text fallback).
@@ -469,11 +470,12 @@ export function createTools(b: Board) {
         refuse("compact_at is no longer configurable; active auto-compaction is fixed at 500k tokens.");
       }
 
-      // Resolve pin target before inserting so invalid pin targets refuse cleanly.
+      // Resolve pin target and optional badge look before inserting so invalid inputs refuse cleanly.
       let pinTarget = "none";
       if (args.pin !== undefined && args.pin !== null && String(args.pin).trim() !== "") {
         pinTarget = pins.resolvePinTarget(b, "", args.pin);
       }
+      const initialLook = lookOf(args);
 
       if ("cite" in args || "forward" in args) {
         refuse("spawn no longer accepts cite or forward. Pass context_message_ids instead.");
@@ -481,9 +483,13 @@ export function createTools(b: Board) {
       const cited = resolveContextMessages(b, me, args.context_message_ids, channel);
       const a = b.create(id, place, model, channel, repo);
       b.sql.exec("UPDATE agents SET display_name = ?, brief_title = ?, spawned_by = ? WHERE name = ?", oneLine(args.name), briefTitle, me.name, a.name);
+      if (Object.keys(initialLook).length) {
+        b.restyle(b.agent(a.name)!, initialLook);
+      }
       if (pinTarget !== "none") {
         b.setPin(String(a.name), pinTarget);
       }
+      ensureLook(b, String(a.name));
       const { seq, to } = b.post(me.name, channel, briefTitle, brief, [a.name], false, cited);
       const state = to?.[a.name] === "offline" ? `${place.machine} is offline: it starts when the machine reconnects.` : "It is working on it now.";
       const shown = pinTarget === "none"
@@ -604,15 +610,21 @@ export function createTools(b: Board) {
       }
 
       const changed: string[] = [];
+      let metaChanged = false;
       if (args.name !== undefined) {
         b.sql.exec("UPDATE agents SET display_name = ? WHERE name = ?", oneLine(args.name), a.name);
         b.retitle(a.name);
         b.names();
+        metaChanged = true;
         changed.push(`name ${oneLine(args.name) || "cleared (the app shows the id)"}`);
       }
       if (args.brief_title !== undefined) {
         b.sql.exec("UPDATE agents SET brief_title = ? WHERE name = ?", oneLine(args.brief_title), a.name);
+        metaChanged = true;
         changed.push(`brief title ${oneLine(args.brief_title)}`);
+      }
+      if (metaChanged && !("shape" in look)) {
+        refreshAutoShape(b, String(a.name), !moving);
       }
       if (model) {
         changed.push(b.applyModel(a, model) === "moved"

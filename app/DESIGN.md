@@ -230,15 +230,19 @@ Use these; do not draw another version. Names are where the one implementation l
   matched 1:1 to macOS/iOS's 8-spoke `UIActivityIndicatorView` (`0.8s`, `steps(8)`). Never add a custom
   ring or 12-spoke spinner. The one exception is a working badge, whose state is its rim arc (Avatars).
 - **Agent marks: one per agent.** An agent's glyph and color come only from
- `AppModel.look(of: conversationID)` (or `looks(of: swarm)` for a whole swarm). swarmd picks every
- agent's glyph once, from its id, name and brief (`autoGlyph`: 44 rules from a scan of the board's
- tasks, hits in the id or name count twice), stores it and dresses the conversation with it; an
- agent from before the badges got one at swarmd's start and is redressed when its machine connects.
- `update` or the picker can change it, and Automatic hands back swarmd's pick. The color is the hand
- pick, else drawn from the agent's board id alone: never from its conversation id, its parent, its teammates or its role, so a restart, a
- new engine or another parent leaves it as it was. Where the app has no glyph yet, it applies the same
- rules to the id alone (`Badge.auto`). Hand picks move with the agent to a new conversation
- (the runner's `_carry_looks_locked`). Only a chat that is no agent draws from its conversation id.
+ `AppModel.look(of: conversationID)` (or `looks(of: swarm)` for a whole swarm). The hub picks every
+ agent's glyph from its id, name and brief (`autoGlyph` / `rankGlyphs`: 93 glyphs with 92 weighted
+ rules, hits in the id or name count 2x and in the brief 1.2x, capped at 2 per field), stores it and
+ dresses the conversation with it. `spawn` accepts optional `shape` and `color` (falling back to
+ automatic when omitted); `update` or the picker can change them, and Automatic hands back the hub's
+ pick. Automatic glyphs re-evaluate when an agent's name or brief changes without overwriting a
+ manually picked glyph. When an agent is pinned at top level or under a host, the hub picks the
+ least-used palette color (and a close runner-up glyph when the top choice is already taken) among
+ its pinned siblings and persists it in `agents.look`, so every client renders the exact same mark
+ across restarts while keeping each pinned group visually distinct. Unpinned agents fall back to
+ deterministic `autoColor(id)`. Where the app has no glyph yet, it applies the same rules to the id
+ alone (`Badge.auto`). Hand picks move with the agent to a new conversation (the runner's
+ `_carry_looks_locked`). Only a chat that is no agent draws from its conversation id.
  Everything has a board identity and a badge before its first message. Keep both when the runner
  supplies the session id. A new surface asks there, native or
  web: pages draw the shape/color the app sent (`members`, `agentLooks` from `Mentions.labels`,

@@ -14,10 +14,10 @@ const RULES: [RegExp, string, number][] = (DATA.rules || [])
 const valid = (shape: unknown) => (typeof shape === "string" && DATA.glyphs[shape] ? shape : null);
 
 function autoShape(id: string, name = "", brief = ""): string {
-  const count = (re: RegExp, s: string) => (s.match(re) || []).length;
+  const count = (re: RegExp, s: string) => Math.min((s.match(re) || []).length, 2);
   let best = "asterisk", score = 0;
   for (const [re, glyph, w] of RULES) {
-    const n = w * (2 * count(re, `${id} ${name}`) + count(re, brief));
+    const n = w * (2 * count(re, `${id} ${name}`) + 1.2 * count(re, brief));
     if (n > score) { score = n; best = glyph; }
   }
   return best;
