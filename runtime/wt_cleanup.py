@@ -19,7 +19,7 @@ import sys
 import time
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runner"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import worktrees as wt  # noqa: E402
 

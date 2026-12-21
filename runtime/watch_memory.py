@@ -14,8 +14,8 @@ from pathlib import Path
 from urllib.parse import quote
 from urllib.request import urlopen
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runner"))
-from wiki import atomic_text
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import atomic_text
 
 
 def save_json_atomic(path, data):

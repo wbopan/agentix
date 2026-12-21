@@ -14,7 +14,7 @@ def check(home):
     # URL on success, so never forward its stdout to the test log.
     tools = home / "bin"
     tools.mkdir()
-    for name in ("python3", "node", "npm", "git", "ps", "sh"):
+    for name in ("python3", "node", "npm", "git", "ps", "sh", "perl"):
         (tools / name).symlink_to(shutil.which(name))
     with socket.socket() as hub, socket.socket() as runner:
         hub.bind(("127.0.0.1", 0))

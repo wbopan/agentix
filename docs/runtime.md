@@ -23,11 +23,8 @@ To return to manual launch, stop and disable the units with
 `org.agentix.hub.plist`. Move the unloaded plists out of LaunchAgents before the next login.
 Include the watch service if enabled. Keep the data directories intact.
 
-To switch runner implementations, stop the services, run `runtime/install.sh --runner node` or
-`runtime/install.sh --runner python`, then load the new definitions. Keep one runner per port.
 Without either service manager, use `runtime/install.sh --manager none`, then run
 `runtime/keep.sh hub` and `runtime/keep.sh runner` in separate foreground sessions.
-Pass `--runner node` to the latter for Node.
 
 ## Connect a runner to another hub
 
@@ -37,8 +34,8 @@ Supply `machine` (unique machine name), `hub` (HTTP origin, HTTPS for remote hos
 `AGENTIX_MCP_URL` in the service environment if the hub has a separate plugin key.
 
 The managed runner passes the checkout's `runtime/bootstrap.py` to the link through
-`AGENTIX_BOOTSTRAP_SCRIPT`. Both runner implementations call it with `--refresh` on environment
-updates. It fetches registered repositories whose names and origin URLs match existing clones in
+`AGENTIX_BOOTSTRAP_SCRIPT`, and calls it with `--refresh` on environment updates. It fetches registered
+repositories whose names and origin URLs match existing clones in
 `~/projects`. It never checks out a branch, creates a clone from a remote instruction or resets local edits.
 Run `python3 runtime/bootstrap.py --refresh` for a manual refresh.
 Custom deployments can select their own trusted script by absolute path. Without that setting,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for runner/worktrees.py and wt_cleanup.py."""
+"""Unit tests for runtime/worktrees.py and wt_cleanup.py."""
 
 from __future__ import annotations
 
@@ -12,9 +12,8 @@ import tempfile
 import unittest
 
 RUNTIME_DIR = Path(__file__).resolve().parent
-for _p in (str(RUNTIME_DIR.parent / "runner"), str(RUNTIME_DIR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+if str(RUNTIME_DIR) not in sys.path:
+    sys.path.insert(0, str(RUNTIME_DIR))
 
 import worktrees  # noqa: E402
 import wt_cleanup  # noqa: E402

@@ -8,8 +8,8 @@ import sys
 import urllib.error
 import urllib.request
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runner"))
-from shared import board_mcp_url
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import board_mcp_url
 
 
 def call(method, params):

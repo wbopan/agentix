@@ -7,8 +7,8 @@ import shutil
 import sys
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "runner"))
-from wiki import atomic_text
+sys.path.insert(0, str(HERE))
+from common import atomic_text
 
 
 def build(dest):

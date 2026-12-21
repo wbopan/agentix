@@ -6,14 +6,16 @@ import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import urllib.error
 from urllib.parse import urlsplit
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "runner"))
-import shared
-import sandbox
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from common import board_mcp_url, hub_address, swarmd
 import worktrees
 
 CONFIG = Path.home() / ".config/agentix"
@@ -32,7 +34,7 @@ def person():
 def refresh():
     """Fetch registered local origins. Never let a remote setting select a command or a new URL."""
     try:
-        config = shared.swarmd("configs/environment", retries=0, timeout=15)
+        config = swarmd("configs/environment", retries=0, timeout=15)
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return
@@ -58,7 +60,18 @@ def refresh():
     print("Registered repositories refreshed")
 
 
-def command(component, engine):
+def verify_sandbox():
+    proc = subprocess.run(["node", LAUNCH["RUNNER"], "sandbox", "status"],
+                          capture_output=True, text=True, timeout=30)
+    if proc.returncode:
+        raise SystemExit((proc.stderr or proc.stdout).strip() or "Could not verify sandbox")
+    info = json.loads(proc.stdout)
+    backend = info.get("backend", "")
+    if backend.startswith("unavailable:"):
+        raise SystemExit(backend.removeprefix("unavailable:").strip())
+
+
+def command(component, engine="node"):
     if component == "watch":
         return [sys.executable, str(ROOT / "runtime/watch_memory.py")]
     if component == "hub":
@@ -75,19 +88,17 @@ def command(component, engine):
         return args
     if not read("machine") or not read("runner.key") or not read("hub"):
         raise SystemExit("Configure machine, runner.key and hub first")
-    sandbox.resolve()
-    if urlsplit(shared.SWARMD).hostname in LAUNCH["LOOPBACK"]:
-        os.environ["AGENTIX_MCP_URL"] = shared.board_mcp_url()
+    verify_sandbox()
+    if urlsplit(hub_address()).hostname in LAUNCH["LOOPBACK"]:
+        os.environ["AGENTIX_MCP_URL"] = board_mcp_url()
     os.environ["AGENTIX_BOOTSTRAP_SCRIPT"] = str(Path(__file__).resolve())
-    if engine == "node":
-        return ["node", str(ROOT / "runner-ts/dist/runner.mjs")]
-    return [sys.executable, LAUNCH["RUNNER"]]
+    return ["node", LAUNCH["RUNNER"]]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("component", nargs="?", choices=("hub", "runner", "watch"))
-    parser.add_argument("--runner", choices=("python", "node"), default="python")
+    parser.add_argument("--runner", choices=("node",), default="node")
     parser.add_argument("--refresh", action="store_true")
     args = parser.parse_args()
     if args.refresh:

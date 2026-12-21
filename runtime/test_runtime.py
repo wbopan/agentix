@@ -1,4 +1,4 @@
-"""Start the actual local hub and both runners with no credentials or external engines."""
+"""Start the actual local hub and Node runner with no credentials or external engines."""
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -100,6 +100,33 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(other.read_text(), "mine")
         self.assertFalse((self.bin / "agentix-board").exists())
 
+    def test_commands_only_and_qr_and_sandbox_validation(self):
+        self.cli("runtime/install.sh", "--commands-only")
+        self.assertIn("list", self.cli("agentix-acct", "-h"))
+        self.cli("agentix-headless", "-h")
+        self.assertIn("runner-ts/dist/runner.mjs", (self.bin / "agentix-acct").read_text())
+
+        # Unavailable platform backend is rejected by both ./agentix and runtime/bootstrap.py.
+        bad_backend = "bwrap" if os.uname().sysname == "Darwin" else "seatbelt"
+        self.cli("./agentix", "up", "--port", self.port, "--sandbox", bad_backend, ok=False)
+        cfg = self.home / ".config/agentix"
+        cfg.mkdir(parents=True, exist_ok=True)
+        (cfg / "machine").write_text("test-box\n")
+        (cfg / "runner.key").write_text("k" * 32 + "\n")
+        (cfg / "hub").write_text(f"http://127.0.0.1:{self.port}\n")
+        (cfg / "sandbox").write_text(bad_backend + "\n")
+        self.cli("python3", "runtime/bootstrap.py", "runner", ok=False)
+
+        # ./agentix status --show-token prints a QR code via runtime/qr.py when an address is exposed.
+        data = self.home / ".agentix"
+        (data / "hub").mkdir(parents=True, exist_ok=True)
+        (data / "hub/token").write_text("t" * 32 + "\n")
+        (data / "hub.pid").write_text(f"{os.getpid()}\n")
+        (data / "expose.json").write_text(json.dumps({"addresses": [{"kind": "lan", "url": "http://192.0.2.10:41100"}]}))
+        out = self.cli("./agentix", "status", "--show-token")
+        self.assertIn("http://192.0.2.10:41100/?token=" + "t" * 32, out)
+        self.assertIn("\033[30;107m", out)
+
     def start(self, *cmd):
         proc = subprocess.Popen(cmd, cwd=ROOT, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.addCleanup(self.stop, proc)
@@ -168,30 +195,28 @@ class RuntimeTest(unittest.TestCase):
         def online():
             return any(row["machine"] == machine for row in api("/v1/processes")["machines"])
 
-        for engine in ("python", "node"):
-            with self.subTest(engine=engine):
-                self.cli("runtime/install.sh", "--manager", "launchd", "--runner", engine)
-                plist = self.home / "Library/LaunchAgents/org.agentix.runner.plist"
-                args = plistlib.loads(plist.read_bytes())["ProgramArguments"]
-                self.assertEqual(args[-1], engine)
-                self.assertIn("list", self.cli("agentix-acct", "-h"))
-                self.cli("agentix-headless", "-h")
-                runner = self.start(*args)
-                try:
-                    self.wait(runner, online)
-                    self.cli("python3", "runtime/bootstrap.py", "runner", ok=False)
-                    self.assertIn("sessions", api("/v1/sessions"))
-                    self.cli("python3", "runtime/watch_memory.py", "--preview", ok=False)
-                    self.assertFalse((self.home / ".local/state/memory-maintainer/watch.json").exists())
-                    repo = self.home / "projects" / engine
-                    origin = self.home / (engine + ".git")
-                    self.cli("git", "init", "--bare", origin)
-                    self.cli("git", "clone", origin, repo)
-                    api("/v1/configs/environment", {"body": {"repos": [{"name": engine, "url": str(origin)}]}})
-                    self.wait(runner, lambda: (repo / ".git/FETCH_HEAD").exists())
-                finally:
-                    self.stop(runner)
-                self.wait(hub, lambda: not online())
+        self.cli("runtime/install.sh", "--manager", "launchd", "--runner", "node")
+        plist = self.home / "Library/LaunchAgents/org.agentix.runner.plist"
+        args = plistlib.loads(plist.read_bytes())["ProgramArguments"]
+        self.assertEqual(args[-1], "node")
+        self.assertIn("list", self.cli("agentix-acct", "-h"))
+        self.cli("agentix-headless", "-h")
+        runner = self.start(*args)
+        try:
+            self.wait(runner, online)
+            self.cli("python3", "runtime/bootstrap.py", "runner", ok=False)
+            self.assertIn("sessions", api("/v1/sessions"))
+            self.cli("python3", "runtime/watch_memory.py", "--preview", ok=False)
+            self.assertFalse((self.home / ".local/state/memory-maintainer/watch.json").exists())
+            repo = self.home / "projects" / "node"
+            origin = self.home / "node.git"
+            self.cli("git", "init", "--bare", origin)
+            self.cli("git", "clone", origin, repo)
+            api("/v1/configs/environment", {"body": {"repos": [{"name": "node", "url": str(origin)}]}})
+            self.wait(runner, lambda: (repo / ".git/FETCH_HEAD").exists())
+        finally:
+            self.stop(runner)
+        self.wait(hub, lambda: not online())
 
         # Seed a registered conversation and a batch awaiting delivery. The real
         # runner receives the names update, and the real board must record the post.
