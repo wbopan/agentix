@@ -500,12 +500,18 @@ export class ArtifactsManager {
     let convs: string[];
     try { convs = readdirSync(brainRoot); } catch { return; }
     let existingArtKeys: Set<string> | null = null;
-    try { existingArtKeys = new Set(readdirSync(this.artifactsDir)); } catch { existingArtKeys = null; }
+    try {
+      existingArtKeys = new Set(readdirSync(this.artifactsDir));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === "ENOENT") existingArtKeys = new Set();
+    }
     await inSlices(convs, conv => {
       if (!validSid(conv)) return;
       const s = this.host.sessions.get(conv);
       const artKey = this.artifactKeyFor(conv);
-      const artStamp = existingArtKeys?.has(artKey) ? fileStamp(join(this.artifactsDir, artKey)) : null;
+      const artStamp = existingArtKeys === null || existingArtKeys.has(artKey)
+        ? fileStamp(join(this.artifactsDir, artKey))
+        : null;
       const stamp = `${artKey}:${s?.dbItems.length ?? 0}:${artStamp}:${fileStamp(join(brainRoot, conv))}:${Object.keys(this.approvals[conv] ?? {}).length}`;
       if (this.scanStamps.get(conv) === stamp) return;
       this.scanSession(conv, "cli");

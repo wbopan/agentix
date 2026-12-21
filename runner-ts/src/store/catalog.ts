@@ -248,15 +248,15 @@ export function runCatalog(store: Store): boolean {
   let annFiles: Set<string> | null = null;
   try {
     annFiles = new Set(readdirSync(annDir));
-  } catch {
-    annFiles = null;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") annFiles = new Set();
   }
   const notes = new Map<string, Record<string, string>>();
   const liveAnn = new Set<string>();
-  if (annFiles && annFiles.size) {
+  if (annFiles === null || annFiles.size) {
     for (const sid of found.keys()) {
       const fname = `${sid}.pbtxt`;
-      if (!annFiles.has(fname)) continue;
+      if (annFiles !== null && !annFiles.has(fname)) continue;
       const annPath = join(annDir, fname);
       liveAnn.add(annPath);
       const astamp = fileStamp(annPath);

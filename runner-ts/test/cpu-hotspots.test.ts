@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -346,6 +346,37 @@ describe("steady-state CPU hotspot regressions", () => {
       expect(runCatalog(store)).toBe(true);
       expect(s.meta.title).toBeUndefined();
       expect(s.dirty).toBe(true);
+
+      // Execute-only (0311) annotations and artifacts dirs (readdir EACCES, direct stat allowed) fall back cleanly.
+      const annDir = join(agyDir, "annotations");
+      writeFileSync(annFile, 'title: "VISIBLE"\n');
+      writeFileSync(join(artifactsDir, sid, "real.md"), "# real\n");
+      chmodSync(annDir, 0o311);
+      chmodSync(artifactsDir, 0o311);
+      try {
+        expect(runCatalog(store)).toBe(true);
+        expect(s.meta.title).toBe("VISIBLE");
+        await store.artifacts.scanAll();
+        expect(store.artifacts.sessionArtifacts(sid, false).some((a) => a.relPath === "real.md")).toBe(true);
+      } finally {
+        chmodSync(annDir, 0o755);
+        chmodSync(artifactsDir, 0o755);
+      }
+
+      // Cyclic parent chain A -> B -> A preserves starting session A for folder/account resolution.
+      const dirA = join(root, "dirA");
+      const dirB = join(root, "dirB");
+      mkdirSync(dirA, { recursive: true });
+      mkdirSync(dirB, { recursive: true });
+      const sidA = "aaaaaaaa-1111-4111-8111-111111111111";
+      const sidB = "bbbbbbbb-2222-4222-8222-222222222222";
+      const sessA = new Session(sidA, "cli", store.sessionBridge());
+      const sessB = new Session(sidB, "cli", store.sessionBridge());
+      sessA.meta = { parent: sidB, cwd: dirA };
+      sessB.meta = { parent: sidA, cwd: dirB };
+      store.sessions.set(sidA, sessA);
+      store.sessions.set(sidB, sessB);
+      expect(store.acpFolder(sidA)).toBe(dirA);
     } finally {
       store.telemetry.close();
     }

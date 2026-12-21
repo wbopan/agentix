@@ -26,11 +26,11 @@ export function agyAccountOfSession(store: Store, sid: string | null | undefined
   let cur: Session = first;
   let seen: Set<string> | null = null;
   while (cur.meta.parent && cur.meta.parent !== cur.id) {
+    if (seen?.has(cur.id)) break;
     const parent: Session | undefined = store.sessions.get(cur.meta.parent);
     if (!parent) break;
-    if (!seen) seen = new Set<string>([cur.id]);
-    if (seen.has(parent.id)) break;
-    seen.add(parent.id);
+    if (!seen) seen = new Set<string>();
+    seen.add(cur.id);
     cur = parent;
     if (store.board.has(cur.id) || (store.agy[cur.id] && "account" in store.agy[cur.id])) break;
   }
@@ -204,11 +204,11 @@ export function resolveAcpFolder(store: Store, sid: string | null | undefined, c
   } else {
     let seen: Set<string> | null = null;
     while (cur.meta.parent && cur.meta.parent !== cur.id) {
+      if (seen?.has(cur.id)) break;
       const parent: Session | undefined = store.sessions.get(cur.meta.parent);
       if (!parent) break;
-      if (!seen) seen = new Set<string>([cur.id]);
-      if (seen.has(parent.id)) break;
-      seen.add(parent.id);
+      if (!seen) seen = new Set<string>();
+      seen.add(cur.id);
       cur = parent;
       if ((cur.cwd || cur.meta.cwd) && store.board.has(cur.id)) break;
     }
