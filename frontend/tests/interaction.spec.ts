@@ -914,3 +914,250 @@ test("transcript drops follow the draft through promotion but never switch chats
     .map(m => [m.files[0].name, m.draftId]).sort());
   assert(JSON.stringify(files) === JSON.stringify([["current.txt", "second"], ["promoted.txt", "second"]]), JSON.stringify(files));
 });
+
+test("selection quote pill anchors tightly across list/code, boundaries, scroll, reverse drag, and dock flip @gate", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 700 });
+  await page.goto("/index.html?demo=none&platform=mac", { waitUntil: "networkidle" });
+  await page.waitForFunction(() => Boolean(window.SwarmChat));
+
+  const listMarkdown = [
+    "- First bullet with `wave20a-20e` and `rew > 0` metrics wrapping across several lines so it sits well above the selected list items (total 1,497 items, about 1,400–1,450 after filtering).",
+    "- `hs300` 282 benchmark pass: added 258 hard tasks (`rew > 0`, including 174 at `>= 0.5` and 154 at `>= 0.6`), all trajectories exportable.",
+    "- `hs30` smoke control group: added 28 hard tasks (`rew > 0`).",
+    "- Newly launched `hs500`, `hs2000`, `hs4000` currently feed Gemini distillation directly, without DS-1214 trajectories yet.",
+  ].join("\n");
+
+  const filler = Array.from({ length: 10 }, (_, i) => ({
+    id: `pad-top-${i}`,
+    ord: i + 1,
+    kind: i % 2 ? "agent" : "user",
+    text: `Earlier context message ${i + 1} with enough content to push the list bubble well below scrollY=0 for scrolled selection testing.`,
+  }));
+  const tail = Array.from({ length: 24 }, (_, i) => ({
+    id: `pad-bot-${i}`,
+    ord: 30 + i,
+    kind: "agent",
+    text: `Trailing message ${i + 1} so the list bubble can scroll cleanly near both the top bar and the bottom composer dock.`,
+  }));
+
+  await page.evaluate(({ filler, listMarkdown, tail }) => {
+    window.SwarmChat.receive({
+      type: "setSession",
+      sessionId: "sel-pos-regression",
+      state: "idle",
+      items: [
+        ...filler,
+        { id: "list-msg", ord: 20, kind: "agent", headId: "list-cluster", text: listMarkdown },
+        { id: "list-next", ord: 21, kind: "agent", headId: "list-cluster", text: "Tightly stacked sibling bubble directly below the list bubble (4px gap)." },
+        ...tail,
+      ],
+    });
+    window.SwarmChat.receive({ type: "dock", height: 76, keyboard: 0, panel: [100, 700, 60] });
+  }, { filler, listMarkdown, tail });
+
+  await page.waitForSelector('[data-block-id="list-msg"] li', { timeout: 3000 });
+  await page.evaluate(async () => {
+    const slots = [...document.querySelectorAll("[data-block-id]")];
+    await Promise.allSettled(slots.flatMap((el) => el.getAnimations({ subtree: true }).map((a) => a.finished)));
+    window.dispatchEvent(new Event("wheel"));
+  });
+
+  const settlePill = async () => {
+    await page.waitForSelector("#selection-reply.visible", { timeout: 3000 });
+    return page.evaluate(async () => {
+      const pill = document.getElementById("selection-reply") as HTMLElement;
+      await Promise.allSettled(pill.getAnimations().map((a) => a.finished));
+      const r = pill.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height };
+    });
+  };
+
+  // Scroll down so window.scrollY > 300 and list-msg sits in the upper-middle viewport.
+  const scrollY = await page.evaluate(async () => {
+    const b = document.querySelector('[data-block-id="list-msg"]') as HTMLElement;
+    window.dispatchEvent(new Event("wheel"));
+    b.scrollIntoView({ block: "center" });
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return window.scrollY;
+  });
+  assert(scrollY > 300, `Expected scrolled transcript (scrollY > 300), got ${scrollY}`);
+
+  // 1. WebKit bullet-margin start: start=(li[0] lastText, length) -> end=(li[3] lastText, 38)
+  // Even with tightly stacked sibling bubble below, pill must anchor 6px below li[3]'s selected line
+  // and never jump above onto li[0].
+  const boundaryCase = await page.evaluate(() => {
+    const lis = [...document.querySelectorAll('[data-block-id="list-msg"] li')];
+    const lastText = (el: Element) => {
+      const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let n: Node | null;
+      let last: Text | null = null;
+      while ((n = w.nextNode())) last = n as Text;
+      return last!;
+    };
+    const a = lastText(lis[0]);
+    const b = lastText(lis[3]);
+    const r = document.createRange();
+    r.setStart(a, a.length);
+    r.setEnd(b, Math.min(38, b.length));
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+    document.dispatchEvent(new Event("selectionchange"));
+    const endSub = document.createRange();
+    endSub.setStart(b, 0);
+    endSub.setEnd(b, Math.min(38, b.length));
+    const endRects = [...endSub.getClientRects()].filter((x) => x.width > 0.5 && x.height > 4);
+    const lastLine = endRects[endRects.length - 1];
+    return {
+      li0Bottom: lis[0].getBoundingClientRect().bottom,
+      li1Top: lis[1].getBoundingClientRect().top,
+      lastLineBottom: lastLine.bottom,
+      lastLineLeft: lastLine.left,
+      lastLineRight: lastLine.right,
+    };
+  });
+  const pill1 = await settlePill();
+  assert(
+    Math.abs(pill1.top - (boundaryCase.lastLineBottom + 6)) <= 2 &&
+      pill1.top > boundaryCase.li1Top &&
+      pill1.left >= boundaryCase.lastLineLeft - pill1.width / 2 &&
+      pill1.right <= boundaryCase.lastLineRight + pill1.width / 2,
+    `WebKit boundary-start selection pill drifted away from last selected line: pill=${JSON.stringify(pill1)} expected=${JSON.stringify(boundaryCase)}`,
+  );
+
+  // 2. Triple-click / end-boundary: start=(li[1] firstText, 0) -> end=(li[2] firstText, 0)
+  // Pill must anchor 6px below li[1]'s end (NOT li[2] below) and flush near li[1]'s right end.
+  const endBoundaryCase = await page.evaluate(() => {
+    const lis = [...document.querySelectorAll('[data-block-id="list-msg"] li')];
+    const firstText = (el: Element) => document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode() as Text;
+    const lastText = (el: Element) => {
+      const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let n: Node | null;
+      let last: Text | null = null;
+      while ((n = w.nextNode())) last = n as Text;
+      return last!;
+    };
+    const r = document.createRange();
+    r.setStart(firstText(lis[1]), 0);
+    r.setEnd(firstText(lis[2]), 0);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+    document.dispatchEvent(new Event("selectionchange"));
+    const li1Tail = lastText(lis[1]);
+    const tailSub = document.createRange();
+    tailSub.setStart(li1Tail, 0);
+    tailSub.setEnd(li1Tail, li1Tail.length);
+    const rects = [...tailSub.getClientRects()].filter((x) => x.width > 0.5 && x.height > 4);
+    const lastLine = rects[rects.length - 1];
+    return {
+      li1EndBottom: lastLine.bottom,
+      li1EndRight: lastLine.right,
+      li2Bottom: lis[2].getBoundingClientRect().bottom,
+    };
+  });
+  const pill2 = await settlePill();
+  assert(
+    Math.abs(pill2.top - (endBoundaryCase.li1EndBottom + 6)) <= 2 &&
+      pill2.top < endBoundaryCase.li2Bottom &&
+      Math.abs(pill2.right - endBoundaryCase.li1EndRight) <= 4,
+    `End-boundary selection pill must hug li[1] end instead of drifting to li[2]: pill=${JSON.stringify(pill2)} expected=${JSON.stringify(endBoundaryCase)}`,
+  );
+
+  // 3. Near-bottom composer dock flip with WebKit boundary start:
+  // Scroll so li[3] sits right above the composer dock -> pill must flip cleanly 6px above li[1]
+  // (never 2-3 lines higher onto li[0]).
+  const dockFlipCase = await page.evaluate(async () => {
+    const lis = [...document.querySelectorAll('[data-block-id="list-msg"] li')];
+    const dockTop = document.getElementById("composer-dock")!.getBoundingClientRect().top;
+    const li3Bottom = lis[3].getBoundingClientRect().bottom;
+    window.dispatchEvent(new Event("wheel"));
+    window.scrollBy(0, li3Bottom - (dockTop - 16));
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const lastText = (el: Element) => {
+      const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let n: Node | null;
+      let last: Text | null = null;
+      while ((n = w.nextNode())) last = n as Text;
+      return last!;
+    };
+    const firstText = (el: Element) => document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode() as Text;
+    const a = lastText(lis[0]);
+    const b = lastText(lis[3]);
+    const r = document.createRange();
+    r.setStart(a, a.length);
+    r.setEnd(b, Math.min(38, b.length));
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+    document.dispatchEvent(new Event("selectionchange"));
+    const firstSub = document.createRange();
+    firstSub.setStart(firstText(lis[1]), 0);
+    firstSub.setEnd(firstText(lis[1]), firstText(lis[1]).length);
+    const li1FirstRect = [...firstSub.getClientRects()].filter((x) => x.width > 0.5 && x.height > 4)[0];
+    return {
+      dockTop,
+      li1Top: Math.min(lis[1].getBoundingClientRect().top, li1FirstRect.top),
+      li0Top: lis[0].getBoundingClientRect().top,
+    };
+  });
+  const pill3 = await settlePill();
+  assert(
+    pill3.bottom <= dockFlipCase.li1Top - 4 &&
+      pill3.bottom >= dockFlipCase.li1Top - 12 &&
+      pill3.top >= dockFlipCase.li0Top &&
+      pill3.bottom <= dockFlipCase.dockTop,
+    `Near-dock flipped pill must sit 6px directly above li[1], not 2-3 lines higher: pill=${JSON.stringify(pill3)} expected=${JSON.stringify(dockFlipCase)}`,
+  );
+
+  // 4. Near-top viewport selection: pill anchors cleanly below the line and stays in view.
+  const nearTopCase = await page.evaluate(async () => {
+    const li1 = document.querySelectorAll('[data-block-id="list-msg"] li')[1] as HTMLElement;
+    window.dispatchEvent(new Event("wheel"));
+    window.scrollBy(0, li1.getBoundingClientRect().top - 22);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const r = document.createRange();
+    r.selectNodeContents(li1);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+    document.dispatchEvent(new Event("selectionchange"));
+    return { li1Top: li1.getBoundingClientRect().top, li1Bottom: li1.getBoundingClientRect().bottom };
+  });
+  const pill4 = await settlePill();
+  assert(
+    nearTopCase.li1Top < 60 &&
+      pill4.top >= nearTopCase.li1Bottom &&
+      pill4.top <= nearTopCase.li1Bottom + 10,
+    `Near-top selection pill must anchor directly below li[1]: pill=${JSON.stringify(pill4)} expected=${JSON.stringify(nearTopCase)}`,
+  );
+
+  // 5. Reverse mouse drag (from li[3] UP to li[1]) + dragstart recovery:
+  // First verify dragstart never leaves isPointerSelecting stuck.
+  await page.evaluate(async () => {
+    const b = document.querySelector('[data-block-id="list-msg"]') as HTMLElement;
+    window.dispatchEvent(new Event("wheel"));
+    b.scrollIntoView({ block: "start" });
+    window.scrollBy(0, -40);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    window.getSelection()?.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+    b.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 200, clientY: 200 }));
+    document.dispatchEvent(new Event("dragstart", { bubbles: true }));
+  });
+  const reverseBoxes = await page.evaluate(() => {
+    const lis = [...document.querySelectorAll('[data-block-id="list-msg"] li')];
+    return [lis[1].getBoundingClientRect(), lis[3].getBoundingClientRect()].map((r) => ({
+      top: r.top, bottom: r.bottom, left: r.left, right: r.right,
+    }));
+  });
+  await page.mouse.move(reverseBoxes[1].left + 220, reverseBoxes[1].bottom - 6);
+  await page.mouse.down();
+  await page.mouse.move(reverseBoxes[0].left + 6, reverseBoxes[0].top + 6, { steps: 10 });
+  await page.mouse.up();
+  const pill5 = await settlePill();
+  assert(
+    pill5.top >= reverseBoxes[1].bottom - 6 && pill5.top <= reverseBoxes[1].bottom + 14,
+    `Reverse upward drag must still show pill tightly below selection end: pill=${JSON.stringify(pill5)} li3=${JSON.stringify(reverseBoxes[1])}`,
+  );
+});
