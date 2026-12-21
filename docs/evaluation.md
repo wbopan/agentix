@@ -1,6 +1,6 @@
 # Evaluate a board locally
 
-The [Python harness](../eval/harness.py) launches the local Node hub and Python runner through
+The [Python harness](../eval/harness.py) launches the local Node hub and runner through
 `./agentix up` in a new temporary home. It selects two loopback ports and passes a small set of
 system tools. It does not import your shell environment, engine accounts, plugins, Wiki or login
 files. Use a disposable OS account or VM for untrusted code. A new home directory alone cannot

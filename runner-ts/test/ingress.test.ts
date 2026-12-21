@@ -210,7 +210,7 @@ it.each(["eof", "tls"])("bounds a proxy handshake ending in %s", async mode => {
   await expect(connectViaProxy(proxy, new URL("wss://hub.test"), { timeoutMs: 250 })).rejects.toThrow(mode === "eof" ? /closed/ : /timed out/);
 }, 2000);
 
-it.each(["python", "node"])("binds %s CLI uploads to the manifest version", async mode => {
+it("binds CLI uploads to the manifest version", async () => {
   const f = setup();
   const dir = join(f.home, ".claude/projects", f.home.replace(/[^A-Za-z0-9]/g, "-"));
   mkdirSync(dir, { recursive: true });
@@ -236,9 +236,7 @@ it.each(["python", "node"])("binds %s CLI uploads to the manifest version", asyn
     res.end("{}");
   });
   const env = { AGENTIX_SWARMD_HTTP: "http://127.0.0.1:" + await listen(server), AGENTIX_RUNNER_URL: "http://127.0.0.1:0" };
-  const child = mode === "python"
-    ? f.launch(["-B", resolve(__dirname, "../../runner/uplink.py"), "m"], env, "python3")
-    : f.launch([join(dist, "runner.mjs"), "uplink", "m"], env);
+  const child = f.launch([join(dist, "runner.mjs"), "uplink", "m"], env);
   await once(child, "exit");
   expect(child.exitCode, f.output()).toBe(0);
   expect(manifests).toEqual(["/sync/manifest?versioned=1&machine=m"]);

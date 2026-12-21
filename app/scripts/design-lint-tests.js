@@ -240,21 +240,21 @@ const cases = [
     expect: /instructional UI copy/,
   },
   {
-    name: "blocks hardcoded machine name in Swift/TS/Python production code",
+    name: "blocks hardcoded machine name in Swift/TS production code",
     opts: { hardcodedMachines: "work-laptop,cloud-vm" },
     files: {
       "ios/Swarm/API.swift": 'static let defaultNode = "work-laptop"\n',
-      "runner/runner.py": 'DEFAULT_HOST = "cloud-vm"\n',
+      "runner-ts/src/runner.ts": 'const DEFAULT_HOST = "cloud-vm";\n',
     },
     expectCount: 2,
     expect: /hardcoded machine name/,
   },
   {
-    name: "allows machine name in comments and docstrings",
+    name: "allows machine name in comments",
     opts: { hardcodedMachines: "work-laptop,dev-mac,cloud-vm" },
     files: {
       "ios/Swarm/API.swift": "// work-laptop historical note\n",
-      "runner/runner.py": '"""Example: Run on dev-mac"""\n# cloud-vm note\n',
+      "runner-ts/src/runner.ts": "/* Example: Run on dev-mac */\n// cloud-vm note\n",
     },
     expectCount: 0,
   },

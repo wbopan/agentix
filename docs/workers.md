@@ -6,11 +6,10 @@ artifacts and runner state. Engines still run on your own machines. For a tempor
 existing local board, see [Remote access](remote-access.md).
 
 By default, runners with `AGENTIX_STATE=r2` back up conversations for replacement machines.
-On a persistent host, set `syncConversations: false` in the Node runner overlay and
-`SYNC_CONVERSATIONS = False` in the Python runner’s `personal.py` to disable R2 conversation
-archives. Both runners skip uploads, restores and retries for these archives. Existing archives
-remain in R2. The runners still mirror transcript items to the hub for offline viewing and
-continue syncing artifacts, service folders and session organization.
+On a persistent host, set `syncConversations: false` in the runner overlay to disable R2
+conversation archives. The runner skips uploads, restores and retries for these archives.
+Existing archives remain in R2. The runner still mirrors transcript items to the hub for offline
+viewing and continues syncing artifacts, service folders and session organization.
 
 ## Check the bundle locally
 
@@ -69,8 +68,9 @@ services stopped, set these files under `~/.config/agentix/` to one value each:
 - `machine` contains a unique machine name.
 
 Set `AGENTIX_MCP_URL` in the runner's private service environment to the full HTTPS plugin
-endpoint. Treat the entire URL as a credential and exclude it from logs. Start the runner alone
-with `python3 runner/runner.py` from the checkout. Check that the machine appears on the hosted
+endpoint. Treat the entire URL as a credential and exclude it from logs. Build the runner with
+`npm ci && (cd runner-ts && npm run build)` and start it alone with
+`node runner-ts/dist/runner.mjs` from the checkout. Check that the machine appears on the hosted
 board. The local `./agentix up` command starts its own hub and writes local connection settings.
 
 ## Move a Worker board to Node

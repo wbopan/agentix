@@ -40,12 +40,13 @@ For untrusted work, run Agentix in a container or a VM.
 
 ## Verify the boundary
 
-Run `python3 runner/sandbox.py status` to see the saved choice, resolved backend and available
-backends. Then run the real process tests from the checkout:
+Run `node runner-ts/dist/runner.mjs sandbox status` (after `npm ci && (cd runner-ts && npm run build)`)
+to see the saved choice, resolved backend and available backends. Then run the real process tests from
+the checkout:
 
 ```sh
-cd runner
-python3 -m unittest test_sandbox.RealSandboxTest -v
+cd runner-ts
+npx vitest run test/sandbox-worktrees.test.ts
 ```
 
 The tests check a commit in the agent's own worktree, denial of access to a sibling worktree,

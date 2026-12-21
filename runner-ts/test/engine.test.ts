@@ -1,6 +1,4 @@
-// The engine host and the runner's side of it, with real processes and sockets: a fake ACP engine under the TS host,
-// and the same client against the Python runner's agyhost.py (either runner must adopt either host).
-import { spawn } from "node:child_process";
+// The engine host and the runner's side of it, with real processes and sockets and a fake ACP engine.
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -8,7 +6,6 @@ import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import { EngineListener, EngineProcess, EngineSpec, pidAlive } from "../src/acp/engine";
 
 const FAKE = resolve(__dirname, "fixtures/fake-acp.mjs");
-const PY_HOST = resolve(__dirname, "../../runner/agyhost.py");
 const hosts: number[] = [];
 afterEach(() => { for (const p of hosts.splice(0)) { try { process.kill(p, "SIGTERM"); } catch { /* gone */ } } });
 
@@ -23,9 +20,9 @@ function listener() {
   return { l, events };
 }
 
-function spec(host: "ts" | "py", socketPath: string, env: NodeJS.ProcessEnv = {}): EngineSpec {
+function spec(socketPath: string, env: NodeJS.ProcessEnv = {}): EngineSpec {
   const dist = inject("dist" as never) as string;
-  const argv = host === "ts" ? [process.execPath, join(dist, "agyhost.mjs")] : ["python3", PY_HOST];
+  const argv = [process.execPath, join(dist, "agyhost.mjs")];
   return {
     kind: "claude", cwd: tmpdir(), account: "claude-code", socketPath,
     home: dirname(socketPath), stateDir: join(dirname(socketPath), "state"),
@@ -35,10 +32,10 @@ function spec(host: "ts" | "py", socketPath: string, env: NodeJS.ProcessEnv = {}
 
 const sockPath = () => join(mkdtempSync(join(tmpdir(), "eh-")), "e.sock");
 
-describe.each(["ts", "py"] as const)("engine under the %s host", (host) => {
+describe("engine under the host", () => {
   it("starts the host, initializes, prompts and streams updates", async () => {
     const { l, events } = listener();
-    const e = new EngineProcess(spec(host, sockPath()), l);
+    const e = new EngineProcess(spec(sockPath()), l);
     e.start();
     const s = await e.call("session/new", { cwd: tmpdir(), mcpServers: [] });
     hosts.push(e.hostPid!);
@@ -52,7 +49,7 @@ describe.each(["ts", "py"] as const)("engine under the %s host", (host) => {
 
   it("answers the engine's own requests", async () => {
     const { l, events } = listener();
-    const e = new EngineProcess(spec(host, sockPath()), l);
+    const e = new EngineProcess(spec(sockPath()), l);
     e.start();
     const s = await e.call("session/new", {});
     hosts.push(e.hostPid!);
@@ -65,7 +62,7 @@ describe.each(["ts", "py"] as const)("engine under the %s host", (host) => {
   it("hands a running prompt to the next runner and reports it done", async () => {
     const path = sockPath();
     const a = listener();
-    const old = new EngineProcess(spec(host, path, { FAKE_STEP_MS: "100", FAKE_CHUNKS: "10" }), a.l);
+    const old = new EngineProcess(spec(path, { FAKE_STEP_MS: "100", FAKE_CHUNKS: "10" }), a.l);
     old.start();
     const s = await old.call("session/new", {});
     hosts.push(old.hostPid!);
@@ -75,7 +72,7 @@ describe.each(["ts", "py"] as const)("engine under the %s host", (host) => {
     old.detach();
     await expect(running).rejects.toThrow(/handed to the next runner/);
     const b = listener();
-    const next = new EngineProcess(spec(host, path), b.l);
+    const next = new EngineProcess(spec(path), b.l);
     next.start();
     await next.ready.wait(10_000);
     expect(next.pid).toBe(enginePid);
@@ -89,7 +86,7 @@ describe.each(["ts", "py"] as const)("engine under the %s host", (host) => {
 
   it("reports inherited completion even while the successor has its own prompt", async () => {
     const path = sockPath();
-    const old = new EngineProcess(spec(host, path, { FAKE_SLOW_MS: "1000" }), listener().l);
+    const old = new EngineProcess(spec(path, { FAKE_SLOW_MS: "1000" }), listener().l);
     old.start();
     const { sessionId } = await old.call<{ sessionId: string }>("session/new", {});
     hosts.push(old.hostPid!);
@@ -98,7 +95,7 @@ describe.each(["ts", "py"] as const)("engine under the %s host", (host) => {
     old.detach();
     await expect(inherited).rejects.toThrow(/handed to the next runner/);
     const { l, events } = listener();
-    const next = new EngineProcess(spec(host, path), l);
+    const next = new EngineProcess(spec(path), l);
     next.start();
     await next.ready.wait(10_000);
     expect(Object.keys(next.activePrompts)).toEqual([sessionId]);
@@ -109,7 +106,7 @@ describe.each(["ts", "py"] as const)("engine under the %s host", (host) => {
 
   it("starts the engine again after it dies", async () => {
     const { l, events } = listener();
-    const e = new EngineProcess(spec(host, sockPath()), l);
+    const e = new EngineProcess(spec(sockPath()), l);
     e.start();
     await e.call("session/new", {});
     const first = e.pid!;
@@ -121,37 +118,33 @@ describe.each(["ts", "py"] as const)("engine under the %s host", (host) => {
     await e.call("session/new", {});
     e.detach();
   });
-});
 
-describe("mixed hosts", () => {
-  it("a TS runner adopts a host the Python runner started, and the other way round", async () => {
-    for (const [first, second] of [["py", "ts"], ["ts", "py"]] as const) {
-      const path = sockPath();
-      const a = new EngineProcess(spec(first, path), listener().l);
-      a.start();
-      const s = await a.call("session/new", {});
-      hosts.push(a.hostPid!);
-      a.detach();
-      // The second spec would start its own host only if no host listened: it must find the first one.
-      const b = new EngineProcess(spec(second, path), listener().l);
-      b.start();
-      await b.ready.wait(10_000);
-      expect(b.pid).toBe(a.pid);
-      expect(Object.keys(b.adopted)).toEqual([s.sessionId]);
-      b.detach();
-    }
+  it("adopts an idle running host started by an earlier runner", async () => {
+    const path = sockPath();
+    const a = new EngineProcess(spec(path), listener().l);
+    a.start();
+    const s = await a.call("session/new", {});
+    hosts.push(a.hostPid!);
+    a.detach();
+    const b = new EngineProcess(spec(path), listener().l);
+    b.start();
+    await b.ready.wait(10_000);
+    expect(b.pid).toBe(a.pid);
+    expect(Object.keys(b.adopted)).toEqual([s.sessionId]);
+    b.detach();
   });
 });
 
 it("rechecks a legacy AGY host only after a sibling prompt finishes", async () => {
   const path = sockPath();
-  const legacy = resolve(__dirname, "fixtures/legacy-host.py");
+  const dist = inject("dist" as never) as string;
+  const legacy = resolve(__dirname, "fixtures/legacy-host.mjs");
   const host: EngineSpec = {
     kind: "agy", cwd: tmpdir(), home: dirname(path), account: "antigravity", socketPath: path,
     stateDir: join(dirname(path), "state"),
     spawnHost: () => ({
-      argv: ["python3", "-B", legacy, tmpdir(), path, process.execPath, FAKE],
-      cwd: tmpdir(), env: { PATH: process.env.PATH, HOME: dirname(path), FAKE_SLOW_MS: "1000" },
+      argv: [process.execPath, legacy, tmpdir(), path, process.execPath, FAKE],
+      cwd: tmpdir(), env: { PATH: process.env.PATH, HOME: dirname(path), FAKE_SLOW_MS: "1000", LEGACY_AGYHOST: join(dist, "agyhost.mjs") },
     }),
   };
   const old = new EngineProcess(host, listener().l);

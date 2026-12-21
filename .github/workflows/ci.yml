@@ -66,21 +66,6 @@ jobs:
           npm run check
           npm run build
 
-  runner:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Run the runner tests (no network or installed engines needed)
-        working-directory: runner
-        timeout-minutes: 20
-        run: python3 -m unittest discover -p "test_*.py"
-
   app-lint:
     runs-on: ubuntu-latest
     steps:

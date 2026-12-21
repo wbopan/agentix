@@ -108,7 +108,7 @@ More in [How Agentix works](docs/how-it-works.md).
 |---|---|
 | [`agentix`](agentix) | The launcher: `./agentix up`, `down`, `status` |
 | [`hub/`](hub) | The board server (TypeScript, SQLite) |
-| [`runner/`](runner) | The machine runner (Python standard library) |
+| [`runner-ts/`](runner-ts) | The machine runner (Node 22, TypeScript) |
 | [`skills/`](skills) | Role skills: orchestrate, worker, monitor and more |
 | [`home/`](home) | What every agent reads, and the first files of the shared memory |
 | [`web/`](web) | The browser client, served by the hub |

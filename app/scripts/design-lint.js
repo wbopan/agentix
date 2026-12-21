@@ -21,7 +21,7 @@
 //   window's full height carries `design-lint: allow (full height)`.
 // - UI copy (AGENTS.md "UI copy"): no `·`, `｜`, `" … | … "` separators or instructional text ("Tap to…").
 // - No hardcoded machine names, agent ids, or hardcoded `board.post` recipients in production code
-//   across `ios/Swarm`, `swarmd/src` and `runner/*.py`.
+//   across `ios/Swarm`, `swarmd/src` and `runner-ts/src`.
 // - Per-conversation state in `AppModel.swift` uses `Keyed` (Swarm/Keyed.swift), not observed dicts.
 // - Swift (Swarm/*.swift except Theme.swift): no cornerRadius literal of 4 or more, no animation
 //   curve with its own duration (use `Corner.*`, `Motion.*`), no Color(white:/red:) literal, no
@@ -451,7 +451,7 @@ for (const name of jsFiles) {
   }
 }
 
-// Hardcoded machine / agent / recipient coupling in swarmd and runner production code.
+// Hardcoded machine / agent / recipient coupling in swarmd and runner-ts production code.
 if (swarmRoot) {
   const swarmdSrc = path.join(swarmRoot, "swarmd", "src");
   if (fs.existsSync(swarmdSrc)) {
@@ -459,10 +459,10 @@ if (swarmRoot) {
       checkNoHardcoded(path.join(swarmdSrc, name), "ts");
     }
   }
-  const runnerDir = path.join(swarmRoot, "runner");
-  if (fs.existsSync(runnerDir)) {
-    for (const name of fs.readdirSync(runnerDir).filter((f) => f.endsWith(".py") && !f.startsWith("test_"))) {
-      checkNoHardcoded(path.join(runnerDir, name), "py");
+  const runnerSrc = path.join(swarmRoot, "runner-ts", "src");
+  if (fs.existsSync(runnerSrc)) {
+    for (const name of fs.readdirSync(runnerSrc, { recursive: true }).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))) {
+      checkNoHardcoded(path.join(runnerSrc, name), "ts");
     }
   }
 }
