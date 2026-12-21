@@ -6,7 +6,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CODEX_DEFAULT_MODEL, CODEX_SHARED, codexAccounts, codexModelWindow } from "./codex";
 import { splitModel } from "./common";
-import { withDb } from "./sqlite";
+import { withDb, withDbInfo } from "./sqlite";
 
 export const CODEX_PRICES: Record<string, readonly [number, number, number, number, number]> = {
   "gpt-6-3-astra": [2.5, 2.5, 2.5, 0.25, 15.0],
@@ -116,10 +116,15 @@ function stateDbStamp(dbPath: string): string {
   return parts.join("|");
 }
 
-function loadSubagentsByParent(dbPath: string): Map<string, CodexSubagentInfo[]> {
+function isMissingSchema(err: unknown): boolean {
+  const msg = String(err || "").toLowerCase();
+  return msg.includes("no such table") || msg.includes("no such column") || msg.includes("no such function");
+}
+
+function loadSubagentsByParent(dbPath: string): { byParent: Map<string, CodexSubagentInfo[]>; ok: boolean } {
   const stamp = stateDbStamp(dbPath);
   const cached = subagentsDbCache.get(dbPath);
-  if (cached && cached.stamp === stamp) return cached.byParent;
+  if (cached && cached.stamp === stamp) return { byParent: cached.byParent, ok: true };
   const byParent = new Map<string, CodexSubagentInfo[]>();
   const seenByParent = new Map<string, Set<string>>();
   const addRows = (rows: Array<Record<string, unknown>>) => {
@@ -149,7 +154,7 @@ function loadSubagentsByParent(dbPath: string): Map<string, CodexSubagentInfo[]>
     }
   };
   try {
-    withDb(dbPath, (con) => {
+    const [, immutable] = withDbInfo(dbPath, (con) => {
       try {
         addRows(
           con
@@ -161,7 +166,9 @@ function loadSubagentsByParent(dbPath: string): Map<string, CodexSubagentInfo[]>
             )
             .all() as Array<Record<string, unknown>>,
         );
-      } catch { /* older schema */ }
+      } catch (e) {
+        if (!isMissingSchema(e)) throw e;
+      }
       try {
         addRows(
           con
@@ -171,7 +178,9 @@ function loadSubagentsByParent(dbPath: string): Map<string, CodexSubagentInfo[]>
             )
             .all() as Array<Record<string, unknown>>,
         );
-      } catch { /* older schema */ }
+      } catch (e) {
+        if (!isMissingSchema(e)) throw e;
+      }
       try {
         addRows(
           con
@@ -183,11 +192,18 @@ function loadSubagentsByParent(dbPath: string): Map<string, CodexSubagentInfo[]>
             )
             .all() as Array<Record<string, unknown>>,
         );
-      } catch { /* ignore */ }
+      } catch (e) {
+        if (!isMissingSchema(e)) throw e;
+      }
     });
+    if (immutable && statSync(`${dbPath}-wal`, { throwIfNoEntry: false })?.size) {
+      return { byParent: cached?.byParent ?? byParent, ok: false };
+    }
     subagentsDbCache.set(dbPath, { stamp, byParent });
-  } catch { /* ignore */ }
-  return byParent;
+    return { byParent, ok: true };
+  } catch {
+    return { byParent: cached?.byParent ?? new Map(), ok: false };
+  }
 }
 
 export function codexSubagentsStamp(codexHome?: string | null): string {
@@ -197,19 +213,22 @@ export function codexSubagentsStamp(codexHome?: string | null): string {
   return roots.map((r) => stateDbStamp(join(r, "state_5.sqlite"))).join(";");
 }
 
-export function findCodexSubagents(parentSid: string, codexHome?: string | null): CodexSubagentInfo[] {
-  if (!parentSid) return [];
+export function findCodexSubagentsStatus(parentSid: string, codexHome?: string | null): { items: CodexSubagentInfo[]; ok: boolean } {
+  if (!parentSid) return { items: [], ok: true };
   const psid = String(parentSid);
   const roots: string[] = [];
   if (codexHome) roots.push(codexHome);
   if (!roots.includes(CODEX_SHARED)) roots.push(CODEX_SHARED);
   const out: CodexSubagentInfo[] = [];
   const seen = new Set<string>();
+  let ok = true;
 
   for (const root of roots) {
     const db = join(root, "state_5.sqlite");
     if (!isFile(db)) continue;
-    const hits = loadSubagentsByParent(db).get(psid);
+    const res = loadSubagentsByParent(db);
+    if (!res.ok) ok = false;
+    const hits = res.byParent.get(psid);
     if (!hits) continue;
     for (const item of hits) {
       if (seen.has(item.id)) continue;
@@ -217,7 +236,11 @@ export function findCodexSubagents(parentSid: string, codexHome?: string | null)
       out.push(item);
     }
   }
-  return out;
+  return { items: out, ok };
+}
+
+export function findCodexSubagents(parentSid: string, codexHome?: string | null): CodexSubagentInfo[] {
+  return findCodexSubagentsStatus(parentSid, codexHome).items;
 }
 
 export interface CodexSubagentParent {

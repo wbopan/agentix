@@ -211,9 +211,11 @@ export class Session {
     return join(this.bridge.agyDir || AGY_CLI, "conversations", `${this.id}.db`);
   }
 
+  peekDbPath(): string { return this.dbPath; }
+
   // ---- Reading Antigravity SQLite DB -----------------------------------------------------------------------------
 
-  readDb(): boolean {
+  readDb(_background = false): boolean {
     return readAgySessionDb(this, (heads) => this.wantTtft(heads));
   }
 

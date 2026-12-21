@@ -1,12 +1,15 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { claudeFind, claudeGateway, claudeSessionMeta } from "../src/engines/claude";
 import { ClaudeSession } from "../src/engines/claude-session";
-import { findCodexSubagents } from "../src/engines/codex-rollout";
+import { CODEX_SHARED } from "../src/engines/codex";
+import { findCodexSubagents, findCodexSubagentsStatus } from "../src/engines/codex-rollout";
 import { CodexSession } from "../src/engines/codex-session";
+import { runUplink } from "../src/link/uplink";
 import { Store } from "../src/store/index";
 import { AgentUse } from "../src/usage/agentuse";
 import { Cost, priceKey, unitCost } from "../src/usage/cost";
@@ -340,6 +343,339 @@ describe("transcript readers (Claude, Codex, Agy) & PR #26 idle pose", () => {
     const second = store.listed().find((r) => r.id === sid);
     expect(second?.title).toBe("Renamed Title");
     expect(second?.color).toBe("blue");
+    store.telemetry.close();
+  });
+
+  it("retries Codex subagent discovery after a transient SQLite exclusive lock without touching the DB", () => {
+    const root = makeTemp();
+    const state = join(root, "state");
+    const agyDir = join(root, "agy");
+    mkdirSync(state, { recursive: true });
+    mkdirSync(agyDir, { recursive: true });
+    mkdirSync(join(CODEX_SHARED, "sessions"), { recursive: true });
+
+    const parentSid = "88888888-1111-2222-3333-444444444444";
+    const childSid = "88888888-1111-2222-3333-555555555555";
+    const parentRollout = join(CODEX_SHARED, "sessions", `rollout-${parentSid}.jsonl`);
+    const childRollout = join(CODEX_SHARED, "sessions", `rollout-${childSid}.jsonl`);
+    const dbPath = join(CODEX_SHARED, "state_5.sqlite");
+
+    writeFileSync(
+      parentRollout,
+      JSON.stringify({ type: "session_meta", payload: { id: parentSid, cwd: root, timestamp: "2026-12-21T00:00:00Z" } }) + "\n",
+    );
+    writeFileSync(
+      childRollout,
+      [
+        { type: "session_meta", payload: { id: childSid, cwd: root, timestamp: "2026-12-21T00:00:01Z" } },
+        { type: "event_msg", timestamp: "2026-12-21T00:00:02Z", payload: { type: "task_started" } },
+      ]
+        .map((l) => JSON.stringify(l))
+        .join("\n") + "\n",
+    );
+
+    const store = new Store({ agyDir, stateDir: state, readOnly: true });
+    const sess = new CodexSession(parentSid, store.sessionBridge(), root, "codex");
+    sess.readDb();
+    expect(sess.liveSubagents()).toEqual([]);
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const setupDb = new DatabaseSync(dbPath);
+    setupDb.exec(`
+      CREATE TABLE threads (
+        id TEXT PRIMARY KEY,
+        agent_path TEXT,
+        agent_nickname TEXT,
+        agent_role TEXT,
+        rollout_path TEXT,
+        created_at REAL,
+        updated_at REAL,
+        attached_thread_parent_id TEXT,
+        source TEXT
+      );
+    `);
+    setupDb
+      .prepare("INSERT INTO threads VALUES (?,?,?,?,?,?,?,?,?)")
+      .run(childSid, "worker/child", "", "", childRollout, nowSec, nowSec, parentSid, "{}");
+    setupDb.close();
+
+    // Hold an exclusive lock across one poll; neither subagentsDbCache nor CodexSession.subDbStamp may commit it.
+    const locker = new DatabaseSync(dbPath);
+    locker.exec("BEGIN EXCLUSIVE");
+    try {
+      const locked = findCodexSubagentsStatus(parentSid, CODEX_SHARED);
+      expect(locked.ok).toBe(false);
+      expect(locked.items).toEqual([]);
+      sess.readDb();
+      expect(sess.liveSubagents()).toEqual([]);
+    } finally {
+      locker.exec("ROLLBACK");
+      locker.close();
+    }
+
+    // Without modifying or touching state_5.sqlite, the next poll must discover the child immediately.
+    sess.readDb();
+    expect(sess.liveSubagents().map((s) => s.id)).toEqual([childSid]);
+    expect(sess.backgroundTasks.map((t) => t.id)).toEqual([childSid]);
+    expect(sess.recycleHeld).toBe(true);
+    store.telemetry.close();
+    rmSync(dbPath, { force: true });
+    rmSync(`${dbPath}-wal`, { force: true });
+    rmSync(`${dbPath}-shm`, { force: true });
+    rmSync(parentRollout, { force: true });
+    rmSync(childRollout, { force: true });
+  });
+
+  it("rebuilds JSONL index on same-size atomic replace or in-place rewrite and verifies tool detail identity", () => {
+    const root = makeTemp();
+    const state = join(root, "state");
+    const agyDir = join(root, "agy");
+    mkdirSync(state, { recursive: true });
+    mkdirSync(agyDir, { recursive: true });
+
+    const makeCodexFile = (ch: string) =>
+      [
+        { type: "session_meta", payload: { id: "99999999-1111-2222-3333-444444444444", cwd: root, timestamp: "2026-12-21T00:00:00Z" } },
+        { type: "event_msg", timestamp: "2026-12-21T00:00:01Z", payload: { type: "user_message", message: `run ${ch}` } },
+        {
+          type: "response_item",
+          timestamp: "2026-12-21T00:00:02Z",
+          payload: { type: "function_call", name: "exec_command", call_id: `call_${ch}`, arguments: JSON.stringify({ cmd: ch.repeat(4500) }) },
+        },
+        {
+          type: "response_item",
+          timestamp: "2026-12-21T00:00:03Z",
+          payload: { type: "function_call_output", call_id: `call_${ch}`, output: ch.repeat(70001) },
+        },
+      ]
+        .map((l) => JSON.stringify(l))
+        .join("\n") + "\n";
+
+    const xSid = "99999999-1111-2222-3333-444444444444";
+    const xPath = join(root, `rollout-${xSid}.jsonl`);
+    const contentA = makeCodexFile("A");
+    const contentB = makeCodexFile("B");
+    const contentC = makeCodexFile("C");
+    expect(Buffer.byteLength(contentA)).toBe(Buffer.byteLength(contentB));
+    expect(Buffer.byteLength(contentB)).toBe(Buffer.byteLength(contentC));
+    writeFileSync(xPath, contentA);
+
+    const store = new Store({ agyDir, stateDir: state, readOnly: true });
+    const xSess = new CodexSession(xSid, store.sessionBridge(), root, "codex");
+    (xSess as any).filePath = xPath;
+    expect(xSess.readDb()).toBe(true);
+    expect(String(xSess.dbItems.find((i) => i.id === "s2")?.tool?.command)).toContain("AAAA");
+    expect(String(xSess.fullItem("s2")?.tool?.command)).toBe("A".repeat(4500));
+
+    // Same-size atomic replacement: before readDb(), fullItem must not leak B into cached A;
+    // after readDb(), both summary and fullItem reflect B.
+    const tmpPath = `${xPath}.tmp`;
+    writeFileSync(tmpPath, contentB);
+    renameSync(tmpPath, xPath);
+    expect(String(xSess.fullItem("s2")?.tool?.command)).not.toContain("BBBB");
+    expect(xSess.readDb()).toBe(true);
+    expect(String(xSess.dbItems.find((i) => i.id === "s2")?.tool?.command)).toContain("BBBB");
+    expect(String(xSess.fullItem("s2")?.tool?.command)).toBe("B".repeat(4500));
+
+    // Same-size in-place overwrite (same inode, bumped mtime): readDb() detects CRC mismatch and rebuilds to C.
+    writeFileSync(xPath, contentC);
+    const future = new Date(Date.now() + 5000);
+    utimesSync(xPath, future, future);
+    expect(xSess.readDb()).toBe(true);
+    expect(String(xSess.dbItems.find((i) => i.id === "s2")?.tool?.command)).toContain("CCCC");
+    expect(String(xSess.fullItem("s2")?.tool?.command)).toBe("C".repeat(4500));
+
+    // ClaudeSession: same-size atomic replacement rebuilds, and unmatched tool_result must not attach foreign toolUseResult.
+    const cSid = "99999999-1111-2222-3333-555555555555";
+    const cPath = join(root, `${cSid}.jsonl`);
+    const makeClaudeFile = (ch: string) =>
+      [
+        { type: "user", sessionId: cSid, cwd: root, timestamp: "2026-12-21T00:00:00Z", message: { role: "user", content: `ask ${ch}` } },
+        {
+          type: "assistant",
+          sessionId: cSid,
+          cwd: root,
+          timestamp: "2026-12-21T00:00:01Z",
+          message: {
+            id: `m_${ch}`,
+            role: "assistant",
+            content: [{ type: "tool_use", id: `tu_${ch}`, name: "AskUserQuestion", input: { questions: [{ question: "Pick one?" }] } }],
+          },
+        },
+        {
+          type: "user",
+          sessionId: cSid,
+          cwd: root,
+          timestamp: "2026-12-21T00:00:02Z",
+          toolUseResult: { answers: { "Pick one?": `answer_${ch}` } },
+          message: { role: "user", content: [{ type: "tool_result", tool_use_id: `tu_${ch}`, content: `ok_${ch}` }] },
+        },
+      ]
+        .map((l) => JSON.stringify(l))
+        .join("\n") + "\n";
+
+    writeFileSync(cPath, makeClaudeFile("A"));
+    const cSess = new ClaudeSession(cSid, store.sessionBridge(), root, "claude-code");
+    (cSess as any).filePath = cPath;
+    expect(cSess.readDb()).toBe(true);
+    expect(String(cSess.fullItem("s2")?.tool?.output)).toBe("A1: answer_A");
+
+    // Corrupt only the result line's tool_use_id in place (keeping call line intact): fullItem must not attach mismatched toolUseResult.
+    const rawLines = readFileSync(cPath, "utf8").trim().split("\n");
+    const foreignRes = JSON.parse(rawLines[2]);
+    foreignRes.toolUseResult = { answers: { "Pick one?": "FOREIGN_LEAK" } };
+    foreignRes.message.content[0].tool_use_id = "tu_OTHER";
+    writeFileSync(cPath, [rawLines[0], rawLines[1], JSON.stringify(foreignRes)].join("\n") + "\n");
+    expect(String(cSess.fullItem("s2")?.tool?.output)).toBe("A1: answer_A");
+
+    // Atomic replace with same-size B file: readDb() rebuilds cleanly.
+    writeFileSync(`${cPath}.tmp`, makeClaudeFile("B"));
+    renameSync(`${cPath}.tmp`, cPath);
+    expect(cSess.readDb()).toBe(true);
+    expect(String(cSess.fullItem("s2")?.tool?.output)).toBe("A1: answer_B");
+    store.telemetry.close();
+  });
+
+  it("preserves full web_search_call and shell details in .jsonl.zst after multibyte UTF-8 prefixes", () => {
+    const root = makeTemp();
+    const state = join(root, "state");
+    const agyDir = join(root, "agy");
+    mkdirSync(state, { recursive: true });
+    mkdirSync(agyDir, { recursive: true });
+
+    const sid = "aaaaaaaa-1111-2222-3333-666666666666";
+    const query = "Q".repeat(5000);
+    const cmd = "echo " + "S".repeat(4500);
+    const plain = join(root, `rollout-${sid}.jsonl`);
+    const zst = `${plain}.zst`;
+    writeFileSync(
+      plain,
+      [
+        { type: "session_meta", payload: { id: sid, cwd: root, timestamp: "2026-12-21T00:00:00Z" } },
+        { type: "event_msg", timestamp: "2026-12-21T00:00:01Z", payload: { type: "user_message", message: "你好世界🚀多字节前缀" } },
+        {
+          type: "response_item",
+          timestamp: "2026-12-21T00:00:02Z",
+          payload: { type: "web_search_call", status: "completed", action: { type: "search", query } },
+        },
+        {
+          type: "response_item",
+          timestamp: "2026-12-21T00:00:03Z",
+          payload: { type: "function_call", name: "shell_command", call_id: "cx_mb", arguments: JSON.stringify({ command: cmd }) },
+        },
+        {
+          type: "response_item",
+          timestamp: "2026-12-21T00:00:04Z",
+          payload: { type: "function_call_output", call_id: "cx_mb", output: "R".repeat(5000) },
+        },
+      ]
+        .map((l) => JSON.stringify(l))
+        .join("\n") + "\n",
+    );
+    execFileSync("zstd", ["-q", "-f", plain, "-o", zst]);
+
+    const store = new Store({ agyDir, stateDir: state, readOnly: true });
+    const sPlain = new CodexSession(sid, store.sessionBridge(), root, "codex");
+    (sPlain as any).filePath = plain;
+    sPlain.readDb();
+    const sZst = new CodexSession(sid, store.sessionBridge(), root, "codex");
+    (sZst as any).filePath = zst;
+    sZst.readDb();
+
+    const plainSearch = sPlain.fullItem("s2");
+    const zstSearch = sZst.fullItem("s2");
+    expect(JSON.stringify(zstSearch?.tool)).toBe(JSON.stringify(plainSearch?.tool));
+    expect(String(zstSearch?.tool?.args)).toContain(query);
+    expect(String(sZst.fullItem("s3")?.tool?.command)).toBe(cmd);
+    store.telemetry.close();
+  });
+
+  it("bypasses the 10s missing-file negative cache on direct reads and runUplink while throttling background polls", async () => {
+    const root = makeTemp();
+    const state = join(root, "state");
+    const agyDir = join(root, "agy");
+    mkdirSync(state, { recursive: true });
+    mkdirSync(agyDir, { recursive: true });
+    mkdirSync(join(CODEX_SHARED, "sessions"), { recursive: true });
+
+    const sidDirect = "bbbbbbbb-1111-2222-3333-444444444444";
+    const sidUplink = "bbbbbbbb-1111-2222-3333-555555555555";
+    const rolloutDirect = join(CODEX_SHARED, "sessions", `rollout-${sidDirect}.jsonl`);
+    const rolloutUplink = join(CODEX_SHARED, "sessions", `rollout-${sidUplink}.jsonl`);
+
+    const store = new Store({ agyDir, stateDir: state, readOnly: true });
+    const sDirect = new CodexSession(sidDirect, store.sessionBridge(), root, "codex");
+    const sUplink = new CodexSession(sidUplink, store.sessionBridge(), root, "codex");
+    store.sessions.set(sidDirect, sDirect);
+    store.sessions.set(sidUplink, sUplink);
+
+    // Prime missingScanAt on both sessions before files exist.
+    expect(sDirect.readDb(true)).toBe(false);
+    expect(sUplink.readDb(true)).toBe(false);
+    expect(sDirect.dbItems).toEqual([]);
+
+    const lines = (sid: string) =>
+      [
+        { type: "session_meta", payload: { id: sid, cwd: root, timestamp: "2026-12-21T00:00:00Z" } },
+        { type: "event_msg", timestamp: "2026-12-21T00:00:01Z", payload: { type: "user_message", message: "hello" } },
+        {
+          type: "response_item",
+          timestamp: "2026-12-21T00:00:02Z",
+          payload: { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text: "world" }] },
+        },
+      ]
+        .map((l) => JSON.stringify(l))
+        .join("\n") + "\n";
+
+    writeFileSync(rolloutDirect, lines(sidDirect));
+    writeFileSync(rolloutUplink, lines(sidUplink));
+    try {
+      // Background poll still throttles within 10s, whereas direct readDb() immediately finds the rollout.
+      expect(sDirect.readDb(true)).toBe(false);
+      expect(sDirect.readDb()).toBe(true);
+      expect(sDirect.dbItems.length).toBe(2);
+
+      // runUplink bypasses the negative cache and immediately discovers + pushes sUplink.
+      const res = await runUplink(store, "box", { dry: true, stateDir: state });
+      expect(res.failed).toBe(0);
+      expect(res.pushed).toBe(2);
+      expect(sUplink.dbItems.length).toBe(2);
+    } finally {
+      store.telemetry.close();
+      rmSync(rolloutDirect, { force: true });
+      rmSync(rolloutUplink, { force: true });
+    }
+  });
+
+  it("invalidates ArtifactsManager boardNames cache immediately across async scanAll slices", async () => {
+    const root = makeTemp();
+    const state = join(root, "state");
+    const agyDir = join(root, "agy");
+    const artifactsDir = join(root, "artifacts");
+    const brainRoot = join(agyDir, "brain");
+    mkdirSync(state, { recursive: true });
+    mkdirSync(brainRoot, { recursive: true });
+
+    const sid = "cccccccc-1111-2222-3333-444444444444";
+    for (let i = 0; i < 800; i++) {
+      mkdirSync(join(brainRoot, `conv-${String(i).padStart(4, "0")}`), { recursive: true });
+    }
+    mkdirSync(join(brainRoot, sid), { recursive: true });
+    mkdirSync(join(artifactsDir, "before"), { recursive: true });
+    mkdirSync(join(artifactsDir, "after"), { recursive: true });
+    writeFileSync(join(artifactsDir, "before", "test.html"), "before");
+    writeFileSync(join(artifactsDir, "after", "test.html"), "after");
+
+    const store = new Store({ agyDir, stateDir: state, artifactsDir, readOnly: true });
+    store.boardDirectory({ agents: { before: { session: sid, label: "Before" } } });
+    expect(readFileSync(store.artifacts.resolveBrainFile(sid, ["test.html"]).safePath, "utf8")).toBe("before");
+
+    // Start scanAll() (yields across 800 dirs), update boardDirectory mid-scan, and read immediately.
+    const scanning = store.artifacts.scanAll();
+    store.boardDirectory({ agents: { after: { session: sid, label: "After" } } });
+    expect(readFileSync(store.artifacts.resolveBrainFile(sid, ["test.html"]).safePath, "utf8")).toBe("after");
+    await scanning;
+    expect(readFileSync(store.artifacts.resolveBrainFile(sid, ["test.html"]).safePath, "utf8")).toBe("after");
     store.telemetry.close();
   });
 });

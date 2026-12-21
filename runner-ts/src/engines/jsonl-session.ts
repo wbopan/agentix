@@ -1,7 +1,8 @@
 // Shared JSONL transcript base for ClaudeSession and CodexSession, plus claudeTool() normalizer.
 // Merges the duplicated _step, _close_tools, _publish, _public, and full_item machinery of runner/runner.py.
 
-import { closeSync, openSync, readSync } from "node:fs";
+import { closeSync, openSync, readSync, type Stats } from "node:fs";
+import { crc32 } from "node:zlib";
 import * as tools from "../text/tools";
 import { slimDigest } from "../transcript/agy-loader";
 import { BOARD_POST_MAX, boardArgs, boardCall, boardResult, TOOL_USE_ERROR } from "../transcript/board";
@@ -166,8 +167,25 @@ export function claudeTool(
 
 export interface ToolLoc {
   callId: string;
+  rawCallId?: string;
+  callType?: string;
+  callName?: string;
   callAt: number;
   resultAt?: number;
+}
+
+export function readJsonlLineFromBuffer(buf: Buffer, offset: number): Record<string, unknown> | null {
+  if (offset < 0 || offset >= buf.length) return null;
+  const nl = buf.indexOf(0x0a, offset);
+  const end = nl >= 0 ? nl : buf.length;
+  const raw = buf.subarray(offset, end).toString("utf8").trim();
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
 }
 
 export function readJsonlLineAt(path: string, offset: number): Record<string, unknown> | null {
@@ -200,10 +218,46 @@ export function readJsonlLineAt(path: string, offset: number): Record<string, un
   }
 }
 
+const FINGERPRINT_BYTES = 4096;
+
+function readSliceCrc(fd: number, start: number, len: number): number | null {
+  if (len <= 0) return 0;
+  const buf = Buffer.allocUnsafe(len);
+  let got = 0;
+  while (got < len) {
+    const n = readSync(fd, buf, got, len - got, start + got);
+    if (n <= 0) return null;
+    got += n;
+  }
+  return crc32(buf) >>> 0;
+}
+
+function readPrefixCrc(fd: number, length: number): number | null {
+  let acc = 0;
+  let pos = 0;
+  const buf = Buffer.allocUnsafe(Math.min(65536, Math.max(1, length)));
+  while (pos < length) {
+    const want = Math.min(buf.length, length - pos);
+    const n = readSync(fd, buf, 0, want, pos);
+    if (n <= 0) return null;
+    acc = crc32(buf.subarray(0, n), acc) >>> 0;
+    pos += n;
+  }
+  return acc;
+}
+
 export abstract class JsonlSession extends Session {
   sidechain = false;
   protected filePath: string | null = null;
   protected offset = 0;
+  protected fileDev = 0;
+  protected fileIno = 0;
+  protected fileCrc = 0;
+  protected headLen = 0;
+  protected headCrc = 0;
+  protected tailStart = 0;
+  protected tailLen = 0;
+  protected tailCrc = 0;
   protected idx = 0;
   protected openTools = new Map<string, number>();
   protected toolLocs = new Map<number, ToolLoc>();
@@ -221,12 +275,67 @@ export abstract class JsonlSession extends Session {
     this.stepTimes.clear();
     this.waveStepBase = -1;
     this.offset = 0;
+    this.fileDev = 0;
+    this.fileIno = 0;
+    this.fileCrc = 0;
+    this.headLen = 0;
+    this.headCrc = 0;
+    this.tailStart = 0;
+    this.tailLen = 0;
+    this.tailCrc = 0;
     this.idx = 0;
     this.openTools.clear();
     this.toolLocs.clear();
     this.dbItems = [];
     this.stepsVer++;
     this.dbSlimSnap.clear();
+  }
+
+  protected sameFile(st: Stats): boolean {
+    return this.fileIno !== 0 && st.dev === this.fileDev && st.ino === this.fileIno;
+  }
+
+  /** Detect atomic replacement (new inode), truncation, or in-place rewrite before reusing cached byte offsets. */
+  protected needsReset(fd: number, st: Stats): boolean {
+    if (this.offset === 0) return false;
+    if (st.size < this.offset || !this.sameFile(st)) return true;
+    if (st.size === this.offset) {
+      return readPrefixCrc(fd, this.offset) !== this.fileCrc;
+    }
+    if (this.headLen > 0 && readSliceCrc(fd, 0, this.headLen) !== this.headCrc) return true;
+    if (this.tailLen > 0 && readSliceCrc(fd, this.tailStart, this.tailLen) !== this.tailCrc) return true;
+    return false;
+  }
+
+  protected recordReadFingerprint(fd: number, st: Stats, data: Buffer, baseOffset: number, consumed: number): void {
+    this.fileDev = st.dev;
+    this.fileIno = st.ino;
+    if (consumed > 0) {
+      this.fileCrc = crc32(data.subarray(0, consumed), this.fileCrc) >>> 0;
+    }
+    const newOffset = baseOffset + consumed;
+    if (baseOffset < FINGERPRINT_BYTES && newOffset > 0) {
+      const hl = Math.min(FINGERPRINT_BYTES, newOffset);
+      if (baseOffset === 0 && consumed >= hl) {
+        this.headLen = hl;
+        this.headCrc = crc32(data.subarray(0, hl)) >>> 0;
+      } else {
+        const hc = readSliceCrc(fd, 0, hl);
+        if (hc !== null) { this.headLen = hl; this.headCrc = hc; }
+      }
+    }
+    if (newOffset > 0) {
+      const tl = Math.min(FINGERPRINT_BYTES, newOffset);
+      const ts = newOffset - tl;
+      if (ts >= baseOffset && consumed >= tl) {
+        this.tailStart = ts;
+        this.tailLen = tl;
+        this.tailCrc = crc32(data.subarray(ts - baseOffset, consumed)) >>> 0;
+      } else {
+        const tc = readSliceCrc(fd, ts, tl);
+        if (tc !== null) { this.tailStart = ts; this.tailLen = tl; this.tailCrc = tc; }
+      }
+    }
   }
 
   protected publicItem(it: Item): Item {

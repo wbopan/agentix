@@ -1,14 +1,14 @@
 // Codex CLI rollout session & subagent reader (port of runner/runner.py CodexSession & CodexSubagent).
 
-import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { boardInput } from "../transcript/board";
 import { extractSentAtMessageId } from "../transcript/messaging";
 import { type SessionHostBridge } from "../transcript/session";
 import { isCompactCommand, STEP_TYPE_CHECKPOINT, stripNoReplyLines, type Item } from "../transcript/shape";
 import { clipText, stripCliHints, stripHiddenBlocks } from "../transcript/text";
 import { codexAccount, codexHomeOf } from "./codex";
-import { codexSubagentsStamp, findCodexRollout, findCodexSubagents, isoSeconds, readRolloutBytes } from "./codex-rollout";
-import { claudeTool, JsonlSession, readJsonlLineAt } from "./jsonl-session";
+import { codexSubagentsStamp, findCodexRollout, findCodexSubagents, findCodexSubagentsStatus, isoSeconds, readRolloutBytes } from "./codex-rollout";
+import { claudeTool, JsonlSession, readJsonlLineAt, readJsonlLineFromBuffer } from "./jsonl-session";
 
 const CODEX_HIDDEN_USER = /^\s*(?:<INSTRUCTIONS>|<environment_context>|<permissions instructions>|<collaboration_mode>|<turn_aborted>|# AGENTS\.md instructions\b)/;
 const SUB_TERMINAL = new Set(["completed", "failed", "errored", "interrupted", "cancelled", "canceled", "shutdown", "not_found"]);
@@ -85,11 +85,11 @@ export class CodexSession extends JsonlSession {
     return codexHomeOf(codexAccount(this.account));
   }
 
-  override get dbPath(): string {
+  private resolveDbPath(throttleMissing: boolean): string {
     if (this.filePath && existsSync(this.filePath)) return this.filePath;
     const nowMs = Date.now();
     const active = this.turn || this.loaded || this.pending.length > 0;
-    if (active || nowMs - this.missingScanAt >= 10_000) {
+    if (!throttleMissing || active || nowMs - this.missingScanAt >= 10_000) {
       this.missingScanAt = nowMs;
       const found = findCodexRollout(this.id, this.codexHome());
       if (found) {
@@ -97,6 +97,14 @@ export class CodexSession extends JsonlSession {
         return found;
       }
     }
+    return this.filePath || "";
+  }
+
+  override get dbPath(): string {
+    return this.resolveDbPath(false);
+  }
+
+  override peekDbPath(): string {
     return this.filePath || "";
   }
 
@@ -225,12 +233,13 @@ export class CodexSession extends JsonlSession {
       const name = String(payload.name || "tool");
       const rawArgs = rtype === "function_call" ? payload.arguments : payload.input;
       const args = codexParseArgs(rawArgs);
-      const cid = String(payload.call_id || `c${this.idx + 1}`);
+      const rawCallId = String(payload.call_id || "");
+      const cid = rawCallId || `c${this.idx + 1}`;
       const use = { name, input: args };
       const item: Item = { id: `s${this.idx + 1}`, kind: "tool", text: "", tool: claudeTool(name, args, null), _use: use };
       const stepIdx = this.addStep(132, 1, [item], ts);
       this.openTools.set(cid, stepIdx);
-      this.toolLocs.set(stepIdx, { callId: cid, callAt: at });
+      if (at >= 0) this.toolLocs.set(stepIdx, { callId: cid, rawCallId, callType: String(rtype), callName: name, callAt: at });
       changed.add(stepIdx);
     } else if (rtype === "function_call_output" || rtype === "custom_tool_call_output") {
       const cid = String(payload.call_id || "");
@@ -275,7 +284,7 @@ export class CodexSession extends JsonlSession {
         tool: claudeTool("web_search", args, status),
       };
       const stepIdx = this.addStep(132, status, [item], ts);
-      if (at >= 0) this.toolLocs.set(stepIdx, { callId: "", callAt: at });
+      if (at >= 0) this.toolLocs.set(stepIdx, { callId: "", rawCallId: "", callType: "web_search_call", callName: "web_search", callAt: at });
       changed.add(stepIdx);
     }
   }
@@ -447,13 +456,14 @@ export class CodexSession extends JsonlSession {
     if (!this.sidechain) {
       const dbStamp = codexSubagentsStamp(this.codexHome());
       if (dbStamp !== this.subDbStamp) {
-        this.subDbStamp = dbStamp;
-        for (const sub of findCodexSubagents(this.id, this.codexHome())) {
+        const { items, ok } = findCodexSubagentsStatus(this.id, this.codexHome());
+        for (const sub of items) {
           if (!this.agents.has(sub.id)) {
             this.registerSubagent(sub.id, { name: sub.name, since: sub.created_at, live: true });
             if (sub.rollout_path) this.agents.get(sub.id)!.path = sub.rollout_path;
           }
         }
+        if (ok) this.subDbStamp = dbStamp;
       }
     }
     if (!this.agents.size) return changed;
@@ -534,14 +544,14 @@ export class CodexSession extends JsonlSession {
     return false;
   }
 
-  override readDb(): boolean {
-    const path = this.dbPath;
+  override readDb(background = false): boolean {
+    const path = this.resolveDbPath(background);
     if (!path) return false;
     let st;
     try { st = statSync(path); } catch { return false; }
     const stampKey = `${st.mtimeMs}:${st.size}`;
     let changed: Set<number>;
-    if (stampKey === this.dbStamp) {
+    if (this.sameFile(st) && stampKey === this.dbStamp) {
       changed = this.pollSubagents();
       if (!changed.size) return false;
     } else {
@@ -555,29 +565,33 @@ export class CodexSession extends JsonlSession {
         data = readRolloutBytes(path);
         end = data.length;
         this.offset = end;
+        this.fileDev = st.dev;
+        this.fileIno = st.ino;
       } else {
-        if (st.size < this.offset) this.reset();
-        baseOffset = this.offset;
         try {
           const fd = openSync(path, "r");
           try {
+            st = fstatSync(fd);
+            if (this.needsReset(fd, st)) this.reset();
+            baseOffset = this.offset;
             const toRead = Math.max(0, st.size - this.offset);
             data = Buffer.allocUnsafe(toRead);
             const n = toRead ? readSync(fd, data, 0, toRead, this.offset) : 0;
             data = data.subarray(0, n);
+            const lastNl = data.lastIndexOf(0x0a);
+            end = lastNl >= 0 ? lastNl + 1 : 0;
+            this.recordReadFingerprint(fd, st, data, baseOffset, end);
+            this.offset += end;
           } finally {
             closeSync(fd);
           }
         } catch { return false; }
-        const lastNl = data.lastIndexOf(0x0a);
-        end = lastNl >= 0 ? lastNl + 1 : 0;
-        this.offset += end;
       }
       let pos = 0;
       while (pos < end) {
         const nl = data.indexOf(0x0a, pos);
         const lineEnd = nl >= 0 && nl < end ? nl : end;
-        const at = isZst ? -1 : baseOffset + pos;
+        const at = baseOffset + pos;
         const raw = data.subarray(pos, lineEnd).toString("utf8");
         pos = lineEnd + 1;
         if (!raw.trim()) continue;
@@ -587,7 +601,7 @@ export class CodexSession extends JsonlSession {
         this.applyRecord(rec, ts, at, changed);
         if (ts) this.updated = Math.max(this.updated, ts);
       }
-      this.dbStamp = stampKey;
+      this.dbStamp = `${st.mtimeMs}:${st.size}`;
       for (const c of this.pollSubagents()) changed.add(c);
       if (!changed.size && this.dbItems.length) return false;
     }
@@ -604,45 +618,66 @@ export class CodexSession extends JsonlSession {
     const it = step.items[0];
     if (it._use) return super.fullItem(itemId);
     const loc = this.toolLocs.get(stepIdx);
-    if (!loc) return this.publicItem(it);
+    if (!loc || loc.callAt < 0) return this.publicItem(it);
     const path = this.dbPath;
     if (!path) return this.publicItem(it);
-
-    let callPayload: Record<string, unknown> | null = null;
-    let resPayload: Record<string, unknown> | null = null;
-    if (loc.callAt >= 0 && !path.endsWith(".zst")) {
-      const callRec = readJsonlLineAt(path, loc.callAt);
-      if (callRec?.payload && typeof callRec.payload === "object") {
-        callPayload = callRec.payload as Record<string, unknown>;
+    try {
+      const st = statSync(path);
+      if (this.fileIno !== 0 && (!this.sameFile(st) || (!path.endsWith(".zst") && st.size < this.offset))) {
+        return this.publicItem(it);
       }
-      if (loc.resultAt !== undefined && loc.resultAt >= 0) {
-        const resRec = readJsonlLineAt(path, loc.resultAt);
-        if (resRec?.payload && typeof resRec.payload === "object") {
-          resPayload = resRec.payload as Record<string, unknown>;
-        }
-      }
-    } else if (path.endsWith(".zst") && loc.callId) {
-      try {
-        const text = readRolloutBytes(path).toString("utf8");
-        for (const raw of text.split("\n")) {
-          if (!raw.includes(loc.callId)) continue;
-          let rec: Record<string, unknown>;
-          try { rec = JSON.parse(raw) as Record<string, unknown>; } catch { continue; }
-          if (rec.type !== "response_item" || !rec.payload || typeof rec.payload !== "object") continue;
-          const pl = rec.payload as Record<string, unknown>;
-          if (String(pl.call_id || "") !== loc.callId) continue;
-          if (pl.type === "function_call" || pl.type === "custom_tool_call") callPayload = pl;
-          else if (pl.type === "function_call_output" || pl.type === "custom_tool_call_output") resPayload = pl;
-        }
-      } catch { /* ignore */ }
+    } catch {
+      return this.publicItem(it);
     }
-    if (!callPayload) return this.publicItem(it);
+
+    let callRec: Record<string, unknown> | null = null;
+    let resRec: Record<string, unknown> | null = null;
+    if (path.endsWith(".zst")) {
+      const raw = readRolloutBytes(path);
+      callRec = readJsonlLineFromBuffer(raw, loc.callAt);
+      if (loc.resultAt !== undefined && loc.resultAt >= 0) {
+        resRec = readJsonlLineFromBuffer(raw, loc.resultAt);
+      }
+    } else {
+      callRec = readJsonlLineAt(path, loc.callAt);
+      if (loc.resultAt !== undefined && loc.resultAt >= 0) {
+        resRec = readJsonlLineAt(path, loc.resultAt);
+      }
+    }
+
+    if (callRec?.type !== "response_item" || !callRec.payload || typeof callRec.payload !== "object") {
+      return this.publicItem(it);
+    }
+    const callPayload = callRec.payload as Record<string, unknown>;
+    if (loc.callType && callPayload.type !== loc.callType) return this.publicItem(it);
     if (callPayload.type === "web_search_call") {
       const action = callPayload.action && typeof callPayload.action === "object" ? (callPayload.action as { query?: unknown }) : null;
       const q = String(action?.query || "");
       return { ...this.publicItem(it), tool: claudeTool("web_search", q ? { query: q } : {}, step.status, null, null, true) };
     }
+    if (callPayload.type !== "function_call" && callPayload.type !== "custom_tool_call") {
+      return this.publicItem(it);
+    }
+    const expectedCallId = loc.rawCallId ?? loc.callId;
+    if (String(callPayload.call_id || "") !== expectedCallId) return this.publicItem(it);
     const name = String(callPayload.name || "tool");
+    if (loc.callName && name !== loc.callName) return this.publicItem(it);
+
+    let resPayload: Record<string, unknown> | null = null;
+    if (loc.resultAt !== undefined) {
+      if (resRec?.type !== "response_item" || !resRec.payload || typeof resRec.payload !== "object") {
+        return this.publicItem(it);
+      }
+      const rp = resRec.payload as Record<string, unknown>;
+      if (
+        (rp.type !== "function_call_output" && rp.type !== "custom_tool_call_output") ||
+        String(rp.call_id || "") !== expectedCallId
+      ) {
+        return this.publicItem(it);
+      }
+      resPayload = rp;
+    }
+
     const rawArgs = callPayload.type === "function_call" ? callPayload.arguments : callPayload.input;
     const args = codexParseArgs(rawArgs);
     const outText = resPayload ? codexExtractOutput(resPayload.output) : null;

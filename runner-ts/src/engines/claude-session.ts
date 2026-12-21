@@ -1,6 +1,6 @@
 // Claude Code conversation session & subagent reader (port of runner/runner.py ClaudeSession & ClaudeSubagent).
 
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readJson } from "../env/fsx";
 import { HOME } from "../env/paths";
@@ -134,13 +134,13 @@ export class ClaudeSession extends JsonlSession {
     if (model && splitModel(model)[0] !== "default") this.model = model;
   }
 
-  override get dbPath(): string {
+  private resolveDbPath(throttleMissing: boolean): string {
     if (this.filePath && existsSync(this.filePath)) return this.filePath;
     let p = join(claudeProjectDir(this.cwd || HOME), `${this.id}.jsonl`);
     if (!existsSync(p)) {
       const nowMs = Date.now();
       const active = this.turn || this.loaded || this.pending.length > 0;
-      if (active || nowMs - this.missingScanAt >= 10_000) {
+      if (!throttleMissing || active || nowMs - this.missingScanAt >= 10_000) {
         this.missingScanAt = nowMs;
         try {
           for (const d of readdirSync(CLAUDE_PROJECTS)) {
@@ -152,6 +152,14 @@ export class ClaudeSession extends JsonlSession {
     }
     this.filePath = p;
     return p;
+  }
+
+  override get dbPath(): string {
+    return this.resolveDbPath(false);
+  }
+
+  override peekDbPath(): string {
+    return this.filePath || join(claudeProjectDir(this.cwd || HOME), `${this.id}.jsonl`);
   }
 
   clearRuntimeState(): void {
@@ -328,46 +336,51 @@ export class ClaudeSession extends JsonlSession {
         const stepIdx = this.addStep(132, 1, [item], ts);
         const callId = String(b.id);
         this.openTools.set(callId, stepIdx);
-        if (at >= 0) this.toolLocs.set(stepIdx, { callId, callAt: at });
+        if (at >= 0) this.toolLocs.set(stepIdx, { callId, callName: use.name, callAt: at });
         changed.add(stepIdx);
       }
     }
   }
 
-  override readDb(): boolean {
-    const path = this.dbPath;
+  override readDb(background = false): boolean {
+    const path = this.resolveDbPath(background);
     let st;
     try { st = statSync(path); } catch { return false; }
     const stampKey = `${st.mtimeMs}:${st.size}`;
     const [subKey, subRows] = this.subFilesStamp();
-    if (stampKey === this.dbStamp) {
+    if (this.sameFile(st) && stampKey === this.dbStamp) {
       if (subKey === this.subStamp) return false;
       const changed = this.pollSubagents(subKey, subRows);
       if (changed.size) this.publish(changed, st.mtimeMs / 1000);
       return changed.size > 0;
     }
-    if (st.size < this.offset) this.reset();
     const changed = new Set<number>();
     let data: Buffer;
+    let baseOffset = 0;
+    let end = 0;
     try {
       const fd = openSync(path, "r");
       try {
+        st = fstatSync(fd);
+        if (this.needsReset(fd, st)) this.reset();
+        baseOffset = this.offset;
         const toRead = Math.max(0, st.size - this.offset);
         data = Buffer.allocUnsafe(toRead);
         const n = toRead ? readSync(fd, data, 0, toRead, this.offset) : 0;
         data = data.subarray(0, n);
+        const lastNl = data.lastIndexOf(0x0a);
+        end = lastNl >= 0 ? lastNl + 1 : 0;
+        this.recordReadFingerprint(fd, st, data, baseOffset, end);
       } finally {
         closeSync(fd);
       }
     } catch { return false; }
 
-    const lastNl = data.lastIndexOf(0x0a);
-    const end = lastNl >= 0 ? lastNl + 1 : 0;
     let pos = 0;
     while (pos < end) {
       const nl = data.indexOf(0x0a, pos);
       const lineEnd = nl >= 0 && nl < end ? nl : end;
-      const at = this.offset + pos;
+      const at = baseOffset + pos;
       const raw = data.subarray(pos, lineEnd).toString("utf8");
       pos = lineEnd + 1;
       if (!raw.trim()) continue;
@@ -397,7 +410,7 @@ export class ClaudeSession extends JsonlSession {
     }
 
     this.offset += end;
-    this.dbStamp = stampKey;
+    this.dbStamp = `${st.mtimeMs}:${st.size}`;
     const [nextSubKey, nextSubRows] = this.subFilesStamp();
     for (const c of this.pollSubagents(nextSubKey, nextSubRows)) changed.add(c);
     const bgCh = this.bgChanged;
@@ -746,22 +759,32 @@ export class ClaudeSession extends JsonlSession {
     const loc = this.toolLocs.get(stepIdx);
     if (!loc) return this.publicItem(it);
     const path = this.dbPath;
+    try {
+      const st = statSync(path);
+      if (this.fileIno !== 0 && (!this.sameFile(st) || st.size < this.offset)) return this.publicItem(it);
+    } catch {
+      return this.publicItem(it);
+    }
     const callRec = readJsonlLineAt(path, loc.callAt);
-    const msg = callRec?.message && typeof callRec.message === "object" ? (callRec.message as { content?: unknown }) : null;
+    if (callRec?.type !== "assistant") return this.publicItem(it);
+    const msg = callRec.message && typeof callRec.message === "object" ? (callRec.message as { content?: unknown }) : null;
     const content = Array.isArray(msg?.content) ? (msg!.content as Item[]) : [];
-    const callBlock = content.find((b) => b && typeof b === "object" && b.type === "tool_use" && String(b.id) === loc.callId);
+    const callBlock = content.find(
+      (b) => b && typeof b === "object" && b.type === "tool_use" && String(b.id) === loc.callId && (!loc.callName || String(b.name || "tool") === loc.callName),
+    );
     if (!callBlock) return this.publicItem(it);
     let result: unknown = null;
     let useResult: unknown = null;
     if (loc.resultAt !== undefined) {
       const resRec = readJsonlLineAt(path, loc.resultAt);
-      if (resRec) {
-        useResult = resRec.toolUseResult ?? null;
-        const resBlock = ClaudeSession.userBlocks(resRec).find(
-          (b) => b && typeof b === "object" && b.type === "tool_result" && String(b.tool_use_id) === loc.callId,
-        );
-        if (resBlock) result = resBlock.content;
-      }
+      const resBlock = resRec
+        ? ClaudeSession.userBlocks(resRec).find(
+            (b) => b && typeof b === "object" && b.type === "tool_result" && String(b.tool_use_id) === loc.callId,
+          )
+        : undefined;
+      if (!resBlock) return this.publicItem(it);
+      result = resBlock.content;
+      useResult = resRec?.toolUseResult ?? null;
     }
     return {
       ...this.publicItem(it),

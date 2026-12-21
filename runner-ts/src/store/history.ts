@@ -83,12 +83,12 @@ function emptyAgyHistory(path: string): boolean {
 
 // readDb() reports changes. Only a successful stamp or an absent/empty
 // transcript establishes that the session can be used during discovery.
-export function refreshHistory(s: Session): boolean {
+export function refreshHistory(s: Session, background = false): boolean {
   try {
-    if (s.readDb()) s.dirty = true;
+    if (s.readDb(background)) s.dirty = true;
     if (s.dbStamp === null) {
-      const path = s.dbPath;
-      if (!statSync(path, { throwIfNoEntry: false })?.size) return true;
+      const path = background ? s.peekDbPath() : s.dbPath;
+      if (!path || !statSync(path, { throwIfNoEntry: false })?.size) return true;
       return s.source === "cli" && emptyAgyHistory(path);
     }
     s.catalogItem = null;
@@ -168,6 +168,6 @@ export async function readFiles(store: Store, boot: boolean): Promise<void> {
     ) {
       return;
     }
-    refreshHistory(s);
+    refreshHistory(s, true);
   });
 }
