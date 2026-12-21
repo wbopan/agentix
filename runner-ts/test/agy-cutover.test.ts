@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { DatabaseSync } from "node:sqlite";
@@ -30,7 +30,13 @@ it.each(["fresh", "restored", "queued", "mixed", "stale", "progress", "receipts"
     }
     db.close();
   }
-  if (stale) writeHistory();
+  if (stale) {
+    writeHistory();
+    // The transcript must predate the adopted prompt. Its sub-millisecond
+    // mtime can otherwise land after the host's millisecond start timestamp.
+    const before = new Date(Date.now() - 1000);
+    utimesSync(join(dir, "conversations", sessionId + ".db"), before, before);
+  }
   const first = active && !stale ? "SLOW" : "PARKED";
   const pending = e.call("session/prompt", { sessionId, prompt: [{ text: first }] }).catch(String);
   const calls = () => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line));
