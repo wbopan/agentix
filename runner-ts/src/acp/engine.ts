@@ -47,6 +47,8 @@ export interface EngineListener {
   promptDone(engine: EngineProcess, sessionId: string, error?: unknown): void;
   /** The engine died and is being started again (not on hand-off). */
   exited(engine: EngineProcess): void;
+  /** Another client took over this engine host socket while this runner was not shutting down. */
+  replaced?(engine: EngineProcess): void;
   telemetry?(kind: string, data: Record<string, unknown>): void;
 }
 
@@ -154,6 +156,7 @@ export class EngineProcess {
   draining: boolean;
 
   get socketPath() { return this.spec.socketPath; }
+  get wasReplaced() { return this.replaced; }
 
   /** The engine is someone else's now, or about to be: never restart it, never report its calls as failed. */
   handingOff(): boolean { return this.detaching || this.replaced || shuttingDown(); }
@@ -339,7 +342,13 @@ export class EngineProcess {
   }
 
   private onHostEvent(ev: Record<string, unknown>): void {
-    if (ev.agyhost_event === "replaced") { this.replaced = true; this.stopped = true; return; }
+    if (ev.agyhost_event === "replaced") {
+      const unexpected = !this.replaced && !this.detaching && !shuttingDown();
+      this.replaced = true;
+      this.stopped = true;
+      if (unexpected) this.listener.replaced?.(this);
+      return;
+    }
     if (this.handingOff()) return;
     if (ev.agyhost_event === "steering_done" && this.hello?.steering_receipts &&
         typeof ev.delivery === "string" && (ev.outcome === "injected" || ev.outcome === "promptRequired")) {

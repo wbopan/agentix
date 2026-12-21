@@ -131,6 +131,7 @@ export interface StoreOptions {
   telemetry?: Telemetry;
   sandboxBackend?: Backend;
   readOnly?: boolean;
+  onHostReplaced?: (engine: EngineProcess) => void;
 }
 
 export class Store {
@@ -239,6 +240,7 @@ export class Store {
         notify: (_engine, method, params) => onAcpNotify(this, method, params),
         request: (_engine, method, params) => onAcpRequest(this, method, params),
         exited: (acp) => this.onAcpExit(acp),
+        replaced: (acp) => opts.onHostReplaced?.(acp),
         promptDone: (_engine, sid, err) => this.onAdoptedPromptDone(sid, err as Record<string, unknown> | string | null | undefined),
         telemetry: (kind, data) => this.telemetry.record(kind, data),
       },

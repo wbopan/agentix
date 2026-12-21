@@ -9,6 +9,7 @@ import { json } from "./api/http";
 import { buildRouter } from "./api/routes";
 import { type Router } from "./api/router";
 import { listen, type ApiHandler } from "./api/server";
+import { type EngineProcess } from "./acp/engine";
 import { agyBinary } from "./engines/agy";
 import { claudeAccounts, claudeGateway } from "./engines/claude";
 import { codexAccounts } from "./engines/codex";
@@ -55,6 +56,7 @@ export interface StartRunnerOptions {
   machine?: string;
   runnerKey?: string;
   sandbox?: Backend;
+  onHostReplaced?: (engine: EngineProcess) => void;
 }
 
 async function bindHttpWithRetry(handle: ApiHandler, port: number, timeoutMs = 3000): Promise<Server> {
@@ -89,11 +91,13 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
   }
 
   const backend: Backend = readOnly ? "direct" : (opts.sandbox ?? sandboxBackend());
+  let handleHostReplaced: ((engine: EngineProcess) => void) | null = null;
   const store = new Store({
     agyDir,
     stateDir,
     sandboxBackend: backend,
     readOnly,
+    onHostReplaced: (engine) => handleHostReplaced?.(engine),
   });
 
   const pluginStats = new PluginStats({
@@ -243,6 +247,18 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
   const shutdown = (reason: string, full: boolean) => stopping ??= stop(reason, full).finally(() => {
     try { lockProc?.kill(); } catch { /* ignore */ }
   });
+
+  handleHostReplaced = (engine) => {
+    if (opts.onHostReplaced) {
+      opts.onHostReplaced(engine);
+      return;
+    }
+    if (readOnly || shuttingDown()) return;
+    log(`${engine.kind} acp host replaced unexpectedly (${engine.cwd}); shutting down in-place`);
+    exitAfter(shutdown("replaced", false));
+  };
+  const displaced = store.pools.allHosts().find((h) => h.wasReplaced);
+  if (displaced) handleHostReplaced(displaced);
 
   return { port, store, router, server, pluginStats, agentUse, link, shutdown };
 }
