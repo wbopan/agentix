@@ -83,6 +83,11 @@ Already accepted inputs are never resent. Silence or missing evidence alone does
 Updated hosts check for activity even between runner connections. Prompts inherited from older hosts
 without that history are left alone.
 
+Only one writable runner can use a state directory at a time. Both the Node and Python runners take
+the same `runner.lock` before connecting to engine hosts. Changing `RUNNER_PORT` only moves the HTTP
+listener. For an isolated test, use a fresh temporary `HOME` with no production credentials or engine
+sockets. `AGENTIX_STATE=r2` selects remote backup and does not set the state directory.
+
 For inspection, start the Node runner
 on a separate port with `RUNNER_NO_AGY=1` and a copy of the home directory. It accepts only GET requests,
 reads cached quotas, leaves the engine sockets alone and preserves queued messages.

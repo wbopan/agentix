@@ -1,40 +1,43 @@
-import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { acquireRunnerLock, lockPath } from "../src/env/lock";
-
-const pyHold = (path: string) => spawn("python3", ["-c", `
-import fcntl, sys, time
-f = open(sys.argv[1], "a+")
-fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-print("held", flush=True)
-time.sleep(30)`, path], { stdio: ["ignore", "pipe", "inherit"] });
+import { describe, expect, it, vi } from "vitest";
+import { acquireRunnerLock } from "../src/env/lock";
+import { dist, port, setup } from "./cli-fixture";
 
 describe("runner lock", () => {
-  it("excludes a second holder and frees on release", async () => {
-    const state = mkdtempSync(join(tmpdir(), "rl-"));
-    const a = await acquireRunnerLock(41999, 1, state);
-    expect(a).not.toBeNull();
-    expect(readFileSync(lockPath(41999, state), "utf8").trim()).toBe(String(process.pid));
-    expect(await acquireRunnerLock(41999, 0.5, state)).toBeNull();
-    a!.kill();
-    await new Promise((r) => a!.once("exit", r));
-    const b = await acquireRunnerLock(41999, 1, state);
-    expect(b).not.toBeNull();
-    b!.kill();
+  it("isolates different state directories and frees the lock on release", async () => {
+    const a = setup(), b = setup();
+    const first = await acquireRunnerLock(a.state, 0);
+    const other = await acquireRunnerLock(b.state, 0);
+    try {
+      expect(first).not.toBeNull();
+      expect(other).not.toBeNull();
+      expect(readFileSync(join(a.state, "runner.lock"), "utf8").trim()).toBe(String(process.pid));
+      expect(await acquireRunnerLock(a.state, 0)).toBeNull();
+    } finally {
+      other?.kill();
+      if (first) {
+        const exited = once(first, "exit");
+        first.kill();
+        await exited;
+      }
+    }
+    const next = await acquireRunnerLock(a.state, 0);
+    next?.kill();
+    expect(next).not.toBeNull();
   });
 
-  it("is the same lock the Python runner takes", async () => {
-    const state = mkdtempSync(join(tmpdir(), "rl-"));
-    const py = pyHold(lockPath(41120, state));
-    await new Promise((r) => py.stdout!.once("data", r));
-    expect(await acquireRunnerLock(41120, 0.5, state)).toBeNull();
-    py.kill();
-    await new Promise((r) => py.once("exit", r));
-    const ours = await acquireRunnerLock(41120, 1, state);
-    expect(ours).not.toBeNull();
-    ours!.kill();
+  it.each(["Node", "Python"])("keeps a %s writer in control when another port is used", async engine => {
+    const f = setup();
+    const owner = engine === "Python" ? await f.pythonRunner() : await f.runner();
+    const n = await port();
+    const second = f.launch([join(dist, "runner.mjs")], { RUNNER_PORT: String(n) });
+    await vi.waitFor(() => expect(second.exitCode, f.output()).toBe(1), { timeout: 8000 });
+    expect(f.output()).toContain("another runner holds the runner lock");
+    const reader = await f.runner("", { RUNNER_NO_AGY: "1" });
+    expect((await reader.post("/v1/sessions", {})).status).toBe(403);
+    expect((await fetch(owner.base + "/v1/sessions")).status).toBe(200);
+    expect(readFileSync(join(f.state, "runner.lock"), "utf8").trim()).toBe(String(owner.child.pid));
   });
 });

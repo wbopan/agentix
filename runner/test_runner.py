@@ -6556,20 +6556,21 @@ class ZombieWorkingAndErrorTest(_SwarmdHTTPTestBase):
                 acp2.detach()
 
     def test_acquire_runner_lock_blocks_overlapping_runner(self):
-        with mock.patch.object(runner, "STATE", self.tmp.name), \
-             mock.patch.object(runner, "PORT", 41120), \
+        with mock.patch.object(runner, "PORT", 41120), \
              mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("RUNNER_NO_AGY", None)
-            fd = runner._acquire_runner_lock(timeout=0.5)
-            self.assertTrue(fd and fd is not False)
-            try:
-                second = runner._acquire_runner_lock(timeout=0.25)
-                self.assertIs(second, False)
-            finally:
-                fd.close()
-            third = runner._acquire_runner_lock(timeout=0.5)
-            self.assertTrue(third and third is not False)
-            third.close()
+            with runner._acquire_runner_lock(timeout=0) as owner:
+                self.assertEqual(owner.name, os.path.join(self.state_dir, "runner.lock"))
+                self.assertIs(runner._acquire_runner_lock(timeout=0), False)
+                runner.PORT = 41999
+                self.assertIs(runner._acquire_runner_lock(timeout=0), False)
+                with mock.patch.dict(os.environ, RUNNER_NO_AGY="1"):
+                    self.assertIsNone(runner._acquire_runner_lock(timeout=0))
+                with mock.patch.object(runner, "STATE", os.path.join(self.tmp.name, "other")):
+                    with runner._acquire_runner_lock(timeout=0) as other:
+                        self.assertNotEqual(owner.name, other.name)
+            with runner._acquire_runner_lock(timeout=0) as successor:
+                self.assertEqual(successor.name, owner.name)
 
     def test_begin_shutdown_in_place_vs_full_container_stop(self):
         for full in (False, True):
