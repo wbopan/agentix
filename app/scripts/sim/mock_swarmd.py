@@ -74,6 +74,7 @@ def build_fixture(base_url: str) -> dict:
     c1_id = "chat-demo-1"
     c2_id = "chat-demo-2"
     long_id = "chat-long-1"
+    heavy_id = "detail-heavy-1"
 
     peers = [
         {
@@ -479,6 +480,74 @@ app/scripts/stage_sim.sh
             },
             "items": long_items,
         },
+        heavy_id: {
+            "state": {
+                "id": heavy_id,
+                "title": "Heavy Mention Coordinator",
+                "cwd": "/sample/project",
+                "source": "cli",
+                "working": False,
+                "waiting_on_you": False,
+                "pin": "none",
+                "has_subs": False,
+                "updated": now - 12,
+                "preview": "Recycled coordinator session with dense board mentions.",
+                "model": "gemini-4-neon-high",
+                "models": MODELS,
+                "can_send": True,
+            },
+            "items": [
+                {
+                    "id": "s0",
+                    "ord": 0,
+                    "kind": "inbox",
+                    "ts": now - 600,
+                    "sender": "coordinator",
+                    "channel": "ops",
+                    "text": " ".join(
+                        f"Status sync {i}: @coordinator @ui-builder @table-fixer @old-probe checked."
+                        for i in range(500)
+                    ),
+                },
+                {
+                    "id": "s1",
+                    "ord": 1,
+                    "kind": "tool",
+                    "ts": now - 590,
+                    "tool": {
+                        "name": "Read",
+                        "verb": "Read",
+                        "icon": "description",
+                        "done": "Read pkg/__init__.py and **/*.swift",
+                        "summary": "Read pkg/__init__.py and **/*.swift",
+                        "status": "completed",
+                        "running": False,
+                        "secs": 0.4,
+                    },
+                },
+                {
+                    "id": "s2",
+                    "ord": 2,
+                    "kind": "agent",
+                    "ts": now - 580,
+                    "text": "Coordinated with @ui-builder and @table-fixer on the status update.",
+                },
+                {
+                    "id": "s3",
+                    "ord": 3,
+                    "kind": "user",
+                    "ts": now - 30,
+                    "text": "Open detail steps check.",
+                },
+                {
+                    "id": "s4",
+                    "ord": 4,
+                    "kind": "agent",
+                    "ts": now - 12,
+                    "text": "Ready for inspection.",
+                },
+            ],
+        },
     }
 
     # --extra-chats N: a long chat list, to look at the sidebar's bottom edge with rows under it.
@@ -501,6 +570,7 @@ app/scripts/stage_sim.sh
             w1_id: "ui-builder",
             w2_id: "table-fixer",
             w3_id: "old-probe",
+            heavy_id: "heavy-coord",
         },
         "sessions": sessions,
         "peers": {
@@ -776,7 +846,7 @@ class MockHandler(BaseHTTPRequestHandler):
 
             if len(parts) == 2 and parts[1] == "info":
                 st = sess["state"]
-                self._send_json({
+                payload = {
                     "id": sid,
                     "cwd": st.get("cwd"),
                     "source": st.get("source"),
@@ -820,7 +890,46 @@ class MockHandler(BaseHTTPRequestHandler):
                             {"key": "output", "name": "Output", "amount": 0.5100},
                         ],
                     },
-                })
+                }
+                if sid == "detail-heavy-1":
+                    payload["timeline72h"] = {
+                        "start": st["updated"] - 72 * 3600,
+                        "end": st["updated"],
+                        "bucketSeconds": 3600,
+                        "hourlySpend": [0.05 * (i % 7) for i in range(72)],
+                        "hourlyCalls": [i % 12 for i in range(72)],
+                        "fineStart": st["updated"] - 72 * 3600,
+                        "fineBucketSeconds": 900,
+                        "spend15m": [0.01 * (i % 9) for i in range(288)],
+                        "calls15m": [i % 5 for i in range(288)],
+                        "spend5mStart": st["updated"] - 6 * 3600,
+                        "spend5m": [0.005 * (i % 6) for i in range(72)],
+                        "calls5m": [i % 4 for i in range(72)],
+                        "callDots": [
+                            {"ts": st["updated"] - (120 - i) * 300, "cat": ["user", "message", "shell", "file", "board", "thought", "error"][i % 7], "n": 1}
+                            for i in range(120)
+                        ],
+                        "spend24h": 4.82,
+                        "spend72h": 12.34,
+                        "estimated": False,
+                        "cacheHit24h": 0.87,
+                        "workingSeconds24h": 3420,
+                        "workingSeconds72h": 9800,
+                        "intervals": [],
+                        "compactions": [st["updated"] - 50000],
+                        "wakes": [],
+                        "contextSeries": [[st["updated"] - (40 - i) * 1800, 20000 + (i % 10) * 10000] for i in range(41)],
+                        "recycles": [st["updated"] - 40000],
+                    }
+                    payload["triggers"] = {
+                        "scheduledWakes": [
+                            {"id": 101, "at": st["updated"] + 3600, "channel": "ops", "title": "Hourly check", "sender": "coordinator", "selfWake": True},
+                        ],
+                        "subscriptions": [
+                            {"channel": "ops", "sender": "user", "once": False, "created": st["updated"] - 1000},
+                        ],
+                    }
+                self._send_json(payload)
                 return
 
             if len(parts) >= 2 and parts[1] == "artifacts":

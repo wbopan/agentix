@@ -203,16 +203,24 @@ final class AppModel {
     /// (`Looks`), so it holds through restarts and engine changes; a chat that is no agent draws
     /// from its conversation id.
     func look(of id: String) -> Look {
+        look(of: id, visited: [])
+    }
+
+    private func look(of id: String, visited: Set<String>) -> Look {
+        var seen = visited
+        let fresh = seen.insert(id).inserted
         if let s = summary(id) {
-            if s.isSubagent, let parentID = details.peek(id)?.state.swarm {
-                var l = look(of: parentID)
+            if fresh, s.isSubagent, let parentID = details.peek(id)?.state.swarm, !seen.contains(parentID) {
+                var l = look(of: parentID, visited: seen)
                 l.hollow = true
                 return l
             }
             return Looks.session(s, agent: boardIDs[id] ?? boardRetired[id])
         }
         if let p = peer(for: id) {
-            let parentLook = p.parentConversation.flatMap { $0 != id ? look(of: $0) : nil }
+            let parentLook = fresh
+                ? p.parentConversation.flatMap { !seen.contains($0) ? look(of: $0, visited: seen) : nil }
+                : nil
             return Looks.peer(p, parentLook: parentLook)
         }
         if let saved = savedLooks[id], saved.count == 2 { return Look(shape: saved[0], hex: saved[1]) }

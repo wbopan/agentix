@@ -51,20 +51,17 @@ extension AppModel {
     /// breaks, in the capsule `.agentSpans` draws. `size`: the text's font size as given to
     /// `Font.ui(size:)` (the mark takes the same scale).
     func agentText(_ text: String, size: CGFloat, all: Bool = false) -> Text {
-        var out = Text(verbatim: "")
         let side = ui(size)
-        for run in agentRuns(text, all: all) {
+        let parts: [Text] = agentRuns(text, all: all).map { run in
             if let a = run.agent {
                 let mark = Text(Image(platformImage: AgentMarkImage.image(a.look, size: side))).baselineOffset(-side * 0.16)
                 let name = Text(verbatim: AgentRef.unbroken(a.name))
                     .foregroundStyle(a.known ? Color.accentColor : Color.ink2)
-                let span = Text("\(mark)\u{2060}\u{00A0}\u{2060}\(name)")
+                return Text("\(mark)\u{2060}\u{00A0}\u{2060}\(name)")
                     .customAttribute(AgentSpanRun())
-                out = Text("\(out)\(span)")
-            } else {
-                out = Text("\(out)\(Text(verbatim: run.text))")
             }
+            return Text(verbatim: run.text)
         }
-        return out
+        return BalancedReduce.combine(parts, empty: Text(verbatim: "")) { Text("\($0)\($1)") }
     }
 }
