@@ -102,17 +102,20 @@ def need_tools():
     if not shutil.which("git"):
         fail("git is needed")
     if not shutil.which("node") or not shutil.which("npm"):
-        fail("Node.js 22 or newer (with npm) is needed: https://nodejs.org")
+        fail("Node.js 22.13 or newer (with npm) is needed: https://nodejs.org")
     version = subprocess.run(["node", "--version"], capture_output=True, text=True).stdout.strip()
-    major = int(re.match(r"v(\d+)", version).group(1)) if re.match(r"v(\d+)", version) else 0
-    if major < 22:
-        fail("Node.js 22 or newer is needed (found %s): the hub uses node:sqlite" % version)
+    m = re.match(r"v(\d+)\.(\d+)", version)
+    ver = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+    if ver < (22, 13):
+        fail("Node.js 22.13 or newer is needed (found %s): the hub and runner use node:sqlite" % version)
     if not shutil.which("perl"):
         fail("Perl is needed for the runner process lock")
 
 
-def newest(folder):
-    return max((os.path.getmtime(os.path.join(d, n)) for d, _, names in os.walk(folder) for n in names), default=0)
+def newest(path):
+    if os.path.isfile(path):
+        return os.path.getmtime(path)
+    return max((os.path.getmtime(os.path.join(d, n)) for d, _, names in os.walk(path) for n in names), default=0)
 
 
 def ensure_packages():
@@ -128,7 +131,14 @@ def ensure_packages():
 def build_hub():
     """Install workspace packages and bundle the hub (with the web client), when sources are newer than the bundle."""
     ensure_packages()
-    latest = max(newest(d) for d in [os.path.join(HUB_DIR, "src"), os.path.join(ROOT, "protocol", "src")] + WEB_DIRS)
+    inputs = [
+        os.path.join(HUB_DIR, "src"),
+        os.path.join(HUB_DIR, "package.json"),
+        os.path.join(ROOT, "protocol", "src"),
+        os.path.join(ROOT, "package-lock.json"),
+        os.path.join(ROOT, "node_modules", ".package-lock.json"),
+    ] + WEB_DIRS
+    latest = max(newest(p) for p in inputs)
     public = os.path.join(HUB_DIR, "public", "index.html")
     if not os.path.exists(BUNDLE) or not os.path.exists(public) or os.path.getmtime(BUNDLE) < latest:
         say("Building the hub ...")
@@ -138,7 +148,15 @@ def build_hub():
 def build_runner():
     """Bundle the Node 22 runner and engine host when their sources are newer than the bundles."""
     ensure_packages()
-    latest = max(newest(d) for d in [os.path.join(RUNNER_DIR, "src"), os.path.join(ROOT, "protocol", "src")])
+    inputs = [
+        os.path.join(RUNNER_DIR, "src"),
+        os.path.join(RUNNER_DIR, "scripts", "build.mjs"),
+        os.path.join(RUNNER_DIR, "package.json"),
+        os.path.join(ROOT, "protocol", "src"),
+        os.path.join(ROOT, "package-lock.json"),
+        os.path.join(ROOT, "node_modules", ".package-lock.json"),
+    ]
+    latest = max(newest(p) for p in inputs)
     if (not os.path.exists(RUNNER) or not os.path.exists(AGYHOST)
             or min(os.path.getmtime(RUNNER), os.path.getmtime(AGYHOST)) < latest):
         say("Building the runner ...")
@@ -609,10 +627,11 @@ def up(args):
     status(args, show_token=True)
 
 
-def _socket_root():
+def _temp_socket_root():
+    """Temporary socket directory under /tmp used when STATE or realpath(STATE) exceeds 60 UTF-8 bytes, else None."""
     real = os.path.realpath(STATE)
-    if len(real.encode("utf-8")) <= 60:
-        return real
+    if len(STATE.encode("utf-8")) <= 60 and len(real.encode("utf-8")) <= 60:
+        return None
     tag = hashlib.sha256(real.encode("utf-8")).hexdigest()[:12]
     return os.path.join(tempfile.gettempdir(), "agx-%s" % tag)
 
@@ -620,7 +639,10 @@ def _socket_root():
 def engine_hosts():
     """The process groups that keep this HOME's engines running across runner restarts."""
     hosts = (AGYHOST, os.path.join(ROOT, "runner", "agyhost.py"))
-    markers = {STATE, os.path.realpath(STATE), _socket_root()}
+    markers = {STATE, os.path.realpath(STATE)}
+    tmp_sock = _temp_socket_root()
+    if tmp_sock:
+        markers.add(tmp_sock)
     out = subprocess.run(["ps", "-eo", "pid=,pgid=,args="], capture_output=True, text=True).stdout
     return sorted({int(line.split()[1]) for line in out.splitlines()
                    if any(h in line for h in hosts) and any(m in line for m in markers) and line.split()[0] == line.split()[1]})
@@ -637,9 +659,9 @@ def down(_args):
             pass
     if hosts:
         stopped.append("%d engine host%s" % (len(hosts), "" if len(hosts) == 1 else "s"))
-    sock_root = _socket_root()
-    if sock_root != STATE:
-        shutil.rmtree(sock_root, ignore_errors=True)
+    tmp_sock = _temp_socket_root()
+    if tmp_sock and os.path.realpath(tmp_sock) != os.path.realpath(STATE):
+        shutil.rmtree(tmp_sock, ignore_errors=True)
     say("Stopped " + ", ".join(stopped) if stopped else "Nothing was running")
 
 

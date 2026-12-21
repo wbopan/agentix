@@ -88,6 +88,10 @@ def command(component, engine="node"):
         return args
     if not read("machine") or not read("runner.key") or not read("hub"):
         raise SystemExit("Configure machine, runner.key and hub first")
+    if not Path(LAUNCH["RUNNER"]).is_file():
+        raise SystemExit(
+            f"Missing Node runner bundle: {LAUNCH['RUNNER']} (run runtime/install.sh or npm run build -w runner-ts)"
+        )
     verify_sandbox()
     if urlsplit(hub_address()).hostname in LAUNCH["LOOPBACK"]:
         os.environ["AGENTIX_MCP_URL"] = board_mcp_url()
@@ -98,13 +102,19 @@ def command(component, engine="node"):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("component", nargs="?", choices=("hub", "runner", "watch"))
-    parser.add_argument("--runner", choices=("node",), default="node")
+    parser.add_argument("--runner", choices=("node", "python"), default="node")
     parser.add_argument("--refresh", action="store_true")
     args = parser.parse_args()
     if args.refresh:
         return refresh()
     if not args.component:
         parser.error("choose a component")
+    if args.runner == "python":
+        print(
+            "bootstrap.py: --runner python is deprecated; using the Node runner "
+            "(re-run runtime/install.sh to update service files)",
+            file=sys.stderr,
+        )
     if LAUNCH["pid_of"](args.component):
         parser.error("launcher already running, stop it with ./agentix down")
     DATA.mkdir(exist_ok=True)
