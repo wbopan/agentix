@@ -42,6 +42,18 @@ export function stampOf(store: Store, s: Session): string {
   return `chat-v2:${parts.join("|")}|${JSON.stringify([visualMine, notifyTail])}`;
 }
 
+function transcriptFilePresent(s: Session): boolean {
+  const p = s.dbPath;
+  if (!p) return false;
+  try {
+    statSync(p);
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return false;
+    return true;
+  }
+}
+
 // readDb() returns false for both unchanged data and a failed read. Require
 // the reader's last successful stamp to cover the actual source before publishing.
 function currentTranscript(s: Session): boolean {
@@ -158,7 +170,15 @@ async function uploadSessions(store: Store, machine: string, opts: Options): Pro
         total.skipped += 1;
         continue;
       }
+      if (s.dbStamp === null && !s.dbItems.length && !transcriptFilePresent(s)) {
+        total.skipped += 1;
+        continue;
+      }
       s.readDb();
+      if (s.dbStamp === null && !s.dbItems.length && !transcriptFilePresent(s)) {
+        total.skipped += 1;
+        continue;
+      }
       if (!currentTranscript(s) || stampOf(store, s) !== stamp) {
         throw new Error("Transcript changed or could not be read");
       }

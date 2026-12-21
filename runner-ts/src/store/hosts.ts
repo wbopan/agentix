@@ -175,6 +175,20 @@ export function acpOtherInTurnFor(store: Store, sid: string, acp: EngineProcess)
   return false;
 }
 
+export function adoptedPromptSinceFor(store: Store, sid: string): number | null {
+  const check = (acp: EngineProcess | undefined): number | null => {
+    if (!acp?.alive()) return null;
+    const v = acp.activePrompts?.[sid];
+    return typeof v === "number" ? v : null;
+  };
+  const pinned = check(store.pools.agyPinned.get(sid));
+  if (pinned !== null) return pinned;
+  for (const a of store.pools.agyByKey.values()) { const v = check(a); if (v !== null) return v; }
+  for (const a of store.pools.claudeByAccount.values()) { const v = check(a); if (v !== null) return v; }
+  for (const a of store.pools.codexByAccount.values()) { const v = check(a); if (v !== null) return v; }
+  return null;
+}
+
 export function resolveAcpFolder(store: Store, sid: string | null | undefined, cwd?: string | null): string {
   const start = sid ? store.sessions.get(sid) : undefined;
   if (!start) {

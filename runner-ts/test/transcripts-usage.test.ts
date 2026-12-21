@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { claudeFind, claudeGateway, claudeSessionMeta } from "../src/engines/claude";
 import { ClaudeSession } from "../src/engines/claude-session";
+import { findCodexSubagents } from "../src/engines/codex-rollout";
 import { CodexSession } from "../src/engines/codex-session";
 import { Store } from "../src/store/index";
 import { AgentUse } from "../src/usage/agentuse";
@@ -203,6 +204,142 @@ describe("transcript readers (Claude, Codex, Agy) & PR #26 idle pose", () => {
     const s = store.get(sid);
     expect(s.source).toBe("cli");
     expect(s.pose).toBe("idle");
+    store.telemetry.close();
+  });
+
+  it("drops completed tool _use payloads in ClaudeSession and CodexSession while fullItem re-reads unclipped data on demand", () => {
+    const root = makeTemp();
+    const state = join(root, "state");
+    const agyDir = join(root, "agy");
+    mkdirSync(state, { recursive: true });
+    mkdirSync(agyDir, { recursive: true });
+
+    const longCmd = "echo " + "A".repeat(4000);
+    const longOut = "OUT:" + "B".repeat(4000);
+    const cSid = "55555555-6666-7777-8888-999999999999";
+    const cPath = join(root, `${cSid}.jsonl`);
+    writeFileSync(
+      cPath,
+      [
+        { type: "user", sessionId: cSid, cwd: root, timestamp: "2026-12-20T00:00:00Z", message: { role: "user", content: "run big cmd" } },
+        {
+          type: "assistant",
+          sessionId: cSid,
+          cwd: root,
+          timestamp: "2026-12-20T00:00:01Z",
+          message: {
+            id: "m1",
+            role: "assistant",
+            content: [{ type: "tool_use", id: "tu_big", name: "Bash", input: { command: longCmd } }],
+          },
+        },
+        {
+          type: "user",
+          sessionId: cSid,
+          cwd: root,
+          timestamp: "2026-12-20T00:00:02Z",
+          message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu_big", content: longOut }] },
+        },
+      ]
+        .map((l) => JSON.stringify(l))
+        .join("\n") + "\n",
+    );
+
+    const xSid = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+    const xPath = join(root, `rollout-${xSid}.jsonl`);
+    writeFileSync(
+      xPath,
+      [
+        { type: "session_meta", payload: { id: xSid, cwd: root, timestamp: "2026-12-20T00:00:00Z" } },
+        {
+          type: "response_item",
+          timestamp: "2026-12-20T00:00:01Z",
+          payload: { type: "function_call", name: "shell_command", call_id: "cx_big", arguments: JSON.stringify({ command: longCmd }) },
+        },
+        {
+          type: "response_item",
+          timestamp: "2026-12-20T00:00:02Z",
+          payload: { type: "function_call_output", call_id: "cx_big", output: longOut },
+        },
+      ]
+        .map((l) => JSON.stringify(l))
+        .join("\n") + "\n",
+    );
+
+    const store = new Store({ agyDir, stateDir: state, readOnly: true });
+    const cSess = new ClaudeSession(cSid, store.sessionBridge(), root, "claude-code");
+    (cSess as any).filePath = cPath;
+    expect(cSess.readDb()).toBe(true);
+    const cTool = cSess.dbItems.find((i) => i.kind === "tool");
+    expect(cTool).toBeDefined();
+    for (const step of cSess.steps.values()) {
+      for (const it of step.items) expect(it._use).toBeUndefined();
+    }
+    expect(String(cTool!.tool.output).length).toBeLessThan(longOut.length);
+    const cFull = cSess.fullItem(String(cTool!.id));
+    expect(String(cFull?.tool?.command)).toBe(longCmd);
+    expect(String(cFull?.tool?.output)).toBe(longOut);
+
+    const xSess = new CodexSession(xSid, store.sessionBridge(), root, "codex");
+    (xSess as any).filePath = xPath;
+    expect(xSess.readDb()).toBe(true);
+    const xTool = xSess.dbItems.find((i) => i.kind === "tool");
+    expect(xTool).toBeDefined();
+    for (const step of xSess.steps.values()) {
+      for (const it of step.items) expect(it._use).toBeUndefined();
+    }
+    expect(String(xTool!.tool.output).length).toBeLessThan(longOut.length);
+    const xFull = xSess.fullItem(String(xTool!.id));
+    expect(String(xFull?.tool?.command)).toBe(longCmd);
+    expect(String(xFull?.tool?.output)).toBe(longOut);
+    store.telemetry.close();
+  });
+
+  it("caches findCodexSubagents by state_5.sqlite stamp and invalidates summary cache on org/notify edits", () => {
+    const root = makeTemp();
+    const state = join(root, "state");
+    const agyDir = join(root, "agy");
+    const codexHome = join(root, "codex");
+    mkdirSync(state, { recursive: true });
+    mkdirSync(agyDir, { recursive: true });
+    mkdirSync(codexHome, { recursive: true });
+
+    const dbPath = join(codexHome, "state_5.sqlite");
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE threads (id TEXT PRIMARY KEY, agent_path TEXT, agent_nickname TEXT, agent_role TEXT, rollout_path TEXT, created_at REAL, updated_at REAL, attached_thread_parent_id TEXT, source TEXT);
+      CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT, status TEXT);
+    `);
+    db.prepare("INSERT INTO threads VALUES (?,?,?,?,?,?,?,?,?)").run("child-1", "a/worker1", "", "", "/tmp/c1.jsonl", 10, 10, "", "{}");
+    db.prepare("INSERT INTO thread_spawn_edges VALUES (?,?,?)").run("parent-1", "child-1", "running");
+    db.close();
+
+    expect(findCodexSubagents("parent-1", codexHome).map((s) => s.id)).toEqual(["child-1"]);
+    expect(findCodexSubagents("parent-other", codexHome)).toEqual([]);
+
+    const db2 = new DatabaseSync(dbPath);
+    db2.prepare("INSERT INTO threads VALUES (?,?,?,?,?,?,?,?,?)").run("child-2", "a/worker2", "", "", "/tmp/c2.jsonl", 20, 20, "", "{}");
+    db2.prepare("INSERT INTO thread_spawn_edges VALUES (?,?,?)").run("parent-1", "child-2", "running");
+    db2.close();
+    expect(findCodexSubagents("parent-1", codexHome).map((s) => s.id)).toEqual(["child-1", "child-2"]);
+
+    const sid = "77777777-8888-9999-aaaa-bbbbbbbbbbbb";
+    const jsonl = join(root, `${sid}.jsonl`);
+    writeClaudeTranscript(jsonl, sid, root);
+    const store = new Store({ agyDir, stateDir: state, readOnly: true });
+    const sess = new ClaudeSession(sid, store.sessionBridge(), root, "claude-code");
+    (sess as any).filePath = jsonl;
+    store.sessions.set(sid, sess);
+    sess.readDb();
+    sess.updated = 1_000_000;
+    sess.dirty = false;
+
+    const first = store.listed().find((r) => r.id === sid);
+    expect(first?.title).toBe("Explain the test");
+    store.org.sessions[sid] = { title: "Renamed Title", color: "blue" };
+    const second = store.listed().find((r) => r.id === sid);
+    expect(second?.title).toBe("Renamed Title");
+    expect(second?.color).toBe("blue");
     store.telemetry.close();
   });
 });

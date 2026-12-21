@@ -1,11 +1,13 @@
 // Shared JSONL transcript base for ClaudeSession and CodexSession, plus claudeTool() normalizer.
 // Merges the duplicated _step, _close_tools, _publish, _public, and full_item machinery of runner/runner.py.
 
+import { closeSync, openSync, readSync } from "node:fs";
 import * as tools from "../text/tools";
+import { slimDigest } from "../transcript/agy-loader";
 import { BOARD_POST_MAX, boardArgs, boardCall, boardResult, TOOL_USE_ERROR } from "../transcript/board";
 import { Session, type SessionHostBridge } from "../transcript/session";
 import { DONE, retriedErrors, sortedIdx, type Item } from "../transcript/shape";
-import { clipText, slimItem } from "../transcript/text";
+import { clipText } from "../transcript/text";
 import { DETAIL_FULL, DETAIL_SHORT, STEP_STATUS } from "./agy-steps";
 
 const CLAUDE_AS_AGY: Record<string, string> = {
@@ -162,11 +164,40 @@ export function claudeTool(
   return tool;
 }
 
-function stableJson(v: unknown): string {
-  if (v === null || typeof v !== "object") return JSON.stringify(v);
-  if (Array.isArray(v)) return "[" + v.map(stableJson).join(",") + "]";
-  const keys = Object.keys(v as Record<string, unknown>).sort();
-  return "{" + keys.map((k) => JSON.stringify(k) + ":" + stableJson((v as Record<string, unknown>)[k])).join(",") + "}";
+export interface ToolLoc {
+  callId: string;
+  callAt: number;
+  resultAt?: number;
+}
+
+export function readJsonlLineAt(path: string, offset: number): Record<string, unknown> | null {
+  if (!path || offset < 0) return null;
+  let fd: number;
+  try { fd = openSync(path, "r"); } catch { return null; }
+  try {
+    const chunks: Buffer[] = [];
+    let pos = offset;
+    const buf = Buffer.allocUnsafe(65536);
+    while (true) {
+      const n = readSync(fd, buf, 0, buf.length, pos);
+      if (n <= 0) break;
+      const nl = buf.subarray(0, n).indexOf(0x0a);
+      if (nl >= 0) {
+        chunks.push(Buffer.from(buf.subarray(0, nl)));
+        break;
+      }
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+      pos += n;
+    }
+    const raw = Buffer.concat(chunks).toString("utf8").trim();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  } finally {
+    try { closeSync(fd); } catch { /* ignore */ }
+  }
 }
 
 export abstract class JsonlSession extends Session {
@@ -175,6 +206,7 @@ export abstract class JsonlSession extends Session {
   protected offset = 0;
   protected idx = 0;
   protected openTools = new Map<string, number>();
+  protected toolLocs = new Map<number, ToolLoc>();
   protected titleFromFile: string | null = null;
 
   /** The title actually present in the JSONL transcript file (null when untitled). */
@@ -191,6 +223,7 @@ export abstract class JsonlSession extends Session {
     this.offset = 0;
     this.idx = 0;
     this.openTools.clear();
+    this.toolLocs.clear();
     this.dbItems = [];
     this.stepsVer++;
     this.dbSlimSnap.clear();
@@ -222,6 +255,7 @@ export abstract class JsonlSession extends Session {
       const step = this.steps.get(stepIdx);
       if (step && !DONE.has(step.status)) {
         step.items[0].tool.status = STEP_STATUS[status];
+        delete step.items[0]._use;
         this.steps.set(stepIdx, { ...step, status });
         this.stepsVer++;
       }
@@ -250,7 +284,7 @@ export abstract class JsonlSession extends Session {
       const pub = this.publicItem(raw);
       pubItems.push(pub);
       const prev = fresh.has(pub.id) ? undefined : this.dbSlimSnap.get(pub.id);
-      nextSnap.set(pub.id, prev ?? stableJson(slimItem(pub)));
+      nextSnap.set(pub.id, prev ?? slimDigest(pub));
     }
     this.dbSlimSnap = nextSnap;
     this.dbItems = pubItems;

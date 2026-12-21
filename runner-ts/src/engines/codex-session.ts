@@ -7,8 +7,8 @@ import { type SessionHostBridge } from "../transcript/session";
 import { isCompactCommand, STEP_TYPE_CHECKPOINT, stripNoReplyLines, type Item } from "../transcript/shape";
 import { clipText, stripCliHints, stripHiddenBlocks } from "../transcript/text";
 import { codexAccount, codexHomeOf } from "./codex";
-import { findCodexRollout, findCodexSubagents, isoSeconds, readRolloutBytes } from "./codex-rollout";
-import { claudeTool, JsonlSession } from "./jsonl-session";
+import { codexSubagentsStamp, findCodexRollout, findCodexSubagents, isoSeconds, readRolloutBytes } from "./codex-rollout";
+import { claudeTool, JsonlSession, readJsonlLineAt } from "./jsonl-session";
 
 const CODEX_HIDDEN_USER = /^\s*(?:<INSTRUCTIONS>|<environment_context>|<permissions instructions>|<collaboration_mode>|<turn_aborted>|# AGENTS\.md instructions\b)/;
 const SUB_TERMINAL = new Set(["completed", "failed", "errored", "interrupted", "cancelled", "canceled", "shutdown", "not_found"]);
@@ -66,6 +66,8 @@ export class CodexSession extends JsonlSession {
   private agents = new Map<string, CodexAgentRec>();
   private subStamps = new Map<string, string>();
   private subCounts = new Map<string, [number, number]>();
+  private subDbStamp = "";
+  private missingScanAt = 0;
 
   constructor(sid: string, bridge: SessionHostBridge, cwd: string | null = null, account?: string | null, model?: string | null) {
     super(sid, "codex", bridge);
@@ -85,10 +87,15 @@ export class CodexSession extends JsonlSession {
 
   override get dbPath(): string {
     if (this.filePath && existsSync(this.filePath)) return this.filePath;
-    const found = findCodexRollout(this.id, this.codexHome());
-    if (found) {
-      this.filePath = found;
-      return found;
+    const nowMs = Date.now();
+    const active = this.turn || this.loaded || this.pending.length > 0;
+    if (active || nowMs - this.missingScanAt >= 10_000) {
+      this.missingScanAt = nowMs;
+      const found = findCodexRollout(this.id, this.codexHome());
+      if (found) {
+        this.filePath = found;
+        return found;
+      }
     }
     return this.filePath || "";
   }
@@ -97,6 +104,7 @@ export class CodexSession extends JsonlSession {
     this.resetBase();
     this.agents.clear();
     this.subStamps.clear();
+    this.subDbStamp = "";
     this.hasUserEvent = false;
     this.nextTurnStart = null;
   }
@@ -121,12 +129,12 @@ export class CodexSession extends JsonlSession {
       const message = row.type === "response_item" && payload?.type === "message" &&
         (payload.role === "user" || payload.role === "assistant");
       if (!event && !message) return;
-      probe.applyRecord(row, isoSeconds(row.timestamp), new Set());
+      probe.applyRecord(row, isoSeconds(row.timestamp), -1, new Set());
       return probe.steps.values().next().value?.items[0];
     };
   }
 
-  private applyRecord(rec: Record<string, unknown>, ts: number, changed: Set<number>): void {
+  private applyRecord(rec: Record<string, unknown>, ts: number, at: number, changed: Set<number>): void {
     const typ = rec.type;
     const payload = (rec.payload && typeof rec.payload === "object" ? rec.payload : {}) as Record<string, unknown>;
     if (typ === "session_meta") {
@@ -222,6 +230,7 @@ export class CodexSession extends JsonlSession {
       const item: Item = { id: `s${this.idx + 1}`, kind: "tool", text: "", tool: claudeTool(name, args, null), _use: use };
       const stepIdx = this.addStep(132, 1, [item], ts);
       this.openTools.set(cid, stepIdx);
+      this.toolLocs.set(stepIdx, { callId: cid, callAt: at });
       changed.add(stepIdx);
     } else if (rtype === "function_call_output" || rtype === "custom_tool_call_output") {
       const cid = String(payload.call_id || "");
@@ -248,7 +257,8 @@ export class CodexSession extends JsonlSession {
       const use = step.items[0]._use;
       delete step.items[0]._use;
       step.items[0].tool = claudeTool(use.name, use.input, status, outText);
-      step.items[0]._use = { ...use, result: outText };
+      const loc = this.toolLocs.get(stepIdx);
+      if (loc) loc.resultAt = at;
       this.steps.set(stepIdx, { kind: step.kind, status, size: step.size + 1, items: step.items });
       this.stepsVer++;
       changed.add(stepIdx);
@@ -263,9 +273,10 @@ export class CodexSession extends JsonlSession {
         kind: "tool",
         text: "",
         tool: claudeTool("web_search", args, status),
-        _use: { name: "web_search", input: args },
       };
-      changed.add(this.addStep(132, status, [item], ts));
+      const stepIdx = this.addStep(132, status, [item], ts);
+      if (at >= 0) this.toolLocs.set(stepIdx, { callId: "", callAt: at });
+      changed.add(stepIdx);
     }
   }
 
@@ -434,10 +445,14 @@ export class CodexSession extends JsonlSession {
   private pollSubagents(): Set<number> {
     const changed = new Set<number>();
     if (!this.sidechain) {
-      for (const sub of findCodexSubagents(this.id, this.codexHome())) {
-        if (!this.agents.has(sub.id)) {
-          this.registerSubagent(sub.id, { name: sub.name, since: sub.created_at, live: true });
-          if (sub.rollout_path) this.agents.get(sub.id)!.path = sub.rollout_path;
+      const dbStamp = codexSubagentsStamp(this.codexHome());
+      if (dbStamp !== this.subDbStamp) {
+        this.subDbStamp = dbStamp;
+        for (const sub of findCodexSubagents(this.id, this.codexHome())) {
+          if (!this.agents.has(sub.id)) {
+            this.registerSubagent(sub.id, { name: sub.name, since: sub.created_at, live: true });
+            if (sub.rollout_path) this.agents.get(sub.id)!.path = sub.rollout_path;
+          }
         }
       }
     }
@@ -496,6 +511,7 @@ export class CodexSession extends JsonlSession {
   }
 
   override get backgroundTasks(): Item[] {
+    if (!this.agents.size) return [];
     if (this.hostDeadForBg()) return [];
     return this.liveSubagents().map((sub) => ({
       id: sub.id,
@@ -532,13 +548,16 @@ export class CodexSession extends JsonlSession {
       changed = new Set<number>();
       let data: Buffer;
       let end: number;
-      if (path.endsWith(".zst")) {
+      let baseOffset = 0;
+      const isZst = path.endsWith(".zst");
+      if (isZst) {
         this.reset();
         data = readRolloutBytes(path);
         end = data.length;
         this.offset = end;
       } else {
         if (st.size < this.offset) this.reset();
+        baseOffset = this.offset;
         try {
           const fd = openSync(path, "r");
           try {
@@ -554,12 +573,18 @@ export class CodexSession extends JsonlSession {
         end = lastNl >= 0 ? lastNl + 1 : 0;
         this.offset += end;
       }
-      for (const raw of data.subarray(0, end).toString("utf8").split("\n")) {
+      let pos = 0;
+      while (pos < end) {
+        const nl = data.indexOf(0x0a, pos);
+        const lineEnd = nl >= 0 && nl < end ? nl : end;
+        const at = isZst ? -1 : baseOffset + pos;
+        const raw = data.subarray(pos, lineEnd).toString("utf8");
+        pos = lineEnd + 1;
         if (!raw.trim()) continue;
         let rec: Record<string, unknown>;
         try { rec = JSON.parse(raw) as Record<string, unknown>; } catch { continue; }
         const ts = isoSeconds(rec.timestamp);
-        this.applyRecord(rec, ts, changed);
+        this.applyRecord(rec, ts, at, changed);
         if (ts) this.updated = Math.max(this.updated, ts);
       }
       this.dbStamp = stampKey;
@@ -568,6 +593,60 @@ export class CodexSession extends JsonlSession {
     }
     this.publish(changed, st.mtimeMs / 1000);
     return true;
+  }
+
+  override fullItem(itemId: string): Item | null {
+    const m = /^s(\d+)/.exec(itemId || "");
+    if (!m) return null;
+    const stepIdx = Number(m[1]);
+    const step = this.steps.get(stepIdx);
+    if (!step?.items.length) return null;
+    const it = step.items[0];
+    if (it._use) return super.fullItem(itemId);
+    const loc = this.toolLocs.get(stepIdx);
+    if (!loc) return this.publicItem(it);
+    const path = this.dbPath;
+    if (!path) return this.publicItem(it);
+
+    let callPayload: Record<string, unknown> | null = null;
+    let resPayload: Record<string, unknown> | null = null;
+    if (loc.callAt >= 0 && !path.endsWith(".zst")) {
+      const callRec = readJsonlLineAt(path, loc.callAt);
+      if (callRec?.payload && typeof callRec.payload === "object") {
+        callPayload = callRec.payload as Record<string, unknown>;
+      }
+      if (loc.resultAt !== undefined && loc.resultAt >= 0) {
+        const resRec = readJsonlLineAt(path, loc.resultAt);
+        if (resRec?.payload && typeof resRec.payload === "object") {
+          resPayload = resRec.payload as Record<string, unknown>;
+        }
+      }
+    } else if (path.endsWith(".zst") && loc.callId) {
+      try {
+        const text = readRolloutBytes(path).toString("utf8");
+        for (const raw of text.split("\n")) {
+          if (!raw.includes(loc.callId)) continue;
+          let rec: Record<string, unknown>;
+          try { rec = JSON.parse(raw) as Record<string, unknown>; } catch { continue; }
+          if (rec.type !== "response_item" || !rec.payload || typeof rec.payload !== "object") continue;
+          const pl = rec.payload as Record<string, unknown>;
+          if (String(pl.call_id || "") !== loc.callId) continue;
+          if (pl.type === "function_call" || pl.type === "custom_tool_call") callPayload = pl;
+          else if (pl.type === "function_call_output" || pl.type === "custom_tool_call_output") resPayload = pl;
+        }
+      } catch { /* ignore */ }
+    }
+    if (!callPayload) return this.publicItem(it);
+    if (callPayload.type === "web_search_call") {
+      const action = callPayload.action && typeof callPayload.action === "object" ? (callPayload.action as { query?: unknown }) : null;
+      const q = String(action?.query || "");
+      return { ...this.publicItem(it), tool: claudeTool("web_search", q ? { query: q } : {}, step.status, null, null, true) };
+    }
+    const name = String(callPayload.name || "tool");
+    const rawArgs = callPayload.type === "function_call" ? callPayload.arguments : callPayload.input;
+    const args = codexParseArgs(rawArgs);
+    const outText = resPayload ? codexExtractOutput(resPayload.output) : null;
+    return { ...this.publicItem(it), tool: claudeTool(name, args, step.status, outText, null, true) };
   }
 }
 

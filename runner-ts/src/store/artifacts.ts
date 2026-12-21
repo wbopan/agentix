@@ -67,6 +67,7 @@ export class ArtifactsManager {
   private sentSnap = new Map<string, string>();
   private sentObj = new Map<string, Item[]>();
   private scanStamps = new Map<string, string>();
+  private scanBoardBySid: Map<string, string> | null = null;
   private transcriptCache = new WeakMap<Session, { items: Item[]; brainDir: string | null; toolMeta: Record<string, Item>; rawCands: Array<[string, number]> }>();
 
   constructor(private readonly host: ArtifactsHost, stateDir = STATE, artifactsDir = ARTIFACTS) {
@@ -91,6 +92,7 @@ export class ArtifactsManager {
 
   artifactKeyFor(sid: string): string {
     if (!validSid(sid)) throw new NotFoundError(sid);
+    if (this.scanBoardBySid) return this.scanBoardBySid.get(sid) ?? sid;
     for (const [name, val] of this.host.boardNames) {
       if (val === sid && validSid(name)) return name;
     }
@@ -480,13 +482,22 @@ export class ArtifactsManager {
     const brainRoot = join(this.host.agyDir || AGY_CLI, "brain");
     let convs: string[];
     try { convs = readdirSync(brainRoot); } catch { return; }
-    await inSlices(convs, conv => {
-      if (!validSid(conv)) return;
-      const s = this.host.sessions.get(conv);
-      const stamp = `${s?.dbItems.length ?? 0}:${fileStamp(this.artifactsDirFor(conv))}:${fileStamp(join(brainRoot, conv))}:${Object.keys(this.approvals[conv] ?? {}).length}`;
-      if (this.scanStamps.get(conv) === stamp) return;
-      this.scanSession(conv, "cli");
-      this.scanStamps.set(conv, stamp);
-    });
+    const bySid = new Map<string, string>();
+    for (const [name, val] of this.host.boardNames) {
+      if (validSid(name) && !bySid.has(val)) bySid.set(val, name);
+    }
+    this.scanBoardBySid = bySid;
+    try {
+      await inSlices(convs, conv => {
+        if (!validSid(conv)) return;
+        const s = this.host.sessions.get(conv);
+        const stamp = `${s?.dbItems.length ?? 0}:${fileStamp(this.artifactsDirFor(conv))}:${fileStamp(join(brainRoot, conv))}:${Object.keys(this.approvals[conv] ?? {}).length}`;
+        if (this.scanStamps.get(conv) === stamp) return;
+        this.scanSession(conv, "cli");
+        this.scanStamps.set(conv, stamp);
+      });
+    } finally {
+      this.scanBoardBySid = null;
+    }
   }
 }

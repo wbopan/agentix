@@ -51,6 +51,7 @@ import { BusyError, NotFoundError } from "./errors";
 import {
   acpBusyOthersFor,
   acpOtherInTurnFor,
+  adoptedPromptSinceFor,
   agyAccountOfSession,
   collectSandboxBusyDirs,
   handleAcpExit,
@@ -133,6 +134,8 @@ export interface StoreOptions {
   readOnly?: boolean;
   onHostReplaced?: (engine: EngineProcess) => void;
 }
+
+const EMPTY_ACTIVE_PROMPTS = new Map<string, number>();
 
 export class Store {
   readonly agyDir: string;
@@ -383,9 +386,14 @@ export class Store {
         get stopped() { return acp.stopped; },
         get generation() { return acp.generation; },
         get activePrompts() {
-          const m = new Map<string, number>();
-          for (const [k, v] of Object.entries(acp.activePrompts || {})) m.set(k, v);
-          return m;
+          const raw = acp.activePrompts;
+          if (!raw) return EMPTY_ACTIVE_PROMPTS;
+          let m: Map<string, number> | null = null;
+          for (const k in raw) {
+            if (!m) m = new Map<string, number>();
+            m.set(k, raw[k]);
+          }
+          return m ?? EMPTY_ACTIVE_PROMPTS;
         },
       };
       this.hostViews.set(acp, view);
@@ -396,8 +404,10 @@ export class Store {
   hostAcpSync(s: Session): EngineProcess | null {
     if (s.source === "claude") return this.pools.claudeByAccount.get(s.account || "claude-code") ?? null;
     if (s.source === "codex") return this.pools.codexByAccount.get(s.account || "codex") ?? null;
-    return this.pools.agyPinned.get(s.id) ?? this.pools.agyByKey.get(this.acpKey(s.id)) ?? null;
+    return this.pools.agyPinned.get(s.id) ?? (this.pools.agyByKey.size ? this.pools.agyByKey.get(this.acpKey(s.id)) ?? null : null);
   }
+
+  adoptedPromptSince(sid: string): number | null { return adoptedPromptSinceFor(this, sid); }
 
   private buildSessionBridge(): SessionHostBridge {
     const self = this;
@@ -430,6 +440,7 @@ export class Store {
       acpKey: (sid) => self.acpKey(sid),
       agyAccountOf: (sid) => self.agyAccountOf(sid),
       hostAcpFor: (s) => self.hostView(self.hostAcpSync(s)),
+      adoptedPromptSince: (sid) => self.adoptedPromptSince(sid),
       sessionNotifyFields: (sid, updated) => self.notifications.notifyFields(sid, updated),
       sessionArtifacts: (sid, refresh) => self.artifacts.sessionArtifacts(sid, refresh),
       noticeSnapshot: (sid) => self.noticeSnapshot(sid),

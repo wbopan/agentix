@@ -1,6 +1,7 @@
 // Antigravity SQLite transcript reader, TTFT extractor, full-item loader, and media bytes reader.
 // Extracted from transcript/session.ts to keep modules cohesive and under 1,000 LOC.
 
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { Msg } from "../engines/agy-proto";
@@ -17,6 +18,10 @@ export function stableJson(v: unknown): string {
   if (Array.isArray(v)) return "[" + v.map(stableJson).join(",") + "]";
   const keys = Object.keys(v as Record<string, unknown>).sort();
   return "{" + keys.map((k) => JSON.stringify(k) + ":" + stableJson((v as Record<string, unknown>)[k])).join(",") + "}";
+}
+
+export function slimDigest(it: Item): string {
+  return createHash("sha256").update(stableJson(slimItem(it))).digest("base64url").slice(0, 16);
 }
 
 function parseSeconds(text: unknown): number {
@@ -194,7 +199,7 @@ export function readAgySessionDb(s: Session, wantTtft: (heads: Array<{ idx: numb
   const nextSnap = new Map<string, string>();
   for (const it of dbItems) {
     const prev = fresh.has(it.id) ? undefined : s.dbSlimSnap.get(it.id);
-    nextSnap.set(it.id, prev ?? stableJson(slimItem(it)));
+    nextSnap.set(it.id, prev ?? slimDigest(it));
   }
 
   // An immutable fallback cannot vouch for the WAL, even on the first read.
@@ -215,7 +220,7 @@ export function readAgySessionDb(s: Session, wantTtft: (heads: Array<{ idx: numb
       for (const [k, v] of Object.entries(out)) {
         if (it[k] !== v) { it[k] = v; mutated = true; }
       }
-      if (mutated) s.dbSlimSnap.set(it.id, stableJson(slimItem(it)));
+      if (mutated) s.dbSlimSnap.set(it.id, slimDigest(it));
     }
   }
 
@@ -263,7 +268,7 @@ export function fetchAgyTtft(s: Session, user: number, reply: number): void {
     s.ttft.set(user, out);
     for (const it of s.steps.get(user)?.items ?? []) {
       Object.assign(it, out);
-      s.dbSlimSnap.set(it.id, stableJson(slimItem(it)));
+      s.dbSlimSnap.set(it.id, slimDigest(it));
     }
     s.dirty = true;
     s.bridge.wake();

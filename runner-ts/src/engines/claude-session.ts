@@ -13,7 +13,7 @@ import { clipText, imageMeta, LEADING_HANDOFF, mimeExt, sniffMime, stripCliHints
 import { claudeProjectDir } from "./claude";
 import { isoSeconds } from "./codex-rollout";
 import { splitModel } from "./common";
-import { claudeResultText, claudeTool, JsonlSession } from "./jsonl-session";
+import { claudeResultText, claudeTool, JsonlSession, readJsonlLineAt } from "./jsonl-session";
 
 const CLAUDE_PROJECTS = join(HOME, ".claude", "projects");
 const CLAUDE_HIDDEN_USER = /^\s*<(command-name|command-message|local-command-stdout|local-command-caveat|system-reminder|bash-input|bash-stdout|task-notification)>/;
@@ -125,6 +125,7 @@ export class ClaudeSession extends JsonlSession {
   protected agents = new Map<string, AgentRec>();
   private bgTasks = new Map<string, Item>();
   private bgChanged = false;
+  private missingScanAt = 0;
 
   constructor(sid: string, bridge: SessionHostBridge, cwd: string | null = null, account?: string | null, model?: string | null) {
     super(sid, "claude", bridge);
@@ -137,12 +138,17 @@ export class ClaudeSession extends JsonlSession {
     if (this.filePath && existsSync(this.filePath)) return this.filePath;
     let p = join(claudeProjectDir(this.cwd || HOME), `${this.id}.jsonl`);
     if (!existsSync(p)) {
-      try {
-        for (const d of readdirSync(CLAUDE_PROJECTS)) {
-          const cand = join(CLAUDE_PROJECTS, d, `${this.id}.jsonl`);
-          if (existsSync(cand)) { p = cand; break; }
-        }
-      } catch { /* ignore */ }
+      const nowMs = Date.now();
+      const active = this.turn || this.loaded || this.pending.length > 0;
+      if (active || nowMs - this.missingScanAt >= 10_000) {
+        this.missingScanAt = nowMs;
+        try {
+          for (const d of readdirSync(CLAUDE_PROJECTS)) {
+            const cand = join(CLAUDE_PROJECTS, d, `${this.id}.jsonl`);
+            if (existsSync(cand)) { p = cand; break; }
+          }
+        } catch { /* ignore */ }
+      }
     }
     this.filePath = p;
     return p;
@@ -194,7 +200,7 @@ export class ClaudeSession extends JsonlSession {
     const probe = new ClaudeSession(this.id, this.bridge, this.cwd, this.account);
     return row => {
       if (row.isSidechain) return;
-      if (row.type === "assistant") probe.assistantLine(row, isoSeconds(row.timestamp), new Set());
+      if (row.type === "assistant") probe.assistantLine(row, isoSeconds(row.timestamp), -1, new Set());
       else if (row.type === "user" || row.type === "attachment") probe.userLine(row, isoSeconds(row.timestamp), 0, new Set());
       else return;
       return probe.steps.values().next().value?.items[0];
@@ -227,7 +233,8 @@ export class ClaudeSession extends JsonlSession {
           this.bgResult(use, b.content, m.toolUseResult, stepIdx, ts, Boolean(b.is_error));
         }
         step.items[0].tool = claudeTool(use.name, use.input, status, b.content, m.toolUseResult);
-        step.items[0]._use = { ...use, result: b.content, use_result: m.toolUseResult };
+        const loc = this.toolLocs.get(stepIdx);
+        if (loc) loc.resultAt = at;
         this.steps.set(stepIdx, { kind: step.kind, status, size: step.size + 1, items: step.items });
         this.stepsVer++;
         changed.add(stepIdx);
@@ -291,7 +298,7 @@ export class ClaudeSession extends JsonlSession {
     }
   }
 
-  private assistantLine(m: Record<string, unknown>, ts: number, changed: Set<number>): void {
+  private assistantLine(m: Record<string, unknown>, ts: number, at: number, changed: Set<number>): void {
     const msg = (m.message && typeof m.message === "object" ? m.message : {}) as { content?: unknown; stop_reason?: unknown };
     const content = Array.isArray(msg.content) ? msg.content : [];
     if (m.isApiErrorMessage) {
@@ -319,7 +326,9 @@ export class ClaudeSession extends JsonlSession {
         if (use.name === "ToolSearch" && AGENTIX_LOAD.test(String(use.input?.query || ""))) continue;
         const item: Item = { id: `s${nextIdx}`, kind: "tool", text: "", tool: claudeTool(use.name, use.input, null), _use: use };
         const stepIdx = this.addStep(132, 1, [item], ts);
-        this.openTools.set(String(b.id), stepIdx);
+        const callId = String(b.id);
+        this.openTools.set(callId, stepIdx);
+        if (at >= 0) this.toolLocs.set(stepIdx, { callId, callAt: at });
         changed.add(stepIdx);
       }
     }
@@ -373,7 +382,7 @@ export class ClaudeSession extends JsonlSession {
       if (m.isSidechain && !this.sidechain) continue;
       const ts = isoSeconds(m.timestamp);
       if (t === "user" || t === "attachment") this.userLine(m, ts, at, changed);
-      else if (t === "assistant") this.assistantLine(m, ts, changed);
+      else if (t === "assistant") this.assistantLine(m, ts, at, changed);
       else if (t === "system" && m.subtype === "compact_boundary") {
         const nextIdx = this.idx + 1;
         const cm = (m.compactMetadata && typeof m.compactMetadata === "object" ? m.compactMetadata : {}) as { trigger?: unknown; preTokens?: unknown };
@@ -681,6 +690,7 @@ export class ClaudeSession extends JsonlSession {
   }
 
   override get backgroundTasks(): Item[] {
+    if (!this.bgTasks.size && !this.hasSubagents) return [];
     if (this.hostDeadForBg()) return [];
     const cutoff = this.bgCutoff();
     const out: Item[] = [];
@@ -723,6 +733,40 @@ export class ClaudeSession extends JsonlSession {
       return true;
     }
     return false;
+  }
+
+  override fullItem(itemId: string): Item | null {
+    const m = /^s(\d+)/.exec(itemId || "");
+    if (!m) return null;
+    const stepIdx = Number(m[1]);
+    const step = this.steps.get(stepIdx);
+    if (!step?.items.length) return null;
+    const it = step.items[0];
+    if (it._use) return super.fullItem(itemId);
+    const loc = this.toolLocs.get(stepIdx);
+    if (!loc) return this.publicItem(it);
+    const path = this.dbPath;
+    const callRec = readJsonlLineAt(path, loc.callAt);
+    const msg = callRec?.message && typeof callRec.message === "object" ? (callRec.message as { content?: unknown }) : null;
+    const content = Array.isArray(msg?.content) ? (msg!.content as Item[]) : [];
+    const callBlock = content.find((b) => b && typeof b === "object" && b.type === "tool_use" && String(b.id) === loc.callId);
+    if (!callBlock) return this.publicItem(it);
+    let result: unknown = null;
+    let useResult: unknown = null;
+    if (loc.resultAt !== undefined) {
+      const resRec = readJsonlLineAt(path, loc.resultAt);
+      if (resRec) {
+        useResult = resRec.toolUseResult ?? null;
+        const resBlock = ClaudeSession.userBlocks(resRec).find(
+          (b) => b && typeof b === "object" && b.type === "tool_result" && String(b.tool_use_id) === loc.callId,
+        );
+        if (resBlock) result = resBlock.content;
+      }
+    }
+    return {
+      ...this.publicItem(it),
+      tool: claudeTool(String(callBlock.name || "tool"), callBlock.input ?? {}, step.status, result, useResult, true),
+    };
   }
 
   override mediaBytes(stepIdx: number, mediaIdx: number): [Buffer, string] {
