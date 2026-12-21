@@ -28,7 +28,6 @@ struct SwarmApp: App {
                 if ["cycle", "open", "palette", "bugReport"].allSatisfy({ UserDefaults.standard.string(forKey: $0) == nil }) {
                     NotificationManager.shared.requestAuthorizationAndRegister()
                 }
-                NotificationManager.shared.updateScenePhase(scenePhase)
                 model.consumePendingNotificationDrafts()
                 model.start()
             }
@@ -44,9 +43,10 @@ struct SwarmApp: App {
         .commands {
             SwarmCommands(model: model)
         }
-        .onChange(of: scenePhase) { _, phase in
-            Telemetry.log("phase", ["phase": "\(phase)", "connected": model.connected])
+        .onChange(of: scenePhase, initial: true) { old, phase in
             NotificationManager.shared.updateScenePhase(phase)
+            guard old != phase else { return }
+            Telemetry.log("phase", ["phase": "\(phase)", "connected": model.connected])
             if phase != .active { Telemetry.shared.flush() }
             if phase == .active {
                 model.consumePendingNotificationDrafts()
@@ -1326,7 +1326,7 @@ struct RootView: View {
                         NavigationStack {
                             ThreadsView(open: { id in
                                 guard !nav.isIgnoringDrawerTap else { return }
-                                nav.open(id)
+                                openFromSidebar(id)
                             })
                         }
                         .frame(width: leftWidth)
@@ -1486,7 +1486,7 @@ struct RootView: View {
             } else {
 #if os(macOS)
                 NavigationSplitView(columnVisibility: sidebarColumns) {
-                    ThreadsView(open: { nav.open($0) }, sidebar: true)
+                    ThreadsView(open: { openFromSidebar($0) }, sidebar: true)
                         .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
                 } detail: {
                     NavigationStack {
@@ -1504,7 +1504,7 @@ struct RootView: View {
                 FrozenWhileAway(live: live) {
                     SplitDetail(active: true) {
                         NavigationSplitView(columnVisibility: sidebarColumns) {
-                            ThreadsView(open: { nav.open($0) }, sidebar: true)
+                            ThreadsView(open: { openFromSidebar($0) }, sidebar: true)
                         } detail: {
                             NavigationStack {
                                 Detail()
@@ -1715,6 +1715,14 @@ struct RootView: View {
             NotificationManager.shared.reconcileDelivered(sessions: model.sessions)
         }
         .preferredColorScheme(Prefs.colorScheme(appearance))
+    }
+
+    private func openFromSidebar(_ id: String) {
+        NotificationManager.shared.recordInteraction()
+        nav.open(id)
+        if let current = nav.current, NotificationManager.shared.isAppActive {
+            model.markRead(current)
+        }
     }
 
     private func handleNotificationRoute(_ route: NotificationRoute) {

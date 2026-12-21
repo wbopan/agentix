@@ -168,10 +168,11 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     @ObservationIgnored private var didRequestAuth = false
 
     // Presence state
-    @ObservationIgnored private var sceneActive = true
-    @ObservationIgnored private var macAppActive = true
-    @ObservationIgnored private var screenLocked = false
-    @ObservationIgnored private var isIdle = false
+#if os(macOS)
+    @ObservationIgnored private var activity = AppActivityState(isMac: true)
+#else
+    @ObservationIgnored private var activity = AppActivityState(isMac: false)
+#endif
     @ObservationIgnored private var lastInteractionAt = Date()
     @ObservationIgnored private var activeSessionID: String?
     @ObservationIgnored private var lastReportedActive: Bool?
@@ -589,11 +590,10 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private var isFrontmostForSuppression: Bool {
-        guard sceneActive, !screenLocked else { return false }
 #if os(macOS)
-        return macAppActive && Self.hasActiveMacWindow()
+        activity.shouldSuppressBanner(platformActive: PlatformApp.isActive, hasActiveMacWindow: Self.hasActiveMacWindow())
 #else
-        return PlatformApp.isActive
+        activity.shouldSuppressBanner(platformActive: PlatformApp.isActive, hasActiveMacWindow: false)
 #endif
     }
 
@@ -804,9 +804,13 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         let active = (phase == .active)
         if active {
             lastInteractionAt = Date()
-            isIdle = false
+            activity.isIdle = false
         }
-        sceneActive = active
+        activity.sceneActive = active
+#if os(macOS)
+        activity.macAppActive = Self.queryMacAppIsActive()
+        activity.macHasVisibleWindow = Self.queryMacHasVisibleWindow()
+#endif
         recomputePresence(immediate: true)
     }
 
@@ -814,40 +818,63 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         guard activeSessionID != sessionID else { return }
         activeSessionID = sessionID
         lastInteractionAt = Date()
-        isIdle = false
+        activity.isIdle = false
+#if os(macOS)
+        activity.macAppActive = Self.queryMacAppIsActive()
+        activity.macHasVisibleWindow = Self.queryMacHasVisibleWindow()
+#endif
         recomputePresence(immediate: true)
     }
 
     func recordInteraction() {
         lastInteractionAt = Date()
-        if isIdle {
-            isIdle = false
+        var needsRecompute = false
+        if activity.isIdle {
+            activity.isIdle = false
+            needsRecompute = true
+        }
+#if os(macOS)
+        let appActive = Self.queryMacAppIsActive()
+        let hasWindow = Self.queryMacHasVisibleWindow()
+        if activity.macAppActive != appActive || activity.macHasVisibleWindow != hasWindow {
+            activity.macAppActive = appActive
+            activity.macHasVisibleWindow = hasWindow
+            needsRecompute = true
+        }
+#endif
+        if needsRecompute {
             recomputePresence(immediate: true)
         }
     }
 
-    private func setMacAppActive(_ active: Bool) {
-        guard macAppActive != active else { return }
-        macAppActive = active
-        if active {
+#if os(macOS)
+    func syncMacActivityState(activeOverride: Bool? = nil, excluding closingWindow: NSWindow? = nil) {
+        let nextAppActive = activeOverride ?? Self.queryMacAppIsActive()
+        let nextVisible = Self.queryMacHasVisibleWindow(excluding: closingWindow)
+        let becameActive = nextAppActive && nextVisible && (!activity.macAppActive || !activity.macHasVisibleWindow || activeOverride == true)
+        guard activity.macAppActive != nextAppActive || activity.macHasVisibleWindow != nextVisible || (becameActive && activity.isIdle) else { return }
+        activity.macAppActive = nextAppActive
+        activity.macHasVisibleWindow = nextVisible
+        if becameActive {
             lastInteractionAt = Date()
-            isIdle = false
+            activity.isIdle = false
         }
         recomputePresence(immediate: true)
     }
+#endif
 
     private func setScreenLocked(_ locked: Bool) {
-        guard screenLocked != locked else { return }
-        screenLocked = locked
+        guard activity.screenLocked != locked else { return }
+        activity.screenLocked = locked
         if !locked {
             lastInteractionAt = Date()
-            isIdle = false
+            activity.isIdle = false
         }
         recomputePresence(immediate: true)
     }
 
     private var computedActive: Bool {
-        sceneActive && macAppActive && !screenLocked && !isIdle
+        activity.isActive
     }
 
     private func recomputePresence(immediate: Bool) {
@@ -879,7 +906,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
                 guard let self else { return }
                 let idleFor = Date().timeIntervalSince(self.lastInteractionAt)
                 if idleFor >= NotificationConstants.idleTimeoutSeconds {
-                    self.isIdle = true
+                    self.activity.isIdle = true
                     self.recomputePresence(immediate: true)
                     return
                 }
@@ -916,18 +943,34 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         observersInstalled = true
 
 #if os(macOS)
-        macAppActive = Self.queryMacAppIsActive()
+        activity.macAppActive = Self.queryMacAppIsActive()
+        activity.macHasVisibleWindow = Self.queryMacHasVisibleWindow()
         let center = NotificationCenter.default
         appObservers.append(
             center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.setMacAppActive(true) }
+                MainActor.assumeIsolated { self?.syncMacActivityState(activeOverride: true) }
             }
         )
         appObservers.append(
             center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.setMacAppActive(false) }
+                MainActor.assumeIsolated { self?.syncMacActivityState(activeOverride: false) }
             }
         )
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification, NSWindow.didDeminiaturizeNotification] {
+            appObservers.append(
+                center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.syncMacActivityState() }
+                }
+            )
+        }
+        for name in [NSWindow.willCloseNotification, NSWindow.didMiniaturizeNotification] {
+            appObservers.append(
+                center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                    nonisolated(unsafe) let window = note.object as? NSWindow
+                    MainActor.assumeIsolated { self?.syncMacActivityState(excluding: window) }
+                }
+            )
+        }
         let dist = DistributedNotificationCenter.default()
         distributedObservers.append(
             dist.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
@@ -939,6 +982,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
                 MainActor.assumeIsolated { self?.setScreenLocked(false) }
             }
         )
+        isAppActive = computedActive
 #endif
     }
 
@@ -977,11 +1021,15 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 
 #if os(macOS)
     private static func queryMacAppIsActive() -> Bool {
-        NSApp?.isActive ?? true
+        NSApp?.isActive ?? false
+    }
+
+    private static func queryMacHasVisibleWindow(excluding closingWindow: NSWindow? = nil) -> Bool {
+        MacWindows.hasVisibleChatWindow(excluding: closingWindow)
     }
 
     private static func hasActiveMacWindow() -> Bool {
-        NSApp.keyWindow != nil || NSApp.mainWindow != nil
+        MacWindows.hasVisibleChatWindow() && (NSApp.keyWindow != nil || NSApp.mainWindow != nil)
     }
 #endif
 }

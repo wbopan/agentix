@@ -768,3 +768,33 @@ if (bad) process.exit(1);
   }
   console.log("agent detail stack-safety lint: PASSED");
 }
+
+// Native macOS activity must not let a stale `App`-level `scenePhase` captured in `rootView.onAppear`
+// poison `NotificationManager.isAppActive` and silently block read-acks and presence.
+{
+  const appSrc = fs.readFileSync(swiftPath("SwarmApp.swift"), "utf8");
+  const notifSrc = fs.readFileSync(swiftPath("Notifications.swift"), "utf8");
+  const winSrc = fs.readFileSync(swiftPath("Platform/Mac/MacWindow.swift"), "utf8");
+  const problems = [];
+  const rootViewSlice = appSrc.split("private var rootView:")[1]?.split("var body: some Scene")[0] || "";
+  if (rootViewSlice.includes("updateScenePhase(")) {
+    problems.push("SwarmApp.swift: rootView.onAppear must not call updateScenePhase(scenePhase) with a captured App scenePhase");
+  }
+  if (!appSrc.includes(".onChange(of: scenePhase, initial: true)")) {
+    problems.push("SwarmApp.swift: WindowGroup must seed scenePhase via .onChange(of: scenePhase, initial: true)");
+  }
+  if (!appSrc.includes("private func openFromSidebar(")) {
+    problems.push("SwarmApp.swift: sidebar clicks must route through openFromSidebar so idle or already-selected unread chats mark read");
+  }
+  if (!notifSrc.includes("AppActivityState(isMac: true)") || !notifSrc.includes("NSWindow.willCloseNotification")) {
+    problems.push("Notifications.swift: macOS activity must use AppActivityState and observe NSWindow visibility transitions");
+  }
+  if (!winSrc.includes("func hasVisibleChatWindow(") || !winSrc.includes("NotificationManager.shared.syncMacActivityState()")) {
+    problems.push("MacWindow.swift: chat window adoption and visibility must feed NotificationManager.syncMacActivityState()");
+  }
+  if (problems.length) {
+    console.error("macOS activity and read-ack check FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("macOS activity and read-ack lint: PASSED");
+}
