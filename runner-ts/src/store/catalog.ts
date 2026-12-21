@@ -358,12 +358,17 @@ function activeAdoptedSids(store: Store): Set<string> | null {
   let out: Set<string> | null = null;
   const collect = (hosts: Iterable<{ alive(): boolean; activePrompts?: Record<string, number> }>) => {
     for (const acp of hosts) {
-      if (!acp?.alive() || !acp.activePrompts) continue;
-      for (const sid in acp.activePrompts) {
-        if (typeof acp.activePrompts[sid] === "number") {
-          if (!out) out = new Set<string>();
-          out.add(sid);
+      const prompts = acp?.activePrompts;
+      if (!prompts) continue;
+      let checkedAlive = false;
+      for (const sid in prompts) {
+        if (typeof prompts[sid] !== "number") continue;
+        if (!checkedAlive) {
+          if (!acp.alive()) break;
+          checkedAlive = true;
         }
+        if (!out) out = new Set<string>();
+        out.add(sid);
       }
     }
   };

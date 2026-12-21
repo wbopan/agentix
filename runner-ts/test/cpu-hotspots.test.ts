@@ -84,11 +84,13 @@ describe("steady-state CPU hotspot regressions", () => {
     store.scanned = true;
     store.booting = false;
 
+    let hostAlive = true;
+    const aliveSpy = vi.fn(() => hostAlive);
     const fakeHost = {
       kind: "agy",
       cwd: root,
       account: "antigravity",
-      alive: () => true,
+      alive: aliveSpy,
       stopped: false,
       started: oldTs - 60,
       generation: 1,
@@ -99,17 +101,30 @@ describe("steady-state CPU hotspot regressions", () => {
       handingOff: () => false,
       detach: () => {},
     };
+    const idleSecondHost = {
+      ...fakeHost,
+      cwd: stateDir,
+      alive: aliveSpy,
+      activePrompts: {} as Record<string, number>,
+      legacyPromptChecks: new Map<string, { doneAt: number | null; startedAt: number; minUserSteps: number }>(),
+    };
     store.pools.agyByKey.set(agyPoolKey(root, "antigravity"), fakeHost as never);
+    store.pools.agyByKey.set(agyPoolKey(stateDir, "antigravity"), idleSecondHost as never);
+    store.boardNotify.set(agySid, true);
+    store.boardNotify.set(claudeSid, true);
+    store.boardNotify.set(codexSid, true);
 
     // Boot-init notifications so every idle session has sessionsMeta.
     store.notifications.process(true, 1);
 
     const hostSpy = vi.spyOn(store, "hostAcpSync");
     const acpKeySpy = vi.spyOn(store, "acpKey");
+    aliveSpy.mockClear();
 
     try {
-      // Steady-state idle sweep must perform zero hostAcpSync/acpKey calls.
+      // Steady-state idle sweep must perform zero hostAcpSync/acpKey/alive calls even with notifications enabled.
       store.notifications.process(false, 2);
+      store.notifications.process(false, 3);
       for (const s of store.sessions.values()) {
         expect(reconcileLegacyAdoptedPrompt(store, s)).toBe(false);
         expect(s.working).toBe(false);
@@ -126,17 +141,24 @@ describe("steady-state CPU hotspot regressions", () => {
 
       expect(hostSpy).toHaveBeenCalledTimes(0);
       expect(acpKeySpy).toHaveBeenCalledTimes(0);
+      expect(aliveSpy).toHaveBeenCalledTimes(0);
 
       // Summary cache hits on repeated listed() for idle sessions even with historical children.
       const summarySpy = vi.spyOn(agySess, "summary");
       store.listed();
       store.listed();
       expect(summarySpy).toHaveBeenCalledTimes(0);
+      expect(aliveSpy).toHaveBeenCalledTimes(0);
 
-      // Positive case 1: adopted prompt immediately makes session working & bypasses summaryCache.
+      // Positive case 1: adopted prompt checks host liveness; live host marks working, dead host does not.
       fakeHost.activePrompts[agySid] = now;
       expect(agySess.working).toBe(true);
+      expect(aliveSpy).toHaveBeenCalled();
       expect(store.listed().find((r) => r.id === agySid)?.working).toBe(true);
+      hostAlive = false;
+      expect(agySess.working).toBe(false);
+      expect(store.listed().find((r) => r.id === agySid)?.working).toBe(false);
+      hostAlive = true;
       delete fakeHost.activePrompts[agySid];
       expect(agySess.working).toBe(false);
 
@@ -240,6 +262,36 @@ describe("steady-state CPU hotspot regressions", () => {
       const [jobs5] = store.notifications.process(false, 70);
       expect(jobs5.length).toBe(1);
       expect(jobs5[0].session_id).toBe(silentSid);
+
+      // In-place retriedSteps.add(errIdx) during debounce must suppress error alert and leave active_alerts clean.
+      const errSid = "88888888-8888-4888-8888-888888888888";
+      const errSess = new Session(errSid, "codex", store.sessionBridge());
+      errSess.updated = now - 5;
+      errSess.steps.set(1, { kind: 14, status: 3, size: 10, items: [{ id: "s1", kind: "user", text: "run", ts: now - 10 }] });
+      errSess.dbItems = [errSess.steps.get(1)!.items[0]];
+      errSess.stepsVer = 1;
+      errSess.dbStamp = "ok";
+      store.sessions.set(errSid, errSess);
+      store.board.set(errSid, "codex-a");
+      store.boardNotify.set(errSid, true);
+      store.notifications.process(true, 80);
+
+      const errItem = { id: "s2e", kind: "error", text: "401 unauthorized", ts: now };
+      errSess.steps.set(2, { kind: 17, status: 3, size: 16, items: [errItem] });
+      errSess.dbItems = [...errSess.dbItems, errItem];
+      errSess.stepsVer = 2;
+      errSess.updated = now;
+
+      // Enter debounce for step 2.
+      const [errDebouncing] = store.notifications.process(false, 90);
+      expect(errDebouncing).toEqual([]);
+      // Mutate the existing Set in place (same reference, unchanged stepsVer) as retry healing can do.
+      errSess.retriedSteps.add(2);
+      const [errAfterRetry] = store.notifications.process(false, 100);
+      expect(errAfterRetry).toEqual([]);
+      const sync = store.notifications.syncState();
+      expect(sync.active_alerts).not.toContain(errSid);
+      expect(store.notifications.sessionState(errSid).unread_at).toBe(0);
     } finally {
       store.telemetry.close();
     }

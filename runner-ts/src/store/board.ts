@@ -23,8 +23,9 @@ export async function computeBoardState(store: Store): Promise<Record<string, un
   }
   const adoptedActive = new Set<string>();
   for (const a of hosts) {
-    if (a.alive()) {
-      for (const sid of Object.keys(a.activePrompts || {})) adoptedActive.add(sid);
+    const sids = Object.keys(a.activePrompts || {});
+    if (sids.length && a.alive()) {
+      for (const sid of sids) adoptedActive.add(sid);
     }
   }
   const boardList: Array<[string, Session | undefined]> = [...store.board.keys()].map((sid) => [
@@ -100,8 +101,9 @@ export function checkRecycleSourceFor(store: Store, oldSid?: string | null): { w
   ];
   const adoptedActive = new Set<string>();
   for (const a of hosts) {
-    if (a.alive()) {
-      for (const sid of Object.keys(a.activePrompts || {})) adoptedActive.add(sid);
+    const sids = Object.keys(a.activePrompts || {});
+    if (sids.length && a.alive()) {
+      for (const sid of sids) adoptedActive.add(sid);
     }
   }
   // Catalog entries can exist before their transcript and pending queue are

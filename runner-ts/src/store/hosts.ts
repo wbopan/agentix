@@ -179,9 +179,8 @@ export function acpOtherInTurnFor(store: Store, sid: string, acp: EngineProcess)
 
 export function adoptedPromptSinceFor(store: Store, sid: string): number | null {
   const check = (acp: EngineProcess | undefined): number | null => {
-    if (!acp?.alive()) return null;
-    const v = acp.activePrompts?.[sid];
-    return typeof v === "number" ? v : null;
+    const v = acp?.activePrompts?.[sid];
+    return typeof v === "number" && acp!.alive() ? v : null;
   };
   const pinned = check(store.pools.agyPinned.get(sid));
   if (pinned !== null) return pinned;

@@ -326,7 +326,7 @@ export class NotificationManager {
       stepsMeta: unknown;
       items: Item[];
       compactKey: string;
-      retried: Set<number>;
+      retriedKey: string;
       folded: Set<string>;
       updated: number;
       val: [number, number, Item, number] | null;
@@ -337,13 +337,14 @@ export class NotificationManager {
     const meta = s.stepsMeta();
     const folded = s.commentary();
     const compactKey = s.compactSteps.size ? [...s.compactSteps].join(",") : "";
+    const retriedKey = s.retriedSteps.size ? [...s.retriedSteps].join(",") : "";
     const cached = this.latestStepCache.get(s);
     if (
       cached &&
       cached.stepsMeta === meta &&
       cached.items === s.dbItems &&
       cached.compactKey === compactKey &&
-      cached.retried === s.retriedSteps &&
+      cached.retriedKey === retriedKey &&
       cached.folded === folded &&
       cached.updated === s.updated
     ) {
@@ -383,7 +384,7 @@ export class NotificationManager {
       stepsMeta: meta,
       items: s.dbItems,
       compactKey,
-      retried: s.retriedSteps,
+      retriedKey,
       folded,
       updated: s.updated,
       val,
