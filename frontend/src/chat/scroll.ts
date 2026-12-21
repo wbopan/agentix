@@ -636,12 +636,17 @@ export function createScrollController(deps: ScrollDeps) {
     if (/^(PageUp|Home|ArrowUp)$/.test(e.key) || (e.key === " " && e.shiftKey)) readerGoesUp();
   }, true);
 
+  function isReaderScroll(): boolean {
+    const now = performance.now();
+    return touching || releasedAt > 0 || wheelPending || now - lastWheel < 300 || now - lastScrollKey < 600 ||
+      now - lastReaderScroll < 160;
+  }
+
   window.addEventListener("scroll", () => {
     const y = window.scrollY;
     const now = performance.now();
     const own = isAutoScrolling && Math.abs(y - ownScrollY) < 1;
-    const reader = !own && (touching || releasedAt > 0 || wheelPending || now - lastWheel < 300 || now - lastScrollKey < 600 ||
-      now - lastReaderScroll < 160);
+    const reader = !own && isReaderScroll();
     if (reader) {
       wheelPending = false;
       if (touching || releasedAt > 0) lastNativeScroll = now;
@@ -760,6 +765,7 @@ export function createScrollController(deps: ScrollDeps) {
     isStickToBottom: () => stickToBottom,
     setStickToBottom: (v: boolean) => { stickToBottom = v; },
     isAutoScrolling: () => isAutoScrolling,
+    isReaderScroll,
     isLoopActive: () => Boolean(loopRaf),
     isFloorEasing: () => floorEasing,
     getFloorTotal: () => floorTotal,

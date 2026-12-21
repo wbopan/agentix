@@ -37,6 +37,7 @@ export interface GestureDeps {
   getSafeBottom: () => number;
   syncTopFade: () => void;
   isAutoScrolling: () => boolean;
+  isReaderScroll: () => boolean;
   getLastBlocks: () => ChatBlock[];
   metaClock: (ts: number) => string;
   insertQuote: (text: string, opts?: { focus?: boolean; unique?: boolean }) => void;
@@ -827,8 +828,12 @@ export function createGestureController(deps: GestureDeps) {
   window.addEventListener("scroll", () => {
     deps.syncTopFade();
     if (deps.isAutoScrolling()) return;
-    pillSuppressed = true;
-    hideSelectionPill();
+    if (deps.isReaderScroll()) {
+      pillSuppressed = true;
+      hideSelectionPill();
+    } else if (!pillSuppressed && !isPointerSelecting) {
+      scheduleSelectionSync();
+    }
     if (msgContextMenu && !msgContextMenu.hidden && Math.abs(window.scrollY - contextMenuScrollY) > 6) hideContextMenu();
   }, { passive: true });
 

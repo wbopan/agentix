@@ -1318,7 +1318,74 @@ test("selection pill hides on horizontal table scroll, stays hidden when clipped
   assert(dockRestored.top >= dockRaised.text.bottom && dockRestored.top <= dockRaised.text.bottom + 12,
     `Shrinking dock back should place pill below selection again: ${JSON.stringify(dockRestored)} text=${JSON.stringify(dockRaised.text)}`);
 
-  // 4. Active user scroll dismisses the pill and viewport resize must NOT resurrect it.
+  // 4. Width reflow round-trip (700 -> 380 -> 700, height fixed): reflow-induced document scroll
+  // must NOT suppress the pill; pill tracks the visible selection and Copy remains clickable.
+  await page.evaluate(() => {
+    const wrapping = Array.from({ length: 11 }, (_, i) => ({
+      id: `wrap-top-${i}`,
+      ord: i + 1,
+      kind: "agent",
+      text: `Short wrapping line ${i + 1} that stays one line at 700px and wraps at 380px.`,
+    }));
+    const after = Array.from({ length: 10 }, (_, i) => ({
+      id: `wrap-bot-${i}`,
+      ord: 30 + i,
+      kind: "agent",
+      text: `Trailing filler ${i + 1} below the target phrase so the page remains scrollable at every width.`,
+    }));
+    window.__swarmSent = [];
+    window.SwarmChat.receive({
+      type: "setSession",
+      sessionId: "sel-width-reflow",
+      state: "idle",
+      items: [
+        ...wrapping,
+        { id: "short-target", ord: 20, kind: "agent", text: "A short target phrase" },
+        ...after,
+      ],
+    });
+    window.SwarmChat.receive({ type: "dock", height: 70, keyboard: 0, panel: [10, 680, 60] });
+  });
+  await page.waitForSelector('[data-block-id="short-target"] p', { timeout: 3000 });
+  await page.evaluate(async () => {
+    const slots = [...document.querySelectorAll("[data-block-id]")];
+    await Promise.allSettled(slots.flatMap((el) => el.getAnimations({ subtree: true }).map((a) => a.finished)));
+    const p = document.querySelector('[data-block-id="short-target"] p') as HTMLElement;
+    window.dispatchEvent(new Event("wheel"));
+    window.scrollBy(0, p.getBoundingClientRect().top - 220);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+  // Wait past the 300ms reader-scroll window so subsequent reflow scroll is strictly layout-driven.
+  await page.waitForTimeout(400);
+  const shortWordPos = await page.evaluate(() => {
+    const p = document.querySelector('[data-block-id="short-target"] p') as HTMLElement;
+    const tn = p.firstChild as Text;
+    const idx = (tn.data || "").indexOf("short");
+    const r = document.createRange();
+    r.setStart(tn, idx);
+    r.setEnd(tn, idx + 5);
+    const b = r.getBoundingClientRect();
+    return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+  });
+  await page.mouse.dblclick(shortWordPos.x, shortWordPos.y);
+  await settlePill();
+
+  for (const w of [380, 700]) {
+    await page.setViewportSize({ width: w, height: 640 });
+    await page.waitForTimeout(120);
+    const reflowPill = await settlePill();
+    const selRect = await page.evaluate(() => window.getSelection()!.getRangeAt(0).getBoundingClientRect().toJSON());
+    assert(
+      Math.abs(reflowPill.top - (selRect.bottom + 6)) <= 3,
+      `Width resize to ${w}px must keep pill anchored below visible selection: pill=${JSON.stringify(reflowPill)} sel=${JSON.stringify(selRect)}`,
+    );
+  }
+  await page.click('#selection-reply [data-sel-action="copy"]');
+  const reflowCopied = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "copyText").map((m) => m.text));
+  assert(reflowCopied.length === 1 && reflowCopied[0].trim() === "short",
+    `Copy after width reflow must work and copy "short": ${JSON.stringify(reflowCopied)}`);
+
+  // 5. Active user scroll dismisses the pill and viewport resize must NOT resurrect it.
   await page.evaluate(async () => {
     window.dispatchEvent(new Event("wheel"));
     window.scrollBy(0, -10);
