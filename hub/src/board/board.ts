@@ -825,30 +825,43 @@ export class Board {
     }
   }
 
-  /** The app changed a conversation's badge (`shape`, the glyph, and `color`) or display name (`title`). */
-  restyleConversation(session: string, change: Row): void {
+  /** The app changed a conversation's badge (`shape`, the glyph, and `color`) or display name (`title`).
+   *  Returns the resolved payload (`title`/`shape`/`color`) so callers forwarding to a runner never overwrite
+   *  a hub-resolved automatic mark with a raw `null`. */
+  restyleConversation(session: string, change: Row, opts?: { sendEcho?: boolean }): Row {
     const a = this.bySession(session);
-    if (!a) return;
-    const lookChange = Object.fromEntries(["shape", "color"].filter((k) => k in change).map((k) => [k, change[k]]));
-    if (Object.keys(lookChange).length) {
-      const next = this.restyle(a, lookChange);
-      const echo: { shape?: string; color?: string } = {};
-      if ("shape" in lookChange && next.shape && next.shape !== String(lookChange.shape ?? "").trim()) {
-        echo.shape = next.shape;
-      }
-      if ("color" in lookChange && next.color && next.color !== String(lookChange.color ?? "").trim()) {
-        echo.color = next.color;
-      }
-      if (Object.keys(echo).length) this.link.send(a.machine, { type: "organize", session, ...echo });
-    }
+    if (!a) return { ...change };
+    const resolved: Row = { ...change };
+    const sendEcho = opts?.sendEcho !== false;
+    let titleChanged = false;
     if ("title" in change && typeof change.title === "string") {
       const next = oneLine(change.title);
       if (next !== a.display_name) {
         this.sql.exec("UPDATE agents SET display_name = ? WHERE name = ?", next, a.name);
-        if (!("shape" in lookChange)) look.refreshAutoShape(this, String(a.name), true);
-        this.names();
+        titleChanged = true;
       }
     }
+    const lookChange = Object.fromEntries(["shape", "color"].filter((k) => k in change).map((k) => [k, change[k]]));
+    if (Object.keys(lookChange).length) {
+      const next = this.restyle(a, lookChange);
+      if ("shape" in lookChange) resolved.shape = next.shape ?? null;
+      if ("color" in lookChange) resolved.color = next.color ?? null;
+      if (sendEcho) {
+        const echo: { shape?: string; color?: string } = {};
+        if ("shape" in lookChange && next.shape && next.shape !== String(lookChange.shape ?? "").trim()) {
+          echo.shape = next.shape;
+        }
+        if ("color" in lookChange && next.color && next.color !== String(lookChange.color ?? "").trim()) {
+          echo.color = next.color;
+        }
+        if (Object.keys(echo).length) this.link.send(a.machine, { type: "organize", session, ...echo });
+      }
+    } else if (titleChanged && look.refreshAutoShape(this, String(a.name), sendEcho)) {
+      const refreshed = look.parseLook(this.agent(a.name)?.look);
+      if (refreshed.shape) resolved.shape = refreshed.shape;
+    }
+    if (titleChanged) this.names();
+    return resolved;
   }
 
   /** Records the badge (`shape`/`color`) a conversation was given; an empty glyph goes back to the one its id, name and brief point to. */

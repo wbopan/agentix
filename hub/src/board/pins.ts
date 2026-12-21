@@ -2,7 +2,7 @@
 
 import type { Board } from "./board";
 import { PIN_STEP, refuse, type Row } from "./base";
-import { avoidSiblingCollisions } from "./look";
+import { avoidSiblingCollisions, avoidSiblingCollisionsBatch, clearAutoColor } from "./look";
 
 export function nextPinOrder(b: Board, host: string): number {
   const max = Number(b.one("SELECT coalesce(max(pin_order), 0) AS m FROM agents WHERE pin = ?", host)?.m) || 0;
@@ -82,6 +82,7 @@ export function setPin(b: Board, name: string, target: unknown, order?: number):
   const prevPin = String(a.pin || "none");
   if (resolved === "none") {
     b.sql.exec("UPDATE agents SET pin = 'none', pin_order = 0, pin_folded = 0 WHERE name = ?", a.name);
+    if (prevPin !== "none") clearAutoColor(b, String(a.name));
   } else {
     const pinOrder = typeof order === "number" && Number.isFinite(order)
       ? order
@@ -93,7 +94,7 @@ export function setPin(b: Board, name: string, target: unknown, order?: number):
     );
     if (prevPin !== resolved) avoidSiblingCollisions(b, String(a.name));
   }
-  for (const childName of promoted) avoidSiblingCollisions(b, childName);
+  if (promoted.length) avoidSiblingCollisionsBatch(b, promoted, "toplevel");
 
   b.names();
   b.link.onPinsChanged?.();

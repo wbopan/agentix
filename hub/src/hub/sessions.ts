@@ -680,10 +680,10 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
         if (k in organizeChange) passthrough[k] = organizeChange[k];
       }
       if (Object.keys(passthrough).length) {
-        h.board.restyleConversation(id, passthrough);
+        const resolved = h.board.restyleConversation(id, passthrough, { sendEcho: false });
         if (home?.session_id === id) { h.broadcastEvent({ type: "list" }); return json({ ok: true }); }
-        forwardSent = new TextEncoder().encode(JSON.stringify(passthrough));
-        organizeChange = passthrough;
+        forwardSent = new TextEncoder().encode(JSON.stringify(resolved));
+        organizeChange = resolved;
       } else {
         // Pin/fold/deprecated-only organize handled authoritatively in Hub DO.
         return json({ ok: true, ...placement });

@@ -786,7 +786,7 @@ function lookOf(args: Row): { shape?: string; color?: string } {
   }
   if (args.color !== undefined) {
     const raw = oneLine(args.color).toLowerCase();
-    const named = BADGE_COLORS[raw];
+    const named = Object.prototype.hasOwnProperty.call(BADGE_COLORS, raw) ? BADGE_COLORS[raw] : undefined;
     const value = !raw ? "" : named ?? (/^#[0-9a-f]{6}$/i.test(raw) ? raw.toUpperCase() : undefined);
     if (value === undefined) refuse(`color must be one of ${Object.keys(BADGE_COLORS).join(", ")}, a hex color like #215B8B, or "" for automatic`);
     out.color = value;

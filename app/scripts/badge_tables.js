@@ -375,12 +375,21 @@ const glyphs = {};
 for (const n of order) {
   glyphs[n] = { label: G[n][0], fill: toPath(G[n][1]), stroke: toPath(G[n][2]) };
 }
+// Convert \b at alternative boundaries to ASCII alphanumeric lookarounds so JS RegExp and Swift/ICU
+// NSRegularExpression agree on mixed CJK+ASCII text like "GPU测试" and "做PPT" (ICU treats CJK as \w).
+const asciiBounds = (src) => src
+  .replace(/(^|\|)\\b/g, "$1(?<![a-z0-9])")
+  .replace(/\\b($|\|)/g, "(?![a-z0-9])$1");
+
 const data = {
   palette: PALETTE.map(([name, tint, fill, ink]) => ({ name, tint, fill, ink })),
   groups: GROUPS,
   glyphs,
-  rules: RULES.map(([re, glyph, w = 1]) => [re.source, glyph, w]),
+  rules: RULES.map(([re, glyph, w = 1]) => [asciiBounds(re.source), glyph, w]),
 };
+for (const [src] of data.rules) {
+  if (/\\b/.test(src)) throw new Error("unconverted \\b in rule: " + src);
+}
 for (const [, g] of data.rules) if (!glyphs[g]) throw new Error("rule names a missing glyph: " + g);
 const covered = new Set(data.rules.map(([, g]) => g));
 const uncovered = order.filter((g) => g !== "asterisk" && !covered.has(g));

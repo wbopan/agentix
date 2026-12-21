@@ -2669,4 +2669,65 @@ describe("client_msg_id idempotency", () => {
     expect(b2).toEqual(b1);
     expect(t.calls).toHaveLength(1);
   });
+
+  it("POST /v1/sessions/<id>/organize forwards resolved automatic shape/color without conflicting null writes", async () => {
+    const { hub, connectRunner } = makeHub();
+    const runnerOrganizeBodies: Record<string, unknown>[] = [];
+    const runner = connectRunner("mac", { always_on: true, default: true }, (req) => {
+      if (req.path === "/v1/sessions" || req.path.startsWith("/v1/sessions?")) {
+        return {
+          status: 200,
+          body: {
+            boot: "m1",
+            seq: 1,
+            sessions: [{ id: "S-ORG", title: "Old", engine: "codex", model: "gpt-5", state: "idle", updated_at: 1000 }],
+            archived: [],
+          },
+        };
+      }
+      if (req.path === "/v1/sessions/S-ORG/organize" && req.method === "POST") {
+        runnerOrganizeBodies.push(JSON.parse(req.body || "{}"));
+        return { status: 200, body: { ok: true } };
+      }
+      return { status: 404, body: { error: "not found" } };
+    });
+
+    const wsSent: Record<string, unknown>[] = [];
+    const origSend = runner.send.bind(runner);
+    runner.send = (raw: string) => {
+      try { wsSent.push(JSON.parse(raw)); } catch { /* ignore */ }
+      origSend(raw);
+    };
+
+    const adopted = hub.board.adopt("mac", { session_id: "S-ORG", cwd: "~", engine: "codex", model: "gpt-5" });
+    hub.board.setPin(String(adopted.name), "toplevel");
+    hub.board.restyle(hub.board.agent(String(adopted.name))!, { shape: "rocket", color: "#9A3550" });
+    wsSent.length = 0;
+
+    // Combined rename + Automatic reset: runner receives resolved `passport` and sibling color, never raw null.
+    const res1 = await hub.fetch(new Request("https://hub.test/v1/sessions/S-ORG/organize", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Visa Passport", shape: null, color: null }),
+    }));
+    expect(res1.status).toBe(200);
+    expect(runnerOrganizeBodies).toHaveLength(1);
+    expect(runnerOrganizeBodies[0].title).toBe("Visa Passport");
+    expect(runnerOrganizeBodies[0].shape).toBe("passport");
+    expect(typeof runnerOrganizeBodies[0].color).toBe("string");
+    expect(String(runnerOrganizeBodies[0].color)).toMatch(/^#[0-9A-F]{6}$/);
+    // No separate WS organize echo races against the forwarded HTTP organize request.
+    expect(wsSent.filter((m) => m.type === "organize")).toHaveLength(0);
+
+    // Subsequent title-only rename on an automatic glyph atomically forwards the updated shape too.
+    const res2 = await hub.fetch(new Request("https://hub.test/v1/sessions/S-ORG/organize", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Keynote Slides" }),
+    }));
+    expect(res2.status).toBe(200);
+    expect(runnerOrganizeBodies).toHaveLength(2);
+    expect(runnerOrganizeBodies[1]).toEqual({ title: "Keynote Slides", shape: "slides" });
+    expect(wsSent.filter((m) => m.type === "organize")).toHaveLength(0);
+  });
 });

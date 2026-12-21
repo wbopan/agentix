@@ -53,6 +53,13 @@ describe("badge glyphs and rules", () => {
     expect(autoGlyph("inbox", "Inbox", "Triage incoming signals and notifications")).toBe("inbox");
     expect(autoGlyph("agents-md", "AGENTS.md Spec", "Refine prompt guidelines and spec")).toBe("scroll");
     expect(autoGlyph("swarm-lead", "Agentix", "Coordinate multi-agent swarm harness")).toBe("swarm");
+    // Mixed CJK+ASCII tokens match identically across JS and ICU/Swift ASCII lookaround boundaries.
+    expect(autoGlyph("task-a", "GPU测试", "")).toBe("chip");
+    expect(autoGlyph("task-b", "做PPT", "")).toBe("slides");
+    // Substring traps must not fire on unrelated English words.
+    expect(autoGlyph("task-c", "Coffee meetup", "")).toBe("coffee");
+    expect(autoGlyph("task-d", "Machine offline", "")).not.toBe("laptop");
+    expect(autoGlyph("task-e", "Answer question", "")).not.toBe("code");
   });
 
   it("caps repeated keywords per field so one repeated token does not drown out the subject", () => {
@@ -63,7 +70,7 @@ describe("badge glyphs and rules", () => {
 });
 
 describe("board look selection, sibling dedup, and spawn options", () => {
-  it("accepts optional shape and color on spawn and validates bad inputs", () => {
+  it("accepts optional shape and color on spawn and validates bad inputs including prototype keys", () => {
     const t = setup();
     const lead = t.board.adopt("mac", { cwd: "~", engine: "codex", model: "gpt-5", session_id: "S-LEAD" }).name as string;
 
@@ -73,6 +80,13 @@ describe("board look selection, sibling dedup, and spawn options", () => {
     expect(t.call(lead, "spawn", {
       id: "bad-color", name: "Bad", channel: "c1", brief_title: "B", brief: "go", repo: "none", color: "beige",
     }).isError).toBe(true);
+    for (const protoKey of ["constructor", "toString", "__proto__"]) {
+      expect(t.call(lead, "spawn", {
+        id: `bad-${protoKey.toLowerCase().replace(/[^a-z]/g, "")}`, name: "Bad", channel: "c1",
+        brief_title: "B", brief: "go", repo: "none", color: protoKey,
+      }).isError).toBe(true);
+      expect(t.call(lead, "update", { color: protoKey }).isError).toBe(true);
+    }
 
     expect(t.call(lead, "spawn", {
       id: "custom-a", name: "Custom A", channel: "c1", brief_title: "Fix bugs", brief: "go", repo: "none",
@@ -179,5 +193,117 @@ describe("board look selection, sibling dedup, and spawn options", () => {
 
     // Unpinned agent keeps deterministic autoColor without storing a color on Automatic reset.
     expect(autoColor("sib-2")).toBeTruthy();
+  });
+
+  it("preserves legacy pre-flag shapes (alone or with color) across rename and repinning until explicitly reset", () => {
+    const t = setup();
+    const lead = t.board.adopt("mac", { cwd: "~", engine: "codex", model: "gpt-5", session_id: "S-LEAD" }).name as string;
+    t.call(lead, "update", { pin: "toplevel" });
+
+    // Host already has a child wearing `rocket`.
+    t.call(lead, "spawn", {
+      id: "existing-rocket", name: "Launcher", channel: "er", brief_title: "Launch", brief: "go", repo: "none",
+      pin: lead, shape: "rocket",
+    });
+
+    // Legacy row 1: `{ shape, color }` without manual flags.
+    t.call(lead, "spawn", { id: "legacy-both", name: "Old", channel: "l1", brief_title: "Work", brief: "go", repo: "none" });
+    t.board.receive("mac", { type: "session", agent: "legacy-both", session_id: "S-L1" });
+    t.board.sql.exec("UPDATE agents SET look = ? WHERE name = ?", JSON.stringify({ shape: "rocket", color: "#9A3550" }), "legacy-both");
+
+    // Legacy row 2: `{ shape }` alone without manual flags.
+    t.call(lead, "spawn", { id: "legacy-shape", name: "Old2", channel: "l2", brief_title: "Work", brief: "go", repo: "none" });
+    t.board.receive("mac", { type: "session", agent: "legacy-shape", session_id: "S-L2" });
+    t.board.sql.exec("UPDATE agents SET look = ? WHERE name = ?", JSON.stringify({ shape: "rocket" }), "legacy-shape");
+
+    // Renaming either legacy agent must preserve `rocket`.
+    t.call(lead, "update", { agent: "legacy-both", name: "Visa Passport" });
+    t.board.restyleConversation("S-L2", { title: "Visa Passport" });
+    expect(JSON.parse(String(t.board.agent("legacy-both")!.look)).shape).toBe("rocket");
+    expect(JSON.parse(String(t.board.agent("legacy-shape")!.look)).shape).toBe("rocket");
+
+    // Pinning either legacy agent into a group that already has `rocket` must preserve `rocket`.
+    t.call(lead, "update", { agent: "legacy-both", pin: lead });
+    t.call(lead, "update", { agent: "legacy-shape", pin: lead });
+    expect(JSON.parse(String(t.board.agent("legacy-both")!.look)).shape).toBe("rocket");
+    expect(JSON.parse(String(t.board.agent("legacy-both")!.look)).color).toBe("#9A3550");
+    expect(JSON.parse(String(t.board.agent("legacy-shape")!.look)).shape).toBe("rocket");
+
+    // Once explicitly reset to Automatic, subsequent renames auto-refresh again.
+    t.board.restyleConversation("S-L2", { shape: null });
+    expect(JSON.parse(String(t.board.agent("legacy-shape")!.look)).shape).toBe("passport");
+    t.board.restyleConversation("S-L2", { title: "Keynote Slides" });
+    expect(JSON.parse(String(t.board.agent("legacy-shape")!.look)).shape).toBe("slides");
+  });
+
+  it("clears auto sibling color on unpin while preserving manually picked colors", () => {
+    const t = setup();
+    const lead = t.board.adopt("mac", { cwd: "~", engine: "codex", model: "gpt-5", session_id: "S-LEAD" }).name as string;
+    t.call(lead, "update", { pin: "toplevel" });
+
+    // Occupy `target-auto`'s default hash color in `lead`'s group so pinning forces a sibling color.
+    const defaultInk = autoColor("target-auto");
+    t.call(lead, "spawn", {
+      id: "blocker", name: "Blocker", channel: "blk", brief_title: "Task", brief: "go", repo: "none",
+      pin: lead, color: defaultInk,
+    });
+    t.call(lead, "spawn", {
+      id: "target-auto", name: "Auto", channel: "ta", brief_title: "Task", brief: "go", repo: "none", pin: lead,
+    });
+    t.board.receive("mac", { type: "session", agent: "target-auto", session_id: "S-TA" });
+
+    const pinnedLook = JSON.parse(String(t.board.agent("target-auto")!.look));
+    expect(pinnedLook.color).not.toBe(defaultInk);
+    expect(pinnedLook.manualColor).toBe(false);
+
+    // Unpinning clears the auto color and notifies the runner.
+    t.call(lead, "update", { agent: "target-auto", pin: "none" });
+    const unpinnedLook = JSON.parse(String(t.board.agent("target-auto")!.look));
+    expect(unpinnedLook.color).toBeUndefined();
+    const clearMsg = t.sent.filter((m) => m.type === "organize" && m.session === "S-TA").pop();
+    expect(clearMsg).toEqual({ type: "organize", session: "S-TA", color: "" });
+
+    // A manually chosen color stays intact when unpinned.
+    t.call(lead, "spawn", {
+      id: "target-manual", name: "Manual", channel: "tm", brief_title: "Task", brief: "go", repo: "none",
+      pin: lead, color: "rose",
+    });
+    t.board.receive("mac", { type: "session", agent: "target-manual", session_id: "S-TM" });
+    t.call(lead, "update", { agent: "target-manual", pin: "none" });
+    expect(JSON.parse(String(t.board.agent("target-manual")!.look)).color).toBe(BADGE_COLORS.rose);
+  });
+
+  it("computes automatic glyph from the new title when title and Automatic reset arrive together", () => {
+    const t = setup();
+    const lead = t.board.adopt("mac", { cwd: "~", engine: "codex", model: "gpt-5", session_id: "S-LEAD" }).name as string;
+    t.call(lead, "spawn", {
+      id: "combo-a", name: "Old", channel: "ca", brief_title: "General", brief: "go", repo: "none", shape: "rocket",
+    });
+    t.board.receive("mac", { type: "session", agent: "combo-a", session_id: "S-CA" });
+
+    const resolved = t.board.restyleConversation("S-CA", { title: "Visa Passport", shape: null, color: null });
+    expect(resolved).toEqual({ title: "Visa Passport", shape: "passport", color: null });
+    expect(JSON.parse(String(t.board.agent("combo-a")!.look)).shape).toBe("passport");
+  });
+
+  it("batches sibling collision resolution when promoting multiple children to toplevel", () => {
+    const t = setup();
+    const lead = t.board.adopt("mac", { cwd: "~", engine: "codex", model: "gpt-5", session_id: "S-LEAD" }).name as string;
+    t.call(lead, "update", { pin: "toplevel" });
+
+    for (let i = 1; i <= 10; i++) {
+      t.call(lead, "spawn", {
+        id: `kid-${i}`, name: `Kid ${i}`, channel: `k-${i}`, brief_title: "Work", brief: "go", repo: "none", pin: lead,
+      });
+    }
+    // Unpinning lead promotes all 10 kids to toplevel; all 9 auto palette colors should be distributed cleanly.
+    t.call(lead, "update", { pin: "none" });
+    const topColors = new Set<string>();
+    for (let i = 1; i <= 10; i++) {
+      const look = JSON.parse(String(t.board.agent(`kid-${i}`)!.look));
+      expect(AUTO_COLORS).toContain(look.color);
+      topColors.add(look.color);
+    }
+    expect(topColors.size).toBe(9);
   });
 });

@@ -31,8 +31,10 @@ export function wireLook(look: StoredLook): { shape?: string; color?: string } {
   return out;
 }
 
+/** Legacy rows stored only `{ shape }` without `manualShape`, so an existing valid glyph without
+ *  `manualShape: false` is conservatively preserved until explicitly reset to Automatic. */
 export function isManualShape(look: StoredLook): boolean {
-  return look.manualShape === true;
+  return look.manualShape === true || (Boolean(look.shape && GLYPHS.includes(look.shape)) && look.manualShape !== false);
 }
 
 /** Legacy rows never had auto-stored colors, so a stored color without `manualColor: false` is treated as manual. */
@@ -40,15 +42,22 @@ export function isManualColor(look: StoredLook): boolean {
   return look.manualColor === true || (Boolean(look.color) && look.manualColor !== false);
 }
 
-function siblingStats(b: Board, agentName: string, pinGroup: string): { glyphs: Set<string>; colors: Map<string, number> } {
+interface SiblingStats {
+  glyphs: Set<string>;
+  colors: Map<string, number>;
+}
+
+function siblingStats(b: Board, exclude: Set<string>, pinGroup: string): SiblingStats {
   const glyphs = new Set<string>();
   const colors = new Map<string, number>();
   if (!pinGroup || pinGroup === "none") return { glyphs, colors };
-  const siblings = b.all("SELECT name, look FROM agents WHERE pin = ? AND name != ?", pinGroup, agentName);
+  const siblings = b.all("SELECT name, look FROM agents WHERE pin = ?", pinGroup);
   for (const s of siblings) {
+    const sName = String(s.name);
+    if (exclude.has(sName)) continue;
     const sl = parseLook(s.look);
     if (sl.shape && GLYPHS.includes(sl.shape)) glyphs.add(sl.shape);
-    const ink = (sl.color || autoColor(String(s.name))).toUpperCase();
+    const ink = (sl.color || autoColor(sName)).toUpperCase();
     colors.set(ink, (colors.get(ink) ?? 0) + 1);
   }
   return { glyphs, colors };
@@ -97,8 +106,8 @@ export function ensureLook(b: Board, name: string): StoredLook {
   const pinGroup = String(a.pin || "none");
   const isHome = name === b.link.homeAgent?.();
   let dirty = false;
-  let siblings: { glyphs: Set<string>; colors: Map<string, number> } | undefined;
-  const getSiblings = () => (siblings ??= siblingStats(b, name, pinGroup));
+  let siblings: SiblingStats | undefined;
+  const getSiblings = () => (siblings ??= siblingStats(b, new Set([name]), pinGroup));
 
   if (!look.shape || !GLYPHS.includes(look.shape)) {
     look.shape = pickAutoShape(b, a, pinGroup !== "none" ? getSiblings().glyphs : undefined);
@@ -115,14 +124,14 @@ export function ensureLook(b: Board, name: string): StoredLook {
 }
 
 /** Re-evaluates an automatic glyph after an agent's display name or brief title changes.
- *  Never overrides a manually chosen glyph. */
+ *  Never overrides a manually chosen (or legacy pre-flag) glyph. */
 export function refreshAutoShape(b: Board, name: string, notifyRunner = true): boolean {
   const a = b.agent(name);
   if (!a || name === b.link.homeAgent?.()) return false;
   const look = parseLook(a.look);
   if (isManualShape(look)) return false;
   const pinGroup = String(a.pin || "none");
-  const sib = pinGroup !== "none" ? siblingStats(b, name, pinGroup).glyphs : undefined;
+  const sib = pinGroup !== "none" ? siblingStats(b, new Set([name]), pinGroup).glyphs : undefined;
   const next = pickAutoShape(b, a, sib);
   if (next === look.shape) return false;
   look.shape = next;
@@ -134,16 +143,10 @@ export function refreshAutoShape(b: Board, name: string, notifyRunner = true): b
   return true;
 }
 
-/** Resolves color (and close-runner-up glyph) collisions when an agent is pinned into a group.
- *  Manual picks are preserved; non-colliding automatic picks stay unchanged. */
-export function avoidSiblingCollisions(b: Board, name: string): void {
-  const a = b.agent(name);
-  if (!a || name === b.link.homeAgent?.()) return;
-  const pinGroup = String(a.pin || "none");
-  if (pinGroup === "none") return;
-
+function resolveCollisionWithStats(b: Board, a: Row, sib: SiblingStats): void {
+  const name = String(a.name);
+  if (name === b.link.homeAgent?.()) return;
   const look = parseLook(a.look);
-  const sib = siblingStats(b, name, pinGroup);
   let dirty = false;
 
   if (!isManualShape(look)) {
@@ -174,6 +177,46 @@ export function avoidSiblingCollisions(b: Board, name: string): void {
       b.link.send(String(a.machine), { type: "organize", session: String(a.session_id), ...wireLook(look) });
     }
   }
+
+  if (look.shape && GLYPHS.includes(look.shape)) sib.glyphs.add(look.shape);
+  const effectiveInk = (look.color || autoColor(name)).toUpperCase();
+  sib.colors.set(effectiveInk, (sib.colors.get(effectiveInk) ?? 0) + 1);
+}
+
+/** Resolves color (and close-runner-up glyph) collisions when an agent is pinned into a group.
+ *  Manual picks are preserved; non-colliding automatic picks stay unchanged. */
+export function avoidSiblingCollisions(b: Board, name: string): void {
+  const a = b.agent(name);
+  if (!a || name === b.link.homeAgent?.()) return;
+  const pinGroup = String(a.pin || "none");
+  if (pinGroup === "none") return;
+  const sib = siblingStats(b, new Set([name]), pinGroup);
+  resolveCollisionWithStats(b, a, sib);
+}
+
+/** Batch variant for promoting multiple children into the same pin group with a single sibling query. */
+export function avoidSiblingCollisionsBatch(b: Board, names: string[], pinGroup: string): void {
+  if (!names.length || !pinGroup || pinGroup === "none") return;
+  const sib = siblingStats(b, new Set(names), pinGroup);
+  for (const name of names) {
+    const a = b.agent(name);
+    if (a && String(a.pin || "none") === pinGroup) resolveCollisionWithStats(b, a, sib);
+  }
+}
+
+/** Clears a Hub-assigned sibling color when an agent is unpinned so it returns to deterministic `autoColor(id)`.
+ *  Manually picked colors are preserved. */
+export function clearAutoColor(b: Board, name: string): void {
+  const a = b.agent(name);
+  if (!a || name === b.link.homeAgent?.()) return;
+  const look = parseLook(a.look);
+  if (look.manualColor !== false || !look.color) return;
+  delete look.color;
+  delete look.manualColor;
+  saveLook(b, name, look);
+  if (a.session_id) {
+    b.link.send(String(a.machine), { type: "organize", session: String(a.session_id), color: "" });
+  }
 }
 
 /** Applies a manual restyle (`shape` and/or `color`); empty/null clears the field back to automatic. */
@@ -183,7 +226,7 @@ export function applyRestyle(b: Board, a: Row, change: Row): StoredLook {
   const look = parseLook(fresh.look);
   const pinGroup = String(fresh.pin || "none");
   const isHome = name === b.link.homeAgent?.();
-  const getSiblings = () => siblingStats(b, name, pinGroup);
+  const getSiblings = () => siblingStats(b, new Set([name]), pinGroup);
 
   if ("shape" in change) {
     const raw = change.shape === null || change.shape === undefined ? "" : String(change.shape).trim();
