@@ -171,24 +171,37 @@ export interface ToolLoc {
   callType?: string;
   callName?: string;
   callAt: number;
+  callCrc?: number;
   resultAt?: number;
+  resultCrc?: number;
 }
 
-export function readJsonlLineFromBuffer(buf: Buffer, offset: number): Record<string, unknown> | null {
+export interface JsonlLineHit {
+  rec: Record<string, unknown>;
+  crc: number;
+}
+
+export function readJsonlLineFromBufferWithCrc(buf: Buffer, offset: number): JsonlLineHit | null {
   if (offset < 0 || offset >= buf.length) return null;
   const nl = buf.indexOf(0x0a, offset);
   const end = nl >= 0 ? nl : buf.length;
-  const raw = buf.subarray(offset, end).toString("utf8").trim();
+  const slice = buf.subarray(offset, end);
+  const raw = slice.toString("utf8").trim();
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return { rec: parsed as Record<string, unknown>, crc: crc32(slice) >>> 0 };
   } catch {
     return null;
   }
 }
 
-export function readJsonlLineAt(path: string, offset: number): Record<string, unknown> | null {
+export function readJsonlLineFromBuffer(buf: Buffer, offset: number): Record<string, unknown> | null {
+  return readJsonlLineFromBufferWithCrc(buf, offset)?.rec ?? null;
+}
+
+export function readJsonlLineAtWithCrc(path: string, offset: number): JsonlLineHit | null {
   if (!path || offset < 0) return null;
   let fd: number;
   try { fd = openSync(path, "r"); } catch { return null; }
@@ -207,15 +220,21 @@ export function readJsonlLineAt(path: string, offset: number): Record<string, un
       chunks.push(Buffer.from(buf.subarray(0, n)));
       pos += n;
     }
-    const raw = Buffer.concat(chunks).toString("utf8").trim();
+    const slice = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+    const raw = slice.toString("utf8").trim();
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return { rec: parsed as Record<string, unknown>, crc: crc32(slice) >>> 0 };
   } catch {
     return null;
   } finally {
     try { closeSync(fd); } catch { /* ignore */ }
   }
+}
+
+export function readJsonlLineAt(path: string, offset: number): Record<string, unknown> | null {
+  return readJsonlLineAtWithCrc(path, offset)?.rec ?? null;
 }
 
 const FINGERPRINT_BYTES = 4096;
@@ -293,6 +312,13 @@ export abstract class JsonlSession extends Session {
 
   protected sameFile(st: Stats): boolean {
     return this.fileIno !== 0 && st.dev === this.fileDev && st.ino === this.fileIno;
+  }
+
+  /** Drop stale offset entry and force the next readDb() to rebuild the index from offset 0. */
+  protected invalidateStaleTool(stepIdx: number): void {
+    this.toolLocs.delete(stepIdx);
+    this.fileIno = 0;
+    this.dbStamp = null;
   }
 
   /** Detect atomic replacement (new inode), truncation, or in-place rewrite before reusing cached byte offsets. */

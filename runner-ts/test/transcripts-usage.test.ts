@@ -533,6 +533,87 @@ describe("transcript readers (Claude, Codex, Agy) & PR #26 idle pose", () => {
     renameSync(`${cPath}.tmp`, cPath);
     expect(cSess.readDb()).toBe(true);
     expect(String(cSess.fullItem("s2")?.tool?.output)).toBe("A1: answer_B");
+
+    // Mid-file in-place reorder + append (preserving >4KB head and >4KB tail of old prefix):
+    // 1) Codex web_search_call without call_id (ABZ -> BAZX + Y) must never cross-read B into cached A,
+    //    and invalidating the stale index lets the next readDb() converge to consistent B/B.
+    const wsSid = "99999999-1111-2222-3333-666666666666";
+    const wsPath = join(root, `rollout-${wsSid}.jsonl`);
+    const wsHeader = JSON.stringify({
+      type: "event_msg",
+      timestamp: "2026-12-21T00:00:00Z",
+      payload: { type: "user_message", message: "H".repeat(5200) },
+    });
+    const wsLine = (ch: string, sec: number) =>
+      JSON.stringify({
+        type: "response_item",
+        timestamp: `2026-12-21T00:00:0${sec}Z`,
+        payload: { type: "web_search_call", status: "completed", action: { type: "search", query: ch.repeat(5000) } },
+      });
+    writeFileSync(wsPath, [wsHeader, wsLine("A", 1), wsLine("B", 2), wsLine("Z", 3)].join("\n") + "\n");
+    const wsSess = new CodexSession(wsSid, store.sessionBridge(), root, "codex");
+    (wsSess as any).filePath = wsPath;
+    expect(wsSess.readDb()).toBe(true);
+    expect(wsSess.dbItems.length).toBe(4);
+    expect(String(wsSess.fullItem("s2")?.tool?.args)).toContain("A".repeat(5000));
+
+    // Rewrite ABZ -> BAZX in place (same inode, head > 4KB and tail Z > 4KB unchanged).
+    writeFileSync(wsPath, [wsHeader, wsLine("B", 1), wsLine("A", 2), wsLine("Z", 3), wsLine("X", 4)].join("\n") + "\n");
+    expect(wsSess.readDb()).toBe(true);
+    expect(wsSess.dbItems.length).toBe(5);
+    expect(String(wsSess.dbItems.find((i) => i.id === "s2")?.tool?.summary)).toContain("AAAA");
+    // On-demand detail detects line CRC mismatch, falls back to cached A (no cross-read of B), and invalidates index.
+    const wsDetail = wsSess.fullItem("s2");
+    expect(String(wsDetail?.tool?.args)).toContain("AAAA");
+    expect(String(wsDetail?.tool?.args)).not.toContain("BBBB");
+    // Appending Y triggers full rebuild from invalidated index -> summary and fullItem converge to B/B.
+    writeFileSync(wsPath, [wsHeader, wsLine("B", 1), wsLine("A", 2), wsLine("Z", 3), wsLine("X", 4), wsLine("Y", 5)].join("\n") + "\n");
+    expect(wsSess.readDb()).toBe(true);
+    expect(wsSess.dbItems.length).toBe(6);
+    expect(String(wsSess.dbItems.find((i) => i.id === "s2")?.tool?.summary)).toContain("BBBB");
+    expect(String(wsSess.fullItem("s2")?.tool?.args)).toContain("B".repeat(5000));
+
+    // 2) Codex shell_command keeping the SAME call_id and name, rewritten mid-file + appended.
+    const shSid = "99999999-1111-2222-3333-777777777777";
+    const shPath = join(root, `rollout-${shSid}.jsonl`);
+    const shTail = JSON.stringify({
+      type: "event_msg",
+      timestamp: "2026-12-21T00:00:05Z",
+      payload: { type: "user_message", message: "T".repeat(5200) },
+    });
+    const shPair = (ch: string) => [
+      JSON.stringify({
+        type: "response_item",
+        timestamp: "2026-12-21T00:00:01Z",
+        payload: { type: "function_call", name: "shell_command", call_id: "same_cid", arguments: JSON.stringify({ command: ch.repeat(4500) }) },
+      }),
+      JSON.stringify({
+        type: "response_item",
+        timestamp: "2026-12-21T00:00:02Z",
+        payload: { type: "function_call_output", call_id: "same_cid", output: ch.repeat(5000) },
+      }),
+    ];
+    writeFileSync(shPath, [wsHeader, ...shPair("A"), shTail].join("\n") + "\n");
+    const shSess = new CodexSession(shSid, store.sessionBridge(), root, "codex");
+    (shSess as any).filePath = shPath;
+    expect(shSess.readDb()).toBe(true);
+    expect(String(shSess.fullItem("s2")?.tool?.command)).toBe("A".repeat(4500));
+    const shExtra = JSON.stringify({
+      type: "event_msg",
+      timestamp: "2026-12-21T00:00:06Z",
+      payload: { type: "user_message", message: "extra append" },
+    });
+    writeFileSync(shPath, [wsHeader, ...shPair("B"), shTail, shExtra].join("\n") + "\n");
+    expect(shSess.readDb()).toBe(true);
+    expect(String(shSess.dbItems.find((i) => i.id === "s2")?.tool?.command)).toContain("AAAA");
+    // Same call_id & name, but line CRC mismatch blocks B from leaking into cached A.
+    expect(String(shSess.fullItem("s2")?.tool?.command)).toContain("AAAA");
+    expect(String(shSess.fullItem("s2")?.tool?.command)).not.toContain("BBBB");
+    // Next readDb() rebuilds cleanly to consistent B/B.
+    expect(shSess.readDb()).toBe(true);
+    expect(String(shSess.dbItems.find((i) => i.id === "s2")?.tool?.command)).toContain("BBBB");
+    expect(String(shSess.fullItem("s2")?.tool?.command)).toBe("B".repeat(4500));
+
     store.telemetry.close();
   });
 
