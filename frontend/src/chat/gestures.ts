@@ -1,6 +1,7 @@
 // Selection floating Reply pill, message context menu, swipe-to-quote (touch & trackpad),
 // rich selection copy (preserving KaTeX TeX and agent chip names), and transcript keyboard shortcuts.
 import { formatSpan, splitLeadingQuote } from "./format";
+import { collectSelectionLines, computeSelectionPillPosition, type LineRect } from "./selection";
 import { HOVER_CHECK_SVG, HOVER_COPY_SVG } from "./TranscriptBlocks";
 import type { ChatBlock, MemberLook } from "./types";
 
@@ -36,6 +37,7 @@ export interface GestureDeps {
   getSafeBottom: () => number;
   syncTopFade: () => void;
   isAutoScrolling: () => boolean;
+  isReaderScroll: () => boolean;
   getLastBlocks: () => ChatBlock[];
   metaClock: (ts: number) => string;
   insertQuote: (text: string, opts?: { focus?: boolean; unique?: boolean }) => void;
@@ -93,6 +95,7 @@ export function createGestureController(deps: GestureDeps) {
   let lastPointerType = "";
   let selectionTurn: ChatBlock | null = null;
   let isPointerSelecting = false;
+  let pillSuppressed = false;
   let dragStartX = 0;
   let dragStartY = 0;
   let selCopyTimer = 0;
@@ -145,7 +148,7 @@ export function createGestureController(deps: GestureDeps) {
     e.preventDefault();
   });
 
-  function getMessageSelection() {
+  function getMessageSelection(includeLines = false) {
     if (deps.getScreen() !== "chat" || deps.isReadOnly()) return null;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
@@ -153,28 +156,36 @@ export function createGestureController(deps: GestureDeps) {
     const text = trimSelectionText(selectedText(sel));
     if (!text) return null;
 
-    const startEl = elementOf(range.startContainer);
-    const endEl = elementOf(range.endContainer);
-    if (!startEl || !endEl) return null;
-    if (startEl.closest("#composer-dock, .md-code-head") || endEl.closest("#composer-dock, .md-code-head")) return null;
+    const rawStartEl = elementOf(range.startContainer);
+    const rawEndEl = elementOf(range.endContainer);
+    if (!rawStartEl || !rawEndEl) return null;
+    if (rawStartEl.closest("#composer-dock, .md-code-head") || rawEndEl.closest("#composer-dock, .md-code-head")) return null;
+
+    const bbox = range.getBoundingClientRect();
+    if (!bbox || (bbox.width === 0 && bbox.height === 0)) return null;
+    if (bbox.bottom < 0 || bbox.top > window.innerHeight) return null;
+
+    if (!includeLines) {
+      if (!rawStartEl.closest("#root") || !rawEndEl.closest("#root")) return null;
+      if (!rawStartEl.closest(MSG_SELECTABLE_SELECTOR) && !rawEndEl.closest(MSG_SELECTABLE_SELECTOR)) return null;
+      return {
+        text,
+        lines: [] as LineRect[],
+        startEl: rawStartEl,
+        endEl: rawEndEl,
+        hasOffscreenAbove: bbox.top < 0,
+        hasOffscreenBelow: bbox.bottom > window.innerHeight,
+      };
+    }
+
+    const { lines, firstEl, lastEl, hasOffscreenAbove, hasOffscreenBelow } = collectSelectionLines(range);
+    if (!lines.length) return null;
+    const startEl = (!hasOffscreenAbove && firstEl) ? firstEl : rawStartEl;
+    const endEl = (!hasOffscreenBelow && lastEl) ? lastEl : rawEndEl;
     if (!startEl.closest("#root") || !endEl.closest("#root")) return null;
     if (!startEl.closest(MSG_SELECTABLE_SELECTOR) && !endEl.closest(MSG_SELECTABLE_SELECTOR)) return null;
 
-    const rect = range.getBoundingClientRect();
-    if (!rect || (rect.width === 0 && rect.height === 0)) return null;
-    if (rect.bottom < 0 || rect.top > window.innerHeight) return null;
-    const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0.5 && r.height > 0.5);
-    const caretRect = (toStart: boolean): DOMRect | null => {
-      const c = range.cloneRange();
-      c.collapse(toStart);
-      const r = c.getBoundingClientRect();
-      return r && r.height > 0.5 ? r : null;
-    };
-    const startCaret = caretRect(true);
-    const endCaret = caretRect(false);
-    const startRect = startCaret || rects[0] || rect;
-    const endRect = endCaret || rects[rects.length - 1] || rect;
-    return { text, rect, startRect, endRect, startEl, endEl };
+    return { text, lines, startEl, endEl, hasOffscreenAbove, hasOffscreenBelow };
   }
 
   function turnOfMessage(msgEl: Element | null) {
@@ -231,6 +242,7 @@ export function createGestureController(deps: GestureDeps) {
   function resetReplyGestures() {
     lastValidSelectionText = "";
     isPointerSelecting = false;
+    pillSuppressed = false;
     setIsSelecting(false);
     setHasSelection(false);
     hideSelectionPill();
@@ -242,80 +254,95 @@ export function createGestureController(deps: GestureDeps) {
     }
   }
 
-  function positionSelectionPill(startRect: DOMRect, endRect: DOMRect, startEl: Element, endEl: Element) {
-    if (!selectionReplyBtn) return;
+  function positionSelectionPill(lines: LineRect[], startEl: Element, endEl: Element, hasOffscreen = false) {
+    if (!selectionReplyBtn || !lines.length) return;
     selectionReplyBtn.hidden = false;
-    const pillW = selectionReplyBtn.offsetWidth || 116;
-    const pillH = selectionReplyBtn.offsetHeight || 34;
-    const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
-    const dockRect = dock && !dock.hidden ? dock.getBoundingClientRect() : null;
-    const bottomLimit = dockRect ? dockRect.top - 10 : vh - deps.getSafeBottom() - 16;
+    const pillWidth = selectionReplyBtn.offsetWidth || 116;
+    const pillHeight = selectionReplyBtn.offsetHeight || 34;
+    const viewportHeight = window.visualViewport ? window.visualViewport.height : window.innerHeight;
     const topLimit = deps.getSafeTop() + 10;
+    const dockRect = dock && !dock.hidden ? dock.getBoundingClientRect() : null;
+    const dockFloat = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--dock-float")) || 0;
+    const dockTargetTop = dockFloat > 0 ? viewportHeight - dockFloat : viewportHeight;
+    const effectiveDockTop = dockRect && dockRect.top > topLimit
+      ? Math.min(dockRect.top, dockTargetTop)
+      : (dockFloat > 0 && dockTargetTop > topLimit ? dockTargetTop : null);
+    const bottomLimit = effectiveDockTop !== null ? effectiveDockTop - 10 : viewportHeight - deps.getSafeBottom() - 16;
+    const visibleBottom = effectiveDockTop !== null ? effectiveDockTop : viewportHeight;
 
     const isCoarse = lastPointerType === "mouse"
       ? false
       : (deps.getPlatform() === "ios" || Boolean(window.matchMedia?.("(pointer: coarse)").matches));
-
-    const hasTightSibling = (el: Element | null, dir: "prev" | "next"): boolean => {
-      const slot = el?.closest<HTMLElement>("[data-block-id]");
-      const sib = (dir === "prev" ? slot?.previousElementSibling : slot?.nextElementSibling) as HTMLElement | null;
-      if (!slot || !sib || !sib.querySelector(".agent-body, .user-text, .inbox-body")) return false;
-      const a = slot.getBoundingClientRect();
-      const b = sib.getBoundingClientRect();
-      const gap = dir === "prev" ? a.top - b.bottom : b.top - a.bottom;
-      return gap >= -4 && gap < pillH + 14;
-    };
-
-    // Anchor below the end of the selection (near mouse release) so stacked/cross-bubble
-    // selections never cover the bubble above; when the selection sits right above a tightly
-    // stacked next bubble with open room above, place it cleanly above the start instead.
     const gap = isCoarse ? 10 : 6;
-    const belowTop = endRect.bottom + gap;
-    const aboveTop = startRect.top - pillH - gap;
-    const preferAbove = !isCoarse && hasTightSibling(endEl, "next") && !hasTightSibling(startEl, "prev");
-    let top: number;
-    if (preferAbove) {
-      top = aboveTop >= topLimit ? aboveTop : (belowTop + pillH <= bottomLimit ? belowTop : topLimit);
-    } else {
-      top = belowTop + pillH <= bottomLimit ? belowTop : (aboveTop >= topLimit ? aboveTop : bottomLimit - pillH);
+
+    // Only flip above for a short selection at the very top of its bubble (no text above inside
+    // the bubble and no tightly stacked previous bubble) whose below position would cover a
+    // tightly stacked next bubble (e.g. a 1-line bubble sitting 4px above another bubble).
+    let preferAbove = false;
+    if (!isCoarse && !hasOffscreen && lines.length <= 2) {
+      const startSlot = startEl.closest<HTMLElement>("[data-block-id]");
+      const endSlot = endEl.closest<HTMLElement>("[data-block-id]");
+      const startBubble = startEl.closest<HTMLElement>(".agent-body, .user-card, .block-user, .inbox-card");
+      const nextSib = endSlot?.nextElementSibling as HTMLElement | null;
+      const prevSib = startSlot?.previousElementSibling as HTMLElement | null;
+      const hasMsg = (el: HTMLElement | null) => Boolean(el && el.querySelector(".agent-body, .user-text, .inbox-body"));
+      const atBubbleTop = Boolean(startBubble && lines[0].top - startBubble.getBoundingClientRect().top < 24);
+      const prevTight = hasMsg(prevSib) && Boolean(
+        startSlot && prevSib && startSlot.getBoundingClientRect().top - prevSib.getBoundingClientRect().bottom < pillHeight + 14,
+      );
+      const belowCoversNext = hasMsg(nextSib) && Boolean(
+        nextSib && lines[lines.length - 1].bottom + gap + pillHeight > nextSib.getBoundingClientRect().top,
+      );
+      preferAbove = atBubbleTop && !prevTight && belowCoversNext;
     }
-    top = clampNum(top, topLimit, Math.max(topLimit, bottomLimit - pillH));
 
-    const anchorRect = top >= endRect.bottom ? endRect : startRect;
-    const sameLine = Math.abs(startRect.top - endRect.top) < 6;
-    const lineSpan = sameLine ? Math.max(0, endRect.right - startRect.left) : anchorRect.width;
-    const desiredLeft = sameLine && lineSpan <= pillW
-      ? startRect.left + lineSpan / 2 - pillW / 2
-      : (anchorRect.width > 0.5 && anchorRect.width <= pillW
-        ? anchorRect.left + anchorRect.width / 2 - pillW / 2
-        : anchorRect.right - pillW * 0.65);
-    const left = clampNum(desiredLeft, 12, window.innerWidth - pillW - 12);
+    const pos = computeSelectionPillPosition({
+      lines,
+      pillWidth,
+      pillHeight,
+      viewportWidth: window.innerWidth,
+      topLimit,
+      bottomLimit,
+      visibleBottom,
+      gap,
+      preferAbove,
+    });
+    if (!pos) {
+      hideSelectionPill();
+      return;
+    }
 
-    selectionReplyBtn.style.left = `${Math.round(left)}px`;
-    selectionReplyBtn.style.top = `${Math.round(top)}px`;
+    selectionReplyBtn.style.left = `${pos.left}px`;
+    selectionReplyBtn.style.top = `${pos.top}px`;
     selectionReplyBtn.classList.add("visible");
   }
 
   function syncSelectionUI() {
     selectionRaf = 0;
-    const info = getMessageSelection();
+    if (isPointerSelecting) {
+      // Avoid measuring full range geometry or serializing large selections during active drag;
+      // mouseup immediately re-runs full geometry + native state sync.
+      const sel = window.getSelection();
+      const active = Boolean(
+        deps.getScreen() === "chat" && !deps.isReadOnly() && sel && !sel.isCollapsed && sel.rangeCount > 0,
+      );
+      setHasSelection(active);
+      hideSelectionPill();
+      return;
+    }
+    const willShowPill = !pillSuppressed &&
+      !(deps.getPlatform() === "ios" && nativeHandler && lastPointerType !== "mouse") &&
+      !(msgContextMenu && !msgContextMenu.hidden);
+    const info = getMessageSelection(willShowPill);
     syncNativeSelectionState(Boolean(info), info);
     setHasSelection(Boolean(info));
     if (!info) { hideSelectionPill(); return; }
     lastValidSelectionText = info.text;
-    if (isPointerSelecting) {
+    if (!willShowPill) {
       hideSelectionPill();
       return;
     }
-    if (deps.getPlatform() === "ios" && nativeHandler && lastPointerType !== "mouse") {
-      hideSelectionPill();
-      return;
-    }
-    if (msgContextMenu && !msgContextMenu.hidden) {
-      hideSelectionPill();
-      return;
-    }
-    positionSelectionPill(info.startRect, info.endRect, info.startEl, info.endEl);
+    positionSelectionPill(info.lines, info.startEl, info.endEl, info.hasOffscreenAbove || info.hasOffscreenBelow);
   }
 
   function scheduleSelectionSync() {
@@ -411,6 +438,7 @@ export function createGestureController(deps: GestureDeps) {
         const secs = turn.secs || 0;
         title = deps.metaClock(turn.ts) + (secs >= 1 ? `, took ${formatSpan(secs)}` : "");
       }
+      pillSuppressed = true;
       hideSelectionPill();
       postToSwift({ action: "menu", menu: "message", rect: { x: Math.round(x), y: Math.round(y), w: 1, h: 1 }, title, items: actions });
       return;
@@ -418,6 +446,7 @@ export function createGestureController(deps: GestureDeps) {
     msgContextMenu.innerHTML = items.join("");
     window.SwarmMotion?.present?.(msgContextMenu, true, "pop");
     contextMenuScrollY = window.scrollY;
+    pillSuppressed = true;
     hideSelectionPill();
 
     const menuW = msgContextMenu.offsetWidth || 150;
@@ -699,13 +728,23 @@ export function createGestureController(deps: GestureDeps) {
     });
   }
 
-  document.addEventListener("selectionchange", scheduleSelectionSync);
-  document.addEventListener("keyup", scheduleSelectionSync);
+  document.addEventListener("selectionchange", () => {
+    pillSuppressed = false;
+    scheduleSelectionSync();
+  });
+  document.addEventListener("keyup", () => {
+    if (!pillSuppressed) scheduleSelectionSync();
+  });
 
   document.addEventListener("mousedown", (e) => {
     const t = e.target as HTMLElement;
     if (msgContextMenu && !msgContextMenu.hidden && !t.closest<HTMLElement>("#msg-context-menu")) hideContextMenu();
-    if (selectionReplyBtn && !selectionReplyBtn.hidden && !t.closest<HTMLElement>("#selection-reply")) hideSelectionPill();
+    if (!t.closest<HTMLElement>("#selection-reply")) {
+      if (selectionReplyBtn && !selectionReplyBtn.hidden) {
+        pillSuppressed = true;
+        hideSelectionPill();
+      }
+    }
     if (e.button === 0 && t.closest("#root") && !t.closest("button, a, input, textarea, [contenteditable], .msg-hover-bar, #selection-reply, #msg-context-menu")) {
       isPointerSelecting = true;
       dragStartX = e.clientX;
@@ -718,6 +757,7 @@ export function createGestureController(deps: GestureDeps) {
     if ((e.buttons & 1) === 0) {
       isPointerSelecting = false;
       setIsSelecting(false);
+      pillSuppressed = false;
       scheduleSelectionSync();
       return;
     }
@@ -727,13 +767,27 @@ export function createGestureController(deps: GestureDeps) {
     }
   }, { passive: true });
 
-  document.addEventListener("mouseup", () => {
-    if (isPointerSelecting) {
-      isPointerSelecting = false;
-      setIsSelecting(false);
-    }
+  const endPointerSelection = () => {
+    if (!isPointerSelecting) return;
+    isPointerSelecting = false;
+    setIsSelecting(false);
+    pillSuppressed = false;
     scheduleSelectionSync();
-  });
+  };
+
+  window.addEventListener("mouseup", endPointerSelection);
+  document.addEventListener("dragstart", endPointerSelection);
+  document.addEventListener("dragend", endPointerSelection);
+  document.addEventListener("pointercancel", endPointerSelection);
+
+  const repositionOnLayout = () => {
+    if (pillSuppressed || isPointerSelecting) return;
+    scheduleSelectionSync();
+  };
+  window.addEventListener("resize", repositionOnLayout, { passive: true });
+  window.addEventListener("swarm:viewport", repositionOnLayout);
+  window.addEventListener("swarm:dock", repositionOnLayout);
+  dock?.addEventListener("transitionend", repositionOnLayout);
 
   function pageOwnsKey(): boolean {
     const el = document.activeElement;
@@ -774,12 +828,24 @@ export function createGestureController(deps: GestureDeps) {
   window.addEventListener("scroll", () => {
     deps.syncTopFade();
     if (deps.isAutoScrolling()) return;
-    hideSelectionPill();
+    if (deps.isReaderScroll()) {
+      pillSuppressed = true;
+      hideSelectionPill();
+    } else if (!pillSuppressed && !isPointerSelecting) {
+      scheduleSelectionSync();
+    }
     if (msgContextMenu && !msgContextMenu.hidden && Math.abs(window.scrollY - contextMenuScrollY) > 6) hideContextMenu();
   }, { passive: true });
 
+  root.addEventListener("scroll", (e) => {
+    if (e.target === root) return;
+    pillSuppressed = true;
+    hideSelectionPill();
+  }, { capture: true, passive: true });
+
   window.addEventListener("blur", () => {
     isPointerSelecting = false;
+    pillSuppressed = true;
     setIsSelecting(false);
     hideSelectionPill();
     hideContextMenu();
@@ -846,6 +912,7 @@ export function createGestureController(deps: GestureDeps) {
     if (nativeHandler && selInfo) {
       lastValidSelectionText = selInfo.text;
       syncNativeSelectionState(true, selInfo);
+      pillSuppressed = true;
       hideSelectionPill();
       return;
     }

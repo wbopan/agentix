@@ -255,6 +255,7 @@ import "../fileview/main";
     getSafeBottom: scroll.getSafeBottom,
     syncTopFade: scroll.syncTopFade,
     isAutoScrolling: scroll.isAutoScrolling,
+    isReaderScroll: scroll.isReaderScroll,
     getLastBlocks: reconciler.getLastBlocks,
     metaClock,
     insertQuote: (text, opts) => scroll.composer.insertQuote(text, opts),

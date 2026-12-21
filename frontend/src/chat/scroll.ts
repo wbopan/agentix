@@ -74,6 +74,7 @@ export function createScrollController(deps: ScrollDeps) {
 
   const dockState: DockState = { covers: 0, keyboard: 0, panel: null, mask: 0 };
   let dockReported = -1;
+  let dockPanelKey = "";
   let dockGrowth = 0;
   let lastViewportWidth = window.innerWidth;
   let lastVvHeight = 0;
@@ -436,8 +437,12 @@ export function createScrollController(deps: ScrollDeps) {
     rootStyle.setProperty("--native-dock", `${covers}px`);
     rootStyle.setProperty("--dock-float", `${h}px`);
     rootStyle.setProperty("--kb-offset", `${dockState.keyboard}px`);
+    let panelChanged = false;
     if (dockState.panel) {
       const [x, w, ph] = dockState.panel;
+      const nextKey = `${x},${w},${ph}`;
+      panelChanged = nextKey !== dockPanelKey;
+      dockPanelKey = nextKey;
       rootStyle.setProperty("--panel-x", `${x}px`);
       rootStyle.setProperty("--panel-w", `${w}px`);
       const mask = covers > 0 ? Math.max(0, covers - ph / 2) : 0;
@@ -445,7 +450,11 @@ export function createScrollController(deps: ScrollDeps) {
       rootStyle.setProperty("--composer-mask-fade", `${Math.min(mask, ph / 2)}px`);
       if (composerMask) composerMask.hidden = mask <= 0;
     }
-    if (h === dockReported) return;
+    const heightChanged = h !== dockReported;
+    if (!heightChanged) {
+      if (panelChanged) window.dispatchEvent(new Event("swarm:dock"));
+      return;
+    }
     if (appState.screen === "chat" && dockReported >= 0 && h > dockReported + 0.5) {
       dockGrowth += h - dockReported;
     }
@@ -454,6 +463,7 @@ export function createScrollController(deps: ScrollDeps) {
     }
     dockReported = h;
     rootStyle.setProperty("--dock-height", `${h}px`);
+    window.dispatchEvent(new Event("swarm:dock"));
     if (appState.screen !== "chat") return;
     stabilize();
     followBottom(120);
@@ -626,12 +636,17 @@ export function createScrollController(deps: ScrollDeps) {
     if (/^(PageUp|Home|ArrowUp)$/.test(e.key) || (e.key === " " && e.shiftKey)) readerGoesUp();
   }, true);
 
+  function isReaderScroll(): boolean {
+    const now = performance.now();
+    return touching || releasedAt > 0 || wheelPending || now - lastWheel < 300 || now - lastScrollKey < 600 ||
+      now - lastReaderScroll < 160;
+  }
+
   window.addEventListener("scroll", () => {
     const y = window.scrollY;
     const now = performance.now();
     const own = isAutoScrolling && Math.abs(y - ownScrollY) < 1;
-    const reader = !own && (touching || releasedAt > 0 || wheelPending || now - lastWheel < 300 || now - lastScrollKey < 600 ||
-      now - lastReaderScroll < 160);
+    const reader = !own && isReaderScroll();
     if (reader) {
       wheelPending = false;
       if (touching || releasedAt > 0) lastNativeScroll = now;
@@ -750,6 +765,7 @@ export function createScrollController(deps: ScrollDeps) {
     isStickToBottom: () => stickToBottom,
     setStickToBottom: (v: boolean) => { stickToBottom = v; },
     isAutoScrolling: () => isAutoScrolling,
+    isReaderScroll,
     isLoopActive: () => Boolean(loopRaf),
     isFloorEasing: () => floorEasing,
     getFloorTotal: () => floorTotal,
