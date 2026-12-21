@@ -56,5 +56,24 @@ struct BalancedReduceTests {
         #expect(preview.count <= 240)
         #expect(!preview.hasSuffix("@"), "must not cut cleanly into a bare mention marker")
         #expect(preview.hasPrefix("Turn 0: @coordinator"))
+
+        let padded = String(repeating: " \n\r\t", count: 200) + "**Important**\rline two"
+        #expect(plainPreview(padded) == "Important line two")
+    }
+
+    @Test("literalPreview preserves filenames, globs, and backticks verbatim while bounding length")
+    func preservesToolLiterals() {
+        #expect(literalPreview("Read __init__.py") == "Read __init__.py")
+        #expect(literalPreview("Glob **/*.swift") == "Glob **/*.swift")
+        #expect(literalPreview("Run `pytest -k __main__`\r\n  --maxfail=1") == "Run `pytest -k __main__` --maxfail=1")
+        #expect(literalPreview("anything", maxChars: 0) == "")
+
+        let padded = String(repeating: " \n\r", count: 200) + "Read src/__init__.py"
+        #expect(literalPreview(padded) == "Read src/__init__.py")
+
+        let longCmd = "grep " + (0..<200).map { "pkg_\($0)/__init__.py" }.joined(separator: " ")
+        let bounded = literalPreview(longCmd, maxChars: 120)
+        #expect(bounded.count <= 120)
+        #expect(bounded.contains("__init__.py"))
     }
 }

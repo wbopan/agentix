@@ -27,16 +27,21 @@ final class AgentDetailUITests: XCTestCase {
         let statusBtn = app.buttons["Status"].firstMatch
         XCTAssertTrue(statusBtn.waitForExistence(timeout: 25), "Agent Detail sheet did not open")
 
-        // Switch to Steps tab where Turn #1 renders the 180-mention recycled inbox seed.
+        // Switch to Steps tab where Turn #1 renders the 2,000-mention recycled inbox seed
+        // and a literal tool row containing `__init__.py` and `**/*.swift`.
         let stepsBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Steps'")).firstMatch
         XCTAssertTrue(stepsBtn.waitForExistence(timeout: 10), "Steps tab button missing")
         stepsBtn.tap()
         wait(2.5)
 
-        // App must still be alive and showing Turn #1 and Turn #2 in TraceExplorerView.
+        // App must still be alive and showing the heavy session's Turn #1 and literal tool row.
         XCTAssertEqual(app.state, .runningForeground, "App crashed after switching to Steps tab")
-        let turn1 = app.staticTexts["#1"].firstMatch
-        XCTAssertTrue(turn1.waitForExistence(timeout: 8), "Turn #1 missing in Steps tab")
+        let title = app.staticTexts["Heavy Mention Coordinator"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 8), "Expected detail-heavy-1 header in Steps tab")
+        let toolRow = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS '__init__.py' AND label CONTAINS '**/*.swift'")
+        ).firstMatch
+        XCTAssertTrue(toolRow.waitForExistence(timeout: 8), "Literal filename/glob in tool row was stripped or missing")
 
         // Close sheet cleanly.
         let closeBtn = app.buttons["Close"].firstMatch

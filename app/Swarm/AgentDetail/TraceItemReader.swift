@@ -108,6 +108,18 @@ func searchableHaystack(of item: Item) -> String {
     return parts.joined(separator: "\n").lowercased()
 }
 
+/// Bounded raw head before stripping inbox boilerplate so 50 KB seeds never run prefix regexes
+/// across the whole body just to render a `.lineLimit(1)` row.
+func boundedInboxPreview(_ body: String, maxChars: Int = 240) -> String {
+    let rawHead: String
+    if let cut = body.index(body.startIndex, offsetBy: max(1024, maxChars * 4), limitedBy: body.endIndex) {
+        rawHead = String(body[..<cut])
+    } else {
+        rawHead = body
+    }
+    return plainPreview(StepText.inbox(rawHead), maxChars: maxChars)
+}
+
 func itemDisplayTitle(_ item: Item, turnRunning: Bool) -> (kind: String, preview: String) {
     let cat = TraceCategory.classify(item)
     switch item.kind {
@@ -116,14 +128,16 @@ func itemDisplayTitle(_ item: Item, turnRunning: Bool) -> (kind: String, preview
     case "inbox", "wake":
         let hasCite = !(item.cite?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let k = hasCite ? "User (cited)" : (item.sender.map { "@\($0)" } ?? (item.source == "timer" ? "Timer" : "Wake"))
-        let txt = hasCite ? (item.cite ?? item.body) : StepText.inbox(item.body)
-        return (k, plainPreview(txt))
+        let preview = hasCite ? plainPreview(item.cite ?? item.body) : boundedInboxPreview(item.body)
+        return (k, preview)
     case "agent", "commentary":
         return ("Reply", plainPreview(item.body))
     case "thought":
-        let first = item.body.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(separator: "\n", maxSplits: 1).first.map(String.init) ?? ""
-        return ("Think", plainPreview(first.replacingOccurrences(of: "**", with: "")))
+        let trimmed = item.body.drop(while: \.isWhitespace)
+        let head = trimmed.index(trimmed.startIndex, offsetBy: 480, limitedBy: trimmed.endIndex)
+            .map { trimmed[..<$0] } ?? trimmed
+        let firstLine = head.split(maxSplits: 1, whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        return ("Think", plainPreview(firstLine.replacingOccurrences(of: "**", with: "")))
     case "error":
         return ("Error", item.body.isEmpty ? "Run failed" : plainPreview(item.body))
     case "tool":
@@ -136,7 +150,7 @@ func itemDisplayTitle(_ item: Item, turnRunning: Bool) -> (kind: String, preview
         let line = act ?? StepText.line(item, running: isRunning)
         let det = act != nil ? (t?.detail ?? "") : ""
         let full = det.isEmpty ? line : "\(line) \(det)"
-        return (t?.name ?? "Tool", plainPreview(full))
+        return (t?.name ?? "Tool", literalPreview(full))
     default:
         return (item.kind.capitalized, plainPreview(item.body))
     }

@@ -1643,29 +1643,69 @@ public func plain(_ text: String) -> String {
     return s.trimmingCharacters(in: .whitespaces)
 }
 
-/// Bounded single-line plain-text preview. Slices large payloads in O(maxChars) before running
-/// Markdown regex stripping so 50 KB recycled seeds or huge tool outputs never stall the main
-/// thread or feed hundreds of mentions into a `.lineLimit(1)` row.
-public func plainPreview(_ text: String, maxChars: Int = 240) -> String {
-    guard maxChars > 0 else { return "" }
-    let rawLimit = maxChars * 2
-    let head: String
-    if let cut = text.index(text.startIndex, offsetBy: rawLimit, limitedBy: text.endIndex) {
-        head = String(text[..<cut])
-    } else {
-        head = text
+private func boundedPreviewPrefix(_ text: String, maxChars: Int) -> String {
+    guard let cut = text.index(text.startIndex, offsetBy: maxChars, limitedBy: text.endIndex),
+          cut < text.endIndex else {
+        return text
     }
-    let cleaned = plain(head)
-    guard let cut = cleaned.index(cleaned.startIndex, offsetBy: maxChars, limitedBy: cleaned.endIndex),
-          cut < cleaned.endIndex else {
-        return cleaned
-    }
-    let prefix = String(cleaned[..<cut])
+    let prefix = String(text[..<cut])
     if let space = prefix.lastIndex(where: \.isWhitespace),
        prefix.distance(from: prefix.startIndex, to: space) >= maxChars / 2 {
         return String(prefix[..<space]).trimmingCharacters(in: .whitespaces)
     }
     return prefix.trimmingCharacters(in: .whitespaces)
+}
+
+/// Bounded single-line literal preview for tool rows (file paths, globs, shell commands).
+/// Collapses whitespace and newlines into single spaces and caps length without stripping
+/// Markdown characters like `__`, `**`, or `` ` `` (so `Read __init__.py` and `Glob **/*.swift`
+/// stay verbatim).
+public func literalPreview(_ text: String, maxChars: Int = 240) -> String {
+    guard maxChars > 0 else { return "" }
+    let trimmed = text.drop(while: \.isWhitespace)
+    guard !trimmed.isEmpty else { return "" }
+    let rawLimit = maxChars * 2
+    let slice: Substring
+    if let cut = trimmed.index(trimmed.startIndex, offsetBy: rawLimit, limitedBy: trimmed.endIndex) {
+        slice = trimmed[..<cut]
+    } else {
+        slice = trimmed
+    }
+    var out = ""
+    out.reserveCapacity(min(rawLimit, maxChars + 8))
+    var inSpace = false
+    for ch in slice {
+        if ch.isWhitespace || ch.isNewline {
+            if !inSpace && !out.isEmpty {
+                out.append(" ")
+                inSpace = true
+            }
+        } else {
+            out.append(ch)
+            inSpace = false
+        }
+    }
+    let singleLine = out.trimmingCharacters(in: .whitespaces)
+    return boundedPreviewPrefix(singleLine, maxChars: maxChars)
+}
+
+/// Bounded single-line plain-text preview. Skips leading whitespace and slices large payloads
+/// before running Markdown regex stripping so 50 KB recycled seeds never stall the main thread
+/// or feed hundreds of mentions into a `.lineLimit(1)` row.
+public func plainPreview(_ text: String, maxChars: Int = 240) -> String {
+    guard maxChars > 0 else { return "" }
+    let trimmed = text.drop(while: \.isWhitespace)
+    guard !trimmed.isEmpty else { return "" }
+    let rawLimit = maxChars * 2
+    let head: String
+    if let cut = trimmed.index(trimmed.startIndex, offsetBy: rawLimit, limitedBy: trimmed.endIndex) {
+        head = String(trimmed[..<cut])
+    } else {
+        head = String(trimmed)
+    }
+    let normalized = head.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    let cleaned = plain(normalized)
+    return boundedPreviewPrefix(cleaned, maxChars: maxChars)
 }
 
 /// "07:49"

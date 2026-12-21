@@ -742,7 +742,7 @@ if (bad) process.exit(1);
 
 // Inline agentText must combine SwiftUI Text runs via BalancedReduce (O(log n) tree depth) so
 // dense mention strings never overflow iOS Thread 0's 1 MB stack, and single-line Agent Detail
-// previews must bound input via plainPreview.
+// previews must bound input without stripping literal tool paths/globs.
 {
   const spanSrc = fs.readFileSync(swiftPath("AgentSpan.swift"), "utf8");
   const explorerSrc = fs.readFileSync(swiftPath("AgentDetail/TraceExplorerView.swift"), "utf8");
@@ -751,11 +751,16 @@ if (bad) process.exit(1);
   if (!spanSrc.includes("BalancedReduce.combine") || /out\s*=\s*Text\("\\\(out\)/.test(spanSrc)) {
     problems.push("AgentSpan.swift: agentText must combine runs with BalancedReduce.combine instead of a linear Text fold");
   }
-  if (!explorerSrc.includes("plainPreview(")) {
-    problems.push("TraceExplorerView.swift: single-line turn/step previews must use plainPreview(...)");
+  const openerSlice = explorerSrc.split("let openerPreview:")[1]?.split("let badgeText:")[0] || "";
+  if (!openerSlice.includes("plainPreview(") || !openerSlice.includes("boundedInboxPreview(")) {
+    problems.push("TraceExplorerView.swift: openerPreview must bound text with plainPreview / boundedInboxPreview");
   }
-  if (!readerSrc.includes("plainPreview(")) {
-    problems.push("TraceItemReader.swift: itemDisplayTitle previews must use plainPreview(...)");
+  if (!explorerSrc.includes("Text(literalPreview(tail))")) {
+    problems.push("TraceExplorerView.swift: running tool tail must use literalPreview(tail) to preserve paths/globs");
+  }
+  const displaySlice = readerSrc.split("func itemDisplayTitle(")[1]?.split("struct TraceItemReader:")[0] || "";
+  if (!displaySlice.includes("literalPreview(full)") || displaySlice.includes("plainPreview(full)")) {
+    problems.push("TraceItemReader.swift: non-message tool rows must use literalPreview(full), not plainPreview(full)");
   }
   if (problems.length) {
     console.error("agent detail stack-safety check FAILED:\n  " + problems.join("\n  "));
