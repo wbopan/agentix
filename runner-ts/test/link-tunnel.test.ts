@@ -558,4 +558,52 @@ describe("headless & acct CLI guards", () => {
     expect(stored.size).toBe(4);
     expect(version).toBe(2);
   });
+
+  it("uplink skips registered sessions whose transcript file does not exist on disk without failing", async () => {
+    const root = makeTemp();
+    const state = join(root, "state");
+    const agyDir = join(root, "agy");
+    mkdirSync(state, { recursive: true });
+    mkdirSync(agyDir, { recursive: true });
+
+    const missingSid = "missing-transcript-session";
+    const liveSid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    const liveJsonl = join(root, `${liveSid}.jsonl`);
+    writeFileSync(
+      liveJsonl,
+      JSON.stringify({ type: "user", sessionId: liveSid, cwd: root, timestamp: "2026-12-20T00:00:00Z", message: { role: "user", content: "hi" } }) + "\n",
+    );
+
+    const store = new Store({ agyDir, stateDir: state, readOnly: true });
+    store.claude[missingSid] = { cwd: join(root, "gone"), created: Date.now() / 1000, account: "claude-code" };
+    store.claude[liveSid] = { cwd: root, created: Date.now() / 1000, account: "claude-code" };
+    const missingSess = new ClaudeSession(missingSid, store.sessionBridge(), join(root, "gone"), "claude-code");
+    (missingSess as any).filePath = join(root, "gone", `${missingSid}.jsonl`);
+    const liveSess = new ClaudeSession(liveSid, store.sessionBridge(), root, "claude-code");
+    (liveSess as any).filePath = liveJsonl;
+    store.sessions.set(missingSid, missingSess);
+    store.sessions.set(liveSid, liveSess);
+
+    const srv = createServer((req, res) => {
+      if (req.url?.startsWith("/sync/manifest")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ stamps: {}, counts: {}, versions: {} }));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ items: body.items.length }));
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    cleanups.push(() => new Promise<void>((r) => srv.close(() => r())));
+    const port = (srv.address() as AddressInfo).port;
+
+    const res = await runUplink(store, "cloud", { stateDir: state, hubUrl: `http://127.0.0.1:${port}`, token: "tok" });
+    expect(res).toMatchObject({ pushed: 1, skipped: 1, failed: 0 });
+    store.telemetry.close();
+  });
 });

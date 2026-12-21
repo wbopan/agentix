@@ -155,6 +155,19 @@ export interface AccountFiles { state?: string; home?: string }
 let cache: { key: string; accounts: Account[] } | null = null;
 const sig = (p: string) => { try { const s = statSync(p); return `${s.ino}:${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { return "-"; } };
 
+export function accountsSignature(o: AccountFiles = {}): string {
+  const state = o.state ?? STATE, home = o.home ?? HOME;
+  return [
+    state,
+    home,
+    sig(join(state, "accounts.json")),
+    sig(join(state, "agy-accounts.json")),
+    sig(join(state, "claude-accounts.json")),
+    sig(join(state, "codex-accounts.json")),
+    existsSync(join(home, ".codex", "auth.json")),
+  ].join("|");
+}
+
 /** Every account, the engines' plain logins added where an engine has none (Codex only once signed in). */
 export function loadAccounts(o: AccountFiles = {}): Account[] {
   const state = o.state ?? STATE, home = o.home ?? HOME;

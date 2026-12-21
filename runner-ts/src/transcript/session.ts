@@ -5,7 +5,7 @@
 import { join } from "node:path";
 import { QUIET_TOOLS } from "../engines/agy-steps";
 import { AGY_CLI } from "../env/paths";
-import { fetchAgyTtft, loadAgyFullItem, loadAgyMediaBytes, readAgySessionDb, stableJson } from "./agy-loader";
+import { fetchAgyTtft, loadAgyFullItem, loadAgyMediaBytes, readAgySessionDb, slimDigest, stableJson } from "./agy-loader";
 import { boardInput } from "./board";
 import * as messaging from "./messaging";
 import {
@@ -84,6 +84,7 @@ export interface SessionHostBridge {
   acpKey(sid: string): string;
   agyAccountOf(sid: string): string;
   hostAcpFor(session: Session): AcpHostView | null;
+  adoptedPromptSince?(sid: string): number | null;
   sessionNotifyFields(sid: string, updated: number): [number, number | null, number | null];
   sessionArtifacts(sid: string, refresh: boolean): Item[];
   noticeSnapshot(sid: string): unknown;
@@ -210,9 +211,11 @@ export class Session {
     return join(this.bridge.agyDir || AGY_CLI, "conversations", `${this.id}.db`);
   }
 
+  peekDbPath(): string { return this.dbPath; }
+
   // ---- Reading Antigravity SQLite DB -----------------------------------------------------------------------------
 
-  readDb(): boolean {
+  readDb(_background = false): boolean {
     return readAgySessionDb(this, (heads) => this.wantTtft(heads));
   }
 
@@ -401,9 +404,13 @@ export class Session {
 
   get working(): boolean {
     if (this.turn) return true;
-    const acp = ["cli", "claude", "codex"].includes(this.source) ? this.hostAcp() : null;
+    const hosted = this.source === "cli" || this.source === "claude" || this.source === "codex";
+    if (hosted && !this.running && this.now() - this.updated >= 90 && this.bridge.adoptedPromptSince?.(this.id) === null) {
+      return false;
+    }
+    const acp = hosted ? this.hostAcp() : null;
     if (this.adoptedPromptSince(acp, true) !== null) return true;
-    if (["cli", "claude", "codex"].includes(this.source)) {
+    if (hosted) {
       if (this.hostDeadForBg(acp, true)) return false;
       const cutoff = this.bgCutoff(acp, true);
       if (cutoff && this.updated <= cutoff) return false;
@@ -524,12 +531,15 @@ export class Session {
   }
 
   get backgroundTasks(): Item[] {
+    const kids = this.bridge.children.get(this.id);
+    const hasOpenBg = this.steps.size > 0 && this.now() - this.updated < 2 * 3600 && this.stepsMeta()[3].length > 0;
+    if (!kids?.length && !hasOpenBg) return [];
     const acp = this.hostAcp();
     if (this.hostDeadForBg(acp, true)) return [];
     const cutoff = this.bgCutoff(acp, true);
     const out: Item[] = [];
     let hasChildSubagent = false;
-    for (const child of this.bridge.children.get(this.id) ?? []) {
+    for (const child of kids ?? []) {
       const cs = this.bridge.sessions.get(child);
       if (cs && (cs.busy || cs.question)) {
         hasChildSubagent = true;
@@ -772,6 +782,10 @@ export class Session {
           : last.text
       : null;
 
+    const isBusy = this.busy;
+    const pose: "speaking" | "working" | "idle" = isBusy
+      ? (this.streaming && this.tail[this.tail.length - 1]?.kind === "agent" ? "speaking" : "working")
+      : "idle";
     return {
       id: this.id,
       title: this.title,
@@ -779,9 +793,9 @@ export class Session {
       source: this.source,
       swarm: this.subagentOf,
       subagent: Boolean(this.subagentOf),
-      working: this.busy,
-      background: this.backgroundTasks.length > 0 && !this.busy,
-      pose: this.pose,
+      working: isBusy,
+      background: !isBusy && this.backgroundTasks.length > 0,
+      pose,
       subagents: this.subagentsLive,
       waiting_on_you: Boolean(this.question),
       updated: this.updated,
@@ -874,7 +888,7 @@ export class Session {
         const cached = this.dbSlimSnap.get(iid)!;
         v2Snap.set(iid, it.kind === "commentary" ? `c:${cached}` : cached);
       } else {
-        v2Snap.set(iid, stableJson(slimItem(it)));
+        v2Snap.set(iid, slimDigest(it));
       }
     }
     const changed = items.filter((it) => this.snapshot.get(it.id) !== v2Snap.get(it.id));

@@ -4,6 +4,7 @@
 import { accessSync, closeSync, constants, openSync, readdirSync, readFileSync, readSync, realpathSync, rmdirSync, statSync, unlinkSync } from "node:fs";
 import { basename, join } from "node:path";
 import { setImmediate as yieldToIO } from "node:timers/promises";
+import { accountsSignature } from "../engines/accounts";
 import { Msg } from "../engines/agy-proto";
 import { CLAUDE_PROJECTS } from "../engines/claude";
 import { ClaudeSession } from "../engines/claude-session";
@@ -323,11 +324,90 @@ export function runCatalog(store: Store): boolean {
   return true;
 }
 
+interface SummaryCacheEntry {
+  key: string;
+  row: Item;
+  snapshot: string;
+  modelsRef: unknown;
+  defaultModel: string | null;
+}
+
+const summaryCache = new WeakMap<Session, SummaryCacheEntry>();
+
+function summaryKey(store: Store, s: Session, acctSig: string, nowT: number): string | null {
+  if (
+    s.dirty ||
+    s.turn ||
+    s.inflight > 0 ||
+    s.running ||
+    s.compacting ||
+    s.pending.length > 0 ||
+    s.tail.length > 0 ||
+    s.question !== null ||
+    nowT - s.updated < 120 ||
+    s.backgroundTasks.length > 0 ||
+    (s.hasSubagents && s.liveSubagents().length > 0) ||
+    (store.children.get(s.id)?.length ?? 0) > 0 ||
+    store.adoptedPromptSince(s.id) !== null
+  ) {
+    return null;
+  }
+  const [sortAt, unreadAt, readAt] = store.notifications.notifyFields(s.id, s.updated);
+  const mine = store.org.sessions[s.id];
+  const explicit = store.boardExplicit.has(s.id) ? 1 : 0;
+  const explicitOrigin = store.boardExplicitOrigin.has(s.id) ? 1 : 0;
+  const acct = s.source === "cli" ? store.agyAccountOf(s.id) : s.account;
+  return [
+    s.stepsVer,
+    s.updated,
+    s.source,
+    s.model ?? "",
+    acct,
+    s.cwd ?? "",
+    s.meta.title ?? "",
+    s.meta.cwd ?? "",
+    s.meta.parent ?? "",
+    s.meta.role ?? "",
+    s.meta.agent ?? "",
+    mine?.title ?? "",
+    mine?.shape ?? "",
+    mine?.color ?? "",
+    mine?.model ?? "",
+    sortAt,
+    unreadAt,
+    readAt,
+    explicit,
+    explicitOrigin,
+    s.source === "claude" ? acctSig : "",
+    s.catalogItem?.id ?? "",
+  ].join("\0");
+}
+
+function cachedSummaryEntry(store: Store, s: Session, acctSig: string, nowT: number): { row: Item; snapshot: string } {
+  const key = summaryKey(store, s, acctSig, nowT);
+  const modelsRef = s.models ?? (s.source === "cli" ? store.models : s.source === "claude" ? store.claudeModels : store.codexModels);
+  const defaultModel = s.source === "cli" ? store.defaultModel : s.source === "claude" ? store.claudeDefault : store.codexDefault;
+  if (key !== null) {
+    const cached = summaryCache.get(s);
+    if (cached && cached.key === key && cached.modelsRef === modelsRef && cached.defaultModel === defaultModel) {
+      return { row: cached.row, snapshot: cached.snapshot };
+    }
+    const row = s.summary();
+    const snapshot = JSON.stringify(row);
+    summaryCache.set(s, { key, row, snapshot, modelsRef, defaultModel });
+    return { row, snapshot };
+  }
+  const row = s.summary();
+  return { row, snapshot: JSON.stringify(row) };
+}
+
 export function listedSessions(store: Store): Item[] {
   const out: Item[] = [];
+  const acctSig = accountsSignature({ state: store.stateDir });
+  const nowT = store.now();
   for (const s of store.sessions.values()) {
     if (s.subagentOf || !(s.catalogItem || s.dbItems.length || s.pending.length || s.turn)) continue;
-    out.push(s.summary());
+    out.push(cachedSummaryEntry(store, s, acctSig, nowT).row);
   }
   out.sort((a, b) => {
     const ka = Number(a.sort_at || a.updated || 0);
@@ -343,13 +423,16 @@ export function emitStoreList(store: Store, previousRows: Map<string, string> | 
   // membership changes need a list refresh, regardless of sort order.
   const next = new Map<string, string>();
   let changed = !previousRows;
-  for (const row of store.listed()) {
+  const acctSig = accountsSignature({ state: store.stateDir });
+  const nowT = store.now();
+  for (const s of store.sessions.values()) {
+    if (s.subagentOf || !(s.catalogItem || s.dbItems.length || s.pending.length || s.turn)) continue;
+    const { row, snapshot } = cachedSummaryEntry(store, s, acctSig, nowT);
     const id = String(row.id);
     const previous = previousRows?.get(id);
     if (previous === undefined) changed = true;
-    const snapshot = JSON.stringify(row);
     next.set(id, snapshot);
-    if (previous !== snapshot) store.sessions.get(id)?.sendState(quiet, row);
+    if (previous !== snapshot) s.sendState(quiet, row);
   }
   if (!quiet && (changed || next.size !== previousRows?.size)) store.events.emit("list");
   return next;

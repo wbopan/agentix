@@ -6,7 +6,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CODEX_DEFAULT_MODEL, CODEX_SHARED, codexAccounts, codexModelWindow } from "./codex";
 import { splitModel } from "./common";
-import { withDb } from "./sqlite";
+import { withDb, withDbInfo } from "./sqlite";
 
 export const CODEX_PRICES: Record<string, readonly [number, number, number, number, number]> = {
   "gpt-6-3-astra": [2.5, 2.5, 2.5, 0.25, 15.0],
@@ -101,19 +101,40 @@ export interface CodexSubagentInfo {
   status?: string;
 }
 
-export function findCodexSubagents(parentSid: string, codexHome?: string | null): CodexSubagentInfo[] {
-  if (!parentSid) return [];
-  const psid = String(parentSid);
-  const roots: string[] = [];
-  if (codexHome) roots.push(codexHome);
-  if (!roots.includes(CODEX_SHARED)) roots.push(CODEX_SHARED);
-  const out: CodexSubagentInfo[] = [];
-  const seen = new Set<string>();
+const subagentsDbCache = new Map<string, { stamp: string; byParent: Map<string, CodexSubagentInfo[]> }>();
 
+function stateDbStamp(dbPath: string): string {
+  const parts: string[] = [];
+  for (const p of [dbPath, `${dbPath}-wal`]) {
+    try {
+      const st = statSync(p);
+      parts.push(`${st.mtimeMs}:${st.size}`);
+    } catch {
+      parts.push("-");
+    }
+  }
+  return parts.join("|");
+}
+
+function isMissingSchema(err: unknown): boolean {
+  const msg = String(err || "").toLowerCase();
+  return msg.includes("no such table") || msg.includes("no such column") || msg.includes("no such function");
+}
+
+function loadSubagentsByParent(dbPath: string): { byParent: Map<string, CodexSubagentInfo[]>; ok: boolean } {
+  const stamp = stateDbStamp(dbPath);
+  const cached = subagentsDbCache.get(dbPath);
+  if (cached && cached.stamp === stamp) return { byParent: cached.byParent, ok: true };
+  const byParent = new Map<string, CodexSubagentInfo[]>();
+  const seenByParent = new Map<string, Set<string>>();
   const addRows = (rows: Array<Record<string, unknown>>) => {
     for (const r of rows) {
+      const pid = String(r.pid || "");
       const tid = String(r.tid || "");
-      if (!tid || seen.has(tid)) continue;
+      if (!pid || !tid) continue;
+      let seen = seenByParent.get(pid);
+      if (!seen) { seen = new Set(); seenByParent.set(pid, seen); }
+      if (seen.has(tid)) continue;
       seen.add(tid);
       const apath = String(r.agent_path || "");
       const nick = String(r.agent_nickname || "");
@@ -127,53 +148,99 @@ export function findCodexSubagents(parentSid: string, codexHome?: string | null)
         updated_at: Number(r.updated_at || 0),
       };
       if (r.edge_status) item.status = String(r.edge_status);
-      out.push(item);
+      let list = byParent.get(pid);
+      if (!list) { list = []; byParent.set(pid, list); }
+      list.push(item);
     }
   };
+  try {
+    const [, immutable] = withDbInfo(dbPath, (con) => {
+      try {
+        addRows(
+          con
+            .prepare(
+              "SELECT e.parent_thread_id AS pid, e.child_thread_id AS tid, t.agent_path, t.agent_nickname, t.agent_role, " +
+                "t.rollout_path, t.created_at, t.updated_at, e.status AS edge_status " +
+                "FROM thread_spawn_edges e LEFT JOIN threads t ON t.id = e.child_thread_id " +
+                "ORDER BY COALESCE(t.created_at, 0) ASC",
+            )
+            .all() as Array<Record<string, unknown>>,
+        );
+      } catch (e) {
+        if (!isMissingSchema(e)) throw e;
+      }
+      try {
+        addRows(
+          con
+            .prepare(
+              "SELECT attached_thread_parent_id AS pid, id AS tid, agent_path, agent_nickname, agent_role, rollout_path, created_at, updated_at, '' AS edge_status " +
+                "FROM threads WHERE attached_thread_parent_id IS NOT NULL AND attached_thread_parent_id != '' ORDER BY created_at ASC",
+            )
+            .all() as Array<Record<string, unknown>>,
+        );
+      } catch (e) {
+        if (!isMissingSchema(e)) throw e;
+      }
+      try {
+        addRows(
+          con
+            .prepare(
+              "SELECT json_extract(source, '$.subagent.thread_spawn.parent_thread_id') AS pid, id AS tid, agent_path, agent_nickname, agent_role, rollout_path, created_at, updated_at, '' AS edge_status " +
+                "FROM threads WHERE json_valid(source) " +
+                "AND json_extract(source, '$.subagent.thread_spawn.parent_thread_id') IS NOT NULL " +
+                "ORDER BY created_at ASC",
+            )
+            .all() as Array<Record<string, unknown>>,
+        );
+      } catch (e) {
+        if (!isMissingSchema(e)) throw e;
+      }
+    });
+    if (immutable && statSync(`${dbPath}-wal`, { throwIfNoEntry: false })?.size) {
+      return { byParent: cached?.byParent ?? byParent, ok: false };
+    }
+    subagentsDbCache.set(dbPath, { stamp, byParent });
+    return { byParent, ok: true };
+  } catch {
+    return { byParent: cached?.byParent ?? new Map(), ok: false };
+  }
+}
+
+export function codexSubagentsStamp(codexHome?: string | null): string {
+  const roots: string[] = [];
+  if (codexHome) roots.push(codexHome);
+  if (!roots.includes(CODEX_SHARED)) roots.push(CODEX_SHARED);
+  return roots.map((r) => stateDbStamp(join(r, "state_5.sqlite"))).join(";");
+}
+
+export function findCodexSubagentsStatus(parentSid: string, codexHome?: string | null): { items: CodexSubagentInfo[]; ok: boolean } {
+  if (!parentSid) return { items: [], ok: true };
+  const psid = String(parentSid);
+  const roots: string[] = [];
+  if (codexHome) roots.push(codexHome);
+  if (!roots.includes(CODEX_SHARED)) roots.push(CODEX_SHARED);
+  const out: CodexSubagentInfo[] = [];
+  const seen = new Set<string>();
+  let ok = true;
 
   for (const root of roots) {
     const db = join(root, "state_5.sqlite");
     if (!isFile(db)) continue;
-    try {
-      withDb(db, (con) => {
-        try {
-          addRows(
-            con
-              .prepare(
-                "SELECT e.child_thread_id AS tid, t.agent_path, t.agent_nickname, t.agent_role, " +
-                  "t.rollout_path, t.created_at, t.updated_at, e.status AS edge_status " +
-                  "FROM thread_spawn_edges e LEFT JOIN threads t ON t.id = e.child_thread_id " +
-                  "WHERE e.parent_thread_id = ? ORDER BY COALESCE(t.created_at, 0) ASC",
-              )
-              .all(psid) as Array<Record<string, unknown>>,
-          );
-        } catch { /* older schema */ }
-        try {
-          addRows(
-            con
-              .prepare(
-                "SELECT id AS tid, agent_path, agent_nickname, agent_role, rollout_path, created_at, updated_at, '' AS edge_status " +
-                  "FROM threads WHERE attached_thread_parent_id = ? ORDER BY created_at ASC",
-              )
-              .all(psid) as Array<Record<string, unknown>>,
-          );
-        } catch { /* older schema */ }
-        try {
-          addRows(
-            con
-              .prepare(
-                "SELECT id AS tid, agent_path, agent_nickname, agent_role, rollout_path, created_at, updated_at, '' AS edge_status " +
-                  "FROM threads WHERE json_valid(source) " +
-                  "AND json_extract(source, '$.subagent.thread_spawn.parent_thread_id') = ? " +
-                  "ORDER BY created_at ASC",
-              )
-              .all(psid) as Array<Record<string, unknown>>,
-          );
-        } catch { /* ignore */ }
-      });
-    } catch { /* ignore */ }
+    const res = loadSubagentsByParent(db);
+    if (!res.ok) ok = false;
+    const hits = res.byParent.get(psid);
+    if (!hits) continue;
+    for (const item of hits) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      out.push(item);
+    }
   }
-  return out;
+  return { items: out, ok };
+}
+
+export function findCodexSubagents(parentSid: string, codexHome?: string | null): CodexSubagentInfo[] {
+  return findCodexSubagentsStatus(parentSid, codexHome).items;
 }
 
 export interface CodexSubagentParent {

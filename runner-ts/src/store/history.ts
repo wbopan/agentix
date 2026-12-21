@@ -83,12 +83,12 @@ function emptyAgyHistory(path: string): boolean {
 
 // readDb() reports changes. Only a successful stamp or an absent/empty
 // transcript establishes that the session can be used during discovery.
-export function refreshHistory(s: Session): boolean {
+export function refreshHistory(s: Session, background = false): boolean {
   try {
-    if (s.readDb()) s.dirty = true;
+    if (s.readDb(background)) s.dirty = true;
     if (s.dbStamp === null) {
-      const path = s.dbPath;
-      if (!statSync(path, { throwIfNoEntry: false })?.size) return true;
+      const path = background ? s.peekDbPath() : s.dbPath;
+      if (!path || !statSync(path, { throwIfNoEntry: false })?.size) return true;
       return s.source === "cli" && emptyAgyHistory(path);
     }
     s.catalogItem = null;
@@ -134,10 +134,40 @@ export async function indexHistory(store: Store): Promise<boolean> {
   return ready && !shuttingDown();
 }
 
+const COLD_POLL_INTERVAL_SEC = 5.0;
+const WARM_SESSION_AGE_SEC = 300;
+const lastColdRead = new WeakMap<Store, number>();
+
 export async function readFiles(store: Store, boot: boolean): Promise<void> {
   const sessions = [...store.sessions.values()];
-  if (boot) sessions.sort((a, b) => b.updated - a.updated);
+  if (boot) {
+    sessions.sort((a, b) => b.updated - a.updated);
+    lastColdRead.set(store, performance.now() / 1000);
+    await inSlices(sessions, s => {
+      if (store.sessions.get(s.id) === s) refreshHistory(s);
+    });
+    return;
+  }
+  const monoNow = performance.now() / 1000;
+  const wallNow = store.now();
+  const pollCold = monoNow - (lastColdRead.get(store) ?? 0) >= COLD_POLL_INTERVAL_SEC;
+  if (pollCold) lastColdRead.set(store, monoNow);
   await inSlices(sessions, s => {
-    if (store.sessions.get(s.id) === s) refreshHistory(s);
+    if (store.sessions.get(s.id) !== s) return;
+    if (
+      !pollCold &&
+      s.dbStamp !== null &&
+      !s.busy &&
+      !s.turn &&
+      !s.loaded &&
+      !s.dirty &&
+      !s.pending.length &&
+      !s.tail.length &&
+      !(s.hasSubagents && s.liveSubagents().length > 0) &&
+      wallNow - s.updated >= WARM_SESSION_AGE_SEC
+    ) {
+      return;
+    }
+    refreshHistory(s, true);
   });
 }
