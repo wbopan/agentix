@@ -138,13 +138,13 @@ async function runInteractionTests(browser, baseUrl) {
   await page.evaluate(() => { window.__swarmSent = []; });
 
   // Select text inside a visible agent element (scroll as a reader first so Build 47 scroll anchoring keeps it in view)
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
     const bodies = document.querySelectorAll(".agent-body");
     const p = bodies[bodies.length - 1].querySelector("p");
-    window.dispatchEvent(new Event("wheel"));
+    window.dispatchEvent(new WheelEvent("wheel", { deltaY: -10 }));
     p.scrollIntoView({ block: "center" });
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   });
-  await page.waitForTimeout(80);
   await page.evaluate(() => {
     const bodies = document.querySelectorAll(".agent-body");
     const p = bodies[bodies.length - 1].querySelector("p");
@@ -963,6 +963,7 @@ test("selection quote pill anchors tightly across list/code, boundaries, scroll,
   });
 
   const settlePill = async () => {
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await page.waitForSelector("#selection-reply.visible", { timeout: 3000 });
     return page.evaluate(async () => {
       const pill = document.getElementById("selection-reply") as HTMLElement;
@@ -1206,12 +1207,13 @@ test("selection pill hides on horizontal table scroll, stays hidden when clipped
   await page.evaluate(async () => {
     const slots = [...document.querySelectorAll("[data-block-id]")];
     await Promise.allSettled(slots.flatMap((el) => el.getAnimations({ subtree: true }).map((a) => a.finished)));
-    window.dispatchEvent(new Event("wheel"));
+    window.dispatchEvent(new WheelEvent("wheel", { deltaY: -10 }));
     document.querySelector('[data-block-id="wide-table-msg"]')!.scrollIntoView({ block: "start" });
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   });
 
   const settlePill = async () => {
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await page.waitForSelector("#selection-reply.visible", { timeout: 3000 });
     return page.evaluate(async () => {
       const pill = document.getElementById("selection-reply") as HTMLElement;
@@ -1236,8 +1238,14 @@ test("selection pill hides on horizontal table scroll, stays hidden when clipped
 
   await page.mouse.move(cellBox.x, cellBox.y);
   await page.mouse.wheel(320, 0);
-  await page.waitForTimeout(80);
-  const afterScroll1 = await page.evaluate(() => {
+  // Wait for the browser to commit the compositor wheel scroll and fire its scroll event
+  // (on macOS Chromium under parallel load, wheel commits can take > 80ms).
+  await page.waitForFunction(() => {
+    const wrap = document.querySelector('[data-block-id="wide-table-msg"] .md-table-wrap') as HTMLElement | null;
+    return Boolean(wrap && wrap.scrollLeft > 0);
+  }, null, { timeout: 3000 });
+  const afterScroll1 = await page.evaluate(async () => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const wrap = document.querySelector('[data-block-id="wide-table-msg"] .md-table-wrap') as HTMLElement;
     return { scrollLeft: wrap.scrollLeft, hidden: document.getElementById("selection-reply")!.hidden };
   });
@@ -1245,7 +1253,11 @@ test("selection pill hides on horizontal table scroll, stays hidden when clipped
     `Horizontal table scroll must hide the floating pill immediately: ${JSON.stringify(afterScroll1)}`);
 
   await page.mouse.wheel(500, 0);
-  await page.waitForTimeout(80);
+  await page.waitForFunction(() => {
+    const wrap = document.querySelector('[data-block-id="wide-table-msg"] .md-table-wrap') as HTMLElement | null;
+    const td = document.querySelectorAll('[data-block-id="wide-table-msg"] tbody td')[4] as HTMLElement | undefined;
+    return Boolean(wrap && td && td.getBoundingClientRect().right <= wrap.getBoundingClientRect().left + 1);
+  }, null, { timeout: 3000 });
   const afterClipOut = await page.evaluate(async () => {
     const wrap = document.querySelector('[data-block-id="wide-table-msg"] .md-table-wrap') as HTMLElement;
     const td = document.querySelectorAll('[data-block-id="wide-table-msg"] tbody td')[4] as HTMLElement;
@@ -1261,11 +1273,24 @@ test("selection pill hides on horizontal table scroll, stays hidden when clipped
   assert(afterClipOut.cellRight <= afterClipOut.wrapLeft + 1 && afterClipOut.hidden,
     `Clipped-out horizontal selection must stay hidden after selectionchange/swarm:viewport: ${JSON.stringify(afterClipOut)}`);
 
+  const waitViewportSize = async (w: number, h: number) => {
+    await page.setViewportSize({ width: w, height: h });
+    // On macOS Chromium headless, setViewportSize updates innerHeight before BeginMainFrame
+    // dispatches resize / ResizeObserver (--vp-w / --vp-h); wait for viewport.js to observe it
+    // and two RAFs for gestures' scheduled selection sync.
+    await page.waitForFunction(({ w, h }) => {
+      const cs = getComputedStyle(document.documentElement);
+      return Math.round(parseFloat(cs.getPropertyValue("--vp-w"))) === w &&
+        Math.round(parseFloat(cs.getPropertyValue("--vp-h"))) === h;
+    }, { w, h }, { timeout: 3000 });
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  };
+
   // 2. Viewport shrink -> restore (640 -> 390 -> 640): pill hides while selection is off-screen
   // and recovers cleanly when viewport restores, while active window scroll stays dismissed.
   const targetBox = await page.evaluate(async () => {
     const p = document.querySelector('[data-block-id="dock-target"] p') as HTMLElement;
-    window.dispatchEvent(new Event("wheel"));
+    window.dispatchEvent(new WheelEvent("wheel", { deltaY: -10 }));
     window.scrollBy(0, p.getBoundingClientRect().top - 435);
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const r = document.createRange();
@@ -1280,22 +1305,21 @@ test("selection pill hides on horizontal table scroll, stays hidden when clipped
   assert(targetBox.top > 400 && targetBox.bottom < 540, `Expected target in lower viewport: ${JSON.stringify(targetBox)}`);
   await settlePill();
 
-  await page.setViewportSize({ width: 700, height: 390 });
-  await page.waitForTimeout(100);
+  await waitViewportSize(700, 390);
   const shrunkHidden = await page.evaluate(() => document.getElementById("selection-reply")!.hidden);
   assert(shrunkHidden, "Pill must hide when viewport shrinks above selection");
 
-  await page.setViewportSize({ width: 700, height: 640 });
+  await waitViewportSize(700, 640);
   const restoredPill = await settlePill();
   assert(restoredPill.top >= targetBox.bottom && restoredPill.top <= targetBox.bottom + 12,
     `Pill must recover below selection after viewport height restores: pill=${JSON.stringify(restoredPill)} target=${JSON.stringify(targetBox)}`);
 
   // 3. Standalone dock expansion (height 70 -> 161 without viewport resize) must flip pill above
   // selection so it never overlaps the composer dock, and shrinking dock back returns it below.
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
     window.SwarmChat.receive({ type: "dock", height: 161, keyboard: 0, panel: [10, 680, 151] });
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   });
-  await page.waitForTimeout(80);
   const dockRaised = await page.evaluate(async () => {
     const pill = document.getElementById("selection-reply") as HTMLElement;
     await Promise.allSettled(pill.getAnimations().map((a) => a.finished));
@@ -1310,10 +1334,10 @@ test("selection pill hides on horizontal table scroll, stays hidden when clipped
   assert(!dockRaised.hidden && dockRaised.pill.bottom <= dockRaised.text.top - 2 && dockRaised.pill.bottom <= dockRaised.dockTop,
     `Standalone dock growth must flip pill above selection clear of dock: ${JSON.stringify(dockRaised)}`);
 
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
     window.SwarmChat.receive({ type: "dock", height: 70, keyboard: 0, panel: [10, 680, 60] });
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   });
-  await page.waitForTimeout(80);
   const dockRestored = await settlePill();
   assert(dockRestored.top >= dockRaised.text.bottom && dockRestored.top <= dockRaised.text.bottom + 12,
     `Shrinking dock back should place pill below selection again: ${JSON.stringify(dockRestored)} text=${JSON.stringify(dockRaised.text)}`);
@@ -1351,7 +1375,7 @@ test("selection pill hides on horizontal table scroll, stays hidden when clipped
     const slots = [...document.querySelectorAll("[data-block-id]")];
     await Promise.allSettled(slots.flatMap((el) => el.getAnimations({ subtree: true }).map((a) => a.finished)));
     const p = document.querySelector('[data-block-id="short-target"] p') as HTMLElement;
-    window.dispatchEvent(new Event("wheel"));
+    window.dispatchEvent(new WheelEvent("wheel", { deltaY: -10 }));
     window.scrollBy(0, p.getBoundingClientRect().top - 220);
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   });
@@ -1371,8 +1395,7 @@ test("selection pill hides on horizontal table scroll, stays hidden when clipped
   await settlePill();
 
   for (const w of [380, 700]) {
-    await page.setViewportSize({ width: w, height: 640 });
-    await page.waitForTimeout(120);
+    await waitViewportSize(w, 640);
     const reflowPill = await settlePill();
     const selRect = await page.evaluate(() => window.getSelection()!.getRangeAt(0).getBoundingClientRect().toJSON());
     assert(
@@ -1391,8 +1414,7 @@ test("selection pill hides on horizontal table scroll, stays hidden when clipped
     window.scrollBy(0, -10);
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   });
-  await page.setViewportSize({ width: 700, height: 620 });
-  await page.waitForTimeout(80);
+  await waitViewportSize(700, 620);
   const staysHiddenAfterScroll = await page.evaluate(() => document.getElementById("selection-reply")!.hidden);
   assert(staysHiddenAfterScroll, "Viewport resize must not resurrect a pill dismissed by active user scroll");
 });
