@@ -82,9 +82,9 @@ export async function startRunner(opts: StartRunnerOptions = {}): Promise<Runner
 
   let lockProc: ChildProcess | null = null;
   if (!readOnly && !opts.skipLock) {
-    lockProc = await acquireRunnerLock(port, 3, stateDir);
+    lockProc = await acquireRunnerLock(stateDir);
     if (!lockProc) {
-      throw new Error(`another runner holds the runner lock for port ${port}`);
+      throw new Error(`another runner holds the runner lock for ${stateDir}`);
     }
   }
 

@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 
 import runner
 from test_runner import (
@@ -458,6 +459,13 @@ class SwarmdSubprocessE2ETest(unittest.TestCase):
         _write_db(os.path.join(cli_dir, "conversations", f"{coord}.db"), [(0, 14, 3, _make_user_step(text="Run e2e"))])
         os.makedirs(os.path.join(cli_dir, "brain", coord), exist_ok=True)
 
+        # An inspection process must leave the owner's queue intact even if its
+        # own catalog does not include the queued conversation.
+        pending = Path(fake_home, ".local", "share", "agentix", "pending.json")
+        pending.parent.mkdir(parents=True)
+        original = json.dumps({"other": [{"id": "live1", "kind": "user", "_queue": [{"type": "text", "text": "hi"}]}]})
+        pending.write_text(original)
+
         port = _free_port()
         env = dict(os.environ, HOME=fake_home, RUNNER_PORT=str(port), RUNNER_NO_AGY="1")
         server_script = os.path.join(os.path.dirname(os.path.abspath(runner.__file__)), "runner.py")
@@ -553,6 +561,10 @@ class SwarmdSubprocessE2ETest(unittest.TestCase):
         self.assertEqual(r.status, 200)
         self.assertEqual(det["content"], "# Summary\nAll good.\n")
         c.close()
+        self.assertEqual(pending.read_text(), original)
+        proc.terminate()
+        proc.wait(timeout=5)
+        self.assertEqual(pending.read_text(), original)
 
 
 if __name__ == "__main__":

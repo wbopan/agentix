@@ -7487,6 +7487,7 @@ class Store:
         self.models = None
         self.default_model = None
         self.live_seq = 0
+        self.owns_queue = True
         self._pending_saved = None  # what pending.json holds, see save_pending
         self.list_sent = None
         self._subagent_snaps_sent = {}  # parent sid -> live subagents snap (to push parent state on change)
@@ -8466,10 +8467,11 @@ class Store:
                     self.read_files(boot)
                 if SHUTTING_DOWN.is_set():
                     return
-                if boot:
-                    self.restore_pending()
-                self.save_pending()
-                self.drain_idle_queues()
+                if self.owns_queue:
+                    if boot:
+                        self.restore_pending()
+                    self.save_pending()
+                    self.drain_idle_queues()
                 if do_poll:
                     with self.lock:
                         busy = [sid for sid, s in self.sessions.items() if s.busy or s.dirty or s.tail]
@@ -16247,13 +16249,13 @@ _HTTP_SERVER = None
 
 
 def _acquire_runner_lock(timeout=3.0):
-    """Hold an exclusive lock for this runner port before touching agyhost sockets, R2 state, or swarmd.
+    """Share one writer lock with the Node runner across all ports using this state directory.
+    Each port still shares the same engine sockets, pending messages and hub identity.
     Opened with Python's default O_CLOEXEC so child agyhost and service processes never inherit it."""
     if os.environ.get("RUNNER_NO_AGY"):
         return None
     os.makedirs(STATE, exist_ok=True)
-    name = "runner.lock" if PORT == 41120 else "runner-%d.lock" % PORT
-    lock_path = os.path.join(STATE, name)
+    lock_path = os.path.join(STATE, "runner.lock")
     fd = open(lock_path, "a+")
     deadline = time.monotonic() + timeout
     while True:
@@ -16316,8 +16318,9 @@ def _begin_shutdown(reason, full):
         ACP.detach_all()
         CLAUDE.detach_all()
         CODEX.detach_all()
-        with contextlib.suppress(Exception):
-            STORE.save_pending()
+        if STORE.owns_queue:
+            with contextlib.suppress(Exception):
+                STORE.save_pending()
         with contextlib.suppress(Exception):
             TELEMETRY.flush()
         if r2state.ENABLED:
@@ -16346,9 +16349,11 @@ def main():
     # or swarmd so an overlapping start can never displace a live runner or disturb running engine hosts.
     lock_fd = _acquire_runner_lock()
     if lock_fd is False:
-        log("another runner holds the runner lock for port %d; exiting before touching engine hosts" % PORT)
+        log("another runner holds the runner lock for %s; exiting before touching engine hosts" % STATE)
         sys.exit(1)
     _RUNNER_LOCK_FD = lock_fd
+    # A lock-free inspection process must not replay or overwrite the writer's queue.
+    STORE.owns_queue = lock_fd is not None
     try:
         server = _bind_http_server()
     except OSError as e:
