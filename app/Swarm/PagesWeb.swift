@@ -112,6 +112,28 @@ final class PageWebHost {
         webView.stopLoading()
     }
 
+#if os(macOS)
+    /// Flushes any queued Wiki/instruction auto-saves before closing a window.
+    /// Returns true only when no unsaved, empty, conflicting, or failed drafts remain.
+    func flushPendingSaves() async -> Bool {
+        guard ready else { return true }
+        do {
+            let result = try await webView.callAsyncJavaScript(
+                "return await (window.Page && window.Page.flushPendingSaves ? window.Page.flushPendingSaves() : { ok: true })",
+                arguments: [:],
+                in: nil,
+                in: .page
+            )
+            if let dict = result as? [String: Any], let ok = dict["ok"] as? Bool {
+                return ok
+            }
+            return false
+        } catch {
+            return false
+        }
+    }
+#endif
+
     private func run(_ js: String) {
         guard ready else { queue.append(js); return }
         webView.evaluateJavaScript(js)
@@ -294,6 +316,9 @@ struct MemoryView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var host: PageWebHost?
+#if os(macOS)
+    @State private var hostedWindow: NSWindow?
+#endif
 
     var body: some View {
         let compact = sizeClass == .compact
@@ -315,13 +340,37 @@ struct MemoryView: View {
                     }
                 }
             }
+#if os(macOS)
+            .macWindow { window in
+                hostedWindow = window
+                if let host {
+                    MacWindows.setCloseGuard(for: window) { [weak host] in
+                        guard let host else { return true }
+                        return await host.flushPendingSaves()
+                    }
+                }
+            }
+#endif
             .onAppear {
                 let h = host ?? PageWebHost(page: "memory", tab: "")
                 host = h
                 h.api = { [model] in model.api }
                 h.setTheme(colorScheme == .dark ? "dark" : "light")
+#if os(macOS)
+                if let window = hostedWindow {
+                    MacWindows.setCloseGuard(for: window) { [weak h] in
+                        guard let h else { return true }
+                        return await h.flushPendingSaves()
+                    }
+                }
+#endif
             }
             .onDisappear {
+#if os(macOS)
+                if let window = hostedWindow {
+                    MacWindows.clearCloseGuard(for: window)
+                }
+#endif
                 host?.tearDown()
                 host = nil
             }

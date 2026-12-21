@@ -637,6 +637,10 @@ final class ChatWebHost {
         webView.stopLoading()
     }
 
+    func flushDraft() {
+        composer?.flushDraft()
+    }
+
     func claimOwner(_ id: UUID) {
         activeOwnerID = id
     }

@@ -742,10 +742,7 @@ struct MacSettingsWindow: View {
         .task { await data.loadOnce(model) }
         .preferredColorScheme(Prefs.colorScheme(appearance))
         .background {
-            // The menu bar has no File > Close (⌘W belongs to the chat's subpages): close here.
-            Button("Close") { NSApp.keyWindow?.performClose(nil) }
-                .keyboardShortcut("w", modifiers: .command)
-                .hidden()
+            // Standard macOS Settings also dismisses on Esc; ⌘W goes through File > Close.
             Button("Close") { NSApp.keyWindow?.performClose(nil) }
                 .keyboardShortcut(.cancelAction)
                 .hidden()

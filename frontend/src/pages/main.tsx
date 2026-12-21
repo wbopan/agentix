@@ -11,7 +11,7 @@ import { loadEnv, loadPlugins, loadProcs, loadUsage, runCheck } from "./runtime-
 import { PluginDetail, RuntimeList } from "./Runtime";
 import { getVersion, render, S, subscribe, whileDrawing, type Any } from "./state";
 import { motion } from "./ui";
-import { loadMemory, pick, saveEditorNow, setRange } from "./wiki-data";
+import { flushPendingSaves, loadMemory, pick, saveEditorNow, setRange } from "./wiki-data";
 import { MemoryDetail, MemoryList, TimelineCard } from "./Wiki";
 
 const topEl = document.getElementById("top")!;
@@ -157,6 +157,7 @@ window.addEventListener("resize", measure);
     }
   },
   setTheme: applyTheme,
+  flushPendingSaves,
   setTab(v: string) {
     if (S.page !== "plugins" || S.tab === v) return;
     if (S.pushed) popDetail();

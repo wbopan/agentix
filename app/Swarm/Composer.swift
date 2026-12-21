@@ -883,7 +883,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         }
     }
 
-    private func flushDraft() {
+    func flushDraft() {
         guard draftTask != nil else { return }
         draftTask?.cancel()
         draftTask = nil

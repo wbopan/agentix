@@ -74,4 +74,20 @@ struct SwarmRoutingTests {
         #expect(SwarmRouting.paletteControlMove(modifierFlags: 0, charactersIgnoringModifiers: "n", keyCode: 45) == nil,
               "plain 'n' ignored")
     }
+
+    @Test("macOS ⌘W layered close priority: modal sheet/popover -> Command Center -> subpage -> window")
+    func macCloseActionPriority() {
+        #expect(SwarmRouting.closeAction(hasModal: true, hasPalette: true, hasSubpage: true, hasClosableWindow: true) == .dismissModal,
+              "attached modal sheet or popover always closes before background palette, subpage, or window")
+        #expect(SwarmRouting.closeAction(hasModal: true, hasPalette: false, hasSubpage: false, hasClosableWindow: false) == .dismissModal,
+              "non-closable SwiftUI sheet window still dismisses via modal path")
+        #expect(SwarmRouting.closeAction(hasModal: false, hasPalette: true, hasSubpage: true, hasClosableWindow: true) == .dismissPalette,
+              "Command Center dismisses before underlying subpage or window")
+        #expect(SwarmRouting.closeAction(hasModal: false, hasPalette: false, hasSubpage: true, hasClosableWindow: true) == .closeSubpage,
+              "open right-pane subpage closes before the main chat window")
+        #expect(SwarmRouting.closeAction(hasModal: false, hasPalette: false, hasSubpage: false, hasClosableWindow: true) == .closeWindow,
+              "active chat window without subpage, or Settings window, closes cleanly")
+        #expect(SwarmRouting.closeAction(hasModal: false, hasPalette: false, hasSubpage: false, hasClosableWindow: false) == nil,
+              "no target returns nil")
+    }
 }

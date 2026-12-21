@@ -158,43 +158,84 @@ export async function writeFile(path: string, content: string | null, version: s
 
 // A file being edited saves itself 0.7 s after the last change; an emptied file never does.
 const fileSaveTimers: Record<string, ReturnType<typeof setTimeout>> = {};
+const inFlightFileSaves: Record<string, Promise<void> | undefined> = {};
+const conflictedFiles = new Set<string>();
 export const fileDraft = (path: string) => S.drafts[path] || { text: null, state: "" };
 export function scheduleFileSave(path: string, text: string) {
-  if (!fileAt(path)) return;
-  const d = S.drafts[path] || (S.drafts[path] = { text: null, state: "" });
+  const f = fileAt(path);
+  const existing = S.drafts[path];
+  if (!f && (!existing || existing.text == null)) return;
+  const d = existing || (S.drafts[path] = { text: null, state: "", baseSha: f?.sha ?? null });
+  if (d.baseSha == null && f) d.baseSha = f.sha;
   d.text = text;
   clearTimeout(fileSaveTimers[path]);
+  if (conflictedFiles.has(path) || !f) {
+    // Keep the user's newer draft but never arm auto-save against a conflicted or deleted file.
+    d.state = !f ? "error:Deleted elsewhere" : "error:Changed elsewhere";
+    bump();
+    return;
+  }
   d.state = "editing";
   if (text.trim()) fileSaveTimers[path] = setTimeout(() => saveFileDraft(path), 700);
   bump();
 }
 export async function saveFileDraft(path: string) {
   clearTimeout(fileSaveTimers[path]);
+  if (conflictedFiles.has(path)) {
+    const d = S.drafts[path];
+    if (d) { d.state = fileAt(path) ? "error:Changed elsewhere" : "error:Deleted elsewhere"; bump(); }
+    return;
+  }
+  if (inFlightFileSaves[path]) {
+    await inFlightFileSaves[path];
+    const after = S.drafts[path];
+    if (conflictedFiles.has(path) || !after || after.text == null || !after.text.trim() || after.state.startsWith("error:")) return;
+  }
   const f = fileAt(path);
   const d = S.drafts[path];
-  if (!f || !d || d.text == null || !d.text.trim()) return;
+  if (!d || d.text == null || !d.text.trim()) return;
+  if (!f) {
+    conflictedFiles.add(path);
+    d.state = "error:Deleted elsewhere";
+    bump();
+    return;
+  }
   const text = d.text;
-  if (text === f.content) { d.text = null; d.state = "saved"; bump(); return; }
+  const baseSha = d.baseSha ?? f.sha;
+  if (d.baseSha == null) d.baseSha = baseSha;
+  if (text === f.content && f.sha === baseSha) { d.text = null; d.baseSha = null; d.state = "saved"; bump(); return; }
   d.state = "saving";
   bump();
-  try {
-    const r = await api<{ file?: Any }>("POST", "/v1/memory/write", { path, content: text, if_version: f.sha });
-    applyFile(path, r && r.file);
-    if (d.text === text) { d.text = null; d.state = "saved"; } else d.state = "editing";
-    bump();
-    reloadTimeline();
-  } catch (e) {
-    if ((e as HttpError).status === 409) {
-      await reloadFiles();
-      if (d.text === text) d.state = "error:Changed elsewhere";
-    } else if (d.text === text) {
-      d.state = "error:" + (e as Error).message;
+  const run = (async () => {
+    try {
+      const r = await api<{ file?: Any }>("POST", "/v1/memory/write", { path, content: text, if_version: baseSha });
+      applyFile(path, r && r.file);
+      const nextSha = (r && r.file && r.file.sha) || fileAt(path)?.sha || baseSha;
+      d.baseSha = nextSha;
+      if (d.text === text) { d.text = null; d.baseSha = null; d.state = "saved"; } else d.state = "editing";
+      bump();
+      reloadTimeline();
+    } catch (e) {
+      if ((e as HttpError).status === 409) {
+        // Latch the conflict for this file even if the user kept typing while the request was in
+        // flight, so neither timers nor close flushes overwrite the reloaded external version.
+        conflictedFiles.add(path);
+        clearTimeout(fileSaveTimers[path]);
+        d.state = "error:Changed elsewhere";
+        await reloadFiles();
+        d.state = fileAt(path) ? "error:Changed elsewhere" : "error:Deleted elsewhere";
+      } else if (d.text === text) {
+        d.state = "error:" + (e as Error).message;
+      }
+      bump();
     }
-    bump();
-  }
+  })();
+  inFlightFileSaves[path] = run;
+  try { await run; } finally { if (inFlightFileSaves[path] === run) delete inFlightFileSaves[path]; }
 }
 export function revertFileDraft(path: string) {
   clearTimeout(fileSaveTimers[path]);
+  conflictedFiles.delete(path);
   delete S.drafts[path];
   render();
 }
@@ -274,6 +315,7 @@ async function refreshInstr(key: string) {
 }
 
 const saveTimers: Record<string, ReturnType<typeof setTimeout>> = {};
+const inFlightInstrSaves: Record<string, Promise<void> | undefined> = {};
 export function scheduleSave(key: string, text: string) {
   const x = S.instr[key];
   if (!x || x.error || x.editable === false) return;
@@ -286,18 +328,29 @@ export function scheduleSave(key: string, text: string) {
 }
 export async function saveInstr(key: string) {
   clearTimeout(saveTimers[key]);
+  if (inFlightInstrSaves[key]) {
+    await inFlightInstrSaves[key];
+    const after = S.instr[key];
+    if (!after || after.draft == null || after.editable === false || !after.draft.trim() || after.state.startsWith("error:")) return;
+    if (after.max && utf8(after.draft) > after.max) return;
+  }
   const x: Instr | undefined = S.instr[key];
   const text = x && x.draft;
-  if (!x || text == null || x.editable === false) return;
+  if (!x || text == null || x.editable === false || !text.trim()) return;
+  if (x.max && utf8(text) > x.max) { x.state = `error:Longer than ${kfmt(x.max)} bytes`; bump(); return; }
   x.state = "saving";
   bump();
-  try {
-    const r = await api<Any>("POST", `/v1/instructions?target=${encodeURIComponent(key)}`, { target: key, text });
-    if (r && r.key && r.key !== key) throw new Error("Saved to the wrong file");
-    x.text = r && typeof r.text === "string" ? r.text : text;
-    if (x.draft === text) { x.draft = null; x.state = "saved"; } else x.state = "editing";
-  } catch (e) { if (x.draft === text) x.state = "error:" + (e as Error).message; }
-  bump();
+  const run = (async () => {
+    try {
+      const r = await api<Any>("POST", `/v1/instructions?target=${encodeURIComponent(key)}`, { target: key, text });
+      if (r && r.key && r.key !== key) throw new Error("Saved to the wrong file");
+      x.text = r && typeof r.text === "string" ? r.text : text;
+      if (x.draft === text) { x.draft = null; x.state = "saved"; } else x.state = "editing";
+    } catch (e) { if (x.draft === text) x.state = "error:" + (e as Error).message; }
+    bump();
+  })();
+  inFlightInstrSaves[key] = run;
+  try { await run; } finally { if (inFlightInstrSaves[key] === run) delete inFlightInstrSaves[key]; }
 }
 // After a failed save: back to the file as the runner last returned it.
 export function revertInstr(key: string) {
@@ -361,4 +414,65 @@ export function saveEditorNow() {
   if (editor.current.kind === "file") saveFileDraft(editor.current.key);
   else saveInstr(editor.current.key);
   return true;
+}
+
+function collectPendingDrafts(): string[] {
+  const out = new Set<string>();
+  for (const path of Object.keys(S.drafts)) {
+    const d = S.drafts[path];
+    if (d && d.text != null) out.add(path);
+  }
+  for (const key of Object.keys(S.instr)) {
+    const x = S.instr[key];
+    if (x && x.draft != null && x.editable !== false) out.add(key);
+  }
+  for (const path of Object.keys(inFlightFileSaves)) {
+    if (inFlightFileSaves[path]) out.add(path);
+  }
+  for (const key of Object.keys(inFlightInstrSaves)) {
+    if (inFlightInstrSaves[key]) out.add(key);
+  }
+  return [...out];
+}
+
+// Flushes every pending Wiki file and instruction edit before closing a native window.
+// Emptied drafts, oversized instructions, conflicts (409), failed saves, and mid-flush navigation
+// to another file/rule never auto-delete, overwrite external versions, or silently drop edits:
+// they return `ok: false` so the window stays open.
+export async function flushPendingSaves(): Promise<{ ok: boolean; pending: string[] }> {
+  const startPick = S.pick;
+
+  for (let pass = 0; pass < 4; pass++) {
+    const inFlight: Promise<void>[] = [
+      ...Object.values(inFlightFileSaves).filter((p): p is Promise<void> => !!p),
+      ...Object.values(inFlightInstrSaves).filter((p): p is Promise<void> => !!p),
+    ];
+    if (inFlight.length) await Promise.all(inFlight);
+    if (S.pick !== startPick) break;
+
+    let didWork = false;
+
+    for (const path of Object.keys(S.drafts)) {
+      const d = S.drafts[path];
+      if (!d || d.text == null) continue;
+      if (conflictedFiles.has(path) || !d.text.trim() || d.state.startsWith("error:")) continue;
+      didWork = true;
+      await saveFileDraft(path);
+      if (S.pick !== startPick) break;
+    }
+    if (S.pick !== startPick) break;
+
+    for (const key of Object.keys(S.instr)) {
+      const x = S.instr[key];
+      if (!x || x.draft == null || x.editable === false) continue;
+      if (!x.draft.trim() || x.state.startsWith("error:") || (x.max && utf8(x.draft) > x.max)) continue;
+      didWork = true;
+      await saveInstr(key);
+      if (S.pick !== startPick) break;
+    }
+    if (S.pick !== startPick || !didWork) break;
+  }
+
+  const pending = collectPendingDrafts();
+  return { ok: pending.length === 0 && S.pick === startPick, pending };
 }

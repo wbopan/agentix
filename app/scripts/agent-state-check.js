@@ -137,6 +137,45 @@ console.log("agent name lint: PASSED");
   console.log(`shortcut check: PASSED (${bindings.size} bindings)`);
 }
 
+// macOS File > Close (⌘W) must remain wired in SwarmCommands (never replaced with an empty
+// CommandGroup(replacing: .saveItem) {} that drops ⌘W when no subpage is open), route through
+// MacWindows.performClose + SwarmRouting.closeAction, flush drafts/Wiki saves, and avoid a
+// duplicate ⌘W item in Agents.
+{
+  const shortcutsSrc = fs.readFileSync(swiftPath("Shortcuts.swift"), "utf8");
+  const macWindowSrc = fs.readFileSync(swiftPath("Platform/Mac/MacWindow.swift"), "utf8");
+  const appSrcForClose = fs.readFileSync(swiftPath("SwarmApp.swift"), "utf8");
+  const chatViewSrc = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
+  const pagesWebSrc = fs.readFileSync(swiftPath("PagesWeb.swift"), "utf8");
+  const closeProblems = [];
+  const saveGroupMatch = shortcutsSrc.match(/#if\s+os\(macOS\)\s*\n\s*CommandGroup\(replacing:\s*\.saveItem\)\s*\{([\s\S]*?)\n\s*\}\s*\n#else/);
+  if (!saveGroupMatch || !/MacWindows\.performClose\([\s\S]*?\.keyboardShortcut\("w",\s*modifiers:\s*\.command\)/.test(saveGroupMatch[1])) {
+    closeProblems.push("Shortcuts.swift: macOS CommandGroup(replacing: .saveItem) must provide File > Close (⌘W) routed through MacWindows.performClose");
+  } else if (/\.disabled\s*\(/.test(saveGroupMatch[1])) {
+    closeProblems.push("Shortcuts.swift: macOS File > Close (⌘W) must not use .disabled(...) (AppKit swallows ⌘W on disabled menu items)");
+  }
+  if (!/#if\s+!os\(macOS\)\s*\n\s*item\(Cmd\.closeTab\)\s*\n\s*#endif/.test(shortcutsSrc)) {
+    closeProblems.push("Shortcuts.swift: Agents menu must guard item(Cmd.closeTab) with #if !os(macOS) so macOS has only one ⌘W menu item");
+  }
+  if (!macWindowSrc.includes("SwarmRouting.closeAction(") ||
+      !macWindowSrc.includes("func bringChatWindowToFront()") ||
+      !macWindowSrc.includes("ModelPickerPresenter.hasShownPopover(") ||
+      !appSrcForClose.includes("MacWindows.bind(window:")) {
+    closeProblems.push("MacWindow.swift / SwarmApp.swift: MacWindows must bind per-window Nav, route ⌘W via SwarmRouting.closeAction, dismiss ModelPicker popovers, and expose bringChatWindowToFront()");
+  }
+  if (!/\.onDisappear\s*\{\s*host\.flushDraft\(\)\s+host\.suspendVoiceInput\(\)\s+host\.releaseOwner\(/.test(chatViewSrc)) {
+    closeProblems.push("ChatView.swift: onDisappear must flush pending composer drafts before releaseOwner clears onAction");
+  }
+  if (!pagesWebSrc.includes("func flushPendingSaves() async -> Bool") || !pagesWebSrc.includes("MacWindows.setCloseGuard(")) {
+    closeProblems.push("PagesWeb.swift: MemoryView must register a MacWindows close guard calling PageWebHost.flushPendingSaves()");
+  }
+  if (closeProblems.length) {
+    console.error("macOS Cmd+W check FAILED:\n  " + closeProblems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("macOS Cmd+W lint: PASSED");
+}
+
 // Every Copy ID goes through AgentFacts.copyableBoardID: nothing puts a raw board id on the pasteboard.
 let bad = false;
 for (const f of swiftNames()) {

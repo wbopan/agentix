@@ -213,11 +213,15 @@ function TreeRows() {
     return <Row key={`f:${f.path}`} act="pick" v={f.path} icon={<DocIcon />} name={prettyName(f.path)} right={b && b.n + b.c ? <Badge c={b} /> : <Tokens bytes={utf8(f.content)} />} kid={kid} />;
   };
   const files = S.files!;
-  const top = files.filter((f) => !f.path.includes("/") && match(f));
+  const missingDrafts = Object.entries(S.drafts)
+    .filter(([path, d]) => d.text != null && !fileAt(path))
+    .map(([path, d]) => ({ path, content: d.text || "", missing: true }));
+  const allFiles = [...files, ...missingDrafts];
+  const top = allFiles.filter((f) => !f.path.includes("/") && match(f));
   const first = ["profile.md", "preferences.md"];
   top.sort((a, b) => ((first.indexOf(a.path) + 1 || 9) - (first.indexOf(b.path) + 1 || 9)) || a.path.localeCompare(b.path));
   const folders = new Map<string, Any[]>();
-  for (const f of files) if (f.path.includes("/") && match(f)) {
+  for (const f of allFiles) if (f.path.includes("/") && match(f)) {
     const k = f.path.slice(0, f.path.indexOf("/"));
     if (!folders.has(k)) folders.set(k, []);
     folders.get(k)!.push(f);
@@ -225,7 +229,7 @@ function TreeRows() {
   if (top.length || folders.size) out.push(<div key="h:memory" className="tree-sec"><span>Memory</span></div>);
   for (const f of top) out.push(fileRow(f, false));
   for (const [k, list] of [...folders.entries()].sort()) {
-    const open = !!q || S.open.has(k);
+    const open = !!q || S.open.has(k) || list.some((f) => f.missing);
     const sum = { n: 0, c: 0 };
     for (const f of list) { const c = by.get(f.path); if (c) { sum.n += c.n; sum.c += c.c; } }
     const right = sum.n + sum.c ? <Badge c={sum} /> : <Tokens bytes={list.reduce((n, f) => n + utf8(f.content), 0)} />;
@@ -367,8 +371,17 @@ function LinksBar({ text }: { text: string }) {
 const Check = () => <Ic name="check" size={12} color="var(--green)" sw={2.4} />;
 function FileFoot({ path }: { path: string }) {
   const f = fileAt(path);
-  if (!f) return null;
   const d = fileDraft(path);
+  if (!f) {
+    if (d.text == null) return null;
+    return (
+      <>
+        <span className="err">Deleted elsewhere</span>
+        <button className="pbtn small" data-act="file-copy-draft" onClick={() => post({ op: "copy", text: d.text || "" })}>Copy</button>
+        <button className="pbtn small" data-act="file-revert" onClick={() => revertFileDraft(path)}>Discard</button>
+      </>
+    );
+  }
   const st = d.state;
   if (st === "editing") return <>Edited</>;
   if (st === "saving") return <>Saving…</>;
@@ -381,9 +394,23 @@ const MoreButton = ({ act, onMore }: { act: string; onMore: (el: Element) => voi
   </div></div>
 );
 function FileDetail() {
-  const f = fileAt(S.pick);
-  if (!f) return <Empty title="File Deleted" />;
-  const d = fileDraft(f.path);
+  const path = S.pick || "";
+  const f = fileAt(path);
+  const d = fileDraft(path);
+  if (!f) {
+    if (d.text == null) return <Empty title="File Deleted" />;
+    return (
+      <>
+        <div className="c-head instr-head"><div className="c-title">{prettyName(path)}</div></div>
+        <Editor key={`missing:${path}`} spec={{ kind: "file", key: path, id: "mdtext", label: prettyName(path), text: d.text, readOnly: true }} />
+        <div className="pane-foot"><span className="mono">{path}</span>
+          <span className="foot-r">
+            <span id="filesavestate" className="num"><FileFoot path={path} /></span>
+          </span>
+        </div>
+      </>
+    );
+  }
   const text = d.text ?? f.content;
   const backlinks = backlinksOf(f.path);
   const more = (el: Element) => menu(el, [

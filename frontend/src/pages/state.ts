@@ -39,7 +39,7 @@ export interface Instr {
   text: string; max: number | null; editable: boolean; deletable: boolean;
   draft: string | null; state: string; error: string | null;
 }
-export interface Draft { text: string | null; state: string }
+export interface Draft { text: string | null; state: string; baseSha?: string | null }
 
 // ---- Store ------------------------------------------------------------------------------------
 let version = 0;

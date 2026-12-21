@@ -1,4 +1,5 @@
 #if os(macOS)
+import AgentixCore
 import AppKit
 import SwiftUI
 
@@ -6,10 +7,24 @@ import SwiftUI
 /// the `-macWindow` launch argument sizes them for screenshots.
 @MainActor
 enum MacWindows {
+    static let mainWindowID = "main"
     private static let frameName = "AgentixChatWindow"
     private static var tracked = NSHashTable<NSWindow>.weakObjects()
     private static var hasAdoptedAnyChatWindow = false
+    private static var windowNavs = NSMapTable<NSWindow, Nav>.weakToWeakObjects()
+    private static var closeGuards: [ObjectIdentifier: @MainActor () async -> Bool] = [:]
+    private static var closingWindows = Set<ObjectIdentifier>()
+    private static var observersInstalled = false
+    private static let lifecycleObserver = WindowLifecycleObserver()
     private static var sizedForScreenshots = false
+    static var reopenMainWindow: (@MainActor () -> Void)?
+
+    struct SavedDestination: Equatable {
+        var sessionID: String?
+        var page: Page?
+    }
+
+    private static var lastClosedDestination: SavedDestination?
 
     /// Chat windows that are open now, frontmost first.
     static var chatWindows: [NSWindow] {
@@ -49,6 +64,189 @@ enum MacWindows {
         !visibleChatWindowIDs(excluding: closing).isEmpty
     }
 
+    /// Binds a chat window to its owning `Nav` so `⌘W` and draft flushing always inspect the exact
+    /// window rather than a stale or background window's focused value.
+    static func bind(window: NSWindow, nav: Nav) {
+        adopt(window)
+        windowNavs.setObject(nav, forKey: window)
+    }
+
+    static func nav(for window: NSWindow) -> Nav? {
+        windowNavs.object(forKey: window)
+    }
+
+    /// Registers an async pre-close guard (e.g. flushing Wiki auto-saves) for `window`.
+    static func setCloseGuard(for window: NSWindow, guard check: @escaping @MainActor () async -> Bool) {
+        closeGuards[ObjectIdentifier(window)] = check
+    }
+
+    static func clearCloseGuard(for window: NSWindow) {
+        closeGuards.removeValue(forKey: ObjectIdentifier(window))
+    }
+
+    /// Consumes the destination of the last closed chat window when reopening after a `⌘W` close.
+    static func consumeLastClosedDestination() -> SavedDestination? {
+        defer { lastClosedDestination = nil }
+        return lastClosedDestination
+    }
+
+    /// Brings the frontmost chat window forward (deminiaturizing it if needed), or opens a new
+    /// one when every chat window has been closed.
+    static func bringChatWindowToFront() {
+        if let window = chatWindows.first {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+            NotificationManager.shared.syncMacActivityState()
+        } else {
+            reopenMainWindow?()
+        }
+    }
+
+    /// The frontmost active window that `⌘W` / `⇧⌘W` should act on. Never reaches into an
+    /// indeterminate background window when neither key nor main window is visible.
+    static var activeCloseTarget: NSWindow? {
+        if let key = NSApp.keyWindow, key.isVisible { return key }
+        if let main = NSApp.mainWindow, main.isVisible { return main }
+        return nil
+    }
+
+    /// Outermost modal sheet or visible key-capable popover child attached to `window` (or
+    /// `window` itself when it is a sheet or popover).
+    static func frontmostModal(for window: NSWindow) -> NSWindow? {
+        var sheet: NSWindow? = window.sheetParent != nil ? window : window.attachedSheet
+        while let deeper = sheet?.attachedSheet { sheet = deeper }
+        if let sheet { return sheet }
+        if let childPopover = window.childWindows?.last(where: {
+            $0.isVisible && !$0.styleMask.contains(.closable) && $0.canBecomeKey
+        }) {
+            return childPopover
+        }
+        if window.parent != nil, !window.styleMask.contains(.closable) {
+            return window
+        }
+        return nil
+    }
+
+    /// Dismisses a modal sheet or popover and returns true only once the modal actually disappears.
+    @discardableResult
+    static func dismissModal(_ modal: NSWindow) -> Bool {
+        if let esc = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: modal.windowNumber,
+            context: nil,
+            characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}",
+            isARepeat: false,
+            keyCode: 53
+        ), modal.performKeyEquivalent(with: esc), !modal.isVisible {
+            return true
+        }
+        if modal.isVisible, modal.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: nil), !modal.isVisible {
+            return true
+        }
+        if modal.isVisible, let parent = modal.sheetParent {
+            parent.endSheet(modal)
+            if !modal.isVisible { return true }
+        }
+        if modal.isVisible, modal.parent != nil, !modal.styleMask.contains(.closable) {
+            modal.close()
+        }
+        return !modal.isVisible
+    }
+
+    /// Synchronously flushes any debounced composer drafts in `window` before it closes.
+    static func flushDrafts(in window: NSWindow) {
+        guard let chatNav = nav(for: window) else { return }
+        chatNav.rootHost.flushDraft()
+        chatNav.loadedPaneHost?.flushDraft()
+    }
+
+    /// Flushes chat drafts and awaits any registered pre-close guard (such as Wiki auto-saves)
+    /// before closing `window`. Keeps the window open if unsaved/conflicting edits cannot be saved
+    /// or if the user navigated to another page/chat while the guard was awaiting.
+    static func closeWindowSafely(_ window: NSWindow) {
+        guard window.styleMask.contains(.closable) else { return }
+        let key = ObjectIdentifier(window)
+        guard !closingWindows.contains(key) else { return }
+        flushDrafts(in: window)
+        guard let guardCheck = closeGuards[key] else {
+            window.performClose(nil)
+            return
+        }
+        let initialNav = nav(for: window)
+        let initialPage = initialNav?.page
+        let initialSession = initialNav?.current
+        closingWindows.insert(key)
+        Task { @MainActor [weak window] in
+            defer { closingWindows.remove(key) }
+            let canClose = await guardCheck()
+            guard canClose, let window, window.isVisible else { return }
+            if let currentNav = nav(for: window),
+               currentNav.page != initialPage || currentNav.current != initialSession {
+                return
+            }
+            flushDrafts(in: window)
+            window.performClose(nil)
+        }
+    }
+
+    /// Runs macOS `File > Close` (`⌘W`): dismisses an active popover/sheet or Command Center first,
+    /// closes an open right-pane subpage next, and otherwise closes the active window (Settings,
+    /// system panel, or chat).
+    static func performClose(model: AppModel, openSettings: SettingsOpener?) {
+        guard let target = activeCloseTarget else { return }
+        if ModelPickerPresenter.hasShownPopover(in: target) {
+            _ = ModelPickerPresenter.dismissIfShown(in: target)
+            return
+        }
+        let modal = frontmostModal(for: target)
+        // Exact per-window Nav lookup: Settings, system panels, or another window never borrow a
+        // background chat window's Nav.
+        let chatNav = nav(for: target)
+        let hasPalette = chatNav?.keys.palette != nil
+        let hasSubpage: Bool = {
+            guard let chatNav else { return false }
+            let ctx = CommandContext(nav: chatNav, model: model, openWindow: openSettings, target: chatNav.focusedSessionID)
+            return Cmd.closeTab.needs(ctx)
+        }()
+        guard let action = SwarmRouting.closeAction(
+            hasModal: modal != nil,
+            hasPalette: hasPalette,
+            hasSubpage: hasSubpage,
+            hasClosableWindow: target.styleMask.contains(.closable)
+        ) else { return }
+
+        switch action {
+        case .dismissModal:
+            if let modal { _ = dismissModal(modal) }
+        case .dismissPalette:
+            chatNav?.keys.palette = nil
+        case .closeSubpage:
+            if let chatNav {
+                let ctx = CommandContext(nav: chatNav, model: model, openWindow: openSettings, target: chatNav.focusedSessionID)
+                _ = Cmd.closeTab.run(ctx)
+            }
+        case .closeWindow:
+            closeWindowSafely(target)
+        }
+    }
+
+    /// Runs macOS `File > Close Window` (`⇧⌘W`): closes the active window directly, skipping
+    /// right-pane subpages while still flushing drafts, respecting Wiki save guards, and refusing
+    /// to close a window underneath an attached sheet.
+    static func performCloseWindow() {
+        guard let target = activeCloseTarget else { return }
+        let hasSheet = target.sheetParent != nil || target.attachedSheet != nil
+        guard !hasSheet, target.styleMask.contains(.closable) else { return }
+        if ModelPickerPresenter.hasShownPopover(in: target) {
+            _ = ModelPickerPresenter.dismissIfShown(in: target)
+        }
+        closeWindowSafely(target)
+    }
+
     /// Before the first window shows.
     static func configureApp() {
         // Windows stay windows: no automatic tab bar merging chat and Settings.
@@ -58,6 +256,28 @@ enum MacWindows {
         // with a mouse interface is enough). Agentix keeps overlay scrollers that only show while
         // scrolling; an explicit system choice ("Always") still wins over this registered default.
         UserDefaults.standard.register(defaults: ["AppleShowScrollBars": "WhenScrolling"])
+        installLifecycleObservers()
+    }
+
+    private static func installLifecycleObservers() {
+        guard !observersInstalled else { return }
+        observersInstalled = true
+        NotificationCenter.default.addObserver(
+            lifecycleObserver,
+            selector: #selector(WindowLifecycleObserver.handleWillClose(_:)),
+            name: NSWindow.willCloseNotification,
+            object: nil
+        )
+    }
+
+    fileprivate static func handleWillClose(_ window: NSWindow) {
+        guard tracked.contains(window) else { return }
+        flushDrafts(in: window)
+        if let chatNav = nav(for: window), !hasVisibleChatWindow(excluding: window) {
+            lastClosedDestination = SavedDestination(sessionID: chatNav.current, page: chatNav.page)
+        }
+        clearCloseGuard(for: window)
+        windowNavs.removeObject(forKey: window)
     }
 
     /// A chat window appeared. The first one takes the saved frame and saves it from then on (AppKit
@@ -94,6 +314,14 @@ enum MacWindows {
 }
 
 /// Reports the window a SwiftUI view is in once it has one (and again if it moves to another).
+@MainActor
+private final class WindowLifecycleObserver: NSObject {
+    @objc func handleWillClose(_ note: Notification) {
+        guard let window = note.object as? NSWindow else { return }
+        MacWindows.handleWillClose(window)
+    }
+}
+
 struct WindowReader: NSViewRepresentable {
     let onWindow: @MainActor (NSWindow) -> Void
 

@@ -695,8 +695,10 @@ How to build it (use these, do not write another):
  its member pane to Overview. Leave any other selected chat alone. Show failures in an alert.
  No archive state or section. Reorder mode reserves horizontal drags for changing depth.
  The composer `Stop` button (`⌘.`) continues to interrupt only the current turn.
- - **⌘W** closes only the open right-pane subpage and never closes the main chat window (system
- File > Close's ⌘W is removed; the Mac Settings window handles its own ⌘W and Esc).
+ - **⌘W** (`File > Close` on Mac) closes the frontmost layer in priority order: attached modal
+ sheet/popover, Command Center overlay, open right-pane subpage, or the active window (Settings or
+ chat window, keeping the app alive in the Dock); **⇧⌘W** (`File > Close Window`) closes the
+ active window directly. System File > Save (`⌘S`) stays removed so the Wiki editor keeps `⌘S`.
  - **⌘⏎** submits the focused Question Card's free-form input when one has focus, otherwise queues
  the composer draft.
  - **⌘.** is enabled only while the target agent is running and routes through the active page's
