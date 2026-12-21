@@ -511,6 +511,10 @@ export class CodexSession extends JsonlSession {
   }
 
   override liveSubagents(): Item[] {
+    if (!this.agents.size) return [];
+    let hasLive = false;
+    for (const info of this.agents.values()) if (info.live) { hasLive = true; break; }
+    if (!hasLive) return [];
     if (this.hostDeadForBg()) return [];
     const cutoff = this.bgCutoff();
     const tNow = this.now();
@@ -527,6 +531,9 @@ export class CodexSession extends JsonlSession {
 
   override get backgroundTasks(): Item[] {
     if (!this.agents.size) return [];
+    let hasLive = false;
+    for (const info of this.agents.values()) if (info.live) { hasLive = true; break; }
+    if (!hasLive) return [];
     if (this.hostDeadForBg()) return [];
     return this.liveSubagents().map((sub) => ({
       id: sub.id,
@@ -541,6 +548,9 @@ export class CodexSession extends JsonlSession {
 
   override get recycleHeld(): boolean {
     if (this.question) return true;
+    let hasLive = false;
+    for (const info of this.agents.values()) if (info.live) { hasLive = true; break; }
+    if (!hasLive) return false;
     if (this.hostDeadForBg()) return false;
     const cutoff = this.bgCutoff();
     for (const info of this.agents.values()) {

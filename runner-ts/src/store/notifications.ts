@@ -320,33 +320,76 @@ export class NotificationManager {
     return ts > 0 ? ts : s.updated || 0;
   }
 
+  private latestStepCache = new WeakMap<
+    Session,
+    {
+      stepsMeta: unknown;
+      items: Item[];
+      compactKey: string;
+      retriedKey: string;
+      folded: Set<string>;
+      updated: number;
+      val: [number, number, Item, number] | null;
+    }
+  >();
+
   private latestNotifiableStep(s: Session): [number, number, Item, number] | null {
-    const [silentBase, descIdx] = s.stepsMeta();
-    const silent = s.compactSteps.size ? new Set([...silentBase, ...s.compactSteps]) : silentBase;
+    const meta = s.stepsMeta();
     const folded = s.commentary();
-    for (const idx of descIdx) {
+    const compactKey = s.compactSteps.size ? [...s.compactSteps].join(",") : "";
+    const retriedKey = s.retriedSteps.size ? [...s.retriedSteps].join(",") : "";
+    const cached = this.latestStepCache.get(s);
+    if (
+      cached &&
+      cached.stepsMeta === meta &&
+      cached.items === s.dbItems &&
+      cached.compactKey === compactKey &&
+      cached.retriedKey === retriedKey &&
+      cached.folded === folded &&
+      cached.updated === s.updated
+    ) {
+      return cached.val;
+    }
+    const [silentBase, descIdx] = meta;
+    const silent = s.compactSteps.size ? new Set([...silentBase, ...s.compactSteps]) : silentBase;
+    let val: [number, number, Item, number] | null = null;
+    outer: for (const idx of descIdx) {
       const step = s.steps.get(idx)!;
       if (step.kind === 132 && DONE.has(step.status) && !silent.has(idx)) {
         for (let i = step.items.length - 1; i >= 0; i--) {
           const it = step.items[i];
           if (messaging.isUserMessageItem(it) && messaging.userMessageNotify(it)) {
-            return [idx, 132, it, this.stepEventTs(s, idx, it)];
+            val = [idx, 132, it, this.stepEventTs(s, idx, it)];
+            break outer;
           }
         }
       } else if (step.kind === 15 && DONE.has(step.status) && !silent.has(idx)) {
         for (let i = step.items.length - 1; i >= 0; i--) {
           const it = step.items[i];
           if (it.kind === "agent" && !folded.has(it.id) && String(it.text || "").trim()) {
-            return [idx, 15, it, this.stepEventTs(s, idx, it)];
+            val = [idx, 15, it, this.stepEventTs(s, idx, it)];
+            break outer;
           }
         }
       } else if (step.kind === 17 && DONE.has(step.status) && !s.retriedSteps.has(idx)) {
         for (let i = step.items.length - 1; i >= 0; i--) {
-          if (step.items[i].kind === "error") return [idx, 17, step.items[i], this.stepEventTs(s, idx, step.items[i])];
+          if (step.items[i].kind === "error") {
+            val = [idx, 17, step.items[i], this.stepEventTs(s, idx, step.items[i])];
+            break outer;
+          }
         }
       }
     }
-    return null;
+    this.latestStepCache.set(s, {
+      stepsMeta: meta,
+      items: s.dbItems,
+      compactKey,
+      retriedKey,
+      folded,
+      updated: s.updated,
+      val,
+    });
+    return val;
   }
 
   private backfillSortAt(s: Session): number {
@@ -501,12 +544,14 @@ export class NotificationManager {
       s.prevTurn = Boolean(s.turn);
       const maxUserStep = s.stepsMeta()[2];
       const notifiable = this.pushesTurns(s);
-      const latest = this.latestNotifiableStep(s);
+      let latestCached: [number, number, Item, number] | null | undefined;
+      const getLatest = () => (latestCached === undefined ? (latestCached = this.latestNotifiableStep(s)) : latestCached);
 
       if (!(s.id in this.sessionsMeta)) {
         if (!(boot || s.steps.size || s.updated > 0 || s.pending.length)) continue;
         const backfill = this.backfillSortAt(s);
         if (boot) {
+          const latest = getLatest();
           this.sessionsMeta[s.id] = {
             notified_step: latest ? latest[0] : 0,
             sort_at: backfill,
@@ -550,8 +595,8 @@ export class NotificationManager {
         }
       }
 
-      if (!["cli", "claude", "codex"].includes(s.source) || !notifiable) {
-        this.pendingNotify.delete(s.id);
+      if (!(s.source === "cli" || s.source === "claude" || s.source === "codex") || !notifiable) {
+        if (this.pendingNotify.size) this.pendingNotify.delete(s.id);
         if (st.deferred_until) { delete st.deferred_until; stateDirty = true; }
         continue;
       }
@@ -562,13 +607,16 @@ export class NotificationManager {
           delete st.deferred_until;
           st.read_at = Math.max(st.read_at, st.unread_at, wall);
           stateDirty = listChanged = s.dirty = true;
-        } else if ((!this.presence.size || wall >= deadline) && latest && latest[0] === st.notified_step) {
-          delete st.deferred_until;
-          stateDirty = true;
-          const [, kind, item, eventTs] = latest;
-          if ((kind === 15 || kind === 132) && st.unread_at > Math.max(st.read_at, st.dismissed_at) && (!eventTs || wall - eventTs <= MAX_NOTIFY_AGE)) {
-            st.alert_at = wall;
-            dispatches.push(this.turnAlert(s, kind, item));
+        } else if (!this.presence.size || wall >= deadline) {
+          const latest = getLatest();
+          if (latest && latest[0] === st.notified_step) {
+            delete st.deferred_until;
+            stateDirty = true;
+            const [, kind, item, eventTs] = latest;
+            if ((kind === 15 || kind === 132) && st.unread_at > Math.max(st.read_at, st.dismissed_at) && (!eventTs || wall - eventTs <= MAX_NOTIFY_AGE)) {
+              st.alert_at = wall;
+              dispatches.push(this.turnAlert(s, kind, item));
+            }
           }
         }
       }
@@ -578,6 +626,7 @@ export class NotificationManager {
         continue;
       }
 
+      const latest = getLatest();
       if (!latest || latest[0] <= st.notified_step) {
         this.pendingNotify.delete(s.id);
         continue;

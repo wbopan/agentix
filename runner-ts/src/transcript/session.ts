@@ -369,6 +369,7 @@ export class Session {
 
   protected adoptedPromptSince(acp?: AcpHostView | null, hasAcp = false): number | null {
     if (!["cli", "claude", "codex"].includes(this.source)) return null;
+    if (!hasAcp && this.bridge.adoptedPromptSince) return this.bridge.adoptedPromptSince(this.id);
     const host = hasAcp ? acp : this.hostAcp();
     if (!host?.alive()) return null;
     const val = host.activePrompts?.get(this.id);
@@ -405,9 +406,10 @@ export class Session {
   get working(): boolean {
     if (this.turn) return true;
     const hosted = this.source === "cli" || this.source === "claude" || this.source === "codex";
-    if (hosted && !this.running && this.now() - this.updated >= 90 && this.bridge.adoptedPromptSince?.(this.id) === null) {
-      return false;
-    }
+    const adopted = hosted && this.bridge.adoptedPromptSince ? this.bridge.adoptedPromptSince(this.id) : undefined;
+    if (typeof adopted === "number") return true;
+    const maybeFollowUp = this.lastStep && (this.lastStep[0] === 14 || this.lastStep[0] === 101 || this.lastStep[0] === 132) && this.lastStep[1] === 3;
+    if (hosted && !this.running && adopted === null && (!maybeFollowUp || this.now() - this.updated >= 90)) return false;
     const acp = hosted ? this.hostAcp() : null;
     if (this.adoptedPromptSince(acp, true) !== null) return true;
     if (hosted) {
@@ -532,8 +534,9 @@ export class Session {
 
   get backgroundTasks(): Item[] {
     const kids = this.bridge.children.get(this.id);
+    const activeKid = Boolean(kids?.some((c) => { const cs = this.bridge.sessions.get(c); return Boolean(cs && (cs.busy || cs.question)); }));
     const hasOpenBg = this.steps.size > 0 && this.now() - this.updated < 2 * 3600 && this.stepsMeta()[3].length > 0;
-    if (!kids?.length && !hasOpenBg) return [];
+    if (!activeKid && !hasOpenBg) return [];
     const acp = this.hostAcp();
     if (this.hostDeadForBg(acp, true)) return [];
     const cutoff = this.bgCutoff(acp, true);
@@ -570,21 +573,20 @@ export class Session {
 
   get recycleHeld(): boolean {
     if (this.question) return true;
+    const kids = this.bridge.children.get(this.id);
+    const activeKid = Boolean(kids?.some((c) => { const cs = this.bridge.sessions.get(c); return Boolean(cs && (cs.busy || cs.question)); }));
+    const hasOpenBg = this.steps.size > 0 && this.stepsMeta()[3].length > 0;
+    if (!activeKid && !hasOpenBg) return false;
     const acp = this.hostAcp();
     if (this.hostDeadForBg(acp, true)) return false;
-    for (const child of this.bridge.children.get(this.id) ?? []) {
-      const cs = this.bridge.sessions.get(child);
-      if (cs && (cs.busy || cs.question)) return true;
-    }
-    if (this.steps.size) {
-      const cutoff = this.bgCutoff(acp, true);
-      for (const idx of this.stepsMeta()[3]) {
-        const s = this.steps.get(idx)!;
-        if (s.kind !== 132 || DONE.has(s.status) || !s.items.length || s.items[0].kind !== "tool") continue;
-        const stepTs = this.stepTimes.get(idx) || s.items[0].ts || 0;
-        if (cutoff && stepTs <= cutoff) continue;
-        return true;
-      }
+    if (activeKid) return true;
+    const cutoff = this.bgCutoff(acp, true);
+    for (const idx of this.stepsMeta()[3]) {
+      const s = this.steps.get(idx)!;
+      if (s.kind !== 132 || DONE.has(s.status) || !s.items.length || s.items[0].kind !== "tool") continue;
+      const stepTs = this.stepTimes.get(idx) || s.items[0].ts || 0;
+      if (cutoff && stepTs <= cutoff) continue;
+      return true;
     }
     return false;
   }

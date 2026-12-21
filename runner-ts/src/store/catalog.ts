@@ -22,6 +22,15 @@ import { type Store } from "./index";
 
 export const UPLOADS_MAX_AGE_SEC = 7 * 86400;
 
+function sameFlatMeta(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  for (const k of ka) {
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
+}
+
 function fileStamp(path: string): string | null {
   try {
     const st = statSync(path);
@@ -235,25 +244,36 @@ export function runCatalog(store: Store): boolean {
     }
   }
 
+  const annDir = join(store.agyDir, "annotations");
+  let annFiles: Set<string> | null = null;
+  try {
+    annFiles = new Set(readdirSync(annDir));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") annFiles = new Set();
+  }
   const notes = new Map<string, Record<string, string>>();
   const liveAnn = new Set<string>();
-  for (const sid of found.keys()) {
-    const annPath = join(store.agyDir, "annotations", `${sid}.pbtxt`);
-    liveAnn.add(annPath);
-    const astamp = fileStamp(annPath);
-    if (!astamp) {
-      store.annCache.delete(annPath);
-      continue;
+  if (annFiles === null || annFiles.size) {
+    for (const sid of found.keys()) {
+      const fname = `${sid}.pbtxt`;
+      if (annFiles !== null && !annFiles.has(fname)) continue;
+      const annPath = join(annDir, fname);
+      liveAnn.add(annPath);
+      const astamp = fileStamp(annPath);
+      if (!astamp) {
+        store.annCache.delete(annPath);
+        continue;
+      }
+      const cached = store.annCache.get(annPath);
+      let note: Record<string, string>;
+      if (cached && cached.stamp === astamp) {
+        note = cached.note;
+      } else {
+        note = readAnnotation(annPath);
+        store.annCache.set(annPath, { stamp: astamp, note });
+      }
+      if (Object.keys(note).length) notes.set(sid, note);
     }
-    const cached = store.annCache.get(annPath);
-    let note: Record<string, string>;
-    if (cached && cached.stamp === astamp) {
-      note = cached.note;
-    } else {
-      note = readAnnotation(annPath);
-      store.annCache.set(annPath, { stamp: astamp, note });
-    }
-    if (Object.keys(note).length) notes.set(sid, note);
   }
   for (const p of [...store.annCache.keys()]) {
     if (!liveAnn.has(p)) store.annCache.delete(p);
@@ -265,7 +285,7 @@ export function runCatalog(store: Store): boolean {
     const meta: Record<string, unknown> = {};
     if (s.rawTitle) meta.title = s.rawTitle;
     if (s.cwd) meta.cwd = s.cwd;
-    if (JSON.stringify(meta) !== JSON.stringify(s.meta)) {
+    if (!sameFlatMeta(meta, s.meta)) {
       s.meta = meta;
       s.dirty = true;
     }
@@ -276,7 +296,7 @@ export function runCatalog(store: Store): boolean {
     const meta: Record<string, unknown> = {};
     if (s.rawTitle) meta.title = s.rawTitle;
     if (s.cwd) meta.cwd = s.cwd;
-    if (JSON.stringify(meta) !== JSON.stringify(s.meta)) {
+    if (!sameFlatMeta(meta, s.meta)) {
       s.meta = meta;
       s.dirty = true;
     }
@@ -296,7 +316,7 @@ export function runCatalog(store: Store): boolean {
     if (note) {
       for (const [k, v] of Object.entries(note)) if (v) meta[k] = v;
     }
-    if (JSON.stringify(meta) !== JSON.stringify(s.meta)) {
+    if (!sameFlatMeta(meta, s.meta)) {
       s.meta = meta;
       s.dirty = true;
     }
@@ -334,7 +354,32 @@ interface SummaryCacheEntry {
 
 const summaryCache = new WeakMap<Session, SummaryCacheEntry>();
 
-function summaryKey(store: Store, s: Session, acctSig: string, nowT: number): string | null {
+function activeAdoptedSids(store: Store): Set<string> | null {
+  let out: Set<string> | null = null;
+  const collect = (hosts: Iterable<{ alive(): boolean; activePrompts?: Record<string, number> }>) => {
+    for (const acp of hosts) {
+      const prompts = acp?.activePrompts;
+      if (!prompts) continue;
+      let checkedAlive = false;
+      for (const sid in prompts) {
+        if (typeof prompts[sid] !== "number") continue;
+        if (!checkedAlive) {
+          if (!acp.alive()) break;
+          checkedAlive = true;
+        }
+        if (!out) out = new Set<string>();
+        out.add(sid);
+      }
+    }
+  };
+  collect(store.pools.agyPinned.values());
+  collect(store.pools.agyByKey.values());
+  collect(store.pools.claudeByAccount.values());
+  collect(store.pools.codexByAccount.values());
+  return out;
+}
+
+function summaryKey(store: Store, s: Session, acctSig: string, nowT: number, adoptedSids: Set<string> | null): string | null {
   if (
     s.dirty ||
     s.turn ||
@@ -345,10 +390,9 @@ function summaryKey(store: Store, s: Session, acctSig: string, nowT: number): st
     s.tail.length > 0 ||
     s.question !== null ||
     nowT - s.updated < 120 ||
+    s.subagentsLive > 0 ||
     s.backgroundTasks.length > 0 ||
-    (s.hasSubagents && s.liveSubagents().length > 0) ||
-    (store.children.get(s.id)?.length ?? 0) > 0 ||
-    store.adoptedPromptSince(s.id) !== null
+    Boolean(adoptedSids?.has(s.id))
   ) {
     return null;
   }
@@ -383,8 +427,8 @@ function summaryKey(store: Store, s: Session, acctSig: string, nowT: number): st
   ].join("\0");
 }
 
-function cachedSummaryEntry(store: Store, s: Session, acctSig: string, nowT: number): { row: Item; snapshot: string } {
-  const key = summaryKey(store, s, acctSig, nowT);
+function cachedSummaryEntry(store: Store, s: Session, acctSig: string, nowT: number, adoptedSids: Set<string> | null): { row: Item; snapshot: string } {
+  const key = summaryKey(store, s, acctSig, nowT, adoptedSids);
   const modelsRef = s.models ?? (s.source === "cli" ? store.models : s.source === "claude" ? store.claudeModels : store.codexModels);
   const defaultModel = s.source === "cli" ? store.defaultModel : s.source === "claude" ? store.claudeDefault : store.codexDefault;
   if (key !== null) {
@@ -405,9 +449,10 @@ export function listedSessions(store: Store): Item[] {
   const out: Item[] = [];
   const acctSig = accountsSignature({ state: store.stateDir });
   const nowT = store.now();
+  const adoptedSids = activeAdoptedSids(store);
   for (const s of store.sessions.values()) {
     if (s.subagentOf || !(s.catalogItem || s.dbItems.length || s.pending.length || s.turn)) continue;
-    out.push(cachedSummaryEntry(store, s, acctSig, nowT).row);
+    out.push(cachedSummaryEntry(store, s, acctSig, nowT, adoptedSids).row);
   }
   out.sort((a, b) => {
     const ka = Number(a.sort_at || a.updated || 0);
@@ -425,9 +470,10 @@ export function emitStoreList(store: Store, previousRows: Map<string, string> | 
   let changed = !previousRows;
   const acctSig = accountsSignature({ state: store.stateDir });
   const nowT = store.now();
+  const adoptedSids = activeAdoptedSids(store);
   for (const s of store.sessions.values()) {
     if (s.subagentOf || !(s.catalogItem || s.dbItems.length || s.pending.length || s.turn)) continue;
-    const { row, snapshot } = cachedSummaryEntry(store, s, acctSig, nowT);
+    const { row, snapshot } = cachedSummaryEntry(store, s, acctSig, nowT, adoptedSids);
     const id = String(row.id);
     const previous = previousRows?.get(id);
     if (previous === undefined) changed = true;
@@ -439,6 +485,16 @@ export function emitStoreList(store: Store, previousRows: Map<string, string> | 
 }
 
 export function saveStorePending(store: Store): boolean {
+  if (!store.pendingRestore.size && store.pendingSaved === "{}") {
+    let anyUser = false;
+    for (const s of store.sessions.values()) {
+      if (s.pending.length && s.pending.some((p) => p.kind === "user")) {
+        anyUser = true;
+        break;
+      }
+    }
+    if (!anyUser) return true;
+  }
   const out: Record<string, Item[]> = Object.fromEntries(store.pendingRestore);
   for (const s of store.sessions.values()) {
     const keep: Item[] = [];

@@ -17,22 +17,24 @@ import { startQueuedPrompt } from "./turns-send";
 
 export function agyAccountOfSession(store: Store, sid: string | null | undefined): string {
   if (!sid) return AGY_DEFAULT;
-  const entry = store.agy[sid] || {};
-  if (store.board.has(sid) || "account" in entry) {
-    return entry.account || AGY_DEFAULT;
+  const entry = store.agy[sid];
+  if (store.board.has(sid) || (entry && "account" in entry)) {
+    return entry?.account || AGY_DEFAULT;
   }
-  let s = store.sessions.get(sid);
-  const seen = new Set<string>();
-  while (s && !seen.has(s.id)) {
-    seen.add(s.id);
-    const pid = s.meta.parent;
-    const parent = pid && pid !== s.id ? store.sessions.get(pid) : undefined;
+  const first = store.sessions.get(sid);
+  if (!first || !first.meta.parent || first.meta.parent === first.id) return entry?.account || AGY_DEFAULT;
+  let cur: Session = first;
+  let seen: Set<string> | null = null;
+  while (cur.meta.parent && cur.meta.parent !== cur.id) {
+    if (seen?.has(cur.id)) break;
+    const parent: Session | undefined = store.sessions.get(cur.meta.parent);
     if (!parent) break;
-    s = parent;
-    if (store.board.has(s.id) || "account" in (store.agy[s.id] || {})) break;
+    if (!seen) seen = new Set<string>();
+    seen.add(cur.id);
+    cur = parent;
+    if (store.board.has(cur.id) || (store.agy[cur.id] && "account" in store.agy[cur.id])) break;
   }
-  const top = s ? s.id : sid;
-  return (store.agy[top] || {}).account || AGY_DEFAULT;
+  return store.agy[cur.id]?.account || AGY_DEFAULT;
 }
 
 export function setAgyAccountFor(store: Store, sid: string, account?: string | null): string {
@@ -177,9 +179,8 @@ export function acpOtherInTurnFor(store: Store, sid: string, acp: EngineProcess)
 
 export function adoptedPromptSinceFor(store: Store, sid: string): number | null {
   const check = (acp: EngineProcess | undefined): number | null => {
-    if (!acp?.alive()) return null;
-    const v = acp.activePrompts?.[sid];
-    return typeof v === "number" ? v : null;
+    const v = acp?.activePrompts?.[sid];
+    return typeof v === "number" && acp!.alive() ? v : null;
   };
   const pinned = check(store.pools.agyPinned.get(sid));
   if (pinned !== null) return pinned;
@@ -201,12 +202,13 @@ export function resolveAcpFolder(store: Store, sid: string | null | undefined, c
   if (ownCwd && store.board.has(cur.id)) {
     folder = ownCwd;
   } else {
-    const seen = new Set<string>();
-    while (!seen.has(cur.id)) {
-      seen.add(cur.id);
-      const pid: string | undefined = cur.meta.parent;
-      const parent: Session | undefined = pid && pid !== cur.id ? store.sessions.get(pid) : undefined;
+    let seen: Set<string> | null = null;
+    while (cur.meta.parent && cur.meta.parent !== cur.id) {
+      if (seen?.has(cur.id)) break;
+      const parent: Session | undefined = store.sessions.get(cur.meta.parent);
       if (!parent) break;
+      if (!seen) seen = new Set<string>();
+      seen.add(cur.id);
       cur = parent;
       if ((cur.cwd || cur.meta.cwd) && store.board.has(cur.id)) break;
     }
@@ -223,8 +225,17 @@ export function resolveAcpFolder(store: Store, sid: string | null | undefined, c
 export async function releaseIdleSessions(store: Store): Promise<number> {
   const t = store.now();
   let closed = 0;
+  let adoptedAny: Set<string> | null = null;
+  for (const h of store.pools.allHosts()) {
+    if (h.stopped || !h.ready.isOpen || !h.adopted) continue;
+    for (const sid in h.adopted) {
+      if (!adoptedAny) adoptedAny = new Set<string>();
+      adoptedAny.add(sid);
+    }
+  }
   for (const s of [...store.sessions.values()]) {
     if (s.source !== "cli" && s.source !== "claude" && s.source !== "codex") continue;
+    if (!s.loaded && !adoptedAny?.has(s.id)) continue;
     const acp = store.hostAcpSync(s);
     if (!acp || acp.stopped || !acp.ready.isOpen) continue;
     const adopted = s.id in acp.adopted;

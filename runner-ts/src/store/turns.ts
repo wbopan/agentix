@@ -890,7 +890,10 @@ export async function runPromptLoop(
           }
         }
         if (restarted && !shuttingDown() && s.stoppedAt < t0 - 1 && !s.queue.length && !s.inflight) {
-          if (dbErr) s.retriedSteps.add(dbErr.errIdx);
+          if (dbErr) {
+            s.retriedSteps = new Set([...s.retriedSteps, dbErr.errIdx]);
+            s.stepsVer++;
+          }
           const seq = store.nextLiveSeq();
           const healId = `live${seq}`;
           const retryText = codexReusePrompt
