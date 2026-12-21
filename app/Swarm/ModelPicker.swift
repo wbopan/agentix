@@ -638,6 +638,28 @@ struct Segmented: NSViewRepresentable {
 @MainActor
 enum ModelPickerPresenter {
     private static weak var shown: NSPopover?
+    private static weak var anchorWindow: NSWindow?
+
+    /// True when the Model Picker popover is currently displayed for `window` (or is itself `window`).
+    static func hasShownPopover(in window: NSWindow) -> Bool {
+        guard let popover = shown, popover.isShown else { return false }
+        let popoverWindow = popover.contentViewController?.view.window
+        return popoverWindow === window || anchorWindow === window
+    }
+
+    /// Dismisses the active Model Picker popover for `window` and returns true only once it is closed.
+    @discardableResult
+    static func dismissIfShown(in window: NSWindow) -> Bool {
+        guard hasShownPopover(in: window), let popover = shown else { return false }
+        popover.animates = false
+        popover.close()
+        let closed = !popover.isShown
+        if closed {
+            shown = nil
+            anchorWindow = nil
+        }
+        return closed
+    }
 
     static func present(from view: NSView, rect: CGRect, model: AppModel, target: ModelPickerTarget) {
         shown?.close()
@@ -653,6 +675,7 @@ enum ModelPickerPresenter {
         popover.contentSize = CGSize(width: width, height: min(preferred, max(room, ui(200))))
         // `rect` is already in `view`'s own coordinates (`composer.convert(rect, to: webView)`).
         let anchor = CGRect(x: rect.minX, y: rect.minY - 8, width: width, height: rect.height + 16)
+        anchorWindow = view.window
         popover.show(relativeTo: anchor, of: view, preferredEdge: view.isFlipped ? .minY : .maxY)
         shown = popover
     }

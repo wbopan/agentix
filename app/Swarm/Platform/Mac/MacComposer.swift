@@ -585,7 +585,7 @@ final class ComposerView: NSView {
         }
     }
 
-    private func flushDraft() {
+    func flushDraft() {
         guard draftTask != nil else { return }
         draftTask?.cancel()
         draftTask = nil

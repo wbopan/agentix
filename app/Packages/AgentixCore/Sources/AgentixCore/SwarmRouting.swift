@@ -1,5 +1,14 @@
 import Foundation
 
+/// Priority order for macOS `⌘W` (`File > Close`) across modal sheets/popovers, Command Center,
+/// right-pane subpages, and closable windows.
+public enum MacCloseAction: Equatable, Sendable {
+    case dismissModal
+    case dismissPalette
+    case closeSubpage
+    case closeWindow
+}
+
 /// Pure rules for right-pane persistence, focus routing, and Command Center navigation.
 /// In the flat agent architecture every board agent is a peer: there are no coordinator/worker
 /// ownership trees or top-level vs worker sidebar filters.
@@ -63,6 +72,21 @@ public enum SwarmRouting {
             if keyCode == 45 { return 1 }
             if keyCode == 35 { return -1 }
         }
+        return nil
+    }
+
+    /// Decides what macOS `⌘W` (`File > Close`) closes first: an attached modal sheet or popover,
+    /// the Command Center overlay, an open right-pane subpage, or the active closable window.
+    public static func closeAction(
+        hasModal: Bool,
+        hasPalette: Bool,
+        hasSubpage: Bool,
+        hasClosableWindow: Bool
+    ) -> MacCloseAction? {
+        if hasModal { return .dismissModal }
+        if hasPalette { return .dismissPalette }
+        if hasSubpage { return .closeSubpage }
+        if hasClosableWindow { return .closeWindow }
         return nil
     }
 }

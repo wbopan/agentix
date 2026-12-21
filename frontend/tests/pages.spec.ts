@@ -325,6 +325,7 @@ async function runMemoryPageTest(browser, baseUrl) {
         ...fx.customRules.map((c) => ({ ...c, target: c.key, text: fx.instr[c.key] ?? c.text })),
       ];
       window.webkit = { messageHandlers: { page: { postMessage: (m) => {
+        if (m.op === "copy") { window.__copied = (window.__copied || []).concat([m.text]); return; }
         if (m.op !== "api") return;
         if (m.path.startsWith("/v1/memory/timeline") && !fx.timeline) { setTimeout(() => window.Page.reply(m.id, 404, '{"error":"not found"}'), 1); return; }
         if (m.path.startsWith("/v1/instructions")) {
@@ -376,11 +377,23 @@ async function runMemoryPageTest(browser, baseUrl) {
           return;
         }
         if (m.path === "/v1/memory/write" && m.method === "POST") {
-          window.__memWrites = (window.__memWrites || []).concat([m.body]);
-          const idx = fx.files.findIndex((f) => f.path === m.body.path);
-          const next = { path: m.body.path, sha: "v2", content: m.body.content };
-          if (idx >= 0) fx.files[idx] = next; else fx.files.push(next);
-          setTimeout(() => window.Page.reply(m.id, 200, JSON.stringify({ file: next })), 1);
+          const finishWrite = () => {
+            window.__memWrites = (window.__memWrites || []).concat([m.body]);
+            const idx = fx.files.findIndex((f) => f.path === m.body.path);
+            if (m.body.if_version && m.body.if_version !== "new" && (idx < 0 || fx.files[idx].sha !== m.body.if_version)) {
+              setTimeout(() => window.Page.reply(m.id, 409, '{"error":"conflict"}'), 1);
+              return;
+            }
+            const next = { path: m.body.path, sha: `v${window.__memWrites.length + 1}`, content: m.body.content };
+            if (idx >= 0) fx.files[idx] = next; else fx.files.push(next);
+            setTimeout(() => window.Page.reply(m.id, 200, JSON.stringify({ file: next })), 1);
+          };
+          if (window.__holdNextMemWrite) {
+            window.__holdNextMemWrite = false;
+            window.__releaseMemWrite = finishWrite;
+            return;
+          }
+          finishWrite();
           return;
         }
         const body = m.path.startsWith("/v1/memory/timeline") ? fx.timeline : m.path.startsWith("/v1/memory/files") ? { files: fx.files } : {};
@@ -534,6 +547,194 @@ async function runMemoryPageTest(browser, baseUrl) {
   await replaceEditorText(page, "#instrtext", "  ");
   await page.waitForTimeout(1000);
   assert((await page.evaluate(() => window.__posts.length)) === 1, "an emptied editor does not save");
+
+  // Pre-close flush (macOS Cmd+W / Shift+Cmd+W):
+  // 1) Empty instruction blocks close (ok: false) and never auto-deletes.
+  const emptyInstrFlush = await page.evaluate(() => window.Page.flushPendingSaves());
+  assert(emptyInstrFlush.ok === false && emptyInstrFlush.pending.includes("agentix"), `empty instruction blocks close: ${JSON.stringify(emptyInstrFlush)}`);
+  assert((await page.evaluate(() => window.__posts.length)) === 1, "flushPendingSaves must not POST an emptied instruction");
+
+  // 2) Valid instruction edit flushes immediately (within 100ms, before 700ms autosave) and confirms save.
+  await replaceEditorText(page, "#instrtext", "# Agentix\n\n- Flushed on close.\n");
+  await page.waitForTimeout(100);
+  const instrFlush = await page.evaluate(() => window.Page.flushPendingSaves());
+  assert(instrFlush.ok === true && instrFlush.pending.length === 0, `instruction flush succeeds: ${JSON.stringify(instrFlush)}`);
+  const postsAfterFlush = await page.evaluate(() => window.__posts);
+  assert(postsAfterFlush.length === 2 && postsAfterFlush[1].body.text.includes("Flushed on close"), `instruction flush posted new text: ${JSON.stringify(postsAfterFlush)}`);
+
+  // 3) Valid Wiki file edit flushes immediately before the 700ms timer; empty Wiki file blocks close with 0 writes.
+  await page.click('.frow[data-v="areas/swarm.md"]');
+  await page.waitForSelector("#mdtext");
+  await replaceEditorText(page, "#mdtext", "---\nname: swarm\ndescription: Agentix\n---\n- [stated] Flushed wiki edit\n");
+  await page.waitForTimeout(100);
+  const wikiFlush = await page.evaluate(() => window.Page.flushPendingSaves());
+  assert(wikiFlush.ok === true && wikiFlush.pending.length === 0, `wiki file flush succeeds: ${JSON.stringify(wikiFlush)}`);
+  const mwAfterFlush = await page.evaluate(() => window.__memWrites || []);
+  assert(mwAfterFlush.length === 2 && mwAfterFlush[1].content.includes("Flushed wiki edit"), `wiki flush posted new content: ${JSON.stringify(mwAfterFlush)}`);
+
+  await replaceEditorText(page, "#mdtext", "   ");
+  await page.waitForTimeout(100);
+  const emptyWikiFlush = await page.evaluate(() => window.Page.flushPendingSaves());
+  assert(emptyWikiFlush.ok === false && emptyWikiFlush.pending.includes("areas/swarm.md"), `empty wiki file blocks close: ${JSON.stringify(emptyWikiFlush)}`);
+  assert((await page.evaluate(() => (window.__memWrites || []).length)) === 2, "flushPendingSaves must not POST an emptied wiki file");
+
+  // 4) Conflict (409) on Wiki write keeps draft and returns ok: false so the window stays open.
+  await page.evaluate(() => { window.__fx.files.find((f) => f.path === "areas/swarm.md").sha = "newer-sha-elsewhere"; });
+  await replaceEditorText(page, "#mdtext", "---\nname: swarm\ndescription: Agentix\n---\n- [stated] Conflicting wiki edit\n");
+  await page.waitForTimeout(100);
+  const conflictFlush = await page.evaluate(() => window.Page.flushPendingSaves());
+  assert(conflictFlush.ok === false && conflictFlush.pending.includes("areas/swarm.md"), `conflict blocks close: ${JSON.stringify(conflictFlush)}`);
+  const conflictState = await page.evaluate(() => document.querySelector("#filesavestate")?.textContent || "");
+  assert(/Changed elsewhere/i.test(conflictState), `conflict preserves error state: ${conflictState}`);
+
+  // 5) Server error on instruction save keeps draft and returns ok: false.
+  await page.click('.frow[data-v="agentix"]');
+  await page.waitForSelector("#instrtext");
+  await page.evaluate(() => { window.__fx.failSave = "agentix"; });
+  await replaceEditorText(page, "#instrtext", "# Agentix\n\n- Failing save.\n");
+  await page.waitForTimeout(100);
+  const failInstrFlush = await page.evaluate(() => window.Page.flushPendingSaves());
+  assert(failInstrFlush.ok === false && failInstrFlush.pending.includes("agentix"), `failed instruction save blocks close: ${JSON.stringify(failInstrFlush)}`);
+  const failInstrState = await page.evaluate(() => document.querySelector("#savestate")?.textContent || "");
+  assert(/disk full/i.test(failInstrState), `failed instruction save preserves error state: ${failInstrState}`);
+  await page.evaluate(() => { window.__fx.failSave = null; });
+  await page.click('[data-act="instr-revert"]');
+
+  // 6) In-flight 409 conflict while user keeps typing in the same file: conflict latches, never
+  // retries with the reloaded external SHA, preserves external server content + user's new draft.
+  await page.click('.frow[data-v="areas/swarm.md"]');
+  await page.waitForSelector("#mdtext");
+  await page.click('[data-act="file-revert"]');
+  await page.evaluate(() => {
+    const f = window.__fx.files.find((x) => x.path === "areas/swarm.md");
+    f.sha = "external-sha-2";
+    f.content = "---\nname: swarm\ndescription: Agentix\n---\n- [stated] External server content\n";
+    window.__holdNextMemWrite = true;
+    window.__memWritesBeforeConflict = (window.__memWrites || []).length;
+  });
+  await replaceEditorText(page, "#mdtext", "---\nname: swarm\ndescription: Agentix\n---\n- [stated] Old edit before 409\n");
+  const conflictInFlightPromise = page.evaluate(() => window.Page.flushPendingSaves());
+  await page.waitForFunction(() => typeof window.__releaseMemWrite === "function");
+  await replaceEditorText(page, "#mdtext", "---\nname: swarm\ndescription: Agentix\n---\n- [stated] Newer edit during 409\n");
+  await page.evaluate(() => { const fn = window.__releaseMemWrite; window.__releaseMemWrite = null; fn(); });
+  const latchedConflict = await conflictInFlightPromise;
+  await page.waitForTimeout(900); // wait past 700ms autosave to ensure no silent retry overwrites external content
+  const conflictCheck = await page.evaluate(() => ({
+    writesAdded: (window.__memWrites || []).length - window.__memWritesBeforeConflict,
+    serverContent: window.__fx.files.find((x) => x.path === "areas/swarm.md").content,
+    draftText: document.querySelector("#mdtext")?.value,
+    state: document.querySelector("#filesavestate")?.textContent || "",
+  }));
+  assert(
+    latchedConflict.ok === false && latchedConflict.pending.includes("areas/swarm.md")
+      && conflictCheck.writesAdded === 1
+      && conflictCheck.serverContent.includes("External server content")
+      && conflictCheck.draftText.includes("Newer edit during 409")
+      && /Changed elsewhere/i.test(conflictCheck.state),
+    `in-flight 409 conflict must latch and never overwrite external version: ${JSON.stringify({ latchedConflict, conflictCheck })}`
+  );
+  await page.click('[data-act="file-revert"]');
+
+  // 7) Switching to another file and editing while first file's flush is in flight invalidates close.
+  await page.evaluate(() => { window.__holdNextMemWrite = true; });
+  await replaceEditorText(page, "#mdtext", "---\nname: swarm\ndescription: Agentix\n---\n- [stated] First file in flight\n");
+  const switchFlushPromise = page.evaluate(() => window.Page.flushPendingSaves());
+  await page.waitForFunction(() => typeof window.__releaseMemWrite === "function");
+  await page.click('.frow[data-v="preferences.md"]');
+  await page.waitForSelector("#mdtext");
+  await replaceEditorText(page, "#mdtext", "---\nname: preferences\ndescription: Preferences\n---\n- [stated] Second file edited mid-close\n");
+  await page.evaluate(() => { const fn = window.__releaseMemWrite; window.__releaseMemWrite = null; fn(); });
+  const switchResult = await switchFlushPromise;
+  assert(
+    switchResult.ok === false && switchResult.pending.includes("preferences.md"),
+    `editing another file during flush must cancel close: ${JSON.stringify(switchResult)}`
+  );
+
+  // 8) Control: same file, no conflict, continuing to type during flush saves both edits and allows close.
+  await page.evaluate(() => { window.__holdNextMemWrite = true; });
+  await replaceEditorText(page, "#mdtext", "---\nname: preferences\ndescription: Preferences\n---\n- [stated] Same file first edit\n");
+  const sameFileFlushPromise = page.evaluate(() => window.Page.flushPendingSaves());
+  await page.waitForFunction(() => typeof window.__releaseMemWrite === "function");
+  await replaceEditorText(page, "#mdtext", "---\nname: preferences\ndescription: Preferences\n---\n- [stated] Same file second edit\n");
+  await page.evaluate(() => { const fn = window.__releaseMemWrite; window.__releaseMemWrite = null; fn(); });
+  const sameFileResult = await sameFileFlushPromise;
+  const savedPref = await page.evaluate(() => window.__fx.files.find((x) => x.path === "preferences.md").content);
+  assert(
+    sameFileResult.ok === true && sameFileResult.pending.length === 0 && savedPref.includes("Same file second edit"),
+    `same-file non-conflicting edit during flush saves cleanly: ${JSON.stringify({ sameFileResult, savedPref })}`
+  );
+
+  // 9) Dual-file simultaneous external modification: A's 409 reloads the file list, but B keeps
+  // its original edit baseSha so B also gets 409 instead of silently overwriting remote B.
+  await page.click('.frow[data-v="areas/swarm.md"]');
+  await page.waitForSelector("#mdtext");
+  await page.evaluate(() => {
+    const a = window.__fx.files.find((x) => x.path === "areas/swarm.md");
+    const b = window.__fx.files.find((x) => x.path === "preferences.md");
+    a.sha = "remote-a-sha";
+    a.content = "---\nname: swarm\ndescription: Agentix\n---\n- [stated] Remote A content\n";
+    b.sha = "remote-b-sha";
+    b.content = "---\nname: preferences\ndescription: Preferences\n---\n- [stated] Remote B content\n";
+  });
+  await replaceEditorText(page, "#mdtext", "---\nname: swarm\ndescription: Agentix\n---\n- [stated] Local A edit\n");
+  await page.click('.frow[data-v="preferences.md"]');
+  await page.waitForSelector("#mdtext");
+  await replaceEditorText(page, "#mdtext", "---\nname: preferences\ndescription: Preferences\n---\n- [stated] Local B edit\n");
+  const dualFlush = await page.evaluate(() => window.Page.flushPendingSaves());
+  await page.waitForTimeout(900); // verify B's autosave timer does not retry with reloaded remote-b-sha
+  const dualState = await page.evaluate(() => ({
+    aContent: window.__fx.files.find((x) => x.path === "areas/swarm.md").content,
+    bContent: window.__fx.files.find((x) => x.path === "preferences.md").content,
+  }));
+  assert(
+    dualFlush.ok === false
+      && dualFlush.pending.includes("areas/swarm.md")
+      && dualFlush.pending.includes("preferences.md")
+      && dualState.aContent.includes("Remote A content")
+      && dualState.bContent.includes("Remote B content"),
+    `dual-file conflict must reject both without overwriting B: ${JSON.stringify({ dualFlush, dualState })}`
+  );
+  await page.click('[data-act="file-revert"]');
+  await page.click('.frow[data-v="areas/swarm.md"]');
+  await page.waitForSelector("#mdtext");
+  await page.click('[data-act="file-revert"]');
+
+  // 10) Externally deleted/moved file: 409 reload removes it from S.files, but the local draft
+  // stays accessible in the sidebar and detail view with Copy + Discard recovery actions.
+  await page.evaluate(() => {
+    window.__copied = [];
+    window.__fx.files = window.__fx.files.filter((x) => x.path !== "areas/swarm.md");
+  });
+  await replaceEditorText(page, "#mdtext", "---\nname: swarm\ndescription: Agentix\n---\n- [stated] Draft for externally deleted file\n");
+  const delFlush = await page.evaluate(() => window.Page.flushPendingSaves());
+  const delView = await page.evaluate(() => ({
+    editorText: document.querySelector("#mdtext")?.value || "",
+    hasCopy: !!document.querySelector('[data-act="file-copy-draft"]'),
+    hasDiscard: !!document.querySelector('[data-act="file-revert"]'),
+    state: document.querySelector("#filesavestate")?.textContent || "",
+    sidebarRow: !!document.querySelector('.frow[data-v="areas/swarm.md"]'),
+  }));
+  assert(
+    delFlush.ok === false && delFlush.pending.includes("areas/swarm.md")
+      && delView.editorText.includes("Draft for externally deleted file")
+      && delView.hasCopy && delView.hasDiscard && delView.sidebarRow
+      && /Deleted elsewhere/i.test(delView.state),
+    `deleted file draft must remain recoverable with Copy and Discard: ${JSON.stringify({ delFlush, delView })}`
+  );
+  // Can navigate away to another file and return via the sidebar row to copy/discard the draft.
+  await page.click('.frow[data-v="preferences.md"]');
+  await page.waitForSelector("#mdtext");
+  await page.click('.frow[data-v="areas/swarm.md"]');
+  await page.waitForSelector('[data-act="file-copy-draft"]');
+  await page.click('[data-act="file-copy-draft"]');
+  const copied = await page.evaluate(() => window.__copied || []);
+  assert(copied.some((t) => t.includes("Draft for externally deleted file")), `copy button copied deleted draft: ${JSON.stringify(copied)}`);
+  await page.click('[data-act="file-revert"]');
+  const afterDiscard = await page.evaluate(() => window.Page.flushPendingSaves());
+  assert(
+    afterDiscard.ok === true && afterDiscard.pending.length === 0,
+    `discarding deleted file draft unblocks close: ${JSON.stringify(afterDiscard)}`
+  );
   await page.close();
 
   // Long CJK + English + backtick + multi-level heading regression:

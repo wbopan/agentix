@@ -306,6 +306,7 @@ struct ChatView: View {
                 host.setTheme(next == .dark ? "dark" : "light")
             }
             .onDisappear {
+                host.flushDraft()
                 host.suspendVoiceInput()
                 host.releaseOwner(hostOwnerID, hide: inPane)
                 updateVisibleSession(to: nil)

@@ -96,6 +96,14 @@ final class SwarmAppDelegate: NSObject, NSApplicationDelegate {
         NotificationManager.shared.configureAtLaunch()
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !MacWindows.hasVisibleChatWindow() {
+            MacWindows.bringChatWindowToFront()
+            return false
+        }
+        return true
+    }
+
     func application(_ application: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
         NotificationManager.shared.didRegisterDeviceToken(hex)
@@ -1217,8 +1225,8 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     private func activateAppWindowIfNeeded() {
 #if os(macOS)
         NSApp.activate()
-        // The chat window, not Settings: bring it back if it was minimized.
-        MacWindows.chatWindows.first?.makeKeyAndOrderFront(nil)
+        // The chat window, not Settings: bring it back if minimized or reopen if closed.
+        MacWindows.bringChatWindowToFront()
 #endif
     }
 

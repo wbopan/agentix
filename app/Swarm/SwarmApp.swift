@@ -5,6 +5,7 @@ import SwiftUI
 struct SwarmApp: App {
 #if os(macOS)
     @NSApplicationDelegateAdaptor(SwarmAppDelegate.self) private var appDelegate
+    @Environment(\.openWindow) private var openMainWindow
 #else
     @UIApplicationDelegateAdaptor(SwarmAppDelegate.self) private var appDelegate
 #endif
@@ -30,6 +31,9 @@ struct SwarmApp: App {
                 }
                 model.consumePendingNotificationDrafts()
                 model.start()
+#if os(macOS)
+                MacWindows.reopenMainWindow = { openMainWindow(id: MacWindows.mainWindowID) }
+#endif
             }
 #if os(macOS)
             .macChatWindow()
@@ -37,7 +41,7 @@ struct SwarmApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: "main") {
             rootView
         }
         .commands {
@@ -1555,6 +1559,17 @@ struct RootView: View {
             if let raw = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["page"] as? String,
                let page = Page.named(raw) {
                 nav.openPage(page)
+            } else {
+#if os(macOS)
+                if UserDefaults.standard.string(forKey: "open") == nil,
+                   let restored = MacWindows.consumeLastClosedDestination() {
+                    if let page = restored.page {
+                        nav.openPage(page)
+                    } else if let sid = restored.sessionID {
+                        nav.open(sid)
+                    }
+                }
+#endif
             }
             Task { await nav.loadMachines() }
         }
@@ -1719,6 +1734,7 @@ struct RootView: View {
         }
 #if os(macOS)
         .macWindow { window in
+            MacWindows.bind(window: window, nav: nav)
             let wid = MacWindows.windowID(for: window)
             if nav.macWindowID != wid {
                 let previous = nav.macWindowID

@@ -621,11 +621,26 @@ struct SwarmCommands: Commands {
     var body: some Commands {
         // Remove default system groups whose shortcuts collide with Agentix's own:
         // - Format would take ⌘B, ⌘I and ⌘U
-        // - Save/Close would take ⌘W (closing the whole window) and ⌘S (Wiki editor save)
+        // - Save/Close would take ⌘W (bypassing sheets/subpages) and ⌘S (Wiki editor save)
         // - Print would take ⌘P (Command Center)
         // - Text Editing's Find submenu would take ⌘F (Search Chats)
         CommandGroup(replacing: .textFormatting) {}
+#if os(macOS)
+        CommandGroup(replacing: .saveItem) {
+            // Not through `item`: ⌘W must stay enabled in Settings, modal sheets, and chats without
+            // an open subpage so AppKit never swallows it on a disabled menu item.
+            Button(macCloseTitle) {
+                MacWindows.performClose(model: model, openSettings: openWindow)
+            }
+            .keyboardShortcut("w", modifiers: .command)
+            Button("Close Window") {
+                MacWindows.performCloseWindow()
+            }
+            .keyboardShortcut("w", modifiers: [.command, .shift])
+        }
+#else
         CommandGroup(replacing: .saveItem) {}
+#endif
         CommandGroup(replacing: .printItem) {}
         CommandGroup(replacing: .textEditing) {}
 #if os(iOS)
@@ -696,12 +711,35 @@ struct SwarmCommands: Commands {
             Divider()
             item(Cmd.newTab)
             item(Cmd.desktop)
+#if !os(macOS)
             item(Cmd.closeTab)
+#endif
             item(Cmd.queue)
             item(Cmd.messageBox)
             item(Cmd.stop)
         }
+#if os(macOS)
+        CommandGroup(after: .windowList) {
+            Button("Show Main Window") {
+                MacWindows.bringChatWindowToFront()
+            }
+        }
+#endif
     }
+
+#if os(macOS)
+    private var macCloseTitle: String {
+        if let target = MacWindows.activeCloseTarget,
+           !ModelPickerPresenter.hasShownPopover(in: target),
+           MacWindows.frontmostModal(for: target) == nil,
+           let chatNav = MacWindows.nav(for: target),
+           chatNav.keys.palette == nil,
+           Cmd.closeTab.needs(context(chatNav)) {
+            return Cmd.closeTab.title
+        }
+        return "Close"
+    }
+#endif
 
     /// The menu bar acts on the conversation the keyboard is in.
     private func context(_ nav: Nav) -> CommandContext {
