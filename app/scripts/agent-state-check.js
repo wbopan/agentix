@@ -739,3 +739,27 @@ if (bad) process.exit(1);
   }
   console.log("recycled pane navigation lint: PASSED");
 }
+
+// Inline agentText must combine SwiftUI Text runs via BalancedReduce (O(log n) tree depth) so
+// dense mention strings never overflow iOS Thread 0's 1 MB stack, and single-line Agent Detail
+// previews must bound input via plainPreview.
+{
+  const spanSrc = fs.readFileSync(swiftPath("AgentSpan.swift"), "utf8");
+  const explorerSrc = fs.readFileSync(swiftPath("AgentDetail/TraceExplorerView.swift"), "utf8");
+  const readerSrc = fs.readFileSync(swiftPath("AgentDetail/TraceItemReader.swift"), "utf8");
+  const problems = [];
+  if (!spanSrc.includes("BalancedReduce.combine") || /out\s*=\s*Text\("\\\(out\)/.test(spanSrc)) {
+    problems.push("AgentSpan.swift: agentText must combine runs with BalancedReduce.combine instead of a linear Text fold");
+  }
+  if (!explorerSrc.includes("plainPreview(")) {
+    problems.push("TraceExplorerView.swift: single-line turn/step previews must use plainPreview(...)");
+  }
+  if (!readerSrc.includes("plainPreview(")) {
+    problems.push("TraceItemReader.swift: itemDisplayTitle previews must use plainPreview(...)");
+  }
+  if (problems.length) {
+    console.error("agent detail stack-safety check FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("agent detail stack-safety lint: PASSED");
+}

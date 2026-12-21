@@ -1643,6 +1643,31 @@ public func plain(_ text: String) -> String {
     return s.trimmingCharacters(in: .whitespaces)
 }
 
+/// Bounded single-line plain-text preview. Slices large payloads in O(maxChars) before running
+/// Markdown regex stripping so 50 KB recycled seeds or huge tool outputs never stall the main
+/// thread or feed hundreds of mentions into a `.lineLimit(1)` row.
+public func plainPreview(_ text: String, maxChars: Int = 240) -> String {
+    guard maxChars > 0 else { return "" }
+    let rawLimit = maxChars * 2
+    let head: String
+    if let cut = text.index(text.startIndex, offsetBy: rawLimit, limitedBy: text.endIndex) {
+        head = String(text[..<cut])
+    } else {
+        head = text
+    }
+    let cleaned = plain(head)
+    guard let cut = cleaned.index(cleaned.startIndex, offsetBy: maxChars, limitedBy: cleaned.endIndex),
+          cut < cleaned.endIndex else {
+        return cleaned
+    }
+    let prefix = String(cleaned[..<cut])
+    if let space = prefix.lastIndex(where: \.isWhitespace),
+       prefix.distance(from: prefix.startIndex, to: space) >= maxChars / 2 {
+        return String(prefix[..<space]).trimmingCharacters(in: .whitespaces)
+    }
+    return prefix.trimmingCharacters(in: .whitespaces)
+}
+
 /// "07:49"
 public func clock(_ ts: Double) -> String {
     let c = Calendar.current.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: ts))

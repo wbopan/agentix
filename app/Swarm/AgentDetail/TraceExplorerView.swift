@@ -544,8 +544,10 @@ struct TraceExplorerView: View {
         let accentColor: Color = turn.isRunning ? Color.green : (turn.isUserTriggered ? Color.accentColor : Color.line)
         let openerPreview: String = {
             if let op = turn.opener {
-                let raw = turn.isUserTriggered ? (op.cite?.isEmpty == false ? op.cite! : op.body) : StepText.inbox(op.body)
-                let cleaned = plain(raw)
+                let raw = turn.isUserTriggered
+                    ? (op.cite.flatMap { $0.isEmpty ? nil : $0 } ?? op.body)
+                    : StepText.inbox(op.body)
+                let cleaned = plainPreview(raw)
                 if !cleaned.isEmpty { return cleaned }
             }
             return turn.steps.first.map { itemDisplayTitle($0, turnRunning: turn.isRunning).preview } ?? "Turn #\(turn.number)"
@@ -735,7 +737,7 @@ struct TraceExplorerView: View {
             if isRunning {
                 let tail = item.tool?.command ?? item.tool?.detail ?? item.tool?.output ?? ""
                 if !tail.isEmpty {
-                    Text(plain(tail))
+                    Text(plainPreview(tail))
                         .font(.system(size: ui(10.5), design: .monospaced))
                         .foregroundStyle(Color.ink2)
                         .lineLimit(1)
