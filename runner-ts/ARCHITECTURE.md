@@ -1,7 +1,6 @@
-# Runner on Node 22: architecture and migration plan
+# Runner on Node 22: architecture
 
-This package replaces `runner/*.py` (about 28k lines of Python standard library, 16k of them in `runner.py`) with a
-TypeScript runner on Node 22. It is built side by side with the Python runner, which stays untouched until the cutover.
+This package is the TypeScript runner on Node 22 that replaced the retired Python runner (`runner/*.py`, ~28k lines of Python standard library).
 
 ## Goals
 
@@ -10,10 +9,9 @@ TypeScript runner on Node 22. It is built side by side with the Python runner, w
   link calls the store directly and follows its events.
 - Typed boundaries. Hub messages come from `@agentix/protocol` (`RunnerMessage`, `HubMessage`). App-facing JSON keeps
   its current shape, so the hub and the app need no change.
-- Drop-in compatible on disk, in both directions. The TS runner reads and writes the same files in
-  `~/.local/share/agentix` and uses the same lock file, the same `in-place-restart.json`, `pending.json` and engine
-  host sockets. A machine can switch from the Python runner to the TS runner and back without losing a conversation or a
-  running turn.
+- Compatible on disk across restarts. The runner reads and writes `~/.local/share/agentix`, taking `runner.lock` and
+  persisting `in-place-restart.json`, `pending.json`, and detached engine host sockets so an in-place restart
+  resumes without losing conversations or running turns.
 - Port behavior, not code. Dead code, duplicated implementations and workarounds that only exist because of Python
   threads are not ported (see "Not ported" below).
 
@@ -29,10 +27,10 @@ runner.mjs (one Node process)
  └─ background tasks: shared sync, R2 state, usage, plugin checks, cost index, uplink, updater (timers, no threads)
 ```
 
-- Engine hosts. Each engine process runs under a detached host that holds its stdio and relays it to one runner over
-  a Unix socket. The TS host (`host.mjs`) speaks the exact protocol of `agyhost.py`: the `{"agyhost": ...}` hello line,
-  request renumbering, replay of unanswered engine requests, `prompt_done`. The TS runner adopts hosts started by the
-  Python runner, and the Python runner adopts TS hosts. Only fields the current `agyhost.py` always sends are read.
+- Engine hosts. Each engine process runs under a detached host (`dist/agyhost.mjs`) that holds its stdio and relays
+  it to one runner over a Unix socket: the `{"agyhost": ...}` hello line, request renumbering, replay of unanswered
+  engine requests, and `prompt_done` / receipt tracking. A restarted runner reconnects to and adopts surviving hosts
+  (including hosts speaking the earlier protocol without `inherited_prompt_done`).
 - Handover. SIGUSR1 (in-place restart) and SIGTERM (stop) work as today: go silent, close the hub socket, free the
   port, detach from every host, write `pending.json` and the in-place marker, exit. The successor takes
   `runner.lock`, binds the port and adopts the hosts. The on-demand instance still logs `handed off: exiting`, which
@@ -64,11 +62,9 @@ runner.mjs (one Node process)
 
 ## Deployment overlay
 
-The private deployment currently ships `personal.py`, which `runner.py` imports when present: tool row formats for
-its own plugins, plugin health checks, gateway-only plugins, hub address, marketplace, Wiki origin, Codex gateway,
-person and ASR words. The TS runner loads an ES module instead, from `$AGENTIX_RUNNER_OVERLAY` (the installer sets
-it). The module exports a plain object that matches `Overlay` in `src/overlay.ts`. Nothing deployment-specific lives
-in this package; this includes owner-specific background-command titles that `runner.py` currently hard-codes.
+Deployment-specific configuration (custom tool row formats, plugin health checks, gateway-only plugins, hub address,
+marketplace, Wiki origin, Codex gateway, person, and ASR words) is loaded from an ES module at `$AGENTIX_RUNNER_OVERLAY`
+exporting a plain object matching `Overlay` in `src/overlay.ts`. Nothing deployment-specific lives in this package.
 
 ## Not ported
 
@@ -109,18 +105,6 @@ Duplicates merged:
 
 ## Verification
 
-- `vitest` ports the behavior covered by `runner/test_*.py` (547 tests) against real files, real sockets and real
-  child processes: a fake engine speaking ACP, recorded Claude/Codex/agy transcripts.
-- Differential check: the Python runner and the TS runner run on the same read-only copy of a home, on two
-  non-production ports, and their GET responses (`/v1/sessions`, `/v1/sessions/<id>`, `/info`, `/v1/meta`, `/v1/board`)
-  are compared.
-- Bypass run: an isolated hub and the TS runner on non-production ports and a temporary home, driving all three
-  engines, the bwrap sandbox, worktrees, the tunnel, SIGUSR1 handover (Python → TS → Python) and
-  `./agentix up|down|status`.
-
-## Cutover outside this repository
-
-The private deployment refers to the Python runner by file name. Before the Python runner can be deleted, its
-installer has to launch `node runner.mjs`, its health checks and drain scripts have to match the new process name,
-and its scripts that import `accounts`, `wiki`, `worktrees` and `render` need a replacement. Until then the Python
-files stay.
+- `npm run check` (`tsc --noEmit && vitest run`) verifies the runner against real files, real Unix/TCP sockets, real
+  sandboxes (`bwrap`/`seatbelt`), and real child processes: a fake engine speaking ACP, recorded Claude/Codex/AGY
+  transcripts, R2 state recovery, `SIGUSR1` in-place restart handover, and `./agentix up|down|status`.

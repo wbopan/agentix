@@ -581,6 +581,71 @@ it.each(["machine", "list", "file", "legacy", "success"])("validates SIGUSR1 rec
   expect(next.child.exitCode, f.output()).toBe(mode === "success" ? 0 : 1);
 });
 
+it.each(["org", "artifact", "retry", "signal"])("checks pending writes after in-place SIGUSR1 restart (%s)", async mode => {
+  const f = setup();
+  writeFileSync(join(f.state, "claude.json"), JSON.stringify({ chat: { cwd: f.home, created: Date.now() / 1000 } }));
+  const org = "/state/m1/org";
+  const file = "/state/artifacts/demo/new.txt";
+  const puts: string[] = [];
+  let failing = "";
+  const srv = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", chunk => chunks.push(chunk));
+    req.on("end", () => {
+      if (req.method === "PUT") {
+        puts.push(req.url + " " + Buffer.concat(chunks).toString());
+        if (req.url === failing) res.statusCode = 503;
+      }
+      res.end('{"items":[]}');
+    });
+  });
+  const hub = "http://127.0.0.1:" + await listen(srv);
+  const ws = new WebSocketServer({ server: srv });
+  onTestFinished(() => { ws.close(); });
+  const frames: string[] = [];
+  ws.on("connection", peer => peer.on("message", data => {
+    const type = JSON.parse(String(data)).type;
+    frames.push(type);
+    if (type === "handed_off") peer.close(1000);
+  }));
+  const old = await f.runner(hub, { AGENTIX_STATE: "r2" });
+  await vi.waitFor(() => {
+    expect(frames).toContain("hello");
+    expect(readFileSync(join(f.state, "r2-versions.json"), "utf8")).toContain('"org"');
+  }, wait);
+  old.child.kill("SIGUSR1");
+  await vi.waitFor(() => expect(old.child.exitCode, f.output()).toBe(0), wait);
+  const { child, base } = await f.runner(hub, { AGENTIX_STATE: "r2" });
+  await vi.waitFor(() => expect(frames.filter(t => t === "hello")).toHaveLength(2), wait);
+  expect(f.output()).toContain("skipping blocking R2 restore");
+  const rename = async (title: string) => {
+    const res = await fetch(base + "/v1/sessions/chat/organize", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }),
+    });
+    expect(res.status, f.output()).toBe(200);
+    await vi.waitFor(() => expect(puts.some(p => p.startsWith(org) && p.includes(title)), f.output()).toBe(true), wait);
+  };
+  failing = mode === "artifact" ? file : org;
+  await rename("first-edit");
+  if (mode === "artifact") {
+    mkdirSync(join(f.home, "artifacts/demo"), { recursive: true });
+    writeFileSync(join(f.home, "artifacts/demo/new.txt"), "upload");
+  } else {
+    await vi.waitFor(() => expect(f.output()).toContain("HTTP 503 putting org"), wait);
+    if (mode === "retry") {
+      failing = "";
+      await rename("second-edit");
+    }
+  }
+  if (mode === "signal") child.kill("SIGTERM");
+  else for (const peer of ws.clients) peer.send('{"type":"handoff"}');
+  await vi.waitFor(() => expect(child.exitCode, f.output()).not.toBeNull(), { timeout: 8000 });
+  if (mode === "artifact") expect(puts).toContain(file + " upload");
+  expect.soft(frames.filter(t => t === "hello")).toHaveLength(2);
+  expect.soft(frames.filter(t => t === "handed_off")).toHaveLength(mode === "retry" ? 1 : 0);
+  expect(child.exitCode, f.output()).toBe(mode === "retry" ? 0 : 1);
+});
+
 describe("legacy pending conversations", () => {
   it.each(["no-versions", "rejected", "empty"])("recovers after a cold restore (%s)", async mode => {
     const f = setup();

@@ -46,9 +46,11 @@ the checkout:
 
 ```sh
 cd runner-ts
-npx vitest run test/sandbox-worktrees.test.ts
+npx vitest run test/sandbox-worktrees.test.ts -t "real sandbox boundary"
 ```
 
-The tests check a commit in the agent's own worktree, denial of access to a sibling worktree,
-and cleanup of child processes. They also check that a command started **outside** the worktrees
-directory can see the worktrees. A skipped suite means the machine could not exercise a real backend.
+The tests check a Git commit inside the agent's own worktree, denial of sibling worktree reads and
+writes, forged `.git` pointers, read-only config and system paths, protection of hidden worktree
+registrations against `git worktree prune`, visibility when started **outside** `~/worktrees`, and
+cleanup of detached child processes when the run ends. A skipped suite means the machine could not
+exercise a real backend (`bwrap` or `seatbelt`).
