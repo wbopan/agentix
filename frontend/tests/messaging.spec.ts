@@ -524,6 +524,52 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     `Medium viewport responsive stagger mismatch: ${JSON.stringify(medStagger)} (expectedAi=${expectedMedAi})`,
   );
 
+  // Short reply hover bar hit-testing (PR #90 review fix): short bubbles ("I" with time-sep,
+  // "OK" without) stay text-hugging while clamping .msg-hover-bar to the bubble's left edge so
+  // Copy never clips off-screen and real pointer clicks succeed across Mac widths.
+  await page.evaluate(({ look, members, nowSec }) => {
+    window.__posted = [];
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-short-hover", state: "idle", working: false, hasOlder: false, look, members,
+      items: [
+        { id: "sh-u0", ord: 1, kind: "user", ts: nowSec - 7200, text: "earlier" },
+        { id: "sh-a1", ord: 2, kind: "agent", ts: nowSec - 60, text: "I" },
+        { id: "sh-u1", ord: 3, kind: "user", ts: nowSec - 30, text: "ping" },
+        { id: "sh-a2", ord: 4, kind: "agent", ts: nowSec - 10, text: "OK" },
+      ],
+    });
+  }, { look, members, nowSec });
+  for (const w of [920, 680]) {
+    await page.setViewportSize({ width: w, height: 844 });
+    await flush();
+    for (const [blockId, expectedText] of [["sh-a1", "I"], ["sh-a2", "OK"]] as const) {
+      const bubble = page.locator(`[data-block-id="${blockId}"] .agent-bubble`);
+      const copyBtn = page.locator(`[data-block-id="${blockId}"] .msg-hover-btn[data-hover-action="copy"]`);
+      await bubble.hover();
+      const geom = await page.evaluate((id) => {
+        const b = document.querySelector(`[data-block-id="${id}"] .agent-bubble`)!.getBoundingClientRect();
+        const bar = document.querySelector(`[data-block-id="${id}"] .msg-hover-bar`)!.getBoundingClientRect();
+        const cp = document.querySelector(`[data-block-id="${id}"] .msg-hover-btn[data-hover-action="copy"]`)!.getBoundingClientRect();
+        return {
+          bubbleW: Math.round(b.width),
+          bubbleLeft: Math.round(b.left),
+          barLeft: Math.round(bar.left),
+          copyLeft: Math.round(cp.left),
+          copyRight: Math.round(cp.right),
+        };
+      }, blockId);
+      assert(
+        geom.bubbleW < 90 && geom.barLeft >= geom.bubbleLeft - 1 && geom.copyLeft >= 0 && geom.copyRight <= w,
+        `Short reply hover bar clipped at ${w}px (${blockId}): ${JSON.stringify(geom)}`,
+      );
+      await page.evaluate(() => { window.__posted = []; });
+      await copyBtn.click();
+      const copied = await page.evaluate(() => window.__posted.find((m) => m.action === "copyText"));
+      assert(copied && copied.text === expectedText,
+        `Short reply Copy click failed at ${w}px (${blockId}): ${JSON.stringify(copied)}`);
+    }
+  }
+
   await page.evaluate(() => { document.documentElement.dataset.platform = "ios"; });
   await page.setViewportSize({ width: 390, height: 844 });
 

@@ -1236,13 +1236,15 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 6px
   border-bottom-left-radius: var(--r-small);
   -webkit-mask-box-image: none;
 }
-/* Mac hover floating Liquid Glass pill (Copy / Reply / More), anchored to the bubble's own top-right corner. */
+/* Mac hover floating Liquid Glass pill (Copy / Reply / More), anchored to the bubble's own top-right corner
+   and clamped to its left edge so short replies ("I", "OK") never push Copy off-screen. */
 .msg-hover-bar { display: none; }
 @media (any-hover: hover) {
   html[data-platform="mac"] .msg-hover-bar {
     position: absolute;
     top: -18px;
-    right: 8px;
+    /* 3 * 28px buttons + 2 * 2px gaps + 2 * 3px padding = 94px bar width, plus 8px right inset = 102px. */
+    left: max(0px, calc(100% - 102px));
     z-index: 3;
     display: inline-flex;
     align-items: center;
