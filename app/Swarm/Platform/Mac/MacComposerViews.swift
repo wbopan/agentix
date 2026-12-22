@@ -58,30 +58,16 @@ struct MacComposerPanelView: View {
                         .padding(.top, m.quoteInset)
                         .padding(.horizontal, m.quoteInset)
                 }
-                if state.voicePhase != .idle {
-                    ScrollView {
-                        Text(state.voicePreviewText)
+                ZStack(alignment: .topLeading) {
+                    MacComposerTextField(state: state)
+                        .frame(height: max(m.field, state.measuredFieldHeight))
+                    if state.voicePhase == .idle && state.text.isEmpty {
+                        Text("Ask anything")
                             .font(.system(size: (m.baseFont * state.textScale).rounded(.toNearestOrEven)))
-                            .foregroundStyle(.primary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .foregroundStyle(Color(.tertiaryLabel))
                             .padding(.horizontal, 16)
-                            .padding(.vertical, max(6, (m.field - m.lineHeight) / 2))
-                    }
-                    .frame(height: max(m.field, min(140, state.measuredFieldHeight)))
-                    .contentShape(.rect)
-                    .onTapGesture { state.onVoiceStop?() }
-                } else {
-                    ZStack(alignment: .topLeading) {
-                        MacComposerTextField(state: state)
-                            .frame(height: max(m.field, state.measuredFieldHeight))
-                        if state.text.isEmpty {
-                            Text("Ask anything")
-                                .font(.system(size: (m.baseFont * state.textScale).rounded(.toNearestOrEven)))
-                                .foregroundStyle(Color(.tertiaryLabel))
-                                .padding(.horizontal, 16)
-                                .padding(.top, max(6, (m.field - m.lineHeight) / 2))
-                                .allowsHitTesting(false)
-                        }
+                            .padding(.top, max(6, (m.field - m.lineHeight) / 2))
+                            .allowsHitTesting(false)
                     }
                 }
             }
