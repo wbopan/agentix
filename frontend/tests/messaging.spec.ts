@@ -570,7 +570,95 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     }
   }
 
-  await page.evaluate(() => { document.documentElement.dataset.platform = "ios"; });
+  // iPad independent centered reading column (640px stage, 100% AI bubbles with zero horizontal
+  // stagger, right-aligned user bubbles inside the same 640px column, full-column question card,
+  // centered time-sep, generous left/right breathing margins — matching Claude Duet on iPad).
+  await page.evaluate(({ look, members, nowSec }) => {
+    document.documentElement.dataset.platform = "ios";
+    document.documentElement.dataset.phone = "0";
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-ipad-centered", state: "idle", working: false, hasOlder: false, look, members,
+      question: {
+        id: "q-ipad-1",
+        title: "Confirm iPad rollout",
+        questions: [{ question: "Ship centered 640pt layout?", options: [{ label: "Ship it" }, { label: "Wait" }] }],
+      },
+      items: [
+        { id: "ip-u1", ord: 1, kind: "user", ts: nowSec - 3600, text: "为什么似乎大多数人没有对即将到来的超级智能时代有足够的认识。看到现在的前沿模型能力，我感觉未来五年我们再回看今天，会觉得一切都是如此难以想象。" },
+        { id: "ip-a1", ord: 2, kind: "agent", ts: nowSec - 120, text: "这种眩晕很正常，你每天站在前沿往前看，看到的坡度本来就比大多数人陡。在 iPad 上居中保持 640pt 适中阅读列，两侧自然留白，AI 气泡占满整列不错开，阅读和扫视都会稳很多。" },
+        { id: "ip-a2", ord: 3, kind: "agent", ts: nowSec - 60, text: "收到" },
+        { id: "ip-a3", ord: 4, kind: "agent", ts: nowSec - 30, text: "```ts\nconst readWidth = 640;\n```" },
+        { id: "ip-u2", ord: 5, kind: "user", ts: nowSec - 20, text: "卡片也看一下" },
+        {
+          id: "ip-card", ord: 6, kind: "tool", ts: nowSec - 10,
+          tool: {
+            name: "user_message", status: "done",
+            msg: {
+              ids: ["msg_ip_1"], head_id: "msg_ip_1", bubbles: [""], last_message: true,
+              card: {
+                blocks: [
+                  { type: "header", text: "iPad layout check" },
+                  { type: "fields", fields: [{ label: "Column", value: "640pt" }, { label: "Stagger", value: "None" }] },
+                ],
+              },
+            },
+          },
+        },
+      ],
+    });
+  }, { look, members, nowSec });
+  for (const w of [820, 1024]) {
+    await page.setViewportSize({ width: w, height: 1180 });
+    await flush();
+    const ipad = await page.evaluate((vw) => {
+      const blocks = document.querySelector(".transcript-blocks")!.getBoundingClientRect();
+      const userBubble = document.querySelector('[data-block-id="ip-u1"] .user-bubble')!.getBoundingClientRect();
+      const longAi = document.querySelector('[data-block-id="ip-a1"] .agent-body')!.getBoundingClientRect();
+      const shortAi = document.querySelector('[data-block-id="ip-a2"] .agent-body')!.getBoundingClientRect();
+      const codeAi = document.querySelector('[data-block-id="ip-a3"] .agent-body')!.getBoundingClientRect();
+      const icard = document.querySelector(".icard")!.getBoundingClientRect();
+      const qcard = document.querySelector(".question-card")!.getBoundingClientRect();
+      const sep = document.querySelector('[data-block-id="ip-a1"] .time-sep')?.getBoundingClientRect() || null;
+      return {
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        stageW: Math.round(blocks.width),
+        stageLeft: Math.round(blocks.left),
+        stageRightGap: Math.round(vw - blocks.right),
+        aiW: Math.round(longAi.width),
+        aiStagger: Math.round(blocks.right - longAi.right),
+        shortAiW: Math.round(shortAi.width),
+        codeAiW: Math.round(codeAi.width),
+        userW: Math.round(userBubble.width),
+        userRightDiff: Math.round(Math.abs(userBubble.right - blocks.right)),
+        icardW: Math.round(icard.width),
+        qcardW: Math.round(qcard.width),
+        sepCenterDiff: sep ? Math.round(Math.abs((sep.left + sep.right) / 2 - (blocks.left + blocks.right) / 2)) : -1,
+      };
+    }, w);
+    const expectedSide = Math.round((w - 640) / 2);
+    const expectedUserW = Math.round(640 - Math.max(52, 640 * 0.24));
+    assert(
+      ipad.overflow <= 0 &&
+      Math.abs(ipad.stageW - 640) <= 2 &&
+      Math.abs(ipad.stageLeft - expectedSide) <= 2 &&
+      Math.abs(ipad.stageRightGap - expectedSide) <= 2 &&
+      Math.abs(ipad.aiW - 640) <= 2 &&
+      Math.abs(ipad.aiStagger) <= 2 &&
+      ipad.shortAiW < 120 &&
+      Math.abs(ipad.codeAiW - 640) <= 2 &&
+      Math.abs(ipad.userW - expectedUserW) <= 2 &&
+      ipad.userRightDiff <= 2 &&
+      Math.abs(ipad.icardW - 460) <= 2 &&
+      Math.abs(ipad.qcardW - 640) <= 2 &&
+      ipad.sepCenterDiff >= 0 && ipad.sepCenterDiff <= 2,
+      `iPad centered 640px non-staggered layout mismatch at ${w}px: ${JSON.stringify(ipad)}`,
+    );
+  }
+
+  await page.evaluate(() => {
+    document.documentElement.dataset.platform = "ios";
+    document.documentElement.dataset.phone = "1";
+  });
   await page.setViewportSize({ width: 390, height: 844 });
 
   // Sequential multi-bubble entrance & zero-replay remap regression (duet-protocol-ui#29):

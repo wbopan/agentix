@@ -35,28 +35,33 @@
   /* Side margin of the conversation and the Overview: in line with the toolbar's round buttons. */
   --pad-x: 16px;
   /* Centered conversation stage width (messages, queued messages, composer share it).
-     Wide desktop/iPad windows expand to 960 px while individual bubbles stay capped at comfortable
-     reading widths so AI (left) and user (right) bubbles stagger naturally like Claude Duet. */
-  --read-w: 960px;
-  --agent-bubble-max: min(640px, 76%);
-  --user-bubble-max: min(540px, calc(100% - max(52px, 24%)));
+     iOS/iPadOS uses a centered 640 px reading column (~37 CJK chars / line, matching Claude Duet
+     on iPad) where AI bubbles span 100% with no horizontal stagger and iPhone naturally fits full
+     width minus --pad-x. Mac desktop expands to 960 px with staggered AI (left) / user (right)
+     bubble widths. */
+  --read-w: 640px;
+  --read-w-mac: 960px;
+  --agent-bubble-max: 100%;
+  --user-bubble-max: calc(100% - max(52px, 24%));
   /* Strip along each side where a horizontal swipe belongs to the drawers (Space.edgeSwipe). */
   --edge-swipe: 56px;
 }
 
 html[data-platform="mac"] {
   --pad-x: 32px;
-  --read-w: 960px;
+  --read-w: var(--read-w-mac);
+  --agent-bubble-max: min(640px, 76%);
+  --user-bubble-max: min(540px, calc(100% - max(52px, 24%)));
 }
 
 @media (max-width: 819px) {
-  :root {
+  html[data-platform="mac"] {
     --agent-bubble-max: min(600px, 84%);
   }
 }
 
 @media (max-width: 559px) {
-  :root {
+  html[data-platform="mac"] {
     --agent-bubble-max: 100%;
     --user-bubble-max: calc(100% - max(52px, 24%));
   }
