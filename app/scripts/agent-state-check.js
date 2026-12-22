@@ -741,6 +741,10 @@ if (bad) process.exit(1);
   if (!/\.animation\(reduceMotion\s*\|\|\s*!nav\.paneTransitionAnimated\s*\?\s*nil\s*:\s*Motion\.slow,\s*value:\s*visible\)/.test(paneSrc)) {
     problems.push("SwarmPane.swift: SplitDetail must animate right-pane visibility declaratively via .animation(..., value: visible)");
   }
+  const combinedPaneSrc = appSrc + "\n" + paneSrc + "\n" + bar;
+  if (/\b(?:threeColumns|threeColumnMinWidth|PaneColumn|columnMainShare|columnContentShare)\b/.test(combinedPaneSrc)) {
+    problems.push("SplitDetail must remain single right pane beside main chat (three-column detail mode removed)");
+  }
   if (problems.length) {
     console.error("split pane visibility check FAILED:\n  " + problems.join("\n  "));
     process.exit(1);

@@ -33,9 +33,6 @@ struct SplitDetail<Content: View>: View {
 
     /// The pane's width while its edge is being dragged; committed to `nav.paneRatio` on release.
     @State private var dragging: CGFloat?
-    /// Three columns: the main chat's and the content's widths while a column edge is being dragged.
-    @State private var draggingMain: CGFloat?
-    @State private var draggingContent: CGFloat?
     /// Live horizontal drag offset while sliding the narrow (`over`) overlay pane open or closed.
     @State private var overlayDrag: CGFloat = 0
     @State private var isDraggingOverlay = false
@@ -90,7 +87,6 @@ struct SplitDetail<Content: View>: View {
         let isSplit = nav.split
         let isShown = nav.showPane
         let currentPane = nav.pane
-        let currentAgentPane = nav.agentPane
         let canShow = active && isSplit && scopeID != nil
         let visible = canShow && isShown
         GeometryReader { geo in
@@ -109,16 +105,8 @@ struct SplitDetail<Content: View>: View {
             let over = detailSpace < 760
             let width = dragging.map { Nav.clampPane($0, in: detailSpace) }
                 ?? Nav.paneWidth(forRatio: nav.paneRatio, in: detailSpace)
-            // Three columns (main, agent, content) when content was opened beside a worker or the Board
-            // and the window has room; otherwise the content stacks over that agent in one pane.
-            let wantsThree = visible && !over && !currentPane.isAgent && currentAgentPane != nil
-            let three = wantsThree && detailSpace >= Nav.threeColumnMinWidth
-            let shares = Nav.columnWidths(main: nav.mainShare, content: nav.contentShare, in: detailSpace)
-            let contentWidth = draggingContent ?? shares.content
-            let mainWidth = draggingMain ?? min(shares.main, detailSpace - contentWidth - Nav.minAgentColumn)
-            let agentWidth = max(Nav.minAgentColumn, detailSpace - mainWidth - contentWidth - 2)
 #if os(macOS)
-            let chatWidth = three ? mainWidth : detailSpace - width - 1
+            let chatWidth = detailSpace - width - 1
 #endif
             let overlayWidth = geo.size.width
             let overlayOffset: CGFloat = {
@@ -158,31 +146,15 @@ struct SplitDetail<Content: View>: View {
                         Divider()
                             .ignoresSafeArea()
                             .allowsHitTesting(false)
-                        if three, let agent = currentAgentPane {
-                            SwarmPane(
-                                scopeID: scopeID,
-                                shown: agent,
-                                column: .agent,
-                                barWidth: agentWidth,
-                                topSafeInset: paneTopSafeInset,
-                                barTopPad: paneBarTopPad,
-                                titlebarInteractive: true
-                            )
-                                .frame(width: agentWidth)
-                            Divider()
-                                .ignoresSafeArea()
-                                .allowsHitTesting(false)
-                        }
                         SwarmPane(
                             scopeID: scopeID,
                             shown: currentPane,
-                            column: three ? .content : .single,
-                            barWidth: three ? contentWidth : width,
+                            barWidth: width,
                             topSafeInset: paneTopSafeInset,
                             barTopPad: paneBarTopPad,
                             titlebarInteractive: true
                         )
-                            .frame(width: three ? contentWidth : width)
+                            .frame(width: width)
                             .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     }
                 }
@@ -190,59 +162,7 @@ struct SplitDetail<Content: View>: View {
                 .allowsHitTesting(!(over && visible) && !isDraggingOverlay)
                 .accessibilityHidden(over && visible)
 
-                if three {
-                    // Between the main chat and the agent: moves the main chat's edge, content keeps its width.
-                    let rightWidth = agentWidth + 1 + contentWidth
-                    PaneResizeHandle(
-                        width: rightWidth,
-                        total: detailSpace,
-                        range: (Nav.minAgentColumn + contentWidth + 1)...max(Nav.minAgentColumn + contentWidth + 1, detailSpace - Nav.minMainColumn),
-                        hitWidth: handleHitWidth,
-                        onDragChanged: { next in draggingMain = detailSpace - next },
-                        onDragEnded: { final in
-                            if let final { nav.mainShare = (detailSpace - final) / detailSpace }
-                            draggingMain = nil
-                        },
-                        onReset: {
-                            withAnimation(Motion.standard) {
-                                nav.mainShare = Nav.defaultMainShare
-                                nav.contentShare = Nav.defaultContentShare
-                            }
-                        }
-                    )
-                    .frame(width: handleHitWidth)
-                    .frame(maxHeight: .infinity)
-                    .padding(.top, resizeHandleTopInset)
-                    .padding(.trailing, max(0, rightWidth + 0.5 - handleHitWidth / 2))
-                    .ignoresSafeArea(.container, edges: [.top, .bottom])
-                    .zIndex(2)
-                    .accessibilityHidden(true)
-                    // Between the agent and the content.
-                    PaneResizeHandle(
-                        width: contentWidth,
-                        total: detailSpace,
-                        range: Nav.minContentColumn...max(Nav.minContentColumn, detailSpace - mainWidth - Nav.minAgentColumn - 2),
-                        hitWidth: handleHitWidth,
-                        onDragChanged: { next in draggingContent = next },
-                        onDragEnded: { final in
-                            if let final { nav.contentShare = final / detailSpace }
-                            draggingContent = nil
-                        },
-                        onReset: {
-                            withAnimation(Motion.standard) {
-                                nav.mainShare = Nav.defaultMainShare
-                                nav.contentShare = Nav.defaultContentShare
-                            }
-                        }
-                    )
-                    .frame(width: handleHitWidth)
-                    .frame(maxHeight: .infinity)
-                    .padding(.top, resizeHandleTopInset)
-                    .padding(.trailing, max(0, contentWidth + 0.5 - handleHitWidth / 2))
-                    .ignoresSafeArea(.container, edges: [.top, .bottom])
-                    .zIndex(2)
-                    .accessibilityHidden(true)
-                } else if visible, !over {
+                if visible, !over {
                     PaneResizeHandle(
                         width: width,
                         total: detailSpace,
@@ -342,9 +262,6 @@ struct SplitDetail<Content: View>: View {
             .onChange(of: over && visible) { _, overlayOpen in
                 if overlayOpen { dismissKeyboard() }
             }
-            .onChange(of: three, initial: true) { _, now in
-                if active, nav.threeColumns != now { nav.threeColumns = now }
-            }
 
             .drawerPan(
                 DrawerPanGesture(
@@ -391,8 +308,6 @@ struct SplitDetail<Content: View>: View {
 private struct PaneResizeHandle: UIViewRepresentable {
     let width: CGFloat
     let total: CGFloat
-    /// Allowed widths to the right of the handle; the two-column pane's limits when nil.
-    var range: ClosedRange<CGFloat>? = nil
     let hitWidth: CGFloat
     let onDragChanged: (CGFloat) -> Void
     let onDragEnded: (CGFloat?) -> Void
@@ -413,7 +328,6 @@ private struct PaneResizeHandle: UIViewRepresentable {
             || abs(context.coordinator.total - total) > 0.25
         context.coordinator.currentWidth = width
         context.coordinator.total = total
-        context.coordinator.range = range
         context.coordinator.onDragChanged = onDragChanged
         context.coordinator.onDragEnded = onDragEnded
         context.coordinator.onReset = onReset
@@ -449,14 +363,12 @@ private struct PaneResizeHandle: UIViewRepresentable {
     final class Coordinator: NSObject, UIPointerInteractionDelegate, UIGestureRecognizerDelegate {
         var currentWidth: CGFloat
         var total: CGFloat
-        var range: ClosedRange<CGFloat>?
         var onDragChanged: (CGFloat) -> Void
         var onDragEnded: (CGFloat?) -> Void
         var onReset: () -> Void
 
         private func clamp(_ w: CGFloat) -> CGFloat {
-            guard let range else { return Nav.clampPane(w, in: total) }
-            return min(range.upperBound, max(range.lowerBound, w))
+            Nav.clampPane(w, in: total)
         }
 
         let handleView = ResizeHandleUIView()
@@ -808,10 +720,6 @@ struct WindowTopSafeAreaObserver: UIViewRepresentable {
 }
 #endif
 
-/// Which part of the right side a `SwarmPane` is: the only pane, or one of two columns
-/// (agent beside content) when the window has room for three.
-enum PaneColumn { case single, agent, content }
-
 /// What a pane shows as a whole, for its page transition.
 private struct PaneFace: Equatable {
     let scope: String
@@ -822,9 +730,8 @@ struct SwarmPane: View {
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
     let scopeID: String
-    /// The page this pane shows: `nav.pane`, or `nav.agentPane` for the agent column.
+    /// The page this pane shows (`nav.pane`).
     let shown: Nav.Pane
-    var column: PaneColumn = .single
     let barWidth: CGFloat
     var topSafeInset: CGFloat = 0
     var barTopPad: CGFloat = PaneSafariBar.topPad
@@ -907,7 +814,7 @@ struct SwarmPane: View {
             // Three 32pt controls plus a readable title, spacing and edge padding.
             return max(220, barWidth - PaneToolbar.leadingInset)
         }
-        return barWidth - (column == .agent ? 0 : 4)
+        return barWidth - 4
     }
 #endif
 
@@ -920,7 +827,6 @@ struct SwarmPane: View {
         return PaneSafariBar(
             scopeID: scopeID,
             shown: shown,
-            column: column,
             desktopSession: desktopSession,
             fileController: fileController,
             onArtifactReload: { artifactReload += 1 },
@@ -995,7 +901,7 @@ struct SwarmPane: View {
 
     /// The page this pane shows is gone: show the Overview in its place.
     private func fallBack() {
-        if column == .agent { nav.agentPane = .members } else { nav.pane = .members }
+        nav.pane = .members
     }
 }
 

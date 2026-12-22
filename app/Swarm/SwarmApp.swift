@@ -246,7 +246,7 @@ final class Nav {
     struct PaneLayout: Codable, Equatable {
         var showPane: Bool
         var pane: Pane
-        /// The agent column behind content (see `Nav.agentPane`); optional so older layouts decode.
+        /// The peer remembered behind stacked content for Back / `⌘W` (`Nav.agentPane`); optional so older layouts decode.
         var agentPane: Pane?
         var artifactSessionID: String?
         var lastUsedAt: Double
@@ -298,8 +298,8 @@ final class Nav {
         }
         didSet {
             guard pane != oldValue else { return }
-            // Content opened from the Overview stands alone; opened from a worker or the Board, it
-            // goes beside that agent (`agentPane`), in a third column when the window is wide enough.
+            // Content opened from the Overview returns to the Overview; opened from a peer,
+            // remember that peer (`agentPane`) so Back / `⌘W` returns to it.
             if pane.isAgent {
                 agentPane = pane
             } else if oldValue == .members {
@@ -413,7 +413,7 @@ final class Nav {
             phonePop = 0
         }
     }
-    /// The agent column (Overview, Board or a worker) that content in `pane` was opened beside.
+    /// The peer (or Overview) remembered behind content stacked in `pane`, used by Back and `⌘W`.
     /// Equal to `pane` while `pane` is an agent page; nil when content was opened from the Overview.
     var agentPane: Pane? {
         didSet {
@@ -425,42 +425,10 @@ final class Nav {
     }
     /// A restored full-width pane would hide the newly selected conversation.
     var paneCoversMain = false
-    /// Set by `SplitDetail`: the agent column and the content are side by side right now.
-    var threeColumns = false {
-        didSet { if threeColumns != oldValue { syncPaneHostVisibility() } }
-    }
 
-    /// Closes the content column: back to the agent it was opened beside, or the Overview.
+    /// Closes the content subpage: back to the peer it was opened from, or the Overview.
     func closeContent() {
         pane = agentPane ?? .members
-    }
-
-    // Three columns: main chat, agent, content. Shares of the detail width, with minimum widths.
-    static let minMainColumn: CGFloat = 380
-    static let minAgentColumn: CGFloat = 340
-    static let minContentColumn: CGFloat = 420
-    static var threeColumnMinWidth: CGFloat { minMainColumn + minAgentColumn + minContentColumn }
-    static let defaultMainShare: CGFloat = 0.36
-    static let defaultContentShare: CGFloat = 0.36
-    private static let mainShareKey = "columnMainShare"
-    private static let contentShareKey = "columnContentShare"
-    var mainShare: CGFloat = Nav.savedShare(Nav.mainShareKey, Nav.defaultMainShare) {
-        didSet { UserDefaults.standard.set(Double(mainShare), forKey: Self.mainShareKey) }
-    }
-    var contentShare: CGFloat = Nav.savedShare(Nav.contentShareKey, Nav.defaultContentShare) {
-        didSet { UserDefaults.standard.set(Double(contentShare), forKey: Self.contentShareKey) }
-    }
-    private static func savedShare(_ key: String, _ fallback: CGFloat) -> CGFloat {
-        let r = UserDefaults.standard.double(forKey: key)
-        return r.isFinite && r > 0.1 && r < 0.8 ? CGFloat(r) : fallback
-    }
-
-    /// Main, agent and content widths in `total`, each at least its minimum.
-    static func columnWidths(main mainShare: CGFloat, content contentShare: CGFloat,
-                             in total: CGFloat) -> (main: CGFloat, agent: CGFloat, content: CGFloat) {
-        let content = max(minContentColumn, min(total * contentShare, total - minMainColumn - minAgentColumn))
-        let main = max(minMainColumn, min(total * mainShare, total - content - minAgentColumn))
-        return (main, max(0, total - main - content), content)
     }
     /// The right pane's share of the detail column (`0.15...0.85`), persisted across window resizes,
     /// sidebar toggles, and conversation switches.
@@ -569,7 +537,6 @@ final class Nav {
             paneVisible = showPane && current != nil && page == nil
             if paneVisible {
                 visiblePanes.append(pane)
-                if threeColumns, let agentPane { visiblePanes.append(agentPane) }
             }
         } else {
             paneVisible = drawer == .swarm && current != nil && page == nil
@@ -680,9 +647,7 @@ final class Nav {
             saveCurrentPaneLayout()
         }
         // The outgoing chat's page is still on screen: keep how it looks for when it comes back.
-        for shown in [pane, agentPane] {
-            if case .web(let id)? = shown { webTabs[id]?.capture() }
-        }
+        if case .web(let id) = pane { webTabs[id]?.capture() }
         activeLayoutScope = scopeID
         paneTransitionAnimated = false
         isRestoringLayout = true
@@ -790,10 +755,9 @@ final class Nav {
         return SwarmRouting.resolvedSession(id, replacements: map)
     }
 
-    /// The worker chat on screen in the pane: the pane itself, or the agent column beside content.
+    /// The worker chat on screen in the pane.
     var paneMember: String? {
         if case .member(let id) = pane { return id }
-        if threeColumns, case .member(let id)? = agentPane { return id }
         return nil
     }
 
@@ -958,14 +922,9 @@ final class Nav {
         showAgent(target == current ? .members : .member(target))
     }
 
-    /// Shows an agent page; with three columns on screen it replaces the agent column and the
-    /// content stays open beside it.
+    /// Shows an agent page in the right pane.
     func showAgent(_ agent: Pane) {
-        if threeColumns, showPane, !pane.isAgent {
-            agentPane = agent
-        } else {
-            pane = agent
-        }
+        pane = agent
         if !showPane { setShowPane(true, animated: true) }
     }
 
