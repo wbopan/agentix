@@ -768,6 +768,7 @@ async function runPendingTrayTest(browser, baseUrl, outDir) {
   // 1. Visual showcase shots (Mac + iPhone, Light + Dark) with sending (quoted, inline in the transcript), queued (with thumbnail), failed, and scroll-to-bottom button clear of tray
   const shotCases = [
     { name: "pending-tray-mac", platform: "mac", width: 980, height: 820 },
+    { name: "pending-tray-ipad", platform: "ios", width: 890, height: 834 },
     { name: "pending-tray-iphone", platform: "ios", width: 393, height: 852 },
   ];
   for (const c of shotCases) {

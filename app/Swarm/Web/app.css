@@ -1802,7 +1802,7 @@ html[data-platform="mac"] .md blockquote { margin: 8px 0 9px; }
 [data-slot="question"] { position: relative; z-index: 2; }
 .question-card {
   width: 100%;
-  max-width: min(560px, 100%);
+  max-width: var(--agent-bubble-max);
   margin: 8px 0 4px;
   background: var(--card);
   border: var(--hairline) solid var(--line);
@@ -1813,6 +1813,7 @@ html[data-platform="mac"] .md blockquote { margin: 8px 0 9px; }
   flex-direction: column;
   gap: 14px;
 }
+html[data-platform="mac"] .question-card { max-width: min(560px, var(--agent-bubble-max)); }
 /* The card's controls sit 12px in from its 22px corner with a 10px radius of their own, so the
    corners are concentric; text keeps a 16px margin. */
 .question-title, .question-answer { padding: 2px 4px 0; }

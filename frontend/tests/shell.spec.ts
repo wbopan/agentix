@@ -534,7 +534,7 @@ test("web shell composer stays flush with chat stage across desktop and phone wi
   await page.setViewportSize({ width: 1440, height: 860 });
   await signIn(page, `#/chat/${id}`);
   await expect(chatFrame(page).locator(".agent-body").first()).toContainText("Alignment check reply.");
-  for (const w of [1440, 1280, 1200, 390]) {
+  for (const w of [1440, 1280, 1200, 800, 799, 680, 390]) {
     await page.setViewportSize({ width: w, height: 860 });
     await expect.poll(async () => {
       return page.evaluate(() => {

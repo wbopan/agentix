@@ -113,10 +113,11 @@ html, body { margin: 0; height: 100%; background: var(--paper); overflow: hidden
 #frames iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; background: transparent; }
 
 /* ---- The composer ---- */
-/* Match the chat iframe's --pad-x (32px desktop / 16px narrow) so .composer-box stays flush with the stage. */
+/* Match the chat iframe's --pad-x and --read-w (Mac 32px/960px desktop; iOS 16px/640px narrow)
+   so .composer-box stays flush with the stage across every viewport width. */
 #composer { flex: none; padding: 6px 32px calc(12px + env(safe-area-inset-bottom, 0px)); }
 .composer-box {
-  max-width: var(--read-w, 960px);
+  max-width: var(--read-w-mac, 960px);
   margin: 0 auto;
   background: var(--card);
   border: 1px solid var(--line);
@@ -247,6 +248,7 @@ html, body { margin: 0; height: 100%; background: var(--paper); overflow: hidden
   #bar { padding: 0 12px; }
   #bar-sub { display: none; }
   #composer { padding: 4px 16px calc(8px + env(safe-area-inset-bottom, 0px)); }
+  .composer-box { max-width: var(--read-w, 640px); }
 }
 @media (prefers-reduced-motion: reduce) { #side { transition: none; } }
 
