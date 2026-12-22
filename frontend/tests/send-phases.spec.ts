@@ -868,8 +868,8 @@ async function runPendingTrayTest(browser, baseUrl, outDir) {
         const rootStyle = getComputedStyle(root);
         const userCol = root.getBoundingClientRect().width
           - parseFloat(rootStyle.paddingLeft) - parseFloat(rootStyle.paddingRight);
-        // .block-user leaves a max(52px, 24%) gutter on the left (app.css .block-user).
-        const expectedMaxWidth = userCol - Math.max(52, userCol * 0.24);
+        // .user-bubble caps at 540px on wide stages or leaves a max(52px, 24%) left gutter (tokens.css).
+        const expectedMaxWidth = Math.min(540, userCol - Math.max(52, userCol * 0.24));
         const pendingList = tray.querySelector(".pending-list");
         const pendingListStyle = getComputedStyle(pendingList);
         const actualMaxCardWidth = parseFloat(pendingListStyle.maxWidth)
