@@ -112,7 +112,6 @@ struct PaneSafariBar: View {
     @Environment(Nav.self) private var nav
     let scopeID: String
     let shown: Nav.Pane
-    var column: PaneColumn = .single
     let desktopSession: DesktopSession
     var fileController: FileViewerController? = nil
     let onArtifactReload: () -> Void
@@ -169,10 +168,10 @@ struct PaneSafariBar: View {
         if case .desktop = shown { return true }
         return false
     }
-    /// Content stacked over the worker or Board it was opened from (no room for three columns):
+    /// Content stacked over the peer it was opened from:
     /// the back button returns to that agent and names it.
     private var stackedAgent: Nav.Pane? {
-        guard column == .single, !shown.isAgent, let agent = nav.agentPane, agent != .members else { return nil }
+        guard !shown.isAgent, let agent = nav.agentPane, agent != .members else { return nil }
         return agent
     }
 
@@ -180,12 +179,10 @@ struct PaneSafariBar: View {
     /// waits on a question. The peer shown here asking needs no pointer elsewhere.
     private var askingDot: Color? {
         guard isSubpage else { return nil }
-        var shownIDs: Set<String> = []
-        for pane in [shown, nav.agentPane].compactMap({ $0 }) {
-            if case .member(let id) = pane { shownIDs.insert(id) }
-        }
+        let shownID: String?
+        if case .member(let id) = shown { shownID = id } else { shownID = nil }
         let asking = model.peers(for: scopeID).contains { p in
-            guard let conv = p.session, !shownIDs.contains(conv) else { return false }
+            guard let conv = p.session, conv != shownID else { return false }
             return model.agentState(p) == .asking
         }
         return asking ? .orange : nil
@@ -208,9 +205,7 @@ struct PaneSafariBar: View {
                     titlebarInteractive: titlebarInteractive
                 )
             }
-            if column != .agent {
-                PaneSidebarToggle(darkSurface: isDesktop, statusColor: askingDot, titlebarInteractive: titlebarInteractive)
-            }
+            PaneSidebarToggle(darkSurface: isDesktop, statusColor: askingDot, titlebarInteractive: titlebarInteractive)
         }
         .padding(.horizontal, Self.horizontalPad)
         .padding(.top, effectiveTopPad)
@@ -220,22 +215,7 @@ struct PaneSafariBar: View {
 
     @ViewBuilder
     private var leadingSlot: some View {
-        if column == .content {
-            Button {
-                dismissKeyboard()
-                nav.closeContent()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: Self.iconSize - 1, weight: .semibold))
-                    .foregroundStyle(isDesktop ? Color.white : Color.primary)
-                    .frame(width: Self.circleSize, height: Self.circleSize)
-                    .glassControl(.circle, tint: isDesktop ? Color.darkGlassTint : nil)
-            }
-            .buttonStyle(.plain)
-            .modifier(GlassSurfaceModifier(darkSurface: isDesktop))
-            .help("Close")
-            .accessibilityLabel("Close")
-        } else if let agent = stackedAgent, availableWidth >= 480 {
+        if let agent = stackedAgent, availableWidth >= 480 {
             Button {
                 dismissKeyboard()
                 nav.pane = agent
@@ -260,7 +240,7 @@ struct PaneSafariBar: View {
         } else if isSubpage {
             Button {
                 dismissKeyboard()
-                if column == .agent { nav.agentPane = .members } else { nav.pane = stackedAgent ?? .members }
+                nav.pane = stackedAgent ?? .members
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: Self.iconSize, weight: .semibold))

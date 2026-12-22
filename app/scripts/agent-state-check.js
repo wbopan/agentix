@@ -741,6 +741,19 @@ if (bad) process.exit(1);
   if (!/\.animation\(reduceMotion\s*\|\|\s*!nav\.paneTransitionAnimated\s*\?\s*nil\s*:\s*Motion\.slow,\s*value:\s*visible\)/.test(paneSrc)) {
     problems.push("SwarmPane.swift: SplitDetail must animate right-pane visibility declaratively via .animation(..., value: visible)");
   }
+  const tabsSrc = fs.readFileSync(swiftPath("PaneTabs.swift"), "utf8");
+  const combinedPaneSrc = appSrc + "\n" + paneSrc + "\n" + bar + "\n" + tabsSrc;
+  if (/\b(?:threeColumns|threeColumnMinWidth|PaneColumn|columnMainShare|columnContentShare)\b/.test(combinedPaneSrc)) {
+    problems.push("SplitDetail must remain single right pane beside main chat (three-column detail mode removed)");
+  }
+  const hstackSlice = split.slice(split.indexOf("HStack(spacing: 0)"), split.indexOf(".offset(x: over"));
+  if ((hstackSlice.match(/\bSwarmPane\(/g) || []).length !== 1) {
+    problems.push("SwarmPane.swift: SplitDetail HStack must render exactly one SwarmPane beside the main chat");
+  }
+  const paneBarSlice = pane.slice(pane.indexOf("private var paneBar:"), pane.indexOf("@ViewBuilder private var content:"));
+  if (/CGFloat\.infinity/.test(paneBarSlice) || !/let availableWidth = barWidth\b/.test(paneBarSlice)) {
+    problems.push("SwarmPane.swift: paneBar must pass barWidth (not CGFloat.infinity) on iOS/iPadOS so narrow panes fold controls");
+  }
   if (problems.length) {
     console.error("split pane visibility check FAILED:\n  " + problems.join("\n  "));
     process.exit(1);

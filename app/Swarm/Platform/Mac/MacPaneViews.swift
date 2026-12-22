@@ -7,8 +7,6 @@ import SwiftUI
 struct PaneResizeHandle: NSViewRepresentable {
     let width: CGFloat
     let total: CGFloat
-    /// Allowed widths to the right of the handle; the two-column pane's limits when nil.
-    var range: ClosedRange<CGFloat>? = nil
     let hitWidth: CGFloat
     let onDragChanged: (CGFloat) -> Void
     let onDragEnded: (CGFloat?) -> Void
@@ -26,9 +24,8 @@ struct PaneResizeHandle: NSViewRepresentable {
 
     private func update(_ view: HandleView) {
         view.currentWidth = width
-        view.clamp = { [total, range] w in
-            guard let range else { return Nav.clampPane(w, in: total) }
-            return min(range.upperBound, max(range.lowerBound, w))
+        view.clamp = { [total] w in
+            Nav.clampPane(w, in: total)
         }
         view.onDragChanged = onDragChanged
         view.onDragEnded = onDragEnded

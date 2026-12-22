@@ -510,7 +510,7 @@ extension Nav {
         livePages.append(id)
         while livePages.count > Self.livePages {
             guard let evictIdx = livePages.firstIndex(where: { old in
-                old != id && pane != .web(old) && agentPane != .web(old) && !phoneStack.contains(.web(old))
+                old != id && pane != .web(old) && !phoneStack.contains(.web(old))
             }) else { break }
             let old = livePages.remove(at: evictIdx)
             webTabs[old]?.drop()
