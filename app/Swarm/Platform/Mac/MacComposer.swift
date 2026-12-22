@@ -253,7 +253,7 @@ final class ComposerView: NSView {
     }
 
     func submit(_ mode: String) {
-        guard !config.readOnly, config.screen != .none else { return }
+        guard !config.readOnly, config.screen != .none, state.voicePhase == .idle else { return }
         let raw = expandMentions(state.text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !raw.isEmpty || !state.attachments.isEmpty else { return }
         closeComplete()

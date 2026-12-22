@@ -973,7 +973,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     func submit(_ mode: String) {
-        guard !config.readOnly, config.screen != .none else { return }
+        guard !config.readOnly, config.screen != .none, voice.phase == .idle else { return }
         let raw = expandMentions(text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !raw.isEmpty || !attachments.isEmpty else { return }
         closeComplete()
@@ -1528,7 +1528,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     private func exitVoice(restore: Bool) {
-        let restored = voice.preDraft
+        exitVoice(finalText: restore ? voice.preDraft : nil, scrollToCaret: nil)
+    }
+
+    private func exitVoice(finalText: String?, scrollToCaret: Int? = nil) {
         voice.phase = .idle
         voice.hold = false
         voice.zone = .send
@@ -1538,7 +1541,18 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         voice.pointer = nil
         releaseHoldLocks()
         if isFirstResponder { resignFirstResponder() }
-        if restore { setText(restored) }
+        if let finalText {
+            settingTextProgrammatically = true
+            textView.text = finalText
+            textView.typingAttributes = bodyAttributes
+            restyleText()
+            if let caret = scrollToCaret {
+                let clamped = max(0, min(caret, (finalText as NSString).length))
+                textView.selectedRange = NSRange(location: clamped, length: 0)
+            }
+            settingTextProgrammatically = false
+            syncActionButton()
+        }
         renderVoice()
     }
 
@@ -1589,7 +1603,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             Motion.setVisible(toolbar, visible: !active, offsetY: 0, scale: 1, animated: canAnimate)
             Motion.setVisible(voiceBar, visible: active, offsetY: 0, scale: 1, animated: canAnimate)
         }
-        syncFieldHeight(animated: canAnimate)
+        syncFieldHeight(animated: canAnimate, forceReflow: toggled)
         relayout(animated: canAnimate)
     }
 
@@ -1601,10 +1615,13 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let out = NSMutableAttributedString()
         let (confirmed, pending) = splitVoicePreview()
         let hasVoice = !voice.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        var revealOffset: Int?
         if !hasVoice {
             out.append(NSAttributedString(string: voice.preDraft, attributes: base))
         } else if voice.phase == .finalizing {
-            out.append(NSAttributedString(string: Self.insertVoiceText(voice.preBefore, voice.preAfter, voice.text).text, attributes: base))
+            let inserted = Self.insertVoiceText(voice.preBefore, voice.preAfter, voice.text)
+            out.append(NSAttributedString(string: inserted.text, attributes: base))
+            revealOffset = inserted.caret
         } else {
             if !confirmed.isEmpty {
                 let trailing = confirmed.hasSuffix(" ") && !pending.isEmpty ? " " : ""
@@ -1616,6 +1633,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
                 let lead = confirmed.isEmpty && ComposerTextHelpers.needsVoiceSpace(voice.preBefore, pending) ? " " : ""
                 out.append(NSAttributedString(string: lead + pending, attributes: base))
             }
+            revealOffset = out.length
             if !voice.preAfter.isEmpty {
                 let tail = pending.isEmpty ? confirmed.trimmingCharacters(in: .whitespaces) : pending
                 out.append(NSAttributedString(string: (ComposerTextHelpers.needsVoiceSpace(tail, voice.preAfter) ? " " : "") + voice.preAfter, attributes: base))
@@ -1629,7 +1647,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
                 voicePreview.setContentOffset(CGPoint(x: 0, y: min(max(0, textView.contentOffset.y), maxY)), animated: false)
             }
         } else if out.length > 0, voicePreview.bounds.height > 0 {
-            voicePreview.scrollRangeToVisible(NSRange(location: out.length - 1, length: 1))
+            let target = max(0, min((revealOffset ?? out.length) - 1, out.length - 1))
+            voicePreview.scrollRangeToVisible(NSRange(location: target, length: 1))
         }
     }
 
@@ -1699,16 +1718,19 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             let mode = (msg["mode"] as? String).flatMap { $0 == "send" || $0 == "stop" ? $0 : nil } ?? voice.finishMode
             let pre = voice.preDraft, before = voice.preBefore, after = voice.preAfter
             let editAfter = voice.editAfter
-            exitVoice(restore: false)
             if !finalText.isEmpty, let path = msg["audioPath"] as? String { voiceRecordings.append(path) }
             if mode == "send" {
-                if finalText.isEmpty { setText(pre); return }
-                setText(Self.insertVoiceText(before, after, finalText).text)
+                if finalText.isEmpty {
+                    exitVoice(restore: true)
+                    return
+                }
+                let combined = Self.insertVoiceText(before, after, finalText).text
+                exitVoice(finalText: combined)
                 submit("steer")
                 return
             }
             let (combined, caret) = finalText.isEmpty ? (pre, (before as NSString).length) : Self.insertVoiceText(before, after, finalText)
-            setText(combined)
+            exitVoice(finalText: combined, scrollToCaret: caret)
             if editAfter { focus(caret: caret, quiet: !voice.editByTouch) }
             scheduleDraftSync()
         case "cancelled":

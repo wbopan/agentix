@@ -501,15 +501,49 @@ if (bad) process.exit(1);
   }
   const macViewsSrc = fs.readFileSync(path.join(dir, "Platform/Mac", "MacComposerViews.swift"), "utf8");
   const macFieldSrc = fs.readFileSync(path.join(dir, "Platform/Mac", "MacComposerTextField.swift"), "utf8");
+  const macComposerSrc = fs.readFileSync(path.join(dir, "Platform/Mac", "MacComposer.swift"), "utf8");
   if (/if\s+state\.voicePhase\s*!=\s*\.idle\s*\{[\s\S]*?ScrollView[\s\S]*?voicePreviewText/.test(macViewsSrc) ||
       /min\(\s*140\s*,\s*state\.measuredFieldHeight\s*\)/.test(macSrc)) {
     problems.push("MacComposer*.swift: keep MacComposerTextField mounted during voice without a separate 140pt SwiftUI preview cap (prevents multiline height jump)");
   }
-  if (!macFieldSrc.includes("ComposerFieldHeight.clamped(") || !macFieldSrc.includes("ComposerFieldHeight.usableTextContainerWidth(")) {
-    problems.push("MacComposerTextField.swift: measure height through ComposerFieldHeight.clamped and guard width with usableTextContainerWidth");
+  const extractClampedCalls = (s) => {
+    const marker = "ComposerFieldHeight.clamped(";
+    const calls = [];
+    let pos = 0;
+    while ((pos = s.indexOf(marker, pos)) !== -1) {
+      let depth = 1;
+      let i = pos + marker.length;
+      while (i < s.length && depth > 0) {
+        if (s[i] === "(") depth += 1;
+        else if (s[i] === ")") depth -= 1;
+        i += 1;
+      }
+      calls.push(s.slice(pos, i));
+      pos = i;
+    }
+    return calls;
+  };
+  const macClampCalls = extractClampedCalls(macFieldSrc);
+  if (macClampCalls.length < 1 || !macClampCalls.every((c) => /\bmaxLines:\s*m\.maxLines\b/.test(c)) ||
+      !macFieldSrc.includes("ComposerFieldHeight.usableTextContainerWidth(")) {
+    problems.push("MacComposerTextField.swift: measure height through ComposerFieldHeight.clamped(..., maxLines: m.maxLines) and guard width with usableTextContainerWidth");
   }
-  if (!src.includes("ComposerFieldHeight.clamped(") || /line\s*\*\s*6\s*\+\s*2\s*\*\s*inset/.test(src)) {
-    problems.push("Composer.swift: idle and voice field heights must share ComposerFieldHeight.clamped with maxLines (no 6-line voice collapse)");
+  const iosMeasureSlice = src.slice(src.indexOf("private func measureFieldHeight("), src.indexOf("private var stripHeight:"));
+  const iosClampCalls = extractClampedCalls(iosMeasureSlice);
+  if (iosClampCalls.length !== 2 || !iosClampCalls.every((c) => /\bmaxLines:\s*m\.maxLines\b/.test(c)) ||
+      /line\s*\*\s*6\s*\+\s*2\s*\*\s*inset/.test(src)) {
+    problems.push("Composer.swift: both idle and voice branches of measureFieldHeight must call ComposerFieldHeight.clamped(..., maxLines: m.maxLines)");
+  }
+  const macSubmitSlice = macComposerSrc.slice(macComposerSrc.indexOf("func submit(_ mode: String)"), macComposerSrc.indexOf("func submit(_ mode: String)") + 180);
+  const iosSubmitSlice = src.slice(src.indexOf("func submit(_ mode: String)"), src.indexOf("func submit(_ mode: String)") + 180);
+  if (!macSubmitSlice.includes("state.voicePhase == .idle") || !iosSubmitSlice.includes("voice.phase == .idle")) {
+    problems.push("MacComposer.swift / Composer.swift: submit(_:) must reject submissions while voice dictation is active (prevents Cmd+Return sending pre-voice draft)");
+  }
+  const iosFinalSlice = src.slice(src.indexOf('case "final":'), src.indexOf('case "cancelled":'));
+  const macFinalSlice = macComposerSrc.slice(macComposerSrc.indexOf('case "final":'), macComposerSrc.indexOf('case "cancelled":'));
+  if (iosFinalSlice.includes("exitVoice(restore: false)") || macFinalSlice.includes("exitVoice(restore: false)") ||
+      !iosFinalSlice.includes("exitVoice(finalText:") || !macFinalSlice.includes("exitVoice(finalText:")) {
+    problems.push("MacComposer.swift / Composer.swift: voice final must commit combined text atomically in exitVoice(finalText:) before relayout");
   }
   const fills = src.match(/field\.backgroundColor = [^\n]*/g) || [];
   if (fills.length !== 1 || !/= ComposerFill\.field$/.test(fills[0])) {
