@@ -128,9 +128,7 @@ final class ComposerView: NSView {
         let strip: CGFloat = state.attachments.isEmpty ? 0 : (56 + 12)
         let quote: CGFloat = (state.pendingQuote != nil && config.screen == .chat && !config.readOnly)
             ? (m.quoteInset + m.quoteHeight + m.quoteGap) : 0
-        let fieldH = state.voicePhase != .idle
-            ? max(m.field, min(140, state.measuredFieldHeight))
-            : max(m.field, state.measuredFieldHeight)
+        let fieldH = max(m.field, state.measuredFieldHeight)
         return 2 * m.pad + strip + quote + fieldH + m.rowGap + m.toolbar
     }
 
@@ -331,12 +329,14 @@ final class ComposerView: NSView {
                 return (t, (u["definite"] as? Bool) ?? false)
             }
             state.refreshVoicePreview()
+            state.textView?.syncVoiceDisplay(active: true, text: state.voicePreviewText, scrollToCaret: state.voicePreviewCaret)
             relayout(animated: true)
         case "finalizing":
             guard state.voicePhase != .idle else { return }
             state.voicePhase = .finalizing
             if let mode = msg["mode"] as? String, mode == "send" || mode == "stop" { state.voiceFinishMode = mode }
             state.refreshVoicePreview()
+            state.textView?.syncVoiceDisplay(active: true, text: state.voicePreviewText, scrollToCaret: state.voicePreviewCaret)
         case "final":
             let ack = { if let id = msg["draftId"] as? String { self.onEvent?(.voiceDelivered(id)) } }
             let finalText = ((msg["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -353,16 +353,19 @@ final class ComposerView: NSView {
             let mode = (msg["mode"] as? String).flatMap { $0 == "send" || $0 == "stop" ? $0 : nil } ?? state.voiceFinishMode
             let pre = state.voicePreDraft, before = state.voicePreBefore, after = state.voicePreAfter
             let editAfter = state.voiceEditAfter
-            exitVoice(restore: false)
             if !finalText.isEmpty, let path = msg["audioPath"] as? String { voiceRecordings.append(path) }
             if mode == "send" {
-                if finalText.isEmpty { setText(pre); return }
-                setText(Self.insertVoiceText(before, after, finalText).text)
+                if finalText.isEmpty {
+                    exitVoice(restore: true)
+                    return
+                }
+                let combined = Self.insertVoiceText(before, after, finalText).text
+                exitVoice(finalText: combined)
                 submit("steer")
                 return
             }
             let (combined, caret) = finalText.isEmpty ? (pre, (before as NSString).length) : Self.insertVoiceText(before, after, finalText)
-            setText(combined)
+            exitVoice(finalText: combined, scrollToCaret: caret)
             if editAfter { focus(caret: caret, quiet: true) }
             scheduleDraftSync()
         case "cancelled":
@@ -391,6 +394,7 @@ final class ComposerView: NSView {
     private func syncOverlayLayout() {
         guard bounds.width > 0, bounds.height > 0 else { return }
         let col = column
+        state.fieldWidth = max(0, col.width - 2 * ComposerMetrics.pad)
         let bottomPad = bottomPadding(safeBottom: 0)
         let stackH = contentHeight
         let stackTop = max(0, bounds.height - bottomPad - stackH)
@@ -553,7 +557,11 @@ final class ComposerView: NSView {
 
     private func setText(_ value: String) {
         state.text = value
-        state.textView?.setProgrammaticText(value)
+        if let tv = state.textView {
+            if state.voicePhase == .idle { tv.setProgrammaticText(value) }
+        } else if value.isEmpty {
+            state.measuredFieldHeight = ComposerMetrics.field
+        }
         relayout()
     }
 
@@ -816,6 +824,7 @@ final class ComposerView: NSView {
         state.resetWave()
         state.refreshVoicePreview()
         blur()
+        state.textView?.syncVoiceDisplay(active: true, text: state.voicePreviewText, scrollToCaret: nil)
         relayout(animated: true)
         onEvent?(.voiceStart)
     }
@@ -831,18 +840,30 @@ final class ComposerView: NSView {
         state.voicePhase = .finalizing
         state.voiceFinishMode = action
         state.refreshVoicePreview()
+        state.textView?.syncVoiceDisplay(active: true, text: state.voicePreviewText, scrollToCaret: state.voicePreviewCaret)
         onEvent?(.voiceEnd(mode: action))
         return true
     }
 
     private func exitVoice(restore: Bool) {
-        let restored = state.voicePreDraft
+        exitVoice(finalText: restore ? state.voicePreDraft : nil, scrollToCaret: nil)
+    }
+
+    private func exitVoice(finalText: String?, scrollToCaret: Int? = nil) {
         state.voicePhase = .idle
         state.voiceFinishMode = "send"
         state.voiceText = ""
         state.voiceUtterances = []
         state.voicePreviewText = ""
-        if restore { setText(restored) }
+        state.voicePreviewCaret = nil
+        if let finalText {
+            state.text = finalText
+        }
+        if let tv = state.textView {
+            tv.syncVoiceDisplay(active: false, text: state.text, scrollToCaret: scrollToCaret)
+        } else if state.text.isEmpty {
+            state.measuredFieldHeight = ComposerMetrics.field
+        }
         relayout(animated: true)
     }
 

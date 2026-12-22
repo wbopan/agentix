@@ -490,12 +490,18 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private func measureFieldHeight(forceReflow: Bool) -> CGFloat {
         let m = ComposerMetrics.self
         let line = m.lineHeight
-        let inset = max(6, (m.field - line) / 2)
         let quoteH = quoteSectionHeight
         if voice.phase != .idle {
             let width = max(1, column.width - 2 * m.pad)
-            let h = voicePreview.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-            return quoteH + max(m.field, min(ceil(h), line * 6 + 2 * inset))
+            let isEmpty = (voicePreview.attributedText?.length ?? 0) == 0
+            let h = isEmpty ? m.field : voicePreview.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+            return quoteH + CGFloat(ComposerFieldHeight.clamped(
+                measuredContentHeight: Double(h),
+                isEmpty: isEmpty,
+                minHeight: Double(m.field),
+                lineHeight: Double(line),
+                maxLines: m.maxLines
+            ))
         }
         if (textView.text ?? "").isEmpty { return quoteH + m.field }
         let width = max(1, column.width - 2 * m.pad)
@@ -507,8 +513,13 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         } else {
             content = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         }
-        let lines = CGFloat(m.maxLines)
-        return quoteH + max(m.field, min(content, line * lines + 2 * inset))
+        return quoteH + CGFloat(ComposerFieldHeight.clamped(
+            measuredContentHeight: Double(content),
+            isEmpty: false,
+            minHeight: Double(m.field),
+            lineHeight: Double(line),
+            maxLines: m.maxLines
+        ))
     }
 
     private var stripHeight: CGFloat { attachments.isEmpty ? 0 : 56 + 12 }
@@ -1611,7 +1622,13 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             }
         }
         voicePreview.attributedText = out
-        if out.length > 0, voicePreview.bounds.height > 0 {
+        if !hasVoice {
+            if voicePreview.bounds.height > 0 {
+                voicePreview.layoutIfNeeded()
+                let maxY = max(0, voicePreview.contentSize.height - voicePreview.bounds.height)
+                voicePreview.setContentOffset(CGPoint(x: 0, y: min(max(0, textView.contentOffset.y), maxY)), animated: false)
+            }
+        } else if out.length > 0, voicePreview.bounds.height > 0 {
             voicePreview.scrollRangeToVisible(NSRange(location: out.length - 1, length: 1))
         }
     }

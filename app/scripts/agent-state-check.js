@@ -499,6 +499,18 @@ if (bad) process.exit(1);
   if (!macSrc.includes("ComposerQuote.preview(") || !macSrc.includes("ComposerQuote.compose(") || !macSrc.includes("ComposerQuote.splitDraft(")) {
     problems.push("MacComposer.swift: single embedded reply quote must reuse ComposerQuote from AgentixCore");
   }
+  const macViewsSrc = fs.readFileSync(path.join(dir, "Platform/Mac", "MacComposerViews.swift"), "utf8");
+  const macFieldSrc = fs.readFileSync(path.join(dir, "Platform/Mac", "MacComposerTextField.swift"), "utf8");
+  if (/if\s+state\.voicePhase\s*!=\s*\.idle\s*\{[\s\S]*?ScrollView[\s\S]*?voicePreviewText/.test(macViewsSrc) ||
+      /min\(\s*140\s*,\s*state\.measuredFieldHeight\s*\)/.test(macSrc)) {
+    problems.push("MacComposer*.swift: keep MacComposerTextField mounted during voice without a separate 140pt SwiftUI preview cap (prevents multiline height jump)");
+  }
+  if (!macFieldSrc.includes("ComposerFieldHeight.clamped(") || !macFieldSrc.includes("ComposerFieldHeight.usableTextContainerWidth(")) {
+    problems.push("MacComposerTextField.swift: measure height through ComposerFieldHeight.clamped and guard width with usableTextContainerWidth");
+  }
+  if (!src.includes("ComposerFieldHeight.clamped(") || /line\s*\*\s*6\s*\+\s*2\s*\*\s*inset/.test(src)) {
+    problems.push("Composer.swift: idle and voice field heights must share ComposerFieldHeight.clamped with maxLines (no 6-line voice collapse)");
+  }
   const fills = src.match(/field\.backgroundColor = [^\n]*/g) || [];
   if (fills.length !== 1 || !/= ComposerFill\.field$/.test(fills[0])) {
     problems.push("Composer.swift: the field keeps one ComposerFill.field on every device, at rest and recording");

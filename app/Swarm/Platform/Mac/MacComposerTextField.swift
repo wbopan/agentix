@@ -13,7 +13,8 @@ struct MacComposerTextField: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let minH = ComposerMetrics.field
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: minH))
+        let initialWidth = state.fieldWidth > 1 ? state.fieldWidth : 320
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: initialWidth, height: minH))
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = false
         scroll.hasHorizontalScroller = false
@@ -42,12 +43,20 @@ struct MacComposerTextField: NSViewRepresentable {
         tv.textContainer?.lineFragmentPadding = 0
         tv.setAccessibilityLabel("Message")
         tv.setAccessibilityIdentifier("composer-input")
-        tv.applyTextStyle()
+        let voiceActive = state.voicePhase != .idle
+        tv.isEditable = !voiceActive
+        tv.isSelectable = !voiceActive
+        tv.applyTextStyle(deferStateNotify: true)
 
         scroll.documentView = tv
         state.textView = tv
-        if !state.text.isEmpty {
-            tv.setProgrammaticText(state.text)
+        let initialText = state.displayedText
+        if !initialText.isEmpty {
+            tv.setProgrammaticText(
+                initialText,
+                scrollToCaret: voiceActive ? state.voicePreviewCaret : nil,
+                deferStateNotify: true
+            )
         }
         return scroll
     }
@@ -56,8 +65,16 @@ struct MacComposerTextField: NSViewRepresentable {
         guard let tv = scroll.documentView as? MacComposerTextView else { return }
         tv.state = state
         if state.textView !== tv { state.textView = tv }
-        if !tv.hasMarkedText(), tv.string != state.text {
-            tv.setProgrammaticText(state.text)
+        let voiceActive = state.voicePhase != .idle
+        if tv.isEditable == voiceActive { tv.isEditable = !voiceActive }
+        if tv.isSelectable == voiceActive { tv.isSelectable = !voiceActive }
+        let displayed = state.displayedText
+        if !tv.hasMarkedText(), tv.string != displayed {
+            tv.setProgrammaticText(
+                displayed,
+                scrollToCaret: voiceActive ? state.voicePreviewCaret : nil,
+                deferStateNotify: true
+            )
         }
     }
 
@@ -100,12 +117,13 @@ struct MacComposerTextField: NSViewRepresentable {
 final class MacComposerTextView: NSTextView {
     weak var state: MacComposerState?
     private var bodyAttributes: [NSAttributedString.Key: Any] = [:]
+    private var pendingDeferredHeight = false
 
-    func applyTextStyle() {
+    func applyTextStyle(deferStateNotify: Bool = false) {
         let m = ComposerMetrics.self
         let font = m.bodyFont
         let line = m.lineHeight
-        let insetY = max(6, (m.field - line) / 2)
+        let insetY = CGFloat(ComposerFieldHeight.verticalInset(minHeight: Double(m.field), lineHeight: Double(line)))
         let style = NSMutableParagraphStyle()
         style.minimumLineHeight = line
         style.maximumLineHeight = line
@@ -131,10 +149,25 @@ final class MacComposerTextView: NSTextView {
             storage.endEditing()
             setSelectedRange(sel)
         }
-        recomputeHeight()
+        recomputeHeight(deferStateNotify: deferStateNotify)
     }
 
-    func setProgrammaticText(_ value: String) {
+    /// Switches the persistent text view in place between live editing and read-only voice preview,
+    /// avoiding view teardown/recreation and preserving scroll position when text has not changed.
+    func syncVoiceDisplay(active: Bool, text: String, scrollToCaret: Int? = nil) {
+        if isEditable == active { isEditable = !active }
+        if isSelectable == active { isSelectable = !active }
+        if string != text {
+            setProgrammaticText(text, scrollToCaret: scrollToCaret)
+        } else {
+            recomputeHeight()
+            if let caret = scrollToCaret {
+                revealCaret(caret)
+            }
+        }
+    }
+
+    func setProgrammaticText(_ value: String, scrollToCaret: Int? = nil, deferStateNotify: Bool = false) {
         string = value
         if let storage = textStorage, storage.length > 0 {
             storage.beginEditing()
@@ -142,35 +175,77 @@ final class MacComposerTextView: NSTextView {
             storage.endEditing()
         }
         typingAttributes = bodyAttributes
-        recomputeHeight()
+        recomputeHeight(deferStateNotify: deferStateNotify)
+        if let caret = scrollToCaret {
+            revealCaret(caret)
+        }
+    }
+
+    private func revealCaret(_ caret: Int) {
+        if let lm = layoutManager, let tc = textContainer {
+            lm.ensureLayout(for: tc)
+        }
+        let clamped = max(0, min(caret, (string as NSString).length))
+        scrollRangeToVisible(NSRange(location: clamped, length: 0))
     }
 
     override func setFrameSize(_ newSize: NSSize) {
         let widthChanged = abs(newSize.width - frame.width) > 0.5
         super.setFrameSize(newSize)
-        if widthChanged { recomputeHeight() }
+        if widthChanged { recomputeHeight(deferStateNotify: true) }
     }
 
-    func recomputeHeight() {
+    func recomputeHeight(deferStateNotify: Bool = false) {
         guard let state else { return }
         let m = ComposerMetrics.self
         let line = m.lineHeight
-        let insetY = max(6, (m.field - line) / 2)
+        let insetY = CGFloat(ComposerFieldHeight.verticalInset(minHeight: Double(m.field), lineHeight: Double(line)))
         let next: CGFloat
         if string.isEmpty {
             next = m.field
         } else if let lm = layoutManager, let tc = textContainer {
+            guard let usableWidth = ComposerFieldHeight.usableTextContainerWidth(
+                viewWidth: Double(frame.width),
+                knownFieldWidth: Double(state.fieldWidth),
+                horizontalInset: Double(textContainerInset.width)
+            ) else { return }
+            let targetWidth = CGFloat(usableWidth)
+            if abs(tc.containerSize.width - targetWidth) > 0.5 {
+                tc.containerSize = NSSize(width: targetWidth, height: CGFloat.greatestFiniteMagnitude)
+            }
             lm.ensureLayout(for: tc)
             let used = lm.usedRect(for: tc).height
-            let content = ceil(used + 2 * insetY)
-            next = max(m.field, min(content, line * CGFloat(m.maxLines) + 2 * insetY))
+            next = CGFloat(ComposerFieldHeight.clamped(
+                measuredContentHeight: Double(used + 2 * insetY),
+                isEmpty: false,
+                minHeight: Double(m.field),
+                lineHeight: Double(line),
+                maxLines: m.maxLines
+            ))
         } else {
             next = m.field
         }
-        if abs(state.measuredFieldHeight - next) > 0.5 {
+        guard abs(state.measuredFieldHeight - next) > 0.5 else { return }
+        if deferStateNotify {
+            guard !pendingDeferredHeight else { return }
+            pendingDeferredHeight = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.pendingDeferredHeight = false
+                self.recomputeHeight(deferStateNotify: false)
+            }
+        } else {
             state.measuredFieldHeight = next
             state.onFieldHeightChanged?()
         }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if let phase = state?.voicePhase, phase != .idle {
+            if phase == .recording { state?.onVoiceStop?() }
+            return
+        }
+        super.mouseDown(with: event)
     }
 
     private func hasAttachments(_ pb: NSPasteboard) -> Bool {

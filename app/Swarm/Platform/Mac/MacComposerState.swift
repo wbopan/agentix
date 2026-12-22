@@ -64,6 +64,8 @@ final class MacComposerState {
     var voiceFinishMode = "send"
     var voicePreviewText = ""
     var waveLevels = [CGFloat](repeating: 0.08, count: 24)
+    @ObservationIgnored var voicePreviewCaret: Int?
+    @ObservationIgnored var fieldWidth: CGFloat = 0
     @ObservationIgnored var voiceEditAfter = false
     @ObservationIgnored var voicePreDraft = ""
     @ObservationIgnored var voicePreBefore = ""
@@ -130,13 +132,24 @@ final class MacComposerState {
         waveLevels = next
     }
 
+    var displayedText: String {
+        voicePhase != .idle ? voicePreviewText : text
+    }
+
     func refreshVoicePreview() {
-        guard voicePhase != .idle else { voicePreviewText = ""; return }
+        guard voicePhase != .idle else {
+            voicePreviewText = ""
+            voicePreviewCaret = nil
+            return
+        }
         let hasVoice = !voiceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if !hasVoice {
             voicePreviewText = voicePreDraft
+            voicePreviewCaret = nil
         } else {
-            voicePreviewText = ComposerView.insertVoiceText(voicePreBefore, voicePreAfter, voiceText).text
+            let inserted = ComposerView.insertVoiceText(voicePreBefore, voicePreAfter, voiceText)
+            voicePreviewText = inserted.text
+            voicePreviewCaret = inserted.caret
         }
     }
 }
