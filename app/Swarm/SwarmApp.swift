@@ -573,7 +573,7 @@ final class Nav {
             return false
         }
 
-        /// Overview and peer chats live in the agent column; everything else is content.
+        /// Overview and peer chats are agent pages; everything else is content.
         var isAgent: Bool {
             switch self {
             case .members, .member: return true

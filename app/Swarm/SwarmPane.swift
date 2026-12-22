@@ -822,7 +822,7 @@ struct SwarmPane: View {
 #if os(macOS)
         let availableWidth = toolbarWidth
 #else
-        let availableWidth = CGFloat.infinity
+        let availableWidth = barWidth
 #endif
         return PaneSafariBar(
             scopeID: scopeID,
