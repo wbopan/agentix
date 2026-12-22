@@ -731,8 +731,6 @@ html[data-platform="mac"] .ev-core {
   flex-direction: column;
   align-items: flex-end;
   gap: 6px;
-  /* Your messages keep to the right with Messages-proportioned breathing room on the left. */
-  padding-left: max(52px, 24%);
   /* Turn rhythm: generous separation before a new turn (28px with slot gap), tighter coupling
      between your prompt and the agent's reply right below (12px + tail room). */
   margin: 20px 0 4px;
@@ -832,6 +830,7 @@ html[data-platform="mac"] .ev-core {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
+  max-width: var(--user-bubble-max);
 }
 .user-file-chip {
   display: inline-flex;
@@ -858,7 +857,7 @@ html[data-platform="mac"] .ev-core {
   display: inline-flex;
   flex-direction: column;
   align-items: flex-end;
-  max-width: 100%;
+  max-width: var(--user-bubble-max);
   padding-bottom: 7px;
 }
 html[data-platform="mac"] .user-bubble { padding-bottom: 6px; }
@@ -1179,21 +1178,25 @@ html[data-platform="mac"] {
 }
 .transcript-blocks [data-block-type="agent"] {
   position: relative;
+  width: 100%;
+}
+.transcript-blocks .agent-bubble {
+  position: relative;
   width: fit-content;
-  max-width: 100%;
+  max-width: var(--agent-bubble-max);
   padding-bottom: 7px;
 }
 /* Never nest:has inside:has (invalid in CSS Selectors 4, dropped by WebKit/Chromium).
    Keep standalone tables (.md-table-wrap has container-type: inline-size -> 0 intrinsic width),
-   code blocks, diagrams, math, callouts, headings, lists, quotes, rules, and day headers full-column. */
-.transcript-blocks [data-block-type="agent"]:has(
-  > .time-sep,
+   code blocks, diagrams, math, callouts, embeds, headings, lists, quotes, and rules full bubble-lane width. */
+.transcript-blocks .agent-bubble:has(
   > .agent-body .md-code,
   > .agent-body .md-table-wrap,
   > .agent-body .md-mermaid,
   > .agent-body .md-math,
   > .agent-body .md-alert,
   > .agent-body .md-carousel,
+  > .agent-body .agent-embed,
   > .agent-body h1,
   > .agent-body h2,
   > .agent-body h3,
@@ -1207,7 +1210,7 @@ html[data-platform="mac"] {
 ) {
   width: 100%;
 }
-html[data-platform="mac"] .transcript-blocks [data-block-type="agent"] { padding-bottom: 6px; }
+html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 6px; }
 .transcript-blocks .agent-body {
   width: fit-content;
   max-width: 100%;
@@ -1218,22 +1221,22 @@ html[data-platform="mac"] .transcript-blocks [data-block-type="agent"] { padding
   --badge-under: var(--agent-bubble);
   overflow: hidden;
 }
-.transcript-blocks .agent-body:has(.md-code, .md-table-wrap, .md-mermaid, .md-math, .md-alert, .md-carousel, h1, h2, h3, h4, h5, h6, ol, ul, blockquote, hr) { width: auto; }
+.transcript-blocks .agent-body:has(.md-code, .md-table-wrap, .md-mermaid, .md-math, .md-alert, .md-carousel, .agent-embed, h1, h2, h3, h4, h5, h6, ol, ul, blockquote, hr) { width: auto; }
 .transcript-blocks .agent-body:empty { display: none; }
 /* Grouped consecutive agent bubbles tighten touching left-spine corners. */
-.transcript-blocks [data-block-type="agent"]:has(+ [data-block-type="agent"][data-cluster-cont="1"]) > .agent-body {
+.transcript-blocks [data-block-type="agent"]:has(+ [data-block-type="agent"][data-cluster-cont="1"]) .agent-body {
   border-bottom-left-radius: var(--r-small);
   -webkit-mask-box-image: none;
 }
-.transcript-blocks [data-block-type="agent"][data-cluster-cont="1"] > .agent-body {
+.transcript-blocks [data-block-type="agent"][data-cluster-cont="1"] .agent-body {
   border-top-left-radius: var(--r-small);
   -webkit-mask-box-image: none;
 }
-.transcript-blocks [data-block-type="agent"][data-cluster-cont="1"]:has(+ [data-block-type="agent"][data-cluster-cont="1"]) > .agent-body {
+.transcript-blocks [data-block-type="agent"][data-cluster-cont="1"]:has(+ [data-block-type="agent"][data-cluster-cont="1"]) .agent-body {
   border-bottom-left-radius: var(--r-small);
   -webkit-mask-box-image: none;
 }
-/* Mac hover floating Liquid Glass pill (Copy / Reply / More), tucked into the inter-bubble padding corridor. */
+/* Mac hover floating Liquid Glass pill (Copy / Reply / More), anchored to the bubble's own top-right corner. */
 .msg-hover-bar { display: none; }
 @media (any-hover: hover) {
   html[data-platform="mac"] .msg-hover-bar {
@@ -1253,24 +1256,15 @@ html[data-platform="mac"] .transcript-blocks [data-block-type="agent"] { padding
     pointer-events: none;
     transition: opacity var(--t-quick) ease;
   }
-  html[data-platform="mac"] .transcript-blocks [data-block-type="agent"]:has(> .turn-source) .msg-hover-bar {
-    top: 5px;
-  }
-  html[data-platform="mac"] .transcript-blocks [data-block-type="agent"]:has(> .time-sep) .msg-hover-bar {
-    top: 13px;
-  }
-  html[data-platform="mac"] .transcript-blocks > :first-child[data-block-type="agent"]:has(> .time-sep) .msg-hover-bar {
-    top: 2px;
-  }
-  html[data-platform="mac"] .transcript-blocks [data-block-type="agent"]:hover > .msg-hover-bar,
-  html[data-platform="mac"] .transcript-blocks [data-block-type="agent"]:focus-within > .msg-hover-bar {
+  html[data-platform="mac"] .transcript-blocks .agent-bubble:hover > .msg-hover-bar,
+  html[data-platform="mac"] .transcript-blocks .agent-bubble:focus-within > .msg-hover-bar {
     visibility: visible;
     opacity: 1;
     pointer-events: auto;
   }
   /* Suppress hover toolbars while selecting or when a transcript selection exists so only one Reply UI shows. */
-  html[data-platform="mac"].has-selection .transcript-blocks [data-block-type="agent"] > .msg-hover-bar,
-  html[data-platform="mac"].is-selecting .transcript-blocks [data-block-type="agent"] > .msg-hover-bar {
+  html[data-platform="mac"].has-selection .transcript-blocks .agent-bubble > .msg-hover-bar,
+  html[data-platform="mac"].is-selecting .transcript-blocks .agent-bubble > .msg-hover-bar {
     visibility: hidden;
     opacity: 0;
     pointer-events: none;
@@ -1289,7 +1283,7 @@ html[data-platform="mac"] .transcript-blocks [data-block-type="agent"] { padding
   .msg-hover-btn:hover { background: var(--hover); color: var(--ink); }
   .msg-hover-btn.copied { color: var(--ok); }
 }
-.transcript-blocks [data-block-type="agent"]::after {
+.transcript-blocks .agent-bubble::after {
   content: "";
   position: absolute;
   left: 0;
@@ -1303,12 +1297,13 @@ html[data-platform="mac"] .transcript-blocks [data-block-type="agent"] { padding
   pointer-events: none;
   --agent-tail: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 16'%3E%3Cpath d='M2 6 L16 4.1 C13.8 6.0 13.4 8.9 14.2 11.6 C14.8 13.3 15.7 14.2 15.5 14.7 C15.3 15.2 14.6 15.2 13.7 14.7 C10.2 13.1 6.5 10.3 2.6 8.5 Z'/%3E%3C/svg%3E");
 }
-html[data-platform="mac"] .transcript-blocks [data-block-type="agent"]::after { width: 21px; height: 14px; }
+html[data-platform="mac"] .transcript-blocks .agent-bubble::after { width: 21px; height: 14px; }
 /* Multi-bubble cluster from one send_message (head_id): tighten the 8 px slot gap to 4 px like user bursts. */
 .transcript-blocks > [data-cluster-cont="1"] { margin-top: -4px; }
 /* A run of replies keeps one tail, under the last. */
-.transcript-blocks [data-block-type="agent"]:is(:has(+ [data-block-type="agent"]), :has(+ .meta-host + [data-block-type="agent"])) { padding-bottom: 0; }
-.transcript-blocks [data-block-type="agent"]:is(:has(+ [data-block-type="agent"]), :has(+ .meta-host + [data-block-type="agent"]), :has(> .agent-body:empty), :not(:has(> .agent-body)))::after { display: none; }
+.transcript-blocks [data-block-type="agent"]:is(:has(+ [data-block-type="agent"]), :has(+ .meta-host + [data-block-type="agent"])) > .agent-bubble { padding-bottom: 0; }
+.transcript-blocks [data-block-type="agent"]:is(:has(+ [data-block-type="agent"]), :has(+ .meta-host + [data-block-type="agent"])) > .agent-bubble::after,
+.transcript-blocks .agent-bubble:is(:has(> .agent-body:empty), :not(:has(> .agent-body)))::after { display: none; }
 .transcript-blocks .agent-body :is(.md-code, .md-table-wrap, .md-mermaid) {
   margin-left: calc(-1 * var(--agent-pad-x));
   margin-right: calc(-1 * var(--agent-pad-x));
@@ -1626,11 +1621,11 @@ html[data-platform="mac"] .md blockquote { margin: 8px 0 9px; }
    scroll smoothly rather than squeezing prose columns to a few characters. */
 @container md-table (min-width: 561px) and (max-width: 640px) {
   .md-cols-6 table, .md-cols-7 table, .md-cols-8 table { width: max-content; min-width: 100%; }
-  .md-cols-6 td, .md-cols-7 td, .md-cols-8 td { max-width: 280px; }
+  .md .md-table-wrap:is(.md-cols-6, .md-cols-7, .md-cols-8) td { max-width: 280px; }
 }
 @container md-table (min-width: 641px) and (max-width: 720px) {
   .md-cols-7 table, .md-cols-8 table { width: max-content; min-width: 100%; }
-  .md-cols-7 td, .md-cols-8 td { max-width: 280px; }
+  .md .md-table-wrap:is(.md-cols-7, .md-cols-8) td { max-width: 280px; }
 }
 
 .md img {
@@ -1691,6 +1686,7 @@ html[data-platform="mac"] .md blockquote { margin: 8px 0 9px; }
    native pane. */
 
 .bpanel {
+  max-width: var(--agent-bubble-max);
   margin: 8px 0 4px;
   background: var(--card);
   border: var(--hairline) solid var(--line);
@@ -1773,6 +1769,7 @@ html[data-platform="mac"] .md blockquote { margin: 8px 0 9px; }
   display: flex;
   align-items: baseline;
   gap: 8px;
+  max-width: var(--agent-bubble-max);
   color: var(--danger);
   font-size: var(--font-ui);
 }
@@ -1802,6 +1799,8 @@ html[data-platform="mac"] .md blockquote { margin: 8px 0 9px; }
 
 [data-slot="question"] { position: relative; z-index: 2; }
 .question-card {
+  width: 100%;
+  max-width: min(560px, 100%);
   margin: 8px 0 4px;
   background: var(--card);
   border: var(--hairline) solid var(--line);
@@ -1937,7 +1936,7 @@ html[data-platform="mac"] .md blockquote { margin: 8px 0 9px; }
 
 .icard {
   width: 100%;
-  max-width: 440px;
+  max-width: 460px;
   margin: 2px 0;
   background: var(--card);
   --badge-under: var(--card);
@@ -2474,7 +2473,7 @@ html[data-platform="mac"] .icard-btn {
   flex-wrap: wrap;
   gap: 8px;
   width: 100%;
-  max-width: 440px;
+  max-width: 460px;
 }
 .att-output-row {
   display: inline-flex;
@@ -2804,10 +2803,12 @@ html[data-platform="ios"] .sel-pill-btn {
   flex-direction: column;
   align-items: flex-end;
   gap: 6px;
-  /* Match.block-user (.user-text) max-width (content column minus its max(52px, 24%) left gutter),
-     plus 32px horizontal bleed padding so Liquid Glass outer shadows never clip. */
+  /* Match .user-bubble max-width (capped at 540px on wide stages, or content column minus
+     max(52px, 24%) left gutter on narrower viewports), plus 32px horizontal bleed padding so
+     Liquid Glass outer shadows never clip. */
   --user-col: min(100vw - 2 * var(--pad-x), var(--read-w));
-  max-width: calc(var(--user-col) - max(52px, var(--user-col) * .24) + 32px);
+  --pending-user-max: min(540px, calc(var(--user-col) - max(52px, var(--user-col) * .24)));
+  max-width: calc(var(--pending-user-max) + 32px);
   max-height: calc(min(38dvh, calc(var(--vv-height) * 0.38), 300px) + 32px);
   overflow: visible;
   overscroll-behavior: contain;
@@ -3793,6 +3794,7 @@ html[data-lang="zh"] .live-pane:empty::before { content: "暂无步骤"; }
 .checklist {
   display: block;
   width: 100%;
+  max-width: var(--agent-bubble-max);
   margin: 0;
   padding: 8px 12px;
   border-radius: var(--r-card);

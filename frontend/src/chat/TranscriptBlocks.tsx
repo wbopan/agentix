@@ -160,17 +160,19 @@ function AgentBlock({ block, ctx, env }: { block: ChatBlock; ctx: RenderCtx; env
   return (
     <>
       {day ? <div className="time-sep">{day}</div> : null}
-      <div className="agent-body md" dangerouslySetInnerHTML={{ __html: html }} />
-      {html ? (
-        <div className="msg-hover-bar glass" role="toolbar" aria-label="Message actions">
-          <button className="msg-hover-btn" type="button" data-hover-action="copy" aria-label="Copy" title="Copy"
-            dangerouslySetInnerHTML={{ __html: HOVER_COPY_SVG }} />
-          <button className="msg-hover-btn" type="button" data-hover-action="reply" aria-label="Reply to message" title="Reply to message"
-            dangerouslySetInnerHTML={{ __html: HOVER_REPLY_SVG }} />
-          <button className="msg-hover-btn" type="button" data-hover-action="more" aria-label="More" title="More"
-            dangerouslySetInnerHTML={{ __html: HOVER_MORE_SVG }} />
-        </div>
-      ) : null}
+      <div className="agent-bubble">
+        <div className="agent-body md" dangerouslySetInnerHTML={{ __html: html }} />
+        {html ? (
+          <div className="msg-hover-bar glass" role="toolbar" aria-label="Message actions">
+            <button className="msg-hover-btn" type="button" data-hover-action="copy" aria-label="Copy" title="Copy"
+              dangerouslySetInnerHTML={{ __html: HOVER_COPY_SVG }} />
+            <button className="msg-hover-btn" type="button" data-hover-action="reply" aria-label="Reply to message" title="Reply to message"
+              dangerouslySetInnerHTML={{ __html: HOVER_REPLY_SVG }} />
+            <button className="msg-hover-btn" type="button" data-hover-action="more" aria-label="More" title="More"
+              dangerouslySetInnerHTML={{ __html: HOVER_MORE_SVG }} />
+          </div>
+        ) : null}
+      </div>
     </>
   );
 }

@@ -429,11 +429,11 @@ async function runInteractionTests(browser, baseUrl) {
   const withNow = await thoughtRows(base.concat([{ id: "th2", ord: 5, kind: "thought", ts: 1763700005, text: "Thinking right now" }]));
   assert(withNow.endsWith("/true"), `The current thought shows (got ${withNow})`);
 
-  // 11. A wide Markdown table stays a table: it fits the Mac's reading column; on an iPhone it
-  // scrolls smoothly sideways inside its own box without collapsing any column, and the page
-  // itself never scrolls sideways.
+  // 11. A wide 7-column Markdown table stays a table: inside both the iPhone column and the 640px
+  // desktop AI bubble lane, it scrolls smoothly sideways inside its own box without collapsing any
+  // column or stretching cells into a single giant line, and the page itself never scrolls sideways.
   const wideTable = "| 模型 | 总步数 | 重复遍数 | 强退率 | 单步风险 | 同题配对 | 备注 |\n|---|---:|---:|---:|---:|---|---|\n| 永竞 2ep（`417477`） | 641 | **2.0 遍** | **9.1%** (3/33) | 0.46 | `+0.032`（反超） | 这是一段很长的没有空格的中文备注说明文字用来验证窄屏下不会变成几百像素不换行的单行长条 |\n";
-  for (const [platform, width, scrolls] of [["ios", 393, true], ["mac", 980, false]]) {
+  for (const [platform, width, maxLastCellW] of [["ios", 393, 265], ["mac", 980, 285]]) {
     await page.setViewportSize({ width, height: 852 });
     await page.goto(`${baseUrl}/index.html?demo=chat&platform=${platform}`, { waitUntil: "networkidle" });
     await page.waitForTimeout(150);
@@ -460,10 +460,8 @@ async function runInteractionTests(browser, baseUrl) {
     assert(t.page <= 0, `${platform} ${width}px: page scrolls sideways by ${t.page}px`);
     assert(new Set(t.headLines).size === 1, `${platform} ${width}px: header cells keep one line (${t.headLines})`);
     assert(t.minColW >= 55 && t.firstW >= 95, `${platform} ${width}px: no column collapses (${JSON.stringify(t)})`);
-    if (scrolls) {
-      assert(t.overflow > 0 && t.scrolledRight, `${platform} ${width}px: table scrolls cleanly to reveal last column ${JSON.stringify(t)}`);
-      assert(t.lastCellW <= 265, `${platform} ${width}px: Chinese cell wraps instead of stretching (${t.lastCellW}px)`);
-    } else assert(t.overflow <= 0, `${platform} ${width}px: table scrolls sideways by ${t.overflow}px`);
+    assert(t.overflow > 0 && t.scrolledRight, `${platform} ${width}px: table scrolls cleanly to reveal last column ${JSON.stringify(t)}`);
+    assert(t.lastCellW <= maxLastCellW, `${platform} ${width}px: Chinese cell wraps instead of stretching (${t.lastCellW}px)`);
   }
 
   // 15. Link safety (no swarm:/data:/blob:/relative / links) & single-escaped & query strings

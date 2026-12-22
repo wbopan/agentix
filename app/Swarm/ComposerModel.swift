@@ -95,7 +95,7 @@ enum ComposerMetrics {
     static let subFont: CGFloat = 12
     static let plusSymbol: CGFloat = 15
     static let side: CGFloat = 32
-    static let readWidth: CGFloat = 756
+    static let readWidth: CGFloat = 960
     static let brand: CGFloat = 15
     static let quoteInset: CGFloat = 4
     static let quoteHeight: CGFloat = 32
@@ -114,7 +114,7 @@ enum ComposerMetrics {
     static let subFont: CGFloat = 13
     static let plusSymbol: CGFloat = 20
     static let side: CGFloat = 16
-    static let readWidth: CGFloat = 640
+    static let readWidth: CGFloat = 960
     static let brand: CGFloat = 17
     static let quoteInset: CGFloat = 5
     static let quoteHeight: CGFloat = 36

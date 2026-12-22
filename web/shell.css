@@ -115,7 +115,7 @@ html, body { margin: 0; height: 100%; background: var(--paper); overflow: hidden
 /* ---- The composer ---- */
 #composer { flex: none; padding: 6px 16px calc(12px + env(safe-area-inset-bottom, 0px)); }
 .composer-box {
-  max-width: 756px;
+  max-width: var(--read-w, 960px);
   margin: 0 auto;
   background: var(--card);
   border: 1px solid var(--line);

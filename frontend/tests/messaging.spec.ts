@@ -444,20 +444,86 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   await page.evaluate(() => { document.documentElement.dataset.platform = "mac"; });
   await flush();
   const macStandalone = await page.evaluate(measureStandalone);
-  assert(macStandalone.pageOverflow <= 0 && macStandalone.colW >= 700 && macStandalone.bubbles.length === 6,
+  const macExpectedAiW = Math.round(Math.min(640, macStandalone.colW * 0.76));
+  assert(macStandalone.pageOverflow <= 0 && macStandalone.colW >= 800 && macStandalone.bubbles.length === 6,
     `Mac standalone block layout setup failed: ${JSON.stringify(macStandalone)}`);
-  assert(macStandalone.bubbles[0].bodyW < macStandalone.colW - 100,
+  assert(macStandalone.bubbles[0].bodyW < macExpectedAiW - 100,
     `Mac short prose bubble should still hug its text: ${JSON.stringify(macStandalone.bubbles[0])}`);
-  assert(macStandalone.bubbles[1].bodyW >= macStandalone.colW - 2 && macStandalone.bubbles[1].tblW >= macStandalone.colW - 2,
-    `Mac standalone table bubble collapsed: ${JSON.stringify(macStandalone.bubbles[1])} (colW=${macStandalone.colW})`);
-  assert(macStandalone.bubbles[2].bodyW >= macStandalone.colW - 2 && macStandalone.bubbles[2].tblW >= macStandalone.colW - 2,
-    `Mac wide standalone table bubble collapsed: ${JSON.stringify(macStandalone.bubbles[2])} (colW=${macStandalone.colW})`);
-  assert(macStandalone.bubbles[3].bodyW >= macStandalone.colW - 2 && macStandalone.bubbles[3].codeW >= macStandalone.colW - 2,
-    `Mac standalone short code bubble collapsed/shrank: ${JSON.stringify(macStandalone.bubbles[3])} (colW=${macStandalone.colW})`);
-  assert(macStandalone.bubbles[4].bodyW >= macStandalone.colW - 2 && macStandalone.bubbles[4].codeW >= macStandalone.colW - 2,
-    `Mac standalone long code bubble shrank: ${JSON.stringify(macStandalone.bubbles[4])} (colW=${macStandalone.colW})`);
-  assert(macStandalone.bubbles[5].bodyW >= macStandalone.colW - 2,
-    `Mac standalone hr bubble collapsed: ${JSON.stringify(macStandalone.bubbles[5])} (colW=${macStandalone.colW})`);
+  assert(Math.abs(macStandalone.bubbles[1].bodyW - macExpectedAiW) <= 2 && Math.abs(macStandalone.bubbles[1].tblW - macExpectedAiW) <= 2,
+    `Mac standalone table bubble width mismatch: ${JSON.stringify(macStandalone.bubbles[1])} (expectedAiW=${macExpectedAiW})`);
+  assert(Math.abs(macStandalone.bubbles[2].bodyW - macExpectedAiW) <= 2 && Math.abs(macStandalone.bubbles[2].tblW - macExpectedAiW) <= 2,
+    `Mac wide standalone table bubble width mismatch: ${JSON.stringify(macStandalone.bubbles[2])} (expectedAiW=${macExpectedAiW})`);
+  assert(Math.abs(macStandalone.bubbles[3].bodyW - macExpectedAiW) <= 2 && Math.abs(macStandalone.bubbles[3].codeW - macExpectedAiW) <= 2,
+    `Mac standalone short code bubble width mismatch: ${JSON.stringify(macStandalone.bubbles[3])} (expectedAiW=${macExpectedAiW})`);
+  assert(Math.abs(macStandalone.bubbles[4].bodyW - macExpectedAiW) <= 2 && Math.abs(macStandalone.bubbles[4].codeW - macExpectedAiW) <= 2,
+    `Mac standalone long code bubble width mismatch: ${JSON.stringify(macStandalone.bubbles[4])} (expectedAiW=${macExpectedAiW})`);
+  assert(Math.abs(macStandalone.bubbles[5].bodyW - macExpectedAiW) <= 2,
+    `Mac standalone hr bubble width mismatch: ${JSON.stringify(macStandalone.bubbles[5])} (expectedAiW=${macExpectedAiW})`);
+
+  // Wide desktop staggered chat layout (Option A: 960px stage, 640px AI bubble, 540px user bubble,
+  // 320px stagger corridor, centered time-sep across full 960px stage, hover bar anchored to bubble).
+  await page.setViewportSize({ width: 1200, height: 844 });
+  await page.evaluate(({ look, members, nowSec }) => {
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "exp-wide-stagger", state: "idle", working: false, hasOlder: false, look, members,
+      items: [
+        { id: "ws-u1", ord: 1, kind: "user", ts: nowSec - 3600, text: "A very long user prompt that should wrap comfortably inside the 540px right-aligned user bubble lane without stretching all the way across the 960px desktop conversation stage." },
+        { id: "ws-a1", ord: 2, kind: "agent", ts: nowSec - 10, text: "A detailed assistant reply that wraps across multiple lines inside the 640px left-aligned AI bubble lane, leaving a clean 320px stagger corridor against the right edge of the 960px stage." },
+      ],
+    });
+  }, { look, members, nowSec });
+  await flush();
+  const wideStagger = await page.evaluate(() => {
+    const blocks = document.querySelector(".transcript-blocks")!.getBoundingClientRect();
+    const userBubble = document.querySelector(".block-user .user-bubble")!.getBoundingClientRect();
+    const agentBubble = document.querySelector('[data-block-type="agent"] .agent-bubble')!.getBoundingClientRect();
+    const agentBody = document.querySelector('[data-block-type="agent"] .agent-body')!.getBoundingClientRect();
+    const hoverBar = document.querySelector('[data-block-type="agent"] .msg-hover-bar')!.getBoundingClientRect();
+    const sep = document.querySelector('[data-block-type="agent"] .time-sep')?.getBoundingClientRect() || null;
+    return {
+      stageW: Math.round(blocks.width),
+      stageLeft: Math.round(blocks.left),
+      stageRight: Math.round(blocks.right),
+      userW: Math.round(userBubble.width),
+      userRight: Math.round(userBubble.right),
+      aiW: Math.round(agentBody.width),
+      aiLeft: Math.round(agentBody.left),
+      aiRight: Math.round(agentBody.right),
+      stagger: Math.round(blocks.right - agentBody.right),
+      hoverRightDiff: Math.round(Math.abs(hoverBar.right - (agentBubble.right - 8))),
+      sepCenterDiff: sep ? Math.round(Math.abs((sep.left + sep.right) / 2 - (blocks.left + blocks.right) / 2)) : -1,
+    };
+  });
+  assert(
+    Math.abs(wideStagger.stageW - 960) <= 2 &&
+    Math.abs(wideStagger.aiW - 640) <= 2 &&
+    Math.abs(wideStagger.userW - 540) <= 2 &&
+    Math.abs(wideStagger.stagger - 320) <= 2 &&
+    Math.abs(wideStagger.aiLeft - wideStagger.stageLeft) <= 2 &&
+    Math.abs(wideStagger.userRight - wideStagger.stageRight) <= 2 &&
+    wideStagger.hoverRightDiff <= 2 &&
+    wideStagger.sepCenterDiff >= 0 && wideStagger.sepCenterDiff <= 2,
+    `Wide desktop 960/640/540 staggered layout mismatch: ${JSON.stringify(wideStagger)}`,
+  );
+
+  // Medium split / portrait iPad (680px): smooth proportional stagger (~84% AI bubble)
+  await page.setViewportSize({ width: 680, height: 844 });
+  await flush();
+  const medStagger = await page.evaluate(() => {
+    const blocks = document.querySelector(".transcript-blocks")!.getBoundingClientRect();
+    const agentBody = document.querySelector('[data-block-type="agent"] .agent-body')!.getBoundingClientRect();
+    return {
+      stageW: Math.round(blocks.width),
+      aiW: Math.round(agentBody.width),
+      stagger: Math.round(blocks.right - agentBody.right),
+    };
+  });
+  const expectedMedAi = Math.round(Math.min(600, medStagger.stageW * 0.84));
+  assert(
+    Math.abs(medStagger.aiW - expectedMedAi) <= 2 && medStagger.stagger >= 80,
+    `Medium viewport responsive stagger mismatch: ${JSON.stringify(medStagger)} (expectedAi=${expectedMedAi})`,
+  );
+
   await page.evaluate(() => { document.documentElement.dataset.platform = "ios"; });
   await page.setViewportSize({ width: 390, height: 844 });
 
