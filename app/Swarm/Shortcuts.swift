@@ -566,6 +566,10 @@ extension Nav {
 
     func goBack() {
         guard pane != .members else { return }
+        if !pane.isAgent, let agent = agentPane, agent != .members {
+            pane = agent
+            return
+        }
         keys.forwardPaneMember = paneMember
         pane = .members
     }
