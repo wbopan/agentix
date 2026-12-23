@@ -86,6 +86,12 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
     if (!target) return;
     if (e.animationName === "swarm-fade-in" && target.classList?.contains("fade-in")) {
       target.classList.remove("fade-in");
+    } else if ((e.animationName === "bubble-pop" || e.animationName === "bubble-pop-tall") && target.classList?.contains("bubble-pop")) {
+      target.classList.remove("bubble-pop", "tall");
+      target.style.animationDelay = "";
+      target.style.removeProperty("--enter-delay");
+    } else if (e.animationName === "icard-receipt-in" && target.classList?.contains("morph-in")) {
+      target.classList.remove("morph-in");
     } else if (e.animationName === "user-bubble-in" && target.closest) {
       const host = target.closest<HTMLElement>(".user-in");
       if (host) host.classList.remove("user-in");
@@ -379,6 +385,12 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
         const cardEl = choiceRadio.closest<HTMLElement>(".icard");
         if (cardEl && appState.screen === "chat") {
           motion.morphBox(cardEl, () => deps.renderChat({ noAnimate: true }), { duration: 240, morphWidth: false });
+          for (const part of cardEl.querySelectorAll<HTMLElement>(".icard-sub, .icard-callout")) {
+            part.classList.remove("morph-in");
+            void part.offsetWidth;
+            part.classList.add("morph-in");
+            motion.syncElementAnims(part);
+          }
         } else if (appState.screen === "chat") {
           deps.renderChat({ noAnimate: true });
         }

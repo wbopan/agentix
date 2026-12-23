@@ -1029,7 +1029,7 @@ html[data-platform="mac"] .user-tail {
   width: 11px;
   height: 11px;
   flex: none;
-  transition: transform var(--t-quick) ease;
+  transition: transform var(--t-standard) var(--ease-out-soft);
 }
 .user-quote-fold.clamp.open .user-quote-toggle svg {
   transform: rotate(180deg);
@@ -1093,11 +1093,11 @@ html[data-platform="mac"] .user-more { padding: 2px 12px 7px; }
 /* User message entrance: blooms cleanly inside the unfolding height slot without bottom clipping,
    never replaying on chat switch, older-message prepend or id remap. */
 @keyframes user-bubble-in {
-  0% { opacity: 0; transform: translateY(14px) scale(.92); }
+  0% { opacity: 0; transform: translateY(12px) scale(.94); }
   40% { opacity: 1; }
   100% { opacity: 1; transform: translateY(0) scale(1); }
 }
-.fade-in { animation: swarm-fade-in var(--t-standard) ease-out; }
+.fade-in { animation: swarm-fade-in var(--t-standard) var(--ease-out-soft) both; }
 .user-in .user-bubble,
 .user-in .user-media-grid,
 .user-in .user-files {
@@ -1107,22 +1107,32 @@ html[data-platform="mac"] .user-more { padding: 2px 12px 7px; }
 .user-in .user-time,
 .user-in .user-from,
 .user-in .time-sep {
-  animation: swarm-fade-in var(--t-standard) ease-out both;
+  animation: swarm-fade-in var(--t-standard) var(--ease-out-soft) both;
 }
 /* Atomic bubble entrance: soft upward glide and gentle bloom, strictly sequential in multi-bubble bursts. */
 @keyframes bubble-pop {
-  0% { opacity: 0; transform: translateY(12px) scale(.95); }
-  45% { opacity: 1; }
+  0% { opacity: 0; transform: translateY(14px) scale(.94); }
+  40% { opacity: 1; }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+/* Tall multi-paragraph bubbles anchor at the bottom so they glide cleanly into the reader's gaze
+   without pivoting around an off-screen top edge. */
+@keyframes bubble-pop-tall {
+  0% { opacity: 0; transform: translateY(18px) scale(.98); }
+  38% { opacity: 1; }
   100% { opacity: 1; transform: translateY(0) scale(1); }
 }
 .bubble-pop {
   transform-origin: 12% 0%;
   animation: bubble-pop var(--t-slow) var(--ease-spring-soft) both;
 }
+.bubble-pop.tall {
+  transform-origin: 12% 100%;
+  animation-name: bubble-pop-tall;
+}
 .leaving {
   overflow: hidden;
   pointer-events: none;
-  transition: opacity .18s ease-out, height .24s ease-in-out, margin .24s ease-in-out, padding .24s ease-in-out, border-width .24s ease-in-out; /* design-lint: allow (app.js removes the block when these end) */
 }
 @keyframes fold-commentary {
   from { height: var(--fold-height); margin-bottom: 0; mask-position: top; }
@@ -1132,16 +1142,22 @@ html[data-platform="mac"] .user-more { padding: 2px 12px 7px; }
   transition: none;
   mask-image: linear-gradient(black calc(100% - 1em), transparent);
   mask-size: 100% calc(100% + 1em);
-  animation: fold-commentary var(--t-slow) ease-in-out both;
+  animation: fold-commentary var(--t-slow) var(--ease-out-soft) both;
 }
 .joins-prev > .block-user, .joins-next > .block-user, .joins-next .user-bubble {
-  transition: margin var(--t-slow) ease-in-out, padding var(--t-slow) ease-in-out;
+  transition: margin var(--t-slow) var(--ease-out-soft), padding var(--t-slow) var(--ease-out-soft);
 }
 @media (prefers-reduced-motion: reduce) {
-  .fade-in, .bubble-pop, .pending-card.pending-in,
+  .fade-in, .bubble-pop, .bubble-pop.tall, .pending-card.pending-in,
+  .bubble-pop .qr-chip,
   .user-in .user-bubble, .user-in .user-media-grid, .user-in .user-files,
-  .user-in .user-time, .user-in .user-from, .user-in .time-sep { animation: none; }
-  .leaving, .user-tail, .user-quote-toggle svg { transition: none; }
+  .user-in .user-time, .user-in .user-from, .user-in .time-sep,
+  .leaving.folding { animation: none; }
+  .leaving, .user-tail, .user-quote-toggle svg, .joins-prev > .block-user,
+  .joins-next > .block-user, .joins-next .user-bubble,
+  .msg-hover-bar, .selection-reply, .top-fade, .swipe-back,
+  .icard-progress-fill, .icard-radio-ring, .live-tools .live-row,
+  .live-avatar, .live-area.working-capsule .live-shell { transition: none; }
 }
 
 /* ---- Agent Markdown ---- */
@@ -1255,21 +1271,26 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 6px
     user-select: none;
     visibility: hidden;
     opacity: 0;
+    transform: translateY(3px) scale(.96);
     pointer-events: none;
-    transition: opacity var(--t-quick) ease;
+    transition: opacity var(--t-quick) ease, transform var(--t-quick) var(--ease-out-soft), visibility 0s linear var(--t-quick);
   }
   html[data-platform="mac"] .transcript-blocks .agent-bubble:hover > .msg-hover-bar,
   html[data-platform="mac"] .transcript-blocks .agent-bubble:focus-within > .msg-hover-bar {
     visibility: visible;
     opacity: 1;
+    transform: translateY(0) scale(1);
     pointer-events: auto;
+    transition: opacity var(--t-quick) ease, transform var(--t-quick) var(--ease-out-soft), visibility 0s;
   }
   /* Suppress hover toolbars while selecting or when a transcript selection exists so only one Reply UI shows. */
   html[data-platform="mac"].has-selection .transcript-blocks .agent-bubble > .msg-hover-bar,
   html[data-platform="mac"].is-selecting .transcript-blocks .agent-bubble > .msg-hover-bar {
     visibility: hidden;
     opacity: 0;
+    transform: translateY(3px) scale(.96);
     pointer-events: none;
+    transition: none;
   }
   .msg-hover-btn {
     width: 28px;
@@ -2382,13 +2403,12 @@ html[data-platform="mac"] .icard-btn {
   color: var(--ink2);
   font-size: var(--font-sub);
   font-weight: 500;
-  animation: icard-receipt-in var(--t-standard) var(--ease-out-soft) both;
 }
 .morph-in {
   animation: icard-receipt-in var(--t-standard) var(--ease-out-soft) both;
 }
 @media (prefers-reduced-motion: reduce) {
-  .icard-receipt, .morph-in { animation: none; }
+  .morph-in { animation: none; }
 }
 .icard-receipt.tone-primary { color: var(--ok-ink); }
 .icard-receipt.tone-danger { color: var(--danger); }
@@ -2539,9 +2559,11 @@ html[data-platform="mac"] .att-output-row { min-height: 46px; padding: 7px 11px 
   flex: none;
 }
 
-/* Suggested Replies (crisp paper hairline capsules with soft blur-scale entrance) */
+/* Suggested Replies (crisp paper hairline capsules; chips cascade cleanly on bubble-pop entrance
+   without WebKit blur rasterization or replaying on static re-renders). */
 @keyframes qr-chip-in {
-  from { opacity: 0; filter: blur(2px); transform: scale(.92); }
+  from { opacity: 0; transform: translateY(6px) scale(.95); }
+  to { opacity: 1; transform: none; }
 }
 .qr-row {
   display: flex;
@@ -2562,13 +2584,17 @@ html[data-platform="mac"] .att-output-row { min-height: 46px; padding: 7px 11px 
   line-height: 1.3;
   color: var(--ink);
   cursor: pointer;
-  animation: qr-chip-in var(--t-standard) var(--ease-out-soft) both;
   transition: background-color var(--t-quick) ease, opacity var(--t-quick) ease;
 }
+.bubble-pop .qr-chip {
+  animation: qr-chip-in var(--t-standard) var(--ease-spring-soft) var(--enter-delay, 0ms) both;
+}
+.bubble-pop .qr-chip:nth-child(2) { animation-delay: calc(var(--enter-delay, 0ms) + 45ms); } /* design-lint: allow (chip cascade stagger) */
+.bubble-pop .qr-chip:nth-child(3) { animation-delay: calc(var(--enter-delay, 0ms) + 90ms); } /* design-lint: allow (chip cascade stagger) */
 html[data-platform="mac"] .qr-chip { padding: 4px 11px; }
 .qr-chip:disabled { opacity: .45; cursor: default; }
 @media (prefers-reduced-motion: reduce) {
-  .qr-chip { animation: none; }
+  .qr-chip, .bubble-pop .qr-chip { animation: none; }
 }
 
 /* Top scroll-edge soft paper fade under header bar (shown once transcript scrolls). */
@@ -2650,11 +2676,12 @@ html[data-platform="mac"] .qr-chip { padding: 4px 11px; }
   background: var(--bubble);
   pointer-events: none;
   opacity: 0;
+  transition: color var(--t-quick) ease, background-color var(--t-quick) ease;
 }
-.swipe-mark.armed { color: var(--ink); }
+.swipe-mark.armed { color: var(--ink); background: var(--hover); }
 .swipe-mark[hidden] { display: none; }
 .swipe-back {
-  transition: transform var(--t-slow) cubic-bezier(.25, 1.35, .45, 1), opacity var(--t-slow) ease;
+  transition: transform var(--t-slow) var(--ease-spring-soft), opacity var(--t-slow) var(--ease-out-soft);
 }
 
 /* ---- Floating Liquid Glass Selection Pill & Message Context Menu ---- */
@@ -2674,8 +2701,6 @@ html[data-platform="mac"] .qr-chip { padding: 4px 11px; }
   -webkit-user-select: none;
   user-select: none;
   opacity: 0;
-  transform: translateY(3px) scale(0.97);
-  transition: opacity var(--t-quick) ease, transform var(--t-quick) ease;
 }
 html[data-platform="ios"] .selection-reply {
   height: 38px;
@@ -2683,7 +2708,6 @@ html[data-platform="ios"] .selection-reply {
 }
 .selection-reply.visible {
   opacity: 1;
-  transform: translateY(0) scale(1);
 }
 .sel-pill-btn {
   height: 28px;
@@ -3532,7 +3556,7 @@ html[data-platform="mac"] {
   user-select: none;
   -webkit-user-select: none;
   --badge-under: var(--card);
-  transition: transform var(--t-quick) var(--ease-out-soft);
+  transition: background-color var(--t-standard) ease, border-color var(--t-standard) ease, box-shadow var(--t-standard) ease, transform var(--t-quick) var(--ease-out-soft);
 }
 .live-area.working-capsule .live-shell:active {
   transform: scale(0.985);

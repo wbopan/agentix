@@ -144,7 +144,7 @@
         return null;
       }
       const spec = presentFrames(variant, true);
-      const anim = el.animate(spec.frames, { duration: spec.duration, easing: spec.easing });
+      const anim = el.animate(spec.frames, { duration: spec.duration, easing: spec.easing, fill: "backwards" });
       syncStart(anim);
       activePresents.set(el, anim);
       const finish = () => {
@@ -232,7 +232,7 @@
 
     const duration = opts.duration || 280;
     const easing = opts.easing || EASE_SPRING;
-    const anim = el.animate([fromFrame, toFrame], { duration, easing });
+    const anim = el.animate([fromFrame, toFrame], { duration, easing, fill: "backwards" });
     syncStart(anim);
     activeMorphs.set(el, anim);
     const clear = () => { if (activeMorphs.get(el) === anim) activeMorphs.delete(el); };
@@ -281,10 +281,10 @@
     const animOpts = {
       duration,
       easing: opts.easing || (fromHeight === 0 ? EASE_SPRING : EASE_OUT),
+      fill: "backwards",
     };
     if (opts.delay && opts.delay > 0) {
       animOpts.delay = opts.delay;
-      animOpts.fill = "backwards";
     }
     const anim = el.animate([fromFrame, toFrame], animOpts);
     syncStart(anim);

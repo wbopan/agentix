@@ -47,6 +47,15 @@ export function syncAnimStart(anim: Animation | null | undefined): void {
   if (anim) window.SwarmMotion?.syncStart(anim);
 }
 
+export function syncElementAnims(el: HTMLElement | null | undefined): void {
+  if (!el || !el.isConnected || !el.getAnimations) return;
+  for (const anim of el.getAnimations({ subtree: true })) {
+    if (anim.playState === "running" || anim.pending) {
+      syncAnimStart(anim);
+    }
+  }
+}
+
 export interface MotionDeps {
   appState: AppState;
   reduceMotion: MediaQueryList;
@@ -177,14 +186,19 @@ export function createMotionController(deps: MotionDeps) {
       ];
     }
     for (const frame of frames) (frame as Record<string, unknown>).overflow = "hidden";
-    const duration = !inGap ? TEXT_FADE_MS : from === 0 ? 280 : 240;
+    // Scale entrance unfold slightly for tall multi-paragraph bubbles so they glide instead of ripping open.
+    const duration = !inGap
+      ? TEXT_FADE_MS
+      : from === 0
+        ? Math.round(280 + Math.min(60, Math.max(0, (to - 320) * 0.2)))
+        : 240;
     const opts: KeyframeAnimationOptions = {
       duration,
       easing: from === 0 ? "cubic-bezier(.22, 1, .36, 1)" : "cubic-bezier(.2, .8, .2, 1)",
+      fill: "backwards",
     };
     if (delayMs > 0) {
       opts.delay = delayMs;
-      opts.fill = "backwards";
     }
     const a = el.animate(frames, opts);
     syncAnimStart(a);
@@ -238,7 +252,7 @@ export function createMotionController(deps: MotionDeps) {
       deps.setFloor(deps.getFloorHeight() + el.offsetHeight + gapAbove(el));
     }
     el.inert = true;
-    el.classList.remove("fade-in", "user-in", "bubble-pop");
+    el.classList.remove("fade-in", "user-in", "bubble-pop", "tall");
     el.classList.add("leaving");
     el.style.position = "absolute";
     el.style.left = "0";
@@ -246,16 +260,27 @@ export function createMotionController(deps: MotionDeps) {
     el.style.top = `${top}px`;
     el.style.zIndex = "1";
     deps.holdFloor(performance.now());
-    const a = el.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(-6px)" }],
-      { duration: 240, easing: "cubic-bezier(.4, 0, .2, 1)", fill: "forwards" });
-    const done = () => removeEl(el);
+    const a = el.animate(
+      [
+        { opacity: 1, transform: "translateY(0) scale(1)" },
+        { opacity: 0, transform: "translateY(-4px) scale(.985)" },
+      ],
+      { duration: 200, easing: "cubic-bezier(.4, 0, .2, 1)", fill: "forwards" },
+    );
+    syncAnimStart(a);
+    let cleaned = false;
+    const done = () => {
+      if (cleaned) return;
+      cleaned = true;
+      removeEl(el);
+    };
     a.onfinish = a.oncancel = done;
-    window.setTimeout(done, 300);
-    deps.followBottom(300);
+    window.setTimeout(done, 280);
+    deps.followBottom(260);
   }
 
   function leave(el: HTMLElement, animated: boolean): void {
-    if (!animated || !el.isConnected || deps.reduceMotion.matches) {
+    if (!animated || !el.isConnected || deps.reduceMotion.matches || document.hidden) {
       if (el.isConnected) deps.preserveFloor(el.offsetHeight + gapAbove(el));
       removeEl(el);
       return;
@@ -264,21 +289,49 @@ export function createMotionController(deps: MotionDeps) {
       crossfadeOut(el);
       return;
     }
+    const fromHeight = el.offsetHeight;
+    const gap = gapAbove(el);
+    const cs = getComputedStyle(el);
     el.inert = true;
-    el.classList.remove("fade-in", "user-in", "bubble-pop");
+    el.classList.remove("fade-in", "user-in", "bubble-pop", "tall");
     el.classList.add("leaving");
-    el.style.height = `${el.offsetHeight}px`;
-    el.getBoundingClientRect();
-    el.style.height = "0px";
-    el.style.paddingTop = el.style.paddingBottom = "0px";
-    el.style.borderTopWidth = el.style.borderBottomWidth = "0px";
-    el.style.marginTop = `${-gapAbove(el)}px`;
-    el.style.opacity = "0";
-    window.setTimeout(() => {
+    const a = el.animate(
+      [
+        {
+          height: `${fromHeight}px`,
+          paddingTop: cs.paddingTop,
+          paddingBottom: cs.paddingBottom,
+          borderTopWidth: cs.borderTopWidth,
+          borderBottomWidth: cs.borderBottomWidth,
+          marginTop: cs.marginTop,
+          opacity: 1,
+          overflow: "hidden",
+        },
+        {
+          height: "0px",
+          paddingTop: "0px",
+          paddingBottom: "0px",
+          borderTopWidth: "0px",
+          borderBottomWidth: "0px",
+          marginTop: `${-gap}px`,
+          opacity: 0,
+          overflow: "hidden",
+        },
+      ],
+      { duration: 240, easing: "cubic-bezier(.2, .8, .2, 1)", fill: "forwards" },
+    );
+    syncAnimStart(a);
+    trackHeightAnim(a, 240);
+    let cleaned = false;
+    const done = () => {
+      if (cleaned) return;
+      cleaned = true;
       if (el.isConnected) deps.preserveFloor(el.offsetHeight + gapAbove(el));
       removeEl(el);
       if (deps.appState.screen === "chat") deps.stabilize();
-    }, 260);
+    };
+    a.onfinish = a.oncancel = done;
+    window.setTimeout(done, 320);
     deps.followBottom(300);
   }
 
@@ -291,6 +344,7 @@ export function createMotionController(deps: MotionDeps) {
     animateBoxFrom,
     morphBox,
     growHeight,
+    syncElementAnims,
     foldCommentary,
     crossfadeOut,
     leave,

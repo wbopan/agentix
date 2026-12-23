@@ -6,7 +6,7 @@ import type { Badge } from "../shared/badge";
 
 export interface SwarmMotionGlobal {
   swap(el: Element | null): void;
-  reveal(el: Element | null, delay?: number, opts?: { duration?: number }): void;
+  reveal(el: Element | null, fromHeight?: number, opts?: { duration?: number; fade?: boolean; gap?: number; delay?: number; easing?: string }): void;
   present(el: Element | null, show: boolean, kind?: string, opts?: { animate?: boolean; remove?: boolean }): void;
   morphFrom(el: Element, beforeRect: DOMRect | { width: number; height: number }, beforeRadius?: string, opts?: Record<string, unknown>): Animation | null;
   cancelMorph(el: Element): void;

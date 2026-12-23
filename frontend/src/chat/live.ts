@@ -389,7 +389,7 @@ export function createLiveArea(deps: LiveAreaDeps) {
       }
       return;
     }
-    const ease = { duration: 320, easing: "cubic-bezier(.2,.8,.2,1)" };
+    const ease = { duration: 240, easing: "cubic-bezier(.2, .8, .2, 1)" };
     const done = (r: HTMLElement) => {
       r.remove();
       const cur = Array.from(pane.children).reduce((h, x) => h + (x as HTMLElement).offsetHeight, 0);
@@ -405,14 +405,18 @@ export function createLiveArea(deps: LiveAreaDeps) {
       if (Math.abs(dy) > 0.5) moves.push([r, dy]);
     }
     if (!shift) shift = entering.reduce((h, r) => h + r.offsetHeight, 0);
-    for (const [r, dy] of moves) r.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], ease);
+    for (const [r, dy] of moves) {
+      for (const prev of r.getAnimations()) prev.cancel();
+      deps.syncAnimStart(r.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], { ...ease, fill: "backwards" }));
+    }
     for (const r of leaving) {
       const a = r.animate([{ transform: "none", opacity: 1 }, { transform: `translateY(${shift}px)`, opacity: 0 }],
         { fill: "forwards", ...ease });
+      deps.syncAnimStart(a);
       a.onfinish = a.oncancel = () => done(r);
     }
     for (const r of entering) {
-      r.animate([{ transform: `translateY(${-shift}px)`, opacity: 0 }, { transform: "none", opacity: 1 }], ease);
+      deps.syncAnimStart(r.animate([{ transform: `translateY(${-shift}px)`, opacity: 0 }, { transform: "none", opacity: 1 }], { ...ease, fill: "backwards" }));
     }
   }
 
@@ -449,6 +453,7 @@ export function createLiveArea(deps: LiveAreaDeps) {
       }
     }
 
+    const prevIconHtml = capsuleBody?.querySelector<HTMLElement>(":scope > .live-capsule-ico")?.dataset.iconHtml || "";
     const recent = all.filter((it) => it.kind === "tool" || it.kind === "thought-line");
     if (showCapsule) renderCapsule(st, all, terminal);
 
@@ -457,7 +462,10 @@ export function createLiveArea(deps: LiveAreaDeps) {
         const headH = Math.max(32, Math.round((beforeRect && beforeRect.height) || 40));
         deps.animateBoxFrom(shell, { width: headH, height: headH }, `${headH / 2}px`, { duration: 260 });
         if (capsuleBody) {
-          const fade = capsuleBody.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "cubic-bezier(.2, .8, .2, 1)" });
+          const fade = capsuleBody.animate(
+            [{ opacity: 0, transform: "translateX(-4px)" }, { opacity: 1, transform: "none" }],
+            { duration: 180, easing: "cubic-bezier(.2, .8, .2, 1)", fill: "backwards" },
+          );
           deps.syncAnimStart(fade);
         }
       } else if (prevMode === "capsule" && nextMode === "rest" && beforeRect && beforeRect.width > 44) {
@@ -478,8 +486,19 @@ export function createLiveArea(deps: LiveAreaDeps) {
         }
         const capText = capsuleBody && capsuleBody.querySelector<HTMLElement>(".live-capsule-text");
         if (capText) {
-          const fade = capText.animate([{ opacity: 0.35 }, { opacity: 1 }], { duration: 180, easing: "cubic-bezier(.2, .8, .2, 1)" });
+          const fade = capText.animate(
+            [{ opacity: 0.28, transform: "translateY(3px)" }, { opacity: 1, transform: "none" }],
+            { duration: 180, easing: "cubic-bezier(.2, .8, .2, 1)", fill: "backwards" },
+          );
           deps.syncAnimStart(fade);
+        }
+        const capIco = capsuleBody && capsuleBody.querySelector<HTMLElement>(":scope > .live-capsule-ico");
+        if (capIco && !capIco.hidden && capIco.dataset.iconHtml !== prevIconHtml) {
+          const icoFade = capIco.animate(
+            [{ opacity: 0.3, transform: "scale(0.86)" }, { opacity: 1, transform: "none" }],
+            { duration: 180, easing: "cubic-bezier(.2, .8, .2, 1)", fill: "backwards" },
+          );
+          deps.syncAnimStart(icoFade);
         }
       }
     }

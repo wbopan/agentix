@@ -226,8 +226,13 @@ export function createGestureController(deps: GestureDeps) {
 
   function hideSelectionPill() {
     if (!selectionReplyBtn) return;
+    const wasVisible = !selectionReplyBtn.hidden;
     selectionReplyBtn.classList.remove("visible");
-    selectionReplyBtn.hidden = true;
+    if (window.SwarmMotion?.present) {
+      window.SwarmMotion.present(selectionReplyBtn, false, "pill", { animate: wasVisible });
+    } else {
+      selectionReplyBtn.hidden = true;
+    }
   }
 
   function hideContextMenu() {
@@ -256,7 +261,14 @@ export function createGestureController(deps: GestureDeps) {
 
   function positionSelectionPill(lines: LineRect[], startEl: Element, endEl: Element, hasOffscreen = false) {
     if (!selectionReplyBtn || !lines.length) return;
-    selectionReplyBtn.hidden = false;
+    const wasHidden = selectionReplyBtn.hidden;
+    if (wasHidden) {
+      if (window.SwarmMotion?.present) {
+        window.SwarmMotion.present(selectionReplyBtn, true, "pill", { animate: false });
+      } else {
+        selectionReplyBtn.hidden = false;
+      }
+    }
     const pillWidth = selectionReplyBtn.offsetWidth || 116;
     const pillHeight = selectionReplyBtn.offsetHeight || 34;
     const viewportHeight = window.visualViewport ? window.visualViewport.height : window.innerHeight;
@@ -315,6 +327,10 @@ export function createGestureController(deps: GestureDeps) {
     selectionReplyBtn.style.left = `${pos.left}px`;
     selectionReplyBtn.style.top = `${pos.top}px`;
     selectionReplyBtn.classList.add("visible");
+    if (wasHidden && window.SwarmMotion?.present) {
+      selectionReplyBtn.dataset.motionOpen = "0";
+      window.SwarmMotion.present(selectionReplyBtn, true, "pill");
+    }
   }
 
   function syncSelectionUI() {
