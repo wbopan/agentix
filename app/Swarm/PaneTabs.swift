@@ -339,6 +339,7 @@ final class WebTab: Identifiable {
         if (timer) clearTimeout(timer);
         timer = setTimeout(emit, 120);
       });
+      emit();
     })();
     """
 
@@ -752,6 +753,21 @@ struct PageView: View {
             }
             .onAppear { tab.loadSnapshotIfNeeded() }
             .task(id: tab.id) { await reveal(page) }
+            .onChange(of: nav.pane) { _, next in
+                if next != .web(tab.id), tab.capturingRegion {
+                    tab.capturingRegion = false
+                }
+            }
+            .onChange(of: nav.showPane) { _, shown in
+                if nav.split, !shown, tab.capturingRegion {
+                    tab.capturingRegion = false
+                }
+            }
+            .onChange(of: nav.drawer) { _, next in
+                if !nav.split, next != .swarm, tab.capturingRegion {
+                    tab.capturingRegion = false
+                }
+            }
             .onDisappear {
                 tab.navigationRevision &+= 1
                 captureTask?.cancel()

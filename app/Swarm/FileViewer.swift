@@ -581,6 +581,21 @@ private struct FileImageView: View {
         }
         .animation(Motion.arrive, value: image == nil)
         .onAppear { wireController() }
+        .onChange(of: nav.pane) { _, next in
+            if next != .file(ref), controller?.capturingRegion == true {
+                controller?.capturingRegion = false
+            }
+        }
+        .onChange(of: nav.showPane) { _, shown in
+            if nav.split, !shown, controller?.capturingRegion == true {
+                controller?.capturingRegion = false
+            }
+        }
+        .onChange(of: nav.drawer) { _, next in
+            if !nav.split, next != .swarm, controller?.capturingRegion == true {
+                controller?.capturingRegion = false
+            }
+        }
         .onDisappear {
             controller?.capturingRegion = false
             controller?.onShare = nil

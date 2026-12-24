@@ -49,8 +49,6 @@ struct DrawerPanGesture: UIGestureRecognizerRepresentable {
     /// True while a direct-touch press-and-hold voice gesture is active on the composer, so sliding
     /// toward the left/right edges to snap Stop or Send never pulls a drawer open.
     @MainActor static var voiceHoldActive = false
-    /// True while a preview region-capture overlay is active, so dragging near edges draws a box instead of sliding the drawer.
-    @MainActor static var regionCaptureActive = false
 
     enum Mode: Equatable {
         /// Compact iPhone root: left edge opens Chats, right edge opens full-width right pane;
@@ -153,14 +151,14 @@ struct DrawerPanGesture: UIGestureRecognizerRepresentable {
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            if DrawerPanGesture.voiceHoldActive || DrawerPanGesture.regionCaptureActive { return false }
+            if DrawerPanGesture.voiceHoldActive { return false }
             if case .trailingOverlay(let isOpen, let canOpen, _) = mode, !isOpen, !canOpen {
                 return false
             }
-            // Let split-pane resize handles, segmented controls, and sliders handle drags natively.
+            // Let split-pane resize handles, region-capture overlays, segmented controls, and sliders handle drags natively.
             var current: UIView? = touch.view
             while let view = current {
-                if view is ResizeHandleUIView || view is UISegmentedControl || view is UISlider { return false }
+                if view is ResizeHandleUIView || view is RegionCaptureUIView || view is UISegmentedControl || view is UISlider { return false }
                 current = view.superview
             }
             touchInHorizontalScroll = Self.isInsideHorizontalScrollView(touch.view)
@@ -169,7 +167,7 @@ struct DrawerPanGesture: UIGestureRecognizerRepresentable {
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            if DrawerPanGesture.voiceHoldActive || DrawerPanGesture.regionCaptureActive { return false }
+            if DrawerPanGesture.voiceHoldActive { return false }
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
                   let view = pan.view else { return false }
             let v = pan.velocity(in: view)

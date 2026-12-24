@@ -231,3 +231,29 @@ public enum SafariBarLayout {
         return capsuleWidth - capsuleOverhead
     }
 }
+
+/// Resolves which conversation composer owns a preview annotation without leaking across sessions.
+public enum PreviewTargetRoute: Equatable, Sendable {
+    case main
+    case member(String)
+
+    /// Determines the destination conversation for a preview action.
+    /// - In split view (`split == true`), the visible side-by-side conversation is always the main chat.
+    /// - In the iPhone drawer (`split == false`), walks the drawer stack beneath the active preview to find
+    ///   the nearest enclosing `.member(id)` (handling multi-level stacks like member -> web -> web/file).
+    ///   When a member owns the preview, callers must write only to that member and never fall back to main.
+    public static func resolve(
+        split: Bool,
+        drawerMemberIDsBelowTop: [String],
+        fallbackAgentMemberID: String?
+    ) -> PreviewTargetRoute {
+        if split { return .main }
+        if let nearest = drawerMemberIDsBelowTop.last, !nearest.isEmpty {
+            return .member(nearest)
+        }
+        if let agentID = fallbackAgentMemberID, !agentID.isEmpty {
+            return .member(agentID)
+        }
+        return .main
+    }
+}

@@ -160,6 +160,7 @@ enum PreviewSpotlightRenderer {
 /// Interactive region-capture overlay mounted over Web, Image, or PDF previews.
 /// Drag to draw a selection box (live spotlight cutout) and release to capture; tap or press Esc to cancel.
 struct RegionCaptureOverlay: View {
+    var handlesEscape: Bool = true
     let onCapture: (_ viewRect: CGRect, _ containerSize: CGSize) -> Void
     let onCancel: () -> Void
 
@@ -204,9 +205,25 @@ struct RegionCaptureOverlay: View {
 
 #if os(macOS)
                 CrosshairCursorView()
+#else
+                RegionCaptureTouchHost(
+                    onDragChanged: { start, current in
+                        startPoint = clamp(start, in: size)
+                        currentPoint = clamp(current, in: size)
+                    },
+                    onDragEnded: { start, end in
+                        finishDrag(from: start, to: end, in: size)
+                    },
+                    onTapCancel: {
+                        startPoint = nil
+                        currentPoint = nil
+                        onCancel()
+                    }
+                )
 #endif
             }
             .frame(width: size.width, height: size.height)
+#if os(macOS)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .local)
@@ -218,37 +235,35 @@ struct RegionCaptureOverlay: View {
                     }
                     .onEnded { value in
                         let start = startPoint ?? clamp(value.startLocation, in: size)
-                        let end = clamp(value.location, in: size)
-                        let rect = CGRect(
-                            x: min(start.x, end.x),
-                            y: min(start.y, end.y),
-                            width: abs(end.x - start.x),
-                            height: abs(end.y - start.y)
-                        )
-                        startPoint = nil
-                        currentPoint = nil
-                        if rect.width >= 12, rect.height >= 12 {
-                            onCapture(rect, size)
-                        } else {
-                            onCancel()
-                        }
+                        finishDrag(from: start, to: value.location, in: size)
                     }
             )
+#endif
         }
         .background {
-            Button("Cancel Selection") { onCancel() }
-                .keyboardShortcut(.cancelAction)
-                .hidden()
+            if handlesEscape {
+                Button("Cancel Selection") { onCancel() }
+                    .keyboardShortcut(.cancelAction)
+                    .hidden()
+            }
         }
-        .onAppear {
-#if os(iOS)
-            DrawerPanGesture.regionCaptureActive = true
-#endif
-        }
-        .onDisappear {
-#if os(iOS)
-            DrawerPanGesture.regionCaptureActive = false
-#endif
+    }
+
+    private func finishDrag(from rawStart: CGPoint, to rawEnd: CGPoint, in size: CGSize) {
+        let start = clamp(rawStart, in: size)
+        let end = clamp(rawEnd, in: size)
+        let rect = CGRect(
+            x: min(start.x, end.x),
+            y: min(start.y, end.y),
+            width: abs(end.x - start.x),
+            height: abs(end.y - start.y)
+        )
+        startPoint = nil
+        currentPoint = nil
+        if rect.width >= 12, rect.height >= 12 {
+            onCapture(rect, size)
+        } else {
+            onCancel()
         }
     }
 
@@ -281,6 +296,96 @@ private struct CrosshairCursorView: NSViewRepresentable {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func resetCursorRects() {
             addCursorRect(bounds, cursor: .crosshair)
+        }
+    }
+}
+#else
+/// Concrete `UIView` hit target for `RegionCaptureOverlay` so `DrawerPanGesture` yields only when
+/// a touch actually lands on a visible, interactive region-capture surface (never stuck globally when hidden).
+final class RegionCaptureUIView: UIView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = true
+        backgroundColor = .clear
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+private struct RegionCaptureTouchHost: UIViewRepresentable {
+    let onDragChanged: (CGPoint, CGPoint) -> Void
+    let onDragEnded: (CGPoint, CGPoint) -> Void
+    let onTapCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onDragChanged: onDragChanged, onDragEnded: onDragEnded, onTapCancel: onTapCancel)
+    }
+
+    func makeUIView(context: Context) -> RegionCaptureUIView {
+        let view = RegionCaptureUIView()
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.minimumNumberOfTouches = 1
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = true
+        pan.delaysTouchesBegan = false
+        view.addGestureRecognizer(pan)
+
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        tap.numberOfTapsRequired = 1
+        tap.require(toFail: pan)
+        view.addGestureRecognizer(tap)
+        return view
+    }
+
+    func updateUIView(_ uiView: RegionCaptureUIView, context: Context) {
+        context.coordinator.onDragChanged = onDragChanged
+        context.coordinator.onDragEnded = onDragEnded
+        context.coordinator.onTapCancel = onTapCancel
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var onDragChanged: (CGPoint, CGPoint) -> Void
+        var onDragEnded: (CGPoint, CGPoint) -> Void
+        var onTapCancel: () -> Void
+        private var startPoint: CGPoint?
+
+        init(
+            onDragChanged: @escaping (CGPoint, CGPoint) -> Void,
+            onDragEnded: @escaping (CGPoint, CGPoint) -> Void,
+            onTapCancel: @escaping () -> Void
+        ) {
+            self.onDragChanged = onDragChanged
+            self.onDragEnded = onDragEnded
+            self.onTapCancel = onTapCancel
+        }
+
+        @objc func handlePan(_ pan: UIPanGestureRecognizer) {
+            guard let view = pan.view else { return }
+            let loc = pan.location(in: view)
+            switch pan.state {
+            case .began:
+                startPoint = loc
+                onDragChanged(loc, loc)
+            case .changed:
+                let start = startPoint ?? loc
+                onDragChanged(start, loc)
+            case .ended:
+                let start = startPoint ?? loc
+                startPoint = nil
+                onDragEnded(start, loc)
+            case .cancelled, .failed:
+                startPoint = nil
+                onTapCancel()
+            default:
+                break
+            }
+        }
+
+        @objc func handleTap(_ tap: UITapGestureRecognizer) {
+            guard tap.state == .ended else { return }
+            onTapCancel()
         }
     }
 }
@@ -320,53 +425,91 @@ extension Nav {
         previewTargetComposer()?.composer.draftID
     }
 
-    /// Injects a formatted preview text quote directly into the visible conversation's composer.
+    /// Injects a formatted preview text quote directly into the owning conversation's composer.
     func deliverPreviewQuote(_ quote: String) {
         guard let target = previewTargetComposer() else { return }
-        _ = target.composer.insertQuote(quote, focus: true, unique: false)
-        revealPreviewTargetComposer(isPhoneMember: target.isPhoneMember)
+        let draftID = target.composer.draftID
+        let inserted = target.composer.insertQuote(quote, focus: false, unique: false)
+        guard inserted else { return }
+        revealPreviewTargetComposer(route: target.route, composer: target.composer, draftID: draftID)
     }
 
-    /// Attaches a captured spotlight region image (plus optional source reference) directly into the visible conversation's composer.
+    /// Attaches a captured spotlight region image (plus optional source reference) directly into the owning conversation's composer.
     /// Drops the capture if `expectedDraftID` no longer matches the active draft, and preserves any existing quote when attachment slots are full.
     func deliverPreviewRegion(attachment: Attachment, sourceQuote: String?, expectedDraftID: UUID? = nil) {
         guard let target = previewTargetComposer() else { return }
-        if let expectedDraftID, target.composer.draftID != expectedDraftID { return }
+        let draftID = target.composer.draftID
+        if let expectedDraftID, draftID != expectedDraftID { return }
         let added = target.composer.addFiles([attachment])
         guard added > 0 else {
-            revealPreviewTargetComposer(isPhoneMember: target.isPhoneMember)
+            revealPreviewTargetComposer(route: target.route, composer: target.composer, draftID: draftID, focusAfter: false)
             return
         }
         if let sourceQuote, !sourceQuote.isEmpty {
-            _ = target.composer.insertQuote(sourceQuote, focus: true, unique: false)
-        } else {
-            target.composer.focus()
+            _ = target.composer.insertQuote(sourceQuote, focus: false, unique: false)
         }
-        revealPreviewTargetComposer(isPhoneMember: target.isPhoneMember)
+        revealPreviewTargetComposer(route: target.route, composer: target.composer, draftID: draftID)
     }
 
-    private func previewTargetComposer() -> (composer: ComposerView, isPhoneMember: Bool)? {
-        if !split, case .member = phoneDrawer.pageUnderTop,
-           let paneComposer = loadedPaneHost?.composer,
-           paneComposer.config.screen == .chat, !paneComposer.config.readOnly {
-            return (paneComposer, true)
+    private func previewTargetComposer() -> (composer: ComposerView, route: PreviewTargetRoute)? {
+        let drawerMembersBelowTop: [String] = phoneDrawer.pages.dropLast().compactMap { page in
+            if case .member(let id) = page { return id }
+            return nil
         }
-        if let rootComposer = rootHost.composer,
-           rootComposer.config.screen == .chat, !rootComposer.config.readOnly {
-            return (rootComposer, false)
+        let fallbackMemberID: String? = {
+            if case .member(let id)? = agentPane { return id }
+            return nil
+        }()
+        let route = PreviewTargetRoute.resolve(
+            split: split,
+            drawerMemberIDsBelowTop: drawerMembersBelowTop,
+            fallbackAgentMemberID: fallbackMemberID
+        )
+        switch route {
+        case .member(let memberID):
+            // Strictly target the enclosing member conversation; never fall back to main chat if read-only or unloaded.
+            guard let paneComposer = loadedPaneHost?.composer,
+                  paneComposer.config.sessionId == memberID,
+                  paneComposer.config.screen == .chat,
+                  !paneComposer.config.readOnly else { return nil }
+            return (paneComposer, .member(memberID))
+        case .main:
+            guard let rootComposer = rootHost.composer,
+                  rootComposer.config.screen == .chat,
+                  !rootComposer.config.readOnly else { return nil }
+            return (rootComposer, .main)
         }
-        return nil
     }
 
-    private func revealPreviewTargetComposer(isPhoneMember: Bool) {
+    private func revealPreviewTargetComposer(
+        route: PreviewTargetRoute,
+        composer: ComposerView,
+        draftID: UUID,
+        focusAfter: Bool = true
+    ) {
+        let focusIfStillActive: @MainActor () -> Void = { [weak composer] in
+            guard focusAfter, let composer, composer.draftID == draftID else { return }
+            composer.focus()
+        }
         if !split {
-            if isPhoneMember {
-                phoneBack()
-            } else {
+            switch route {
+            case .member(let memberID):
+                if case .member(let underID) = phoneDrawer.pageUnderTop, underID == memberID {
+                    phoneBack { focusIfStillActive() }
+                } else {
+                    dismissKeyboard()
+                    pane = .member(memberID)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Motion.arriveTime) { focusIfStillActive() }
+                }
+            case .main:
                 slideClosed()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) { focusIfStillActive() }
             }
         } else if paneCoversMain, showPane {
             setShowPane(false, animated: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) { focusIfStillActive() }
+        } else {
+            focusIfStillActive()
         }
     }
 }

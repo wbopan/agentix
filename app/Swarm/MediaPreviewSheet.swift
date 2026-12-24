@@ -106,6 +106,7 @@ struct MediaPreviewSheet: View {
 
                 if capturingRegion, let img = currentImage {
                     RegionCaptureOverlay(
+                        handlesEscape: false,
                         onCapture: { viewRect, size in
                             captureRegion(viewRect, in: size, image: img)
                         },
@@ -170,7 +171,6 @@ struct MediaPreviewSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
-                        .keyboardShortcut(.cancelAction)
                 }
             }
             .onChange(of: index) { _, _ in
@@ -178,6 +178,14 @@ struct MediaPreviewSheet: View {
             }
             .background {
                 Group {
+                    Button(capturingRegion ? "Cancel Selection" : "Done") {
+                        if capturingRegion {
+                            withAnimation(Motion.quick) { capturingRegion = false }
+                        } else {
+                            dismiss()
+                        }
+                    }
+                    .keyboardShortcut(.cancelAction)
                     Button("Previous") { if index > 0 { withAnimation(Motion.standard) { index -= 1 } } }
                         .keyboardShortcut(.leftArrow, modifiers: [])
                     Button("Next") { if index + 1 < urls.count { withAnimation(Motion.standard) { index += 1 } } }
