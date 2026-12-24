@@ -2,6 +2,33 @@
 import AppKit
 import SwiftUI
 
+/// The transparent toolbar passes clicks between items to the underlying split view.
+/// Handle those gaps only. AppKit still owns the toolbar items and window buttons.
+struct TitlebarBackground: NSViewRepresentable {
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ view: DragView, context: Context) {}
+
+    final class DragView: NSView {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let window, !window.styleMask.contains(.fullScreen) else { return }
+            guard event.clickCount == 2 else {
+                window.performDrag(with: event)
+                return
+            }
+            let defaults = UserDefaults.standard
+            switch defaults.string(forKey: "AppleActionOnDoubleClick") {
+            case "None": break
+            case "Minimize": window.performMiniaturize(nil)
+            case nil where defaults.bool(forKey: "AppleMiniaturizeOnDoubleClick"):
+                window.performMiniaturize(nil)
+            default: window.performZoom(nil)
+            }
+        }
+    }
+}
+
 /// The strip on the edge between two columns: drag to resize, double-click to reset, the
 /// column-resize pointer while over it, and a hairline highlight while hovered or dragged.
 struct PaneResizeHandle: NSViewRepresentable {

@@ -351,6 +351,14 @@ extension View {
     /// Marks the window this view is in as a chat window (`MacWindows.adopt`).
     func macChatWindow() -> some View {
         background(WindowReader { MacWindows.adopt($0) }.frame(width: 0, height: 0))
+            .overlay {
+                GeometryReader { geometry in
+                    // Stay below AppKit's toolbar items and above the first row of content.
+                    TitlebarBackground()
+                        .frame(height: geometry.safeAreaInsets.top)
+                        .offset(y: -geometry.safeAreaInsets.top)
+                }
+            }
     }
 
     /// Runs `body` with the window this view is in, once it is in one.
