@@ -507,6 +507,9 @@ struct MacComposerCompletionView: View {
                         }
                     }
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if height > 0 { proxy.scrollTo(comp.index) }
+                }
                 .padding(CompletionLayout.inset)
                 .onChange(of: comp.index) { _, idx in
                     proxy.scrollTo(idx)
