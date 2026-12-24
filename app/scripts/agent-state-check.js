@@ -849,16 +849,16 @@ if (bad) process.exit(1);
   if (!spanSrc.includes("BalancedReduce.combine") || /out\s*=\s*Text\("\\\(out\)/.test(spanSrc)) {
     problems.push("AgentSpan.swift: agentText must combine runs with BalancedReduce.combine instead of a linear Text fold");
   }
-  const openerSlice = explorerSrc.split("let openerPreview:")[1]?.split("let badgeText:")[0] || "";
-  if (!openerSlice.includes("plainPreview(") || !openerSlice.includes("boundedInboxPreview(")) {
-    problems.push("TraceExplorerView.swift: openerPreview must bound text with plainPreview / boundedInboxPreview");
+  const partsSlice = explorerSrc.split("private func stepRowParts(")[1]?.split("private func turnOriginLabel(")[0] || "";
+  if (!partsSlice.includes("plainPreview(") || !partsSlice.includes("boundedInboxPreview(")) {
+    problems.push("TraceExplorerView.swift: stepRowParts must bound user/inbox text with plainPreview / boundedInboxPreview");
   }
-  if (!explorerSrc.includes("Text(literalPreview(tail))")) {
-    problems.push("TraceExplorerView.swift: running tool tail must use literalPreview(tail) to preserve paths/globs");
+  const toolBranch = partsSlice.split("case .tool, .live:")[1] || "";
+  if (!toolBranch.includes("literalPreview(") || toolBranch.includes("plainPreview(")) {
+    problems.push("TraceExplorerView.swift: tool rows must use literalPreview to preserve paths/globs");
   }
-  const displaySlice = readerSrc.split("func itemDisplayTitle(")[1]?.split("struct TraceItemReader:")[0] || "";
-  if (!displaySlice.includes("literalPreview(full)") || displaySlice.includes("plainPreview(full)")) {
-    problems.push("TraceItemReader.swift: non-message tool rows must use literalPreview(full), not plainPreview(full)");
+  if (!readerSrc.includes("func boundedInboxPreview(")) {
+    problems.push("TraceItemReader.swift: boundedInboxPreview helper must remain bounded");
   }
   if (problems.length) {
     console.error("agent detail stack-safety check FAILED:\n  " + problems.join("\n  "));

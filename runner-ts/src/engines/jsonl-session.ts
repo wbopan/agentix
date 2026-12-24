@@ -102,6 +102,7 @@ export function claudeTool(
     tool.command = clipText(String(c), limit);
     tool.cwd = String(args.workdir || "");
     tool.output = clipText(out, limit);
+    if (full && Object.keys(given).length) tool.args = clipText(JSON.stringify(given, null, 1), limit);
   } else {
     tool.output = clipText(out, limit);
     if (Object.keys(given).length) tool.args = clipText(JSON.stringify(given, null, 1), limit);

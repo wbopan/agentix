@@ -282,6 +282,7 @@ describe("transcript readers (Claude, Codex, Agy) & PR #26 idle pose", () => {
     const cFull = cSess.fullItem(String(cTool!.id));
     expect(String(cFull?.tool?.command)).toBe(longCmd);
     expect(String(cFull?.tool?.output)).toBe(longOut);
+    expect(JSON.parse(String(cFull?.tool?.args || "{}"))).toMatchObject({ command: longCmd });
 
     const xSess = new CodexSession(xSid, store.sessionBridge(), root, "codex");
     (xSess as any).filePath = xPath;
@@ -295,6 +296,7 @@ describe("transcript readers (Claude, Codex, Agy) & PR #26 idle pose", () => {
     const xFull = xSess.fullItem(String(xTool!.id));
     expect(String(xFull?.tool?.command)).toBe(longCmd);
     expect(String(xFull?.tool?.output)).toBe(longOut);
+    expect(JSON.parse(String(xFull?.tool?.args || "{}"))).toMatchObject({ command: longCmd });
     store.telemetry.close();
   });
 
@@ -780,6 +782,10 @@ describe("cost pricing & 72h timeline", () => {
     const tl = timeline72h(records, { end: now }, now, "claude-opus-5-5");
     expect(tl.hourlySpend.length).toBe(72);
     expect(tl.hourlySpend.reduce((a, b) => a + b, 0)).toBeGreaterThan(0);
+    expect(tl.spend1m.length).toBe(60);
+    expect(tl.calls1m.length).toBe(60);
+    expect(tl.spend1m.reduce((a, b) => a + b, 0)).toBeGreaterThan(0);
+    expect(tl.calls1m.reduce((a, b) => a + b, 0)).toBe(1);
     const perf = perfSummary(records);
     expect(perf).not.toBeNull();
     expect(perf!.sampleCalls).toBe(2);

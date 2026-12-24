@@ -294,6 +294,7 @@ export function timeline72h(
   const bucketStart = timeline72hStart(endTs);
   const fineStart = Math.floor(endTs / 900) * 900 - 287 * 900;
   const spend5mStart = Math.floor(endTs / 300) * 300 - 71 * 300;
+  const spend1mStart = Math.floor(endTs / 60) * 60 - 59 * 60;
   const last24Start = endTs - 24 * 3600;
   const hourlySpend = new Array<number>(72).fill(0);
   const hourlyCalls = new Array<number>(72).fill(0);
@@ -301,6 +302,8 @@ export function timeline72h(
   const calls15m = new Array<number>(288).fill(0);
   const spend5m = new Array<number>(72).fill(0);
   const calls5m = new Array<number>(72).fill(0);
+  const spend1m = new Array<number>(60).fill(0);
+  const calls1m = new Array<number>(60).fill(0);
   const cost72 = new Cost(defaultFallback);
   const cost24 = new Cost(defaultFallback);
   let in24 = 0, cached24 = 0;
@@ -343,6 +346,11 @@ export function timeline72h(
       if (delta > 0) spend5m[idx5] += delta;
       calls5m[idx5]++;
     }
+    if (at >= spend1mStart) {
+      const idx1 = Math.min(59, Math.max(0, Math.floor((at - spend1mStart) / 60)));
+      if (delta > 0) spend1m[idx1] += delta;
+      calls1m[idx1]++;
+    }
     if (at >= last24Start) {
       const prevFb = cost24.fallback;
       cost24.fallback = fb;
@@ -373,6 +381,9 @@ export function timeline72h(
     spend5mStart: round1(spend5mStart),
     spend5m: spend5m.map(round6),
     calls5m,
+    spend1mStart: round1(spend1mStart),
+    spend1m: spend1m.map(round6),
+    calls1m,
     callDots: dots,
     spend24h: res24.total,
     spend72h: res72.total,
