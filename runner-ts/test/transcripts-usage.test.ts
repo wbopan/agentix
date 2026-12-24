@@ -810,6 +810,12 @@ describe("cost pricing & 72h timeline", () => {
     expect(outShort.length).toBeLessThanOrEqual(600);
     expect((JSON.parse(outShort) as Record<string, unknown>).content).toBe(writeContent);
 
+    // Short 81-item array fits well inside limit and must NOT be clipped at 80 items
+    const shortArr = Array.from({ length: 81 }, (_, i) => i);
+    const outArr = serializeBoundedJson({ items: shortArr }, DETAIL_FULL);
+    const parsedArr = JSON.parse(outArr) as Record<string, unknown>;
+    expect(parsedArr.items).toEqual(shortArr);
+
     const hugeCmd = "x".repeat(60_005);
     const out = serializeBoundedJson({ cmd: hugeCmd, workdir: "/tmp/demo" }, DETAIL_FULL);
     expect(out.length).toBeLessThanOrEqual(DETAIL_FULL);
@@ -818,12 +824,13 @@ describe("cost pricing & 72h timeline", () => {
     expect(typeof parsed.cmd).toBe("string");
     expect((parsed.cmd as string).endsWith("\n…")).toBe(true);
 
-    // Deeply nested + huge array stay bounded and valid JSON
+    // Oversized array + deep nesting exceeding limit fall back to bounded valid JSON
     let deep: Record<string, unknown> = { leaf: "ok" };
-    for (let i = 0; i < 14; i++) deep = { next: deep };
-    const boundedDeep = JSON.parse(
-      serializeBoundedJson({ deep, items: Array.from({ length: 120 }, (_, i) => i) }, 4000),
-    ) as Record<string, unknown>;
+    for (let i = 0; i < 18; i++) deep = { next: deep };
+    const oversizedItems = Array.from({ length: 120 }, (_, i) => `item-${i}-${"z".repeat(40)}`);
+    const boundedRaw = serializeBoundedJson({ deep, items: oversizedItems }, 4000);
+    expect(boundedRaw.length).toBeLessThanOrEqual(4000);
+    const boundedDeep = JSON.parse(boundedRaw) as Record<string, unknown>;
     expect(Array.isArray(boundedDeep.items)).toBe(true);
     expect((boundedDeep.items as unknown[]).length).toBe(81);
   });

@@ -323,7 +323,8 @@ public enum TraceWireProperties {
                         ? String(raw.prefix(maxArrayElementChars)) + "…"
                         : raw
                     let addedCost = clipped.count + (strings.isEmpty ? 0 : 2)
-                    if !strings.isEmpty && totalChars + addedCost > maxStructuredArrayChars {
+                    let suffixReserve = (index + 1 < arr.count) ? 24 : 0
+                    if !strings.isEmpty && totalChars + addedCost + suffixReserve > maxStructuredArrayChars {
                         omitted = arr.count - index
                         break
                     }
@@ -504,7 +505,8 @@ public enum TraceWireProperties {
                 rendered = compactJSONSnippet(elem, maxChars: maxArrayElementChars)
             }
             let addedCost = rendered.count + (pieces.isEmpty ? 0 : 1)
-            if !pieces.isEmpty && totalChars + addedCost > maxStructuredArrayChars {
+            let suffixReserve = (index + 1 < items.count) ? 28 : 0
+            if !pieces.isEmpty && totalChars + addedCost + suffixReserve > maxStructuredArrayChars {
                 omitted = items.count - index
                 break
             }

@@ -14,13 +14,56 @@ export const clipText = (text: string, n: number) => (pyLen(text) <= n ? text : 
 
 /**
  * Serialize a JSON object within `limit` characters while ALWAYS returning valid JSON.
- * Bounds recursion depth, collection fan-out, and string leaf length before stringifying
- * so oversized tool arguments never turn into truncated invalid JSON.
+ * First attempts a lossless pass under a safe depth and size budget so in-budget arrays,
+ * keys, and strings are never clipped; only when the serialized JSON would exceed `limit`
+ * does it fall back to progressive key/item/string truncation.
  */
 export function serializeBoundedJson(obj: Record<string, unknown>, limit: number): string {
-  const maxDepth = 8;
-  const maxKeys = 80;
-  const maxItems = 80;
+  const safeMaxDepth = 16;
+  const fallbackDepth = 8;
+  const fallbackKeys = 80;
+  const fallbackItems = 80;
+
+  // Fast lossless pass: abort early if the object obviously exceeds `limit` so we never
+  // stringify huge multi-megabyte payloads before bounding.
+  const tryLossless = (): string | null => {
+    let est = 0;
+    const budget = Math.max(limit * 2, limit + 1024);
+    const measure = (val: unknown, depth: number): boolean => {
+      if (est > budget || depth > safeMaxDepth) return false;
+      if (val === null || typeof val === "boolean" || typeof val === "number") {
+        est += 8;
+        return est <= budget;
+      }
+      if (typeof val === "string") {
+        est += val.length + 4;
+        return est <= budget;
+      }
+      if (Array.isArray(val)) {
+        est += 4;
+        for (let i = 0; i < val.length; i++) {
+          if (!measure(val[i], depth + 1)) return false;
+        }
+        return est <= budget;
+      }
+      if (typeof val === "object") {
+        est += 4;
+        for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+          est += k.length + 6;
+          if (!measure(v, depth + 1)) return false;
+        }
+        return est <= budget;
+      }
+      est += 16;
+      return est <= budget;
+    };
+    if (!measure(obj, 0)) return null;
+    const json = JSON.stringify(obj, null, 1);
+    return pyLen(json) <= limit ? json : null;
+  };
+
+  const lossless = tryLossless();
+  if (lossless !== null) return lossless;
 
   const boundValue = (val: unknown, strCap: number, depth: number): unknown => {
     if (val === null || typeof val === "boolean" || typeof val === "number") return val;
@@ -29,18 +72,18 @@ export function serializeBoundedJson(obj: Record<string, unknown>, limit: number
       const keep = Math.max(0, strCap - 2);
       return pySlice(val, 0, keep) + "\n…";
     }
-    if (depth >= maxDepth) return "[nested]";
+    if (depth >= fallbackDepth) return "[nested]";
     if (Array.isArray(val)) {
-      const out = val.slice(0, maxItems).map((item) => boundValue(item, strCap, depth + 1));
-      if (val.length > maxItems) out.push(`… +${val.length - maxItems} more`);
+      const out = val.slice(0, fallbackItems).map((item) => boundValue(item, strCap, depth + 1));
+      if (val.length > fallbackItems) out.push(`… +${val.length - fallbackItems} more`);
       return out;
     }
     if (typeof val === "object") {
       const entries = Object.entries(val as Record<string, unknown>);
       const out: Record<string, unknown> = {};
-      const shown = entries.slice(0, maxKeys);
+      const shown = entries.slice(0, fallbackKeys);
       for (const [k, v] of shown) out[k] = boundValue(v, strCap, depth + 1);
-      if (entries.length > maxKeys) out._truncated_keys = entries.length - maxKeys;
+      if (entries.length > fallbackKeys) out._truncated_keys = entries.length - fallbackKeys;
       return out;
     }
     return String(val);
@@ -54,6 +97,7 @@ export function serializeBoundedJson(obj: Record<string, unknown>, limit: number
     1024,
     256,
     64,
+    32,
   ];
   const seen = new Set<number>();
   for (const cap of caps) {
