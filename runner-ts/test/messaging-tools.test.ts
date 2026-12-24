@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { claudeTool } from "../src/engines/jsonl-session";
 import {
   buildNoReplyPayload,
   buildUpdateMessagePayload,
@@ -32,6 +33,48 @@ import { buildOfferedEngines } from "../src/link/env-ops";
 import { stripHiddenBlocks } from "../src/transcript/text";
 
 describe("explicit messaging", () => {
+  it.each(["'", '"', "`"])("decodes Codex %s literals once before splitting messages", (quote) => {
+    const bubbles = ["First", "Use `\\n` here.", "```js\nconst s = 'x\\n';\n```"];
+    const body = JSON.stringify(bubbles.join("\n\n")).slice(1, -1).replaceAll(quote, "\\" + quote);
+    const input = `await tools.mcp__agentix__send_message({text: ${quote}${body}${quote}, last_message: true})`;
+    const tool = claudeTool("exec", { input }, 3, "Sent msg_1, msg_2, msg_3 (3 bubbles).");
+    expect(tool.msg).toMatchObject({
+      ids: ["msg_1", "msg_2", "msg_3"],
+      bubbles,
+    });
+  });
+
+  it.each(["body", "header"])("keeps a card with an escaped placeholder in its %s", (where) => {
+    const placeholder = "\\${HOME}";
+    const body = (where === "body" ? placeholder : "A") + "\\n\\n" + "B".repeat(525) + "TAIL";
+    const header = where === "header" ? placeholder : "Title";
+    const input = "await tools.mcp__agentix__send_message({text:`" + body +
+      "`,card:{blocks:[{type:'header',text:`" + header + "`}]},suggested_replies:['yes','no']})";
+    expect(claudeTool("exec", { input }, 3, "Sent msg_1").msg).toMatchObject({
+      ids: ["msg_1"],
+      bubbles: [(where === "body" ? "${HOME}" : "A") + "\n\n" + "B".repeat(525) + "TAIL"],
+      card: { blocks: [{ type: "header", text: where === "header" ? "${HOME}" : "Title" }] },
+      suggested_replies: ["yes", "no"],
+    });
+  });
+
+  it("does not treat an interpolation after an escaped backtick as a static value", () => {
+    const input = "tools.mcp__agentix__send_message({text:'Hi',suggested_replies:['yes',`a\\` ${name}`]})";
+    expect(claudeTool("exec", { input }, 3).msg).toMatchObject({ bubbles: ["Hi"], suggested_replies: [] });
+  });
+
+  it.each(["\\u0041", "\\x41"])("keeps a partial %s escape at the scalar fallback limit", (escape) => {
+    const prefix = "a".repeat(510);
+    const input = `tools.mcp__agentix__send_message({text:'${prefix}${escape}\\n\\nB',last_message:flag})`;
+    expect(claudeTool("exec", { input }, 3).msg).toMatchObject({ bubbles: [prefix + escape.slice(0, 2)] });
+  });
+
+  it.each(["", "'})"])("preserves malformed escapes in a complete or partial call", (suffix) => {
+    const raw = "\\x4|\\u123|\\u{}|\\u{110000}";
+    const input = "tools.mcp__agentix__send_message({text:'A\\n\\n" + raw + suffix;
+    expect(claudeTool("exec", { input }, 3).msg).toMatchObject({ bubbles: ["A", raw] });
+  });
+
   it("splits prose into bubbles while keeping lead-in lines with lists and fences intact", () => {
     const text = "First paragraph.\n\nHere are the items:\n- one\n- two\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```";
     const bubbles = splitMessageBubbles(text);
