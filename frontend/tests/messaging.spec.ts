@@ -1618,6 +1618,21 @@ async function runUnifiedMotionTest(browser, baseUrl) {
     const growAnim = tallAnims.find((a) => !a.animationName);
     const growFill = growAnim ? growAnim.effect?.getTiming?.().fill : "";
     const growDur = growAnim ? Number(growAnim.effect?.getComputedTiming?.().duration || 0) : 0;
+    // While .bubble-pop's translateY animates alongside growHeight, holdPin must track layout
+    // position (not visual transform) so scrollY stays pinned to content bottom without lagging.
+    let maxMidGap = 0;
+    let midSamples = 0;
+    const sampleMidGap = () => {
+      if (!tallEl || !tallEl.classList.contains("bubble-pop")) return;
+      const rootEl = document.getElementById("root");
+      const target = Math.max(0, (rootEl ? rootEl.offsetHeight : 0) - window.innerHeight);
+      if (target > 20) {
+        maxMidGap = Math.max(maxMidGap, Math.max(0, target - window.scrollY));
+        midSamples += 1;
+      }
+      requestAnimationFrame(sampleMidGap);
+    };
+    requestAnimationFrame(sampleMidGap);
     if (tallEl) await Promise.allSettled(tallEl.getAnimations().map((a) => a.finished));
     await raf();
     const tallCleaned = Boolean(tallEl && !tallEl.classList.contains("bubble-pop") && !tallEl.classList.contains("tall"));
@@ -1679,7 +1694,7 @@ async function runUnifiedMotionTest(browser, baseUrl) {
 
     return {
       histReceiptAnims,
-      tallHasPop, tallHasTall, growFill, growDur, tallCleaned,
+      tallHasPop, tallHasTall, growFill, growDur, tallCleaned, midSamples, maxMidGap,
       updGrowAnims, updMorphIn,
       selEnterAnims, selHiddenImmediate, selExitGhosts,
     };
@@ -1687,6 +1702,8 @@ async function runUnifiedMotionTest(browser, baseUrl) {
   assert(polishRes.histReceiptAnims === 0, `historical .icard-receipt must not replay entrance animation on load: ${JSON.stringify(polishRes)}`);
   assert(polishRes.tallHasPop && polishRes.tallHasTall && polishRes.growFill === "backwards" && polishRes.growDur > 400 && polishRes.tallCleaned,
     `tall bubble entrance must use backwards-filled adaptive growHeight (0.7x speed) + .bubble-pop.tall and clean up: ${JSON.stringify(polishRes)}`);
+  assert(polishRes.midSamples > 0 && polishRes.maxMidGap <= 2,
+    `scrollY must not lag behind content bottom during .bubble-pop + growHeight entrance: ${JSON.stringify(polishRes)}`);
   assert(polishRes.updGrowAnims > 0 && polishRes.updMorphIn,
     `update_message must animate height delta and apply .morph-in: ${JSON.stringify(polishRes)}`);
   assert(polishRes.selEnterAnims > 0 && polishRes.selHiddenImmediate && polishRes.selExitGhosts > 0,
