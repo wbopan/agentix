@@ -139,15 +139,18 @@ Use these; do not draw another version. Names are where the one implementation l
   - **macOS (AppKit Source List / Liquid Glass sidebar ergonomics):** `30 pt` top-level rows (`28 pt`
     children), `1 pt` vertical row inset (`2 pt` inter-row gap), `20 pt` / `18 pt` badges (`14 pt`
     medium SF Symbols for fixed pages), `13 pt` row labels, `11 pt` semibold search section headers,
-    `8 pt` leading/gap/trailing pill padding, `28 pt` child leading indent (`lead + icon`), `Corner.row`
-    (`10 pt`) selection pills, and `12 pt` bottom foot inset.
+    `8 pt` leading/gap/trailing pill padding, `28 pt` child leading indent (`lead + icon`), `24 pt`
+    fold hit width, `Corner.row` (`10 pt`) selection pills, and `12 pt` bottom foot inset.
   - **iOS / iPadOS (touch-friendly sidebar & drawer ergonomics):** `46 pt` top-level rows and `44 pt`
-    children (`>= 44 pt` minimum touch target), `1.5 pt` vertical row inset (`3 pt` inter-row gap),
-    `28 pt` / `24 pt` badges (`19 pt` regular SF Symbols for fixed pages), `17 pt` / `16 pt` row labels,
-    `13 pt` semibold search section headers, `10 pt` leading/trailing pill padding, `12 pt` icon-to-label
-    gap, `38 pt` child leading indent (`lead + icon`), `12 pt` outer horizontal inset on the iPhone drawer
-    (`0 pt` on iPadOS `.listStyle(.sidebar)`), `16 pt` iPadOS / `14 pt` iPhone section gap between fixed
-    pages and pinned chats, `Corner.tile` (`12 pt`) selection pills, and `10 pt` iPadOS bottom foot inset.
+    children (`>= 44 pt` minimum touch target, with a `44 pt` fold hit width), `1.5 pt` vertical row
+    inset (`3 pt` inter-row gap), `28 pt` / `24 pt` badges (`19 pt` regular SF Symbols for fixed pages),
+    `17 pt` / `16 pt` row labels, `13 pt` semibold search section headers, `10 pt` leading/trailing pill
+    padding, `12 pt` icon-to-label gap, `38 pt` child leading indent (`lead + icon`), `12 pt` outer
+    horizontal inset on the iPhone drawer (`0 pt` on iPadOS `.listStyle(.sidebar)`), `16 pt` iPadOS /
+    `14 pt` iPhone section gap between fixed pages and pinned chats, `Corner.tile` (`12 pt`) selection
+    pills, and `10 pt` iPadOS bottom foot inset. Hovering a row reserves trailing label clearance for
+    the `More` ellipsis button (plus fold control when present) so long titles truncate cleanly instead
+    of overlapping trailing controls.
 - **The right-pane button (four dots) carries the peers' status dot** wherever it shows: closed pane,
  iPhone toolbar, and the open pane's bar while it shows a subpage and another interacted peer waits
  on a question (orange) or is working (green on the closed toggle).

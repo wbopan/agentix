@@ -605,13 +605,19 @@ private struct PinnedChildRow: View {
     let open: () -> Void
     @State private var hovering = false
 
+    private var showingMore: Bool { !reordering && hovering }
+
+    private var trailingClearance: CGFloat {
+        showingMore ? RowMetrics.workerActionButtonSize + RowMetrics.actionTrail : RowMetrics.trailing
+    }
+
     var body: some View {
         let _ = Perf.count("body.PinnedChildRow")
         let look = model.look(of: session.id)
         let name = plain(session.title).isEmpty ? "Agent" : plain(session.title)
         let unread = !selected && model.isUnread(session)
         let state = model.agentState(session.id)
-        let rowLabel = HStack(spacing: RowMetrics.gap) {
+        let rowLabel = HStack(spacing: 0) {
             AgentIcon(look: look, size: RowMetrics.workerIcon,
                       state: state,
                       unread: unread)
@@ -619,10 +625,11 @@ private struct PinnedChildRow: View {
                 .font(.system(size: RowMetrics.childTitleFont, weight: unread ? .semibold : .regular))
                 .foregroundStyle(Color.primary)
                 .lineLimit(1)
-            Spacer(minLength: 4)
+                .padding(.leading, RowMetrics.gap)
+            Spacer(minLength: 6)
         }
         .padding(.leading, RowMetrics.childLead)
-        .padding(.trailing, RowMetrics.trailing)
+        .padding(.trailing, trailingClearance)
         .frame(minHeight: RowMetrics.workerHeight)
         .hitArea(.rect)
 
@@ -783,8 +790,8 @@ enum RowMetrics {
     static let searchMetaFont: CGFloat = 11
     static let searchVerticalPad: CGFloat = 5
     static let searchIconTopPad: CGFloat = 1
-    static let foldWidth: CGFloat = 22
-    static let foldTrail: CGFloat = 4
+    static let foldWidth: CGFloat = 24
+    static let foldChevronInset: CGFloat = 8
     static let foldChevronSize: CGFloat = 10.5
     static let actionButtonSize: CGFloat = 24
     static let workerActionButtonSize: CGFloat = 22
@@ -821,8 +828,8 @@ enum RowMetrics {
     static let searchMetaFont: CGFloat = 12
     static let searchVerticalPad: CGFloat = 6
     static let searchIconTopPad: CGFloat = 2
-    static let foldWidth: CGFloat = 34
-    static let foldTrail: CGFloat = 4
+    static let foldWidth: CGFloat = 44
+    static let foldChevronInset: CGFloat = 14
     static let foldChevronSize: CGFloat = 13
     static let actionButtonSize: CGFloat = 34
     static let workerActionButtonSize: CGFloat = 32
@@ -874,14 +881,13 @@ struct RowFold {
 private struct FoldControl: View {
     let fold: RowFold
     let hovering: Bool
-    let trail: CGFloat
 
     var body: some View {
         Button(action: fold.toggle) {
             FoldChevron(expanded: fold.expanded, size: RowMetrics.foldChevronSize)
                 .opacity(FoldChevron.shows(expanded: fold.expanded, hovering: hovering) ? 1 : 0)
-                .frame(width: RowMetrics.foldWidth, height: RowMetrics.height)
-                .padding(.trailing, trail)
+                .padding(.trailing, RowMetrics.foldChevronInset)
+                .frame(width: RowMetrics.foldWidth, height: RowMetrics.height, alignment: .trailing)
                 .hitArea(.rect)
         }
 #if os(macOS)
@@ -930,10 +936,14 @@ struct SidebarRow<Items: View>: View {
     @State private var hovering = false
 
     private var unread: Bool { !selected && model.isUnread(session) }
+    private var showingMore: Bool { !reordering && hovering }
 
     private var trailingClearance: CGFloat {
-        guard fold != nil else { return RowMetrics.trailing }
-        return RowMetrics.foldWidth + RowMetrics.foldTrail + 4
+        let foldWidth = fold == nil ? 0 : RowMetrics.foldWidth
+        if showingMore {
+            return RowMetrics.actionButtonSize + (fold == nil ? RowMetrics.actionTrail : foldWidth)
+        }
+        return fold == nil ? RowMetrics.trailing : foldWidth
     }
 
     var body: some View {
@@ -990,7 +1000,7 @@ struct SidebarRow<Items: View>: View {
                     .padding(.trailing, fold == nil ? RowMetrics.actionTrail : 0)
 
                     if let fold {
-                        FoldControl(fold: fold, hovering: hovering, trail: RowMetrics.foldTrail)
+                        FoldControl(fold: fold, hovering: hovering)
                     }
                 }
             }
