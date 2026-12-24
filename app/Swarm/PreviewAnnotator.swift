@@ -314,6 +314,12 @@ struct SelectionQuotePill: View {
 // MARK: - Direct Composer Delivery
 
 extension Nav {
+    /// Returns the draft identity of the currently targeted preview composer so async captures can verify
+    /// that the user did not switch conversations before the capture finished.
+    func previewTargetDraftID() -> UUID? {
+        previewTargetComposer()?.composer.draftID
+    }
+
     /// Injects a formatted preview text quote directly into the visible conversation's composer.
     func deliverPreviewQuote(_ quote: String) {
         guard let target = previewTargetComposer() else { return }
@@ -322,9 +328,15 @@ extension Nav {
     }
 
     /// Attaches a captured spotlight region image (plus optional source reference) directly into the visible conversation's composer.
-    func deliverPreviewRegion(attachment: Attachment, sourceQuote: String?) {
+    /// Drops the capture if `expectedDraftID` no longer matches the active draft, and preserves any existing quote when attachment slots are full.
+    func deliverPreviewRegion(attachment: Attachment, sourceQuote: String?, expectedDraftID: UUID? = nil) {
         guard let target = previewTargetComposer() else { return }
-        target.composer.addFiles([attachment])
+        if let expectedDraftID, target.composer.draftID != expectedDraftID { return }
+        let added = target.composer.addFiles([attachment])
+        guard added > 0 else {
+            revealPreviewTargetComposer(isPhoneMember: target.isPhoneMember)
+            return
+        }
         if let sourceQuote, !sourceQuote.isEmpty {
             _ = target.composer.insertQuote(sourceQuote, focus: true, unique: false)
         } else {

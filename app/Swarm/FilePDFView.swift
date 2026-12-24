@@ -19,7 +19,8 @@ struct FilePDFView: View {
     var onShareURL: (URL) -> Void
 
     @State private var document: PDFDocument?
-    @State private var rawData: Data?
+    @State private var rawBox = RawFileBox()
+    @State private var hasRawData = false
     @State private var error: String?
     @State private var selection: PreviewTextSelection?
     @State private var bridge = PDFViewBridge()
@@ -70,8 +71,18 @@ struct FilePDFView: View {
             } else if let error {
                 VStack(spacing: 12) {
                     ContentUnavailableView("Couldn't open PDF", systemImage: "doc.richtext", description: Text(error))
-                    Button("Retry") { Task { await load() } }
-                        .buttonStyle(.glass)
+                    HStack(spacing: 10) {
+                        Button("Retry") { Task { await load() } }
+                            .buttonStyle(.glass)
+                        if hasRawData {
+                            Button("Share") {
+                                if let data = rawBox.data, let url = try? writeTempPDF(name: ref.name, data: data) {
+                                    onShareURL(url)
+                                }
+                            }
+                            .buttonStyle(.glass)
+                        }
+                    }
                 }
                 .padding(32)
             } else {
@@ -82,11 +93,16 @@ struct FilePDFView: View {
         .onAppear { wireController() }
         .onDisappear {
             controller?.capturingRegion = false
+            controller?.onShare = nil
+            rawBox.data = nil
+            hasRawData = false
+            document = nil
             selection = nil
         }
         .task(id: "\(ref.path)|\(ref.machine ?? "")|\(reloadTrigger)") {
             document = nil
-            rawData = nil
+            rawBox.data = nil
+            hasRawData = false
             selection = nil
             controller?.capturingRegion = false
             await load()
@@ -96,9 +112,11 @@ struct FilePDFView: View {
     private func wireController() {
         controller?.viewKind = "pdf"
         controller?.canToggleMode = false
-        controller?.onShare = {
-            if let rawData, let url = try? writeTempPDF(name: ref.name, data: rawData) {
-                onShareURL(url)
+        let name = ref.name
+        let share = onShareURL
+        controller?.onShare = { [weak rawBox] in
+            if let data = rawBox?.data, let url = try? writeTempPDF(name: name, data: data) {
+                share(url)
             }
         }
     }
@@ -108,12 +126,16 @@ struct FilePDFView: View {
         wireController()
         do {
             let data = try await model.api.data(ref.rawPath, timeout: 180)
+            guard !Task.isCancelled else { return }
+            rawBox.data = data
+            hasRawData = true
             guard let doc = PDFDocument(data: data) else {
                 throw CocoaError(.fileReadCorruptFile)
             }
-            rawData = data
+            guard !Task.isCancelled else { return }
             document = doc
         } catch {
+            guard !Task.isCancelled else { return }
             if document == nil { self.error = error.localizedDescription }
         }
     }

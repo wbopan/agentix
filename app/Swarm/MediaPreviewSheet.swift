@@ -213,12 +213,16 @@ struct MediaPreviewSheet: View {
 
     private func captureRegion(_ viewRect: CGRect, in containerSize: CGSize, image: PlatformImage) {
         withAnimation(Motion.quick) { capturingRegion = false }
-        let normalized = viewportTracker.mapViewRectToNormalizedImage?(viewRect)
-            ?? PreviewImageMath.normalizedRectInImage(
+        let normalized: CGRect?
+        if let mapper = viewportTracker.mapViewRectToNormalizedImage {
+            normalized = mapper(viewRect)
+        } else {
+            normalized = PreviewImageMath.normalizedRectInImage(
                 selectionInImageView: viewRect,
                 imageViewSize: containerSize,
                 imageSize: image.pixelSize
             )
+        }
         guard let normalized,
               let cg = PreviewSpotlightRenderer.uprightCGImage(from: image),
               let attachment = PreviewSpotlightRenderer.render(
@@ -300,7 +304,10 @@ struct ZoomableImageView: UIViewRepresentable {
     private func bindViewport(scroll: UIScrollView, imageView: UIImageView) {
         viewport?.mapViewRectToNormalizedImage = { [weak scroll, weak imageView, image] viewRect in
             guard let scroll, let imageView else { return nil }
-            let inImageView = scroll.convert(viewRect, to: imageView)
+            // `viewRect` is in the visible overlay frame (origin 0,0); offset by `scroll.bounds.origin`
+            // (current contentOffset) before converting into the zoomed `imageView`'s unscaled bounds.
+            let inScrollBounds = viewRect.offsetBy(dx: scroll.bounds.origin.x, dy: scroll.bounds.origin.y)
+            let inImageView = scroll.convert(inScrollBounds, to: imageView)
             return PreviewImageMath.normalizedRectInImage(
                 selectionInImageView: inImageView,
                 imageViewSize: imageView.bounds.size,

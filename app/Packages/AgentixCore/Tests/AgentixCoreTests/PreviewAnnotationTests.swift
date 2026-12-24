@@ -66,6 +66,12 @@ struct PreviewAnnotationTests {
         )
         #expect(longQuote?.contains("— http://localhost:5173/settings") == true)
         #expect(longQuote?.contains("Context:") == false, "long excerpts omit redundant context line")
+
+        let hugeText = String(repeating: "x", count: 4500)
+        let hugeQuote = PreviewQuote.formatText(selected: hugeText, source: "/home/ada/paper.pdf", page: 4)
+        #expect(hugeQuote != nil)
+        #expect((hugeQuote?.count ?? 0) <= ComposerQuote.maxLength, "stays within ComposerQuote.maxLength")
+        #expect(hugeQuote?.hasSuffix("\n— /home/ada/paper.pdf (p. 4)") == true, "preserves source and page even for 4000+ char selections")
     }
 
     @Test("Region source formatting handles path, URL, and optional page")
@@ -92,6 +98,43 @@ struct PreviewAnnotationTests {
         #expect(abs(norm.minY - 0.0) < 0.001)
         #expect(abs(norm.width - 0.5) < 0.001)
         #expect(abs(norm.height - 0.5) < 0.001)
+    }
+
+    @Test("Zoomed and panned viewport coordinate mapping accounts for non-zero scroll offset")
+    func zoomedPannedImageMapping() throws {
+        // 300x300 square image at 2x zoom, contentOffset=(120, 80), viewport drag=(30, 40, 60, 60):
+        // in content: (150, 120, 60, 60) -> in 300x300 imageView: (75, 60, 30, 30) -> normalized: (0.25, 0.20, 0.10, 0.10)
+        let norm = try #require(PreviewImageMath.normalizedRectInZoomedViewport(
+            selectionInViewport: CGRect(x: 30, y: 40, width: 60, height: 60),
+            contentOffset: CGPoint(x: 120, y: 80),
+            zoomScale: 2.0,
+            imageViewUnscaledSize: CGSize(width: 300, height: 300),
+            imageSize: CGSize(width: 300, height: 300)
+        ))
+        #expect(abs(norm.minX - 0.25) < 0.001)
+        #expect(abs(norm.minY - 0.20) < 0.001)
+        #expect(abs(norm.width - 0.10) < 0.001)
+        #expect(abs(norm.height - 0.10) < 0.001)
+
+        // Selection strictly inside letterbox margin returns nil instead of clamping onto image
+        let miss = PreviewImageMath.normalizedRectInZoomedViewport(
+            selectionInViewport: CGRect(x: 20, y: 5, width: 40, height: 20),
+            contentOffset: .zero,
+            zoomScale: 1.0,
+            imageViewUnscaledSize: CGSize(width: 200, height: 200),
+            imageSize: CGSize(width: 200, height: 100)
+        )
+        #expect(miss == nil)
+    }
+
+    @Test("Safari bar folds inline controls cleanly across narrow and medium iPad and Mac widths")
+    func safariBarOverflowGuard() {
+        for w: CGFloat in [300, 319, 320, 340, 360, 400, 440, 500] {
+            let iosTitleW = SafariBarLayout.addressTitleWidth(availableWidth: w, isMac: false, hasRegionButton: true)
+            #expect(iosTitleW >= 60, "iPad width \(w) must keep at least 60pt for address title, got \(iosTitleW)")
+            let macTitleW = SafariBarLayout.addressTitleWidth(availableWidth: w, isMac: true, hasRegionButton: true)
+            #expect(macTitleW >= 80, "Mac width \(w) must keep at least 80pt for address title, got \(macTitleW)")
+        }
     }
 
     @Test("PDF files route to native PDF viewer rather than web tab")

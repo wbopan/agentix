@@ -25,6 +25,8 @@ final class WebTab: Identifiable {
     var capturingRegion = false
     /// Current non-empty DOM text selection inside this webpage (synced by `agentixSelection`).
     var selectedText: PreviewTextSelection?
+    /// Monotonically incremented on navigation, reload, drop, or disappear to invalidate in-flight async captures.
+    @ObservationIgnored var navigationRevision: Int = 0
     @ObservationIgnored private var made: WebPage?
     @ObservationIgnored private var selectionHandler: WebSelectionHandler?
     /// Bumped when the page is made again in another cookie store.
@@ -192,6 +194,7 @@ final class WebTab: Identifiable {
     /// Goes to an address typed or picked for this tab.
     func open(_ url: URL) {
         self.url = url
+        navigationRevision &+= 1
         capturingRegion = false
         selectedText = nil
         let remote = Self.remote(url, node: node) != nil
@@ -237,11 +240,12 @@ final class WebTab: Identifiable {
             }
         }
         selectionHandler = handler
-        config.userContentController.add(handler, name: "agentixSelection")
+        config.userContentController.add(handler, contentWorld: .defaultClient, name: "agentixSelection")
         config.userContentController.addUserScript(WKUserScript(
             source: Self.selectionObserverScript,
             injectionTime: .atDocumentEnd,
-            forMainFrameOnly: true
+            forMainFrameOnly: true,
+            in: .defaultClient
         ))
         let page = WebPage(configuration: config)
         if remote { Self.enableSystemAppearance(on: page) }
@@ -257,6 +261,48 @@ final class WebTab: Identifiable {
       if (window.__agentixSelInstalled) return;
       window.__agentixSelInstalled = true;
       var timer = null;
+      var SKIP_TAGS = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, TEXTAREA: 1, SELECT: 1, OPTION: 1 };
+      function isVisibleElement(el, stopAt) {
+        var cur = el;
+        while (cur && cur.nodeType === 1) {
+          if (SKIP_TAGS[cur.tagName] || cur.hidden) return false;
+          if (cur.getAttribute && cur.getAttribute("aria-hidden") === "true") return false;
+          var st = window.getComputedStyle(cur);
+          if (!st || st.display === "none" || st.visibility === "hidden" || st.visibility === "collapse" || st.opacity === "0") return false;
+          if (cur === stopAt) break;
+          cur = cur.parentElement;
+        }
+        return !!(el && el.getClientRects && el.getClientRects().length > 0);
+      }
+      function visibleContext(block, range) {
+        var before = "", after = "";
+        var walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+        var node;
+        while ((node = walker.nextNode())) {
+          var val = node.nodeValue;
+          if (!val) continue;
+          var parent = node.parentElement;
+          if (!parent || !isVisibleElement(parent, block)) continue;
+          var cStart = range.comparePoint(node, 0);
+          var cEnd = range.comparePoint(node, val.length);
+          if (cEnd < 0 || (cStart < 0 && cEnd === 0 && node !== range.startContainer)) {
+            before += val;
+            if (before.length > 160) before = before.slice(-160);
+          } else if (cStart > 0 || (cStart === 0 && cEnd > 0 && node !== range.endContainer)) {
+            after += val;
+            if (after.length >= 96) break;
+          } else {
+            if (node === range.startContainer && range.startOffset > 0) {
+              before += val.slice(0, range.startOffset);
+            }
+            if (node === range.endContainer && range.endOffset < val.length) {
+              after += val.slice(range.endOffset);
+              if (after.length >= 96) break;
+            }
+          }
+        }
+        return { before: before.slice(-72), after: after.slice(0, 72) };
+      }
       function emit(){
         var mh = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agentixSelection;
         if (!mh) return;
@@ -277,17 +323,15 @@ final class WebTab: Identifiable {
             var node = range.commonAncestorContainer;
             var el = node && node.nodeType === 1 ? node : (node && node.parentElement);
             var block = (el && el.closest && el.closest("p,li,td,th,blockquote,pre,h1,h2,h3,h4,h5,h6,article,section,div")) || el;
-            if (block) {
-              var pre = document.createRange();
-              pre.setStart(block, 0);
-              pre.setEnd(range.startContainer, range.startOffset);
-              before = pre.toString().slice(-72);
-              var post = document.createRange();
-              post.setStart(range.endContainer, range.endOffset);
-              post.setEnd(block, block.childNodes.length);
-              after = post.toString().slice(0, 72);
+            if (block && isVisibleElement(block, block)) {
+              var ctx = visibleContext(block, range);
+              before = ctx.before;
+              after = ctx.after;
             }
-          } catch (_) {}
+          } catch (_) {
+            before = "";
+            after = "";
+          }
           mh.postMessage({ text: text.slice(0, 4000), before: before, after: after });
         } catch (_) {}
       }
@@ -297,6 +341,11 @@ final class WebTab: Identifiable {
       });
     })();
     """
+
+    /// Identity of the currently live `WebPage`, used to discard stale async captures if the page is dropped or recreated.
+    func currentPageObjectID() -> ObjectIdentifier? {
+        made.map(ObjectIdentifier.init)
+    }
 
     /// Source string attached to quotes and region captures from this tab (file path for `file://`, URL otherwise).
     var sourceLabel: String? {
@@ -385,6 +434,7 @@ final class WebTab: Identifiable {
 
     var isLive: Bool { made != nil }
     func drop() {
+        navigationRevision &+= 1
         capturingRegion = false
         selectedText = nil
         made = nil
@@ -630,6 +680,7 @@ struct PageView: View {
     @Environment(Nav.self) private var nav
     let tab: WebTab
     @State private var covered = true
+    @State private var captureTask: Task<Void, Never>?
 
     var body: some View {
         let page = tab.page
@@ -677,12 +728,22 @@ struct PageView: View {
             .onChange(of: page.url, initial: true) { _, loaded in
                 guard let loaded, let url = tab.shown(loaded), url != tab.url else { return }
                 tab.url = url
+                tab.navigationRevision &+= 1
+                captureTask?.cancel()
+                captureTask = nil
                 tab.selectedText = nil
+                tab.capturingRegion = false
                 nav.saveTabs()
             }
             .onChange(of: page.isLoading) { _, loading in
-                // A finished navigation is what the page looks like now.
-                if !loading, !covered {
+                if loading {
+                    tab.navigationRevision &+= 1
+                    captureTask?.cancel()
+                    captureTask = nil
+                    tab.selectedText = nil
+                    tab.capturingRegion = false
+                } else if !covered {
+                    // A finished navigation is what the page looks like now.
                     Task {
                         try? await Task.sleep(for: .milliseconds(600))
                         tab.capture(force: true)
@@ -692,6 +753,9 @@ struct PageView: View {
             .onAppear { tab.loadSnapshotIfNeeded() }
             .task(id: tab.id) { await reveal(page) }
             .onDisappear {
+                tab.navigationRevision &+= 1
+                captureTask?.cancel()
+                captureTask = nil
                 tab.capturingRegion = false
                 tab.selectedText = nil
                 tab.capture(force: true)
@@ -720,9 +784,24 @@ struct PageView: View {
             height: viewRect.height / containerSize.height
         )
         let sourceQuote = PreviewQuote.formatRegionSource(source: tab.sourceLabel)
-        Task {
+        let expectedDraftID = nav.previewTargetDraftID()
+        let expectedTabID = tab.id
+        let expectedRevision = tab.navigationRevision
+        let expectedPageID = tab.currentPageObjectID()
+        guard let expectedDraftID else { return }
+
+        captureTask?.cancel()
+        captureTask = Task {
             guard let attachment = await tab.captureRegion(normalized) else { return }
-            nav.deliverPreviewRegion(attachment: attachment, sourceQuote: sourceQuote)
+            guard !Task.isCancelled,
+                  tab.id == expectedTabID,
+                  tab.navigationRevision == expectedRevision,
+                  tab.currentPageObjectID() == expectedPageID else { return }
+            nav.deliverPreviewRegion(
+                attachment: attachment,
+                sourceQuote: sourceQuote,
+                expectedDraftID: expectedDraftID
+            )
         }
     }
 
@@ -984,14 +1063,16 @@ private final class WebSelectionHandler: NSObject, WKScriptMessageHandler {
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let body = message.body as? [String: Any] else { return }
-        let text = ((body["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else {
+        guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any] else { return }
+        let rawText = ((body["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawText.isEmpty else {
             onUpdate(nil)
             return
         }
-        let before = (body["before"] as? String) ?? ""
-        let after = (body["after"] as? String) ?? ""
+        let text = String(rawText.prefix(ComposerQuote.maxLength))
+        let maxCtx = PreviewQuote.contextRadius * 2
+        let before = String(((body["before"] as? String) ?? "").suffix(maxCtx))
+        let after = String(((body["after"] as? String) ?? "").prefix(maxCtx))
         onUpdate(PreviewTextSelection(text: text, before: before, after: after))
     }
 }

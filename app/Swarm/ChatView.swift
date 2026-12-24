@@ -254,8 +254,7 @@ struct ChatView: View {
                     guard let composer = host.composer,
                           composer.config.screen == .chat,
                           !composer.config.readOnly else { return }
-                    composer.addFiles([att])
-                    composer.focus()
+                    if composer.addFiles([att]) > 0 { composer.focus() }
                 })
                     .environment(model)
                     .sheetSize()

@@ -58,6 +58,18 @@ final class FileViewerController {
         copyableText = nil
         copyableImage = nil
         capturingRegion = false
+        onCommand = nil
+        onShare = nil
+        onReload = nil
+        onBackToArchive = nil
+    }
+
+    func clearCallbacks() {
+        capturingRegion = false
+        onCommand = nil
+        onShare = nil
+        onReload = nil
+        onBackToArchive = nil
     }
 
     var supportsRegionCapture: Bool {
@@ -165,6 +177,12 @@ struct FileViewerView: View {
             } else {
                 documentBody
             }
+        }
+        .onChange(of: ref, initial: true) { _, next in
+            controller?.reset(for: next)
+        }
+        .onDisappear {
+            controller?.clearCallbacks()
         }
         .sheet(item: $previewImages) { req in
             MediaPreviewSheet(urls: req.urls, initialIndex: req.index, onCaptureRegion: { att in
@@ -516,7 +534,7 @@ private struct FileImageView: View {
     var onShareURL: (URL) -> Void
 
     @State private var image: PlatformImage?
-    @State private var rawData: Data?
+    @State private var rawBox = RawFileBox()
     @State private var error: String?
     @State private var viewportTracker = ImageViewportTracker()
 
@@ -563,24 +581,32 @@ private struct FileImageView: View {
         }
         .animation(Motion.arrive, value: image == nil)
         .onAppear { wireController() }
-        .onDisappear { controller?.capturingRegion = false }
-        .task(id: ref.path) {
+        .onDisappear {
+            controller?.capturingRegion = false
+            controller?.onShare = nil
+            rawBox.data = nil
+        }
+        .task(id: "\(ref.path)|\(ref.machine ?? "")|\(reloadTrigger)") {
             image = nil
-            rawData = nil
+            rawBox.data = nil
+            controller?.copyableImage = nil
             controller?.capturingRegion = false
             await load()
         }
-        .onChange(of: reloadTrigger) { _, _ in Task { await load() } }
     }
 
     private func captureRegion(_ viewRect: CGRect, in containerSize: CGSize, image: PlatformImage) {
         withAnimation(Motion.quick) { controller?.capturingRegion = false }
-        let normalized = viewportTracker.mapViewRectToNormalizedImage?(viewRect)
-            ?? PreviewImageMath.normalizedRectInImage(
+        let normalized: CGRect?
+        if let mapper = viewportTracker.mapViewRectToNormalizedImage {
+            normalized = mapper(viewRect)
+        } else {
+            normalized = PreviewImageMath.normalizedRectInImage(
                 selectionInImageView: viewRect,
                 imageViewSize: containerSize,
                 imageSize: image.pixelSize
             )
+        }
         guard let normalized,
               let cg = PreviewSpotlightRenderer.uprightCGImage(from: image),
               let attachment = PreviewSpotlightRenderer.render(
@@ -594,9 +620,11 @@ private struct FileImageView: View {
     private func wireController() {
         controller?.viewKind = "image"
         controller?.canToggleMode = false
-        controller?.onShare = {
-            if let rawData, let url = try? writeTempFile(name: ref.name, data: rawData) {
-                onShareURL(url)
+        let name = ref.name
+        let share = onShareURL
+        controller?.onShare = { [weak rawBox] in
+            if let data = rawBox?.data, let url = try? writeTempFile(name: name, data: data) {
+                share(url)
             }
         }
     }
@@ -606,17 +634,27 @@ private struct FileImageView: View {
         wireController()
         do {
             let data = try await model.api.data(ref.rawPath, timeout: 120)
+            guard !Task.isCancelled else { return }
+            rawBox.data = data
             let decoded = await Task.detached(priority: .userInitiated) {
                 PlatformImage.decoded(data)
             }.value
+            guard !Task.isCancelled else { return }
             guard let decoded else { throw CocoaError(.fileReadCorruptFile) }
-            rawData = data
             image = decoded
             controller?.copyableImage = decoded
         } catch {
+            guard !Task.isCancelled else { return }
             if image == nil { self.error = error.localizedDescription }
         }
     }
+}
+
+/// Weak-referenceable container for raw downloaded file bytes so `FileViewerController.onShare`
+/// never strongly retains SwiftUI view state, decoded images, or `PDFDocument` instances.
+@MainActor
+final class RawFileBox {
+    var data: Data?
 }
 
 // MARK: - Native Audio / Video Player (AVKit)

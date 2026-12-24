@@ -233,9 +233,11 @@ final class ComposerView: NSView {
         return true
     }
 
-    func appendAttachments(_ list: [(id: String, attachment: Attachment)]) {
-        guard !list.isEmpty else { return }
+    @discardableResult
+    func appendAttachments(_ list: [(id: String, attachment: Attachment)]) -> Int {
+        guard !list.isEmpty else { return 0 }
         showError(nil)
+        var added = 0
         for entry in list {
             if state.attachments.count >= ImagePrep.maxAttachments {
                 showError("Up to \(ImagePrep.maxAttachments) attachments per message")
@@ -243,12 +245,15 @@ final class ComposerView: NSView {
             }
             let thumb = entry.attachment.isImage ? PlatformImage.decoded(entry.attachment.data) : nil
             state.attachments.append(MacComposerAttachment(id: entry.id, attachment: entry.attachment, thumb: thumb))
+            added += 1
         }
         historyIndex = -1
         relayout(animated: true)
+        return added
     }
 
-    func addFiles(_ items: [Attachment]) {
+    @discardableResult
+    func addFiles(_ items: [Attachment]) -> Int {
         appendAttachments(items.map { (ChatMediaCache.shared.saveDraft($0), $0) })
     }
 

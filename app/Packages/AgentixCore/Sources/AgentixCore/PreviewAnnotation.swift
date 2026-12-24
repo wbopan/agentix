@@ -67,6 +67,7 @@ public enum PreviewQuote {
     public static let contextRadius = 56
 
     /// Formats selected preview text with its source location and optional surrounding context for short phrases.
+    /// Reserves budget for the source/page suffix so long selections never truncate the origin metadata.
     public static func formatText(
         selected rawSelected: String,
         source rawSource: String?,
@@ -74,11 +75,11 @@ public enum PreviewQuote {
         before rawBefore: String? = nil,
         after rawAfter: String? = nil
     ) -> String? {
-        guard let selected = ComposerQuote.normalize(rawSelected) else { return nil }
-        var lines: [String] = [selected]
+        guard var selected = ComposerQuote.normalize(rawSelected) else { return nil }
+        var suffixLines: [String] = []
 
         if let origin = formatRegionSource(source: rawSource, page: page) {
-            lines.append("— \(origin)")
+            suffixLines.append("— \(origin)")
         }
 
         if selected.count < contextThreshold {
@@ -88,11 +89,17 @@ public enum PreviewQuote {
                 let single = ComposerQuote.preview(selected)
                 let left = before.isEmpty ? "" : "…\(before) "
                 let right = after.isEmpty ? "" : " \(after)…"
-                lines.append("Context: \(left)[\(single)]\(right)")
+                suffixLines.append("Context: \(left)[\(single)]\(right)")
             }
         }
 
-        return ComposerQuote.normalize(lines.joined(separator: "\n"))
+        guard !suffixLines.isEmpty else { return selected }
+        let suffix = "\n" + suffixLines.joined(separator: "\n")
+        let maxSelectedLength = max(1, ComposerQuote.maxLength - suffix.count)
+        if selected.count > maxSelectedLength {
+            selected = String(selected.prefix(maxSelectedLength)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return ComposerQuote.normalize(selected + suffix)
     }
 
     /// Formats the source label (file path or URL, plus optional 1-based page number) for a preview selection.
@@ -156,5 +163,71 @@ public enum PreviewImageMath {
             width: hit.width / fitted.width,
             height: hit.height / fitted.height
         )
+    }
+
+    /// Maps a selection rectangle in a visible scroll viewport (top-left origin `(0, 0)`) over a
+    /// zoomed/panned aspect-fit image view into normalized `[0, 1]` coordinates in the underlying image.
+    public static func normalizedRectInZoomedViewport(
+        selectionInViewport: CGRect,
+        contentOffset: CGPoint,
+        zoomScale: CGFloat,
+        imageViewUnscaledSize: CGSize,
+        imageSize: CGSize
+    ) -> CGRect? {
+        guard zoomScale > 0 else { return nil }
+        let inContent = selectionInViewport.standardized.offsetBy(dx: contentOffset.x, dy: contentOffset.y)
+        let inImageView = CGRect(
+            x: inContent.minX / zoomScale,
+            y: inContent.minY / zoomScale,
+            width: inContent.width / zoomScale,
+            height: inContent.height / zoomScale
+        )
+        return normalizedRectInImage(
+            selectionInImageView: inImageView,
+            imageViewSize: imageViewUnscaledSize,
+            imageSize: imageSize
+        )
+    }
+}
+
+/// Pure responsive thresholds for `PaneSafariBar`'s web address capsule so inline controls never
+/// overflow narrow Mac/iPad panes (including 300–360 pt panes with a region-capture button).
+public enum SafariBarLayout {
+    public struct CapsuleControls: Equatable, Sendable {
+        public let historyInMenu: Bool
+        public let reloadInMenu: Bool
+
+        public init(historyInMenu: Bool, reloadInMenu: Bool) {
+            self.historyInMenu = historyInMenu
+            self.reloadInMenu = reloadInMenu
+        }
+    }
+
+    public static func controls(availableWidth: CGFloat, isMac: Bool) -> CapsuleControls {
+        if isMac {
+            return CapsuleControls(
+                historyInMenu: availableWidth < 360,
+                reloadInMenu: availableWidth < 280
+            )
+        }
+        return CapsuleControls(
+            historyInMenu: availableWidth < 440,
+            reloadInMenu: availableWidth < 360
+        )
+    }
+
+    /// Computes the remaining width available for the address title inside `SafariAddressCapsule`
+    /// given the total bar `availableWidth` (accounting for outer buttons, padding, and capsule icons).
+    public static func addressTitleWidth(availableWidth: CGFloat, isMac: Bool, hasRegionButton: Bool) -> CGFloat {
+        let layout = controls(availableWidth: availableWidth, isMac: isMac)
+        let outerPad: CGFloat = isMac ? 24 : 32
+        let circle: CGFloat = isMac ? 32 : 44
+        let outerButtons: CGFloat = hasRegionButton ? 3 : 2
+        let outerGaps: CGFloat = outerButtons * 8
+        let capsuleWidth = availableWidth - outerPad - outerButtons * circle - outerGaps
+        let mini: CGFloat = isMac ? 24 : 32
+        let miniCount: CGFloat = 1 + (layout.reloadInMenu ? 0 : 1) + (layout.historyInMenu ? 0 : 2)
+        let capsuleOverhead: CGFloat = 12 + miniCount * mini + 4
+        return capsuleWidth - capsuleOverhead
     }
 }

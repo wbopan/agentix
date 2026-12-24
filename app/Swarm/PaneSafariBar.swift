@@ -294,7 +294,13 @@ struct PaneSafariBar: View {
 
         case .web(let id):
             if let tab = nav.webTabs[id] {
-                SafariAddressCapsule(tab: tab, scopeID: scopeID, historyInMenu: availableWidth < 320)
+                let controls = SafariBarLayout.controls(availableWidth: availableWidth, isMac: Idiom.isMac)
+                SafariAddressCapsule(
+                    tab: tab,
+                    scopeID: scopeID,
+                    historyInMenu: availableWidth < (Idiom.isMac ? 360 : 440),
+                    reloadInMenu: controls.reloadInMenu
+                )
             } else {
                 PaneTitle(text: "Overview")
             }
@@ -353,8 +359,10 @@ struct SafariAddressCapsule: View {
     let scopeID: String?
     /// Compact mode (iPhone PhoneWebPage) omits inline back/forward/more since iPhone's bottom bar carries them.
     var compact = false
-    /// Preserve the address field and page menu in a narrow Mac toolbar.
+    /// Preserve the address field and page menu in a narrow Mac/iPad toolbar.
     var historyInMenu = false
+    /// Also fold Reload/Stop into the page menu on ultra-narrow iPad panes (`< 360 pt`).
+    var reloadInMenu = false
     var onClose: (() -> Void)? = nil
 
     @State private var editing = false
@@ -436,12 +444,14 @@ struct SafariAddressCapsule: View {
                 .accessibilityLabel("Address, \(tab.name)")
 
                 HStack(spacing: 0) {
-                    miniButton(
-                        page.isLoading ? "xmark" : "arrow.clockwise",
-                        label: page.isLoading ? "Stop" : "Reload",
-                        enabled: tab.url != nil
-                    ) {
-                        if page.isLoading { page.stopLoading() } else { page.reload() }
+                    if !reloadInMenu || compact {
+                        miniButton(
+                            page.isLoading ? "xmark" : "arrow.clockwise",
+                            label: page.isLoading ? "Stop" : "Reload",
+                            enabled: tab.url != nil
+                        ) {
+                            if page.isLoading { page.stopLoading() } else { page.reload() }
+                        }
                     }
                     if !compact {
                         Menu {
@@ -454,6 +464,11 @@ struct SafariAddressCapsule: View {
                                     if let item = page.backForwardList.forwardList.first { page.load(item) }
                                 }
                                 .disabled(!canForward)
+                                if reloadInMenu, tab.url != nil {
+                                    Button(page.isLoading ? "Stop" : "Reload", systemImage: page.isLoading ? "xmark" : "arrow.clockwise") {
+                                        if page.isLoading { page.stopLoading() } else { page.reload() }
+                                    }
+                                }
                                 Divider()
                             }
                             if let url = tab.url {
