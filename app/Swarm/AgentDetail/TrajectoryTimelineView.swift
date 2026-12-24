@@ -297,13 +297,15 @@ struct TrajectoryTimelineView: View {
                             }
                         }
                         .defaultScrollAnchor(.trailing)
+                        .id("\(window.rawValue)-\(info != nil ? 1 : 0)")
+                        .transaction { $0.animation = nil }
 
                         LinearGradient(
-                            colors: [Color.paper.opacity(0.9), Color.paper.opacity(0)],
+                            colors: [Color.paper.opacity(0.95), Color.paper.opacity(0)],
                             startPoint: .leading,
                             endPoint: .trailing
                         )
-                        .frame(width: 16, height: canvasHeight - 16)
+                        .frame(width: 18, height: canvasHeight)
                         .allowsHitTesting(false)
 
                         VStack(alignment: .leading, spacing: 0) {
@@ -369,7 +371,7 @@ struct TrajectoryTimelineView: View {
         let tickY: CGFloat = size.height - 6
 
         let xOfTs: (Double) -> CGFloat = { ts in
-            max(0, min(w, CGFloat(ts - snap.start) * pxPerSec))
+            CGFloat(ts - snap.start) * pxPerSec
         }
         let slotW = CGFloat(snap.bucketSeconds) * pxPerSec
 
@@ -392,26 +394,45 @@ struct TrajectoryTimelineView: View {
             case .h72: return 12 * 3600
             }
         }()
-        let tzOffset = Double(TimeZone.current.secondsFromGMT())
-        let firstTick = ceil((snap.start + tzOffset) / tickStepSec) * tickStepSec - tzOffset
-        var tickTs = firstTick
-        while tickTs < snap.end - tickStepSec * 0.28 {
-            let tx = xOfTs(tickTs)
-            var vline = Path()
-            vline.move(to: CGPoint(x: tx, y: ctxTop))
-            vline.addLine(to: CGPoint(x: tx, y: spBot))
-            g.stroke(vline, with: .color(subtleGrid), lineWidth: 0.65)
-
-            let lbl = Text(clockHM(tickTs))
-                .font(.system(size: 9).monospacedDigit())
-                .foregroundStyle(Color(.tertiaryLabel))
-            g.draw(g.resolve(lbl), at: CGPoint(x: tx, y: tickY), anchor: .center)
-            tickTs += tickStepSec
-        }
         let nowLbl = Text("Now")
             .font(.system(size: 9, weight: .semibold))
             .foregroundStyle(Color.ink2)
-        g.draw(g.resolve(nowLbl), at: CGPoint(x: w - 2, y: tickY), anchor: .trailing)
+        let resolvedNow = g.resolve(nowLbl)
+        let nowWidth = resolvedNow.measure(in: size).width
+
+        let tzOffset = Double(TimeZone.current.secondsFromGMT())
+        let firstTick = ceil((snap.start + tzOffset) / tickStepSec) * tickStepSec - tzOffset
+        var tickItems: [(ts: Double, tx: CGFloat, resolved: GraphicsContext.ResolvedText, width: CGFloat)] = []
+        var tickTs = firstTick
+        while tickTs < snap.end {
+            let tx = xOfTs(tickTs)
+            if tx >= 0 && tx <= w {
+                let lbl = Text(clockHM(tickTs))
+                    .font(.system(size: 9).monospacedDigit())
+                    .foregroundStyle(Color(.tertiaryLabel))
+                let resolved = g.resolve(lbl)
+                let width = resolved.measure(in: size).width
+                tickItems.append((tickTs, tx, resolved, width))
+            }
+            tickTs += tickStepSec
+        }
+        let visibleLabels = TimelineTickLayout.visibleLabelIndices(
+            candidates: tickItems.map { TimelineTickCandidate(ts: $0.ts, x: Double($0.tx), labelWidth: Double($0.width)) },
+            canvasWidth: Double(w),
+            nowLabelWidth: Double(nowWidth)
+        )
+        for (idx, tick) in tickItems.enumerated() {
+            if tick.tx > 2 && tick.tx < w - 6 {
+                var vline = Path()
+                vline.move(to: CGPoint(x: tick.tx, y: ctxTop))
+                vline.addLine(to: CGPoint(x: tick.tx, y: spBot))
+                g.stroke(vline, with: .color(subtleGrid), lineWidth: 0.65)
+            }
+            if visibleLabels.contains(idx) {
+                g.draw(tick.resolved, at: CGPoint(x: tick.tx, y: tickY), anchor: .center)
+            }
+        }
+        g.draw(resolvedNow, at: CGPoint(x: w - 2, y: tickY), anchor: .trailing)
 
         for y in [ctxBot, spBot] {
             var line = Path()
@@ -542,6 +563,7 @@ struct TrajectoryTimelineView: View {
         // Compaction (C) & Recycle (R) vertical cuts within the active window span
         for r in visibleRecycles {
             let rx = xOfTs(r)
+            guard rx >= 0 && rx <= w else { continue }
             var cut = Path()
             cut.move(to: CGPoint(x: rx, y: ctxTop))
             cut.addLine(to: CGPoint(x: rx, y: spBot))
@@ -552,6 +574,7 @@ struct TrajectoryTimelineView: View {
         }
         for c in visibleCompactions {
             let cx = xOfTs(c)
+            guard cx >= 0 && cx <= w else { continue }
             var cut = Path()
             cut.move(to: CGPoint(x: cx, y: ctxTop))
             cut.addLine(to: CGPoint(x: cx, y: spBot))

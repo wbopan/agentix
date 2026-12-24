@@ -22,6 +22,7 @@ struct TraceExplorerView: View {
     @State private var loadingOlder = false
     @State private var didInitialScroll = false
     @State private var pendingTurnScrollID: String? = nil
+    @State private var pendingTurnScrollAnchor: UnitPoint = .top
 
     private var detail: SessionDetail? { model.details[id] }
     private var working: Bool { detail?.state.working ?? false }
@@ -156,8 +157,9 @@ struct TraceExplorerView: View {
             autoFollowLive = true
             if let lastTurn = turns.last {
                 activeTurnID = lastTurn.id
-                pendingTurnScrollID = "turn-\(lastTurn.id)"
             }
+            pendingTurnScrollAnchor = .bottom
+            pendingTurnScrollID = "trace-bottom"
             if let live = activeRunningItem ?? visibleItems.last {
                 selectedItemID = live.id
             }
@@ -229,6 +231,7 @@ struct TraceExplorerView: View {
         let target = turns[clamped]
         autoFollowLive = (clamped == turns.count - 1)
         activeTurnID = target.id
+        pendingTurnScrollAnchor = .top
         pendingTurnScrollID = "turn-\(target.id)"
         if splitMode, let pick = target.steps.last {
             selectedItemID = pick.id
@@ -370,21 +373,23 @@ struct TraceExplorerView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 12)
             }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
             .background(Color(.secondarySystemBackground).opacity(0.65))
-            .onAppear {
-                if !didInitialScroll {
-                    didInitialScroll = true
-                    if let target = activeSelectionID {
-                        proxy.scrollTo("row-\(target)", anchor: .bottom)
-                    } else {
-                        proxy.scrollTo("trace-bottom", anchor: .bottom)
-                    }
-                }
+            .task(id: turns.last?.id) {
+                guard !didInitialScroll, let lastTurn = turns.last else { return }
+                didInitialScroll = true
+                // Materialize the final turn card via its direct LazyVStack ID first,
+                // then settle onto the bottom sentinel once its rows have been measured.
+                proxy.scrollTo("turn-\(lastTurn.id)", anchor: .bottom)
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                proxy.scrollTo("trace-bottom", anchor: .bottom)
             }
             .onChange(of: pendingTurnScrollID) { _, scrollTarget in
                 guard let scrollTarget else { return }
+                let anchor = pendingTurnScrollAnchor
                 withAnimation(Motion.quick) {
-                    proxy.scrollTo(scrollTarget, anchor: .top)
+                    proxy.scrollTo(scrollTarget, anchor: anchor)
                 }
                 pendingTurnScrollID = nil
             }
