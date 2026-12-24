@@ -357,4 +357,51 @@ describe("GET /v1/sessions/:id/overview", () => {
     // 3) Multi-recipient scheduled post emits one row per unique recipient (no duplicate for repeated worker-0).
     expect(parsed.scheduled.map((s) => s.agent)).toEqual(["worker-0", "worker-1"]);
   });
+
+  it("isolates pending action cards per agent in shared channels, preserves earlier unanswered cards, and normalizes last_work vs created units", async () => {
+    const { hub } = makeHub();
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+    seedAgent(hub, { name: "a2", displayName: "Agent Two", sessionId: "sess-a2", channel: "shared", spawnedBy: "lead" });
+    seedAgent(hub, { name: "a3", displayName: "Agent Three", sessionId: "sess-a3", channel: "shared", spawnedBy: "lead" });
+
+    // Make a2 older in created (ms) than a3, but give a2 a newer assistant step (last_work in seconds).
+    const baseMs = 1_700_000_000_000;
+    hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = ?", baseMs, "a2");
+    hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = ?", baseMs + 10_000, "a3");
+    hub.board.sql.exec(
+      "INSERT INTO steps (agent, step, role, tool, text, ts) VALUES (?, ?, ?, ?, ?, ?)",
+      "a2", 1, "assistant", null, "working", baseMs + 60_000,
+    );
+
+    // a2 sends an interactive action card, then follows up with a plain text note.
+    hub.board.call(hub.board.agent("a2")!, "send_message", {
+      text: "Approve deploy?",
+      last_message: false,
+      card: {
+        blocks: [
+          { type: "section", text: "Deploy now?" },
+          { type: "actions", elements: [{ type: "button", id: "go", label: "Deploy", style: "primary" }] },
+        ],
+      },
+    });
+    hub.board.call(hub.board.agent("a2")!, "send_message", {
+      text: "Standing by for your click.",
+      last_message: true,
+    });
+
+    // User replies ONLY to a3 in the shared channel; a2's card must stay needs_input.
+    hub.board.recordChat(person.id, "shared", "Hey a3, check logs", ["a3"]);
+    const afterA3Reply = await overview.sessionOverview(hub, "sess-lead");
+    const a2Before = afterA3Reply.tracks.find((t) => t.name === "a2");
+    expect(a2Before?.status).toBe("needs_input");
+    expect(a2Before?.status_reason).toBe("card");
+
+    // Once user replies specifically to a2, a2's card clears.
+    hub.board.recordChat(person.id, "shared", "Pressed Deploy", ["a2"]);
+    const afterA2Reply = await overview.sessionOverview(hub, "sess-lead");
+    const a2After = afterA2Reply.tracks.find((t) => t.name === "a2");
+    expect(a2After?.status).not.toBe("needs_input");
+    // Verify a2 (with newer last_work in seconds) sorts ahead of a3 (no last_work, newer created in ms).
+    expect(afterA2Reply.tracks.map((t) => t.name)).toEqual(["a2", "a3"]);
+  });
 });

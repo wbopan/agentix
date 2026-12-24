@@ -52,8 +52,8 @@ struct PaneInlineTabStrip: View {
                                         nav.closeOtherPaneTabs(keeping: tab, in: scopeID)
                                     }
                                 } : nil,
-                                onArtifactReload: onArtifactReload,
-                                onFileReload: onFileReload
+                                onArtifactReload: active ? onArtifactReload : nil,
+                                onFileReload: active ? onFileReload : nil
                             )
                             .id(tab.id)
                         }
@@ -228,8 +228,8 @@ private struct PaneTabPill: View {
     let onSelect: () -> Void
     let onClose: () -> Void
     var onCloseOthers: (() -> Void)? = nil
-    var onArtifactReload: () -> Void = {}
-    var onFileReload: () -> Void = {}
+    var onArtifactReload: (() -> Void)? = nil
+    var onFileReload: (() -> Void)? = nil
 
     @State private var hovering = false
 
@@ -303,6 +303,32 @@ private struct PaneTabPill: View {
     private var tabContextMenu: some View {
         switch tab {
         case .file(let ref):
+            if let fileController {
+                if fileController.activeMember != nil {
+                    Button { fileController.onBackToArchive?() } label: {
+                        Label("Back to Archive", systemImage: "chevron.left")
+                    }
+                    Divider()
+                }
+                if fileController.supportsSearch {
+                    Button { fileController.onCommand?("find") } label: {
+                        Label("Find in File", systemImage: "magnifyingglass")
+                    }
+                }
+                if fileController.showsOutline {
+                    Button { fileController.onCommand?("toc") } label: {
+                        Label("Outline", systemImage: "list.bullet.indent")
+                    }
+                }
+                if fileController.showsWrapToggle {
+                    Button { fileController.onCommand?("toggleWrap") } label: {
+                        Label("Wrap Lines", systemImage: fileController.wrap ? "checkmark" : "text.alignleft")
+                    }
+                }
+                if fileController.supportsSearch || fileController.showsOutline || fileController.showsWrapToggle {
+                    Divider()
+                }
+            }
             Button {
                 Pasteboard.string = ref.reference
             } label: {
@@ -322,8 +348,10 @@ private struct PaneTabPill: View {
                     Label("Share", systemImage: "square.and.arrow.up")
                 }
             }
-            Button(action: onFileReload) {
-                Label("Reload", systemImage: "arrow.clockwise")
+            if let onFileReload {
+                Button(action: onFileReload) {
+                    Label("Reload", systemImage: "arrow.clockwise")
+                }
             }
             Divider()
         case .artifact(let sid, let relPath):
@@ -333,8 +361,10 @@ private struct PaneTabPill: View {
             } label: {
                 Label("Copy Link", systemImage: "link")
             }
-            Button(action: onArtifactReload) {
-                Label("Reload", systemImage: "arrow.clockwise")
+            if let onArtifactReload {
+                Button(action: onArtifactReload) {
+                    Label("Reload", systemImage: "arrow.clockwise")
+                }
             }
             Divider()
         case .web(let id):

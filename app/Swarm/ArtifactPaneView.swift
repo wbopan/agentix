@@ -26,6 +26,7 @@ struct ArtifactPaneView: View {
 
     @State private var hostOwnerID = UUID()
     @State private var loaded: ArtifactDetailResponse?
+    @State private var loadedKey: String = ""
 
     private var host: ArtifactWebHost { nav.artifactHost }
     @State private var isLoading = false
@@ -220,19 +221,31 @@ struct ArtifactPaneView: View {
     }
 
     private func fetch() async {
+        let expectedSession = sessionID
+        let expectedRelPath = relPath
+        let targetKey = "\(expectedSession)|\(expectedRelPath)"
+        if loadedKey != targetKey {
+            loaded = nil
+            loadedKey = targetKey
+            comment = ""
+            feedbackError = nil
+        }
         isLoading = true
         loadError = nil
         bindHost()
         do {
-            let res = try await model.fetchArtifact(sessionID, relPath: relPath)
+            let res = try await model.fetchArtifact(expectedSession, relPath: expectedRelPath)
+            guard !Task.isCancelled, sessionID == expectedSession, relPath == expectedRelPath else { return }
             loaded = res
+            loadedKey = targetKey
             applyHostInsets()
-            host.setArtifact(sessionId: sessionID, artifact: res.artifact, content: res.content, theme: themeName)
+            host.setArtifact(sessionId: expectedSession, artifact: res.artifact, content: res.content, theme: themeName)
         } catch {
+            guard !Task.isCancelled, sessionID == expectedSession, relPath == expectedRelPath else { return }
             // Fall back to direct URL rendering if metadata summary exists (e.g. image/html).
             if let existing = summary, existing.url != nil {
                 applyHostInsets()
-                host.setArtifact(sessionId: sessionID, artifact: existing, content: nil, theme: themeName)
+                host.setArtifact(sessionId: expectedSession, artifact: existing, content: nil, theme: themeName)
             } else {
                 loadError = error.localizedDescription
             }
@@ -242,6 +255,8 @@ struct ArtifactPaneView: View {
 
     private func submitFeedback() {
         guard !submitting else { return }
+        let expectedSession = sessionID
+        let expectedRelPath = relPath
         let trimmed = comment.trimmingCharacters(in: .whitespacesAndNewlines)
         let action = trimmed.isEmpty ? "proceed" : "comment"
         submitting = true
@@ -249,11 +264,15 @@ struct ArtifactPaneView: View {
         Task {
             do {
                 let res = try await model.sendArtifactFeedback(
-                    sessionID,
-                    relPath: relPath,
+                    expectedSession,
+                    relPath: expectedRelPath,
                     action: action,
                     text: trimmed.isEmpty ? nil : trimmed
                 )
+                guard sessionID == expectedSession, relPath == expectedRelPath else {
+                    submitting = false
+                    return
+                }
                 if let updated = res.artifact {
                     if var cur = loaded {
                         cur.artifact = updated
@@ -262,7 +281,9 @@ struct ArtifactPaneView: View {
                 }
                 comment = ""
             } catch {
-                feedbackError = error.localizedDescription
+                if sessionID == expectedSession, relPath == expectedRelPath {
+                    feedbackError = error.localizedDescription
+                }
             }
             submitting = false
         }

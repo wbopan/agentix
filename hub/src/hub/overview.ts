@@ -161,6 +161,7 @@ async function collectForAgent(
     channel: string | null;
     machine: string | null;
     includeR2: boolean;
+    includeMirror: boolean;
   },
 ): Promise<AgentCollectResult> {
   const deliverables: OverviewDeliverable[] = [];
@@ -188,12 +189,17 @@ async function collectForAgent(
 
   // 1) User-facing messages from `user_messages` (attached_outputs, interactive cards, links).
   if (opts.agentName) {
+    // Scope user replies strictly to posts mentioning THIS agent so shared channels never dismiss another agent's card.
     const lastUserPostTs = opts.channel
       ? Number(
           h.board.one(
-            "SELECT max(ts) AS ts FROM posts WHERE channel = ? AND sender = ?",
+            `SELECT max(p.ts) AS ts
+             FROM posts p
+             JOIN mentions m ON m.seq = p.seq
+             WHERE p.channel = ? AND p.sender = ? AND m.name = ?`,
             opts.channel,
             person.id,
+            opts.agentName,
           )?.ts ?? 0,
         )
       : 0;
@@ -209,9 +215,11 @@ async function collectForAgent(
       if (i === 0) {
         latestMessageText = cleanLine(m.text);
         latestMessageAtMs = createdAtMs;
-        if (cardHasActionButtons(m.card) && createdAtMs > lastUserPostTs) {
-          hasPendingCard = true;
-        }
+      }
+      // Check all recent messages after the user's last reply to this agent so a follow-up plain note
+      // does not hide an earlier unanswered interactive action card.
+      if (!hasPendingCard && createdAtMs > lastUserPostTs && cardHasActionButtons(m.card)) {
+        hasPendingCard = true;
       }
       // Attached outputs (files and links explicitly sent by the agent).
       try {
@@ -309,7 +317,7 @@ async function collectForAgent(
         needs_review: needsReview,
       });
     }
-  } else if (opts.sessionId) {
+  } else if (opts.includeMirror && opts.sessionId) {
     // 3) Read-only extraction from mirrored transcript items: walk newest-first so the latest
     //    version of each artifact wins, and never use tool timestamps to invalidate file approvals.
     const items = h.mirror.sessionItems(opts.sessionId);
@@ -494,6 +502,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     row: Row,
     relation: OverviewTrackRelation,
     includeR2: boolean,
+    includeMirror: boolean,
   ): Promise<{ track: OverviewTrack; collected: AgentCollectResult }> => {
     const name = String(row.name);
     const displayName = String(row.display_name || name);
@@ -521,6 +530,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
       channel,
       machine,
       includeR2,
+      includeMirror,
     });
 
     // Latest board post title by this agent as fallback summary.
@@ -612,6 +622,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     channel: me ? String(me.channel || me.name) : null,
     machine: myMachine,
     includeR2: true,
+    includeMirror: true,
   });
 
   const allDeliverables: OverviewDeliverable[] = [...selfCollected.deliverables];
@@ -619,15 +630,22 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
   const ownedTracks: OverviewTrack[] = [...liveSubagents];
   const ownedNames = new Set<string>(myName ? [myName] : []);
 
-  // Sort owned rows roughly by recency first so we only hit R2 for the top 6 recent tracks.
-  ownedRows.sort((a, b) => (Number(b.last_work) || Number(b.created) || 0) - (Number(a.last_work) || Number(a.created) || 0));
+  // Normalize both `last_work` (unix seconds) and `created` (unix milliseconds) to seconds before sorting,
+  // and bound R2 (top 6) and full mirror-item scans (top 12) + final track count (60) for large swarms.
+  const recencySec = (row: Row): number => {
+    const lw = Number(row.last_work) || 0;
+    const cr = Math.round((Number(row.created) || 0) / 1000);
+    return Math.max(lw, cr);
+  };
+  ownedRows.sort((a, b) => (recencySec(b) - recencySec(a)) || String(a.name).localeCompare(String(b.name)));
 
   for (let i = 0; i < ownedRows.length; i += 1) {
     const row = ownedRows[i];
     const name = String(row.name);
     ownedNames.add(name);
+    if (i >= 60) continue;
     const relation: OverviewTrackRelation = String(row.spawned_by || "") === myName ? "spawned" : "pinned";
-    const { track, collected } = await hydrateAgentTrack(row, relation, i < 6);
+    const { track, collected } = await hydrateAgentTrack(row, relation, i < 6, i < 12);
     ownedTracks.push(track);
     for (const d of collected.deliverables) allDeliverables.push(d);
     for (const r of collected.references) allReferences.push(r);
@@ -652,7 +670,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
       const pRow = h.board.one(`SELECT *, ${WORK} FROM agents WHERE name = ?`, pName);
       if (!pRow) continue;
       connectedSeen.add(pName);
-      const { track } = await hydrateAgentTrack(pRow, "parent", false);
+      const { track } = await hydrateAgentTrack(pRow, "parent", false, false);
       connected.push(track);
     }
 
@@ -674,7 +692,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
         const cRow = h.board.one(`SELECT *, ${WORK} FROM agents WHERE name = ?`, cName);
         if (!cRow) continue;
         connectedSeen.add(cName);
-        const { track } = await hydrateAgentTrack(cRow, "collaborator", false);
+        const { track } = await hydrateAgentTrack(cRow, "collaborator", false, false);
         connected.push(track);
       }
     }
@@ -748,10 +766,10 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
       machine: myMachine,
       files: workspaceFiles,
     },
-    tracks: ownedTracks,
+    tracks: ownedTracks.slice(0, 60),
     connected,
     deliverables: dedupList(allDeliverables, 40),
     references: dedupList(allReferences, 16),
-    scheduled,
+    scheduled: scheduled.slice(0, 40),
   };
 }

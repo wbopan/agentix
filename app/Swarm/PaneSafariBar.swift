@@ -226,9 +226,7 @@ struct PaneSafariBar: View {
                         iconSize: Self.iconSize,
                         titlebarInteractive: titlebarInteractive
                     )
-                    if availableWidth >= 420 {
-                        FileOverflowMenuButton(ref: ref, controller: fileController, onReload: onFileReload)
-                    }
+                    FileOverflowMenuButton(ref: ref, controller: fileController, onReload: onFileReload)
                 } else if case .web(let id) = shown, let tab = nav.webTabs[id], tab.url != nil {
                     Button {
                         withAnimation(Motion.quick) { tab.capturingRegion.toggle() }

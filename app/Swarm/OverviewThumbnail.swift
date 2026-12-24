@@ -1,4 +1,5 @@
 import AgentixCore
+import ImageIO
 import SwiftUI
 #if os(macOS)
 import AppKit
@@ -6,7 +7,8 @@ import AppKit
 import UIKit
 #endif
 
-/// In-memory cache for Overview deliverable image thumbnails so scrolling never flickers or re-fetches.
+/// In-memory cache for downsampled Overview deliverable image thumbnails so scrolling never flickers
+/// or holds full-resolution decoded bitmaps.
 @MainActor
 enum OverviewThumbCache {
     private static let cache: NSCache<NSString, PlatformImage> = {
@@ -22,6 +24,29 @@ enum OverviewThumbCache {
     static func store(_ image: PlatformImage, for key: String) {
         cache.setObject(image, forKey: key as NSString)
     }
+
+    /// Decodes image bytes into a downsampled `CGImage` off the main actor so thumbnails stay lightweight.
+    nonisolated static func downsample(_ data: Data, maxPixelSize: Int = 360) -> CGImage? {
+        let sourceOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOpts as CFDictionary) else {
+            return nil
+        }
+        let thumbOpts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary)
+    }
+
+    static func platformImage(from cgImage: CGImage) -> PlatformImage {
+#if os(macOS)
+        NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+#else
+        UIImage(cgImage: cgImage)
+#endif
+    }
 }
 
 /// Compact deliverable preview card used both inline under Coordinator tracks and in the 2-column
@@ -34,7 +59,6 @@ struct OverviewDeliverableCard: View {
     let onOpen: () -> Void
 
     @State private var thumb: PlatformImage?
-    @State private var loading = false
     @State private var hovering = false
 
     private var previewHeight: CGFloat { compact ? 74 : 92 }
@@ -85,7 +109,7 @@ struct OverviewDeliverableCard: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .task(id: item.thumbnailAPIPath ?? "") {
-            await loadThumbnailIfNeeded()
+            await loadThumbnailIfNeeded(for: item.thumbnailAPIPath)
         }
     }
 
@@ -157,22 +181,26 @@ struct OverviewDeliverableCard: View {
         }
     }
 
-    private func loadThumbnailIfNeeded() async {
-        guard item.isImage, let apiPath = item.thumbnailAPIPath else { return }
+    private func loadThumbnailIfNeeded(for apiPath: String?) async {
+        guard item.isImage, let apiPath, !apiPath.isEmpty else {
+            thumb = nil
+            return
+        }
         if let cached = OverviewThumbCache.image(for: apiPath) {
             thumb = cached
             return
         }
-        guard !loading else { return }
-        loading = true
-        defer { loading = false }
+        thumb = nil
         guard let data = try? await model.api.data(apiPath, timeout: 20) else { return }
-        let decoded = await Task.detached(priority: .utility) {
-            PlatformImage.decoded(data)
+        guard !Task.isCancelled, item.thumbnailAPIPath == apiPath else { return }
+        let cg = await Task.detached(priority: .utility) {
+            OverviewThumbCache.downsample(data, maxPixelSize: 360)
         }.value
-        if let decoded {
-            OverviewThumbCache.store(decoded, for: apiPath)
-            thumb = decoded
+        guard !Task.isCancelled, item.thumbnailAPIPath == apiPath else { return }
+        if let cg {
+            let image = OverviewThumbCache.platformImage(from: cg)
+            OverviewThumbCache.store(image, for: apiPath)
+            thumb = image
         }
     }
 }
