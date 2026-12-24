@@ -12,6 +12,113 @@ export const pySlice = (s: string, a: number, b?: number) => cps(s).slice(a, b).
 /** At most `n` characters, marked as cut. */
 export const clipText = (text: string, n: number) => (pyLen(text) <= n ? text : pySlice(text, 0, n) + "\n…");
 
+/**
+ * Serialize a JSON object within `limit` characters while ALWAYS returning valid JSON.
+ * First attempts a lossless pass under a safe depth and size budget so in-budget arrays,
+ * keys, and strings are never clipped; only when the serialized JSON would exceed `limit`
+ * does it fall back to progressive key/item/string truncation.
+ */
+export function serializeBoundedJson(obj: Record<string, unknown>, limit: number): string {
+  const safeMaxDepth = 16;
+  const fallbackDepth = 8;
+  const fallbackKeys = 80;
+  const fallbackItems = 80;
+
+  // Fast lossless pass: abort early if the object obviously exceeds `limit` so we never
+  // stringify huge multi-megabyte payloads before bounding.
+  const tryLossless = (): string | null => {
+    let est = 0;
+    const budget = Math.max(limit * 2, limit + 1024);
+    const measure = (val: unknown, depth: number): boolean => {
+      if (est > budget || depth > safeMaxDepth) return false;
+      if (val === null || typeof val === "boolean" || typeof val === "number") {
+        est += 8;
+        return est <= budget;
+      }
+      if (typeof val === "string") {
+        est += val.length + 4;
+        return est <= budget;
+      }
+      if (Array.isArray(val)) {
+        est += 4;
+        for (let i = 0; i < val.length; i++) {
+          if (!measure(val[i], depth + 1)) return false;
+        }
+        return est <= budget;
+      }
+      if (typeof val === "object") {
+        est += 4;
+        for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+          est += k.length + 6;
+          if (!measure(v, depth + 1)) return false;
+        }
+        return est <= budget;
+      }
+      est += 16;
+      return est <= budget;
+    };
+    if (!measure(obj, 0)) return null;
+    const json = JSON.stringify(obj, null, 1);
+    return pyLen(json) <= limit ? json : null;
+  };
+
+  const lossless = tryLossless();
+  if (lossless !== null) return lossless;
+
+  const boundValue = (val: unknown, strCap: number, depth: number): unknown => {
+    if (val === null || typeof val === "boolean" || typeof val === "number") return val;
+    if (typeof val === "string") {
+      if (pyLen(val) <= strCap) return val;
+      const keep = Math.max(0, strCap - 2);
+      return pySlice(val, 0, keep) + "\n…";
+    }
+    if (depth >= fallbackDepth) return "[nested]";
+    if (Array.isArray(val)) {
+      const out = val.slice(0, fallbackItems).map((item) => boundValue(item, strCap, depth + 1));
+      if (val.length > fallbackItems) out.push(`… +${val.length - fallbackItems} more`);
+      return out;
+    }
+    if (typeof val === "object") {
+      const entries = Object.entries(val as Record<string, unknown>);
+      const out: Record<string, unknown> = {};
+      const shown = entries.slice(0, fallbackKeys);
+      for (const [k, v] of shown) out[k] = boundValue(v, strCap, depth + 1);
+      if (entries.length > fallbackKeys) out._truncated_keys = entries.length - fallbackKeys;
+      return out;
+    }
+    return String(val);
+  };
+
+  const caps = [
+    limit,
+    Math.max(64, Math.floor(limit * 0.9)),
+    Math.max(64, Math.floor(limit * 0.75)),
+    Math.min(4096, Math.max(64, Math.floor(limit / 3))),
+    1024,
+    256,
+    64,
+    32,
+  ];
+  const seen = new Set<number>();
+  for (const cap of caps) {
+    if (seen.has(cap)) continue;
+    seen.add(cap);
+    const json = JSON.stringify(boundValue(obj, cap, 0), null, 1);
+    if (pyLen(json) <= limit) return json;
+  }
+
+  // Final guaranteed-valid JSON fallback if the object has too many keys even at tiny string caps.
+  const keys = Object.keys(obj);
+  const picked: string[] = [];
+  for (const k of keys) {
+    const candidate = JSON.stringify({ _truncated: true, keys: [...picked, k] });
+    if (pyLen(candidate) > limit) break;
+    picked.push(k);
+  }
+  const summary = JSON.stringify({ _truncated: true, keys: picked });
+  return pyLen(summary) <= limit ? summary : "{}";
+}
+
 /** `short(value, n)`: one-line-ish string of any value, cut at n. */
 export function short(value: unknown, n = 160): string {
   const t = typeof value === "string" ? value : JSON.stringify(value);

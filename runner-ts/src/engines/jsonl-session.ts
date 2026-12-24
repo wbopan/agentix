@@ -8,7 +8,7 @@ import { slimDigest } from "../transcript/agy-loader";
 import { BOARD_POST_MAX, boardArgs, boardCall, boardResult, TOOL_USE_ERROR } from "../transcript/board";
 import { Session, type SessionHostBridge } from "../transcript/session";
 import { DONE, retriedErrors, sortedIdx, type Item } from "../transcript/shape";
-import { clipText } from "../transcript/text";
+import { clipText, serializeBoundedJson } from "../transcript/text";
 import { DETAIL_FULL, DETAIL_SHORT, STEP_STATUS } from "./agy-steps";
 
 const CLAUDE_AS_AGY: Record<string, string> = {
@@ -102,9 +102,10 @@ export function claudeTool(
     tool.command = clipText(String(c), limit);
     tool.cwd = String(args.workdir || "");
     tool.output = clipText(out, limit);
+    if (full && Object.keys(given).length) tool.args = serializeBoundedJson(given, limit);
   } else {
     tool.output = clipText(out, limit);
-    if (Object.keys(given).length) tool.args = clipText(JSON.stringify(given, null, 1), limit);
+    if (Object.keys(given).length) tool.args = serializeBoundedJson(given, limit);
   }
 
   if (name === "AskUserQuestion") {

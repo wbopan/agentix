@@ -6,170 +6,21 @@ import AppKit
 import UIKit
 #endif
 
-/// Active tab inside the on-demand Agent Detail sheet (used on compact iPhone; wide Mac/iPad uses
-/// the unified Trace Studio where timeline and steps appear together on one large canvas).
+// MARK: - Detail Tab Token (kept for source compatibility with callers)
+
 enum AgentDetailTab: String, CaseIterable, Hashable {
     case status
     case steps
-}
 
-
-extension Notification.Name {
-    static let openConversationFromDetail = Notification.Name("agentix.openConversationFromDetail")
-}
-
-// MARK: - Compact Status Tab (`AgentScanCard` for iPhone)
-
-struct AgentScanCard: View {
-    @Environment(AppModel.self) private var model
-    @Environment(Nav.self) private var nav
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    let id: String
-    let look: Look
-    let state: AgentState
-    var wideLayout: Bool = false
-    var dismissAndRun: ((@escaping @MainActor () -> Void) -> Void)? = nil
-
-    @State private var info: SessionInfo?
-    @State private var copiedID = false
-    @State private var recycling = false
-    @State private var window: TimelineWindow = .h24
-    @State private var granularity: SpendGranularity = .m15
-    @State private var selectedSlotIdx: Int? = nil
-
-    private var facts: AgentFacts { AgentFacts(id: id, model: model) }
-    private var liveItems: [Item] { model.details[id]?.items ?? [] }
-
-    init(
-        id: String,
-        look: Look,
-        state: AgentState,
-        wideLayout: Bool = false,
-        dismissAndRun: ((@escaping @MainActor () -> Void) -> Void)? = nil
-    ) {
-        self.id = id
-        self.look = look
-        self.state = state
-        self.wideLayout = wideLayout
-        self.dismissAndRun = dismissAndRun
-        _info = State(initialValue: AgentCardInfoCache.get(id))
-    }
-
-    var body: some View {
-        let _ = Perf.count("body.AgentScanCard")
-        let agent = facts
-        VStack(alignment: .leading, spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    headerRow(agent)
-                    TrajectoryTimelineView(
-                        info: info,
-                        liveItems: liveItems,
-                        compactMode: true,
-                        window: $window,
-                        granularity: $granularity,
-                        selectedSlotIdx: $selectedSlotIdx
-                    )
-                    ContextAndTriggersPanel(id: id, info: info, dismissAndRun: dismissAndRun)
-                }
-                .padding(.horizontal, 18)
-                .padding(.top, 12)
-                .padding(.bottom, 18)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-
-            Rectangle()
-                .fill(Color.cardHairline)
-                .frame(height: 0.5)
-
-            AgentActionDock(
-                id: id,
-                state: state,
-                compact: true,
-                copiedID: $copiedID,
-                recycling: $recycling,
-                dismissAndRun: dismissAndRun
-            )
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
+    var title: String {
+        switch self {
+        case .status: return "Status"
+        case .steps: return "Steps"
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .task(id: "\(id)|\(state.isBusy)") {
-            await loadInfo(id: id, isBusy: state.isBusy, model: model) { fresh in
-                withAnimation(Motion.slow) { info = fresh }
-            }
-        }
-    }
-
-    private func headerRow(_ agent: AgentFacts) -> some View {
-        let canEdit = !agent.isSubagent
-        let costLine = formattedCostHeadline(info)
-        let hitLine = formattedCacheHit(info)
-        let modelLabel = formattedModelName(info: info, fallback: model.summary(id)?.model)
-        let liveLabel = state.label
-
-        return HStack(alignment: .center, spacing: 12) {
-            HStack(alignment: .center, spacing: 11) {
-                Button {
-                    guard canEdit else { return }
-                    let target = agent.pickerTarget
-                    runAfterDismiss { nav.keys.picking = target }
-                } label: {
-                    AgentIcon(look: look, size: 40, state: state).hitArea(.circle)
-                }
-                .buttonStyle(.plain)
-                .disabled(!canEdit)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Button {
-                        guard canEdit else { return }
-                        let targetID = id
-                        runAfterDismiss { nav.keys.renaming = targetID }
-                    } label: {
-                        Text(agent.name)
-                            .font(.ui(size: 16.5, weight: .semibold))
-                            .foregroundStyle(Color.primary)
-                            .lineLimit(1)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canEdit)
-
-                    HStack(spacing: 6) {
-                        if let modelLabel { Text(modelLabel) }
-                        Text(liveLabel)
-                    }
-                    .font(.ui(size: 12))
-                    .foregroundStyle(Color(.tertiaryLabel))
-                    .lineLimit(1)
-                }
-            }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(costLine.amount)
-                    .font(.ui(size: 19.5, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(Color.primary)
-                HStack(spacing: 6) {
-                    Text(costLine.window)
-                    if let hitLine { Text(hitLine) }
-                }
-                .font(.ui(size: 11))
-                .monospacedDigit()
-                .foregroundStyle(Color(.tertiaryLabel))
-            }
-            .fixedSize(horizontal: true, vertical: false)
-        }
-    }
-
-    private func runAfterDismiss(_ action: @escaping @MainActor () -> Void) {
-        if let dismissAndRun { dismissAndRun(action) } else { action() }
     }
 }
 
-
-// MARK: - Unified Entry Sheet (Mac/iPad Proposal A Large Studio + iPhone Two-Tab Sheet)
+// MARK: - Unified Agent Detail Sheet (Mac / Regular iPad / iPhone)
 
 struct AgentCardSheet: View {
     @Environment(AppModel.self) private var model
@@ -181,8 +32,15 @@ struct AgentCardSheet: View {
     var initialTab: AgentDetailTab = .status
     let scheduleAfterDismiss: (@escaping @MainActor () -> Void) -> Void
 
-    @State private var tab: AgentDetailTab
-    @State private var selectedDetent: PresentationDetent
+    @State private var selectedDetent: PresentationDetent = .large
+    @State private var info: SessionInfo?
+    @State private var window: TimelineWindow = .h24
+    @State private var selectedSlotIdx: Int? = nil
+    @State private var timelineExpanded = true
+    @State private var showTriggersSheet = false
+    @State private var recycling = false
+    @State private var jumpToTimestamp: Double? = nil
+    @State private var navPath = NavigationPath()
 
     private var isWideDesktop: Bool {
 #if os(macOS)
@@ -197,8 +55,14 @@ struct AgentCardSheet: View {
         model.agentState(id) ?? model.peer(for: id).map { model.agentState($0) } ?? .idle
     }
     private var facts: AgentFacts { AgentFacts(id: id, model: model) }
-    private var stepCount: Int {
-        (model.details[id]?.items ?? []).filter { $0.isStep }.count
+    private var liveItems: [Item] { model.details[id]?.items ?? [] }
+    private var working: Bool { model.details[id]?.state.working ?? false }
+
+    private var activeRunningItem: Item? {
+        guard working else { return nil }
+        return liveItems.last(where: { $0.kind == "tool" && $0.tool?.running == true && !StepText.waits($0) })
+            ?? liveItems.last(where: { $0.live == true })
+            ?? liveItems.last(where: { $0.kind == "thought" || $0.kind == "commentary" })
     }
 
     init(
@@ -209,8 +73,7 @@ struct AgentCardSheet: View {
         self.id = id
         self.initialTab = initialTab
         self.scheduleAfterDismiss = scheduleAfterDismiss
-        _tab = State(initialValue: initialTab)
-        _selectedDetent = State(initialValue: initialTab == .steps ? .large : .fraction(0.86))
+        _info = State(initialValue: AgentCardInfoCache.get(id))
     }
 
     var body: some View {
@@ -240,39 +103,31 @@ struct AgentCardSheet: View {
     }
 
     private var compactPhoneSheet: some View {
-        NavigationStack {
+        NavigationStack(path: $navPath) {
             VStack(spacing: 0) {
-                if tab == .steps {
-                    compactStepsHeader
-                } else {
-                    Picker("Detail View", selection: $tab) {
-                        Text("Status").tag(AgentDetailTab.status)
-                        Text(stepCount > 0 ? "Steps (\(stepCount))" : "Steps").tag(AgentDetailTab.steps)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .padding(.horizontal, 18)
-                    .padding(.top, 18)
-                    .padding(.bottom, 4)
-                }
+                compactPhoneHeader
+                Rectangle().fill(Color.cardHairline).frame(height: 0.5)
 
-                Group {
-                    if tab == .status {
-                        AgentScanCard(
-                            id: id,
-                            look: look,
-                            state: state,
-                            wideLayout: false,
-                            dismissAndRun: { action in
-                                scheduleAfterDismiss(action)
-                                dismiss()
-                            }
-                        )
-                    } else {
-                        TraceExplorerView(id: id, splitMode: false)
-                    }
-                }
-                .animatedSwap(tab, animation: Motion.quick)
+                TrajectoryTimelineView(
+                    info: info,
+                    liveItems: liveItems,
+                    compactMode: true,
+                    expanded: $timelineExpanded,
+                    window: $window,
+                    selectedSlotIdx: $selectedSlotIdx,
+                    onSelectSlotTimestamp: { ts in jumpToTimestamp = ts }
+                )
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color.paper)
+                Rectangle().fill(Color.cardHairline).frame(height: 0.5)
+
+                TraceExplorerView(
+                    id: id,
+                    splitMode: false,
+                    externalScrollTargetTs: jumpToTimestamp
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .background(Color.paper)
             .navigationBarBackButtonHidden(true)
@@ -282,7 +137,6 @@ struct AgentCardSheet: View {
                     item: item,
                     turn: nil,
                     sessionID: id,
-                    searchQuery: "",
                     embedded: false
                 )
                 .environment(model)
@@ -292,51 +146,161 @@ struct AgentCardSheet: View {
 #endif
             }
         }
-        .onChange(of: tab) { _, next in
-            withAnimation(Motion.slow) {
-                selectedDetent = next == .steps ? .large : .fraction(0.86)
+        .sheet(isPresented: $showTriggersSheet) {
+            NavigationStack {
+                ScrollView {
+                    ContextAndTriggersPanel(id: id, info: info) { action in
+                        showTriggersSheet = false
+                        scheduleAfterDismiss(action)
+                        dismiss()
+                    }
+                    .padding(18)
+                }
+                .background(Color.paper)
+                .navigationTitle("Context & Triggers")
+                .inlineNavigationTitle()
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showTriggersSheet = false }
+                    }
+                }
+            }
+            .environment(model)
+            .presentationDetents([.medium, .large])
+        }
+        .task(id: "\(id)|\(state.isBusy)") {
+            await loadInfo(id: id, isBusy: state.isBusy, model: model) { fresh in
+                withAnimation(Motion.slow) { info = fresh }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openConversationFromDetail)) { note in
+            if let conv = note.object as? String {
+                nav.openInMain(conv)
             }
         }
     }
 
-    private var compactStepsHeader: some View {
-        VStack(spacing: 9) {
-            HStack(spacing: 9) {
-                AgentIcon(look: look, size: 26, state: state)
-                Text(facts.name)
-                    .font(.ui(size: 15, weight: .semibold))
-                    .foregroundStyle(Color.primary)
-                    .lineLimit(1)
-                if stepCount > 0 {
-                    Text("\(stepCount) steps")
-                        .font(.ui(size: 12))
-                        .monospacedDigit()
-                        .foregroundStyle(Color(.tertiaryLabel))
+    private var compactPhoneHeader: some View {
+        let agent = facts
+        let canEdit = !agent.isSubagent
+        let costLine = formattedCostHeadline(info)
+        let hitLine = formattedCacheHit(info)
+        let modelLabel = formattedModelName(info: info, fallback: model.summary(id)?.model)
+        let bgCount = model.details[id]?.state.backgroundTasks?.count ?? 0
+        let wakeCount = info?.triggers?.scheduledWakes.count ?? 0
+        let subCount = info?.triggers?.subscriptions.count ?? 0
+        let triggerCount = bgCount + wakeCount + subCount
+
+        return HStack(spacing: 10) {
+            Button {
+                guard canEdit else { return }
+                let target = agent.pickerTarget
+                scheduleAfterDismiss { nav.keys.picking = target }
+                dismiss()
+            } label: {
+                AgentIcon(look: look, size: 34, state: state).hitArea(.circle)
+            }
+            .buttonStyle(.plain)
+            .disabled(!canEdit)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Button {
+                    guard canEdit else { return }
+                    let targetID = id
+                    scheduleAfterDismiss { nav.keys.renaming = targetID }
+                    dismiss()
+                } label: {
+                    Text(agent.name)
+                        .font(.ui(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.primary)
                         .lineLimit(1)
                 }
-                Spacer(minLength: 6)
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.ink2)
-                        .frame(width: 28, height: 28)
-                        .background(Color.pillFill, in: Circle())
-                        .hitArea(.circle)
-                }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Close")
-            }
+                .disabled(!canEdit)
 
-            Picker("Detail View", selection: $tab) {
-                Text("Status").tag(AgentDetailTab.status)
-                Text(stepCount > 0 ? "Steps (\(stepCount))" : "Steps").tag(AgentDetailTab.steps)
+                if working {
+                    TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
+                        let running = activeRunningItem
+                        let label: String = {
+                            guard let running else { return "Working" }
+                            if running.kind == "thought" { return "Thinking" }
+                            if running.kind == "commentary" { return "Responding" }
+                            return StepText.line(running, running: true)
+                        }()
+                        let sec = running?.ts.map { max(0.1, ctx.date.timeIntervalSince1970 - $0) }
+                        Button {
+                            if let running { navPath.append(running) }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(label)
+                                if let sec {
+                                    Text(StepText.duration(sec))
+                                        .monospacedDigit()
+                                }
+                            }
+                            .font(.ui(size: 11.5, weight: .medium))
+                            .foregroundStyle(Color.green)
+                            .lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else {
+                    HStack(spacing: 6) {
+                        if let boardID = agent.boardID(model) {
+                            Text("@\(boardID)")
+                        }
+                        if let modelLabel {
+                            Text(modelLabel)
+                        }
+                    }
+                    .font(.ui(size: 11.5))
+                    .foregroundStyle(Color(.tertiaryLabel))
+                    .lineLimit(1)
+                }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+            Button { showTriggersSheet = true } label: {
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(costLine.amount)
+                        .font(.ui(size: 13.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.primary)
+                    Text(hitLine ?? costLine.window)
+                        .font(.ui(size: 10))
+                        .monospacedDigit()
+                        .foregroundStyle(Color(.tertiaryLabel))
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+
+            AgentDetailMoreMenu(
+                id: id,
+                state: state,
+                recycling: $recycling,
+                showTriggersAction: { showTriggersSheet = true },
+                triggerCount: triggerCount,
+                dismissAndRun: { action in
+                    scheduleAfterDismiss(action)
+                    dismiss()
+                }
+            )
+
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.ink2)
+                    .frame(width: 28, height: 28)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close")
         }
         .padding(.horizontal, 16)
-        .padding(.top, 16)
-        .padding(.bottom, 8)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
     }
 }
 
@@ -361,19 +325,26 @@ private struct AgentDetailSheetSizing: ViewModifier {
     func body(content: Content) -> some View {
 #if os(macOS)
         let target = desktopStudioTargetSize()
-        content
-            .frame(minWidth: 1120, idealWidth: target.width, minHeight: 700, idealHeight: target.height)
-            .presentationSizing(.fitted)
+        content.frame(
+            minWidth: 960,
+            idealWidth: target.width,
+            maxWidth: 1480,
+            minHeight: 620,
+            idealHeight: target.height,
+            maxHeight: 940
+        )
 #else
         if isWideDesktop {
-            content
-                .frame(minWidth: 940, idealWidth: 1120, minHeight: 660, idealHeight: 780)
-                .presentationSizing(.fitted)
+            content.presentationSizing(.page)
         } else {
             content
-                .presentationDetents([.fraction(0.86), .large], selection: $selectedDetent)
+                .presentationDetents([.large], selection: $selectedDetent)
                 .presentationDragIndicator(.visible)
         }
 #endif
     }
+}
+
+extension Notification.Name {
+    static let openConversationFromDetail = Notification.Name("openConversationFromDetail")
 }

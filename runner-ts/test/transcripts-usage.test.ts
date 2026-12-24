@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
+import { DETAIL_FULL } from "../src/engines/agy-steps";
+import { serializeBoundedJson } from "../src/transcript/text";
 import { claudeFind, claudeGateway, claudeSessionMeta } from "../src/engines/claude";
 import { ClaudeSession } from "../src/engines/claude-session";
 import { CODEX_SHARED } from "../src/engines/codex";
@@ -282,6 +284,7 @@ describe("transcript readers (Claude, Codex, Agy) & PR #26 idle pose", () => {
     const cFull = cSess.fullItem(String(cTool!.id));
     expect(String(cFull?.tool?.command)).toBe(longCmd);
     expect(String(cFull?.tool?.output)).toBe(longOut);
+    expect(JSON.parse(String(cFull?.tool?.args || "{}"))).toMatchObject({ command: longCmd });
 
     const xSess = new CodexSession(xSid, store.sessionBridge(), root, "codex");
     (xSess as any).filePath = xPath;
@@ -295,6 +298,7 @@ describe("transcript readers (Claude, Codex, Agy) & PR #26 idle pose", () => {
     const xFull = xSess.fullItem(String(xTool!.id));
     expect(String(xFull?.tool?.command)).toBe(longCmd);
     expect(String(xFull?.tool?.output)).toBe(longOut);
+    expect(JSON.parse(String(xFull?.tool?.args || "{}"))).toMatchObject({ command: longCmd });
     store.telemetry.close();
   });
 
@@ -780,6 +784,10 @@ describe("cost pricing & 72h timeline", () => {
     const tl = timeline72h(records, { end: now }, now, "claude-opus-5-5");
     expect(tl.hourlySpend.length).toBe(72);
     expect(tl.hourlySpend.reduce((a, b) => a + b, 0)).toBeGreaterThan(0);
+    expect(tl.spend1m.length).toBe(60);
+    expect(tl.calls1m.length).toBe(60);
+    expect(tl.spend1m.reduce((a, b) => a + b, 0)).toBeGreaterThan(0);
+    expect(tl.calls1m.reduce((a, b) => a + b, 0)).toBe(1);
     const perf = perfSummary(records);
     expect(perf).not.toBeNull();
     expect(perf!.sampleCalls).toBe(2);
@@ -787,5 +795,43 @@ describe("cost pricing & 72h timeline", () => {
     expect(perf!.ttftP50).toBe(0.4);
     expect(perf!.decode).toBeGreaterThan(500);
     expect(perf!.prefill).toBeGreaterThan(10_000);
+  });
+
+  it("serializeBoundedJson preserves in-budget args losslessly and truncates oversized args as valid JSON", () => {
+    // 50,000-char command fits comfortably inside DETAIL_FULL (60,000) without truncation
+    const bigButFits = "a".repeat(50_000);
+    const outFull = serializeBoundedJson({ command: bigButFits }, DETAIL_FULL);
+    expect(outFull.length).toBeLessThanOrEqual(DETAIL_FULL);
+    expect((JSON.parse(outFull) as Record<string, unknown>).command).toBe(bigButFits);
+
+    // 500-char Write content fits inside DETAIL_SHORT (600) without truncation
+    const writeContent = "w".repeat(500);
+    const outShort = serializeBoundedJson({ content: writeContent }, 600);
+    expect(outShort.length).toBeLessThanOrEqual(600);
+    expect((JSON.parse(outShort) as Record<string, unknown>).content).toBe(writeContent);
+
+    // Short 81-item array fits well inside limit and must NOT be clipped at 80 items
+    const shortArr = Array.from({ length: 81 }, (_, i) => i);
+    const outArr = serializeBoundedJson({ items: shortArr }, DETAIL_FULL);
+    const parsedArr = JSON.parse(outArr) as Record<string, unknown>;
+    expect(parsedArr.items).toEqual(shortArr);
+
+    const hugeCmd = "x".repeat(60_005);
+    const out = serializeBoundedJson({ cmd: hugeCmd, workdir: "/tmp/demo" }, DETAIL_FULL);
+    expect(out.length).toBeLessThanOrEqual(DETAIL_FULL);
+    const parsed = JSON.parse(out) as Record<string, unknown>;
+    expect(parsed.workdir).toBe("/tmp/demo");
+    expect(typeof parsed.cmd).toBe("string");
+    expect((parsed.cmd as string).endsWith("\n…")).toBe(true);
+
+    // Oversized array + deep nesting exceeding limit fall back to bounded valid JSON
+    let deep: Record<string, unknown> = { leaf: "ok" };
+    for (let i = 0; i < 18; i++) deep = { next: deep };
+    const oversizedItems = Array.from({ length: 120 }, (_, i) => `item-${i}-${"z".repeat(40)}`);
+    const boundedRaw = serializeBoundedJson({ deep, items: oversizedItems }, 4000);
+    expect(boundedRaw.length).toBeLessThanOrEqual(4000);
+    const boundedDeep = JSON.parse(boundedRaw) as Record<string, unknown>;
+    expect(Array.isArray(boundedDeep.items)).toBe(true);
+    expect((boundedDeep.items as unknown[]).length).toBe(81);
   });
 });

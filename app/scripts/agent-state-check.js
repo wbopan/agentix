@@ -859,16 +859,47 @@ if (bad) process.exit(1);
   if (!spanSrc.includes("BalancedReduce.combine") || /out\s*=\s*Text\("\\\(out\)/.test(spanSrc)) {
     problems.push("AgentSpan.swift: agentText must combine runs with BalancedReduce.combine instead of a linear Text fold");
   }
-  const openerSlice = explorerSrc.split("let openerPreview:")[1]?.split("let badgeText:")[0] || "";
-  if (!openerSlice.includes("plainPreview(") || !openerSlice.includes("boundedInboxPreview(")) {
-    problems.push("TraceExplorerView.swift: openerPreview must bound text with plainPreview / boundedInboxPreview");
+  const partsSlice = explorerSrc.split("private func stepRowParts(")[1]?.split("private func turnOriginLabel(")[0] || "";
+  const branch = (label, nextLabel) => {
+    const after = partsSlice.split(label)[1] || "";
+    return nextLabel ? (after.split(nextLabel)[0] || "") : after;
+  };
+  const userBranch = branch("case .user:", "case .peer:");
+  const peerBranch = branch("case .peer:", "case .reply:");
+  const replyBranch = branch("case .reply:", "case .thought:");
+  const thoughtBranch = branch("case .thought:", "case .error:");
+  const errorBranch = branch("case .error:", "case .tool, .live:");
+  const toolBranch = branch("case .tool, .live:", null);
+
+  if (!/return\s*\(\s*""\s*,\s*plainPreview\(/.test(userBranch)) {
+    problems.push("TraceExplorerView.swift: stepRowParts .user branch must return plainPreview(...)");
   }
-  if (!explorerSrc.includes("Text(literalPreview(tail))")) {
-    problems.push("TraceExplorerView.swift: running tool tail must use literalPreview(tail) to preserve paths/globs");
+  if (!peerBranch.includes("literalPreview(") || !peerBranch.includes("boundedInboxPreview(")) {
+    problems.push("TraceExplorerView.swift: stepRowParts .peer branch must bound sender with literalPreview and body with boundedInboxPreview");
   }
-  const displaySlice = readerSrc.split("func itemDisplayTitle(")[1]?.split("struct TraceItemReader:")[0] || "";
-  if (!displaySlice.includes("literalPreview(full)") || displaySlice.includes("plainPreview(full)")) {
-    problems.push("TraceItemReader.swift: non-message tool rows must use literalPreview(full), not plainPreview(full)");
+  if (!/return\s*\(\s*""\s*,\s*plainPreview\(/.test(replyBranch)) {
+    problems.push("TraceExplorerView.swift: stepRowParts .reply branch must return plainPreview(...)");
+  }
+  if (!thoughtBranch.includes("limitedBy: trimmed.endIndex") || !thoughtBranch.includes("plainPreview(")) {
+    problems.push("TraceExplorerView.swift: stepRowParts .thought branch must slice prefix with limitedBy before splitting and return plainPreview(...)");
+  }
+  if (!/return\s*\(\s*"Error"\s*,\s*plainPreview\(/.test(errorBranch)) {
+    problems.push("TraceExplorerView.swift: stepRowParts .error branch must return plainPreview(...)");
+  }
+  const actAssignments = toolBranch.match(/\bact\s*=\s*[^\n]+/g) || [];
+  const detailAssignments = toolBranch.match(/\bdetail\s*=\s*[^\n]+/g) || [];
+  if (actAssignments.length < 3 || actAssignments.some((line) => !line.includes("literalPreview("))) {
+    problems.push("TraceExplorerView.swift: every act assignment in .tool/.live must be bounded with literalPreview(...)");
+  }
+  if (detailAssignments.length < 3 || detailAssignments.some((line) => !line.includes("literalPreview("))) {
+    problems.push("TraceExplorerView.swift: every detail assignment in .tool/.live must be bounded with literalPreview(...)");
+  }
+  if (toolBranch.includes("plainPreview(")) {
+    problems.push("TraceExplorerView.swift: tool rows must use literalPreview (never plainPreview) to preserve paths/globs");
+  }
+  const boundedHelper = readerSrc.split("func boundedInboxPreview(")[1]?.split("// MARK:")[0] || "";
+  if (!boundedHelper.includes("limitedBy: body.endIndex") || !boundedHelper.includes("plainPreview(StepText.inbox(rawHead)")) {
+    problems.push("TraceItemReader.swift: boundedInboxPreview must slice rawHead with limitedBy: body.endIndex before StepText.inbox");
   }
   if (problems.length) {
     console.error("agent detail stack-safety check FAILED:\n  " + problems.join("\n  "));

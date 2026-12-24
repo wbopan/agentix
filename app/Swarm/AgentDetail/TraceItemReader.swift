@@ -6,7 +6,7 @@ import AppKit
 import UIKit
 #endif
 
-// MARK: - Full-Conversation Collapsible Turn Model & Searchable Helpers
+// MARK: - Turn Model & Preview Helpers
 
 enum TraceEntry: Identifiable {
     case event(Item)
@@ -24,7 +24,6 @@ struct TraceTurn: Identifiable {
     let id: String
     let number: Int
     let opener: Item?
-    /// All visible items inside this turn (including opener so every message is selectable & searchable).
     let steps: [Item]
     let allSteps: [Item]
     let startTs: Double?
@@ -41,71 +40,6 @@ struct TraceTurn: Identifiable {
         guard let s = startTs, let e = endTs, e > s else { return nil }
         return e - s
     }
-
-    var categoryCounts: [(cat: TraceCategory, count: Int)] {
-        var map: [TraceCategory: Int] = [:]
-        for it in allSteps {
-            let c = TraceCategory.classify(it)
-            map[c, default: 0] += 1
-        }
-        return TraceCategory.allCases.compactMap { c in
-            guard let n = map[c], n > 0 else { return nil }
-            return (c, n)
-        }
-    }
-
-    var dotFingerprint: [TraceCategory] {
-        var seen: [TraceCategory] = []
-        for it in allSteps {
-            let c = TraceCategory.classify(it)
-            if !seen.contains(c) { seen.append(c) }
-            if seen.count >= 6 { break }
-        }
-        return seen
-    }
-}
-
-func fullMessageContent(of item: Item) -> String {
-    switch item.kind {
-    case "user":
-        return item.body
-    case "inbox", "wake":
-        let cite = item.cite?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let body = StepText.inbox(item.body).trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cite.isEmpty && !body.isEmpty && cite != body {
-            return "\(cite)\n\n\(body)"
-        }
-        return !cite.isEmpty ? cite : body
-    case "agent", "commentary", "thought", "error":
-        return item.body
-    case "tool":
-        if let msgTxt = item.userMessageText, !msgTxt.isEmpty { return msgTxt }
-        if let post = item.tool?.post, !post.isEmpty { return post }
-        return [
-            item.tool?.done, item.tool?.doing, item.tool?.summary, item.tool?.detail,
-            item.tool?.command, item.tool?.args, item.tool?.output,
-        ].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
-    default:
-        return item.body
-    }
-}
-
-func searchableHaystack(of item: Item) -> String {
-    var parts: [String] = [
-        item.sender ?? "",
-        item.title ?? "",
-        item.channel ?? "",
-        item.cite ?? "",
-        item.body,
-        item.userMessageText ?? "",
-    ]
-    if let t = item.tool {
-        parts.append(contentsOf: [
-            t.name ?? "", t.verb ?? "", t.summary ?? "", t.doing ?? "", t.done ?? "",
-            t.detail ?? "", t.command ?? "", t.args ?? "", t.post ?? "", t.output ?? "",
-        ])
-    }
-    return parts.joined(separator: "\n").lowercased()
 }
 
 /// Bounded raw head before stripping inbox boilerplate so 50 KB seeds never run prefix regexes
@@ -120,43 +54,7 @@ func boundedInboxPreview(_ body: String, maxChars: Int = 240) -> String {
     return plainPreview(StepText.inbox(rawHead), maxChars: maxChars)
 }
 
-func itemDisplayTitle(_ item: Item, turnRunning: Bool) -> (kind: String, preview: String) {
-    let cat = TraceCategory.classify(item)
-    switch item.kind {
-    case "user":
-        return ("User", plainPreview(item.body))
-    case "inbox", "wake":
-        let hasCite = !(item.cite?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        let k = hasCite ? "User (cited)" : (item.sender.map { "@\($0)" } ?? (item.source == "timer" ? "Timer" : "Wake"))
-        let preview = hasCite ? plainPreview(item.cite ?? item.body) : boundedInboxPreview(item.body)
-        return (k, preview)
-    case "agent", "commentary":
-        return ("Reply", plainPreview(item.body))
-    case "thought":
-        let trimmed = item.body.drop(while: \.isWhitespace)
-        let head = trimmed.index(trimmed.startIndex, offsetBy: 480, limitedBy: trimmed.endIndex)
-            .map { trimmed[..<$0] } ?? trimmed
-        let firstLine = head.split(maxSplits: 1, whereSeparator: \.isNewline).first.map(String.init) ?? ""
-        return ("Think", plainPreview(firstLine.replacingOccurrences(of: "**", with: "")))
-    case "error":
-        return ("Error", item.body.isEmpty ? "Run failed" : plainPreview(item.body))
-    case "tool":
-        let t = item.tool
-        let isRunning = turnRunning && t?.running == true && !StepText.waits(item)
-        if cat == .message, let txt = item.userMessageText, !txt.isEmpty {
-            return ("Reply", plainPreview(txt))
-        }
-        let act = t?.act.flatMap { $0.count == 2 ? $0[isRunning ? 0 : 1] : nil }
-        let line = act ?? StepText.line(item, running: isRunning)
-        let det = act != nil ? (t?.detail ?? "") : ""
-        let full = det.isEmpty ? line : "\(line) \(det)"
-        return (t?.name ?? "Tool", literalPreview(full))
-    default:
-        return (item.kind.capitalized, plainPreview(item.body))
-    }
-}
-
-// MARK: - Full Untruncated Message & Step Reader (Feature 2)
+// MARK: - Quiet Native Flat Property Inspector (Mac / iPad / iPhone)
 
 struct TraceItemReader: View {
     @Environment(AppModel.self) private var model
@@ -164,97 +62,182 @@ struct TraceItemReader: View {
     let item: Item
     let turn: TraceTurn?
     let sessionID: String
-    let searchQuery: String
     let embedded: Bool
-    var activeRunningItem: Item? = nil
-    var canPrev: Bool = false
-    var canNext: Bool = false
-    var onPrev: (() -> Void)? = nil
-    var onNext: (() -> Void)? = nil
-    var onJumpToLive: (() -> Void)? = nil
 
-    @State private var copied = false
-
-    private var cat: TraceCategory { TraceCategory.classify(item) }
-
-    private var badgeTitle: String {
-        switch item.kind {
-        case "user": return "User Message"
-        case "inbox":
-            if !(item.cite?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
-                return "User Message (Cited)"
-            }
-            return item.sender.map { "Board Post from @\($0)" } ?? "Board Post"
-        case "wake":
-            return item.source == "timer" ? "Scheduled Check-in" : "Wake Event"
-        case "agent", "commentary":
-            return "Agent Reply"
-        case "thought":
-            return "Thinking"
-        case "error":
-            return "Run Error"
-        case "tool":
-            if cat == .message { return "Agent Reply" }
-            return item.tool?.name ?? "Tool Call"
-        default:
-            return item.kind.capitalized
-        }
+    private enum ViewMode: String, CaseIterable, Identifiable {
+        case fields = "Fields"
+        case raw = "Raw"
+        var id: String { rawValue }
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            readerHeader
-            Rectangle().fill(Color.cardHairline).frame(height: 0.5)
+    @State private var fullItem: Item?
+    @State private var mode: ViewMode = .fields
+    @State private var showMoreFields = false
+    @State private var expandedIDs: Set<String> = []
+    @State private var copied = false
+    @State private var cachedItem: Item?
+    @State private var cachedPartition: (primary: [TraceFlatProperty], rest: [TraceFlatProperty]) = ([], [])
 
-            if item.kind == "tool" && cat != .message {
-                VStack(spacing: 0) {
-                    if item.tool?.running == true {
-                        liveRunningBanner(item)
-                    }
-                    StepDetail(item: item, sessionID: sessionID, embedded: true)
-                        .environment(model)
-                }
-            } else if item.kind == "thought" {
-                StepDetail(item: item, sessionID: sessionID, embedded: true)
-                    .environment(model)
+    /// Follows live session updates for `item.id` so both desktop split-pane and iPhone
+    /// pushed snapshots stay current when a running tool streams or finishes.
+    private var liveItem: Item {
+        model.details[sessionID]?.items.last(where: { $0.id == item.id }) ?? item
+    }
+
+    private var activeItem: Item {
+        let live = liveItem
+        guard let full = fullItem, full.id == live.id else { return live }
+        // While live-streaming or running, prefer live status/output and only borrow richer args.
+        if live.live == true || live.tool?.running == true {
+            if var mergedTool = live.tool, mergedTool.args == nil, let fullArgs = full.tool?.args {
+                mergedTool.args = fullArgs
+                var merged = live
+                merged.tool = mergedTool
+                return merged
+            }
+            return live
+        }
+        // Once completed, ignore any stale running/live snapshot fetched before completion.
+        if full.live == true || full.tool?.running == true {
+            return live
+        }
+        return full
+    }
+
+    private var fetchKey: String {
+        let live = liveItem
+        return "\(live.id)|\(live.tool?.status ?? live.kind)|\(live.live == true)|\(live.tool?.secs != nil)"
+    }
+
+    private var displayTitle: String { TraceWireProperties.displayName(for: activeItem) }
+    private var isLive: Bool { activeItem.kind == "tool" && activeItem.tool?.running == true && !StepText.waits(activeItem) }
+    private var isError: Bool { activeItem.kind == "error" || activeItem.tool?.status == "failed" }
+
+    var body: some View {
+        let current = activeItem
+        let partitioned = (cachedItem == current)
+            ? cachedPartition
+            : TraceWireProperties.partition(item: current, stripInbox: StepText.inbox)
+
+        VStack(spacing: 0) {
+            if embedded {
+                desktopHeader(current: current)
+                Rectangle().fill(Color.cardHairline).frame(height: 0.5)
             } else {
-                fullMessageBody
+                phoneMetaSubbar(current: current)
+                Rectangle().fill(Color.cardHairline).frame(height: 0.5)
             }
 
-            if embedded, let live = activeRunningItem, live.id != item.id {
-                Rectangle().fill(Color.cardHairline).frame(height: 0.5)
-                liveFooterStrip(live)
+            ScrollView {
+                if mode == .raw {
+                    Text(TraceWireProperties.rawJSONString(for: current, stripInbox: StepText.inbox))
+                        .font(.system(size: 11.7, design: .monospaced))
+                        .foregroundStyle(Color.primary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .background(Color.bubble.opacity(0.65), in: .rect(cornerRadius: Corner.row))
+                        .padding(.horizontal, embedded ? 18 : 16)
+                        .padding(.vertical, 12)
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(partitioned.primary.enumerated()), id: \.element.id) { idx, prop in
+                            propertyRow(prop, mutedKey: false)
+                            if idx < partitioned.primary.count - 1 {
+                                Rectangle().fill(Color.cardHairline).frame(height: 0.5)
+                            }
+                        }
+
+                        if !partitioned.rest.isEmpty {
+                            Rectangle().fill(Color.cardHairline).frame(height: 0.5)
+                                .padding(.top, 2)
+                            Button {
+                                withAnimation(Motion.quick) { showMoreFields.toggle() }
+                            } label: {
+                                HStack(spacing: 7) {
+                                    Image(systemName: showMoreFields ? "chevron.down" : "chevron.right")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(Color(.tertiaryLabel))
+                                        .frame(width: 10)
+                                    Text(showMoreFields
+                                         ? "Hide extra fields"
+                                         : "\(partitioned.rest.count) more \(partitioned.rest.count == 1 ? "field" : "fields")")
+                                        .font(.ui(size: 11.5, weight: .medium))
+                                        .foregroundStyle(Color.ink2)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.vertical, 10)
+                                .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+
+                            if showMoreFields {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    ForEach(Array(partitioned.rest.enumerated()), id: \.element.id) { idx, prop in
+                                        propertyRow(prop, mutedKey: true)
+                                        if idx < partitioned.rest.count - 1 {
+                                            Rectangle().fill(Color.cardHairline.opacity(0.7)).frame(height: 0.5)
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 4)
+                                .background(Color.bubble.opacity(0.42), in: .rect(cornerRadius: Corner.row))
+                                .padding(.bottom, 8)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, embedded ? 18 : 16)
+                    .padding(.vertical, 6)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(embedded ? Color.clear : Color.paper)
+        .background(Color.paper)
+        .navigationTitle(embedded ? "" : displayTitle)
+        .toolbar {
+            if !embedded {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    modeToggle
+                    copyButton(current)
+                }
+            }
+        }
+        .onChange(of: current, initial: true) { _, newCurrent in
+            if cachedItem != newCurrent {
+                cachedItem = newCurrent
+                cachedPartition = TraceWireProperties.partition(item: newCurrent, stripInbox: StepText.inbox)
+            }
+        }
+        .onChange(of: item.id) { _, _ in
+            fullItem = nil
+            showMoreFields = false
+            expandedIDs.removeAll()
+        }
+        .task(id: fetchKey) {
+            let targetID = liveItem.id
+            if let loaded = try? await model.api.item(sessionID, targetID), loaded.id == item.id {
+                fullItem = loaded
+            }
+        }
     }
 
-    private var readerHeader: some View {
-        let fullText = fullMessageContent(of: item)
-        return HStack(spacing: ui(8)) {
+    private func desktopHeader(current: Item) -> some View {
+        HStack(spacing: 10) {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(cat.color)
-                    .frame(width: 7, height: 7)
-                Text(badgeTitle)
-                    .font(.ui(size: 11.5, weight: .semibold))
-                    .foregroundStyle(cat == .thought ? Color.primary : cat.color)
+                if isLive { NativeSpinner(size: 11) }
+                Text(displayTitle)
+                    .font(.ui(size: 13, weight: .semibold))
+                    .foregroundStyle(isLive ? Color.green : (isError ? Color.red : Color.primary))
                     .lineLimit(1)
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3.5)
-            .background(cat.color.opacity(0.12), in: Capsule())
 
             HStack(spacing: 7) {
-                if let turn {
-                    Text("Turn #\(turn.number)")
-                }
-                if let ts = item.ts, ts > 0 {
+                if let ts = current.ts, ts > 0 {
                     Text(clockHMS(ts))
                 }
-                if !fullText.isEmpty && (item.kind != "tool" || cat == .message) {
-                    Text("\(fullText.count) chars")
+                if let secs = current.tool?.secs, secs >= 0 {
+                    Text(StepText.duration(secs))
                 }
             }
             .font(.ui(size: 11))
@@ -262,230 +245,246 @@ struct TraceItemReader: View {
             .foregroundStyle(Color(.tertiaryLabel))
             .lineLimit(1)
 
+            Spacer(minLength: 8)
+
+            modeToggle
+            copyButton(current)
+        }
+        .padding(.horizontal, ui(18))
+        .frame(height: ui(39))
+        .background(Color.paper)
+    }
+
+    private func phoneMetaSubbar(current: Item) -> some View {
+        let summary = StepText.line(current, running: isLive)
+        return HStack(spacing: 8) {
+            ToolIcon(name: StepText.icon(current), size: 16)
+                .foregroundStyle(Color.ink2)
+            Text(summary)
+                .font(.ui(size: 11.5, weight: .medium))
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
             Spacer(minLength: 6)
-
-            if embedded {
-                HStack(spacing: 5) {
-                    Button { onPrev?() } label: {
-                        Image(systemName: "chevron.up")
-                            .font(.system(size: ui(10.5), weight: .semibold))
-                            .frame(width: 24, height: 24)
-                            .background(Color.paper, in: .rect(cornerRadius: Corner.mark))
-                            .overlay(RoundedRectangle(cornerRadius: Corner.mark, style: .continuous).strokeBorder(Color.cardHairline, lineWidth: 0.5))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canPrev)
-                    .opacity(canPrev ? 1 : 0.35)
-
-                    Button { onNext?() } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: ui(10.5), weight: .semibold))
-                            .frame(width: 24, height: 24)
-                            .background(Color.paper, in: .rect(cornerRadius: Corner.mark))
-                            .overlay(RoundedRectangle(cornerRadius: Corner.mark, style: .continuous).strokeBorder(Color.cardHairline, lineWidth: 0.5))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canNext)
-                    .opacity(canNext ? 1 : 0.35)
-                }
+            if let secs = current.tool?.secs, secs >= 0 {
+                Text(StepText.duration(secs))
+                    .font(.ui(size: 11))
+                    .monospacedDigit()
+                    .foregroundStyle(Color(.tertiaryLabel))
+            } else if let ts = current.ts, ts > 0 {
+                Text(clockHM(ts))
+                    .font(.ui(size: 11))
+                    .monospacedDigit()
+                    .foregroundStyle(Color(.tertiaryLabel))
             }
-
-            Button {
-                Pasteboard.string = fullText
-                withAnimation(Motion.quick) { copied = true }
-                Task {
-                    try? await Task.sleep(for: .milliseconds(1200))
-                    await MainActor.run { withAnimation(Motion.quick) { copied = false } }
-                }
-            } label: {
-                Text(copied ? "Copied" : "Copy")
-                    .font(.ui(size: 11, weight: .medium))
-                    .foregroundStyle(Color.ink2)
-                    .padding(.horizontal, 9)
-                    .frame(height: 24)
-                    .background(Color.paper, in: .rect(cornerRadius: Corner.mark))
-                    .overlay(RoundedRectangle(cornerRadius: Corner.mark, style: .continuous).strokeBorder(Color.cardHairline, lineWidth: 0.5))
-            }
-            .buttonStyle(.plain)
         }
-        .padding(.horizontal, ui(16))
-        .padding(.vertical, 9)
-        .background(Color(.secondarySystemBackground).opacity(0.65))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color.bubble.opacity(0.55))
     }
 
-    private var fullMessageBody: some View {
-        let fullText = fullMessageContent(of: item)
-        let isUserMsg = item.kind == "user" || !(item.cite?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if !searchQuery.isEmpty {
-                    let count = occurrences(of: searchQuery, in: fullText)
-                    if count > 0 {
-                        HStack(spacing: 6) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: ui(10.5), weight: .semibold))
-                            Text("\(count) match\(count == 1 ? "" : "es") for \"\(searchQuery)\"")
-                                .font(.ui(size: 11.5, weight: .medium))
-                        }
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color.accentColor.opacity(0.10), in: Capsule())
-                    }
+    private var modeToggle: some View {
+        HStack(spacing: 1) {
+            ForEach(ViewMode.allCases) { opt in
+                let active = mode == opt
+                Button {
+                    withAnimation(Motion.quick) { mode = opt }
+                } label: {
+                    Text(opt.rawValue)
+                        .font(.ui(size: 10.5, weight: active ? .semibold : .medium))
+                        .foregroundStyle(active ? Color.primary : Color.ink2)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(active ? Color.paper : Color.clear, in: .rect(cornerRadius: Corner.mark))
+                        .hitArea(.rect)
                 }
-
-                // Trigger context quote when reading an agent reply inside a turn
-                if cat == .message, let opener = turn?.opener, opener.id != item.id {
-                    let openerText = fullMessageContent(of: opener)
-                    if !openerText.isEmpty {
-                        let trigLabel: String = {
-                            if opener.kind == "user" || !(opener.cite?.isEmpty ?? true) { return "In reply to your message" }
-                            if let s = opener.sender, !s.isEmpty { return "Triggered by @\(s)" }
-                            return "Turn trigger"
-                        }()
-                        VStack(alignment: .leading, spacing: 4) {
-                            model.agentText(trigLabel, size: 11)
-                                .font(.ui(size: 11, weight: .semibold))
-                                .foregroundStyle(opener.kind == "user" ? Color.accentColor : Color.indigo)
-                                .agentSpans()
-                            Text(openerText)
-                                .font(.ui(size: 12))
-                                .foregroundStyle(Color.ink2)
-                                .lineLimit(4)
-                                .textSelection(.enabled)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.pillFill, in: .rect(cornerRadius: Corner.row))
-                    }
-                }
-
-                if item.kind == "error" {
-                    Text(fullText.isEmpty ? "Run failed" : fullText)
-                        .font(.ui(size: 13.5, weight: .medium))
-                        .foregroundStyle(Color.red)
-                        .textSelection(.enabled)
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.red.opacity(0.08), in: .rect(cornerRadius: Corner.block))
-                } else {
-                    MarkdownText(text: fullText.isEmpty ? "(Empty message)" : fullText, size: 14.5)
-                        .textSelection(.enabled)
-                        .padding(isUserMsg ? 14 : 0)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            isUserMsg ? Color(platform: .userBubbleBg) : Color.clear,
-                            in: .rect(cornerRadius: Corner.block)
-                        )
-                }
-
-                // Compact Turn call summary
-                if let turn, !turn.categoryCounts.isEmpty {
-                    Rectangle().fill(Color.cardHairline).frame(height: 0.5).padding(.top, 4)
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 8) {
-                            Text("Turn #\(turn.number) Summary")
-                                .font(.ui(size: 11, weight: .semibold))
-                                .foregroundStyle(Color.ink2)
-                            Text("\(turn.allSteps.count) step\(turn.allSteps.count == 1 ? "" : "s")")
-                                .font(.ui(size: 11))
-                                .monospacedDigit()
-                                .foregroundStyle(Color(.tertiaryLabel))
-                            if let dur = turn.durationSeconds {
-                                Text(StepText.duration(dur))
-                                    .font(.ui(size: 11))
-                                    .monospacedDigit()
-                                    .foregroundStyle(Color(.tertiaryLabel))
-                            }
-                        }
-                        HStack(spacing: 7) {
-                            ForEach(turn.categoryCounts.prefix(5), id: \.cat) { entry in
-                                HStack(spacing: 5) {
-                                    Circle().fill(entry.cat.color).frame(width: 6.5, height: 6.5)
-                                    Text("\(entry.cat.shortLabel) \(entry.count)")
-                                        .font(.ui(size: 11, weight: .medium))
-                                        .monospacedDigit()
-                                        .foregroundStyle(Color.primary)
-                                }
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(Color.pillFill, in: .rect(cornerRadius: Corner.row))
-                            }
-                        }
-                    }
-                }
+                .buttonStyle(.plain)
             }
-            .padding(ui(18))
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(2)
+        .background(Color.pillFill, in: .rect(cornerRadius: Corner.row))
     }
 
-    private func liveRunningBanner(_ running: Item) -> some View {
-        TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
-            let elapsed = running.ts.map { max(0.1, ctx.date.timeIntervalSince1970 - $0) }
-            HStack(spacing: 8) {
-                NativeSpinner(size: 11.5)
-                Text(StepText.line(running, running: true))
-                    .font(.ui(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 6)
-                if let elapsed {
-                    Text(StepText.duration(elapsed))
-                        .font(.ui(size: 11.5, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(Color.green)
-                }
+    private func copyButton(_ current: Item) -> some View {
+        Button {
+            Pasteboard.string = TraceWireProperties.rawJSONString(for: current, stripInbox: StepText.inbox)
+            withAnimation(Motion.quick) { copied = true }
+            Task {
+                try? await Task.sleep(for: .milliseconds(1200))
+                await MainActor.run { withAnimation(Motion.quick) { copied = false } }
             }
-            .padding(.horizontal, ui(16))
-            .padding(.vertical, 8)
-            .background(Color.green.opacity(0.09))
-        }
-    }
-
-    private func liveFooterStrip(_ live: Item) -> some View {
-        TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
-            let elapsed = live.ts.map { max(0.1, ctx.date.timeIntervalSince1970 - $0) }
-            Button { onJumpToLive?() } label: {
-                HStack(spacing: 8) {
-                    NativeSpinner(size: 11)
-                    Text("Live")
-                        .font(.ui(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.green)
-                    Text(StepText.line(live, running: true))
-                        .font(.ui(size: 11.5, weight: .medium))
-                        .foregroundStyle(Color.primary)
-                        .lineLimit(1)
-                    Spacer(minLength: 6)
-                    if let elapsed {
-                        Text(StepText.duration(elapsed))
-                            .font(.ui(size: 11, weight: .semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(Color.green)
-                    }
-                }
-                .padding(.horizontal, ui(16))
-                .padding(.vertical, 8)
-                .background(Color.green.opacity(0.08))
+        } label: {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(copied ? Color.green : Color.ink2)
+                .frame(width: 26, height: 26)
                 .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Copy JSON")
+    }
+
+    @ViewBuilder
+    private func propertyRow(_ prop: TraceFlatProperty, mutedKey: Bool) -> some View {
+        switch prop.value {
+        case .string(let text) where text.contains("\n") || text.count > 72:
+            multilinePropertyRow(prop: prop, text: text, mutedKey: mutedKey)
+        case .structuredArray(let formatted):
+            multilinePropertyRow(prop: prop, text: formatted, mutedKey: mutedKey, forceMono: true)
+        default:
+            scalarPropertyRow(prop: prop, mutedKey: mutedKey)
         }
     }
 
-    private func occurrences(of needle: String, in haystack: String) -> Int {
-        let q = needle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return 0 }
-        let h = haystack.lowercased()
-        var count = 0
-        var start = h.startIndex
-        while let range = h.range(of: q, range: start..<h.endIndex) {
-            count += 1
-            start = range.upperBound
+    private func scalarPropertyRow(prop: TraceFlatProperty, mutedKey: Bool) -> some View {
+        Group {
+            if embedded {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    dottedKeyLabel(prop, muted: mutedKey)
+                        .frame(minWidth: 180, maxWidth: 235, alignment: .leading)
+                    scalarValueView(prop)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 3) {
+                    dottedKeyLabel(prop, muted: mutedKey)
+                    scalarValueView(prop)
+                }
+            }
         }
-        return count
+        .padding(.vertical, 9)
+        .contextMenu {
+            Button("Copy Value") { Pasteboard.string = prop.copyText }
+            Button("Copy Key & Value") { Pasteboard.string = "\(prop.displayPath): \(prop.copyText)" }
+        }
+    }
+
+    private func multilinePropertyRow(prop: TraceFlatProperty, text: String, mutedKey: Bool, forceMono: Bool = false) -> some View {
+        let lines = text.components(separatedBy: "\n")
+        let needsClamp = lines.count > 10 || text.count > 640
+        let isExpanded = expandedIDs.contains(prop.id)
+        let isProse = !forceMono && ["text", "thinking", "content", "cited_from_user", "brief", "title", "note"].contains(prop.leafKey)
+        let shownText: String = {
+            if !needsClamp || isExpanded { return text }
+            let headLines = lines.prefix(10).joined(separator: "\n")
+            if headLines.count > 640 {
+                return String(headLines.prefix(640)) + "…"
+            }
+            return headLines + (lines.count > 10 ? "\n…" : "")
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                dottedKeyLabel(prop, muted: mutedKey)
+                Spacer(minLength: 4)
+                if needsClamp {
+                    Text("\(lines.count) lines")
+                        .font(.ui(size: 10.5))
+                        .monospacedDigit()
+                        .foregroundStyle(Color(.tertiaryLabel))
+                    Button {
+                        withAnimation(Motion.quick) {
+                            if isExpanded { expandedIDs.remove(prop.id) }
+                            else { expandedIDs.insert(prop.id) }
+                        }
+                    } label: {
+                        Text(isExpanded ? "Less" : "Show all")
+                            .font(.ui(size: 10.5, weight: .medium))
+                            .foregroundStyle(Color.ink2)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Color.pillFill, in: .rect(cornerRadius: Corner.mark))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Text(shownText)
+                .font(isProse ? .ui(size: 12.8) : .system(size: 11.7, design: .monospaced))
+                .foregroundStyle(Color.primary)
+                .lineSpacing(isProse ? 2.5 : 2)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Color.bubble.opacity(0.65), in: .rect(cornerRadius: Corner.row))
+        }
+        .padding(.vertical, 10)
+        .contextMenu {
+            Button("Copy Value") { Pasteboard.string = text }
+        }
+    }
+
+    private func dottedKeyLabel(_ prop: TraceFlatProperty, muted: Bool) -> some View {
+        let styled: AttributedString = {
+            var out = AttributedString()
+            if let ns = prop.namespacePrefix {
+                var prefix = AttributedString(ns)
+                prefix.foregroundColor = Color(.tertiaryLabel)
+                out.append(prefix)
+            }
+            var leaf = AttributedString(prop.leafKey)
+            leaf.foregroundColor = muted ? Color.ink2 : Color.primary
+            if !muted {
+                leaf.font = .system(size: 11.5, weight: .medium, design: .monospaced)
+            }
+            out.append(leaf)
+            return out
+        }()
+
+        return Text(styled)
+            .font(.system(size: 11.5, design: .monospaced))
+            .lineLimit(1)
+            .truncationMode(.middle)
+    }
+
+    @ViewBuilder
+    private func scalarValueView(_ prop: TraceFlatProperty) -> some View {
+        switch prop.value {
+        case .string(let s):
+            Text(s)
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(Color.primary)
+                .textSelection(.enabled)
+        case .int(let n):
+            let isExit = prop.leafKey == "exit_code"
+            Text(String(n))
+                .font(.system(size: 12, weight: isExit ? .semibold : .regular, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(isExit ? (n == 0 ? Color.green : Color.red) : Color.tokNumber)
+                .textSelection(.enabled)
+        case .double(let d):
+            Text(String(d))
+                .font(.system(size: 12, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(Color.tokNumber)
+                .textSelection(.enabled)
+        case .bool(let b):
+            Text(b ? "true" : "false")
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(Color.orange)
+                .textSelection(.enabled)
+        case .null:
+            Text("null")
+                .font(.system(size: 12, design: .monospaced))
+                .italic()
+                .foregroundStyle(Color(.tertiaryLabel))
+        case .emptyObject:
+            Text("{}")
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(Color(.tertiaryLabel))
+        case .stringArray(let list):
+            if list.isEmpty {
+                Text("[]")
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(Color(.tertiaryLabel))
+            } else {
+                Text(list.joined(separator: ", "))
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(Color.primary)
+                    .textSelection(.enabled)
+            }
+        case .structuredArray:
+            EmptyView()
+        }
     }
 }
-

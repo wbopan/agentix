@@ -2160,6 +2160,12 @@ public struct SessionInfo: Codable, Sendable {
         public var spend5m: [Double]?
         /// 72 5-minute call counts across last 6h, oldest first.
         public var calls5m: [Int]?
+        /// 1-minute aligned start timestamp (60 buckets across last 1h).
+        public var spend1mStart: Double?
+        /// 60 1-minute USD spend buckets across last 1h, oldest first.
+        public var spend1m: [Double]?
+        /// 60 1-minute call counts across last 1h, oldest first.
+        public var calls1m: [Int]?
         /// Minute-binned categorized call dots (`user`, `wake`, `message`, `shell`, `file`, `board`, `thought`, `error`).
         public var callDots: [CallDot]?
         public var spend24h: Double
@@ -2187,6 +2193,9 @@ public struct SessionInfo: Codable, Sendable {
             spend5mStart: Double? = nil,
             spend5m: [Double]? = nil,
             calls5m: [Int]? = nil,
+            spend1mStart: Double? = nil,
+            spend1m: [Double]? = nil,
+            calls1m: [Int]? = nil,
             callDots: [CallDot]? = nil,
             spend24h: Double,
             spend72h: Double,
@@ -2212,6 +2221,9 @@ public struct SessionInfo: Codable, Sendable {
             self.spend5mStart = spend5mStart
             self.spend5m = spend5m
             self.calls5m = calls5m
+            self.spend1mStart = spend1mStart
+            self.spend1m = spend1m
+            self.calls1m = calls1m
             self.callDots = callDots
             self.spend24h = spend24h
             self.spend72h = spend72h

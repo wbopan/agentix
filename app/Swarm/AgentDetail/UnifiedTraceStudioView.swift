@@ -6,7 +6,7 @@ import AppKit
 import UIKit
 #endif
 
-// MARK: - Mac & Wide iPad Unified Trace Studio (Proposal A)
+// MARK: - Mac & Wide iPad Agent Detail Sheet
 
 struct UnifiedTraceStudioView: View {
     @Environment(AppModel.self) private var model
@@ -20,21 +20,22 @@ struct UnifiedTraceStudioView: View {
 
     @State private var info: SessionInfo?
     @State private var window: TimelineWindow = .h24
-    @State private var granularity: SpendGranularity = .m15
     @State private var selectedSlotIdx: Int? = nil
     @State private var timelineExpanded = true
     @State private var showTriggersPopover = false
-    @State private var copiedID = false
     @State private var recycling = false
     @State private var jumpToTimestamp: Double? = nil
+    @State private var liveJumpNonce = 0
 
     private var facts: AgentFacts { AgentFacts(id: id, model: model) }
     private var liveItems: [Item] { model.details[id]?.items ?? [] }
     private var working: Bool { model.details[id]?.state.working ?? false }
 
-    private var activeRunningTool: Item? {
+    private var activeRunningItem: Item? {
         guard working else { return nil }
         return liveItems.last(where: { $0.kind == "tool" && $0.tool?.running == true && !StepText.waits($0) })
+            ?? liveItems.last(where: { $0.live == true })
+            ?? liveItems.last(where: { $0.kind == "thought" || $0.kind == "commentary" })
     }
 
     init(
@@ -55,26 +56,25 @@ struct UnifiedTraceStudioView: View {
             studioHeader
             Rectangle().fill(Color.cardHairline).frame(height: 0.5)
 
-            if timelineExpanded {
-                TrajectoryTimelineView(
-                    info: info,
-                    liveItems: liveItems,
-                    compactMode: false,
-                    window: $window,
-                    granularity: $granularity,
-                    selectedSlotIdx: $selectedSlotIdx,
-                    onSelectSlotTimestamp: { ts in jumpToTimestamp = ts }
-                )
-                .padding(.horizontal, ui(18))
-                .padding(.vertical, 10)
-                .background(Color(.secondarySystemBackground).opacity(0.65))
-                Rectangle().fill(Color.cardHairline).frame(height: 0.5)
-            }
+            TrajectoryTimelineView(
+                info: info,
+                liveItems: liveItems,
+                compactMode: false,
+                expanded: $timelineExpanded,
+                window: $window,
+                selectedSlotIdx: $selectedSlotIdx,
+                onSelectSlotTimestamp: { ts in jumpToTimestamp = ts }
+            )
+            .padding(.horizontal, ui(18))
+            .padding(.vertical, 8)
+            .background(Color.paper)
+            Rectangle().fill(Color.cardHairline).frame(height: 0.5)
 
             TraceExplorerView(
                 id: id,
                 splitMode: true,
-                externalScrollTargetTs: jumpToTimestamp
+                externalScrollTargetTs: jumpToTimestamp,
+                liveJumpNonce: liveJumpNonce
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -97,23 +97,10 @@ struct UnifiedTraceStudioView: View {
         let costLine = formattedCostHeadline(info)
         let hitLine = formattedCacheHit(info)
         let modelLabel = formattedModelName(info: info, fallback: model.summary(id)?.model)
-        let ctxText: String? = info?.context.flatMap { c in
-            guard c.max > 0 else { return nil }
-            let pct = Int((Double(c.used) / Double(c.max) * 100).rounded())
-            return "Ctx \(compact(c.used)) / \(compact(c.max)) (\(pct)%)"
-        }
         let bgCount = model.details[id]?.state.backgroundTasks?.count ?? 0
         let wakeCount = info?.triggers?.scheduledWakes.count ?? 0
         let subCount = info?.triggers?.subscriptions.count ?? 0
         let triggerCount = bgCount + wakeCount + subCount
-        let triggersTitle: String = {
-            if triggerCount == 0 { return "Triggers" }
-            var parts: [String] = []
-            if wakeCount > 0 { parts.append("\(wakeCount) check-in") }
-            if bgCount > 0 { parts.append("\(bgCount) bg") }
-            if parts.isEmpty && subCount > 0 { parts.append("\(subCount) sub") }
-            return "Triggers (\(parts.joined(separator: ", ")))"
-        }()
 
         return HStack(spacing: ui(12)) {
             HStack(spacing: ui(10)) {
@@ -122,37 +109,35 @@ struct UnifiedTraceStudioView: View {
                     let target = agent.pickerTarget
                     dismissAndRun { nav.keys.picking = target }
                 } label: {
-                    AgentIcon(look: look, size: ui(34), state: state).hitArea(.circle)
+                    AgentIcon(look: look, size: ui(32), state: state).hitArea(.circle)
                 }
                 .buttonStyle(.plain)
                 .disabled(!canEdit)
 
                 VStack(alignment: .leading, spacing: 1.5) {
-                    HStack(spacing: 8) {
-                        Button {
-                            guard canEdit else { return }
-                            let targetID = id
-                            dismissAndRun { nav.keys.renaming = targetID }
-                        } label: {
-                            Text(agent.name)
-                                .font(.ui(size: 14.5, weight: .semibold))
-                                .foregroundStyle(Color.primary)
-                                .lineLimit(1)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!canEdit)
-
-                        if working {
-                            liveHeaderBadge
-                        }
+                    Button {
+                        guard canEdit else { return }
+                        let targetID = id
+                        dismissAndRun { nav.keys.renaming = targetID }
+                    } label: {
+                        Text(agent.name)
+                            .font(.ui(size: 14.5, weight: .semibold))
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(1)
                     }
+                    .buttonStyle(.plain)
+                    .disabled(!canEdit)
 
                     HStack(spacing: 8) {
                         if let boardID = agent.boardID(model) {
                             Text("@\(boardID)")
                         }
-                        if let modelLabel { Text(modelLabel) }
-                        if let ctxText { Text(ctxText).monospacedDigit() }
+                        if let modelLabel {
+                            Text(modelLabel)
+                        }
+                        if working {
+                            liveInlineStatus
+                        }
                     }
                     .font(.ui(size: 11.5))
                     .foregroundStyle(Color(.tertiaryLabel))
@@ -161,53 +146,43 @@ struct UnifiedTraceStudioView: View {
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-            VStack(alignment: .trailing, spacing: 1) {
-                Text(costLine.amount)
-                    .font(.ui(size: 15, weight: .semibold))
+            Button { showTriggersPopover.toggle() } label: {
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(costLine.amount)
+                        .font(.ui(size: 14.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.primary)
+                    HStack(spacing: 6) {
+                        Text(costLine.window)
+                        if let hitLine { Text(hitLine) }
+                    }
+                    .font(.ui(size: 10.5))
                     .monospacedDigit()
-                    .foregroundStyle(Color.primary)
-                HStack(spacing: 6) {
-                    Text(costLine.window)
-                    if let hitLine { Text(hitLine) }
+                    .foregroundStyle(Color(.tertiaryLabel))
                 }
-                .font(.ui(size: 10.5))
-                .monospacedDigit()
-                .foregroundStyle(Color(.tertiaryLabel))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .contentShape(.rect)
             }
+            .buttonStyle(.plain)
             .fixedSize()
 
-            Rectangle()
-                .fill(Color.cardHairline)
-                .frame(width: 0.5, height: 24)
-
-            HStack(spacing: ui(6)) {
-                Button {
-                    withAnimation(Motion.quick) { timelineExpanded.toggle() }
-                } label: {
-                    Image(systemName: timelineExpanded ? "chart.bar.xaxis" : "chart.bar")
-                        .font(.system(size: ui(11.5), weight: .medium))
-                        .foregroundStyle(timelineExpanded ? Color.primary : Color.ink2)
-                        .frame(width: ui(28), height: ui(28))
-                        .background(Color.pillFill, in: Circle())
-                        .hitArea(.circle)
+            HStack(spacing: ui(2)) {
+                Button { showTriggersPopover.toggle() } label: {
+                    HStack(spacing: 4.5) {
+                        Image(systemName: "bell")
+                            .font(.system(size: ui(12), weight: .medium))
+                        Text(triggerCount > 0 ? "Triggers \(triggerCount)" : "Triggers")
+                            .font(.ui(size: 12, weight: .medium))
+                            .monospacedDigit()
+                    }
+                    .foregroundStyle(triggerCount > 0 ? Color.primary : Color.ink2)
+                    .padding(.horizontal, ui(9))
+                    .frame(height: ui(28))
+                    .background(showTriggersPopover ? Color.pillFill : Color.clear, in: .rect(cornerRadius: Corner.row))
+                    .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(timelineExpanded ? "Hide Timeline" : "Show Timeline")
-
-                Button { showTriggersPopover.toggle() } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "bell")
-                            .font(.system(size: ui(11), weight: .medium))
-                            .foregroundStyle(triggerCount > 0 ? Color.primary : Color.ink2)
-                        Text(triggersTitle)
-                            .font(.ui(size: 11.5, weight: .medium))
-                            .foregroundStyle(Color.primary)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, ui(10))
-                    .frame(height: ui(28))
-                }
-                .buttonStyle(CardCapsuleButtonStyle())
                 .popover(isPresented: $showTriggersPopover, arrowEdge: .top) {
                     ScrollView {
                         ContextAndTriggersPanel(id: id, info: info, dismissAndRun: dismissAndRun)
@@ -218,54 +193,163 @@ struct UnifiedTraceStudioView: View {
                     .environment(model)
                 }
 
-                AgentActionDock(
+                AgentDetailMoreMenu(
                     id: id,
                     state: state,
-                    compact: false,
-                    copiedID: $copiedID,
                     recycling: $recycling,
                     dismissAndRun: dismissAndRun
                 )
 
                 Button { dismiss() } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: ui(11.5), weight: .semibold))
+                        .font(.system(size: ui(12), weight: .semibold))
                         .foregroundStyle(Color.ink2)
                         .frame(width: ui(28), height: ui(28))
-                        .background(Color.pillFill, in: Circle())
-                        .hitArea(.circle)
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close")
             }
         }
         .padding(.horizontal, ui(18))
-        .frame(height: ui(56))
+        .frame(height: ui(54))
     }
 
-    private var liveHeaderBadge: some View {
+    private var liveInlineStatus: some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
-            let running = activeRunningTool
-            let label = running.map { StepText.line($0, running: true) } ?? "Working"
+            let running = activeRunningItem
+            let label: String = {
+                guard let running else { return "Working" }
+                if running.kind == "thought" { return "Thinking" }
+                if running.kind == "commentary" { return "Responding" }
+                return StepText.line(running, running: true)
+            }()
             let sec = running?.ts.map { max(0.1, ctx.date.timeIntervalSince1970 - $0) }
-            HStack(spacing: 5) {
-                NativeSpinner(size: 10.5)
-                Text(label)
-                    .font(.ui(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.green)
-                    .lineLimit(1)
-                if let sec {
-                    Text(StepText.duration(sec))
-                        .font(.ui(size: 11, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(Color.green)
+            Button {
+                liveJumpNonce += 1
+            } label: {
+                HStack(spacing: 4) {
+                    Text(label)
+                    if let sec {
+                        Text(StepText.duration(sec))
+                            .monospacedDigit()
+                    }
                 }
+                .font(.ui(size: 11.5, weight: .medium))
+                .foregroundStyle(Color.green)
+                .lineLimit(1)
             }
-            .padding(.horizontal, 8.5)
-            .padding(.vertical, 3)
-            .background(Color.green.opacity(0.12), in: Capsule())
-            .frame(maxWidth: ui(260), alignment: .leading)
+            .buttonStyle(.plain)
         }
     }
 }
 
+// MARK: - Quiet Overflow Menu (Pin / Recycle / Copy ID / Archive)
+
+struct AgentDetailMoreMenu: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Nav.self) private var nav
+
+    let id: String
+    let state: AgentState
+    @Binding var recycling: Bool
+    var showTriggersAction: (() -> Void)? = nil
+    var triggerCount: Int = 0
+    var dismissAndRun: ((@escaping @MainActor () -> Void) -> Void)? = nil
+
+    private var agent: AgentFacts { AgentFacts(id: id, model: model) }
+
+    var body: some View {
+        let pinned = agent.pinned
+        let hasBackgroundTasks = !(model.details[id]?.state.backgroundTasks ?? []).isEmpty
+        let canRecycle = agent.boardID(model) != nil && !state.isBusy && !hasBackgroundTasks && !recycling
+
+        Menu {
+            if let showTriggersAction {
+                Button {
+                    showTriggersAction()
+                } label: {
+                    Label(triggerCount > 0 ? "Triggers & Context (\(triggerCount))" : "Triggers & Context", systemImage: "bell")
+                }
+                Divider()
+            }
+
+            if agent.isSubagent {
+                if let parent = agent.parentConversation {
+                    let parentTitle = model.summary(parent).map { plain($0.title) }.flatMap { $0.isEmpty ? nil : $0 } ?? "Parent"
+                    Button {
+                        runAfterDismiss { nav.openInMain(parent) }
+                    } label: {
+                        Label("Open \(parentTitle)", systemImage: "arrow.up.left")
+                    }
+                }
+            } else {
+                if id != model.homeSessionID {
+                    Button {
+                        let targetID = id
+                        Task { await model.togglePin(targetID, pinned: pinned) }
+                    } label: {
+                        Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+                    }
+                }
+                if agent.boardID(model) != nil {
+                    Button {
+                        let targetID = id
+                        recycling = true
+                        Task {
+                            defer { recycling = false }
+                            await model.recycle(targetID)
+                            if let dismissAndRun, model.summary(targetID) == nil || nav.active != targetID {
+                                dismissAndRun {}
+                            }
+                        }
+                    } label: {
+                        Label("Recycle", systemImage: "arrow.2.circlepath")
+                    }
+                    .disabled(!canRecycle)
+                }
+            }
+
+            if let copied = agent.copyableBoardID(model) {
+                Button {
+                    Pasteboard.string = copied
+                } label: {
+                    Label("Copy ID", systemImage: "doc.on.doc")
+                }
+            }
+
+            if !agent.isSubagent && id != model.homeSessionID {
+                Divider()
+                Button(role: .destructive) {
+                    let targetID = id
+                    runAfterDismiss { nav.archive(targetID, model: model) }
+                } label: {
+                    Label(Cmd.archive.title, systemImage: Cmd.archive.symbol)
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: ui(13), weight: .semibold))
+                .foregroundStyle(Color.ink2)
+                .frame(width: ui(28), height: ui(28))
+                .contentShape(.rect)
+        }
+        .agentDetailQuietMenu()
+        .accessibilityLabel("More")
+    }
+
+    private func runAfterDismiss(_ action: @escaping @MainActor () -> Void) {
+        if let dismissAndRun { dismissAndRun(action) } else { action() }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func agentDetailQuietMenu() -> some View {
+#if os(macOS)
+        self.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+#else
+        self.buttonStyle(.plain)
+#endif
+    }
+}
