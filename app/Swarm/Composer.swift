@@ -103,6 +103,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         var range: NSRange
         var query: String
         var items: [CompletionMenu.Item] = []
+        var loading = true
         var index = 0
         var key: String { "\(kind):\(range.location)" }
     }
@@ -291,7 +292,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         completion.isHidden = true
         completion.onPick = { [weak self] index in self?.pickComplete(index) }
         completion.onHover = { [weak self] index in
-            guard let self, self.complete != nil else { return }
+            guard let self, self.complete?.items.indices.contains(index) == true else { return }
             self.complete?.index = index
             self.completion.setActive(index)
         }
@@ -716,7 +717,19 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     private func layoutCompletion(animated: Bool) {
-        guard let complete, !complete.items.isEmpty, !panel.isHidden else {
+        guard complete != nil || showsCompletion else { return }
+        // The dock is only as tall as its controls. Measure the space above it in the
+        // host, which moves the dock with the keyboard, and clear the window toolbar.
+        let bottom = min(0, panel.frame.minY) - 8
+        let hostTop = superview.map { convert($0.safeAreaLayoutGuide.layoutFrame, from: $0).minY } ?? 0
+        let barBottom = window.map { convert($0.safeAreaLayoutGuide.layoutFrame, from: $0).minY + 56 } ?? hostTop
+        let height = CompletionLayout.height(count: complete?.items.count ?? 0,
+                                             available: bottom - max(hostTop, barBottom), maxRows: 8)
+        let wasVisible = showsCompletion
+        defer {
+            if showsCompletion != wasVisible { UIMenuSystem.main.setNeedsRebuild() }
+        }
+        guard height > 0, !panel.isHidden else {
             if showsCompletion {
                 showsCompletion = false
                 Motion.setVisible(completion, visible: false, offsetY: 6, scale: 0.96, animated: animated && !suppressChromeAnimation && window != nil)
@@ -725,9 +738,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             }
             return
         }
-        let available = max(120, panel.frame.minY + (superview.map { convert(CGPoint.zero, to: $0).y } ?? 0) - safeAreaInsets.top - 72)
-        let height = min(312, completion.contentHeight, available)
-        let targetFrame = CGRect(x: panel.frame.minX, y: panel.frame.minY - 8 - height, width: panel.frame.width, height: height)
+        let targetFrame = CGRect(x: panel.frame.minX, y: bottom - height, width: panel.frame.width, height: height)
         let canAnimate = animated && !suppressChromeAnimation && window != nil
         if !showsCompletion {
             showsCompletion = true
@@ -1325,23 +1336,20 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             return
         }
         completeDismissed = nil
-        var next = token
-        if let prev = complete, prev.kind == token.kind {
-            next.items = prev.items
-            next.index = prev.query == token.query ? prev.index : 0
-        }
-        complete = next
+        if let prev = complete, prev.key == token.key, prev.query == token.query { return }
+        complete = token
         completeSeq += 1
         let seq = completeSeq
         let session = config.screen == .chat ? config.sessionId : nil
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, seq == self.completeSeq else { return }
             let items: [CompletionMenu.Item]
             switch token.kind {
             case .slash: items = await self.commands(session: session, query: token.query)
             case .mention: items = await self.agents(session: session, query: token.query)
             }
             guard seq == self.completeSeq, var state = self.complete else { return }
+            state.loading = false
             state.items = items
             state.index = min(state.index, max(0, items.count - 1))
             self.complete = state
@@ -1399,7 +1407,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             closeComplete()
             return true
         }
-        guard !current.items.isEmpty else { return false }
+        guard hasCompletion else { return false }
         switch key {
         case .down: complete?.index = (current.index + 1) % current.items.count
         case .up: complete?.index = (current.index - 1 + current.items.count) % current.items.count
@@ -1412,7 +1420,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     enum CompletionKey { case up, down, pick, escape }
 
-    var hasCompletion: Bool { complete.map { !$0.items.isEmpty } ?? false }
+    var loadingCompletion: Bool { complete?.loading == true }
+    var hasCompletion: Bool { showsCompletion && complete?.items.isEmpty == false }
 
     private func pickComplete(_ index: Int) {
         guard let current = complete, current.items.indices.contains(index) else { closeComplete(); return }
@@ -1984,9 +1993,9 @@ final class ComposerTextView: UITextView {
         let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(escape))
         esc.wantsPriorityOverSystemBehavior = true
         list.append(esc)
-        if owner?.hasCompletion == true {
+        if markedTextRange == nil, owner?.hasCompletion == true {
             let keys: [(String, UIKeyModifierFlags)] = [(UIKeyCommand.inputDownArrow, []), (UIKeyCommand.inputUpArrow, []),
-                                                       ("n", .control), ("p", .control), ("\t", [])]
+                                                       ("n", .control), ("p", .control), ("b", .control), ("\t", [])]
             for (input, mods) in keys {
                 let c = UIKeyCommand(input: input, modifierFlags: mods, action: #selector(completionKey(_:)))
                 c.wantsPriorityOverSystemBehavior = true
@@ -1999,7 +2008,7 @@ final class ComposerTextView: UITextView {
     @objc private func sendOrPick() {
         guard markedTextRange == nil else { return }
         if owner?.hasCompletion == true { _ = owner?.completeKey(.pick) }
-        else { owner?.submit("steer") }
+        else if owner?.loadingCompletion != true { owner?.submit("steer") }
     }
 
     @objc private func queueDraft() {
@@ -2013,9 +2022,10 @@ final class ComposerTextView: UITextView {
     }
 
     @objc private func completionKey(_ cmd: UIKeyCommand) {
+        guard markedTextRange == nil else { return }
         switch cmd.input {
         case UIKeyCommand.inputDownArrow, "n": _ = owner?.completeKey(.down)
-        case UIKeyCommand.inputUpArrow, "p": _ = owner?.completeKey(.up)
+        case UIKeyCommand.inputUpArrow, "p", "b": _ = owner?.completeKey(.up)
         default: _ = owner?.completeKey(.pick)
         }
     }
@@ -2035,9 +2045,17 @@ final class ComposerTextView: UITextView {
                 return
             }
         case .keyboardUpArrow where mods.isEmpty:
-            if owner?.historyKey(up: true) == true { return }
+            if owner?.completeKey(.up) == true || owner?.historyKey(up: true) == true { return }
         case .keyboardDownArrow where mods.isEmpty:
-            if owner?.historyKey(up: false) == true { return }
+            if owner?.completeKey(.down) == true || owner?.historyKey(up: false) == true { return }
+        case .keyboardN where mods == .control:
+            if owner?.completeKey(.down) == true { return }
+        case .keyboardP where mods == .control, .keyboardB where mods == .control:
+            if owner?.completeKey(.up) == true { return }
+        case .keyboardTab where mods.isEmpty:
+            if owner?.completeKey(.pick) == true { return }
+        case .keyboardEscape where mods.isEmpty:
+            if owner?.completeKey(.escape) == true { return }
         default:
             break
         }

@@ -468,20 +468,19 @@ final class CompletionMenu: UIVisualEffectView {
     private let scroll = UIScrollView()
     private var rows: [UIControl] = []
     private var active = 0
-    private static let rowHeight: CGFloat = 38
+    private static let rowHeight = CompletionLayout.rowHeight
 
     init() {
         super.init(effect: UIGlassEffect(style: .regular))
         cornerConfiguration = .corners(radius: .fixed(Corner.card))
         clipsToBounds = true
         scroll.showsVerticalScrollIndicator = false
+        scroll.contentInsetAdjustmentBehavior = .never
         contentView.addSubview(scroll)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
-
-    var contentHeight: CGFloat { CGFloat(rows.count) * Self.rowHeight + 10 }
 
     func set(items: [Item], active index: Int) {
         rows.forEach { $0.removeFromSuperview() }
@@ -523,6 +522,7 @@ final class CompletionMenu: UIVisualEffectView {
     func setActive(_ index: Int) {
         active = index
         for (i, row) in rows.enumerated() {
+            row.accessibilityTraits = i == index ? [.button, .selected] : .button
             row.backgroundColor = i == index ? UIColor.tintColor.withAlphaComponent(0.14) : .clear
         }
         scrollToActive()
@@ -542,7 +542,7 @@ final class CompletionMenu: UIVisualEffectView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        scroll.frame = bounds.insetBy(dx: 5, dy: 5)
+        scroll.frame = bounds.insetBy(dx: CompletionLayout.inset, dy: CompletionLayout.inset)
         let w = scroll.bounds.width
         for (i, row) in rows.enumerated() {
             row.frame = CGRect(x: 0, y: CGFloat(i) * Self.rowHeight, width: w, height: Self.rowHeight)
@@ -554,6 +554,7 @@ final class CompletionMenu: UIVisualEffectView {
             detail.frame = CGRect(x: 38 + tw + 8, y: 0, width: max(0, w - 38 - tw - 8 - 10), height: Self.rowHeight)
         }
         scroll.contentSize = CGSize(width: w, height: CGFloat(rows.count) * Self.rowHeight)
+        scrollToActive()
     }
 }
 

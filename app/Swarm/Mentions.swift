@@ -139,7 +139,7 @@ enum Mentions {
             let peer = peers[name]
             let state = peer.map { model.agentState($0) } ?? board.flatMap { model.agentState($0) }
                 ?? session.flatMap { model.agentState($0) }
-            let isPinned = session.map(pinned.contains) ?? board?.isPinned ?? false
+            let isPinned = session.map(pinned.contains) == true || board?.isPinned == true
             let brief = board?.briefTitle ?? peer?.brief ?? ""
             let active = state?.isBusy == true || state == .asking
             return PaletteRank.Item(
@@ -172,7 +172,9 @@ enum Mentions {
         }
         return PaletteRank.rank(items, query: query, limit: 30, mentions: true).map { i in
             let a = candidates[i]
-            return Row(name: a.name, label: a.label, detail: a.briefTitle, session: a.session, look: look(a, model: model))
+            let detail = [a.name == a.label ? "" : "@" + a.name, a.briefTitle]
+                .filter { !$0.isEmpty }.joined(separator: "  ")
+            return Row(name: a.name, label: a.label, detail: detail, session: a.session, look: look(a, model: model))
         }
     }
 

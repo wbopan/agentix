@@ -64,6 +64,27 @@ struct ComposerTriggerTests {
         #expect(!ComposerTrigger.typed("", at: 5, composing: false, token: at5), "a deletion")
     }
 
+    @Test("Only the query up to the UTF-16 caret is ranked")
+    func mentionAtCaret() {
+        #expect(token("接管 @P") == .init(kind: .mention, range: NSRange(location: 3, length: 2), query: "P"))
+        #expect(token("👍接管＠项目 后文", 6)?.query == "项")
+        #expect(token("👍接管＠项目 后文", 5)?.query == "")
+        #expect(token("👍接管＠项目 后文", 4) == nil)
+        #expect(token("接管 @P\n下一行") == nil)
+    }
+
+    @Test("Completions fit whole rows above the keyboard and below the toolbar")
+    func completionHeight() {
+        for room in -20...500 {
+            let height = CompletionLayout.height(count: 30, available: CGFloat(room), maxRows: 8)
+            #expect(height <= CGFloat(max(room, 0)))
+            #expect(height == 0 || (Int(height) - 10) % 38 == 0)
+        }
+        #expect(CompletionLayout.height(count: 30, available: 220, maxRows: 5) == 200)
+        #expect(CompletionLayout.height(count: 1, available: 500, maxRows: 8) == 48)
+        #expect(CompletionLayout.height(count: 30, available: 47, maxRows: 8) == 0)
+    }
+
     @Test("Return goes by the keys held on the press itself.")
     func returnGoesByTheKeysHeldOn() {
         let shift: UInt = 1 << 17, control: UInt = 1 << 18, option: UInt = 1 << 19, command: UInt = 1 << 20, caps: UInt = 1 << 16

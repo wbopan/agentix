@@ -120,8 +120,7 @@ public enum PaletteRank {
     public struct Item {
         /// The texts the query is matched against: the title and its aliases.
         public var texts: [String]
-        /// Texts that count only when the query starts a word of them (an agent's brief title: a
-        /// loose match in a long line means nothing).
+        /// Secondary texts such as brief titles. Never accept loose subsequences here.
         public var extra: [String] = []
         public var relation: Relation
         public var uses = 0
@@ -142,21 +141,46 @@ public enum PaletteRank {
         }
     }
 
+    private enum MentionMatch: Int {
+        case brief, fuzzy, phonetic, substring, word, prefix, exact
+    }
+
+    /// Literal names and IDs always beat transliterations and descriptions, even for busy agents.
+    /// A single letter in a long brief (or a pinyin initial) would match most of the board.
+    private static func mentionMatch(_ term: String, _ item: Item) -> MentionMatch? {
+        let fields = item.texts.map { $0.folding(options: .widthInsensitive, locale: nil).lowercased() }
+        if fields.contains(term) { return .exact }
+        if fields.contains(where: { $0.hasPrefix(term) }) { return .prefix }
+        if fields.contains(where: { $0.contains(term) }) {
+            return Fuzzy.tight(term, item.texts) != nil ? .word : .substring
+        }
+        guard term.count > 1 || term.first?.isASCII == false else { return nil }
+        if Fuzzy.tight(term, item.texts) != nil { return .phonetic }
+        if Fuzzy.score(term, item.texts) != nil { return .fuzzy }
+        if item.extra.contains(where: { $0.localizedCaseInsensitiveContains(term) })
+            || Fuzzy.tight(term, item.extra) != nil { return .brief }
+        return nil
+    }
+
     /// The indices of the items to show, best first: those that match `query`, or all of them when
     /// it is empty.
     public static func rank(_ items: [Item], query: String, limit: Int = 60,
                      mentions: Bool = false) -> [Int] {
-        let term = query.trimmingCharacters(in: .whitespaces)
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        let term = mentions ? trimmed.folding(options: .widthInsensitive, locale: nil).lowercased() : trimmed
 
         var scored: [(index: Int, match: Int, total: Int, score: Int)] = []
         for (i, item) in items.enumerated() {
             let place = (mentions ? mentionPoints(item.relation) : points(item.relation)) + item.uses
             if term.isEmpty {
                 scored.append((i, 0, place, 0))
+            } else if mentions {
+                if let match = mentionMatch(term, item) {
+                    scored.append((i, match.rawValue, place, 0))
+                }
             } else if let score = Fuzzy.score(term, item.texts) {
                 let tight = [Fuzzy.tight(term, item.texts), Fuzzy.tight(term, item.extra)].compactMap { $0 }.max()
-                let literal = mentions && item.texts.contains { $0.caseInsensitiveCompare(term) == .orderedSame }
-                scored.append((i, literal ? 4 : tight?.rawValue ?? 0, matchPoints(tight) + place, score))
+                scored.append((i, 0, matchPoints(tight) + place, score))
             } else if let tight = Fuzzy.tight(term, item.extra) {
                 scored.append((i, tight.rawValue, matchPoints(tight) + place, 0))
             }

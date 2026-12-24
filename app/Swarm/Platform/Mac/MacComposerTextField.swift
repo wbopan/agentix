@@ -281,6 +281,14 @@ final class MacComposerTextView: NSTextView {
             super.keyDown(with: event)
             return
         }
+        if state?.completion?.items.isEmpty == false,
+           event.modifierFlags.intersection([.shift, .option, .command, .control]) == .control {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "n": if state?.onSpecialKey?(.down) == true { return }
+            case "p", "b": if state?.onSpecialKey?(.up) == true { return }
+            default: break
+            }
+        }
         if event.keyCode == 36 || event.keyCode == 76 { // Return / numpad Enter
             let intent = ReturnIntent.of(flags: UInt(event.modifierFlags.rawValue))
             if state?.onReturn?(intent) == true { return }

@@ -416,9 +416,10 @@ final class ComposerView: NSView {
         }
 
         if let comp = state.completion, !comp.items.isEmpty, !isHidden {
-            let h = min(220, CGFloat(comp.items.count) * 38 + 10)
-            let y = max(0, stackTop - 8 - h)
-            completionHost.isHidden = false
+            let top = max(safeAreaInsets.top, window.map { convert($0.contentLayoutRect, from: nil).minY } ?? 0)
+            let h = CompletionLayout.height(count: comp.items.count, available: stackTop - 8 - top, maxRows: 5)
+            let y = stackTop - 8 - h
+            completionHost.isHidden = h == 0
             completionHost.frame = CGRect(x: col.x, y: y, width: col.width, height: h)
         } else {
             completionHost.isHidden = true
@@ -489,8 +490,9 @@ final class ComposerView: NSView {
         state.onInteraction = { [weak self] in self?.onEvent?(.interaction) }
         state.onReturn = { [weak self] intent in
             guard let self else { return false }
-            if self.state.completion != nil, intent == .send {
-                self.pickComplete(self.state.completion?.index ?? 0)
+            if let menu = self.state.completion, intent == .send {
+                if !self.completionHost.isHidden { self.pickComplete(menu.index) }
+                else { self.closeComplete() }
                 return true
             }
             switch intent {
@@ -554,7 +556,7 @@ final class ComposerView: NSView {
         state.onVoiceDraftOp = { [weak self] id, op in self?.onEvent?(.voiceDraft(id: id, op: op)) }
         state.onPickCompletion = { [weak self] idx in self?.pickComplete(idx) }
         state.onHoverCompletion = { [weak self] idx in
-            guard var comp = self?.state.completion else { return }
+            guard var comp = self?.state.completion, comp.items.indices.contains(idx) else { return }
             comp.index = idx
             self?.state.completion = comp
         }
@@ -639,7 +641,7 @@ final class ComposerView: NSView {
     }
 
     private func handleSpecialKey(_ key: MacComposerSpecialKey) -> Bool {
-        if var comp = state.completion {
+        if var comp = state.completion, !completionHost.isHidden || key == .escape {
             switch key {
             case .escape:
                 completeDismissed = comp.key
@@ -723,17 +725,13 @@ final class ComposerView: NSView {
             return
         }
         completeDismissed = nil
-        var next = token
-        if let prev = state.completion, prev.kind == token.kind {
-            next.items = prev.items
-            next.index = prev.query == token.query ? prev.index : 0
-        }
-        state.completion = next
+        if let prev = state.completion, prev.key == token.key, prev.query == token.query { return }
+        state.completion = token
         completeSeq += 1
         let seq = completeSeq
         let session = config.screen == .chat ? config.sessionId : nil
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, seq == self.completeSeq else { return }
             let items: [MacCompletionItem]
             switch token.kind {
             case .slash: items = await self.commands(session: session, query: token.query)

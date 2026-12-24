@@ -467,7 +467,7 @@ struct MacComposerCompletionView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(Array(comp.items.enumerated()), id: \.element.id) { idx, item in
+                        ForEach(Array(comp.items.enumerated()), id: \.offset) { idx, item in
                             Button { state.onPickCompletion?(idx) } label: {
                                 HStack(spacing: 10) {
                                     switch item.kind {
@@ -492,7 +492,7 @@ struct MacComposerCompletionView: View {
                                     Spacer(minLength: 0)
                                 }
                                 .padding(.horizontal, 10)
-                                .frame(height: 38)
+                                .frame(height: CompletionLayout.rowHeight)
                                 .background(
                                     idx == comp.index ? Color.accentSoft : Color.clear,
                                     in: .rect(cornerRadius: Corner.row)
@@ -506,11 +506,12 @@ struct MacComposerCompletionView: View {
                             }
                         }
                     }
-                    .padding(5)
                 }
+                .padding(CompletionLayout.inset)
                 .onChange(of: comp.index) { _, idx in
-                    proxy.scrollTo(idx, anchor: .center)
+                    proxy.scrollTo(idx)
                 }
+                .onChange(of: comp.query) { _, _ in proxy.scrollTo(0, anchor: .top) }
             }
             .glassPanel(.rect(cornerRadius: Corner.card))
         }

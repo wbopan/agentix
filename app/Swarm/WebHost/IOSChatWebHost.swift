@@ -253,6 +253,8 @@ final class HostContainerView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         adopt(notifyIfChanged: false)
+        // A keyboard or window resize can move the dock without changing its bounds.
+        if composer?.superview === self { composer?.setNeedsLayout() }
         // The composer's height follows its content in every pass, whoever changed it.
         if let composerHeight, abs(composerHeight.constant - composerTargetHeight) > 0.25 {
             composerHeight.constant = composerTargetHeight
