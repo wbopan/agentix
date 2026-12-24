@@ -789,7 +789,11 @@ struct ChatView: View {
         case .retryLoad:
             model.failed[sessionID] = nil
             Task {
-                if !model.connected { model.restart() }
+                if !model.connected {
+                    model.restart()
+                } else {
+                    API.resetRestSession(reason: "manual_retry")
+                }
                 await model.load(sessionID, force: true)
             }
 
