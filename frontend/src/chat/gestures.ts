@@ -1,6 +1,7 @@
 // Selection floating Reply pill, message context menu, swipe-to-quote (touch & trackpad),
 // rich selection copy (preserving KaTeX TeX and agent chip names), and transcript keyboard shortcuts.
 import { formatSpan, splitLeadingQuote } from "./format";
+import { CHAT_MOTION_SPEED, motionMs } from "./motion";
 import { collectSelectionLines, computeSelectionPillPosition, type LineRect } from "./selection";
 import { HOVER_CHECK_SVG, HOVER_COPY_SVG } from "./TranscriptBlocks";
 import type { ChatBlock, MemberLook } from "./types";
@@ -226,13 +227,18 @@ export function createGestureController(deps: GestureDeps) {
 
   function hideSelectionPill() {
     if (!selectionReplyBtn) return;
+    const wasVisible = !selectionReplyBtn.hidden;
     selectionReplyBtn.classList.remove("visible");
-    selectionReplyBtn.hidden = true;
+    if (window.SwarmMotion?.present) {
+      window.SwarmMotion.present(selectionReplyBtn, false, "pill", { animate: wasVisible, speed: CHAT_MOTION_SPEED });
+    } else {
+      selectionReplyBtn.hidden = true;
+    }
   }
 
   function hideContextMenu() {
     if (!msgContextMenu) return;
-    window.SwarmMotion?.present?.(msgContextMenu, false, "pop");
+    window.SwarmMotion?.present?.(msgContextMenu, false, "pop", { speed: CHAT_MOTION_SPEED });
     msgContextMenu.innerHTML = "";
     activeContextText = "";
     activeContextCode = "";
@@ -256,7 +262,14 @@ export function createGestureController(deps: GestureDeps) {
 
   function positionSelectionPill(lines: LineRect[], startEl: Element, endEl: Element, hasOffscreen = false) {
     if (!selectionReplyBtn || !lines.length) return;
-    selectionReplyBtn.hidden = false;
+    const wasHidden = selectionReplyBtn.hidden;
+    if (wasHidden) {
+      if (window.SwarmMotion?.present) {
+        window.SwarmMotion.present(selectionReplyBtn, true, "pill", { animate: false });
+      } else {
+        selectionReplyBtn.hidden = false;
+      }
+    }
     const pillWidth = selectionReplyBtn.offsetWidth || 116;
     const pillHeight = selectionReplyBtn.offsetHeight || 34;
     const viewportHeight = window.visualViewport ? window.visualViewport.height : window.innerHeight;
@@ -315,6 +328,10 @@ export function createGestureController(deps: GestureDeps) {
     selectionReplyBtn.style.left = `${pos.left}px`;
     selectionReplyBtn.style.top = `${pos.top}px`;
     selectionReplyBtn.classList.add("visible");
+    if (wasHidden && window.SwarmMotion?.present) {
+      selectionReplyBtn.dataset.motionOpen = "0";
+      window.SwarmMotion.present(selectionReplyBtn, true, "pill", { speed: CHAT_MOTION_SPEED });
+    }
   }
 
   function syncSelectionUI() {
@@ -444,7 +461,7 @@ export function createGestureController(deps: GestureDeps) {
       return;
     }
     msgContextMenu.innerHTML = items.join("");
-    window.SwarmMotion?.present?.(msgContextMenu, true, "pop");
+    window.SwarmMotion?.present?.(msgContextMenu, true, "pop", { speed: CHAT_MOTION_SPEED });
     contextMenuScrollY = window.scrollY;
     pillSuppressed = true;
     hideSelectionPill();
@@ -594,12 +611,12 @@ export function createGestureController(deps: GestureDeps) {
         t.style.transform = "";
         const done = () => { t.classList.remove("swipe-back"); t.removeEventListener("transitionend", done); };
         t.addEventListener("transitionend", done);
-        setTimeout(done, 400); // design-lint: allow (fallback for a transition that never ends, past --t-slow)
+        setTimeout(done, motionMs(400)); // design-lint: allow (fallback for a transition that never ends, past --t-slow)
       }
       swipeMark.classList.add("swipe-back");
       swipeMark.style.opacity = "0";
       swipeMark.style.transform = "scale(0.6)";
-      setTimeout(() => { if (!swipe) { swipeMark.hidden = true; swipeMark.classList.remove("swipe-back", "armed"); } }, 300); // design-lint: allow (hides the mark after its --t-slow fade)
+      setTimeout(() => { if (!swipe) { swipeMark.hidden = true; swipeMark.classList.remove("swipe-back", "armed"); } }, motionMs(300)); // design-lint: allow (hides the mark after its --t-slow fade)
     }
     if (commit && s.armed) {
       deps.insertQuote(s.text, { focus: !s.touch, unique: true });

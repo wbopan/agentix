@@ -46,13 +46,15 @@
 
   // Unified overlay presentation (menus, dialogs, toasts, banners, drop rings, popovers).
   // Uses individual `translate`/`scale` properties so existing `transform` centering is preserved.
-  function presentFrames(variant, opening) {
+  function presentFrames(variant, opening, speed) {
+    const scale = speed > 0 ? speed : 1;
+    const dur = (ms) => Math.round(ms / scale);
     if (variant === "pop") {
       const a = { opacity: 0, translate: "0 4px", scale: "0.95" };
       const b = { opacity: 1, translate: "0 0", scale: "1" };
       return {
         frames: opening ? [a, b] : [b, a],
-        duration: opening ? 200 : 150,
+        duration: dur(opening ? 200 : 150),
         easing: opening ? EASE_SPRING : EASE_IN,
       };
     }
@@ -61,7 +63,7 @@
       const b = { opacity: 1, translate: "0 0", scale: "1" };
       return {
         frames: opening ? [a, b] : [b, a],
-        duration: opening ? 220 : 150,
+        duration: dur(opening ? 220 : 150),
         easing: opening ? EASE_SPRING : EASE_IN,
       };
     }
@@ -70,7 +72,7 @@
       const b = { opacity: 1, translate: "0 0", scale: "1" };
       return {
         frames: opening ? [a, b] : [b, a],
-        duration: opening ? 200 : 150,
+        duration: dur(opening ? 200 : 150),
         easing: opening ? EASE_SPRING : EASE_IN,
       };
     }
@@ -78,7 +80,7 @@
     const b = { opacity: 1 };
     return {
       frames: opening ? [a, b] : [b, a],
-      duration: 150,
+      duration: dur(150),
       easing: opening ? EASE_OUT : EASE_IN,
     };
   }
@@ -143,8 +145,8 @@
         if (opts.onDone) opts.onDone();
         return null;
       }
-      const spec = presentFrames(variant, true);
-      const anim = el.animate(spec.frames, { duration: spec.duration, easing: spec.easing });
+      const spec = presentFrames(variant, true, opts.speed);
+      const anim = el.animate(spec.frames, { duration: spec.duration, easing: spec.easing, fill: "backwards" });
       syncStart(anim);
       activePresents.set(el, anim);
       const finish = () => {
@@ -167,7 +169,7 @@
       return null;
     }
 
-    const spec = presentFrames(variant, false);
+    const spec = presentFrames(variant, false, opts.speed);
     if (!opts.remove && opts.immediateHide !== false) {
       // Spawn a non-interactive visual ghost to fade out while hiding the real node immediately
       // so keyboard/click routing and DOM state stay synchronous and race-free.
@@ -232,7 +234,7 @@
 
     const duration = opts.duration || 280;
     const easing = opts.easing || EASE_SPRING;
-    const anim = el.animate([fromFrame, toFrame], { duration, easing });
+    const anim = el.animate([fromFrame, toFrame], { duration, easing, fill: "backwards" });
     syncStart(anim);
     activeMorphs.set(el, anim);
     const clear = () => { if (activeMorphs.get(el) === anim) activeMorphs.delete(el); };
@@ -281,10 +283,10 @@
     const animOpts = {
       duration,
       easing: opts.easing || (fromHeight === 0 ? EASE_SPRING : EASE_OUT),
+      fill: "backwards",
     };
     if (opts.delay && opts.delay > 0) {
       animOpts.delay = opts.delay;
-      animOpts.fill = "backwards";
     }
     const anim = el.animate([fromFrame, toFrame], animOpts);
     syncStart(anim);

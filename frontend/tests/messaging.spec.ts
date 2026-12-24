@@ -695,7 +695,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
       delay: parseFloat(el.style.animationDelay || "0") || 0,
     }));
 
-    await wait(700);
+    await wait(950);
     window.SwarmChat.receive({
       type: "patch", sessionId: "exp-seq", state: "idle", working: false,
       remove: ["live-seq-1"],
@@ -1549,6 +1549,149 @@ async function runUnifiedMotionTest(browser, baseUrl) {
   });
   assert(ctxRes.ctxEnterAnims > 0 && ctxRes.ctxHiddenImmediate && ctxRes.ctxExitGhosts > 0, `msg-context-menu must animate in and out via SwarmMotion: ${JSON.stringify(ctxRes)}`);
   await ctxPage.close();
+
+  // WebKit bubble polish regressions:
+  // 1. Entering bubble growHeight always sets fill="backwards" even when syncStart lag <= 4ms (no Frame-0 height jump).
+  // 2. Tall bubble (>420px) receives .bubble-pop.tall with adaptive duration (>280ms) and strips classes on animationend.
+  // 3. Explicit update_message animates height change and applies .morph-in.
+  // 4. Historical .icard-receipt does not replay entrance animation on initial session load.
+  // 5. #selection-reply animates in and spawns an exit ghost via SwarmMotion.present("pill").
+  const polishPage = await browser.newPage({ viewport: { width: 742, height: 949 } });
+  await polishPage.goto(`${baseUrl}/index.html?demo=none&platform=mac`);
+  await polishPage.waitForFunction(() => Boolean(window.SwarmChat && window.SwarmMotion));
+  const polishRes = await polishPage.evaluate(async () => {
+    const raf = () => new Promise((r) => requestAnimationFrame(() => r()));
+    const look = { conversation: "pol-1", shape: "bolt", color: "#215B8B" };
+    window.SwarmChat.receive({ type: "init", platform: "mac", lang: "en", phone: false, hardwareKeyboard: true });
+    window.SwarmChat.receive({
+      type: "setSession",
+      sessionId: "pol-1",
+      title: "Polish",
+      working: false,
+      look,
+      items: [
+        {
+          id: "hist-um", ord: 1, kind: "tool", ts: 1700000100,
+          tool: {
+            name: "user_message", status: "done",
+            msg: {
+              ids: ["msg_901"], head_id: "msg_901",
+              bubbles: ["Historical card already answered."],
+              card: { blocks: [{ type: "header", text: "Deploy" }, { type: "actions", elements: [{ type: "button", id: "go", label: "Deploy", done_label: "Deployed", style: "primary" }] }] },
+              last_message: true,
+            },
+          },
+        },
+        { id: "hist-press", ord: 2, kind: "user", ts: 1700000105, text: 'Pressed the button "Deploy" (action_id: go) on card msg_901.' },
+      ],
+    });
+    await raf(); await raf();
+    const histReceipt = document.querySelector(".icard-receipt");
+    const histReceiptAnims = histReceipt ? histReceipt.getAnimations().length : -1;
+
+    // Wait for initial arrive to settle before testing live patch entrances.
+    await new Promise((r) => setTimeout(r, 340));
+
+    // Simulate a fast 120Hz Mac where syncStart lag <= 4ms (no-op) and deliver a tall explicit bubble.
+    const origSync = window.SwarmMotion.syncStart;
+    window.SwarmMotion.syncStart = () => {};
+    const tallText = Array.from({ length: 24 }, (_, i) => `Paragraph ${i + 1}: verifying backwards-filled growHeight and bottom-anchored tall bubble entrance.`).join("\n\n");
+    window.SwarmChat.receive({
+      type: "patch",
+      sessionId: "pol-1",
+      working: false,
+      upsert: [{
+        id: "tall-um", ord: 3, kind: "tool", ts: 1700000200,
+        tool: {
+          name: "user_message", status: "done",
+          msg: { ids: ["msg_tall_1"], head_id: "msg_tall_1", bubbles: [tallText], last_message: true },
+        },
+      }],
+    });
+    await raf();
+    window.SwarmMotion.syncStart = origSync;
+
+    const tallEl = document.querySelector('[data-block-id="tall-um:b0"]');
+    const tallHasPop = Boolean(tallEl && tallEl.classList.contains("bubble-pop"));
+    const tallHasTall = Boolean(tallEl && tallEl.classList.contains("tall"));
+    const tallAnims = tallEl ? tallEl.getAnimations() : [];
+    const growAnim = tallAnims.find((a) => !a.animationName);
+    const growFill = growAnim ? growAnim.effect?.getTiming?.().fill : "";
+    const growDur = growAnim ? Number(growAnim.effect?.getComputedTiming?.().duration || 0) : 0;
+    if (tallEl) await Promise.allSettled(tallEl.getAnimations().map((a) => a.finished));
+    await raf();
+    const tallCleaned = Boolean(tallEl && !tallEl.classList.contains("bubble-pop") && !tallEl.classList.contains("tall"));
+
+    // Explicit update_message growing an existing bubble must run growHeight + .morph-in.
+    window.SwarmChat.receive({
+      type: "patch",
+      sessionId: "pol-1",
+      working: false,
+      upsert: [{
+        id: "upd-um", ord: 4, kind: "tool", ts: 1700000210,
+        tool: {
+          name: "user_message", status: "done",
+          msg: { ids: ["msg_upd_1"], head_id: "msg_upd_1", bubbles: ["Short initial line."], last_message: true },
+        },
+      }],
+    });
+    await raf();
+    const updEl = document.querySelector('[data-block-id="upd-um:b0"]');
+    if (updEl) await Promise.allSettled(updEl.getAnimations().map((a) => a.finished));
+    window.SwarmChat.receive({
+      type: "patch",
+      sessionId: "pol-1",
+      working: false,
+      upsert: [{
+        id: "upd-patch", ord: 5, kind: "tool", ts: 1700000215,
+        tool: {
+          name: "update_message", status: "done",
+          msg: { message_id: "msg_upd_1", text: "Updated message line 1.\n\nLine 2 expands the bubble height cleanly.\n\nLine 3 confirms morph-in and growHeight." },
+        },
+      }],
+    });
+    await raf();
+    const updGrowAnims = updEl ? updEl.getAnimations().filter((a) => !a.animationName).length : 0;
+    const updMorphIn = Boolean(updEl?.querySelector(".agent-body.morph-in"));
+
+    // Selection pill enters and hides with SwarmMotion.present("pill") exit ghost.
+    const bodyText = updEl?.querySelector(".agent-body p")?.firstChild;
+    let selEnterAnims = 0;
+    let selHiddenImmediate = false;
+    let selExitGhosts = 0;
+    if (bodyText) {
+      const range = document.createRange();
+      range.setStart(bodyText, 0);
+      range.setEnd(bodyText, Math.min(12, bodyText.textContent?.length || 0));
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+      await raf(); await raf();
+      const pill = document.getElementById("selection-reply");
+      selEnterAnims = pill ? pill.getAnimations().length : 0;
+      sel.removeAllRanges();
+      document.dispatchEvent(new Event("selectionchange"));
+      await raf(); await raf();
+      selHiddenImmediate = Boolean(pill && pill.hidden);
+      selExitGhosts = document.querySelectorAll('.selection-reply[data-motion-ghost="1"]').length;
+    }
+
+    return {
+      histReceiptAnims,
+      tallHasPop, tallHasTall, growFill, growDur, tallCleaned,
+      updGrowAnims, updMorphIn,
+      selEnterAnims, selHiddenImmediate, selExitGhosts,
+    };
+  });
+  assert(polishRes.histReceiptAnims === 0, `historical .icard-receipt must not replay entrance animation on load: ${JSON.stringify(polishRes)}`);
+  assert(polishRes.tallHasPop && polishRes.tallHasTall && polishRes.growFill === "backwards" && polishRes.growDur > 400 && polishRes.tallCleaned,
+    `tall bubble entrance must use backwards-filled adaptive growHeight (0.7x speed) + .bubble-pop.tall and clean up: ${JSON.stringify(polishRes)}`);
+  assert(polishRes.updGrowAnims > 0 && polishRes.updMorphIn,
+    `update_message must animate height delta and apply .morph-in: ${JSON.stringify(polishRes)}`);
+  assert(polishRes.selEnterAnims > 0 && polishRes.selHiddenImmediate && polishRes.selExitGhosts > 0,
+    `#selection-reply must animate in and out with exit ghost via SwarmMotion.present: ${JSON.stringify(polishRes)}`);
+  await polishPage.close();
 
   // Typing / multi-line composer dock stability regression:
   // 1. Steady-state duplicate dock at the same height keeps a pinned chat motionless.

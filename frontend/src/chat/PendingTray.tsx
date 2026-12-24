@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { pendingContentKey, pendingKind, splitLeadingQuote } from "./format";
+import { motionMs } from "./motion";
 import type { ChatItem, MediaAttachment } from "./types";
 
 export interface PendingTrayHelpers {
@@ -26,7 +27,8 @@ function PendingCard({ entry, helpers }: { entry: PendingCardEntry; helpers: Pen
     const el = ref.current;
     if (!el || !animateIn) return;
     el.classList.add("pending-in");
-    const t = window.setTimeout(() => el.classList.remove("pending-in"), 260);
+    for (const anim of el.getAnimations()) window.SwarmMotion?.syncStart(anim);
+    const t = window.setTimeout(() => el.classList.remove("pending-in"), motionMs(360));
     return () => window.clearTimeout(t);
   }, [animateIn]);
 
@@ -201,6 +203,10 @@ export class PendingTrayController {
       nextMap.set(item.id, sk);
       entries.push({ key: sk, item, animateIn: isNew && allowEnter });
     }
+    const prevList = !wasHidden ? this.trayEl.querySelector<HTMLElement>(".pending-list") : null;
+    const beforeRect = prevList && allowEnter ? prevList.getBoundingClientRect() : null;
+    const beforeRadius = prevList && beforeRect ? getComputedStyle(prevList).borderRadius : "";
+
     this.stableKeyById = nextMap;
     this.count = items.length;
     this.trayEl.hidden = false;
@@ -209,6 +215,16 @@ export class PendingTrayController {
     flushSync(() => {
       this.reactRoot!.render(<PendingList entries={entries} helpers={helpers} scrollToEnd={addedAny} />);
     });
+    if (allowEnter) {
+      const nextList = this.trayEl.querySelector<HTMLElement>(".pending-list");
+      if (nextList) {
+        if (beforeRect && beforeRect.height > 0) {
+          window.SwarmMotion?.morphFrom(nextList, beforeRect, beforeRadius, { duration: motionMs(240), morphWidth: false });
+        } else if (wasHidden) {
+          window.SwarmMotion?.reveal(nextList, 0, { duration: motionMs(240), fade: false });
+        }
+      }
+    }
     return true;
   }
 }

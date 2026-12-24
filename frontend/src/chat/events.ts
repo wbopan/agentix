@@ -1,7 +1,7 @@
 // Delegated DOM event handlers for the chat transcript, cards, quick replies, and pending tray.
 import { boardMessagePayload } from "./agents";
 import type { LiveAreaController } from "./live";
-import type { createMotionController } from "./motion";
+import { motionMs, type createMotionController } from "./motion";
 import type { ScrollController } from "./scroll";
 import { HOVER_CHECK_SVG, HOVER_COPY_SVG } from "./TranscriptBlocks";
 import type { AppState, BoardPost, CardReceipt, ChatBlock } from "./types";
@@ -86,6 +86,12 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
     if (!target) return;
     if (e.animationName === "swarm-fade-in" && target.classList?.contains("fade-in")) {
       target.classList.remove("fade-in");
+    } else if ((e.animationName === "bubble-pop" || e.animationName === "bubble-pop-tall") && target.classList?.contains("bubble-pop")) {
+      target.classList.remove("bubble-pop", "tall");
+      target.style.animationDelay = "";
+      target.style.removeProperty("--enter-delay");
+    } else if (e.animationName === "icard-receipt-in" && target.classList?.contains("morph-in")) {
+      target.classList.remove("morph-in");
     } else if (e.animationName === "user-bubble-in" && target.closest) {
       const host = target.closest<HTMLElement>(".user-in");
       if (host) host.classList.remove("user-in");
@@ -293,7 +299,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
           const moved = fold.getBoundingClientRect().bottom - beforeBottom;
           if (Math.abs(moved) >= 1) scroll.setScroll(Math.max(0, window.scrollY + moved));
         }
-        motion.animateBoxFrom(morphTarget, beforeRect, beforeRadius, { morphWidth: false, duration: 220 });
+        motion.animateBoxFrom(morphTarget, beforeRect, beforeRadius, { morphWidth: false, duration: motionMs(220) });
       }
       return;
     }
@@ -315,7 +321,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
         if (Math.abs(moved) >= 1) scroll.setScroll(Math.max(0, window.scrollY + moved));
       }
       if (card && beforeRect) {
-        motion.animateBoxFrom(card, beforeRect, beforeRadius, { morphWidth: false, duration: 240 });
+        motion.animateBoxFrom(card, beforeRect, beforeRadius, { morphWidth: false, duration: motionMs(240) });
       }
       scroll.pinBlock();
       return;
@@ -378,7 +384,13 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
         localCardChoices.set(msgId, choiceId);
         const cardEl = choiceRadio.closest<HTMLElement>(".icard");
         if (cardEl && appState.screen === "chat") {
-          motion.morphBox(cardEl, () => deps.renderChat({ noAnimate: true }), { duration: 240, morphWidth: false });
+          motion.morphBox(cardEl, () => deps.renderChat({ noAnimate: true }), { duration: motionMs(240), morphWidth: false });
+          for (const part of cardEl.querySelectorAll<HTMLElement>(".icard-sub, .icard-callout")) {
+            part.classList.remove("morph-in");
+            void part.offsetWidth;
+            part.classList.add("morph-in");
+            motion.syncElementAnims(part);
+          }
         } else if (appState.screen === "chat") {
           deps.renderChat({ noAnimate: true });
         }

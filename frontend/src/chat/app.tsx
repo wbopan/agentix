@@ -12,7 +12,7 @@ import { lookSig, normalizeItem } from "./format";
 import { createGestureController } from "./gestures";
 import { RootSurface } from "./RootSurface";
 import { createLiveArea, type LiveAreaController } from "./live";
-import { createMotionController, syncAnimStart } from "./motion";
+import { CHAT_MOTION_SPEED, createMotionController, syncAnimStart } from "./motion";
 import { PendingTrayController } from "./PendingTray";
 import { createSendTracker, metaClock } from "./phases";
 import { createReconciler, type ReconcilerController } from "./reconciler";
@@ -328,7 +328,7 @@ import "../fileview/main";
     appState.linkDown = Boolean(text);
     if (!connPill) return;
     if (text && connPill.textContent !== text) connPill.textContent = text;
-    window.SwarmMotion?.present(connPill, Boolean(text), "pill");
+    window.SwarmMotion?.present(connPill, Boolean(text), "pill", { speed: CHAT_MOTION_SPEED });
   }
 
   function applySessionMeta(msg: Record<string, unknown>): void {

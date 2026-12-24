@@ -75,7 +75,12 @@ async function runQuestionTest(browser, baseUrl) {
   await page.click(".question-opt");
   await page.click("[data-q-submit]");
   await send({ type: "patch", sessionId: "q", question: null });
-  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await page.evaluate(async () => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const slot = document.querySelector("[data-slot='question']");
+    if (slot) await Promise.allSettled(slot.getAnimations({ subtree: true }).map((a) => a.finished));
+    await new Promise((r) => requestAnimationFrame(() => r()));
+  });
   const mid = await page.evaluate(() => {
     const slot = document.querySelector("[data-slot='question']");
     return { hidden: slot.hidden, text: slot.textContent, h: slot.offsetHeight };

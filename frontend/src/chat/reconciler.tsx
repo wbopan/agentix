@@ -6,7 +6,7 @@ import { buildBlocks } from "./blocks";
 import { AnsweredCard, LiveQuestionCard, type CardRenderCtx } from "./Cards";
 import { ChatPlaceholder, type RootSurface } from "./RootSurface";
 import type { LiveAreaController } from "./live";
-import { anchorAbove, keptAtTop, skipLeaving, type createMotionController } from "./motion";
+import { anchorAbove, CHAT_MOTION_SPEED, keptAtTop, motionMs, skipLeaving, type createMotionController } from "./motion";
 import type { createSendTracker } from "./phases";
 import type { ScrollController } from "./scroll";
 import { renderTranscriptBlock, type BlockRenderEnv, type createUserClampController } from "./TranscriptBlocks";
@@ -459,8 +459,9 @@ export function createReconciler(deps: ReconcilerDeps) {
         }
       }
       const tailAnimatedIds = new Set<string>();
+      const tailAnimatedGroups = new Set<string>();
       if (tailEntranceOnly && rawAnimate) {
-        for (let i = blocks.length - 1; i >= 0 && tailAnimatedIds.size < 6; i -= 1) {
+        for (let i = blocks.length - 1; i >= 0 && tailAnimatedGroups.size < 6; i -= 1) {
           const b = blocks[i];
           if (b.type === "meta" || b.type === "live") continue;
           if (blockNodes.has(b.id)) {
@@ -469,6 +470,8 @@ export function createReconciler(deps: ReconcilerDeps) {
             if (remappedOrphans.has(b.id) && b.type === "user") continue;
             break;
           }
+          const groupKey = b.explicit && b.items && b.items[0] ? `exp:${b.items[0].id}` : b.id;
+          tailAnimatedGroups.add(groupKey);
           tailAnimatedIds.add(b.id);
         }
       }
@@ -498,6 +501,8 @@ export function createReconciler(deps: ReconcilerDeps) {
       };
       let cursor = skipStale(blocksSlot.firstElementChild);
       const grown: [HTMLElement, number, number?][] = [];
+      const enteringEls: HTMLElement[] = [];
+      const updatedAgentEls: HTMLElement[] = [];
       const cardMorphs: [HTMLElement, DOMRect, string][] = [];
       const userElsToSync: { el: HTMLElement; forceMeasure: boolean }[] = [];
       let liveUpdate: { el: HTMLElement; block: ChatBlock } | null = null;
@@ -548,39 +553,51 @@ export function createReconciler(deps: ReconcilerDeps) {
           if (block.type === "user") enteredUser = true;
           if (fromAnswer && animateThisBlock) {
             grown.push([el, fromAnswer, 0]);
-          } else if (animateThisBlock) {
+          } else if (animateThisBlock && block.type !== "meta") {
             let delayMs = 0;
             if (!reduceMotion.matches && !document.hidden) {
+              const staggerStepMs = motionMs(85);
+              const staggerMaxMs = staggerStepMs * 5;
               if (block.type === "user") {
                 el.className = "user-in";
-                window.setTimeout(() => el.classList.remove("user-in"), 360);
+                enteringEls.push(el);
+                window.setTimeout(() => el.classList.remove("user-in"), motionMs(380));
               } else if (block.type === "ref-source") {
-                delayMs = Math.min(425, staggerIdx * 85);
+                delayMs = Math.min(staggerMaxMs, staggerIdx * staggerStepMs);
                 el.className = "bubble-pop";
-                if (delayMs > 0) el.style.animationDelay = `${delayMs}ms`;
-                window.setTimeout(() => { el.classList.remove("bubble-pop"); el.style.animationDelay = ""; }, 360 + delayMs);
+                if (delayMs > 0) {
+                  el.style.animationDelay = `${delayMs}ms`;
+                  el.style.setProperty("--enter-delay", `${delayMs}ms`);
+                }
+                enteringEls.push(el);
+                window.setTimeout(() => { el.classList.remove("bubble-pop", "tall"); el.style.animationDelay = ""; el.style.removeProperty("--enter-delay"); }, motionMs(420) + delayMs);
               } else if (block.type === "agent" || block.type === "card" || block.type === "outputs" || block.type === "quick-replies") {
                 const seqIdx = staggerIdx;
                 staggerIdx += 1;
                 if (block.type === "quick-replies" && seqIdx === 0 && block.headId &&
                     lastStaggerTurn.headId === block.headId && performance.now() < lastStaggerTurn.nextStartAt) {
-                  delayMs = Math.min(425, Math.max(0, Math.round(lastStaggerTurn.nextStartAt - performance.now())));
+                  delayMs = Math.min(staggerMaxMs, Math.max(0, Math.round(lastStaggerTurn.nextStartAt - performance.now())));
                 } else {
-                  delayMs = Math.min(425, seqIdx * 85);
+                  delayMs = Math.min(staggerMaxMs, seqIdx * staggerStepMs);
                 }
                 if (block.explicit && block.headId && block.type !== "quick-replies") {
-                  const nextSlot = performance.now() + delayMs + 85;
+                  const nextSlot = performance.now() + delayMs + staggerStepMs;
                   if (lastStaggerTurn.headId !== block.headId || nextSlot > lastStaggerTurn.nextStartAt) {
                     lastStaggerTurn = { headId: block.headId, nextStartAt: nextSlot };
                   }
                 }
                 maxEnterDelayMs = Math.max(maxEnterDelayMs, delayMs);
                 el.className = "bubble-pop";
-                if (delayMs > 0) el.style.animationDelay = `${delayMs}ms`;
-                window.setTimeout(() => { el.classList.remove("bubble-pop"); el.style.animationDelay = ""; }, 360 + delayMs);
+                if (delayMs > 0) {
+                  el.style.animationDelay = `${delayMs}ms`;
+                  el.style.setProperty("--enter-delay", `${delayMs}ms`);
+                }
+                enteringEls.push(el);
+                window.setTimeout(() => { el.classList.remove("bubble-pop", "tall"); el.style.animationDelay = ""; el.style.removeProperty("--enter-delay"); }, motionMs(420) + delayMs);
               } else {
                 el.className = "fade-in";
-                window.setTimeout(() => el.classList.remove("fade-in"), 320);
+                enteringEls.push(el);
+                window.setTimeout(() => el.classList.remove("fade-in"), motionMs(320));
               }
             }
             grown.push([el, 0, delayMs]);
@@ -594,10 +611,11 @@ export function createReconciler(deps: ReconcilerDeps) {
             const fromRadius = oldCard ? getComputedStyle(oldCard).borderRadius : "";
             scroll.preserveFloor(entry.el.offsetHeight);
             if (fromRect && fromRect.height > 0) cardMorphs.push([entry.el, fromRect, fromRadius]);
-          } else if (patchAnimate && text === null && entry.el.isConnected) {
+          } else if (patchAnimate && (text === null || block.explicit) && entry.el.isConnected) {
             const from = entry.el.offsetHeight;
             scroll.preserveFloor(from);
             grown.push([entry.el, from]);
+            if (block.type === "agent" && block.explicit) updatedAgentEls.push(entry.el);
           } else if (entry.el.isConnected) {
             scroll.preserveFloor(entry.el.offsetHeight);
           }
@@ -634,6 +652,7 @@ export function createReconciler(deps: ReconcilerDeps) {
       // Live question slot (React 19 portal)
       const qSlot = transcriptEl!.querySelector<HTMLElement>("[data-slot='question']")!;
       let popQuestionSlot = false;
+      let qMorphFrom: { rect: DOMRect; radius: string } | null = null;
       if (appState.question && !(answered && answered.done && answered.id === appState.question.id)) {
         const q = appState.question;
         const wasHidden = qSlot.hidden;
@@ -648,6 +667,10 @@ export function createReconciler(deps: ReconcilerDeps) {
         }
       } else if (!appState.question && answered && !answered.done && qSlot.dataset.qid === answered.id) {
         if (!qSlot.dataset.answered) {
+          const oldCard = qSlot.querySelector<HTMLElement>(".question-card");
+          if (patchAnimate && oldCard && !qSlot.hidden) {
+            qMorphFrom = { rect: oldCard.getBoundingClientRect(), radius: getComputedStyle(oldCard).borderRadius };
+          }
           qSlot.dataset.answered = "1";
           portals.set("slot:question", qSlot, <AnsweredCard rows={answered.rows} />);
         }
@@ -657,7 +680,7 @@ export function createReconciler(deps: ReconcilerDeps) {
         delete qSlot.dataset.answered;
         delete qSlot.dataset.qid;
         if (wasShown) {
-          window.SwarmMotion?.present(qSlot, false, "fade", { animate: patchAnimate });
+          window.SwarmMotion?.present(qSlot, false, "fade", { animate: patchAnimate, speed: CHAT_MOTION_SPEED });
         } else {
           qSlot.hidden = true;
         }
@@ -698,19 +721,49 @@ export function createReconciler(deps: ReconcilerDeps) {
         deferPortalFlush = false;
       }
       portals.flush();
+      for (const el of enteringEls) {
+        if (el.classList.contains("bubble-pop") && el.offsetHeight > 420) {
+          el.classList.add("tall");
+        }
+      }
       for (const [el, from, delayMs] of grown) motion.growHeight(el, from, true, delayMs || 0);
+      for (const el of enteringEls) motion.syncElementAnims(el);
+      for (const el of updatedAgentEls) {
+        const body = el.querySelector<HTMLElement>(".agent-body");
+        if (body) {
+          body.classList.remove("morph-in");
+          void body.offsetWidth;
+          body.classList.add("morph-in");
+          motion.syncElementAnims(body);
+        }
+      }
       for (const [wrapEl, fromRect, fromRadius] of cardMorphs) {
         const nextCard = wrapEl.querySelector<HTMLElement>(".icard");
-        if (nextCard) motion.animateBoxFrom(nextCard, fromRect, fromRadius, { duration: 260, morphWidth: false });
+        if (nextCard) {
+          motion.animateBoxFrom(nextCard, fromRect, fromRadius, { duration: motionMs(260), morphWidth: false });
+          const receiptEl = nextCard.querySelector<HTMLElement>(".icard-receipt");
+          if (receiptEl) {
+            receiptEl.classList.add("morph-in");
+            motion.syncElementAnims(receiptEl);
+          }
+        }
+      }
+      if (qMorphFrom) {
+        const nextQCard = qSlot.querySelector<HTMLElement>(".question-card");
+        if (nextQCard) {
+          motion.animateBoxFrom(nextQCard, qMorphFrom.rect, qMorphFrom.radius, { duration: motionMs(240), morphWidth: false });
+        }
       }
       deps.hydrateRichContent(blocksSlot);
 
       if (popQuestionSlot) {
-        qSlot.classList.remove("bubble-pop");
+        qSlot.classList.remove("bubble-pop", "tall");
         void qSlot.offsetWidth;
         qSlot.classList.add("bubble-pop");
-        window.setTimeout(() => qSlot.classList.remove("bubble-pop"), 360);
+        if (qSlot.offsetHeight > 420) qSlot.classList.add("tall");
+        window.setTimeout(() => qSlot.classList.remove("bubble-pop", "tall"), motionMs(400));
         motion.growHeight(qSlot, 0, false, 0);
+        motion.syncElementAnims(qSlot);
       }
 
       let sendJump = false;
@@ -721,7 +774,7 @@ export function createReconciler(deps: ReconcilerDeps) {
         scroll.setSnapUntil(0);
         if (!wasSticky || scroll.distanceFromBottom() > 24) sendJump = true;
       }
-      if (enteredUser && animate) scroll.setSnapUntil(0);
+      if ((enteredUser || grown.length > 0) && animate) scroll.setSnapUntil(0);
       if (wasSticky && !animate && !folding.length && !(preservePrepend && !forceScrollBottom)) {
         scroll.scrollToBottom(false);
       } else {
@@ -731,7 +784,7 @@ export function createReconciler(deps: ReconcilerDeps) {
           const gap = end - window.scrollY;
           if (gap > 2) scroll.triggerSendJump(end, gap);
         }
-        scroll.followBottom(Math.max(320, 360 + maxEnterDelayMs));
+        scroll.followBottom(Math.max(motionMs(360), motionMs(420) + maxEnterDelayMs));
       }
       fillOlder();
       scroll.syncBackBottom();
