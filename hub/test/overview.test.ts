@@ -486,6 +486,23 @@ describe("GET /v1/sessions/:id/overview", () => {
       },
     });
 
+    // All 60 newer tracks (a20..a79) had button cards that were ALREADY answered by the user;
+    // answered historical cards must NOT crowd out a2's genuinely unanswered card.
+    for (let i = 20; i < 80; i += 1) {
+      const name = `a${i}`;
+      hub.board.call(hub.board.agent(name)!, "send_message", {
+        text: `Old card on ${name}`,
+        last_message: true,
+        card: {
+          blocks: [
+            { type: "section", text: "Done?" },
+            { type: "actions", elements: [{ type: "button", id: "go", label: "Go", style: "primary" }] },
+          ],
+        },
+      });
+      hub.board.recordChat(person.id, name, "Answered", [name]);
+    }
+
     // Oldest tracks a0 and a1 (outside the 60 idle tracks) have scheduled wakes.
     const futureMs = Date.now() + 3600_000;
     hub.board.sql.exec(

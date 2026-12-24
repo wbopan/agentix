@@ -883,9 +883,9 @@ struct SwarmPane: View {
                 .id(node)
                 .ignoresSafeArea(.container, edges: [.top, .bottom])
 
-        case .artifact(let relPath):
+        case .artifact(let relPath, let ownerSID):
             ArtifactPaneView(
-                sessionID: nav.artifactSessionID ?? nav.active ?? scopeID,
+                sessionID: ownerSID ?? nav.artifactSessionID ?? nav.active ?? scopeID,
                 relPath: relPath,
                 scopeID: scopeID,
                 topPadding: artifactTopPadding,

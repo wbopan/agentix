@@ -305,6 +305,9 @@ final class Nav {
             } else if oldValue == .members {
                 agentPane = nil
             }
+            if case .artifact(_, let sid) = pane, let sid, artifactSessionID != sid {
+                artifactSessionID = sid
+            }
             if !split { syncPhoneStack() }
             saveCurrentPaneLayout()
             syncPaneHostVisibility()
@@ -563,8 +566,8 @@ final class Nav {
         case web(UUID)
         /// A machine's remote desktop, by node id.
         case desktop(String)
-        /// An artifact file (relative path inside `brain/<conv>/`).
-        case artifact(String)
+        /// An artifact file (relative path inside `brain/<conv>/`), carrying its owning session id.
+        case artifact(String, sessionID: String? = nil)
         /// A text file on a node, from a `file://` link or heuristic artifact.
         case file(FileRef)
 
@@ -652,8 +655,8 @@ final class Nav {
             .web(id)
         case .file(let ref):
             .file(ref)
-        case .artifact(let relPath):
-            .artifact(sessionID: artifactSessionID ?? scope, relPath: relPath)
+        case .artifact(let relPath, let sid):
+            .artifact(sessionID: sid ?? artifactSessionID ?? scope, relPath: relPath)
         case .desktop(let node):
             .desktop(node)
         }
@@ -669,8 +672,8 @@ final class Nav {
             return a == b
         case (.file(let a), .file(let b)):
             return PaneTab.file(a).id == PaneTab.file(b).id
-        case (.artifact(let a), .artifact(let sid, let b)):
-            return a == b && (artifactSessionID ?? defaultArtifactScope) == sid
+        case (.artifact(let a, let aSid), .artifact(let bSid, let b)):
+            return a == b && (aSid ?? defaultArtifactScope) == bSid
         case (.desktop(let a), .desktop(let b)):
             return a == b
         default:
@@ -683,7 +686,7 @@ final class Nav {
         case .member(let id): .member(id)
         case .web(let id): .web(id)
         case .file(let ref): .file(ref)
-        case .artifact(_, let relPath): .artifact(relPath)
+        case .artifact(let sid, let relPath): .artifact(relPath, sessionID: sid)
         case .desktop(let node): .desktop(node)
         }
     }
@@ -723,10 +726,10 @@ final class Nav {
         case .artifact(let sid, let relPath):
             artifactSessionID = sid
             if split {
-                pane = .artifact(relPath)
+                pane = .artifact(relPath, sessionID: sid)
                 setShowPane(true, animated: false)
             } else {
-                phoneOpen(.artifact(relPath))
+                phoneOpen(.artifact(relPath, sessionID: sid))
             }
         case .desktop(let node):
             openDesktop(node, in: scope)
@@ -822,6 +825,9 @@ final class Nav {
         }
         if let rememberedAgent = agentPane, !paneMatches(rememberedAgent, tab, defaultArtifactScope: scope) {
             agentPane = nil
+        }
+        if let fwd = keys.forwardPaneMember, !paneMatches(.member(fwd), tab, defaultArtifactScope: scope) {
+            keys.forwardPaneMember = nil
         }
         if !split {
             phoneDrawer.mapPagesInPlace { page in
@@ -963,8 +969,8 @@ final class Nav {
                 return (.members, nil)
             }
             return (.desktop(nodeID), nil)
-        case .artifact(let relPath):
-            let ownerSID = resolvedSessionID(savedArtSID ?? scopeID)
+        case .artifact(let relPath, let sid):
+            let ownerSID = resolvedSessionID(sid ?? savedArtSID ?? scopeID)
             let belongsToScope = ownerSID == scopeID
                 || (appModel?.peers(for: scopeID).contains(where: { $0.session == ownerSID }) == true)
             guard belongsToScope else { return (.members, nil) }
@@ -972,7 +978,7 @@ final class Nav {
                !known.contains(where: { $0.relPath == relPath }) {
                 return (.members, nil)
             }
-            return (.artifact(relPath), ownerSID)
+            return (.artifact(relPath, sessionID: ownerSID), ownerSID)
         case .file(let ref):
             return (.file(ref), nil)
         }
@@ -999,9 +1005,11 @@ final class Nav {
             if resolved != id { updates[id] = resolved }
         }
         if case .member(let id) = pane { check(id) }
+        if case .artifact(_, let sid) = pane, let sid { check(sid) }
         if case .member(let id)? = agentPane { check(id) }
         for page in phoneDrawer.pages {
             if case .member(let id) = page { check(id) }
+            if case .artifact(_, let sid) = page, let sid { check(sid) }
         }
         if let id = artifactSessionID { check(id) }
         if let id = keys.forwardPaneMember { check(id) }
@@ -1023,9 +1031,17 @@ final class Nav {
     func applyRecycledMembers(_ replacements: [String: String]) {
         guard !replacements.isEmpty else { return }
         let rewrite: (Pane) -> Pane = { page in
-            guard case .member(let id) = page else { return page }
-            let next = SwarmRouting.resolvedSession(id, replacements: replacements)
-            return next == id ? page : .member(next)
+            switch page {
+            case .member(let id):
+                let next = SwarmRouting.resolvedSession(id, replacements: replacements)
+                return next == id ? page : .member(next)
+            case .artifact(let relPath, let sid):
+                guard let sid else { return page }
+                let next = SwarmRouting.resolvedSession(sid, replacements: replacements)
+                return next == sid ? page : .artifact(relPath, sessionID: next)
+            default:
+                return page
+            }
         }
         withoutAnimation {
             let nextPane = rewrite(pane)
@@ -1116,6 +1132,9 @@ final class Nav {
                     if migrated.artifactSessionID == oldID {
                         migrated.artifactSessionID = target
                     }
+                    if case .artifact(let relPath, let sid) = migrated.pane, sid == oldID {
+                        migrated.pane = .artifact(relPath, sessionID: target)
+                    }
                     paneLayouts[target] = migrated
                     persistPaneLayouts()
                 }
@@ -1129,6 +1148,9 @@ final class Nav {
             if !split {
                 phoneDrawer.mapPagesInPlace { page in
                     if page == .member(oldID) || page == .member(target) { return nil }
+                    if case .artifact(let relPath, let sid) = page, sid == oldID {
+                        return .artifact(relPath, sessionID: target)
+                    }
                     return page
                 }
                 if pane == .member(oldID) || pane == .member(target) {
@@ -1137,9 +1159,15 @@ final class Nav {
                     defer { replacingTop = false }
                     pane = next
                     if next == .members { phonePop = 0 }
+                } else if case .artifact(let relPath, let sid) = pane, sid == oldID {
+                    replacingTop = true
+                    defer { replacingTop = false }
+                    pane = .artifact(relPath, sessionID: target)
                 }
             } else if pane == .member(oldID) || pane == .member(target) {
                 pane = .members
+            } else if case .artifact(let relPath, let sid) = pane, sid == oldID {
+                pane = .artifact(relPath, sessionID: target)
             }
             if agentPane == .member(oldID) || agentPane == .member(target) {
                 agentPane = .members
@@ -1207,10 +1235,10 @@ final class Nav {
         artifactSessionID = sessionID
         recordPaneTab(.artifact(sessionID: sessionID, relPath: relPath), in: current ?? sessionID)
         if split {
-            pane = .artifact(relPath)
+            pane = .artifact(relPath, sessionID: sessionID)
             setShowPane(true, animated: false)
         } else {
-            phoneOpen(.artifact(relPath))
+            phoneOpen(.artifact(relPath, sessionID: sessionID))
         }
     }
 

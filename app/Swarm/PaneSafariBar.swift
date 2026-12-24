@@ -240,8 +240,8 @@ struct PaneSafariBar: View {
                     .buttonStyle(.plain)
                     .help(tab.capturingRegion ? "Cancel Selection" : "Select Region")
                     .accessibilityLabel(tab.capturingRegion ? "Cancel Selection" : "Select Region")
-                } else if case .artifact(let relPath) = shown {
-                    let artSID = nav.artifactSessionID ?? nav.active ?? scopeID
+                } else if case .artifact(let relPath, let ownerSID) = shown {
+                    let artSID = ownerSID ?? nav.artifactSessionID ?? nav.active ?? scopeID
                     Menu {
                         Button {
                             let url = model.artifacts(for: artSID).first(where: { $0.relPath == relPath })?.url ?? relPath
@@ -391,13 +391,14 @@ struct PaneSafariBar: View {
                 }
             )
 
-        case .artifact(let relPath):
+        case .artifact(let relPath, let ownerSID):
+            let artSID = ownerSID ?? nav.artifactSessionID ?? nav.active ?? scopeID
             ArtifactCapsuleMenu(
-                sessionID: nav.artifactSessionID ?? nav.active ?? scopeID,
+                sessionID: artSID,
                 relPath: relPath,
                 height: Self.circleSize,
                 fontSize: Self.labelSize,
-                onSelect: { next in nav.pane = .artifact(next) },
+                onSelect: { next in nav.pane = .artifact(next, sessionID: artSID) },
                 onReload: onArtifactReload
             )
 

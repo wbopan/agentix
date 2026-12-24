@@ -463,7 +463,7 @@ struct PhoneArtifactPage: View {
                         height: PaneSafariBar.circleSize,
                         fontSize: 15,
                         onSelect: { next in
-                            nav.phoneReplaceTop(.artifact(next))
+                            nav.phoneReplaceTop(.artifact(next, sessionID: sessionID))
                         },
                         onReload: { reloadTrigger += 1 }
                     )
@@ -493,7 +493,7 @@ struct PhoneArtifactPage: View {
                 .padding(.top, MembersView.topBarTopPad)
                 .padding(.bottom, MembersView.topBarBottomPad)
 
-                PhonePaneTabStrip(scopeID: effectiveScope, shown: .artifact(relPath))
+                PhonePaneTabStrip(scopeID: effectiveScope, shown: .artifact(relPath, sessionID: sessionID))
             }
         }
         .background(Color.paper)

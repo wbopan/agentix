@@ -125,12 +125,12 @@ struct MembersView: View {
             } else {
                 Color.paper
             }
-        case .artifact(let relPath):
+        case .artifact(let relPath, let ownerSID):
             if !isTop, isDocPane(top) {
                 Color.paper
             } else {
                 PhoneArtifactPage(
-                    sessionID: nav.artifactSessionID ?? scopeID,
+                    sessionID: ownerSID ?? nav.artifactSessionID ?? scopeID,
                     relPath: relPath,
                     scopeID: scopeID,
                     windowTopInset: windowTopInset

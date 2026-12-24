@@ -647,12 +647,27 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
   const unreadSessions = new Set<string>();
   if (ownedRows.length > 60) {
     if (allOwnedNamesList.length) {
+      // Only promote agents that actually have an UNANSWERED interactive action card (never answered or display-only cards).
       for (const r of h.board.all(
-        `SELECT DISTINCT agent FROM user_messages
-         WHERE card != '' AND agent IN (SELECT value FROM json_each(?))`,
+        `SELECT um.agent, um.card
+         FROM user_messages um
+         JOIN agents a ON a.name = um.agent
+         WHERE um.card != ''
+           AND um.agent IN (SELECT value FROM json_each(?))
+           AND um.created_at > COALESCE((
+             SELECT max(p.ts)
+             FROM posts p
+             JOIN mentions m ON m.seq = p.seq
+             WHERE p.channel = COALESCE(NULLIF(a.channel, ''), a.name)
+               AND p.sender = ?
+               AND m.name = a.name
+           ), 0)`,
         JSON.stringify(allOwnedNamesList),
+        person.id,
       )) {
-        cardAgents.add(String(r.agent));
+        if (cardHasActionButtons(r.card)) {
+          cardAgents.add(String(r.agent));
+        }
       }
     }
     const allOwnedSids = ownedRows.map((r) => (r.session_id ? String(r.session_id) : "")).filter(Boolean);
