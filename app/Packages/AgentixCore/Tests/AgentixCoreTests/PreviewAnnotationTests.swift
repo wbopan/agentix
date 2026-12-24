@@ -142,29 +142,26 @@ struct PreviewAnnotationTests {
         // Split view always targets the visible main chat column beside the preview pane.
         #expect(PreviewTargetRoute.resolve(
             split: true,
-            drawerMemberIDsBelowTop: ["peer-1"],
-            fallbackAgentMemberID: "peer-1"
+            drawerMemberIDsBelowTop: ["peer-1"]
         ) == .main)
 
         // iPhone multi-level stack: member -> web1 -> web2 (or View Source -> file) still resolves to member.
         #expect(PreviewTargetRoute.resolve(
             split: false,
-            drawerMemberIDsBelowTop: ["peer-1"],
-            fallbackAgentMemberID: "peer-1"
+            drawerMemberIDsBelowTop: ["peer-1"]
         ) == .member("peer-1"))
 
         // Nested member stack picks the nearest enclosing member.
         #expect(PreviewTargetRoute.resolve(
             split: false,
-            drawerMemberIDsBelowTop: ["peer-1", "peer-2"],
-            fallbackAgentMemberID: "peer-2"
+            drawerMemberIDsBelowTop: ["peer-1", "peer-2"]
         ) == .member("peer-2"))
 
-        // Preview opened from main chat / Overview targets main chat.
+        // Preview opened over main chat (including after split->compact resize where agentPane held an older member)
+        // has no member in the drawer stack beneath it and must route strictly to main.
         #expect(PreviewTargetRoute.resolve(
             split: false,
-            drawerMemberIDsBelowTop: [],
-            fallbackAgentMemberID: nil
+            drawerMemberIDsBelowTop: []
         ) == .main)
     }
 

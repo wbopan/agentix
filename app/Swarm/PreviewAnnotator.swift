@@ -456,14 +456,9 @@ extension Nav {
             if case .member(let id) = page { return id }
             return nil
         }
-        let fallbackMemberID: String? = {
-            if case .member(let id)? = agentPane { return id }
-            return nil
-        }()
         let route = PreviewTargetRoute.resolve(
             split: split,
-            drawerMemberIDsBelowTop: drawerMembersBelowTop,
-            fallbackAgentMemberID: fallbackMemberID
+            drawerMemberIDsBelowTop: drawerMembersBelowTop
         )
         switch route {
         case .member(let memberID):
