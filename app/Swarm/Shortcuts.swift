@@ -120,6 +120,22 @@ enum Cmd {
 
     // MARK: General
 
+    static let goToEverything = make("goToEverything", "Go to Everything", ["全局对话", "主页"], "house", .general, "n") { ctx in
+        let nav = ctx.nav
+        nav.keys.palette = nil
+        nav.keys.paletteStep = nil
+        if nav.hasPhoneCover { nav.dismissPhoneCover(in: nav.active) }
+        guard let home = ctx.model.homeSessionID else {
+            nav.home() // Detail follows the home session when the list arrives.
+            return nil
+        }
+        let alreadyOpen = nav.current == home
+        nav.openInMain(home)
+        // A new ChatView session focuses itself. Re-selecting it must also take focus
+        // back from the sidebar or a member pane, regardless of shortcut routing.
+        if alreadyOpen { nav.rootHost.sendCommand("focus") }
+        return nil
+    }
     static let commandCenter = make("commandCenter", "Command Center", ["命令中心"], "command", .general, "p", listed: false) {
         $0.nav.keys.openPalette()
         return nil
@@ -402,7 +418,7 @@ enum Cmd {
 
     /// In the command center's order.
     static let all: [AppCommand] = [
-        commandCenter, showCommands, goToAgent, memory, environment, channels, settings, appearance, voice, chatList, searchChats, members, messageBox, reportBug,
+        goToEverything, commandCenter, showCommands, goToAgent, memory, environment, channels, settings, appearance, voice, chatList, searchChats, members, messageBox, reportBug,
         nextChat, previousChat, chatN, back, forward, pin, pinUnder, rename, avatar, changeModel, recycle, stop, archive, copyID,
         memberN, goToMember, nextMember, previousMember, overview, artifact, newTab, desktop, closeTab,
         queue, attach,
@@ -656,6 +672,7 @@ struct SwarmCommands: Commands {
         }
 #endif
         CommandGroup(replacing: .newItem) {
+            item(Cmd.goToEverything)
             item(Cmd.commandCenter)
             item(Cmd.showCommands)
             item(Cmd.goToAgent)

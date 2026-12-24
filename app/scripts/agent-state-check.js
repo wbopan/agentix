@@ -116,6 +116,7 @@ console.log("agent name lint: PASSED");
     else seenKeys.set(combo, id);
   }
   const expected = {
+    goToEverything: '.command:"n"',
     commandCenter: '.command:"p"',
     showCommands: '.command+.shift:"p"',
     goToAgent: '.command:"o"',
@@ -129,6 +130,9 @@ console.log("agent name lint: PASSED");
   };
   for (const [id, want] of Object.entries(expected)) {
     if (bindings.get(id) !== want) keyProblems.push(`shortcut ${id}: expected ${want}, got ${bindings.get(id) || "missing"}`);
+  }
+  if (!/CommandGroup\(replacing: \.newItem\) \{[^}]*item\(Cmd\.goToEverything\)/.test(src)) {
+    keyProblems.push("File menu must register Go to Everything (⌘N)");
   }
   if (keyProblems.length) {
     console.error("shortcut check FAILED:\n  " + keyProblems.join("\n  "));

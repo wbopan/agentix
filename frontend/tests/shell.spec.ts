@@ -167,6 +167,40 @@ test("first send binds the home agent and keeps its row selected @gate", async (
   expect(hub.sessions.size).toBe(1);
 });
 
+test("Command-N returns to Everything and focuses its draft @gate", async ({ page }) => {
+  const sid = await newConversation("Shortcut target");
+  await signIn(page);
+  const draft = page.locator("#draft");
+  await expect(page.locator("#bar-title")).toHaveText("Everything");
+  const home = page.url();
+  await draft.fill("Home draft");
+  await page.click(`a[href="#/chat/${sid}"]`);
+  await expect(draft).toHaveValue("");
+  await draft.fill("Other draft");
+  await page.keyboard.press("Meta+Shift+n");
+  await expect(draft).toHaveValue("Other draft");
+  await page.keyboard.press("Meta+n");
+  await expect(page).toHaveURL(home);
+  await expect(draft).toHaveValue("Home draft");
+  await expect(draft).toBeFocused();
+
+  await chatFrame(page).locator("body").click({ position: { x: 10, y: 10 } });
+  await expect(draft).not.toBeFocused();
+  await page.keyboard.press("Meta+n");
+  await expect(draft).toBeFocused();
+  await page.click('a[href="#/channels"]');
+  await expect(draft).toBeHidden();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click("#menu");
+  await expect(page.locator("#scrim")).toBeVisible();
+  await page.keyboard.press("Meta+n");
+  await expect(page.locator("#scrim")).toBeHidden();
+  await expect(draft).toBeFocused();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.click(`a[href="#/chat/${sid}"]`);
+  await expect(draft).toHaveValue("Other draft");
+});
+
 test("a message in a chat reaches the hub and shows in the transcript @gate", async ({ page }) => {
   const id = await newConversation("Check the nightly build");
   await signIn(page, `#/chat/${id}`);

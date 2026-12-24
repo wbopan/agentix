@@ -3,6 +3,10 @@
 [`app/`](../app) holds a native SwiftUI client for iPhone, iPad (UIKit) and Mac (native AppKit). It shows the same agents,
 conversations, channels and Wiki as the web client, and shares its conversation views with it.
 
+Press ⌘N on Mac or iPad to go to Everything and focus its message field.
+The web client also handles ⌘N when the browser passes it to the page.
+Some browsers reserve it for opening a new window.
+
 On Mac, the window toolbar holds the conversation list toggle on the left and the pane
 controls on the right. Click the four dots at the upper right or press ⌘I to toggle the pane.
 In a narrow web pane, use the ellipsis menu for Back and Forward.

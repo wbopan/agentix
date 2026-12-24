@@ -695,6 +695,7 @@ How to build it (use these, do not write another):
  recording, and the page forwards it when it has the focus), restores
  the prior draft and returns the caret to the composer when a keyboard is attached.
 - **Keyboard shortcuts**:
+ - **⌘N** opens Everything in the main column and focuses its composer, even from another pane.
  - **⌘P** opens/closes the command center (replaces ⌘K; system Print is removed); **⇧⌘P** opens it
  in `>` commands mode and **⌘O** opens it in `@` agents mode, both with the caret placed after
  the prefix (unselected, never overwritten on the first keystroke).

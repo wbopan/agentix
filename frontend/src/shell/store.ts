@@ -127,7 +127,7 @@ export const S = {
   lightbox: "",
   detail: null as DetailState | null,
   drafts: new Map<string, DraftEntry>(),
-  quoteFocusTick: 0,
+  composerFocusTick: 0,
 };
 
 export const draftKey = (r: Route = S.route): string => (r.name === "chat" ? `chat:${r.id}` : r.name);
@@ -159,7 +159,7 @@ export function setPendingQuote(raw: string, focus = true) {
   const text = normalizeQuote(raw);
   if (!text) return;
   setDraft({ quote: text });
-  if (focus) { S.quoteFocusTick += 1; changed(); }
+  if (focus) { S.composerFocusTick += 1; changed(); }
 }
 
 let version = 0;
