@@ -27,12 +27,6 @@ struct ThreadsView: View {
     private var isReordering: Bool { false }
 #endif
 
-#if os(macOS)
-    private static let rowSide: CGFloat = -2.5
-#else
-    private static let rowSide: CGFloat = 0
-#endif
-
     private var searchingNow: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
     private func matchesQuery(_ s: SessionSummary) -> Bool {
@@ -292,7 +286,7 @@ struct ThreadsView: View {
                         guard !editing, !nav.isIgnoringDrawerTap else { return }
                         open(home.id)
                     }, fold: nil) { AgentMenu(id: home.id) }
-                    .modifier(RowChrome(sidebar: sidebar, side: Self.rowSide))
+                    .modifier(RowChrome(sidebar: sidebar))
                     .deleteDisabled(true)
                     .moveDisabled(true)
                 }
@@ -301,7 +295,10 @@ struct ThreadsView: View {
                         guard !editing, !nav.isIgnoringDrawerTap else { return }
                         nav.openPage(page)
                     }
-                    .modifier(RowChrome(sidebar: sidebar, side: Self.rowSide))
+                    .modifier(RowChrome(
+                        sidebar: sidebar,
+                        extraBottom: (!sidebar && !rows.isEmpty && page == Page.allCases.last) ? RowMetrics.phoneSectionGap : 0
+                    ))
                     .deleteDisabled(true)
                     .moveDisabled(true)
                 }
@@ -355,7 +352,7 @@ struct ThreadsView: View {
                                 Task { await model.movePin(drop, in: tree) }
                             }
                         ), searching: searchingNow, editing: editing))
-                        .modifier(RowChrome(sidebar: sidebar, side: Self.rowSide))
+                        .modifier(RowChrome(sidebar: sidebar))
                         .swipeActions(edge: .leading, allowsFullSwipe: true) {
                             if !editing && !entry.session.isSubagent {
                                 Button {
@@ -378,7 +375,7 @@ struct ThreadsView: View {
                             guard !nav.isIgnoringDrawerTap else { return }
                             open(hit.id)
                         }
-                        .modifier(RowChrome(sidebar: sidebar, side: Self.rowSide))
+                        .modifier(RowChrome(sidebar: sidebar))
                         .contextMenu { AgentMenu(id: hit.id) }
                         .deleteDisabled(true)
                     }
@@ -394,7 +391,7 @@ struct ThreadsView: View {
                             guard !nav.isIgnoringDrawerTap else { return }
                             open(hit.id)
                         }
-                        .modifier(RowChrome(sidebar: sidebar, side: Self.rowSide))
+                        .modifier(RowChrome(sidebar: sidebar))
                         .contextMenu { AgentMenu(id: hit.id) }
                         .deleteDisabled(true)
                     }
@@ -430,9 +427,9 @@ private struct PinRowChrome: ViewModifier {
 #if os(iOS)
             if editing {
                 Image(systemName: "line.3.horizontal")
-                    .font(.ui(size: 17, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: RowMetrics.height)
+                    .font(.system(size: RowMetrics.reorderGripSize, weight: .medium))
+                    .foregroundStyle(Color(.tertiaryLabel))
+                    .frame(width: RowMetrics.reorderGripWidth)
                     .accessibilityHidden(true)
             }
 #endif
@@ -469,7 +466,7 @@ private struct PinRowChrome: ViewModifier {
         Capsule().fill(Color.accentColor)
             .frame(height: 2)
             .allowsHitTesting(false)
-            .padding(.leading, drop.hostID == nil ? RowMetrics.lead : RowMetrics.titleInset)
+            .padding(.leading, drop.hostID == nil ? RowMetrics.lead : RowMetrics.childLead)
     }
 }
 
@@ -580,7 +577,7 @@ private struct SidebarFoot: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, PaneSafariBar.horizontalPad)
-        .padding(.bottom, PaneSafariBar.bottomPad)
+        .padding(.bottom, RowMetrics.footBottomPad)
     }
 
     private func button(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
@@ -608,24 +605,31 @@ private struct PinnedChildRow: View {
     let open: () -> Void
     @State private var hovering = false
 
+    private var showingMore: Bool { !reordering && hovering }
+
+    private var trailingClearance: CGFloat {
+        showingMore ? RowMetrics.workerActionButtonSize + RowMetrics.actionTrail : RowMetrics.trailing
+    }
+
     var body: some View {
         let _ = Perf.count("body.PinnedChildRow")
         let look = model.look(of: session.id)
         let name = plain(session.title).isEmpty ? "Agent" : plain(session.title)
         let unread = !selected && model.isUnread(session)
         let state = model.agentState(session.id)
-        let rowLabel = HStack(spacing: RowMetrics.gap) {
+        let rowLabel = HStack(spacing: 0) {
             AgentIcon(look: look, size: RowMetrics.workerIcon,
                       state: state,
                       unread: unread)
             Text(name)
-                .font(.ui(size: 17, weight: unread ? .semibold : .regular))
+                .font(.system(size: RowMetrics.childTitleFont, weight: unread ? .semibold : .regular))
                 .foregroundStyle(Color.primary)
                 .lineLimit(1)
-            Spacer(minLength: 4)
+                .padding(.leading, RowMetrics.gap)
+            Spacer(minLength: 6)
         }
-        .padding(.leading, RowMetrics.titleInset)
-        .padding(.trailing, RowMetrics.trailing)
+        .padding(.leading, RowMetrics.childLead)
+        .padding(.trailing, trailingClearance)
         .frame(minHeight: RowMetrics.workerHeight)
         .hitArea(.rect)
 
@@ -644,9 +648,9 @@ private struct PinnedChildRow: View {
             if !reordering {
                 Menu { AgentMenu(id: session.id) } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: ui(14), weight: .semibold))
+                        .font(.system(size: RowMetrics.actionIconSize, weight: .semibold))
                         .foregroundStyle(Color.ink2)
-                        .frame(width: RowMetrics.workerHeight - 6, height: RowMetrics.workerHeight - 6)
+                        .frame(width: RowMetrics.workerActionButtonSize, height: RowMetrics.workerActionButtonSize)
                         .hitArea(.rect)
                 }
 #if os(macOS)
@@ -660,7 +664,7 @@ private struct PinnedChildRow: View {
                 .opacity(hovering ? 1 : 0)
                 .allowsHitTesting(hovering)
                 .accessibilityLabel("More")
-                .padding(.trailing, 2)
+                .padding(.trailing, RowMetrics.actionTrail)
             }
         }
         .background(RowMetrics.fill(selected: selected, hovering: !reordering && hovering), in: .rect(cornerRadius: RowMetrics.radius))
@@ -691,15 +695,21 @@ private struct ListLook: ViewModifier {
     }
 }
 
-/// Every chat row's list chrome: no system background or separator, our own tight insets.
+/// Every chat row's list chrome: no system background or separator, platform-tuned insets.
 private struct RowChrome: ViewModifier {
     let sidebar: Bool
-    let side: CGFloat
+    var extraBottom: CGFloat = 0
 
     func body(content: Content) -> some View {
+        let side = sidebar ? RowMetrics.sidebarRowSide : RowMetrics.phoneRowSide
         content
             .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets(top: 1, leading: sidebar ? side : 8, bottom: 1, trailing: sidebar ? side : 8))
+            .listRowInsets(EdgeInsets(
+                top: RowMetrics.rowVerticalInset,
+                leading: side,
+                bottom: RowMetrics.rowVerticalInset + extraBottom,
+                trailing: side
+            ))
             .listRowSeparator(.hidden)
     }
 }
@@ -715,12 +725,12 @@ private struct PageRow: View {
     var body: some View {
         let rowLabel = HStack(spacing: 0) {
             Image(systemName: page.symbol)
-                .font(.system(size: RowMetrics.icon * 0.62, weight: .regular))
+                .font(.system(size: RowMetrics.pageSymbolSize, weight: RowMetrics.pageSymbolWeight))
                 .foregroundStyle(Color.accentColor)
                 .frame(width: RowMetrics.icon, height: RowMetrics.icon)
                 .padding(.leading, RowMetrics.lead)
             Text(page.title)
-                .font(.ui(size: 17))
+                .font(.system(size: RowMetrics.titleFont))
                 .foregroundStyle(Color.primary)
                 .lineLimit(1)
                 .padding(.leading, RowMetrics.gap)
@@ -748,28 +758,89 @@ private struct PageRow: View {
     }
 }
 
-/// The sizes of the chat list, one place for both row kinds so their columns line up.
+/// Platform-tuned sidebar spacing and typography:
+/// - macOS aligns with native AppKit Source List / macOS Liquid Glass sidebars (Mail, Notes, Finder).
+/// - iOS / iPadOS aligns with native touch-friendly sidebars and drawers (>= 44 pt hit targets).
 enum RowMetrics {
 #if os(macOS)
-    static let icon: CGFloat = 22
+    static let icon: CGFloat = 20
     static let workerIcon: CGFloat = 18
-    static let height: CGFloat = 36
-    static let workerHeight: CGFloat = 32
+    static let pageSymbolSize: CGFloat = 14
+    static let pageSymbolWeight: Font.Weight = .medium
+    static let height: CGFloat = 30
+    static let workerHeight: CGFloat = 28
+    static let rowVerticalInset: CGFloat = 1
+    static let sidebarRowSide: CGFloat = -2
+    static let phoneRowSide: CGFloat = 0
+    static let lead: CGFloat = 8
+    static let gap: CGFloat = 8
+    static let trailing: CGFloat = 8
+    static let titleFont: CGFloat = 13
+    static let childTitleFont: CGFloat = 13
+    static let sectionHeaderFont: CGFloat = 11
+    static let sectionHeaderTop: CGFloat = 10
+    static let sectionHeaderBottom: CGFloat = 3
+    static let sectionHeaderSideLeading: CGFloat = -2
+    static let sectionHeaderSideTrailing: CGFloat = -6
+    static let sectionHeaderPhoneLeading: CGFloat = 0
+    static let sectionHeaderPhoneTrailing: CGFloat = 8
+    static let phoneSectionGap: CGFloat = 0
+    static let searchTitleFont: CGFloat = 13
+    static let searchSnippetFont: CGFloat = 12
+    static let searchMetaFont: CGFloat = 11
+    static let searchVerticalPad: CGFloat = 5
+    static let searchIconTopPad: CGFloat = 1
+    static let foldWidth: CGFloat = 24
+    static let foldChevronInset: CGFloat = 8
+    static let foldChevronSize: CGFloat = 10.5
+    static let actionButtonSize: CGFloat = 24
+    static let workerActionButtonSize: CGFloat = 22
+    static let actionIconSize: CGFloat = 12.5
+    static let actionTrail: CGFloat = 4
+    static let footBottomPad: CGFloat = 12
     static let radius: CGFloat = Corner.row
-    static let sectionGap: CGFloat = 12
 #else
-    static let icon: CGFloat = 30
+    static let icon: CGFloat = 28
     static let workerIcon: CGFloat = 24
-    static let height: CGFloat = 44
-    static let workerHeight: CGFloat = 40
-    static let radius: CGFloat = Corner.tile
-    static let sectionGap: CGFloat = 12
-#endif
-    static let lead: CGFloat = 6
-    static let gap: CGFloat = 10
+    static let pageSymbolSize: CGFloat = 19
+    static let pageSymbolWeight: Font.Weight = .regular
+    static let height: CGFloat = 46
+    static let workerHeight: CGFloat = 44
+    static let rowVerticalInset: CGFloat = 1.5
+    static let sidebarRowSide: CGFloat = 0
+    static let phoneRowSide: CGFloat = 12
+    static let lead: CGFloat = 10
+    static let gap: CGFloat = 12
     static let trailing: CGFloat = 10
-    static var foldWidth: CGFloat { height - 12 }
-    static var titleInset: CGFloat { lead + icon + gap }
+    static let titleFont: CGFloat = 17
+    static let childTitleFont: CGFloat = 16
+    static let sectionHeaderFont: CGFloat = 13
+    static let sectionHeaderTop: CGFloat = 10
+    static let sectionHeaderBottom: CGFloat = 4
+    static let sectionHeaderSideLeading: CGFloat = -4
+    static let sectionHeaderSideTrailing: CGFloat = 0
+    static let sectionHeaderPhoneLeading: CGFloat = 6
+    static let sectionHeaderPhoneTrailing: CGFloat = 12
+    static let sectionGap: CGFloat = 16
+    static let phoneSectionGap: CGFloat = 14
+    static let searchTitleFont: CGFloat = 16
+    static let searchSnippetFont: CGFloat = 13
+    static let searchMetaFont: CGFloat = 12
+    static let searchVerticalPad: CGFloat = 6
+    static let searchIconTopPad: CGFloat = 2
+    static let foldWidth: CGFloat = 44
+    static let foldChevronInset: CGFloat = 14
+    static let foldChevronSize: CGFloat = 13
+    static let actionButtonSize: CGFloat = 34
+    static let workerActionButtonSize: CGFloat = 32
+    static let actionIconSize: CGFloat = 14
+    static let actionTrail: CGFloat = 4
+    static let reorderGripWidth: CGFloat = 36
+    static let reorderGripSize: CGFloat = 16
+    static let footBottomPad: CGFloat = 10
+    static let radius: CGFloat = Corner.tile
+#endif
+    static var childLead: CGFloat { lead + icon }
 
     static func fill(selected: Bool, hovering: Bool) -> Color {
         if selected { return Color(.systemFill) }
@@ -780,7 +851,7 @@ enum RowMetrics {
 /// The fold chevron at a host row's end: pointing right while folded, down while open.
 private struct FoldChevron: View {
     let expanded: Bool
-    var size: CGFloat = ui(14)
+    var size: CGFloat = RowMetrics.foldChevronSize
 
     var body: some View {
         Image(systemName: "chevron.right")
@@ -810,14 +881,13 @@ struct RowFold {
 private struct FoldControl: View {
     let fold: RowFold
     let hovering: Bool
-    let trail: CGFloat
 
     var body: some View {
         Button(action: fold.toggle) {
-            FoldChevron(expanded: fold.expanded, size: ui(12))
+            FoldChevron(expanded: fold.expanded, size: RowMetrics.foldChevronSize)
                 .opacity(FoldChevron.shows(expanded: fold.expanded, hovering: hovering) ? 1 : 0)
-                .frame(width: RowMetrics.foldWidth, height: RowMetrics.height)
-                .padding(.trailing, trail)
+                .padding(.trailing, RowMetrics.foldChevronInset)
+                .frame(width: RowMetrics.foldWidth, height: RowMetrics.height, alignment: .trailing)
                 .hitArea(.rect)
         }
 #if os(macOS)
@@ -830,7 +900,7 @@ private struct FoldControl: View {
     }
 }
 
-/// Plain title header for search results (`Messages`).
+/// Plain title header for search results (`Agents`, `Messages`).
 private struct SectionHeader: View {
     let title: String
     let sidebar: Bool
@@ -838,27 +908,19 @@ private struct SectionHeader: View {
     var body: some View {
         HStack(spacing: 6) {
             Text(title)
-                .font(.ui(size: 17, weight: .bold))
+                .font(.system(size: RowMetrics.sectionHeaderFont, weight: .semibold))
                 .foregroundStyle(Color.ink2)
                 .lineLimit(1)
             Spacer(minLength: 4)
         }
         .textCase(nil)
-        .padding(.leading, sidebar ? Self.sideLeading : -1)
-        .padding(.trailing, sidebar ? Self.sideTrailing : 14)
-        .padding(.top, 6)
-        .padding(.bottom, 2)
+        .padding(.leading, sidebar ? RowMetrics.sectionHeaderSideLeading : RowMetrics.sectionHeaderPhoneLeading)
+        .padding(.trailing, sidebar ? RowMetrics.sectionHeaderSideTrailing : RowMetrics.sectionHeaderPhoneTrailing)
+        .padding(.top, RowMetrics.sectionHeaderTop)
+        .padding(.bottom, RowMetrics.sectionHeaderBottom)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }
-
-#if os(macOS)
-    private static let sideLeading: CGFloat = -5
-    private static let sideTrailing: CGFloat = -9
-#else
-    private static let sideLeading: CGFloat = -8
-    private static let sideTrailing: CGFloat = 0
-#endif
 }
 
 /// A top-level pinned chat in the sidebar (Mac, iPad) and drawer (iPhone).
@@ -874,13 +936,14 @@ struct SidebarRow<Items: View>: View {
     @State private var hovering = false
 
     private var unread: Bool { !selected && model.isUnread(session) }
+    private var showingMore: Bool { !reordering && hovering }
 
-    private var foldTrail: CGFloat {
-#if os(macOS)
-        0
-#else
-        sidebar ? 12 : 10
-#endif
+    private var trailingClearance: CGFloat {
+        let foldWidth = fold == nil ? 0 : RowMetrics.foldWidth
+        if showingMore {
+            return RowMetrics.actionButtonSize + (fold == nil ? RowMetrics.actionTrail : foldWidth)
+        }
+        return fold == nil ? RowMetrics.trailing : foldWidth
     }
 
     var body: some View {
@@ -891,13 +954,13 @@ struct SidebarRow<Items: View>: View {
                       unread: unread)
                 .padding(.leading, RowMetrics.lead)
             Text(plain(session.title))
-                .font(.ui(size: 17, weight: unread ? .semibold : .regular))
+                .font(.system(size: RowMetrics.titleFont, weight: unread ? .semibold : .regular))
                 .foregroundStyle(Color.primary)
                 .lineLimit(1)
                 .padding(.leading, RowMetrics.gap)
             Spacer(minLength: 6)
         }
-        .padding(.trailing, RowMetrics.trailing + (fold == nil ? 0 : RowMetrics.foldWidth + foldTrail))
+        .padding(.trailing, trailingClearance)
         .frame(minHeight: RowMetrics.height)
         .hitArea(.rect)
 
@@ -918,9 +981,9 @@ struct SidebarRow<Items: View>: View {
                 HStack(spacing: 0) {
                     Menu { items() } label: {
                         Image(systemName: "ellipsis")
-                            .font(.system(size: ui(14), weight: .semibold))
+                            .font(.system(size: RowMetrics.actionIconSize, weight: .semibold))
                             .foregroundStyle(Color.ink2)
-                            .frame(width: RowMetrics.height - 6, height: RowMetrics.height - 6)
+                            .frame(width: RowMetrics.actionButtonSize, height: RowMetrics.actionButtonSize)
                             .hitArea(.rect)
                     }
 #if os(macOS)
@@ -934,10 +997,10 @@ struct SidebarRow<Items: View>: View {
                     .opacity(hovering ? 1 : 0)
                     .allowsHitTesting(hovering)
                     .accessibilityLabel("More")
-                    .padding(.trailing, fold == nil ? 2 : 0)
+                    .padding(.trailing, fold == nil ? RowMetrics.actionTrail : 0)
 
                     if let fold {
-                        FoldControl(fold: fold, hovering: hovering, trail: foldTrail)
+                        FoldControl(fold: fold, hovering: hovering)
                     }
                 }
             }
@@ -975,7 +1038,7 @@ private struct SearchHitRow: View {
                 if let lo = AttributedString.Index(r.lowerBound, within: attr),
                    let hi = AttributedString.Index(r.upperBound, within: attr) {
                     attr[lo..<hi].foregroundColor = Color.accentColor
-                    attr[lo..<hi].font = Font.ui(size: 13, weight: .semibold)
+                    attr[lo..<hi].font = .system(size: RowMetrics.searchSnippetFont, weight: .semibold)
                 }
                 cursor = r.upperBound
             }
@@ -990,17 +1053,17 @@ private struct SearchHitRow: View {
                           state: model.agentState(hit.id),
                           unread: false)
                     .padding(.leading, RowMetrics.lead)
-                    .padding(.top, 2)
+                    .padding(.top, RowMetrics.searchIconTopPad)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(plain(hit.title))
-                            .font(.ui(size: 16, weight: .medium))
+                            .font(.system(size: RowMetrics.searchTitleFont, weight: .medium))
                             .foregroundStyle(Color.primary)
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         if hit.ts > 0 {
                             Text(ago(hit.ts))
-                                .font(.ui(size: 12))
+                                .font(.system(size: RowMetrics.searchMetaFont))
                                 .foregroundStyle(Color.ink2)
                                 .monospacedDigit()
                                 .lineLimit(1)
@@ -1008,7 +1071,7 @@ private struct SearchHitRow: View {
                     }
                     if !hit.snippet.isEmpty {
                         Text(highlightedSnippet)
-                            .font(.ui(size: 13))
+                            .font(.system(size: RowMetrics.searchSnippetFont))
                             .foregroundStyle(Color.ink2)
                             .lineLimit(2)
                     }
@@ -1016,7 +1079,7 @@ private struct SearchHitRow: View {
                 .padding(.leading, RowMetrics.gap)
                 .padding(.trailing, RowMetrics.trailing)
             }
-            .padding(.vertical, 6)
+            .padding(.vertical, RowMetrics.searchVerticalPad)
             .frame(minHeight: RowMetrics.height)
             .hitArea(.rect)
         }
