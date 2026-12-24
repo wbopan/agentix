@@ -155,10 +155,10 @@ struct DrawerPanGesture: UIGestureRecognizerRepresentable {
             if case .trailingOverlay(let isOpen, let canOpen, _) = mode, !isOpen, !canOpen {
                 return false
             }
-            // Let split-pane resize handles, segmented controls, and sliders handle drags natively.
+            // Let split-pane resize handles, region-capture overlays, segmented controls, and sliders handle drags natively.
             var current: UIView? = touch.view
             while let view = current {
-                if view is ResizeHandleUIView || view is UISegmentedControl || view is UISlider { return false }
+                if view is ResizeHandleUIView || view is RegionCaptureUIView || view is UISegmentedControl || view is UISlider { return false }
                 current = view.superview
             }
             touchInHorizontalScroll = Self.isInsideHorizontalScrollView(touch.view)

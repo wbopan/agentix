@@ -1,0 +1,442 @@
+import AgentixCore
+import PDFKit
+import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+/// Native PDFKit viewer for `.pdf` files with direct text-selection quoting and box-select spotlight capture.
+struct FilePDFView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Nav.self) private var nav
+
+    let ref: FileRef
+    var topPadding: CGFloat
+    var reloadTrigger: Int
+    var controller: FileViewerController?
+    var onShareURL: (URL) -> Void
+
+    @State private var document: PDFDocument?
+    @State private var rawBox = RawFileBox()
+    @State private var hasRawData = false
+    @State private var error: String?
+    @State private var retryCount = 0
+    @State private var selection: PreviewTextSelection?
+    @State private var bridge = PDFViewBridge()
+
+    private var capturingRegion: Bool {
+        controller?.capturingRegion == true
+    }
+
+    var body: some View {
+        ZStack {
+            Color.paper
+            if let document {
+                ZStack(alignment: .bottom) {
+                    PDFKitHostView(
+                        document: document,
+                        bridge: bridge,
+                        onSelectionChanged: { next in
+                            withAnimation(Motion.quick) { selection = next }
+                        },
+                        onQuoteMenu: {
+                            quoteCurrentSelection()
+                        }
+                    )
+                    .padding(.top, topPadding)
+                    .overlay {
+                        if capturingRegion {
+                            RegionCaptureOverlay(
+                                onCapture: { viewRect, size in
+                                    captureRegion(viewRect, in: size)
+                                },
+                                onCancel: {
+                                    withAnimation(Motion.quick) { controller?.capturingRegion = false }
+                                }
+                            )
+                            .padding(.top, topPadding)
+                            .transition(.opacity)
+                        }
+                    }
+
+                    if !capturingRegion, selection != nil {
+                        SelectionQuotePill {
+                            quoteCurrentSelection()
+                        }
+                        .padding(.bottom, 18)
+                    }
+                }
+                .transition(.arrive)
+            } else if let error {
+                VStack(spacing: 12) {
+                    ContentUnavailableView("Couldn't open PDF", systemImage: "doc.richtext", description: Text(error))
+                    HStack(spacing: 10) {
+                        Button("Retry") { retryCount += 1 }
+                            .buttonStyle(.glass)
+                        if hasRawData {
+                            Button("Share") {
+                                if let data = rawBox.data, let url = try? writeTempPDF(name: ref.name, data: data) {
+                                    onShareURL(url)
+                                }
+                            }
+                            .buttonStyle(.glass)
+                        }
+                    }
+                }
+                .padding(32)
+            } else {
+                WaitSpinner()
+            }
+        }
+        .animation(Motion.arrive, value: document == nil)
+        .onAppear { wireController() }
+        .onChange(of: nav.pane) { _, next in
+            if next != .file(ref), controller?.capturingRegion == true {
+                controller?.capturingRegion = false
+            }
+        }
+        .onChange(of: nav.showPane) { _, shown in
+            if nav.split, !shown, controller?.capturingRegion == true {
+                controller?.capturingRegion = false
+            }
+        }
+        .onChange(of: nav.drawer) { _, next in
+            if !nav.split, next != .swarm, controller?.capturingRegion == true {
+                controller?.capturingRegion = false
+            }
+        }
+        .onDisappear {
+            controller?.capturingRegion = false
+            controller?.onShare = nil
+            rawBox.data = nil
+            hasRawData = false
+            document = nil
+            selection = nil
+        }
+        .task(id: "\(ref.path)|\(ref.machine ?? "")|\(reloadTrigger)|\(retryCount)") {
+            document = nil
+            rawBox.data = nil
+            hasRawData = false
+            selection = nil
+            controller?.capturingRegion = false
+            await load()
+        }
+    }
+
+    private func wireController() {
+        controller?.viewKind = "pdf"
+        controller?.canToggleMode = false
+        let name = ref.name
+        let share = onShareURL
+        controller?.onShare = { [weak rawBox] in
+            if let data = rawBox?.data, let url = try? writeTempPDF(name: name, data: data) {
+                share(url)
+            }
+        }
+    }
+
+    private func load() async {
+        error = nil
+        wireController()
+        do {
+            let data = try await model.api.data(ref.rawPath, timeout: 180)
+            guard !Task.isCancelled else { return }
+            rawBox.data = data
+            hasRawData = true
+            guard let doc = PDFDocument(data: data) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            guard !Task.isCancelled else { return }
+            document = doc
+        } catch {
+            guard !Task.isCancelled else { return }
+            if document == nil { self.error = error.localizedDescription }
+        }
+    }
+
+    private func quoteCurrentSelection() {
+        guard let sel = selection,
+              let formatted = PreviewQuote.formatText(
+                selected: sel.text,
+                source: ref.path,
+                page: sel.page,
+                before: sel.before,
+                after: sel.after
+              ) else { return }
+        bridge.clearSelection()
+        withAnimation(Motion.quick) { selection = nil }
+        nav.deliverPreviewQuote(formatted)
+    }
+
+    private func captureRegion(_ viewRect: CGRect, in containerSize: CGSize) {
+        withAnimation(Motion.quick) { controller?.capturingRegion = false }
+        guard containerSize.width > 0, containerSize.height > 0 else { return }
+        let normalized = CGRect(
+            x: viewRect.minX / containerSize.width,
+            y: viewRect.minY / containerSize.height,
+            width: viewRect.width / containerSize.width,
+            height: viewRect.height / containerSize.height
+        )
+        guard let shot = bridge.captureVisibleImage() else { return }
+        let page = bridge.pageNumber(atNormalized: CGPoint(x: normalized.midX, y: normalized.midY))
+        let stem = (ref.name as NSString).deletingPathExtension
+        let filename = page.map { "\(stem)-p\($0).jpg" } ?? "\(stem).jpg"
+        guard let attachment = PreviewSpotlightRenderer.render(
+            source: shot,
+            normalizedSelection: normalized,
+            filename: filename
+        ) else { return }
+        let sourceQuote = PreviewQuote.formatRegionSource(source: ref.path, page: page)
+        nav.deliverPreviewRegion(attachment: attachment, sourceQuote: sourceQuote)
+    }
+}
+
+private func writeTempPDF(name: String, data: Data) throws -> URL {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("files", isDirectory: true)
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let safeName = name.isEmpty ? "document.pdf" : name
+    let url = dir.appendingPathComponent(safeName)
+    try data.write(to: url, options: .atomic)
+    return url
+}
+
+// MARK: - PDFView Bridge & Host
+
+@MainActor
+private final class PDFViewBridge {
+    weak var pdfView: AnnotatablePDFView?
+
+    func clearSelection() {
+        pdfView?.clearSelection()
+    }
+
+    func captureVisibleImage() -> CGImage? {
+        guard let pdfView, pdfView.bounds.width > 4, pdfView.bounds.height > 4 else { return nil }
+#if os(macOS)
+        guard let rep = pdfView.bitmapImageRepForCachingDisplay(in: pdfView.bounds) else { return nil }
+        pdfView.cacheDisplay(in: pdfView.bounds, to: rep)
+        return rep.cgImage
+#else
+        let renderer = UIGraphicsImageRenderer(bounds: pdfView.bounds)
+        let image = renderer.image { _ in
+            pdfView.drawHierarchy(in: pdfView.bounds, afterScreenUpdates: false)
+        }
+        return image.cgImage
+#endif
+    }
+
+    func pageNumber(atNormalized point: CGPoint) -> Int? {
+        guard let pdfView, let doc = pdfView.document else { return nil }
+        let bounds = pdfView.bounds
+        let x = point.x * bounds.width
+#if os(macOS)
+        let y = pdfView.isFlipped ? (point.y * bounds.height) : ((1 - point.y) * bounds.height)
+#else
+        let y = point.y * bounds.height
+#endif
+        if let page = pdfView.page(for: CGPoint(x: x, y: y), nearest: true) {
+            return doc.index(for: page) + 1
+        }
+        if let current = pdfView.currentPage {
+            return doc.index(for: current) + 1
+        }
+        return nil
+    }
+}
+
+/// Extracts selected text, 1-based page number, and surrounding page context from a `PDFView` selection.
+@MainActor
+private func extractPDFSelection(from pdfView: PDFView) -> PreviewTextSelection? {
+    guard let sel = pdfView.currentSelection,
+          let raw = sel.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !raw.isEmpty else { return nil }
+
+    let firstPage = sel.pages.first ?? pdfView.currentPage
+    let pageNum: Int? = firstPage.flatMap { page in
+        guard let doc = pdfView.document else { return nil }
+        return doc.index(for: page) + 1
+    }
+
+    var before = ""
+    var after = ""
+    if let firstPage, let pageText = firstPage.string, !pageText.isEmpty {
+        let nsPage = pageText as NSString
+        let rangeCount = sel.numberOfTextRanges(on: firstPage)
+        if rangeCount > 0 {
+            let firstRange = sel.range(at: 0, on: firstPage)
+            let lastRange = sel.range(at: rangeCount - 1, on: firstPage)
+            let preStart = max(0, firstRange.location - 72)
+            let preLen = max(0, firstRange.location - preStart)
+            if preLen > 0, preStart + preLen <= nsPage.length {
+                before = nsPage.substring(with: NSRange(location: preStart, length: preLen))
+            }
+            let postStart = min(nsPage.length, lastRange.location + lastRange.length)
+            let postLen = min(72, max(0, nsPage.length - postStart))
+            if postLen > 0 {
+                after = nsPage.substring(with: NSRange(location: postStart, length: postLen))
+            }
+        }
+    }
+
+    return PreviewTextSelection(text: raw, before: before, after: after, page: pageNum)
+}
+
+private final class AnnotatablePDFView: PDFView {
+    var onQuoteMenu: (() -> Void)?
+
+#if os(macOS)
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        guard let text = currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty else { return menu }
+        let quote = MenuAction.item("Quote", symbol: "arrowshape.turn.up.left") { [weak self] in
+            self?.onQuoteMenu?()
+        }
+        menu.insertItem(.separator(), at: 0)
+        menu.insertItem(quote, at: 0)
+        return menu
+    }
+#else
+    override func buildMenu(with builder: any UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        guard builder.system == .context else { return }
+        let quote = UICommand(
+            title: "Quote",
+            image: UIImage(systemName: "arrowshape.turn.up.left"),
+            action: #selector(handleQuoteCommand)
+        )
+        builder.insertSibling(UIMenu(options: .displayInline, children: [quote]), beforeMenu: .standardEdit)
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(handleQuoteCommand) {
+            return !(currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    @objc private func handleQuoteCommand() {
+        onQuoteMenu?()
+    }
+#endif
+}
+
+#if os(macOS)
+private struct PDFKitHostView: NSViewRepresentable {
+    let document: PDFDocument
+    let bridge: PDFViewBridge
+    let onSelectionChanged: (PreviewTextSelection?) -> Void
+    let onQuoteMenu: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> AnnotatablePDFView {
+        let view = AnnotatablePDFView()
+        view.autoScales = true
+        view.displayMode = .singlePageContinuous
+        view.displayDirection = .vertical
+        view.displaysPageBreaks = true
+        view.backgroundColor = .systemBackground
+        view.document = document
+        view.onQuoteMenu = onQuoteMenu
+        bridge.pdfView = view
+        context.coordinator.observe(view: view, onSelectionChanged: onSelectionChanged)
+        return view
+    }
+
+    func updateNSView(_ view: AnnotatablePDFView, context: Context) {
+        if view.document !== document {
+            view.document = document
+            view.autoScales = true
+        }
+        view.onQuoteMenu = onQuoteMenu
+        bridge.pdfView = view
+        context.coordinator.onSelectionChanged = onSelectionChanged
+    }
+
+    @MainActor
+    final class Coordinator {
+        var onSelectionChanged: ((PreviewTextSelection?) -> Void)?
+        private nonisolated(unsafe) var observer: NSObjectProtocol?
+
+        deinit {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+        }
+
+        func observe(view: PDFView, onSelectionChanged: @escaping (PreviewTextSelection?) -> Void) {
+            self.onSelectionChanged = onSelectionChanged
+            observer = NotificationCenter.default.addObserver(
+                forName: Notification.Name.PDFViewSelectionChanged,
+                object: view,
+                queue: .main
+            ) { [weak self, weak view] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let view else { return }
+                    self.onSelectionChanged?(extractPDFSelection(from: view))
+                }
+            }
+        }
+    }
+}
+#else
+private struct PDFKitHostView: UIViewRepresentable {
+    let document: PDFDocument
+    let bridge: PDFViewBridge
+    let onSelectionChanged: (PreviewTextSelection?) -> Void
+    let onQuoteMenu: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> AnnotatablePDFView {
+        let view = AnnotatablePDFView()
+        view.autoScales = true
+        view.displayMode = .singlePageContinuous
+        view.displayDirection = .vertical
+        view.displaysPageBreaks = true
+        view.backgroundColor = .systemBackground
+        view.document = document
+        view.onQuoteMenu = onQuoteMenu
+        bridge.pdfView = view
+        context.coordinator.observe(view: view, onSelectionChanged: onSelectionChanged)
+        return view
+    }
+
+    func updateUIView(_ view: AnnotatablePDFView, context: Context) {
+        if view.document !== document {
+            view.document = document
+            view.autoScales = true
+        }
+        view.onQuoteMenu = onQuoteMenu
+        bridge.pdfView = view
+        context.coordinator.onSelectionChanged = onSelectionChanged
+    }
+
+    @MainActor
+    final class Coordinator {
+        var onSelectionChanged: ((PreviewTextSelection?) -> Void)?
+        private nonisolated(unsafe) var observer: NSObjectProtocol?
+
+        deinit {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+        }
+
+        func observe(view: PDFView, onSelectionChanged: @escaping (PreviewTextSelection?) -> Void) {
+            self.onSelectionChanged = onSelectionChanged
+            observer = NotificationCenter.default.addObserver(
+                forName: Notification.Name.PDFViewSelectionChanged,
+                object: view,
+                queue: .main
+            ) { [weak self, weak view] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let view else { return }
+                    self.onSelectionChanged?(extractPDFSelection(from: view))
+                }
+            }
+        }
+    }
+}
+#endif

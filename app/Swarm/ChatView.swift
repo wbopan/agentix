@@ -250,7 +250,12 @@ struct ChatView: View {
                 MarkdownSourceView(text: source.text)
             }
             .sheet(item: $previewImages) { req in
-                MediaPreviewSheet(urls: req.urls, initialIndex: req.index)
+                MediaPreviewSheet(urls: req.urls, initialIndex: req.index, onCaptureRegion: { att in
+                    guard let composer = host.composer,
+                          composer.config.screen == .chat,
+                          !composer.config.readOnly else { return }
+                    if composer.addFiles([att]) > 0 { composer.focus() }
+                })
                     .environment(model)
                     .sheetSize()
             }

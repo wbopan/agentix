@@ -21,7 +21,14 @@ final class WebTab: Identifiable {
     var title: String
     /// The machine a localhost or `file://` address is on; nil is the main machine.
     let node: String?
+    /// Active region-capture mode over this webpage (toggled from the top/bottom bar).
+    var capturingRegion = false
+    /// Current non-empty DOM text selection inside this webpage (synced by `agentixSelection`).
+    var selectedText: PreviewTextSelection?
+    /// Monotonically incremented on navigation, reload, drop, or disappear to invalidate in-flight async captures.
+    @ObservationIgnored var navigationRevision: Int = 0
     @ObservationIgnored private var made: WebPage?
+    @ObservationIgnored private var selectionHandler: WebSelectionHandler?
     /// Bumped when the page is made again in another cookie store.
     private var version = 0
     /// The machine port the page shows, while it is a localhost page.
@@ -187,6 +194,9 @@ final class WebTab: Identifiable {
     /// Goes to an address typed or picked for this tab.
     func open(_ url: URL) {
         self.url = url
+        navigationRevision &+= 1
+        capturingRegion = false
+        selectedText = nil
         let remote = Self.remote(url, node: node) != nil
         if let made, madeRemote == remote {
             made.load(URLRequest(url: loadURL(url)))
@@ -223,6 +233,20 @@ final class WebTab: Identifiable {
             )
             config.userContentController.addUserScript(script)
         }
+        let handler = WebSelectionHandler { [weak self] next in
+            guard let self else { return }
+            if self.selectedText != next {
+                withAnimation(Motion.quick) { self.selectedText = next }
+            }
+        }
+        selectionHandler = handler
+        config.userContentController.add(handler, contentWorld: .defaultClient, name: "agentixSelection")
+        config.userContentController.addUserScript(WKUserScript(
+            source: Self.selectionObserverScript,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true,
+            in: .defaultClient
+        ))
         let page = WebPage(configuration: config)
         if remote { Self.enableSystemAppearance(on: page) }
         _ = page.customUserAgent
@@ -230,6 +254,155 @@ final class WebTab: Identifiable {
             BugReport.watch(webView, name: "web")
         }
         return page
+    }
+
+    private static let selectionObserverScript = #"""
+    (function(){
+      if (window.__agentixSelInstalled) return;
+      window.__agentixSelInstalled = true;
+      var timer = null;
+      var SKIP_TAGS = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, TEXTAREA: 1, SELECT: 1, OPTION: 1 };
+      function hasVisibleBox(el) {
+        if (!el || !el.getClientRects) return false;
+        var rects = el.getClientRects();
+        for (var i = 0; i < rects.length; i++) {
+          if (rects[i].width >= 1 && rects[i].height >= 1) return true;
+        }
+        return false;
+      }
+      function isClippedZero(el, st) {
+        if (st.fontSize === "0px") return true;
+        if (st.clip && /^rect\(0px,\s*0px,\s*0px,\s*0px\)$/.test(st.clip)) return true;
+        if (st.clipPath && /^inset\((50|100)%\)/.test(st.clipPath)) return true;
+        var clips = st.overflow === "hidden" || st.overflow === "clip" || st.overflowX === "hidden" || st.overflowY === "hidden";
+        if (clips) {
+          var box = el.getBoundingClientRect();
+          if (!box || box.width < 1 || box.height < 1) return true;
+        }
+        return false;
+      }
+      function isVisibleElement(el, stopAt) {
+        var cur = el;
+        while (cur && cur.nodeType === 1) {
+          if (SKIP_TAGS[cur.tagName] || cur.hidden) return false;
+          if (cur.getAttribute && cur.getAttribute("aria-hidden") === "true") return false;
+          var st = window.getComputedStyle(cur);
+          if (!st || st.display === "none" || st.visibility === "hidden" || st.visibility === "collapse" || st.opacity === "0") return false;
+          if (isClippedZero(cur, st) || !hasVisibleBox(cur)) return false;
+          if (cur === stopAt) break;
+          cur = cur.parentElement;
+        }
+        return hasVisibleBox(el);
+      }
+      function textNodeVisible(node, block) {
+        var parent = node.parentElement;
+        if (!parent || !isVisibleElement(parent, block)) return false;
+        if (!node.nodeValue || !node.nodeValue.trim()) return true;
+        var nr = document.createRange();
+        nr.selectNodeContents(node);
+        return hasVisibleBox(nr);
+      }
+      function visibleContext(block, range) {
+        var before = "", after = "";
+        var walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+        var node;
+        while ((node = walker.nextNode())) {
+          var val = node.nodeValue;
+          if (!val) continue;
+          if (!textNodeVisible(node, block)) continue;
+          var cStart = range.comparePoint(node, 0);
+          var cEnd = range.comparePoint(node, val.length);
+          if (cEnd < 0 || (cStart < 0 && cEnd === 0 && node !== range.startContainer)) {
+            before += val;
+            if (before.length > 160) before = before.slice(-160);
+          } else if (cStart > 0 || (cStart === 0 && cEnd > 0 && node !== range.endContainer)) {
+            after += val;
+            if (after.length >= 96) break;
+          } else {
+            if (node === range.startContainer && range.startOffset > 0) {
+              before += val.slice(0, range.startOffset);
+            }
+            if (node === range.endContainer && range.endOffset < val.length) {
+              after += val.slice(range.endOffset);
+              if (after.length >= 96) break;
+            }
+          }
+        }
+        return { before: before.slice(-72), after: after.slice(0, 72) };
+      }
+      function emit(){
+        var mh = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agentixSelection;
+        if (!mh) return;
+        try {
+          var sel = window.getSelection();
+          if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+            mh.postMessage({ text: "", before: "", after: "" });
+            return;
+          }
+          var text = String(sel.toString() || "").trim();
+          if (!text) {
+            mh.postMessage({ text: "", before: "", after: "" });
+            return;
+          }
+          var before = "", after = "";
+          try {
+            var range = sel.getRangeAt(0);
+            var node = range.commonAncestorContainer;
+            var el = node && node.nodeType === 1 ? node : (node && node.parentElement);
+            var block = (el && el.closest && el.closest("p,li,td,th,blockquote,pre,h1,h2,h3,h4,h5,h6,article,section,div")) || el;
+            if (block && isVisibleElement(block, block)) {
+              var ctx = visibleContext(block, range);
+              before = ctx.before;
+              after = ctx.after;
+            }
+          } catch (_) {
+            before = "";
+            after = "";
+          }
+          mh.postMessage({ text: text.slice(0, 4000), before: before, after: after });
+        } catch (_) {}
+      }
+      document.addEventListener("selectionchange", function(){
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(emit, 120);
+      });
+      emit();
+    })();
+    """#
+
+    /// Identity of the currently live `WebPage`, used to discard stale async captures if the page is dropped or recreated.
+    func currentPageObjectID() -> ObjectIdentifier? {
+        made.map(ObjectIdentifier.init)
+    }
+
+    /// Source string attached to quotes and region captures from this tab (file path for `file://`, URL otherwise).
+    var sourceLabel: String? {
+        guard let url else { return nil }
+        return url.isFileURL ? url.path : url.absoluteString
+    }
+
+    func clearSelection() {
+        selectedText = nil
+        guard let made else { return }
+        Task {
+            _ = try? await made.callJavaScript("window.getSelection()?.removeAllRanges()", contentWorld: .defaultClient)
+        }
+    }
+
+    /// Captures the visible webpage viewport and crops a single expanded spotlight image around `normalizedRect`.
+    func captureRegion(_ normalizedRect: CGRect) async -> Attachment? {
+        guard let made, let webView = Self.backingWebView(of: made),
+              webView.window != nil, webView.bounds.width > 4, webView.bounds.height > 4 else { return nil }
+        let config = WKSnapshotConfiguration()
+        config.afterScreenUpdates = false
+        let image: PlatformImage? = await withCheckedContinuation { cont in
+            webView.takeSnapshot(with: config) { img, _ in
+                cont.resume(returning: img)
+            }
+        }
+        guard let image, let cg = PreviewSpotlightRenderer.uprightCGImage(from: image) else { return nil }
+        let filename = url?.isFileURL == true ? (url?.lastPathComponent ?? "page.jpg") : (url?.host() ?? "page")
+        return PreviewSpotlightRenderer.render(source: cg, normalizedSelection: normalizedRect, filename: filename)
     }
 
     /// Enables `-apple-visual-effect: -apple-system-glass-material` on `WebPage`'s underlying
@@ -288,7 +461,12 @@ final class WebTab: Identifiable {
     }
 
     var isLive: Bool { made != nil }
-    func drop() { made = nil }
+    func drop() {
+        navigationRevision &+= 1
+        capturingRegion = false
+        selectedText = nil
+        made = nil
+    }
     /// Starts loading the page off screen, so its chat opens on a page that is already there.
     func warm() { _ = page }
 
@@ -530,23 +708,46 @@ struct PageView: View {
     @Environment(Nav.self) private var nav
     let tab: WebTab
     @State private var covered = true
+    @State private var captureTask: Task<Void, Never>?
 
     var body: some View {
         let page = tab.page
-        PinnedWebView(page: page, backForward: nav.split)
-            .overlay(alignment: .top) {
-                if covered, let shot = tab.snapshot {
-                    GeometryReader { geo in
-                        Image(platformImage: shot)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
-                            .clipped()
+        ZStack(alignment: .bottom) {
+            PinnedWebView(page: page, backForward: nav.split)
+                .overlay(alignment: .top) {
+                    if covered, let shot = tab.snapshot {
+                        GeometryReader { geo in
+                            Image(platformImage: shot)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+                                .clipped()
+                        }
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
                     }
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
                 }
+                .overlay {
+                    if tab.capturingRegion {
+                        RegionCaptureOverlay(
+                            onCapture: { viewRect, size in
+                                captureRegion(viewRect, in: size)
+                            },
+                            onCancel: {
+                                withAnimation(Motion.quick) { tab.capturingRegion = false }
+                            }
+                        )
+                        .transition(.opacity)
+                    }
+                }
+
+            if !tab.capturingRegion, let sel = tab.selectedText {
+                SelectionQuotePill {
+                    quoteSelection(sel)
+                }
+                .padding(.bottom, 18)
             }
+        }
             .onChange(of: page.title, initial: true) { _, title in
                 guard !title.isEmpty, title != tab.title else { return }
                 tab.title = title
@@ -555,11 +756,22 @@ struct PageView: View {
             .onChange(of: page.url, initial: true) { _, loaded in
                 guard let loaded, let url = tab.shown(loaded), url != tab.url else { return }
                 tab.url = url
+                tab.navigationRevision &+= 1
+                captureTask?.cancel()
+                captureTask = nil
+                tab.selectedText = nil
+                tab.capturingRegion = false
                 nav.saveTabs()
             }
             .onChange(of: page.isLoading) { _, loading in
-                // A finished navigation is what the page looks like now.
-                if !loading, !covered {
+                if loading {
+                    tab.navigationRevision &+= 1
+                    captureTask?.cancel()
+                    captureTask = nil
+                    tab.selectedText = nil
+                    tab.capturingRegion = false
+                } else if !covered {
+                    // A finished navigation is what the page looks like now.
                     Task {
                         try? await Task.sleep(for: .milliseconds(600))
                         tab.capture(force: true)
@@ -568,10 +780,72 @@ struct PageView: View {
             }
             .onAppear { tab.loadSnapshotIfNeeded() }
             .task(id: tab.id) { await reveal(page) }
+            .onChange(of: nav.pane) { _, next in
+                if next != .web(tab.id), tab.capturingRegion {
+                    tab.capturingRegion = false
+                }
+            }
+            .onChange(of: nav.showPane) { _, shown in
+                if nav.split, !shown, tab.capturingRegion {
+                    tab.capturingRegion = false
+                }
+            }
+            .onChange(of: nav.drawer) { _, next in
+                if !nav.split, next != .swarm, tab.capturingRegion {
+                    tab.capturingRegion = false
+                }
+            }
             .onDisappear {
+                tab.navigationRevision &+= 1
+                captureTask?.cancel()
+                captureTask = nil
+                tab.capturingRegion = false
+                tab.selectedText = nil
                 tab.capture(force: true)
                 tab.hiddenSince = .now
             }
+    }
+
+    private func quoteSelection(_ sel: PreviewTextSelection) {
+        guard let formatted = PreviewQuote.formatText(
+            selected: sel.text,
+            source: tab.sourceLabel,
+            before: sel.before,
+            after: sel.after
+        ) else { return }
+        tab.clearSelection()
+        nav.deliverPreviewQuote(formatted)
+    }
+
+    private func captureRegion(_ viewRect: CGRect, in containerSize: CGSize) {
+        withAnimation(Motion.quick) { tab.capturingRegion = false }
+        guard containerSize.width > 0, containerSize.height > 0 else { return }
+        let normalized = CGRect(
+            x: viewRect.minX / containerSize.width,
+            y: viewRect.minY / containerSize.height,
+            width: viewRect.width / containerSize.width,
+            height: viewRect.height / containerSize.height
+        )
+        let sourceQuote = PreviewQuote.formatRegionSource(source: tab.sourceLabel)
+        let expectedDraftID = nav.previewTargetDraftID()
+        let expectedTabID = tab.id
+        let expectedRevision = tab.navigationRevision
+        let expectedPageID = tab.currentPageObjectID()
+        guard let expectedDraftID else { return }
+
+        captureTask?.cancel()
+        captureTask = Task {
+            guard let attachment = await tab.captureRegion(normalized) else { return }
+            guard !Task.isCancelled,
+                  tab.id == expectedTabID,
+                  tab.navigationRevision == expectedRevision,
+                  tab.currentPageObjectID() == expectedPageID else { return }
+            nav.deliverPreviewRegion(
+                attachment: attachment,
+                sourceQuote: sourceQuote,
+                expectedDraftID: expectedDraftID
+            )
+        }
     }
 
     private func reveal(_ page: WebPage) async {
@@ -780,6 +1054,19 @@ struct PhoneWebPage: View {
             }
             .disabled(page.backForwardList.forwardList.isEmpty)
             Spacer()
+            if tab.url != nil {
+                Button {
+                    withAnimation(Motion.quick) { tab.capturingRegion.toggle() }
+                } label: {
+                    Image(systemName: tab.capturingRegion ? "xmark" : "viewfinder")
+                        .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
+                        .foregroundStyle(tab.capturingRegion ? Color.accentColor : Color.primary)
+                        .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
+                        .glassControl(.circle)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(tab.capturingRegion ? "Cancel Selection" : "Select Region")
+            }
             if let url = tab.url {
                 ShareLink(item: url) { barIcon("square.and.arrow.up") }
                     .buttonStyle(.plain)
@@ -806,5 +1093,29 @@ struct PhoneWebPage: View {
             .foregroundStyle(.primary)
             .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
             .glassControl(.circle)
+    }
+}
+
+/// Breaks the `WKUserContentController` -> handler retain cycle for webpage text selection tracking.
+@MainActor
+private final class WebSelectionHandler: NSObject, WKScriptMessageHandler {
+    private let onUpdate: (PreviewTextSelection?) -> Void
+
+    init(onUpdate: @escaping (PreviewTextSelection?) -> Void) {
+        self.onUpdate = onUpdate
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any] else { return }
+        let rawText = ((body["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawText.isEmpty else {
+            onUpdate(nil)
+            return
+        }
+        let text = String(rawText.prefix(ComposerQuote.maxLength))
+        let maxCtx = PreviewQuote.contextRadius * 2
+        let before = String(((body["before"] as? String) ?? "").suffix(maxCtx))
+        let after = String(((body["after"] as? String) ?? "").prefix(maxCtx))
+        onUpdate(PreviewTextSelection(text: text, before: before, after: after))
     }
 }

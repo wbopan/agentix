@@ -12,13 +12,17 @@ struct MediaPreviewSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let urls: [String]
+    var onCaptureRegion: ((Attachment) -> Void)? = nil
     @State private var index: Int
     @State private var images: [Int: PlatformImage] = [:]
     @State private var failed = Set<Int>()
     @State private var copied = false
+    @State private var capturingRegion = false
+    @State private var viewportTracker = ImageViewportTracker()
 
-    init(urls: [String], initialIndex: Int = 0) {
+    init(urls: [String], initialIndex: Int = 0, onCaptureRegion: ((Attachment) -> Void)? = nil) {
         self.urls = urls
+        self.onCaptureRegion = onCaptureRegion
         let clamped = urls.isEmpty ? 0 : min(max(0, initialIndex), urls.count - 1)
         _index = State(initialValue: clamped)
     }
@@ -70,7 +74,7 @@ struct MediaPreviewSheet: View {
                         let url = urls[index]
                         ZStack {
                             if let img = images[index] {
-                                ZoomableImageView(image: img)
+                                ZoomableImageView(image: img, viewport: viewportTracker)
                             } else if failed.contains(index) {
                                 ContentUnavailableView("Couldn't load image", systemImage: "photo")
                             } else {
@@ -85,7 +89,7 @@ struct MediaPreviewSheet: View {
                         ForEach(Array(urls.enumerated()), id: \.offset) { i, url in
                             ZStack {
                                 if let img = images[i] {
-                                    ZoomableImageView(image: img)
+                                    ZoomableImageView(image: img, viewport: i == index ? viewportTracker : nil)
                                 } else if failed.contains(i) {
                                     ContentUnavailableView("Couldn't load image", systemImage: "photo")
                                 } else {
@@ -100,7 +104,20 @@ struct MediaPreviewSheet: View {
 #endif
                 }
 
-                if showsNavArrows, urls.count > 1 {
+                if capturingRegion, let img = currentImage {
+                    RegionCaptureOverlay(
+                        handlesEscape: false,
+                        onCapture: { viewRect, size in
+                            captureRegion(viewRect, in: size, image: img)
+                        },
+                        onCancel: {
+                            withAnimation(Motion.quick) { capturingRegion = false }
+                        }
+                    )
+                    .transition(.opacity)
+                }
+
+                if !capturingRegion, showsNavArrows, urls.count > 1 {
                     HStack {
                         if index > 0 {
                             navArrow("chevron.left") { withAnimation(Motion.standard) { index -= 1 } }
@@ -137,16 +154,38 @@ struct MediaPreviewSheet: View {
                             }
                             .buttonBorderShape(.circle)
                             .accessibilityLabel("Share image")
+
+                            if onCaptureRegion != nil {
+                                Button {
+                                    withAnimation(Motion.quick) { capturingRegion.toggle() }
+                                } label: {
+                                    RoundIcon(symbol: capturingRegion ? "xmark" : "viewfinder")
+                                        .foregroundStyle(capturingRegion ? Color.accentColor : Color.primary)
+                                }
+                                .buttonBorderShape(.circle)
+                                .help(capturingRegion ? "Cancel Selection" : "Select Region")
+                                .accessibilityLabel(capturingRegion ? "Cancel Selection" : "Select Region")
+                            }
                         }
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
-                        .keyboardShortcut(.cancelAction)
                 }
+            }
+            .onChange(of: index) { _, _ in
+                capturingRegion = false
             }
             .background {
                 Group {
+                    Button(capturingRegion ? "Cancel Selection" : "Done") {
+                        if capturingRegion {
+                            withAnimation(Motion.quick) { capturingRegion = false }
+                        } else {
+                            dismiss()
+                        }
+                    }
+                    .keyboardShortcut(.cancelAction)
                     Button("Previous") { if index > 0 { withAnimation(Motion.standard) { index -= 1 } } }
                         .keyboardShortcut(.leftArrow, modifiers: [])
                     Button("Next") { if index + 1 < urls.count { withAnimation(Motion.standard) { index += 1 } } }
@@ -180,6 +219,29 @@ struct MediaPreviewSheet: View {
         }
     }
 
+    private func captureRegion(_ viewRect: CGRect, in containerSize: CGSize, image: PlatformImage) {
+        withAnimation(Motion.quick) { capturingRegion = false }
+        let normalized: CGRect?
+        if let mapper = viewportTracker.mapViewRectToNormalizedImage {
+            normalized = mapper(viewRect)
+        } else {
+            normalized = PreviewImageMath.normalizedRectInImage(
+                selectionInImageView: viewRect,
+                imageViewSize: containerSize,
+                imageSize: image.pixelSize
+            )
+        }
+        guard let normalized,
+              let cg = PreviewSpotlightRenderer.uprightCGImage(from: image),
+              let attachment = PreviewSpotlightRenderer.render(
+                source: cg,
+                normalizedSelection: normalized,
+                filename: currentTitle
+              ) else { return }
+        onCaptureRegion?(attachment)
+        dismiss()
+    }
+
     private func load(index i: Int, url: String) async {
         guard images[i] == nil else { return }
         guard let data = await ChatMediaCache.shared.loadImageData(for: url, api: model.api) else {
@@ -201,6 +263,7 @@ struct MediaPreviewSheet: View {
 /// `UIScrollView`-backed zoomable image with pinch-to-zoom and double-tap zoom.
 struct ZoomableImageView: UIViewRepresentable {
     let image: UIImage
+    var viewport: ImageViewportTracker? = nil
 
     func makeUIView(context: Context) -> UIScrollView {
         let scroll = UIScrollView()
@@ -227,6 +290,7 @@ struct ZoomableImageView: UIViewRepresentable {
         ])
 
         context.coordinator.imageView = imageView
+        bindViewport(scroll: scroll, imageView: imageView)
 
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.doubleTap(_:)))
         tap.numberOfTapsRequired = 2
@@ -239,6 +303,22 @@ struct ZoomableImageView: UIViewRepresentable {
         if context.coordinator.imageView?.image !== image {
             context.coordinator.imageView?.image = image
             uiView.setZoomScale(1, animated: false)
+        }
+        if let imageView = context.coordinator.imageView {
+            bindViewport(scroll: uiView, imageView: imageView)
+        }
+    }
+
+    private func bindViewport(scroll: UIScrollView, imageView: UIImageView) {
+        viewport?.mapViewRectToNormalizedImage = { [weak scroll, weak imageView, image] viewRect in
+            guard let scroll, let imageView else { return nil }
+            return PreviewImageMath.normalizedRectInZoomedViewport(
+                selectionInViewport: viewRect,
+                contentOffset: scroll.bounds.origin,
+                zoomScale: scroll.zoomScale,
+                imageViewUnscaledSize: imageView.bounds.size,
+                imageSize: image.size
+            )
         }
     }
 

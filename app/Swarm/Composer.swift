@@ -1151,9 +1151,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     // MARK: Attachments
 
-    func appendAttachments(_ list: [(id: String, attachment: Attachment)]) {
-        guard !list.isEmpty else { return }
+    @discardableResult
+    func appendAttachments(_ list: [(id: String, attachment: Attachment)]) -> Int {
+        guard !list.isEmpty else { return 0 }
         showError(nil)
+        var added = 0
         for entry in list {
             if attachments.count >= ImagePrep.maxAttachments {
                 showError("Up to \(ImagePrep.maxAttachments) attachments per message")
@@ -1161,14 +1163,17 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             }
             let thumb = entry.attachment.isImage ? UIImage(data: entry.attachment.data)?.preparingThumbnail(of: CGSize(width: 168, height: 168)) : nil
             attachments.append((entry.id, entry.attachment, thumb))
+            added += 1
         }
         historyIndex = -1
         renderAttachments()
         syncActionButton()
+        return added
     }
 
     /// Images and files from paste or a drop, normalized like the pickers' and staged as draft media.
-    func addFiles(_ items: [Attachment]) {
+    @discardableResult
+    func addFiles(_ items: [Attachment]) -> Int {
         appendAttachments(items.map { (ChatMediaCache.shared.saveDraft($0), $0) })
     }
 

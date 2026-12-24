@@ -881,8 +881,8 @@ struct SwarmPane: View {
             FileViewerView(
                 ref: ref,
                 scopeID: scopeID,
-                topPadding: (ref.isImage || ref.isMedia || ref.isQuickLook) ? effectiveBarHeight : artifactTopPadding,
-                minTopClearance: (ref.isImage || ref.isMedia || ref.isQuickLook) ? 0 : artifactMinTopClearance,
+                topPadding: (ref.isImage || ref.isPDF || ref.isMedia || ref.isQuickLook) ? effectiveBarHeight : artifactTopPadding,
+                minTopClearance: (ref.isImage || ref.isPDF || ref.isMedia || ref.isQuickLook) ? 0 : artifactMinTopClearance,
                 reloadTrigger: fileReload,
                 controller: fileController
             )

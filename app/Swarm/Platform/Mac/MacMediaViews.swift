@@ -1,10 +1,12 @@
 #if os(macOS)
+import AgentixCore
 import AppKit
 import SwiftUI
 
 /// A zoomable image: pinch or ⌘-scroll to zoom, double-click to zoom in on a point or back out.
 struct ZoomableImageView: NSViewRepresentable {
     let image: NSImage
+    var viewport: ImageViewportTracker? = nil
 
     func makeNSView(context: Context) -> ZoomScrollView {
         let scroll = ZoomScrollView()
@@ -18,6 +20,7 @@ struct ZoomableImageView: NSViewRepresentable {
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.image = image
         scroll.documentView = imageView
+        bindViewport(scroll: scroll, imageView: imageView)
         return scroll
     }
 
@@ -26,6 +29,31 @@ struct ZoomableImageView: NSViewRepresentable {
         if imageView.image !== image {
             imageView.image = image
             scroll.magnification = 1
+        }
+        bindViewport(scroll: scroll, imageView: imageView)
+    }
+
+    private func bindViewport(scroll: ZoomScrollView, imageView: NSImageView) {
+        viewport?.mapViewRectToNormalizedImage = { [weak scroll, weak imageView, image] viewRect in
+            guard let scroll, let imageView else { return nil }
+            let inScroll = CGRect(
+                x: viewRect.minX,
+                y: scroll.isFlipped ? viewRect.minY : (scroll.bounds.height - viewRect.maxY),
+                width: viewRect.width,
+                height: viewRect.height
+            )
+            let inDoc = scroll.convert(inScroll, to: imageView)
+            let topLeftInDoc = CGRect(
+                x: inDoc.minX,
+                y: imageView.isFlipped ? inDoc.minY : (imageView.bounds.height - inDoc.maxY),
+                width: inDoc.width,
+                height: inDoc.height
+            )
+            return PreviewImageMath.normalizedRectInImage(
+                selectionInImageView: topLeftInDoc,
+                imageViewSize: imageView.bounds.size,
+                imageSize: image.pixelSize
+            )
         }
     }
 
