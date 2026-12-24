@@ -57,7 +57,7 @@ export const SwarmAction = z.discriminatedUnion("action", [
     history: z.array(z.string()),
     below: z.string().nullable(),
   }),
-  act("composerQuote", { draftId: z.string().optional(), text: z.string(), focus: z.boolean(), unique: z.boolean() }),
+  act("composerQuote", { draftId: z.string().optional(), text: z.string(), focus: z.boolean(), unique: z.boolean(), preserveWhitespace: z.boolean().optional() }),
   /** `data` is base64 without a `data:` prefix. */
   act("composerFiles", { draftId: z.string().optional(), files: z.array(z.object({ name: z.string(), mime: z.string(), data: z.string() })) }),
   act("composerKey", { key: z.enum(["enter", "escape", "queue"]) }),

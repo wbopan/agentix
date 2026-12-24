@@ -6,7 +6,7 @@ public enum ComposerQuote {
     public static let maxLength = 4000
 
     /// Trims blank leading/trailing lines and caps length at `maxLength` characters.
-    public static func normalize(_ raw: String) -> String? {
+    public static func normalize(_ raw: String, preserveWhitespace: Bool = false) -> String? {
         var lines = raw
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -17,7 +17,8 @@ public enum ComposerQuote {
         while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
             lines.removeLast()
         }
-        var joined = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        var joined = lines.joined(separator: "\n")
+        if !preserveWhitespace { joined = joined.trimmingCharacters(in: .whitespacesAndNewlines) }
         if joined.count > maxLength { joined = String(joined.prefix(maxLength)) }
         return joined.isEmpty ? nil : joined
     }
@@ -33,7 +34,7 @@ public enum ComposerQuote {
 
     /// Formats a quote as Markdown blockquote lines (`> ` per line, `>` for blank interior lines).
     public static func quoteLines(_ raw: String) -> String {
-        guard let normalized = normalize(raw) else { return "" }
+        guard let normalized = normalize(raw, preserveWhitespace: true) else { return "" }
         return normalized
             .components(separatedBy: "\n")
             .map { $0.isEmpty ? ">" : "> " + $0 }
@@ -74,7 +75,7 @@ public enum ComposerQuote {
         while i < lines.count, lines[i].trimmingCharacters(in: .whitespaces).isEmpty {
             i += 1
         }
-        guard let quote = normalize(qLines.joined(separator: "\n")) else {
+        guard let quote = normalize(qLines.joined(separator: "\n"), preserveWhitespace: true) else {
             return (nil, raw)
         }
         let body = lines[i...].joined(separator: "\n")

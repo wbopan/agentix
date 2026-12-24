@@ -26,6 +26,16 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator(".turn-source-time")).toBeVisible();
 });
 
+async function checkKeyboardCopy(page: Page, expected: string) {
+  await page.evaluate(() => {
+    document.addEventListener("copy", e => {
+      document.body.dataset.copied = e.clipboardData?.getData("text/plain");
+    }, { once: true });
+  });
+  await page.keyboard.press("ControlOrMeta+c");
+  await expect(page.locator("body")).toHaveAttribute("data-copied", expected);
+}
+
 async function checkActions(page: Page, text: string) {
   for (const [button, action] of [["copy", "copyText"], ["quote", "composerQuote"]]) {
     await page.locator(`#selection-reply [data-sel-action="${button}"]`).click();
@@ -57,13 +67,7 @@ test("cross-message selection skips attribution and quote headers @gate", async 
     getSelection()!.setBaseAndExtent(start, 0, end, end.textContent!.length);
   });
   const expected = [user, agent, next].join("\n");
-  await page.evaluate(() => {
-    document.addEventListener("copy", e => {
-      document.body.dataset.copied = e.clipboardData?.getData("text/plain");
-    }, { once: true });
-  });
-  await page.keyboard.press("ControlOrMeta+c");
-  await expect(page.locator("body")).toHaveAttribute("data-copied", expected);
+  await checkKeyboardCopy(page, expected);
   await checkActions(page, expected);
 });
 
@@ -119,3 +123,74 @@ test("code labels and controls stay out of selected markdown @gate", async ({ pa
   const quote = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").at(-1)?.text);
   expect(quote).toMatch(/^Example\n+print\(42\)$/);
 });
+
+async function showCard(page: Page) {
+  await page.evaluate(() => {
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "card-selection", state: "idle",
+      items: [
+        { id: "card", ord: 1, kind: "tool", tool: {
+          name: "user_message", status: "done",
+          msg: { ids: ["msg_card"], head_id: "msg_card", bubbles: ["Before"], last_message: true,
+            card: { blocks: [
+              { type: "header", text: "Status", accessory: { type: "badge", text: "Pending" } },
+              { type: "section", text: "Read `sample`\n\n```js\nlet cardCode = 4;\n```" },
+              { type: "table", headers: ["Key", "Value"], rows: [["Result", "Four"]] },
+              { type: "time", timestamp: 1700000000 },
+              { type: "actions", elements: [{ id: "accept", label: "Approve" }] },
+            ] },
+          },
+        } },
+        { id: "after", ord: 2, kind: "user", text: "After" },
+      ],
+    });
+  });
+  await expect(page.locator(".icard-btn")).toBeVisible();
+}
+
+test("card body code is selectable, card controls and metadata are not @gate", async ({ page }) => {
+  await showCard(page);
+  const styles = await page.evaluate(() =>
+    [".icard-title", ".icard-badge", ".icard-time", ".icard-btn", ".icard-section-body p", ".icard-table td"].map(selector =>
+      getComputedStyle(document.querySelector(selector)!).webkitUserSelect));
+  expect.soft(styles).toEqual(["none", "none", "none", "none", "text", "text"]);
+  await page.locator(".icard-section-body pre code").click({ clickCount: 3, position: { x: 10, y: 8 } });
+  expect(await page.evaluate(() => getSelection()!.toString().trim())).toBe("let cardCode = 4;");
+  await checkActions(page, "let cardCode = 4;");
+});
+
+test("a selection across a card includes section text, code and table cells only @gate", async ({ page }) => {
+  await showCard(page);
+  await page.evaluate(() => {
+    const start = document.querySelector(".agent-body p")!;
+    const end = document.querySelector(".user-text")!;
+    getSelection()!.setBaseAndExtent(start, 0, end, end.childNodes.length);
+  });
+  const expected = "Before\nRead sample\n\nlet cardCode = 4;\nKey\tValue\nResult\tFour\nAfter";
+  await checkKeyboardCopy(page, expected);
+  await checkActions(page, expected);
+});
+
+for (const cross of [false, true]) {
+  test(`indented code survives keyboard copy, Copy and Quote ${cross ? "across messages" : "within pre"} @gate`, async ({ page }) => {
+    const code = "    foo()\n    bar()";
+    await page.evaluate(code => {
+      window.SwarmChat.receive({
+        type: "setSession", sessionId: "code-selection", state: "idle",
+        items: [
+          { id: "py", ord: 1, kind: "agent", text: "```python\n" + code + "\n```" },
+          { id: "after", ord: 2, kind: "user", text: "After" },
+        ],
+      });
+    }, code);
+    await expect(page.locator("pre code")).toBeVisible();
+    await page.evaluate(cross => {
+      const start = document.querySelector("pre code")!;
+      const end = cross ? document.querySelector(".user-text")! : start;
+      getSelection()!.setBaseAndExtent(start, 0, end, end.childNodes.length);
+    }, cross);
+    const expected = cross ? code + "\nAfter" : code;
+    await checkKeyboardCopy(page, expected);
+    await checkActions(page, expected);
+  });
+}

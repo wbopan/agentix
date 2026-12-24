@@ -484,6 +484,20 @@ test("Channels and the Wiki load their app pages @gate", async ({ page }) => {
   await expect(page.locator("#composer")).toBeVisible();
 });
 
+test("quoting selected code preserves indentation in the outgoing message @gate", async ({ page }) => {
+  const id = await newConversation("Question");
+  hub.sessions.get(id)!.items.push({ id: "py", ord: 5, kind: "agent", text: "```python\n    foo()\n    bar()\n```", ts: Date.now() / 1000 });
+  await signIn(page, `#/chat/${id}`);
+  const chat = chatFrame(page);
+  await chat.locator("pre code").evaluate(el => getSelection()!.selectAllChildren(el));
+  await chat.locator('#selection-reply [data-sel-action="quote"]').click();
+  await page.fill("#draft", "Reply");
+  await page.click("#send");
+  await expect.poll(() => hub.seen.filter((r) => r.path === `/v1/sessions/${id}/messages`).at(-1)?.body).toMatchObject({
+    text: ">     foo()\n>     bar()\n\nReply",
+  });
+});
+
 test("single-quote embedded pill in the composer @gate", async ({ page }) => {
   const id = await newConversation("First message");
   const other = await newConversation("Second session");

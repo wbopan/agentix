@@ -641,7 +641,9 @@ extension ChatWebHost {
         case "composerQuote":
             guard let composer, body["draftId"] as? String == composer.draftID.uuidString else { break }
             if let text = body["text"] as? String {
-                composer.insertQuote(text, focus: (body["focus"] as? Bool) ?? true, unique: (body["unique"] as? Bool) ?? false)
+                composer.insertQuote(text, focus: (body["focus"] as? Bool) ?? true,
+                                     unique: (body["unique"] as? Bool) ?? false,
+                                     preserveWhitespace: (body["preserveWhitespace"] as? Bool) ?? false)
             }
         case "composerFiles":
             guard let composer, body["draftId"] as? String == composer.draftID.uuidString else { break }

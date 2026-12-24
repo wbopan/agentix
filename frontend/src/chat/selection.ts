@@ -25,7 +25,7 @@ export interface PillPlacementInput {
   preferAbove?: boolean;
 }
 
-export const MESSAGE_BODY = ".agent-body, .user-text, .inbox-body .bpanel-line, .question-title, .question-answer:not(.empty), .block-failure-text";
+export const MESSAGE_BODY = ".agent-body, .icard-section-body, .icard-table-wrap, .user-text, .inbox-body .bpanel-line, .question-title, .question-answer:not(.empty), .block-failure-text";
 export const INLINE_CHROME = ".sr-only, .md-code-head, .md-carousel-nav, .md-alert-title, .md-diff-sign, .task-box, .block-failure-count, button";
 const NON_SELECTABLE_CHROME = INLINE_CHROME + ", .katex-mathml";
 
@@ -66,7 +66,7 @@ export function collectSelectionLines(range: Range, viewportHeight = window.inne
   const cullBottom = viewportHeight + 16;
 
   const clipBounds = (el: Element | null): { left: number; right: number } | null => {
-    const scroller = el?.closest<HTMLElement>("pre, .md-table-wrap, .md-math, .md-carousel-track");
+    const scroller = el?.closest<HTMLElement>("pre, .md-table-wrap, .icard-table-wrap, .md-math, .md-carousel-track");
     if (!scroller) return null;
     const sr = scroller.getBoundingClientRect();
     return sr.width > 0.5 ? { left: sr.left, right: sr.right } : null;

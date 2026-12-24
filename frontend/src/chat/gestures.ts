@@ -41,12 +41,12 @@ export interface GestureDeps {
   isReaderScroll: () => boolean;
   getLastBlocks: () => ChatBlock[];
   metaClock: (ts: number) => string;
-  insertQuote: (text: string, opts?: { focus?: boolean; unique?: boolean }) => void;
+  insertQuote: (text: string, opts?: { focus?: boolean; unique?: boolean; preserveWhitespace?: boolean }) => void;
   dismissLiveCard: () => void;
 }
 
 const MSG_CONTEXT_SELECTOR = ".block-user, .agent-body, .inbox-card";
-const RICH_SELECTION = ".katex, .member-ref, " + INLINE_CHROME;
+const RICH_SELECTION = ".katex, .member-ref, pre, " + INLINE_CHROME;
 const SWIPE_QUOTE_AT = 60;
 const SWIPE_WHEEL_OVER = 24;
 
@@ -54,11 +54,12 @@ function clampNum(v: number, lo: number, hi: number): number {
   return Math.min(Math.max(v, lo), Math.max(lo, hi));
 }
 
-export function trimSelectionText(raw: unknown): string {
+export function trimSelectionText(raw: unknown, preserveWhitespace = false): string {
   const lines = String(raw || "").replace(/\r\n?/g, "\n").split("\n");
   while (lines.length && lines[0].trim() === "") lines.shift();
   while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
-  return lines.join("\n").trim();
+  const text = lines.join("\n");
+  return preserveWhitespace ? text : text.trim();
 }
 
 function elementOf(node: Node | null): Element | null {
@@ -148,8 +149,11 @@ export function createGestureController(deps: GestureDeps) {
     const last = parts[parts.length - 1];
     range.setEnd(last.endContainer, last.endOffset);
     const native = parts[0] === raw && !richSelection(raw);
-    const text = native ? sel.toString() : parts.map(selectedText).filter(Boolean).join("\n");
-    return { range, text: trimSelectionText(text), native };
+    const text = native ? trimSelectionText(sel.toString()) : parts.map(part => {
+      const el = elementOf(part.commonAncestorContainer);
+      return trimSelectionText(selectedText(part), Boolean(el?.closest("pre") || el?.querySelector("pre")));
+    }).filter(Boolean).join("\n");
+    return { range, text, native };
   }
 
   document.addEventListener("copy", (e) => {
@@ -376,7 +380,7 @@ export function createGestureController(deps: GestureDeps) {
 
   function applyQuoteReply(explicitText?: string) {
     const info = getMessageSelection();
-    const text = trimSelectionText(explicitText || (info && info.text) || lastValidSelectionText);
+    const text = explicitText || info?.text || lastValidSelectionText;
     hideSelectionPill();
     hideContextMenu();
     syncNativeSelectionState(false);
@@ -386,7 +390,7 @@ export function createGestureController(deps: GestureDeps) {
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) sel.removeAllRanges();
     if (!text || deps.getScreen() !== "chat" || deps.isReadOnly()) return;
-    deps.insertQuote(text);
+    deps.insertQuote(text, { preserveWhitespace: true });
   }
 
   function extractMessageText(msgEl: Element | null): string {
@@ -484,7 +488,7 @@ export function createGestureController(deps: GestureDeps) {
       const actBtn = (e.target as HTMLElement).closest<HTMLElement>("[data-sel-action]");
       if (actBtn?.dataset.selAction === "copy") {
         const info = getMessageSelection();
-        const text = trimSelectionText((info && info.text) || lastValidSelectionText);
+        const text = info?.text || lastValidSelectionText;
         if (text) {
           postToSwift({ action: "copyText", text });
           navigator.clipboard?.writeText(text).catch(() => {});

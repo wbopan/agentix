@@ -408,6 +408,8 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible {
 /* Text selection and iOS touch callout enabled strictly on readable/editable content */
 .selectable,
 .agent-body,
+.icard-section-body,
+.icard-table-wrap,
 .user-text,
 .inbox-body .bpanel-line,
 .question-title,
