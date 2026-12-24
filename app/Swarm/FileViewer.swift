@@ -161,6 +161,8 @@ struct FileViewerView: View {
 
     private var host: ArtifactWebHost { nav.artifactHost }
     private var themeName: String { colorScheme == .dark ? "dark" : "light" }
+    /// Matches `documentBody.task(id:)` so changing only `#L` line anchors preserves bound callbacks.
+    private var fileIdentityKey: String { "\(ref.path)|\(ref.machine ?? "")|\(ref.forceSource)" }
 
     var body: some View {
         Group {
@@ -178,8 +180,8 @@ struct FileViewerView: View {
                 documentBody
             }
         }
-        .onChange(of: ref, initial: true) { _, next in
-            controller?.reset(for: next)
+        .onChange(of: fileIdentityKey, initial: true) { _, _ in
+            controller?.reset(for: ref)
         }
         .onDisappear {
             controller?.clearCallbacks()
@@ -536,6 +538,7 @@ private struct FileImageView: View {
     @State private var image: PlatformImage?
     @State private var rawBox = RawFileBox()
     @State private var error: String?
+    @State private var retryCount = 0
     @State private var viewportTracker = ImageViewportTracker()
 
     private var capturingRegion: Bool {
@@ -571,7 +574,7 @@ private struct FileImageView: View {
                         .font(.subheadline)
                         .foregroundStyle(Color.ink2)
                         .multilineTextAlignment(.center)
-                    Button("Retry") { Task { await load() } }
+                    Button("Retry") { retryCount += 1 }
                         .buttonStyle(.bordered)
                 }
                 .padding(32)
@@ -601,7 +604,7 @@ private struct FileImageView: View {
             controller?.onShare = nil
             rawBox.data = nil
         }
-        .task(id: "\(ref.path)|\(ref.machine ?? "")|\(reloadTrigger)") {
+        .task(id: "\(ref.path)|\(ref.machine ?? "")|\(reloadTrigger)|\(retryCount)") {
             image = nil
             rawBox.data = nil
             controller?.copyableImage = nil

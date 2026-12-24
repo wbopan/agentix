@@ -312,13 +312,11 @@ struct ZoomableImageView: UIViewRepresentable {
     private func bindViewport(scroll: UIScrollView, imageView: UIImageView) {
         viewport?.mapViewRectToNormalizedImage = { [weak scroll, weak imageView, image] viewRect in
             guard let scroll, let imageView else { return nil }
-            // `viewRect` is in the visible overlay frame (origin 0,0); offset by `scroll.bounds.origin`
-            // (current contentOffset) before converting into the zoomed `imageView`'s unscaled bounds.
-            let inScrollBounds = viewRect.offsetBy(dx: scroll.bounds.origin.x, dy: scroll.bounds.origin.y)
-            let inImageView = scroll.convert(inScrollBounds, to: imageView)
-            return PreviewImageMath.normalizedRectInImage(
-                selectionInImageView: inImageView,
-                imageViewSize: imageView.bounds.size,
+            return PreviewImageMath.normalizedRectInZoomedViewport(
+                selectionInViewport: viewRect,
+                contentOffset: scroll.bounds.origin,
+                zoomScale: scroll.zoomScale,
+                imageViewUnscaledSize: imageView.bounds.size,
                 imageSize: image.size
             )
         }

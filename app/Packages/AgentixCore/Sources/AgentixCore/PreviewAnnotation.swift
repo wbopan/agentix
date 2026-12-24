@@ -203,15 +203,19 @@ public enum SafariBarLayout {
         }
     }
 
+    public static func historyThreshold(isMac: Bool) -> CGFloat {
+        isMac ? 360 : 440
+    }
+
     public static func controls(availableWidth: CGFloat, isMac: Bool) -> CapsuleControls {
         if isMac {
             return CapsuleControls(
-                historyInMenu: availableWidth < 360,
+                historyInMenu: availableWidth < historyThreshold(isMac: true),
                 reloadInMenu: availableWidth < 280
             )
         }
         return CapsuleControls(
-            historyInMenu: availableWidth < 440,
+            historyInMenu: availableWidth < historyThreshold(isMac: false),
             reloadInMenu: availableWidth < 360
         )
     }

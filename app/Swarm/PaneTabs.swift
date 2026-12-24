@@ -256,12 +256,31 @@ final class WebTab: Identifiable {
         return page
     }
 
-    private static let selectionObserverScript = """
+    private static let selectionObserverScript = #"""
     (function(){
       if (window.__agentixSelInstalled) return;
       window.__agentixSelInstalled = true;
       var timer = null;
       var SKIP_TAGS = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, TEXTAREA: 1, SELECT: 1, OPTION: 1 };
+      function hasVisibleBox(el) {
+        if (!el || !el.getClientRects) return false;
+        var rects = el.getClientRects();
+        for (var i = 0; i < rects.length; i++) {
+          if (rects[i].width >= 1 && rects[i].height >= 1) return true;
+        }
+        return false;
+      }
+      function isClippedZero(el, st) {
+        if (st.fontSize === "0px") return true;
+        if (st.clip && /^rect\(0px,\s*0px,\s*0px,\s*0px\)$/.test(st.clip)) return true;
+        if (st.clipPath && /^inset\((50|100)%\)/.test(st.clipPath)) return true;
+        var clips = st.overflow === "hidden" || st.overflow === "clip" || st.overflowX === "hidden" || st.overflowY === "hidden";
+        if (clips) {
+          var box = el.getBoundingClientRect();
+          if (!box || box.width < 1 || box.height < 1) return true;
+        }
+        return false;
+      }
       function isVisibleElement(el, stopAt) {
         var cur = el;
         while (cur && cur.nodeType === 1) {
@@ -269,10 +288,19 @@ final class WebTab: Identifiable {
           if (cur.getAttribute && cur.getAttribute("aria-hidden") === "true") return false;
           var st = window.getComputedStyle(cur);
           if (!st || st.display === "none" || st.visibility === "hidden" || st.visibility === "collapse" || st.opacity === "0") return false;
+          if (isClippedZero(cur, st) || !hasVisibleBox(cur)) return false;
           if (cur === stopAt) break;
           cur = cur.parentElement;
         }
-        return !!(el && el.getClientRects && el.getClientRects().length > 0);
+        return hasVisibleBox(el);
+      }
+      function textNodeVisible(node, block) {
+        var parent = node.parentElement;
+        if (!parent || !isVisibleElement(parent, block)) return false;
+        if (!node.nodeValue || !node.nodeValue.trim()) return true;
+        var nr = document.createRange();
+        nr.selectNodeContents(node);
+        return hasVisibleBox(nr);
       }
       function visibleContext(block, range) {
         var before = "", after = "";
@@ -281,8 +309,7 @@ final class WebTab: Identifiable {
         while ((node = walker.nextNode())) {
           var val = node.nodeValue;
           if (!val) continue;
-          var parent = node.parentElement;
-          if (!parent || !isVisibleElement(parent, block)) continue;
+          if (!textNodeVisible(node, block)) continue;
           var cStart = range.comparePoint(node, 0);
           var cEnd = range.comparePoint(node, val.length);
           if (cEnd < 0 || (cStart < 0 && cEnd === 0 && node !== range.startContainer)) {
@@ -341,7 +368,7 @@ final class WebTab: Identifiable {
       });
       emit();
     })();
-    """
+    """#
 
     /// Identity of the currently live `WebPage`, used to discard stale async captures if the page is dropped or recreated.
     func currentPageObjectID() -> ObjectIdentifier? {

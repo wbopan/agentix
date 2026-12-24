@@ -22,6 +22,7 @@ struct FilePDFView: View {
     @State private var rawBox = RawFileBox()
     @State private var hasRawData = false
     @State private var error: String?
+    @State private var retryCount = 0
     @State private var selection: PreviewTextSelection?
     @State private var bridge = PDFViewBridge()
 
@@ -72,7 +73,7 @@ struct FilePDFView: View {
                 VStack(spacing: 12) {
                     ContentUnavailableView("Couldn't open PDF", systemImage: "doc.richtext", description: Text(error))
                     HStack(spacing: 10) {
-                        Button("Retry") { Task { await load() } }
+                        Button("Retry") { retryCount += 1 }
                             .buttonStyle(.glass)
                         if hasRawData {
                             Button("Share") {
@@ -114,7 +115,7 @@ struct FilePDFView: View {
             document = nil
             selection = nil
         }
-        .task(id: "\(ref.path)|\(ref.machine ?? "")|\(reloadTrigger)") {
+        .task(id: "\(ref.path)|\(ref.machine ?? "")|\(reloadTrigger)|\(retryCount)") {
             document = nil
             rawBox.data = nil
             hasRawData = false

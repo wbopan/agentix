@@ -298,7 +298,7 @@ struct PaneSafariBar: View {
                 SafariAddressCapsule(
                     tab: tab,
                     scopeID: scopeID,
-                    historyInMenu: availableWidth < (Idiom.isMac ? 360 : 440),
+                    historyInMenu: availableWidth < SafariBarLayout.historyThreshold(isMac: Idiom.isMac),
                     reloadInMenu: controls.reloadInMenu
                 )
             } else {
