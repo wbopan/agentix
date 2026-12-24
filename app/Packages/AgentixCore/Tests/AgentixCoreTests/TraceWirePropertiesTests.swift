@@ -10,7 +10,7 @@ struct TraceWirePropertiesTests {
         body: String = "",
         tool: ToolInfo? = nil
     ) -> Item {
-        Item(id: id, kind: kind, ord: 1, body: body, tool: tool)
+        Item(id: id, ord: 1, kind: kind, text: body, tool: tool)
     }
 
     @Test("Colliding dotted key and nested object stay distinct without crashing")
@@ -102,5 +102,47 @@ struct TraceWirePropertiesTests {
         #expect(primaryPaths.contains(["response", "result", "stdout"]))
         let stdoutProp = partitioned.primary.first { $0.pathComponents == ["response", "result", "stdout"] }
         #expect(stdoutProp?.value == .string(innerStdout))
+    }
+
+    @Test("Codex exec_command arguments.cmd stays in primary fields")
+    func codexExecCommandCuratesCmd() {
+        let item = makeItem(
+            kind: "tool",
+            tool: ToolInfo(
+                name: "exec_command",
+                status: "done",
+                command: "git status",
+                output: "clean",
+                exit: 0,
+                args: #"{"cmd":"git status","workdir":"/tmp/repo"}"#
+            )
+        )
+        let partitioned = TraceWireProperties.partition(item: item)
+        let primaryPaths = partitioned.primary.map(\.pathComponents)
+        #expect(primaryPaths.contains(["arguments", "cmd"]))
+        #expect(primaryPaths.contains(["response", "exit_code"]))
+        #expect(primaryPaths.contains(["response", "output"]))
+    }
+
+    @Test("Deeply nested objects and huge structured arrays are bounded")
+    func deepNestingAndHugeArraysBounded() {
+        var deep: JSONValue = .object(["leaf": .string("done")])
+        for _ in 0..<14 {
+            deep = .object(["n": deep])
+        }
+        let flat = TraceWireProperties.flatten(["arguments": deep])
+        #expect(flat.count == 1)
+        #expect(flat[0].pathComponents.count <= 10)
+
+        let hugeArray = (0..<120).map { i in
+            JSONValue.object(["title": .string("Step \(i)"), "status": .string("done")])
+        }
+        let arrFlat = TraceWireProperties.flatten(["arguments": .object(["steps": .array(hugeArray)])])
+        #expect(arrFlat.count == 1)
+        if case .structuredArray(let formatted) = arrFlat[0].value {
+            #expect(formatted.contains("… +70 more items"))
+        } else {
+            Issue.record("Expected structuredArray value")
+        }
     }
 }

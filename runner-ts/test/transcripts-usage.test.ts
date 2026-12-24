@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
+import { DETAIL_FULL } from "../src/engines/agy-steps";
+import { serializeBoundedJson } from "../src/transcript/text";
 import { claudeFind, claudeGateway, claudeSessionMeta } from "../src/engines/claude";
 import { ClaudeSession } from "../src/engines/claude-session";
 import { CODEX_SHARED } from "../src/engines/codex";
@@ -793,5 +795,24 @@ describe("cost pricing & 72h timeline", () => {
     expect(perf!.ttftP50).toBe(0.4);
     expect(perf!.decode).toBeGreaterThan(500);
     expect(perf!.prefill).toBeGreaterThan(10_000);
+  });
+
+  it("serializeBoundedJson truncates oversized args while staying valid JSON within limit", () => {
+    const hugeCmd = "x".repeat(60_005);
+    const out = serializeBoundedJson({ cmd: hugeCmd, workdir: "/tmp/demo" }, DETAIL_FULL);
+    expect(out.length).toBeLessThanOrEqual(DETAIL_FULL);
+    const parsed = JSON.parse(out) as Record<string, unknown>;
+    expect(parsed.workdir).toBe("/tmp/demo");
+    expect(typeof parsed.cmd).toBe("string");
+    expect((parsed.cmd as string).endsWith("\n…")).toBe(true);
+
+    // Deeply nested + huge array stay bounded and valid JSON
+    let deep: Record<string, unknown> = { leaf: "ok" };
+    for (let i = 0; i < 14; i++) deep = { next: deep };
+    const boundedDeep = JSON.parse(
+      serializeBoundedJson({ deep, items: Array.from({ length: 120 }, (_, i) => i) }, 4000),
+    ) as Record<string, unknown>;
+    expect(Array.isArray(boundedDeep.items)).toBe(true);
+    expect((boundedDeep.items as unknown[]).length).toBe(81);
   });
 });

@@ -7,7 +7,7 @@ import * as tools from "../text/tools";
 import { BOARD_POST_MAX, boardArgs, boardCall, boardInput, boardResult } from "../transcript/board";
 import { extractSentAtMessageId } from "../transcript/messaging";
 import { isCompactCommand, STEP_STATUS_CLEARED, STEP_STATUS_DONE, STEP_TYPE_CHECKPOINT, stripNoReplyLines, type Item } from "../transcript/shape";
-import { checklistSteps, cleanFilename, clipText, imageFileMeta, imageMeta, mimeExt, pyBasename, sniffMime, stripCliHints, stripHiddenBlocks } from "../transcript/text";
+import { checklistSteps, cleanFilename, clipText, imageFileMeta, imageMeta, mimeExt, pyBasename, serializeBoundedJson, sniffMime, stripCliHints, stripHiddenBlocks } from "../transcript/text";
 import { firstText, Msg } from "./agy-proto";
 
 export const STEP_STATUS: Record<number, string> = {
@@ -189,7 +189,7 @@ export function stepItems(
       tool.output = clipText(cmd.str(4).replace(/\r\n/g, "\n"), limit);
       if (tool.status === "done") tool.exit = cmd.int(3);
       if (full && Object.keys(given).length) {
-        tool.args = clipText(JSON.stringify(given, null, 1), limit);
+        tool.args = serializeBoundedJson(given, limit);
       }
     } else {
       let detail = render.str(10, 1);
@@ -203,7 +203,7 @@ export function stepItems(
           if (k !== "toolSummary" && k !== "WaitMsBeforeAsync") shown[k] = v;
         }
       }
-      if (Object.keys(shown).length) tool.args = clipText(JSON.stringify(shown, null, 1), limit);
+      if (Object.keys(shown).length) tool.args = serializeBoundedJson(shown, limit);
     }
     if (name === "update_steps") {
       const steps = checklistSteps(args.steps);

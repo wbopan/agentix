@@ -235,6 +235,11 @@ public enum TraceWireProperties {
         return str
     }
 
+    private static let maxFlattenDepth = 8
+    private static let maxFlatProperties = 200
+    private static let maxStructuredArrayItems = 50
+    private static let maxStructuredArrayChars = 12_000
+
     /// Flattens a `JSONValue` dictionary into independent-component properties.
     /// String values are NEVER parsed as JSON here, so user messages and literal payloads stay intact.
     public static func flatten(_ obj: [String: JSONValue]) -> [TraceFlatProperty] {
@@ -251,8 +256,9 @@ public enum TraceWireProperties {
             return a < b
         }
         for key in sortedKeys {
+            if out.count >= maxFlatProperties { break }
             if let val = obj[key] {
-                flattenValue(val, path: [key], out: &out)
+                flattenValue(val, path: [key], depth: 0, out: &out)
             }
         }
         return out
@@ -261,8 +267,10 @@ public enum TraceWireProperties {
     private static func flattenValue(
         _ value: JSONValue,
         path: [String],
+        depth: Int,
         out: inout [TraceFlatProperty]
     ) {
+        guard out.count < maxFlatProperties else { return }
         switch value {
         case .null:
             out.append(TraceFlatProperty(pathComponents: path, value: .null))
@@ -277,10 +285,14 @@ public enum TraceWireProperties {
         case .object(let dict):
             if dict.isEmpty {
                 out.append(TraceFlatProperty(pathComponents: path, value: .emptyObject))
+            } else if depth >= maxFlattenDepth {
+                let preview = compactJSONSnippet(.object(dict), maxChars: 600)
+                out.append(TraceFlatProperty(pathComponents: path, value: .string(preview)))
             } else {
                 for key in dict.keys.sorted() {
+                    if out.count >= maxFlatProperties { break }
                     if let child = dict[key] {
-                        flattenValue(child, path: path + [key], out: &out)
+                        flattenValue(child, path: path + [key], depth: depth + 1, out: &out)
                     }
                 }
             }
@@ -291,13 +303,17 @@ public enum TraceWireProperties {
                 default: return false
                 }
             }) {
-                let strings = arr.map { elem -> String in
+                let head = arr.prefix(maxStructuredArrayItems)
+                var strings = head.map { elem -> String in
                     switch elem {
                     case .string(let s): return s
                     case .int(let i): return String(i)
                     case .double(let d): return String(d)
                     default: return ""
                     }
+                }
+                if arr.count > maxStructuredArrayItems {
+                    strings.append("… +\(arr.count - maxStructuredArrayItems) more")
                 }
                 out.append(TraceFlatProperty(pathComponents: path, value: .stringArray(strings)))
             } else {
@@ -364,7 +380,8 @@ public enum TraceWireProperties {
             switch tool {
             case "run_command", "bash", "exec", "exec_command", "shell_command", "shell", "container_exec":
                 return [
-                    ["arguments", "CommandLine"], ["arguments", "command"],
+                    ["arguments", "CommandLine"], ["arguments", "command"], ["arguments", "cmd"],
+                    ["arguments", "input"], ["arguments", "code"], ["arguments", "script"],
                     ["response", "exit_code"], ["response", "output"],
                     ["response", "output_so_far"], ["response", "error"],
                 ]
@@ -447,22 +464,47 @@ public enum TraceWireProperties {
     }
 
     private static func formatStructuredArray(_ items: [JSONValue]) -> String {
-        items.map { elem -> String in
+        var pieces: [String] = []
+        var totalChars = 0
+        var omitted = 0
+
+        for (index, elem) in items.enumerated() {
+            if index >= maxStructuredArrayItems || totalChars >= maxStructuredArrayChars {
+                omitted = items.count - index
+                break
+            }
+            let rendered: String
             if case .object(let dict) = elem,
                case .string(let title)? = dict["title"],
                case .string(let status)? = dict["status"] {
                 let mark = status == "done" ? "✓" : (status == "in_progress" ? "▸" : "○")
-                return "\(mark) \(title)"
+                rendered = "\(mark) \(title)"
+            } else {
+                rendered = compactJSONSnippet(elem, maxChars: 1200)
             }
-            let anyObj = elem.anyObject
-            if JSONSerialization.isValidJSONObject(anyObj),
-               let data = try? JSONSerialization.data(withJSONObject: anyObj, options: [.prettyPrinted, .sortedKeys]),
-               let str = String(data: data, encoding: .utf8) {
-                return str
-            }
-            if case .string(let s) = elem { return s }
-            return "\(anyObj)"
-        }.joined(separator: "\n")
+            pieces.append(rendered)
+            totalChars += rendered.count
+        }
+        if omitted > 0 {
+            pieces.append("… +\(omitted) more items")
+        }
+        return pieces.joined(separator: "\n")
+    }
+
+    private static func compactJSONSnippet(_ value: JSONValue, maxChars: Int) -> String {
+        let anyObj = value.anyObject
+        let raw: String
+        if JSONSerialization.isValidJSONObject(anyObj),
+           let data = try? JSONSerialization.data(withJSONObject: anyObj, options: [.prettyPrinted, .sortedKeys]),
+           let str = String(data: data, encoding: .utf8) {
+            raw = str
+        } else if case .string(let s) = value {
+            raw = s
+        } else {
+            raw = "\(anyObj)"
+        }
+        if raw.count <= maxChars { return raw }
+        return String(raw.prefix(maxChars)) + "\n…"
     }
 
     private static func decodeJSONObject(_ text: String?) -> [String: JSONValue]? {

@@ -75,20 +75,53 @@ struct TraceItemReader: View {
     @State private var showMoreFields = false
     @State private var expandedIDs: Set<String> = []
     @State private var copied = false
+    @State private var cachedItem: Item?
+    @State private var cachedPartition: (primary: [TraceFlatProperty], rest: [TraceFlatProperty]) = ([], [])
 
-    private var activeItem: Item { fullItem ?? item }
+    /// Follows live session updates for `item.id` so both desktop split-pane and iPhone
+    /// pushed snapshots stay current when a running tool streams or finishes.
+    private var liveItem: Item {
+        model.details[sessionID]?.items.last(where: { $0.id == item.id }) ?? item
+    }
+
+    private var activeItem: Item {
+        let live = liveItem
+        guard let full = fullItem, full.id == live.id else { return live }
+        // While live-streaming or running, prefer live status/output and only borrow richer args.
+        if live.live == true || live.tool?.running == true {
+            if var mergedTool = live.tool, mergedTool.args == nil, let fullArgs = full.tool?.args {
+                mergedTool.args = fullArgs
+                var merged = live
+                merged.tool = mergedTool
+                return merged
+            }
+            return live
+        }
+        // Once completed, ignore any stale running/live snapshot fetched before completion.
+        if full.live == true || full.tool?.running == true {
+            return live
+        }
+        return full
+    }
+
+    private var fetchKey: String {
+        let live = liveItem
+        return "\(live.id)|\(live.tool?.status ?? live.kind)|\(live.live == true)|\(live.tool?.secs != nil)"
+    }
+
     private var displayTitle: String { TraceWireProperties.displayName(for: activeItem) }
     private var isLive: Bool { activeItem.kind == "tool" && activeItem.tool?.running == true && !StepText.waits(activeItem) }
     private var isError: Bool { activeItem.kind == "error" || activeItem.tool?.status == "failed" }
 
     var body: some View {
         let current = activeItem
-        let rawJSON = TraceWireProperties.rawJSONString(for: current, stripInbox: StepText.inbox)
-        let partitioned = TraceWireProperties.partition(item: current, stripInbox: StepText.inbox)
+        let partitioned = (cachedItem == current)
+            ? cachedPartition
+            : TraceWireProperties.partition(item: current, stripInbox: StepText.inbox)
 
         VStack(spacing: 0) {
             if embedded {
-                desktopHeader(current: current, rawJSON: rawJSON)
+                desktopHeader(current: current)
                 Rectangle().fill(Color.cardHairline).frame(height: 0.5)
             } else {
                 phoneMetaSubbar(current: current)
@@ -97,7 +130,7 @@ struct TraceItemReader: View {
 
             ScrollView {
                 if mode == .raw {
-                    Text(rawJSON)
+                    Text(TraceWireProperties.rawJSONString(for: current, stripInbox: StepText.inbox))
                         .font(.system(size: 11.7, design: .monospaced))
                         .foregroundStyle(Color.primary)
                         .textSelection(.enabled)
@@ -166,21 +199,30 @@ struct TraceItemReader: View {
             if !embedded {
                 ToolbarItemGroup(placement: .primaryAction) {
                     modeToggle
-                    copyButton(rawJSON)
+                    copyButton(current)
                 }
             }
         }
-        .task(id: item.id) {
+        .onChange(of: current, initial: true) { _, newCurrent in
+            if cachedItem != newCurrent {
+                cachedItem = newCurrent
+                cachedPartition = TraceWireProperties.partition(item: newCurrent, stripInbox: StepText.inbox)
+            }
+        }
+        .onChange(of: item.id) { _, _ in
             fullItem = nil
             showMoreFields = false
             expandedIDs.removeAll()
-            if let loaded = try? await model.api.item(sessionID, item.id) {
+        }
+        .task(id: fetchKey) {
+            let targetID = liveItem.id
+            if let loaded = try? await model.api.item(sessionID, targetID), loaded.id == item.id {
                 fullItem = loaded
             }
         }
     }
 
-    private func desktopHeader(current: Item, rawJSON: String) -> some View {
+    private func desktopHeader(current: Item) -> some View {
         HStack(spacing: 10) {
             HStack(spacing: 6) {
                 if isLive { NativeSpinner(size: 11) }
@@ -206,7 +248,7 @@ struct TraceItemReader: View {
             Spacer(minLength: 8)
 
             modeToggle
-            copyButton(rawJSON)
+            copyButton(current)
         }
         .padding(.horizontal, ui(18))
         .frame(height: ui(39))
@@ -262,9 +304,9 @@ struct TraceItemReader: View {
         .background(Color.pillFill, in: .rect(cornerRadius: Corner.row))
     }
 
-    private func copyButton(_ rawJSON: String) -> some View {
+    private func copyButton(_ current: Item) -> some View {
         Button {
-            Pasteboard.string = rawJSON
+            Pasteboard.string = TraceWireProperties.rawJSONString(for: current, stripInbox: StepText.inbox)
             withAnimation(Motion.quick) { copied = true }
             Task {
                 try? await Task.sleep(for: .milliseconds(1200))

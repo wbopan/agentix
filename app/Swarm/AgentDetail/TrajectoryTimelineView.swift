@@ -55,6 +55,7 @@ struct TrajectorySnapshot {
     var bucketSeconds: Double
     var spend: [Double]
     var calls: [Int]
+    var windowSliceStart: Int
     var spendWindowTotal: Double
     var spend24h: Double
     var maxContext: Int
@@ -171,6 +172,7 @@ struct TrajectoryTimelineView: View {
             bucketSeconds: bucketSec,
             spend: rawSpend,
             calls: rawCalls,
+            windowSliceStart: sliceStart,
             spendWindowTotal: windowTotal,
             spend24h: t72?.spend24h ?? info?.cost48h?.total ?? windowTotal,
             maxContext: declaredMax > 0 ? declaredMax : peakTok,
@@ -189,8 +191,8 @@ struct TrajectoryTimelineView: View {
         let t0 = snap.start + Double(idx) * snap.bucketSeconds
         let t1 = min(snap.end, t0 + snap.bucketSeconds)
         let v = snap.spend[idx]
-        let denom = max(snap.spendWindowTotal, snap.spend24h)
-        let pct = (denom > 0 && v > 0) ? " (\(Int((v / denom * 100).rounded()))%)" : ""
+        let denom = (idx >= snap.windowSliceStart) ? snap.spendWindowTotal : snap.spend.reduce(0, +)
+        let pct = (denom > 0 && v > 0) ? " (\(min(100, Int((v / denom * 100).rounded())))%)" : ""
         return "\(clockHM(t0))–\(clockHM(t1))  \(money(v))\(pct)"
     }
 
@@ -424,9 +426,12 @@ struct TrajectoryTimelineView: View {
             g.fill(Path(roundedRect: wash, cornerRadius: 3), with: .color(Color.accentColor.opacity(dark ? 0.14 : 0.08)))
         }
 
-        // Track 1: Context usage curve split across Recycles
-        if !snap.points.isEmpty {
-            let chunks = splitPointsByTs(snap.points, cuts: snap.recycles)
+        // Track 1: Context usage curve split across Recycles (filtered to visible span)
+        let visiblePoints = snap.points.filter { $0.ts >= snap.start && $0.ts <= snap.end }
+        let visibleRecycles = snap.recycles.filter { $0 >= snap.start && $0 <= snap.end }
+        let visibleCompactions = snap.compactions.filter { $0 >= snap.start && $0 <= snap.end }
+        if !visiblePoints.isEmpty {
+            let chunks = splitPointsByTs(visiblePoints, cuts: visibleRecycles)
             let fillGrad = Gradient(colors: [
                 Color.primary.opacity(dark ? 0.12 : 0.08),
                 Color.primary.opacity(0.0),
@@ -438,7 +443,7 @@ struct TrajectoryTimelineView: View {
             for chunk in chunks where !chunk.isEmpty {
                 let pts = chunk.map { p -> (ts: Double, pt: CGPoint, frac: Double) in
                     var x = xOfTs(p.ts)
-                    for r in snap.recycles {
+                    for r in visibleRecycles {
                         let rx = xOfTs(r)
                         if abs(x - rx) < gapPx {
                             x = x < rx ? max(0, rx - gapPx) : min(w, rx + gapPx)
@@ -534,8 +539,8 @@ struct TrajectoryTimelineView: View {
             }
         }
 
-        // Compaction (C) & Recycle (R) vertical cuts
-        for r in snap.recycles {
+        // Compaction (C) & Recycle (R) vertical cuts within the active window span
+        for r in visibleRecycles {
             let rx = xOfTs(r)
             var cut = Path()
             cut.move(to: CGPoint(x: rx, y: ctxTop))
@@ -545,7 +550,7 @@ struct TrajectoryTimelineView: View {
             g.fill(Path(roundedRect: badge, cornerRadius: 3), with: .color(Color.teal.opacity(dark ? 0.24 : 0.16)))
             g.draw(g.resolve(Text("R").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.teal)), at: CGPoint(x: badge.midX, y: badge.midY), anchor: .center)
         }
-        for c in snap.compactions {
+        for c in visibleCompactions {
             let cx = xOfTs(c)
             var cut = Path()
             cut.move(to: CGPoint(x: cx, y: ctxTop))

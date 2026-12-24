@@ -138,12 +138,12 @@ struct TraceExplorerView: View {
                 Button("Previous Turn") {
                     jumpToTurn(turns: turns, index: currentTurnIndex - 1)
                 }
-                .keyboardShortcut("[", modifiers: [])
+                .keyboardShortcut("[", modifiers: .command)
 
                 Button("Next Turn") {
                     jumpToTurn(turns: turns, index: currentTurnIndex + 1)
                 }
-                .keyboardShortcut("]", modifiers: [])
+                .keyboardShortcut("]", modifiers: .command)
             }
             .hidden()
         }
@@ -396,7 +396,20 @@ struct TraceExplorerView: View {
             }
             .onChange(of: externalScrollTargetTs) { _, targetTs in
                 guard let targetTs else { return }
-                if let match = turns.min(by: { abs(($0.startTs ?? 0) - targetTs) < abs(($1.startTs ?? 0) - targetTs) }) {
+                let datedTurns = turns.filter { $0.startTs != nil }
+                let match = datedTurns.first(where: { turn in
+                    let s = turn.startTs ?? 0
+                    let e = turn.endTs ?? s
+                    return targetTs >= s && targetTs <= e
+                }) ?? datedTurns.min(by: { a, b in
+                    let as0 = a.startTs ?? 0, ae0 = a.endTs ?? as0
+                    let bs0 = b.startTs ?? 0, be0 = b.endTs ?? bs0
+                    let da = targetTs < as0 ? (as0 - targetTs) : (targetTs > ae0 ? (targetTs - ae0) : 0)
+                    let db = targetTs < bs0 ? (bs0 - targetTs) : (targetTs > be0 ? (targetTs - be0) : 0)
+                    return da < db
+                })
+                if let match {
+                    autoFollowLive = false
                     activeTurnID = match.id
                     if splitMode, let step = match.steps.min(by: { abs(($0.ts ?? 0) - targetTs) < abs(($1.ts ?? 0) - targetTs) }) {
                         selectedItemID = step.id
@@ -722,7 +735,7 @@ struct TraceExplorerView: View {
             let raw = (item.cite?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? item.body
             return ("", plainPreview(raw), false)
         case .peer:
-            let who = item.sender.map { "@\($0)" } ?? (item.source == "timer" ? "Scheduled" : "Wake")
+            let who = literalPreview(item.sender.map { "@\($0)" } ?? (item.source == "timer" ? "Scheduled" : "Wake"), maxChars: 48)
             return (who, boundedInboxPreview(item.body), false)
         case .reply:
             let txt = item.userMessageText ?? item.body
@@ -742,15 +755,15 @@ struct TraceExplorerView: View {
             let act: String
             let detail: String
             if let pair = actArr, pair.count == 2 {
-                act = pair[running ? 0 : 1]
+                act = literalPreview(pair[running ? 0 : 1], maxChars: 64)
                 detail = literalPreview(t?.detail ?? "")
             } else {
                 let line = StepText.line(item, running: running)
                 if let sp = line.firstIndex(of: " ") {
-                    act = String(line[..<sp])
+                    act = literalPreview(String(line[..<sp]), maxChars: 64)
                     detail = literalPreview(String(line[line.index(after: sp)...]))
                 } else {
-                    act = line
+                    act = literalPreview(line, maxChars: 64)
                     detail = literalPreview(t?.detail ?? "")
                 }
             }
