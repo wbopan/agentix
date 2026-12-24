@@ -116,6 +116,7 @@ console.log("agent name lint: PASSED");
     else seenKeys.set(combo, id);
   }
   const expected = {
+    goToEverything: '.command:"n"',
     commandCenter: '.command:"p"',
     showCommands: '.command+.shift:"p"',
     goToAgent: '.command:"o"',
@@ -130,6 +131,15 @@ console.log("agent name lint: PASSED");
   for (const [id, want] of Object.entries(expected)) {
     if (bindings.get(id) !== want) keyProblems.push(`shortcut ${id}: expected ${want}, got ${bindings.get(id) || "missing"}`);
   }
+  if (!/CommandGroup\(replacing: \.newItem\) \{[^}]*item\(Cmd\.goToEverything\)/.test(src)) {
+    keyProblems.push("File menu must register Go to Everything (⌘N)");
+  }
+  const chat = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
+  for (const name of ["selectedStep", "reasoningTurn", "selectedBoard", "markdown", "previewImages", "agentCard"]) {
+    const sheet = chat.split(`.sheet(item: $${name}`)[1]?.split(".sheet(item:")[0] || "";
+    if (!sheet.includes(".modifier(PreviewShortcut(nav: nav))")) keyProblems.push(`⌘N must dismiss ${name}`);
+  }
+  if (!chat.includes("composer.draftID == req.draftID")) keyProblems.push("Preview captures must stay with the originating draft");
   if (keyProblems.length) {
     console.error("shortcut check FAILED:\n  " + keyProblems.join("\n  "));
     process.exit(1);

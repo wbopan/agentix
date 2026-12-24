@@ -7,7 +7,7 @@ const Badge: typeof BadgeApi = window.Badge;
 import { plain } from "../shared/hub-data";
 import { AgentDetail } from "./AgentDetail";
 import { recycle, send, setModel, toChat } from "./chat";
-import { pageOf, PAGES } from "./host";
+import { homeShortcut, pageOf, PAGES } from "./host";
 import { lookOf, stateOf } from "./looks";
 import { composeQuoted, previewQuote } from "./quote";
 import { changed, getDraft, routeChat, S, setDraft, touch, useShell } from "./store";
@@ -109,7 +109,9 @@ function Frames() {
   return (
     <div id="frames">
       {[...S.frames.entries()].map(([name, f]) => (
-        <iframe key={name} src={PAGES[name]} title={name} hidden={name !== page} ref={(el) => { f.el = el; }} />
+        <iframe key={name} src={PAGES[name]} title={name} hidden={name !== page}
+          onLoad={e => e.currentTarget.contentDocument?.addEventListener("keydown", homeShortcut)}
+          ref={(el) => { f.el = el; }} />
       ))}
     </div>
   );
@@ -139,7 +141,7 @@ function Composer() {
   const label = groups.flatMap((g) => g.items).find((i) => i.value === value)?.label || "";
   const working = !!(chat && chat.state.working);
   const readOnly = !!(chat && (chat.state.canSend === false || chat.state.subagent));
-  const lastFocusTick = useRef(S.quoteFocusTick);
+  const lastFocusTick = useRef(S.composerFocusTick);
 
   // The field grows with its text, up to 40% of the window.
   useLayoutEffect(() => {
@@ -150,11 +152,12 @@ function Composer() {
   }, [draft, pendingQuote]);
 
   useEffect(() => {
-    if (S.quoteFocusTick !== lastFocusTick.current) {
-      lastFocusTick.current = S.quoteFocusTick;
-      area.current?.focus();
+    if (r.name === "waiting") return;
+    if (S.composerFocusTick !== lastFocusTick.current) {
+      lastFocusTick.current = S.composerFocusTick;
+      if (r.name === "chat") area.current?.focus();
     }
-  }, [S.quoteFocusTick]);
+  }, [S.composerFocusTick, r.name]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();

@@ -18,20 +18,20 @@ test.afterAll(async () => { await hub?.close(); });
 
 // Start a pinned worker through the board, then send its first user message.
 let worker = 0;
-async function newConversation(text: string): Promise<string> {
+async function newConversation(text: string, board = hub): Promise<string> {
   const id = `worker-${++worker}`;
-  const headers = { Authorization: `Bearer ${hub.token}`, "Content-Type": "application/json" };
-  const spawn = await fetch(`${hub.url}/api/agents/everything/call`, {
+  const headers = { Authorization: `Bearer ${board.token}`, "Content-Type": "application/json" };
+  const spawn = await fetch(`${board.url}/api/agents/everything/call`, {
     method: "POST", headers,
     body: JSON.stringify({ tool: "spawn", args: {
       id, name: text, channel: id, brief_title: text, brief: text, repo: "none", pin: "toplevel", model: "claude-code/opus",
     } }),
   });
   expect(await spawn.json()).toMatchObject({ isError: false });
-  const agent = async () => (await fetch(`${hub.url}/api/agents/${id}`, { headers })).json();
+  const agent = async () => (await fetch(`${board.url}/api/agents/${id}`, { headers })).json();
   await expect.poll(agent).toMatchObject({ session_id: expect.any(String), state: "idle" });
   const sid = (await agent()).session_id;
-  const message = await fetch(`${hub.url}/v1/sessions/${sid}/messages`, {
+  const message = await fetch(`${board.url}/v1/sessions/${sid}/messages`, {
     method: "POST", headers, body: JSON.stringify({ text }),
   });
   expect(message.ok).toBeTruthy();
@@ -165,6 +165,79 @@ test("first send binds the home agent and keeps its row selected @gate", async (
   await expect(page).toHaveURL(new RegExp("#/chat/" + id + "$"));
   await expect(page.locator("#side .row-title", { hasText: "Everything" })).toHaveCount(1);
   expect(hub.sessions.size).toBe(1);
+});
+
+test("Command-N follows the first send after leaving and reopening Everything @gate", async ({ page }) => {
+  const fresh = await startHub();
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  try {
+    const workerID = await newConversation("Other chat", fresh);
+    await page.goto(fresh.url + "/?token=" + encodeURIComponent(fresh.token));
+    await expect(page).toHaveURL(/#\/chat\/home-everything$/);
+    const draft = page.locator("#draft");
+    let started!: (id: string) => void;
+    const loading = new Promise<string>(resolve => { started = resolve; });
+    await page.route(/\/v1\/sessions\/conv-\d+\?limit=80$/, async route => {
+      const id = new URL(route.request().url()).pathname.split("/").pop()!;
+      if (id === workerID) return route.continue();
+      const response = await route.fetch();
+      started(id);
+      await held;
+      await route.fulfill({ response });
+    });
+    await draft.fill("First question");
+    await page.click("#send");
+    const home = await loading;
+    await draft.fill("Follow-up");
+    await page.click(`a[href="#/chat/${workerID}"]`);
+    await expect(chatFrame(page).locator(".block-user").first()).toContainText("Other chat");
+    await chatFrame(page).locator("body").click({ position: { x: 10, y: 10 } });
+    await page.keyboard.press("Meta+n");
+    await expect(draft).toHaveValue("Follow-up");
+    release();
+    await expect(page).toHaveURL(fresh.url + "/#/chat/" + home);
+    await expect(draft).toHaveValue("Follow-up");
+    await expect(draft).toBeFocused();
+    await expect(chatFrame(page).locator(".block-user").first()).toContainText("First question");
+  } finally {
+    release();
+    await fresh.close();
+  }
+});
+
+test("Command-N returns to Everything and focuses its draft @gate", async ({ page }) => {
+  const sid = await newConversation("Shortcut target");
+  await signIn(page);
+  const draft = page.locator("#draft");
+  await expect(page.locator("#bar-title")).toHaveText("Everything");
+  const home = page.url();
+  await draft.fill("Home draft");
+  await page.click(`a[href="#/chat/${sid}"]`);
+  await expect(draft).toHaveValue("");
+  await draft.fill("Other draft");
+  await page.keyboard.press("Meta+Shift+n");
+  await expect(draft).toHaveValue("Other draft");
+  await page.keyboard.press("Meta+n");
+  await expect(page).toHaveURL(home);
+  await expect(draft).toHaveValue("Home draft");
+  await expect(draft).toBeFocused();
+
+  await chatFrame(page).locator("body").click({ position: { x: 10, y: 10 } });
+  await expect(draft).not.toBeFocused();
+  await page.keyboard.press("Meta+n");
+  await expect(draft).toBeFocused();
+  await page.click('a[href="#/channels"]');
+  await expect(draft).toBeHidden();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click("#menu");
+  await expect(page.locator("#scrim")).toBeVisible();
+  await page.keyboard.press("Meta+n");
+  await expect(page.locator("#scrim")).toBeHidden();
+  await expect(draft).toBeFocused();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.click(`a[href="#/chat/${sid}"]`);
+  await expect(draft).toHaveValue("Other draft");
 });
 
 test("a message in a chat reaches the hub and shows in the transcript @gate", async ({ page }) => {

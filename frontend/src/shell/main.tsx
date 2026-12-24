@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { closeAgentDetail } from "./detail";
 import { loadList } from "./data";
-import { go, installHost, reinitChat } from "./host";
+import { go, homeShortcut, installHost, reinitChat } from "./host";
 import { api } from "./hub";
 import { connect } from "./stream";
 import { changed, narrow, S } from "./store";
@@ -16,6 +16,7 @@ const shellEl = document.getElementById("shell");
 if (shellEl && shellEl.nodeType === 1) createRoot(shellEl).render(<App />);
 
 window.addEventListener("hashchange", go);
+document.addEventListener("keydown", homeShortcut);
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   S.drawer = false;

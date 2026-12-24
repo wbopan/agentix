@@ -5,7 +5,7 @@
 import type { bridge } from "@agentix/protocol";
 import { chatInit, loadOlder, openChat, send, stop, toChat } from "./chat";
 import { loadBoard } from "./data";
-import { openAgentDetail } from "./detail";
+import { closeAgentDetail, openAgentDetail } from "./detail";
 import { api, pageApi } from "./hub";
 import { agentLabels, looksFor } from "./looks";
 import { changed, S, setPendingQuote, type Frame, type PageName, type Route } from "./store";
@@ -37,6 +37,23 @@ function parseRoute(): Route {
   if (!S.homeID) return { name: "waiting" };
   history.replaceState(null, "", "#/chat/" + encodeURIComponent(S.homeID));
   return { name: "chat", id: S.homeID };
+}
+
+// A browser may reserve Command-N. When delivered, handle it in the shell and
+// each same-origin page, since keyboard events don't bubble out of frames.
+export function homeShortcut(e: KeyboardEvent) {
+  if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.key.toLowerCase() !== "n" || e.isComposing) return;
+  e.preventDefault();
+  closeAgentDetail();
+  S.lightbox = "";
+  S.drawer = false;
+  S.composerFocusTick++;
+  if (S.route.name === "chat" && S.route.id === S.homeID) {
+    changed();
+    return;
+  }
+  history.pushState(null, "", "#/");
+  go();
 }
 
 export function go() {
