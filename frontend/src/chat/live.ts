@@ -4,6 +4,7 @@ import { esc, sym, toolIconHtml, type AgentHelpers } from "./agents";
 import { hasCite, hiddenRevive } from "./blocks";
 import { capsulePhrase } from "./capsule";
 import { isPendingLook, L as LBase, stepIcon, stepWaits, subagentCall } from "./format";
+import { motionMs } from "./motion";
 import {
   activeSummaryEntries, LIVE_ROWS, liveRowHtml, liveRowSig, liveRunning,
   phaseEntries, phaseLimit, phaseRowHtml, phaseSpan, progressRowHtml,
@@ -389,7 +390,7 @@ export function createLiveArea(deps: LiveAreaDeps) {
       }
       return;
     }
-    const ease = { duration: 240, easing: "cubic-bezier(.2, .8, .2, 1)" };
+    const ease = { duration: motionMs(240), easing: "cubic-bezier(.2, .8, .2, 1)" };
     const done = (r: HTMLElement) => {
       r.remove();
       const cur = Array.from(pane.children).reduce((h, x) => h + (x as HTMLElement).offsetHeight, 0);
@@ -460,18 +461,18 @@ export function createLiveArea(deps: LiveAreaDeps) {
     if (shouldMorph && shell) {
       if (prevMode === "rest" && nextMode === "capsule") {
         const headH = Math.max(32, Math.round((beforeRect && beforeRect.height) || 40));
-        deps.animateBoxFrom(shell, { width: headH, height: headH }, `${headH / 2}px`, { duration: 260 });
+        deps.animateBoxFrom(shell, { width: headH, height: headH }, `${headH / 2}px`, { duration: motionMs(260) });
         if (capsuleBody) {
           const fade = capsuleBody.animate(
             [{ opacity: 0, transform: "translateX(-4px)" }, { opacity: 1, transform: "none" }],
-            { duration: 180, easing: "cubic-bezier(.2, .8, .2, 1)", fill: "backwards" },
+            { duration: motionMs(180), easing: "cubic-bezier(.2, .8, .2, 1)", fill: "backwards" },
           );
           deps.syncAnimStart(fade);
         }
       } else if (prevMode === "capsule" && nextMode === "rest" && beforeRect && beforeRect.width > 44) {
         const restH = Math.max(32, Math.round(shell.getBoundingClientRect().height || beforeRect.height || 40));
         deps.animateBoxFrom(shell, beforeRect, beforeRadius, {
-          duration: 240,
+          duration: motionMs(240),
           toRect: { width: restH, height: restH },
           toRadius: `${restH / 2}px`,
           fromStyle: beforeVisual || undefined,
@@ -482,13 +483,13 @@ export function createLiveArea(deps: LiveAreaDeps) {
         window.SwarmMotion?.cancelMorph(shell);
         const afterRect = shell.getBoundingClientRect();
         if (Math.abs(afterRect.width - beforeRect.width) >= 4 || Math.abs(afterRect.height - beforeRect.height) >= 4) {
-          deps.animateBoxFrom(shell, beforeRect, beforeRadius, { duration: 220 });
+          deps.animateBoxFrom(shell, beforeRect, beforeRadius, { duration: motionMs(220) });
         }
         const capText = capsuleBody && capsuleBody.querySelector<HTMLElement>(".live-capsule-text");
         if (capText) {
           const fade = capText.animate(
             [{ opacity: 0.28, transform: "translateY(3px)" }, { opacity: 1, transform: "none" }],
-            { duration: 180, easing: "cubic-bezier(.2, .8, .2, 1)", fill: "backwards" },
+            { duration: motionMs(180), easing: "cubic-bezier(.2, .8, .2, 1)", fill: "backwards" },
           );
           deps.syncAnimStart(fade);
         }
@@ -496,7 +497,7 @@ export function createLiveArea(deps: LiveAreaDeps) {
         if (capIco && !capIco.hidden && capIco.dataset.iconHtml !== prevIconHtml) {
           const icoFade = capIco.animate(
             [{ opacity: 0.3, transform: "scale(0.86)" }, { opacity: 1, transform: "none" }],
-            { duration: 180, easing: "cubic-bezier(.2, .8, .2, 1)", fill: "backwards" },
+            { duration: motionMs(180), easing: "cubic-bezier(.2, .8, .2, 1)", fill: "backwards" },
           );
           deps.syncAnimStart(icoFade);
         }

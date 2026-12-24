@@ -16,7 +16,14 @@ export interface FoldAnchor {
   top: number;
 }
 
-export const TEXT_FADE_MS = 220;
+/** Chat animation playback speed (0.7x = ~1.43x duration). */
+export const CHAT_MOTION_SPEED = 0.7;
+
+export function motionMs(baseMs: number): number {
+  return Math.round(baseMs / CHAT_MOTION_SPEED);
+}
+
+export const TEXT_FADE_MS = motionMs(220);
 
 export function skipLeaving(el: Element | null): HTMLElement | null {
   let cur = el as HTMLElement | null;
@@ -134,7 +141,7 @@ export function createMotionController(deps: MotionDeps) {
     };
     anim.addEventListener("finish", finish, { once: true });
     anim.addEventListener("cancel", finish, { once: true });
-    window.setTimeout(finish, (maxMs || 320) + 120);
+    window.setTimeout(finish, (maxMs || motionMs(320)) + 160);
   }
 
   function animateBoxFrom(
@@ -154,7 +161,7 @@ export function createMotionController(deps: MotionDeps) {
       },
       onTrack(anim: Animation, dur: number) {
         trackHeightAnim(anim, dur);
-        deps.followBottom(dur + 80);
+        deps.followBottom(dur + 110);
         if (userTrack) userTrack(anim, dur);
       },
     });
@@ -190,8 +197,8 @@ export function createMotionController(deps: MotionDeps) {
     const duration = !inGap
       ? TEXT_FADE_MS
       : from === 0
-        ? Math.round(280 + Math.min(60, Math.max(0, (to - 320) * 0.2)))
-        : 240;
+        ? motionMs(Math.round(280 + Math.min(60, Math.max(0, (to - 320) * 0.2))))
+        : motionMs(240);
     const opts: KeyframeAnimationOptions = {
       duration,
       easing: from === 0 ? "cubic-bezier(.22, 1, .36, 1)" : "cubic-bezier(.2, .8, .2, 1)",
@@ -203,7 +210,7 @@ export function createMotionController(deps: MotionDeps) {
     const a = el.animate(frames, opts);
     syncAnimStart(a);
     trackHeightAnim(a, duration + delayMs);
-    deps.followBottom(duration + 80 + delayMs);
+    deps.followBottom(duration + 110 + delayMs);
     return a;
   }
 
@@ -242,7 +249,7 @@ export function createMotionController(deps: MotionDeps) {
       for (const el of joins) el.classList.remove("joins-next", "joins-prev");
       deps.stabilize();
     });
-    deps.followBottom(300);
+    deps.followBottom(motionMs(320));
   }
 
   function crossfadeOut(el: HTMLElement): void {
@@ -265,7 +272,7 @@ export function createMotionController(deps: MotionDeps) {
         { opacity: 1, transform: "translateY(0) scale(1)" },
         { opacity: 0, transform: "translateY(-4px) scale(.985)" },
       ],
-      { duration: 200, easing: "cubic-bezier(.4, 0, .2, 1)", fill: "forwards" },
+      { duration: motionMs(200), easing: "cubic-bezier(.4, 0, .2, 1)", fill: "forwards" },
     );
     syncAnimStart(a);
     let cleaned = false;
@@ -275,8 +282,8 @@ export function createMotionController(deps: MotionDeps) {
       removeEl(el);
     };
     a.onfinish = a.oncancel = done;
-    window.setTimeout(done, 280);
-    deps.followBottom(260);
+    window.setTimeout(done, motionMs(280));
+    deps.followBottom(motionMs(260));
   }
 
   function leave(el: HTMLElement, animated: boolean): void {
@@ -318,10 +325,10 @@ export function createMotionController(deps: MotionDeps) {
           overflow: "hidden",
         },
       ],
-      { duration: 240, easing: "cubic-bezier(.2, .8, .2, 1)", fill: "forwards" },
+      { duration: motionMs(240), easing: "cubic-bezier(.2, .8, .2, 1)", fill: "forwards" },
     );
     syncAnimStart(a);
-    trackHeightAnim(a, 240);
+    trackHeightAnim(a, motionMs(240));
     let cleaned = false;
     const done = () => {
       if (cleaned) return;
@@ -331,8 +338,8 @@ export function createMotionController(deps: MotionDeps) {
       if (deps.appState.screen === "chat") deps.stabilize();
     };
     a.onfinish = a.oncancel = done;
-    window.setTimeout(done, 320);
-    deps.followBottom(300);
+    window.setTimeout(done, motionMs(320));
+    deps.followBottom(motionMs(300));
   }
 
   return {

@@ -1,7 +1,7 @@
 // Explicit scroll anchoring, floor spacer, visual viewport sync, dock height sync, arrival reveal,
 // back-to-bottom navigation state, composer state sync, and drag-and-drop file forwarding.
 import { L as LBase } from "./format";
-import type { FoldAnchor, PinState } from "./motion";
+import { CHAT_MOTION_SPEED, motionMs, type FoldAnchor, type PinState } from "./motion";
 import type { AppState, DockState, ProgressRow } from "./types";
 
 export interface ScrollDeps {
@@ -40,7 +40,7 @@ export function createScrollController(deps: ScrollDeps) {
   let lastScrollKey = -1e9;
 
   const glideMs = 80;
-  const jumpMs = 240;
+  const jumpMs = motionMs(240);
   const jumpK = 4;
   const jumpNorm = 1 - Math.exp(-jumpK);
   interface BottomJump { start: number; end: number; gap: number; force: boolean }
@@ -693,14 +693,14 @@ export function createScrollController(deps: ScrollDeps) {
     window.addEventListener("dragenter", (e) => {
       if (!hasFiles(e) || !canDrop()) return;
       dragDepth += 1;
-      window.SwarmMotion?.present(dropRing, true, "fade");
+      window.SwarmMotion?.present(dropRing, true, "fade", { speed: CHAT_MOTION_SPEED });
     });
     window.addEventListener("dragover", (e) => { if (hasFiles(e) && canDrop()) e.preventDefault(); });
-    const resetDrag = () => { dragDepth = 0; window.SwarmMotion?.present(dropRing, false, "fade"); };
+    const resetDrag = () => { dragDepth = 0; window.SwarmMotion?.present(dropRing, false, "fade", { speed: CHAT_MOTION_SPEED }); };
     window.addEventListener("dragleave", (e) => {
       if (e.relatedTarget == null) { resetDrag(); return; }
       dragDepth = Math.max(0, dragDepth - 1);
-      if (dragDepth === 0) window.SwarmMotion?.present(dropRing, false, "fade");
+      if (dragDepth === 0) window.SwarmMotion?.present(dropRing, false, "fade", { speed: CHAT_MOTION_SPEED });
     });
     window.addEventListener("dragend", resetDrag);
     window.addEventListener("blur", resetDrag);

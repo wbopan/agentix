@@ -695,7 +695,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
       delay: parseFloat(el.style.animationDelay || "0") || 0,
     }));
 
-    await wait(700);
+    await wait(950);
     window.SwarmChat.receive({
       type: "patch", sessionId: "exp-seq", state: "idle", working: false,
       remove: ["live-seq-1"],
@@ -1685,8 +1685,8 @@ async function runUnifiedMotionTest(browser, baseUrl) {
     };
   });
   assert(polishRes.histReceiptAnims === 0, `historical .icard-receipt must not replay entrance animation on load: ${JSON.stringify(polishRes)}`);
-  assert(polishRes.tallHasPop && polishRes.tallHasTall && polishRes.growFill === "backwards" && polishRes.growDur > 280 && polishRes.tallCleaned,
-    `tall bubble entrance must use backwards-filled adaptive growHeight + .bubble-pop.tall and clean up: ${JSON.stringify(polishRes)}`);
+  assert(polishRes.tallHasPop && polishRes.tallHasTall && polishRes.growFill === "backwards" && polishRes.growDur > 400 && polishRes.tallCleaned,
+    `tall bubble entrance must use backwards-filled adaptive growHeight (0.7x speed) + .bubble-pop.tall and clean up: ${JSON.stringify(polishRes)}`);
   assert(polishRes.updGrowAnims > 0 && polishRes.updMorphIn,
     `update_message must animate height delta and apply .morph-in: ${JSON.stringify(polishRes)}`);
   assert(polishRes.selEnterAnims > 0 && polishRes.selHiddenImmediate && polishRes.selExitGhosts > 0,

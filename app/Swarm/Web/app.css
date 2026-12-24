@@ -77,6 +77,10 @@
   --composer-mask-height: 0px;
   --board-indent: 22px;
   --hairline: 1px;
+  /* Chat motion pacing: 0.7x playback speed (~1.43x duration) over base tokens.css timings. */
+  --t-quick: 0.214s;
+  --t-standard: 0.286s;
+  --t-slow: 0.429s;
 
   /* Typography & control sizes: iOS defaults */
   /* 16 pt, Claude's iPhone size. */
@@ -1094,7 +1098,7 @@ html[data-platform="mac"] .user-more { padding: 2px 12px 7px; }
    never replaying on chat switch, older-message prepend or id remap. */
 @keyframes user-bubble-in {
   0% { opacity: 0; transform: translateY(12px) scale(.94); }
-  40% { opacity: 1; }
+  28% { opacity: 1; }
   100% { opacity: 1; transform: translateY(0) scale(1); }
 }
 .fade-in { animation: swarm-fade-in var(--t-standard) var(--ease-out-soft) both; }
@@ -1112,14 +1116,14 @@ html[data-platform="mac"] .user-more { padding: 2px 12px 7px; }
 /* Atomic bubble entrance: soft upward glide and gentle bloom, strictly sequential in multi-bubble bursts. */
 @keyframes bubble-pop {
   0% { opacity: 0; transform: translateY(14px) scale(.94); }
-  40% { opacity: 1; }
+  28% { opacity: 1; }
   100% { opacity: 1; transform: translateY(0) scale(1); }
 }
 /* Tall multi-paragraph bubbles anchor at the bottom so they glide cleanly into the reader's gaze
    without pivoting around an off-screen top edge. */
 @keyframes bubble-pop-tall {
   0% { opacity: 0; transform: translateY(18px) scale(.98); }
-  38% { opacity: 1; }
+  28% { opacity: 1; }
   100% { opacity: 1; transform: translateY(0) scale(1); }
 }
 .bubble-pop {
@@ -2589,8 +2593,8 @@ html[data-platform="mac"] .att-output-row { min-height: 46px; padding: 7px 11px 
 .bubble-pop .qr-chip {
   animation: qr-chip-in var(--t-standard) var(--ease-spring-soft) var(--enter-delay, 0ms) both;
 }
-.bubble-pop .qr-chip:nth-child(2) { animation-delay: calc(var(--enter-delay, 0ms) + 45ms); } /* design-lint: allow (chip cascade stagger) */
-.bubble-pop .qr-chip:nth-child(3) { animation-delay: calc(var(--enter-delay, 0ms) + 90ms); } /* design-lint: allow (chip cascade stagger) */
+.bubble-pop .qr-chip:nth-child(2) { animation-delay: calc(var(--enter-delay, 0ms) + 64ms); } /* design-lint: allow (chip cascade stagger) */
+.bubble-pop .qr-chip:nth-child(3) { animation-delay: calc(var(--enter-delay, 0ms) + 129ms); } /* design-lint: allow (chip cascade stagger) */
 html[data-platform="mac"] .qr-chip { padding: 4px 11px; }
 .qr-chip:disabled { opacity: .45; cursor: default; }
 @media (prefers-reduced-motion: reduce) {

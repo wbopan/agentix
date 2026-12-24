@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { pendingContentKey, pendingKind, splitLeadingQuote } from "./format";
+import { motionMs } from "./motion";
 import type { ChatItem, MediaAttachment } from "./types";
 
 export interface PendingTrayHelpers {
@@ -27,7 +28,7 @@ function PendingCard({ entry, helpers }: { entry: PendingCardEntry; helpers: Pen
     if (!el || !animateIn) return;
     el.classList.add("pending-in");
     for (const anim of el.getAnimations()) window.SwarmMotion?.syncStart(anim);
-    const t = window.setTimeout(() => el.classList.remove("pending-in"), 360);
+    const t = window.setTimeout(() => el.classList.remove("pending-in"), motionMs(360));
     return () => window.clearTimeout(t);
   }, [animateIn]);
 
@@ -218,9 +219,9 @@ export class PendingTrayController {
       const nextList = this.trayEl.querySelector<HTMLElement>(".pending-list");
       if (nextList) {
         if (beforeRect && beforeRect.height > 0) {
-          window.SwarmMotion?.morphFrom(nextList, beforeRect, beforeRadius, { duration: 240, morphWidth: false });
+          window.SwarmMotion?.morphFrom(nextList, beforeRect, beforeRadius, { duration: motionMs(240), morphWidth: false });
         } else if (wasHidden) {
-          window.SwarmMotion?.reveal(nextList, 0, { duration: 240, fade: false });
+          window.SwarmMotion?.reveal(nextList, 0, { duration: motionMs(240), fade: false });
         }
       }
     }

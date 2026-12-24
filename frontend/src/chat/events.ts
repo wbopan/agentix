@@ -1,7 +1,7 @@
 // Delegated DOM event handlers for the chat transcript, cards, quick replies, and pending tray.
 import { boardMessagePayload } from "./agents";
 import type { LiveAreaController } from "./live";
-import type { createMotionController } from "./motion";
+import { motionMs, type createMotionController } from "./motion";
 import type { ScrollController } from "./scroll";
 import { HOVER_CHECK_SVG, HOVER_COPY_SVG } from "./TranscriptBlocks";
 import type { AppState, BoardPost, CardReceipt, ChatBlock } from "./types";
@@ -299,7 +299,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
           const moved = fold.getBoundingClientRect().bottom - beforeBottom;
           if (Math.abs(moved) >= 1) scroll.setScroll(Math.max(0, window.scrollY + moved));
         }
-        motion.animateBoxFrom(morphTarget, beforeRect, beforeRadius, { morphWidth: false, duration: 220 });
+        motion.animateBoxFrom(morphTarget, beforeRect, beforeRadius, { morphWidth: false, duration: motionMs(220) });
       }
       return;
     }
@@ -321,7 +321,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
         if (Math.abs(moved) >= 1) scroll.setScroll(Math.max(0, window.scrollY + moved));
       }
       if (card && beforeRect) {
-        motion.animateBoxFrom(card, beforeRect, beforeRadius, { morphWidth: false, duration: 240 });
+        motion.animateBoxFrom(card, beforeRect, beforeRadius, { morphWidth: false, duration: motionMs(240) });
       }
       scroll.pinBlock();
       return;
@@ -384,7 +384,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
         localCardChoices.set(msgId, choiceId);
         const cardEl = choiceRadio.closest<HTMLElement>(".icard");
         if (cardEl && appState.screen === "chat") {
-          motion.morphBox(cardEl, () => deps.renderChat({ noAnimate: true }), { duration: 240, morphWidth: false });
+          motion.morphBox(cardEl, () => deps.renderChat({ noAnimate: true }), { duration: motionMs(240), morphWidth: false });
           for (const part of cardEl.querySelectorAll<HTMLElement>(".icard-sub, .icard-callout")) {
             part.classList.remove("morph-in");
             void part.offsetWidth;

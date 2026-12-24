@@ -6,7 +6,7 @@ import { buildBlocks } from "./blocks";
 import { AnsweredCard, LiveQuestionCard, type CardRenderCtx } from "./Cards";
 import { ChatPlaceholder, type RootSurface } from "./RootSurface";
 import type { LiveAreaController } from "./live";
-import { anchorAbove, keptAtTop, skipLeaving, type createMotionController } from "./motion";
+import { anchorAbove, CHAT_MOTION_SPEED, keptAtTop, motionMs, skipLeaving, type createMotionController } from "./motion";
 import type { createSendTracker } from "./phases";
 import type { ScrollController } from "./scroll";
 import { renderTranscriptBlock, type BlockRenderEnv, type createUserClampController } from "./TranscriptBlocks";
@@ -553,33 +553,35 @@ export function createReconciler(deps: ReconcilerDeps) {
           if (block.type === "user") enteredUser = true;
           if (fromAnswer && animateThisBlock) {
             grown.push([el, fromAnswer, 0]);
-          } else if (animateThisBlock) {
+          } else if (animateThisBlock && block.type !== "meta") {
             let delayMs = 0;
             if (!reduceMotion.matches && !document.hidden) {
+              const staggerStepMs = motionMs(85);
+              const staggerMaxMs = staggerStepMs * 5;
               if (block.type === "user") {
                 el.className = "user-in";
                 enteringEls.push(el);
-                window.setTimeout(() => el.classList.remove("user-in"), 380);
+                window.setTimeout(() => el.classList.remove("user-in"), motionMs(380));
               } else if (block.type === "ref-source") {
-                delayMs = Math.min(425, staggerIdx * 85);
+                delayMs = Math.min(staggerMaxMs, staggerIdx * staggerStepMs);
                 el.className = "bubble-pop";
                 if (delayMs > 0) {
                   el.style.animationDelay = `${delayMs}ms`;
                   el.style.setProperty("--enter-delay", `${delayMs}ms`);
                 }
                 enteringEls.push(el);
-                window.setTimeout(() => { el.classList.remove("bubble-pop", "tall"); el.style.animationDelay = ""; el.style.removeProperty("--enter-delay"); }, 420 + delayMs);
+                window.setTimeout(() => { el.classList.remove("bubble-pop", "tall"); el.style.animationDelay = ""; el.style.removeProperty("--enter-delay"); }, motionMs(420) + delayMs);
               } else if (block.type === "agent" || block.type === "card" || block.type === "outputs" || block.type === "quick-replies") {
                 const seqIdx = staggerIdx;
                 staggerIdx += 1;
                 if (block.type === "quick-replies" && seqIdx === 0 && block.headId &&
                     lastStaggerTurn.headId === block.headId && performance.now() < lastStaggerTurn.nextStartAt) {
-                  delayMs = Math.min(425, Math.max(0, Math.round(lastStaggerTurn.nextStartAt - performance.now())));
+                  delayMs = Math.min(staggerMaxMs, Math.max(0, Math.round(lastStaggerTurn.nextStartAt - performance.now())));
                 } else {
-                  delayMs = Math.min(425, seqIdx * 85);
+                  delayMs = Math.min(staggerMaxMs, seqIdx * staggerStepMs);
                 }
                 if (block.explicit && block.headId && block.type !== "quick-replies") {
-                  const nextSlot = performance.now() + delayMs + 85;
+                  const nextSlot = performance.now() + delayMs + staggerStepMs;
                   if (lastStaggerTurn.headId !== block.headId || nextSlot > lastStaggerTurn.nextStartAt) {
                     lastStaggerTurn = { headId: block.headId, nextStartAt: nextSlot };
                   }
@@ -591,11 +593,11 @@ export function createReconciler(deps: ReconcilerDeps) {
                   el.style.setProperty("--enter-delay", `${delayMs}ms`);
                 }
                 enteringEls.push(el);
-                window.setTimeout(() => { el.classList.remove("bubble-pop", "tall"); el.style.animationDelay = ""; el.style.removeProperty("--enter-delay"); }, 420 + delayMs);
+                window.setTimeout(() => { el.classList.remove("bubble-pop", "tall"); el.style.animationDelay = ""; el.style.removeProperty("--enter-delay"); }, motionMs(420) + delayMs);
               } else {
                 el.className = "fade-in";
                 enteringEls.push(el);
-                window.setTimeout(() => el.classList.remove("fade-in"), 320);
+                window.setTimeout(() => el.classList.remove("fade-in"), motionMs(320));
               }
             }
             grown.push([el, 0, delayMs]);
@@ -678,7 +680,7 @@ export function createReconciler(deps: ReconcilerDeps) {
         delete qSlot.dataset.answered;
         delete qSlot.dataset.qid;
         if (wasShown) {
-          window.SwarmMotion?.present(qSlot, false, "fade", { animate: patchAnimate });
+          window.SwarmMotion?.present(qSlot, false, "fade", { animate: patchAnimate, speed: CHAT_MOTION_SPEED });
         } else {
           qSlot.hidden = true;
         }
@@ -738,7 +740,7 @@ export function createReconciler(deps: ReconcilerDeps) {
       for (const [wrapEl, fromRect, fromRadius] of cardMorphs) {
         const nextCard = wrapEl.querySelector<HTMLElement>(".icard");
         if (nextCard) {
-          motion.animateBoxFrom(nextCard, fromRect, fromRadius, { duration: 260, morphWidth: false });
+          motion.animateBoxFrom(nextCard, fromRect, fromRadius, { duration: motionMs(260), morphWidth: false });
           const receiptEl = nextCard.querySelector<HTMLElement>(".icard-receipt");
           if (receiptEl) {
             receiptEl.classList.add("morph-in");
@@ -749,7 +751,7 @@ export function createReconciler(deps: ReconcilerDeps) {
       if (qMorphFrom) {
         const nextQCard = qSlot.querySelector<HTMLElement>(".question-card");
         if (nextQCard) {
-          motion.animateBoxFrom(nextQCard, qMorphFrom.rect, qMorphFrom.radius, { duration: 240, morphWidth: false });
+          motion.animateBoxFrom(nextQCard, qMorphFrom.rect, qMorphFrom.radius, { duration: motionMs(240), morphWidth: false });
         }
       }
       deps.hydrateRichContent(blocksSlot);
@@ -759,7 +761,7 @@ export function createReconciler(deps: ReconcilerDeps) {
         void qSlot.offsetWidth;
         qSlot.classList.add("bubble-pop");
         if (qSlot.offsetHeight > 420) qSlot.classList.add("tall");
-        window.setTimeout(() => qSlot.classList.remove("bubble-pop", "tall"), 400);
+        window.setTimeout(() => qSlot.classList.remove("bubble-pop", "tall"), motionMs(400));
         motion.growHeight(qSlot, 0, false, 0);
         motion.syncElementAnims(qSlot);
       }
@@ -782,7 +784,7 @@ export function createReconciler(deps: ReconcilerDeps) {
           const gap = end - window.scrollY;
           if (gap > 2) scroll.triggerSendJump(end, gap);
         }
-        scroll.followBottom(Math.max(320, 360 + maxEnterDelayMs));
+        scroll.followBottom(Math.max(motionMs(360), motionMs(420) + maxEnterDelayMs));
       }
       fillOlder();
       scroll.syncBackBottom();
