@@ -36,8 +36,10 @@ struct RestConnectionHealthTests {
         h.recordResponse(generation: 1, at: t0)
 
         // Two timeouts 2s after a healthy response do not rotate the live HTTP/2 pool.
-        #expect(h.recordFailure(generation: 1, code: .timedOut, startedAt: t0 - 18, at: t0 + 2, critical: true) == nil)
-        #expect(h.recordFailure(generation: 1, code: .timedOut, startedAt: t0 - 58, at: t0 + 3, critical: false) == nil)
+        let r1 = h.recordFailure(generation: 1, code: .timedOut, startedAt: t0 - 18, at: t0 + 2, critical: true)
+        let r2 = h.recordFailure(generation: 1, code: .timedOut, startedAt: t0 - 58, at: t0 + 3, critical: false)
+        #expect(r1 == nil)
+        #expect(r2 == nil)
         #expect(h.generation == 1)
         #expect(h.consecutiveTimeouts == 0)
     }
@@ -77,7 +79,8 @@ struct RestConnectionHealthTests {
     func nonStallErrorsIgnored() {
         var h = RestConnectionHealth()
         for code: URLError.Code in [.cancelled, .notConnectedToInternet, .badURL, .cannotFindHost] {
-            #expect(h.recordFailure(generation: 1, code: code, startedAt: 100, at: 130, critical: true) == nil)
+            let rot = h.recordFailure(generation: 1, code: code, startedAt: 100, at: 130, critical: true)
+            #expect(rot == nil)
         }
         #expect(h.generation == 1)
         #expect(h.consecutiveTimeouts == 0)
@@ -89,11 +92,13 @@ struct RestConnectionHealthTests {
         let loadStart: TimeInterval = 4_000
 
         // Below threshold: no rotation.
-        #expect(h.rotateIfStalled(since: loadStart, staleAfter: 10, at: loadStart + 5) == nil)
+        let early = h.rotateIfStalled(since: loadStart, staleAfter: 10, at: loadStart + 5)
+        #expect(early == nil)
 
         // Past threshold, but another response arrived 2s ago: connection is alive, no rotation.
         h.recordResponse(generation: 1, at: loadStart + 18)
-        #expect(h.rotateIfStalled(since: loadStart, staleAfter: 10, at: loadStart + 20) == nil)
+        let alive = h.rotateIfStalled(since: loadStart, staleAfter: 10, at: loadStart + 20)
+        #expect(alive == nil)
 
         // Past threshold and 38s since last response on a silent pipe: rotates.
         let rot = h.rotateIfStalled(since: loadStart, staleAfter: 10, at: loadStart + 56)
@@ -167,7 +172,8 @@ struct RestConnectionHealthTests {
         ])
 
         // pane-a's catch handler immediately advances to attempt 1 (final attempt, 35s) on REST gen 2.
-        #expect(tracker.advanceAttempt(id: "pane-a", generation: 1, to: 1, restGeneration: 2, now: 20))
+        let advancedA = tracker.advanceAttempt(id: "pane-a", generation: 1, to: 1, restGeneration: 2, now: 20)
+        #expect(advancedA)
         requestsSent["pane-a", default: 0] += 1
 
         // Scheduled supersede Tasks run on the next turn: pane-a already claimed gen 2 so its plan
@@ -213,7 +219,8 @@ struct RestConnectionHealthTests {
         tracker.begin(id: "s1", generation: 1, restGeneration: 1, now: 100, warm: false)
 
         // At t=120, attempt 0 times out and advances to attempt 1 (attemptStartedAt resets to 120).
-        #expect(tracker.advanceAttempt(id: "s1", generation: 1, to: 1, restGeneration: 2, now: 120))
+        let advanced = tracker.advanceAttempt(id: "s1", generation: 1, to: 1, restGeneration: 2, now: 120)
+        #expect(advanced)
 
         // At t=121, user returns to the app: elapsed for attempt 1 is 1s (< 10s), so no stall recovery fires.
         let recovery1 = tracker.appActiveRecovery(
