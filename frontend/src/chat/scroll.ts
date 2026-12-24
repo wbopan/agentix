@@ -1,7 +1,7 @@
 // Explicit scroll anchoring, floor spacer, visual viewport sync, dock height sync, arrival reveal,
 // back-to-bottom navigation state, composer state sync, and drag-and-drop file forwarding.
 import { L as LBase } from "./format";
-import { CHAT_MOTION_SPEED, motionMs, type FoldAnchor, type PinState } from "./motion";
+import { CHAT_MOTION_SPEED, layoutDocTop, motionMs, type FoldAnchor, type PinState } from "./motion";
 import type { AppState, DockState, ProgressRow } from "./types";
 
 export interface ScrollDeps {
@@ -183,7 +183,7 @@ export function createScrollController(deps: ScrollDeps) {
     const anchors = deps.visiblePinAnchors(stickToBottom);
     if (anchors.length) {
       const y = window.scrollY;
-      pin = { anchors: anchors.map((el) => ({ el, top: el.getBoundingClientRect().top + y })), y };
+      pin = { anchors: anchors.map((el) => ({ el, top: layoutDocTop(el) })), y };
     }
   }
 
@@ -191,10 +191,10 @@ export function createScrollController(deps: ScrollDeps) {
     if (!pin || touching || (settling(now) && !lost)) return;
     const anchor = pin.anchors.find((a) => a.el.isConnected && !a.el.classList.contains("leaving") && !a.el.classList.contains("kept"));
     if (!anchor) return;
-    const top = anchor.el.getBoundingClientRect().top;
+    const docTop = layoutDocTop(anchor.el);
     const moved = stickToBottom && foldAnchor?.el === anchor.el
-      ? top + window.scrollY - foldAnchor.top - pin.y
-      : top + window.scrollY - anchor.top;
+      ? docTop - foldAnchor.top - pin.y
+      : docTop - anchor.top;
     const short = pin.y + moved - (document.documentElement.scrollHeight - window.innerHeight);
     if (short > 0.5 && floorHeight() > 0) { floorTotal += short; setFloor(floorTotal - contentHeight()); }
     const want = Math.max(0, Math.min(pin.y + moved, document.documentElement.scrollHeight - window.innerHeight));
@@ -377,7 +377,9 @@ export function createScrollController(deps: ScrollDeps) {
         }
       }
       if (d >= 0.5) {
-        setScroll(d < 2 || now < snapUntil ? target : y + Math.min(d, Math.max(1, trackGrew, jumpStep, d * (1 - Math.exp(-dt / glideMs)))));
+        const rem = Math.max(0, d - trackGrew);
+        const catchup = rem > 0 ? Math.min(rem, Math.max(1, rem * (1 - Math.exp(-dt / glideMs)))) : 0;
+        setScroll(d < 2 || now < snapUntil ? target : y + Math.min(d, Math.max(1, trackGrew + catchup, jumpStep, d * (1 - Math.exp(-dt / glideMs)))));
         gliding = true;
       }
     }

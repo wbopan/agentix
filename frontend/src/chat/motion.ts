@@ -46,6 +46,14 @@ export function gapAbove(el: HTMLElement): number {
   return el.previousElementSibling && parent ? parseFloat(getComputedStyle(parent).rowGap) || 0 : 0;
 }
 
+export function layoutDocTop(el: HTMLElement): number {
+  const parent = el.offsetParent as HTMLElement | null;
+  if (parent && parent.classList.contains("transcript-blocks")) {
+    return parent.getBoundingClientRect().top + window.scrollY + el.offsetTop;
+  }
+  return el.getBoundingClientRect().top + window.scrollY;
+}
+
 export function anchorAbove(el: HTMLElement, anchor: HTMLElement | null): boolean {
   return Boolean(anchor && (el.compareDocumentPosition(anchor) & Node.DOCUMENT_POSITION_FOLLOWING));
 }
@@ -229,7 +237,7 @@ export function createMotionController(deps: MotionDeps) {
     }
     const answer = deps.isStickToBottom() ? visiblePinAnchors(true)[0] : null;
     const fixed: FoldAnchor | null = answer && answer.dataset.blockType === "agent"
-      ? { el: answer, top: answer.getBoundingClientRect().top }
+      ? { el: answer, top: layoutDocTop(answer) - window.scrollY }
       : null;
     deps.setFoldAnchor(fixed);
     for (const el of rows) {
