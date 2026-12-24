@@ -59,22 +59,16 @@ html[data-platform="ios"]:not([data-phone="1"]) {
 }
 
 /* Mac & desktop Web: smooth 8% side breathing room from 32 px (<= 400 px) up to 80 px
-   (1000-1120 px), reaching the centered 960 px stage cleanly at 1120 px+. AI bubbles cap at
-   640 px with at least a 64 px right stagger above 560 px (no mid-width breakpoint jump).
+   (1000-1120 px), reaching the centered 960 px stage cleanly at 1120 px+. AI bubbles stay 100%
+   on compact stages (<= 470 px), ramp right stagger smoothly from 0 to 64 px across 470-534 px
+   stages (no jump at 560 px or 820 px), and cap at 640 px above 704 px stages.
    Mirrors ComposerColumnLayout.macSidePadding. */
 html[data-platform="mac"] {
   --pad-x: 32px;
   --stage-pad-x: clamp(var(--pad-x), 8vw, 80px);
   --read-w: var(--read-w-mac);
-  --agent-bubble-max: min(640px, calc(100% - 64px));
+  --agent-bubble-max: clamp(min(100%, 470px), calc(100% - 64px), 640px);
   --user-bubble-max: min(540px, calc(100% - max(52px, 24%)));
-}
-
-@media (max-width: 559px) {
-  html[data-platform="mac"] {
-    --agent-bubble-max: 100%;
-    --user-bubble-max: calc(100% - max(52px, 24%));
-  }
 }
 
 /* Content that has just become ready: fades in where it stands. */

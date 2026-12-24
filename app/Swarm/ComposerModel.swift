@@ -146,6 +146,17 @@ enum ComposerMetrics {
 #endif
     }
 
+    /// Centered composer column geometry on the 0.5 pt dock grid, shared by Mac and iOS/iPadOS.
+    static func column(in containerWidth: CGFloat, sideOverride: CGFloat? = nil) -> (x: CGFloat, width: CGFloat) {
+        let side = Double(sideOverride ?? sidePadding(for: containerWidth))
+        let col = ComposerColumnLayout.column(
+            containerWidth: Double(containerWidth),
+            side: side,
+            readWidth: Double(readWidth)
+        )
+        return (CGFloat(col.x), CGFloat(col.width))
+    }
+
     /// iPhone at rest: the panel's corners concentric with the screen's (`--rest-inset`).
     static var restInset: CGFloat {
         let screen = Corner.screen > 0 ? Corner.screen : 55

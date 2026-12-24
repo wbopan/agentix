@@ -27,11 +27,21 @@ public enum ComposerColumnLayout {
         return min(padMaxSide, max(padMinSide, width * padSideRatio - padSideOffset))
     }
 
+    /// Snap to the 0.5 pt grid shared with `ChatWebHost` dock geometry so leading/trailing edges
+    /// stay symmetric and within <= 0.25 pt of the continuous CSS `clamp(...)` edges with zero
+    /// additional rounding loss when bridged to WebKit.
+    public static func snapHalf(_ value: Double) -> Double {
+        (value * 2).rounded() / 2
+    }
+
     /// Centered stage/composer column leading offset and width inside `containerWidth`.
     public static func column(containerWidth: Double, side: Double, readWidth: Double) -> (x: Double, width: Double) {
         let container = max(0, containerWidth)
         let inset = max(0, side)
-        let width = min(readWidth, max(0, container - 2 * inset))
-        return ((container - width) / 2, width)
+        let rawWidth = min(readWidth, max(0, container - 2 * inset))
+        let rawLeading = (container - rawWidth) / 2
+        let x = snapHalf(rawLeading)
+        let trailing = snapHalf(container - rawLeading)
+        return (x, max(0, trailing - x))
     }
 }

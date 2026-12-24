@@ -47,7 +47,7 @@ between the two files.
 | Side margin on the phone (conversation, Overview) | `--pad-x` | `Space.side` | 16 (Mac page floor 32) |
 | Responsive stage side margin (conversation, queued messages, composer) | `--stage-pad-x` | `ComposerMetrics.sidePadding(for:)` (`ComposerColumnLayout`) | iPhone `16`; iPad `clamp(16px, calc(12vw - 32px), 48px)`; Mac/desktop Web `clamp(32px, 8vw, 80px)` |
 | Centered conversation stage width (messages, queued messages, composer) | `--read-w` / `--read-w-mac` | `ComposerMetrics.readWidth` | 640 (iOS/iPadOS), 960 (Mac/desktop Web) |
-| Individual bubble max width | `--agent-bubble-max` / `--user-bubble-max` | | iOS/iPadOS: AI `100%` (no stagger) / user `calc(100% - max(52px, 24%))`; Mac: AI `min(640px, calc(100% - 64px))` (compact `<560px`: `100%`) / user `min(540px, …)` |
+| Individual bubble max width | `--agent-bubble-max` / `--user-bubble-max` | | iOS/iPadOS: AI `100%` (no stagger) / user `calc(100% - max(52px, 24%))`; Mac: AI `clamp(min(100%, 470px), calc(100% - 64px), 640px)` / user `min(540px, …)` |
 | Edge strip where a sideways swipe opens a drawer | `--edge-swipe` | `Space.edgeSwipe` | 56 |
 | Edge of a surface sliding over another (iPhone drawers) | | `Depth.edge`, `.depthShadow` | 0.5 hairline (black 11% / white 20% in dark); shadows 6% r 1.5 and 8% r 9 cast 3 toward what lies under |
 | Fades, toggles, hover, press release | `--t-quick` | `Motion.quick` | 0.15 s |
@@ -635,13 +635,15 @@ How to build it (use these, do not write another):
     (`~600–1100 px`) keep generous ~7–8% breathing room on each side like Claude Duet instead of
     hugging the pane walls, reaching the full centered `960 px` stage cleanly at `1120 px+`.
     Individual bubbles stay capped at comfortable reading widths
-    (`--agent-bubble-max: min(640px, calc(100% - 64px))` on the left,
+    (`--agent-bubble-max: clamp(min(100%, 470px), calc(100% - 64px), 640px)` on the left,
     `--user-bubble-max: min(540px, calc(100% - max(52px, 24%)))` on the right), giving a
-    monotonic transition from a `64 px` stagger in medium splits up to a `320 px` (~1/3) stagger
-    corridor on wide screens without mid-width breakpoint jumps; centered `.time-sep` and timeline
-    events stay centered on the stage, and `.msg-hover-bar` anchors to `.agent-bubble`'s own
-    top-right corner (clamped to its left edge for short replies). Compact Mac viewports
-    (`< 560 px`) fall back to `100%` AI bubbles.
+    continuous, strictly monotonic transition from `100%` (0 px stagger) on compact stages
+    (`<= 470 px`) through a smooth `0 → 64 px` stagger ramp (`470–534 px` stages) up to a
+    `320 px` (~1/3) stagger corridor on wide screens with zero breakpoint cliffs; centered
+    `.time-sep` and timeline events stay centered on the stage, and `.msg-hover-bar` anchors to
+    `.agent-bubble`'s own top-right corner (clamped to its left edge for short replies). Native
+    composers share `ComposerColumnLayout.column` on the 0.5 pt dock grid so composer and queued
+    edges stay symmetric and within <= 0.25 pt of the continuous CSS stage edges.
   - **iPad (`data-platform="ios"` non-phone, `#else`):** follows its own centered `640 px` reading
     column (`--read-w: 640px`, `ComposerMetrics.readWidth = 640`, matching Claude Duet's ~639 pt
     iPad measure) with responsive side padding (`--stage-pad-x: clamp(16px, calc(12vw - 32px), 48px)`,

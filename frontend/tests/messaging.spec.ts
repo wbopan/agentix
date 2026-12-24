@@ -507,37 +507,49 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     `Wide desktop 960/640/540 staggered layout mismatch: ${JSON.stringify(wideStagger)}`,
   );
 
-  // Medium Mac splits (680 / 760 / 820 / 920 / 1024 / 1120px): smooth 8% side breathing room
-  // (clamp 32..80px) and monotonic AI bubble growth up to 640px with >= 64px right stagger.
+  // Continuous Mac sweep (500..1120px, including 558/559/560/561 boundary): smooth 8% side
+  // breathing room (clamp 32..80px), strictly monotonic AI bubble growth with zero cliff at 560px
+  // or 820px, and native 0.5pt-snapped dock right-edge alignment within <= 0.35pt of CSS stage.
+  const snapHalf = (v: number) => Math.round(v * 2) / 2;
   let prevAiW = 0;
-  for (const w of [680, 760, 820, 920, 1024, 1120]) {
+  for (const w of [500, 558, 559, 560, 561, 600, 636, 680, 760, 820, 920, 1024, 1120]) {
+    const pad = Math.min(80, Math.max(32, w * 0.08));
+    const rawStage = Math.min(960, Math.max(0, w - 2 * pad));
+    const rawLead = (w - rawStage) / 2;
+    const colX = snapHalf(rawLead);
+    const colW = Math.max(0, snapHalf(w - rawLead) - colX);
     await page.setViewportSize({ width: w, height: 844 });
+    await page.evaluate(({ colX, colW }) => {
+      window.SwarmChat.receive({ type: "dock", height: 96, keyboard: 0, panel: [colX, colW, 84] });
+    }, { colX, colW });
     await flush();
     const medStagger = await page.evaluate((vw) => {
       const blocks = document.querySelector(".transcript-blocks")!.getBoundingClientRect();
       const agentBody = document.querySelector('[data-block-type="agent"] .agent-body')!.getBoundingClientRect();
+      const dock = document.querySelector(".composer-dock")!.getBoundingClientRect();
       return {
         overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-        sideL: Math.round(blocks.left),
-        sideR: Math.round(vw - blocks.right),
-        stageW: Math.round(blocks.width),
-        aiW: Math.round(agentBody.width),
-        stagger: Math.round(blocks.right - agentBody.right),
+        sideL: blocks.left,
+        sideR: vw - blocks.right,
+        stageW: blocks.width,
+        aiW: agentBody.width,
+        stagger: blocks.right - agentBody.right,
+        dockLeftDiff: Math.abs(dock.left - blocks.left),
+        dockRightDiff: Math.abs(dock.right - blocks.right),
       };
     }, w);
-    const pad = Math.min(80, Math.max(32, w * 0.08));
-    const expectedStage = Math.round(Math.min(960, w - 2 * pad));
-    const expectedSide = Math.round((w - expectedStage) / 2);
-    const expectedAi = Math.round(Math.min(640, expectedStage - 64));
+    const expectedAi = Math.min(640, Math.max(Math.min(rawStage, 470), rawStage - 64));
     assert(
       medStagger.overflow <= 0 &&
-      Math.abs(medStagger.sideL - expectedSide) <= 2 &&
-      Math.abs(medStagger.sideR - expectedSide) <= 2 &&
-      Math.abs(medStagger.stageW - expectedStage) <= 2 &&
-      Math.abs(medStagger.aiW - expectedAi) <= 2 &&
-      medStagger.aiW >= prevAiW - 1 &&
-      medStagger.stagger >= 62,
-      `Medium Mac responsive padding/stagger mismatch at ${w}px: ${JSON.stringify(medStagger)} (expectedSide=${expectedSide}, expectedStage=${expectedStage}, expectedAi=${expectedAi}, prevAiW=${prevAiW})`,
+      Math.abs(medStagger.sideL - rawLead) <= 0.5 &&
+      Math.abs(medStagger.sideR - rawLead) <= 0.5 &&
+      Math.abs(medStagger.stageW - rawStage) <= 0.5 &&
+      Math.abs(medStagger.aiW - expectedAi) <= 0.6 &&
+      medStagger.aiW >= prevAiW - 0.1 &&
+      medStagger.dockLeftDiff <= 0.35 &&
+      medStagger.dockRightDiff <= 0.35 &&
+      (w < 636 || medStagger.stagger >= 63.5),
+      `Mac continuous padding/stagger/dock mismatch at ${w}px: ${JSON.stringify(medStagger)} (expectedSide=${rawLead}, expectedStage=${rawStage}, expectedAi=${expectedAi}, prevAiW=${prevAiW})`,
     );
     prevAiW = medStagger.aiW;
   }
@@ -626,7 +638,15 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     });
   }, { look, members, nowSec });
   for (const w of [375, 560, 640, 680, 820, 1024]) {
+    const pad = Math.min(48, Math.max(16, w * 0.12 - 32));
+    const rawStage = Math.min(640, Math.max(0, w - 2 * pad));
+    const rawLead = (w - rawStage) / 2;
+    const colX = snapHalf(rawLead);
+    const colW = Math.max(0, snapHalf(w - rawLead) - colX);
     await page.setViewportSize({ width: w, height: 1180 });
+    await page.evaluate(({ colX, colW }) => {
+      window.SwarmChat.receive({ type: "dock", height: 96, keyboard: 0, panel: [colX, colW, 84] });
+    }, { colX, colW });
     await flush();
     const ipad = await page.evaluate((vw) => {
       const blocks = document.querySelector(".transcript-blocks")!.getBoundingClientRect();
@@ -636,43 +656,45 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
       const codeAi = document.querySelector('[data-block-id="ip-a3"] .agent-body')!.getBoundingClientRect();
       const icard = document.querySelector(".icard")!.getBoundingClientRect();
       const qcard = document.querySelector(".question-card")!.getBoundingClientRect();
+      const dock = document.querySelector(".composer-dock")!.getBoundingClientRect();
       const sep = document.querySelector('[data-block-id="ip-a1"] .time-sep')?.getBoundingClientRect() || null;
       return {
         overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-        stageW: Math.round(blocks.width),
-        stageLeft: Math.round(blocks.left),
-        stageRightGap: Math.round(vw - blocks.right),
-        aiW: Math.round(longAi.width),
-        aiStagger: Math.round(blocks.right - longAi.right),
-        shortAiW: Math.round(shortAi.width),
-        codeAiW: Math.round(codeAi.width),
-        userW: Math.round(userBubble.width),
-        userRightDiff: Math.round(Math.abs(userBubble.right - blocks.right)),
-        icardW: Math.round(icard.width),
-        qcardW: Math.round(qcard.width),
-        sepCenterDiff: sep ? Math.round(Math.abs((sep.left + sep.right) / 2 - (blocks.left + blocks.right) / 2)) : -1,
+        stageW: blocks.width,
+        stageLeft: blocks.left,
+        stageRightGap: vw - blocks.right,
+        aiW: longAi.width,
+        aiStagger: blocks.right - longAi.right,
+        shortAiW: shortAi.width,
+        codeAiW: codeAi.width,
+        userW: userBubble.width,
+        userRightDiff: Math.abs(userBubble.right - blocks.right),
+        icardW: icard.width,
+        qcardW: qcard.width,
+        dockLeftDiff: Math.abs(dock.left - blocks.left),
+        dockRightDiff: Math.abs(dock.right - blocks.right),
+        sepCenterDiff: sep ? Math.abs((sep.left + sep.right) / 2 - (blocks.left + blocks.right) / 2) : -1,
       };
     }, w);
-    const pad = Math.min(48, Math.max(16, w * 0.12 - 32));
-    const expectedStage = Math.round(Math.min(640, w - 2 * pad));
-    const expectedSide = Math.round((w - expectedStage) / 2);
-    const expectedUserW = Math.round(expectedStage - Math.max(52, expectedStage * 0.24));
-    const expectedIcardW = Math.round(Math.min(460, expectedStage));
+    const expectedUserW = rawStage - Math.max(52, rawStage * 0.24);
+    const expectedIcardW = Math.min(460, rawStage);
     assert(
       ipad.overflow <= 0 &&
-      Math.abs(ipad.stageW - expectedStage) <= 2 &&
-      Math.abs(ipad.stageLeft - expectedSide) <= 2 &&
-      Math.abs(ipad.stageRightGap - expectedSide) <= 2 &&
-      Math.abs(ipad.aiW - expectedStage) <= 2 &&
-      Math.abs(ipad.aiStagger) <= 2 &&
+      Math.abs(ipad.stageW - rawStage) <= 0.6 &&
+      Math.abs(ipad.stageLeft - rawLead) <= 0.5 &&
+      Math.abs(ipad.stageRightGap - rawLead) <= 0.5 &&
+      Math.abs(ipad.aiW - rawStage) <= 0.6 &&
+      Math.abs(ipad.aiStagger) <= 0.6 &&
       ipad.shortAiW < 120 &&
-      Math.abs(ipad.codeAiW - expectedStage) <= 2 &&
-      Math.abs(ipad.userW - expectedUserW) <= 2 &&
-      ipad.userRightDiff <= 2 &&
-      Math.abs(ipad.icardW - expectedIcardW) <= 2 &&
-      Math.abs(ipad.qcardW - expectedStage) <= 2 &&
-      ipad.sepCenterDiff >= 0 && ipad.sepCenterDiff <= 2,
-      `iPad responsive centered layout mismatch at ${w}px: ${JSON.stringify(ipad)} (expectedStage=${expectedStage}, expectedSide=${expectedSide})`,
+      Math.abs(ipad.codeAiW - rawStage) <= 0.6 &&
+      Math.abs(ipad.userW - expectedUserW) <= 1.2 &&
+      ipad.userRightDiff <= 0.6 &&
+      Math.abs(ipad.icardW - expectedIcardW) <= 0.6 &&
+      Math.abs(ipad.qcardW - rawStage) <= 0.6 &&
+      ipad.dockLeftDiff <= 0.35 &&
+      ipad.dockRightDiff <= 0.35 &&
+      ipad.sepCenterDiff >= 0 && ipad.sepCenterDiff <= 1.0,
+      `iPad responsive centered layout mismatch at ${w}px: ${JSON.stringify(ipad)} (expectedStage=${rawStage}, expectedSide=${rawLead})`,
     );
   }
 

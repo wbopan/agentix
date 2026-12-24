@@ -462,14 +462,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     var hostConstraints: [NSLayoutConstraint] = []
 
     private var column: (x: CGFloat, width: CGFloat) {
-        let side: CGFloat
-        if ComposerMetrics.isPhone {
-            side = keyboardUp ? ComposerMetrics.keyboardGap : ComposerMetrics.restInset
-        } else {
-            side = ComposerMetrics.sidePadding(for: bounds.width)
-        }
-        let width = min(ComposerMetrics.readWidth, max(0, bounds.width - 2 * side))
-        return ((bounds.width - width) / 2, width)
+        let sideOverride: CGFloat? = ComposerMetrics.isPhone
+            ? (keyboardUp ? ComposerMetrics.keyboardGap : ComposerMetrics.restInset)
+            : nil
+        return ComposerMetrics.column(in: bounds.width, sideOverride: sideOverride)
     }
 
     /// Room under the panel: the screen's foot at rest, the keyboard's top while it is docked.
