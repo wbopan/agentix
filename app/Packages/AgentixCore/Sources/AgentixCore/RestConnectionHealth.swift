@@ -157,8 +157,8 @@ public enum DetailLoadPolicy {
     public static let warmTimeout: TimeInterval = 20
     /// Scroll-up pagination (`loadOlder`) gets one fast attempt plus one retry.
     public static let olderTimeouts: [TimeInterval] = [20, 35]
-    /// Elapsed load duration (seconds) after which app activation treats an unanswered visible
-    /// detail load as stalled and supersedes it on a fresh connection.
+    /// Elapsed attempt duration (seconds) after which app activation treats an unanswered visible
+    /// detail load as stalled and rotates a silent connection.
     public static let appActiveStaleThreshold: TimeInterval = 10
 
     public static func timeout(attempt: Int, warm: Bool) -> TimeInterval? {
@@ -181,5 +181,213 @@ public enum DetailLoadPolicy {
     /// rotated the session, so they retry immediately.
     public static func retryDelay(urlErrorCode: URLError.Code?) -> TimeInterval {
         urlErrorCode == .timedOut ? 0 : 0.5
+    }
+}
+
+/// Tracks per-session logical detail loads across retries, REST session rotations, warm-to-foreground
+/// promotions, and app-activation recovery.
+///
+/// Binding the retry budget to the logical load prevents staggered dual-pane timeouts from resetting
+/// each other's attempt counters in a sustained REST outage.
+public struct DetailLoadTracker: Equatable, Sendable {
+    public struct Entry: Equatable, Sendable {
+        public let generation: Int
+        public var attempt: Int
+        public let maxAttempts: Int
+        public var restGeneration: Int
+        public var attemptStartedAt: TimeInterval
+        public let isWarm: Bool
+
+        public init(
+            generation: Int,
+            attempt: Int,
+            maxAttempts: Int,
+            restGeneration: Int,
+            attemptStartedAt: TimeInterval,
+            isWarm: Bool
+        ) {
+            self.generation = generation
+            self.attempt = attempt
+            self.maxAttempts = maxAttempts
+            self.restGeneration = restGeneration
+            self.attemptStartedAt = attemptStartedAt
+            self.isWarm = isWarm
+        }
+    }
+
+    public struct SupersedePlan: Equatable, Sendable {
+        public let sessionID: String
+        public let expectedGeneration: Int
+        public let nextAttempt: Int
+        public let promoteFromWarm: Bool
+
+        public init(
+            sessionID: String,
+            expectedGeneration: Int,
+            nextAttempt: Int,
+            promoteFromWarm: Bool
+        ) {
+            self.sessionID = sessionID
+            self.expectedGeneration = expectedGeneration
+            self.nextAttempt = nextAttempt
+            self.promoteFromWarm = promoteFromWarm
+        }
+    }
+
+    public struct AppActiveRecovery: Equatable, Sendable {
+        public let failedToReload: [String]
+        public let retiredPlans: [SupersedePlan]
+        public let stalledSince: TimeInterval?
+
+        public init(
+            failedToReload: [String],
+            retiredPlans: [SupersedePlan],
+            stalledSince: TimeInterval?
+        ) {
+            self.failedToReload = failedToReload
+            self.retiredPlans = retiredPlans
+            self.stalledSince = stalledSince
+        }
+    }
+
+    public private(set) var active: [String: Entry] = [:]
+
+    public init() {}
+
+    public func entry(for id: String) -> Entry? { active[id] }
+
+    /// Registers a new load task for `id` with its starting attempt index and retry budget.
+    @discardableResult
+    public mutating func begin(
+        id: String,
+        generation: Int,
+        startingAttempt: Int = 0,
+        restGeneration: Int,
+        now: TimeInterval,
+        warm: Bool
+    ) -> Entry {
+        let maxAttempts = warm ? 1 : DetailLoadPolicy.foregroundTimeouts.count
+        let clamped = max(0, min(startingAttempt, max(0, maxAttempts - 1)))
+        let entry = Entry(
+            generation: generation,
+            attempt: clamped,
+            maxAttempts: maxAttempts,
+            restGeneration: restGeneration,
+            attemptStartedAt: now,
+            isWarm: warm
+        )
+        active[id] = entry
+        return entry
+    }
+
+    /// Advances an active load to its next retry attempt, resetting `attemptStartedAt` and
+    /// claiming the latest `restGeneration` so rotation callbacks do not double-fetch it.
+    @discardableResult
+    public mutating func advanceAttempt(
+        id: String,
+        generation: Int,
+        to nextAttempt: Int,
+        restGeneration: Int,
+        now: TimeInterval
+    ) -> Bool {
+        guard var current = active[id], current.generation == generation else { return false }
+        guard nextAttempt >= 0, nextAttempt < current.maxAttempts else { return false }
+        current.attempt = nextAttempt
+        current.restGeneration = restGeneration
+        current.attemptStartedAt = now
+        active[id] = current
+        return true
+    }
+
+    /// Removes the active entry if it still belongs to `generation`.
+    public mutating func finish(id: String, generation: Int) {
+        if active[id]?.generation == generation {
+            active.removeValue(forKey: id)
+        }
+    }
+
+    /// True if a non-forced caller may join the active load rather than superseding it.
+    /// Tasks running on a retired REST `URLSession` generation are never joined.
+    public func canJoin(id: String, currentRestGeneration: Int) -> Bool {
+        guard let current = active[id] else { return false }
+        return current.restGeneration >= currentRestGeneration
+    }
+
+    /// Plans which visible active loads should be superseded after `restSession` rotated to
+    /// `newRestGeneration`. Consumes one attempt from each foreground load's budget; loads already
+    /// on their final attempt are left to finish or surface Retry cleanly.
+    public func plansForRotation(
+        visibleSessionIDs: Set<String>,
+        newRestGeneration: Int
+    ) -> [SupersedePlan] {
+        var plans: [SupersedePlan] = []
+        for id in visibleSessionIDs.sorted() {
+            guard let current = active[id], current.restGeneration < newRestGeneration else { continue }
+            if let plan = supersedePlan(for: id, entry: current) {
+                plans.append(plan)
+            }
+        }
+        return plans
+    }
+
+    /// Plans recovery for visible unloaded sessions when the app becomes active.
+    /// Never cancels an in-flight attempt newer than `staleAfter` or running on a live connection.
+    public func appActiveRecovery(
+        visibleUnloadedIDs: Set<String>,
+        failedIDs: Set<String>,
+        currentRestGeneration: Int,
+        staleAfter: TimeInterval = DetailLoadPolicy.appActiveStaleThreshold,
+        now: TimeInterval
+    ) -> AppActiveRecovery {
+        var failedToReload: [String] = []
+        var retiredPlans: [SupersedePlan] = []
+        var stalledSince: TimeInterval?
+
+        for id in visibleUnloadedIDs.sorted() {
+            if let current = active[id] {
+                if current.restGeneration < currentRestGeneration {
+                    if let plan = supersedePlan(for: id, entry: current) {
+                        retiredPlans.append(plan)
+                    }
+                } else if now - current.attemptStartedAt >= staleAfter {
+                    if supersedePlan(for: id, entry: current) != nil {
+                        stalledSince = stalledSince.map { min($0, current.attemptStartedAt) } ?? current.attemptStartedAt
+                    }
+                }
+            } else if failedIDs.contains(id) {
+                failedToReload.append(id)
+            }
+        }
+        return AppActiveRecovery(
+            failedToReload: failedToReload,
+            retiredPlans: retiredPlans,
+            stalledSince: stalledSince
+        )
+    }
+
+    /// True when a thrown error should exit silently instead of surfacing `failed[id]`.
+    /// Prevents unexpected `URLSession` `-999` errors on an active uncancelled task from stranding
+    /// the UI on a spinner with no running task.
+    public static func shouldIgnoreCancellation(taskCancelled: Bool, generationMatches: Bool) -> Bool {
+        taskCancelled || !generationMatches
+    }
+
+    private func supersedePlan(for id: String, entry: Entry) -> SupersedePlan? {
+        if entry.isWarm {
+            return SupersedePlan(
+                sessionID: id,
+                expectedGeneration: entry.generation,
+                nextAttempt: 0,
+                promoteFromWarm: true
+            )
+        }
+        let next = entry.attempt + 1
+        guard next < entry.maxAttempts else { return nil }
+        return SupersedePlan(
+            sessionID: id,
+            expectedGeneration: entry.generation,
+            nextAttempt: next,
+            promoteFromWarm: false
+        )
     }
 }

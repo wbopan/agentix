@@ -530,9 +530,7 @@ final class AppModel {
     var loop: Task<Void, Never>?
     var loading: [String: Task<Void, Never>] = [:]
     var loadGeneration: [String: Int] = [:]
-    @ObservationIgnored var loadRestGeneration: [String: Int] = [:]
-    @ObservationIgnored var loadStartedAt: [String: TimeInterval] = [:]
-    @ObservationIgnored var loadIsWarm = Set<String>()
+    @ObservationIgnored var detailLoads = DetailLoadTracker()
     var loadingOlder = Set<String>()
     var loadingPeers = Set<String>()
     /// Sessions invalidated by a reset or a stream gap. Keep the cache visible while fetching.

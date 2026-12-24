@@ -943,8 +943,8 @@ if (bad) process.exit(1);
   if (!modelSrc.includes("PlatformApp.didBecomeActive") || !modelSrc.includes("handleAppDidBecomeActive()")) {
     problems.push("AppModel.swift: must observe PlatformApp.didBecomeActive to recover stalled visible loads");
   }
-  if (!connSrc.includes("API.onRestSessionRotated") || !connSrc.includes("handleRestSessionRotated(") || !connSrc.includes("DetailLoadPolicy.timeout(")) {
-    problems.push("AppModelConnection.swift: must wire API.onRestSessionRotated and retry detail loads via DetailLoadPolicy");
+  if (!connSrc.includes("API.onRestSessionRotated") || !connSrc.includes("handleRestSessionRotated(") || !connSrc.includes("DetailLoadPolicy.timeout(") || !connSrc.includes("detailLoads.plansForRotation(") || !connSrc.includes("DetailLoadTracker.shouldIgnoreCancellation(")) {
+    problems.push("AppModelConnection.swift: must wire API.onRestSessionRotated, bound retries via DetailLoadTracker, and guard unexpected URLSession cancellation");
   }
   if (!chatSrc.includes('API.resetRestSession(reason: "manual_retry")')) {
     problems.push("ChatView.swift: manual .retryLoad must rotate restSession so Retry never reuses a wedged HTTP/2 connection");

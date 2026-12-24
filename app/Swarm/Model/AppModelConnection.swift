@@ -189,7 +189,11 @@ extension AppModel {
             }
         }
         await withTaskGroup(of: Void.self) { group in
-            for id in visibleSessionIDs where details[id] != nil || failed[id] != nil || loading[id] != nil {
+            for id in visibleSessionIDs {
+                let hasCacheOrError = details[id] != nil || failed[id] != nil
+                let stuckOnRetired = loading[id] != nil
+                    && !detailLoads.canJoin(id: id, currentRestGeneration: API.currentRestSessionGeneration)
+                guard hasCacheOrError || stuckOnRetired else { continue }
                 let fresh = shown.contains(id) && details[id] != nil && !watermarks.detailBehind(id, streamFrom: replayFrom)
                 if !fresh { group.addTask { await self.load(id, force: true) } }
                 group.addTask { await self.loadPeers(id) }
@@ -368,62 +372,71 @@ extension AppModel {
         return (false, nil)
     }
 
-    /// Supersedes any visible detail load still running on a retired (wedged) REST `URLSession`
-    /// so it retries immediately on the fresh connection instead of waiting out its old timeout.
-    func handleRestSessionRotated(to newGeneration: Int) {
-        let stuck = visibleSessionIDs.filter { id in
-            guard loading[id] != nil else { return false }
-            return (loadRestGeneration[id] ?? 0) < newGeneration
-        }
-        guard !stuck.isEmpty else { return }
-        for id in stuck {
+    /// Executes a `DetailLoadTracker.SupersedePlan` if the target load is still at its expected
+    /// generation and running on a retired REST `URLSession` generation.
+    private func scheduleSupersede(_ plans: [DetailLoadTracker.SupersedePlan], targetRestGeneration: Int) {
+        for plan in plans {
             Task { [weak self] in
-                guard let self, self.loading[id] != nil, (self.loadRestGeneration[id] ?? 0) < newGeneration else { return }
-                await self.load(id, force: true)
+                guard let self,
+                      let current = self.detailLoads.entry(for: plan.sessionID),
+                      current.generation == plan.expectedGeneration,
+                      current.restGeneration < targetRestGeneration else { return }
+                await self.load(
+                    plan.sessionID,
+                    force: true,
+                    warm: false,
+                    startingAttempt: plan.nextAttempt
+                )
             }
         }
     }
 
+    /// Supersedes visible detail loads still running on a retired (wedged) REST `URLSession`
+    /// while preserving each load's bounded retry budget so dual-pane outages terminate cleanly.
+    func handleRestSessionRotated(to newGeneration: Int) {
+        let plans = detailLoads.plansForRotation(
+            visibleSessionIDs: visibleSessionIDs,
+            newRestGeneration: newGeneration
+        )
+        guard !plans.isEmpty else { return }
+        scheduleSupersede(plans, targetRestGeneration: newGeneration)
+    }
+
     /// Recovers visible panes/chats that failed or stalled on a silent socket while the app was inactive.
     func handleAppDidBecomeActive() {
-        guard loadedOnce else { return }
+        guard loadedOnce, !reconnecting else { return }
         let now = Date().timeIntervalSince1970
-        var stalledSince: TimeInterval?
-        var failedToReload: [String] = []
-        var loadingToReload: [String] = []
-        for id in visibleSessionIDs where details.peek(id) == nil {
-            if loading[id] != nil {
-                let loadGen = loadRestGeneration[id] ?? 0
-                let started = loadStartedAt[id] ?? 0
-                if loadGen < API.currentRestSessionGeneration {
-                    loadingToReload.append(id)
-                } else if started > 0, now - started >= DetailLoadPolicy.appActiveStaleThreshold {
-                    loadingToReload.append(id)
-                    stalledSince = stalledSince.map { min($0, started) } ?? started
-                }
-            } else if failed[id] != nil {
-                failedToReload.append(id)
-            }
-        }
+        let currentRestGen = API.currentRestSessionGeneration
+        let unloaded = Set(visibleSessionIDs.filter { details.peek($0) == nil })
+        let recovery = detailLoads.appActiveRecovery(
+            visibleUnloadedIDs: unloaded,
+            failedIDs: Set(failed.keys),
+            currentRestGeneration: currentRestGen,
+            now: now
+        )
         var rotated = false
-        if let since = stalledSince {
+        if let since = recovery.stalledSince {
+            // If rotation succeeds, `onRestSessionRotated` supersedes all visible loads on older
+            // generations (including `retiredPlans`). If the connection has recent responses, leave
+            // healthy in-flight loads alone.
             rotated = API.rotateRestSessionIfStalled(
                 since: since,
                 staleAfter: DetailLoadPolicy.appActiveStaleThreshold,
                 reason: "app_active_stalled"
             )
         }
-        // When rotation occurred, `onRestSessionRotated` has already scheduled superseding reloads
-        // for every visible `loading[id]` on the retired generation; avoid double-forcing them.
-        let targets = rotated ? failedToReload : (failedToReload + loadingToReload)
-        for id in targets {
+        if !rotated, !recovery.retiredPlans.isEmpty {
+            scheduleSupersede(recovery.retiredPlans, targetRestGeneration: API.currentRestSessionGeneration)
+        }
+        for id in recovery.failedToReload {
             Task { [weak self] in
-                await self?.load(id, force: true)
+                guard let self, self.details.peek(id) == nil, self.loading[id] == nil else { return }
+                await self.load(id, force: true)
             }
         }
     }
 
-    func load(_ id: String, force: Bool = false, warm: Bool = false) async {
+    func load(_ id: String, force: Bool = false, warm: Bool = false, startingAttempt: Int = 0) async {
         let isStale = stale.contains(id)
         // A hidden mirror request can finish after a reset. Revalidate it on return.
         if !force, let cached = details[id], cached.state.offline != true {
@@ -434,11 +447,11 @@ extension AppModel {
             return
         }
         if !force, let running = loading[id],
-           (loadRestGeneration[id] ?? 0) >= API.currentRestSessionGeneration {
+           detailLoads.canJoin(id: id, currentRestGeneration: API.currentRestSessionGeneration) {
             // Returning before a hidden request finishes can join a pre-reset mirror read or a
             // warm prefetch that fails without retrying. Only its first foreground waiter retries.
             let joined = loadGeneration[id]
-            let wasWarm = loadIsWarm.contains(id)
+            let wasWarm = detailLoads.entry(for: id)?.isWarm ?? false
             await running.value
             if !warm, !Task.isCancelled, loadGeneration[id] == joined,
                (details.peek(id)?.state.offline == true || (wasWarm && details.peek(id) == nil)) {
@@ -449,14 +462,16 @@ extension AppModel {
         loading[id]?.cancel()
         let gen = (loadGeneration[id] ?? 0) + 1
         loadGeneration[id] = gen
-        loadStartedAt[id] = Date().timeIntervalSince1970
-        loadRestGeneration[id] = API.currentRestSessionGeneration
-        if warm {
-            loadIsWarm.insert(id)
-        } else {
-            loadIsWarm.remove(id)
-            failed[id] = nil
-        }
+        let now = Date().timeIntervalSince1970
+        let entry = detailLoads.begin(
+            id: id,
+            generation: gen,
+            startingAttempt: startingAttempt,
+            restGeneration: API.currentRestSessionGeneration,
+            now: now,
+            warm: warm
+        )
+        if !warm { failed[id] = nil }
         pendingSSEDuringLoad[id] = []
         pendingStateDuringLoad[id] = nil
         pendingProgressDuringLoad[id] = nil
@@ -466,22 +481,26 @@ extension AppModel {
         let fetchLimit = 80
         let task = Task {
             defer {
+                detailLoads.finish(id: id, generation: gen)
                 if loadGeneration[id] == gen {
                     loading[id] = nil
-                    loadStartedAt[id] = nil
-                    loadRestGeneration[id] = nil
-                    loadIsWarm.remove(id)
                     pendingSSEDuringLoad[id] = nil
                     pendingStateDuringLoad[id] = nil
                     pendingProgressDuringLoad[id] = nil
                 }
             }
             let started = Date()
-            var attempt = 0
+            var attempt = entry.attempt
             while let attemptTimeout = DetailLoadPolicy.timeout(attempt: attempt, warm: warm) {
                 guard !Task.isCancelled, loadGeneration[id] == gen else { return }
                 let fetchVersion = optimistic.version
-                loadRestGeneration[id] = API.currentRestSessionGeneration
+                _ = detailLoads.advanceAttempt(
+                    id: id,
+                    generation: gen,
+                    to: attempt,
+                    restGeneration: API.currentRestSessionGeneration,
+                    now: Date().timeIntervalSince1970
+                )
                 do {
                     let r = try await api.detail(id, limit: fetchLimit, before: nil, timeout: attemptTimeout, critical: !warm)
                     guard loadGeneration[id] == gen else { return }
@@ -554,18 +573,28 @@ extension AppModel {
                     failed[id] = nil
                     return
                 } catch {
-                    if isCancellation(error) || loadGeneration[id] != gen { return }
+                    if DetailLoadTracker.shouldIgnoreCancellation(
+                        taskCancelled: Task.isCancelled,
+                        generationMatches: loadGeneration[id] == gen
+                    ) { return }
                     let check = Self.isRetryableDetailError(error)
                     if check.retryable, DetailLoadPolicy.timeout(attempt: attempt + 1, warm: warm) != nil {
-                        // Claim the freshly rotated REST generation immediately so handleRestSessionRotated
-                        // does not double-fetch while this task performs its own retry.
-                        loadRestGeneration[id] = API.currentRestSessionGeneration
+                        let nextAttempt = attempt + 1
+                        // Claim the freshly rotated REST generation and reset attemptStartedAt immediately
+                        // so rotation callbacks and app_active do not double-fetch or prematurely cancel.
+                        _ = detailLoads.advanceAttempt(
+                            id: id,
+                            generation: gen,
+                            to: nextAttempt,
+                            restGeneration: API.currentRestSessionGeneration,
+                            now: Date().timeIntervalSince1970
+                        )
                         let wait = DetailLoadPolicy.retryDelay(urlErrorCode: check.urlCode)
                         if wait > 0 {
                             try? await Task.sleep(for: .seconds(wait))
                         }
                         guard !Task.isCancelled, loadGeneration[id] == gen else { return }
-                        attempt += 1
+                        attempt = nextAttempt
                         continue
                     }
                     NSLog("SWARM load %@ failed: %@", id, "\(error)")
