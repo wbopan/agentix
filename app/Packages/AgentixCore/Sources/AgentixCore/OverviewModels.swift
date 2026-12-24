@@ -275,6 +275,9 @@ public struct OverviewScheduled: Codable, Identifiable, Hashable, Sendable {
     public var agentColor: String?
     public var selfWake: Bool
 
+    /// Unique per-row SwiftUI identity when one scheduled `later` post targets multiple agents.
+    public var rowKey: String { "\(id):\(agent)" }
+
     public init(
         id: Int,
         at: Double,
@@ -552,7 +555,7 @@ public enum OverviewGrouping {
     }
 
     private static func dedupKey(_ item: OverviewDeliverable) -> String {
-        if let path = item.path, !path.isEmpty { return "path:\(path)" }
+        if let path = item.path, !path.isEmpty { return "path:\(item.machine ?? ""):\(path)" }
         if let rel = item.relPath, !rel.isEmpty { return "rel:\(item.session ?? ""):\(rel)" }
         if let url = item.url, !url.isEmpty { return "url:\(url)" }
         return "id:\(item.id)"

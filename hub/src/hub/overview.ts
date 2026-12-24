@@ -128,7 +128,7 @@ function isLocalhostOrInternalLink(urlStr: string): boolean {
 
 function normalizeDedupKey(item: OverviewDeliverable): string {
   if (item.kind === "link" && item.url) return `link:${item.url}`;
-  if (item.path) return `path:${item.path}`;
+  if (item.path) return `path:${item.machine ?? ""}:${item.path}`;
   if (item.rel_path) return `rel:${item.session ?? ""}:${item.rel_path}`;
   return `id:${item.id}`;
 }
@@ -243,7 +243,7 @@ async function collectForAgent(
               const kind = inferDeliverableKind(ref);
               const name = title || basenameOf(ref);
               pushDeliverable({
-                id: `file:${ref}`,
+                id: `file:${opts.machine ?? ""}:${ref}`,
                 name,
                 kind,
                 path: ref,
@@ -283,11 +283,11 @@ async function collectForAgent(
     }
   }
 
-  // 2) R2 / durable artifacts stored on Hub (includes approval state).
+  // 2) R2 / durable artifacts stored on Hub (strictly read-only check of approval state).
   if (opts.includeR2 && opts.sessionId && h.env.STATE) {
     const keys = artifactKeysFor(h, opts.sessionId);
     const items = h.mirror.sessionItems(opts.sessionId);
-    const arts = await h.artifacts.listArtifacts(opts.sessionId, keys, items);
+    const arts = await h.artifacts.listArtifacts(opts.sessionId, keys, items, { readOnly: true });
     for (const a of arts) {
       if (!a.userFacing) continue;
       const needsReview = Boolean(a.requestFeedback && !a.approved);
@@ -310,16 +310,18 @@ async function collectForAgent(
       });
     }
   } else if (opts.sessionId) {
-    // 3) Fast offline extraction from mirrored transcript items (artifacts + tool.artifact).
+    // 3) Read-only extraction from mirrored transcript items: walk newest-first so the latest
+    //    version of each artifact wins, and never use tool timestamps to invalidate file approvals.
     const items = h.mirror.sessionItems(opts.sessionId);
-    for (const it of items) {
+    for (let idx = items.length - 1; idx >= 0; idx -= 1) {
+      const it = items[idx];
       if (it?.kind !== "tool") continue;
       const tool = it.tool as Record<string, unknown> | undefined;
       const art = tool?.artifact as Record<string, unknown> | undefined;
       if (art && art.userFacing !== false && typeof art.relPath === "string" && art.relPath) {
         const relPath = art.relPath;
         const mtime = typeof it.ts === "number" ? it.ts : 0;
-        const approval = h.artifacts.approvalOf(opts.sessionId, relPath, mtime);
+        const approval = h.artifacts.peekApproval(opts.sessionId, relPath);
         const needsReview = Boolean(art.requestFeedback) && !approval.approved;
         const name = typeof art.name === "string" && art.name ? art.name : basenameOf(relPath);
         const kind = inferDeliverableKind(relPath);
@@ -342,7 +344,7 @@ async function collectForAgent(
     for (const ref of extractArtifactKeysFromItems(items)) {
       const kind = inferDeliverableKind(ref.rel);
       pushDeliverable({
-        id: `file:${ref.rawPath}`,
+        id: `file:${opts.machine ?? ""}:${ref.rawPath}`,
         name: basenameOf(ref.rel),
         kind,
         path: ref.rawPath,
@@ -398,7 +400,7 @@ function extractWorkspaceFiles(
     const dir = entry.path.slice(0, Math.max(0, entry.path.length - fileName.length)).replace(/\/$/, "");
     const shortDir = dir.split("/").slice(-2).join("/");
     return {
-      id: `ws:${entry.path}`,
+      id: `ws:${machine ?? ""}:${entry.path}`,
       name: fileName,
       kind: inferDeliverableKind(entry.path),
       path: entry.path,
@@ -707,13 +709,16 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
       let recipients: string[] = [];
       try { recipients = JSON.parse(String(row.recipients)); } catch { continue; }
       const sender = String(row.sender ?? "").trim();
+      const rowId = Number(row.id) || 0;
+      const seenTargets = new Set<string>();
       for (const raw of recipients) {
         const cleaned = String(raw).replace(/^@/, "").trim();
         const resolved = h.board.find(cleaned)?.name ?? cleaned;
-        if (!ownedNames.has(resolved)) continue;
+        if (!ownedNames.has(resolved) || seenTargets.has(resolved)) continue;
+        seenTargets.add(resolved);
         const meta = agentMeta.get(resolved);
         scheduled.push({
-          id: Number(row.id) || 0,
+          id: rowId,
           at: Math.round(Number(row.at) / 1000),
           channel: String(row.channel ?? "").trim(),
           title: String(row.title ?? "").trim() || String(row.channel ?? "Scheduled check"),

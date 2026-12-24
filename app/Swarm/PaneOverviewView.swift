@@ -292,7 +292,7 @@ struct PaneOverviewView: View {
             VStack(alignment: .leading, spacing: 10) {
                 sectionHeader("Upcoming", count: items.count)
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                    ForEach(Array(items.enumerated()), id: \.element.rowKey) { idx, item in
                         if idx > 0 { streamDivider }
                         scheduledRow(item)
                     }

@@ -87,4 +87,28 @@ final class OverviewTests: XCTestCase {
         XCTAssertEqual(decoded.tracks[0].statusReason, .card)
         XCTAssertEqual(decoded.tracks[0].label, "Worker One")
     }
+
+    func testMergedDeliverablesPreservesSamePathAcrossMachines() {
+        let ov = SessionOverview(
+            session: "sess-1",
+            deliverables: [
+                OverviewDeliverable(id: "file:mac-a:/tmp/a.png", name: "a.png", kind: .image, path: "/tmp/a.png", machine: "mac-a", mtime: 200),
+            ]
+        )
+        let local = [
+            ArtifactSummary(id: "a.png", name: "a.png", relPath: "a.png", kind: "image", mtime: 100, path: "/tmp/a.png", machine: "mac-b"),
+            ArtifactSummary(id: "a-dup.png", name: "a.png", relPath: "a-dup.png", kind: "image", mtime: 150, path: "/tmp/a.png", machine: "mac-a"),
+        ]
+        let merged = OverviewGrouping.mergedDeliverables(overview: ov, localArtifacts: local, sessionID: "sess-1")
+        XCTAssertEqual(merged.count, 2)
+        XCTAssertEqual(Set(merged.compactMap(\.machine)), Set(["mac-a", "mac-b"]))
+    }
+
+    func testScheduledRowKeyDisambiguatesMultiRecipientPost() {
+        let s1 = OverviewScheduled(id: 1, at: 1000, channel: "ch", title: "Sync", sender: "lead", agent: "a0", agentLabel: "A0")
+        let s2 = OverviewScheduled(id: 1, at: 1000, channel: "ch", title: "Sync", sender: "lead", agent: "a1", agentLabel: "A1")
+        XCTAssertNotEqual(s1.rowKey, s2.rowKey)
+        XCTAssertEqual(s1.rowKey, "1:a0")
+        XCTAssertEqual(s2.rowKey, "1:a1")
+    }
 }

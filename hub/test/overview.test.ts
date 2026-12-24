@@ -251,4 +251,110 @@ describe("GET /v1/sessions/:id/overview", () => {
     expect(parsed.connected.map((c) => c.name)).toEqual(["lead"]);
     expect(parsed.connected[0].relation).toBe("parent");
   });
+
+  it("keeps artifact_approvals strictly read-only, selects newest mirrored write, separates same path across machines, and handles multi-recipient schedules", async () => {
+    const { hub, sql } = makeHub();
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+
+    // Seed 8 owned tracks so track-7 (8th) exercises the non-R2 mirrored fallback path.
+    for (let i = 0; i < 8; i += 1) {
+      const name = `worker-${i}`;
+      const machine = i === 0 ? "machine-a" : i === 1 ? "machine-b" : "cloud";
+      const place = { machine, path: "~/workspace" };
+      const model = { engine: "antigravity", model: "gemini-pro" };
+      hub.board.create(name, place, model, name, "");
+      hub.board.sql.exec(
+        "UPDATE agents SET display_name = ?, session_id = ?, spawned_by = ?, created = ? WHERE name = ?",
+        `Worker ${i}`,
+        `sess-w${i}`,
+        "lead",
+        10_000 - i * 100, // worker-7 is oldest, so it ranks 8th (> top 6)
+        name,
+      );
+    }
+
+    // Track 7 has two mirrored writes to result.md (ts 100 then ts 200) and an approved mtime=200 row.
+    hub.mirror.push({
+      machine: "cloud",
+      id: "sess-w7",
+      first: true,
+      stamp: "s1",
+      summary: { id: "sess-w7", title: "Worker 7", updated: 200, working: false },
+      detail: { id: "sess-w7", title: "Worker 7", working: false },
+      items: [
+        {
+          id: "w1",
+          ord: 1,
+          ts: 100,
+          kind: "tool",
+          tool: {
+            name: "write_file",
+            status: "done",
+            artifact: { name: "Result v1", relPath: "result.md", kind: "markdown", userFacing: true, requestFeedback: true },
+          },
+        },
+        {
+          id: "w2",
+          ord: 2,
+          ts: 200,
+          kind: "tool",
+          tool: {
+            name: "write_file",
+            status: "done",
+            artifact: { name: "Result v2", relPath: "result.md", kind: "markdown", userFacing: true, requestFeedback: true },
+          },
+        },
+      ],
+    });
+    hub.artifacts.approve("sess-w7", "result.md", 250, 200);
+
+    // Two tracks on different machines attach the exact same path `/tmp/a.png`.
+    hub.board.call(hub.board.agent("worker-0")!, "send_message", {
+      text: "Image from machine A",
+      last_message: true,
+      attached_outputs: [{ kind: "file", ref: "/tmp/a.png", title: "a.png (A)" }],
+    });
+    hub.board.call(hub.board.agent("worker-1")!, "send_message", {
+      text: "Image from machine B",
+      last_message: true,
+      attached_outputs: [{ kind: "file", ref: "/tmp/a.png", title: "a.png (B)" }],
+    });
+
+    // One scheduled `later` post addressed to both worker-0 and worker-1.
+    const futureMs = Date.now() + 3600_000;
+    hub.board.sql.exec(
+      "INSERT INTO later (sender, channel, title, text, recipients, at) VALUES (?, ?, ?, ?, ?, ?)",
+      "lead", "lead", "Sync both", "check", JSON.stringify(["worker-0", "worker-1", "worker-0"]), futureMs,
+    );
+
+    const beforeApprovals = sql.exec("SELECT session, rel_path, approved_at, mtime FROM artifact_approvals").toArray();
+    expect(beforeApprovals).toHaveLength(1);
+
+    const res = await hub.fetch(new Request("https://hub.test/v1/sessions/sess-lead/overview", {
+      headers: { Authorization: "Bearer app-secret" },
+    }));
+    expect(res.status).toBe(200);
+    const parsed = SessionOverview.parse(await res.json());
+
+    // 1) GET /overview must NEVER delete or mutate artifact_approvals, and must pick latest version (v2, ts 200) as approved.
+    const afterApprovals = sql.exec("SELECT session, rel_path, approved_at, mtime FROM artifact_approvals").toArray();
+    expect(afterApprovals).toEqual(beforeApprovals);
+
+    const w7 = parsed.tracks.find((t) => t.name === "worker-7");
+    expect(w7?.status).toBe("idle");
+    expect(w7?.status_reason).toBeNull();
+    expect(w7?.artifacts).toHaveLength(1);
+    expect(w7?.artifacts[0].name).toBe("Result v2");
+    expect(w7?.artifacts[0].mtime).toBe(200);
+    expect(w7?.artifacts[0].needs_review).toBe(false);
+
+    // 2) Same path `/tmp/a.png` on machine-a and machine-b must both survive dedup with distinct ids.
+    const tmpImages = parsed.deliverables.filter((d) => d.path === "/tmp/a.png");
+    expect(tmpImages).toHaveLength(2);
+    expect(new Set(tmpImages.map((d) => d.machine))).toEqual(new Set(["machine-a", "machine-b"]));
+    expect(new Set(tmpImages.map((d) => d.id)).size).toBe(2);
+
+    // 3) Multi-recipient scheduled post emits one row per unique recipient (no duplicate for repeated worker-0).
+    expect(parsed.scheduled.map((s) => s.agent)).toEqual(["worker-0", "worker-1"]);
+  });
 });

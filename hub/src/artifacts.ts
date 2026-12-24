@@ -248,9 +248,10 @@ export class Artifacts {
     this.sql.exec("DELETE FROM artifact_approvals WHERE session = ? AND rel_path = ?", session, relPath);
   }
 
-  approvalOf(session: string, relPath: string, mtime: number, sha256 = ""): { approved: boolean; approvedAt: number | null } {
+  /** Read-only check of approval state; never mutates or deletes `artifact_approvals`. */
+  peekApproval(session: string, relPath: string, mtime = 0, sha256 = ""): { approved: boolean; approvedAt: number | null; stale: boolean } {
     const row = this.one("SELECT approved_at, mtime, sha256 FROM artifact_approvals WHERE session = ? AND rel_path = ?", session, relPath);
-    if (!row) return { approved: false, approvedAt: null };
+    if (!row) return { approved: false, approvedAt: null, stale: false };
     const recMtime = Number(row.mtime) || 0;
     const recSha = String(row.sha256 || "");
     const matches = recSha && sha256
@@ -259,10 +260,17 @@ export class Artifacts {
         ? Math.abs(recMtime - mtime) < 1e-3
         : true;
     if (!matches) {
-      this.clearApproval(session, relPath);
-      return { approved: false, approvedAt: null };
+      return { approved: false, approvedAt: null, stale: true };
     }
-    return { approved: true, approvedAt: Number(row.approved_at) };
+    return { approved: true, approvedAt: Number(row.approved_at), stale: false };
+  }
+
+  approvalOf(session: string, relPath: string, mtime: number, sha256 = ""): { approved: boolean; approvedAt: number | null } {
+    const check = this.peekApproval(session, relPath, mtime, sha256);
+    if (check.stale) {
+      this.clearApproval(session, relPath);
+    }
+    return { approved: check.approved, approvedAt: check.approvedAt };
   }
 
   /** Overlays Hub DO approval state onto an artifact summary returned by a live runner, and syncs live approvals back into DO. */
@@ -319,8 +327,16 @@ export class Artifacts {
     return { size: Number.isFinite(size) ? size : obj.size, mtime, sha256 };
   }
 
-  private buildSummary(session: string, rel: string, meta: { size: number; mtime: number; sha256: string }, fileMeta: ParsedMeta): ArtifactSummary {
-    const approval = this.approvalOf(session, rel, meta.mtime, meta.sha256);
+  private buildSummary(
+    session: string,
+    rel: string,
+    meta: { size: number; mtime: number; sha256: string },
+    fileMeta: ParsedMeta,
+    readOnly = false,
+  ): ArtifactSummary {
+    const approval = readOnly
+      ? this.peekApproval(session, rel, meta.mtime, meta.sha256)
+      : this.approvalOf(session, rel, meta.mtime, meta.sha256);
     return {
       id: rel,
       name: rel.split("/").pop() ?? rel,
@@ -338,7 +354,12 @@ export class Artifacts {
     };
   }
 
-  async listArtifacts(session: string, keys: string[], mirrorItems?: Row[]): Promise<ArtifactSummary[]> {
+  async listArtifacts(
+    session: string,
+    keys: string[],
+    mirrorItems?: Row[],
+    opts?: { readOnly?: boolean },
+  ): Promise<ArtifactSummary[]> {
     if (!this.bucket) return [];
     const seen = new Map<string, { fullKey: string; meta: { size: number; mtime: number; sha256: string }; path?: string }>();
     const metaKeys = new Set<string>();
@@ -390,7 +411,7 @@ export class Artifacts {
       const fileMeta = metaKeys.has(`${entry.fullKey}.metadata.json`)
         ? await this.readCompanionMeta(entry.fullKey)
         : {};
-      const summary = this.buildSummary(session, rel, entry.meta, fileMeta);
+      const summary = this.buildSummary(session, rel, entry.meta, fileMeta, opts?.readOnly === true);
       if (entry.path) summary.path = entry.path;
       out.push(summary);
     }
