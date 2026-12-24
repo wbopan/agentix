@@ -1,0 +1,482 @@
+import Foundation
+
+/// A single leaf property produced by flattening a wire JSON payload using independent path components.
+public struct TraceFlatProperty: Identifiable, Hashable, Sendable {
+    public enum Value: Hashable, Sendable {
+        case string(String)
+        case int(Int64)
+        case double(Double)
+        case bool(Bool)
+        case null
+        case stringArray([String])
+        case structuredArray(String)
+        case emptyObject
+    }
+
+    public let pathComponents: [String]
+    public let value: Value
+
+    public init(pathComponents: [String], value: Value) {
+        self.pathComponents = pathComponents
+        self.value = value
+    }
+
+    /// Collision-free canonical identifier derived from the raw path components
+    /// (length-prefixed so `["a.b"]` and `["a", "b"]` never collide).
+    public var id: String {
+        pathComponents.map { "\($0.utf8.count):\($0)" }.joined(separator: "/")
+    }
+
+    public var displayPath: String {
+        pathComponents.joined(separator: ".")
+    }
+
+    public var leafKey: String {
+        pathComponents.last ?? ""
+    }
+
+    public var namespacePrefix: String? {
+        guard pathComponents.count > 1 else { return nil }
+        return pathComponents.dropLast().joined(separator: ".") + "."
+    }
+
+    public var isEmptyValue: Bool {
+        switch value {
+        case .null, .emptyObject: return true
+        case .string(let s): return s.isEmpty
+        case .stringArray(let a): return a.isEmpty
+        case .structuredArray(let s): return s.isEmpty
+        case .int, .double, .bool: return false
+        }
+    }
+
+    public var numberString: String? {
+        switch value {
+        case .int(let i): return String(i)
+        case .double(let d): return String(d)
+        default: return nil
+        }
+    }
+
+    public var copyText: String {
+        switch value {
+        case .string(let s): return s
+        case .int(let i): return String(i)
+        case .double(let d): return String(d)
+        case .bool(let b): return b ? "true" : "false"
+        case .null: return "null"
+        case .emptyObject: return "{}"
+        case .stringArray(let a): return a.joined(separator: ", ")
+        case .structuredArray(let s): return s
+        }
+    }
+}
+
+/// Pure wire-payload builder, collision-safe flattener, and per-tool primary-field curation
+/// for the native Agent Detail inspector.
+public enum TraceWireProperties {
+    private static let boilerplatePaths: Set<[String]> = [
+        ["type"], ["status"], ["name"], ["role"],
+        ["arguments", "toolSummary"], ["arguments", "WaitMsBeforeAsync"],
+        ["arguments", "ServerName"], ["arguments", "ToolName"],
+        ["response", "duration_ms"], ["response", "result", "duration_seconds"],
+        ["response", "result", "stdout_truncated"], ["response", "result", "stderr_truncated"],
+    ]
+
+    /// Tools whose `output` is literal text (file contents, grep results, patches) rather than
+    /// a structured JSON envelope to unpack.
+    private static let literalOutputTools: Set<String> = [
+        "read_file", "read", "view_file",
+        "write_file", "write",
+        "edit_file", "edit", "apply_patch",
+        "grep", "grep_search", "glob", "find_by_name",
+    ]
+
+    public static func displayName(for item: Item) -> String {
+        switch item.kind {
+        case "user": return "User"
+        case "inbox":
+            if !(item.cite?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+                return "User"
+            }
+            return item.sender.map { "@\($0)" } ?? "Board Post"
+        case "wake":
+            return item.source == "timer" ? "Scheduled" : "Wake"
+        case "agent", "commentary": return "Reply"
+        case "thought": return "Thought"
+        case "error": return "Error"
+        case "tool":
+            return stripMcpPrefix(rawToolName(for: item))
+        default:
+            return item.kind.capitalized
+        }
+    }
+
+    public static func rawToolName(for item: Item) -> String {
+        guard let t = item.tool else { return item.kind }
+        if t.name == "call_mcp_tool",
+           let args = decodeJSONObject(t.args),
+           case .string(let tn)? = args["ToolName"],
+           !tn.isEmpty {
+            return tn
+        }
+        return t.name ?? "tool"
+    }
+
+    public static func stripMcpPrefix(_ raw: String) -> String {
+        if let range = raw.range(of: #"^mcp_[^_]+_[^_]+_"#, options: .regularExpression) {
+            let trimmed = String(raw[range.upperBound...])
+            if !trimmed.isEmpty { return trimmed }
+        }
+        if let range = raw.range(of: #"^mcp__[^_]+__"#, options: .regularExpression) {
+            let trimmed = String(raw[range.upperBound...])
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return raw
+    }
+
+    public static func wireObject(
+        for item: Item,
+        stripInbox: (String) -> String = { $0 }
+    ) -> [String: JSONValue] {
+        switch item.kind {
+        case "user":
+            var obj: [String: JSONValue] = ["role": .string("user"), "content": .string(item.body)]
+            if let s = item.sender, !s.isEmpty { obj["sender"] = .string(s) }
+            return obj
+        case "inbox", "wake":
+            var obj: [String: JSONValue] = ["role": .string("user")]
+            if let s = item.sender, !s.isEmpty { obj["sender"] = .string(s) }
+            if let src = item.source, !src.isEmpty { obj["source"] = .string(src) }
+            if let ch = item.channel, !ch.isEmpty { obj["channel"] = .string(ch) }
+            if let ttl = item.title, !ttl.isEmpty { obj["title"] = .string(ttl) }
+            if let cite = item.cite?.trimmingCharacters(in: .whitespacesAndNewlines), !cite.isEmpty {
+                obj["cited_from_user"] = .string(cite)
+            }
+            let body = stripInbox(item.body).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !body.isEmpty { obj["content"] = .string(body) }
+            return obj
+        case "thought":
+            return ["role": .string("assistant"), "type": .string("thinking"), "thinking": .string(item.body)]
+        case "agent", "commentary":
+            return ["role": .string("assistant"), "type": .string("text"), "content": .string(item.body)]
+        case "error":
+            return ["type": .string("error"), "message": .string(item.body)]
+        case "tool":
+            return toolWireObject(for: item)
+        default:
+            return ["type": .string(item.kind), "content": .string(item.body)]
+        }
+    }
+
+    private static func toolWireObject(for item: Item) -> [String: JSONValue] {
+        guard let t = item.tool else { return ["type": .string("tool_call")] }
+        var obj: [String: JSONValue] = [
+            "type": .string("tool_call"),
+            "name": .string(t.name ?? "tool"),
+            "status": .string(t.status ?? "done"),
+        ]
+
+        // Request arguments: parse the JSON-encoded `t.args` envelope once.
+        if let parsedArgs = decodeJSONObject(t.args), !parsedArgs.isEmpty {
+            obj["arguments"] = .object(parsedArgs)
+        } else if case .object(let msgObj)? = t.msg, !msgObj.isEmpty {
+            obj["arguments"] = .object(msgObj)
+        } else {
+            var fallbackArgs: [String: JSONValue] = [:]
+            if let cmd = t.command, !cmd.isEmpty { fallbackArgs["command"] = .string(cmd) }
+            if let cwd = t.cwd, !cwd.isEmpty { fallbackArgs["cwd"] = .string(cwd) }
+            if let post = t.post, !post.isEmpty { fallbackArgs["text"] = .string(post) }
+            if let ch = item.channel, !ch.isEmpty { fallbackArgs["channel"] = .string(ch) }
+            if let ttl = item.title, !ttl.isEmpty { fallbackArgs["title"] = .string(ttl) }
+            if let mem = t.member, !mem.isEmpty { fallbackArgs["id"] = .string(mem) }
+            if let rawArgs = t.args, !rawArgs.isEmpty { fallbackArgs["raw"] = .string(rawArgs) }
+            if !fallbackArgs.isEmpty { obj["arguments"] = .object(fallbackArgs) }
+        }
+
+        // Response payload: keep command/file/error text literal; parse structured tool JSON once.
+        let toolKey = stripMcpPrefix(rawToolName(for: item)).lowercased()
+        var res: [String: JSONValue] = [:]
+        if t.running {
+            res["status"] = .string("running")
+            if let out = t.output, !out.isEmpty { res["output_so_far"] = .string(out) }
+        } else {
+            if let code = t.exit { res["exit_code"] = .int(Int64(code)) }
+            if let cwd = t.cwd, !cwd.isEmpty { res["cwd"] = .string(cwd) }
+            if let secs = t.secs { res["duration_ms"] = .int(Int64((secs * 1000).rounded())) }
+            if let out = t.output, !out.isEmpty {
+                if t.status == "failed" {
+                    res["error"] = .string(out)
+                } else if t.command != nil {
+                    res["output"] = .string(out)
+                } else if literalOutputTools.contains(toolKey) {
+                    res["result"] = .string(out)
+                } else if let parsedOut = decodeJSONValue(out) {
+                    res["result"] = parsedOut
+                } else {
+                    res["result"] = .string(out)
+                }
+            }
+        }
+        if !res.isEmpty { obj["response"] = .object(res) }
+        return obj
+    }
+
+    public static func rawJSONString(
+        for item: Item,
+        stripInbox: (String) -> String = { $0 }
+    ) -> String {
+        let anyObj = JSONValue.object(wireObject(for: item, stripInbox: stripInbox)).anyObject
+        guard JSONSerialization.isValidJSONObject(anyObj),
+              let data = try? JSONSerialization.data(withJSONObject: anyObj, options: [.prettyPrinted, .sortedKeys]),
+              let str = String(data: data, encoding: .utf8) else {
+            return item.body
+        }
+        return str
+    }
+
+    /// Flattens a `JSONValue` dictionary into independent-component properties.
+    /// String values are NEVER parsed as JSON here, so user messages and literal payloads stay intact.
+    public static func flatten(_ obj: [String: JSONValue]) -> [TraceFlatProperty] {
+        var out: [TraceFlatProperty] = []
+        let topOrder = [
+            "role", "type", "name", "status", "sender", "source",
+            "channel", "title", "cited_from_user", "thinking",
+            "content", "message", "arguments", "response",
+        ]
+        let sortedKeys = obj.keys.sorted { a, b in
+            let ia = topOrder.firstIndex(of: a) ?? Int.max
+            let ib = topOrder.firstIndex(of: b) ?? Int.max
+            if ia != ib { return ia < ib }
+            return a < b
+        }
+        for key in sortedKeys {
+            if let val = obj[key] {
+                flattenValue(val, path: [key], out: &out)
+            }
+        }
+        return out
+    }
+
+    private static func flattenValue(
+        _ value: JSONValue,
+        path: [String],
+        out: inout [TraceFlatProperty]
+    ) {
+        switch value {
+        case .null:
+            out.append(TraceFlatProperty(pathComponents: path, value: .null))
+        case .bool(let b):
+            out.append(TraceFlatProperty(pathComponents: path, value: .bool(b)))
+        case .int(let i):
+            out.append(TraceFlatProperty(pathComponents: path, value: .int(i)))
+        case .double(let d):
+            out.append(TraceFlatProperty(pathComponents: path, value: .double(d)))
+        case .string(let s):
+            out.append(TraceFlatProperty(pathComponents: path, value: .string(s)))
+        case .object(let dict):
+            if dict.isEmpty {
+                out.append(TraceFlatProperty(pathComponents: path, value: .emptyObject))
+            } else {
+                for key in dict.keys.sorted() {
+                    if let child = dict[key] {
+                        flattenValue(child, path: path + [key], out: &out)
+                    }
+                }
+            }
+        case .array(let arr):
+            if arr.allSatisfy({ elem in
+                switch elem {
+                case .string, .int, .double: return true
+                default: return false
+                }
+            }) {
+                let strings = arr.map { elem -> String in
+                    switch elem {
+                    case .string(let s): return s
+                    case .int(let i): return String(i)
+                    case .double(let d): return String(d)
+                    default: return ""
+                    }
+                }
+                out.append(TraceFlatProperty(pathComponents: path, value: .stringArray(strings)))
+            } else {
+                out.append(TraceFlatProperty(pathComponents: path, value: .structuredArray(formatStructuredArray(arr))))
+            }
+        }
+    }
+
+    public static func partition(
+        item: Item,
+        stripInbox: (String) -> String = { $0 }
+    ) -> (primary: [TraceFlatProperty], rest: [TraceFlatProperty]) {
+        let wire = wireObject(for: item, stripInbox: stripInbox)
+        let all = flatten(wire)
+        let byPath = Dictionary(all.map { ($0.pathComponents, $0) }, uniquingKeysWith: { first, _ in first })
+        var primary: [TraceFlatProperty] = []
+        var used: Set<[String]> = []
+
+        if let curated = curatedKeys(for: item) {
+            for key in curated {
+                if primary.count >= 5 { break }
+                guard let prop = byPath[key], !prop.isEmptyValue else { continue }
+                primary.append(prop)
+                used.insert(key)
+            }
+        } else {
+            var argCount = 0
+            var resCount = 0
+            for prop in all {
+                if boilerplatePaths.contains(prop.pathComponents) || prop.isEmptyValue { continue }
+                let head = prop.pathComponents.first
+                if head == "arguments" && argCount < 3 {
+                    primary.append(prop); used.insert(prop.pathComponents); argCount += 1
+                } else if head == "response" && resCount < 2 {
+                    primary.append(prop); used.insert(prop.pathComponents); resCount += 1
+                } else if head != "arguments" && head != "response" && primary.count < 5 {
+                    primary.append(prop); used.insert(prop.pathComponents)
+                }
+            }
+        }
+
+        if primary.isEmpty {
+            for prop in all.prefix(5) {
+                primary.append(prop)
+                used.insert(prop.pathComponents)
+            }
+        }
+        let rest = all.filter { !used.contains($0.pathComponents) }
+        return (primary, rest)
+    }
+
+    private static func curatedKeys(for item: Item) -> [[String]]? {
+        switch item.kind {
+        case "user", "inbox", "wake":
+            return [["sender"], ["channel"], ["title"], ["cited_from_user"], ["content"]]
+        case "thought":
+            return [["thinking"]]
+        case "agent", "commentary":
+            return [["content"]]
+        case "error":
+            return [["message"]]
+        case "tool":
+            let tool = stripMcpPrefix(rawToolName(for: item)).lowercased()
+            switch tool {
+            case "run_command", "bash", "exec", "exec_command", "shell_command", "shell", "container_exec":
+                return [
+                    ["arguments", "CommandLine"], ["arguments", "command"],
+                    ["response", "exit_code"], ["response", "output"],
+                    ["response", "output_so_far"], ["response", "error"],
+                ]
+            case "read_file", "read":
+                return [
+                    ["arguments", "Path"], ["arguments", "file_path"],
+                    ["arguments", "StartLine"], ["arguments", "EndLine"],
+                    ["response", "result"], ["response", "output"], ["response", "error"],
+                ]
+            case "edit_file", "edit", "apply_patch":
+                return [
+                    ["arguments", "Path"], ["arguments", "file_path"],
+                    ["arguments", "Target"], ["arguments", "Replacement"],
+                    ["arguments", "Edits"], ["arguments", "old_string"], ["arguments", "new_string"],
+                    ["response", "result"], ["response", "error"],
+                ]
+            case "write_file", "write":
+                return [
+                    ["arguments", "Path"], ["arguments", "file_path"],
+                    ["arguments", "Content"], ["arguments", "content"],
+                    ["response", "result"], ["response", "error"],
+                ]
+            case "search_web", "websearch", "grep_search", "grep", "glob", "find_by_name":
+                return [
+                    ["arguments", "query"], ["arguments", "pattern"], ["arguments", "path"],
+                    ["response", "result"], ["response", "output"],
+                ]
+            case "post", "post_message":
+                return [
+                    ["arguments", "channel"], ["arguments", "to"], ["arguments", "at"],
+                    ["arguments", "title"], ["arguments", "text"],
+                ]
+            case "send_message", "user_message":
+                return [
+                    ["arguments", "text"], ["arguments", "bubbles"],
+                    ["arguments", "last_message"], ["arguments", "referenced_agent_ids"],
+                    ["arguments", "attached_outputs"],
+                ]
+            case "no_reply_needed":
+                return [["arguments", "reason"], ["arguments", "note"]]
+            case "read_board":
+                return [
+                    ["arguments", "channel"], ["arguments", "seqs"],
+                    ["arguments", "since"], ["response", "result"],
+                ]
+            case "node_exec":
+                return [
+                    ["arguments", "Arguments", "node_id"], ["arguments", "Arguments", "command"],
+                    ["arguments", "node_id"], ["arguments", "command"],
+                    ["response", "result", "exit_code"], ["response", "result", "stdout"],
+                    ["response", "result", "stderr"], ["response", "result", "log"],
+                    ["response", "result"], ["response", "error"],
+                ]
+            case "spawn", "swarm":
+                return [
+                    ["arguments", "Arguments", "id"], ["arguments", "Arguments", "channel"],
+                    ["arguments", "Arguments", "repo"], ["arguments", "Arguments", "brief_title"],
+                    ["arguments", "Arguments", "brief"],
+                    ["arguments", "id"], ["arguments", "channel"], ["arguments", "brief"],
+                ]
+            case "subscribe":
+                return [
+                    ["arguments", "Arguments", "channel"], ["arguments", "Arguments", "from"],
+                    ["arguments", "channel"], ["arguments", "from"], ["response", "result"],
+                ]
+            case "update_steps", "todowrite", "update_plan":
+                return [["arguments", "steps"], ["arguments", "todos"], ["response", "result"]]
+            case "manage_task", "invoke_subagent", "agent":
+                return [
+                    ["arguments", "Action"], ["arguments", "TaskId"],
+                    ["arguments", "Role"], ["arguments", "TypeName"],
+                    ["arguments", "Prompt"], ["response", "result"],
+                ]
+            default:
+                return nil
+            }
+        default:
+            return nil
+        }
+    }
+
+    private static func formatStructuredArray(_ items: [JSONValue]) -> String {
+        items.map { elem -> String in
+            if case .object(let dict) = elem,
+               case .string(let title)? = dict["title"],
+               case .string(let status)? = dict["status"] {
+                let mark = status == "done" ? "✓" : (status == "in_progress" ? "▸" : "○")
+                return "\(mark) \(title)"
+            }
+            let anyObj = elem.anyObject
+            if JSONSerialization.isValidJSONObject(anyObj),
+               let data = try? JSONSerialization.data(withJSONObject: anyObj, options: [.prettyPrinted, .sortedKeys]),
+               let str = String(data: data, encoding: .utf8) {
+                return str
+            }
+            if case .string(let s) = elem { return s }
+            return "\(anyObj)"
+        }.joined(separator: "\n")
+    }
+
+    private static func decodeJSONObject(_ text: String?) -> [String: JSONValue]? {
+        guard case .object(let obj)? = decodeJSONValue(text) else { return nil }
+        return obj
+    }
+
+    private static func decodeJSONValue(_ text: String?) -> JSONValue? {
+        guard let text else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (trimmed.hasPrefix("{") && trimmed.hasSuffix("}")) || (trimmed.hasPrefix("[") && trimmed.hasSuffix("]")),
+              let data = trimmed.data(using: .utf8) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(JSONValue.self, from: data)
+    }
+}

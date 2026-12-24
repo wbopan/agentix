@@ -124,55 +124,15 @@ struct TraceExplorerView: View {
         }()
         let currentTurn: TraceTurn? = turns.indices.contains(currentTurnIndex) ? turns[currentTurnIndex] : nil
 
-        Group {
-            if splitMode {
-                HStack(spacing: 0) {
-                    VStack(spacing: 0) {
-                        turnPagerBar(turns: turns, currentIndex: currentTurnIndex)
-                        Rectangle().fill(Color.cardHairline).frame(height: 0.5)
-                        turnsScrollView(
-                            entries: entries,
-                            turns: turns,
-                            currentTurn: currentTurn,
-                            activeSelectionID: selectedItem?.id,
-                            lastID: items.last?.id
-                        )
-                    }
-                    .frame(minWidth: ui(410), idealWidth: ui(468), maxWidth: ui(540), maxHeight: .infinity)
-
-                    Rectangle()
-                        .fill(Color.cardHairline)
-                        .frame(width: 0.5)
-
-                    Group {
-                        if let active = selectedItem {
-                            TraceItemReader(
-                                item: active,
-                                turn: turnsByItem[active.id],
-                                sessionID: id,
-                                embedded: true
-                            )
-                        } else {
-                            ContentUnavailableView("No Steps Yet", systemImage: "list.bullet.indent")
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .animatedSwap(selectedItem?.id, animation: Motion.quick)
-                }
-            } else {
-                VStack(spacing: 0) {
-                    turnPagerBar(turns: turns, currentIndex: currentTurnIndex)
-                    Rectangle().fill(Color.cardHairline).frame(height: 0.5)
-                    turnsScrollView(
-                        entries: entries,
-                        turns: turns,
-                        currentTurn: currentTurn,
-                        selectedItemID: selectedItem?.id,
-                        lastID: items.last?.id
-                    )
-                }
-            }
-        }
+        explorerContent(
+            items: items,
+            entries: entries,
+            turns: turns,
+            turnsByItem: turnsByItem,
+            selectedItem: selectedItem,
+            currentTurnIndex: currentTurnIndex,
+            currentTurn: currentTurn
+        )
         .background {
             Group {
                 Button("Previous Turn") {
@@ -200,6 +160,65 @@ struct TraceExplorerView: View {
             }
             if let live = activeRunningItem ?? visibleItems.last {
                 selectedItemID = live.id
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func explorerContent(
+        items: [Item],
+        entries: [TraceEntry],
+        turns: [TraceTurn],
+        turnsByItem: [String: TraceTurn],
+        selectedItem: Item?,
+        currentTurnIndex: Int,
+        currentTurn: TraceTurn?
+    ) -> some View {
+        if splitMode {
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    turnPagerBar(turns: turns, currentIndex: currentTurnIndex)
+                    Rectangle().fill(Color.cardHairline).frame(height: 0.5)
+                    turnsScrollView(
+                        entries: entries,
+                        turns: turns,
+                        currentTurn: currentTurn,
+                        activeSelectionID: selectedItem?.id,
+                        lastID: items.last?.id
+                    )
+                }
+                .frame(minWidth: ui(410), idealWidth: ui(468), maxWidth: ui(540), maxHeight: .infinity)
+
+                Rectangle()
+                    .fill(Color.cardHairline)
+                    .frame(width: 0.5)
+
+                Group {
+                    if let active = selectedItem {
+                        TraceItemReader(
+                            item: active,
+                            turn: turnsByItem[active.id],
+                            sessionID: id,
+                            embedded: true
+                        )
+                    } else {
+                        ContentUnavailableView("No Steps Yet", systemImage: "list.bullet.indent")
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animatedSwap(selectedItem?.id, animation: Motion.quick)
+            }
+        } else {
+            VStack(spacing: 0) {
+                turnPagerBar(turns: turns, currentIndex: currentTurnIndex)
+                Rectangle().fill(Color.cardHairline).frame(height: 0.5)
+                turnsScrollView(
+                    entries: entries,
+                    turns: turns,
+                    currentTurn: currentTurn,
+                    activeSelectionID: selectedItem?.id,
+                    lastID: items.last?.id
+                )
             }
         }
     }
