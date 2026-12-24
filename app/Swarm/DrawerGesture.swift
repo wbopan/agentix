@@ -49,6 +49,8 @@ struct DrawerPanGesture: UIGestureRecognizerRepresentable {
     /// True while a direct-touch press-and-hold voice gesture is active on the composer, so sliding
     /// toward the left/right edges to snap Stop or Send never pulls a drawer open.
     @MainActor static var voiceHoldActive = false
+    /// True while a preview region-capture overlay is active, so dragging near edges draws a box instead of sliding the drawer.
+    @MainActor static var regionCaptureActive = false
 
     enum Mode: Equatable {
         /// Compact iPhone root: left edge opens Chats, right edge opens full-width right pane;
@@ -151,7 +153,7 @@ struct DrawerPanGesture: UIGestureRecognizerRepresentable {
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            if DrawerPanGesture.voiceHoldActive { return false }
+            if DrawerPanGesture.voiceHoldActive || DrawerPanGesture.regionCaptureActive { return false }
             if case .trailingOverlay(let isOpen, let canOpen, _) = mode, !isOpen, !canOpen {
                 return false
             }
@@ -167,7 +169,7 @@ struct DrawerPanGesture: UIGestureRecognizerRepresentable {
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            if DrawerPanGesture.voiceHoldActive { return false }
+            if DrawerPanGesture.voiceHoldActive || DrawerPanGesture.regionCaptureActive { return false }
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
                   let view = pan.view else { return false }
             let v = pan.velocity(in: view)

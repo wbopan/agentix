@@ -35,6 +35,7 @@ final class FileViewerController {
     var copyableText: String? = nil
     var copyableImage: PlatformImage? = nil
     var shareLoading: Bool = false
+    var capturingRegion: Bool = false
 
     @ObservationIgnored var onCommand: ((String) -> Void)?
     @ObservationIgnored var onShare: (() -> Void)?
@@ -43,6 +44,7 @@ final class FileViewerController {
 
     func reset(for ref: FileRef) {
         if ref.isImage { viewKind = "image" }
+        else if ref.isPDF { viewKind = "pdf" }
         else if ref.isMedia { viewKind = "media" }
         else if ref.isQuickLook { viewKind = "quicklook" }
         else if ref.isArchive { viewKind = "archive" }
@@ -55,6 +57,11 @@ final class FileViewerController {
         activeMember = nil
         copyableText = nil
         copyableImage = nil
+        capturingRegion = false
+    }
+
+    var supportsRegionCapture: Bool {
+        viewKind == "image" || viewKind == "pdf"
     }
 
     var supportsSearch: Bool {
@@ -70,6 +77,9 @@ final class FileViewerController {
     }
 
     var quickActionSymbol: String {
+        if supportsRegionCapture {
+            return capturingRegion ? "xmark" : "viewfinder"
+        }
         if canToggleMode {
             if mode == "source" {
                 switch viewKind {
@@ -86,6 +96,9 @@ final class FileViewerController {
     }
 
     var quickActionLabel: String {
+        if supportsRegionCapture {
+            return capturingRegion ? "Cancel Selection" : "Select Region"
+        }
         if canToggleMode {
             return mode == "source" ? "Preview" : "View Source"
         }
@@ -94,11 +107,13 @@ final class FileViewerController {
     }
 
     var quickActionActive: Bool {
-        canToggleMode && mode == "source"
+        (canToggleMode && mode == "source") || (supportsRegionCapture && capturingRegion)
     }
 
     func triggerQuickAction() {
-        if canToggleMode {
+        if supportsRegionCapture {
+            withAnimation(Motion.quick) { capturingRegion.toggle() }
+        } else if canToggleMode {
             onCommand?("toggleMode")
         } else if supportsSearch {
             onCommand?("find")
@@ -139,6 +154,8 @@ struct FileViewerView: View {
         Group {
             if ref.isImage {
                 FileImageView(ref: ref, topPadding: topPadding, reloadTrigger: reloadTrigger, controller: controller, onShareURL: presentShare)
+            } else if ref.isPDF {
+                FilePDFView(ref: ref, topPadding: topPadding, reloadTrigger: reloadTrigger, controller: controller, onShareURL: presentShare)
             } else if ref.isMedia {
                 FileMediaView(ref: ref, topPadding: topPadding, reloadTrigger: reloadTrigger, controller: controller, onShareURL: presentShare)
             } else if ref.isQuickLook {
@@ -150,7 +167,9 @@ struct FileViewerView: View {
             }
         }
         .sheet(item: $previewImages) { req in
-            MediaPreviewSheet(urls: req.urls, initialIndex: req.index)
+            MediaPreviewSheet(urls: req.urls, initialIndex: req.index, onCaptureRegion: { att in
+                nav.deliverPreviewRegion(attachment: att, sourceQuote: nil)
+            })
                 .environment(model)
                 .sheetSize()
         }
@@ -489,6 +508,7 @@ private struct ActivityShareSheet: UIViewControllerRepresentable {
 /// An image file, fitted to the pane on the paper background; pinch, double-tap or trackpad to zoom.
 private struct FileImageView: View {
     @Environment(AppModel.self) private var model
+    @Environment(Nav.self) private var nav
     let ref: FileRef
     var topPadding: CGFloat
     var reloadTrigger: Int
@@ -498,13 +518,32 @@ private struct FileImageView: View {
     @State private var image: PlatformImage?
     @State private var rawData: Data?
     @State private var error: String?
+    @State private var viewportTracker = ImageViewportTracker()
+
+    private var capturingRegion: Bool {
+        controller?.capturingRegion == true
+    }
 
     var body: some View {
         ZStack {
             Color.paper
             if let image {
-                ZoomableImageView(image: image)
+                ZoomableImageView(image: image, viewport: viewportTracker)
                     .padding(.top, topPadding)
+                    .overlay {
+                        if capturingRegion {
+                            RegionCaptureOverlay(
+                                onCapture: { viewRect, size in
+                                    captureRegion(viewRect, in: size, image: image)
+                                },
+                                onCancel: {
+                                    withAnimation(Motion.quick) { controller?.capturingRegion = false }
+                                }
+                            )
+                            .padding(.top, topPadding)
+                            .transition(.opacity)
+                        }
+                    }
                     .transition(.arrive)
             } else if let error {
                 VStack(spacing: 10) {
@@ -524,8 +563,32 @@ private struct FileImageView: View {
         }
         .animation(Motion.arrive, value: image == nil)
         .onAppear { wireController() }
-        .task(id: ref.path) { image = nil; rawData = nil; await load() }
+        .onDisappear { controller?.capturingRegion = false }
+        .task(id: ref.path) {
+            image = nil
+            rawData = nil
+            controller?.capturingRegion = false
+            await load()
+        }
         .onChange(of: reloadTrigger) { _, _ in Task { await load() } }
+    }
+
+    private func captureRegion(_ viewRect: CGRect, in containerSize: CGSize, image: PlatformImage) {
+        withAnimation(Motion.quick) { controller?.capturingRegion = false }
+        let normalized = viewportTracker.mapViewRectToNormalizedImage?(viewRect)
+            ?? PreviewImageMath.normalizedRectInImage(
+                selectionInImageView: viewRect,
+                imageViewSize: containerSize,
+                imageSize: image.pixelSize
+            )
+        guard let normalized,
+              let cg = PreviewSpotlightRenderer.uprightCGImage(from: image),
+              let attachment = PreviewSpotlightRenderer.render(
+                source: cg,
+                normalizedSelection: normalized,
+                filename: ref.name
+              ) else { return }
+        nav.deliverPreviewRegion(attachment: attachment, sourceQuote: PreviewQuote.formatRegionSource(source: ref.path))
     }
 
     private func wireController() {
@@ -995,7 +1058,7 @@ struct PhoneFilePage: View {
     @State private var controller = FileViewerController()
 
     var body: some View {
-        let isNativeMedia = ref.isImage || ref.isMedia || ref.isQuickLook
+        let isNativeMedia = ref.isImage || ref.isPDF || ref.isMedia || ref.isQuickLook
         ZStack(alignment: .top) {
             FileViewerView(
                 ref: ref,

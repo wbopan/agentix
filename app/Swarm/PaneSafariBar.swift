@@ -204,6 +204,19 @@ struct PaneSafariBar: View {
                     iconSize: Self.iconSize,
                     titlebarInteractive: titlebarInteractive
                 )
+            } else if case .web(let id) = shown, let tab = nav.webTabs[id], tab.url != nil {
+                Button {
+                    withAnimation(Motion.quick) { tab.capturingRegion.toggle() }
+                } label: {
+                    Image(systemName: tab.capturingRegion ? "xmark" : "viewfinder")
+                        .font(.system(size: Self.iconSize, weight: .semibold))
+                        .foregroundStyle(tab.capturingRegion ? Color.accentColor : Color.primary)
+                        .frame(width: Self.circleSize, height: Self.circleSize)
+                        .glassControl(.circle)
+                }
+                .buttonStyle(.plain)
+                .help(tab.capturingRegion ? "Cancel Selection" : "Select Region")
+                .accessibilityLabel(tab.capturingRegion ? "Cancel Selection" : "Select Region")
             }
             PaneSidebarToggle(darkSurface: isDesktop, statusColor: askingDot, titlebarInteractive: titlebarInteractive)
         }

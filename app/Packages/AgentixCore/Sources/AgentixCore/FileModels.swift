@@ -17,9 +17,14 @@ public struct FileRef: Hashable, Codable, Sendable {
 
     public var ext: String { (name as NSString).pathExtension.lowercased() }
 
-    /// HTML, PDF and SVG open as a web page (through `/__fs/open`) unless line anchors or `forceSource` ask for source.
+    /// HTML and SVG open as a web page (through `/__fs/open`) unless line anchors or `forceSource` ask for source.
     public var isPage: Bool {
-        !forceSource && lines == nil && path.hasPrefix("/") && ["html", "htm", "pdf", "svg"].contains(ext)
+        !forceSource && lines == nil && path.hasPrefix("/") && ["html", "htm", "svg"].contains(ext)
+    }
+
+    /// A PDF document previewed natively with PDFKit (text selection and region capture).
+    public var isPDF: Bool {
+        !forceSource && lines == nil && ext == "pdf"
     }
 
     /// A picture UIImage decodes, shown fitted to the pane.
@@ -49,6 +54,7 @@ public struct FileRef: Hashable, Codable, Sendable {
     public var symbolName: String {
         if path.hasSuffix("/") { return "folder" }
         if isImage { return "photo" }
+        if isPDF { return "doc.richtext" }
         if isMedia { return ["mp3", "m4a", "wav", "aac", "flac"].contains(ext) ? "waveform" : "play.rectangle" }
         if isQuickLook { return "doc.richtext" }
         if isArchive { return "doc.zipper" }

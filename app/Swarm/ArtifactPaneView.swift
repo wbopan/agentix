@@ -90,7 +90,9 @@ struct ArtifactPaneView: View {
         }
         .background(Color.paper)
         .sheet(item: $previewImages) { req in
-            MediaPreviewSheet(urls: req.urls, initialIndex: req.index)
+            MediaPreviewSheet(urls: req.urls, initialIndex: req.index, onCaptureRegion: { att in
+                nav.deliverPreviewRegion(attachment: att, sourceQuote: nil)
+            })
                 .environment(model)
                 .sheetSize()
         }
