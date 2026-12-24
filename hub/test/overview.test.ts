@@ -356,6 +356,64 @@ describe("GET /v1/sessions/:id/overview", () => {
 
     // 3) Multi-recipient scheduled post emits one row per unique recipient (no duplicate for repeated worker-0).
     expect(parsed.scheduled.map((s) => s.agent)).toEqual(["worker-0", "worker-1"]);
+
+    // 4) Writing a newer revision (ts 350 > approved_at 250) re-flags needs_review/needs_input while STILL keeping artifact_approvals untouched.
+    hub.mirror.push({
+      machine: "cloud",
+      id: "sess-w7",
+      first: true,
+      stamp: "s2",
+      summary: { id: "sess-w7", title: "Worker 7", updated: 350, working: false },
+      detail: { id: "sess-w7", title: "Worker 7", working: false },
+      items: [
+        {
+          id: "w1",
+          ord: 1,
+          ts: 100,
+          kind: "tool",
+          tool: {
+            name: "write_file",
+            status: "done",
+            artifact: { name: "Result v1", relPath: "result.md", kind: "markdown", userFacing: true, requestFeedback: true },
+          },
+        },
+        {
+          id: "w2",
+          ord: 2,
+          ts: 200,
+          kind: "tool",
+          tool: {
+            name: "write_file",
+            status: "done",
+            artifact: { name: "Result v2", relPath: "result.md", kind: "markdown", userFacing: true, requestFeedback: true },
+          },
+        },
+        {
+          id: "w3",
+          ord: 3,
+          ts: 350,
+          kind: "tool",
+          tool: {
+            name: "write_file",
+            status: "done",
+            artifact: { name: "Result v3", relPath: "result.md", kind: "markdown", userFacing: true, requestFeedback: true },
+          },
+        },
+      ],
+    });
+    const resAfterRewrite = await hub.fetch(new Request("https://hub.test/v1/sessions/sess-lead/overview", {
+      headers: { Authorization: "Bearer app-secret" },
+    }));
+    expect(resAfterRewrite.status).toBe(200);
+    const parsedAfterRewrite = SessionOverview.parse(await resAfterRewrite.json());
+    const afterRewriteApprovals = sql.exec("SELECT session, rel_path, approved_at, mtime FROM artifact_approvals").toArray();
+    expect(afterRewriteApprovals).toEqual(beforeApprovals);
+    const w7After = parsedAfterRewrite.tracks.find((t) => t.name === "worker-7");
+    expect(w7After?.status).toBe("needs_input");
+    expect(w7After?.status_reason).toBe("approval");
+    expect(w7After?.artifacts[0].name).toBe("Result v3");
+    expect(w7After?.artifacts[0].mtime).toBe(350);
+    expect(w7After?.artifacts[0].needs_review).toBe(true);
   });
 
   it("isolates pending action cards per agent in shared channels, preserves earlier unanswered cards, and normalizes last_work vs created units", async () => {

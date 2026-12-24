@@ -57,4 +57,18 @@ final class PaneTabStripTests: XCTestCase {
             .artifact(sessionID: "new-1", relPath: "index.html"),
         ])
     }
+
+    func testCloseAbsentLegacyActiveTabReturnsNilInsteadOfReSelecting() {
+        var strip = PaneTabStrip()
+        let legacy = PaneTab.member("legacy-worker")
+        let next = strip.close(legacy, active: legacy)
+        XCTAssertNil(next)
+        XCTAssertTrue(strip.isEmpty)
+    }
+
+    func testRewriteMembersPerScopeKeepsCurrentMainTabInOtherScope() {
+        var otherScopeStrip = PaneTabStrip(tabs: [.member("old-main"), .member("worker-1")])
+        otherScopeStrip.rewriteMembers(["old-main": "new-main"], excluding: "other-scope")
+        XCTAssertEqual(otherScopeStrip.tabs, [.member("new-main"), .member("worker-1")])
+    }
 }

@@ -330,7 +330,12 @@ async function collectForAgent(
         const relPath = art.relPath;
         const mtime = typeof it.ts === "number" ? it.ts : 0;
         const approval = h.artifacts.peekApproval(opts.sessionId, relPath);
-        const needsReview = Boolean(art.requestFeedback) && !approval.approved;
+        const writtenAfterApproval =
+          approval.approved &&
+          approval.approvedAt != null &&
+          mtime > 0 &&
+          mtime > approval.approvedAt;
+        const needsReview = Boolean(art.requestFeedback) && (!approval.approved || writtenAfterApproval);
         const name = typeof art.name === "string" && art.name ? art.name : basenameOf(relPath);
         const kind = inferDeliverableKind(relPath);
         pushDeliverable({

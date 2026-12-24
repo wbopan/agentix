@@ -59,10 +59,12 @@ public struct PaneTabStrip: Equatable, Codable, Sendable {
     }
 
     /// Removes `tab`. If `active` matched `tab`, returns the next tab to select (or `nil` for Overview).
+    /// When `tab` is not present in `tabs` (e.g. a legacy restored pane without strip metadata),
+    /// returns `nil` if `active` was that tab so callers fall back to Overview instead of re-adding it.
     @discardableResult
     public mutating func close(_ tab: PaneTab, active: PaneTab?) -> PaneTab? {
         guard let idx = tabs.firstIndex(where: { $0.id == tab.id }) else {
-            return active
+            return active?.id == tab.id ? nil : active
         }
         tabs.remove(at: idx)
         guard active?.id == tab.id else {

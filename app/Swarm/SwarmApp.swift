@@ -640,21 +640,51 @@ final class Nav {
         paneTabStrips[scope]?.tabs ?? []
     }
 
-    /// The `PaneTab` matching the currently visible right-pane subpage, or `nil` on Overview.
+    /// The open `PaneTab` matching the currently visible right-pane subpage, or `nil` on Overview
+    /// or when a legacy restored subpage is not tracked in `paneTabStrips[scope]`.
     func activePaneTab(in scope: String) -> PaneTab? {
-        switch pane {
+        let candidate: PaneTab? = switch pane {
         case .members:
-            return nil
+            nil
         case .member(let id):
-            return .member(id)
+            .member(id)
         case .web(let id):
-            return .web(id)
+            .web(id)
         case .file(let ref):
-            return .file(ref)
+            .file(ref)
         case .artifact(let relPath):
-            return .artifact(sessionID: artifactSessionID ?? scope, relPath: relPath)
+            .artifact(sessionID: artifactSessionID ?? scope, relPath: relPath)
         case .desktop(let node):
-            return .desktop(node)
+            .desktop(node)
+        }
+        guard let candidate else { return nil }
+        return openPaneTabs(in: scope).first(where: { $0.id == candidate.id })
+    }
+
+    private func paneMatches(_ page: Pane, _ tab: PaneTab, defaultArtifactScope: String) -> Bool {
+        switch (page, tab) {
+        case (.member(let a), .member(let b)):
+            return a == b
+        case (.web(let a), .web(let b)):
+            return a == b
+        case (.file(let a), .file(let b)):
+            return PaneTab.file(a).id == PaneTab.file(b).id
+        case (.artifact(let a), .artifact(let sid, let b)):
+            return a == b && (artifactSessionID ?? defaultArtifactScope) == sid
+        case (.desktop(let a), .desktop(let b)):
+            return a == b
+        default:
+            return false
+        }
+    }
+
+    private func paneForTab(_ tab: PaneTab) -> Pane {
+        switch tab {
+        case .member(let id): .member(id)
+        case .web(let id): .web(id)
+        case .file(let ref): .file(ref)
+        case .artifact(_, let relPath): .artifact(relPath)
+        case .desktop(let node): .desktop(node)
         }
     }
 
@@ -703,11 +733,13 @@ final class Nav {
         }
     }
 
-    /// Closes `tab` from `scope`'s inline strip; if it was active, selects its neighbor or returns to Overview.
+    /// Closes `tab` from `scope`'s inline strip, pruning any stale `agentPane` / `phoneDrawer`
+    /// references, and selecting the neighbor tab or Overview if `tab` was active.
     func closePaneTab(_ tab: PaneTab, in scope: String) {
-        let currentActive = activePaneTab(in: scope)
+        let wasActive = paneMatches(pane, tab, defaultArtifactScope: scope)
         var strip = paneTabStrips[scope] ?? PaneTabStrip()
-        let nextTab = strip.close(tab, active: currentActive)
+        let wasInStrip = strip.tabs.contains(where: { $0.id == tab.id })
+        let nextTab = strip.close(tab, active: wasActive ? tab : activePaneTab(in: scope))
         paneTabStrips[scope] = strip.isEmpty ? nil : strip
         savePaneTabStrips()
 
@@ -719,17 +751,58 @@ final class Nav {
                 openDesktops[scope] = list.isEmpty ? nil : list
             }
             if desktopCover == node { desktopCover = nil }
+        } else if case .member(let id) = tab, keys.forwardPaneMember == id {
+            keys.forwardPaneMember = nil
         }
 
-        guard currentActive?.id == tab.id else { return }
-        if let nextTab {
-            selectPaneTab(nextTab, in: scope)
-        } else {
-            if split {
+        if let rememberedAgent = agentPane, paneMatches(rememberedAgent, tab, defaultArtifactScope: scope) {
+            agentPane = nil
+        }
+
+        if !split {
+            phoneDrawer.mapPagesInPlace { page in
+                paneMatches(page, tab, defaultArtifactScope: scope) ? nil : page
+            }
+        }
+
+        guard wasActive else { return }
+
+        if !wasInStrip {
+            if pane.isAgent {
                 pane = .members
                 agentPane = .members
             } else {
-                pane = .members
+                closeContent()
+            }
+            if !split, pane == .members {
+                phoneDrawer.reset()
+                phonePop = 0
+            }
+            return
+        }
+
+        if let nextTab {
+            if split {
+                selectPaneTab(nextTab, in: scope)
+            } else {
+                let targetPane = paneForTab(nextTab)
+                if case .artifact(let sid, _) = nextTab { artifactSessionID = sid }
+                if case .web(let id) = nextTab { touch(id) }
+                withoutAnimation {
+                    phoneDrawer.mapPagesInPlace { $0 == targetPane ? nil : $0 }
+                    phoneDrawer.pages.append(targetPane)
+                    replacingTop = true
+                    defer { replacingTop = false }
+                    pane = targetPane
+                    phonePop = 0
+                }
+            }
+        } else {
+            pane = .members
+            agentPane = .members
+            if !split {
+                phoneDrawer.reset()
+                phonePop = 0
             }
         }
     }
@@ -739,6 +812,20 @@ final class Nav {
         for other in existing where other.id != tab.id {
             if case .web(let id) = other {
                 removeWebTabBacking(id, in: scope)
+            } else if case .desktop(let node) = other {
+                if var list = openDesktops[scope] {
+                    list.removeAll { $0 == node }
+                    openDesktops[scope] = list.isEmpty ? nil : list
+                }
+                if desktopCover == node { desktopCover = nil }
+            }
+        }
+        if let rememberedAgent = agentPane, !paneMatches(rememberedAgent, tab, defaultArtifactScope: scope) {
+            agentPane = nil
+        }
+        if !split {
+            phoneDrawer.mapPagesInPlace { page in
+                paneMatches(page, tab, defaultArtifactScope: scope) ? page : nil
             }
         }
         var strip = paneTabStrips[scope] ?? PaneTabStrip()
@@ -918,6 +1005,15 @@ final class Nav {
         }
         if let id = artifactSessionID { check(id) }
         if let id = keys.forwardPaneMember { check(id) }
+        for strip in paneTabStrips.values {
+            for tab in strip.tabs {
+                switch tab {
+                case .member(let id): check(id)
+                case .artifact(let id, _): check(id)
+                default: break
+                }
+            }
+        }
         return updates
     }
 
@@ -983,7 +1079,9 @@ final class Nav {
             for key in Array(paneTabStrips.keys) {
                 var strip = paneTabStrips[key] ?? PaneTabStrip()
                 let before = strip
-                strip.rewriteMembers(replacements, excluding: current)
+                // Exclude only the owning scope's own session id so another scope's tab pointing
+                // to the currently active main chat is preserved.
+                strip.rewriteMembers(replacements, excluding: key)
                 if strip != before {
                     paneTabStrips[key] = strip.isEmpty ? nil : strip
                     stripsChanged = true
@@ -1053,6 +1151,21 @@ final class Nav {
                 migratedStrip.rewriteMembers([oldID: target], excluding: target)
                 paneTabStrips[target] = migratedStrip.isEmpty ? nil : migratedStrip
                 savePaneTabStrips()
+            }
+            if let oldWebTabs = tabs.removeValue(forKey: oldID), !oldWebTabs.isEmpty {
+                var merged = tabs[target] ?? []
+                for entry in oldWebTabs where !merged.contains(entry) {
+                    merged.append(entry)
+                }
+                tabs[target] = merged
+                saveTabs()
+            }
+            if let oldDesktops = openDesktops.removeValue(forKey: oldID), !oldDesktops.isEmpty {
+                var merged = openDesktops[target] ?? []
+                for node in oldDesktops where !merged.contains(node) {
+                    merged.append(node)
+                }
+                openDesktops[target] = merged
             }
             current = target
         }
