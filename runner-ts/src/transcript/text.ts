@@ -47,6 +47,8 @@ export function serializeBoundedJson(obj: Record<string, unknown>, limit: number
   };
 
   const caps = [
+    limit,
+    Math.max(64, Math.floor(limit * 0.9)),
     Math.max(64, Math.floor(limit * 0.75)),
     Math.min(4096, Math.max(64, Math.floor(limit / 3))),
     1024,

@@ -144,5 +144,24 @@ struct TraceWirePropertiesTests {
         } else {
             Issue.record("Expected structuredArray value")
         }
+
+        // Huge string array and huge checklist title stay strictly within 12k char cap
+        let hugeStrings = (0..<40).map { _ in JSONValue.string(String(repeating: "s", count: 2000)) }
+        let strArrFlat = TraceWireProperties.flatten(["arguments": .object(["lines": .array(hugeStrings)])])
+        if case .stringArray(let list) = strArrFlat.first?.value {
+            #expect(list.joined(separator: ", ").count <= 12_100)
+            #expect(list.last?.contains("more") == true)
+        } else {
+            Issue.record("Expected stringArray value")
+        }
+
+        let hugeTitleStep = [JSONValue.object(["title": .string(String(repeating: "t", count: 20_000)), "status": .string("done")])]
+        let titleFlat = TraceWireProperties.flatten(["arguments": .object(["steps": .array(hugeTitleStep)])])
+        if case .structuredArray(let formatted) = titleFlat.first?.value {
+            #expect(formatted.count <= 1300)
+            #expect(formatted.hasSuffix("…"))
+        } else {
+            Issue.record("Expected structuredArray value")
+        }
     }
 }

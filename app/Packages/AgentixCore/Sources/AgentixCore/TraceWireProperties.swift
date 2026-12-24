@@ -238,6 +238,7 @@ public enum TraceWireProperties {
     private static let maxFlattenDepth = 8
     private static let maxFlatProperties = 200
     private static let maxStructuredArrayItems = 50
+    private static let maxArrayElementChars = 1200
     private static let maxStructuredArrayChars = 12_000
 
     /// Flattens a `JSONValue` dictionary into independent-component properties.
@@ -303,17 +304,34 @@ public enum TraceWireProperties {
                 default: return false
                 }
             }) {
-                let head = arr.prefix(maxStructuredArrayItems)
-                var strings = head.map { elem -> String in
-                    switch elem {
-                    case .string(let s): return s
-                    case .int(let i): return String(i)
-                    case .double(let d): return String(d)
-                    default: return ""
+                var strings: [String] = []
+                var totalChars = 0
+                var omitted = 0
+                for (index, elem) in arr.enumerated() {
+                    if index >= maxStructuredArrayItems {
+                        omitted = arr.count - index
+                        break
                     }
+                    let raw: String
+                    switch elem {
+                    case .string(let s): raw = s
+                    case .int(let i): raw = String(i)
+                    case .double(let d): raw = String(d)
+                    default: raw = ""
+                    }
+                    let clipped = raw.count > maxArrayElementChars
+                        ? String(raw.prefix(maxArrayElementChars)) + "…"
+                        : raw
+                    let addedCost = clipped.count + (strings.isEmpty ? 0 : 2)
+                    if !strings.isEmpty && totalChars + addedCost > maxStructuredArrayChars {
+                        omitted = arr.count - index
+                        break
+                    }
+                    strings.append(clipped)
+                    totalChars += addedCost
                 }
-                if arr.count > maxStructuredArrayItems {
-                    strings.append("… +\(arr.count - maxStructuredArrayItems) more")
+                if omitted > 0 {
+                    strings.append("… +\(omitted) more")
                 }
                 out.append(TraceFlatProperty(pathComponents: path, value: .stringArray(strings)))
             } else {
@@ -469,7 +487,7 @@ public enum TraceWireProperties {
         var omitted = 0
 
         for (index, elem) in items.enumerated() {
-            if index >= maxStructuredArrayItems || totalChars >= maxStructuredArrayChars {
+            if index >= maxStructuredArrayItems {
                 omitted = items.count - index
                 break
             }
@@ -478,12 +496,20 @@ public enum TraceWireProperties {
                case .string(let title)? = dict["title"],
                case .string(let status)? = dict["status"] {
                 let mark = status == "done" ? "✓" : (status == "in_progress" ? "▸" : "○")
-                rendered = "\(mark) \(title)"
+                let clippedTitle = title.count > maxArrayElementChars
+                    ? String(title.prefix(maxArrayElementChars)) + "…"
+                    : title
+                rendered = "\(mark) \(clippedTitle)"
             } else {
-                rendered = compactJSONSnippet(elem, maxChars: 1200)
+                rendered = compactJSONSnippet(elem, maxChars: maxArrayElementChars)
+            }
+            let addedCost = rendered.count + (pieces.isEmpty ? 0 : 1)
+            if !pieces.isEmpty && totalChars + addedCost > maxStructuredArrayChars {
+                omitted = items.count - index
+                break
             }
             pieces.append(rendered)
-            totalChars += rendered.count
+            totalChars += addedCost
         }
         if omitted > 0 {
             pieces.append("… +\(omitted) more items")

@@ -797,7 +797,19 @@ describe("cost pricing & 72h timeline", () => {
     expect(perf!.prefill).toBeGreaterThan(10_000);
   });
 
-  it("serializeBoundedJson truncates oversized args while staying valid JSON within limit", () => {
+  it("serializeBoundedJson preserves in-budget args losslessly and truncates oversized args as valid JSON", () => {
+    // 50,000-char command fits comfortably inside DETAIL_FULL (60,000) without truncation
+    const bigButFits = "a".repeat(50_000);
+    const outFull = serializeBoundedJson({ command: bigButFits }, DETAIL_FULL);
+    expect(outFull.length).toBeLessThanOrEqual(DETAIL_FULL);
+    expect((JSON.parse(outFull) as Record<string, unknown>).command).toBe(bigButFits);
+
+    // 500-char Write content fits inside DETAIL_SHORT (600) without truncation
+    const writeContent = "w".repeat(500);
+    const outShort = serializeBoundedJson({ content: writeContent }, 600);
+    expect(outShort.length).toBeLessThanOrEqual(600);
+    expect((JSON.parse(outShort) as Record<string, unknown>).content).toBe(writeContent);
+
     const hugeCmd = "x".repeat(60_005);
     const out = serializeBoundedJson({ cmd: hugeCmd, workdir: "/tmp/demo" }, DETAIL_FULL);
     expect(out.length).toBeLessThanOrEqual(DETAIL_FULL);
