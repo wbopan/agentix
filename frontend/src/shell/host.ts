@@ -101,7 +101,7 @@ function chatMessage(f: Frame, m: bridge.SwarmAction) {
     case "answer": if (S.chat) api("POST", `/v1/requests/${encodeURIComponent(m.questionId)}`, JSON.parse(m.payload || "{}")).catch(() => {}); break;
     case "openSession": case "openMember": if (m.sessionId) openConversation(m.sessionId); break;
     case "agentMenu": openAgentDetail(m.sessionId || (S.chat && S.chat.id), m.tab === "steps" ? "steps" : "status"); break;
-    case "composerQuote": if (m.text) setPendingQuote(String(m.text), m.focus !== false); break;
+    case "composerQuote": if (m.text) setPendingQuote(String(m.text), m.focus !== false, m.preserveWhitespace); break;
     case "copyText": if (m.text) copy(m.text); break;
     case "previewImage": if (m.urls && m.urls.length) openLightbox(m.urls[m.index || 0]); break;
     default: break; // haptics, telemetry, selection and the native composer's state have no web side

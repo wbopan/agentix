@@ -388,9 +388,9 @@ export function splitLeadingQuote(raw: unknown): { quote: string; body: string }
     i += 1;
   }
   while (i < lines.length && lines[i].trim() === "") i += 1;
-  const quote = quoteLines.join("\n").trim();
+  const quote = quoteLines.join("\n");
   const body = lines.slice(i).join("\n");
-  if (!quote) return { quote: "", body: text };
+  if (!quote.trim()) return { quote: "", body: text };
   return { quote, body };
 }
 

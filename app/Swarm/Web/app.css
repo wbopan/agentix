@@ -398,19 +398,25 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible {
   outline-offset: 2px;
 }
 
+/* Transcript chrome (sources, times, steps, cards, quote previews and actions)
+   is inert by default. Even code inside a label inherits that default. */
+.transcript-blocks {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 /* Text selection and iOS touch callout enabled strictly on readable/editable content */
 .selectable,
 .agent-body,
+.icard-section-body,
+.icard-table-wrap,
 .user-text,
-.inbox-body,
+.inbox-body .bpanel-line,
 .question-title,
-.question-answer,
+.question-answer:not(.empty),
 .block-failure-text,
 .empty-detail,
-.md blockquote,
-.md table,
-pre,
-code {
+:is(.md blockquote, .md table, pre, code):not(.transcript-blocks *) {
   -webkit-user-select: text;
   user-select: text;
   -webkit-touch-callout: default;

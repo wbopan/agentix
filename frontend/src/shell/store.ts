@@ -155,8 +155,8 @@ export function setDraft(next: Partial<DraftEntry>, r: Route = S.route) {
   changed();
 }
 
-export function setPendingQuote(raw: string, focus = true) {
-  const text = normalizeQuote(raw);
+export function setPendingQuote(raw: string, focus = true, preserveWhitespace = false) {
+  const text = normalizeQuote(raw, preserveWhitespace);
   if (!text) return;
   setDraft({ quote: text });
   if (focus) { S.composerFocusTick += 1; changed(); }

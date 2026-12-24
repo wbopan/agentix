@@ -2,7 +2,7 @@
 // rich selection copy (preserving KaTeX TeX and agent chip names), and transcript keyboard shortcuts.
 import { formatSpan, splitLeadingQuote } from "./format";
 import { CHAT_MOTION_SPEED, motionMs } from "./motion";
-import { collectSelectionLines, computeSelectionPillPosition, type LineRect } from "./selection";
+import { collectSelectionLines, computeSelectionPillPosition, insideBody, INLINE_CHROME, MESSAGE_BODY, messageRanges, type LineRect } from "./selection";
 import { HOVER_CHECK_SVG, HOVER_COPY_SVG } from "./TranscriptBlocks";
 import type { ChatBlock, MemberLook } from "./types";
 
@@ -41,13 +41,12 @@ export interface GestureDeps {
   isReaderScroll: () => boolean;
   getLastBlocks: () => ChatBlock[];
   metaClock: (ts: number) => string;
-  insertQuote: (text: string, opts?: { focus?: boolean; unique?: boolean }) => void;
+  insertQuote: (text: string, opts?: { focus?: boolean; unique?: boolean; preserveWhitespace?: boolean }) => void;
   dismissLiveCard: () => void;
 }
 
-const MSG_SELECTABLE_SELECTOR = ".agent-body, .user-text, .inbox-body, .question-title, .question-answer, .block-user, .inbox-card";
 const MSG_CONTEXT_SELECTOR = ".block-user, .agent-body, .inbox-card";
-const RICH_SELECTION = ".katex, .member-ref";
+const RICH_SELECTION = ".katex, .member-ref, pre, " + INLINE_CHROME;
 const SWIPE_QUOTE_AT = 60;
 const SWIPE_WHEEL_OVER = 24;
 
@@ -55,11 +54,12 @@ function clampNum(v: number, lo: number, hi: number): number {
   return Math.min(Math.max(v, lo), Math.max(lo, hi));
 }
 
-export function trimSelectionText(raw: unknown): string {
+export function trimSelectionText(raw: unknown, preserveWhitespace = false): string {
   const lines = String(raw || "").replace(/\r\n?/g, "\n").split("\n");
   while (lines.length && lines[0].trim() === "") lines.shift();
   while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
-  return lines.join("\n").trim();
+  const text = lines.join("\n");
+  return preserveWhitespace ? text : text.trim();
 }
 
 function elementOf(node: Node | null): Element | null {
@@ -67,10 +67,11 @@ function elementOf(node: Node | null): Element | null {
   return node.nodeType === 1 ? (node as Element) : node.parentElement;
 }
 
-export function plainText(nodeOrFragment: Node): string {
+export function plainText(nodeOrFragment: Node, preserveWhitespace = false): string {
   const box = document.createElement("div");
   box.className = "md";
   box.style.cssText = "position:fixed;left:-10000px;top:0;width:600px;white-space:normal";
+  if (preserveWhitespace) box.style.whiteSpace = "pre-wrap";
   box.append(nodeOrFragment);
   window.SwarmMarkdown.mathToTex(box);
   for (const ref of box.querySelectorAll<HTMLElement>(".member-ref")) {
@@ -122,30 +123,51 @@ export function createGestureController(deps: GestureDeps) {
     return Boolean(el && (el.closest(RICH_SELECTION) || el.querySelector(RICH_SELECTION)));
   }
 
-  function selectedText(sel: Selection): string {
-    const range = sel.getRangeAt(0);
-    if (!richSelection(range)) return sel.toString();
+  function selectedText(range: Range): string {
     const startEl = elementOf(range.startContainer);
     const endEl = elementOf(range.endContainer);
-    const startKatex = startEl && startEl.closest(".katex-display, .katex");
-    const endKatex = endEl && endEl.closest(".katex-display, .katex");
-    if (startKatex && startKatex === endKatex) return plainText(startKatex.cloneNode(true));
-    if (startKatex || endKatex) {
-      const expanded = range.cloneRange();
-      if (startKatex) expanded.setStartBefore(startKatex);
-      if (endKatex) expanded.setEndAfter(endKatex);
-      return plainText(expanded.cloneContents());
-    }
-    return plainText(range.cloneContents());
+    const startKatex = startEl?.closest(".katex-display, .katex");
+    const endKatex = endEl?.closest(".katex-display, .katex");
+    const expanded = range.cloneRange();
+    const startChrome = startEl?.closest(INLINE_CHROME);
+    const endChrome = endEl?.closest(INLINE_CHROME);
+    if (startChrome) expanded.setStartAfter(startChrome);
+    else if (startKatex) expanded.setStartBefore(startKatex);
+    if (endChrome) expanded.setEndBefore(endChrome);
+    else if (endKatex) expanded.setEndAfter(endKatex);
+    const fragment = expanded.cloneContents();
+    fragment.querySelectorAll(INLINE_CHROME).forEach(el => el.remove());
+    return plainText(fragment, Boolean(startEl?.closest(".user-text, pre")));
+  }
+
+  function readSelection(sel: Selection) {
+    const raw = sel.getRangeAt(0);
+    if (!root.contains(raw.commonAncestorContainer)) return null;
+    const parts = messageRanges(raw);
+    if (!parts.length) return null;
+    const range = parts[0].cloneRange();
+    const last = parts[parts.length - 1];
+    range.setEnd(last.endContainer, last.endOffset);
+    const native = parts[0] === raw && !richSelection(raw);
+    const text = native ? trimSelectionText(sel.toString()) : parts.map(part => {
+      const el = elementOf(part.commonAncestorContainer);
+      return trimSelectionText(selectedText(part), Boolean(el?.closest("pre") || el?.querySelector("pre")));
+    }).filter(Boolean).join("\n");
+    return { range, text, native };
   }
 
   document.addEventListener("copy", (e) => {
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || !sel.rangeCount || !e.clipboardData) return;
-    const range = sel.getRangeAt(0);
-    const el = elementOf(range.commonAncestorContainer);
-    if (!el || !richSelection(range)) return;
-    e.clipboardData.setData("text/plain", trimSelectionText(selectedText(sel)));
+    const raw = sel.getRangeAt(0);
+    const info = readSelection(sel);
+    if (info?.native) return;
+    if (info) {
+      e.clipboardData.setData("text/plain", info.text);
+    } else {
+      if (elementOf(raw.commonAncestorContainer)?.closest(".transcript-blocks") || !richSelection(raw)) return;
+      e.clipboardData.setData("text/plain", trimSelectionText(selectedText(raw)));
+    }
     e.preventDefault();
   });
 
@@ -153,40 +175,17 @@ export function createGestureController(deps: GestureDeps) {
     if (deps.getScreen() !== "chat" || deps.isReadOnly()) return null;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
-    const range = sel.getRangeAt(0);
-    const text = trimSelectionText(selectedText(sel));
-    if (!text) return null;
-
-    const rawStartEl = elementOf(range.startContainer);
-    const rawEndEl = elementOf(range.endContainer);
-    if (!rawStartEl || !rawEndEl) return null;
-    if (rawStartEl.closest("#composer-dock, .md-code-head") || rawEndEl.closest("#composer-dock, .md-code-head")) return null;
-
+    const info = readSelection(sel);
+    if (!info?.text) return null;
+    const { range, text } = info;
+    const startEl = elementOf(range.startContainer);
+    const endEl = elementOf(range.endContainer);
+    if (!startEl || !endEl) return null;
     const bbox = range.getBoundingClientRect();
-    if (!bbox || (bbox.width === 0 && bbox.height === 0)) return null;
-    if (bbox.bottom < 0 || bbox.top > window.innerHeight) return null;
-
-    if (!includeLines) {
-      if (!rawStartEl.closest("#root") || !rawEndEl.closest("#root")) return null;
-      if (!rawStartEl.closest(MSG_SELECTABLE_SELECTOR) && !rawEndEl.closest(MSG_SELECTABLE_SELECTOR)) return null;
-      return {
-        text,
-        lines: [] as LineRect[],
-        startEl: rawStartEl,
-        endEl: rawEndEl,
-        hasOffscreenAbove: bbox.top < 0,
-        hasOffscreenBelow: bbox.bottom > window.innerHeight,
-      };
-    }
-
-    const { lines, firstEl, lastEl, hasOffscreenAbove, hasOffscreenBelow } = collectSelectionLines(range);
-    if (!lines.length) return null;
-    const startEl = (!hasOffscreenAbove && firstEl) ? firstEl : rawStartEl;
-    const endEl = (!hasOffscreenBelow && lastEl) ? lastEl : rawEndEl;
-    if (!startEl.closest("#root") || !endEl.closest("#root")) return null;
-    if (!startEl.closest(MSG_SELECTABLE_SELECTOR) && !endEl.closest(MSG_SELECTABLE_SELECTOR)) return null;
-
-    return { text, lines, startEl, endEl, hasOffscreenAbove, hasOffscreenBelow };
+    if ((!bbox.width && !bbox.height) || bbox.bottom < 0 || bbox.top > window.innerHeight) return null;
+    const lines = includeLines ? collectSelectionLines(range) : [];
+    if (includeLines && !lines.length) return null;
+    return { text, lines, startEl, endEl, hasOffscreenAbove: bbox.top < 0, hasOffscreenBelow: bbox.bottom > window.innerHeight };
   }
 
   function turnOfMessage(msgEl: Element | null) {
@@ -309,11 +308,13 @@ export function createGestureController(deps: GestureDeps) {
       preferAbove = atBubbleTop && !prevTight && belowCoversNext;
     }
 
+    const stage = root.getBoundingClientRect();
     const pos = computeSelectionPillPosition({
       lines,
       pillWidth,
       pillHeight,
-      viewportWidth: window.innerWidth,
+      leftLimit: Math.max(12, stage.left),
+      rightLimit: Math.min(window.innerWidth - 12, stage.right),
       topLimit,
       bottomLimit,
       visibleBottom,
@@ -379,7 +380,7 @@ export function createGestureController(deps: GestureDeps) {
 
   function applyQuoteReply(explicitText?: string) {
     const info = getMessageSelection();
-    const text = trimSelectionText(explicitText || (info && info.text) || lastValidSelectionText);
+    const text = explicitText || info?.text || lastValidSelectionText;
     hideSelectionPill();
     hideContextMenu();
     syncNativeSelectionState(false);
@@ -389,7 +390,7 @@ export function createGestureController(deps: GestureDeps) {
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) sel.removeAllRanges();
     if (!text || deps.getScreen() !== "chat" || deps.isReadOnly()) return;
-    deps.insertQuote(text);
+    deps.insertQuote(text, { preserveWhitespace: true });
   }
 
   function extractMessageText(msgEl: Element | null): string {
@@ -487,7 +488,7 @@ export function createGestureController(deps: GestureDeps) {
       const actBtn = (e.target as HTMLElement).closest<HTMLElement>("[data-sel-action]");
       if (actBtn?.dataset.selAction === "copy") {
         const info = getMessageSelection();
-        const text = trimSelectionText((info && info.text) || lastValidSelectionText);
+        const text = info?.text || lastValidSelectionText;
         if (text) {
           postToSwift({ action: "copyText", text });
           navigator.clipboard?.writeText(text).catch(() => {});
@@ -792,7 +793,23 @@ export function createGestureController(deps: GestureDeps) {
     scheduleSelectionSync();
   };
 
-  window.addEventListener("mouseup", endPointerSelection);
+  window.addEventListener("mouseup", (e) => {
+    // Keep native word/paragraph granularity and deliberate cross-message drags.
+    if (isPointerSelecting && e.target instanceof Element && e.detail >= 2 &&
+        Math.hypot(e.clientX - dragStartX, e.clientY - dragStartY) <= 3) {
+      const body = e.target.closest(MESSAGE_BODY);
+      const sel = window.getSelection();
+      if (body && sel?.rangeCount && !sel.isCollapsed) {
+        const range = sel.getRangeAt(0);
+        if (!body.contains(range.commonAncestorContainer) && range.intersectsNode(body)) {
+          const part = insideBody(range, body);
+          sel.removeAllRanges();
+          sel.addRange(part);
+        }
+      }
+    }
+    endPointerSelection();
+  });
   document.addEventListener("dragstart", endPointerSelection);
   document.addEventListener("dragend", endPointerSelection);
   document.addEventListener("pointercancel", endPointerSelection);

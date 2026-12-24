@@ -23,6 +23,10 @@ matching case. Literal matches come before pinyin, fuzzy matches and brief descr
 Use ↑/↓ or Ctrl+P/Ctrl+N to move, Return or Tab to insert, and Escape to dismiss.
 Ctrl+B also moves up while the menu is open. The message stays in the current conversation.
 
+On Mac, triple-click a paragraph to select it, then choose **Copy** or **Quote** next to the selection.
+Drag across messages to include multiple replies, card text and tables. Selected code keeps its indentation.
+Sender labels, timestamps, quote previews and action buttons are excluded.
+
 ## Build it
 
 You need Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen):

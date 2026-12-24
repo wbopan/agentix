@@ -4,11 +4,12 @@
 export const MAX_QUOTE_LENGTH = 4000;
 
 /** Trims blank leading/trailing lines and caps length at `MAX_QUOTE_LENGTH` characters. */
-export function normalizeQuote(raw: string): string | null {
+export function normalizeQuote(raw: string, preserveWhitespace = false): string | null {
   const lines = String(raw || "").replace(/\r\n?/g, "\n").split("\n");
   while (lines.length && !lines[0].trim()) lines.shift();
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
-  let joined = lines.join("\n").trim();
+  let joined = lines.join("\n");
+  if (!preserveWhitespace) joined = joined.trim();
   if (joined.length > MAX_QUOTE_LENGTH) joined = joined.slice(0, MAX_QUOTE_LENGTH);
   return joined || null;
 }
@@ -21,7 +22,7 @@ export function previewQuote(raw: string): string {
 
 /** Formats a quote as Markdown blockquote lines (`> ` per line, `>` for blank interior lines). */
 export function quoteLines(raw: string): string {
-  const normalized = normalizeQuote(raw);
+  const normalized = normalizeQuote(raw, true);
   if (!normalized) return "";
   return normalized
     .split("\n")
@@ -54,7 +55,7 @@ export function splitQuotedDraft(raw: string): { quote: string | null; body: str
     i += 1;
   }
   while (i < lines.length && !lines[i].trim()) i += 1;
-  const quote = normalizeQuote(qLines.join("\n"));
+  const quote = normalizeQuote(qLines.join("\n"), true);
   if (!quote) return { quote: null, body: raw };
   return { quote, body: lines.slice(i).join("\n") };
 }

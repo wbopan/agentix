@@ -32,6 +32,15 @@ struct ComposerQuoteTests {
         #expect(ComposerQuote.compose(quote: "quoted text", body: "") == "> quoted text", "quote-only draft")
     }
 
+    @Test("A selected code excerpt retains indentation through draft restoration and send")
+    func indentedSelection() {
+        let code = "    foo()\n    bar()"
+        let quote = ComposerQuote.normalize(code, preserveWhitespace: true)
+        let draft = ComposerQuote.compose(quote: quote, body: "Reply")
+        #expect(draft == ">     foo()\n>     bar()\n\nReply")
+        #expect(ComposerQuote.splitDraft(draft).quote == code)
+    }
+
     @Test("Round-trip draft splitting preserves non-quote prefixes")
     func splitDraftRoundTrip() {
         let r1 = ComposerQuote.splitDraft(ComposerQuote.compose(quote: "alpha", body: "beta"))

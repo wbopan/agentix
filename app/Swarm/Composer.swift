@@ -924,9 +924,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     /// Sets (or replaces) the composer's single embedded reply quote while preserving any typed draft.
     @discardableResult
-    func insertQuote(_ raw: String, focus wantsFocus: Bool, unique: Bool) -> Bool {
+    func insertQuote(_ raw: String, focus wantsFocus: Bool, unique: Bool, preserveWhitespace: Bool = false) -> Bool {
         guard config.screen == .chat, !config.readOnly else { return false }
-        guard let normalized = ComposerQuote.normalize(raw) else { return false }
+        guard let normalized = ComposerQuote.normalize(raw, preserveWhitespace: preserveWhitespace) else { return false }
         if unique, pendingQuote == normalized { return false }
         let replacing = pendingQuote != nil
         pendingQuote = normalized
