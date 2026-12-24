@@ -462,4 +462,45 @@ describe("GET /v1/sessions/:id/overview", () => {
     // Verify a2 (with newer last_work in seconds) sorts ahead of a3 (no last_work, newer created in ms).
     expect(afterA2Reply.tracks.map((t) => t.name)).toEqual(["a2", "a3"]);
   });
+
+  it("preserves pending-card tracks and scheduled agent_session across 80 owned tracks under the 60-track cap", async () => {
+    const { hub } = makeHub();
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+
+    for (let i = 0; i < 80; i += 1) {
+      const name = `a${i}`;
+      seedAgent(hub, { name, displayName: `Agent ${i}`, sessionId: `sess-a${i}`, spawnedBy: "lead" });
+      // Make a0, a1, a2 the OLDEST tracks (ranks 78–80 by created time).
+      hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = ?", 1_700_000_000_000 + i * 1000, name);
+    }
+
+    // Oldest track a2 has an unanswered button card.
+    hub.board.call(hub.board.agent("a2")!, "send_message", {
+      text: "Need decision on a2",
+      last_message: true,
+      card: {
+        blocks: [
+          { type: "section", text: "Confirm?" },
+          { type: "actions", elements: [{ type: "button", id: "ok", label: "OK", style: "primary" }] },
+        ],
+      },
+    });
+
+    // Oldest tracks a0 and a1 (outside the 60 idle tracks) have scheduled wakes.
+    const futureMs = Date.now() + 3600_000;
+    hub.board.sql.exec(
+      "INSERT INTO later (sender, channel, title, text, recipients, at) VALUES (?, ?, ?, ?, ?, ?)",
+      "lead", "lead", "Check oldest", "check", JSON.stringify(["a0", "a1"]), futureMs,
+    );
+
+    const parsed = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    expect(parsed.tracks).toHaveLength(60);
+    const a2 = parsed.tracks.find((t) => t.name === "a2");
+    expect(a2?.status).toBe("needs_input");
+    expect(a2?.status_reason).toBe("card");
+    expect(parsed.scheduled.map((s) => [s.agent, s.agent_session])).toEqual([
+      ["a0", "sess-a0"],
+      ["a1", "sess-a1"],
+    ]);
+  });
 });

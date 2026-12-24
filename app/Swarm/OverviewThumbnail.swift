@@ -59,6 +59,7 @@ struct OverviewDeliverableCard: View {
     let onOpen: () -> Void
 
     @State private var thumb: PlatformImage?
+    @State private var activeThumbPath: String?
     @State private var hovering = false
 
     private var previewHeight: CGFloat { compact ? 74 : 92 }
@@ -182,6 +183,7 @@ struct OverviewDeliverableCard: View {
     }
 
     private func loadThumbnailIfNeeded(for apiPath: String?) async {
+        activeThumbPath = apiPath
         guard item.isImage, let apiPath, !apiPath.isEmpty else {
             thumb = nil
             return
@@ -192,11 +194,11 @@ struct OverviewDeliverableCard: View {
         }
         thumb = nil
         guard let data = try? await model.api.data(apiPath, timeout: 20) else { return }
-        guard !Task.isCancelled, item.thumbnailAPIPath == apiPath else { return }
+        guard !Task.isCancelled, activeThumbPath == apiPath else { return }
         let cg = await Task.detached(priority: .utility) {
             OverviewThumbCache.downsample(data, maxPixelSize: 360)
         }.value
-        guard !Task.isCancelled, item.thumbnailAPIPath == apiPath else { return }
+        guard !Task.isCancelled, activeThumbPath == apiPath else { return }
         if let cg {
             let image = OverviewThumbCache.platformImage(from: cg)
             OverviewThumbCache.store(image, for: apiPath)

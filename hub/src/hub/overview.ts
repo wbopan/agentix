@@ -635,14 +635,56 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
   const ownedTracks: OverviewTrack[] = [...liveSubagents];
   const ownedNames = new Set<string>(myName ? [myName] : []);
 
-  // Normalize both `last_work` (unix seconds) and `created` (unix milliseconds) to seconds before sorting,
-  // and bound R2 (top 6) and full mirror-item scans (top 12) + final track count (60) for large swarms.
+  // Lightweight pre-rank across ALL ownedRows so the 60-track hydration cap never drops
+  // active/asking/unread tracks or agents with potential interactive cards.
   const recencySec = (row: Row): number => {
     const lw = Number(row.last_work) || 0;
     const cr = Math.round((Number(row.created) || 0) / 1000);
     return Math.max(lw, cr);
   };
-  ownedRows.sort((a, b) => (recencySec(b) - recencySec(a)) || String(a.name).localeCompare(String(b.name)));
+  const allOwnedNamesList = ownedRows.map((r) => String(r.name));
+  const cardAgents = new Set<string>();
+  const unreadSessions = new Set<string>();
+  if (ownedRows.length > 60) {
+    if (allOwnedNamesList.length) {
+      for (const r of h.board.all(
+        `SELECT DISTINCT agent FROM user_messages
+         WHERE card != '' AND agent IN (SELECT value FROM json_each(?))`,
+        JSON.stringify(allOwnedNamesList),
+      )) {
+        cardAgents.add(String(r.agent));
+      }
+    }
+    const allOwnedSids = ownedRows.map((r) => (r.session_id ? String(r.session_id) : "")).filter(Boolean);
+    if (allOwnedSids.length) {
+      for (const r of h.board.all(
+        `SELECT id, summary FROM sessions WHERE id IN (SELECT value FROM json_each(?))`,
+        JSON.stringify(allOwnedSids),
+      )) {
+        try {
+          const sum = JSON.parse(String(r.summary || "{}")) as Record<string, unknown>;
+          if ((Number(sum.unread_at) || 0) > (Number(sum.read_at) || 0)) {
+            unreadSessions.add(String(r.id));
+          }
+        } catch {
+          // Ignore malformed mirrored summary JSON.
+        }
+      }
+    }
+  }
+  const preRank = (row: Row): number => {
+    const name = String(row.name);
+    const sid = row.session_id ? String(row.session_id) : null;
+    if ((sid && askingSet.has(sid)) || cardAgents.has(name)) return 0;
+    if (h.board.state(row) === "working" || (sid && workingSet.has(sid))) return 1;
+    if (sid && unreadSessions.has(sid)) return 2;
+    return 3;
+  };
+  ownedRows.sort((a, b) =>
+    (preRank(a) - preRank(b))
+    || (recencySec(b) - recencySec(a))
+    || String(a.name).localeCompare(String(b.name)),
+  );
 
   for (let i = 0; i < ownedRows.length; i += 1) {
     const row = ownedRows[i];
@@ -717,7 +759,8 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     return out.slice(0, cap);
   };
 
-  // 4) Scheduled wakes for self + owned tracks.
+  // 4) Scheduled wakes for self + ALL owned tracks (populate metadata from all ownedRows so
+  //    scheduled rows for tracks outside the 60-track hydration cap still carry agent_session).
   const scheduled: OverviewScheduled[] = [];
   if (ownedNames.size > 0) {
     const agentMeta = new Map<string, { label: string; session: string | null; shape: string | null; color: string | null }>();
@@ -725,8 +768,20 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
       const lk = parseLook(me.look);
       agentMeta.set(myName, { label: myLabel ?? myName, session: mySession, shape: lk.shape, color: lk.color });
     }
+    for (const row of ownedRows) {
+      const name = String(row.name);
+      const lk = parseLook(row.look);
+      agentMeta.set(name, {
+        label: String(row.display_name || name),
+        session: row.session_id ? String(row.session_id) : null,
+        shape: lk.shape,
+        color: lk.color,
+      });
+    }
     for (const t of ownedTracks) {
-      agentMeta.set(t.name, { label: t.display_name, session: t.session, shape: t.shape, color: t.color });
+      if (!agentMeta.has(t.name)) {
+        agentMeta.set(t.name, { label: t.display_name, session: t.session, shape: t.shape, color: t.color });
+      }
     }
     for (const row of h.board.all("SELECT id, sender, channel, title, recipients, at FROM later WHERE at > ? ORDER BY at ASC", h.board.now())) {
       let recipients: string[] = [];
