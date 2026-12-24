@@ -463,6 +463,7 @@ struct PhoneArtifactPage: View {
                         height: PaneSafariBar.circleSize,
                         fontSize: 15,
                         onSelect: { next in
+                            nav.recordPaneTab(.artifact(sessionID: sessionID, relPath: next), in: effectiveScope)
                             nav.phoneReplaceTop(.artifact(next, sessionID: sessionID))
                         },
                         onReload: { reloadTrigger += 1 }

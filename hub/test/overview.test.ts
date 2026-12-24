@@ -519,5 +519,60 @@ describe("GET /v1/sessions/:id/overview", () => {
       ["a0", "sess-a0"],
       ["a1", "sess-a1"],
     ]);
+
+    // Sending 15 follow-up plain notes after the unanswered card must NOT dismiss a2's needs_input status.
+    for (let n = 0; n < 15; n += 1) {
+      hub.board.call(hub.board.agent("a2")!, "send_message", {
+        text: `Follow-up note ${n}`,
+        last_message: true,
+      });
+    }
+    const afterNotes = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    const a2AfterNotes = afterNotes.tracks.find((t) => t.name === "a2");
+    expect(a2AfterNotes?.status).toBe("needs_input");
+    expect(a2AfterNotes?.status_reason).toBe("card");
+    expect(a2AfterNotes?.summary).toBe("Follow-up note 14");
+
+    // Once the user replies mentioning a2 after the card, a2 is no longer needs_input
+    // (and as one of the oldest idle tracks, it drops behind the 60 newer tracks).
+    hub.board.recordChat(person.id, "a2", "Approved", ["a2"]);
+    const afterReply = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    expect(afterReply.tracks.find((t) => t.name === "a2")).toBeUndefined();
+    expect(afterReply.tracks.some((t) => t.status === "needs_input")).toBe(false);
+  });
+
+  it("keeps unanswered action cards active even after >12 follow-up plain notes on small boards", async () => {
+    const { hub } = makeHub();
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead" });
+    seedAgent(hub, { name: "worker", displayName: "Worker", sessionId: "sess-w", spawnedBy: "lead" });
+
+    hub.board.call(hub.board.agent("worker")!, "send_message", {
+      text: "Approve deploy?",
+      last_message: true,
+      card: {
+        blocks: [
+          { type: "section", text: "Deploy now?" },
+          { type: "actions", elements: [{ type: "button", id: "go", label: "Deploy", style: "primary" }] },
+        ],
+      },
+    });
+    for (let n = 0; n < 15; n += 1) {
+      hub.board.call(hub.board.agent("worker")!, "send_message", {
+        text: `Extra note ${n}`,
+        last_message: true,
+      });
+    }
+
+    const beforeReply = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    const w1 = beforeReply.tracks.find((t) => t.name === "worker");
+    expect(w1?.status).toBe("needs_input");
+    expect(w1?.status_reason).toBe("card");
+    expect(w1?.summary).toBe("Extra note 14");
+
+    hub.board.recordChat(person.id, "worker", "Go ahead", ["worker"]);
+    const afterReply = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    const w2 = afterReply.tracks.find((t) => t.name === "worker");
+    expect(w2?.status).toBe("idle");
+    expect(w2?.status_reason).toBeNull();
   });
 });

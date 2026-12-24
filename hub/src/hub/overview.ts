@@ -143,6 +143,38 @@ function scoreForInlineThumb(item: OverviewDeliverable): number {
   }
 }
 
+/**
+ * Returns the subset of `agentNames` that currently have at least one unanswered interactive
+ * action card (sent after the user's latest reply mentioning that agent in its channel).
+ * Unbounded by the 12-message deliverable window so follow-up notes never silently dismiss a card.
+ */
+function findPendingCardAgents(h: Hub, agentNames: string[]): Set<string> {
+  const out = new Set<string>();
+  if (!agentNames.length) return out;
+  for (const r of h.board.all(
+    `SELECT um.agent, um.card
+     FROM user_messages um
+     JOIN agents a ON a.name = um.agent
+     WHERE um.card != ''
+       AND um.agent IN (SELECT value FROM json_each(?))
+       AND um.created_at > COALESCE((
+         SELECT max(p.ts)
+         FROM posts p
+         JOIN mentions m ON m.seq = p.seq
+         WHERE p.channel = COALESCE(NULLIF(a.channel, ''), a.name)
+           AND p.sender = ?
+           AND m.name = a.name
+       ), 0)`,
+    JSON.stringify(agentNames),
+    person.id,
+  )) {
+    if (cardHasActionButtons(r.card)) {
+      out.add(String(r.agent));
+    }
+  }
+  return out;
+}
+
 interface AgentCollectResult {
   deliverables: OverviewDeliverable[];
   references: OverviewDeliverable[];
@@ -162,6 +194,7 @@ async function collectForAgent(
     machine: string | null;
     includeR2: boolean;
     includeMirror: boolean;
+    hasPendingCard?: boolean;
   },
 ): Promise<AgentCollectResult> {
   const deliverables: OverviewDeliverable[] = [];
@@ -170,7 +203,9 @@ async function collectForAgent(
   let hasPendingApproval = false;
   let latestMessageText = "";
   let latestMessageAtMs = 0;
-  let hasPendingCard = false;
+  const hasPendingCard = opts.agentName
+    ? (opts.hasPendingCard ?? findPendingCardAgents(h, [opts.agentName]).has(opts.agentName))
+    : false;
 
   const pushDeliverable = (d: OverviewDeliverable) => {
     const key = normalizeDedupKey(d);
@@ -187,24 +222,11 @@ async function collectForAgent(
     references.push(r);
   };
 
-  // 1) User-facing messages from `user_messages` (attached_outputs, interactive cards, links).
+  // 1) User-facing messages from `user_messages` (recent 12 for summary, attached_outputs, and links;
+  //    unanswered interactive cards are resolved via `findPendingCardAgents` without a row cap).
   if (opts.agentName) {
-    // Scope user replies strictly to posts mentioning THIS agent so shared channels never dismiss another agent's card.
-    const lastUserPostTs = opts.channel
-      ? Number(
-          h.board.one(
-            `SELECT max(p.ts) AS ts
-             FROM posts p
-             JOIN mentions m ON m.seq = p.seq
-             WHERE p.channel = ? AND p.sender = ? AND m.name = ?`,
-            opts.channel,
-            person.id,
-            opts.agentName,
-          )?.ts ?? 0,
-        )
-      : 0;
     const msgs = h.board.all(
-      `SELECT id, text, attached_outputs, card, created_at
+      `SELECT id, text, attached_outputs, created_at
        FROM user_messages WHERE agent = ? ORDER BY seq DESC LIMIT 12`,
       opts.agentName,
     );
@@ -215,11 +237,6 @@ async function collectForAgent(
       if (i === 0) {
         latestMessageText = cleanLine(m.text);
         latestMessageAtMs = createdAtMs;
-      }
-      // Check all recent messages after the user's last reply to this agent so a follow-up plain note
-      // does not hide an earlier unanswered interactive action card.
-      if (!hasPendingCard && createdAtMs > lastUserPostTs && cardHasActionButtons(m.card)) {
-        hasPendingCard = true;
       }
       // Attached outputs (files and links explicitly sent by the agent).
       try {
@@ -508,6 +525,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     relation: OverviewTrackRelation,
     includeR2: boolean,
     includeMirror: boolean,
+    hasPendingCard?: boolean,
   ): Promise<{ track: OverviewTrack; collected: AgentCollectResult }> => {
     const name = String(row.name);
     const displayName = String(row.display_name || name);
@@ -536,6 +554,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
       machine,
       includeR2,
       includeMirror,
+      hasPendingCard,
     });
 
     // Latest board post title by this agent as fallback summary.
@@ -628,6 +647,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     machine: myMachine,
     includeR2: true,
     includeMirror: true,
+    hasPendingCard: false,
   });
 
   const allDeliverables: OverviewDeliverable[] = [...selfCollected.deliverables];
@@ -635,41 +655,17 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
   const ownedTracks: OverviewTrack[] = [...liveSubagents];
   const ownedNames = new Set<string>(myName ? [myName] : []);
 
-  // Lightweight pre-rank across ALL ownedRows so the 60-track hydration cap never drops
-  // active/asking/unread tracks or agents with potential interactive cards.
+  // Compute unanswered interactive action cards ONCE across ALL ownedRows (for all sizes) so
+  // both pre-ranking and final track status stay accurate even after >12 follow-up plain notes.
   const recencySec = (row: Row): number => {
     const lw = Number(row.last_work) || 0;
     const cr = Math.round((Number(row.created) || 0) / 1000);
     return Math.max(lw, cr);
   };
   const allOwnedNamesList = ownedRows.map((r) => String(r.name));
-  const cardAgents = new Set<string>();
+  const cardAgents = findPendingCardAgents(h, allOwnedNamesList);
   const unreadSessions = new Set<string>();
   if (ownedRows.length > 60) {
-    if (allOwnedNamesList.length) {
-      // Only promote agents that actually have an UNANSWERED interactive action card (never answered or display-only cards).
-      for (const r of h.board.all(
-        `SELECT um.agent, um.card
-         FROM user_messages um
-         JOIN agents a ON a.name = um.agent
-         WHERE um.card != ''
-           AND um.agent IN (SELECT value FROM json_each(?))
-           AND um.created_at > COALESCE((
-             SELECT max(p.ts)
-             FROM posts p
-             JOIN mentions m ON m.seq = p.seq
-             WHERE p.channel = COALESCE(NULLIF(a.channel, ''), a.name)
-               AND p.sender = ?
-               AND m.name = a.name
-           ), 0)`,
-        JSON.stringify(allOwnedNamesList),
-        person.id,
-      )) {
-        if (cardHasActionButtons(r.card)) {
-          cardAgents.add(String(r.agent));
-        }
-      }
-    }
     const allOwnedSids = ownedRows.map((r) => (r.session_id ? String(r.session_id) : "")).filter(Boolean);
     if (allOwnedSids.length) {
       for (const r of h.board.all(
@@ -707,7 +703,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     ownedNames.add(name);
     if (i >= 60) continue;
     const relation: OverviewTrackRelation = String(row.spawned_by || "") === myName ? "spawned" : "pinned";
-    const { track, collected } = await hydrateAgentTrack(row, relation, i < 6, i < 12);
+    const { track, collected } = await hydrateAgentTrack(row, relation, i < 6, i < 12, cardAgents.has(name));
     ownedTracks.push(track);
     for (const d of collected.deliverables) allDeliverables.push(d);
     for (const r of collected.references) allReferences.push(r);

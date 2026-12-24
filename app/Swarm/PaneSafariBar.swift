@@ -398,7 +398,10 @@ struct PaneSafariBar: View {
                 relPath: relPath,
                 height: Self.circleSize,
                 fontSize: Self.labelSize,
-                onSelect: { next in nav.pane = .artifact(next, sessionID: artSID) },
+                onSelect: { next in
+                    nav.recordPaneTab(.artifact(sessionID: artSID, relPath: next), in: scopeID)
+                    nav.pane = .artifact(next, sessionID: artSID)
+                },
                 onReload: onArtifactReload
             )
 
