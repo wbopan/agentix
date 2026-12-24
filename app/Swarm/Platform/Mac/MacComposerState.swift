@@ -20,12 +20,11 @@ struct MacVoiceDraft: Identifiable, Equatable {
     let state: String
 }
 
-struct MacCompletionItem: Identifiable {
+struct MacCompletionItem {
     enum Kind {
         case command(String)
         case agent(name: String, session: String?, look: Look)
     }
-    let id = UUID()
     var kind: Kind
     var label: String
     var detail: String
@@ -37,6 +36,7 @@ struct MacCompletion {
     var range: NSRange
     var query: String
     var items: [MacCompletionItem] = []
+    var loading = true
     var index = 0
     var key: String { "\(kind):\(range.location)" }
 }

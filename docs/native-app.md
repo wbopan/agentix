@@ -18,6 +18,11 @@ To attach files on Mac, choose **+ → Files**, drag files onto the conversation
 into the message field, or paste them there. Check the attachment chips before sending.
 If you switch conversations while a file is being prepared, it won't attach to the new chat.
 
+Type `@` in a conversation to mention another agent. Search by name or ID without
+matching case. Literal matches come before pinyin, fuzzy matches and brief descriptions.
+Use ↑/↓ or Ctrl+P/Ctrl+N to move, Return or Tab to insert, and Escape to dismiss.
+Ctrl+B also moves up while the menu is open. The message stays in the current conversation.
+
 ## Build it
 
 You need Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen):

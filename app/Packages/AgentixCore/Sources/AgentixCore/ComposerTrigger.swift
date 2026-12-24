@@ -48,3 +48,14 @@ public enum ComposerTrigger {
         return nil
     }
 }
+
+/// Keep the scroll viewport on whole rows, with a fixed inset outside the scrollable area.
+public enum CompletionLayout {
+    public static let rowHeight: CGFloat = 38
+    public static let inset: CGFloat = 5
+
+    public static func height(count: Int, available: CGFloat, maxRows: Int) -> CGFloat {
+        let rows = min(CGFloat(min(count, maxRows)), floor((available - 2 * inset) / rowHeight))
+        return rows > 0 ? rows * rowHeight + 2 * inset : 0
+    }
+}

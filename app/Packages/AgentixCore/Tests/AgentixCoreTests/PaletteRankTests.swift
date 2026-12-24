@@ -134,4 +134,21 @@ struct PaletteRankTests {
         // Non-matching rows drop out.
         #expect(order(onAgent, "zzz").isEmpty, "no match")
     }
+
+    @Test("Mention quality precedes activity and brief matches")
+    func mentionQuality() {
+        var busy = mention("Notes", "notes", brief: "Project maintenance", isPeer: true, uses: 15)
+        busy.priority = .init(own: true, active: true, now: 100)
+        let board = [busy, mention("Map", "map"), mention("项目", "project"), mention("P", "p"),
+                     mention("My Project", "my-project"), mention("Helpers", "helpers", brief: "平台维护")]
+        #expect(morder(board, "P") == ["P", "项目", "My Project", "Map", "Helpers"])
+        #expect(morder(board, "Ｐ") == morder(board, "p"))
+        #expect(morder(board, "PRO") == ["项目", "My Project", "Notes"])
+        #expect(morder(board, "roj") == ["项目", "My Project", "Notes"])
+        #expect(morder(board, "pjt") == ["项目", "My Project"])
+        #expect(morder(board, "平台") == ["Helpers"])
+        #expect(morder(board, "目") == ["项目"])
+        #expect(morder(board, "xm") == ["项目"])
+        #expect(morder(board, "xyz").isEmpty)
+    }
 }
