@@ -438,6 +438,8 @@ const JS_ESCAPES: Record<string, string> = {
 
 function decodeJsString(body: string): string {
   return body.replace(/\\(\r\n|x[\da-fA-F]{2}|u(?:[\da-fA-F]{4}|\{[\da-fA-F]+\})|[\s\S])/g, (raw, escape: string) => {
+    // Incomplete hex/Unicode escapes can occur at the preview cap or in a partial call.
+    if (escape === "x" || escape === "u" || /[1-9]/.test(escape[0])) return raw;
     if (escape.length === 1 || escape === "\r\n") return JS_ESCAPES[escape] ?? escape;
     const hex = escape[1] === "{" ? escape.slice(2, -1) : escape.slice(1);
     const value = Number.parseInt(hex, 16);
@@ -461,24 +463,22 @@ function jsSkipWsAndComments(raw: string, i: number): number {
   return i;
 }
 
-/** Consume a JS string literal starting at raw[i] (`"`, `'` or a backtick) of any length, returning [the unquoted value
- *  capped at `maxChars` code points, next index]. Never stops the scan before the closing quote. */
-function jsReadString(raw: string, i: number, maxChars = JS_STR_VALUE_CAP): [string, number] {
-  const qc = raw[i];
-  const n = raw.length;
-  let esc = false;
-  for (let j = i + 1; j < n; j++) {
-    const ch = raw[j];
-    if (esc) esc = false;
-    else if (ch === "\\") esc = true;
-    else if (ch === qc) {
-      if (maxChars <= 0) return ["", j + 1];
-      const body = raw.slice(i + 1, j);
-      const prefix = body.length > maxChars ? cpHead(body, maxChars) : body;
-      return [decodeJsString(prefix), j + 1];
-    }
+/** Scan to the closing quote even for capped previews. Only unescaped template
+ *  interpolations make a string dynamic. Never evaluate the expression. */
+function jsReadString(raw: string, i: number, maxChars = JS_STR_VALUE_CAP): [value: string, next: number, dynamic: boolean] {
+  const quote = raw[i];
+  let dynamic = false;
+  let j = i + 1;
+  for (; j < raw.length; j++) {
+    if (raw[j] === "\\") j++;
+    else if (raw[j] === quote) break;
+    else if (quote === "`" && raw[j] === "$" && raw[j + 1] === "{") dynamic = true;
   }
-  return [cpHead(raw.slice(i + 1), maxChars), n];
+  const next = Math.min(j + 1, raw.length);
+  if (maxChars <= 0) return ["", next, dynamic];
+  const body = raw.slice(i + 1, j);
+  const prefix = body.length > maxChars ? cpHead(body, maxChars) : body;
+  return [decodeJsString(prefix), next, dynamic];
 }
 
 /** Skip a balanced {...}, [...] or (...) starting at raw[i], respecting strings and comments. */
@@ -666,9 +666,9 @@ function jsLiteral(raw: string, i: number): unknown {
       out.push(ch);
       i++;
     } else if (QUOTES.includes(ch)) {
-      if (ch === "`" && raw.slice(i, raw.indexOf("`", i + 1)).includes("${")) return null;
-      let v: string;
-      [v, i] = jsReadString(raw, i, 1 << 20);
+      const [v, next, dynamic] = jsReadString(raw, i, 1 << 20);
+      if (dynamic) return null;
+      i = next;
       out.push(JSON.stringify(v));
     } else {
       const m = matchAt(JS_IDENT, raw, i) ?? matchAt(JS_NUM, raw, i);
