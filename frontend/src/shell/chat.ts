@@ -277,15 +277,17 @@ async function followRecycle(from: string, d: RecycleResponse, localItem?: Shell
 
   moveDraft(from, newId);
 
-  const stillHere = S.route.name === "chat" && S.route.id === from && (!oldChat || S.chat === oldChat);
-  if (stillHere) {
+  // Returning while the request is in flight mounts a different chat for the
+  // same route. Follow its new ID too, but only reconcile the original view in place.
+  if (S.route.name === "chat" && S.route.id === from) {
+    const promotedFrom = oldChat && S.chat === oldChat ? from : undefined;
     S.chat = nextChat;
     S.route = { name: "chat", id: newId };
     history.replaceState(null, "", `#/chat/${encodeURIComponent(newId)}`);
     toChat({
       type: "setSession",
       sessionId: newId,
-      promotedFrom: from,
+      promotedFrom,
       loading: false,
       hasOlder: nextChat.hasOlder,
       items: items(nextChat),

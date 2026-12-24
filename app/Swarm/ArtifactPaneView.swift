@@ -91,8 +91,10 @@ struct ArtifactPaneView: View {
         .background(Color.paper)
         .sheet(item: $previewImages) { req in
             MediaPreviewSheet(urls: req.urls, initialIndex: req.index, onCaptureRegion: { att in
-                nav.deliverPreviewRegion(attachment: att, sourceQuote: nil)
+                guard let draftID = req.draftID else { return }
+                nav.deliverPreviewRegion(attachment: att, sourceQuote: nil, expectedDraftID: draftID)
             })
+                .modifier(PreviewShortcut(nav: nav))
                 .environment(model)
                 .sheetSize()
         }
@@ -192,7 +194,7 @@ struct ArtifactPaneView: View {
         host.onAction = { action in
             switch action {
             case .previewImage(let urls, let index):
-                previewImages = PreviewRequest(urls: urls, index: index)
+                previewImages = PreviewRequest(urls: urls, index: index, draftID: nav.previewTargetDraftID())
             case .openLink(let url):
                 nav.openWeb(url, in: scopeID)
             case .openArtifact(let sid, let targetPath, _):

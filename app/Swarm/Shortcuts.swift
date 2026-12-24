@@ -121,19 +121,12 @@ enum Cmd {
     // MARK: General
 
     static let goToEverything = make("goToEverything", "Go to Everything", ["全局对话", "主页"], "house", .general, "n") { ctx in
-        let nav = ctx.nav
-        nav.keys.palette = nil
-        nav.keys.paletteStep = nil
-        if nav.hasPhoneCover { nav.dismissPhoneCover(in: nav.active) }
-        guard let home = ctx.model.homeSessionID else {
-            nav.home() // Detail follows the home session when the list arrives.
-            return nil
+        if let dismiss = ctx.nav.keys.dismissPreview {
+            ctx.nav.keys.homeAfterPreview = true
+            dismiss()
+        } else {
+            ctx.nav.openEverything(ctx.model)
         }
-        let alreadyOpen = nav.current == home
-        nav.openInMain(home)
-        // A new ChatView session focuses itself. Re-selecting it must also take focus
-        // back from the sidebar or a member pane, regardless of shortcut routing.
-        if alreadyOpen { nav.rootHost.sendCommand("focus") }
         return nil
     }
     static let commandCenter = make("commandCenter", "Command Center", ["命令中心"], "command", .general, "p", listed: false) {
@@ -466,6 +459,8 @@ struct PaletteRequest: Identifiable {
 @Observable @MainActor
 final class Keys {
     var signal: Signal<ChatCommand>?
+    @ObservationIgnored var dismissPreview: DismissAction?
+    @ObservationIgnored var homeAfterPreview = false
     var searchFocus = 0
     /// The sidebar column: shown (`.all`) or hidden (`.detailOnly`), remembered across launches.
     /// Never `.automatic`, which came back hidden whenever iPadOS resized the scene for a snapshot.
@@ -510,6 +505,21 @@ final class Keys {
 // MARK: Actions
 
 extension Nav {
+    func openEverything(_ model: AppModel) {
+        keys.palette = nil
+        keys.paletteStep = nil
+        if hasPhoneCover { dismissPhoneCover(in: active) }
+        guard let home = model.homeSessionID else {
+            home() // Detail follows the home session when the list arrives.
+            return
+        }
+        let alreadyOpen = current == home
+        openInMain(home)
+        // A new ChatView session focuses itself. Re-selecting it must also take focus
+        // back from the sidebar or a member pane, regardless of shortcut routing.
+        if alreadyOpen { rootHost.sendCommand("focus") }
+    }
+
     /// The conversation on screen: the one picked from the list.
     var active: String? { current }
 
@@ -780,6 +790,26 @@ struct SwarmCommands: Commands {
 
 // MARK: Window-level pieces
 
+/// Only read-only sheets opt in. Wait until the sheet releases first responder
+/// before switching chats, including when the sheet belongs to the other pane.
+struct PreviewShortcut: ViewModifier {
+    let nav: Nav
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    func body(content: Content) -> some View {
+        content
+            .focusedSceneValue(nav)
+            .onAppear { nav.keys.dismissPreview = dismiss }
+            .onDisappear {
+                nav.keys.dismissPreview = nil
+                guard nav.keys.homeAfterPreview else { return }
+                nav.keys.homeAfterPreview = false
+                DispatchQueue.main.async { nav.openEverything(model) }
+            }
+    }
+}
+
 /// Hooks a window up to the menu bar, and hosts what the commands open over the whole window.
 struct KeyboardHost: ViewModifier {
 #if os(macOS)
@@ -797,7 +827,7 @@ struct KeyboardHost: ViewModifier {
             .focusedSceneValue(nav)
 #if os(macOS)
             .sheet(item: Binding(get: { nav.step }, set: { nav.step = $0 })) { step in
-                StepSheet(step: step).environment(model)
+                StepSheet(step: step).modifier(PreviewShortcut(nav: nav)).environment(model)
             }
 #endif
             .overlay {

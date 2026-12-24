@@ -17,6 +17,7 @@ struct PreviewRequest: Identifiable {
     let id = UUID()
     let urls: [String]
     let index: Int
+    let draftID: UUID?
 }
 
 private struct AgentCardTarget: Identifiable, Equatable {
@@ -237,25 +238,31 @@ struct ChatView: View {
         ChatWebView(host: host)
             .background(Color.paper.ignoresSafeArea())
             .sheet(item: $selectedStep) { item in
-                StepDetail(item: item, sessionID: sessionID).environment(model)
+                StepDetail(item: item, sessionID: sessionID)
+                    .modifier(PreviewShortcut(nav: nav))
+                    .environment(model)
             }
             .sheet(item: $reasoningTurn) { turn in
                 NavigationStack { ReasoningView(fromID: turn.id, sessionID: sessionID) }
+                    .modifier(PreviewShortcut(nav: nav))
                     .environment(model)
             }
             .sheet(item: $selectedBoard) { message in
                 BoardMessageDetail(message: message)
+                    .modifier(PreviewShortcut(nav: nav))
             }
             .sheet(item: $markdown) { source in
                 MarkdownSourceView(text: source.text)
+                    .modifier(PreviewShortcut(nav: nav))
             }
             .sheet(item: $previewImages) { req in
                 MediaPreviewSheet(urls: req.urls, initialIndex: req.index, onCaptureRegion: { att in
-                    guard let composer = host.composer,
+                    guard let composer = host.composer, composer.draftID == req.draftID,
                           composer.config.screen == .chat,
                           !composer.config.readOnly else { return }
                     if composer.addFiles([att]) > 0 { composer.focus() }
                 })
+                    .modifier(PreviewShortcut(nav: nav))
                     .environment(model)
                     .sheetSize()
             }
@@ -268,6 +275,7 @@ struct ChatView: View {
                 AgentCardSheet(id: target.id, initialTab: target.initialTab) { action in
                     pendingAgentCardAction = action
                 }
+                .modifier(PreviewShortcut(nav: nav))
                 .environment(model)
                 .environment(nav)
             }
@@ -767,7 +775,7 @@ struct ChatView: View {
             showFiles = true
 
         case .previewImage(let urls, let index):
-            previewImages = PreviewRequest(urls: urls, index: index)
+            previewImages = PreviewRequest(urls: urls, index: index, draftID: host.composer?.draftID)
 
         case .draftChanged(let sid, let text):
             model.drafts[sid.isEmpty ? sessionID : sid] = text
