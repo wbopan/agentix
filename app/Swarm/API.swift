@@ -75,9 +75,11 @@ struct API {
 
     /// Dedicated session for REST calls (GET/POST), isolated from the long-lived SSE stream
     /// so SSE traffic never head-of-line blocks message sends or session loads on the same HTTP/2 connection.
+    /// Rotated via `finishTasksAndInvalidate()` when `restHealth` detects a wedged HTTP/2 TCP pipe so new
+    /// requests dial a fresh connection immediately without cancelling in-flight non-idempotent POSTs.
     /// No URL cache: every answer here is live state fetched again on the next look, and the default disk
     /// cache stored each one anyway (the Mac wrote 2.1 GB in 25 minutes into it, 2026-12-03).
-    private static let restSession: URLSession = {
+    private static func makeRestSession() -> URLSession {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 60
         config.timeoutIntervalForResource = 300
@@ -86,7 +88,51 @@ struct API {
         config.httpMaximumConnectionsPerHost = 6
         config.waitsForConnectivity = false
         return URLSession(configuration: config)
-    }()
+    }
+
+    private static var restSession: URLSession = makeRestSession()
+    private static var restHealth = RestConnectionHealth()
+
+    /// Generation of the active REST `URLSession`, incremented on every rotation.
+    static var currentRestSessionGeneration: Int { restHealth.generation }
+
+    /// Notified on the main actor whenever `restSession` rotates to a fresh `URLSession`.
+    static var onRestSessionRotated: (@MainActor (_ from: Int, _ to: Int) -> Void)?
+
+    private static func currentRestSession() -> (session: URLSession, generation: Int) {
+        (restSession, restHealth.generation)
+    }
+
+    private static func applyRestRotation(_ rotation: RestConnectionHealth.Rotation, notify: Bool = true) {
+        let retired = restSession
+        restSession = makeRestSession()
+        retired.finishTasksAndInvalidate()
+        Trace.log("rest_reset", ["from": rotation.from, "to": rotation.to, "reason": rotation.reason])
+        Telemetry.log("rest_reset", ["from": rotation.from, "to": rotation.to, "reason": rotation.reason])
+        if notify {
+            onRestSessionRotated?(rotation.from, rotation.to)
+        }
+    }
+
+    /// Forces a fresh REST `URLSession` (e.g. manual Retry or stream restart).
+    static func resetRestSession(reason: String, notify: Bool = true) {
+        let rotation = restHealth.forceRotate(at: Date().timeIntervalSince1970, reason: reason)
+        applyRestRotation(rotation, notify: notify)
+    }
+
+    /// Rotates the REST `URLSession` if a visible load has been waiting `staleAfter` seconds with no
+    /// recent response arriving on the shared HTTP/2 connection.
+    @discardableResult
+    static func rotateRestSessionIfStalled(since startedAt: TimeInterval, staleAfter: TimeInterval, reason: String) -> Bool {
+        guard let rotation = restHealth.rotateIfStalled(
+            since: startedAt,
+            staleAfter: staleAfter,
+            at: Date().timeIntervalSince1970,
+            reason: reason
+        ) else { return false }
+        applyRestRotation(rotation)
+        return true
+    }
 
     /// Dedicated session for the long-lived `/v1/events` SSE stream.
     private static let sseSession: URLSession = {
@@ -151,8 +197,10 @@ struct API {
     }
 
     /// Every REST call, also into the bug report's ring (`Trace`).
-    private func load(_ req: URLRequest) async throws -> (Data, URLResponse) {
+    private func load(_ req: URLRequest, critical: Bool = false) async throws -> (Data, URLResponse) {
         let start = Date()
+        let startedAt = start.timeIntervalSince1970
+        let (session, generation) = Self.currentRestSession()
         let method = req.httpMethod ?? "GET"
         let path = String((req.url.map { $0.path + ($0.query.map { "?" + $0 } ?? "") } ?? "").prefix(160))
         // A request still out after a second goes into the ring too: one in flight when a bug report is
@@ -163,7 +211,8 @@ struct API {
         }
         defer { waiting.cancel() }
         do {
-            let (data, response) = try await Self.restSession.data(for: req)
+            let (data, response) = try await session.data(for: req)
+            Self.restHealth.recordResponse(generation: generation, at: Date().timeIntervalSince1970)
             Self.noteMachine(response, for: req.url)
             Trace.log("http", ["method": method, "path": path, "status": (response as? HTTPURLResponse)?.statusCode ?? 0,
                                "ms": Date().timeIntervalSince(start) * 1000, "bytes": data.count])
@@ -171,12 +220,22 @@ struct API {
         } catch {
             Trace.log("http", ["method": method, "path": path, "ms": Date().timeIntervalSince(start) * 1000,
                                "error": String(describing: error).prefix(200).description])
+            if let urlError = error as? URLError,
+               let rotation = Self.restHealth.recordFailure(
+                   generation: generation,
+                   code: urlError.code,
+                   startedAt: startedAt,
+                   at: Date().timeIntervalSince1970,
+                   critical: critical
+               ) {
+                Self.applyRestRotation(rotation)
+            }
             throw error
         }
     }
 
-    func get<T: Decodable & Sendable>(_ path: String, as: T.Type = T.self, timeout: TimeInterval = 60) async throws -> T {
-        let (data, response) = try await load(request(path, timeout: timeout))
+    func get<T: Decodable & Sendable>(_ path: String, as: T.Type = T.self, timeout: TimeInterval = 60, critical: Bool = false) async throws -> T {
+        let (data, response) = try await load(request(path, timeout: timeout), critical: critical)
         try Self.check(data, response)
         do {
             return try await Self.decode(T.self, from: data)
@@ -251,7 +310,7 @@ struct API {
 
     // MARK: Calls
 
-    func sessions() async throws -> SessionList { try await get("/v1/sessions?v=2") }
+    func sessions() async throws -> SessionList { try await get("/v1/sessions?v=2", timeout: 30, critical: true) }
 
     func searchSessions(_ query: String, limit: Int = 20) async throws -> [SearchHit] {
         struct R: Decodable, Sendable { var hits: [SearchHit] }
@@ -261,7 +320,13 @@ struct API {
         return try await get("/v1/search?q=\(encoded)&limit=\(limit)", as: R.self, timeout: 15).hits
     }
 
-    func detail(_ id: String, limit: Int? = 80, before: String? = nil) async throws -> DetailResponse {
+    func detail(
+        _ id: String,
+        limit: Int? = 80,
+        before: String? = nil,
+        timeout: TimeInterval = DetailLoadPolicy.warmTimeout,
+        critical: Bool = true
+    ) async throws -> DetailResponse {
         var params: [String] = []
         if let limit { params.append("limit=\(limit)") }
         if let before, !before.isEmpty {
@@ -269,7 +334,7 @@ struct API {
             params.append("before=\(encoded)")
         }
         let query = params.isEmpty ? "" : "?" + params.joined(separator: "&")
-        return try await get("/v1/sessions/\(id)\(query)", timeout: 120)
+        return try await get("/v1/sessions/\(id)\(query)", timeout: timeout, critical: critical)
     }
 
     func peers(_ id: String) async throws -> [PeerAgent] {
@@ -758,7 +823,8 @@ struct API {
     func asrSaveRecording(name: String, pcm: Data) async throws {
         let req = try rawRequest("/v1/asr/recordings/\(name)", method: "POST", body: pcm,
                                  contentType: "application/octet-stream", timeout: 30 + Double(pcm.count) / 32_000)
-        let (data, response) = try await Self.restSession.data(for: req)
+        let (session, _) = Self.currentRestSession()
+        let (data, response) = try await session.data(for: req)
         try Self.check(data, response)
     }
 }

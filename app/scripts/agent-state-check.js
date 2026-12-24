@@ -919,3 +919,39 @@ if (bad) process.exit(1);
   }
   console.log("macOS activity and read-ack lint: PASSED");
 }
+
+// REST connection health & pane load recovery: single-connection HTTP/2 stalls must rotate the
+// REST URLSession safely (finishTasksAndInvalidate, never cancelling in-flight POSTs), supersede
+// stuck detail loads on retired generations / app activation / reconnect, and avoid a 120s blind
+// spinner timeout on GET /v1/sessions/<id>.
+{
+  const apiSrc = fs.readFileSync(swiftPath("API.swift"), "utf8");
+  const modelSrc = fs.readFileSync(swiftPath("AppModel.swift"), "utf8");
+  const connSrc = fs.readFileSync(swiftPath("Model/AppModelConnection.swift"), "utf8");
+  const chatSrc = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
+  const problems = [];
+  if (!apiSrc.includes("RestConnectionHealth()") || !apiSrc.includes("finishTasksAndInvalidate()")) {
+    problems.push("API.swift: restSession must track RestConnectionHealth and retire stalled sessions via finishTasksAndInvalidate()");
+  }
+  if (apiSrc.includes("invalidateAndCancel()")) {
+    problems.push("API.swift: never call invalidateAndCancel() on restSession (would abort in-flight non-idempotent POSTs)");
+  }
+  const detailSlice = apiSrc.split("func detail(")[1]?.split("\n    func ")[0] || "";
+  if (!detailSlice.includes("DetailLoadPolicy.") || /\btimeout:\s*120\b/.test(detailSlice)) {
+    problems.push("API.swift: detail() must use DetailLoadPolicy bounded timeouts rather than hardcoded 120s");
+  }
+  if (!modelSrc.includes("PlatformApp.didBecomeActive") || !modelSrc.includes("handleAppDidBecomeActive()")) {
+    problems.push("AppModel.swift: must observe PlatformApp.didBecomeActive to recover stalled visible loads");
+  }
+  if (!connSrc.includes("API.onRestSessionRotated") || !connSrc.includes("handleRestSessionRotated(") || !connSrc.includes("DetailLoadPolicy.timeout(") || !connSrc.includes("detailLoads.plansForRotation(") || !connSrc.includes("DetailLoadTracker.shouldIgnoreCancellation(")) {
+    problems.push("AppModelConnection.swift: must wire API.onRestSessionRotated, bound retries via DetailLoadTracker, and guard unexpected URLSession cancellation");
+  }
+  if (!chatSrc.includes('API.resetRestSession(reason: "manual_retry")')) {
+    problems.push("ChatView.swift: manual .retryLoad must rotate restSession so Retry never reuses a wedged HTTP/2 connection");
+  }
+  if (problems.length) {
+    console.error("REST load recovery check FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("REST load recovery lint: PASSED");
+}

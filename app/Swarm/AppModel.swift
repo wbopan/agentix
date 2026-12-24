@@ -530,6 +530,7 @@ final class AppModel {
     var loop: Task<Void, Never>?
     var loading: [String: Task<Void, Never>] = [:]
     var loadGeneration: [String: Int] = [:]
+    @ObservationIgnored var detailLoads = DetailLoadTracker()
     var loadingOlder = Set<String>()
     var loadingPeers = Set<String>()
     /// Sessions invalidated by a reset or a stream gap. Keep the cache visible while fetching.
@@ -545,6 +546,7 @@ final class AppModel {
     @ObservationIgnored let warmStaleCount = 12
     @ObservationIgnored private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
     @ObservationIgnored private nonisolated(unsafe) var prefsObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) var activeObserver: NSObjectProtocol?
     struct PendingSend {
         let key: String
         let sessionID: String
@@ -596,6 +598,11 @@ final class AppModel {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleMemoryWarning() }
         }
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: PlatformApp.didBecomeActive, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleAppDidBecomeActive() }
+        }
     }
 
     deinit {
@@ -603,6 +610,7 @@ final class AppModel {
         if let memoryWarningObserver {
             NotificationCenter.default.removeObserver(memoryWarningObserver)
         }
+        if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
     }
 
     private func handleMemoryWarning() {
