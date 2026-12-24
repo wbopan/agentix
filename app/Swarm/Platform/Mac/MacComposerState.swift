@@ -36,6 +36,7 @@ struct MacCompletion {
     var range: NSRange
     var query: String
     var items: [MacCompletionItem] = []
+    var loading = true
     var index = 0
     var key: String { "\(kind):\(range.location)" }
 }

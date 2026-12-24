@@ -1337,7 +1337,12 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         }
         completeDismissed = nil
         if let prev = complete, prev.key == token.key, prev.query == token.query { return }
+        let replacing = showsCompletion
         complete = token
+        if replacing {
+            completion.set(items: [], active: 0)
+            layoutCompletion(animated: false)
+        }
         completeSeq += 1
         let seq = completeSeq
         let session = config.screen == .chat ? config.sessionId : nil
@@ -1353,7 +1358,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             state.items = items
             state.index = min(state.index, max(0, items.count - 1))
             self.complete = state
-            self.renderComplete()
+            self.completion.set(items: items, active: state.index)
+            self.layoutCompletion(animated: !replacing)
         }
     }
 
@@ -1381,15 +1387,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         return ComposerTextHelpers.scoreCommands(list, query: query).map {
             CompletionMenu.Item(kind: .command($0.name), title: "/" + $0.name, detail: $0.detail)
         }
-    }
-
-    private func renderComplete() {
-        guard let complete, !complete.items.isEmpty else {
-            layoutCompletion(animated: true)
-            return
-        }
-        completion.set(items: complete.items, active: complete.index)
-        layoutCompletion(animated: true)
     }
 
     private func closeComplete(animated: Bool = true) {
@@ -1420,11 +1417,19 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     enum CompletionKey { case up, down, pick, escape }
 
-    var loadingCompletion: Bool { complete?.loading == true }
+    func handleReturn() {
+        switch ReturnIntent.completionAction(loading: complete?.loading == true,
+                                             hasMatches: complete?.items.isEmpty == false, visible: showsCompletion) {
+        case .send: submit("steer")
+        case .pick: _ = completeKey(.pick)
+        case .wait: break
+        }
+    }
+
     var hasCompletion: Bool { showsCompletion && complete?.items.isEmpty == false }
 
     private func pickComplete(_ index: Int) {
-        guard let current = complete, current.items.indices.contains(index) else { closeComplete(); return }
+        guard let current = complete, hasCompletion, current.items.indices.contains(index) else { return }
         let item = current.items[index]
         let insert: String
         switch item.kind {
@@ -2007,8 +2012,7 @@ final class ComposerTextView: UITextView {
 
     @objc private func sendOrPick() {
         guard markedTextRange == nil else { return }
-        if owner?.hasCompletion == true { _ = owner?.completeKey(.pick) }
-        else if owner?.loadingCompletion != true { owner?.submit("steer") }
+        owner?.handleReturn()
     }
 
     @objc private func queueDraft() {

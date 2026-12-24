@@ -491,9 +491,12 @@ final class ComposerView: NSView {
         state.onReturn = { [weak self] intent in
             guard let self else { return false }
             if let menu = self.state.completion, intent == .send {
-                if !self.completionHost.isHidden { self.pickComplete(menu.index) }
-                else { self.closeComplete() }
-                return true
+                switch ReturnIntent.completionAction(loading: menu.loading, hasMatches: !menu.items.isEmpty,
+                                                     visible: !self.completionHost.isHidden) {
+                case .pick: self.pickComplete(menu.index); return true
+                case .wait: return true
+                case .send: break
+                }
             }
             switch intent {
             case .send: self.submit("steer"); return true
@@ -727,6 +730,7 @@ final class ComposerView: NSView {
         completeDismissed = nil
         if let prev = state.completion, prev.key == token.key, prev.query == token.query { return }
         state.completion = token
+        completionHost.isHidden = true
         completeSeq += 1
         let seq = completeSeq
         let session = config.screen == .chat ? config.sessionId : nil
@@ -738,6 +742,7 @@ final class ComposerView: NSView {
             case .mention: items = await self.agents(session: session, query: token.query)
             }
             guard seq == self.completeSeq, var current = self.state.completion else { return }
+            current.loading = false
             current.items = items
             current.index = min(current.index, max(0, items.count - 1))
             self.state.completion = current
@@ -779,8 +784,8 @@ final class ComposerView: NSView {
     }
 
     private func pickComplete(_ index: Int) {
-        guard let current = state.completion, current.items.indices.contains(index),
-              let tv = state.textView else { closeComplete(); return }
+        guard let current = state.completion, !current.loading, current.items.indices.contains(index),
+              let tv = state.textView else { return }
         let item = current.items[index]
         let insert: String
         switch item.kind {

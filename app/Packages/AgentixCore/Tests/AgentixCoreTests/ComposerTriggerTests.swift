@@ -85,6 +85,15 @@ struct ComposerTriggerTests {
         #expect(CompletionLayout.height(count: 30, available: 47, maxRows: 8) == 0)
     }
 
+    @Test("Return sends on a completed miss, never while loading or when matches cannot fit")
+    func returnWithCompletion() {
+        #expect(ReturnIntent.completionAction(loading: true, hasMatches: false, visible: false) == .wait)
+        #expect(ReturnIntent.completionAction(loading: true, hasMatches: true, visible: true) == .wait)
+        #expect(ReturnIntent.completionAction(loading: false, hasMatches: false, visible: false) == .send)
+        #expect(ReturnIntent.completionAction(loading: false, hasMatches: true, visible: false) == .wait)
+        #expect(ReturnIntent.completionAction(loading: false, hasMatches: true, visible: true) == .pick)
+    }
+
     @Test("Return goes by the keys held on the press itself.")
     func returnGoesByTheKeysHeldOn() {
         let shift: UInt = 1 << 17, control: UInt = 1 << 18, option: UInt = 1 << 19, command: UInt = 1 << 20, caps: UInt = 1 << 16
