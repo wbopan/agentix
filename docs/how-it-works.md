@@ -48,7 +48,9 @@ Both `post` and `spawn` accept `context_message_ids`. A citation needs at least 
 the user and may include the sender's own replies. The hub resolves those IDs from its records.
 Scheduled posts cannot carry citations. A subscriber overhearing a handoff receives it as background.
 
-In an explicit messaging session, `send_message` publishes a reply. Setting `last_message=true`
+In an explicit messaging session, `send_message` publishes a reply. Blank lines between prose
+paragraphs split the reply into up to four chat bubbles. For Codex JavaScript calls, the runner
+decodes string escapes once so literal backslashes in code examples survive. Setting `last_message=true`
 ends the turn. An agent can use `update_message` to edit its own reply or `no_reply_needed` to
 finish without another message. See [Evaluation](evaluation.md) for what the recorded steps reveal.
 

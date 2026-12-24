@@ -429,16 +429,20 @@ function matchAt(re: RegExp, raw: string, i: number): [string, number] | null {
   return m ? [m[0], re.lastIndex] : null;
 }
 
-function unquoteJsLit(lit: string): string {
-  if (!lit || cpLen(lit) < 2) return "";
-  if (lit[0] === '"') {
-    try {
-      return pyStr(JSON.parse(lit));
-    } catch {
-      return lit.slice(1, -1);
-    }
-  }
-  return lit.slice(1, -1);
+// Decode the source of a JS literal once, before Markdown and bubble splitting.
+// A doubled backslash consumes both characters, so literal "\\n" stays intact.
+const JS_ESCAPES: Record<string, string> = {
+  n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", "0": "\0",
+  "\n": "", "\r": "", "\r\n": "", "\u2028": "", "\u2029": "",
+};
+
+function decodeJsString(body: string): string {
+  return body.replace(/\\(\r\n|x[\da-fA-F]{2}|u(?:[\da-fA-F]{4}|\{[\da-fA-F]+\})|[\s\S])/g, (raw, escape: string) => {
+    if (escape.length === 1 || escape === "\r\n") return JS_ESCAPES[escape] ?? escape;
+    const hex = escape[1] === "{" ? escape.slice(2, -1) : escape.slice(1);
+    const value = Number.parseInt(hex, 16);
+    return value <= 0x10ffff ? String.fromCodePoint(value) : raw;
+  });
 }
 
 function jsSkipWsAndComments(raw: string, i: number): number {
@@ -469,14 +473,9 @@ function jsReadString(raw: string, i: number, maxChars = JS_STR_VALUE_CAP): [str
     else if (ch === "\\") esc = true;
     else if (ch === qc) {
       if (maxChars <= 0) return ["", j + 1];
-      const lit = raw.slice(i, j + 1);
-      if (lit.length > maxChars + 2 && cpLen(lit) > maxChars + 2) {
-        // Decode the kept prefix's common escapes for double-quoted strings, else keep the raw interior.
-        let body = cpHead(lit.slice(1), maxChars);
-        if (qc === '"') body = body.replaceAll('\\"', '"').replaceAll("\\n", "\n").replaceAll("\\t", "\t").replaceAll("\\\\", "\\");
-        return [body, j + 1];
-      }
-      return [unquoteJsLit(lit), j + 1];
+      const body = raw.slice(i + 1, j);
+      const prefix = body.length > maxChars ? cpHead(body, maxChars) : body;
+      return [decodeJsString(prefix), j + 1];
     }
   }
   return [cpHead(raw.slice(i + 1), maxChars), n];

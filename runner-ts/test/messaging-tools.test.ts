@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { claudeTool } from "../src/engines/jsonl-session";
 import {
   buildNoReplyPayload,
   buildUpdateMessagePayload,
@@ -32,6 +33,17 @@ import { buildOfferedEngines } from "../src/link/env-ops";
 import { stripHiddenBlocks } from "../src/transcript/text";
 
 describe("explicit messaging", () => {
+  it.each(["'", '"', "`"])("decodes Codex %s literals once before splitting messages", (quote) => {
+    const bubbles = ["First", "Use `\\n` here.", "```js\nconst s = 'x\\n';\n```"];
+    const body = JSON.stringify(bubbles.join("\n\n")).slice(1, -1).replaceAll(quote, "\\" + quote);
+    const input = `await tools.mcp__agentix__send_message({text: ${quote}${body}${quote}, last_message: true})`;
+    const tool = claudeTool("exec", { input }, 3, "Sent msg_1, msg_2, msg_3 (3 bubbles).");
+    expect(tool.msg).toMatchObject({
+      ids: ["msg_1", "msg_2", "msg_3"],
+      bubbles,
+    });
+  });
+
   it("splits prose into bubbles while keeping lead-in lines with lists and fences intact", () => {
     const text = "First paragraph.\n\nHere are the items:\n- one\n- two\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```";
     const bubbles = splitMessageBubbles(text);
