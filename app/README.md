@@ -8,6 +8,15 @@ The iOS and macOS apps embed `NotificationService.appex`. It uses the app's badg
 
 For a signed Release build, set your team and unique app identifier in `Config/Local.xcconfig` as described in `Config/Defaults.xcconfig`. The extension identifier appends `.NotificationService`. Provision the app for push, communication and time-sensitive notifications. Configure APNs on the server. The unsigned CI builds only check embedding and library resolution. To check an existing bundle on a Mac, run `python3 scripts/verify-rpath.py /path/to/Agentix.app`.
 
+## Mac title bar regression check
+
+Open a chat with both sidebars visible. With double-click set to Zoom, double-click
+the blank space between the traffic lights and the sidebar toggle, then the gap just
+right of the sidebar divider. Both should toggle the window size, including at the
+height of the buttons. Drag from the same points to move the window. Repeat with
+the right pane closed. Check that the sidebar search, pane toggle, web address field
+and split divider still respond independently.
+
 ## Simulator regression tests
 
 Use a fresh English iOS simulator with the software keyboard enabled. Run one device at a time. The harness uses loopback ports 41180–41185 for a sample board, the Node runner and isolated archive and voice scenarios. The runner uses a temporary home with synthetic transcripts and skips normal engine startup. Its HTTP API still accepts writes. No account or microphone service credentials are needed.
