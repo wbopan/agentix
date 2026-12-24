@@ -660,6 +660,81 @@ extension AppModel {
         peersBySession[sessionID] ?? []
     }
 
+    func overview(for sessionID: String) -> SessionOverview? {
+        overviewBySession[sessionID]
+    }
+
+    func loadOverview(_ sessionID: String) async {
+        guard !sessionID.isEmpty else { return }
+        guard !loadingOverview.contains(sessionID) else { return }
+        loadingOverview.insert(sessionID)
+        defer { loadingOverview.remove(sessionID) }
+        if let fetched = try? await api.overview(sessionID) {
+            if overviewBySession.peek(sessionID) != fetched {
+                overviewBySession[sessionID] = fetched
+            }
+            let allPeers = (fetched.tracks + fetched.connected).map(\.asPeerAgent)
+            if !allPeers.isEmpty {
+                rememberLooks(for: allPeers, parentID: sessionID)
+            }
+        }
+    }
+
+    /// Returns the server overview reconciled with live SSE agent states, or a local fallback
+    /// when connected to an older hub before `/v1/sessions/<id>/overview` is available.
+    func resolvedOverview(for sessionID: String) -> SessionOverview {
+        if var cached = overviewBySession[sessionID] {
+            cached.tracks = cached.tracks.map { reconcileOverviewTrack($0) }
+            cached.connected = cached.connected.map { reconcileOverviewTrack($0) }
+            return cached
+        }
+        return OverviewGrouping.fallbackOverview(
+            sessionID: sessionID,
+            selfBoardID: boardIDs[sessionID],
+            peers: peers(for: sessionID),
+            artifacts: artifacts(for: sessionID),
+            cwd: details[sessionID]?.state.cwd ?? summary(sessionID)?.cwd,
+            liveState: { self.agentState($0) }
+        )
+    }
+
+    private func reconcileOverviewTrack(_ track: OverviewTrack) -> OverviewTrack {
+        var next = track
+        let live = agentState(track.asPeerAgent)
+        switch live {
+        case .asking:
+            next.status = .needsInput
+            next.statusReason = .question
+        case .working, .speaking:
+            if next.status != .needsInput {
+                next.status = .working
+                next.statusReason = .working
+            }
+        case .idle:
+            if next.status == .working {
+                next.status = next.unread ? .ready : .idle
+                next.statusReason = next.unread ? .unread : nil
+            }
+        }
+        if let sid = next.session, let sum = summary(sid) {
+            let stillUnread = (sum.unreadAt ?? 0) > (sum.readAt ?? 0)
+            if !stillUnread && next.unread {
+                next.unread = false
+                if next.status == .ready {
+                    next.status = .idle
+                    next.statusReason = nil
+                }
+            } else if stillUnread && !next.unread {
+                next.unread = true
+                if next.status == .idle {
+                    next.status = .ready
+                    next.statusReason = .unread
+                }
+            }
+        }
+        return next
+    }
+
     func loadPeers(_ sessionID: String) async {
         guard !sessionID.isEmpty else { return }
         guard !loadingPeers.contains(sessionID) else { return }

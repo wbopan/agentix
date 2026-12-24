@@ -26,6 +26,11 @@ struct ArtifactPaneView: View {
 
     @State private var hostOwnerID = UUID()
     @State private var loaded: ArtifactDetailResponse?
+    @State private var activeKey: String = ""
+    @State private var activeFetchID = UUID()
+    @State private var activeSubmitID: UUID? = nil
+
+    private var targetKey: String { "\(sessionID)|\(relPath)" }
 
     private var host: ArtifactWebHost { nav.artifactHost }
     @State private var isLoading = false
@@ -119,6 +124,17 @@ struct ArtifactPaneView: View {
         }
         .onChange(of: needsReview) { _, _ in
             applyHostInsets()
+        }
+        .onChange(of: targetKey, initial: true) { _, nextKey in
+            guard activeKey != nextKey else { return }
+            activeKey = nextKey
+            activeFetchID = UUID()
+            activeSubmitID = nil
+            loaded = nil
+            loadError = nil
+            comment = ""
+            feedbackError = nil
+            submitting = false
         }
         .onChange(of: summary?.mtime) { oldMtime, newMtime in
             if oldMtime != newMtime, newMtime != nil {
@@ -220,40 +236,63 @@ struct ArtifactPaneView: View {
     }
 
     private func fetch() async {
+        let expectedSession = sessionID
+        let expectedRelPath = relPath
+        let reqKey = "\(expectedSession)|\(expectedRelPath)"
+        let reqID = UUID()
+        if activeKey != reqKey {
+            activeKey = reqKey
+            loaded = nil
+            comment = ""
+            feedbackError = nil
+            submitting = false
+            activeSubmitID = nil
+        }
+        activeFetchID = reqID
         isLoading = true
         loadError = nil
         bindHost()
         do {
-            let res = try await model.fetchArtifact(sessionID, relPath: relPath)
+            let res = try await model.fetchArtifact(expectedSession, relPath: expectedRelPath)
+            guard !Task.isCancelled, activeKey == reqKey, activeFetchID == reqID else { return }
             loaded = res
             applyHostInsets()
-            host.setArtifact(sessionId: sessionID, artifact: res.artifact, content: res.content, theme: themeName)
+            host.setArtifact(sessionId: expectedSession, artifact: res.artifact, content: res.content, theme: themeName)
+            isLoading = false
         } catch {
+            guard !Task.isCancelled, activeKey == reqKey, activeFetchID == reqID else { return }
             // Fall back to direct URL rendering if metadata summary exists (e.g. image/html).
             if let existing = summary, existing.url != nil {
                 applyHostInsets()
-                host.setArtifact(sessionId: sessionID, artifact: existing, content: nil, theme: themeName)
+                host.setArtifact(sessionId: expectedSession, artifact: existing, content: nil, theme: themeName)
             } else {
                 loadError = error.localizedDescription
             }
+            isLoading = false
         }
-        isLoading = false
     }
 
     private func submitFeedback() {
         guard !submitting else { return }
+        let expectedSession = sessionID
+        let expectedRelPath = relPath
+        let reqKey = "\(expectedSession)|\(expectedRelPath)"
+        let submitID = UUID()
         let trimmed = comment.trimmingCharacters(in: .whitespacesAndNewlines)
         let action = trimmed.isEmpty ? "proceed" : "comment"
+        activeKey = reqKey
+        activeSubmitID = submitID
         submitting = true
         feedbackError = nil
         Task {
             do {
                 let res = try await model.sendArtifactFeedback(
-                    sessionID,
-                    relPath: relPath,
+                    expectedSession,
+                    relPath: expectedRelPath,
                     action: action,
                     text: trimmed.isEmpty ? nil : trimmed
                 )
+                guard activeKey == reqKey, activeSubmitID == submitID else { return }
                 if let updated = res.artifact {
                     if var cur = loaded {
                         cur.artifact = updated
@@ -261,10 +300,14 @@ struct ArtifactPaneView: View {
                     }
                 }
                 comment = ""
+                submitting = false
+                activeSubmitID = nil
             } catch {
+                guard activeKey == reqKey, activeSubmitID == submitID else { return }
                 feedbackError = error.localizedDescription
+                submitting = false
+                activeSubmitID = nil
             }
-            submitting = false
         }
     }
 
@@ -383,69 +426,76 @@ struct PhoneArtifactPage: View {
     }
 
     var body: some View {
+        let effectiveScope = scopeID ?? sessionID
+        let tabExtra: CGFloat = nav.openPaneTabs(in: effectiveScope).isEmpty ? 0 : PhonePaneTabStrip.height
         ZStack(alignment: .top) {
             ArtifactPaneView(
                 sessionID: sessionID,
                 relPath: relPath,
-                scopeID: scopeID ?? sessionID,
-                topPadding: MembersView.topBarHeight + 6,
-                minTopClearance: windowTopInset + MembersView.topBarHeight + 6,
+                scopeID: effectiveScope,
+                topPadding: MembersView.topBarHeight + tabExtra + 6,
+                minTopClearance: windowTopInset + MembersView.topBarHeight + tabExtra + 6,
                 reloadTrigger: reloadTrigger
             )
             .ignoresSafeArea(.container, edges: [.top, .bottom])
 
-            TopEdgeBlur(depth: MembersView.topBarBlurDepth)
+            TopEdgeBlur(depth: MembersView.topBarBlurDepth + tabExtra)
 
-            HStack(spacing: 8) {
-                Button {
-                    nav.phoneBack()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
-                        .glassControl(.circle)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Back")
-
-                Spacer(minLength: 0)
-
-                ArtifactCapsuleMenu(
-                    sessionID: sessionID,
-                    relPath: relPath,
-                    height: PaneSafariBar.circleSize,
-                    fontSize: 15,
-                    onSelect: { next in
-                        nav.phoneReplaceTop(.artifact(next))
-                    },
-                    onReload: { reloadTrigger += 1 }
-                )
-
-                Spacer(minLength: 0)
-
-                Menu {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
                     Button {
-                        Pasteboard.string = currentArtifact?.url ?? relPath
+                        nav.phoneBack()
                     } label: {
-                        Label("Copy Link", systemImage: "link")
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
+                            .glassControl(.circle)
                     }
-                    Button { reloadTrigger += 1 } label: {
-                        Label("Reload", systemImage: "arrow.clockwise")
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Back")
+
+                    Spacer(minLength: 0)
+
+                    ArtifactCapsuleMenu(
+                        sessionID: sessionID,
+                        relPath: relPath,
+                        height: PaneSafariBar.circleSize,
+                        fontSize: 15,
+                        onSelect: { next in
+                            nav.recordPaneTab(.artifact(sessionID: sessionID, relPath: next), in: effectiveScope)
+                            nav.phoneReplaceTop(.artifact(next, sessionID: sessionID))
+                        },
+                        onReload: { reloadTrigger += 1 }
+                    )
+
+                    Spacer(minLength: 0)
+
+                    Menu {
+                        Button {
+                            Pasteboard.string = currentArtifact?.url ?? relPath
+                        } label: {
+                            Label("Copy Link", systemImage: "link")
+                        }
+                        Button { reloadTrigger += 1 } label: {
+                            Label("Reload", systemImage: "arrow.clockwise")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
+                            .glassControl(.circle)
                     }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
-                        .glassControl(.circle)
+                    .modifier(QuietMenu())
+                    .accessibilityLabel("Artifact Actions")
                 }
-                .modifier(QuietMenu())
-                .accessibilityLabel("Artifact Actions")
+                .padding(.horizontal, MembersView.topBarHorizontalPad)
+                .padding(.top, MembersView.topBarTopPad)
+                .padding(.bottom, MembersView.topBarBottomPad)
+
+                PhonePaneTabStrip(scopeID: effectiveScope, shown: .artifact(relPath, sessionID: sessionID))
             }
-            .padding(.horizontal, MembersView.topBarHorizontalPad)
-            .padding(.top, MembersView.topBarTopPad)
-            .padding(.bottom, MembersView.topBarBottomPad)
         }
         .background(Color.paper)
     }

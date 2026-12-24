@@ -83,6 +83,14 @@ struct MembersView: View {
         }
     }
 
+    private var hasPhoneTabs: Bool {
+        !nav.openPaneTabs(in: scopeID).isEmpty
+    }
+
+    private var phoneTabStripHeight: CGFloat {
+        hasPhoneTabs ? PhonePaneTabStrip.height : 0
+    }
+
     @ViewBuilder
     private func layer(_ page: Nav.Pane, top: Nav.Pane, isTop: Bool) -> some View {
         switch page {
@@ -90,11 +98,11 @@ struct MembersView: View {
             PaneOverviewView(
                 scopeID: scopeID,
                 current: current,
-                topPadding: Self.topBarHeight + 4,
+                topPadding: Self.topBarHeight + phoneTabStripHeight + 4,
                 onOpenPeer: open
             )
             .overlay(alignment: .top) {
-                topBar(overview: true) { PaneTitle(text: "Overview") }
+                topBar(overview: true, shown: .members) { PaneTitle(text: "Overview") }
             }
             .overlay(alignment: .bottom) { bottomHomeIndicatorFade }
         case .member(let id):
@@ -102,8 +110,14 @@ struct MembersView: View {
             if !isTop, case .member = top {
                 Color.paper
             } else {
-                PhoneMemberPane(conversation: id, windowTopInset: windowTopInset)
-                    .overlay(alignment: .top) { topBar { workerTitle(conversationID: id) } }
+                PhoneMemberPane(
+                    conversation: id,
+                    windowTopInset: windowTopInset,
+                    extraTabHeight: phoneTabStripHeight
+                )
+                .overlay(alignment: .top) {
+                    topBar(shown: .member(id)) { workerTitle(conversationID: id) }
+                }
             }
         case .web(let id):
             if let tab = nav.webTabs[id] {
@@ -111,12 +125,12 @@ struct MembersView: View {
             } else {
                 Color.paper
             }
-        case .artifact(let relPath):
+        case .artifact(let relPath, let ownerSID):
             if !isTop, isDocPane(top) {
                 Color.paper
             } else {
                 PhoneArtifactPage(
-                    sessionID: nav.artifactSessionID ?? scopeID,
+                    sessionID: ownerSID ?? nav.artifactSessionID ?? scopeID,
                     relPath: relPath,
                     scopeID: scopeID,
                     windowTopInset: windowTopInset
@@ -147,40 +161,44 @@ struct MembersView: View {
         return nav.phoneStack.count >= 2 ? "Back" : "Back to Overview"
     }
 
-    private func topBar<Center: View>(overview isOverview: Bool = false, @ViewBuilder center: () -> Center) -> some View {
+    private func topBar<Center: View>(overview isOverview: Bool = false, shown: Nav.Pane = .members, @ViewBuilder center: () -> Center) -> some View {
         ZStack(alignment: .top) {
-            TopEdgeBlur(depth: Self.topBarBlurDepth)
+            TopEdgeBlur(depth: Self.topBarBlurDepth + phoneTabStripHeight)
 
-            ZStack {
-                HStack(spacing: 8) {
-                    Button {
-                        if isOverview { nav.close() } else { nav.phoneBack() }
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
-                            .glassControl(.circle)
+            VStack(spacing: 0) {
+                ZStack {
+                    HStack(spacing: 8) {
+                        Button {
+                            if isOverview { nav.close() } else { nav.phoneBack() }
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
+                                .glassControl(.circle)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isOverview ? "Back to Chat" : backLabel)
+
+                        Spacer(minLength: 0)
+
+                        if isOverview {
+                            PaneOverviewAddMenu(scopeID: scopeID, titlebarInteractive: false)
+                        }
+
+                        PaneSidebarToggle(darkSurface: false)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(isOverview ? "Back to Chat" : backLabel)
 
-                    Spacer(minLength: 0)
-
-                    if isOverview {
-                        PaneOverviewAddMenu(scopeID: scopeID, titlebarInteractive: false)
-                    }
-
-                    PaneSidebarToggle(darkSurface: false)
+                    center()
+                        .padding(.horizontal, isOverview ? (PaneSafariBar.circleSize * 2 + 20) : (PaneSafariBar.circleSize + 12))
                 }
+                .padding(.horizontal, Self.topBarHorizontalPad)
+                .padding(.top, Self.topBarTopPad)
+                .padding(.bottom, Self.topBarBottomPad)
+                .frame(height: Self.topBarHeight)
 
-                center()
-                    .padding(.horizontal, isOverview ? (PaneSafariBar.circleSize * 2 + 20) : (PaneSafariBar.circleSize + 12))
+                PhonePaneTabStrip(scopeID: scopeID, shown: shown)
             }
-            .padding(.horizontal, Self.topBarHorizontalPad)
-            .padding(.top, Self.topBarTopPad)
-            .padding(.bottom, Self.topBarBottomPad)
-            .frame(height: Self.topBarHeight)
         }
     }
 
@@ -225,9 +243,10 @@ private struct PhoneMemberPane: View {
     @Environment(Nav.self) private var nav
     let conversation: String
     let windowTopInset: CGFloat
+    var extraTabHeight: CGFloat = 0
 
     private func applyInsets() {
-        nav.paneHost.minTopClearance = Double(windowTopInset + MembersView.topBarHeight + 6)
+        nav.paneHost.minTopClearance = Double(windowTopInset + MembersView.topBarHeight + extraTabHeight + 6)
         nav.paneHost.topInset = 0
     }
 
@@ -240,5 +259,6 @@ private struct PhoneMemberPane: View {
         .onAppear { applyInsets() }
         .onChange(of: conversation) { _, _ in applyInsets() }
         .onChange(of: windowTopInset) { _, _ in applyInsets() }
+        .onChange(of: extraTabHeight) { _, _ in applyInsets() }
     }
 }

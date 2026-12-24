@@ -1,0 +1,578 @@
+// @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
+import { DatabaseSync } from "node:sqlite";
+import { SessionOverview } from "@agentix/protocol";
+import { describe, expect, it } from "vitest";
+import { Hub } from "../src/hub";
+import * as overview from "../src/hub/overview";
+import { person } from "../src/text";
+
+function makeSql() {
+  const db = new DatabaseSync(":memory:");
+  const sql = {
+    exec(query: string, ...bindings: unknown[]) {
+      if (!bindings.length && query.includes(";")) { db.exec(query); return { toArray: () => [] }; }
+      const statement = db.prepare(query);
+      const args = bindings as never[];
+      const rows = /^\s*(SELECT|INSERT[^;]*RETURNING)/i.test(query) ? statement.all(...args) : (statement.run(...args), []);
+      return { toArray: () => rows as Record<string, unknown>[] };
+    },
+  };
+  return { db, sql };
+}
+
+function makeHub(liveBoardData?: Record<string, unknown>) {
+  (globalThis as Record<string, unknown>).WebSocketRequestResponsePair ??= class {
+    constructor(public req: string, public res: string) {}
+  };
+  const { sql } = makeSql();
+  const sockets: { ws: Record<string, unknown>; tags: string[] }[] = [];
+  const ctx = {
+    storage: { sql, setAlarm() {} },
+    setWebSocketAutoResponse() {},
+    getWebSocketAutoResponseTimestamp() { return null; },
+    acceptWebSocket(ws: Record<string, unknown>, tags: string[]) { sockets.push({ ws, tags }); },
+    getWebSockets(tag?: string) { return (tag ? sockets.filter((s) => s.tags.includes(tag)) : sockets).map((s) => s.ws); },
+    getTags(ws: Record<string, unknown>) { return sockets.find((s) => s.ws === ws)?.tags ?? []; },
+    waitUntil(p: Promise<unknown>) { void p; },
+  };
+  const env = { HUB_KEY: "hub-secret", APP_KEY: "app-secret" };
+  const hub = new Hub(ctx as never, env as never);
+
+  const ws = {
+    readyState: 1,
+    sent: [] as string[],
+    send(raw: string) {
+      this.sent.push(raw);
+      const msg = JSON.parse(raw) as { type?: string; id?: number; path?: string };
+      if (msg.type === "http" && msg.path === "/v1/board" && msg.id != null) {
+        const bytes = new TextEncoder().encode(
+          JSON.stringify(liveBoardData ?? { asking: [], working: [], poses: {}, subagents: {} }),
+        );
+        queueMicrotask(() => {
+          void hub.webSocketMessage(this as never, JSON.stringify({
+            type: "http_head", id: msg.id, status: 200, headers: { "Content-Type": "application/json" },
+          }));
+          void hub.webSocketMessage(this as never, JSON.stringify({
+            type: "http_body", id: msg.id, data: Buffer.from(bytes).toString("base64"),
+          }));
+          void hub.webSocketMessage(this as never, JSON.stringify({
+            type: "http_end", id: msg.id,
+          }));
+        });
+      }
+    },
+    deserializeAttachment() { return { ready: true, default: true }; },
+    serializeAttachment() {},
+  };
+  ctx.acceptWebSocket(ws, ["cloud"]);
+  hub.board.receive("cloud", {
+    type: "hello",
+    home: "~",
+    engines: { antigravity: { models: ["gemini-pro"], default: "gemini-pro" } },
+    busy: [],
+    default: true,
+  });
+  return { hub, sql };
+}
+
+function seedAgent(
+  hub: Hub,
+  opts: {
+    name: string;
+    displayName: string;
+    sessionId: string;
+    channel?: string;
+    spawnedBy?: string | null;
+    pin?: string;
+    working?: number;
+    repo?: string;
+    briefTitle?: string;
+  },
+) {
+  const place = { machine: "cloud", path: "~/workspace" };
+  const model = { engine: "antigravity", model: "gemini-pro" };
+  hub.board.create(opts.name, place, model, opts.channel ?? opts.name, opts.repo ?? "");
+  hub.board.sql.exec(
+    "UPDATE agents SET display_name = ?, brief_title = ?, session_id = ?, spawned_by = ?, pin = ?, working = ? WHERE name = ?",
+    opts.displayName,
+    opts.briefTitle ?? "",
+    opts.sessionId,
+    opts.spawnedBy ?? null,
+    opts.pin ?? "none",
+    opts.working ?? 0,
+    opts.name,
+  );
+}
+
+describe("GET /v1/sessions/:id/overview", () => {
+  it("scopes coordinator tracks strictly to owned agents and derives real statuses without fake completed", async () => {
+    const { hub } = makeHub({
+      asking: ["sess-ask"],
+      working: ["sess-work"],
+      poses: { "sess-work": "working" },
+      subagents: {},
+    });
+
+    seedAgent(hub, { name: "proj-a", displayName: "Project A", sessionId: "sess-a", pin: "toplevel" });
+    seedAgent(hub, { name: "proj-b", displayName: "Unrelated Project B", sessionId: "sess-b", pin: "toplevel" });
+    seedAgent(hub, { name: "track-ask", displayName: "Layout Track", sessionId: "sess-ask", spawnedBy: "proj-a", briefTitle: "Checking padding" });
+    seedAgent(hub, { name: "track-card", displayName: "Card Track", sessionId: "sess-card", spawnedBy: "proj-a" });
+    seedAgent(hub, { name: "track-work", displayName: "Build Track", sessionId: "sess-work", pin: "proj-a", working: 1, briefTitle: "Compiling Swift" });
+    seedAgent(hub, { name: "track-ready", displayName: "Report Track", sessionId: "sess-ready", spawnedBy: "proj-a", briefTitle: "Report done" });
+    seedAgent(hub, { name: "track-watch", displayName: "Nightly Watch", sessionId: "sess-watch", spawnedBy: "proj-a" });
+
+    // Even if proj-a once posted to proj-b, proj-b must NOT leak into proj-a's owned tracks.
+    hub.board.post("proj-a", "proj-a", "FYI", "hello @proj-b", ["proj-b"]);
+
+    // track-card sends an interactive card with buttons + attached mockup screenshot & PR link.
+    const cardAgent = hub.board.agent("track-card")!;
+    hub.board.call(cardAgent, "send_message", {
+      text: "Three options ready for review",
+      last_message: true,
+      card: {
+        blocks: [
+          { type: "section", text: "Pick a direction" },
+          { type: "actions", elements: [{ type: "button", id: "opt_a", label: "Option A", style: "primary" }] },
+        ],
+      },
+      attached_outputs: [
+        { kind: "file", ref: "/home/ada/artifacts/track-card/mockup.png", title: "Mockup A" },
+        { kind: "link", ref: "https://github.com/example/repo/pull/42", title: "PR #42" },
+      ],
+    });
+
+    // track-ready has an unread mirrored reply.
+    hub.mirror.push({
+      machine: "cloud",
+      id: "sess-ready",
+      first: true,
+      stamp: "s1",
+      summary: { id: "sess-ready", title: "Report Track", unread_at: 2000, read_at: 1000, updated: 2000, working: false },
+      detail: { id: "sess-ready", title: "Report Track", working: false },
+      items: [],
+    });
+
+    // Scheduled wakes: one for track-watch (owned) and one for proj-b (unrelated).
+    const futureMs = Date.now() + 3600_000;
+    hub.board.sql.exec(
+      "INSERT INTO later (sender, channel, title, text, recipients, at) VALUES (?, ?, ?, ?, ?, ?)",
+      "track-watch", "track-watch", "Check queue", "check", JSON.stringify(["track-watch"]), futureMs,
+    );
+    hub.board.sql.exec(
+      "INSERT INTO later (sender, channel, title, text, recipients, at) VALUES (?, ?, ?, ?, ?, ?)",
+      "proj-b", "proj-b", "Unrelated check", "check", JSON.stringify(["proj-b"]), futureMs,
+    );
+
+    const data = await overview.sessionOverview(hub, "sess-a");
+    const parsed = SessionOverview.parse(data);
+
+    expect(parsed.is_coordinator).toBe(true);
+    const names = parsed.tracks.map((t) => t.name);
+    expect(names).not.toContain("proj-b");
+    expect(names).toEqual(expect.arrayContaining(["track-ask", "track-card", "track-work", "track-ready", "track-watch"]));
+
+    const byName = new Map(parsed.tracks.map((t) => [t.name, t]));
+    expect(byName.get("track-ask")?.status).toBe("needs_input");
+    expect(byName.get("track-ask")?.status_reason).toBe("question");
+    expect(byName.get("track-card")?.status).toBe("needs_input");
+    expect(byName.get("track-card")?.status_reason).toBe("card");
+    expect(byName.get("track-card")?.artifacts.map((a) => a.name)).toContain("Mockup A");
+    expect(byName.get("track-work")?.status).toBe("working");
+    expect(byName.get("track-ready")?.status).toBe("ready");
+    expect(byName.get("track-ready")?.unread).toBe(true);
+    expect(byName.get("track-watch")?.status).toBe("idle");
+    expect(byName.get("track-watch")?.next_wake).toBeGreaterThan(0);
+
+    // Deliverables and references aggregated from tracks.
+    expect(parsed.deliverables.some((d) => d.name === "Mockup A" && d.kind === "image")).toBe(true);
+    expect(parsed.references.some((r) => r.name === "PR #42" && r.kind === "link")).toBe(true);
+
+    // Scheduled wakes scoped only to proj-a + owned tracks.
+    expect(parsed.scheduled.map((s) => s.agent)).toEqual(["track-watch"]);
+
+    // Once user replies to track-card, pending card clears needs_input.
+    hub.board.recordChat(person.id, "track-card", "Go with Option A", ["track-card"]);
+    const afterReply = await overview.sessionOverview(hub, "sess-a");
+    const cardTrackAfter = afterReply.tracks.find((t) => t.name === "track-card");
+    expect(cardTrackAfter?.status).not.toBe("needs_input");
+  });
+
+  it("returns worker workspace context, touched files, deliverables, and parent coordinator", async () => {
+    const { hub } = makeHub();
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+    seedAgent(hub, {
+      name: "ui-worker",
+      displayName: "UI Worker",
+      sessionId: "sess-ui",
+      spawnedBy: "lead",
+      repo: "agentix",
+    });
+
+    hub.mirror.push({
+      machine: "cloud",
+      id: "sess-ui",
+      first: true,
+      stamp: "s1",
+      summary: { id: "sess-ui", title: "UI Worker", updated: 3000, working: false },
+      detail: { id: "sess-ui", title: "UI Worker", working: false },
+      items: [
+        {
+          id: "t1",
+          ord: 1,
+          ts: 2500,
+          kind: "tool",
+          tool: { name: "edit_file", path: "/home/ada/worktrees/ui-worker/agentix/app/Swarm/PaneOverviewView.swift", status: "done" },
+        },
+        {
+          id: "t2",
+          ord: 2,
+          ts: 2600,
+          kind: "tool",
+          tool: {
+            name: "write_file",
+            status: "done",
+            artifact: { name: "Prototype", relPath: "index.html", kind: "html", userFacing: true, requestFeedback: true },
+          },
+        },
+      ],
+    });
+
+    const res = await hub.fetch(new Request("https://hub.test/v1/sessions/sess-ui/overview", {
+      headers: { Authorization: "Bearer app-secret" },
+    }));
+    expect(res.status).toBe(200);
+    const parsed = SessionOverview.parse(await res.json());
+
+    expect(parsed.is_coordinator).toBe(false);
+    expect(parsed.workspace.repo).toBe("agentix");
+    expect(parsed.workspace.branch).toBe("ui-worker");
+    expect(parsed.workspace.files.map((f) => f.name)).toContain("PaneOverviewView.swift");
+    expect(parsed.deliverables.some((d) => d.rel_path === "index.html" && d.needs_review === true)).toBe(true);
+    expect(parsed.connected.map((c) => c.name)).toEqual(["lead"]);
+    expect(parsed.connected[0].relation).toBe("parent");
+  });
+
+  it("keeps artifact_approvals strictly read-only, selects newest mirrored write, separates same path across machines, and handles multi-recipient schedules", async () => {
+    const { hub, sql } = makeHub();
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+
+    // Seed 8 owned tracks so track-7 (8th) exercises the non-R2 mirrored fallback path.
+    for (let i = 0; i < 8; i += 1) {
+      const name = `worker-${i}`;
+      const machine = i === 0 ? "machine-a" : i === 1 ? "machine-b" : "cloud";
+      const place = { machine, path: "~/workspace" };
+      const model = { engine: "antigravity", model: "gemini-pro" };
+      hub.board.create(name, place, model, name, "");
+      hub.board.sql.exec(
+        "UPDATE agents SET display_name = ?, session_id = ?, spawned_by = ?, created = ? WHERE name = ?",
+        `Worker ${i}`,
+        `sess-w${i}`,
+        "lead",
+        10_000 - i * 100, // worker-7 is oldest, so it ranks 8th (> top 6)
+        name,
+      );
+    }
+
+    // Track 7 has two mirrored writes to result.md (ts 100 then ts 200) and an approved mtime=200 row.
+    hub.mirror.push({
+      machine: "cloud",
+      id: "sess-w7",
+      first: true,
+      stamp: "s1",
+      summary: { id: "sess-w7", title: "Worker 7", updated: 200, working: false },
+      detail: { id: "sess-w7", title: "Worker 7", working: false },
+      items: [
+        {
+          id: "w1",
+          ord: 1,
+          ts: 100,
+          kind: "tool",
+          tool: {
+            name: "write_file",
+            status: "done",
+            artifact: { name: "Result v1", relPath: "result.md", kind: "markdown", userFacing: true, requestFeedback: true },
+          },
+        },
+        {
+          id: "w2",
+          ord: 2,
+          ts: 200,
+          kind: "tool",
+          tool: {
+            name: "write_file",
+            status: "done",
+            artifact: { name: "Result v2", relPath: "result.md", kind: "markdown", userFacing: true, requestFeedback: true },
+          },
+        },
+      ],
+    });
+    hub.artifacts.approve("sess-w7", "result.md", 250, 200);
+
+    // Two tracks on different machines attach the exact same path `/tmp/a.png`.
+    hub.board.call(hub.board.agent("worker-0")!, "send_message", {
+      text: "Image from machine A",
+      last_message: true,
+      attached_outputs: [{ kind: "file", ref: "/tmp/a.png", title: "a.png (A)" }],
+    });
+    hub.board.call(hub.board.agent("worker-1")!, "send_message", {
+      text: "Image from machine B",
+      last_message: true,
+      attached_outputs: [{ kind: "file", ref: "/tmp/a.png", title: "a.png (B)" }],
+    });
+
+    // One scheduled `later` post addressed to both worker-0 and worker-1.
+    const futureMs = Date.now() + 3600_000;
+    hub.board.sql.exec(
+      "INSERT INTO later (sender, channel, title, text, recipients, at) VALUES (?, ?, ?, ?, ?, ?)",
+      "lead", "lead", "Sync both", "check", JSON.stringify(["worker-0", "worker-1", "worker-0"]), futureMs,
+    );
+
+    const beforeApprovals = sql.exec("SELECT session, rel_path, approved_at, mtime FROM artifact_approvals").toArray();
+    expect(beforeApprovals).toHaveLength(1);
+
+    const res = await hub.fetch(new Request("https://hub.test/v1/sessions/sess-lead/overview", {
+      headers: { Authorization: "Bearer app-secret" },
+    }));
+    expect(res.status).toBe(200);
+    const parsed = SessionOverview.parse(await res.json());
+
+    // 1) GET /overview must NEVER delete or mutate artifact_approvals, and must pick latest version (v2, ts 200) as approved.
+    const afterApprovals = sql.exec("SELECT session, rel_path, approved_at, mtime FROM artifact_approvals").toArray();
+    expect(afterApprovals).toEqual(beforeApprovals);
+
+    const w7 = parsed.tracks.find((t) => t.name === "worker-7");
+    expect(w7?.status).toBe("idle");
+    expect(w7?.status_reason).toBeNull();
+    expect(w7?.artifacts).toHaveLength(1);
+    expect(w7?.artifacts[0].name).toBe("Result v2");
+    expect(w7?.artifacts[0].mtime).toBe(200);
+    expect(w7?.artifacts[0].needs_review).toBe(false);
+
+    // 2) Same path `/tmp/a.png` on machine-a and machine-b must both survive dedup with distinct ids.
+    const tmpImages = parsed.deliverables.filter((d) => d.path === "/tmp/a.png");
+    expect(tmpImages).toHaveLength(2);
+    expect(new Set(tmpImages.map((d) => d.machine))).toEqual(new Set(["machine-a", "machine-b"]));
+    expect(new Set(tmpImages.map((d) => d.id)).size).toBe(2);
+
+    // 3) Multi-recipient scheduled post emits one row per unique recipient (no duplicate for repeated worker-0).
+    expect(parsed.scheduled.map((s) => s.agent)).toEqual(["worker-0", "worker-1"]);
+
+    // 4) Writing a newer revision (ts 350 > approved_at 250) re-flags needs_review/needs_input while STILL keeping artifact_approvals untouched.
+    hub.mirror.push({
+      machine: "cloud",
+      id: "sess-w7",
+      first: true,
+      stamp: "s2",
+      summary: { id: "sess-w7", title: "Worker 7", updated: 350, working: false },
+      detail: { id: "sess-w7", title: "Worker 7", working: false },
+      items: [
+        {
+          id: "w1",
+          ord: 1,
+          ts: 100,
+          kind: "tool",
+          tool: {
+            name: "write_file",
+            status: "done",
+            artifact: { name: "Result v1", relPath: "result.md", kind: "markdown", userFacing: true, requestFeedback: true },
+          },
+        },
+        {
+          id: "w2",
+          ord: 2,
+          ts: 200,
+          kind: "tool",
+          tool: {
+            name: "write_file",
+            status: "done",
+            artifact: { name: "Result v2", relPath: "result.md", kind: "markdown", userFacing: true, requestFeedback: true },
+          },
+        },
+        {
+          id: "w3",
+          ord: 3,
+          ts: 350,
+          kind: "tool",
+          tool: {
+            name: "write_file",
+            status: "done",
+            artifact: { name: "Result v3", relPath: "result.md", kind: "markdown", userFacing: true, requestFeedback: true },
+          },
+        },
+      ],
+    });
+    const resAfterRewrite = await hub.fetch(new Request("https://hub.test/v1/sessions/sess-lead/overview", {
+      headers: { Authorization: "Bearer app-secret" },
+    }));
+    expect(resAfterRewrite.status).toBe(200);
+    const parsedAfterRewrite = SessionOverview.parse(await resAfterRewrite.json());
+    const afterRewriteApprovals = sql.exec("SELECT session, rel_path, approved_at, mtime FROM artifact_approvals").toArray();
+    expect(afterRewriteApprovals).toEqual(beforeApprovals);
+    const w7After = parsedAfterRewrite.tracks.find((t) => t.name === "worker-7");
+    expect(w7After?.status).toBe("needs_input");
+    expect(w7After?.status_reason).toBe("approval");
+    expect(w7After?.artifacts[0].name).toBe("Result v3");
+    expect(w7After?.artifacts[0].mtime).toBe(350);
+    expect(w7After?.artifacts[0].needs_review).toBe(true);
+  });
+
+  it("isolates pending action cards per agent in shared channels, preserves earlier unanswered cards, and normalizes last_work vs created units", async () => {
+    const { hub } = makeHub();
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+    seedAgent(hub, { name: "a2", displayName: "Agent Two", sessionId: "sess-a2", channel: "shared", spawnedBy: "lead" });
+    seedAgent(hub, { name: "a3", displayName: "Agent Three", sessionId: "sess-a3", channel: "shared", spawnedBy: "lead" });
+
+    // Make a2 older in created (ms) than a3, but give a2 a newer assistant step (last_work in seconds).
+    const baseMs = 1_700_000_000_000;
+    hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = ?", baseMs, "a2");
+    hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = ?", baseMs + 10_000, "a3");
+    hub.board.sql.exec(
+      "INSERT INTO steps (agent, step, role, tool, text, ts) VALUES (?, ?, ?, ?, ?, ?)",
+      "a2", 1, "assistant", null, "working", baseMs + 60_000,
+    );
+
+    // a2 sends an interactive action card, then follows up with a plain text note.
+    hub.board.call(hub.board.agent("a2")!, "send_message", {
+      text: "Approve deploy?",
+      last_message: false,
+      card: {
+        blocks: [
+          { type: "section", text: "Deploy now?" },
+          { type: "actions", elements: [{ type: "button", id: "go", label: "Deploy", style: "primary" }] },
+        ],
+      },
+    });
+    hub.board.call(hub.board.agent("a2")!, "send_message", {
+      text: "Standing by for your click.",
+      last_message: true,
+    });
+
+    // User replies ONLY to a3 in the shared channel; a2's card must stay needs_input.
+    hub.board.recordChat(person.id, "shared", "Hey a3, check logs", ["a3"]);
+    const afterA3Reply = await overview.sessionOverview(hub, "sess-lead");
+    const a2Before = afterA3Reply.tracks.find((t) => t.name === "a2");
+    expect(a2Before?.status).toBe("needs_input");
+    expect(a2Before?.status_reason).toBe("card");
+
+    // Once user replies specifically to a2, a2's card clears.
+    hub.board.recordChat(person.id, "shared", "Pressed Deploy", ["a2"]);
+    const afterA2Reply = await overview.sessionOverview(hub, "sess-lead");
+    const a2After = afterA2Reply.tracks.find((t) => t.name === "a2");
+    expect(a2After?.status).not.toBe("needs_input");
+    // Verify a2 (with newer last_work in seconds) sorts ahead of a3 (no last_work, newer created in ms).
+    expect(afterA2Reply.tracks.map((t) => t.name)).toEqual(["a2", "a3"]);
+  });
+
+  it("preserves pending-card tracks and scheduled agent_session across 80 owned tracks under the 60-track cap", async () => {
+    const { hub } = makeHub();
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+
+    for (let i = 0; i < 80; i += 1) {
+      const name = `a${i}`;
+      seedAgent(hub, { name, displayName: `Agent ${i}`, sessionId: `sess-a${i}`, spawnedBy: "lead" });
+      // Make a0, a1, a2 the OLDEST tracks (ranks 78–80 by created time).
+      hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = ?", 1_700_000_000_000 + i * 1000, name);
+    }
+
+    // Oldest track a2 has an unanswered button card.
+    hub.board.call(hub.board.agent("a2")!, "send_message", {
+      text: "Need decision on a2",
+      last_message: true,
+      card: {
+        blocks: [
+          { type: "section", text: "Confirm?" },
+          { type: "actions", elements: [{ type: "button", id: "ok", label: "OK", style: "primary" }] },
+        ],
+      },
+    });
+
+    // All 60 newer tracks (a20..a79) had button cards that were ALREADY answered by the user;
+    // answered historical cards must NOT crowd out a2's genuinely unanswered card.
+    for (let i = 20; i < 80; i += 1) {
+      const name = `a${i}`;
+      hub.board.call(hub.board.agent(name)!, "send_message", {
+        text: `Old card on ${name}`,
+        last_message: true,
+        card: {
+          blocks: [
+            { type: "section", text: "Done?" },
+            { type: "actions", elements: [{ type: "button", id: "go", label: "Go", style: "primary" }] },
+          ],
+        },
+      });
+      hub.board.recordChat(person.id, name, "Answered", [name]);
+    }
+
+    // Oldest tracks a0 and a1 (outside the 60 idle tracks) have scheduled wakes.
+    const futureMs = Date.now() + 3600_000;
+    hub.board.sql.exec(
+      "INSERT INTO later (sender, channel, title, text, recipients, at) VALUES (?, ?, ?, ?, ?, ?)",
+      "lead", "lead", "Check oldest", "check", JSON.stringify(["a0", "a1"]), futureMs,
+    );
+
+    const parsed = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    expect(parsed.tracks).toHaveLength(60);
+    const a2 = parsed.tracks.find((t) => t.name === "a2");
+    expect(a2?.status).toBe("needs_input");
+    expect(a2?.status_reason).toBe("card");
+    expect(parsed.scheduled.map((s) => [s.agent, s.agent_session])).toEqual([
+      ["a0", "sess-a0"],
+      ["a1", "sess-a1"],
+    ]);
+
+    // Sending 15 follow-up plain notes after the unanswered card must NOT dismiss a2's needs_input status.
+    for (let n = 0; n < 15; n += 1) {
+      hub.board.call(hub.board.agent("a2")!, "send_message", {
+        text: `Follow-up note ${n}`,
+        last_message: true,
+      });
+    }
+    const afterNotes = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    const a2AfterNotes = afterNotes.tracks.find((t) => t.name === "a2");
+    expect(a2AfterNotes?.status).toBe("needs_input");
+    expect(a2AfterNotes?.status_reason).toBe("card");
+    expect(a2AfterNotes?.summary).toBe("Follow-up note 14");
+
+    // Once the user replies mentioning a2 after the card, a2 is no longer needs_input
+    // (and as one of the oldest idle tracks, it drops behind the 60 newer tracks).
+    hub.board.recordChat(person.id, "a2", "Approved", ["a2"]);
+    const afterReply = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    expect(afterReply.tracks.find((t) => t.name === "a2")).toBeUndefined();
+    expect(afterReply.tracks.some((t) => t.status === "needs_input")).toBe(false);
+  });
+
+  it("keeps unanswered action cards active even after >12 follow-up plain notes on small boards", async () => {
+    const { hub } = makeHub();
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead" });
+    seedAgent(hub, { name: "worker", displayName: "Worker", sessionId: "sess-w", spawnedBy: "lead" });
+
+    hub.board.call(hub.board.agent("worker")!, "send_message", {
+      text: "Approve deploy?",
+      last_message: true,
+      card: {
+        blocks: [
+          { type: "section", text: "Deploy now?" },
+          { type: "actions", elements: [{ type: "button", id: "go", label: "Deploy", style: "primary" }] },
+        ],
+      },
+    });
+    for (let n = 0; n < 15; n += 1) {
+      hub.board.call(hub.board.agent("worker")!, "send_message", {
+        text: `Extra note ${n}`,
+        last_message: true,
+      });
+    }
+
+    const beforeReply = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    const w1 = beforeReply.tracks.find((t) => t.name === "worker");
+    expect(w1?.status).toBe("needs_input");
+    expect(w1?.status_reason).toBe("card");
+    expect(w1?.summary).toBe("Extra note 14");
+
+    hub.board.recordChat(person.id, "worker", "Go ahead", ["worker"]);
+    const afterReply = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    const w2 = afterReply.tracks.find((t) => t.name === "worker");
+    expect(w2?.status).toBe("idle");
+    expect(w2?.status_reason).toBeNull();
+  });
+});

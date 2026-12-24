@@ -848,15 +848,32 @@ struct SwarmPane: View {
 
         case .web(let id):
             if let tab = nav.webTabs[id] {
-                PageView(tab: tab)
-                    .overlay {
-                        if tab.url == nil {
-                            Color.paper.allowsHitTesting(false)
-                        }
+                let hasInlineTabs = !nav.openPaneTabs(in: scopeID).isEmpty
+                VStack(spacing: 0) {
+                    if hasInlineTabs {
+                        let controls = SafariBarLayout.controls(availableWidth: barWidth, isMac: Idiom.isMac)
+                        SafariAddressCapsule(
+                            tab: tab,
+                            scopeID: scopeID,
+                            historyInMenu: barWidth < SafariBarLayout.historyThreshold(isMac: Idiom.isMac),
+                            reloadInMenu: controls.reloadInMenu,
+                            onClose: { nav.closePaneTab(.web(tab.id), in: scopeID) }
+                        )
+                        .padding(.horizontal, PaneSafariBar.horizontalPad)
+                        .padding(.top, 4)
+                        .padding(.bottom, 6)
                     }
-                    .id(tab.id)
-                    .padding(.top, effectiveBarHeight)
-                    .ignoresSafeArea(.container, edges: .bottom)
+                    PageView(tab: tab)
+                        .overlay {
+                            if tab.url == nil {
+                                Color.paper.allowsHitTesting(false)
+                            }
+                        }
+                        .id(tab.id)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .padding(.top, effectiveBarHeight)
+                .ignoresSafeArea(.container, edges: .bottom)
             } else {
                 overview.onAppear { fallBack() }
             }
@@ -866,9 +883,9 @@ struct SwarmPane: View {
                 .id(node)
                 .ignoresSafeArea(.container, edges: [.top, .bottom])
 
-        case .artifact(let relPath):
+        case .artifact(let relPath, let ownerSID):
             ArtifactPaneView(
-                sessionID: nav.artifactSessionID ?? nav.active ?? scopeID,
+                sessionID: ownerSID ?? nav.artifactSessionID ?? nav.active ?? scopeID,
                 relPath: relPath,
                 scopeID: scopeID,
                 topPadding: artifactTopPadding,

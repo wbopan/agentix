@@ -165,11 +165,17 @@ extension AppModel {
             // Refresh peers whenever this visible chat has active subagents (or just finished one).
             // Note: `hasSubs` means channel subscriptions, whereas `subagents` is the active subagent count.
             if freshForDetail, visibleSessionIDs.contains(st.id), ((st.subagents ?? 0) > 0 || prevSubagents > 0) {
-                Task { await self.loadPeers(st.id) }
+                Task {
+                    await self.loadPeers(st.id)
+                    await self.loadOverview(st.id)
+                }
             }
         case "peers":
             guard let sid = e.session ?? e.id, let list = e.peers else { return }
             applyPeers(list, for: sid)
+            if visibleSessionIDs.contains(sid) {
+                Task { await self.loadOverview(sid) }
+            }
         case "progress":
             guard let sid = e.session ?? e.id else { return }
             if details.peek(sid) != nil && !watermarks.shouldApplyToDetail(sid, seq: e.seq) { return }
@@ -183,6 +189,9 @@ extension AppModel {
             if liveSummaries.peek(sid) != summary { liveSummaries[sid] = summary }
         case "artifacts":
             guard let sid = e.session ?? e.id, let list = e.artifacts else { return }
+            if visibleSessionIDs.contains(sid) {
+                Task { await self.loadOverview(sid) }
+            }
             if details.peek(sid) != nil && !watermarks.shouldApplyToDetail(sid, seq: e.seq) { return }
             if artifactsBySession[sid] != list { artifactsBySession[sid] = list }
             details[sid]?.artifacts = list

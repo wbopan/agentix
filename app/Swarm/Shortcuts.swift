@@ -385,7 +385,9 @@ enum Cmd {
                                needs: { $0.paneChat && $0.nav.showPane && $0.nav.pane != .members }) { ctx in
         let nav = ctx.nav
         guard let scope = nav.active else { return nil }
-        if case .web(let id) = nav.pane {
+        if let activeTab = nav.activePaneTab(in: scope) {
+            nav.closePaneTab(activeTab, in: scope)
+        } else if case .web(let id) = nav.pane {
             nav.closeTab(.web(id), in: scope)
         } else if case .desktop(let node) = nav.pane {
             nav.closeDesktop(node, in: scope)

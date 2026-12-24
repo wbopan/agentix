@@ -342,6 +342,10 @@ struct API {
         return try await get("/v1/sessions/\(id)/peers", as: R.self, timeout: 30).peers
     }
 
+    func overview(_ id: String) async throws -> SessionOverview {
+        try await get("/v1/sessions/\(id)/overview", as: SessionOverview.self, timeout: 25)
+    }
+
     func meta() async throws -> Meta { try await get("/v1/meta") }
 
     func item(_ session: String, _ id: String) async throws -> Item {

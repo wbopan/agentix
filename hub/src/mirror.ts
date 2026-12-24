@@ -350,6 +350,17 @@ export class Mirror {
     return out;
   }
 
+  /** One mirrored session summary by id, or null if absent. */
+  summary(id: string): Row | null {
+    const row = this.all("SELECT summary FROM sessions WHERE id = ?", id)[0];
+    if (!row?.summary) return null;
+    try {
+      return JSON.parse(String(row.summary)) as Row;
+    } catch {
+      return null;
+    }
+  }
+
   /** One conversation with the newest `limit` visible items older than `before` (an item id or an ord), as a runner pages them. */
   page(id: string, limit: number | null, before: string | null): Row | null {
     const session = this.all("SELECT detail FROM sessions WHERE id = ?", id)[0];

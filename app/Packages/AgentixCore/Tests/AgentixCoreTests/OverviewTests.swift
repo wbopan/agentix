@@ -1,0 +1,114 @@
+import XCTest
+@testable import AgentixCore
+
+final class OverviewTests: XCTestCase {
+    func testPartitionTracksSeparatesSignalsRecentIdleEarlierAndScheduledMonitors() {
+        let now: Double = 100_000
+        let tracks: [OverviewTrack] = [
+            OverviewTrack(name: "t-old", displayName: "Old", status: .idle, lastTs: now - 10 * 3600),
+            OverviewTrack(name: "t-watch", displayName: "Monitor", status: .idle, lastTs: now - 120, nextWake: now + 3600),
+            OverviewTrack(name: "t-watch-busy", displayName: "Busy Monitor", status: .working, lastTs: now - 10, nextWake: now + 3600),
+            OverviewTrack(name: "t-ready", displayName: "Ready Track", status: .ready, lastTs: now - 300, unread: true),
+            OverviewTrack(name: "t-ask", displayName: "Asking Track", status: .needsInput, statusReason: .question, lastTs: now - 60),
+            OverviewTrack(name: "t-recent-idle", displayName: "Recent Idle", status: .idle, lastTs: now - 1800),
+        ]
+
+        let result = OverviewGrouping.partitionTracks(tracks, now: now)
+        XCTAssertEqual(result.active.map(\.name), ["t-ask", "t-watch-busy", "t-ready", "t-recent-idle"])
+        // Idle scheduled monitors live in Scheduled, not in Active or Earlier.
+        XCTAssertEqual(result.earlier.map(\.name), ["t-old"])
+    }
+
+    func testAvailableFiltersHidesStripForStandaloneWorker() {
+        let worker = SessionOverview(session: "s1", isCoordinator: false)
+        XCTAssertEqual(OverviewGrouping.availableFilters(for: worker), [])
+
+        let coordNoSched = SessionOverview(session: "s2", isCoordinator: true)
+        XCTAssertEqual(OverviewGrouping.availableFilters(for: coordNoSched), [.all, .files])
+
+        let coordWithSched = SessionOverview(
+            session: "s3",
+            isCoordinator: true,
+            scheduled: [
+                OverviewScheduled(id: 1, at: 200_000, channel: "ch", title: "Watch", sender: "a", agent: "a", agentLabel: "A")
+            ]
+        )
+        XCTAssertEqual(OverviewGrouping.availableFilters(for: coordWithSched), [.all, .files, .scheduled])
+    }
+
+    func testSessionOverviewDecodesSnakeCaseJSON() throws {
+        let json = """
+        {
+          "session": "sess-1",
+          "agent": "lead",
+          "is_coordinator": true,
+          "workspace": {
+            "repo": "agentix",
+            "branch": "lead",
+            "cwd": "~/workspace",
+            "machine": "cloud",
+            "files": []
+          },
+          "tracks": [
+            {
+              "name": "worker-1",
+              "display_name": "Worker One",
+              "brief_title": "UI work",
+              "session": "sess-w1",
+              "shape": "circle",
+              "color": "#112233",
+              "relation": "spawned",
+              "state": "idle",
+              "pose": "idle",
+              "status": "needs_input",
+              "status_reason": "card",
+              "summary": "Pick an option",
+              "last_ts": 1700000000,
+              "last_work": 1700000000,
+              "unread": true,
+              "next_wake": null,
+              "next_wake_title": null,
+              "subagent": false,
+              "artifacts": []
+            }
+          ],
+          "connected": [],
+          "deliverables": [],
+          "references": [],
+          "scheduled": []
+        }
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let decoded = try decoder.decode(SessionOverview.self, from: Data(json.utf8))
+        XCTAssertTrue(decoded.isCoordinator)
+        XCTAssertEqual(decoded.tracks.count, 1)
+        XCTAssertEqual(decoded.tracks[0].status, .needsInput)
+        XCTAssertEqual(decoded.tracks[0].statusReason, .card)
+        XCTAssertEqual(decoded.tracks[0].label, "Worker One")
+    }
+
+    func testMergedDeliverablesPreservesSamePathAcrossMachines() {
+        let ov = SessionOverview(
+            session: "sess-1",
+            deliverables: [
+                OverviewDeliverable(id: "file:mac-a:/tmp/a.png", name: "a.png", kind: .image, path: "/tmp/a.png", machine: "mac-a", mtime: 200),
+            ]
+        )
+        let local = [
+            ArtifactSummary(id: "a.png", name: "a.png", relPath: "a.png", kind: "image", mtime: 100, path: "/tmp/a.png", machine: "mac-b"),
+            ArtifactSummary(id: "a-dup.png", name: "a.png", relPath: "a-dup.png", kind: "image", mtime: 150, path: "/tmp/a.png", machine: "mac-a"),
+        ]
+        let merged = OverviewGrouping.mergedDeliverables(overview: ov, localArtifacts: local, sessionID: "sess-1")
+        XCTAssertEqual(merged.count, 2)
+        XCTAssertEqual(Set(merged.compactMap(\.machine)), Set(["mac-a", "mac-b"]))
+    }
+
+    func testScheduledRowKeyDisambiguatesMultiRecipientPost() {
+        let s1 = OverviewScheduled(id: 1, at: 1000, channel: "ch", title: "Sync", sender: "lead", agent: "a0", agentLabel: "A0")
+        let s2 = OverviewScheduled(id: 1, at: 1000, channel: "ch", title: "Sync", sender: "lead", agent: "a1", agentLabel: "A1")
+        XCTAssertNotEqual(s1.rowKey, s2.rowKey)
+        XCTAssertEqual(s1.rowKey, "1:a0")
+        XCTAssertEqual(s2.rowKey, "1:a1")
+    }
+}

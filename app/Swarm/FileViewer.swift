@@ -1117,53 +1117,61 @@ struct PhoneFilePage: View {
 
     var body: some View {
         let isNativeMedia = ref.isImage || ref.isPDF || ref.isMedia || ref.isQuickLook
+        let effectiveScope = scopeID ?? ""
+        let tabExtra: CGFloat = (!effectiveScope.isEmpty && !nav.openPaneTabs(in: effectiveScope).isEmpty) ? PhonePaneTabStrip.height : 0
         ZStack(alignment: .top) {
             FileViewerView(
                 ref: ref,
-                scopeID: scopeID ?? "",
-                topPadding: isNativeMedia ? (MembersView.topBarHeight + 4) : (MembersView.topBarHeight + 6),
-                minTopClearance: isNativeMedia ? 0 : (windowTopInset + MembersView.topBarHeight + 6),
+                scopeID: effectiveScope,
+                topPadding: isNativeMedia ? (MembersView.topBarHeight + tabExtra + 4) : (MembersView.topBarHeight + tabExtra + 6),
+                minTopClearance: isNativeMedia ? 0 : (windowTopInset + MembersView.topBarHeight + tabExtra + 6),
                 reloadTrigger: reloadTrigger,
                 controller: controller
             )
             .ignoresSafeArea(.container, edges: isNativeMedia ? [.bottom] : [.top, .bottom])
 
-            TopEdgeBlur(depth: MembersView.topBarBlurDepth)
+            TopEdgeBlur(depth: MembersView.topBarBlurDepth + tabExtra)
 
-            HStack(spacing: 8) {
-                Button {
-                    nav.phoneBack()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
-                        .glassControl(.circle)
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Button {
+                        nav.phoneBack()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
+                            .glassControl(.circle)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Back")
+
+                    Spacer(minLength: 0)
+
+                    FileCapsule(
+                        ref: ref,
+                        height: PaneSafariBar.circleSize,
+                        fontSize: 15,
+                        controller: controller,
+                        onReload: { reloadTrigger += 1 }
+                    )
+
+                    Spacer(minLength: 0)
+
+                    FileQuickActionButton(
+                        controller: controller,
+                        size: PaneSafariBar.circleSize,
+                        iconSize: PaneSafariBar.iconSize
+                    )
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Back")
+                .padding(.horizontal, MembersView.topBarHorizontalPad)
+                .padding(.top, MembersView.topBarTopPad)
+                .padding(.bottom, MembersView.topBarBottomPad)
 
-                Spacer(minLength: 0)
-
-                FileCapsule(
-                    ref: ref,
-                    height: PaneSafariBar.circleSize,
-                    fontSize: 15,
-                    controller: controller,
-                    onReload: { reloadTrigger += 1 }
-                )
-
-                Spacer(minLength: 0)
-
-                FileQuickActionButton(
-                    controller: controller,
-                    size: PaneSafariBar.circleSize,
-                    iconSize: PaneSafariBar.iconSize
-                )
+                if !effectiveScope.isEmpty {
+                    PhonePaneTabStrip(scopeID: effectiveScope, shown: .file(ref))
+                }
             }
-            .padding(.horizontal, MembersView.topBarHorizontalPad)
-            .padding(.top, MembersView.topBarTopPad)
-            .padding(.bottom, MembersView.topBarBottomPad)
         }
         .background(Color.paper)
     }
