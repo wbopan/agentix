@@ -584,6 +584,8 @@ final class Nav {
 
     /// Each conversation's closable tabs (pages) by conversation id; see `PaneTabs.swift`.
     var tabs: [String: [Pane]]
+    /// Per-conversation right-pane companion tabs (Tab 1 · single-row inline tabs).
+    var paneTabStrips: [String: PaneTabStrip] = [:]
     @ObservationIgnored var webTabs: [UUID: WebTab]
     /// iPhone: the machine whose desktop fills the screen.
     var desktopCover: String?
@@ -603,8 +605,147 @@ final class Nav {
     init() {
         (tabs, webTabs) = Self.loadTabs()
         paneLayouts = Self.loadPaneLayouts()
+        paneTabStrips = Self.loadPaneTabStrips(validWebIDs: Set(webTabs.keys))
         rootHost.onTranscriptReady = { [weak self] in self?.revealSplitIfReady() }
         rootHost.onVoiceRecordingChanged = { [weak self] _ in self?.syncVoiceRecordingState() }
+    }
+
+    private static let paneTabStripsKey = "paneTabStrips"
+
+    private static func loadPaneTabStrips(validWebIDs: Set<UUID>) -> [String: PaneTabStrip] {
+        guard let data = UserDefaults.standard.data(forKey: paneTabStripsKey),
+              let saved = try? JSONDecoder().decode([String: PaneTabStrip].self, from: data) else {
+            return [:]
+        }
+        var cleaned: [String: PaneTabStrip] = [:]
+        for (scope, strip) in saved {
+            let kept = strip.tabs.filter { tab in
+                if case .web(let id) = tab { return validWebIDs.contains(id) }
+                return true
+            }
+            if !kept.isEmpty { cleaned[scope] = PaneTabStrip(tabs: kept) }
+        }
+        return cleaned
+    }
+
+    func savePaneTabStrips() {
+        let nonEmpty = paneTabStrips.filter { !$0.value.isEmpty }
+        if let data = try? JSONEncoder().encode(nonEmpty) {
+            UserDefaults.standard.set(data, forKey: Self.paneTabStripsKey)
+        }
+    }
+
+    /// Open companion tabs for `scope` (empty when nothing has been opened beside Overview).
+    func openPaneTabs(in scope: String) -> [PaneTab] {
+        paneTabStrips[scope]?.tabs ?? []
+    }
+
+    /// The `PaneTab` matching the currently visible right-pane subpage, or `nil` on Overview.
+    func activePaneTab(in scope: String) -> PaneTab? {
+        switch pane {
+        case .members:
+            return nil
+        case .member(let id):
+            return .member(id)
+        case .web(let id):
+            return .web(id)
+        case .file(let ref):
+            return .file(ref)
+        case .artifact(let relPath):
+            return .artifact(sessionID: artifactSessionID ?? scope, relPath: relPath)
+        case .desktop(let node):
+            return .desktop(node)
+        }
+    }
+
+    /// Records `tab` into `scope`'s inline tab strip without duplicating equivalent entries.
+    func recordPaneTab(_ tab: PaneTab, in scope: String?) {
+        guard let scope, !scope.isEmpty else { return }
+        var strip = paneTabStrips[scope] ?? PaneTabStrip()
+        strip.open(tab)
+        paneTabStrips[scope] = strip
+        savePaneTabStrips()
+    }
+
+    /// Switches the right pane to `tab` (and ensures it is recorded in `scope`'s strip).
+    func selectPaneTab(_ tab: PaneTab, in scope: String) {
+        recordPaneTab(tab, in: scope)
+        switch tab {
+        case .member(let id):
+            guard id != current else {
+                pane = .members
+                return
+            }
+            if split {
+                showAgent(.member(id))
+            } else {
+                phoneOpen(.member(id))
+            }
+        case .web(let id):
+            show(id)
+        case .file(let ref):
+            if split {
+                pane = .file(ref)
+                setShowPane(true, animated: false)
+            } else {
+                phoneOpen(.file(ref))
+            }
+        case .artifact(let sid, let relPath):
+            artifactSessionID = sid
+            if split {
+                pane = .artifact(relPath)
+                setShowPane(true, animated: false)
+            } else {
+                phoneOpen(.artifact(relPath))
+            }
+        case .desktop(let node):
+            openDesktop(node, in: scope)
+        }
+    }
+
+    /// Closes `tab` from `scope`'s inline strip; if it was active, selects its neighbor or returns to Overview.
+    func closePaneTab(_ tab: PaneTab, in scope: String) {
+        let currentActive = activePaneTab(in: scope)
+        var strip = paneTabStrips[scope] ?? PaneTabStrip()
+        let nextTab = strip.close(tab, active: currentActive)
+        paneTabStrips[scope] = strip.isEmpty ? nil : strip
+        savePaneTabStrips()
+
+        if case .web(let id) = tab {
+            removeWebTabBacking(id, in: scope)
+        } else if case .desktop(let node) = tab {
+            if var list = openDesktops[scope] {
+                list.removeAll { $0 == node }
+                openDesktops[scope] = list.isEmpty ? nil : list
+            }
+            if desktopCover == node { desktopCover = nil }
+        }
+
+        guard currentActive?.id == tab.id else { return }
+        if let nextTab {
+            selectPaneTab(nextTab, in: scope)
+        } else {
+            if split {
+                pane = .members
+                agentPane = .members
+            } else {
+                pane = .members
+            }
+        }
+    }
+
+    func closeOtherPaneTabs(keeping tab: PaneTab, in scope: String) {
+        let existing = openPaneTabs(in: scope)
+        for other in existing where other.id != tab.id {
+            if case .web(let id) = other {
+                removeWebTabBacking(id, in: scope)
+            }
+        }
+        var strip = paneTabStrips[scope] ?? PaneTabStrip()
+        strip.closeOthers(keeping: tab)
+        paneTabStrips[scope] = strip.isEmpty ? nil : strip
+        savePaneTabStrips()
+        selectPaneTab(tab, in: scope)
     }
 
     private static func loadPaneLayouts() -> [String: PaneLayout] {
@@ -838,6 +979,17 @@ final class Nav {
                 let nextForwardID = SwarmRouting.resolvedSession(forwardID, replacements: replacements)
                 if nextForwardID != forwardID { keys.forwardPaneMember = nextForwardID }
             }
+            var stripsChanged = false
+            for key in Array(paneTabStrips.keys) {
+                var strip = paneTabStrips[key] ?? PaneTabStrip()
+                let before = strip
+                strip.rewriteMembers(replacements, excluding: current)
+                if strip != before {
+                    paneTabStrips[key] = strip.isEmpty ? nil : strip
+                    stripsChanged = true
+                }
+            }
+            if stripsChanged { savePaneTabStrips() }
         }
     }
 
@@ -897,6 +1049,11 @@ final class Nav {
             if keys.forwardPaneMember == oldID || keys.forwardPaneMember == target {
                 keys.forwardPaneMember = nil
             }
+            if var migratedStrip = paneTabStrips.removeValue(forKey: oldID) {
+                migratedStrip.rewriteMembers([oldID: target], excluding: target)
+                paneTabStrips[target] = migratedStrip.isEmpty ? nil : migratedStrip
+                savePaneTabStrips()
+            }
             current = target
         }
     }
@@ -909,6 +1066,7 @@ final class Nav {
             return
         }
         RecentUse.note(target)
+        recordPaneTab(.member(target), in: current)
         if split {
             showMember(target)
         } else {
@@ -919,6 +1077,9 @@ final class Nav {
     /// Opens a member beside the conversation; the conversation itself goes back to Overview.
     func showMember(_ conversation: String) {
         let target = resolvedSessionID(conversation)
+        if target != current {
+            recordPaneTab(.member(target), in: current)
+        }
         showAgent(target == current ? .members : .member(target))
     }
 
@@ -931,6 +1092,7 @@ final class Nav {
     func openArtifact(_ relPath: String, in sessionID: String) {
         guard !relPath.isEmpty else { return }
         artifactSessionID = sessionID
+        recordPaneTab(.artifact(sessionID: sessionID, relPath: relPath), in: current ?? sessionID)
         if split {
             pane = .artifact(relPath)
             setShowPane(true, animated: false)
@@ -970,6 +1132,7 @@ final class Nav {
             }
             return
         }
+        recordPaneTab(.file(ref), in: scope ?? current)
         if split {
             pane = .file(ref)
             setShowPane(true, animated: false)

@@ -9,6 +9,7 @@ import { bodyOf, FEED, json, objectOf, offline, showsPerson } from "./base";
 import * as fileserve from "./fileserve";
 import { withClientSendIdempotency } from "./idempotency";
 import * as machines from "./machines";
+import * as overview from "./overview";
 import * as relay from "./relay";
 import * as sessions from "./sessions";
 import { parseHistoryItemId } from "./sessions";
@@ -36,6 +37,10 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
   if (request.method === "GET" && parts[0] === "sessions" && parts[1] && parts.length === 3 && parts[2] === "peers") {
     const peers = await sessions.sessionPeers(h, parts[1]);
     return json({ peers });
+  }
+  if (request.method === "GET" && parts[0] === "sessions" && parts[1] && parts.length === 3 && parts[2] === "overview") {
+    const data = await overview.sessionOverview(h, parts[1]);
+    return json(data);
   }
   // The model picker's other account or engine. A board agent changes through the board, which drives its turns
   // (an account switched only on the runner would be switched back by the next turn); a conversation that is no

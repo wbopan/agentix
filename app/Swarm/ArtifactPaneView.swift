@@ -383,69 +383,75 @@ struct PhoneArtifactPage: View {
     }
 
     var body: some View {
+        let effectiveScope = scopeID ?? sessionID
+        let tabExtra: CGFloat = nav.openPaneTabs(in: effectiveScope).isEmpty ? 0 : PhonePaneTabStrip.height
         ZStack(alignment: .top) {
             ArtifactPaneView(
                 sessionID: sessionID,
                 relPath: relPath,
-                scopeID: scopeID ?? sessionID,
-                topPadding: MembersView.topBarHeight + 6,
-                minTopClearance: windowTopInset + MembersView.topBarHeight + 6,
+                scopeID: effectiveScope,
+                topPadding: MembersView.topBarHeight + tabExtra + 6,
+                minTopClearance: windowTopInset + MembersView.topBarHeight + tabExtra + 6,
                 reloadTrigger: reloadTrigger
             )
             .ignoresSafeArea(.container, edges: [.top, .bottom])
 
-            TopEdgeBlur(depth: MembersView.topBarBlurDepth)
+            TopEdgeBlur(depth: MembersView.topBarBlurDepth + tabExtra)
 
-            HStack(spacing: 8) {
-                Button {
-                    nav.phoneBack()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
-                        .glassControl(.circle)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Back")
-
-                Spacer(minLength: 0)
-
-                ArtifactCapsuleMenu(
-                    sessionID: sessionID,
-                    relPath: relPath,
-                    height: PaneSafariBar.circleSize,
-                    fontSize: 15,
-                    onSelect: { next in
-                        nav.phoneReplaceTop(.artifact(next))
-                    },
-                    onReload: { reloadTrigger += 1 }
-                )
-
-                Spacer(minLength: 0)
-
-                Menu {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
                     Button {
-                        Pasteboard.string = currentArtifact?.url ?? relPath
+                        nav.phoneBack()
                     } label: {
-                        Label("Copy Link", systemImage: "link")
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
+                            .glassControl(.circle)
                     }
-                    Button { reloadTrigger += 1 } label: {
-                        Label("Reload", systemImage: "arrow.clockwise")
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Back")
+
+                    Spacer(minLength: 0)
+
+                    ArtifactCapsuleMenu(
+                        sessionID: sessionID,
+                        relPath: relPath,
+                        height: PaneSafariBar.circleSize,
+                        fontSize: 15,
+                        onSelect: { next in
+                            nav.phoneReplaceTop(.artifact(next))
+                        },
+                        onReload: { reloadTrigger += 1 }
+                    )
+
+                    Spacer(minLength: 0)
+
+                    Menu {
+                        Button {
+                            Pasteboard.string = currentArtifact?.url ?? relPath
+                        } label: {
+                            Label("Copy Link", systemImage: "link")
+                        }
+                        Button { reloadTrigger += 1 } label: {
+                            Label("Reload", systemImage: "arrow.clockwise")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
+                            .glassControl(.circle)
                     }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
-                        .glassControl(.circle)
+                    .modifier(QuietMenu())
+                    .accessibilityLabel("Artifact Actions")
                 }
-                .modifier(QuietMenu())
-                .accessibilityLabel("Artifact Actions")
+                .padding(.horizontal, MembersView.topBarHorizontalPad)
+                .padding(.top, MembersView.topBarTopPad)
+                .padding(.bottom, MembersView.topBarBottomPad)
+
+                PhonePaneTabStrip(scopeID: effectiveScope, shown: .artifact(relPath))
             }
-            .padding(.horizontal, MembersView.topBarHorizontalPad)
-            .padding(.top, MembersView.topBarTopPad)
-            .padding(.bottom, MembersView.topBarBottomPad)
         }
         .background(Color.paper)
     }

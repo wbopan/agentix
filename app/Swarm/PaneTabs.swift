@@ -617,12 +617,16 @@ extension Nav {
             if case .web(let id) = tab { return webTabs[id]?.url == url && webTabs[id]?.node == node }
             return false
         }), case .web(let id) = existing {
+            recordPaneTab(.web(id), in: scope)
             show(id)
             return
         }
         let tab = WebTab(url: url, node: node)
         webTabs[tab.id] = tab
-        if let scope { tabs[scope, default: []].append(.web(tab.id)) }
+        if let scope {
+            tabs[scope, default: []].append(.web(tab.id))
+            recordPaneTab(.web(tab.id), in: scope)
+        }
         saveTabs()
         show(tab.id)
     }
@@ -646,8 +650,29 @@ extension Nav {
         desktopCover = nil
     }
 
+    /// Removes the backing `WebTab` entry and cookie store without changing navigation (called by `closePaneTab`).
+    func removeWebTabBacking(_ id: UUID, in scope: String) {
+        var list = tabs(in: scope)
+        if let i = list.firstIndex(of: .web(id)) {
+            list.remove(at: i)
+            tabs[scope] = list
+        }
+        dropTab(.web(id))
+    }
+
     /// Closes a webpage entry in `scope` and returns to Overview when it was active.
     func closeTab(_ tab: Pane, in scope: String) {
+        if case .web(let id) = tab {
+            var strip = paneTabStrips[scope] ?? PaneTabStrip()
+            let next = strip.close(.web(id), active: activePaneTab(in: scope))
+            paneTabStrips[scope] = strip.isEmpty ? nil : strip
+            savePaneTabStrips()
+            if pane == tab, let next {
+                removeWebTabBacking(id, in: scope)
+                selectPaneTab(next, in: scope)
+                return
+            }
+        }
         var list = tabs(in: scope)
         if let i = list.firstIndex(of: tab) {
             list.remove(at: i)
@@ -1028,6 +1053,11 @@ struct PhoneWebPage: View {
                 .padding(.top, MembersView.topBarTopPad)
                 .padding(.bottom, MembersView.topBarBottomPad)
                 .background(Color.paper.ignoresSafeArea(.container, edges: .top))
+
+                if let scopeID {
+                    PhonePaneTabStrip(scopeID: scopeID, shown: .web(tab.id))
+                        .background(Color.paper)
+                }
 
                 PageView(tab: tab)
                     .overlay {

@@ -405,6 +405,8 @@ final class AppModel {
     let details = Keyed<SessionDetail>()
     /// Interacted agents + running built-in subagents per conversation (`GET /v1/sessions/<id>/peers`).
     let peersBySession = Keyed<[PeerAgent]>()
+    /// Companion task overview per conversation (`GET /v1/sessions/<id>/overview`).
+    let overviewBySession = Keyed<SessionOverview>()
     /// Incremented whenever `load(id, force: true)` replaces an already-loaded session detail so
     /// `ChatView` reconciles via a non-animated full snapshot instead of a mass animated patch.
     var detailSnapshotVersion: [String: Int] = [:]
@@ -421,8 +423,12 @@ final class AppModel {
             if wasWorking && !s.working {
                 // A peer may finish without posting a message. Refresh its last work once, off the stream path.
                 Mentions.invalidate()
-                for id in visibleSessionIDs where peersBySession.peek(id)?.contains(where: { $0.session == s.id }) == true {
-                    Task { await self.loadPeers(id) }
+                for id in visibleSessionIDs where peersBySession.peek(id)?.contains(where: { $0.session == s.id }) == true
+                    || overviewBySession.peek(id)?.tracks.contains(where: { $0.session == s.id }) == true {
+                    Task {
+                        await self.loadPeers(id)
+                        await self.loadOverview(id)
+                    }
                 }
             }
         }
@@ -533,6 +539,7 @@ final class AppModel {
     @ObservationIgnored var detailLoads = DetailLoadTracker()
     var loadingOlder = Set<String>()
     var loadingPeers = Set<String>()
+    var loadingOverview = Set<String>()
     /// Sessions invalidated by a reset or a stream gap. Keep the cache visible while fetching.
     var stale = Set<String>()
     @ObservationIgnored var watermarks = StreamWatermarks()

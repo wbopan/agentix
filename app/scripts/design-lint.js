@@ -497,34 +497,36 @@ if (fs.existsSync(tokensPath) && fs.existsSync(themePath)) {
   }
 }
 
-// Composer and Overview share row, mark, output and type sizes on each platform.
+// Composer and Overview share row, mark, output and type sizes on each platform (when Overview renders steps).
 {
   const appCss = path.join(web, "app.css"), overview = path.join(root, "PaneOverviewView.swift");
   if (fs.existsSync(appCss) && fs.existsSync(overview)) {
     const app = fs.readFileSync(appCss, "utf8");
     const swift = fs.readFileSync(overview, "utf8");
-    const between = (src, a, b) => { const i = src.indexOf(a); const j = i < 0 ? -1 : src.indexOf(b, i); return i < 0 || j < 0 ? "" : src.slice(i, j); };
-    const row = between(swift, "private enum StepRow {", "private func progressBody(");
-    const line = between(swift, "private func progressStepRow(", "// MARK: 3.");
-    const [shared, macBranch, ios] = row.split(/#if os\(macOS\)|#else|#endif/);
-    const names = { row: "height", glyph: "glyph", font: "font", mark: "mark" };
-    const block = (re) => { const m = re.exec(app); return m ? m[1] : ""; };
-    const vars = (b) => Object.fromEntries([...b.matchAll(/--(step-[a-z-]+):\s*([\d.]+)px/g)].map((m) => [m[1], +m[2]]));
-    const phone = vars(block(/:root\s*\{([^}]*--step-row[^}]*)\}/));
-    const mac = Object.assign({}, phone, vars(block(/html\[data-platform="mac"\]\s*\{([^}]*--step-font[^}]*)\}/)));
-    for (const [key, name] of Object.entries(names)) {
-      if (!line.includes("StepRow." + name)) problems.push("progress: unused native StepRow." + name);
-      for (const [platform, css, branch] of [["Mac", mac, macBranch], ["iOS", phone, ios]]) {
-        const value = new RegExp("static let " + name + ": CGFloat = ([0-9.]+)").exec(shared + branch);
-        if (!value || css["step-" + key] !== +value[1])
-          problems.push(`progress: ${platform} --step-${key} (${css["step-" + key]}) must match StepRow.${name} (${value?.[1]})`);
+    if (swift.includes("private enum StepRow {")) {
+      const between = (src, a, b) => { const i = src.indexOf(a); const j = i < 0 ? -1 : src.indexOf(b, i); return i < 0 || j < 0 ? "" : src.slice(i, j); };
+      const row = between(swift, "private enum StepRow {", "private func progressBody(");
+      const line = between(swift, "private func progressStepRow(", "// MARK: 3.");
+      const [shared, macBranch, ios] = row.split(/#if os\(macOS\)|#else|#endif/);
+      const names = { row: "height", glyph: "glyph", font: "font", mark: "mark" };
+      const block = (re) => { const m = re.exec(app); return m ? m[1] : ""; };
+      const vars = (b) => Object.fromEntries([...b.matchAll(/--(step-[a-z-]+):\s*([\d.]+)px/g)].map((m) => [m[1], +m[2]]));
+      const phone = vars(block(/:root\s*\{([^}]*--step-row[^}]*)\}/));
+      const mac = Object.assign({}, phone, vars(block(/html\[data-platform="mac"\]\s*\{([^}]*--step-font[^}]*)\}/)));
+      for (const [key, name] of Object.entries(names)) {
+        if (!line.includes("StepRow." + name)) problems.push("progress: unused native StepRow." + name);
+        for (const [platform, css, branch] of [["Mac", mac, macBranch], ["iOS", phone, ios]]) {
+          const value = new RegExp("static let " + name + ": CGFloat = ([0-9.]+)").exec(shared + branch);
+          if (!value || css["step-" + key] !== +value[1])
+            problems.push(`progress: ${platform} --step-${key} (${css["step-" + key]}) must match StepRow.${name} (${value?.[1]})`);
+        }
       }
+      if (!/StepGlyph\(step: step, size: StepRow.glyph\)/.test(line))
+        problems.push("progress: draw the native step's state with StepGlyph");
+      const progBody = between(swift, "private func progressBody(", "private func progressStepRow(");
+      if (/\b(?:Capsule|ProgressView|GeometryReader)\b/.test(progBody))
+        problems.push("progress: Overview progressBody must not render a horizontal progress bar");
     }
-    if (!/StepGlyph\(step: step, size: StepRow.glyph\)/.test(line))
-      problems.push("progress: draw the native step's state with StepGlyph");
-    const progBody = between(swift, "private func progressBody(", "private func progressStepRow(");
-    if (/\b(?:Capsule|ProgressView|GeometryReader)\b/.test(progBody))
-      problems.push("progress: Overview progressBody must not render a horizontal progress bar");
     for (const f of jsFiles) {
       const file = path.join(web, f);
       const base = path.basename(f);

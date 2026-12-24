@@ -127,3 +127,96 @@ export const Triggers = z.object({
   subscriptions: z.array(z.object({ channel: z.string(), sender: z.string(), once: z.boolean(), created: z.number() })),
 });
 export type Triggers = z.infer<typeof Triggers>;
+
+export const OverviewTrackStatus = z.enum(["needs_input", "working", "ready", "idle"]);
+export type OverviewTrackStatus = z.infer<typeof OverviewTrackStatus>;
+
+export const OverviewStatusReason = z.enum(["question", "card", "approval", "unread", "working"]);
+export type OverviewStatusReason = z.infer<typeof OverviewStatusReason>;
+
+export const OverviewTrackRelation = z.enum(["subagent", "spawned", "pinned", "parent", "collaborator"]);
+export type OverviewTrackRelation = z.infer<typeof OverviewTrackRelation>;
+
+export const OverviewDeliverableKind = z.enum(["image", "html", "markdown", "pdf", "code", "file", "link"]);
+export type OverviewDeliverableKind = z.infer<typeof OverviewDeliverableKind>;
+
+export const OverviewDeliverable = z.object({
+  id: z.string(),
+  name: z.string(),
+  kind: OverviewDeliverableKind,
+  path: z.string().nullable().optional(),
+  rel_path: z.string().nullable().optional(),
+  url: z.string().nullable().optional(),
+  machine: z.string().nullable().optional(),
+  session: z.string().nullable().optional(),
+  owner_name: z.string().nullable().optional(),
+  owner_label: z.string().nullable().optional(),
+  summary: z.string().nullable().optional(),
+  mtime: z.number().nullable().optional(),
+  size: z.number().nullable().optional(),
+  needs_review: z.boolean().optional(),
+  badge: z.string().nullable().optional(),
+});
+export type OverviewDeliverable = z.infer<typeof OverviewDeliverable>;
+
+export const OverviewTrack = z.object({
+  name: z.string(),
+  display_name: z.string(),
+  brief_title: z.string(),
+  session: z.string().nullable(),
+  shape: z.string().nullable(),
+  color: z.string().nullable(),
+  relation: OverviewTrackRelation,
+  state: z.string(),
+  pose: z.string(),
+  status: OverviewTrackStatus,
+  status_reason: OverviewStatusReason.nullable().optional(),
+  summary: z.string(),
+  last_ts: z.number(),
+  last_work: z.number().nullable().optional(),
+  unread: z.boolean(),
+  next_wake: z.number().nullable().optional(),
+  next_wake_title: z.string().nullable().optional(),
+  subagent: z.boolean(),
+  since: z.number().optional(),
+  artifacts: z.array(OverviewDeliverable),
+});
+export type OverviewTrack = z.infer<typeof OverviewTrack>;
+
+export const OverviewScheduled = z.object({
+  id: z.number(),
+  at: z.number(),
+  channel: z.string(),
+  title: z.string(),
+  sender: z.string(),
+  agent: z.string(),
+  agent_label: z.string(),
+  agent_session: z.string().nullable(),
+  agent_shape: z.string().nullable(),
+  agent_color: z.string().nullable(),
+  self_wake: z.boolean(),
+});
+export type OverviewScheduled = z.infer<typeof OverviewScheduled>;
+
+export const OverviewWorkspace = z.object({
+  repo: z.string().nullable(),
+  branch: z.string().nullable(),
+  cwd: z.string().nullable(),
+  machine: z.string().nullable(),
+  files: z.array(OverviewDeliverable),
+});
+export type OverviewWorkspace = z.infer<typeof OverviewWorkspace>;
+
+/** Companion task overview (`GET /v1/sessions/<id>/overview`): owned tracks, deliverables, references, scheduled watches, and workspace files. */
+export const SessionOverview = z.object({
+  session: z.string(),
+  agent: z.string().nullable(),
+  is_coordinator: z.boolean(),
+  workspace: OverviewWorkspace,
+  tracks: z.array(OverviewTrack),
+  connected: z.array(OverviewTrack),
+  deliverables: z.array(OverviewDeliverable),
+  references: z.array(OverviewDeliverable),
+  scheduled: z.array(OverviewScheduled),
+});
+export type SessionOverview = z.infer<typeof SessionOverview>;
