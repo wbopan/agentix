@@ -607,7 +607,7 @@ test("web shell composer stays flush with chat stage across desktop and phone wi
   await page.setViewportSize({ width: 1440, height: 860 });
   await signIn(page, `#/chat/${id}`);
   await expect(chatFrame(page).locator(".agent-body").first()).toContainText("Alignment check reply.");
-  for (const w of [1440, 1280, 1200, 800, 799, 680, 390]) {
+  for (const w of [1440, 1280, 1200, 1040, 920, 800, 799, 680, 390]) {
     await page.setViewportSize({ width: w, height: 860 });
     await expect.poll(async () => {
       return page.evaluate(() => {
@@ -619,12 +619,12 @@ test("web shell composer stays flush with chat stage across desktop and phone wi
         const stageLeft = ir.left + blocks.left;
         const stageRight = ir.left + blocks.right;
         return {
-          leftDiff: Math.round(Math.abs(comp.left - stageLeft)),
-          rightDiff: Math.round(Math.abs(comp.right - stageRight)),
-          widthDiff: Math.round(Math.abs(comp.width - blocks.width)),
+          leftAligned: Math.abs(comp.left - stageLeft) <= 0.5,
+          rightAligned: Math.abs(comp.right - stageRight) <= 0.5,
+          widthAligned: Math.abs(comp.width - blocks.width) <= 0.5,
         };
       });
-    }, { timeout: 5000 }).toEqual({ leftDiff: 0, rightDiff: 0, widthDiff: 0 });
+    }, { timeout: 5000 }).toEqual({ leftAligned: true, rightAligned: true, widthAligned: true });
   }
 });
 

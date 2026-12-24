@@ -492,10 +492,10 @@ a[href] {
 #root {
   transition: opacity var(--t-arrive) ease-out;
   width: 100%;
-  max-width: calc(var(--read-w) + 2 * var(--pad-x));
+  max-width: calc(var(--read-w) + 2 * var(--stage-pad-x));
   margin: 0 auto;
-  padding-left: var(--pad-x);
-  padding-right: var(--pad-x);
+  padding-left: var(--stage-pad-x);
+  padding-right: var(--stage-pad-x);
   padding-top: calc(var(--inset-top) + var(--safe-top) + 12px);
   padding-bottom: calc(var(--dock-height) + var(--live-rest-gap));
 }
@@ -2837,7 +2837,7 @@ html[data-platform="ios"] .sel-pill-btn {
   /* Match .user-bubble max-width (capped at 540px on wide stages, or content column minus
      max(52px, 24%) left gutter on narrower viewports), plus 32px horizontal bleed padding so
      Liquid Glass outer shadows never clip. */
-  --user-col: min(100vw - 2 * var(--pad-x), var(--read-w));
+  --user-col: min(100vw - 2 * var(--stage-pad-x), var(--read-w));
   --pending-user-max: min(540px, calc(var(--user-col) - max(52px, var(--user-col) * .24)));
   max-width: calc(var(--pending-user-max) + 32px);
   max-height: calc(min(38dvh, calc(var(--vv-height) * 0.38), 300px) + 32px);

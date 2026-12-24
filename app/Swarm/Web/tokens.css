@@ -34,6 +34,10 @@
 
   /* Side margin of the conversation and the Overview: in line with the toolbar's round buttons. */
   --pad-x: 16px;
+  /* Responsive horizontal stage padding for the chat transcript, queued messages, and composer.
+     iPhone keeps the fixed 16 px --pad-x margin; iPad medium splits and Mac/Web medium panes
+     expand breathing room smoothly so bubbles and composer never feel cramped against pane edges. */
+  --stage-pad-x: var(--pad-x);
   /* Centered conversation stage width (messages, queued messages, composer share it).
      iOS/iPadOS uses a centered 640 px reading column (~37 CJK chars / line, matching Claude Duet
      on iPad) where AI bubbles span 100% with no horizontal stagger and iPhone naturally fits full
@@ -47,24 +51,24 @@
   --edge-swipe: 56px;
 }
 
+/* iPad split-view and medium panes (non-phone): keep 16 px in narrow Slide Over (<= 400 px),
+   ramp smoothly up to 48 px across medium splits (500-736 px), and leave portrait/landscape
+   (>= 736 px) centered at 640 px. Mirrors ComposerColumnLayout.padSidePadding. */
+html[data-platform="ios"]:not([data-phone="1"]) {
+  --stage-pad-x: clamp(var(--pad-x), calc(12vw - 32px), 48px);
+}
+
+/* Mac & desktop Web: smooth 8% side breathing room from 32 px (<= 400 px) up to 80 px
+   (1000-1120 px), reaching the centered 960 px stage cleanly at 1120 px+. AI bubbles stay 100%
+   on compact stages (<= 470 px), ramp right stagger smoothly from 0 to 64 px across 470-534 px
+   stages (no jump at 560 px or 820 px), and cap at 640 px above 704 px stages.
+   Mirrors ComposerColumnLayout.macSidePadding. */
 html[data-platform="mac"] {
   --pad-x: 32px;
+  --stage-pad-x: clamp(var(--pad-x), 8vw, 80px);
   --read-w: var(--read-w-mac);
-  --agent-bubble-max: min(640px, 76%);
+  --agent-bubble-max: clamp(min(100%, 470px), calc(100% - 64px), 640px);
   --user-bubble-max: min(540px, calc(100% - max(52px, 24%)));
-}
-
-@media (max-width: 819px) {
-  html[data-platform="mac"] {
-    --agent-bubble-max: min(600px, 84%);
-  }
-}
-
-@media (max-width: 559px) {
-  html[data-platform="mac"] {
-    --agent-bubble-max: 100%;
-    --user-bubble-max: calc(100% - max(52px, 24%));
-  }
 }
 
 /* Content that has just become ready: fades in where it stands. */

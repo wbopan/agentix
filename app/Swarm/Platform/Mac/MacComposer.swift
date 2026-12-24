@@ -133,9 +133,7 @@ final class ComposerView: NSView {
     }
 
     private var column: (x: CGFloat, width: CGFloat) {
-        let side = ComposerMetrics.side
-        let width = min(ComposerMetrics.readWidth, max(0, bounds.width - 2 * side))
-        return (((bounds.width - width) / 2).rounded(), width)
+        ComposerMetrics.column(in: bounds.width)
     }
 
     /// A new screen or chat resets the draft to `draft`; the same chat keeps what is typed.

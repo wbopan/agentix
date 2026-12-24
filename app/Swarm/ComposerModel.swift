@@ -94,8 +94,8 @@ enum ComposerMetrics {
     static let uiFont: CGFloat = 13.5
     static let subFont: CGFloat = 12
     static let plusSymbol: CGFloat = 15
-    static let side: CGFloat = 32
-    static let readWidth: CGFloat = 960
+    static let side: CGFloat = CGFloat(ComposerColumnLayout.macMinSide)
+    static let readWidth: CGFloat = CGFloat(ComposerColumnLayout.macReadWidth)
     static let brand: CGFloat = 15
     static let quoteInset: CGFloat = 4
     static let quoteHeight: CGFloat = 32
@@ -113,8 +113,8 @@ enum ComposerMetrics {
     static let uiFont: CGFloat = 15
     static let subFont: CGFloat = 13
     static let plusSymbol: CGFloat = 20
-    static let side: CGFloat = 16
-    static let readWidth: CGFloat = 640
+    static let side: CGFloat = CGFloat(ComposerColumnLayout.padMinSide)
+    static let readWidth: CGFloat = CGFloat(ComposerColumnLayout.padReadWidth)
     static let brand: CGFloat = 17
     static let quoteInset: CGFloat = 5
     static let quoteHeight: CGFloat = 36
@@ -136,6 +136,26 @@ enum ComposerMetrics {
     static let stackGap: CGFloat = 10
 
     static var isPhone: Bool { Idiom.isPhone }
+
+    /// Responsive horizontal margin per side matching `--stage-pad-x` in `Web/tokens.css`.
+    static func sidePadding(for containerWidth: CGFloat) -> CGFloat {
+#if os(macOS)
+        CGFloat(ComposerColumnLayout.macSidePadding(containerWidth: Double(containerWidth)))
+#else
+        CGFloat(ComposerColumnLayout.padSidePadding(containerWidth: Double(containerWidth)))
+#endif
+    }
+
+    /// Centered composer column geometry on the 0.5 pt dock grid, shared by Mac and iOS/iPadOS.
+    static func column(in containerWidth: CGFloat, sideOverride: CGFloat? = nil) -> (x: CGFloat, width: CGFloat) {
+        let side = Double(sideOverride ?? sidePadding(for: containerWidth))
+        let col = ComposerColumnLayout.column(
+            containerWidth: Double(containerWidth),
+            side: side,
+            readWidth: Double(readWidth)
+        )
+        return (CGFloat(col.x), CGFloat(col.width))
+    }
 
     /// iPhone at rest: the panel's corners concentric with the screen's (`--rest-inset`).
     static var restInset: CGFloat {
