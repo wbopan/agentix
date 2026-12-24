@@ -444,9 +444,10 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   await page.evaluate(() => { document.documentElement.dataset.platform = "mac"; });
   await flush();
   const macStandalone = await page.evaluate(measureStandalone);
-  const macExpectedAiW = Math.round(Math.min(640, macStandalone.colW * 0.76));
-  assert(macStandalone.pageOverflow <= 0 && macStandalone.colW >= 800 && macStandalone.bubbles.length === 6,
-    `Mac standalone block layout setup failed: ${JSON.stringify(macStandalone)}`);
+  const macExpectedColW = Math.round(Math.min(960, 900 - 2 * Math.min(80, Math.max(32, 900 * 0.08))));
+  const macExpectedAiW = Math.round(Math.min(640, macStandalone.colW - 64));
+  assert(macStandalone.pageOverflow <= 0 && Math.abs(macStandalone.colW - macExpectedColW) <= 2 && macStandalone.bubbles.length === 6,
+    `Mac standalone block layout setup failed: ${JSON.stringify(macStandalone)} (expectedColW=${macExpectedColW})`);
   assert(macStandalone.bubbles[0].bodyW < macExpectedAiW - 100,
     `Mac short prose bubble should still hug its text: ${JSON.stringify(macStandalone.bubbles[0])}`);
   assert(Math.abs(macStandalone.bubbles[1].bodyW - macExpectedAiW) <= 2 && Math.abs(macStandalone.bubbles[1].tblW - macExpectedAiW) <= 2,
@@ -506,23 +507,40 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     `Wide desktop 960/640/540 staggered layout mismatch: ${JSON.stringify(wideStagger)}`,
   );
 
-  // Medium split / portrait iPad (680px): smooth proportional stagger (~84% AI bubble)
-  await page.setViewportSize({ width: 680, height: 844 });
-  await flush();
-  const medStagger = await page.evaluate(() => {
-    const blocks = document.querySelector(".transcript-blocks")!.getBoundingClientRect();
-    const agentBody = document.querySelector('[data-block-type="agent"] .agent-body')!.getBoundingClientRect();
-    return {
-      stageW: Math.round(blocks.width),
-      aiW: Math.round(agentBody.width),
-      stagger: Math.round(blocks.right - agentBody.right),
-    };
-  });
-  const expectedMedAi = Math.round(Math.min(600, medStagger.stageW * 0.84));
-  assert(
-    Math.abs(medStagger.aiW - expectedMedAi) <= 2 && medStagger.stagger >= 80,
-    `Medium viewport responsive stagger mismatch: ${JSON.stringify(medStagger)} (expectedAi=${expectedMedAi})`,
-  );
+  // Medium Mac splits (680 / 760 / 820 / 920 / 1024 / 1120px): smooth 8% side breathing room
+  // (clamp 32..80px) and monotonic AI bubble growth up to 640px with >= 64px right stagger.
+  let prevAiW = 0;
+  for (const w of [680, 760, 820, 920, 1024, 1120]) {
+    await page.setViewportSize({ width: w, height: 844 });
+    await flush();
+    const medStagger = await page.evaluate((vw) => {
+      const blocks = document.querySelector(".transcript-blocks")!.getBoundingClientRect();
+      const agentBody = document.querySelector('[data-block-type="agent"] .agent-body')!.getBoundingClientRect();
+      return {
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        sideL: Math.round(blocks.left),
+        sideR: Math.round(vw - blocks.right),
+        stageW: Math.round(blocks.width),
+        aiW: Math.round(agentBody.width),
+        stagger: Math.round(blocks.right - agentBody.right),
+      };
+    }, w);
+    const pad = Math.min(80, Math.max(32, w * 0.08));
+    const expectedStage = Math.round(Math.min(960, w - 2 * pad));
+    const expectedSide = Math.round((w - expectedStage) / 2);
+    const expectedAi = Math.round(Math.min(640, expectedStage - 64));
+    assert(
+      medStagger.overflow <= 0 &&
+      Math.abs(medStagger.sideL - expectedSide) <= 2 &&
+      Math.abs(medStagger.sideR - expectedSide) <= 2 &&
+      Math.abs(medStagger.stageW - expectedStage) <= 2 &&
+      Math.abs(medStagger.aiW - expectedAi) <= 2 &&
+      medStagger.aiW >= prevAiW - 1 &&
+      medStagger.stagger >= 62,
+      `Medium Mac responsive padding/stagger mismatch at ${w}px: ${JSON.stringify(medStagger)} (expectedSide=${expectedSide}, expectedStage=${expectedStage}, expectedAi=${expectedAi}, prevAiW=${prevAiW})`,
+    );
+    prevAiW = medStagger.aiW;
+  }
 
   // Short reply hover bar hit-testing (PR #90 review fix): short bubbles ("I" with time-sep,
   // "OK" without) stay text-hugging while clamping .msg-hover-bar to the bubble's left edge so
@@ -607,7 +625,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
       ],
     });
   }, { look, members, nowSec });
-  for (const w of [820, 1024]) {
+  for (const w of [375, 560, 640, 680, 820, 1024]) {
     await page.setViewportSize({ width: w, height: 1180 });
     await flush();
     const ipad = await page.evaluate((vw) => {
@@ -635,23 +653,26 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
         sepCenterDiff: sep ? Math.round(Math.abs((sep.left + sep.right) / 2 - (blocks.left + blocks.right) / 2)) : -1,
       };
     }, w);
-    const expectedSide = Math.round((w - 640) / 2);
-    const expectedUserW = Math.round(640 - Math.max(52, 640 * 0.24));
+    const pad = Math.min(48, Math.max(16, w * 0.12 - 32));
+    const expectedStage = Math.round(Math.min(640, w - 2 * pad));
+    const expectedSide = Math.round((w - expectedStage) / 2);
+    const expectedUserW = Math.round(expectedStage - Math.max(52, expectedStage * 0.24));
+    const expectedIcardW = Math.round(Math.min(460, expectedStage));
     assert(
       ipad.overflow <= 0 &&
-      Math.abs(ipad.stageW - 640) <= 2 &&
+      Math.abs(ipad.stageW - expectedStage) <= 2 &&
       Math.abs(ipad.stageLeft - expectedSide) <= 2 &&
       Math.abs(ipad.stageRightGap - expectedSide) <= 2 &&
-      Math.abs(ipad.aiW - 640) <= 2 &&
+      Math.abs(ipad.aiW - expectedStage) <= 2 &&
       Math.abs(ipad.aiStagger) <= 2 &&
       ipad.shortAiW < 120 &&
-      Math.abs(ipad.codeAiW - 640) <= 2 &&
+      Math.abs(ipad.codeAiW - expectedStage) <= 2 &&
       Math.abs(ipad.userW - expectedUserW) <= 2 &&
       ipad.userRightDiff <= 2 &&
-      Math.abs(ipad.icardW - 460) <= 2 &&
-      Math.abs(ipad.qcardW - 640) <= 2 &&
+      Math.abs(ipad.icardW - expectedIcardW) <= 2 &&
+      Math.abs(ipad.qcardW - expectedStage) <= 2 &&
       ipad.sepCenterDiff >= 0 && ipad.sepCenterDiff <= 2,
-      `iPad centered 640px non-staggered layout mismatch at ${w}px: ${JSON.stringify(ipad)}`,
+      `iPad responsive centered layout mismatch at ${w}px: ${JSON.stringify(ipad)} (expectedStage=${expectedStage}, expectedSide=${expectedSide})`,
     );
   }
 

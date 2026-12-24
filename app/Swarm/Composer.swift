@@ -466,7 +466,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         if ComposerMetrics.isPhone {
             side = keyboardUp ? ComposerMetrics.keyboardGap : ComposerMetrics.restInset
         } else {
-            side = ComposerMetrics.side
+            side = ComposerMetrics.sidePadding(for: bounds.width)
         }
         let width = min(ComposerMetrics.readWidth, max(0, bounds.width - 2 * side))
         return ((bounds.width - width) / 2, width)

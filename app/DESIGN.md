@@ -44,9 +44,10 @@ between the two files.
 | Round button | `50%` | `Circle` | |
 | App-style icon square | | `Corner.icon(size)` | size × 0.25 |
 | Shape that slides off a screen corner | | `Corner.screen` | device's own |
-| Side margin on the phone (conversation, Overview) | `--pad-x` | `Space.side` | 16 (Mac page 32) |
+| Side margin on the phone (conversation, Overview) | `--pad-x` | `Space.side` | 16 (Mac page floor 32) |
+| Responsive stage side margin (conversation, queued messages, composer) | `--stage-pad-x` | `ComposerMetrics.sidePadding(for:)` (`ComposerColumnLayout`) | iPhone `16`; iPad `clamp(16px, calc(12vw - 32px), 48px)`; Mac/desktop Web `clamp(32px, 8vw, 80px)` |
 | Centered conversation stage width (messages, queued messages, composer) | `--read-w` / `--read-w-mac` | `ComposerMetrics.readWidth` | 640 (iOS/iPadOS), 960 (Mac/desktop Web) |
-| Individual bubble max width | `--agent-bubble-max` / `--user-bubble-max` | | iOS/iPadOS: AI `100%` (no stagger) / user `calc(100% - max(52px, 24%))`; Mac: AI `min(640px, 76%)` (medium `<820px`: `min(600px, 84%)`; compact `<560px`: `100%`) / user `min(540px, …)` |
+| Individual bubble max width | `--agent-bubble-max` / `--user-bubble-max` | | iOS/iPadOS: AI `100%` (no stagger) / user `calc(100% - max(52px, 24%))`; Mac: AI `min(640px, calc(100% - 64px))` (compact `<560px`: `100%`) / user `min(540px, …)` |
 | Edge strip where a sideways swipe opens a drawer | `--edge-swipe` | `Space.edgeSwipe` | 56 |
 | Edge of a surface sliding over another (iPhone drawers) | | `Depth.edge`, `.depthShadow` | 0.5 hairline (black 11% / white 20% in dark); shadows 6% r 1.5 and 8% r 9 cast 3 toward what lies under |
 | Fades, toggles, hover, press release | `--t-quick` | `Motion.quick` | 0.15 s |
@@ -626,26 +627,34 @@ How to build it (use these, do not write another):
  and the post-swap drawer-slide settle window so
  programmatic `scrollTo`/layout shrinks never flash a misplaced indicator on the left edge.
 - **Time stamps** (the user picked A, 2026-12-03; refined 2026-12-06): centered headers (`.time-sep`) mark day boundaries only (`Yesterday`, `Today`, weekday or date, never clock times) — once at the top if the conversation starts before today, and whenever the calendar day changes — in quiet `--ink-quiet` (`12px` iOS / `--font-sub` Mac). Clock times (`HH:MM`) stay beside their content at `--font-sub` `tabular-nums` in `--ink-quiet` (never outweighing day headers): left-aligned with the source arc for agent turns (`.turn-source-time` inside `.turn-source` / `.turn-source.turn-time`, after a 5-minute pause or a new source), and right-aligned above the user's blue bubble (`.user-time`, after a 5-minute pause or a day boundary). The avatar side status dates what already happened at the end of its line (see "Avatar side status", past-event stamp).
-- **Reading width & platform-specific bubble layout** (Mac Option A approved 2026-12-22; iPad Duet-matched rule refined 2026-12-22):
+- **Reading width & platform-specific bubble layout** (Mac Option A approved 2026-12-22; iPad Duet-matched rule refined 2026-12-22; medium-width breathing margins tuned 2026-12-24):
   - **Mac & desktop Web (`data-platform="mac"`, `#if os(macOS)`):** the centered conversation stage
-    (`--read-w: var(--read-w-mac)`, `960 px`) and flush edge-to-edge composer/queued messages open up
-    wide windows while individual bubbles stay capped at comfortable reading widths
-    (`--agent-bubble-max: min(640px, 76%)` on the left, `--user-bubble-max: min(540px, calc(100% - max(52px, 24%)))`
-    on the right). This leaves a `320 px` (~1/3) stagger corridor on wide screens so AI and user
-    messages separate horizontally like Claude Duet without stretching prose lines; centered
-    `.time-sep` and timeline events stay centered on the `960 px` stage, and `.msg-hover-bar` anchors
-    to `.agent-bubble`'s own top-right corner. Medium Mac viewports (`560–819 px`) relax
-    `--agent-bubble-max` to `min(600px, 84%)`; compact Mac viewports (`< 560 px`) fall back to `100%`.
-  - **iPad (`data-platform="ios"`, `#else`):** follows its own centered `640 px` reading column
-    (`--read-w: 640px`, `ComposerMetrics.readWidth = 640`, matching Claude Duet's ~639 pt iPad
-    measure) with generous left/right breathing margins instead of stretching to full width. Inside
-    that centered column, AI bubbles, code/tables, `.bpanel`, `.checklist`, and `.question-card` span
-    `100%` (`--agent-bubble-max: 100%`, no horizontal stagger), user bubbles and queued messages
-    right-align cleanly within the same column (`--user-bubble-max: calc(100% - max(52px, 24%))`),
-    and the composer stays flush with the `640 px` column edges.
-  - **iPhone (`data-platform="ios"` narrow):** fills viewport width minus `16 px` `--pad-x` margins,
-    with `100%` AI bubbles and `max(52px, 24%)` user left gutter. Tables and code wider than the
-    bubble scroll inside their own box; the page never scrolls sideways.
+    (`--read-w: var(--read-w-mac)`, `960 px`) and flush edge-to-edge composer/queued messages use a
+    smooth responsive horizontal margin (`--stage-pad-x: clamp(32px, 8vw, 80px)`, matching
+    `ComposerColumnLayout.macSidePadding` and Web shell `#composer`) so medium split panes
+    (`~600–1100 px`) keep generous ~7–8% breathing room on each side like Claude Duet instead of
+    hugging the pane walls, reaching the full centered `960 px` stage cleanly at `1120 px+`.
+    Individual bubbles stay capped at comfortable reading widths
+    (`--agent-bubble-max: min(640px, calc(100% - 64px))` on the left,
+    `--user-bubble-max: min(540px, calc(100% - max(52px, 24%)))` on the right), giving a
+    monotonic transition from a `64 px` stagger in medium splits up to a `320 px` (~1/3) stagger
+    corridor on wide screens without mid-width breakpoint jumps; centered `.time-sep` and timeline
+    events stay centered on the stage, and `.msg-hover-bar` anchors to `.agent-bubble`'s own
+    top-right corner (clamped to its left edge for short replies). Compact Mac viewports
+    (`< 560 px`) fall back to `100%` AI bubbles.
+  - **iPad (`data-platform="ios"` non-phone, `#else`):** follows its own centered `640 px` reading
+    column (`--read-w: 640px`, `ComposerMetrics.readWidth = 640`, matching Claude Duet's ~639 pt
+    iPad measure) with responsive side padding (`--stage-pad-x: clamp(16px, calc(12vw - 32px), 48px)`,
+    matching `ComposerColumnLayout.padSidePadding`): `16 px` in narrow Slide Over (`<= 400 px`),
+    ramping smoothly up to `48 px` across medium splits (`500–736 px`), and centered at `640 px` in
+    portrait/landscape (`>= 736 px`). Inside that column, long AI bubbles, code/tables, `.bpanel`,
+    `.checklist`, and `.question-card` span up to `100%` (`--agent-bubble-max: 100%`, no horizontal
+    stagger; short replies stay text-hugging), user bubbles and queued messages right-align cleanly
+    within the same column (`--user-bubble-max: calc(100% - max(52px, 24%))`), and the composer
+    stays flush with the column edges.
+  - **iPhone (`data-platform="ios"` `data-phone="1"`):** fills viewport width minus `16 px` `--pad-x`
+    margins, with `100%` AI bubbles and `max(52px, 24%)` user left gutter. Tables and code wider
+    than the bubble scroll inside their own box; the page never scrolls sideways.
 - **Earlier messages come by themselves**:
  scrolling up to within a screen of a conversation's top loads the page before it, as a short
  conversation (under two screens) always did; one request at a time. While it loads, the slot at
