@@ -12,19 +12,12 @@ export interface LineRect {
   right: number;
 }
 
-export interface SelectionGeometry {
-  lines: LineRect[];
-  firstEl: Element | null;
-  lastEl: Element | null;
-  hasOffscreenAbove: boolean;
-  hasOffscreenBelow: boolean;
-}
-
 export interface PillPlacementInput {
   lines: LineRect[];
   pillWidth: number;
   pillHeight: number;
-  viewportWidth: number;
+  leftLimit: number;
+  rightLimit: number;
   topLimit: number;
   bottomLimit: number;
   visibleBottom: number;
@@ -32,7 +25,31 @@ export interface PillPlacementInput {
   preferAbove?: boolean;
 }
 
-const NON_SELECTABLE_CHROME = ".katex-mathml, .sr-only, .md-code-head, .msg-hover-bar, .md-carousel-nav, .embed-expand-btn, button";
+export const MESSAGE_BODY = ".agent-body, .user-text, .inbox-body .bpanel-line, .question-title, .question-answer:not(.empty), .block-failure-text";
+export const INLINE_CHROME = ".sr-only, .md-code-head, .md-carousel-nav, .md-alert-title, .md-diff-sign, .task-box, .block-failure-count, button";
+const NON_SELECTABLE_CHROME = INLINE_CHROME + ", .katex-mathml";
+
+// WebKit can end a paragraph selection at the start of the next selectable block.
+// The DOM range then includes every intervening label, even with user-select: none.
+export function insideBody(range: Range, body: Element): Range {
+  const part = document.createRange();
+  part.selectNodeContents(body);
+  if (body.contains(range.startContainer)) part.setStart(range.startContainer, range.startOffset);
+  if (body.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
+  return part;
+}
+
+export function messageRanges(range: Range): Range[] {
+  const ancestor = range.commonAncestorContainer;
+  const el = ancestor instanceof Element ? ancestor : ancestor.parentElement;
+  if (!el) return [];
+  if (el.closest(MESSAGE_BODY)) return [range];
+  return Array.from(el.querySelectorAll(MESSAGE_BODY))
+    .filter(body => range.intersectsNode(body))
+    .map(body => insideBody(range, body))
+    .filter(part => !part.collapsed && part.toString().trim());
+}
+
 const CULL_BLOCK_TAGS = new Set([
   "LI", "P", "DIV", "PRE", "BLOCKQUOTE", "TR", "TABLE", "UL", "OL",
   "H1", "H2", "H3", "H4", "H5", "H6", "SECTION", "ARTICLE",
@@ -42,20 +59,14 @@ function clampNum(v: number, lo: number, hi: number): number {
   return Math.min(Math.max(v, lo), Math.max(lo, hi));
 }
 
-export function collectSelectionLines(range: Range, viewportHeight = window.innerHeight): SelectionGeometry {
+export function collectSelectionLines(range: Range, viewportHeight = window.innerHeight): LineRect[] {
   const rawRects: LineRect[] = [];
-  let firstEl: Element | null = null;
-  let lastEl: Element | null = null;
-  let sawSelectedText = false;
   const sub = document.createRange();
-  const bbox = range.getBoundingClientRect();
-  const hasOffscreenAbove = bbox.top < 0;
-  const hasOffscreenBelow = bbox.bottom > viewportHeight;
   const cullTop = -16;
   const cullBottom = viewportHeight + 16;
 
   const clipBounds = (el: Element | null): { left: number; right: number } | null => {
-    const scroller = el?.closest<HTMLElement>("pre, .md-table-wrap, .md-math");
+    const scroller = el?.closest<HTMLElement>("pre, .md-table-wrap, .md-math, .md-carousel-track");
     if (!scroller) return null;
     const sr = scroller.getBoundingClientRect();
     return sr.width > 0.5 ? { left: sr.left, right: sr.right } : null;
@@ -63,7 +74,7 @@ export function collectSelectionLines(range: Range, viewportHeight = window.inne
 
   const pushTextNode = (node: Text) => {
     const parent = node.parentElement;
-    if (!parent || parent.closest(NON_SELECTABLE_CHROME)) return;
+    if (!parent || !parent.closest(MESSAGE_BODY) || parent.closest(NON_SELECTABLE_CHROME)) return;
     let s = node === range.startContainer ? range.startOffset : 0;
     let e = node === range.endContainer ? range.endOffset : node.length;
     if (e <= s) return;
@@ -71,15 +82,15 @@ export function collectSelectionLines(range: Range, viewportHeight = window.inne
     while (s < e && /\s/.test(data[s])) s += 1;
     while (e > s && /\s/.test(data[e - 1])) e -= 1;
     if (e <= s) return;
-    sawSelectedText = true;
 
     sub.setStart(node, s);
     sub.setEnd(node, e);
     const clip = clipBounds(parent);
-    let added = false;
+    const folded = parent.closest(".block-user.clamp:not(.open) .user-text")?.getBoundingClientRect();
     for (const r of Array.from(sub.getClientRects())) {
       if (r.width <= 0.5 || r.height <= 4) continue;
       if (r.bottom <= 0 || r.top >= viewportHeight) continue;
+      if (folded && r.top >= folded.bottom) continue;
       let left = r.left;
       let right = r.right;
       if (clip) {
@@ -88,11 +99,6 @@ export function collectSelectionLines(range: Range, viewportHeight = window.inne
         if (right - left <= 0.5) continue;
       }
       rawRects.push({ top: r.top, bottom: r.bottom, left, right });
-      added = true;
-    }
-    if (added) {
-      if (!firstEl) firstEl = parent;
-      lastEl = parent;
     }
   };
 
@@ -131,19 +137,6 @@ export function collectSelectionLines(range: Range, viewportHeight = window.inne
     }
   }
 
-  if (!rawRects.length && !sawSelectedText) {
-    for (const r of Array.from(range.getClientRects())) {
-      if (r.width > 0.5 && r.height > 4) {
-        rawRects.push({ top: r.top, bottom: r.bottom, left: r.left, right: r.right });
-      }
-    }
-    if (!rawRects.length) {
-      if (bbox && (bbox.width > 0.5 || bbox.height > 4)) {
-        rawRects.push({ top: bbox.top, bottom: bbox.bottom, left: bbox.left, right: bbox.right });
-      }
-    }
-  }
-
   // Merge inline segments on the same visual line (inline <code>, bold, links, CJK, KaTeX).
   rawRects.sort((a, b) => a.top - b.top || a.left - b.left);
   const lines: LineRect[] = [];
@@ -169,11 +162,11 @@ export function collectSelectionLines(range: Range, viewportHeight = window.inne
     }
   }
 
-  return { lines, firstEl, lastEl, hasOffscreenAbove, hasOffscreenBelow };
+  return lines;
 }
 
 export function computeSelectionPillPosition(input: PillPlacementInput): { left: number; top: number } | null {
-  const { lines, pillWidth, pillHeight, viewportWidth, topLimit, bottomLimit, visibleBottom, gap, preferAbove } = input;
+  const { lines, pillWidth, pillHeight, leftLimit, rightLimit, topLimit, bottomLimit, visibleBottom, gap, preferAbove } = input;
   const visible = lines.filter((l) => l.bottom > 0 && l.top < visibleBottom);
   if (!visible.length) return null;
 
@@ -205,8 +198,8 @@ export function computeSelectionPillPosition(input: PillPlacementInput): { left:
   const anchorW = Math.max(0, anchorLine.right - anchorLine.left);
   const desiredLeft = anchorW <= pillWidth
     ? anchorLine.left + anchorW / 2 - pillWidth / 2
-    : clampNum(lastLine.right - pillWidth, anchorLine.left, anchorLine.right - pillWidth);
-  const left = clampNum(desiredLeft, 12, viewportWidth - pillWidth - 12);
+    : anchorLine.right - pillWidth;
+  const left = clampNum(desiredLeft, leftLimit, rightLimit - pillWidth);
 
   return { left: Math.round(left), top: Math.round(top) };
 }
