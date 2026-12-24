@@ -195,7 +195,8 @@ extension AppModel {
                     && !detailLoads.canJoin(id: id, currentRestGeneration: API.currentRestSessionGeneration)
                 guard hasCacheOrError || stuckOnRetired else { continue }
                 let fresh = shown.contains(id) && details[id] != nil && !watermarks.detailBehind(id, streamFrom: replayFrom)
-                if !fresh { group.addTask { await self.load(id, force: true) } }
+                let alreadyFailedInShown = shown.contains(id) && details[id] == nil && failed[id] != nil
+                if !fresh && !alreadyFailedInShown { group.addTask { await self.load(id, force: true) } }
                 group.addTask { await self.loadPeers(id) }
             }
         }
@@ -378,6 +379,7 @@ extension AppModel {
         for plan in plans {
             Task { [weak self] in
                 guard let self,
+                      !self.reconnecting,
                       let current = self.detailLoads.entry(for: plan.sessionID),
                       current.generation == plan.expectedGeneration,
                       current.restGeneration < targetRestGeneration else { return }
@@ -430,7 +432,7 @@ extension AppModel {
         }
         for id in recovery.failedToReload {
             Task { [weak self] in
-                guard let self, self.details.peek(id) == nil, self.loading[id] == nil else { return }
+                guard let self, !self.reconnecting, self.details.peek(id) == nil, self.loading[id] == nil else { return }
                 await self.load(id, force: true)
             }
         }

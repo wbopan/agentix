@@ -156,21 +156,40 @@ struct RestConnectionHealthTests {
         requestsSent["pane-b", default: 0] += 1
 
         // t=20: pane-a times out -> rotates REST gen 1 -> 2.
+        // In production, `onRestSessionRotated` plans supersedes synchronously BEFORE pane-a's
+        // catch handler calls `advanceAttempt`, and each scheduled Task re-checks `restGeneration < 2`.
         let rot1 = health.recordFailure(generation: 1, code: .timedOut, startedAt: 0, at: 20, critical: true)
         #expect(rot1 == .init(from: 1, to: 2, reason: "critical_timeout"))
+        let plans1 = tracker.plansForRotation(visibleSessionIDs: visible, newRestGeneration: 2)
+        #expect(plans1 == [
+            .init(sessionID: "pane-a", expectedGeneration: 1, nextAttempt: 1, promoteFromWarm: false),
+            .init(sessionID: "pane-b", expectedGeneration: 1, nextAttempt: 1, promoteFromWarm: false),
+        ])
 
-        // pane-a advances to attempt 1 (final attempt, 35s) on REST gen 2.
+        // pane-a's catch handler immediately advances to attempt 1 (final attempt, 35s) on REST gen 2.
         #expect(tracker.advanceAttempt(id: "pane-a", generation: 1, to: 1, restGeneration: 2, now: 20))
         requestsSent["pane-a", default: 0] += 1
 
-        // Rotation callback plans supersede for pane-b (consumes its retry budget: nextAttempt = 1),
-        // while pane-a already claimed gen 2 so it is skipped.
-        let plans1 = tracker.plansForRotation(visibleSessionIDs: visible, newRestGeneration: 2)
-        #expect(plans1 == [.init(sessionID: "pane-b", expectedGeneration: 1, nextAttempt: 1, promoteFromWarm: false)])
-
-        // Execute supersede plan for pane-b -> starts attempt 1 (final attempt, 35s) on gen 2.
-        tracker.begin(id: "pane-b", generation: 2, startingAttempt: 1, restGeneration: 2, now: 20, warm: false)
-        requestsSent["pane-b", default: 0] += 1
+        // Scheduled supersede Tasks run on the next turn: pane-a already claimed gen 2 so its plan
+        // is skipped (no double-fetch), while pane-b executes at nextAttempt = 1 (final attempt).
+        var executed: [String] = []
+        for plan in plans1 {
+            if let current = tracker.entry(for: plan.sessionID),
+               current.generation == plan.expectedGeneration,
+               current.restGeneration < 2 {
+                executed.append(plan.sessionID)
+                tracker.begin(
+                    id: plan.sessionID,
+                    generation: current.generation + 1,
+                    startingAttempt: plan.nextAttempt,
+                    restGeneration: 2,
+                    now: 20,
+                    warm: false
+                )
+                requestsSent[plan.sessionID, default: 0] += 1
+            }
+        }
+        #expect(executed == ["pane-b"])
 
         // Even if another rotation occurs at t=40 (e.g. a third request times out), neither pane-a nor pane-b
         // is reset because both are already on their final attempt.
