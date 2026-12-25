@@ -10,6 +10,7 @@ import SwiftUI
 final class HostContainerView: NSView {
     weak var hostWebView: SwarmWebView?
     private weak var composer: ComposerView?
+    private var lastAdoptedBounds: CGRect = .zero
     /// The Mac has no docked software keyboard; kept at 0 for shared `ChatWebHost` queries.
     let keyboardOverlap: CGFloat = 0
     var keyboardCovers: CGFloat { 0 }
@@ -33,6 +34,7 @@ final class HostContainerView: NSView {
     func release() {
         if hostWebView?.owner === self { hostWebView?.owner = nil }
         hostWebView = nil
+        lastAdoptedBounds = .zero
     }
 
     /// How much of the page's foot the composer covers: what the page keeps its transcript clear of.
@@ -57,7 +59,7 @@ final class HostContainerView: NSView {
         let target = bounds
         guard ScrollIndicatorPolicy.canAdoptFrame(target) else { return }
         var adopted = false
-        let frameChanged = webView.frame != target
+        let frameChanged = webView.frame != target || lastAdoptedBounds != target
         if webView.superview !== self || frameChanged {
             Trace.log("web_frame", ["from": webView.frame, "to": target, "adopt": webView.superview !== self])
         }
@@ -65,7 +67,7 @@ final class HostContainerView: NSView {
             let hadFocus = webView.composer?.isEditing == true
             webView.removeFromSuperview()
             webView.translatesAutoresizingMaskIntoConstraints = true
-            webView.autoresizingMask = [.width, .height]
+            webView.autoresizingMask = []
             webView.frame = target
             addSubview(webView, positioned: .below, relativeTo: nil)
             adoptComposer(webView.composer)
@@ -75,16 +77,18 @@ final class HostContainerView: NSView {
         } else if frameChanged {
             webView.frame = target
         }
+        var composerResized = false
         if let composer, composer.superview === self, composer.frame != target {
             composer.frame = target
-            composer.needsLayout = true
-            composer.layoutSubtreeIfNeeded()
+            composer.syncLayout(animated: false)
+            composerResized = true
         }
+        lastAdoptedBounds = target
         webView.onAttachToWindow?()
         if adopted || frameChanged {
             webView.onBoundsChange?(target.size)
         }
-        if adopted || frameChanged || notifyIfChanged {
+        if adopted || frameChanged || composerResized || notifyIfChanged {
             webView.onLayoutChange?()
         }
     }
@@ -94,10 +98,10 @@ final class HostContainerView: NSView {
         guard let next else { return }
         next.removeFromSuperview()
         next.translatesAutoresizingMaskIntoConstraints = true
-        next.autoresizingMask = [.width, .height]
+        next.autoresizingMask = []
         next.frame = bounds
         addSubview(next, positioned: .above, relativeTo: hostWebView)
-        next.layoutSubtreeIfNeeded()
+        next.syncLayout(animated: false)
         MotionProbe.shared.keyboardDock = next
     }
 

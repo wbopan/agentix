@@ -1059,6 +1059,9 @@ if (bad) process.exit(1);
   if (!changedSlice.includes("composer.syncLayout(animated: animated)")) {
     problems.push("MacChatWebHost.swift: composerChanged(animated:) must forward to composer.syncLayout(animated: animated)");
   }
+  if (hostSrc.includes("autoresizingMask = [.width, .height]") || !hostSrc.includes("lastAdoptedBounds")) {
+    problems.push("MacChatWebHost.swift: must disable autoresizingMask and track lastAdoptedBounds so window/split resizes always fire onLayoutChange and syncComposerCovers");
+  }
   if (!composerSrc.includes("func syncLayout(animated: Bool = false)") ||
       !composerSrc.includes("Motion.animateFrame(") ||
       !composerSrc.includes("state.completionVisible") ||

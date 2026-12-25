@@ -539,8 +539,13 @@ export function createScrollController(deps: ScrollDeps) {
       const nextKey = `${x},${w},${ph}`;
       panelChanged = nextKey !== dockPanelKey;
       dockPanelKey = nextKey;
-      rootStyle.setProperty("--panel-x", `${x}px`);
-      rootStyle.setProperty("--panel-w", `${w}px`);
+      if (w > 0) {
+        rootStyle.setProperty("--panel-x", `${x}px`);
+        rootStyle.setProperty("--panel-w", `${w}px`);
+      } else {
+        rootStyle.removeProperty("--panel-x");
+        rootStyle.removeProperty("--panel-w");
+      }
       const mask = covers > 0 ? Math.max(0, covers - ph / 2) : 0;
       rootStyle.setProperty("--composer-mask-height", `${mask}px`);
       rootStyle.setProperty("--composer-mask-fade", `${Math.min(mask, ph / 2)}px`);

@@ -72,8 +72,8 @@
   --composer-mask-fade: 0px;
   --dock-float: 0px;
   --kb-offset: 0px;
-  --panel-x: 16px;
-  --panel-w: 0px;
+  --panel-w: min(calc(var(--vp-w, 100vw) - 2 * var(--stage-pad-x)), var(--read-w));
+  --panel-x: calc((var(--vp-w, 100vw) - var(--panel-w)) / 2);
   --composer-mask-height: 0px;
   --board-indent: 22px;
   --hairline: 1px;
@@ -2867,11 +2867,11 @@ html[data-platform="ios"] .sel-pill-btn {
   align-items: flex-end;
   gap: 6px;
   /* Match .user-bubble max-width (capped at 540px on wide stages, or content column minus
-     max(52px, 24%) left gutter on narrower viewports), plus 32px horizontal bleed padding so
-     Liquid Glass outer shadows never clip. */
-  --user-col: min(100vw - 2 * var(--stage-pad-x), var(--read-w));
+     max(52px, 24%) left gutter on narrower viewports), clamped to the dock column so cards never
+     overflow past the composer's leading edge, plus 32px horizontal bleed padding for glass shadows. */
+  --user-col: min(var(--vp-w, 100vw) - 2 * var(--stage-pad-x), var(--read-w));
   --pending-user-max: min(540px, calc(var(--user-col) - max(52px, var(--user-col) * .24)));
-  max-width: calc(var(--pending-user-max) + 32px);
+  max-width: calc(min(var(--pending-user-max), var(--panel-w)) + 32px);
   max-height: calc(min(38dvh, calc(var(--vv-height) * 0.38), 300px) + 32px);
   overflow: visible;
   overscroll-behavior: contain;
