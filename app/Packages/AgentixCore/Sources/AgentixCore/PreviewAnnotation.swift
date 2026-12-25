@@ -211,7 +211,7 @@ public enum SafariBarLayout {
         if isMac {
             return CapsuleControls(
                 historyInMenu: availableWidth < historyThreshold(isMac: true),
-                reloadInMenu: availableWidth < 280
+                reloadInMenu: availableWidth < 304
             )
         }
         return CapsuleControls(
@@ -225,11 +225,11 @@ public enum SafariBarLayout {
     public static func addressTitleWidth(availableWidth: CGFloat, isMac: Bool, hasRegionButton: Bool) -> CGFloat {
         let layout = controls(availableWidth: availableWidth, isMac: isMac)
         let outerPad: CGFloat = isMac ? 24 : 32
-        let circle: CGFloat = isMac ? 32 : 44
+        let circle: CGFloat = isMac ? 36 : 44
         let outerButtons: CGFloat = hasRegionButton ? 3 : 2
         let outerGaps: CGFloat = outerButtons * 8
         let capsuleWidth = availableWidth - outerPad - outerButtons * circle - outerGaps
-        let mini: CGFloat = isMac ? 24 : 32
+        let mini: CGFloat = isMac ? 26 : 32
         let miniCount: CGFloat = 1 + (layout.reloadInMenu ? 0 : 1) + (layout.historyInMenu ? 0 : 2)
         let capsuleOverhead: CGFloat = 12 + miniCount * mini + 4
         return capsuleWidth - capsuleOverhead

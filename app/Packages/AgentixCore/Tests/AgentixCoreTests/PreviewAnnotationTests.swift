@@ -129,7 +129,7 @@ struct PreviewAnnotationTests {
 
     @Test("Safari bar folds inline controls cleanly across narrow and medium iPad and Mac widths")
     func safariBarOverflowGuard() {
-        for w: CGFloat in [300, 319, 320, 340, 360, 400, 440, 500] {
+        for w: CGFloat in [300, 303, 304, 319, 320, 340, 359, 360, 400, 440, 500] {
             let iosTitleW = SafariBarLayout.addressTitleWidth(availableWidth: w, isMac: false, hasRegionButton: true)
             #expect(iosTitleW >= 60, "iPad width \(w) must keep at least 60pt for address title, got \(iosTitleW)")
             let macTitleW = SafariBarLayout.addressTitleWidth(availableWidth: w, isMac: true, hasRegionButton: true)

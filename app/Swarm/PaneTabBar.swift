@@ -978,7 +978,7 @@ private struct SafariInlineWebTabPill: View {
                 .accessibilityLabel("Close \(webTab.name)")
             } else {
                 Image(systemName: isHTTPS ? "lock.fill" : "globe")
-                    .font(.system(size: isHTTPS ? 10.5 : 12, weight: .medium))
+                    .font(.system(size: isHTTPS ? 11 : 12.5, weight: .medium))
                     .foregroundStyle(Color.ink2)
                     .allowsHitTesting(false)
             }
@@ -986,7 +986,7 @@ private struct SafariInlineWebTabPill: View {
         .frame(width: 16, height: 16)
 #else
         Image(systemName: isHTTPS ? "lock.fill" : "globe")
-            .font(.system(size: isHTTPS ? 10.5 : 12, weight: .medium))
+            .font(.system(size: isHTTPS ? 11 : 12.5, weight: .medium))
             .foregroundStyle(Color.ink2)
             .frame(width: 16, height: 16)
             .allowsHitTesting(false)
