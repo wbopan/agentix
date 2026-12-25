@@ -80,6 +80,7 @@ final class ComposerActionButton: UIControl {
         icon.isUserInteractionEnabled = false
         addSubview(circle)
         addSubview(icon)
+        addInteraction(UIPointerInteraction(delegate: nil))
         isAccessibilityElement = true
         accessibilityTraits = .button
     }
@@ -196,6 +197,7 @@ final class ComposerRoundButton: UIControl {
         icon.isUserInteractionEnabled = false
         addSubview(circle)
         addSubview(icon)
+        addInteraction(UIPointerInteraction(delegate: nil))
         isAccessibilityElement = true
         accessibilityTraits = .button
     }
@@ -265,6 +267,7 @@ final class ModelChipButton: UIControl {
         dot.backgroundColor = .systemOrange
         dot.layer.cornerRadius = 3.5
         [brand, title, effort, dot].forEach { $0.isUserInteractionEnabled = false; addSubview($0) }
+        addInteraction(UIPointerInteraction(delegate: nil))
         isAccessibilityElement = true
         accessibilityTraits = .button
         isHidden = true
@@ -433,6 +436,7 @@ final class VoiceDraftRow: UIVisualEffectView {
         let b = UIButton(type: .system, primaryAction: UIAction { [weak self] _ in self?.onAction?(op) })
         b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
         b.tintColor = .secondaryLabel
+        b.isPointerInteractionEnabled = true
         b.accessibilityLabel = label
         b.widthAnchor.constraint(equalToConstant: 34).isActive = true
         b.heightAnchor.constraint(equalToConstant: 34).isActive = true

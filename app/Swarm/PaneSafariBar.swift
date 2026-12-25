@@ -59,6 +59,7 @@ struct PaneSidebarToggle: View {
                 .animatedSwap(statusColor, animation: Motion.pop)
         }
         .buttonStyle(.plain)
+        .padHoverHighlight()
         .modifier(GlassSurfaceModifier(darkSurface: darkSurface))
         .help(isOpen ? "Hide Right Pane" : "Show Right Pane")
         .accessibilityLabel(isOpen ? "Hide Right Pane" : "Show Right Pane")
@@ -107,6 +108,7 @@ struct PaneOverviewAddMenu: View {
                 .glassControl(.circle)
         }
         .modifier(QuietMenu())
+        .padHoverHighlight()
         .help("Add")
         .accessibilityLabel("Add")
     }
@@ -767,6 +769,7 @@ struct SafariAddressCapsule: View {
                 .hitArea(.circle)
         }
         .buttonStyle(.plain)
+        .padHoverHighlight()
         .disabled(!enabled)
         .help(label)
         .accessibilityLabel(label)

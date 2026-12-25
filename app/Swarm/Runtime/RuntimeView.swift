@@ -23,8 +23,19 @@ struct EnvironmentView: View {
         return store.plugin(named: name)?.display ?? name
     }
 
+    private var tabSelection: Binding<String> {
+        Binding(
+            get: { tab },
+            set: { next in
+                guard next != tab else { return }
+                Haptics.selection()
+                tab = next
+            }
+        )
+    }
+
     private var sections: some View {
-        Picker("Section", selection: $tab) {
+        Picker("Section", selection: tabSelection) {
             Text("Usage").tag("usage")
             Text("Plugins").tag("plugins")
             Text("Processes").tag("processes")
@@ -57,6 +68,9 @@ struct EnvironmentView: View {
             .frame(maxWidth: .infinity)
             .padding(.horizontal, compact ? 16 : 24)
             .padding(.vertical, 16)
+        }
+        .refreshable {
+            await loadForTab(tab)
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if compact && !pushed {

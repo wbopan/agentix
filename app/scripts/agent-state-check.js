@@ -1154,3 +1154,42 @@ if (bad) process.exit(1);
   }
   console.log("macOS trackpad swipe navigation lint: PASSED");
 }
+
+// Restrained cross-platform haptics and iOS/iPadOS native parity guards:
+// - WebView haptic bridge routes through centralized Haptics.trigger(webStyle:).
+// - iPhone and narrow-iPad drawer pans drive threshold haptics via DrawerDetentPolicy.
+// - Overview and Runtime expose .refreshable, and iOS ZoomableImageView keeps drag-out + context menu.
+{
+  const hapticsSrc = fs.readFileSync(swiftPath("Haptics.swift"), "utf8");
+  const deliverySrc = fs.readFileSync(swiftPath("WebHost/ChatWebHostDelivery.swift"), "utf8");
+  const appSrc = fs.readFileSync(swiftPath("SwarmApp.swift"), "utf8");
+  const paneSrc = fs.readFileSync(swiftPath("SwarmPane.swift"), "utf8");
+  const overviewSrc = fs.readFileSync(swiftPath("PaneOverviewView.swift"), "utf8");
+  const runtimeSrc = fs.readFileSync(swiftPath("Runtime/RuntimeView.swift"), "utf8");
+  const mediaSrc = fs.readFileSync(swiftPath("MediaPreviewSheet.swift"), "utf8");
+  const problems = [];
+
+  if (!hapticsSrc.includes("enum Haptics") || !hapticsSrc.includes("static func trigger(webStyle:")) {
+    problems.push("Haptics.swift: must define centralized Haptics enum with trigger(webStyle:)");
+  }
+  if (!deliverySrc.includes("Haptics.trigger(webStyle:")) {
+    problems.push("ChatWebHostDelivery.swift: web haptic bridge must route through Haptics.trigger(webStyle:)");
+  }
+  if (!appSrc.includes("DrawerDetentPolicy.step(") || !paneSrc.includes("DrawerDetentPolicy.step(")) {
+    problems.push("SwarmApp.swift / SwarmPane.swift: drawer and overlay pans must use DrawerDetentPolicy for threshold detents");
+  }
+  if (!overviewSrc.includes(".refreshable") || !overviewSrc.includes("deliverableContextMenu(")) {
+    problems.push("PaneOverviewView.swift: must provide .refreshable pull-to-refresh and deliverableContextMenu");
+  }
+  if (!runtimeSrc.includes(".refreshable")) {
+    problems.push("RuntimeView.swift: must provide .refreshable pull-to-refresh");
+  }
+  if (!mediaSrc.includes("UIDragInteraction(") || !mediaSrc.includes("UIContextMenuInteraction(")) {
+    problems.push("MediaPreviewSheet.swift: iOS ZoomableImageView must keep UIDragInteraction and UIContextMenuInteraction");
+  }
+  if (problems.length) {
+    console.error("iOS native parity & haptics check FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("iOS native parity & haptics lint: PASSED");
+}

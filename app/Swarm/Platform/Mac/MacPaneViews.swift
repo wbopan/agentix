@@ -1,4 +1,5 @@
 #if os(macOS)
+import AgentixCore
 import AppKit
 import SwiftUI
 
@@ -123,6 +124,7 @@ struct PaneResizeHandle: NSViewRepresentable {
 
     private func update(_ view: HandleView) {
         view.currentWidth = width
+        view.totalWidth = total
         view.clamp = { [total] w in
             Nav.clampPane(w, in: total)
         }
@@ -133,6 +135,7 @@ struct PaneResizeHandle: NSViewRepresentable {
 
     final class HandleView: NSView {
         var currentWidth: CGFloat = 0
+        var totalWidth: CGFloat = 0
         var clamp: (CGFloat) -> CGFloat = { $0 }
         var onDragChanged: (CGFloat) -> Void = { _ in }
         var onDragEnded: (CGFloat?) -> Void = { _ in }
@@ -142,6 +145,7 @@ struct PaneResizeHandle: NSViewRepresentable {
         private var startWidth: CGFloat?
         private var startX: CGFloat = 0
         private var lastClamped: CGFloat?
+        private var clampEdge: DrawerDetentPolicy.ClampEdge?
         private var hovering = false { didSet { updateHighlight() } }
         private var dragging = false { didSet { updateHighlight() } }
 
@@ -191,12 +195,14 @@ struct PaneResizeHandle: NSViewRepresentable {
 
         override func mouseDown(with event: NSEvent) {
             if event.clickCount == 2 {
+                Haptics.detent()
                 onReset()
                 return
             }
             dragging = true
             startWidth = currentWidth
             startX = event.locationInWindow.x
+            clampEdge = nil
             let next = clamp(currentWidth)
             lastClamped = next
             onDragChanged(next)
@@ -204,7 +210,19 @@ struct PaneResizeHandle: NSViewRepresentable {
 
         override func mouseDragged(with event: NSEvent) {
             guard let base = startWidth else { return }
-            let next = clamp(base - (event.locationInWindow.x - startX))
+            let raw = base - (event.locationInWindow.x - startX)
+            let next = clamp(raw)
+            let minW = Nav.minPaneWidth
+            let maxW = max(minW, totalWidth - Nav.minMainWidth)
+            let hit = DrawerDetentPolicy.clampEdge(
+                rawWidth: raw,
+                clampedWidth: next,
+                minWidth: minW,
+                maxWidth: maxW,
+                previous: clampEdge
+            )
+            clampEdge = hit.edge
+            if hit.fireHaptic { Haptics.detent() }
             lastClamped = next
             onDragChanged(next)
         }
@@ -215,6 +233,7 @@ struct PaneResizeHandle: NSViewRepresentable {
             dragging = false
             startWidth = nil
             lastClamped = nil
+            clampEdge = nil
             onDragEnded(final)
         }
 

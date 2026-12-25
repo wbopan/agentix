@@ -93,9 +93,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     private let voice = VoiceState()
     private let holdRecognizer = ComposerHoldGesture()
-    private lazy var startHaptic = UIImpactFeedbackGenerator(style: .medium) // design-lint: allow (voice hold start, DESIGN.md)
-    private lazy var snapHaptic = UISelectionFeedbackGenerator() // design-lint: allow (voice hold snap, DESIGN.md)
-    private lazy var lightHaptic = UIImpactFeedbackGenerator(style: .light) // design-lint: allow (voice hold cancel, DESIGN.md)
 
     private struct Completion {
         enum Kind { case slash, mention }
@@ -213,6 +210,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         content.addSubview(toolbar)
         plusButton.setImage(UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: m.plusSymbol, weight: .regular)), for: .normal)
         plusButton.tintColor = .label
+        plusButton.isPointerInteractionEnabled = true
         plusButton.accessibilityLabel = "Add photos or files"
         plusButton.showsMenuAsPrimaryAction = true
         plusButton.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in
@@ -243,6 +241,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let continueTitle = AppModel.configuredLang == "zh" ? "继续" : "Continue"
         continueConfig.attributedTitle = AttributedString(continueTitle, attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 13, weight: .medium)]))
         continueButton.configuration = continueConfig
+        continueButton.isPointerInteractionEnabled = true
         continueButton.isHidden = true
         continueButton.accessibilityLabel = "Continue"
         continueButton.addTarget(self, action: #selector(continueTapped), for: .touchUpInside)
@@ -990,6 +989,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let body = Self.appendVoiceRecordings(composed, voiceRecordings)
         voiceRecordings = []
         let atts = attachments.map { IncomingAttachment(id: $0.id, name: $0.attachment.name, mime: $0.attachment.mime, dataBase64: nil) }
+        Haptics.send()
         onEvent?(.send(text: body, mode: mode == "queue" ? "queue" : "steer", attachments: atts))
         clearDraft(animated: true)
         onEvent?(.draftChanged(""))
@@ -1097,7 +1097,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     @objc private func actionTapped() {
         switch actionKind {
         case .send: submit("steer")
-        case .stop: onEvent?(.stop)
+        case .stop:
+            Haptics.interrupt()
+            onEvent?(.stop)
         case .voice: startVoice(hold: false, at: nil)
         default: break
         }
@@ -1105,6 +1107,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     @objc private func continueTapped() {
         guard config.screen == .chat, !config.readOnly, !config.working else { return }
+        Haptics.send()
         page.canContinue = false
         syncActionButton()
         onEvent?(.continueTurn)
@@ -1146,6 +1149,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     func showError(_ message: String?, clearAfter seconds: Double = 0) {
         errorClear?.cancel()
+        if let message, !message.isEmpty, message != errorText {
+            Haptics.error()
+        }
         errorText = message
         renderChrome()
         guard let message, seconds > 0 else { return }
@@ -1513,6 +1519,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     private func startVoice(hold: Bool, at point: CGPoint?) {
         guard canStartVoice else { return }
+        if !hold { Haptics.voiceStart() }
         voice.softwareKeyboardAtStart = textView.isFirstResponder && !HardwareKeyboard.isConnected
         closeComplete()
         showError(nil)
@@ -1547,10 +1554,12 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private func finishVoice(_ action: String) -> Bool {
         guard voice.phase == .recording else { return false }
         if action == "cancel" {
+            if !voice.hold { Haptics.voiceCancel() }
             exitVoice(restore: true)
             onEvent?(.voiceCancel)
             return true
         }
+        if action == "stop" { Haptics.copied() }
         voice.phase = .finalizing
         voice.finishMode = action
         renderVoice()
@@ -1826,9 +1835,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         switch state {
         case .began:
             guard canStartVoice else { return }
-            startHaptic.impactOccurred()
-            snapHaptic.prepare()
-            lightHaptic.prepare()
+            Haptics.voiceStart()
             lockedScroll?.isScrollEnabled = false
             DrawerPanGesture.voiceHoldActive = true
             startVoice(hold: true, at: p)
@@ -1839,7 +1846,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             let next = resolveZone(p, previous: voice.zone)
             if next != voice.zone {
                 voice.zone = next
-                if next == .cancel { lightHaptic.impactOccurred() } else { snapHaptic.selectionChanged() }
+                if next == .cancel { Haptics.voiceCancel() } else { Haptics.voiceSnap() }
             }
             renderHold()
         case .ended:
@@ -2101,6 +2108,7 @@ final class ProgressCapsule: UIControl {
         label.font = .monospacedDigitSystemFont(ofSize: ComposerMetrics.uiFont, weight: .medium)
         label.isUserInteractionEnabled = false
         [fill, icon, label].forEach(addSubview)
+        addInteraction(UIPointerInteraction(delegate: nil))
         isAccessibilityElement = true
         accessibilityTraits = .button
         tint(expanded: false)
@@ -2183,6 +2191,7 @@ private final class ComposerQuotePill: UIView {
                                        withConfiguration: UIImage.SymbolConfiguration(pointSize: m.quoteDismiss, weight: .semibold)),
                                for: .normal)
         dismissButton.tintColor = .tertiaryLabel
+        dismissButton.isPointerInteractionEnabled = true
         dismissButton.accessibilityLabel = "Remove quote"
         dismissButton.accessibilityIdentifier = "composer-quote-dismiss"
         dismissButton.addTarget(self, action: #selector(dismissTapped), for: .touchUpInside)

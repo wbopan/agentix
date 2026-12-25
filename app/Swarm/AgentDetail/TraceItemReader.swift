@@ -307,6 +307,7 @@ struct TraceItemReader: View {
     private func copyButton(_ current: Item) -> some View {
         Button {
             Pasteboard.string = TraceWireProperties.rawJSONString(for: current, stripInbox: StepText.inbox)
+            Haptics.copied()
             withAnimation(Motion.quick) { copied = true }
             Task {
                 try? await Task.sleep(for: .milliseconds(1200))
@@ -353,8 +354,14 @@ struct TraceItemReader: View {
         }
         .padding(.vertical, 9)
         .contextMenu {
-            Button("Copy Value") { Pasteboard.string = prop.copyText }
-            Button("Copy Key & Value") { Pasteboard.string = "\(prop.displayPath): \(prop.copyText)" }
+            Button("Copy Value") {
+                Pasteboard.string = prop.copyText
+                Haptics.copied()
+            }
+            Button("Copy Key & Value") {
+                Pasteboard.string = "\(prop.displayPath): \(prop.copyText)"
+                Haptics.copied()
+            }
         }
     }
 
@@ -410,7 +417,10 @@ struct TraceItemReader: View {
         }
         .padding(.vertical, 10)
         .contextMenu {
-            Button("Copy Value") { Pasteboard.string = text }
+            Button("Copy Value") {
+                Pasteboard.string = text
+                Haptics.copied()
+            }
         }
     }
 

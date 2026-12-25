@@ -1431,11 +1431,15 @@ async function runChatUxUpgradesTest(browser, baseUrl) {
     armed: document.querySelector("#pending-tray .pending-discard")?.classList.contains("armed"),
     label: document.querySelector("#pending-tray .pending-discard")?.textContent?.trim(),
     sent: (window.__swarmSent || []).filter((m) => m.action === "discard").length,
+    haptics: (window.__swarmSent || []).filter((m) => m.action === "haptic").map((m) => m.style),
   }));
-  assert(afterFirst.armed && afterFirst.label === "Delete" && afterFirst.sent === 0, `first discard press should arm inline: ${JSON.stringify(afterFirst)}`);
+  assert(afterFirst.armed && afterFirst.label === "Delete" && afterFirst.sent === 0 && afterFirst.haptics.includes("warning"), `first discard press should arm inline with warning haptic: ${JSON.stringify(afterFirst)}`);
   await discBtn.click();
-  const afterSecond = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "discard"));
-  assert(afterSecond.length === 1 && afterSecond[0].itemId === "local-fail-1", `second discard press should send discard: ${JSON.stringify(afterSecond)}`);
+  const afterSecond = await page.evaluate(() => ({
+    discards: (window.__swarmSent || []).filter((m) => m.action === "discard"),
+    haptics: (window.__swarmSent || []).filter((m) => m.action === "haptic").map((m) => m.style),
+  }));
+  assert(afterSecond.discards.length === 1 && afterSecond.discards[0].itemId === "local-fail-1" && afterSecond.haptics.includes("interrupt"), `second discard press should send discard with interrupt haptic: ${JSON.stringify(afterSecond)}`);
 
   // 7. File viewer PathLabel clips from left in narrow viewport.
   await page.setViewportSize({ width: 340, height: 640 });

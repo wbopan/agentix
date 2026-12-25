@@ -730,15 +730,12 @@ extension ChatWebHost {
             if !urls.isEmpty { onAction?(.previewImage(urls: urls, index: idx)) }
         case "copyText":
             onInteraction?()
-            if let text = body["text"] as? String { onAction?(.copyText(text: text)) }
+            if let text = body["text"] as? String {
+                Haptics.copied()
+                onAction?(.copyText(text: text))
+            }
         case "haptic":
-#if os(macOS)
-            // Swipe to quote crossing its 60 pt threshold on Force Touch trackpads.
-            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-#else
-            // Swipe to quote crossing its threshold (app.js swipeMove).
-            quoteHaptic.impactOccurred()
-#endif
+            Haptics.trigger(webStyle: body["style"] as? String)
         case "showMarkdown":
             onInteraction?()
             if let text = body["text"] as? String { onAction?(.showMarkdown(text: text)) }

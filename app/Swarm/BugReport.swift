@@ -635,6 +635,7 @@ final class ShakeMonitor {
 
     private func sample(t: Double, x: Double, y: Double, z: Double) {
         guard listening, detector.add(t: t, x: x, y: y, z: z) else { return }
+        Haptics.interrupt()
         Trace.log("shake", [:])
         NotificationCenter.default.post(name: .deviceShaken, object: nil)
     }
@@ -922,7 +923,12 @@ struct BugReportSheet: View {
     private func submit() {
         guard !draft.sending, !recording else { return }
         Task {
-            if await BugReport.send(draft, model: model) { close() }
+            if await BugReport.send(draft, model: model) {
+                Haptics.success()
+                close()
+            } else {
+                Haptics.error()
+            }
         }
     }
 
@@ -943,6 +949,7 @@ struct BugReportSheet: View {
         voice = ctrl
         heard = ""
         recording = true
+        Haptics.voiceStart()
         ctrl.start(sessionId: nil)
     }
 
@@ -963,6 +970,7 @@ struct BugReportSheet: View {
             heard = ""
             recording = false
         case "error":
+            Haptics.error()
             draft.error = msg["message"] as? String
             heard = ""
             recording = false

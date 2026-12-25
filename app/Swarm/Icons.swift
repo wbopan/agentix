@@ -253,6 +253,7 @@ final class ComposerDownButton: UIControl {
         layer.shadowOpacity = 0.16
         layer.shadowRadius = 6
         layer.shadowOffset = CGSize(width: 0, height: 2)
+        addInteraction(UIPointerInteraction(delegate: nil))
         isAccessibilityElement = true
         accessibilityTraits = .button
         accessibilityLabel = "Back to bottom"

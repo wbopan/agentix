@@ -307,7 +307,10 @@ enum Cmd {
     }
     static let copyID = make("copyID", "Copy ID", ["复制 ID"], "doc.on.doc", .chats, "c", [.command, .shift],
                              needs: { $0.agent?.copyableBoardID($0.model) != nil }) {
-        Pasteboard.string = $0.agent?.copyableBoardID($0.model)
+        if let value = $0.agent?.copyableBoardID($0.model) {
+            Pasteboard.string = value
+            Haptics.copied()
+        }
         return nil
     }
 
@@ -557,6 +560,7 @@ extension Nav {
     /// responds with zero wait; `archiveAgent` rolls back the sidebar row and reports an error on failure.
     func archive(_ id: String, model: AppModel) {
         guard id != model.homeSessionID, !AgentFacts(id: id, model: model).isSubagent, keys.archiving.insert(id).inserted else { return }
+        Haptics.interrupt()
         pruneArchivedSession(id)
         if current == id {
             home()
@@ -568,6 +572,7 @@ extension Nav {
         Task {
             defer { keys.archiving.remove(id) }
             if let error = await model.archiveAgent(id) {
+                Haptics.error()
                 keys.archiveError = error
             }
         }

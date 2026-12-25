@@ -42,6 +42,8 @@ final class PinDrag: NSObject, UIDragInteractionDelegate, UIDropInteractionDeleg
         active = session
         source = id
         startX = session.location(in: window).x
+        Haptics.prepareGesture()
+        Haptics.selection()
         let provider = NSItemProvider()
         provider.registerDataRepresentation(forTypeIdentifier: "dev.agentix.pin", visibility: .ownProcess) { completion in
             completion(Data(), nil)
@@ -76,6 +78,9 @@ final class PinDrag: NSObject, UIDragInteractionDelegate, UIDropInteractionDeleg
         guard let anchor = anchor(for: interaction) else { return UIDropProposal(operation: .cancel) }
         let drop = resolve(anchor, session: session)
         if target !== anchor || preview != drop {
+            if drop != nil, drop != preview {
+                Haptics.selection()
+            }
             target = anchor
             preview = drop
             hover?.cancel()
@@ -101,6 +106,7 @@ final class PinDrag: NSObject, UIDragInteractionDelegate, UIDropInteractionDeleg
         defer { reset() }
         guard let anchor = anchor(for: interaction), target === anchor,
               let drop = preview, resolve(anchor, session: session) == drop else { return }
+        Haptics.copied()
         anchor.row?.commit(drop)
     }
 }
