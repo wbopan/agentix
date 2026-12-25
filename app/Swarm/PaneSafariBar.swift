@@ -132,12 +132,14 @@ struct PaneSafariBar: View {
     static var glyphSize: CGFloat { circleSize / 2 }
 
 #if os(macOS)
-    static let circleSize: CGFloat = 32
-    static let topPad: CGFloat = 10
-    static let bottomPad: CGFloat = 10
+    // Matches macOS 26/27 native NSToolbarPlatterView (36pt controls centered with 8pt top/bottom
+    // margins inside the 52pt titlebar/toolbar, aligning 1:1 with the left sidebar toggle and Safari).
+    static let circleSize: CGFloat = 36
+    static let topPad: CGFloat = 8
+    static let bottomPad: CGFloat = 8
     static var horizontalPad: CGFloat { 12 }
-    static let iconSize: CGFloat = 14.5
-    static let labelSize: CGFloat = 13
+    static let iconSize: CGFloat = 15.5
+    static let labelSize: CGFloat = 13.5
 #else
     static let circleSize: CGFloat = 44
     static let topPad: CGFloat = 8
@@ -536,10 +538,10 @@ struct SafariAddressCapsule: View {
     @FocusState private var focused: Bool
 
 #if os(macOS)
-    private let height: CGFloat = 32
-    private let fontSize: CGFloat = 12.5
-    private let miniButtonSize: CGFloat = 24
-    private let miniIconSize: CGFloat = 13
+    private let height: CGFloat = PaneSafariBar.circleSize
+    private let fontSize: CGFloat = 13
+    private let miniButtonSize: CGFloat = 26
+    private let miniIconSize: CGFloat = 13.5
 #else
     private let height: CGFloat = 44
     private let fontSize: CGFloat = 15

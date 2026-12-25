@@ -843,8 +843,8 @@ struct SwarmPane: View {
         // Leave room for the traffic lights and sidebar toggle when the pane covers the chat.
         // In a split, adjacent toolbar items have no gap and the last item ends 4pt from the edge.
         if isFullWidthOverlay {
-            // Three 32pt controls plus a readable title, spacing and edge padding.
-            return max(220, barWidth - PaneToolbar.leadingInset)
+            // Three 36pt controls plus a readable title, spacing and edge padding.
+            return max(232, barWidth - PaneToolbar.leadingInset)
         }
         return barWidth - 4
     }

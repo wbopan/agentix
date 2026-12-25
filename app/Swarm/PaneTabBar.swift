@@ -125,7 +125,7 @@ struct PaneInlineTabStrip: View {
                             if idx > 0 {
                                 Rectangle()
                                     .fill(Color.tabDivider)
-                                    .frame(width: 1, height: 14)
+                                    .frame(width: 1, height: 16)
                                     .opacity(active || prevActive ? 0 : 1)
                                     .allowsHitTesting(false)
                             }
@@ -368,15 +368,15 @@ private struct PaneTabGlyph: View {
     var body: some View {
         switch tab {
         case .member(let id):
-            AgentIcon(look: model.look(of: id), size: 14, state: model.agentState(id) ?? .idle)
+            AgentIcon(look: model.look(of: id), size: 15, state: model.agentState(id) ?? .idle)
         case .web(let id):
             let isHTTPS = nav.webTabs[id]?.url?.scheme?.lowercased() == "https"
             Image(systemName: isHTTPS ? "lock.fill" : "globe")
-                .font(.system(size: isHTTPS ? 10.5 : 12, weight: .medium))
+                .font(.system(size: isHTTPS ? 11 : 12.5, weight: .medium))
                 .foregroundStyle(active ? Color.ink2 : Color.tabInactiveInk)
         default:
             Image(systemName: tab.symbolName)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(active ? Color.primary : Color.tabInactiveInk)
         }
     }
