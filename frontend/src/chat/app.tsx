@@ -79,6 +79,7 @@ import "../fileview/main";
     artifact: null,
     insetTop: 0,
     insetBottom: 0,
+    topFade: true,
     hasOlder: false,
     loading: false,
     error: null,
@@ -464,6 +465,12 @@ import "../fileview/main";
         if (typeof msg.bottom === "number") {
           appState.insetBottom = msg.bottom;
           document.documentElement.style.setProperty("--inset-bottom", `${msg.bottom}px`);
+        }
+        if (typeof msg.topFade === "boolean") {
+          appState.topFade = msg.topFade;
+          if (msg.topFade) delete document.documentElement.dataset.topFade;
+          else document.documentElement.dataset.topFade = "off";
+          scroll.syncTopFade();
         }
         broadcastInsetToEmbeds();
         scroll.composer.syncHeight();

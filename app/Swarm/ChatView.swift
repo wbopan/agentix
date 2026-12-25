@@ -63,6 +63,7 @@ private struct PaneStatusDot: View {
 struct ChatView: View {
 #if os(macOS)
     @Environment(\.chatColumnWidth) private var chatColumnWidth
+    @Environment(\.windowTopInset) private var windowTopInset
 #endif
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
@@ -214,31 +215,73 @@ struct ChatView: View {
                 .ignoresSafeArea(.keyboard, edges: .bottom)
 #endif
         } else {
-            chat
-#if os(macOS)
-                // Keep the transcript below the native toolbar. The page fades its own scroll edge.
-                .ignoresSafeArea(.container, edges: .bottom)
-#else
-                .ignoresSafeArea(.container, edges: [.top, .bottom])
-                .ignoresSafeArea(.keyboard, edges: .bottom)
-                .overlay(alignment: .top) { TopEdgeBlur(depth: headerRoom + 28) }
-#endif
+            mainChatContent
                 .navigationTitle(title)
                 .inlineNavigationTitle()
                 .toolbar { toolbar }
 #if os(macOS)
-                // The header in the toolbar's middle names the chat; no window title beside it.
+                // `MacChatHeaderBar` renders the column titlebar; keep the shared window toolbar
+                // transparent so the right pane stays unaffected.
                 .toolbar(removing: .title)
                 .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+                .onAppear { applyMacHeaderInsets() }
+                .onChange(of: windowTopInset) { _, _ in applyMacHeaderInsets() }
+                .onChange(of: sessionID) { _, _ in applyMacHeaderInsets() }
 #else
                 .navigationBarBackgroundHidden()
-#endif
                 .onAppear { host.topInset = headerRoom }
+#endif
         }
+    }
+
+    @ViewBuilder
+    private var mainChatContent: some View {
+#if os(macOS)
+        // Extend the transcript and its native glass header bar into the window titlebar
+        // (`0 .. windowTopInset`) so scrolled messages pass visibly through the glass with
+        // no CSS top-fade gradient.
+        ZStack(alignment: .top) {
+            chat
+            if chatColumnWidth != 0 {
+                MacChatHeaderBar(
+                    title: title,
+                    height: windowTopInset,
+                    leadingInset: macHeaderLeadingInset,
+                    trailingInset: macHeaderTrailingInset
+                )
+            }
+        }
+        .ignoresSafeArea(.container, edges: [.top, .bottom])
+#else
+        chat
+            .ignoresSafeArea(.container, edges: [.top, .bottom])
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+            .overlay(alignment: .top) { TopEdgeBlur(depth: headerRoom + 28) }
+#endif
     }
 
     /// Room between the toolbar and the transcript's first line: the header sits in the toolbar's row.
     private let headerRoom: Double = 6
+
+#if os(macOS)
+    private var macHeaderLeadingInset: CGFloat {
+        nav.keys.columns == .detailOnly
+            ? MacChatHeaderBar.collapsedSidebarLeadingInset
+            : MacChatHeaderBar.standardLeadingInset
+    }
+
+    private var macHeaderTrailingInset: CGFloat {
+        chatColumnWidth == nil
+            ? MacChatHeaderBar.closedPaneTrailingInset
+            : MacChatHeaderBar.standardTrailingInset
+    }
+
+    private func applyMacHeaderInsets() {
+        host.suppressTopFade = true
+        host.minTopClearance = windowTopInset > 0 ? Double(windowTopInset) + headerRoom : 0
+        host.topInset = headerRoom
+    }
+#endif
 
     /// The same look the chat list draws for this conversation: a worker's comes from its swarm's
     /// member looks (unique icons and colors), not from its own title.
@@ -873,23 +916,9 @@ struct ChatView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
 #if os(macOS)
-        if let width = chatColumnWidth {
+        if chatColumnWidth != nil {
+            // Keep trailing right-pane toolbar items anchored to the trailing edge.
             ToolbarSpacer(.flexible, placement: .primaryAction)
-            // A principal item centers on the window, potentially right over a divider.
-            // Align with the chat instead, keeping the leading system controls clear.
-            if width > 0 {
-                let inset = PaneToolbar.leadingInset
-                let available = max(0, width - inset)
-                ToolbarItem(placement: .primaryAction) {
-                    ChatHeader(title: title)
-                        .padding(.trailing, min(inset, max(0, available - 120)))
-                        .frame(width: available)
-                        .transaction(value: sessionID) { $0.animation = nil }
-                }
-                .sharedBackgroundVisibility(.hidden)
-            }
-        } else {
-            principalTitle
         }
 #else
         principalTitle

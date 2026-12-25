@@ -372,6 +372,7 @@ export interface AppState {
   artifact: ToolArtifact | null;
   insetTop: number;
   insetBottom: number;
+  topFade: boolean;
   hasOlder: boolean;
   loading: boolean;
   error: string | null;
