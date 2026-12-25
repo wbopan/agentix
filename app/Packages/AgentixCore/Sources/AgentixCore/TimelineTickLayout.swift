@@ -102,6 +102,6 @@ public struct TimelineTrackGeometry: Equatable, Sendable {
     }
 
     public static func maxAxisLabel(maxContext: Int) -> String {
-        maxContext > 0 ? compact(maxContext) : "Max"
+        maxContext > 0 ? AgentixCore.compact(maxContext) : "Max"
     }
 }
