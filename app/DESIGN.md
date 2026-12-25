@@ -224,13 +224,18 @@ Use these; do not draw another version. Names are where the one implementation l
       and cache hit rate, timeline collapse toggle, on-demand `Triggers` popover (`Context`
       breakdown + `Active & Upcoming` background tasks, scheduled check-ins, and foldable channel
       subscriptions), capsule actions (`Pin`/`Unpin`, `Recycle`, `Copy ID`, `Archive`), and `×`.
-    - **Collapsible Trajectory & Spend Band:** `6h / 24h / 72h` window and `5m / 15m / 1h` spend
-      granularity (`15m` default, horizontally scrollable across 72h anchored at `Now`), aligning
-      3 tracks on one clock axis: Context accumulation curve (`0 → max`), 6-row categorized
-      **Call-Dot strip** (`User` in System Blue only, `Reply` green, `Shell` orange, `File` teal,
-      `Board` indigo, `Think` graphite, `Error` red; tapping a time slot jumps the Turn list below
-      to that timestamp), and fine-grained USD spend bars with inline peak `$ (N%) HH:MM–HH:MM`
-      readout and continuous vertical `R` (Recycle) / `C` (Compaction) cuts.
+    - **Collapsible Context & Spend Timeline (`TrajectoryTimelineView`, `TimelineTrackGeometry`):**
+      `1h / 6h / 24h / 72h` window with adaptive `1m / 5m / 15m / 1h` spend granularity
+      (horizontally scrollable across 72h anchored at `Now`), arranged in a 70/30 two-track
+      hierarchy behind a dedicated non-scrolling left axis rail (`max`, `0K`, and active spend
+      granularity with tick notches so curves never collide with axis text): a recessed bounded
+      `[0K .. max]` Context corridor on top with explicit ceiling and floor hairlines (warming the
+      ceiling rule, `max` axis label, header readout, and terminal point to subtle amber at `>= 85%`
+      utilization), an explicit `10–11 pt` gutter separating `0K` from the slim Spend bar track
+      below (with paper-haloed inline peak readout `$ (N%) HH:MM–HH:MM` on Mac/iPad), and a
+      dedicated top crown lane for `R` (Recycle) / `C` (Compaction) micro-badges with vertical cuts
+      running across both tracks without touching the `max` ceiling line. Tapping a time slot jumps
+      the Turn list below to that timestamp.
     - **Full-Width Trace Toolbar:** instant search (`⌘F`, hit count + `↑`/`↓` match navigation),
       multi-select category filter chips (`All`, `User`, `Replies`, `Shell`, `Files`, `Board`,
       `Think`, `Errors`) with live counts, `Fold turns` / `Expand`, and `Live` auto-follow toggle.
