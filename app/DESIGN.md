@@ -552,8 +552,10 @@ replaces the one-frame swap of builds 281 to 308.
  (`MediaItem.key`, `swarm://media/<key>`), so a conversation opened again shows them at once.
 - **Placeholders wait.** A spinner shows only when the wait passes 1 s (`Motion.wait`), fading in;
  the content that replaces it fades in the same way. No skeletons.
-- **Slides stay slides.** Drawers, the iPhone push stack, sheets and the pane opening keep their
- own motion; what loads inside them follows the rules above.
+- **Slides stay slides.** Drawers, the iPhone drawer's interactive left-edge swipe peel, sheets and
+ the pane opening keep their own motion; opening or switching tabs and tapping Back inside an open
+ iPhone drawer swap in place with `.fadeSwap` under the persistent tab strip, and what loads inside
+ them follows the rules above.
 
 Where it applies: a chat to another chat, Wiki and Runtime, the pane's pages
 (Overview, a peer chat, a web page, an artifact, a file) and another chat's Overview,
@@ -567,7 +569,7 @@ How to build it (use these, do not write another):
  the page has painted and then fades in. A chat's transcript fades in by itself on `arrived`
  (`#root.arriving` in app.css).
 - An area SwiftUI swaps in one frame: `.fadeSwap(key)` on a container that outlives the swap
- (the main column in `Detail`, `SwarmPane`).
+ (the main column in `Detail`, `SwarmPane`, and the iPhone `MembersView` drawer).
 - Native content that loads: `WaitSpinner` as the placeholder, `.transition(.arrive)` on the
  content under `.animation(Motion.arrive, value:)`.
 - In a page: `.waits` on the placeholder, `.arrive` on what replaces it (tokens.css).
@@ -802,15 +804,19 @@ How to build it (use these, do not write another):
  swipe starting within 56 pt of either side (`Space.edgeSwipe`) opens Chats (left) or the right
  pane (right), and pops or closes a pane over a page that scrolls sideways. Nothing in a page takes
  a touch that starts there, swipe to quote included.
-- **iPhone right drawer** is a push stack (Overview, then peer, page, artifact, file); Back and the left
- edge swipe pop it. Opening a main conversation dismisses the drawer.
+- **iPhone right drawer** keeps a page stack (`Overview`, then peer, page, artifact, file) beneath
+ a single persistent `PhonePaneTabStrip`. Opening or switching tabs and tapping Back inside an open
+ drawer swap in place with `.fadeSwap` (no horizontal push/pop slide of duplicate headers), while
+ sliding the drawer open/closed over the main chat and dragging the left-edge peel (`phonePop`) keep
+ their sideways slide motion. Opening a main conversation dismisses the drawer.
  Every floating-bar drawer page (`MembersView.topBar` for Overview and `PhoneMemberPane`,
  plus `PhoneArtifactPage` and `PhoneFilePage`; never `PhoneWebPage`, whose solid bar
  sits above `PageView`) renders one `TopEdgeBlur(depth: MembersView.topBarBlurDepth)` directly behind
- its bar controls, and `MembersView`'s push stack clips horizontally only (`HorizontalBoundsClip`,
- never all-edges `.clipped`) so `phonePop` slides do not leak sideways while scrolled content and
- `TopEdgeBlur` extend seamlessly into the status bar and home-indicator safe areas (,
- guarded by `scripts/agent-state-check.js`).
+ its bar controls when no tab strip is shown (and uses an opaque `Color.paper` bar when tabs are
+ open so content never bleeds through behind the tab strip), and `MembersView`'s stack clips
+ horizontally only (`HorizontalBoundsClip`, never all-edges `.clipped`) so interactive left-edge
+ `phonePop` peels do not leak sideways while scrolled content and `TopEdgeBlur` extend seamlessly
+ into the status bar and home-indicator safe areas (guarded by `scripts/agent-state-check.js`).
 - **Drawer depth**: what slides
  over something else reads as on top of it. On the iPhone the chat pushed aside by Chats is a card
  with the screen's continuous corners (0 when closed, the screen's own radius when out), a

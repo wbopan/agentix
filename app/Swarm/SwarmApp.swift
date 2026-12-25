@@ -314,14 +314,15 @@ final class Nav {
         }
     }
 
-    // MARK: iPhone right drawer: a push stack
+    // MARK: iPhone right drawer: tabbed page stack
     //
-    // The drawer is a stack of pages over the Overview, like a navigation controller: a page
-    // opened from the drawer slides in from the right on top of what was there, and Back or a
-    // swipe from the left edge slides it off to reveal the page under it.
-    // A page opened while the drawer is closed (a link in the main chat) has the chat under it,
-    // so popping it slides the whole drawer away. `pane` is always the top of the stack; setting
-    // it pushes (or pops back to a page already in the stack).
+    // The drawer tracks a stack of pages over the Overview under a single persistent tab strip:
+    // opening or switching tabs and tapping Back inside an already-open drawer swap cleanly in
+    // place (crossfaded by `MembersView.fadeSwap`), while the interactive left-edge swipe peel
+    // (`phonePop`) slides the top page off to reveal the page under it.
+    // A page opened while the drawer is closed (a link in the main chat) slides the whole drawer
+    // in over the chat, so popping it slides the drawer away. `pane` is always the top of the
+    // stack; setting it pushes (or pops back to a page already in the stack).
 
     var phoneDrawer = PhoneDrawerStack<Pane>()
 
@@ -335,7 +336,7 @@ final class Nav {
         get { phoneDrawer.overChat }
         set { phoneDrawer.overChat = newValue }
     }
-    /// How far the top page has slid off to the right, 0...1 (a pop in progress, or a push).
+    /// How far the top page has slid off to the right during an interactive left-edge peel, 0...1.
     var phonePop: CGFloat = 0
     @ObservationIgnored private var replacingTop = false
 

@@ -31,7 +31,7 @@ public struct PhoneDrawerStack<Page: Hashable>: Equatable {
     }
 
     /// Synchronizes the stack with a new active `page`.
-    /// Returns `true` when `page` was newly pushed onto an already-open drawer and should animate in.
+    /// Returns `true` when `page` was newly appended onto an already-open drawer.
     @discardableResult
     public mutating func sync(to page: Page, isOverview: Bool, drawerOpen: Bool) -> Bool {
         if isOverview {

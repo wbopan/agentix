@@ -234,19 +234,28 @@ private struct SwapFade<Key: Equatable>: UIViewRepresentable {
 
     final class Coordinator {
         var key: Key
-        init(key: Key) { self.key = key }
+        var wasEnabled: Bool
+        init(key: Key, enabled: Bool) {
+            self.key = key
+            self.wasEnabled = enabled
+        }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(key: key) }
+    func makeCoordinator() -> Coordinator { Coordinator(key: key, enabled: enabled) }
 
     func makeUIView(context: Context) -> SwapFadeView { SwapFadeView() }
 
     /// Runs in the update that swaps the content, before that update reaches the screen: the
     /// picture taken here is still the old content.
     func updateUIView(_ view: SwapFadeView, context: Context) {
+        let previouslyEnabled = context.coordinator.wasEnabled
+        context.coordinator.wasEnabled = enabled
         guard context.coordinator.key != key else { return }
         context.coordinator.key = key
-        guard enabled else { return }
+        // Only crossfade when the surface was already visible and enabled before this swap
+        // (avoids snapshotting an offscreen drawer or the main chat underneath when opening
+        // directly from chat).
+        guard previouslyEnabled && enabled else { return }
         view.swap(top: top)
     }
 }
@@ -263,8 +272,10 @@ final class SwapFadeView: UIView {
 
     func swap(top: CGFloat) {
         let area = bounds.inset(by: UIEdgeInsets(top: max(top, safeAreaInsets.top), left: 0, bottom: 0, right: 0))
-        guard let window, area.width > 1, area.height > 1,
-              let picture = window.resizableSnapshotView(from: convert(area, to: window), afterScreenUpdates: false,
+        guard let window, area.width > 2, area.height > 2 else { return }
+        let frameInWindow = convert(area, to: window)
+        guard window.bounds.contains(frameInWindow.insetBy(dx: 1, dy: 1)),
+              let picture = window.resizableSnapshotView(from: frameInWindow, afterScreenUpdates: false,
                                                          withCapInsets: .zero) else { return }
         // A picture still fading is part of the one just taken.
         subviews.forEach { $0.removeFromSuperview() }
