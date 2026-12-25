@@ -57,6 +57,7 @@ struct PaneInlineTabStrip: View {
     var onFileReload: () -> Void = {}
 
     @State private var editingWebTabID: UUID? = nil
+    @State private var scrollPos = ScrollPosition(edge: .leading)
 
     private var activeTabID: String? { nav.activePaneTab(in: scopeID)?.id }
 
@@ -79,12 +80,13 @@ struct PaneInlineTabStrip: View {
                 editingWebTabID: editingWebTabID,
                 availableWidth: innerWidth
             )
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 0) {
-                        ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
-                            let active = activeTabID == tab.id
-                            let prevActive = idx > 0 && activeTabID == tabs[idx - 1].id
+            let scrollKey = "\(activeTabID ?? "")|\(editingWebTabID?.uuidString ?? "")|\(tabs.count)|\(Int(geo.size.width))"
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
+                        let active = activeTabID == tab.id
+                        let prevActive = idx > 0 && activeTabID == tabs[idx - 1].id
+                        HStack(spacing: 0) {
                             if idx > 0 {
                                 Rectangle()
                                     .fill(Color.tabDivider)
@@ -114,42 +116,40 @@ struct PaneInlineTabStrip: View {
                                 onArtifactReload: active ? onArtifactReload : nil,
                                 onFileReload: active ? onFileReload : nil,
                                 onWebEditingChanged: { webID, isEditing in
-                                    withAnimation(Motion.quick) {
-                                        if isEditing {
-                                            editingWebTabID = webID
-                                        } else if editingWebTabID == webID {
-                                            editingWebTabID = nil
-                                        }
+                                    if isEditing {
+                                        editingWebTabID = webID
+                                    } else if editingWebTabID == webID {
+                                        editingWebTabID = nil
                                     }
                                 }
                             )
                             .frame(width: layout.widths[idx])
-                            .id(tab.id)
                         }
-                    }
-                    .padding(2)
-                    .frame(minWidth: geo.size.width, minHeight: trackHeight, alignment: .leading)
-                }
-                .scrollDisabled(!layout.scrolls)
-                .clipShape(Capsule())
-                .onChange(of: activeTabID, initial: true) { _, next in
-                    if let editingID = editingWebTabID, next != PaneTab.web(editingID).id {
-                        editingWebTabID = nil
-                    }
-                    if let next {
-                        scrollTabIntoView(next, proxy: proxy, animated: true)
+                        .id(tab.id)
                     }
                 }
-                .onChange(of: Int(geo.size.width)) { _, _ in
-                    if let activeTabID {
-                        scrollTabIntoView(activeTabID, proxy: proxy, animated: false)
-                    }
+                .scrollTargetLayout()
+                .padding(2)
+                .frame(minWidth: geo.size.width, minHeight: trackHeight, alignment: .leading)
+            }
+            .scrollPosition($scrollPos)
+            .scrollDisabled(!layout.scrolls)
+            .focusEffectDisabled()
+            .clipShape(Capsule())
+            .onChange(of: activeTabID) { _, next in
+                if let editingID = editingWebTabID, next != PaneTab.web(editingID).id {
+                    editingWebTabID = nil
                 }
-                .onChange(of: editingWebTabID) { _, next in
-                    if let next {
-                        scrollTabIntoView(PaneTab.web(next).id, proxy: proxy, animated: true)
-                    }
-                }
+            }
+            .task(id: scrollKey) {
+                guard layout.scrolls else { return }
+                let targetID: String? = editingWebTabID.map { PaneTab.web($0).id } ?? activeTabID
+                guard let targetID else { return }
+                let anchor: UnitPoint = (editingWebTabID != nil || targetID == tabs.last?.id) ? .trailing : .center
+                scrollPos.scrollTo(id: targetID, anchor: anchor)
+                await Task.yield()
+                try? await Task.sleep(for: .milliseconds(30)) // design-lint: allow (wait for ScrollView contentSize layout pass)
+                scrollPos.scrollTo(id: targetID, anchor: anchor)
             }
             .frame(width: geo.size.width, height: trackHeight)
             .background(Color.tabTrackFill, in: Capsule())
@@ -160,20 +160,6 @@ struct PaneInlineTabStrip: View {
             )
         }
         .frame(height: trackHeight)
-    }
-
-    /// Defers `scrollTo` to the next main-loop pass so updated tab widths (e.g. URL editing expansion
-    /// or initial `GeometryReader` layout) commit to `ScrollView`'s content size before scrolling.
-    private func scrollTabIntoView(_ id: String, proxy: ScrollViewProxy, animated: Bool) {
-        DispatchQueue.main.async {
-            if animated {
-                withAnimation(Motion.quick) {
-                    proxy.scrollTo(id, anchor: .center)
-                }
-            } else {
-                proxy.scrollTo(id, anchor: .center)
-            }
-        }
     }
 
     private func tabTitle(_ tab: PaneTab) -> String {
@@ -256,6 +242,8 @@ struct PhonePaneTabStrip: View {
 
     static let height: CGFloat = 44
 
+    @State private var phoneScrollPos = ScrollPosition(edge: .leading)
+
     private var tabs: [PaneTab] { nav.openPaneTabs(in: scopeID) }
     private var isOverviewActive: Bool { shown == .members }
     private var activeTabID: String? { nav.activePaneTab(in: scopeID)?.id }
@@ -263,15 +251,15 @@ struct PhonePaneTabStrip: View {
     var body: some View {
         if !tabs.isEmpty {
             VStack(spacing: 0) {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 0) {
-                            overviewCell
-                                .id("overview")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        overviewCell
+                            .id("overview")
 
-                            ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
-                                let active = activeTabID == tab.id
-                                let prevActive = idx == 0 ? isOverviewActive : (activeTabID == tabs[idx - 1].id)
+                        ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
+                            let active = activeTabID == tab.id
+                            let prevActive = idx == 0 ? isOverviewActive : (activeTabID == tabs[idx - 1].id)
+                            HStack(spacing: 0) {
                                 Rectangle()
                                     .fill(Color.tabDivider)
                                     .frame(width: 1, height: 14)
@@ -292,31 +280,33 @@ struct PhonePaneTabStrip: View {
                                         }
                                     }
                                 )
-                                .id(tab.id)
                             }
-                        }
-                        .padding(2)
-                        .frame(minHeight: 32)
-                    }
-                    .clipShape(Capsule())
-                    .background(Color.tabTrackFill, in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(Color.cardHairline, lineWidth: 0.5)
-                            .allowsHitTesting(false)
-                    )
-                    .frame(height: 32)
-                    .padding(.horizontal, MembersView.topBarHorizontalPad)
-                    .padding(.top, 2)
-                    .padding(.bottom, 9)
-                    .onChange(of: activeTabID, initial: true) { _, next in
-                        let target = next ?? "overview"
-                        DispatchQueue.main.async {
-                            withAnimation(Motion.quick) {
-                                proxy.scrollTo(target, anchor: .center)
-                            }
+                            .id(tab.id)
                         }
                     }
+                    .scrollTargetLayout()
+                    .padding(2)
+                    .frame(minHeight: 32)
+                }
+                .scrollPosition($phoneScrollPos)
+                .clipShape(Capsule())
+                .background(Color.tabTrackFill, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Color.cardHairline, lineWidth: 0.5)
+                        .allowsHitTesting(false)
+                )
+                .frame(height: 32)
+                .padding(.horizontal, MembersView.topBarHorizontalPad)
+                .padding(.top, 2)
+                .padding(.bottom, 9)
+                .task(id: "\(activeTabID ?? "overview")|\(tabs.count)") {
+                    let target = activeTabID ?? "overview"
+                    let anchor: UnitPoint = (target == tabs.last?.id) ? .trailing : .center
+                    phoneScrollPos.scrollTo(id: target, anchor: anchor)
+                    await Task.yield()
+                    try? await Task.sleep(for: .milliseconds(30)) // design-lint: allow (wait for ScrollView contentSize layout pass)
+                    phoneScrollPos.scrollTo(id: target, anchor: anchor)
                 }
 
                 Rectangle()
