@@ -112,6 +112,7 @@ struct PaneOverviewView: View {
         .background(Color.paper)
 #if os(macOS)
         .scrollEdgeEffectHidden(true, for: .top)
+        .clipped()
 #endif
         .iconPicker($picking)
         .onChange(of: focusID) { _, _ in

@@ -163,7 +163,9 @@ struct MembersView: View {
 
     private func topBar<Center: View>(overview isOverview: Bool = false, shown: Nav.Pane = .members, @ViewBuilder center: () -> Center) -> some View {
         ZStack(alignment: .top) {
-            TopEdgeBlur(depth: Self.topBarBlurDepth + phoneTabStripHeight)
+            if !hasPhoneTabs {
+                TopEdgeBlur(depth: Self.topBarBlurDepth)
+            }
 
             VStack(spacing: 0) {
                 ZStack {
@@ -198,6 +200,11 @@ struct MembersView: View {
                 .frame(height: Self.topBarHeight)
 
                 PhonePaneTabStrip(scopeID: scopeID, shown: shown)
+            }
+            .background {
+                if hasPhoneTabs {
+                    Color.paper.ignoresSafeArea(.container, edges: .top)
+                }
             }
         }
     }

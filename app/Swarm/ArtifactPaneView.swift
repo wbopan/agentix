@@ -439,7 +439,9 @@ struct PhoneArtifactPage: View {
             )
             .ignoresSafeArea(.container, edges: [.top, .bottom])
 
-            TopEdgeBlur(depth: MembersView.topBarBlurDepth + tabExtra)
+            if tabExtra == 0 {
+                TopEdgeBlur(depth: MembersView.topBarBlurDepth)
+            }
 
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
@@ -495,6 +497,11 @@ struct PhoneArtifactPage: View {
                 .padding(.bottom, MembersView.topBarBottomPad)
 
                 PhonePaneTabStrip(scopeID: effectiveScope, shown: .artifact(relPath, sessionID: sessionID))
+            }
+            .background {
+                if tabExtra > 0 {
+                    Color.paper.ignoresSafeArea(.container, edges: .top)
+                }
             }
         }
         .background(Color.paper)

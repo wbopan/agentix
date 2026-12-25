@@ -19,6 +19,17 @@ extension Color {
     static let pillFill = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.048), dark: PlatformColor(white: 1, alpha: 0.085)))
     static let pillPressedFill = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.095), dark: PlatformColor(white: 1, alpha: 0.15)))
     static let cardHairline = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.085), dark: PlatformColor(white: 1, alpha: 0.09)))
+    /// Safari Compact right-pane tab bar tokens (opaque-feeling neutral track + elevated active capsule).
+    static let tabTrackFill = Color(platform: .dynamic(light: PlatformColor(rgb: 0xEAEAEF), dark: PlatformColor(rgb: 0x28282B)))
+    static let tabActiveFill = Color(platform: .dynamic(light: PlatformColor(rgb: 0xFFFFFF), dark: PlatformColor(rgb: 0x3D3D41)))
+    static let tabActiveStroke = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.08), dark: PlatformColor(white: 1, alpha: 0.10)))
+    static let tabActiveShadow = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.095), dark: PlatformColor(white: 0, alpha: 0.36)))
+    static let tabInactiveInk = Color(platform: .dynamic(light: PlatformColor(rgb: 0x3A3A3C), dark: PlatformColor(rgb: 0xAEAEB2)))
+    static let tabDivider = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.14), dark: PlatformColor(white: 1, alpha: 0.14)))
+    static let tabHoverFill = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.045), dark: PlatformColor(white: 1, alpha: 0.06)))
+    static let tabCloseFill = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.09), dark: PlatformColor(white: 1, alpha: 0.15)))
+    static let tabCloseHoverFill = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.16), dark: PlatformColor(white: 1, alpha: 0.24)))
+    static let tabHomeActiveStroke = Color.accentColor.opacity(0.32)
     /// Glass controls over a remote desktop or other dark content: a charcoal tint keeps them legible.
     static let darkGlassTint = Color(white: 0.14).opacity(0.65)
 

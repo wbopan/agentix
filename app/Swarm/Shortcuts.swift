@@ -369,6 +369,14 @@ enum Cmd {
         $0.nav.openWeb(nil, in: $0.nav.active)
         return nil
     }
+    static let editWebAddress = make("editWebAddress", "Edit Webpage Address", ["编辑网址", "地址栏"], "globe", .swarm, "l", [.command, .shift],
+                                     needs: { ctx in
+                                         guard case .web = ctx.nav.pane else { return false }
+                                         return ctx.nav.split ? ctx.nav.showPane : ctx.nav.drawer == .swarm
+                                     }) {
+        $0.nav.keys.focusWebAddress &+= 1
+        return nil
+    }
     static let desktop = make("desktop", "Open Remote Desktop", ["远程桌面"], "desktopcomputer", .swarm,
                               needs: { $0.paneChat && !$0.nav.machines.isEmpty }) { ctx in
         guard let scope = ctx.nav.active else { return nil }
@@ -415,7 +423,7 @@ enum Cmd {
     static let all: [AppCommand] = [
         goToEverything, commandCenter, showCommands, goToAgent, memory, environment, channels, settings, appearance, voice, chatList, searchChats, members, messageBox, reportBug,
         nextChat, previousChat, chatN, back, forward, pin, pinUnder, rename, avatar, changeModel, recycle, stop, archive, copyID,
-        memberN, goToMember, nextMember, previousMember, overview, artifact, newTab, desktop, closeTab,
+        memberN, goToMember, nextMember, previousMember, overview, artifact, newTab, editWebAddress, desktop, closeTab,
         queue, attach,
     ]
 }
@@ -464,6 +472,8 @@ final class Keys {
     @ObservationIgnored var dismissPreview: DismissAction?
     @ObservationIgnored var homeAfterPreview = false
     var searchFocus = 0
+    /// Incremented by `⌘L` when a web tab is active in the right pane to focus its inline URL field.
+    var focusWebAddress = 0
     /// The sidebar column: shown (`.all`) or hidden (`.detailOnly`), remembered across launches.
     /// Never `.automatic`, which came back hidden whenever iPadOS resized the scene for a snapshot.
     var columns: NavigationSplitViewVisibility = UserDefaults.standard.bool(forKey: "sidebarHidden") ? .detailOnly : .all {
@@ -743,6 +753,7 @@ struct SwarmCommands: Commands {
             item(Cmd.previousMember)
             Divider()
             item(Cmd.newTab)
+            item(Cmd.editWebAddress)
             item(Cmd.desktop)
 #if !os(macOS)
             item(Cmd.closeTab)

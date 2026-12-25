@@ -748,13 +748,17 @@ struct SwarmPane: View {
         return false
     }
 
-    /// Content scrolls under the bar everywhere except a remote screen and a web page (which
-    /// starts below the bar).
+    /// Content scrolls under the floating bar on iPad only when no opaque Safari Compact tab strip is mounted.
     private var showsTopEdge: Bool {
+#if os(macOS)
+        return false
+#else
+        if !nav.openPaneTabs(in: scopeID).isEmpty { return false }
         switch shown {
         case .desktop, .web: return false
         default: return true
         }
+#endif
     }
 
     private var effectiveBarHeight: CGFloat {
@@ -767,10 +771,18 @@ struct SwarmPane: View {
     }
 
     private var artifactTopPadding: CGFloat { effectiveBarHeight + 6 }
-    private var artifactMinTopClearance: CGFloat { topSafeInset + artifactTopPadding }
+    private var artifactMinTopClearance: CGFloat {
+#if os(macOS)
+        // Mac subpages start strictly below the native toolbar safe area, matching `MemberPane`.
+        0
+#else
+        topSafeInset + artifactTopPadding
+#endif
+    }
 
     var body: some View {
         let _ = Perf.count("body.SwarmPane")
+        let hasInlineTabs = !nav.openPaneTabs(in: scopeID).isEmpty && !isDesktop
         ZStack(alignment: .top) {
             ZStack { content }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -780,10 +792,30 @@ struct SwarmPane: View {
                 .splitCover(nav.pendingSplit)
 #endif
                 .fadeSwap(PaneFace(scope: scopeID, shown: shown), top: topSafeInset + effectiveBarHeight)
+#if os(macOS)
+            if !isDesktop {
+                // Solid opaque paper backdrop above the pane + crisp hairline when Safari Compact
+                // tabs are open so scrolled Overview thumbnails and subpages never bleed behind the bar.
+                VStack(spacing: 0) {
+                    if hasInlineTabs {
+                        Rectangle()
+                            .fill(Color.cardHairline)
+                            .frame(height: 0.5)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .background(alignment: .bottom) {
+                    Color.paper
+                        .frame(height: topSafeInset)
+                        .ignoresSafeArea(.container, edges: .top)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+#else
             if showsTopEdge {
                 TopEdgeBlur(depth: effectiveBarHeight + 22)
             }
-#if os(iOS)
             paneBar
 #endif
         }
@@ -848,32 +880,16 @@ struct SwarmPane: View {
 
         case .web(let id):
             if let tab = nav.webTabs[id] {
-                let hasInlineTabs = !nav.openPaneTabs(in: scopeID).isEmpty
-                VStack(spacing: 0) {
-                    if hasInlineTabs {
-                        let controls = SafariBarLayout.controls(availableWidth: barWidth, isMac: Idiom.isMac)
-                        SafariAddressCapsule(
-                            tab: tab,
-                            scopeID: scopeID,
-                            historyInMenu: barWidth < SafariBarLayout.historyThreshold(isMac: Idiom.isMac),
-                            reloadInMenu: controls.reloadInMenu,
-                            onClose: { nav.closePaneTab(.web(tab.id), in: scopeID) }
-                        )
-                        .padding(.horizontal, PaneSafariBar.horizontalPad)
-                        .padding(.top, 4)
-                        .padding(.bottom, 6)
-                    }
-                    PageView(tab: tab)
-                        .overlay {
-                            if tab.url == nil {
-                                Color.paper.allowsHitTesting(false)
-                            }
+                PageView(tab: tab)
+                    .overlay {
+                        if tab.url == nil {
+                            Color.paper.allowsHitTesting(false)
                         }
-                        .id(tab.id)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                .padding(.top, effectiveBarHeight)
-                .ignoresSafeArea(.container, edges: .bottom)
+                    }
+                    .id(tab.id)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.top, effectiveBarHeight)
+                    .ignoresSafeArea(.container, edges: .bottom)
             } else {
                 overview.onAppear { fallBack() }
             }
@@ -892,7 +908,11 @@ struct SwarmPane: View {
                 minTopClearance: artifactMinTopClearance,
                 reloadTrigger: artifactReload
             )
+#if os(macOS)
+            .ignoresSafeArea(.container, edges: .bottom)
+#else
             .ignoresSafeArea(.container, edges: [.top, .bottom])
+#endif
 
         case .file(let ref):
             FileViewerView(
@@ -903,7 +923,11 @@ struct SwarmPane: View {
                 reloadTrigger: fileReload,
                 controller: fileController
             )
+#if os(macOS)
+            .ignoresSafeArea(.container, edges: .bottom)
+#else
             .ignoresSafeArea(.container, edges: [.top, .bottom])
+#endif
         }
     }
 

@@ -71,29 +71,34 @@ struct PaneOverviewAddMenu: View {
     let scopeID: String
     var titlebarInteractive = true
 
+    @MainActor @ViewBuilder
+    static func menuContent(nav: Nav, scopeID: String) -> some View {
+        Button {
+            nav.openWeb(nil, in: scopeID)
+        } label: {
+            Label("New Web Page", systemImage: "globe")
+        }
+        if !nav.machines.isEmpty {
+            Menu {
+                ForEach(nav.machines) { machine in
+                    Button {
+                        nav.openDesktop(machine.id, in: scopeID)
+                    } label: {
+                        Label(
+                            machine.name,
+                            systemImage: machine.isLocal ? "laptopcomputer" : "desktopcomputer"
+                        )
+                    }
+                }
+            } label: {
+                Label("Remote Desktop", systemImage: "desktopcomputer")
+            }
+        }
+    }
+
     var body: some View {
         Menu {
-            Button {
-                nav.openWeb(nil, in: scopeID)
-            } label: {
-                Label("New Web Page", systemImage: "globe")
-            }
-            if !nav.machines.isEmpty {
-                Menu {
-                    ForEach(nav.machines) { machine in
-                        Button {
-                            nav.openDesktop(machine.id, in: scopeID)
-                        } label: {
-                            Label(
-                                machine.name,
-                                systemImage: machine.isLocal ? "laptopcomputer" : "desktopcomputer"
-                            )
-                        }
-                    }
-                } label: {
-                    Label("Remote Desktop", systemImage: "desktopcomputer")
-                }
-            }
+            Self.menuContent(nav: nav, scopeID: scopeID)
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: PaneSafariBar.iconSize, weight: .medium))
@@ -192,9 +197,9 @@ struct PaneSafariBar: View {
         let _ = Perf.count("body.PaneSafariBar")
         let openTabs = nav.openPaneTabs(in: scopeID)
         let useInlineTabs = !openTabs.isEmpty && !isDesktop
-        HStack(spacing: useInlineTabs ? 6 : 8) {
+        HStack(spacing: 8) {
             if useInlineTabs {
-                if isFullWidthOverlay {
+                if isFullWidthOverlay && availableWidth >= 300 {
                     Button {
                         nav.togglePane()
                     } label: {
@@ -208,6 +213,7 @@ struct PaneSafariBar: View {
                     .help("Back to Chat")
                     .accessibilityLabel("Back to Chat")
                 }
+                PaneOverviewHomeButton(isActive: !isSubpage)
                 PaneInlineTabStrip(
                     scopeID: scopeID,
                     shown: shown,
@@ -217,52 +223,7 @@ struct PaneSafariBar: View {
                     onFileReload: onFileReload
                 )
                 .frame(maxWidth: .infinity)
-                if !isSubpage {
-                    PaneOverviewAddMenu(scopeID: scopeID, titlebarInteractive: titlebarInteractive)
-                } else if case .file(let ref) = shown, let fileController {
-                    FileQuickActionButton(
-                        controller: fileController,
-                        size: Self.circleSize,
-                        iconSize: Self.iconSize,
-                        titlebarInteractive: titlebarInteractive
-                    )
-                    FileOverflowMenuButton(ref: ref, controller: fileController, onReload: onFileReload)
-                } else if case .web(let id) = shown, let tab = nav.webTabs[id], tab.url != nil {
-                    Button {
-                        withAnimation(Motion.quick) { tab.capturingRegion.toggle() }
-                    } label: {
-                        Image(systemName: tab.capturingRegion ? "xmark" : "viewfinder")
-                            .font(.system(size: Self.iconSize, weight: .semibold))
-                            .foregroundStyle(tab.capturingRegion ? Color.accentColor : Color.primary)
-                            .frame(width: Self.circleSize, height: Self.circleSize)
-                            .glassControl(.circle)
-                    }
-                    .buttonStyle(.plain)
-                    .help(tab.capturingRegion ? "Cancel Selection" : "Select Region")
-                    .accessibilityLabel(tab.capturingRegion ? "Cancel Selection" : "Select Region")
-                } else if case .artifact(let relPath, let ownerSID) = shown {
-                    let artSID = ownerSID ?? nav.artifactSessionID ?? nav.active ?? scopeID
-                    Menu {
-                        Button {
-                            let url = model.artifacts(for: artSID).first(where: { $0.relPath == relPath })?.url ?? relPath
-                            Pasteboard.string = url
-                        } label: {
-                            Label("Copy Link", systemImage: "link")
-                        }
-                        Button(action: onArtifactReload) {
-                            Label("Reload", systemImage: "arrow.clockwise")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: Self.iconSize - 1, weight: .semibold))
-                            .foregroundStyle(Color.primary)
-                            .frame(width: Self.circleSize, height: Self.circleSize)
-                            .glassControl(.circle)
-                    }
-                    .modifier(QuietMenu())
-                    .help("Artifact Actions")
-                    .accessibilityLabel("Artifact Actions")
-                }
+                trailingInlineControls
             } else {
                 leadingSlot
                 centerSlot
@@ -291,13 +252,139 @@ struct PaneSafariBar: View {
                     .help(tab.capturingRegion ? "Cancel Selection" : "Select Region")
                     .accessibilityLabel(tab.capturingRegion ? "Cancel Selection" : "Select Region")
                 }
+                PaneSidebarToggle(darkSurface: isDesktop, statusColor: askingDot, titlebarInteractive: titlebarInteractive)
             }
-            PaneSidebarToggle(darkSurface: isDesktop, statusColor: askingDot, titlebarInteractive: titlebarInteractive)
         }
         .padding(.horizontal, Self.horizontalPad)
         .padding(.top, effectiveTopPad)
         .padding(.bottom, effectiveBottomPad)
         .frame(height: effectiveBarHeight)
+#if os(iOS)
+        .background {
+            if useInlineTabs {
+                Color.paper
+                    .ignoresSafeArea(.container, edges: .top)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if useInlineTabs {
+                Rectangle()
+                    .fill(Color.cardHairline)
+                    .frame(height: 0.5)
+                    .allowsHitTesting(false)
+            }
+        }
+#endif
+    }
+
+    /// Safari-style trailing glass capsule grouping the contextual quick action with the pane toggle
+    /// while keeping `⊞` centered at the exact same trailing coordinate as the standalone circle.
+    @ViewBuilder
+    private var trailingInlineControls: some View {
+        if !isSubpage {
+            HStack(spacing: 0) {
+                Menu {
+                    PaneOverviewAddMenu.menuContent(nav: nav, scopeID: scopeID)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: Self.iconSize, weight: .medium))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: Self.circleSize, height: Self.circleSize)
+                        .hitArea(.circle)
+                }
+                .modifier(QuietMenu())
+                .help("Add")
+                .accessibilityLabel("Add")
+
+                groupedSidebarToggle
+            }
+            .frame(height: Self.circleSize)
+            .glassControl(.capsule)
+        } else if case .file = shown, let fileController {
+            HStack(spacing: 0) {
+                Button {
+                    fileController.triggerQuickAction()
+                } label: {
+                    Group {
+                        if fileController.shareLoading {
+                            NativeSpinner(size: Self.iconSize)
+                        } else {
+                            Image(systemName: fileController.quickActionSymbol)
+                                .font(.system(size: Self.iconSize, weight: .semibold))
+                                .foregroundStyle(fileController.quickActionActive ? Color.accentColor : Color.primary)
+                        }
+                    }
+                    .frame(width: Self.circleSize, height: Self.circleSize)
+                    .hitArea(.circle)
+                }
+                .buttonStyle(.plain)
+                .help(fileController.quickActionLabel)
+                .accessibilityLabel(fileController.quickActionLabel)
+
+                groupedSidebarToggle
+            }
+            .frame(height: Self.circleSize)
+            .glassControl(.capsule)
+        } else if case .web(let id) = shown, let tab = nav.webTabs[id] {
+            HStack(spacing: 0) {
+                if tab.url != nil {
+                    Button {
+                        withAnimation(Motion.quick) { tab.capturingRegion.toggle() }
+                    } label: {
+                        Image(systemName: tab.capturingRegion ? "xmark" : "viewfinder")
+                            .font(.system(size: Self.iconSize, weight: .semibold))
+                            .foregroundStyle(tab.capturingRegion ? Color.accentColor : Color.primary)
+                            .frame(width: Self.circleSize, height: Self.circleSize)
+                            .hitArea(.circle)
+                    }
+                    .buttonStyle(.plain)
+                    .help(tab.capturingRegion ? "Cancel Selection" : "Select Region")
+                    .accessibilityLabel(tab.capturingRegion ? "Cancel Selection" : "Select Region")
+                } else {
+                    Button {
+                        nav.openWeb(nil, in: scopeID)
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: Self.iconSize, weight: .medium))
+                            .foregroundStyle(Color.primary)
+                            .frame(width: Self.circleSize, height: Self.circleSize)
+                            .hitArea(.circle)
+                    }
+                    .buttonStyle(.plain)
+                    .help("New Web Page")
+                    .accessibilityLabel("New Web Page")
+                }
+
+                groupedSidebarToggle
+            }
+            .frame(height: Self.circleSize)
+            .glassControl(.capsule)
+        } else {
+            PaneSidebarToggle(darkSurface: isDesktop, statusColor: askingDot, titlebarInteractive: titlebarInteractive)
+        }
+    }
+
+    private var groupedSidebarToggle: some View {
+        Button { nav.togglePane() } label: {
+            BarGlyph(kind: .pane, size: Self.glyphSize)
+                .foregroundStyle(Color.primary)
+                .frame(width: Self.circleSize, height: Self.circleSize)
+                .hitArea(.circle)
+                .overlay(alignment: .topTrailing) {
+                    if let askingDot {
+                        Circle()
+                            .fill(askingDot)
+                            .frame(width: 8, height: 8)
+                            .overlay(Circle().stroke(Color.paper, lineWidth: 1.5))
+                            .offset(x: -1, y: 1)
+                            .transition(.scale(scale: 0.4).combined(with: .opacity))
+                    }
+                }
+                .animatedSwap(askingDot, animation: Motion.pop)
+        }
+        .buttonStyle(.plain)
+        .help("Hide Right Pane")
+        .accessibilityLabel("Hide Right Pane")
     }
 
     @ViewBuilder
@@ -639,6 +726,13 @@ struct SafariAddressCapsule: View {
             if tab.url == nil {
                 editing = true
                 focused = true
+            }
+        }
+        .onChange(of: nav.keys.focusWebAddress) { _, _ in
+            if editing {
+                focused = true
+            } else {
+                beginEditing()
             }
         }
     }
