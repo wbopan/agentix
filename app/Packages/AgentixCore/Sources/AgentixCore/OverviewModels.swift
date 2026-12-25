@@ -383,38 +383,74 @@ public enum OverviewFilter: String, CaseIterable, Hashable, Sendable {
 public enum OverviewGrouping {
     /// Quiet idle tracks older than 6 hours naturally settle into collapsible `Earlier`.
     public static let activeIdleWindow: TimeInterval = 6 * 3600
+    /// Non-live status signals (unanswered cards, pending approvals, unread replies) expire after 24h
+    /// so stale items from days ago never pin above fresh work.
+    public static let staleSignalWindow: TimeInterval = 24 * 3600
     /// Cap recent-idle tracks surfaced in Active so active lists stay scannable.
     public static let maxRecentIdleInActive = 4
 
-    /// Splits owned tracks into `active` (urgent/working/ready + recent idle) and `earlier`
-    /// (older quiet tracks). Idle monitors with a future scheduled wake stay in `Scheduled`
-    /// and only float into `active` when working, ready, or needing input.
+    /// Splits owned tracks into `active` and `earlier`:
+    /// - Tier 1 (`liveActive`): live blocking questions (`needsInput/.question`, never expires),
+    ///   fresh `<24h` interactive cards/approvals (`needsInput`), and currently `working` tracks.
+    /// - Tier 2 (`recentActive`): fresh `<24h` `ready` (unread) tracks + up to `maxRecentIdleInActive`
+    ///   recent `idle` tracks (`<= 6h`), merged and sorted purely chronologically (`effectiveTs` desc)
+    ///   so an older unread never jumps above work that just finished minutes ago.
+    /// - `earlier`: older quiet tracks and expired (`>24h`) historical signals. Idle monitors with a
+    ///   future scheduled wake stay in `Scheduled` and only float into `active` when working, ready,
+    ///   or needing input.
     public static func partitionTracks(
         _ tracks: [OverviewTrack],
         now: Double
     ) -> (active: [OverviewTrack], earlier: [OverviewTrack]) {
-        var signalActive: [OverviewTrack] = []
+        var liveActive: [OverviewTrack] = []
+        var freshReady: [OverviewTrack] = []
         var recentIdle: [OverviewTrack] = []
         var earlier: [OverviewTrack] = []
 
-        for t in tracks {
-            switch t.status {
-            case .needsInput, .working, .ready:
-                signalActive.append(t)
-            case .idle:
-                if t.hasScheduledWatch {
-                    // Long-running scheduled monitors live in Scheduled while idle.
-                    continue
-                }
-                if t.effectiveTs > 0 && now - t.effectiveTs <= activeIdleWindow {
-                    recentIdle.append(t)
-                } else {
-                    earlier.append(t)
-                }
+        func isStale(_ track: OverviewTrack) -> Bool {
+            track.effectiveTs > 0 && (now - track.effectiveTs) > staleSignalWindow
+        }
+
+        func placeAsIdle(_ track: OverviewTrack, expired: Bool = false) {
+            if track.hasScheduledWatch {
+                // Long-running scheduled monitors live in Scheduled while idle.
+                return
+            }
+            var normalized = track
+            if expired {
+                normalized.status = .idle
+                normalized.statusReason = nil
+                normalized.unread = false
+            }
+            if normalized.effectiveTs > 0 && now - normalized.effectiveTs <= activeIdleWindow {
+                recentIdle.append(normalized)
+            } else {
+                earlier.append(normalized)
             }
         }
 
-        signalActive.sort { a, b in
+        for t in tracks {
+            switch t.status {
+            case .needsInput:
+                if t.statusReason == .question || !isStale(t) {
+                    liveActive.append(t)
+                } else {
+                    placeAsIdle(t, expired: true)
+                }
+            case .working:
+                liveActive.append(t)
+            case .ready:
+                if !isStale(t) {
+                    freshReady.append(t)
+                } else {
+                    placeAsIdle(t, expired: true)
+                }
+            case .idle:
+                placeAsIdle(t)
+            }
+        }
+
+        liveActive.sort { a, b in
             if a.status.sortPriority != b.status.sortPriority {
                 return a.status.sortPriority < b.status.sortPriority
             }
@@ -425,10 +461,14 @@ public enum OverviewGrouping {
 
         let keptRecentIdle = Array(recentIdle.prefix(maxRecentIdleInActive))
         let overflowIdle = Array(recentIdle.dropFirst(maxRecentIdleInActive))
+
+        var recentActive = freshReady + keptRecentIdle
+        recentActive.sort { $0.effectiveTs != $1.effectiveTs ? $0.effectiveTs > $1.effectiveTs : $0.name < $1.name }
+
         earlier.append(contentsOf: overflowIdle)
         earlier.sort { $0.effectiveTs != $1.effectiveTs ? $0.effectiveTs > $1.effectiveTs : $0.name < $1.name }
 
-        return (active: signalActive + keptRecentIdle, earlier: earlier)
+        return (active: liveActive + recentActive, earlier: earlier)
     }
 
     /// Top filter strip is omitted for standalone workers (no owned tracks and no scheduled watches).
@@ -498,6 +538,11 @@ public enum OverviewGrouping {
             case .working, .speaking: .working
             case .idle: .idle
             }
+            let statusReason: OverviewStatusReason? = switch status {
+            case .needsInput: .question
+            case .working: .working
+            case .ready, .idle: nil
+            }
             let isOwn = p.isSubagent || (selfBoardID != nil && p.spawnedBy == selfBoardID)
             let track = OverviewTrack(
                 name: p.name,
@@ -510,6 +555,7 @@ public enum OverviewGrouping {
                 state: p.state,
                 pose: p.pose ?? "idle",
                 status: status,
+                statusReason: statusReason,
                 summary: p.activity ?? p.subtitle ?? "",
                 lastTs: p.effectiveTs,
                 lastWork: p.lastWork,

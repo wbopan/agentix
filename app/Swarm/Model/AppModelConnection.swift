@@ -684,8 +684,9 @@ extension AppModel {
     /// when connected to an older hub before `/v1/sessions/<id>/overview` is available.
     func resolvedOverview(for sessionID: String) -> SessionOverview {
         if var cached = overviewBySession[sessionID] {
-            cached.tracks = cached.tracks.map { reconcileOverviewTrack($0) }
-            cached.connected = cached.connected.map { reconcileOverviewTrack($0) }
+            let now = Date().timeIntervalSince1970
+            cached.tracks = cached.tracks.map { reconcileOverviewTrack($0, now: now) }
+            cached.connected = cached.connected.map { reconcileOverviewTrack($0, now: now) }
             return cached
         }
         return OverviewGrouping.fallbackOverview(
@@ -698,7 +699,7 @@ extension AppModel {
         )
     }
 
-    private func reconcileOverviewTrack(_ track: OverviewTrack) -> OverviewTrack {
+    private func reconcileOverviewTrack(_ track: OverviewTrack, now: Double) -> OverviewTrack {
         var next = track
         let live = agentState(track.asPeerAgent)
         switch live {
@@ -717,7 +718,7 @@ extension AppModel {
             }
         }
         if let sid = next.session, let sum = summary(sid) {
-            let stillUnread = (sum.unreadAt ?? 0) > (sum.readAt ?? 0)
+            let stillUnread = hasFreshUnread(sum, now: now)
             if !stillUnread && next.unread {
                 next.unread = false
                 if next.status == .ready {
@@ -730,6 +731,15 @@ extension AppModel {
                     next.status = .ready
                     next.statusReason = .unread
                 }
+            }
+        }
+        // Defensively expire stale >24h non-live signals (also covers `connected` tracks, which do
+        // not pass through `OverviewGrouping.partitionTracks`).
+        if next.status == .ready || (next.status == .needsInput && next.statusReason != .question) {
+            if next.effectiveTs > 0 && (now - next.effectiveTs) > OverviewGrouping.staleSignalWindow {
+                next.status = .idle
+                next.statusReason = nil
+                next.unread = false
             }
         }
         return next
