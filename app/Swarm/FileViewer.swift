@@ -183,7 +183,13 @@ struct FileViewerView: View {
         .onChange(of: fileIdentityKey, initial: true) { _, _ in
             controller?.reset(for: ref)
         }
+        .onChange(of: controller?.capturingRegion ?? false, initial: true) { _, capturing in
+            nav.activeFileCapturingRegion = capturing
+        }
         .onDisappear {
+            nav.activeFileCapturingRegion = false
+            nav.activeFileBack = nil
+            nav.activeFileBackTitle = nil
             controller?.clearCallbacks()
         }
         .sheet(item: $previewImages) { req in
@@ -275,7 +281,20 @@ struct FileViewerView: View {
         controller.onBackToArchive = {
             activeMember = nil
             controller.activeMember = nil
+            nav.activeFileBack = nil
+            nav.activeFileBackTitle = nil
             Task { await loadArchiveListing() }
+        }
+        if activeMember != nil {
+            nav.activeFileBack = { [weak controller] in
+                guard let controller, controller.activeMember != nil else { return false }
+                controller.onBackToArchive?()
+                return true
+            }
+            nav.activeFileBackTitle = ref.name
+        } else {
+            nav.activeFileBack = nil
+            nav.activeFileBackTitle = nil
         }
     }
 
@@ -415,6 +434,12 @@ struct FileViewerView: View {
             activeMember = member
             controller?.activeMember = member
             controller?.copyableText = res.text
+            nav.activeFileBack = { [weak controller] in
+                guard let controller, controller.activeMember != nil else { return false }
+                controller.onBackToArchive?()
+                return true
+            }
+            nav.activeFileBackTitle = ref.name
             var payload: [String: Any] = [
                 "path": res.path,
                 "name": res.name,

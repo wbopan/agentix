@@ -73,7 +73,18 @@ struct MediaPreviewSheet: View {
                     let url = urls[index]
                     ZStack {
                         if let img = images[index] {
-                            ZoomableImageView(image: img, viewport: viewportTracker)
+                            ZoomableImageView(
+                                image: img,
+                                viewport: viewportTracker,
+                                canSwipePrevious: !capturingRegion && index > 0,
+                                canSwipeNext: !capturingRegion && index + 1 < urls.count,
+                                onSwipePrevious: {
+                                    if index > 0 { withAnimation(Motion.standard) { index -= 1 } }
+                                },
+                                onSwipeNext: {
+                                    if index + 1 < urls.count { withAnimation(Motion.standard) { index += 1 } }
+                                }
+                            )
                         } else if failed.contains(index) {
                             ContentUnavailableView("Couldn't load image", systemImage: "photo")
                         } else {

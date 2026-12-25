@@ -118,6 +118,21 @@ extension AppModel {
 /// navigate do not depend on closures that differ on every render.
 @Observable @MainActor
 final class Nav {
+    /// Main-column navigation target (either a conversation or a top-level page).
+    enum MainDestination: Hashable, Sendable {
+        case chat(String)
+        case page(Page)
+    }
+
+    var mainHistory = NavigationHistory<MainDestination>()
+    var paneHistories: [String: NavigationHistory<Pane>] = [:]
+    @ObservationIgnored private var isNavigatingMainHistory = false
+    @ObservationIgnored private var isNavigatingPaneHistory = false
+    /// Hook set by an active `FileViewerView` when an archive member is open so Back returns to the archive list first.
+    @ObservationIgnored var activeFileBack: (() -> Bool)?
+    @ObservationIgnored var activeFileBackTitle: String?
+    @ObservationIgnored var activeFileCapturingRegion = false
+
     var current: String? {
         didSet {
             if current != oldValue {
@@ -309,6 +324,9 @@ final class Nav {
                 artifactSessionID = sid
             }
             if !split { syncPhoneStack() }
+            if split, !isRestoringLayout, !isNavigatingPaneHistory, let scope = activeLayoutScope ?? current {
+                recordPaneHistory(pane, in: scope)
+            }
             saveCurrentPaneLayout()
             syncPaneHostVisibility()
         }
@@ -553,7 +571,7 @@ final class Nav {
     }
 
     /// What the pane shows: Overview (`members`), a peer agent's chat, a web page, desktop, artifact or file.
-    enum Pane: Hashable, Codable {
+    enum Pane: Hashable, Codable, Sendable {
         case members
         case member(String)
         case web(UUID)
@@ -747,9 +765,8 @@ final class Nav {
                 openDesktops[scope] = list.isEmpty ? nil : list
             }
             if desktopCover == node { desktopCover = nil }
-        } else if case .member(let id) = tab, keys.forwardPaneMember == id {
-            keys.forwardPaneMember = nil
         }
+        prunePaneHistory(matching: tab, in: scope)
 
         if let rememberedAgent = agentPane, paneMatches(rememberedAgent, tab, defaultArtifactScope: scope) {
             agentPane = nil
@@ -819,8 +836,9 @@ final class Nav {
         if let rememberedAgent = agentPane, !paneMatches(rememberedAgent, tab, defaultArtifactScope: scope) {
             agentPane = nil
         }
-        if let fwd = keys.forwardPaneMember, !paneMatches(.member(fwd), tab, defaultArtifactScope: scope) {
-            keys.forwardPaneMember = nil
+        if var history = paneHistories[scope] {
+            history.removeAll { $0 != .members && !paneMatches($0, tab, defaultArtifactScope: scope) }
+            paneHistories[scope] = history
         }
         if !split {
             phoneDrawer.mapPagesInPlace { page in
@@ -909,6 +927,7 @@ final class Nav {
             agentPane = .members
             artifactSessionID = nil
         }
+        seedPaneHistoryIfNeeded(for: scopeID)
     }
 
     /// Re-validates the active pane once async peer/machine metadata finishes loading.
@@ -1005,7 +1024,15 @@ final class Nav {
             if case .artifact(_, let sid) = page, let sid { check(sid) }
         }
         if let id = artifactSessionID { check(id) }
-        if let id = keys.forwardPaneMember { check(id) }
+        for entry in mainHistory.entries {
+            if case .chat(let id) = entry { check(id) }
+        }
+        for history in paneHistories.values {
+            for entry in history.entries {
+                if case .member(let id) = entry { check(id) }
+                if case .artifact(_, let sid) = entry, let sid { check(sid) }
+            }
+        }
         for strip in paneTabStrips.values {
             for tab in strip.tabs {
                 switch tab {
@@ -1080,9 +1107,19 @@ final class Nav {
                 let nextArtID = SwarmRouting.resolvedSession(artID, replacements: replacements)
                 if nextArtID != artID { artifactSessionID = nextArtID }
             }
-            if let forwardID = keys.forwardPaneMember {
-                let nextForwardID = SwarmRouting.resolvedSession(forwardID, replacements: replacements)
-                if nextForwardID != forwardID { keys.forwardPaneMember = nextForwardID }
+            mainHistory.rewrite { entry in
+                guard case .chat(let id) = entry else { return entry }
+                return .chat(SwarmRouting.resolvedSession(id, replacements: replacements))
+            }
+            for scopeKey in Array(paneHistories.keys) {
+                if var history = paneHistories[scopeKey] {
+                    history.rewrite { entry in
+                        let updated = rewrite(entry)
+                        if case .member(let id) = updated, id == scopeKey { return nil }
+                        return updated
+                    }
+                    paneHistories[scopeKey] = history
+                }
             }
             var stripsChanged = false
             for key in Array(paneTabStrips.keys) {
@@ -1165,8 +1202,18 @@ final class Nav {
             if agentPane == .member(oldID) || agentPane == .member(target) {
                 agentPane = .members
             }
-            if keys.forwardPaneMember == oldID || keys.forwardPaneMember == target {
-                keys.forwardPaneMember = nil
+            mainHistory.rewrite { entry in
+                entry == .chat(oldID) ? .chat(target) : entry
+            }
+            if var migratedHistory = paneHistories.removeValue(forKey: oldID) {
+                migratedHistory.rewrite { entry in
+                    if entry == .member(oldID) || entry == .member(target) { return nil }
+                    if case .artifact(let relPath, let sid) = entry, sid == oldID {
+                        return .artifact(relPath, sessionID: target)
+                    }
+                    return entry
+                }
+                paneHistories[target] = migratedHistory
             }
             if var migratedStrip = paneTabStrips.removeValue(forKey: oldID) {
                 migratedStrip.rewriteMembers([oldID: target], excluding: target)
@@ -1325,8 +1372,9 @@ final class Nav {
         if target != current { Perf.begin("switch"); RecentUse.note(target) }
         withoutAnimation {
             page = nil
-            if target != current {
-                let promoting = current.flatMap { appModel?.createdNew[$0] } == target
+            let previousCurrent = current
+            let promoting = previousCurrent.flatMap { appModel?.createdNew[$0] } == target
+            if target != previousCurrent {
                 activatePaneLayout(for: target)
                 pendingSplit = split && showPane && !promoting && rootHost.presentedSession != target ? target : nil
                 if let pending = pendingSplit {
@@ -1334,6 +1382,13 @@ final class Nav {
                         guard let self, self.pendingSplit == pending else { return }
                         withAnimation(Motion.arrive) { self.pendingSplit = nil }
                     }
+                }
+            }
+            if !isNavigatingMainHistory {
+                if promoting, let previousCurrent {
+                    mainHistory.rewrite { $0 == .chat(previousCurrent) ? .chat(target) : $0 }
+                } else {
+                    mainHistory.visit(.chat(target))
                 }
             }
             current = target
@@ -1349,8 +1404,259 @@ final class Nav {
             pendingSplit = nil
             current = nil
             page = p
+            if !isNavigatingMainHistory {
+                mainHistory.visit(.page(p))
+            }
         }
         slideClosed()
+    }
+
+    // MARK: Navigation history (main column + per-chat right pane)
+
+    private func seedPaneHistoryIfNeeded(for scopeID: String) {
+        guard paneHistories[scopeID] == nil else { return }
+        var history = NavigationHistory<Pane>()
+        history.visit(.members)
+        if let agentPane, agentPane != .members, agentPane != pane {
+            history.visit(agentPane)
+        }
+        if pane != .members {
+            history.visit(pane)
+        }
+        paneHistories[scopeID] = history
+    }
+
+    private func recordPaneHistory(_ next: Pane, in scope: String) {
+        var history = paneHistories[scope] ?? NavigationHistory<Pane>()
+        if history.isEmpty {
+            history.visit(.members)
+        }
+        history.visit(next)
+        paneHistories[scope] = history
+    }
+
+    private func prunePaneHistory(matching tab: PaneTab, in scope: String) {
+        guard var history = paneHistories[scope] else { return }
+        history.removeAll { paneMatches($0, tab, defaultArtifactScope: scope) }
+        paneHistories[scope] = history
+    }
+
+    func pruneArchivedSession(_ id: String) {
+        mainHistory.removeAll { $0 == .chat(id) }
+        for scope in Array(paneHistories.keys) {
+            if scope == id {
+                paneHistories.removeValue(forKey: scope)
+            } else if var history = paneHistories[scope] {
+                history.removeAll { $0 == .member(id) }
+                paneHistories[scope] = history
+            }
+        }
+    }
+
+    private func isValidPaneHistoryEntry(_ entry: Pane, in scope: String) -> Bool {
+        switch entry {
+        case .members:
+            return true
+        case .member(let id):
+            let resolved = resolvedSessionID(id)
+            return resolved != scope
+        case .web(let id):
+            return webTabs[id] != nil && tabs(in: scope).contains(.web(id))
+        case .desktop(let node):
+            return openDesktopIDs(in: scope).contains(node)
+        case .artifact, .file:
+            return true
+        }
+    }
+
+    var canGoBackMain: Bool {
+        mainHistory.hasValidBack()
+    }
+
+    var canGoForwardMain: Bool {
+        mainHistory.hasValidForward()
+    }
+
+    func goBackMain(model: AppModel? = nil) {
+        guard let target = mainHistory.goBack() else { return }
+        applyMainDestination(target, model: model ?? appModel)
+    }
+
+    func goForwardMain(model: AppModel? = nil) {
+        guard let target = mainHistory.goForward() else { return }
+        applyMainDestination(target, model: model ?? appModel)
+    }
+
+    private func applyMainDestination(_ destination: MainDestination, model: AppModel?) {
+        isNavigatingMainHistory = true
+        defer { isNavigatingMainHistory = false }
+        switch destination {
+        case .chat(let id):
+            open(id)
+            let focused = focusedSessionID ?? active ?? current
+            NotificationManager.shared.recordInteraction(
+                activeSession: focused,
+                visibleSessions: windowVisibleSessionIDs,
+                windowID: presenceWindowID
+            )
+            if let current, NotificationManager.shared.isWindowActive(presenceWindowID) {
+                model?.markRead(current)
+            }
+        case .page(let p):
+            openPage(p)
+        }
+    }
+
+    func backMainTitle(model: AppModel? = nil) -> String? {
+        mainHistory.peekBack().map { title(for: $0, model: model ?? appModel) }
+    }
+
+    func forwardMainTitle(model: AppModel? = nil) -> String? {
+        mainHistory.peekForward().map { title(for: $0, model: model ?? appModel) }
+    }
+
+    private func title(for destination: MainDestination, model: AppModel?) -> String {
+        switch destination {
+        case .page(let p):
+            return p.title
+        case .chat(let id):
+            if let model {
+                if let summary = model.summary(id), !plain(summary.title).isEmpty {
+                    return plain(summary.title)
+                }
+                if let peer = model.peer(for: id), !peer.label.isEmpty {
+                    return peer.label
+                }
+            }
+            return "Chat"
+        }
+    }
+
+    /// WebKit back/forward state for the currently visible `.web` tab in the right pane.
+    var canGoBackActiveWeb: Bool {
+        guard case .web(let id) = pane, let tab = webTabs[id], tab.isLive else { return false }
+        return !tab.page.backForwardList.backList.isEmpty
+    }
+
+    var canGoForwardActiveWeb: Bool {
+        guard case .web(let id) = pane, let tab = webTabs[id], tab.isLive else { return false }
+        return !tab.page.backForwardList.forwardList.isEmpty
+    }
+
+    @discardableResult
+    func goBackActiveWeb() -> Bool {
+        guard case .web(let id) = pane, let tab = webTabs[id], tab.isLive,
+              let item = tab.page.backForwardList.backList.last else { return false }
+        tab.page.load(item)
+        return true
+    }
+
+    @discardableResult
+    func goForwardActiveWeb() -> Bool {
+        guard case .web(let id) = pane, let tab = webTabs[id], tab.isLive,
+              let item = tab.page.backForwardList.forwardList.first else { return false }
+        tab.page.load(item)
+        return true
+    }
+
+    var canGoBackPane: Bool {
+        guard let scope = activeLayoutScope ?? current else { return false }
+        if case .file = pane, activeFileBack != nil { return true }
+        if let history = paneHistories[scope],
+           history.hasValidBack(where: { isValidPaneHistoryEntry($0, in: scope) }) {
+            return true
+        }
+        return pane != .members
+    }
+
+    var canGoForwardPane: Bool {
+        guard let scope = activeLayoutScope ?? current,
+              let history = paneHistories[scope] else { return false }
+        return history.hasValidForward(where: { isValidPaneHistoryEntry($0, in: scope) })
+    }
+
+    func goBackPane() {
+        if case .file = pane, let back = activeFileBack, back() {
+            return
+        }
+        guard let scope = activeLayoutScope ?? current else { return }
+        if var history = paneHistories[scope],
+           let target = history.goBack(where: { isValidPaneHistoryEntry($0, in: scope) }) {
+            paneHistories[scope] = history
+            applyPaneFromHistory(target, in: scope)
+            return
+        }
+        guard pane != .members else { return }
+        if !pane.isAgent, let agent = agentPane, agent != .members {
+            applyPaneFromHistory(agent, in: scope)
+        } else {
+            applyPaneFromHistory(.members, in: scope)
+        }
+    }
+
+    func goForwardPane() {
+        guard let scope = activeLayoutScope ?? current,
+              var history = paneHistories[scope],
+              let target = history.goForward(where: { isValidPaneHistoryEntry($0, in: scope) }) else { return }
+        paneHistories[scope] = history
+        applyPaneFromHistory(target, in: scope)
+    }
+
+    private func applyPaneFromHistory(_ target: Pane, in scope: String) {
+        isNavigatingPaneHistory = true
+        defer { isNavigatingPaneHistory = false }
+        if case .web(let id) = target { touch(id) }
+        if case .artifact(_, let sid) = target, let sid { artifactSessionID = sid }
+        pane = target
+        if split, !showPane { setShowPane(true, animated: true) }
+    }
+
+    func backPaneTitle(model: AppModel? = nil) -> String? {
+        if case .file = pane, activeFileBack != nil {
+            return activeFileBackTitle ?? "Archive"
+        }
+        guard let scope = activeLayoutScope ?? current else { return nil }
+        if let target = paneHistories[scope]?.peekBack(where: { isValidPaneHistoryEntry($0, in: scope) }) {
+            return title(for: target, scope: scope, model: model ?? appModel)
+        }
+        guard pane != .members else { return nil }
+        let fallback = (!pane.isAgent ? agentPane : nil) ?? .members
+        return title(for: fallback, scope: scope, model: model ?? appModel)
+    }
+
+    func forwardPaneTitle(model: AppModel? = nil) -> String? {
+        guard let scope = activeLayoutScope ?? current,
+              let target = paneHistories[scope]?.peekForward(where: { isValidPaneHistoryEntry($0, in: scope) }) else {
+            return nil
+        }
+        return title(for: target, scope: scope, model: model ?? appModel)
+    }
+
+    private func title(for entry: Pane, scope: String, model: AppModel?) -> String {
+        switch entry {
+        case .members:
+            return "Overview"
+        case .member(let id):
+            let resolved = resolvedSessionID(id)
+            if let model {
+                return model.peer(for: resolved, in: scope)?.label
+                    ?? model.summary(resolved).map { plain($0.title) }.flatMap { $0.isEmpty ? nil : $0 }
+                    ?? "Agent"
+            }
+            return "Agent"
+        case .web(let id):
+            return webTabs[id]?.name ?? "Web Page"
+        case .file(let ref):
+            return ref.name
+        case .artifact(let relPath, let sid):
+            let owner = sid ?? scope
+            if let hit = model?.artifacts(for: owner).first(where: { $0.relPath == relPath }) {
+                return hit.name
+            }
+            return (relPath as NSString).lastPathComponent
+        case .desktop(let node):
+            return machines.first(where: { $0.id == node })?.name ?? node
+        }
     }
 
     func home() {
@@ -1452,7 +1758,7 @@ struct FrozenWhileAway<Content: View>: View {
 #endif
 
 /// The pages above the chats in the chat list.
-enum Page: String, Hashable, CaseIterable {
+enum Page: String, Hashable, CaseIterable, Sendable {
     case memory, environment, channels
 
     /// A page by name; `wiki` is what Memory has been called since 2026-12-04 and `runtime` what Environment has
@@ -1773,9 +2079,13 @@ struct RootView: View {
                         .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
                 } detail: {
                     NavigationStack {
-                        SplitDetail(active: true) { Detail() }
-                            .splitCover(nav.pendingSplit)
-                            .fadeSwap(nav.showPane ? nav.current : nil)
+                        SplitDetail(active: true) {
+                            Detail()
+                                .background(MacSwipeRegionAnchor(region: .main))
+                        }
+                        .background(MacSwipeRegionAnchor(region: .detailContainer))
+                        .splitCover(nav.pendingSplit)
+                        .fadeSwap(nav.showPane ? nav.current : nil)
                     }
                 }
 #else
@@ -1990,7 +2300,7 @@ struct RootView: View {
         }
 #if os(macOS)
         .macWindow { window in
-            MacWindows.bind(window: window, nav: nav)
+            MacWindows.bind(window: window, nav: nav, model: model)
             let wid = MacWindows.windowID(for: window)
             if nav.macWindowID != wid {
                 let previous = nav.macWindowID

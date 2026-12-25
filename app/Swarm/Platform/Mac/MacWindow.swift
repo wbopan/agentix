@@ -12,6 +12,7 @@ enum MacWindows {
     private static var tracked = NSHashTable<NSWindow>.weakObjects()
     private static var hasAdoptedAnyChatWindow = false
     private static var windowNavs = NSMapTable<NSWindow, Nav>.weakToWeakObjects()
+    private static var swipeControllers: [ObjectIdentifier: MacSwipeNavigationController] = [:]
     private static var closeGuards: [ObjectIdentifier: @MainActor () async -> Bool] = [:]
     private static var closingWindows = Set<ObjectIdentifier>()
     private static var observersInstalled = false
@@ -64,11 +65,21 @@ enum MacWindows {
         !visibleChatWindowIDs(excluding: closing).isEmpty
     }
 
-    /// Binds a chat window to its owning `Nav` so `⌘W` and draft flushing always inspect the exact
-    /// window rather than a stale or background window's focused value.
-    static func bind(window: NSWindow, nav: Nav) {
+    /// Binds a chat window to its owning `Nav` so `⌘W`, draft flushing, and trackpad navigation
+    /// always inspect the exact window rather than a stale or background window's focused value.
+    static func bind(window: NSWindow, nav: Nav, model: AppModel? = nil) {
         adopt(window)
         windowNavs.setObject(nav, forKey: window)
+        let key = ObjectIdentifier(window)
+        if let existing = swipeControllers[key] {
+            existing.update(nav: nav, model: model)
+        } else {
+            swipeControllers[key] = MacSwipeNavigationController(window: window, nav: nav, model: model)
+        }
+    }
+
+    static func swipeController(for window: NSWindow) -> MacSwipeNavigationController? {
+        swipeControllers[ObjectIdentifier(window)]
     }
 
     static func nav(for window: NSWindow) -> Nav? {
@@ -277,6 +288,7 @@ enum MacWindows {
             lastClosedDestination = SavedDestination(sessionID: chatNav.current, page: chatNav.page)
         }
         clearCloseGuard(for: window)
+        swipeControllers.removeValue(forKey: ObjectIdentifier(window))?.tearDown()
         windowNavs.removeObject(forKey: window)
     }
 

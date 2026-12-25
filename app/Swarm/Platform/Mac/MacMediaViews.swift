@@ -3,10 +3,15 @@ import AgentixCore
 import AppKit
 import SwiftUI
 
-/// A zoomable image: pinch or ⌘-scroll to zoom, double-click to zoom in on a point or back out.
+/// A zoomable image: pinch or ⌘-scroll to zoom, double-click to zoom in on a point or back out,
+/// and two-finger/three-finger horizontal trackpad swipe between sibling images when unzoomed.
 struct ZoomableImageView: NSViewRepresentable {
     let image: NSImage
     var viewport: ImageViewportTracker? = nil
+    var canSwipePrevious: Bool = false
+    var canSwipeNext: Bool = false
+    var onSwipePrevious: (@MainActor () -> Void)? = nil
+    var onSwipeNext: (@MainActor () -> Void)? = nil
 
     func makeNSView(context: Context) -> ZoomScrollView {
         let scroll = ZoomScrollView()
@@ -20,6 +25,7 @@ struct ZoomableImageView: NSViewRepresentable {
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.image = image
         scroll.documentView = imageView
+        syncSwipeCallbacks(scroll)
         bindViewport(scroll: scroll, imageView: imageView)
         return scroll
     }
@@ -30,7 +36,15 @@ struct ZoomableImageView: NSViewRepresentable {
             imageView.image = image
             scroll.magnification = 1
         }
+        syncSwipeCallbacks(scroll)
         bindViewport(scroll: scroll, imageView: imageView)
+    }
+
+    private func syncSwipeCallbacks(_ scroll: ZoomScrollView) {
+        scroll.canSwipePrevious = canSwipePrevious
+        scroll.canSwipeNext = canSwipeNext
+        scroll.onSwipePrevious = onSwipePrevious
+        scroll.onSwipeNext = onSwipeNext
     }
 
     private func bindViewport(scroll: ZoomScrollView, imageView: NSImageView) {
@@ -58,6 +72,12 @@ struct ZoomableImageView: NSViewRepresentable {
     }
 
     final class ZoomScrollView: NSScrollView {
+        var canSwipePrevious = false
+        var canSwipeNext = false
+        var onSwipePrevious: (@MainActor () -> Void)?
+        var onSwipeNext: (@MainActor () -> Void)?
+        private let swipeTracker = MacMediaSwipeTracker()
+
         override func layout() {
             super.layout()
             // At rest the image fills the view; zooming scales the whole document.
@@ -74,6 +94,36 @@ struct ZoomableImageView: NSViewRepresentable {
                 let point = doc.convert(event.locationInWindow, from: nil)
                 animator().setMagnification(2.5, centeredAt: point)
             }
+        }
+
+        override func scrollWheel(with event: NSEvent) {
+            if magnification <= 1.02, (canSwipePrevious || canSwipeNext),
+               swipeTracker.handleScrollWheel(
+                event,
+                in: self,
+                canPrevious: canSwipePrevious,
+                canNext: canSwipeNext,
+                onPrevious: { [weak self] in self?.onSwipePrevious?() },
+                onNext: { [weak self] in self?.onSwipeNext?() }
+               ) {
+                return
+            }
+            super.scrollWheel(with: event)
+        }
+
+        override func swipe(with event: NSEvent) {
+            if magnification <= 1.02, (canSwipePrevious || canSwipeNext),
+               swipeTracker.handleThreeFingerSwipe(
+                event,
+                in: self,
+                canPrevious: canSwipePrevious,
+                canNext: canSwipeNext,
+                onPrevious: { [weak self] in self?.onSwipePrevious?() },
+                onNext: { [weak self] in self?.onSwipeNext?() }
+               ) {
+                return
+            }
+            super.swipe(with: event)
         }
     }
 }

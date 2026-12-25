@@ -1083,3 +1083,37 @@ if (bad) process.exit(1);
   }
   console.log("macOS composer motion lint: PASSED");
 }
+
+// Native macOS trackpad back/forward navigation guards: respects System Settings
+// (`isSwipeTrackingFromScrollEventsEnabled`), uses AppKit `trackSwipeEvent`, binds per-window via
+// `MacWindows.bind`, and backs both main-column and right-pane history with `NavigationHistory`.
+{
+  const swipeSrc = fs.readFileSync(swiftPath("Platform/Mac/MacSwipeNavigation.swift"), "utf8");
+  const winSrc = fs.readFileSync(swiftPath("Platform/Mac/MacWindow.swift"), "utf8");
+  const appSrc = fs.readFileSync(swiftPath("SwarmApp.swift"), "utf8");
+  const chatSrc = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
+  const problems = [];
+  if (!swipeSrc.includes("NSEvent.isSwipeTrackingFromScrollEventsEnabled") ||
+      !swipeSrc.includes("event.trackSwipeEvent(") ||
+      !swipeSrc.includes("NSHapticFeedbackManager.defaultPerformer.perform(.alignment") ||
+      !swipeSrc.includes("SwipeNavigationPolicy.")) {
+    problems.push("MacSwipeNavigation.swift: must gate on isSwipeTrackingFromScrollEventsEnabled, track via trackSwipeEvent, use SwipeNavigationPolicy, and fire .alignment haptic");
+  }
+  if (!winSrc.includes("MacSwipeNavigationController(") || !winSrc.includes("swipeControllers.removeValue(")) {
+    problems.push("MacWindow.swift: must attach and tear down MacSwipeNavigationController per chat window");
+  }
+  if (!appSrc.includes("NavigationHistory<MainDestination>") ||
+      !appSrc.includes("NavigationHistory<Pane>") ||
+      !appSrc.includes("MacSwipeRegionAnchor(region: .main)") ||
+      !appSrc.includes("MacSwipeRegionAnchor(region: .detailContainer)")) {
+    problems.push("SwarmApp.swift: Nav must maintain mainHistory and per-scope paneHistories and mount MacSwipeRegionAnchor for main and detailContainer");
+  }
+  if (chatSrc.includes("if inPane { nav.keys.paneFocused = false }")) {
+    problems.push("ChatView.swift: pane ChatView.onDisappear must not clear paneFocused while the right pane stays visible (breaks Back->Forward focus continuity)");
+  }
+  if (problems.length) {
+    console.error("macOS trackpad swipe navigation check FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("macOS trackpad swipe navigation lint: PASSED");
+}
