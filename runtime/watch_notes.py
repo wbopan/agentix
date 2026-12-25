@@ -125,10 +125,11 @@ PRIVATE = re.compile(r"-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*PRIVA
 SECRET = re.compile(
     r"""(?ix)\bbearer\s+[^\s"']+|\bsk-[\w-]{8,}|\bAIza[\w-]{20,}|"""
     r"""\b(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|ya29\.|AKIA|ASIA)[\w.-]+|"""
-    r"""\b(?:set-)?cookie\s*:[^\r\n]+|"""
+    r"""\b(?:(?:set-)?cookie|authorization)["']?\s*:[^\r\n]+|"""
     r"""\b[a-z][\w+.-]*://[^\s/@]+@|"""
-    r"""(?:\b[\w.-]*(?:token|secret|password|passwd|key|cookie|signature)[\w.-]*|[?&]sig)"""
-    r"""["']?\s*[:=]\s*(?:bearer\s+)?(?:"(?:\\.|[^"\\])*(?:"|\Z)|'(?:\\.|[^'\\])*(?:'|\Z)|[^&\s"']+)""")
+    r"""(?:(?:\b[\w.-]*(?:token|secret|password|passwd|key|cookie|signature)[\w.-]*|[?&](?:sig|auth))"""
+    r"""["']?\s*[:=]\s*|(?<!\S)(?:-u|--(?:user|password|token|api-key|secret))(?:\s+|=))"""
+    r"""(?:bearer\s+)?(?:"(?:\\.|[^"\\])*(?:"|\Z)|'(?:\\.|[^'\\])*(?:'|\Z)|[^&\s"']+)""")
 
 
 def snippet(value, size):
@@ -287,7 +288,7 @@ def scan_session(s, state, cutoff, args, counts, pending):
     if prev.get("updated") == s["updated"]:
         counts["unchanged"] += 1
         return
-    baseline = not prev and not args.backfill and s["updated"] <= state.get("_started", -1)
+    baseline = not prev and not args.backfill and s["updated"] <= state["_started"][s["repo"]]
     items = read_items(sid, prev.get("cursor_item_id"), cutoff, baseline)
     if not items:
         counts["empty_or_unsettled"] += 1
@@ -314,9 +315,14 @@ def tick(args):
     path = STATE / "state.json"
     state = json.loads(path.read_text().strip() or "{}") if path.exists() else {}
     now = time.time()
-    if not state and not args.backfill:
-        state["_started"] = now
     targets, sessions = discover(args.repo_map, args.exclude)
+    # Establish watermarks before filtering. Older versions saved a single
+    # timestamp, or none at all on a first run with --backfill.
+    started = state.setdefault("_started", {})
+    if isinstance(started, (int, float)):
+        started = state["_started"] = dict.fromkeys(targets, started)
+    for repo in targets:
+        started.setdefault(repo, now)
     pending = defaultdict(list)
     counts = defaultdict(int, ready=0, filtered=0, baseline=0)
     for s in sessions:
@@ -344,6 +350,8 @@ def tick(args):
                 deliver(target, batch, state, path)
         except Exception as exc:
             print(f"watch-notes: target {target}: {exc}", file=sys.stderr)
+            counts["errors"] += 1
+    return counts["errors"]
 
 
 def timeline(args):
@@ -564,8 +572,10 @@ def main():
     with (STATE / "watch.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         while True:
-            tick(args)
+            errors = tick(args)
             if args.once:
+                if errors:
+                    raise SystemExit(1)
                 return
             time.sleep(60)
 

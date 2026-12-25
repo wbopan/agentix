@@ -165,7 +165,7 @@ class WatchTests(unittest.TestCase):
         board.return_value = "- @demo-notes: working."
         w.tick(self.args)
         self.assertEqual(json.loads(state.read_text()), {
-            "trivial": dict(cursor_item_id="4", bursts=1, filtered=1, updated=1)})
+            "_started": {"demo": 2000}, "trivial": dict(cursor_item_id="4", bursts=1, filtered=1, updated=1)})
         board.side_effect = ["- @demo-notes: idle.", "Posts after #0; the newest is #0.", "Posted demo-notes#1. @demo-notes was idle and is woken now."]
         with redirect_stdout(io.StringIO()):
             w.tick(self.args)
@@ -175,7 +175,7 @@ class WatchTests(unittest.TestCase):
         board.reset_mock()
         w.tick(self.args)
         board.assert_not_called()
-        self.assertEqual(set(json.loads(state.read_text())), {"first", "second", "trivial"})
+        self.assertEqual(set(json.loads(state.read_text())), {"_started", "first", "second", "trivial"})
         data["first"] += [item(900)]
         sessions[0]["updated"] = 900
         w.tick(self.args)
@@ -185,13 +185,14 @@ class WatchTests(unittest.TestCase):
 
     @patch.object(w, "board")
     @patch.object(w, "runner")
-    def test_resumed_during_scan(self, runner, board):
+    @patch.object(w.time, "time", return_value=2000)
+    def test_resumed_during_scan(self, now, runner, board):
         self.board.write_text(json.dumps({"agents": {"one": "one", "two": "demo-notes"}}))
         runner.side_effect = [dict(sessions=[session("one")]), page(work(1)),
                               dict(sessions=[session("one", working=True)])]
         w.tick(self.args)
         board.assert_not_called()
-        self.assertEqual(json.loads((self.root / "state.json").read_text()), {})
+        self.assertEqual(json.loads((self.root / "state.json").read_text()), {"_started": {"demo": 2000}})
 
     @patch.object(w, "board")
     @patch.object(w.time, "sleep")
@@ -288,7 +289,9 @@ class WatchTests(unittest.TestCase):
         board.side_effect = ["- @demo-notes: idle.", "Posts after #0; the newest is #2.",
                              "Posted demo-notes#3. @demo-notes was idle."]
         with redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()):
-            w.tick(self.args)
+            with patch("sys.argv", ["watch_notes.py", "--once"]), self.assertRaises(SystemExit) as exit_code:
+                w.main()
+        self.assertEqual(exit_code.exception.code, 1)
         self.assertIn("Missing cursor for session a", err.getvalue())
         result = json.loads(path.read_text())
         self.assertEqual(result["a"], state["a"])
@@ -305,7 +308,9 @@ class WatchTests(unittest.TestCase):
         board.side_effect = [RuntimeError("no such channel"), "- @demo-notes: idle.",
                              "Posts after #0; the newest is #2.", "Posted demo-notes#3. @demo-notes was idle."]
         with redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()):
-            w.tick(self.args)
+            with patch("sys.argv", ["watch_notes.py", "--once", "--backfill"]), self.assertRaises(SystemExit) as exit_code:
+                w.main()
+        self.assertEqual(exit_code.exception.code, 1)
         self.assertIn("other-notes: no such channel", err.getvalue())
         result = json.loads((self.root / "state.json").read_text())
         self.assertNotIn("a", result)
@@ -389,3 +394,68 @@ class WatchTests(unittest.TestCase):
         self.assertIn("later answer", (directory / "wake-002.md").read_text())
         with self.assertRaises(FileExistsError):
             w.export_replay(directory, manifest, events)
+
+    @patch.object(w, "board")
+    @patch.object(w, "runner")
+    def test_export_redacts_authentication(self, runner, board):
+        directory = self.root / "export"
+        self.board.write_text(json.dumps({"agents": {"a": "task"}}))
+        items = work(1)
+        items[0]["text"] = (
+            "curl -u demo:hidden1 --user 'demo:two hidden2' --password hidden3 --token hidden4 "
+            '--api-key "api hidden5" --secret hidden6 https://example.invalid/?auth=hidden7&auth=hidden8\n'
+            'Authorization: Basic hidden9\nauthorization: Digest username="hidden10", nonce="hidden11"\n'
+            'Authorization: Custom hidden12\nkeep this'
+        )
+        runner.side_effect = [dict(sessions=[session("a")]), page(items)]
+        with patch("sys.argv", ["watch_notes.py", "--replay-last", "1", "--repo", "demo",
+                                "--export-replay", str(directory)]), redirect_stdout(io.StringIO()):
+            w.main()
+        board.assert_not_called()
+        digest = (directory / "wake-001.md").read_text()
+        self.assertIn("keep this", digest)
+        self.assertNotIn("hidden", digest)
+        self.assertNotIn("hidden", (directory / "manifest.json").read_text())
+
+    @patch.object(w.time, "time", return_value=2000)
+    @patch.object(w, "runner")
+    @patch.object(w, "board")
+    def test_scoped_backfill_then_normal_scan(self, board, runner, now):
+        self.board.write_text(json.dumps({"agents": {
+            "a": "a", "b": "b", "x": "other-notes", "y": "demo-notes"}}))
+        listing = dict(sessions=[session("a"), session("b", cwd="/projects/other")])
+        runner.side_effect = [listing, page(work(1)), listing, listing, page(work(11))]
+        board.side_effect = ["- @demo-notes: idle.", "Posts after #0; the newest is #2.",
+                             "Posted demo-notes#3. @demo-notes was idle."]
+        with patch("sys.argv", ["watch_notes.py", "--once", "--repo", "demo", "--backfill"]), redirect_stdout(io.StringIO()):
+            w.main()
+        path = self.root / "state.json"
+        state = json.loads(path.read_text())
+        self.assertEqual(state["_started"], {"demo": 2000, "other": 2000})
+        self.assertEqual(state["a"]["cursor_item_id"], "4")
+        self.assertEqual(board.call_args.kwargs["channel"], "demo-notes")
+        board.reset_mock()
+        now.return_value = 3000
+        with patch("sys.argv", ["watch_notes.py", "--once"]):
+            w.main()
+        board.assert_not_called()
+        result = json.loads(path.read_text())
+        self.assertEqual(result["_started"], state["_started"])
+        self.assertEqual(result["b"], dict(baseline=True, updated=1, cursor_item_id="14"))
+
+    @patch.object(w.time, "time", return_value=2000)
+    @patch.object(w, "runner")
+    @patch.object(w, "board")
+    def test_legacy_watermarks(self, board, runner, now):
+        self.board.write_text(json.dumps({"agents": {"a": "a", "m": "demo-notes"}}))
+        path = self.root / "state.json"
+        self.args.backfill = False
+        for legacy, expected in [({}, 2000), ({"_started": 1000}, 1000)]:
+            path.write_text(json.dumps(dict(legacy, previous=dict(cursor_item_id="5"))))
+            runner.side_effect = [dict(sessions=[session("a")]), page(work(1))]
+            w.tick(self.args)
+            state = json.loads(path.read_text())
+            self.assertEqual(state["_started"], {"demo": expected})
+            self.assertTrue(state["a"]["baseline"])
+            self.assertEqual(state["previous"], dict(cursor_item_id="5"))
+        board.assert_not_called()
