@@ -59,8 +59,9 @@ struct TrajectorySnapshot {
     var spendWindowTotal: Double
     var spend24h: Double
     var maxContext: Int
+    var hasDeclaredContextLimit: Bool
     var usedContext: Int
-    var points: [(ts: Double, frac: Double)]
+    var points: [TimelineContextPoint]
     var peakIdx: Int?
     var peakSharePct: Int
     var recycles: [Double]
@@ -150,8 +151,8 @@ struct TrajectoryTimelineView: View {
             return (pair[0], Int(pair[1]))
         }.sorted { $0.0 < $1.0 }
         let peakTok = rawSeries.map(\.1).max() ?? 0
-        let ceiling = max(declaredMax, peakTok, 1)
-        let points = rawSeries.map { (ts: $0.0, frac: min(1.0, Double($0.1) / Double(ceiling))) }
+        let ceiling = TimelineTrackGeometry.contextCeiling(declaredMax: declaredMax, peakTokens: peakTok)
+        let points = rawSeries.map { TimelineContextPoint(ts: $0.0, frac: min(1.0, Double($0.1) / Double(ceiling))) }
 
         let visibleSlots = min(rawSpend.count, max(1, Int((window.seconds / bucketSec).rounded())))
         let sliceStart = max(0, rawSpend.count - visibleSlots)
@@ -176,6 +177,7 @@ struct TrajectoryTimelineView: View {
             spendWindowTotal: windowTotal,
             spend24h: t72?.spend24h ?? info?.cost48h?.total ?? windowTotal,
             maxContext: declaredMax > 0 ? declaredMax : peakTok,
+            hasDeclaredContextLimit: declaredMax > 0,
             usedContext: usedCtx > 0 ? usedCtx : (rawSeries.last?.1 ?? 0),
             points: points,
             peakIdx: peakIdx,
@@ -214,7 +216,11 @@ struct TrajectoryTimelineView: View {
         let dark = colorScheme == .dark
         let metrics = TimelineTrackGeometry(compact: compactMode)
         let canvasHeight = CGFloat(metrics.canvasHeight)
-        let nearLimit = TimelineTrackGeometry.isNearContextLimit(used: snap.usedContext, max: snap.maxContext)
+        let nearLimit = TimelineTrackGeometry.isNearContextLimit(
+            used: snap.usedContext,
+            max: snap.maxContext,
+            hasDeclaredLimit: snap.hasDeclaredContextLimit
+        )
 
         VStack(alignment: .leading, spacing: expanded ? 6 : 0) {
             HStack(spacing: ui(10)) {
@@ -377,7 +383,7 @@ struct TrajectoryTimelineView: View {
         var topTick = Path()
         topTick.move(to: CGPoint(x: tickStart, y: ctxTop))
         topTick.addLine(to: CGPoint(x: tickEnd, y: ctxTop))
-        g.stroke(topTick, with: .color(maxLine), lineWidth: nearLimit ? 1.0 : 0.9)
+        g.stroke(topTick, with: .color(maxLine), lineWidth: nearLimit ? 1.0 : 0.85)
 
         var botTick = Path()
         botTick.move(to: CGPoint(x: tickStart, y: ctxBot))
@@ -594,15 +600,14 @@ struct TrajectoryTimelineView: View {
         let ctxTop = CGFloat(metrics.contextTop)
         let ctxBot = CGFloat(metrics.contextBottom)
 
-        var visiblePoints = snap.points.filter { $0.ts >= snap.start && $0.ts <= snap.end }
-        if let firstVisible = visiblePoints.first, let leadIn = snap.points.last(where: { $0.ts < snap.start }) {
-            let cutBeforeVisible =
-                snap.recycles.contains(where: { $0 > leadIn.ts && $0 <= firstVisible.ts })
-                || snap.compactions.contains(where: { $0 > leadIn.ts && $0 <= snap.start })
-            if !cutBeforeVisible {
-                visiblePoints.insert(leadIn, at: 0)
-            }
-        }
+        let visiblePoints = TimelineTrackGeometry.visibleContextPoints(
+            snap.points,
+            windowStart: snap.start,
+            windowEnd: snap.end,
+            recycles: snap.recycles,
+            compactions: snap.compactions,
+            carryIdleWhenEmpty: snap.usedContext > 0
+        )
         guard !visiblePoints.isEmpty else { return }
 
         let chunks = splitPointsByTs(visiblePoints, cuts: visibleRecycles)
@@ -615,8 +620,8 @@ struct TrajectoryTimelineView: View {
         let gapPx: CGFloat = 2.5
 
         for (chunkIdx, chunk) in chunks.enumerated() where !chunk.isEmpty {
-            let pts = chunk.map { p -> (ts: Double, pt: CGPoint, frac: Double) in
-                var x = max(0, xOfTs(p.ts))
+            let pts = chunk.map { p -> (ts: Double, pt: CGPoint, frac: Double, idleAfter: Bool) in
+                var x = max(0, min(w, xOfTs(p.ts)))
                 for r in visibleRecycles {
                     let rx = xOfTs(r)
                     if abs(x - rx) < gapPx {
@@ -624,13 +629,15 @@ struct TrajectoryTimelineView: View {
                     }
                 }
                 let y = CGFloat(metrics.contextY(forFraction: p.frac))
-                return (p.ts, CGPoint(x: x, y: y), p.frac)
+                return (p.ts, CGPoint(x: x, y: y), p.frac, p.idleAfter)
             }
             if pts.count == 1 {
                 let p = pts[0].pt
-                let isTerminal = (chunkIdx == chunks.count - 1)
-                let col = (isTerminal && nearLimit) ? Color.orange : strokeColor
-                g.fill(Path(ellipseIn: CGRect(x: p.x - 2.2, y: p.y - 2.2, width: 4.4, height: 4.4)), with: .color(col))
+                if chunkIdx == chunks.count - 1 {
+                    drawTerminalDot(&g, at: p, width: w, nearLimit: nearLimit, dark: dark)
+                } else {
+                    g.fill(Path(ellipseIn: CGRect(x: p.x - 2.2, y: p.y - 2.2, width: 4.4, height: 4.4)), with: .color(strokeColor))
+                }
                 continue
             }
             var area = Path()
@@ -649,14 +656,16 @@ struct TrajectoryTimelineView: View {
                     activePath.move(to: prev.pt)
                     activePath.addLine(to: corner)
                     activePath.addLine(to: cur.pt)
-                } else if dt > 1800 {
+                } else if prev.idleAfter || dt > 1800 {
                     let hold = CGPoint(x: cur.pt.x, y: prev.pt.y)
                     area.addLine(to: hold)
                     area.addLine(to: cur.pt)
                     idlePath.move(to: prev.pt)
                     idlePath.addLine(to: hold)
-                    activePath.move(to: hold)
-                    activePath.addLine(to: cur.pt)
+                    if abs(cur.pt.y - prev.pt.y) > 0.25 {
+                        activePath.move(to: hold)
+                        activePath.addLine(to: cur.pt)
+                    }
                 } else {
                     area.addLine(to: cur.pt)
                     activePath.move(to: prev.pt)
@@ -670,18 +679,32 @@ struct TrajectoryTimelineView: View {
             g.stroke(activePath, with: .color(strokeColor), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
 
             if chunkIdx == chunks.count - 1, let last = pts.last?.pt {
-                if nearLimit {
-                    g.fill(
-                        Path(ellipseIn: CGRect(x: last.x - 5.2, y: last.y - 5.2, width: 10.4, height: 10.4)),
-                        with: .color(Color.orange.opacity(dark ? 0.24 : 0.20))
-                    )
-                }
-                g.fill(
-                    Path(ellipseIn: CGRect(x: last.x - 2.6, y: last.y - 2.6, width: 5.2, height: 5.2)),
-                    with: .color(nearLimit ? Color.orange : Color.primary)
-                )
+                drawTerminalDot(&g, at: last, width: w, nearLimit: nearLimit, dark: dark)
             }
         }
+    }
+
+    private func drawTerminalDot(
+        _ g: inout GraphicsContext,
+        at point: CGPoint,
+        width w: CGFloat,
+        nearLimit: Bool,
+        dark: Bool
+    ) {
+        let dotRadius: CGFloat = 2.6
+        let haloRadius: CGFloat = 5.2
+        let margin = nearLimit ? haloRadius : dotRadius
+        let cx = min(max(margin, w - margin), max(margin, point.x))
+        if nearLimit {
+            g.fill(
+                Path(ellipseIn: CGRect(x: cx - haloRadius, y: point.y - haloRadius, width: haloRadius * 2, height: haloRadius * 2)),
+                with: .color(Color.orange.opacity(dark ? 0.24 : 0.20))
+            )
+        }
+        g.fill(
+            Path(ellipseIn: CGRect(x: cx - dotRadius, y: point.y - dotRadius, width: dotRadius * 2, height: dotRadius * 2)),
+            with: .color(nearLimit ? Color.orange : Color.primary)
+        )
     }
 
     private func drawSpendTrack(
@@ -747,9 +770,9 @@ struct TrajectoryTimelineView: View {
         dark: Bool
     ) {
         let spBot = CGFloat(metrics.spendBottom)
-        let badgeY: CGFloat = 1
-        let badgeH: CGFloat = 11
-        let cutStartY = badgeY + badgeH + 1
+        let badgeY = CGFloat(metrics.crownBadgeY)
+        let badgeH = CGFloat(metrics.crownBadgeHeight)
+        let cutStartY = CGFloat(metrics.lifecycleCutTop)
 
         for r in visibleRecycles {
             let rx = xOfTs(r)
@@ -806,10 +829,10 @@ struct TrajectoryTimelineView: View {
         g.draw(resolved, at: CGPoint(x: lx, y: ly), anchor: goLeft ? .trailing : .leading)
     }
 
-    private func splitPointsByTs(_ pts: [(ts: Double, frac: Double)], cuts: [Double]) -> [[(ts: Double, frac: Double)]] {
+    private func splitPointsByTs(_ pts: [TimelineContextPoint], cuts: [Double]) -> [[TimelineContextPoint]] {
         guard !cuts.isEmpty else { return [pts] }
-        var out: [[(ts: Double, frac: Double)]] = []
-        var cur: [(ts: Double, frac: Double)] = []
+        var out: [[TimelineContextPoint]] = []
+        var cur: [TimelineContextPoint] = []
         var ci = 0
         for p in pts {
             while ci < cuts.count && p.ts >= cuts[ci] {

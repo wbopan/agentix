@@ -76,23 +76,29 @@ final class TimelineTickLayoutTests: XCTestCase {
     }
 
     func testContextYMappingHonorsZeroAndMaxBoundaries() {
-        let g = TimelineTrackGeometry(compact: false)
-        XCTAssertEqual(g.contextY(forFraction: 0), g.contextBottom, accuracy: 0.001)
-        XCTAssertEqual(g.contextY(forFraction: -0.2), g.contextBottom, accuracy: 0.001)
-        XCTAssertEqual(g.contextY(forFraction: .nan), g.contextBottom, accuracy: 0.001)
-        XCTAssertEqual(g.contextY(forFraction: 1.0), g.contextTop, accuracy: 0.001)
-        XCTAssertEqual(g.contextY(forFraction: 1.5), g.contextTop, accuracy: 0.001)
-        XCTAssertEqual(g.contextY(forFraction: 0.5), g.contextBottom - g.contextHeight * 0.5, accuracy: 0.001)
+        for compact in [false, true] {
+            let g = TimelineTrackGeometry(compact: compact)
+            XCTAssertEqual(g.contextY(forFraction: 0), g.contextBottom, accuracy: 0.001)
+            XCTAssertEqual(g.contextY(forFraction: -0.2), g.contextBottom, accuracy: 0.001)
+            XCTAssertEqual(g.contextY(forFraction: -.infinity), g.contextBottom, accuracy: 0.001)
+            XCTAssertEqual(g.contextY(forFraction: .nan), g.contextBottom, accuracy: 0.001)
+            XCTAssertEqual(g.contextY(forFraction: 1.0), g.contextTop, accuracy: 0.001)
+            XCTAssertEqual(g.contextY(forFraction: 1.5), g.contextTop, accuracy: 0.001)
+            XCTAssertEqual(g.contextY(forFraction: .infinity), g.contextTop, accuracy: 0.001)
+            XCTAssertEqual(g.contextY(forFraction: 0.5), g.contextBottom - g.contextHeight * 0.5, accuracy: 0.001)
 
-        // Low non-zero usage stays close to the 0K floor (no artificial 5% float).
-        let tinyY = g.contextY(forFraction: 0.005)
-        XCTAssertLessThan(tinyY, g.contextBottom)
-        XCTAssertGreaterThan(tinyY, g.contextBottom - g.contextHeight * 0.02)
+            // Low non-zero usage stays close to the 0K floor (no artificial 5% float).
+            let tinyY = g.contextY(forFraction: 0.005)
+            XCTAssertLessThan(tinyY, g.contextBottom)
+            XCTAssertGreaterThan(tinyY, g.contextBottom - g.contextHeight * 0.02)
+            XCTAssertLessThan(g.lifecycleCutTop, g.contextTop)
+        }
     }
 
-    func testNearContextLimitAndAxisMaxLabel() {
+    func testNearContextLimitAndAxisMaxLabelAndCeiling() {
         XCTAssertFalse(TimelineTrackGeometry.isNearContextLimit(used: 0, max: 512_000))
         XCTAssertFalse(TimelineTrackGeometry.isNearContextLimit(used: 200_000, max: 0))
+        XCTAssertFalse(TimelineTrackGeometry.isNearContextLimit(used: 12_000, max: 12_000, hasDeclaredLimit: false))
         XCTAssertFalse(TimelineTrackGeometry.isNearContextLimit(used: 430_000, max: 512_000)) // 84.0%
         XCTAssertTrue(TimelineTrackGeometry.isNearContextLimit(used: 435_200, max: 512_000))  // 85.0%
         XCTAssertTrue(TimelineTrackGeometry.isNearContextLimit(used: 462_852, max: 512_000))  // 90.4%
@@ -100,5 +106,91 @@ final class TimelineTickLayoutTests: XCTestCase {
         XCTAssertEqual(TimelineTrackGeometry.maxAxisLabel(maxContext: 0), "Max")
         XCTAssertEqual(TimelineTrackGeometry.maxAxisLabel(maxContext: 512_000), "512K")
         XCTAssertEqual(TimelineTrackGeometry.maxAxisLabel(maxContext: 1_000_000), "1.0M")
+
+        // When declaredMax is set and historical peak exceeds it (e.g., model switch 512K -> 200K),
+        // normalization ceiling stays locked to declaredMax so axis and curve scale never diverge.
+        XCTAssertEqual(TimelineTrackGeometry.contextCeiling(declaredMax: 200_000, peakTokens: 400_000), 200_000)
+        XCTAssertEqual(TimelineTrackGeometry.contextCeiling(declaredMax: 0, peakTokens: 120_000), 120_000)
+        XCTAssertEqual(TimelineTrackGeometry.contextCeiling(declaredMax: 0, peakTokens: 0), 1)
+    }
+
+    func testVisibleContextPointsInterpolatesActiveEntryAndRespectsCuts() {
+        // Active linear climb across windowStart (1000): (100, 0.20) -> (1300, 0.80), dt = 1200 <= 1800.
+        // At t = 1000, ratio = 900/1200 = 0.75 => frac = 0.20 + 0.60 * 0.75 = 0.65.
+        let activePts = [
+            TimelineContextPoint(ts: 100, frac: 0.20),
+            TimelineContextPoint(ts: 1300, frac: 0.80),
+        ]
+        let activeOut = TimelineTrackGeometry.visibleContextPoints(
+            activePts,
+            windowStart: 1000,
+            windowEnd: 4600,
+            recycles: [],
+            compactions: []
+        )
+        XCTAssertEqual(activeOut.count, 2)
+        XCTAssertEqual(activeOut[0].ts, 1000, accuracy: 0.001)
+        XCTAssertEqual(activeOut[0].frac, 0.65, accuracy: 0.001)
+        XCTAssertFalse(activeOut[0].idleAfter)
+
+        // Idle hold across windowStart: gap 3600s > 1800s => entry keeps leadIn.frac and marks idleAfter.
+        let idlePts = [
+            TimelineContextPoint(ts: 1000, frac: 0.42),
+            TimelineContextPoint(ts: 4600, frac: 0.50),
+        ]
+        let idleOut = TimelineTrackGeometry.visibleContextPoints(
+            idlePts,
+            windowStart: 4300,
+            windowEnd: 7900,
+            recycles: [],
+            compactions: []
+        )
+        XCTAssertEqual(idleOut.count, 2)
+        XCTAssertEqual(idleOut[0], TimelineContextPoint(ts: 4300, frac: 0.42, idleAfter: true))
+
+        // Recycle before first visible point blocks leadIn (no ghost point at windowStart).
+        let recycledOut = TimelineTrackGeometry.visibleContextPoints(
+            idlePts,
+            windowStart: 4300,
+            windowEnd: 7900,
+            recycles: [4450],
+            compactions: []
+        )
+        XCTAssertEqual(recycledOut, [TimelineContextPoint(ts: 4600, frac: 0.50)])
+
+        // Pre-window compaction blocks stale pre-compaction leadIn.
+        let compactedOut = TimelineTrackGeometry.visibleContextPoints(
+            activePts,
+            windowStart: 1000,
+            windowEnd: 4600,
+            recycles: [],
+            compactions: [800]
+        )
+        XCTAssertEqual(compactedOut, [TimelineContextPoint(ts: 1300, frac: 0.80)])
+
+        // Quiet window with active held context carries a flat dashed hold across the window.
+        let carriedOut = TimelineTrackGeometry.visibleContextPoints(
+            [TimelineContextPoint(ts: 500, frac: 0.78)],
+            windowStart: 4000,
+            windowEnd: 7600,
+            recycles: [],
+            compactions: [],
+            carryIdleWhenEmpty: true
+        )
+        XCTAssertEqual(carriedOut, [
+            TimelineContextPoint(ts: 4000, frac: 0.78, idleAfter: true),
+            TimelineContextPoint(ts: 7600, frac: 0.78),
+        ])
+
+        // Quiet window invalidated by a recycle returns empty rather than stale context.
+        let invalidatedOut = TimelineTrackGeometry.visibleContextPoints(
+            [TimelineContextPoint(ts: 500, frac: 0.78)],
+            windowStart: 4000,
+            windowEnd: 7600,
+            recycles: [4200],
+            compactions: [],
+            carryIdleWhenEmpty: true
+        )
+        XCTAssertTrue(invalidatedOut.isEmpty)
     }
 }
