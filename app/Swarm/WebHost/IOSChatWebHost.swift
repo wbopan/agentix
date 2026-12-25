@@ -138,7 +138,7 @@ final class HostContainerView: UIView {
         if adopted || frameChanged {
             webView.onBoundsChange?(target.size)
         }
-        if adopted || notifyIfChanged {
+        if adopted || frameChanged || notifyIfChanged {
             webView.onLayoutChange?()
         }
     }
@@ -177,12 +177,25 @@ final class HostContainerView: UIView {
         return composer.contentHeight + composer.bottomPadding(safeBottom: window?.safeAreaInsets.bottom ?? safeAreaInsets.bottom)
     }
 
+    /// Composer height at rest (without the docked keyboard), used to compute the exact extra
+    /// bottom clearance added by the keyboard (`keyboardExtraCovers`).
+    var restComposerCovers: CGFloat {
+        guard let composer, !composer.isHidden else { return 0 }
+        let safeBottom = window?.safeAreaInsets.bottom ?? safeAreaInsets.bottom
+        return composer.contentHeight + composer.bottomPadding(safeBottom: safeBottom, keyboardUpOverride: false)
+    }
+
     /// How much of the page's foot the composer covers, with the keyboard under it: what the page keeps
     /// its transcript clear of. Worked out from the keyboard's frame rather than read off the composer,
     /// whose place moves inside the keyboard's own animation.
     var composerCovers: CGFloat {
         guard let composer, !composer.isHidden else { return 0 }
         return composerTargetHeight + keyboardCovers
+    }
+
+    /// Extra bottom height introduced by the docked keyboard over resting composer clearance (0 when down).
+    var keyboardExtraCovers: CGFloat {
+        max(0, composerCovers - restComposerCovers)
     }
 
     /// How much of the page's foot the docked keyboard covers.
@@ -200,6 +213,19 @@ final class HostContainerView: UIView {
 
     private var keyboardAnimationSeq = 0
     private var keyboardAnimating = false
+    private var keyboardAnimationEnds: CFTimeInterval = 0
+    private var keyboardAnimationCurve: UInt = 7
+
+    var isKeyboardAnimating: Bool { keyboardAnimating }
+
+    /// Remaining duration and curve of an in-flight keyboard animation so a mid-flight `footGap`
+    /// adjustment retargets smoothly instead of snapping with `duration: 0`.
+    var keyboardAnimationRemaining: (duration: Double, curveRaw: UInt)? {
+        guard keyboardAnimating else { return nil }
+        let remaining = keyboardAnimationEnds - CACurrentMediaTime()
+        guard remaining > 0.01 else { return nil }
+        return (remaining, keyboardAnimationCurve)
+    }
 
     /// The composer's height changed (a line more, a recording, an error). Interactive draft growth/shrink
     /// eases smoothly with a spring; session switches and keyboard transitions stay immediate or use the keyboard curve.
@@ -235,12 +261,19 @@ final class HostContainerView: UIView {
             keyboardAnimationSeq &+= 1
             let seq = keyboardAnimationSeq
             keyboardAnimating = true
+            keyboardAnimationEnds = CACurrentMediaTime() + duration
+            keyboardAnimationCurve = curveRaw
             UIView.animate(withDuration: duration, delay: 0, // design-lint: allow (the keyboard's own timing)
                            options: UIView.AnimationOptions(rawValue: curveRaw << 16).union([.beginFromCurrentState, .allowUserInteraction]),
                            animations: apply) { _ in
-                if self.keyboardAnimationSeq == seq { self.keyboardAnimating = false }
+                if self.keyboardAnimationSeq == seq {
+                    self.keyboardAnimating = false
+                    self.keyboardAnimationEnds = 0
+                }
             }
         } else {
+            keyboardAnimating = false
+            keyboardAnimationEnds = 0
             UIView.performWithoutAnimation(apply)
         }
     }

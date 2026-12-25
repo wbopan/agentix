@@ -567,15 +567,18 @@ import "../fileview/main";
         const hadRenderedBlocks = reconciler.blockNodes.size > 0;
         const coldArrival = !changed && !hadRenderedBlocks && appState.itemsOrder.length > 0;
         const sameSessionRefresh = !changed && !prepended && hadRenderedBlocks && !root.classList.contains("arriving");
+        const nativeCover = Boolean(msg.nativeCover);
 
+        if (changed || coldArrival) scroll.prepareArrive(nativeCover);
         reconciler.renderChat({
           forceScrollBottom: changed || coldArrival,
           preservePrepend: prepended,
           noAnimate: !sameSessionRefresh,
           tailEntranceOnly: sameSessionRefresh,
           promotedFrom: promoted ? promotedFrom : undefined,
+          nativeCover,
         });
-        if (changed || coldArrival) scroll.arrive();
+        if (changed || coldArrival) scroll.arrive(nativeCover);
         break;
       }
 

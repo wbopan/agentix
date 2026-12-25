@@ -280,6 +280,9 @@ extension ChatWebHost {
         queuedMessages.removeAll()
         webView.canReplySelection = false
         sentCovers = []
+#if os(iOS)
+        resetKeyboardScrollState(clearBaked: true)
+#endif
         scrollIndicatorPolicy.markProcessTerminated()
         syncVerticalScrollIndicator()
         Telemetry.log("web_process_terminated")
@@ -323,6 +326,11 @@ extension ChatWebHost {
         deliver(initMsg)
         sentCovers = []
         syncComposerCovers(animated: nil)
+#if os(iOS)
+        if let owner = webView.owner, owner.hostWebView === webView {
+            keyboardInsetBakedInCSS = owner.keyboardExtraCovers
+        }
+#endif
         if isHidden {
             deliver(["type": "setHidden", "hidden": true])
         }
@@ -352,12 +360,34 @@ extension ChatWebHost {
             if let onReloadReady {
                 onReloadReady()
             } else if let latestBootstrap {
+#if os(iOS)
+                if webView.window == nil || !ScrollIndicatorPolicy.canAdoptFrame(webView.frame) {
+                    pendingBootstrapOnAdopt = true
+                } else {
+                    pendingBootstrapOnAdopt = false
+                    deliver(latestBootstrap)
+                }
+#else
                 deliver(latestBootstrap)
+#endif
             }
         } else if let latestBootstrap {
+#if os(iOS)
+            if webView.window == nil || !ScrollIndicatorPolicy.canAdoptFrame(webView.frame) {
+                pendingBootstrapOnAdopt = true
+            } else {
+                pendingBootstrapOnAdopt = false
+                deliver(latestBootstrap)
+            }
+#else
             deliver(latestBootstrap)
+#endif
         }
+#if os(iOS)
+        if !pendingBootstrapOnAdopt { armSwap() }
+#else
         armSwap()
+#endif
         scrollIndicatorPolicy.markReady(now: CACurrentMediaTime())
         syncVerticalScrollIndicator()
         if !queuedMessages.isEmpty {
@@ -422,23 +452,27 @@ extension ChatWebHost {
         }
     }
 
-    private func stopKeyboardTrack() {
+    private func stopKeyboardTrack(settle: Bool = false) {
+        let wasTracking = keyboardTrack != nil
         keyboardTrack?.invalidate()
         keyboardTrack = nil
+        if settle, wasTracking, let owner = webView.owner, owner.hostWebView === webView {
+            settleKeyboardDock(targetKbExtra: owner.keyboardExtraCovers)
+        }
     }
 
     @objc private func trackKeyboard() {
         guard CACurrentMediaTime() < keyboardTrackEnds, let owner = webView.owner, owner.hostWebView === webView,
-              let window = owner.window, let top = keyboardTop(in: window) else { return stopKeyboardTrack() }
+              let window = owner.window, let top = keyboardTop(in: window) else { return stopKeyboardTrack(settle: true) }
         let overlap = max(0, owner.convert(owner.bounds, to: window).maxY - top)
         guard abs(overlap - owner.keyboardOverlap) > 0.5 else { return }
         owner.keyboardChanged(overlap: overlap, duration: 0, curveRaw: 7)
-        syncComposerCovers(animated: nil)
+        syncComposerCovers(animated: nil, keyboardMoving: true)
     }
 
     /// The top of the keyboard as drawn this frame, from the placeholder this process keeps for the
     /// keyboard of another process (in the text effects window).
-    private func keyboardTop(in window: UIWindow) -> CGFloat? {
+    func keyboardTop(in window: UIWindow) -> CGFloat? {
         if keyboardPlaceholder?.window == nil {
             keyboardPlaceholder = nil
             let windows = window.windowScene?.windows ?? []
@@ -457,7 +491,7 @@ extension ChatWebHost {
     }
 
     func handleKeyboardNotification(name: Notification.Name, endFrame: CGRect, duration: Double, curveRaw: UInt) {
-        stopKeyboardTrack()
+        stopKeyboardTrack(settle: false)
         let hiding = name == UIResponder.keyboardWillHideNotification
         lastKeyboardEndFrame = hiding ? .zero : endFrame
         guard let owner = webView.owner, owner.hostWebView === webView, owner.window != nil else { return }
@@ -467,15 +501,27 @@ extension ChatWebHost {
             MotionProbe.log("kb \(name.rawValue.replacingOccurrences(of: "UIKeyboard", with: "")) end=\(NSCoder.string(for: endFrame)) overlap=\(overlap)")
         }
         guard abs(overlap - owner.keyboardOverlap) > 0.5 else { return }
-        let before = owner.composerCovers
+        let startOverlap = owner.keyboardOverlap
+        let startKbExtra = owner.keyboardExtraCovers
         owner.keyboardChanged(overlap: overlap, duration: duration, curveRaw: curveRaw)
-        keyboardMoved(from: before, to: owner.composerCovers, duration: duration, curveRaw: curveRaw)
-        syncComposerCovers(animated: (duration, curveRaw), keyboardMoving: true)
+        let endKbExtra = owner.keyboardExtraCovers
+        beginKeyboardScrollMotion(
+            startOverlap: startOverlap,
+            endOverlap: overlap,
+            startKbExtra: startKbExtra,
+            endKbExtra: endKbExtra,
+            duration: duration
+        )
+        syncComposerCovers(animated: (duration, curveRaw), keyboardMoving: duration > 0.01)
         keyboardSettleMark &+= 1
         let mark = keyboardSettleMark
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, duration)) { [weak self] in
-            guard let self, self.keyboardSettleMark == mark else { return }
-            self.syncComposerCovers(animated: nil, settled: true)
+        if duration <= 0.01 {
+            settleKeyboardDock(targetKbExtra: endKbExtra)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
+                guard let self, self.keyboardSettleMark == mark else { return }
+                self.settleKeyboardDock(targetKbExtra: endKbExtra)
+            }
         }
     }
 #endif
@@ -489,10 +535,34 @@ extension ChatWebHost {
         // While a drag pulls the keyboard down, its place is the one tracked, not the last notification's.
         if keyboardTrack == nil, let owner = webView.owner, owner.hostWebView === webView {
             let overlap = lastKeyboardEndFrame.isEmpty ? 0 : Self.dockedKeyboardOverlap(endFrame: lastKeyboardEndFrame, in: owner)
-            if abs(overlap - owner.keyboardOverlap) > 0.5 { owner.keyboardChanged(overlap: overlap, duration: 0, curveRaw: 7) }
+            if abs(overlap - owner.keyboardOverlap) > 0.5 {
+                // If SwiftUI adjusts `footGap` mid-keyboard animation, retarget using the remaining
+                // duration instead of snapping with `duration: 0`.
+                if let rem = owner.keyboardAnimationRemaining {
+                    owner.keyboardChanged(overlap: overlap, duration: rem.duration, curveRaw: rem.curveRaw)
+                } else {
+                    owner.keyboardChanged(overlap: overlap, duration: 0, curveRaw: 7)
+                }
+            }
         }
-#endif
+        let kbMoving = keyboardTrack != nil || keyboardScrollMotion != nil
+        syncComposerCovers(animated: nil, keyboardMoving: kbMoving)
+        if !kbMoving, pendingDockAckSeq == nil, let owner = webView.owner, owner.hostWebView === webView {
+            keyboardInsetBakedInCSS = owner.keyboardExtraCovers
+        }
+        if pendingBootstrapOnAdopt, ready, ScrollIndicatorPolicy.canAdoptFrame(webView.frame),
+           var payload = latestBootstrap {
+            pendingBootstrapOnAdopt = false
+            if (payload["type"] as? String) == "setSession" {
+                payload["nativeCover"] = (swapCover != nil || webView.alpha < 1)
+                latestBootstrap = payload
+            }
+            deliver(payload)
+            if swapPending { armSwap() }
+        }
+#else
         syncComposerCovers(animated: nil)
+#endif
     }
 
     func didFinishNavigation() {
@@ -517,6 +587,12 @@ extension ChatWebHost {
                 onTranscriptReady?()
                 Perf.end("switch")
             }
+        case "dockApplied":
+#if os(iOS)
+            if let seq = body["seq"] as? Int {
+                completeDockAck(seq: seq)
+            }
+#endif
         case "send":
             onInteraction?()
             let text = (body["text"] as? String) ?? ""

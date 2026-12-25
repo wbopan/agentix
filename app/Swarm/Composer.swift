@@ -470,8 +470,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     /// Room under the panel: the screen's foot at rest, the keyboard's top while it is docked.
-    func bottomPadding(safeBottom: CGFloat) -> CGFloat {
-        if keyboardUp { return ComposerMetrics.keyboardGap }
+    func bottomPadding(safeBottom: CGFloat, keyboardUpOverride: Bool? = nil) -> CGFloat {
+        if keyboardUpOverride ?? keyboardUp { return ComposerMetrics.keyboardGap }
         if ComposerMetrics.isPhone { return max(20, ComposerMetrics.restInset) }
         return max(14, safeBottom)
     }

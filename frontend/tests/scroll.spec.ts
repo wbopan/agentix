@@ -30,6 +30,9 @@ test("wheel", async ({ browser, baseURL }) => {
 test("image open stability @gate", async ({ browser, baseURL }) => {
   await runImageOpenStabilityTest(browser, baseURL);
 });
+test("ios white-screen and single-layer reveal @gate", async ({ browser, baseURL }) => {
+  await runWhiteScreenAndRevealTest(browser, baseURL);
+});
 
 // The app shows the last 80 items: a new item at the bottom also drops the first one. That must
 // animate like any new item and keep the bottom, not render as "older messages loaded above".
@@ -227,10 +230,10 @@ async function runOverscrollDockTest(browser, baseUrl) {
 }
 
 // The keyboard, as the native composer reports it (`dock` with `keyboard` > 0 and the animation's
-// `duration`): the page never resizes for it. The transcript's padding (--dock-height) changes at
-// once, the page does not scroll by itself while the keyboard moves (the app moves a pinned chat's
-// scroll offset in the keyboard's own animation), and afterwards a pinned chat's end sits just above
-// the composer while a reader stays where they were.
+// `duration`): the page never resizes for it. During the keyboard animation (`duration > 0` before
+// `settled`), `#root` padding (--dock-height) stays frozen so WebKit never commits a mid-animation
+// layout that interrupts native scroll tracking; fixed chrome (--dock-float, --kb-offset, mask)
+// glides immediately, and on `settled` the page commits `--dock-height` and replies `dockApplied`.
 async function runKeyboardMotionTest(browser, baseUrl) {
   const KB = 336;
   const REST = 120;
@@ -278,15 +281,19 @@ async function runKeyboardMotionTest(browser, baseUrl) {
     const before = await sample();
     if (reading) assert(!before.sticky && before.y < start.y - 400, "reader must be away from the end");
     for (const open of [true, false]) {
-      // The keyboard moves for 300 ms: every frame of it the page must keep its own scroll position
-      // (short of the browser clamping it to a page that got shorter), and the padding is final at once.
+      // The keyboard moves for 300 ms: every frame of it the page must keep its own padding and
+      // scroll position unchanged (zero WebContent reflow while native drives `contentOffset`),
+      // while fixed chrome tracks the keyboard via `--kb-offset` and `--dock-float`.
       const during = await page.evaluate(async ({ open, KB, REST }) => {
         const y0 = scrollY;
         const padOf = () => parseFloat(getComputedStyle(document.getElementById("root")).paddingBottom);
+        const floatOf = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--dock-float"));
         const pad0 = padOf();
+        const float0 = floatOf();
         window.SwarmChat.receive({ type: "dock", height: open ? REST + KB : REST, keyboard: open ? KB : 0,
-          duration: 0.3, panel: [16, innerWidth - 32, 112] });
+          duration: 0.3, keyboardMoving: true, panel: [16, innerWidth - 32, 112] });
         const padDelta = padOf() - pad0;
+        const dockFloatDelta = floatOf() - float0;
         const kbClass = document.documentElement.classList.contains("keyboard-open");
         let moved = 0;
         const t0 = performance.now();
@@ -295,16 +302,22 @@ async function runKeyboardMotionTest(browser, baseUrl) {
           const end = document.documentElement.scrollHeight - innerHeight;
           moved = Math.max(moved, Math.abs(scrollY - Math.min(y0, end)));
         }
-        return { padDelta, kbClass, moved };
+        return { padDelta, kbClass, dockFloatDelta, moved };
       }, { open, KB, REST });
-      if (Math.abs(during.padDelta - (open ? KB : -KB)) > 0.5 || during.kbClass !== open || during.moved > 0.5) {
+      if (Math.abs(during.padDelta) > 0.5 || during.kbClass !== open || Math.abs(during.dockFloatDelta - (open ? KB : -KB)) > 1 || during.moved > 0.5) {
         failures.push({ reading, open, during: true, ...during });
       }
-      // The app moves a pinned chat with the keyboard (the native scroll offset); a reader stays put.
-      // Then it says the move is over (ChatWebHost `settled`).
+      // Once native finishes moving the scroll offset, it sends `settled` (with `dockSeq` on show);
+      // the page commits `--dock-height`, replies `dockApplied`, and a pinned chat lands cleanly.
+      await page.evaluate(() => { window.__swarmSent = []; });
+      const seq = open ? 42 : undefined;
+      await sendDock(page, { height: open ? REST + KB : REST, keyboard: open ? KB : 0, settled: true, ...(seq ? { dockSeq: seq } : {}) });
       if (!reading) await page.evaluate((dy) => window.scrollBy(0, dy), open ? KB : 0);
-      await sendDock(page, { height: open ? REST + KB : REST, keyboard: open ? KB : 0, settled: true });
       await page.waitForTimeout(500);
+      if (seq) {
+        const acked = await page.evaluate((s) => (window.__swarmSent || []).some((m) => m.action === "dockApplied" && m.seq === s), seq);
+        if (!acked) failures.push({ reading, open, missingDockAck: seq });
+      }
       const rest = await sample();
       const delta = reading ? rest.bottom - before.bottom : rest.gap - before.gap;
       if (Math.abs(delta) > 2 || rest.sticky === reading || rest.kbOpen !== open) {
@@ -1460,5 +1473,130 @@ async function runImageOpenStabilityTest(browser, baseUrl) {
   assert(errors.length === 0, `image open stability errors:\n${errors.join("\n")}`);
   await page.close();
   console.log("image open stability test: PASSED");
+}
+
+// iPhone regression gate for:
+// 1) White-screen scroll-away prevention: with keyboard open during a working turn, a large block
+//    contraction + new message must keep `floorEl` capped so messages always remain visible above
+//    the dock/keyboard, and must eventually ease back to 0 even while `working: true`.
+// 2) Single-layer reveal: `nativeCover: true` skips redundant `#root.arriving` opacity hiding while
+//    still parking at bottom and posting `arrived`; loading placeholder -> real items applies
+//    `.arriving` before painting blocks (zero 1-frame flash).
+async function runWhiteScreenAndRevealTest(browser, baseUrl) {
+  const page = await webkitPage(browser, { viewport: { width: 402, height: 874 }, hasTouch: true, colorScheme: "light" });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  await page.goto(`${baseUrl}/index.html?demo=none&platform=ios`, { waitUntil: "networkidle" });
+  await page.evaluate(() => {
+    window.SwarmChat.receive({ type: "init", platform: "ios", phone: true });
+  });
+  await sendDock(page, { height: 120 + 336, keyboard: 336, settled: true });
+
+  // 1. White-screen prevention on iPhone with keyboard open while working.
+  const ws = await page.evaluate(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const floorH = () => {
+      const el = document.querySelector("#root > div[aria-hidden='true']:last-child");
+      return el ? el.offsetHeight : 0;
+    };
+    const now = Math.floor(Date.now() / 1000);
+    const items = [];
+    for (let i = 0; i < 16; i += 1) {
+      items.push({ id: `u${i}`, ord: i * 2 + 1, kind: "user", ts: now - 500 + i * 10, text: `Turn ${i}` });
+      items.push({ id: `a${i}`, ord: i * 2 + 2, kind: "agent", ts: now - 495 + i * 10, text: `Reply ${i}: steady content.` });
+    }
+    items.push({ id: "tall", ord: 100, kind: "agent", ts: now - 2, text: "Paragraph line.\n\n".repeat(18) });
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "ws-kb", title: "WS", state: "working", working: true, items,
+    });
+    await wait(450);
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    await wait(120);
+
+    // Contract the tall reply drastically while still working (simulating turn rewrite / collapse).
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "ws-kb", state: "working", working: true,
+      upsert: [{ id: "tall", ord: 100, kind: "agent", ts: now - 1, text: "Short." }],
+    });
+    await wait(120);
+    const peakFloor = floorH();
+    const visibleBlocks = [...document.querySelectorAll("[data-slot='blocks'] > [data-block-id]:not(.meta-host)")]
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.height > 0 && r.bottom > 0 && r.top < (window.innerHeight - 456);
+      }).length;
+    // Wait past the 1800ms working hold window and verify floor eases away even while working.
+    await wait(2400);
+    const easedFloor = floorH();
+    return { peakFloor, visibleBlocks, easedFloor, cap: Math.round((window.innerHeight - 456) * 0.45) };
+  });
+  assert(ws.peakFloor <= ws.cap + 2, `floor spacer exceeded safe viewport cap with keyboard open: ${JSON.stringify(ws)}`);
+  assert(ws.visibleBlocks >= 1, `transcript was pushed completely off-screen into white space: ${JSON.stringify(ws)}`);
+  assert(ws.easedFloor === 0, `floor spacer remained frozen while working: ${JSON.stringify(ws)}`);
+
+  // 2. Single-layer reveal with `nativeCover: true` skips `.arriving` opacity hiding.
+  const nativeRev = await page.evaluate(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    window.__swarmSent = [];
+    let sawArriving = false;
+    const root = document.getElementById("root");
+    const mo = new MutationObserver(() => {
+      if (root.classList.contains("arriving")) sawArriving = true;
+    });
+    mo.observe(root, { attributes: true, attributeFilter: ["class"] });
+    const items = Array.from({ length: 20 }, (_, i) => ({
+      id: `nc${i}`, ord: i + 1, kind: i % 2 ? "agent" : "user", text: `Native cover row ${i}`,
+    }));
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "native-cover-chat", title: "NC", state: "idle",
+      working: false, nativeCover: true, items,
+    });
+    await wait(450);
+    mo.disconnect();
+    const arrived = (window.__swarmSent || []).filter((m) => m.action === "arrived" && m.sessionId === "native-cover-chat").length;
+    const gap = Math.round(document.documentElement.scrollHeight - (window.scrollY + window.innerHeight));
+    return { sawArriving, arrived, gap };
+  });
+  assert(!nativeRev.sawArriving, `nativeCover switch must not double-hide #root with .arriving: ${JSON.stringify(nativeRev)}`);
+  assert(nativeRev.arrived === 1 && Math.abs(nativeRev.gap) <= 2,
+    `nativeCover switch must park at bottom and report arrived once: ${JSON.stringify(nativeRev)}`);
+
+  // 3. Loading placeholder -> real items applies `.arriving` synchronously before rendering blocks.
+  const placeholderRev = await page.evaluate(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const root = document.getElementById("root");
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "cold-placeholder", title: "Cold", state: "loading",
+      loading: true, items: [],
+    });
+    await wait(1200); // let placeholder settle with .arriving removed
+    let flashedVisibleBlock = false;
+    const mo = new MutationObserver(() => {
+      if (root.querySelector("[data-block-id]") && !root.classList.contains("arriving")) {
+        flashedVisibleBlock = true;
+      }
+    });
+    mo.observe(root, { childList: true, subtree: true });
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "cold-placeholder", title: "Cold", state: "idle",
+      loading: false, items: Array.from({ length: 12 }, (_, i) => ({
+        id: `cp${i}`, ord: i + 1, kind: i % 2 ? "agent" : "user", text: `Cold item ${i}`,
+      })),
+    });
+    const arrivingImmediately = root.classList.contains("arriving");
+    mo.disconnect();
+    await wait(450);
+    const revealed = !root.classList.contains("arriving");
+    const gap = Math.round(document.documentElement.scrollHeight - (window.scrollY + window.innerHeight));
+    return { flashedVisibleBlock, arrivingImmediately, revealed, gap };
+  });
+  assert(!placeholderRev.flashedVisibleBlock && placeholderRev.arrivingImmediately,
+    `placeholder -> transcript flashed visible block before .arriving: ${JSON.stringify(placeholderRev)}`);
+  assert(placeholderRev.revealed && Math.abs(placeholderRev.gap) <= 2,
+    `placeholder -> transcript failed to reveal parked at bottom: ${JSON.stringify(placeholderRev)}`);
+
+  assert(errors.length === 0, `white-screen & reveal test errors:\n${errors.join("\n")}`);
+  await page.close();
+  console.log("ios white-screen and single-layer reveal test: PASSED");
 }
 
