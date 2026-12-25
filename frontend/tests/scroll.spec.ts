@@ -33,6 +33,9 @@ test("image open stability @gate", async ({ browser, baseURL }) => {
 test("ios white-screen and single-layer reveal @gate", async ({ browser, baseURL }) => {
   await runWhiteScreenAndRevealTest(browser, baseURL);
 });
+test("mac composer dock and pending tray motion @gate", async ({ browser, baseURL }) => {
+  await runMacComposerMotionTest(browser, baseURL);
+});
 
 // The app shows the last 80 items: a new item at the bottom also drops the first one. That must
 // animate like any new item and keep the bottom, not render as "older messages loaded above".
@@ -1668,5 +1671,111 @@ async function runWhiteScreenAndRevealTest(browser, baseUrl) {
   assert(errors.length === 0, `white-screen & reveal test errors:\n${errors.join("\n")}`);
   await page.close();
   console.log("ios white-screen and single-layer reveal test: PASSED");
+}
+
+// Regression gate for Mac animated composer dock height changes (`duration > 0`, `keyboard: 0`)
+// and pending tray smooth exit ghost + state-change morph.
+async function runMacComposerMotionTest(browser, baseUrl) {
+  const page = await browser.newPage({ viewport: { width: 1140, height: 760 }, colorScheme: "light" });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  await page.goto(`${baseUrl}/index.html?demo=none&platform=mac`, { waitUntil: "networkidle" });
+  await page.evaluate(() => {
+    window.SwarmChat.receive({ type: "init", platform: "mac", hardwareKeyboard: true });
+    const now = Math.floor(Date.now() / 1000);
+    const items = [];
+    for (let i = 0; i < 24; i += 1) {
+      items.push({ id: `mu${i}`, ord: i * 2 + 1, kind: "user", ts: now - 400 + i * 10, text: `Mac turn ${i}` });
+      items.push({ id: `ma${i}`, ord: i * 2 + 2, kind: "agent", ts: now - 395 + i * 10, text: `Reply ${i}: steady content across lines.` });
+    }
+    window.SwarmChat.receive({ type: "setSession", sessionId: "mac-motion", title: "Mac Motion", state: "idle", working: false, items });
+  });
+  await sendDock(page, { height: 104, keyboard: 0, panel: [90, 960, 90] });
+  await page.waitForFunction(() => !document.getElementById("root").classList.contains("arriving"), null, { timeout: 2500 });
+  await page.waitForTimeout(900); // past snapUntil
+
+  const res = await page.evaluate(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const frame = () => new Promise((r) => requestAnimationFrame(r));
+    const floorH = () => {
+      const el = document.querySelector("#root > div[aria-hidden='true']:last-child");
+      return el ? el.offsetHeight : 0;
+    };
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    await frame();
+    await frame();
+
+    // 1. Animated composer growth (+68px, e.g. adding attachments or quote + lines):
+    //    must glide smoothly rather than teleporting the full delta on the very first frame.
+    const y0 = window.scrollY;
+    window.SwarmChat.receive({ type: "dock", height: 172, keyboard: 0, duration: 0.28, panel: [90, 960, 158] });
+    await frame();
+    const afterOneFrame = window.scrollY - y0;
+    const growDeadline = performance.now() + 2500;
+    while (document.documentElement.scrollHeight - (window.scrollY + window.innerHeight) > 1 && performance.now() < growDeadline) {
+      await wait(40);
+    }
+    const growGap = Math.round(document.documentElement.scrollHeight - (window.scrollY + window.innerHeight));
+
+    // 2. Animated non-send composer shrink (-68px, e.g. dismissing quote or attachments):
+    //    preserves floor momentarily so transcript does not snap down in 1 frame, then eases to 0.
+    window.SwarmChat.receive({ type: "dock", height: 104, keyboard: 0, duration: 0.28, panel: [90, 960, 90] });
+    const peakShrinkFloor = floorH();
+    const shrinkDeadline = performance.now() + 3000;
+    while (floorH() > 0 && performance.now() < shrinkDeadline) {
+      await wait(40);
+    }
+    const finalShrinkFloor = floorH();
+
+    // 3. Pending tray sending -> failed state morph & smooth exit ghost on clear.
+    const now = Math.floor(Date.now() / 1000);
+    window.SwarmChat.receive({
+      type: "patch",
+      sessionId: "mac-motion",
+      upsert: [{ id: "loc-p1", ord: 200, kind: "user", ts: now, text: "Queued note", local: "sending", queued: true }],
+    });
+    await frame();
+    await wait(80);
+    const trayVisible = !document.getElementById("pending-tray").hidden;
+    window.SwarmChat.receive({
+      type: "patch",
+      sessionId: "mac-motion",
+      upsert: [{ id: "loc-p1", ord: 200, kind: "user", ts: now, text: "Queued note", local: "failed" }],
+    });
+    await frame();
+    await wait(60);
+    const failedCard = document.querySelector('#pending-tray .pending-card[data-pending-id="loc-p1"]');
+    const failedHasBar = Boolean(failedCard && failedCard.querySelector(".pending-failed-bar"));
+    window.SwarmChat.receive({ type: "patch", sessionId: "mac-motion", remove: ["loc-p1"] });
+    await frame();
+    const trayHiddenSync = document.getElementById("pending-tray").hidden;
+    const ghostSpawned = document.querySelectorAll('[data-motion-ghost="1"]').length;
+    const ghostDeadline = performance.now() + 1500;
+    while (document.querySelectorAll('[data-motion-ghost="1"]').length > 0 && performance.now() < ghostDeadline) {
+      await wait(40);
+    }
+    const ghostLeft = document.querySelectorAll('[data-motion-ghost="1"]').length;
+    return {
+      afterOneFrame,
+      growGap,
+      peakShrinkFloor,
+      finalShrinkFloor,
+      trayVisible,
+      failedHasBar,
+      trayHiddenSync,
+      ghostSpawned,
+      ghostLeft,
+    };
+  });
+
+  assert(res.afterOneFrame < 64, `animated dock growth teleported in 1 frame: ${JSON.stringify(res)}`);
+  assert(Math.abs(res.growGap) <= 1, `animated dock growth did not land at bottom: ${JSON.stringify(res)}`);
+  assert(res.peakShrinkFloor >= 40 && res.finalShrinkFloor === 0,
+    `animated dock shrink did not preserve and ease floor cleanly: ${JSON.stringify(res)}`);
+  assert(res.trayVisible && res.failedHasBar && res.trayHiddenSync && res.ghostSpawned === 1 && res.ghostLeft === 0,
+    `pending tray state/exit motion failed: ${JSON.stringify(res)}`);
+  assert(errors.length === 0, `mac composer motion errors:\n${errors.join("\n")}`);
+  await page.close();
+  console.log("mac composer dock and pending tray motion test: PASSED");
 }
 

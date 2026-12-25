@@ -310,11 +310,23 @@ export function createLiveArea(deps: LiveAreaDeps) {
   }
 
   function fill(st: LiveState, r: HTMLElement, it: LiveEntry): void {
+    const prevSig = r.dataset.sig;
     r.dataset.sig = sig(st, it);
     if (it.kind === "progress") {
       const pr = it as ProgressRow;
-      r.className = `live-row progress-row ${["working", "completed", "cancelled"].includes(pr.step.status) ? pr.step.status : "pending"}`;
+      const status = ["working", "completed", "cancelled"].includes(pr.step.status) ? pr.step.status : "pending";
+      const prevStatus = r.dataset.stepStatus || "";
+      r.dataset.stepStatus = status;
+      r.className = `live-row progress-row ${status}`;
       r.innerHTML = progressRowHtml(pr, agents.agentTextHtml);
+      if (prevSig && prevStatus && prevStatus !== status && (status === "completed" || status === "failed") &&
+          !reduceMotion.matches && !document.hidden) {
+        const glyph = r.querySelector<HTMLElement>(".glyph");
+        if (glyph) {
+          glyph.classList.add("glyph-pop");
+          for (const anim of glyph.getAnimations()) deps.syncAnimStart(anim);
+        }
+      }
       return;
     }
     r.className = "live-row";

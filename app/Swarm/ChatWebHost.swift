@@ -1044,11 +1044,13 @@ final class ChatWebHost {
 
     private func configureComposer(_ next: ComposerConfig, draft: String?) {
         guard let composer else { return }
+        let sameSession = next.screen == composerConfig.screen && next.sessionId == composerConfig.sessionId && next.screen != .none
         // configure synchronously flushes the previous chat's pending draft via handleComposer.
         composer.configure(next, draft: draft)
         composerConfig = next
-        webView.owner?.composerChanged()
-        syncComposerCovers(animated: nil)
+        let animated = sameSession && draft == nil
+        webView.owner?.composerChanged(animated: animated)
+        syncComposerCovers(animated: animated ? (Motion.springDuration, 7) : nil)
     }
 
     /// A chat's own changes reach the composer at once, whatever the page's 24 ms batching.

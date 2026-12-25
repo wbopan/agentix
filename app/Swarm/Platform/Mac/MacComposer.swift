@@ -19,7 +19,7 @@ final class ComposerView: NSView {
         didSet {
             guard agentLook != oldValue else { return }
             state.agentLook = agentLook
-            syncOverlayLayout()
+            syncOverlayLayout(animated: !suppressChromeAnimation)
         }
     }
 
@@ -37,6 +37,17 @@ final class ComposerView: NSView {
 
     private var errorClear: Task<Void, Never>?
     private var draftTask: Task<Void, Never>?
+    private var panelShrinkTask: Task<Void, Never>?
+    private var downHideTask: Task<Void, Never>?
+    private var completionHideTask: Task<Void, Never>?
+    private var panelShrinkSeq = 0
+    private var downSeq = 0
+    private var completionSeq = 0
+    private var panelHitFrame = NSRect.zero
+    private var downHitFrame = NSRect.zero
+    private var completionHitFrame = NSRect.zero
+    private var lastLayoutSize = NSSize.zero
+    private var suppressChromeAnimation = false
     private var historyIndex = -1
     private var mentions: [(tag: String, id: String)] = []
     private var members: [(tag: String, id: String)] = []
@@ -139,6 +150,11 @@ final class ComposerView: NSView {
     /// A new screen or chat resets the draft to `draft`; the same chat keeps what is typed.
     func configure(_ next: ComposerConfig, draft: String?) {
         let changed = next.screen != config.screen || next.sessionId != config.sessionId
+        let shouldAnimate = !changed && draft == nil && config.screen != .none && next.screen == config.screen
+        let wasSuppressed = suppressChromeAnimation
+        suppressChromeAnimation = !shouldAnimate
+        state.animateTransitions = shouldAnimate
+        defer { suppressChromeAnimation = wasSuppressed }
         if changed {
             flushDraft()
             draftID = UUID()
@@ -151,8 +167,8 @@ final class ComposerView: NSView {
             voiceRecordings = []
             page = ComposerPageState()
             state.page = page
-            closeComplete()
-            if draft == nil { setText("") }
+            closeComplete(animated: false)
+            if draft == nil { setText("", animated: false) }
         }
         let wasReadOnly = config.readOnly
         config = next
@@ -162,14 +178,18 @@ final class ComposerView: NSView {
             if next.screen == .chat {
                 let split = ComposerQuote.splitDraft(draft)
                 state.pendingQuote = split.quote
-                setText(split.body)
+                setText(split.body, animated: false)
             } else {
                 state.pendingQuote = nil
-                setText(draft)
+                setText(draft, animated: false)
             }
         }
         isHidden = next.screen == .none
-        relayout()
+        if isHidden {
+            hideDownOverlay(animated: false)
+            hideCompletionOverlay(animated: false)
+        }
+        relayout(animated: shouldAnimate && next.readOnly != wasReadOnly)
     }
 
     func promote(to sessionId: String) {
@@ -185,9 +205,11 @@ final class ComposerView: NSView {
 
     func setPageState(_ next: ComposerPageState) {
         guard next != page else { return }
+        let canAnimate = !suppressChromeAnimation && window != nil
+        state.animateTransitions = canAnimate
         page = next
         state.page = next
-        syncOverlayLayout()
+        syncOverlayLayout(animated: canAnimate)
     }
 
     func focus(caret: Int? = nil, quiet: Bool = false) {
@@ -207,6 +229,8 @@ final class ComposerView: NSView {
     }
 
     func clearDraft(animated: Bool = false) {
+        let canAnimate = animated && !suppressChromeAnimation && window != nil
+        state.animateTransitions = canAnimate
         draftTask?.cancel()
         draftTask = nil
         historyIndex = -1
@@ -214,8 +238,7 @@ final class ComposerView: NSView {
         state.attachments = []
         state.pendingQuote = nil
         state.errorText = nil
-        setText("")
-        relayout(animated: animated)
+        setText("", animated: canAnimate)
     }
 
     /// Sets the single embedded reply quote pill above the typing area.
@@ -224,6 +247,7 @@ final class ComposerView: NSView {
         guard config.screen == .chat, !config.readOnly else { return false }
         guard let normalized = ComposerQuote.normalize(raw, preserveWhitespace: preserveWhitespace) else { return false }
         if unique, state.pendingQuote == normalized { return false }
+        state.animateTransitions = !suppressChromeAnimation && window != nil
         state.pendingQuote = normalized
         if wantsFocus { focus() }
         scheduleDraftSync()
@@ -234,6 +258,7 @@ final class ComposerView: NSView {
     @discardableResult
     func appendAttachments(_ list: [(id: String, attachment: Attachment)]) -> Int {
         guard !list.isEmpty else { return 0 }
+        state.animateTransitions = !suppressChromeAnimation && window != nil
         showError(nil)
         var added = 0
         for entry in list {
@@ -316,11 +341,12 @@ final class ComposerView: NSView {
         switch msg["kind"] as? String {
         case "drafts":
             let items = (msg["items"] as? [[String: Any]]) ?? []
+            state.animateTransitions = !suppressChromeAnimation && window != nil
             state.voiceDrafts = items.compactMap { d in
                 guard let id = d["id"] as? String else { return nil }
                 return MacVoiceDraft(id: id, seconds: (d["seconds"] as? Int) ?? 0, state: (d["state"] as? String) ?? "")
             }
-            relayout()
+            relayout(animated: !suppressChromeAnimation)
         case "level":
             guard state.voicePhase == .recording else { return }
             state.pushWaveLevel(CGFloat((msg["level"] as? Double) ?? 0))
@@ -336,6 +362,7 @@ final class ComposerView: NSView {
             relayout(animated: true)
         case "finalizing":
             guard state.voicePhase != .idle else { return }
+            state.animateTransitions = !suppressChromeAnimation && window != nil
             state.voicePhase = .finalizing
             if let mode = msg["mode"] as? String, mode == "send" || mode == "stop" { state.voiceFinishMode = mode }
             state.refreshVoicePreview()
@@ -346,7 +373,7 @@ final class ComposerView: NSView {
             if state.voicePhase == .idle {
                 if !finalText.isEmpty {
                     if let path = msg["audioPath"] as? String { voiceRecordings.append(path) }
-                    setText(Self.insertVoiceText(state.text, "", finalText).text)
+                    setText(Self.insertVoiceText(state.text, "", finalText).text, animated: true)
                     scheduleDraftSync()
                 }
                 ack()
@@ -386,40 +413,194 @@ final class ComposerView: NSView {
 
     override func layout() {
         super.layout()
-        syncOverlayLayout()
+        guard bounds.size != lastLayoutSize else { return }
+        lastLayoutSize = bounds.size
+        syncOverlayLayout(animated: false, forceImmediate: true)
+    }
+
+    func syncLayout(animated: Bool = false) {
+        let sizeChanged = bounds.size != lastLayoutSize
+        if sizeChanged { lastLayoutSize = bounds.size }
+        syncOverlayLayout(animated: animated && !sizeChanged, forceImmediate: !animated || sizeChanged)
     }
 
     private func relayout(animated: Bool = false) {
-        syncOverlayLayout()
-        onEvent?(.layout(animated: animated))
+        let shouldAnimate = animated && !suppressChromeAnimation && window != nil
+        if shouldAnimate { state.animateTransitions = true }
+        syncOverlayLayout(animated: shouldAnimate, forceImmediate: !shouldAnimate)
+        onEvent?(.layout(animated: shouldAnimate))
     }
 
-    private func syncOverlayLayout() {
+    private func syncOverlayLayout(animated: Bool = false, forceImmediate: Bool = false) {
         guard bounds.width > 0, bounds.height > 0 else { return }
+        let canAnimate = animated && !forceImmediate && !suppressChromeAnimation && !PlatformApp.reduceMotion && window != nil
         let col = column
         state.fieldWidth = max(0, col.width - 2 * ComposerMetrics.pad)
         let bottomPad = bottomPadding(safeBottom: 0)
         let stackH = contentHeight
         let stackTop = max(0, bounds.height - bottomPad - stackH)
-        panelHost.isHidden = config.screen == .none
-        panelHost.frame = CGRect(x: col.x, y: stackTop, width: col.width, height: stackH)
+        let topBleed = MacComposerOverlayMetrics.panelTopBleed
+        let targetPanelFrame = CGRect(
+            x: col.x,
+            y: max(0, stackTop - topBleed),
+            width: col.width,
+            height: stackH + topBleed
+        )
+        panelHitFrame = CGRect(x: col.x, y: stackTop, width: col.width, height: stackH)
+        let panelHidden = config.screen == .none
+        panelHost.isHidden = panelHidden
+        if !panelHidden {
+            let shrinking = canAnimate
+                && panelHost.frame.height > targetPanelFrame.height + 0.5
+                && abs(panelHost.frame.width - targetPanelFrame.width) < 0.5
+                && abs(panelHost.frame.minX - targetPanelFrame.minX) < 0.5
+                && abs(panelHost.frame.maxY - targetPanelFrame.maxY) < 0.5
+            if shrinking {
+                panelShrinkSeq &+= 1
+                let seq = panelShrinkSeq
+                panelShrinkTask?.cancel()
+                panelShrinkTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(420))
+                    guard let self, !Task.isCancelled, self.panelShrinkSeq == seq else { return }
+                    self.panelShrinkTask = nil
+                    let currentCol = self.column
+                    let currentStackH = self.contentHeight
+                    let currentTop = max(0, self.bounds.height - self.bottomPadding(safeBottom: 0) - currentStackH)
+                    self.panelHitFrame = CGRect(x: currentCol.x, y: currentTop, width: currentCol.width, height: currentStackH)
+                    self.panelHost.frame = CGRect(
+                        x: currentCol.x,
+                        y: max(0, currentTop - topBleed),
+                        width: currentCol.width,
+                        height: currentStackH + topBleed
+                    )
+                }
+            } else {
+                panelShrinkSeq &+= 1
+                panelShrinkTask?.cancel()
+                panelShrinkTask = nil
+                panelHost.frame = targetPanelFrame
+            }
+        }
 
         let showDown = page.below != nil && agentLook != nil && config.screen == .chat && !isHidden
-        downHost.isHidden = !showDown
         if showDown {
             let side: CGFloat = 28
             let x = col.x + col.width - side - 6
             let y = max(0, stackTop - 10 - side)
-            downHost.frame = CGRect(x: x, y: y, width: side, height: side)
+            downHitFrame = CGRect(x: x, y: y, width: side, height: side)
+            let padded = downHitFrame.insetBy(dx: -MacComposerOverlayMetrics.downPad, dy: -MacComposerOverlayMetrics.downPad)
+            state.downBelow = page.below
+            state.downLook = agentLook
+            downSeq &+= 1
+            let seq = downSeq
+            downHideTask?.cancel()
+            downHideTask = nil
+            if !state.showDown {
+                state.showDown = true
+                downHost.frame = padded
+                downHost.isHidden = false
+                if canAnimate {
+                    state.downShown = false
+                    downHost.layoutSubtreeIfNeeded()
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.downSeq == seq, self.state.showDown else { return }
+                        self.state.downShown = true
+                    }
+                } else {
+                    state.downShown = true
+                }
+            } else if canAnimate {
+                Motion.animateFrame(downHost, to: padded)
+            } else {
+                downHost.frame = padded
+            }
+        } else {
+            hideDownOverlay(animated: canAnimate)
         }
 
         if let comp = state.completion, !comp.items.isEmpty, !isHidden {
             let top = max(safeAreaInsets.top, window.map { convert($0.contentLayoutRect, from: nil).minY } ?? 0)
             let h = CompletionLayout.height(count: comp.items.count, available: stackTop - 8 - top, maxRows: 5)
-            let y = stackTop - 8 - h
-            completionHost.isHidden = h == 0
-            completionHost.frame = CGRect(x: col.x, y: y, width: col.width, height: h)
+            if h > 0 {
+                let y = stackTop - 8 - h
+                completionHitFrame = CGRect(x: col.x, y: y, width: col.width, height: h)
+                let padded = CGRect(x: col.x, y: y, width: col.width, height: h + MacComposerOverlayMetrics.completionBottomBleed)
+                state.presentedCompletion = comp
+                completionSeq &+= 1
+                let seq = completionSeq
+                completionHideTask?.cancel()
+                completionHideTask = nil
+                if !state.completionVisible {
+                    state.completionVisible = true
+                    completionHost.frame = padded
+                    completionHost.isHidden = false
+                    if canAnimate {
+                        state.completionShown = false
+                        completionHost.layoutSubtreeIfNeeded()
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self, self.completionSeq == seq, self.state.completionVisible else { return }
+                            self.state.completionShown = true
+                        }
+                    } else {
+                        state.completionShown = true
+                    }
+                } else if canAnimate {
+                    Motion.animateFrame(completionHost, to: padded, duration: Motion.arriveTime)
+                } else {
+                    completionHost.frame = padded
+                }
+            } else {
+                hideCompletionOverlay(animated: canAnimate)
+            }
         } else {
+            hideCompletionOverlay(animated: canAnimate)
+        }
+    }
+
+    private func hideDownOverlay(animated: Bool) {
+        downSeq &+= 1
+        let seq = downSeq
+        downHideTask?.cancel()
+        downHideTask = nil
+        downHitFrame = .zero
+        if state.showDown && animated && !PlatformApp.reduceMotion && window != nil {
+            state.showDown = false
+            state.downShown = false
+            downHideTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let self, !Task.isCancelled, self.downSeq == seq else { return }
+                self.downHideTask = nil
+                self.downHost.isHidden = true
+                self.state.downBelow = nil
+            }
+        } else {
+            state.showDown = false
+            state.downShown = false
+            state.downBelow = nil
+            downHost.isHidden = true
+        }
+    }
+
+    private func hideCompletionOverlay(animated: Bool) {
+        completionSeq &+= 1
+        let seq = completionSeq
+        completionHideTask?.cancel()
+        completionHideTask = nil
+        completionHitFrame = .zero
+        if state.completionVisible && animated && !PlatformApp.reduceMotion && window != nil {
+            state.completionVisible = false
+            state.completionShown = false
+            completionHideTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let self, !Task.isCancelled, self.completionSeq == seq else { return }
+                self.completionHideTask = nil
+                self.completionHost.isHidden = true
+                self.state.presentedCompletion = nil
+            }
+        } else {
+            state.completionVisible = false
+            state.completionShown = false
+            state.presentedCompletion = nil
             completionHost.isHidden = true
         }
     }
@@ -431,10 +612,17 @@ final class ComposerView: NSView {
         guard !isHidden else { return nil }
         let local = convert(point, from: superview)
         guard bounds.contains(local) else { return nil }
-        for sub in [completionHost, downHost, panelHost] where !sub.isHidden {
-            if sub.frame.contains(local), let hit = sub.hitTest(local) {
-                return hit
-            }
+        if state.completionVisible, !completionHost.isHidden, completionHitFrame.contains(local),
+           let hit = completionHost.hitTest(local) {
+            return hit
+        }
+        if state.showDown, !downHost.isHidden, downHitFrame.contains(local),
+           let hit = downHost.hitTest(local) {
+            return hit
+        }
+        if !panelHost.isHidden, panelHitFrame.contains(local),
+           let hit = panelHost.hitTest(local) {
+            return hit
         }
         return nil
     }
@@ -443,19 +631,23 @@ final class ComposerView: NSView {
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
         guard !config.readOnly, config.screen != .none else { return [] }
+        state.animateTransitions = true
         state.isDropTargeted = true
         return .copy
     }
 
     override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        state.animateTransitions = true
         state.isDropTargeted = false
     }
 
     override func draggingEnded(_ sender: any NSDraggingInfo) {
+        state.animateTransitions = true
         state.isDropTargeted = false
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        state.animateTransitions = true
         state.isDropTargeted = false
         return importAttachments(from: sender.draggingPasteboard)
     }
@@ -469,6 +661,7 @@ final class ComposerView: NSView {
     private func wireStateCallbacks() {
         state.onTextEdited = { [weak self] text, insert in
             guard let self else { return }
+            self.state.animateTransitions = true
             self.lastInsert = insert
             self.historyIndex = -1
             if !self.voiceRecordings.isEmpty, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -490,7 +683,7 @@ final class ComposerView: NSView {
             guard let self else { return false }
             if let menu = self.state.completion, intent == .send {
                 switch ReturnIntent.completionAction(loading: menu.loading, hasMatches: !menu.items.isEmpty,
-                                                     visible: !self.completionHost.isHidden) {
+                                                     visible: self.state.completionVisible) {
                 case .pick: self.pickComplete(menu.index); return true
                 case .wait: return true
                 case .send: break
@@ -506,12 +699,14 @@ final class ComposerView: NSView {
         state.onAttachments = { [weak self] in self?.importAttachments(from: $0) ?? false }
         state.onDismissQuote = { [weak self] in
             guard let self else { return }
+            self.state.animateTransitions = true
             self.state.pendingQuote = nil
             self.scheduleDraftSync()
             self.relayout(animated: true)
         }
         state.onRemoveAttachment = { [weak self] id in
             guard let self else { return }
+            self.state.animateTransitions = true
             self.state.attachments.removeAll { $0.id == id }
             self.relayout(animated: true)
         }
@@ -560,27 +755,32 @@ final class ComposerView: NSView {
             guard var comp = self?.state.completion, comp.items.indices.contains(idx) else { return }
             comp.index = idx
             self?.state.completion = comp
+            self?.state.presentedCompletion = comp
         }
     }
 
-    private func setText(_ value: String) {
+    private func setText(_ value: String, animated: Bool = false) {
+        let canAnimate = animated && !suppressChromeAnimation && window != nil
+        state.animateTransitions = canAnimate
         state.text = value
         if let tv = state.textView {
             if state.voicePhase == .idle { tv.setProgrammaticText(value) }
         } else if value.isEmpty {
             state.measuredFieldHeight = ComposerMetrics.field
         }
-        relayout()
+        relayout(animated: canAnimate)
     }
 
     private func showError(_ message: String?, clearAfter seconds: Double = 0) {
         errorClear?.cancel()
+        state.animateTransitions = !suppressChromeAnimation && window != nil
         state.errorText = message
         relayout(animated: true)
         guard let message, seconds > 0 else { return }
         errorClear = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard let self, !Task.isCancelled, self.state.errorText == message else { return }
+            self.state.animateTransitions = !self.suppressChromeAnimation && self.window != nil
             self.state.errorText = nil
             self.relayout(animated: true)
         }
@@ -642,7 +842,7 @@ final class ComposerView: NSView {
     }
 
     private func handleSpecialKey(_ key: MacComposerSpecialKey) -> Bool {
-        if var comp = state.completion, !completionHost.isHidden || key == .escape {
+        if var comp = state.completion, state.completionVisible || key == .escape {
             switch key {
             case .escape:
                 completeDismissed = comp.key
@@ -651,10 +851,12 @@ final class ComposerView: NSView {
             case .down where !comp.items.isEmpty:
                 comp.index = (comp.index + 1) % comp.items.count
                 state.completion = comp
+                state.presentedCompletion = comp
                 return true
             case .up where !comp.items.isEmpty:
                 comp.index = (comp.index - 1 + comp.items.count) % comp.items.count
                 state.completion = comp
+                state.presentedCompletion = comp
                 return true
             case .tab where !comp.items.isEmpty:
                 pickComplete(comp.index)
@@ -694,8 +896,9 @@ final class ComposerView: NSView {
     private func recall(_ value: String) {
         let index = historyIndex
         let split = ComposerQuote.splitDraft(value)
+        state.animateTransitions = true
         state.pendingQuote = split.quote
-        setText(split.body)
+        setText(split.body, animated: true)
         historyIndex = index
         focus(quiet: true)
         scheduleDraftSync()
@@ -727,8 +930,9 @@ final class ComposerView: NSView {
         }
         completeDismissed = nil
         if let prev = state.completion, prev.key == token.key, prev.query == token.query { return }
+        let replacing = state.completionVisible
         state.completion = token
-        completionHost.isHidden = true
+        if replacing { hideCompletionOverlay(animated: false) }
         completeSeq += 1
         let seq = completeSeq
         let session = config.screen == .chat ? config.sessionId : nil
@@ -744,7 +948,7 @@ final class ComposerView: NSView {
             current.items = items
             current.index = min(current.index, max(0, items.count - 1))
             self.state.completion = current
-            self.syncOverlayLayout()
+            self.syncOverlayLayout(animated: !replacing)
         }
     }
 
@@ -774,11 +978,11 @@ final class ComposerView: NSView {
         }
     }
 
-    private func closeComplete() {
+    private func closeComplete(animated: Bool = true) {
         completeSeq += 1
-        guard state.completion != nil else { return }
+        guard state.completion != nil || state.completionVisible else { return }
         state.completion = nil
-        syncOverlayLayout()
+        syncOverlayLayout(animated: animated)
     }
 
     private func pickComplete(_ index: Int) {
@@ -812,6 +1016,7 @@ final class ComposerView: NSView {
     private func startVoice() {
         guard config.screen == .chat,
               !config.readOnly, state.voicePhase == .idle, !isHidden else { return }
+        state.animateTransitions = !suppressChromeAnimation && window != nil
         closeComplete()
         showError(nil)
         let draft = state.text
@@ -843,6 +1048,7 @@ final class ComposerView: NSView {
             onEvent?(.voiceCancel)
             return true
         }
+        state.animateTransitions = !suppressChromeAnimation && window != nil
         state.voicePhase = .finalizing
         state.voiceFinishMode = action
         state.refreshVoicePreview()
@@ -856,6 +1062,8 @@ final class ComposerView: NSView {
     }
 
     private func exitVoice(finalText: String?, scrollToCaret: Int? = nil) {
+        let shouldAnimate = !suppressChromeAnimation && window != nil
+        state.animateTransitions = shouldAnimate
         state.voicePhase = .idle
         state.voiceFinishMode = "send"
         state.voiceText = ""
@@ -870,7 +1078,7 @@ final class ComposerView: NSView {
         } else if state.text.isEmpty {
             state.measuredFieldHeight = ComposerMetrics.field
         }
-        relayout(animated: true)
+        relayout(animated: shouldAnimate)
     }
 
     // MARK: Mention expansion & voice text assembly

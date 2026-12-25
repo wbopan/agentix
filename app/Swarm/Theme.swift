@@ -134,9 +134,33 @@ enum Motion {
     static let press = Animation.spring(response: 0.22, dampingFraction: 0.72)
     /// Floating surfaces (Command Center, popovers, panels) entering, dismissing and easing height.
     static let surface = Animation.spring(response: 0.32, dampingFraction: 0.84)
-    /// Default UIKit spring duration for composer height and dock synchronization.
+    /// Default UIKit/AppKit spring duration for composer height and dock synchronization.
     static let springDuration: TimeInterval = 0.28
 }
+
+#if os(macOS)
+extension Motion {
+    /// Smoothly eases an AppKit view's frame using the shared surface deceleration curve,
+    /// respecting Reduce Motion.
+    @MainActor
+    static func animateFrame(
+        _ view: NSView,
+        to frame: NSRect,
+        duration: TimeInterval = Motion.springDuration
+    ) {
+        if PlatformApp.reduceMotion || view.window == nil {
+            view.frame = frame
+            return
+        }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = duration
+            ctx.allowsImplicitAnimation = true
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            view.animator().frame = frame
+        }
+    }
+}
+#endif
 
 #if os(iOS)
 extension Motion {

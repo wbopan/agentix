@@ -686,6 +686,7 @@ html[data-platform="mac"] .ev-core {
   color: var(--ink2);
   font-size: var(--font-sub);
   font-weight: 500;
+  transition: background-color var(--t-quick) ease, color var(--t-quick) ease;
 }
 .earlier-btn::after {
   content: "";
@@ -727,6 +728,7 @@ html[data-platform="mac"] .ev-core {
   color: var(--accent);
   font-size: var(--font-ui);
   font-weight: 500;
+  transition: background-color var(--t-quick) ease, opacity var(--t-quick) ease;
 }
 .empty-retry::after {
   content: "";
@@ -1005,6 +1007,7 @@ html[data-platform="mac"] .user-tail {
   user-select: none;
   -webkit-touch-callout: none;
   cursor: pointer;
+  transition: opacity var(--t-quick) ease;
 }
 .user-quote-fold.clamp:not(.open) {
   cursor: pointer;
@@ -1059,6 +1062,7 @@ html[data-platform="mac"] .user-tail {
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
+  transition: opacity var(--t-quick) ease;
 }
 html[data-platform="mac"] .user-more { padding: 2px 12px 7px; }
 .block-user.clamp .user-more { display: flex; }
@@ -1159,14 +1163,19 @@ html[data-platform="mac"] .user-more { padding: 2px 12px 7px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .fade-in, .bubble-pop, .bubble-pop.tall, .pending-card.pending-in,
-  .bubble-pop .qr-chip,
+  .bubble-pop .qr-chip, .glyph.glyph-pop,
+  .msg-hover-btn.copied svg, .sel-pill-copy.copied svg,
   .user-in .user-bubble, .user-in .user-media-grid, .user-in .user-files,
   .user-in .user-time, .user-in .user-from, .user-in .time-sep,
   .leaving.folding { animation: none; }
-  .leaving, .user-tail, .user-quote-toggle svg, .joins-prev > .block-user,
-  .joins-next > .block-user, .joins-next .user-bubble,
+  .leaving, .user-tail, .user-quote-toggle, .user-quote-toggle svg, .user-more,
+  .joins-prev > .block-user, .joins-next > .block-user, .joins-next .user-bubble,
   .msg-hover-bar, .selection-reply, .top-fade, .swipe-back,
-  .icard-progress-fill, .icard-radio-ring, .live-tools .live-row,
+  .icard-progress-fill, .icard-radio-ring, .icard-badge,
+  .question-card, .question-mark, .question-btn, .question-other,
+  .pending-surface, .pending-retry, .earlier-btn, .empty-retry,
+  .md-carousel-btn, .pop-item, .bpanel-row[data-open-board-msg],
+  .progress-title, .check-title, .live-tools .live-row,
   .live-avatar, .live-area.working-capsule .live-shell { transition: none; }
 }
 
@@ -1315,6 +1324,7 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 6px
   }
   .msg-hover-btn:hover { background: var(--hover); color: var(--ink); }
   .msg-hover-btn.copied { color: var(--ok); }
+  .msg-hover-btn.copied svg { animation: copy-pop var(--t-slow) var(--ease-spring); }
 }
 .transcript-blocks .agent-bubble::after {
   content: "";
@@ -1726,7 +1736,11 @@ html[data-platform="mac"] .md blockquote { margin: 8px 0 9px; }
   border-radius: var(--r-card);
   overflow: hidden;
 }
-.bpanel-row[data-open-board-msg] { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.bpanel-row[data-open-board-msg] {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--t-quick) ease;
+}
 .bpanel-row[data-open-board-msg]:active { background: var(--bubble); }
 .bpanel-row { padding: 10px 16px; }
 .bpanel-row + .bpanel-row { border-top: var(--hairline) solid var(--line); }
@@ -1843,6 +1857,7 @@ html[data-platform="mac"] .md blockquote { margin: 8px 0 9px; }
   display: flex;
   flex-direction: column;
   gap: 14px;
+  transition: opacity var(--t-standard) ease, border-color var(--t-standard) ease, box-shadow var(--t-standard) ease;
 }
 html[data-platform="mac"] .question-card { max-width: min(560px, var(--agent-bubble-max)); }
 /* The card's controls sit 12px in from its 22px corner with a 10px radius of their own, so the
@@ -1914,8 +1929,12 @@ html[data-platform="mac"] .question-card { max-width: min(560px, var(--agent-bub
   flex: none;
   color: var(--ink3);
   margin-top: -1px;
+  transition: color var(--t-quick) ease, transform var(--t-quick) var(--ease-spring);
 }
-.question-opt[aria-pressed="true"] .question-mark { color: var(--accent); }
+.question-opt[aria-pressed="true"] .question-mark {
+  color: var(--accent);
+  transform: scale(1.06);
+}
 .question-opt-name {
   flex: 1;
   min-width: 0;
@@ -1944,6 +1963,7 @@ html[data-platform="mac"] .question-card { max-width: min(560px, var(--agent-bub
   outline: none;
   -webkit-user-select: text;
   user-select: text;
+  transition: border-color var(--t-quick) ease;
 }
 .question-other:focus { border-color: var(--accent); }
 .question-actions {
@@ -1959,6 +1979,7 @@ html[data-platform="mac"] .question-card { max-width: min(560px, var(--agent-bub
   background: var(--bubble);
   color: var(--ink);
   border: none;
+  transition: background-color var(--t-quick) ease, opacity var(--t-quick) ease;
 }
 .question-btn.primary {
   background: var(--accent);
@@ -2023,6 +2044,7 @@ html[data-platform="mac"] .icard-body { gap: 11px; }
   line-height: 1.35;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+  transition: background-color var(--t-standard) ease, color var(--t-standard) ease;
 }
 html[data-platform="mac"] .icard-badge { padding: 1.5px 7px; }
 .icard-badge.neutral { background: var(--icard-btn); color: var(--ink2); }
@@ -2743,6 +2765,9 @@ html[data-platform="ios"] .sel-pill-btn {
 .sel-pill-copy.copied {
   color: var(--ok);
 }
+.sel-pill-copy.copied svg {
+  animation: copy-pop var(--t-slow) var(--ease-spring);
+}
 .sel-pill-sep {
   width: var(--hairline);
   height: 16px;
@@ -2886,6 +2911,7 @@ html.keyboard-open .pending-list {
   gap: 6px;
   padding: 8.5px 14px;
   border-radius: inherit;
+  transition: background-color var(--t-standard) ease, box-shadow var(--t-standard) ease;
 }
 html[data-platform="mac"] .pending-surface { padding: 9.5px 15px; }
 .pending-card.is-failed .pending-surface {
@@ -3060,6 +3086,7 @@ html[data-platform="mac"] .pending-surface { padding: 9.5px 15px; }
   color: var(--accent);
   font-size: var(--font-sub);
   font-weight: 500;
+  transition: filter var(--t-quick) ease, background-color var(--t-quick) ease;
 }
 .pending-discard {
   position: relative;
@@ -3108,6 +3135,7 @@ html[data-platform="ios"] .pending-discard.armed { width: auto; padding: 0 11px;
   font-size: var(--font-ui);
   color: var(--ink);
   text-align: left;
+  transition: background-color var(--t-quick) ease, color var(--t-quick) ease;
 }
 .pop-item-label {
   flex: 1;
@@ -3321,6 +3349,7 @@ html[data-platform="ios"] .pending-discard.armed { width: auto; padding: 0 11px;
   justify-content: center;
   color: var(--ink);
   flex: none;
+  transition: background-color var(--t-quick) ease, opacity var(--t-quick) ease;
 }
 .md-carousel-btn:disabled { opacity: .28; }
 .md-carousel-dots {
@@ -3513,6 +3542,7 @@ html[data-mode="artifact"] #root.artifact-kind-html {
   .md-copy-btn:hover,
   .md-carousel-btn:hover:not(:disabled),
   .artifact-card:hover,
+  .bpanel-row[data-open-board-msg]:hover,
   .pop-item:hover,
   .pending-discard:hover {
     background: var(--hover);
@@ -3747,10 +3777,12 @@ html[data-platform="mac"] .live-area.working-capsule .live-shell {
   --live-pad-y: 10px;
   --row-gap: 0px;
   --rows-h: calc(var(--shown-rows, 1) * (var(--live-row) + var(--row-gap)) - var(--row-gap));
-  --anchor-y: calc(var(--vp-h, 100dvh) + var(--vv-top, 0px) - var(--dock-float) - 8px);
+  --dock-float-a: var(--dock-float);
+  --panel-w-a: var(--panel-w);
+  --anchor-y: calc(var(--vp-h, 100dvh) + var(--vv-top, 0px) - var(--dock-float-a) - 8px);
   --card-height: min(calc(var(--rows-h) + 2 * var(--live-pad-y) + 2 * var(--hairline)),
     max(var(--live-row), calc(var(--anchor-y) - var(--inset-top) - var(--safe-top) - 8px)));
-  --panel-width: var(--panel-w);
+  --panel-width: var(--panel-w-a);
   --card-width: min(340px, var(--panel-width));
   position: fixed;
   z-index: 29;
@@ -3764,7 +3796,8 @@ html[data-platform="mac"] .live-area.working-capsule .live-shell {
   overflow-y: auto;
   overscroll-behavior: contain;
   transform-origin: 80% bottom;
-  transition: opacity var(--t-quick) ease-in, transform var(--t-standard) ease-in, display var(--t-standard) allow-discrete;
+  transition: opacity var(--t-quick) ease-in, transform var(--t-standard) ease-in, display var(--t-standard) allow-discrete,
+    --dock-float-a var(--dock-dur) var(--ease-keyboard), --panel-w-a var(--dock-dur) var(--ease-keyboard);
 }
 @supports not (-apple-visual-effect: -apple-system-glass-material) {
   /* The steps card reserves a hairline on each side in its row-height calculation. */
@@ -3893,12 +3926,13 @@ html[data-platform="mac"] {
 }
 .progress-marks { display: inline-flex; flex: none; min-width: var(--step-mark); justify-content: center; gap: 4px; align-items: center; }
 .progress-marks .glyph { width: var(--step-glyph); height: var(--step-glyph); }
-.progress-title { color: var(--ink); flex: 1; }
+.progress-title { color: var(--ink); flex: 1; transition: color var(--t-standard) ease; }
 .progress-row.working .progress-title { font-weight: 500; }
 .progress-row.completed .progress-title, .progress-row.pending .progress-title { color: var(--ink2); }
 .progress-row.cancelled .progress-title { color: var(--ink3); text-decoration: line-through; }
 /* The state mark of a step: one 14px circle whatever the state. */
 .glyph { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 16px; height: 16px; }
+.glyph.glyph-pop { animation: copy-pop var(--t-slow) var(--ease-spring); }
 .glyph .line { stroke: var(--ink3); }
 .glyph .track { stroke: var(--accent-soft); }
 .glyph .arc { stroke: var(--accent); }
@@ -3907,7 +3941,7 @@ html[data-platform="mac"] {
 .glyph .mark { stroke: #fff; }
 .check-row { display: flex; align-items: flex-start; gap: 8px; font-size: var(--live-font); line-height: var(--live-row); }
 .check-row .live-icon { height: var(--live-row); }
-.check-title { color: var(--ink); min-width: 0; flex: 1; }
+.check-title { color: var(--ink); min-width: 0; flex: 1; transition: color var(--t-standard) ease; }
 .check-row.pending .check-title, .check-row.done .check-title { color: var(--ink2); }
 .check-row.skipped .check-title { color: var(--ink3); text-decoration: line-through; }
 .checklist .shimmer { color: transparent; }

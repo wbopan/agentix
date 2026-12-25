@@ -46,6 +46,21 @@ final class MacComposerState {
     enum VoicePhase: Equatable { case idle, recording, finalizing }
     enum ActionKind: Equatable { case send, stop, stopping, continueTurn, voice }
 
+    struct PanelLayoutSignature: Equatable {
+        var fieldHeight: CGFloat
+        var hasQuote: Bool
+        var attachmentIDs: [String]
+        var hasError: Bool
+        var voiceDraftIDs: [String]
+        var readOnly: Bool
+    }
+
+    struct ToolbarSignature: Equatable {
+        var actionKind: ActionKind
+        var hasProgress: Bool
+        var hasChip: Bool
+    }
+
     var config = ComposerConfig()
     var page = ComposerPageState()
     var agentLook: Look?
@@ -55,6 +70,14 @@ final class MacComposerState {
     var errorText: String?
     var voiceDrafts: [MacVoiceDraft] = []
     var completion: MacCompletion?
+    var presentedCompletion: MacCompletion?
+    var completionVisible = false
+    var completionShown = false
+    var showDown = false
+    var downShown = false
+    var downBelow: String?
+    var downLook: Look?
+    var animateTransitions = false
     var measuredFieldHeight: CGFloat = ComposerMetrics.field
     var textScale: CGFloat = ComposerMetrics.textScale
     var isDropTargeted = false
@@ -114,6 +137,25 @@ final class MacComposerState {
         if config.screen == .chat, config.working { return page.stopping ? .stopping : .stop }
         if config.screen == .chat, !config.readOnly, page.canContinue { return .continueTurn }
         return .voice
+    }
+
+    var panelLayoutSignature: PanelLayoutSignature {
+        PanelLayoutSignature(
+            fieldHeight: measuredFieldHeight,
+            hasQuote: pendingQuote != nil && config.screen == .chat && !config.readOnly,
+            attachmentIDs: attachments.map(\.id),
+            hasError: activeError != nil,
+            voiceDraftIDs: voiceDrafts.map(\.id),
+            readOnly: config.readOnly
+        )
+    }
+
+    var toolbarSignature: ToolbarSignature {
+        ToolbarSignature(
+            actionKind: actionKind,
+            hasProgress: page.progress != nil && config.screen == .chat && !config.readOnly,
+            hasChip: config.chip != nil && !config.readOnly
+        )
     }
 
     func resetWave() {

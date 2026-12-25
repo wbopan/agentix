@@ -1045,3 +1045,34 @@ if (bad) process.exit(1);
   }
   console.log("unified modal chrome lint: PASSED");
 }
+
+// Native macOS Composer & MacChatWebHost motion guards: composerChanged(animated:) must route
+// through ComposerView.syncLayout(animated:), MacComposerViews must drive panel/toolbar/voice/
+// overlay transitions with Motion.* tokens while respecting Reduce Motion, and hit-testing must
+// follow logical visibility rather than delayed fade-out host visibility.
+{
+  const hostSrc = fs.readFileSync(swiftPath("Platform/Mac/MacChatWebHost.swift"), "utf8");
+  const composerSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposer.swift"), "utf8");
+  const viewsSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposerViews.swift"), "utf8");
+  const problems = [];
+  const changedSlice = hostSrc.split("func composerChanged(")[1]?.split("private func adopt(")[0] || "";
+  if (!changedSlice.includes("composer.syncLayout(animated: animated)")) {
+    problems.push("MacChatWebHost.swift: composerChanged(animated:) must forward to composer.syncLayout(animated: animated)");
+  }
+  if (!composerSrc.includes("func syncLayout(animated: Bool = false)") ||
+      !composerSrc.includes("Motion.animateFrame(") ||
+      !composerSrc.includes("state.completionVisible") ||
+      !composerSrc.includes("state.showDown")) {
+    problems.push("MacComposer.swift: must expose syncLayout(animated:), animate overlays with Motion.animateFrame, and gate hit-testing/keys on state.showDown and state.completionVisible");
+  }
+  for (const token of ["Motion.surface", "Motion.standard", "Motion.quick", "Motion.press", "accessibilityReduceMotion"]) {
+    if (!viewsSrc.includes(token)) {
+      problems.push(`MacComposerViews.swift: missing ${token} for native macOS composer motion`);
+    }
+  }
+  if (problems.length) {
+    console.error("macOS composer motion check FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("macOS composer motion lint: PASSED");
+}

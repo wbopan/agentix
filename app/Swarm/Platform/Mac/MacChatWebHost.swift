@@ -44,9 +44,10 @@ final class HostContainerView: NSView {
     /// The composer's height changed (a line more, a quote pill, attachments, a recording, an error).
     func composerChanged(animated: Bool = false) {
         guard let composer, composer.superview === self else { return }
-        composer.frame = bounds
-        composer.needsLayout = true
-        composer.layoutSubtreeIfNeeded()
+        if composer.frame != bounds {
+            composer.frame = bounds
+        }
+        composer.syncLayout(animated: animated)
     }
 
     private func adopt(notifyIfChanged: Bool = false) {

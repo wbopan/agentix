@@ -81,6 +81,8 @@ export function createScrollController(deps: ScrollDeps) {
   let dockDeferTimer = 0;
   let dockPanelKey = "";
   let dockGrowth = 0;
+  let dockGlideUntil = 0;
+  let dockShrinkImmediate = false;
   let lastViewportWidth = window.innerWidth;
   let lastVvHeight = 0;
   let lastKbOpen = false;
@@ -275,15 +277,20 @@ export function createScrollController(deps: ScrollDeps) {
 
   function easeFloor(now: number): void {
     const h = floorHeight();
-    if (h <= 0 || appState.screen !== "chat" || reduceMotion.matches) return;
+    if (h <= 0 || appState.screen !== "chat" || reduceMotion.matches) {
+      if (h <= 0) dockShrinkImmediate = false;
+      return;
+    }
     if (arriveUntil || now < snapUntil || now < floorKeepUntil) return;
     if (document.querySelector<HTMLElement>(".leaving")) { floorSteadyAt = now; return; }
-    const holdMs = appState.working ? 1800 : 400;
+    const holdMs = dockShrinkImmediate ? 0 : (appState.working ? 1800 : 400);
     if (now - floorSteadyAt < holdMs || settling(now)) return;
     const n = contentHeight();
-    floorTotal = Math.max(n, floorTotal - Math.max(2, Math.min(18, h * 0.12)));
+    const step = dockShrinkImmediate ? Math.max(2, Math.min(18, h * 0.16)) : Math.max(2, Math.min(18, h * 0.12));
+    floorTotal = Math.max(n, floorTotal - step);
     if (!floorEasing) setFloorEasing(true);
     setFloor(floorTotal - n);
+    if (floorHeight() <= 0) dockShrinkImmediate = false;
     const end = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
     if (window.scrollY > end + 0.5) setScroll(end);
     pinBlock();
@@ -416,7 +423,8 @@ export function createScrollController(deps: ScrollDeps) {
       const dockGrew = dockGrowth;
       dockGrowth = 0;
       const activeAnims = deps.getActiveHeightAnims();
-      const trackGrew = Math.max(dockGrew, activeAnims > 0 || grew <= 24 ? grew : 0);
+      const glidingDock = now < dockGlideUntil && activeAnims === 0 && dockGrew === 0;
+      const trackGrew = glidingDock ? 0 : Math.max(dockGrew, activeAnims > 0 || grew <= 24 ? grew : 0);
       const nonDockJump = Math.max(0, grew - dockGrew);
       if (!bottomJump && nonDockJump > 24 && activeAnims === 0 && now >= snapUntil && d >= 2) {
         const jump: BottomJump = bottomJump = { start: performance.now(), end: target, gap: d, force: false };
@@ -450,7 +458,7 @@ export function createScrollController(deps: ScrollDeps) {
     loopContent = contentHeight();
     reportContentHeight();
     if (gliding || arriveUntil || now < loopUntil || (stickToBottom && settling(now)) ||
-        (floorHeight() > 0 && (!appState.working || floorEasing || now - floorSteadyAt >= 1800))) {
+        (floorHeight() > 0 && (!appState.working || floorEasing || dockShrinkImmediate || now - floorSteadyAt >= 1800))) {
       clearFloorEaseTimer();
       loopRaf = requestAnimationFrame(scrollFrame);
     } else if (floorHeight() > 0 && appState.working) {
@@ -558,11 +566,27 @@ export function createScrollController(deps: ScrollDeps) {
       sendAck();
       return;
     }
+    const durMs = Math.max(0, Math.round((duration || 0) * 1000));
+    const animateDock = durMs > 0 && !reduceMotion.matches && !document.hidden && appState.screen === "chat";
+    let preserveDockShrink = false;
     if (appState.screen === "chat" && dockReported >= 0 && h > dockReported + 0.5) {
-      dockGrowth += h - dockReported;
+      dockShrinkImmediate = false;
+      if (animateDock) {
+        dockGlideUntil = Math.max(dockGlideUntil, performance.now() + durMs);
+      } else {
+        dockGrowth += h - dockReported;
+      }
     }
     if (appState.screen === "chat" && dockReported >= 0 && h < dockReported - 0.5 && performance.now() > floorKeepUntil) {
-      floorTotal = Math.max(contentHeight() - (dockReported - h), floorTotal - (dockReported - h));
+      const shrink = dockReported - h;
+      if (animateDock) {
+        floorTotal = Math.max(floorTotal, contentHeight());
+        preserveDockShrink = true;
+        dockShrinkImmediate = true;
+      } else {
+        dockShrinkImmediate = false;
+        floorTotal = Math.max(contentHeight() - shrink, floorTotal - shrink);
+      }
     }
     dockReported = h;
     rootStyle.setProperty("--dock-height", `${h}px`);
@@ -571,7 +595,8 @@ export function createScrollController(deps: ScrollDeps) {
     sendAck();
     if (appState.screen !== "chat") return;
     stabilize();
-    followBottom(120);
+    if (preserveDockShrink) floorSteadyAt = 0;
+    followBottom(Math.max(120, animateDock ? durMs + 110 : 120));
   }
 
   function receiveDock(msg: Record<string, unknown>): void {
@@ -638,6 +663,8 @@ export function createScrollController(deps: ScrollDeps) {
   function hideChatNav(): void {
     belowUnread = false;
     lastTailKey = "";
+    dockGlideUntil = 0;
+    dockShrinkImmediate = false;
     composer.setBelow(null);
     composer.setCanContinue(false);
   }
