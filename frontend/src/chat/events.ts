@@ -67,6 +67,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
     if (btn.dataset.armed === "1") {
       const id = btn.dataset.discard;
       disarmDiscard(btn);
+      postToSwift({ action: "haptic", style: "interrupt" });
       postToSwift({ action: "discard", itemId: id });
       return;
     }
@@ -77,6 +78,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
     btn.classList.add("armed");
     btn.textContent = "Delete";
     btn.setAttribute("aria-label", "Confirm delete");
+    postToSwift({ action: "haptic", style: "warning" });
     armedDiscardTimer = window.setTimeout(() => disarmDiscard(btn), 3000);
   }
 
@@ -381,6 +383,9 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
       const msgId = choiceRadio.dataset.icardChoiceMsg || "";
       const choiceId = choiceRadio.dataset.icardChoiceId || "";
       if (msgId && choiceId) {
+        if (localCardChoices.get(msgId) !== choiceId) {
+          postToSwift({ action: "haptic", style: "selection" });
+        }
         localCardChoices.set(msgId, choiceId);
         const cardEl = choiceRadio.closest<HTMLElement>(".icard");
         if (cardEl && appState.screen === "chat") {
@@ -406,6 +411,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
       const doneLabel = cardBtn.dataset.icardDone || label;
       const style = cardBtn.dataset.icardStyle || "default";
       if (msgId && actionId) {
+        postToSwift({ action: "haptic", style: style === "danger" ? "interrupt" : "send" });
         localCardReceipts.set(msgId, { actionId, label, doneLabel, style, ts: Date.now() / 1000 });
         scroll.markUserSending();
         if (appState.screen === "chat") deps.renderChat({ noAnimate: false });
@@ -428,8 +434,15 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
       if (text) scroll.markUserSending();
       if (appState.screen === "chat") deps.renderChat({ noAnimate: false });
       if (text) {
+        postToSwift({ action: "haptic", style: "send" });
         postToSwift({ action: "send", sessionId: appState.sessionId, text, mode: "steer", attachments: [] });
       }
+      return;
+    }
+
+    const qOptBtn = target.closest<HTMLElement>(".question-opt");
+    if (qOptBtn && !(qOptBtn as HTMLButtonElement).disabled) {
+      postToSwift({ action: "haptic", style: "selection" });
       return;
     }
 

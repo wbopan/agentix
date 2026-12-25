@@ -588,7 +588,7 @@ private struct FileImageView: View {
         ZStack {
             Color.paper
             if let image {
-                ZoomableImageView(image: image, viewport: viewportTracker)
+                zoomableImage(image)
                     .padding(.top, topPadding)
                     .overlay {
                         if capturingRegion {
@@ -650,6 +650,25 @@ private struct FileImageView: View {
             controller?.capturingRegion = false
             await load()
         }
+    }
+
+    private func zoomableImage(_ image: PlatformImage) -> some View {
+#if os(iOS)
+        ZoomableImageView(
+            image: image,
+            viewport: viewportTracker,
+            title: PreviewFilename.sanitize(ref.name),
+            onCopy: {
+                Pasteboard.copy(image)
+                Haptics.copied()
+            },
+            onSelectRegion: {
+                withAnimation(Motion.quick) { controller?.capturingRegion = true }
+            }
+        )
+#else
+        ZoomableImageView(image: image, viewport: viewportTracker)
+#endif
     }
 
     private func captureRegion(_ viewRect: CGRect, in containerSize: CGSize, image: PlatformImage) {

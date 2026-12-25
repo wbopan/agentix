@@ -111,6 +111,15 @@ struct PaneOverviewView: View {
             }
         }
         .background(Color.paper)
+        .refreshable {
+            now = Date().timeIntervalSince1970
+            Task { await nav.loadMachines() }
+            async let ov: () = model.loadOverview(focusID)
+            async let pr: () = model.loadPeers(focusID)
+            async let ar: () = model.loadArtifacts(focusID)
+            _ = await (ov, pr, ar)
+            now = Date().timeIntervalSince1970
+        }
 #if os(macOS)
         .scrollEdgeEffectHidden(true, for: .top)
         .clipped()
@@ -158,6 +167,7 @@ struct PaneOverviewView: View {
                 let isSelected = tab == selected
                 Button {
                     guard !nav.isIgnoringDrawerTap else { return }
+                    if !isSelected { Haptics.selection() }
                     withAnimation(reduceMotion ? nil : Motion.quick) {
                         filter = tab
                     }
@@ -174,6 +184,7 @@ struct PaneOverviewView: View {
                         .hitArea(.rect)
                 }
                 .buttonStyle(.plain)
+                .padHoverHighlight()
             }
             Spacer(minLength: 0)
         }
@@ -384,6 +395,7 @@ struct PaneOverviewView: View {
                                 openDeliverable(item)
                             }
                             .frame(width: 132)
+                            .contextMenu { deliverableContextMenu(item) }
                         }
                     }
                 }
@@ -397,6 +409,7 @@ struct PaneOverviewView: View {
         VStack(alignment: .leading, spacing: 4) {
             Button {
                 guard !nav.isIgnoringDrawerTap else { return }
+                Haptics.selection()
                 withAnimation(reduceMotion ? nil : Motion.standard) {
                     showEarlier.toggle()
                 }
@@ -480,6 +493,7 @@ struct PaneOverviewView: View {
                     OverviewDeliverableCard(item: item, compact: false, showOwner: showOwner) {
                         openDeliverable(item)
                     }
+                    .contextMenu { deliverableContextMenu(item) }
                 }
             }
         }
@@ -540,6 +554,48 @@ struct PaneOverviewView: View {
             .hitArea(.rect)
         }
         .buttonStyle(OverviewRowButtonStyle())
+        .contextMenu { deliverableContextMenu(item) }
+    }
+
+    @ViewBuilder
+    private func deliverableContextMenu(_ item: OverviewDeliverable) -> some View {
+        Button {
+            openDeliverable(item)
+        } label: {
+            Label("Open", systemImage: item.isLink ? "safari" : "doc.text")
+        }
+        if let externalURL = item.externalWebURL {
+            if item.isLink {
+                Button {
+                    let resolvedNode = item.machine ?? API.machine(of: item.session ?? focusID)
+                    let open = WebTab(url: externalURL, node: resolvedNode).browserURL ?? externalURL
+                    PlatformApp.open(open)
+                } label: {
+                    Label("Open in Browser", systemImage: "arrow.up.right.square")
+                }
+            }
+            Button {
+                Pasteboard.copy(externalURL)
+                Haptics.copied()
+            } label: {
+                Label("Copy Link", systemImage: "link")
+            }
+        }
+        if let path = item.path, !path.isEmpty {
+            Button {
+                Pasteboard.string = FileRef(path: path, machine: item.machine).reference
+                Haptics.copied()
+            } label: {
+                Label("Copy Path", systemImage: "doc.on.doc")
+            }
+        } else if let relPath = item.relPath, !relPath.isEmpty {
+            Button {
+                Pasteboard.string = relPath
+                Haptics.copied()
+            } label: {
+                Label("Copy Path", systemImage: "doc.on.doc")
+            }
+        }
     }
 
     private func scheduledRow(_ watch: OverviewScheduled) -> some View {
@@ -588,6 +644,11 @@ struct PaneOverviewView: View {
         }
         .buttonStyle(OverviewRowButtonStyle())
         .disabled(watch.agentSession == nil)
+        .contextMenu {
+            if let sid = watch.agentSession {
+                AgentMenu(id: sid)
+            }
+        }
     }
 
     // MARK: - Open Webpages & Remote Desktop (Preserved When Active)
@@ -802,7 +863,10 @@ private struct OverviewWebpageRow: View {
                 } label: {
                     Label("Open in Browser", systemImage: "arrow.up.right.square")
                 }
-                Button { Pasteboard.copy(url) } label: {
+                Button {
+                    Pasteboard.copy(url)
+                    Haptics.copied()
+                } label: {
                     Label("Copy Link", systemImage: "link")
                 }
                 Divider()

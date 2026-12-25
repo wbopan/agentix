@@ -797,7 +797,12 @@ struct ChatView: View {
 
         case .stop:
             // The page already shows Stopping; a stop the runner never got turns that into a failure.
-            Task { if !(await model.cancel(sessionID)) { host.sendCommand("stopFailed") } }
+            Task {
+                if !(await model.cancel(sessionID)) {
+                    Haptics.error()
+                    host.sendCommand("stopFailed")
+                }
+            }
 
         case .retry(let itemId):
             Task { await model.retry(itemId) }

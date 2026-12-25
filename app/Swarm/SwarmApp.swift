@@ -1800,6 +1800,7 @@ struct RootView: View {
     @State private var nav = Nav()
     @State private var dragOffset: CGFloat = 0
     @State private var isDraggingDrawer = false
+    @State private var drawerDetentArmed = false
     /// The current right swipe pops the drawer's top page rather than moving the drawer.
     @State private var poppingPage = false
     /// The layout in use (drawer when true); changes only while the window is active (`applySize`).
@@ -2015,6 +2016,8 @@ struct RootView: View {
                             onBegin: {
                                 nav.beginDrawerDrag()
                                 isDraggingDrawer = true
+                                drawerDetentArmed = false
+                                Haptics.prepareGesture()
                                 // In the open drawer a right swipe pops the top page while one
                                 // sits on another page or the Overview; the drawer itself moves
                                 // only when the chat is what lies underneath.
@@ -2023,18 +2026,50 @@ struct RootView: View {
                             },
                             onChange: { tx in
                                 if poppingPage {
-                                    nav.phonePop = min(1, max(0, tx) / max(1, rightWidth))
+                                    let progress = min(1, max(0, tx) / max(1, rightWidth))
+                                    nav.phonePop = progress
+                                    let step = DrawerDetentPolicy.step(
+                                        progress: progress,
+                                        wasArmed: drawerDetentArmed,
+                                        threshold: DrawerDetentPolicy.phonePopThreshold
+                                    )
+                                    drawerDetentArmed = step.armed
+                                    if step.fireHaptic { Haptics.threshold() }
                                 } else {
                                     dragOffset = tx
+                                    let progress: CGFloat
+                                    switch nav.drawer {
+                                    case .none:
+                                        if tx > 0, canOpenLeft {
+                                            progress = DrawerDetentPolicy.directionalProgress(translationX: tx, activeWidth: leftWidth, expectsPositive: true)
+                                        } else if tx < 0, canOpenRight {
+                                            progress = DrawerDetentPolicy.directionalProgress(translationX: tx, activeWidth: rightWidth, expectsPositive: false)
+                                        } else {
+                                            progress = 0
+                                        }
+                                    case .threads:
+                                        progress = DrawerDetentPolicy.directionalProgress(translationX: tx, activeWidth: leftWidth, expectsPositive: false)
+                                    case .swarm:
+                                        progress = DrawerDetentPolicy.directionalProgress(translationX: tx, activeWidth: rightWidth, expectsPositive: true)
+                                    }
+                                    let step = DrawerDetentPolicy.step(progress: progress, wasArmed: drawerDetentArmed)
+                                    drawerDetentArmed = step.armed
+                                    if step.fireHaptic { Haptics.threshold() }
                                 }
                             },
                             onEnd: { tx, vx in
                                 nav.endDrawerDrag()
                                 isDraggingDrawer = false
+                                let wasArmed = drawerDetentArmed
+                                drawerDetentArmed = false
                                 if poppingPage {
                                     poppingPage = false
                                     let passed = tx > rightWidth * 0.3 || (tx > 24 && vx > 420)
-                                    if passed, vx >= -100 {
+                                    let committed = passed && vx >= -100
+                                    if DrawerDetentPolicy.shouldFireOnCommit(committed: committed, wasArmed: wasArmed) {
+                                        Haptics.threshold()
+                                    }
+                                    if committed {
                                         withAnimation(Nav.slide) { nav.phonePop = 1 } completion: {
                                             nav.finishPhonePop()
                                         }
@@ -2055,6 +2090,9 @@ struct RootView: View {
                                 case .swarm:
                                     if tx > 0, passed, vx >= -100 { next = .none }
                                 }
+                                if DrawerDetentPolicy.shouldFireOnCommit(committed: next != nav.drawer, wasArmed: wasArmed) {
+                                    Haptics.threshold()
+                                }
                                 // Swiping a page opened from the chat off the chat drops it.
                                 let dropsPage = nav.drawer == .swarm && next == .none && nav.phoneStackOverChat
                                 withAnimation(Nav.slide) {
@@ -2067,6 +2105,7 @@ struct RootView: View {
                             onCancel: {
                                 nav.endDrawerDrag()
                                 isDraggingDrawer = false
+                                drawerDetentArmed = false
                                 poppingPage = false
                                 withAnimation(Nav.slide) {
                                     dragOffset = 0

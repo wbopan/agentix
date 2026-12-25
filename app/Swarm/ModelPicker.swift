@@ -493,6 +493,8 @@ struct ModelPickerPanel: View {
     private func pickKind(_ kind: EngineKind) {
         showAccounts = false
         guard let applied else { return }
+        let currentKind = (draft ?? applied).kind
+        if kind != currentKind { Haptics.selection() }
         if kind == applied.kind { draft = nil; return }
         let m = defaultModel(kind, slot: nil)
         draft = PickerSelection(kind: kind, slot: catalog.best(kind, model: m), model: m)
@@ -505,19 +507,28 @@ struct ModelPickerPanel: View {
 
     private func pickModel(_ id: String) {
         if var d = draft {
+            if d.model != id { Haptics.selection() }
             d.model = id
             if let slot = d.slot, catalog.quota(slot: slot, model: id)?.blocked == true { d.slot = catalog.best(d.kind, model: id) }
             draft = d
             return
         }
         guard let applied, applied.model != id else { return }
+        Haptics.selection()
         Task { await model.setModel(sessionID, model: id) }
     }
 
     private func pickAccount(_ slot: String?) {
         withAnimation(Motion.standard) { showAccounts = false }
-        if var d = draft { d.slot = slot; d.model = modelOn(slot, d.model); draft = d; return }
+        if var d = draft {
+            if d.slot != slot { Haptics.selection() }
+            d.slot = slot
+            d.model = modelOn(slot, d.model)
+            draft = d
+            return
+        }
         guard let sel = applied, let slot, slot != sel.slot else { return }
+        Haptics.selection()
         Task { await model.switchEngine(sessionID, slot: slot, model: modelOn(slot, sel.model)) }
     }
 
@@ -530,6 +541,7 @@ struct ModelPickerPanel: View {
 
     private func handoff(_ d: PickerSelection) {
         guard let slot = d.slot ?? catalog.best(d.kind, model: d.model) else { return }
+        Haptics.send()
         close()
         Task { await model.switchEngine(sessionID, slot: slot, model: d.model) }
     }

@@ -175,7 +175,10 @@ final class PageWebHost {
         case "tab":
             if let t = body["tab"] as? String { tab = t }
         case "copy":
-            if let t = body["text"] as? String { Pasteboard.string = t }
+            if let t = body["text"] as? String {
+                Pasteboard.string = t
+                Haptics.copied()
+            }
         case "looks":
             guard let id = body["id"] as? Int else { return }
             let ids = body["ids"] as? [String] ?? []

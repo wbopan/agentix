@@ -69,6 +69,7 @@ struct ZoomableImageView: NSViewRepresentable {
         override func mouseDown(with event: NSEvent) {
             guard event.clickCount == 2, let doc = documentView else { return super.mouseDown(with: event) }
             if magnification > 1.05 {
+                Haptics.detent()
                 animator().magnification = 1
             } else {
                 let point = doc.convert(event.locationInWindow, from: nil)

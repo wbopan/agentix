@@ -1534,7 +1534,6 @@ final class ChatWebHost {
     var keyboardTrack: CADisplayLink?
     var keyboardTrackEnds: CFTimeInterval = .infinity
     weak var keyboardPlaceholder: UIView?
-    lazy var quoteHaptic = UIImpactFeedbackGenerator(style: .light) // design-lint: allow (swipe to quote, DESIGN.md)
 #endif
 
     // MARK: Private WebKit Liquid Glass switch (same as the remote host WebHost)

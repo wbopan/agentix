@@ -32,18 +32,18 @@ struct MediaPreviewSheet: View {
     private var currentTitle: String {
         guard urls.indices.contains(index) else { return "Image" }
         if urls.count > 1 { return "\(index + 1) / \(urls.count)" }
-        let raw = urls[index]
-        if raw.hasPrefix("data:") { return "Image" }
-        if raw.hasPrefix("swarm://draft/") {
-            let id = String(raw.dropFirst("swarm://draft/".count))
-            if let name = ChatMediaCache.shared.draft(id)?.name, !name.isEmpty {
-                return name
-            }
-            return "Image"
+        return suggestedFilename(at: index)
+    }
+
+    private func suggestedFilename(at i: Int) -> String {
+        guard urls.indices.contains(i) else { return "Image" }
+        let raw = urls[i]
+        let draftName: String? = if raw.hasPrefix("swarm://draft/") {
+            ChatMediaCache.shared.draft(String(raw.dropFirst("swarm://draft/".count)))?.name
+        } else {
+            nil
         }
-        let clean = raw.split(separator: "?", maxSplits: 1).first.map(String.init) ?? raw
-        let name = (clean as NSString).lastPathComponent
-        return name.isEmpty ? "Image" : name
+        return PreviewFilename.suggested(from: raw, draftName: draftName)
     }
 
     private var showsNavArrows: Bool {
@@ -100,7 +100,15 @@ struct MediaPreviewSheet: View {
                     ForEach(Array(urls.enumerated()), id: \.offset) { i, url in
                         ZStack {
                             if let img = images[i] {
-                                ZoomableImageView(image: img, viewport: i == index ? viewportTracker : nil)
+                                ZoomableImageView(
+                                    image: img,
+                                    viewport: i == index ? viewportTracker : nil,
+                                    title: suggestedFilename(at: i),
+                                    onCopy: { copy(img) },
+                                    onSelectRegion: onCaptureRegion != nil ? {
+                                        withAnimation(Motion.quick) { capturingRegion = true }
+                                    } : nil
+                                )
                             } else if failed.contains(i) {
                                 ContentUnavailableView("Couldn't load image", systemImage: "photo")
                             } else {
@@ -235,12 +243,14 @@ struct MediaPreviewSheet: View {
         }
         .buttonStyle(.plain)
 #if os(iOS)
+        .contentShape(.circle)
         .padHoverHighlight()
 #endif
     }
 
     private func copy(_ image: PlatformImage) {
         Pasteboard.copy(image)
+        Haptics.copied()
         withAnimation(Motion.quick) { copied = true }
         Task {
             try? await Task.sleep(for: .milliseconds(1200))
@@ -289,10 +299,14 @@ struct MediaPreviewSheet: View {
 }
 
 #if os(iOS)
-/// `UIScrollView`-backed zoomable image with pinch-to-zoom and double-tap zoom.
+/// `UIScrollView`-backed zoomable image with pinch-to-zoom, double-tap zoom, native drag-out,
+/// and long-press context menu (Copy Image / Select Region).
 struct ZoomableImageView: UIViewRepresentable {
     let image: UIImage
     var viewport: ImageViewportTracker? = nil
+    var title: String = "Image"
+    var onCopy: (() -> Void)? = nil
+    var onSelectRegion: (() -> Void)? = nil
 
     func makeUIView(context: Context) -> UIScrollView {
         let scroll = UIScrollView()
@@ -306,6 +320,7 @@ struct ZoomableImageView: UIViewRepresentable {
 
         let imageView = UIImageView(image: image)
         imageView.contentMode = .scaleAspectFit
+        imageView.isUserInteractionEnabled = true
         imageView.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(imageView)
 
@@ -318,12 +333,22 @@ struct ZoomableImageView: UIViewRepresentable {
             imageView.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
         ])
 
+        context.coordinator.scrollView = scroll
         context.coordinator.imageView = imageView
+        context.coordinator.image = image
+        context.coordinator.title = title
+        context.coordinator.onCopy = onCopy
+        context.coordinator.onSelectRegion = onSelectRegion
         bindViewport(scroll: scroll, imageView: imageView)
 
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.doubleTap(_:)))
         tap.numberOfTapsRequired = 2
         scroll.addGestureRecognizer(tap)
+
+        let drag = UIDragInteraction(delegate: context.coordinator)
+        drag.isEnabled = true
+        imageView.addInteraction(drag)
+        imageView.addInteraction(UIContextMenuInteraction(delegate: context.coordinator))
 
         return scroll
     }
@@ -333,6 +358,11 @@ struct ZoomableImageView: UIViewRepresentable {
             context.coordinator.imageView?.image = image
             uiView.setZoomScale(1, animated: false)
         }
+        context.coordinator.scrollView = uiView
+        context.coordinator.image = image
+        context.coordinator.title = title
+        context.coordinator.onCopy = onCopy
+        context.coordinator.onSelectRegion = onSelectRegion
         if let imageView = context.coordinator.imageView {
             bindViewport(scroll: uiView, imageView: imageView)
         }
@@ -354,16 +384,34 @@ struct ZoomableImageView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     @MainActor
-    final class Coordinator: NSObject, UIScrollViewDelegate {
+    final class Coordinator: NSObject, UIScrollViewDelegate, UIDragInteractionDelegate, UIContextMenuInteractionDelegate {
+        weak var scrollView: UIScrollView?
         weak var imageView: UIImageView?
+        var image: UIImage?
+        var title: String = "Image"
+        var onCopy: (() -> Void)?
+        var onSelectRegion: (() -> Void)?
+        private var beganZoomed = false
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? {
             imageView
         }
 
+        func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+            beganZoomed = scrollView.zoomScale > 1.05
+        }
+
+        func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+            if beganZoomed && scale <= 1.02 {
+                Haptics.detent()
+            }
+            beganZoomed = false
+        }
+
         @objc func doubleTap(_ recognizer: UITapGestureRecognizer) {
             guard let scroll = recognizer.view as? UIScrollView else { return }
             if scroll.zoomScale > 1.05 {
+                Haptics.detent()
                 scroll.setZoomScale(1, animated: true)
             } else {
                 let point = recognizer.location(in: imageView)
@@ -372,6 +420,79 @@ struct ZoomableImageView: UIViewRepresentable {
                 let h = scroll.bounds.height / targetScale
                 let rect = CGRect(x: point.x - w / 2, y: point.y - h / 2, width: w, height: h)
                 scroll.zoom(to: rect, animated: true)
+            }
+        }
+
+        private func fittedImagePreview() -> UITargetedPreview? {
+            guard let imageView, imageView.window != nil, let image else { return nil }
+            let bounds = imageView.bounds
+            guard bounds.width > 0, bounds.height > 0, image.size.width > 0, image.size.height > 0 else {
+                return nil
+            }
+            let scale = min(bounds.width / image.size.width, bounds.height / image.size.height)
+            let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+            var rect = CGRect(
+                x: bounds.midX - size.width / 2,
+                y: bounds.midY - size.height / 2,
+                width: size.width,
+                height: size.height
+            )
+            if let scrollView {
+                let visible = scrollView.convert(scrollView.bounds, to: imageView)
+                let clipped = rect.intersection(visible)
+                if !clipped.isNull, clipped.width > 10, clipped.height > 10 {
+                    rect = clipped
+                }
+            }
+            let params = UIPreviewParameters()
+            params.backgroundColor = .clear
+            params.visiblePath = UIBezierPath(roundedRect: rect, cornerRadius: Corner.row)
+            return UITargetedPreview(view: imageView, parameters: params)
+        }
+
+        func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: any UIDragSession) -> [UIDragItem] {
+            guard let image, (scrollView?.zoomScale ?? 1) <= 1.05 else { return [] }
+            let provider = NSItemProvider(object: image)
+            provider.suggestedName = PreviewFilename.sanitize(title)
+            let item = UIDragItem(itemProvider: provider)
+            item.localObject = image
+            return [item]
+        }
+
+        func dragInteraction(_ interaction: UIDragInteraction, previewForLifting item: UIDragItem, session: any UIDragSession) -> UITargetedDragPreview? {
+            guard let targeted = fittedImagePreview() else { return nil }
+            return UITargetedDragPreview(view: targeted.view, parameters: targeted.parameters)
+        }
+
+        func contextMenuInteraction(
+            _ interaction: UIContextMenuInteraction,
+            previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+        ) -> UITargetedPreview? {
+            fittedImagePreview()
+        }
+
+        func contextMenuInteraction(
+            _ interaction: UIContextMenuInteraction,
+            configurationForMenuAtLocation location: CGPoint
+        ) -> UIContextMenuConfiguration? {
+            guard let image else { return nil }
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                var actions: [UIAction] = [
+                    UIAction(title: "Copy Image", image: UIImage(systemName: "doc.on.doc")) { _ in
+                        if let onCopy = self?.onCopy {
+                            onCopy()
+                        } else {
+                            Pasteboard.copy(image)
+                            Haptics.copied()
+                        }
+                    },
+                ]
+                if let onSelectRegion = self?.onSelectRegion {
+                    actions.append(UIAction(title: "Select Region", image: UIImage(systemName: "viewfinder")) { _ in
+                        onSelectRegion()
+                    })
+                }
+                return UIMenu(children: actions)
             }
         }
     }

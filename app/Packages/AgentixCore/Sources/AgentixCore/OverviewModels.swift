@@ -93,6 +93,21 @@ public struct OverviewDeliverable: Codable, Identifiable, Hashable, Sendable {
     public var isLink: Bool { kind == .link }
     public var isHTML: Bool { kind == .html }
 
+    /// Validated external `http`/`https` URL with a non-empty host, or `nil` for relative hub
+    /// paths (`/v1/fs/...`, `/v1/sessions/.../brain/...`) and non-web schemes.
+    public var externalWebURL: URL? {
+        guard let raw = url?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let parsed = URL(string: raw),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = parsed.host,
+              !host.isEmpty else {
+            return nil
+        }
+        return parsed
+    }
+
     public var opensAsFile: Bool {
         guard kind != .link, let path, !path.isEmpty else { return false }
         if relPath != nil, let url, url.contains("/brain/") || url.contains("/artifacts/") {

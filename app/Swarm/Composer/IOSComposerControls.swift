@@ -60,6 +60,38 @@ final class ComposerHoldGesture: UIGestureRecognizer {
 
 // MARK: - Toolbar pieces
 
+/// Rounds the iPad trackpad pointer highlight to match circular UIKit controls whose visible circle
+/// lives on a child layer rather than `self.layer`.
+@MainActor
+final class CirclePointerDelegate: NSObject, UIPointerInteractionDelegate {
+    static let shared = CirclePointerDelegate()
+
+    func pointerInteraction(
+        _ interaction: UIPointerInteraction,
+        styleFor region: UIPointerRegion
+    ) -> UIPointerStyle? {
+        guard let view = interaction.view,
+              view.window != nil,
+              view.bounds.width > 0,
+              view.bounds.height > 0 else {
+            return nil
+        }
+        let preview = UITargetedPreview(view: view)
+        let side = min(view.bounds.width, view.bounds.height)
+        let localSquare = CGRect(
+            x: view.bounds.midX - side / 2,
+            y: view.bounds.midY - side / 2,
+            width: side,
+            height: side
+        )
+        let rect = view.convert(localSquare, to: preview.target.container)
+        return UIPointerStyle(
+            effect: .highlight(preview),
+            shape: .roundedRect(rect, radius: min(rect.width, rect.height) / 2)
+        )
+    }
+}
+
 /// The single action at the toolbar's right end: Send, Stop, the waveform, or a spinner.
 @MainActor
 final class ComposerActionButton: UIControl {
@@ -80,6 +112,7 @@ final class ComposerActionButton: UIControl {
         icon.isUserInteractionEnabled = false
         addSubview(circle)
         addSubview(icon)
+        addInteraction(UIPointerInteraction(delegate: CirclePointerDelegate.shared))
         isAccessibilityElement = true
         accessibilityTraits = .button
     }
@@ -196,6 +229,7 @@ final class ComposerRoundButton: UIControl {
         icon.isUserInteractionEnabled = false
         addSubview(circle)
         addSubview(icon)
+        addInteraction(UIPointerInteraction(delegate: CirclePointerDelegate.shared))
         isAccessibilityElement = true
         accessibilityTraits = .button
     }
@@ -265,6 +299,7 @@ final class ModelChipButton: UIControl {
         dot.backgroundColor = .systemOrange
         dot.layer.cornerRadius = 3.5
         [brand, title, effort, dot].forEach { $0.isUserInteractionEnabled = false; addSubview($0) }
+        addInteraction(UIPointerInteraction(delegate: nil))
         isAccessibilityElement = true
         accessibilityTraits = .button
         isHidden = true
@@ -433,6 +468,7 @@ final class VoiceDraftRow: UIVisualEffectView {
         let b = UIButton(type: .system, primaryAction: UIAction { [weak self] _ in self?.onAction?(op) })
         b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
         b.tintColor = .secondaryLabel
+        b.isPointerInteractionEnabled = true
         b.accessibilityLabel = label
         b.widthAnchor.constraint(equalToConstant: 34).isActive = true
         b.heightAnchor.constraint(equalToConstant: 34).isActive = true

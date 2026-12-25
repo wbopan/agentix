@@ -39,6 +39,7 @@ struct SplitDetail<Content: View>: View {
     /// Live horizontal drag offset while sliding the narrow (`over`) overlay pane open or closed.
     @State private var overlayDrag: CGFloat = 0
     @State private var isDraggingOverlay = false
+    @State private var overlayDetentArmed = false
     /// Window top safe area: status bar on iPadOS (excluding `NavigationSplitView`'s detail bar)
     /// and the Mac window's titlebar and toolbar height (~52pt windowed, 0pt fullscreen).
     @State private var windowTopInset: CGFloat = WindowTopSafeAreaObserver.initialTopInset
@@ -290,24 +291,40 @@ struct SplitDetail<Content: View>: View {
                     onBegin: {
                         nav.beginDrawerDrag()
                         isDraggingOverlay = true
+                        overlayDetentArmed = false
+                        Haptics.prepareGesture()
                         dismissKeyboard()
                     },
                     onChange: { tx in
                         overlayDrag = tx
+                        let progress = DrawerDetentPolicy.directionalProgress(
+                            translationX: tx,
+                            activeWidth: overlayWidth,
+                            expectsPositive: nav.showPane
+                        )
+                        let step = DrawerDetentPolicy.step(progress: progress, wasArmed: overlayDetentArmed)
+                        overlayDetentArmed = step.armed
+                        if step.fireHaptic { Haptics.threshold() }
                     },
                     onEnd: { tx, vx in
                         nav.endDrawerDrag()
                         isDraggingOverlay = false
+                        let wasArmed = overlayDetentArmed
+                        overlayDetentArmed = false
                         let passed = abs(tx) > overlayWidth * 0.22 || (abs(tx) > 24 && abs(vx) > 420)
                         var next = nav.showPane
                         if !nav.showPane, tx < 0, passed, vx <= 100 { next = true }
                         else if nav.showPane, tx > 0, passed, vx >= -100 { next = false }
+                        if DrawerDetentPolicy.shouldFireOnCommit(committed: next != nav.showPane, wasArmed: wasArmed) {
+                            Haptics.threshold()
+                        }
                         overlayDrag = 0
                         nav.setShowPane(next, animated: true)
                     },
                     onCancel: {
                         nav.endDrawerDrag()
                         isDraggingOverlay = false
+                        overlayDetentArmed = false
                         overlayDrag = 0
                     }
                 )
@@ -394,6 +411,7 @@ private struct PaneResizeHandle: UIViewRepresentable {
         private var startWidth: CGFloat?
         private var startGlobalX: CGFloat = 0
         private var lastClamped: CGFloat?
+        private var clampEdge: DrawerDetentPolicy.ClampEdge?
         private var hovering = false
         private var dragging = false
 
@@ -537,6 +555,8 @@ private struct PaneResizeHandle: UIViewRepresentable {
                 startWidth = currentWidth
                 startGlobalX = globalX
                 lastClamped = currentWidth
+                clampEdge = nil
+                Haptics.prepareGesture()
                 updateHighlight()
                 ResizeCursor.set(true)
                 let next = clamp(currentWidth)
@@ -545,7 +565,19 @@ private struct PaneResizeHandle: UIViewRepresentable {
             case .changed:
                 let base = startWidth ?? currentWidth
                 let dx = globalX - startGlobalX
-                let next = clamp(base - dx)
+                let raw = base - dx
+                let next = clamp(raw)
+                let minW = Nav.minPaneWidth
+                let maxW = max(minW, total - Nav.minMainWidth)
+                let hit = DrawerDetentPolicy.clampEdge(
+                    rawWidth: raw,
+                    clampedWidth: next,
+                    minWidth: minW,
+                    maxWidth: maxW,
+                    previous: clampEdge
+                )
+                clampEdge = hit.edge
+                if hit.fireHaptic { Haptics.detent() }
                 lastClamped = next
                 ResizeCursor.set(true)
                 onDragChanged(next)
@@ -554,6 +586,7 @@ private struct PaneResizeHandle: UIViewRepresentable {
                 dragging = false
                 startWidth = nil
                 lastClamped = nil
+                clampEdge = nil
                 updateHighlight()
                 ResizeCursor.set(hovering)
                 onDragEnded(final)
@@ -564,6 +597,7 @@ private struct PaneResizeHandle: UIViewRepresentable {
 
         @objc private func handleDoubleTap(_ tap: UITapGestureRecognizer) {
             guard tap.state == .ended else { return }
+            Haptics.detent()
             onReset()
         }
 

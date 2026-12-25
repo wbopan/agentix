@@ -353,6 +353,22 @@ const cases = [
     files: { "ios/Swarm/Sheet.swift": "Button(\"Next\") { withAnimation(Motion.standard) { index += 1 } }\nRowView().id(row.id)\n" },
     expectCount: 0,
   },
+  {
+    name: "blocks raw FeedbackGenerator and sensoryFeedback outside Haptics.swift",
+    files: {
+      "ios/Swarm/OtherView.swift": "let g = UIImpactFeedbackGenerator(style: .light)\nText(\"x\").sensoryFeedback(.impact, trigger: t)\n",
+    },
+    expectCount: 2,
+    expect: /route tactile feedback through Haptics\.swift/,
+  },
+  {
+    name: "allows FeedbackGenerator inside Haptics.swift and semantic Haptics calls elsewhere",
+    files: {
+      "ios/Swarm/Haptics.swift": "private static let light = UIImpactFeedbackGenerator(style: .light)\n",
+      "ios/Swarm/OtherView.swift": "Button(\"Send\") { Haptics.send() }\n",
+    },
+    expectCount: 0,
+  },
 ];
 
 for (const tc of cases) {

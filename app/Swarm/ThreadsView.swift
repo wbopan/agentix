@@ -328,6 +328,7 @@ struct ThreadsView: View {
                                     },
                                     fold: (editing || entry.children.isEmpty) ? nil : RowFold(expanded: entry.expanded) {
                                         guard !editing, !nav.isIgnoringDrawerTap else { return }
+                                        Haptics.selection()
                                         withAnimation(Motion.standard) {
                                             Task { await model.toggleFold(entry.session.id) }
                                         }
@@ -592,6 +593,7 @@ private struct SidebarFoot: View {
                 .glassControl(.circle)
         }
         .buttonStyle(.plain)
+        .padHoverHighlight()
         .accessibilityLabel(label)
     }
 }

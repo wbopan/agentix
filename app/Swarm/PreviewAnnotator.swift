@@ -431,6 +431,7 @@ extension Nav {
         let draftID = target.composer.draftID
         let inserted = target.composer.insertQuote(quote, focus: false, unique: false)
         guard inserted else { return }
+        Haptics.copied()
         revealPreviewTargetComposer(route: target.route, composer: target.composer, draftID: draftID)
     }
 
@@ -448,6 +449,7 @@ extension Nav {
         if let sourceQuote, !sourceQuote.isEmpty {
             _ = target.composer.insertQuote(sourceQuote, focus: false, unique: false)
         }
+        Haptics.success()
         revealPreviewTargetComposer(route: target.route, composer: target.composer, draftID: draftID)
     }
 

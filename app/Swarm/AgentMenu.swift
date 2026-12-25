@@ -47,7 +47,10 @@ struct AgentMenu: View {
                 out.append(Action(title: "Open \(parentTitle)", icon: "arrow.up.left") { nav.openInMain(parent) })
             }
             if let copied = agent.copyableBoardID(model) {
-                out.append(Action(title: "Copy ID", icon: "doc.on.doc") { Pasteboard.string = copied })
+                out.append(Action(title: "Copy ID", icon: "doc.on.doc") {
+                    Pasteboard.string = copied
+                    Haptics.copied()
+                })
             }
             return out
         }
@@ -91,7 +94,10 @@ struct AgentMenu: View {
         }
         out.append(Action(title: "Change Avatar", icon: "paintpalette") { nav.keys.picking = agent.pickerTarget })
         if let copied = agent.copyableBoardID(model) {
-            out.append(Action(title: "Copy ID", icon: "doc.on.doc") { Pasteboard.string = copied })
+            out.append(Action(title: "Copy ID", icon: "doc.on.doc") {
+                Pasteboard.string = copied
+                Haptics.copied()
+            })
         }
         if agent.boardID(model) != nil {
             out.append(Action(title: Cmd.recycle.title, icon: Cmd.recycle.symbol) {

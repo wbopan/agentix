@@ -25,7 +25,8 @@
 // - Per-conversation state in `AppModel.swift` uses `Keyed` (Swarm/Keyed.swift), not observed dicts.
 // - Swift (Swarm/*.swift except Theme.swift): no cornerRadius literal of 4 or more, no animation
 //   curve with its own duration (use `Corner.*`, `Motion.*`), no Color(white:/red:) literal, no
-//   hand-rolled glass or material (use `.glassControl`), no haptics.
+//   hand-rolled glass or material (use `.glassControl`), and no direct FeedbackGenerator or
+//   `.sensoryFeedback` outside `Haptics.swift` (route all haptics through `Haptics.*`).
 // - Drawer depth (DESIGN.md): no shadow or black dim driven by a slide's progress outside Theme.swift
 //   (`.depthShadow` behind the surface, `Depth.edge` on it).
 // - Bar glyphs (DESIGN.md): the Chats and right-pane buttons are `RoundIcon(glyph:)`, never an SF Symbol.
@@ -259,8 +260,8 @@ for (const name of swiftFiles) {
         report(file, i + 1, line, "color literal: use a system color or a named Color in Theme.swift");
       if (/\.glassEffect\(|\.(ultraThin|thin|regular|thick|ultraThick)Material\b/.test(line))
         report(file, i + 1, line, "hand-rolled glass or material: use .glassControl(shape) (or RoundIcon)");
-      if (/FeedbackGenerator|\.sensoryFeedback\(/.test(line))
-        report(file, i + 1, line, "haptics: Agentix presses have none (DESIGN.md)");
+      if (path.basename(name) !== "Haptics.swift" && /FeedbackGenerator|\.sensoryFeedback\(/.test(line))
+        report(file, i + 1, line, "haptics: route tactile feedback through Haptics.swift instead of raw FeedbackGenerator / .sensoryFeedback (DESIGN.md)");
       if (/\.shadow\([^)]*[pP]rogress/.test(line))
         report(file, i + 1, line, "shadow that follows a slide: use .depthShadow on a plain shape behind the surface (DESIGN.md \"Drawer depth\")");
       if (/RoundIcon\(symbol:\s*"(bubble\.left\.and\.bubble\.right|square\.grid\.2x2|sidebar\.(left|right)|line\.(2|3)\.horizontal)"/.test(line))
