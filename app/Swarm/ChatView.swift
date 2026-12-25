@@ -59,7 +59,7 @@ struct ChatView: View {
     @State private var own = OwnHost()
 
     // Paging depth belongs to this visit. A switch always lands at the tail.
-    @State private var shown = 80
+    @State private var shown = TranscriptWindow.defaultMinItems
     @State private var selectedStep: Item?
     @State private var reasoningTurn: ReasoningTurn?
     @State private var selectedBoard: BoardMessage?
@@ -301,7 +301,7 @@ struct ChatView: View {
             }
             .onAppear {
                 updateVisibleSession(to: sessionID)
-                shown = 80
+                shown = initialShownCount(for: detail?.items)
                 host.claimOwner(hostOwnerID)
                 bindHost()
                 Task { await model.refreshPickerUsage() }
@@ -329,7 +329,7 @@ struct ChatView: View {
                 let promoted = model.createdNew[oldID] == newID
                 if !promoted { host.suspendVoiceInput() }
                 updateVisibleSession(to: newID)
-                if !promoted { shown = 80 }
+                if !promoted { shown = initialShownCount(for: model.details[newID]?.items) }
                 host.claimOwner(hostOwnerID)
                 bindHost()
                 syncHost(forceFull: true)
@@ -502,6 +502,11 @@ struct ChatView: View {
         // Watch may fire before onChange binds the new session and resets its paging depth.
         guard trackedVisibleID == sessionID else { return }
         Perf.time("ChatView.syncHost") { runSyncHost(forceFull: forceFull) }
+    }
+
+    private func initialShownCount(for items: [Item]?) -> Int {
+        let committed = (items ?? []).filter { $0.local == nil && $0.live != true }
+        return TranscriptWindow.initialTailCount(for: committed)
     }
 
     private func runSyncHost(forceFull: Bool) {
@@ -713,7 +718,7 @@ struct ChatView: View {
             model.discard(itemId)
 
         case .loadOlder:
-            shown += 80
+            shown = max(shown, initialShownCount(for: detail?.items)) + 80
             if let d = detail, d.hasOlder, d.items.count < shown {
                 Task { await model.loadOlder(sessionID) }
             }

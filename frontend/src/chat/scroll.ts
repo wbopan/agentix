@@ -14,6 +14,7 @@ export interface ScrollDeps {
   postToSwift: (msg: Record<string, unknown>) => void;
   getTranscriptEl: () => HTMLElement | null;
   getActiveHeightAnims: () => number;
+  isFillingOlder: () => boolean;
   visiblePinAnchors: (fromBottom: boolean) => HTMLElement[];
   setUserClampHeight: (vh: number) => void;
   syncPendingScrollable: () => void;
@@ -260,7 +261,12 @@ export function createScrollController(deps: ScrollDeps) {
       return;
     }
     snapUntil = performance.now() + 800;
-    arriveUntil = performance.now() + (appState.refreshing ? 500 : appState.loading ? 1000 : 300);
+    arriveUntil = performance.now() + (
+      appState.loading ? 1000
+      : deps.isFillingOlder() ? 900
+      : appState.refreshing ? 500
+      : 300
+    );
     arriveOk = 0;
     root.classList.add("arriving");
     followBottom(300);
@@ -328,7 +334,7 @@ export function createScrollController(deps: ScrollDeps) {
     if (arriveUntil) {
       const target = Math.max(0, contentHeight() - window.innerHeight);
       if (!stickToBottom || now > arriveUntil) arrived();
-      else if (appState.refreshing || (appState.loading && !appState.itemsMap.size)) {
+      else if (appState.refreshing || (appState.loading && !appState.itemsMap.size) || deps.isFillingOlder()) {
         arriveOk = 0;
         if (Math.abs(window.scrollY - target) >= 1) setScroll(target);
       } else if (Math.abs(window.scrollY - target) < 1) {
@@ -781,6 +787,7 @@ export function createScrollController(deps: ScrollDeps) {
     setInRenderChat: (v: boolean) => { inRenderChat = v; },
     getSendFollowUntil: () => sendFollowUntil,
     setSendFollowUntil: (v: number) => { sendFollowUntil = v; },
+    getSnapUntil: () => snapUntil,
     setSnapUntil: (v: number) => { snapUntil = v; },
     getFromPlaceholder: () => fromPlaceholder,
     setFromPlaceholder: (v: boolean) => { fromPlaceholder = v; },

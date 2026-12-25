@@ -775,7 +775,10 @@ export function createReconciler(deps: ReconcilerDeps) {
         if (!wasSticky || scroll.distanceFromBottom() > 24) sendJump = true;
       }
       if ((enteredUser || grown.length > 0) && animate) scroll.setSnapUntil(0);
-      if (wasSticky && !animate && !folding.length && !(preservePrepend && !forceScrollBottom)) {
+      if (wasSticky && !animate && !folding.length) {
+        if (preservePrepend && !forceScrollBottom) {
+          scroll.setSnapUntil(Math.max(scroll.getSnapUntil(), performance.now() + 800));
+        }
         scroll.scrollToBottom(false);
       } else {
         scroll.stabilize();
@@ -838,6 +841,7 @@ export function createReconciler(deps: ReconcilerDeps) {
     resetOlderFill,
     requestOlder,
     fillOlder,
+    isFillingOlder: fillingOlder,
     olderAbove,
     resetTranscript,
     clearSessionState,

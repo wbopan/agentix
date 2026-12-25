@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "./fixtures";
-import { assert, webkitPage, sendDock } from "./helpers";
+import { assert, webkitPage, sendDock, solidPng } from "./helpers";
 
 test("window", async ({ browser, baseURL }) => {
   await runWindowTest(browser, baseURL);
@@ -26,6 +26,9 @@ test("older autoload @gate", async ({ browser, baseURL }) => {
 });
 test("wheel", async ({ browser, baseURL }) => {
   await runWheelTest(browser, baseURL);
+});
+test("image open stability @gate", async ({ browser, baseURL }) => {
+  await runImageOpenStabilityTest(browser, baseURL);
 });
 
 // The app shows the last 80 items: a new item at the bottom also drops the first one. That must
@@ -1205,5 +1208,257 @@ async function runWheelTest(browser, baseUrl) {
   assert(r.gapAfter <= 2, `wheel: back at the end the bottom must be followed again (gap ${r.gapAfter})`);
   assert(errors.length === 0, `Wheel test errors:\n${errors.join("\n")}`);
   await page.close();
+}
+
+// Opening a tool-heavy conversation whose newest page has only a couple of visible messages while
+// older pages carry image grids must hold `.arriving` until initial `fillOlder()` finishes, reveal
+// once at the bottom with zero visible jump, and keep inline Markdown images (including 404s)
+// locked to their reserved 4:3 frame without shifting scrollHeight.
+async function runImageOpenStabilityTest(browser, baseUrl) {
+  const page = await webkitPage(browser, { viewport: { width: 960, height: 800 }, colorScheme: "light" });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  let releaseImgs;
+  const imgGate = new Promise((r) => { releaseImgs = r; });
+  const shapes = {
+    "p1.png": [1600, 900],
+    "p2.png": [390, 844],
+    "p3.png": [700, 1400],
+    "p4.png": [1440, 900],
+    "md-tall.png": [700, 1400],
+  };
+  await page.route("**/v1/fs/img-open/*", async (route) => {
+    await imgGate;
+    const name = route.request().url().split("/").pop();
+    if (name === "md-missing.png") {
+      await route.fulfill({ status: 404, contentType: "text/plain", body: "Not found" });
+      return;
+    }
+    const [w, h] = shapes[name] || [800, 600];
+    await route.fulfill({ status: 200, contentType: "image/png", body: solidPng(w, h) });
+  });
+  await page.addInitScript(() => {
+    window.AGENTIX_API = location.origin;
+  });
+  await page.goto(`${baseUrl}/index.html?demo=none&platform=mac`, { waitUntil: "networkidle" });
+  await sendDock(page, { height: 120 });
+
+  // 1. Short tail with `hasOlder: true`: hold `.arriving` while fillOlder pulls in two older pages
+  // containing image grids and inline Markdown images, then reveal once already parked at bottom.
+  const openRes = await page.evaluate(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const now = Math.floor(Date.now() / 1000);
+    window.__swarmSent = [];
+    const samples = [];
+    let running = true;
+    const tick = () => {
+      const blocks = [...document.querySelectorAll("[data-slot='blocks'] > [data-block-id]:not(.meta-host)")];
+      const last = blocks.at(-1);
+      samples.push({
+        arriving: document.getElementById("root").classList.contains("arriving"),
+        y: Math.round(window.scrollY),
+        h: document.documentElement.scrollHeight,
+        gap: Math.round(document.documentElement.scrollHeight - (window.scrollY + window.innerHeight)),
+        lastBot: last ? Math.round(last.getBoundingClientRect().bottom) : null,
+      });
+      if (running) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+
+    window.SwarmChat.receive({
+      type: "setSession",
+      sessionId: "img-open-short",
+      title: "Overview Redesign",
+      state: "idle",
+      working: false,
+      hasOlder: true,
+      items: [
+        { id: "u-tail", ord: 450, kind: "user", ts: now - 100, text: "Check the compact tab layout." },
+        { id: "m-tail", ord: 454, kind: "tool", ts: now - 90, tool: {
+          name: "user_message", status: "done",
+          msg: { ids: ["msg_tail"], head_id: "msg_tail", bubbles: ["Looking at the tab bar layout now."], last_message: true },
+        } },
+      ],
+    });
+    await wait(120);
+    // Page 2 arrives via loadOlder while still arriving
+    window.SwarmChat.receive({
+      type: "patch",
+      sessionId: "img-open-short",
+      hasOlder: true,
+      upsert: [
+        { id: "u-mid", ord: 200, kind: "user", ts: now - 4000, text: "Use Option A + Tab 1" },
+        { id: "m-mid", ord: 210, kind: "tool", ts: now - 3900, tool: {
+          name: "user_message", status: "done",
+          msg: {
+            ids: ["msg_mid"], head_id: "msg_mid",
+            bubbles: ["Inline check:\n\n![tall](file:///img-open/md-tall.png)\n\n![missing](file:///img-open/md-missing.png)"],
+            attached_outputs: [
+              { kind: "file", ref: "/img-open/p1.png", title: "Proposal A Mac" },
+              { kind: "file", ref: "/img-open/p2.png", title: "Proposal A iPhone" },
+            ],
+            last_message: true,
+          },
+        } },
+      ],
+    });
+    await wait(120);
+    // Page 3 completes autoload
+    window.SwarmChat.receive({
+      type: "patch",
+      sessionId: "img-open-short",
+      hasOlder: false,
+      upsert: [
+        { id: "u-old", ord: 100, kind: "user", ts: now - 8000, text: "Design three options." },
+        { id: "m-old", ord: 110, kind: "tool", ts: now - 7900, tool: {
+          name: "user_message", status: "done",
+          msg: {
+            ids: ["msg_old"], head_id: "msg_old",
+            bubbles: ["Here are the mockups:"],
+            attached_outputs: [
+              { kind: "file", ref: "/img-open/p1.png", title: "Mac" },
+              { kind: "file", ref: "/img-open/p2.png", title: "iPhone" },
+              { kind: "file", ref: "/img-open/p3.png", title: "Tall" },
+              { kind: "file", ref: "/img-open/p4.png", title: "Dark" },
+            ],
+            last_message: true,
+          },
+        } },
+      ],
+    });
+    await wait(350);
+    running = false;
+    const visible = samples.filter((s) => !s.arriving && s.lastBot !== null);
+    let maxBotJump = 0;
+    let maxScrollJump = 0;
+    for (let i = 1; i < visible.length; i += 1) {
+      maxBotJump = Math.max(maxBotJump, Math.abs(visible[i].lastBot - visible[i - 1].lastBot));
+      maxScrollJump = Math.max(maxScrollJump, Math.abs(visible[i].y - visible[i - 1].y));
+    }
+    const last = visible.at(-1);
+    const mdFrames = [...document.querySelectorAll(".transcript-blocks .md .md-img-frame")].map((el) => {
+      const r = el.getBoundingClientRect();
+      return [Math.round(r.width), Math.round(r.height)];
+    });
+    return {
+      visibleCount: visible.length,
+      maxBotJump,
+      maxScrollJump,
+      finalGap: last ? last.gap : -1,
+      finalH: document.documentElement.scrollHeight,
+      arrivedCount: window.__swarmSent.filter((m) => m.action === "arrived").length,
+      loadOlderCount: window.__swarmSent.filter((m) => m.action === "loadOlder").length,
+      mdFrames,
+    };
+  });
+  assert(openRes.visibleCount > 0 && openRes.arrivedCount === 1,
+    `short-tail chat must reveal once after fillOlder finishes: ${JSON.stringify(openRes)}`);
+  assert(openRes.maxBotJump <= 1 && openRes.maxScrollJump <= 1,
+    `visible transcript jumped after reveal (bot=${openRes.maxBotJump}px, y=${openRes.maxScrollJump}px): ${JSON.stringify(openRes)}`);
+  assert(Math.abs(openRes.finalGap) <= 1,
+    `revealed chat must rest at bottom (gap=${openRes.finalGap}): ${JSON.stringify(openRes)}`);
+  assert(openRes.mdFrames.length === 2 && openRes.mdFrames.every(([w, h]) => w > 300 && h > 200),
+    `inline markdown images must be wrapped in steady 4:3 frames: ${JSON.stringify(openRes.mdFrames)}`);
+
+  // 2. Release delayed images (including 404 md-missing.png) and verify zero scrollHeight/rect shift.
+  releaseImgs();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.waitForFunction(() => {
+    const imgs = [...document.querySelectorAll(".att-media-tile img, .transcript-blocks .md img[data-md-img]")];
+    return imgs.length === 8 && imgs.every((i) => i.complete);
+  });
+  await page.waitForTimeout(160);
+  const afterLoad = await page.evaluate(() => ({
+    scrollH: document.documentElement.scrollHeight,
+    mdFrames: [...document.querySelectorAll(".transcript-blocks .md .md-img-frame")].map((el) => {
+      const r = el.getBoundingClientRect();
+      return [Math.round(r.width), Math.round(r.height)];
+    }),
+    mdImgs: [...document.querySelectorAll(".transcript-blocks .md img[data-md-img]")].map((el) => {
+      const r = el.getBoundingClientRect();
+      return [Math.round(r.width), Math.round(r.height), el.naturalWidth];
+    }),
+  }));
+  assert(afterLoad.scrollH === openRes.finalH,
+    `delayed/broken image arrival shifted scrollHeight: ${openRes.finalH} -> ${afterLoad.scrollH}`);
+  assert(JSON.stringify(afterLoad.mdFrames) === JSON.stringify(openRes.mdFrames),
+    `md-img-frame changed size after load/404: ${JSON.stringify({ before: openRes.mdFrames, after: afterLoad.mdFrames })}`);
+  assert(afterLoad.mdImgs.some(([, , nw]) => nw === 0) && afterLoad.mdImgs.every(([w, h], idx) =>
+    w === openRes.mdFrames[idx][0] && h === openRes.mdFrames[idx][1]),
+    `broken or loaded md img deviated from its frame: ${JSON.stringify(afterLoad.mdImgs)}`);
+
+  // 3. Late loadOlder prepend while stuck to bottom (past snapUntil) must snap synchronously with zero drift.
+  const lateRes = await page.evaluate(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const now = Math.floor(Date.now() / 1000);
+    window.SwarmChat.receive({
+      type: "setSession",
+      sessionId: "img-late-prepend",
+      title: "Late Prepend",
+      state: "idle",
+      working: false,
+      hasOlder: true,
+      items: [
+        { id: "lu1", ord: 400, kind: "user", ts: now - 100, text: "Check mockups" },
+        { id: "lm1", ord: 401, kind: "tool", ts: now - 90, tool: {
+          name: "user_message", status: "done",
+          msg: {
+            ids: ["lmsg1"], head_id: "lmsg1",
+            bubbles: ["Six images:"],
+            attached_outputs: [
+              { kind: "file", ref: "/img-open/p1.png", title: "1" },
+              { kind: "file", ref: "/img-open/p2.png", title: "2" },
+              { kind: "file", ref: "/img-open/p3.png", title: "3" },
+              { kind: "file", ref: "/img-open/p4.png", title: "4" },
+              { kind: "file", ref: "/img-open/p1.png", title: "5" },
+              { kind: "file", ref: "/img-open/p2.png", title: "6" },
+            ],
+            last_message: true,
+          },
+        } },
+      ],
+    });
+    await wait(1050); // past snapUntil (800ms) and arriveUntil (900ms)
+    const lastEl = () => [...document.querySelectorAll("[data-slot='blocks'] > [data-block-id]:not(.meta-host)")].at(-1);
+    const beforeBot = Math.round(lastEl().getBoundingClientRect().bottom);
+    const bots = [];
+    let watching = true;
+    const watch = () => {
+      bots.push(Math.round(lastEl().getBoundingClientRect().bottom));
+      if (watching) requestAnimationFrame(watch);
+    };
+    requestAnimationFrame(watch);
+    window.SwarmChat.receive({
+      type: "patch",
+      sessionId: "img-late-prepend",
+      hasOlder: false,
+      upsert: [
+        { id: "lu0", ord: 100, kind: "user", ts: now - 9000, text: "Earlier prompt" },
+        { id: "lm0", ord: 101, kind: "tool", ts: now - 8900, tool: {
+          name: "user_message", status: "done",
+          msg: {
+            ids: ["lmsg0"], head_id: "lmsg0",
+            bubbles: ["Earlier images:"],
+            attached_outputs: [
+              { kind: "file", ref: "/img-open/p1.png", title: "o1" },
+              { kind: "file", ref: "/img-open/p2.png", title: "o2" },
+            ],
+            last_message: true,
+          },
+        } },
+      ],
+    });
+    await wait(350);
+    watching = false;
+    const maxDrift = Math.max(0, ...bots.map((b) => Math.abs(b - beforeBot)));
+    const gap = Math.round(document.documentElement.scrollHeight - (window.scrollY + window.innerHeight));
+    return { beforeBot, maxDrift, gap };
+  });
+  assert(lateRes.maxDrift <= 1 && Math.abs(lateRes.gap) <= 1,
+    `late prepend while stuck to bottom drifted (${JSON.stringify(lateRes)})`);
+
+  assert(errors.length === 0, `image open stability errors:\n${errors.join("\n")}`);
+  await page.close();
+  console.log("image open stability test: PASSED");
 }
 
