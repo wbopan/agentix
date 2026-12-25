@@ -6,14 +6,43 @@ import AppKit
 import UIKit
 #endif
 
-// Proposal 2 · Detached Overview glass circle + Safari Compact unified capsule track.
+// Proposal 2 · Detached Overview glass circle + Safari Compact equal-width Liquid Glass tab bar.
 // - Zero tabs open -> this strip is not mounted at all (pure Overview top bar).
-// - Mac & iPad: independent circular glass Overview button on the left + single continuous gray
-//   capsule track holding opened companion tabs. Active tab pops into an elevated pure-white
-//   capsule pill with inline page/file/artifact actions (and inline smart URL editing for web tabs).
+// - Mac, iPad & iPhone: independent circular Liquid Glass Overview button on the left + single
+//   borderless translucent capsule well holding equal-width companion tabs (never resizing on click).
+//   The active tab renders directly with native Liquid Glass (`.glassControl(.capsule)`) flush to
+//   the track height and glides cleanly across equal-width slots via `.glassEffectID`.
 //   Hairline vertical dividers appear only between adjacent inactive tabs; Mac hover swaps a tab's
 //   leading icon to a clean circular close button.
-// - iPhone: opaque Safari Compact capsule strip beneath the top bar when tabs are open.
+
+/// Generous overflow clip shape used when a tab track does not scroll so Liquid Glass halos and
+/// specular rims never clip while keeping the underlying `ScrollView` identity stable.
+private struct UnclippedOverflowShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path(rect.insetBy(dx: -24, dy: -24))
+    }
+}
+
+/// Applies native Liquid Glass directly to the active tab cell (matching macOS 26+ Safari Compact
+/// flush geometry) and a quiet hover wash to inactive tabs.
+private struct ActiveTabGlassModifier: ViewModifier {
+    let isActive: Bool
+    let hovering: Bool
+    let glassNS: Namespace.ID
+    let glassID: String
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isActive {
+            content
+                .glassControl(.capsule)
+                .glassEffectID(glassID, in: glassNS)
+        } else {
+            content
+                .background(hovering ? Color.tabHoverFill : Color.clear, in: Capsule())
+        }
+    }
+}
 
 /// Detached circular Liquid Glass Overview button placed to the left of the Safari Compact tab track.
 struct PaneOverviewHomeButton: View {
@@ -44,8 +73,10 @@ struct PaneOverviewHomeButton: View {
     }
 }
 
-/// Safari Compact unified gray capsule track holding all opened companion tabs (Overview stays
-/// detached in `PaneOverviewHomeButton`, so when Overview is active every tab rests quietly in gray).
+/// Safari Compact equal-width Liquid Glass tab track holding all opened companion tabs (Overview
+/// stays detached in `PaneOverviewHomeButton`, so when Overview is active every tab rests quietly
+/// inside the translucent well). Tab widths depend solely on tab count and bar width—never on
+/// selection—so switching tabs never reflows or jumps neighboring tabs.
 struct PaneInlineTabStrip: View {
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
@@ -56,7 +87,7 @@ struct PaneInlineTabStrip: View {
     var onArtifactReload: () -> Void = {}
     var onFileReload: () -> Void = {}
 
-    @State private var editingWebTabID: UUID? = nil
+    @Namespace private var tabGlassNS
     @State private var scrollPos = ScrollPosition(edge: .leading)
 
     private var activeTabID: String? { nav.activePaneTab(in: scopeID)?.id }
@@ -69,18 +100,22 @@ struct PaneInlineTabStrip: View {
 #endif
     }
 
-    private var pillHeight: CGFloat { trackHeight - 4 }
+    private var minTabWidth: CGFloat {
+#if os(macOS)
+        104
+#else
+        112
+#endif
+    }
 
     var body: some View {
         GeometryReader { geo in
-            let innerWidth = max(0, geo.size.width - 4)
-            let layout = Self.tabWidths(
-                tabs: tabs,
-                activeTabID: activeTabID,
-                editingWebTabID: editingWebTabID,
-                availableWidth: innerWidth
+            let layout = Self.tabLayout(
+                count: tabs.count,
+                availableWidth: geo.size.width,
+                minTabWidth: minTabWidth
             )
-            let scrollKey = "\(activeTabID ?? "")|\(editingWebTabID?.uuidString ?? "")|\(tabs.count)|\(Int(geo.size.width))"
+            let scrollKey = "\(activeTabID ?? "")|\(tabs.count)|\(Int(geo.size.width))"
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 0) {
                     ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
@@ -100,7 +135,10 @@ struct PaneInlineTabStrip: View {
                                 title: tabTitle(tab),
                                 isActive: active,
                                 compact: false,
-                                pillHeight: pillHeight,
+                                pillHeight: trackHeight,
+                                tabWidth: layout.tabWidth,
+                                glassNS: tabGlassNS,
+                                glassID: "activePaneTab",
                                 fileController: active ? fileController : nil,
                                 onSelect: { nav.selectPaneTab(tab, in: scopeID) },
                                 onClose: {
@@ -114,51 +152,32 @@ struct PaneInlineTabStrip: View {
                                     }
                                 } : nil,
                                 onArtifactReload: active ? onArtifactReload : nil,
-                                onFileReload: active ? onFileReload : nil,
-                                onWebEditingChanged: { webID, isEditing in
-                                    if isEditing {
-                                        editingWebTabID = webID
-                                    } else if editingWebTabID == webID {
-                                        editingWebTabID = nil
-                                    }
-                                }
+                                onFileReload: active ? onFileReload : nil
                             )
-                            .frame(width: layout.widths[idx])
+                            .frame(width: layout.tabWidth)
                         }
                         .id(tab.id)
                     }
                 }
                 .scrollTargetLayout()
-                .padding(2)
                 .frame(minWidth: geo.size.width, minHeight: trackHeight, alignment: .leading)
+                .animatedSwap(activeTabID ?? "overview", animation: Motion.standard)
             }
             .scrollPosition($scrollPos)
             .scrollDisabled(!layout.scrolls)
+            .scrollClipDisabled(!layout.scrolls)
             .focusEffectDisabled()
-            .clipShape(Capsule())
-            .onChange(of: activeTabID) { _, next in
-                if let editingID = editingWebTabID, next != PaneTab.web(editingID).id {
-                    editingWebTabID = nil
-                }
-            }
+            .clipShape(layout.scrolls ? AnyShape(Capsule()) : AnyShape(UnclippedOverflowShape()))
             .task(id: scrollKey) {
-                guard layout.scrolls else { return }
-                let targetID: String? = editingWebTabID.map { PaneTab.web($0).id } ?? activeTabID
-                guard let targetID else { return }
-                let anchor: UnitPoint = (editingWebTabID != nil || targetID == tabs.last?.id) ? .trailing : .center
-                scrollPos.scrollTo(id: targetID, anchor: anchor)
+                guard layout.scrolls, let targetID = activeTabID else { return }
+                scrollPos.scrollTo(id: targetID)
                 await Task.yield()
                 try? await Task.sleep(for: .milliseconds(30)) // design-lint: allow (wait for ScrollView contentSize layout pass)
                 guard !Task.isCancelled else { return }
-                scrollPos.scrollTo(id: targetID, anchor: anchor)
+                scrollPos.scrollTo(id: targetID)
             }
             .frame(width: geo.size.width, height: trackHeight)
             .background(Color.tabTrackFill, in: Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(Color.cardHairline, lineWidth: 0.5)
-                    .allowsHitTesting(false)
-            )
         }
         .frame(height: trackHeight)
     }
@@ -167,74 +186,31 @@ struct PaneInlineTabStrip: View {
         PaneTabLabel.title(for: tab, scopeID: scopeID, model: model, nav: nav)
     }
 
-    private struct TrackLayout {
-        let widths: [CGFloat]
+    struct TrackLayout: Equatable {
+        let tabWidth: CGFloat
         let scrolls: Bool
     }
 
-    private static func tabWidths(
-        tabs: [PaneTab],
-        activeTabID: String?,
-        editingWebTabID: UUID?,
-        availableWidth: CGFloat
-    ) -> TrackLayout {
-        guard !tabs.isEmpty else { return TrackLayout(widths: [], scrolls: false) }
-        let separatorBudget = CGFloat(max(0, tabs.count - 1))
+    /// Strict equal-width allocation matching macOS 26+ Safari Compact tabs: every tab gets the
+    /// same width regardless of selection so clicking across tabs never triggers layout reflow.
+    static func tabLayout(count: Int, availableWidth: CGFloat, minTabWidth: CGFloat) -> TrackLayout {
+        guard count > 0 else { return TrackLayout(tabWidth: 0, scrolls: false) }
+        let separatorBudget = CGFloat(max(0, count - 1))
         let usable = max(0, availableWidth - separatorBudget)
-        if tabs.count == 1 {
-            return TrackLayout(widths: [usable], scrolls: false)
+        if count == 1 {
+            return TrackLayout(tabWidth: usable, scrolls: false)
         }
-
-#if os(macOS)
-        let minInactive: CGFloat = 96
-        let minActive: CGFloat = min(usable, 168)
-        let minEditing: CGFloat = min(usable, max(210, usable * 0.65))
-#else
-        let minInactive: CGFloat = 108
-        let minActive: CGFloat = min(usable, 176)
-        let minEditing: CGFloat = min(usable, max(220, usable * 0.68))
-#endif
-
-        var mins: [CGFloat] = []
-        var weights: [CGFloat] = []
-        mins.reserveCapacity(tabs.count)
-        weights.reserveCapacity(tabs.count)
-
-        for tab in tabs {
-            let isActive = tab.id == activeTabID
-            let isEditing: Bool = {
-                guard isActive, case .web(let webID) = tab else { return false }
-                return editingWebTabID == webID
-            }()
-            if isEditing {
-                mins.append(minEditing)
-                weights.append(2.6)
-            } else if isActive {
-                mins.append(minActive)
-                weights.append(1.5)
-            } else {
-                mins.append(minInactive)
-                weights.append(1.0)
-            }
+        let equalWidth = usable / CGFloat(count)
+        if equalWidth >= minTabWidth - 0.5 {
+            return TrackLayout(tabWidth: equalWidth, scrolls: false)
         }
-
-        let totalMin = mins.reduce(0, +)
-        if totalMin > usable + 0.5 {
-            return TrackLayout(widths: mins, scrolls: true)
-        }
-
-        // Distribute remaining width proportionally so 1-3 tabs fill the unified capsule edge-to-edge.
-        let extra = usable - totalMin
-        let totalWeight = weights.reduce(0, +)
-        let widths = zip(mins, weights).map { minW, w in
-            minW + extra * (w / max(1, totalWeight))
-        }
-        return TrackLayout(widths: widths, scrolls: false)
+        return TrackLayout(tabWidth: min(usable, minTabWidth), scrolls: true)
     }
 }
 
-/// iPhone Safari Compact horizontal capsule strip rendered on an opaque band beneath the top bar
-/// only when open tabs exist (Overview pinned first inside the track, scrollable so titles stay legible).
+/// iPhone Safari Compact equal-width Liquid Glass tab strip rendered on an opaque band beneath the
+/// top bar only when open tabs exist: detached circular Liquid Glass Overview button on the left +
+/// equal-width translucent capsule well on the right so tapping any tab never shifts its neighbors.
 struct PhonePaneTabStrip: View {
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
@@ -242,7 +218,10 @@ struct PhonePaneTabStrip: View {
     let shown: Nav.Pane
 
     static let height: CGFloat = 44
+    private static let trackHeight: CGFloat = 32
+    private static let minTabWidth: CGFloat = 112
 
+    @Namespace private var phoneGlassNS
     @State private var phoneScrollPos = ScrollPosition(edge: .leading)
 
     private var tabs: [PaneTab] { nav.openPaneTabs(in: scopeID) }
@@ -252,65 +231,78 @@ struct PhonePaneTabStrip: View {
     var body: some View {
         if !tabs.isEmpty {
             VStack(spacing: 0) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 0) {
-                        overviewCell
-                            .id("overview")
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        overviewButton
 
-                        ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
-                            let active = activeTabID == tab.id
-                            let prevActive = idx == 0 ? isOverviewActive : (activeTabID == tabs[idx - 1].id)
-                            HStack(spacing: 0) {
-                                Rectangle()
-                                    .fill(Color.tabDivider)
-                                    .frame(width: 1, height: 14)
-                                    .opacity(active || prevActive ? 0 : 1)
-                                    .allowsHitTesting(false)
+                        GeometryReader { geo in
+                            let layout = PaneInlineTabStrip.tabLayout(
+                                count: tabs.count,
+                                availableWidth: geo.size.width,
+                                minTabWidth: Self.minTabWidth
+                            )
+                            let scrollKey = "\(activeTabID ?? "")|\(tabs.count)|\(Int(geo.size.width))"
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 0) {
+                                    ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
+                                        let active = activeTabID == tab.id
+                                        let prevActive = idx > 0 && activeTabID == tabs[idx - 1].id
+                                        HStack(spacing: 0) {
+                                            if idx > 0 {
+                                                Rectangle()
+                                                    .fill(Color.tabDivider)
+                                                    .frame(width: 1, height: 14)
+                                                    .opacity(active || prevActive ? 0 : 1)
+                                                    .allowsHitTesting(false)
+                                            }
 
-                                SafariCompactTabCell(
-                                    tab: tab,
-                                    scopeID: scopeID,
-                                    title: PaneTabLabel.title(for: tab, scopeID: scopeID, model: model, nav: nav),
-                                    isActive: active,
-                                    compact: true,
-                                    pillHeight: 28,
-                                    onSelect: { nav.selectPaneTab(tab, in: scopeID) },
-                                    onClose: {
-                                        withAnimation(Motion.quick) {
-                                            nav.closePaneTab(tab, in: scopeID)
+                                            SafariCompactTabCell(
+                                                tab: tab,
+                                                scopeID: scopeID,
+                                                title: PaneTabLabel.title(for: tab, scopeID: scopeID, model: model, nav: nav),
+                                                isActive: active,
+                                                compact: true,
+                                                pillHeight: Self.trackHeight,
+                                                tabWidth: layout.tabWidth,
+                                                glassNS: phoneGlassNS,
+                                                glassID: "activePhoneTab",
+                                                onSelect: { nav.selectPaneTab(tab, in: scopeID) },
+                                                onClose: {
+                                                    withAnimation(Motion.quick) {
+                                                        nav.closePaneTab(tab, in: scopeID)
+                                                    }
+                                                }
+                                            )
+                                            .frame(width: layout.tabWidth)
                                         }
+                                        .id(tab.id)
                                     }
-                                )
+                                }
+                                .scrollTargetLayout()
+                                .frame(minWidth: geo.size.width, minHeight: Self.trackHeight, alignment: .leading)
+                                .animatedSwap(activeTabID ?? "overview", animation: Motion.standard)
                             }
-                            .id(tab.id)
+                            .scrollPosition($phoneScrollPos)
+                            .scrollDisabled(!layout.scrolls)
+                            .scrollClipDisabled(!layout.scrolls)
+                            .clipShape(layout.scrolls ? AnyShape(Capsule()) : AnyShape(UnclippedOverflowShape()))
+                            .task(id: scrollKey) {
+                                guard layout.scrolls, let target = activeTabID else { return }
+                                phoneScrollPos.scrollTo(id: target)
+                                await Task.yield()
+                                try? await Task.sleep(for: .milliseconds(30)) // design-lint: allow (wait for ScrollView contentSize layout pass)
+                                guard !Task.isCancelled else { return }
+                                phoneScrollPos.scrollTo(id: target)
+                            }
+                            .frame(width: geo.size.width, height: Self.trackHeight)
+                            .background(Color.tabTrackFill, in: Capsule())
                         }
+                        .frame(height: Self.trackHeight)
                     }
-                    .scrollTargetLayout()
-                    .padding(2)
-                    .frame(minHeight: 32)
-                    .animatedSwap(activeTabID ?? "overview", animation: Motion.quick)
                 }
-                .scrollPosition($phoneScrollPos)
-                .clipShape(Capsule())
-                .background(Color.tabTrackFill, in: Capsule())
-                .overlay(
-                    Capsule()
-                        .strokeBorder(Color.cardHairline, lineWidth: 0.5)
-                        .allowsHitTesting(false)
-                )
-                .frame(height: 32)
                 .padding(.horizontal, MembersView.topBarHorizontalPad)
                 .padding(.top, 2)
-                .padding(.bottom, 9)
-                .task(id: "\(activeTabID ?? "overview")|\(tabs.count)") {
-                    let target = activeTabID ?? "overview"
-                    let anchor: UnitPoint = (target == tabs.last?.id) ? .trailing : .center
-                    phoneScrollPos.scrollTo(id: target, anchor: anchor)
-                    await Task.yield()
-                    try? await Task.sleep(for: .milliseconds(30)) // design-lint: allow (wait for ScrollView contentSize layout pass)
-                    guard !Task.isCancelled else { return }
-                    phoneScrollPos.scrollTo(id: target, anchor: anchor)
-                }
+                .padding(.bottom, 9.5)
 
                 Rectangle()
                     .fill(Color.cardHairline)
@@ -321,30 +313,23 @@ struct PhonePaneTabStrip: View {
         }
     }
 
-    private var overviewCell: some View {
+    private var overviewButton: some View {
         Button {
             dismissKeyboard()
             nav.pane = .members
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "rectangle.stack")
-                    .font(.system(size: 12, weight: isOverviewActive ? .semibold : .medium))
-                if isOverviewActive {
-                    Text("Overview")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .lineLimit(1)
+            Image(systemName: "rectangle.stack")
+                .font(.system(size: 13.5, weight: isOverviewActive ? .semibold : .medium))
+                .foregroundStyle(isOverviewActive ? Color.accentColor : Color.primary)
+                .frame(width: Self.trackHeight, height: Self.trackHeight)
+                .glassControl(.circle)
+                .overlay {
+                    if isOverviewActive {
+                        Circle()
+                            .strokeBorder(Color.tabHomeActiveStroke, lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
                 }
-            }
-            .foregroundStyle(isOverviewActive ? Color.primary : Color.tabInactiveInk)
-            .padding(.horizontal, isOverviewActive ? 12 : 10)
-            .frame(height: 28)
-            .background(isOverviewActive ? Color.tabActiveFill : Color.clear, in: Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(isOverviewActive ? Color.tabActiveStroke : Color.clear, lineWidth: 0.5)
-            )
-            .shadow(color: isOverviewActive ? Color.tabActiveShadow : .clear, radius: 1.5, y: 0.75)
-            .hitArea(.capsule)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Overview")
@@ -398,7 +383,7 @@ private struct PaneTabGlyph: View {
 }
 
 /// One tab inside the Safari Compact capsule track. Active web tabs transform into an in-place
-/// Safari smart address bar on tap or `⌘L` without adding a second row underneath.
+/// Safari smart address bar on tap or `⇧⌘L` without adding a second row underneath or resizing tabs.
 private struct SafariCompactTabCell: View {
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
@@ -408,13 +393,15 @@ private struct SafariCompactTabCell: View {
     let isActive: Bool
     let compact: Bool
     let pillHeight: CGFloat
+    let tabWidth: CGFloat
+    let glassNS: Namespace.ID
+    let glassID: String
     var fileController: FileViewerController? = nil
     let onSelect: () -> Void
     let onClose: () -> Void
     var onCloseOthers: (() -> Void)? = nil
     var onArtifactReload: (() -> Void)? = nil
     var onFileReload: (() -> Void)? = nil
-    var onWebEditingChanged: ((UUID, Bool) -> Void)? = nil
 
     @State private var hovering = false
     @State private var hoveringClose = false
@@ -431,13 +418,13 @@ private struct SafariCompactTabCell: View {
                     webTab: webTab,
                     scopeID: scopeID,
                     pillHeight: pillHeight,
+                    tabWidth: tabWidth,
+                    glassNS: glassNS,
+                    glassID: glassID,
                     hovering: hovering,
                     hoveringClose: $hoveringClose,
                     onClose: onClose,
-                    onCloseOthers: onCloseOthers,
-                    onEditingChanged: { editing in
-                        onWebEditingChanged?(webTab.id, editing)
-                    }
+                    onCloseOthers: onCloseOthers
                 )
             } else {
                 standardPill
@@ -459,7 +446,7 @@ private struct SafariCompactTabCell: View {
                 .foregroundStyle(isActive ? Color.primary : Color.tabInactiveInk)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(maxWidth: compact ? 156 : .infinity, alignment: compact ? .leading : .center)
+                .frame(maxWidth: .infinity, alignment: .center)
                 .allowsHitTesting(false)
 
             trailingSlot
@@ -475,19 +462,12 @@ private struct SafariCompactTabCell: View {
             .buttonStyle(.plain)
             .accessibilityLabel(title)
         }
-        .background(pillBackground, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(isActive ? Color.tabActiveStroke : Color.clear, lineWidth: 0.5)
-                .allowsHitTesting(false)
-        )
-        .shadow(color: isActive ? Color.tabActiveShadow : .clear, radius: 1.5, y: 0.75)
-    }
-
-    private var pillBackground: Color {
-        if isActive { return Color.tabActiveFill }
-        if hovering { return Color.tabHoverFill }
-        return Color.clear
+        .modifier(ActiveTabGlassModifier(
+            isActive: isActive,
+            hovering: hovering,
+            glassNS: glassNS,
+            glassID: glassID
+        ))
     }
 
     private var trailingPadding: CGFloat {
@@ -767,11 +747,13 @@ private struct SafariInlineWebTabPill: View {
     let webTab: WebTab
     let scopeID: String
     let pillHeight: CGFloat
+    let tabWidth: CGFloat
+    let glassNS: Namespace.ID
+    let glassID: String
     let hovering: Bool
     @Binding var hoveringClose: Bool
     let onClose: () -> Void
     var onCloseOthers: (() -> Void)? = nil
-    let onEditingChanged: (Bool) -> Void
 
     @State private var editing = false
     @State private var draft = ""
@@ -786,10 +768,12 @@ private struct SafariInlineWebTabPill: View {
 
         HStack(spacing: 4) {
             if editing {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.ink2)
-                    .padding(.leading, 2)
+                if tabWidth >= 160 {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color.ink2)
+                        .padding(.leading, 2)
+                }
 
                 TextField("Search or enter website name", text: $draft)
                     .textFieldStyle(.plain)
@@ -919,10 +903,11 @@ private struct SafariInlineWebTabPill: View {
         .padding(.leading, 9)
         .padding(.trailing, 4)
         .frame(height: pillHeight)
-        .background(Color.tabActiveFill, in: Capsule())
+        .glassControl(.capsule)
+        .glassEffectID(glassID, in: glassNS)
         .overlay(
             Capsule()
-                .strokeBorder(editing ? Color.accentColor : Color.tabActiveStroke, lineWidth: editing ? 1.5 : 0.5)
+                .strokeBorder(editing ? Color.accentColor : Color.clear, lineWidth: 1.5)
                 .allowsHitTesting(false)
         )
         .overlay(alignment: .bottom) {
@@ -937,7 +922,6 @@ private struct SafariInlineWebTabPill: View {
                 .allowsHitTesting(false)
             }
         }
-        .shadow(color: Color.tabActiveShadow, radius: 1.5, y: 0.75)
         .onAppear {
             draft = webTab.address
             if webTab.url == nil {
@@ -947,7 +931,6 @@ private struct SafariInlineWebTabPill: View {
         .onDisappear {
             if editing {
                 editing = false
-                onEditingChanged(false)
             }
         }
         .onChange(of: webTab.id) { _, _ in
@@ -965,7 +948,6 @@ private struct SafariInlineWebTabPill: View {
             if !isFocused, editing {
                 editing = false
                 draft = webTab.address
-                onEditingChanged(false)
             }
         }
         .onChange(of: nav.keys.focusWebAddress) { _, _ in
@@ -1015,14 +997,12 @@ private struct SafariInlineWebTabPill: View {
         draft = webTab.address
         editing = true
         focused = true
-        onEditingChanged(true)
     }
 
     private func cancelEditing() {
         editing = false
         focused = false
         draft = webTab.address
-        onEditingChanged(false)
     }
 
     private func commit() {
@@ -1034,6 +1014,5 @@ private struct SafariInlineWebTabPill: View {
         nav.saveTabs()
         editing = false
         focused = false
-        onEditingChanged(false)
     }
 }
