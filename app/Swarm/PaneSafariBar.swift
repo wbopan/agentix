@@ -197,62 +197,64 @@ struct PaneSafariBar: View {
         let _ = Perf.count("body.PaneSafariBar")
         let openTabs = nav.openPaneTabs(in: scopeID)
         let useInlineTabs = !openTabs.isEmpty && !isDesktop
-        HStack(spacing: 8) {
-            if useInlineTabs {
-                if isFullWidthOverlay && availableWidth >= 300 {
-                    Button {
-                        nav.togglePane()
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: Self.iconSize, weight: .semibold))
-                            .foregroundStyle(Color.primary)
-                            .frame(width: Self.circleSize, height: Self.circleSize)
-                            .glassControl(.circle)
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                if useInlineTabs {
+                    if isFullWidthOverlay && availableWidth >= 300 {
+                        Button {
+                            nav.togglePane()
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: Self.iconSize, weight: .semibold))
+                                .foregroundStyle(Color.primary)
+                                .frame(width: Self.circleSize, height: Self.circleSize)
+                                .glassControl(.circle)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Back to Chat")
+                        .accessibilityLabel("Back to Chat")
                     }
-                    .buttonStyle(.plain)
-                    .help("Back to Chat")
-                    .accessibilityLabel("Back to Chat")
-                }
-                PaneOverviewHomeButton(isActive: !isSubpage)
-                PaneInlineTabStrip(
-                    scopeID: scopeID,
-                    shown: shown,
-                    tabs: openTabs,
-                    fileController: fileController,
-                    onArtifactReload: onArtifactReload,
-                    onFileReload: onFileReload
-                )
-                .frame(maxWidth: .infinity)
-                trailingInlineControls
-            } else {
-                leadingSlot
-                centerSlot
-                    .frame(maxWidth: .infinity)
-                if !isSubpage && isFullWidthOverlay {
-                    PaneOverviewAddMenu(scopeID: scopeID, titlebarInteractive: titlebarInteractive)
-                }
-                if case .file = shown, let fileController {
-                    FileQuickActionButton(
-                        controller: fileController,
-                        size: Self.circleSize,
-                        iconSize: Self.iconSize,
-                        titlebarInteractive: titlebarInteractive
+                    PaneOverviewHomeButton(isActive: !isSubpage)
+                    PaneInlineTabStrip(
+                        scopeID: scopeID,
+                        shown: shown,
+                        tabs: openTabs,
+                        fileController: fileController,
+                        onArtifactReload: onArtifactReload,
+                        onFileReload: onFileReload
                     )
-                } else if case .web(let id) = shown, let tab = nav.webTabs[id], tab.url != nil {
-                    Button {
-                        withAnimation(Motion.quick) { tab.capturingRegion.toggle() }
-                    } label: {
-                        Image(systemName: tab.capturingRegion ? "xmark" : "viewfinder")
-                            .font(.system(size: Self.iconSize, weight: .semibold))
-                            .foregroundStyle(tab.capturingRegion ? Color.accentColor : Color.primary)
-                            .frame(width: Self.circleSize, height: Self.circleSize)
-                            .glassControl(.circle)
+                    .frame(maxWidth: .infinity)
+                    trailingInlineControls
+                } else {
+                    leadingSlot
+                    centerSlot
+                        .frame(maxWidth: .infinity)
+                    if !isSubpage && isFullWidthOverlay {
+                        PaneOverviewAddMenu(scopeID: scopeID, titlebarInteractive: titlebarInteractive)
                     }
-                    .buttonStyle(.plain)
-                    .help(tab.capturingRegion ? "Cancel Selection" : "Select Region")
-                    .accessibilityLabel(tab.capturingRegion ? "Cancel Selection" : "Select Region")
+                    if case .file = shown, let fileController {
+                        FileQuickActionButton(
+                            controller: fileController,
+                            size: Self.circleSize,
+                            iconSize: Self.iconSize,
+                            titlebarInteractive: titlebarInteractive
+                        )
+                    } else if case .web(let id) = shown, let tab = nav.webTabs[id], tab.url != nil {
+                        Button {
+                            withAnimation(Motion.quick) { tab.capturingRegion.toggle() }
+                        } label: {
+                            Image(systemName: tab.capturingRegion ? "xmark" : "viewfinder")
+                                .font(.system(size: Self.iconSize, weight: .semibold))
+                                .foregroundStyle(tab.capturingRegion ? Color.accentColor : Color.primary)
+                                .frame(width: Self.circleSize, height: Self.circleSize)
+                                .glassControl(.circle)
+                        }
+                        .buttonStyle(.plain)
+                        .help(tab.capturingRegion ? "Cancel Selection" : "Select Region")
+                        .accessibilityLabel(tab.capturingRegion ? "Cancel Selection" : "Select Region")
+                    }
+                    PaneSidebarToggle(darkSurface: isDesktop, statusColor: askingDot, titlebarInteractive: titlebarInteractive)
                 }
-                PaneSidebarToggle(darkSurface: isDesktop, statusColor: askingDot, titlebarInteractive: titlebarInteractive)
             }
         }
         .padding(.horizontal, Self.horizontalPad)
@@ -277,30 +279,12 @@ struct PaneSafariBar: View {
 #endif
     }
 
-    /// Safari-style trailing glass capsule grouping the contextual quick action with the pane toggle
-    /// while keeping `⊞` centered at the exact same trailing coordinate as the standalone circle.
+    /// Safari-style trailing glass capsule grouping the contextual quick action with the pane toggle.
+    /// Every tab type keeps the exact same two-button capsule width (`circleSize * 2`) so switching
+    /// between Overview, Member, Artifact, File and Web never shifts the tab track's right edge.
     @ViewBuilder
     private var trailingInlineControls: some View {
-        if !isSubpage {
-            HStack(spacing: 0) {
-                Menu {
-                    PaneOverviewAddMenu.menuContent(nav: nav, scopeID: scopeID)
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: Self.iconSize, weight: .medium))
-                        .foregroundStyle(Color.primary)
-                        .frame(width: Self.circleSize, height: Self.circleSize)
-                        .hitArea(.circle)
-                }
-                .modifier(QuietMenu())
-                .help("Add")
-                .accessibilityLabel("Add")
-
-                groupedSidebarToggle
-            }
-            .frame(height: Self.circleSize)
-            .glassControl(.capsule)
-        } else if case .file = shown, let fileController {
+        if case .file = shown, let fileController {
             HStack(spacing: 0) {
                 Button {
                     fileController.triggerQuickAction()
@@ -360,7 +344,24 @@ struct PaneSafariBar: View {
             .frame(height: Self.circleSize)
             .glassControl(.capsule)
         } else {
-            PaneSidebarToggle(darkSurface: isDesktop, statusColor: askingDot, titlebarInteractive: titlebarInteractive)
+            HStack(spacing: 0) {
+                Menu {
+                    PaneOverviewAddMenu.menuContent(nav: nav, scopeID: scopeID)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: Self.iconSize, weight: .medium))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: Self.circleSize, height: Self.circleSize)
+                        .hitArea(.circle)
+                }
+                .modifier(QuietMenu())
+                .help("Add")
+                .accessibilityLabel("Add")
+
+                groupedSidebarToggle
+            }
+            .frame(height: Self.circleSize)
+            .glassControl(.capsule)
         }
     }
 
