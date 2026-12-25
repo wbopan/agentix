@@ -504,14 +504,17 @@ private struct CloseButton: ViewModifier {
 
     func body(content: Content) -> some View {
         content.toolbar {
-            ToolbarItem(placement: .barTrailing) {
 #if os(macOS)
+            ToolbarItem(placement: .barTrailing) {
                 ModalGlassCloseButton { dismiss() }
+            }
+            .sharedBackgroundVisibility(.hidden)
 #else
+            ToolbarItem(placement: .barTrailing) {
                 Button(role: .close) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-#endif
             }
+#endif
         }
     }
 }

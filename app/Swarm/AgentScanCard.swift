@@ -142,19 +142,19 @@ struct AgentCardSheet: View {
             }
         }
         .sheet(isPresented: $showTriggersSheet) {
-            ZStack(alignment: .top) {
-                Color.paper.ignoresSafeArea()
-                ScrollView {
-                    ContextAndTriggersPanel(id: id, info: info) { action in
-                        showTriggersSheet = false
-                        scheduleAfterDismiss(action)
-                        dismiss()
-                    }
-                    .padding(.top, ModalMetrics.headerHeight + 8)
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 20)
+            ScrollView {
+                ContextAndTriggersPanel(id: id, info: info) { action in
+                    showTriggersSheet = false
+                    scheduleAfterDismiss(action)
+                    dismiss()
                 }
-                ModalInspectorHeader(fadeColor: .paper) {
+                .padding(.top, 8)
+                .padding(.horizontal, 18)
+                .padding(.bottom, 20)
+            }
+            .background(Color.paper.ignoresSafeArea())
+            .safeAreaBar(edge: .top, spacing: 0) {
+                ModalInspectorHeader {
                     Text("Context & Triggers")
                         .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
                         .foregroundStyle(Color.primary)
@@ -166,6 +166,11 @@ struct AgentCardSheet: View {
             .environment(model)
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
+        }
+        .background {
+            Button("Close") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+                .hidden()
         }
         .task(id: "\(id)|\(state.isBusy)") {
             await loadInfo(id: id, isBusy: state.isBusy, model: model) { fresh in
@@ -190,7 +195,7 @@ struct AgentCardSheet: View {
         let subCount = info?.triggers?.subscriptions.count ?? 0
         let triggerCount = bgCount + wakeCount + subCount
 
-        return ModalInspectorHeader(showTopFade: false) {
+        return ModalInspectorHeader {
             HStack(spacing: 10) {
                 Button {
                     guard canEdit else { return }
@@ -289,7 +294,7 @@ struct AgentCardSheet: View {
                     }
                 )
 
-                ModalGlassCloseButton { dismiss() }
+                ModalGlassCloseButton(bindCancelShortcut: false) { dismiss() }
             }
         }
     }

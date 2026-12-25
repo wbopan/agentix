@@ -815,103 +815,99 @@ struct BugReportSheet: View {
     @State private var heard = ""
     @State private var noteSync = 0
 
+    private static var sendShortcutHint: String? {
+#if os(macOS)
+        "⌘↩"
+#else
+        nil
+#endif
+    }
+
     var body: some View {
-        ZStack(alignment: .top) {
-            Color.bubble.ignoresSafeArea()
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if let aspect = draft.imageAspect {
+                    BugReportPreview(image: draft.previewImage, aspect: aspect)
+                        .padding(10)
+                        .background(Color.paper, in: .rect(cornerRadius: Corner.block))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Corner.block, style: .continuous)
+                                .strokeBorder(Color.cardHairline, lineWidth: 0.5)
+                        )
+                }
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let aspect = draft.imageAspect {
-                        BugReportPreview(image: draft.previewImage, aspect: aspect)
-                            .padding(10)
-                            .background(Color.paper, in: .rect(cornerRadius: Corner.block))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: Corner.block, style: .continuous)
-                                    .strokeBorder(Color.cardHairline, lineWidth: 0.5)
-                            )
-                    }
+                VStack(alignment: .leading, spacing: 8) {
+                    ZStack(alignment: .bottomTrailing) {
+                        BugNoteField(draft: draft, syncVersion: noteSync, onSubmit: submit)
+                            .padding(.trailing, ModalMetrics.buttonSize + 10)
+                            .frame(minHeight: 112)
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        ZStack(alignment: .bottomTrailing) {
-                            BugNoteField(draft: draft, syncVersion: noteSync, onSubmit: submit)
-                                .padding(.trailing, ModalMetrics.buttonSize + 10)
-                                .frame(minHeight: 112)
-
-                            ModalGlassIconButton(
-                                symbol: recording ? "stop.fill" : "mic",
-                                label: recording ? "Stop Recording" : "Voice Note",
-                                activeTint: recording ? Color.red : nil
-                            ) {
-                                recording ? stopVoice() : startVoice()
-                            }
-                            .animatedSwap(recording, animation: Motion.quick)
+                        ModalGlassIconButton(
+                            symbol: recording ? "stop.fill" : "mic",
+                            label: recording ? "Stop Recording" : "Voice Note",
+                            activeTint: recording ? Color.red : nil
+                        ) {
+                            recording ? stopVoice() : startVoice()
                         }
-                        if recording, !heard.isEmpty {
-                            Text(heard)
-                                .font(.ui(size: 13))
-                                .foregroundStyle(Color.ink2)
-                                .transition(.opacity)
-                        }
+                        .animatedSwap(recording, animation: Motion.quick)
                     }
-                    .padding(12)
-                    .background(Color.paper, in: .rect(cornerRadius: Corner.block))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Corner.block, style: .continuous)
-                            .strokeBorder(Color.cardHairline, lineWidth: 0.5)
-                    )
-
-                    if let error = draft.error {
-                        Text(error)
-                            .font(.ui(size: 12.5))
-                            .foregroundStyle(Color.red)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .background(Color.red.opacity(0.08), in: .rect(cornerRadius: Corner.row))
+                    if recording, !heard.isEmpty {
+                        Text(heard)
+                            .font(.ui(size: 13))
+                            .foregroundStyle(Color.ink2)
                             .transition(.opacity)
                     }
-
-                    HStack(spacing: 8) {
-#if os(macOS)
-                        Text("Window screenshot & last 15s app/web logs attached")
-#else
-                        Text("Screenshot & 15s logs attached")
-#endif
-                        Spacer(minLength: 8)
-                        Text("Private")
-                    }
-                    .font(.ui(size: 11.5))
-                    .foregroundStyle(Color(.tertiaryLabel))
-                    .padding(.horizontal, 4)
                 }
-                .padding(.top, ModalMetrics.headerHeight + 8)
-                .padding(.horizontal, 18)
-                .padding(.bottom, 20)
-            }
-            .animatedSwap(recording, animation: Motion.quick)
-            .animatedSwap(draft.error != nil, animation: Motion.quick)
+                .padding(12)
+                .background(Color.paper, in: .rect(cornerRadius: Corner.block))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Corner.block, style: .continuous)
+                        .strokeBorder(Color.cardHairline, lineWidth: 0.5)
+                )
 
-            ModalFormHeader(title: "Report a Bug", fadeColor: Color.bubble, onClose: close) {
+                if let error = draft.error {
+                    Text(error)
+                        .font(.ui(size: 12.5))
+                        .foregroundStyle(Color.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(Color.red.opacity(0.08), in: .rect(cornerRadius: Corner.row))
+                        .transition(.opacity)
+                }
+
+                HStack(spacing: 8) {
 #if os(macOS)
-                ModalGlassPrimaryButton(
-                    title: "Send",
-                    shortcutHint: "⌘↩",
-                    busy: draft.sending,
-                    isDisabled: recording,
-                    action: submit
-                )
-                .keyboardShortcut(.return, modifiers: .command)
+                    Text("Window screenshot & last 15s app/web logs attached")
 #else
+                    Text("Screenshot & 15s logs attached")
+#endif
+                    Spacer(minLength: 8)
+                    Text("Private")
+                }
+                .font(.ui(size: 11.5))
+                .foregroundStyle(Color(.tertiaryLabel))
+                .padding(.horizontal, 4)
+            }
+            .padding(.top, 8)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 20)
+        }
+        .background(Color.bubble.ignoresSafeArea())
+        .safeAreaBar(edge: .top, spacing: 0) {
+            ModalFormHeader(title: "Report a Bug", onClose: close) {
                 ModalGlassPrimaryButton(
                     title: "Send",
+                    shortcutHint: Self.sendShortcutHint,
                     busy: draft.sending,
                     isDisabled: recording,
                     action: submit
                 )
                 .keyboardShortcut(.return, modifiers: .command)
-#endif
             }
         }
+        .animatedSwap(recording, animation: Motion.quick)
+        .animatedSwap(draft.error != nil, animation: Motion.quick)
         .preferredColorScheme(Prefs.colorScheme(appearance))
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)

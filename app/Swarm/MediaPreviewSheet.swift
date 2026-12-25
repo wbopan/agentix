@@ -63,80 +63,79 @@ struct MediaPreviewSheet: View {
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            ZStack {
-                Color.paper.ignoresSafeArea()
-                if urls.isEmpty {
-                    ContentUnavailableView("Couldn't load image", systemImage: "photo")
-                } else {
+        ZStack {
+            Color.paper.ignoresSafeArea()
+            if urls.isEmpty {
+                ContentUnavailableView("Couldn't load image", systemImage: "photo")
+            } else {
 #if os(macOS)
-                    if urls.indices.contains(index) {
-                        let url = urls[index]
+                if urls.indices.contains(index) {
+                    let url = urls[index]
+                    ZStack {
+                        if let img = images[index] {
+                            ZoomableImageView(image: img, viewport: viewportTracker)
+                        } else if failed.contains(index) {
+                            ContentUnavailableView("Couldn't load image", systemImage: "photo")
+                        } else {
+                            ProgressView()
+                        }
+                    }
+                    .id(index)
+                    .task(id: url) { await load(index: index, url: url) }
+                }
+#else
+                TabView(selection: $index) {
+                    ForEach(Array(urls.enumerated()), id: \.offset) { i, url in
                         ZStack {
-                            if let img = images[index] {
-                                ZoomableImageView(image: img, viewport: viewportTracker)
-                            } else if failed.contains(index) {
+                            if let img = images[i] {
+                                ZoomableImageView(image: img, viewport: i == index ? viewportTracker : nil)
+                            } else if failed.contains(i) {
                                 ContentUnavailableView("Couldn't load image", systemImage: "photo")
                             } else {
                                 ProgressView()
                             }
                         }
-                        .id(index)
-                        .task(id: url) { await load(index: index, url: url) }
+                        .tag(i)
+                        .task(id: url) { await load(index: i, url: url) }
                     }
-#else
-                    TabView(selection: $index) {
-                        ForEach(Array(urls.enumerated()), id: \.offset) { i, url in
-                            ZStack {
-                                if let img = images[i] {
-                                    ZoomableImageView(image: img, viewport: i == index ? viewportTracker : nil)
-                                } else if failed.contains(i) {
-                                    ContentUnavailableView("Couldn't load image", systemImage: "photo")
-                                } else {
-                                    ProgressView()
-                                }
-                            }
-                            .tag(i)
-                            .task(id: url) { await load(index: i, url: url) }
-                        }
-                    }
-                    .tabViewStyle(.page(indexDisplayMode: urls.count > 1 ? .automatic : .never))
+                }
+                .tabViewStyle(.page(indexDisplayMode: urls.count > 1 ? .automatic : .never))
 #endif
-                }
-
-                if capturingRegion, let img = currentImage {
-                    RegionCaptureOverlay(
-                        handlesEscape: false,
-                        onCapture: { viewRect, size in
-                            captureRegion(viewRect, in: size, image: img)
-                        },
-                        onCancel: {
-                            withAnimation(Motion.quick) { capturingRegion = false }
-                        }
-                    )
-                    .transition(.opacity)
-                }
-
-                if !capturingRegion, showsNavArrows, urls.count > 1 {
-                    HStack {
-                        if index > 0 {
-                            navArrow("chevron.left") { withAnimation(Motion.standard) { index -= 1 } }
-                                .accessibilityLabel("Previous image")
-                                .transition(.opacity)
-                        }
-                        Spacer()
-                        if index + 1 < urls.count {
-                            navArrow("chevron.right") { withAnimation(Motion.standard) { index += 1 } }
-                                .accessibilityLabel("Next image")
-                                .transition(.opacity)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .animatedSwap(index, animation: Motion.quick)
-                }
             }
 
-            ModalInspectorHeader(fadeColor: .paper) {
+            if capturingRegion, let img = currentImage {
+                RegionCaptureOverlay(
+                    handlesEscape: false,
+                    onCapture: { viewRect, size in
+                        captureRegion(viewRect, in: size, image: img)
+                    },
+                    onCancel: {
+                        withAnimation(Motion.quick) { capturingRegion = false }
+                    }
+                )
+                .transition(.opacity)
+            }
+
+            if !capturingRegion, showsNavArrows, urls.count > 1 {
+                HStack {
+                    if index > 0 {
+                        navArrow("chevron.left") { withAnimation(Motion.standard) { index -= 1 } }
+                            .accessibilityLabel("Previous image")
+                            .transition(.opacity)
+                    }
+                    Spacer()
+                    if index + 1 < urls.count {
+                        navArrow("chevron.right") { withAnimation(Motion.standard) { index += 1 } }
+                            .accessibilityLabel("Next image")
+                            .transition(.opacity)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .animatedSwap(index, animation: Motion.quick)
+            }
+        }
+        .safeAreaBar(edge: .top, spacing: 0) {
+            ModalInspectorHeader {
                 Text(currentTitle)
                     .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
                     .foregroundStyle(Color.primary)
@@ -150,7 +149,7 @@ struct MediaPreviewSheet: View {
                                     .font(.system(size: ModalMetrics.iconSize, weight: .semibold))
                                     .foregroundStyle(Color.primary)
                                     .frame(width: ModalMetrics.buttonSize - 4, height: ModalMetrics.buttonSize - 4)
-                                    .contentShape(.circle)
+                                    .hitArea(.circle)
                                     .animatedSwap(copied, animation: Motion.quick)
                             }
                             .buttonStyle(.plain)
@@ -164,7 +163,7 @@ struct MediaPreviewSheet: View {
                                     .font(.system(size: ModalMetrics.iconSize, weight: .semibold))
                                     .foregroundStyle(Color.primary)
                                     .frame(width: ModalMetrics.buttonSize - 4, height: ModalMetrics.buttonSize - 4)
-                                    .contentShape(.circle)
+                                    .hitArea(.circle)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Share image")
@@ -179,7 +178,7 @@ struct MediaPreviewSheet: View {
                                         .font(.system(size: ModalMetrics.iconSize, weight: .semibold))
                                         .foregroundStyle(capturingRegion ? Color.accentColor : Color.primary)
                                         .frame(width: ModalMetrics.buttonSize - 4, height: ModalMetrics.buttonSize - 4)
-                                        .contentShape(.circle)
+                                        .hitArea(.circle)
                                 }
                                 .buttonStyle(.plain)
                                 .help(capturingRegion ? "Cancel Selection" : "Select Region")

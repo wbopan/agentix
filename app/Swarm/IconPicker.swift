@@ -23,18 +23,18 @@ struct IconPicker: View {
     private static let groupTitles = ["dev": "Build", "research": "Research", "team": "Team", "life": "Life"]
 
     var body: some View {
-        ZStack(alignment: .top) {
-            Color.paper.ignoresSafeArea()
-            ScrollView {
-                VStack(spacing: 0) {
-                    row("Color") { colors }
-                    ForEach(Badge.groups, id: \.name) { g in
-                        row(Self.groupTitles[g.name] ?? g.name) { glyphs(g.glyphs) }
-                    }
+        ScrollView {
+            VStack(spacing: 0) {
+                row("Color") { colors }
+                ForEach(Badge.groups, id: \.name) { g in
+                    row(Self.groupTitles[g.name] ?? g.name) { glyphs(g.glyphs) }
                 }
-                .padding(.top, ModalMetrics.headerHeight + 4)
-                .padding(.bottom, 20)
             }
+            .padding(.top, 4)
+            .padding(.bottom, 20)
+        }
+        .background(Color.paper.ignoresSafeArea())
+        .safeAreaBar(edge: .top, spacing: 0) {
             header
         }
         .background {
@@ -50,7 +50,7 @@ struct IconPicker: View {
     }
 
     private var header: some View {
-        ModalInspectorHeader(fadeColor: .paper) {
+        ModalInspectorHeader {
             HStack(spacing: 10) {
                 AgentIcon(look: shown, size: 32)
                     .animatedSwap(shown, animation: Motion.quick)

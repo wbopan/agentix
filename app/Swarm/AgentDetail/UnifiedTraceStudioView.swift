@@ -102,7 +102,7 @@ struct UnifiedTraceStudioView: View {
         let subCount = info?.triggers?.subscriptions.count ?? 0
         let triggerCount = bgCount + wakeCount + subCount
 
-        return ModalInspectorHeader(showTopFade: false) {
+        return ModalInspectorHeader {
             HStack(spacing: ui(10)) {
                 Button {
                     guard canEdit else { return }
@@ -179,7 +179,7 @@ struct UnifiedTraceStudioView: View {
                         .foregroundStyle(Color.primary)
                         .padding(.horizontal, 9)
                         .frame(height: ModalMetrics.buttonSize - 4)
-                        .contentShape(.capsule)
+                        .hitArea(.capsule)
                     }
                     .buttonStyle(.plain)
                     .popover(isPresented: $showTriggersPopover, arrowEdge: .top) {
@@ -327,7 +327,7 @@ struct AgentDetailMoreMenu: View {
                     .font(.system(size: ModalMetrics.iconSize, weight: .semibold))
                     .foregroundStyle(Color.primary)
                     .frame(width: ModalMetrics.buttonSize - 4, height: ModalMetrics.buttonSize - 4)
-                    .contentShape(.circle)
+                    .hitArea(.circle)
             } else {
                 Image(systemName: "ellipsis")
                     .font(.system(size: ModalMetrics.iconSize, weight: .semibold))

@@ -24,7 +24,6 @@ enum ModalMetrics {
     static let headerHorizontalPadding: CGFloat = 14
     static let headerHeight: CGFloat = 60
 #endif
-    static let fadeTailHeight: CGFloat = 20
 }
 
 // MARK: - Liquid Glass Modal Controls
@@ -137,11 +136,13 @@ struct ModalGlassPrimaryButton: View {
         .buttonBorderShape(.capsule)
         .tint(.accentColor)
         .disabled(busy || isDisabled)
+        .accessibilityLabel(busy ? "\(title), in progress" : title)
         .animatedSwap(busy, animation: Motion.quick)
     }
 }
 
 /// Grouped Liquid Glass capsule pairing 2+ secondary controls (e.g. Triggers | More in Agent Detail).
+/// Sub-buttons inside must apply `.hitArea(...)` so clicks on transparent pixels register on macOS.
 struct ModalGlassCluster<Content: View>: View {
     @ViewBuilder let content: Content
 
@@ -164,31 +165,11 @@ struct ModalGlassClusterDivider: View {
     }
 }
 
-// MARK: - Floating Modal Headers & Top Scroll Fade
-
-/// Soft top-edge fade behind floating modal chrome so scrolled content melts gently under the glass controls.
-struct ModalTopFade: View {
-    let color: Color
-
-    var body: some View {
-        VStack(spacing: 0) {
-            color.opacity(0.94)
-            LinearGradient(
-                colors: [color.opacity(0.94), color.opacity(0)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: ModalMetrics.fadeTailHeight)
-        }
-        .padding(.bottom, -ModalMetrics.fadeTailHeight)
-        .allowsHitTesting(false)
-    }
-}
+// MARK: - Floating Modal Headers (placed via `.safeAreaBar(edge: .top, spacing: 0)` or top of split sheets)
 
 /// Form modal floating header: leading circular Liquid Glass close, centered title, trailing primary action.
 struct ModalFormHeader<Trailing: View>: View {
     let title: String
-    var fadeColor: Color = .paper
     let onClose: () -> Void
     @ViewBuilder let trailing: Trailing
 
@@ -210,16 +191,11 @@ struct ModalFormHeader<Trailing: View>: View {
         .padding(.top, ModalMetrics.headerTopPadding)
         .padding(.bottom, ModalMetrics.headerBottomPadding)
         .frame(minHeight: ModalMetrics.headerHeight)
-        .background(alignment: .top) {
-            ModalTopFade(color: fadeColor)
-        }
     }
 }
 
 /// Inspector modal floating header: leading identity/title, trailing Liquid Glass actions and close button.
 struct ModalInspectorHeader<Leading: View, Trailing: View>: View {
-    var fadeColor: Color = .paper
-    var showTopFade: Bool = true
     @ViewBuilder let leading: Leading
     @ViewBuilder let trailing: Trailing
 
@@ -234,10 +210,5 @@ struct ModalInspectorHeader<Leading: View, Trailing: View>: View {
         .padding(.top, ModalMetrics.headerTopPadding)
         .padding(.bottom, ModalMetrics.headerBottomPadding)
         .frame(minHeight: ModalMetrics.headerHeight)
-        .background(alignment: .top) {
-            if showTopFade {
-                ModalTopFade(color: fadeColor)
-            }
-        }
     }
 }

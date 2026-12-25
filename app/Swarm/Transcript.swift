@@ -125,25 +125,24 @@ struct BoardMessageDetail: View {
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            Color.paper.ignoresSafeArea()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if let heading = message.heading {
-                        Text(heading)
-                            .font(.ui(size: 17, weight: .semibold))
-                            .textSelection(.enabled)
-                    }
-                    MarkdownText(text: message.text, size: 16)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if let heading = message.heading {
+                    Text(heading)
+                        .font(.ui(size: 17, weight: .semibold))
                         .textSelection(.enabled)
                 }
-                .padding(.top, ModalMetrics.headerHeight + 12)
-                .padding(.horizontal, 20)
-                .padding(.bottom, 24)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                MarkdownText(text: message.text, size: 16)
+                    .textSelection(.enabled)
             }
-
-            ModalInspectorHeader(fadeColor: .paper) {
+            .padding(.top, 12)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Color.paper.ignoresSafeArea())
+        .safeAreaBar(edge: .top, spacing: 0) {
+            ModalInspectorHeader {
                 HStack(spacing: 10) {
                     Sym(icon, size: 18)
                         .foregroundStyle(message.dir == "out" ? Color.accentColor : Color.ink2)
@@ -487,73 +486,70 @@ struct StepDetail: View {
 
     var body: some View {
         let call = shown.tool.map { ToolCall($0) }
-        ZStack(alignment: .top) {
-            if !embedded {
-                Color.paper.ignoresSafeArea()
-            }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if !showsModalChrome {
-                        HStack(spacing: 12) {
-                            ToolIcon(name: StepText.icon(item), size: 22)
-                                .frame(width: 36, height: 36)
-                                .background(Color.bubble, in: .rect(cornerRadius: Corner.tile))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(call?.tool ?? title).font(.ui(size: 17, weight: .semibold)).lineLimit(2)
-                                if let sub = subtitle(call) { Text(sub).font(.ui(size: 14)).foregroundStyle(Color.ink2).lineLimit(1) }
-                            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if !showsModalChrome {
+                    HStack(spacing: 12) {
+                        ToolIcon(name: StepText.icon(item), size: 22)
+                            .frame(width: 36, height: 36)
+                            .background(Color.bubble, in: .rect(cornerRadius: Corner.tile))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(call?.tool ?? title).font(.ui(size: 17, weight: .semibold)).lineLimit(2)
+                            if let sub = subtitle(call) { Text(sub).font(.ui(size: 14)).foregroundStyle(Color.ink2).lineLimit(1) }
                         }
-                    }
-                    if shown.kind == "thought" {
-                        MarkdownText(text: shown.body, size: 16)
-                    } else if let t = shown.tool, let call {
-                        Facts(rows: call.facts)
-                        let post = t.post.flatMap { $0.isEmpty ? nil : $0 }
-                        if call.command != nil || !call.fields.isEmpty || post != nil {
-                            DetailSection(title: "Request") {
-                                if let c = call.command { CodeBlock(code: c, lang: "bash", label: "command") }
-                                if let post {
-                                    // A board post or a new member's brief: Markdown the agent wrote.
-                                    MarkdownText(text: post, size: 15)
-                                        .padding(12)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(Color.bubble, in: .rect(cornerRadius: Corner.block))
-                                    let rest = call.fields.filter { f in
-                                        if case .text(let s) = f.value { return s != post }
-                                        return true
-                                    }
-                                    if !rest.isEmpty { Fields(fields: rest) }
-                                } else if !call.fields.isEmpty {
-                                    Fields(fields: call.fields)
-                                }
-                            }
-                        }
-                        if !call.outputs.isEmpty || call.response != nil {
-                            DetailSection(title: "Response") {
-                                ForEach(Array(call.outputs.enumerated()), id: \.offset) { _, o in
-                                    CodeBlock(code: o.text, lang: "text", label: o.label)
-                                }
-                                if let r = call.response {
-                                    if call.outputs.isEmpty {
-                                        CodeBlock(code: r, lang: call.responseIsJSON ? "json" : "text",
-                                                  label: call.responseIsJSON ? "json" : (call.command != nil ? "output" : "text"))
-                                    } else {
-                                        RawFold(title: "Response JSON", json: r)
-                                    }
-                                }
-                            }
-                        }
-                        if let r = call.request, !call.fields.isEmpty { RawFold(title: "Request JSON", json: r) }
                     }
                 }
-                .padding(.top, showsModalChrome ? ModalMetrics.headerHeight + 12 : 20)
-                .padding(.horizontal, 20)
-                .padding(.bottom, 24)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                if shown.kind == "thought" {
+                    MarkdownText(text: shown.body, size: 16)
+                } else if let t = shown.tool, let call {
+                    Facts(rows: call.facts)
+                    let post = t.post.flatMap { $0.isEmpty ? nil : $0 }
+                    if call.command != nil || !call.fields.isEmpty || post != nil {
+                        DetailSection(title: "Request") {
+                            if let c = call.command { CodeBlock(code: c, lang: "bash", label: "command") }
+                            if let post {
+                                // A board post or a new member's brief: Markdown the agent wrote.
+                                MarkdownText(text: post, size: 15)
+                                    .padding(12)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color.bubble, in: .rect(cornerRadius: Corner.block))
+                                let rest = call.fields.filter { f in
+                                    if case .text(let s) = f.value { return s != post }
+                                    return true
+                                }
+                                if !rest.isEmpty { Fields(fields: rest) }
+                            } else if !call.fields.isEmpty {
+                                Fields(fields: call.fields)
+                            }
+                        }
+                    }
+                    if !call.outputs.isEmpty || call.response != nil {
+                        DetailSection(title: "Response") {
+                            ForEach(Array(call.outputs.enumerated()), id: \.offset) { _, o in
+                                CodeBlock(code: o.text, lang: "text", label: o.label)
+                            }
+                            if let r = call.response {
+                                if call.outputs.isEmpty {
+                                    CodeBlock(code: r, lang: call.responseIsJSON ? "json" : "text",
+                                              label: call.responseIsJSON ? "json" : (call.command != nil ? "output" : "text"))
+                                } else {
+                                    RawFold(title: "Response JSON", json: r)
+                                }
+                            }
+                        }
+                    }
+                    if let r = call.request, !call.fields.isEmpty { RawFold(title: "Request JSON", json: r) }
+                }
             }
-
+            .padding(.top, showsModalChrome ? 12 : 20)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(embedded ? Color.clear : Color.paper)
+        .safeAreaBar(edge: .top, spacing: 0) {
             if showsModalChrome {
-                ModalInspectorHeader(fadeColor: .paper) {
+                ModalInspectorHeader {
                     HStack(spacing: 10) {
                         ToolIcon(name: StepText.icon(item), size: 19)
                             .frame(width: 32, height: 32)
@@ -574,6 +570,13 @@ struct StepDetail: View {
                 } trailing: {
                     ModalGlassCloseButton { dismiss() }
                 }
+            }
+        }
+        .background {
+            if !embedded && !showCloseButton {
+                Button("Close") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .hidden()
             }
         }
         .modifier(StepDetailPresentation(embedded: embedded))
@@ -841,20 +844,19 @@ struct MarkdownSourceView: View {
     @State private var copied = false
 
     var body: some View {
-        ZStack(alignment: .top) {
-            Color.paper.ignoresSafeArea()
-            ScrollView {
-                Text(text)
-                    .font(.ui(size: 14, design: .monospaced))
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, ModalMetrics.headerHeight + 12)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 24)
-            }
-
-            ModalInspectorHeader(fadeColor: .paper) {
+        ScrollView {
+            Text(text)
+                .font(.ui(size: 14, design: .monospaced))
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 12)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 24)
+        }
+        .background(Color.paper.ignoresSafeArea())
+        .safeAreaBar(edge: .top, spacing: 0) {
+            ModalInspectorHeader {
                 Text("Markdown")
                     .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
                     .foregroundStyle(Color.primary)
