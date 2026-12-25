@@ -137,21 +137,17 @@ struct PaneInlineTabStrip: View {
                         editingWebTabID = nil
                     }
                     if let next {
-                        withAnimation(Motion.quick) {
-                            proxy.scrollTo(next, anchor: .center)
-                        }
+                        scrollTabIntoView(next, proxy: proxy, animated: true)
                     }
                 }
                 .onChange(of: Int(geo.size.width)) { _, _ in
                     if let activeTabID {
-                        proxy.scrollTo(activeTabID, anchor: .center)
+                        scrollTabIntoView(activeTabID, proxy: proxy, animated: false)
                     }
                 }
                 .onChange(of: editingWebTabID) { _, next in
                     if let next {
-                        withAnimation(Motion.quick) {
-                            proxy.scrollTo(PaneTab.web(next).id, anchor: .center)
-                        }
+                        scrollTabIntoView(PaneTab.web(next).id, proxy: proxy, animated: true)
                     }
                 }
             }
@@ -164,6 +160,20 @@ struct PaneInlineTabStrip: View {
             )
         }
         .frame(height: trackHeight)
+    }
+
+    /// Defers `scrollTo` to the next main-loop pass so updated tab widths (e.g. URL editing expansion
+    /// or initial `GeometryReader` layout) commit to `ScrollView`'s content size before scrolling.
+    private func scrollTabIntoView(_ id: String, proxy: ScrollViewProxy, animated: Bool) {
+        DispatchQueue.main.async {
+            if animated {
+                withAnimation(Motion.quick) {
+                    proxy.scrollTo(id, anchor: .center)
+                }
+            } else {
+                proxy.scrollTo(id, anchor: .center)
+            }
+        }
     }
 
     private func tabTitle(_ tab: PaneTab) -> String {
@@ -190,11 +200,11 @@ struct PaneInlineTabStrip: View {
 
 #if os(macOS)
         let minInactive: CGFloat = 96
-        let minActive: CGFloat = 168
+        let minActive: CGFloat = min(usable, 168)
         let minEditing: CGFloat = min(usable, max(210, usable * 0.65))
 #else
         let minInactive: CGFloat = 108
-        let minActive: CGFloat = 176
+        let minActive: CGFloat = min(usable, 176)
         let minEditing: CGFloat = min(usable, max(220, usable * 0.68))
 #endif
 
@@ -300,8 +310,11 @@ struct PhonePaneTabStrip: View {
                     .padding(.top, 2)
                     .padding(.bottom, 9)
                     .onChange(of: activeTabID, initial: true) { _, next in
-                        withAnimation(Motion.quick) {
-                            proxy.scrollTo(next ?? "overview", anchor: .center)
+                        let target = next ?? "overview"
+                        DispatchQueue.main.async {
+                            withAnimation(Motion.quick) {
+                                proxy.scrollTo(target, anchor: .center)
+                            }
                         }
                     }
                 }
@@ -445,31 +458,30 @@ private struct SafariCompactTabCell: View {
     }
 
     private var standardPill: some View {
-        ZStack {
+        HStack(spacing: 5) {
+            leadingSlot
+
+            Text(title)
+                .font(.system(size: compact ? 12.5 : PaneSafariBar.labelSize - 0.5, weight: isActive ? .semibold : .medium))
+                .foregroundStyle(isActive ? Color.primary : Color.tabInactiveInk)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: compact ? 156 : .infinity, alignment: compact ? .leading : .center)
+                .allowsHitTesting(false)
+
+            trailingSlot
+        }
+        .padding(.leading, 9)
+        .padding(.trailing, trailingPadding)
+        .frame(height: pillHeight)
+        .background {
             Button(action: onSelect) {
                 Color.hitFill
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(title)
-
-            HStack(spacing: 5) {
-                leadingSlot
-
-                Text(title)
-                    .font(.system(size: compact ? 12.5 : PaneSafariBar.labelSize - 0.5, weight: isActive ? .semibold : .medium))
-                    .foregroundStyle(isActive ? Color.primary : Color.tabInactiveInk)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: compact ? 156 : .infinity, alignment: compact ? .leading : .center)
-                    .allowsHitTesting(false)
-
-                trailingSlot
-            }
-            .padding(.leading, 9)
-            .padding(.trailing, trailingPadding)
         }
-        .frame(height: pillHeight)
         .background(pillBackground, in: Capsule())
         .overlay(
             Capsule()
@@ -755,8 +767,8 @@ private struct SafariCompactTabCell: View {
     }
 }
 
-/// Active Safari Compact web tab pill: displays domain + reload/menu at rest and converts in-place
-/// to an editable URL input on tap, blank page creation, or `⌘L`.
+/// Active Safari Compact web tab pill: displays domain + page menu (plus Stop while loading) at
+/// rest and converts in-place to an editable URL input on tap, blank page creation, or `⇧⌘L`.
 private struct SafariInlineWebTabPill: View {
     @Environment(Nav.self) private var nav
     let webTab: WebTab
@@ -788,6 +800,7 @@ private struct SafariInlineWebTabPill: View {
 
                 TextField("Search or enter website name", text: $draft)
                     .textFieldStyle(.plain)
+                    .focusEffectDisabled()
                     .font(.system(size: PaneSafariBar.labelSize - 0.5))
                     .foregroundStyle(.primary)
                     .urlKeyboard()
