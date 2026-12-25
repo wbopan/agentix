@@ -165,12 +165,15 @@ Use these; do not draw another version. Names are where the one implementation l
  inside `NavigationSplitView`'s detail column directly, so chat titles, Channels switcher, and
  Runtime section pickers use native toolbar items on both iOS/iPadOS and macOS (zero Catalyst
  titlebar overlays or private AppKit reflection, enforced by `agent-state-check.js`).
-- Put the Mac pane controls and closed toggle in native toolbar items alongside the chat title.
+- Put the Mac pane controls and closed toggle in native toolbar items alongside a flexible spacer.
  AppKit receives clicks in the title bar even when a button is visible underneath it.
- Keep the content clear of the toolbar without adding another row. On Mac the chat scrolls
- below the transparent toolbar and the page fades the top edge. Keep the pane fade on paper
- so the toolbar and pane materials do not form a bright band in dark mode. In narrow web panes,
- keep the address editable and move history navigation into the page menu.
+ Keep the content clear of the toolbar without adding another row. On Mac the main chat extends
+ behind a standard 52 pt translucent glass titlebar (`MacChatHeaderBar`: in-window `MacHeaderGlass`,
+ 15 pt semibold leading title, and a 0.5 pt `Color.cardHairline` bottom separator aligned with the
+ right pane) with the web `.top-fade` gradient disabled (`suppressTopFade = true`), so scrolled
+ messages remain softly visible through the glass without a paper fade band. Keep the right pane
+ fade on paper so the toolbar and pane materials do not form a bright band in dark mode. In narrow
+ web panes, keep the address editable and move history navigation into the page menu.
 - Pane page title: `PaneTitle` (Overview), the same in the iPad/Mac pane bar and the iPhone drawer.
 - Custom glass control: `.glassControl(shape)` (`.glassEffect(.regular.interactive)`), which
  gives native press feedback (brightens and grows). Never hand-roll glass or its press. Over a

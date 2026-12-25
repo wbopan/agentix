@@ -11,6 +11,9 @@ enum PaneToolbar {
 extension EnvironmentValues {
     /// A visible split has its own chat column. Zero means the pane covers it.
     @Entry var chatColumnWidth: CGFloat? = nil
+    /// The Mac window's top toolbar height (~52 pt windowed, 0 pt fullscreen), shared so the main
+    /// chat header and right pane align their bar height and bottom hairline cleanly.
+    @Entry var windowTopInset: CGFloat = 52
 }
 #endif
 
@@ -141,6 +144,7 @@ struct SplitDetail<Content: View>: View {
                     content.frame(maxWidth: .infinity)
 #if os(macOS)
                         .environment(\.chatColumnWidth, visible ? (over ? 0 : chatWidth) : nil)
+                        .environment(\.windowTopInset, windowTopInset)
 #endif
                     if visible, !over, let scopeID {
                         Divider()
@@ -237,6 +241,7 @@ struct SplitDetail<Content: View>: View {
 #if os(macOS)
             .toolbar {
                 if canShow, !visible {
+                    ToolbarSpacer(.flexible, placement: .primaryAction)
                     ToolbarItem(placement: .primaryAction) {
                         PaneSidebarToggle(statusColor: closedStatusColor)
                             .padding(.trailing, PaneSafariBar.horizontalPad)

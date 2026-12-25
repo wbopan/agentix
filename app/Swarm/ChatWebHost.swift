@@ -1470,6 +1470,11 @@ final class ChatWebHost {
     var bottomInset: Double = 0 {
         didSet { if bottomInset != oldValue { sendInset(top: effectiveTopInset, bottom: bottomInset) } }
     }
+    /// Disables the web page's top paper fade (`.top-fade`) when a native translucent header bar
+    /// sits directly over the scrolling transcript (Mac main chat).
+    var suppressTopFade: Bool = false {
+        didSet { if suppressTopFade != oldValue { sendInset(top: effectiveTopInset, bottom: bottomInset, topFade: !suppressTopFade) } }
+    }
     var lastSentTopInset: Double = 0
 #if os(iOS)
     /// Interactive keyboard-dismiss tracking state (used by `ChatWebHostDelivery.swift`).

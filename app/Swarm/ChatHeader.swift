@@ -37,6 +37,53 @@ struct ChatHeader: View {
     }
 }
 
+#if os(macOS)
+/// Native macOS standard column titlebar for the main chat pane: edge-to-edge in-window translucent
+/// glass (`MacHeaderGlass`), crisp bottom hairline aligned with the right pane, and leading title
+/// matching standard macOS unified toolbar proportions (52 pt height, 15 pt semibold title).
+/// Non-interactive so `TitlebarBackground` owns window dragging and double-click zoom.
+struct MacChatHeaderBar: View {
+    let title: String
+    let height: CGFloat
+    let leadingInset: CGFloat
+    let trailingInset: CGFloat
+
+    static let titleSize: CGFloat = 15
+    static let standardLeadingInset: CGFloat = 20
+    static let collapsedSidebarLeadingInset: CGFloat = 136
+    static let standardTrailingInset: CGFloat = 20
+    static let closedPaneTrailingInset: CGFloat = 56
+
+    var body: some View {
+        let _ = Perf.count("body.MacChatHeaderBar")
+        if height > 0 {
+            VStack(spacing: 0) {
+                ZStack(alignment: .leading) {
+                    MacHeaderGlass()
+                    Text(title)
+                        .font(.system(size: Self.titleSize, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.leading, leadingInset)
+                        .padding(.trailing, trailingInset)
+                        .transaction(value: title) { $0.animation = nil }
+                }
+                .frame(height: height)
+                Rectangle()
+                    .fill(Color.cardHairline)
+                    .frame(height: 0.5)
+            }
+            .frame(maxWidth: .infinity)
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityLabel(title)
+        }
+    }
+}
+#endif
+
 /// The soft top edge behind the floating headers. On iOS the material fades
 /// out downwards, under a paper wash that fades faster, so text passing under the header
 /// softens instead of running into the title. Laid out with its bottom where the effect ends;

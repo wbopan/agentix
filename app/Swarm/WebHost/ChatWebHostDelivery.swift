@@ -123,8 +123,14 @@ extension ChatWebHost {
 
     var effectiveTopInset: Double {
         guard minTopClearance > 0 else { return topInset }
+#if os(macOS)
+        // On macOS, WKWebView's CSS env(safe-area-inset-top) stays 0 even when NSView.safeAreaInsets.top
+        // reflects the window toolbar height; pass the full top clearance in --inset-top.
+        return max(topInset, minTopClearance)
+#else
         let safeTop = Double(webView.safeAreaInsets.top)
         return max(topInset, max(0, minTopClearance - safeTop))
+#endif
     }
 
     func updateEffectiveTopInset(force: Bool = false) {
@@ -134,10 +140,11 @@ extension ChatWebHost {
         sendInset(top: next, bottom: bottomInset)
     }
 
-    func sendInset(top: Double? = nil, bottom: Double? = nil) {
+    func sendInset(top: Double? = nil, bottom: Double? = nil, topFade: Bool? = nil) {
         var msg: [String: Any] = ["type": "inset"]
         if let top { msg["top"] = top }
         if let bottom { msg["bottom"] = bottom }
+        if let topFade { msg["topFade"] = topFade }
         sendOrQueue(msg)
     }
 
@@ -344,10 +351,11 @@ extension ChatWebHost {
 #endif
         let top = effectiveTopInset
         lastSentTopInset = top
-        if top != 0 || bottomInset != 0 {
+        if top != 0 || bottomInset != 0 || suppressTopFade {
             var insetMsg: [String: Any] = ["type": "inset"]
             if top != 0 { insetMsg["top"] = top }
             if bottomInset != 0 { insetMsg["bottom"] = bottomInset }
+            if suppressTopFade { insetMsg["topFade"] = false }
             deliver(insetMsg)
         }
         defaultsObserver = defaultsObserver ?? NotificationCenter.default.addObserver(

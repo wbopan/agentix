@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ClientInfo, JsonRpcRequest, ToolsCallParams, api } from "../src";
+import { ClientInfo, JsonRpcRequest, ToolsCallParams, api, bridge } from "../src";
 
 describe("MCP requests", () => {
   it("takes params: null and _meta: null, as Pydantic and serde clients send them", () => {
@@ -55,5 +55,10 @@ describe("app request bodies", () => {
       expect(schema.safeParse({ text: "hi", client_msg_id: "x".repeat(129) }).success).toBe(false);
       expect(schema.safeParse({ text: "hi", client_msg_id: 12345 }).success).toBe(false);
     }
+  });
+  it("accepts optional topFade flag on bridge inset messages", () => {
+    expect(bridge.ChatMessage.safeParse({ type: "inset", top: 58, bottom: 0, topFade: false }).success).toBe(true);
+    expect(bridge.ChatMessage.safeParse({ type: "inset", top: 6 }).success).toBe(true);
+    expect(bridge.ChatMessage.safeParse({ type: "inset", topFade: "off" }).success).toBe(false);
   });
 });

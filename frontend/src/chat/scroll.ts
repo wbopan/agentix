@@ -118,7 +118,7 @@ export function createScrollController(deps: ScrollDeps) {
   })();
 
   function syncTopFade(): void {
-    topFade.classList.toggle("on", appState.screen === "chat" && window.scrollY > 4);
+    topFade.classList.toggle("on", appState.topFade && appState.screen === "chat" && window.scrollY > 4);
   }
 
   const safeProbe = document.createElement("div");

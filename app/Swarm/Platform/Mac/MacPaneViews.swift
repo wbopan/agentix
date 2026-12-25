@@ -29,6 +29,29 @@ struct TitlebarBackground: NSViewRepresentable {
     }
 }
 
+/// Native in-window glass material for the Mac main chat header bar. Blurs scrolling transcript
+/// content directly behind the bar while staying click-through so `TitlebarBackground` handles
+/// window dragging and double-click zoom.
+struct MacHeaderGlass: NSViewRepresentable {
+    func makeNSView(context: Context) -> PassThroughVisualEffectView {
+        let view = PassThroughVisualEffectView()
+        view.material = .headerView
+        view.blendingMode = .withinWindow
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ view: PassThroughVisualEffectView, context: Context) {
+        if view.material != .headerView { view.material = .headerView }
+        if view.blendingMode != .withinWindow { view.blendingMode = .withinWindow }
+        if view.state != .active { view.state = .active }
+    }
+
+    final class PassThroughVisualEffectView: NSVisualEffectView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
 /// The strip on the edge between two columns: drag to resize, double-click to reset, the
 /// column-resize pointer while over it, and a hairline highlight while hovered or dragged.
 struct PaneResizeHandle: NSViewRepresentable {

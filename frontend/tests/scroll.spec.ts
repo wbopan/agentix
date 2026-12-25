@@ -36,6 +36,9 @@ test("ios white-screen and single-layer reveal @gate", async ({ browser, baseURL
 test("mac composer dock and pending tray motion @gate", async ({ browser, baseURL }) => {
   await runMacComposerMotionTest(browser, baseURL);
 });
+test("top fade suppression for native Mac header @gate", async ({ browser, baseURL }) => {
+  await runTopFadeSuppressionTest(browser, baseURL);
+});
 
 // The app shows the last 80 items: a new item at the bottom also drops the first one. That must
 // animate like any new item and keep the bottom, not render as "older messages loaded above".
@@ -1868,5 +1871,57 @@ async function runMacComposerMotionTest(browser, baseUrl) {
   assert(errors.length === 0, `mac composer motion errors:\n${errors.join("\n")}`);
   await page.close();
   console.log("mac composer dock and pending tray motion test: PASSED");
+}
+
+async function runTopFadeSuppressionTest(browser, baseUrl) {
+  const page = await browser.newPage({ viewport: { width: 960, height: 700 }, colorScheme: "light" });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  await page.goto(`${baseUrl}/index.html?demo=chat&platform=mac`, { waitUntil: "networkidle" });
+  await sendDock(page);
+  await page.waitForTimeout(200);
+  const res = await page.evaluate(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const items = [];
+    for (let i = 0; i < 40; i += 1) {
+      items.push({ id: `tf${i}`, ord: 100 + i, kind: i % 2 ? "agent" : "user", text: `Line ${i} with enough copy to scroll cleanly under the header.` });
+    }
+    window.SwarmChat.receive({ type: "setSession", sessionId: "tf", title: "Header", items });
+    await wait(150);
+    window.scrollTo(0, 200);
+    window.dispatchEvent(new Event("scroll"));
+    await wait(60);
+    const fade = document.getElementById("top-fade");
+    const defaultOn = Boolean(fade && fade.classList.contains("on") && getComputedStyle(fade).display !== "none");
+
+    window.SwarmChat.receive({ type: "inset", top: 58, bottom: 0, topFade: false });
+    window.dispatchEvent(new Event("scroll"));
+    await wait(60);
+    const suppressedOff = Boolean(
+      fade &&
+      !fade.classList.contains("on") &&
+      document.documentElement.dataset.topFade === "off" &&
+      getComputedStyle(fade).display === "none",
+    );
+    const rootPadTop = parseFloat(getComputedStyle(document.getElementById("root")!).paddingTop);
+
+    window.SwarmChat.receive({ type: "inset", top: 6, topFade: true });
+    window.dispatchEvent(new Event("scroll"));
+    await wait(60);
+    const restoredOn = Boolean(
+      fade &&
+      fade.classList.contains("on") &&
+      !("topFade" in document.documentElement.dataset) &&
+      getComputedStyle(fade).display !== "none",
+    );
+    return { defaultOn, suppressedOff, restoredOn, rootPadTop };
+  });
+  assert(res.defaultOn, `expected .top-fade active by default when scrolled: ${JSON.stringify(res)}`);
+  assert(res.suppressedOff, `expected topFade: false to hide .top-fade: ${JSON.stringify(res)}`);
+  assert(res.rootPadTop >= 69, `expected --inset-top: 58px + 12px root padding, got ${res.rootPadTop}`);
+  assert(res.restoredOn, `expected topFade: true to restore .top-fade: ${JSON.stringify(res)}`);
+  assert(errors.length === 0, `top fade suppression errors:\n${errors.join("\n")}`);
+  await page.close();
+  console.log("top fade suppression test: PASSED");
 }
 

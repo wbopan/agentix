@@ -147,7 +147,7 @@ export const ChatMessage = z.discriminatedUnion("type", [
     theme: z.string().optional(),
     perf: z.boolean().optional(),
   }),
-  msg("inset", { top: z.number().optional(), bottom: z.number().optional() }),
+  msg("inset", { top: z.number().optional(), bottom: z.number().optional(), topFade: z.boolean().optional() }),
   msg("setSession", {
     sessionId: z.string(),
     items: z.array(loose),

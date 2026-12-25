@@ -2644,6 +2644,7 @@ html[data-platform="mac"] .qr-chip { padding: 4px 11px; }
   background: linear-gradient(to bottom, var(--paper) 0%, color-mix(in srgb, var(--paper) 75%, transparent) 48%, transparent 100%);
 }
 .top-fade.on { opacity: 1; }
+html[data-top-fade="off"] .top-fade { display: none; }
 
 @media (any-hover: hover) {
   .att-output-row:hover,
