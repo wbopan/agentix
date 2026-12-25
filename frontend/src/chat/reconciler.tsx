@@ -751,12 +751,19 @@ export function createReconciler(deps: ReconcilerDeps) {
       for (const [wrapEl, fromRect, fromRadius] of cardMorphs) {
         const nextCard = wrapEl.querySelector<HTMLElement>(".icard");
         if (nextCard) {
-          motion.animateBoxFrom(nextCard, fromRect, fromRadius, { duration: motionMs(260), morphWidth: false });
+          const anim = motion.animateBoxFrom(nextCard, fromRect, fromRadius, { duration: motionMs(260), morphWidth: false });
+          if (!anim) {
+            const shrink = fromRect.height - nextCard.getBoundingClientRect().height;
+            if (shrink > 0.5) scroll.preserveFloor(shrink);
+          }
           const receiptEl = nextCard.querySelector<HTMLElement>(".icard-receipt");
           if (receiptEl) {
             receiptEl.classList.add("morph-in");
             motion.syncElementAnims(receiptEl);
           }
+        } else if (wrapEl.isConnected) {
+          const shrink = fromRect.height - wrapEl.offsetHeight;
+          if (shrink > 0.5) scroll.preserveFloor(shrink);
         }
       }
       if (qMorphFrom) {
@@ -801,6 +808,7 @@ export function createReconciler(deps: ReconcilerDeps) {
         scroll.followBottom(Math.max(motionMs(360), motionMs(420) + maxEnterDelayMs));
       }
       fillOlder();
+      scroll.reportContentHeight();
       scroll.syncBackBottom();
       scroll.syncTopFade();
       if (fromPlaceholder) scroll.arrive(nativeCover);

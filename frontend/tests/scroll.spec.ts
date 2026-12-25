@@ -1595,6 +1595,39 @@ async function runWhiteScreenAndRevealTest(browser, baseUrl) {
   assert(placeholderRev.revealed && Math.abs(placeholderRev.gap) <= 2,
     `placeholder -> transcript failed to reveal parked at bottom: ${JSON.stringify(placeholderRev)}`);
 
+  // 4. Self-healing dock deferral latch: if native sends `keyboardMoving: true` and drops `settled`,
+  // `--dock-height` must recover automatically after the busy timeout instead of sticking forever.
+  // Also verify short chats report real `#root` `contentHeight` (< innerHeight) to Swift so native
+  // keyboard tracking never confuses `body { min-height: 100dvh }` for a full-screen transcript.
+  const recovery = await page.evaluate(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    window.__swarmSent = [];
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "short-self-heal", title: "Short", state: "idle",
+      working: false, items: [{ id: "su1", ord: 1, kind: "user", text: "Hi" }],
+    });
+    await wait(350);
+    const shortHeights = (window.__swarmSent || [])
+      .filter((m) => m.action === "contentHeight")
+      .map((m) => m.height);
+    const padOf = () => parseFloat(getComputedStyle(document.getElementById("root")).paddingBottom);
+    const dockVar = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--dock-height"));
+    // Keyboard starts dismissing with `keyboardMoving: true`, then `settled` is intentionally dropped.
+    window.SwarmChat.receive({
+      type: "dock", height: 120, keyboard: 0, duration: 0.25, keyboardMoving: true,
+      panel: [16, innerWidth - 32, 112],
+    });
+    const duringDockVar = dockVar();
+    await wait(950); // past duration (250ms) + 500ms self-heal window
+    const healedDockVar = dockVar();
+    const healedPad = padOf();
+    return { shortHeights, duringDockVar, healedDockVar, healedPad };
+  });
+  assert(recovery.shortHeights.length > 0 && recovery.shortHeights.at(-1) < 700,
+    `short chat must report real #root contentHeight (< viewport 874px): ${JSON.stringify(recovery)}`);
+  assert(recovery.duringDockVar > 400 && Math.abs(recovery.healedDockVar - 120) <= 1,
+    `dockLayoutDeferred latch failed to self-heal after dropped settled: ${JSON.stringify(recovery)}`);
+
   assert(errors.length === 0, `white-screen & reveal test errors:\n${errors.join("\n")}`);
   await page.close();
   console.log("ios white-screen and single-layer reveal test: PASSED");

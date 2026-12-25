@@ -491,16 +491,29 @@ extension ChatWebHost {
     }
 
     func handleKeyboardNotification(name: Notification.Name, endFrame: CGRect, duration: Double, curveRaw: UInt) {
+        let wasTracking = keyboardTrack != nil
         stopKeyboardTrack(settle: false)
         let hiding = name == UIResponder.keyboardWillHideNotification
         lastKeyboardEndFrame = hiding ? .zero : endFrame
-        guard let owner = webView.owner, owner.hostWebView === webView, owner.window != nil else { return }
+        guard let owner = webView.owner, owner.hostWebView === webView, owner.window != nil else {
+            if wasTracking || keyboardScrollMotion != nil || keyboardScrollInset > 0 {
+                settleKeyboardDock(targetKbExtra: 0)
+            }
+            return
+        }
         let overlap = hiding ? 0 : Self.dockedKeyboardOverlap(endFrame: endFrame, in: owner)
         // A full keyboard on screen means typing is on it; a connected keyboard's shortcut bar means not.
         if MotionProbe.enabled {
             MotionProbe.log("kb \(name.rawValue.replacingOccurrences(of: "UIKeyboard", with: "")) end=\(NSCoder.string(for: endFrame)) overlap=\(overlap)")
         }
-        guard abs(overlap - owner.keyboardOverlap) > 0.5 else { return }
+        guard abs(overlap - owner.keyboardOverlap) > 0.5 else {
+            // An interactive swipe-down can reach overlap == 0 before `keyboardWillHide` arrives:
+            // always settle so JS unlocks `dockLayoutDeferred` and shrinks `--dock-height`.
+            if wasTracking || keyboardScrollMotion != nil || keyboardScrollInset > 0 {
+                settleKeyboardDock(targetKbExtra: owner.keyboardExtraCovers)
+            }
+            return
+        }
         let startOverlap = owner.keyboardOverlap
         let startKbExtra = owner.keyboardExtraCovers
         owner.keyboardChanged(overlap: overlap, duration: duration, curveRaw: curveRaw)
@@ -520,7 +533,7 @@ extension ChatWebHost {
         } else {
             DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
                 guard let self, self.keyboardSettleMark == mark else { return }
-                self.settleKeyboardDock(targetKbExtra: endKbExtra)
+                self.settleKeyboardDock(targetKbExtra: self.webView.owner?.keyboardExtraCovers ?? endKbExtra)
             }
         }
     }
@@ -540,6 +553,7 @@ extension ChatWebHost {
                 // duration instead of snapping with `duration: 0`.
                 if let rem = owner.keyboardAnimationRemaining {
                     owner.keyboardChanged(overlap: overlap, duration: rem.duration, curveRaw: rem.curveRaw)
+                    retargetKeyboardScrollMotion(endOverlap: overlap, endKbExtra: owner.keyboardExtraCovers)
                 } else {
                     owner.keyboardChanged(overlap: overlap, duration: 0, curveRaw: 7)
                 }
@@ -550,15 +564,20 @@ extension ChatWebHost {
         if !kbMoving, pendingDockAckSeq == nil, let owner = webView.owner, owner.hostWebView === webView {
             keyboardInsetBakedInCSS = owner.keyboardExtraCovers
         }
-        if pendingBootstrapOnAdopt, ready, ScrollIndicatorPolicy.canAdoptFrame(webView.frame),
-           var payload = latestBootstrap {
+        if pendingBootstrapOnAdopt, ready, ScrollIndicatorPolicy.canAdoptFrame(webView.frame) {
+            let hadPatches = hadPatchWhileDeferred
             pendingBootstrapOnAdopt = false
-            if (payload["type"] as? String) == "setSession" {
-                payload["nativeCover"] = (swapCover != nil || webView.alpha < 1)
-                latestBootstrap = payload
+            hadPatchWhileDeferred = false
+            if hadPatches, let onReloadReady {
+                onReloadReady()
+            } else if var payload = latestBootstrap {
+                if (payload["type"] as? String) == "setSession" {
+                    payload["nativeCover"] = (swapCover != nil || webView.alpha < 1)
+                    latestBootstrap = payload
+                }
+                deliver(payload)
+                if swapPending { armSwap() }
             }
-            deliver(payload)
-            if swapPending { armSwap() }
         }
 #else
         syncComposerCovers(animated: nil)
@@ -591,6 +610,12 @@ extension ChatWebHost {
 #if os(iOS)
             if let seq = body["seq"] as? Int {
                 completeDockAck(seq: seq)
+            }
+#endif
+        case "contentHeight":
+#if os(iOS)
+            if let h = (body["height"] as? NSNumber)?.doubleValue {
+                reportedContentHeight = CGFloat(max(0, h))
             }
 #endif
         case "send":

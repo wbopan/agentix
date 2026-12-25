@@ -57,7 +57,9 @@ export function createScrollController(deps: ScrollDeps) {
   let floorSteadyAt = 0;
   let floorEasing = false;
   let floorGiving = false;
+  let floorEaseTimer = 0;
   let inRenderChat = false;
+  let lastReportedContentHeight = -1;
 
   let arriveUntil = 0;
   let arriveOk = 0;
@@ -76,6 +78,7 @@ export function createScrollController(deps: ScrollDeps) {
   const dockState: DockState = { covers: 0, keyboard: 0, panel: null, mask: 0 };
   let dockReported = -1;
   let dockLayoutDeferred = false;
+  let dockDeferTimer = 0;
   let dockPanelKey = "";
   let dockGrowth = 0;
   let lastViewportWidth = window.innerWidth;
@@ -157,6 +160,32 @@ export function createScrollController(deps: ScrollDeps) {
   function contentHeight(): number {
     const height = appState.screen === "chat" ? root.offsetHeight : document.documentElement.scrollHeight;
     return height - floorHeight();
+  }
+
+  function reportContentHeight(): void {
+    if (appState.screen !== "chat") return;
+    const h = Math.max(0, Math.round(contentHeight()));
+    if (Math.abs(h - lastReportedContentHeight) < 1) return;
+    lastReportedContentHeight = h;
+    postToSwift({ action: "contentHeight", height: h });
+  }
+
+  function clearFloorEaseTimer(): void {
+    if (floorEaseTimer) {
+      window.clearTimeout(floorEaseTimer);
+      floorEaseTimer = 0;
+    }
+  }
+
+  function scheduleFloorEaseWake(now: number): void {
+    clearFloorEaseTimer();
+    if (floorHeight() <= 0 || appState.screen !== "chat" || reduceMotion.matches) return;
+    const holdMs = appState.working ? 1800 : 400;
+    const wait = Math.max(24, holdMs - (now - floorSteadyAt) + 16);
+    floorEaseTimer = window.setTimeout(() => {
+      floorEaseTimer = 0;
+      if (appState.screen === "chat" && floorHeight() > 0) followBottom();
+    }, wait);
   }
 
   function setFloor(h: number): void {
@@ -297,6 +326,7 @@ export function createScrollController(deps: ScrollDeps) {
     if (!arriveUntil) return;
     arriveUntil = 0;
     root.classList.remove("arriving");
+    reportContentHeight();
     reportArrival(appState.sessionId);
   }
 
@@ -412,9 +442,13 @@ export function createScrollController(deps: ScrollDeps) {
     }
     pinBlock();
     loopContent = contentHeight();
+    reportContentHeight();
     if (gliding || arriveUntil || now < loopUntil || (stickToBottom && settling(now)) ||
-        floorHeight() > 0) {
+        (floorHeight() > 0 && (!appState.working || floorEasing || now - floorSteadyAt >= 1800))) {
+      clearFloorEaseTimer();
       loopRaf = requestAnimationFrame(scrollFrame);
+    } else if (floorHeight() > 0 && appState.working) {
+      scheduleFloorEaseWake(now);
     }
   }
 
@@ -458,10 +492,29 @@ export function createScrollController(deps: ScrollDeps) {
     return pendingTray && !pendingTray.hidden ? Math.ceil(pendingTray.getBoundingClientRect().height) + 8 : 0;
   }
 
+  function clearDockDeferTimer(): void {
+    if (dockDeferTimer) {
+      window.clearTimeout(dockDeferTimer);
+      dockDeferTimer = 0;
+    }
+  }
+
+  function flushDeferredDock(): void {
+    clearDockDeferTimer();
+    if (!dockLayoutDeferred) return;
+    dockLayoutDeferred = false;
+    viewportBusyUntil = 0;
+    syncDock(0, { deferLayout: false });
+  }
+
   function syncDock(duration?: number, opts?: { deferLayout?: boolean; ackSeq?: number }): void {
     const rootStyle = document.documentElement.style;
     const covers = dockState.covers;
     const h = covers > 0 ? Math.round(covers + trayHeight()) : 0;
+    if (dockLayoutDeferred && opts?.deferLayout === undefined && viewportBusyUntil > 0 && performance.now() >= viewportBusyUntil) {
+      clearDockDeferTimer();
+      dockLayoutDeferred = false;
+    }
     const deferLayout = opts?.deferLayout ?? dockLayoutDeferred;
     rootStyle.setProperty("--dock-dur", `${Math.max(0, Math.round((duration || 0) * 1000))}ms`);
     rootStyle.setProperty("--dock-float", `${h}px`);
@@ -508,6 +561,7 @@ export function createScrollController(deps: ScrollDeps) {
     dockReported = h;
     rootStyle.setProperty("--dock-height", `${h}px`);
     window.dispatchEvent(new Event("swarm:dock"));
+    reportContentHeight();
     sendAck();
     if (appState.screen !== "chat") return;
     stabilize();
@@ -530,11 +584,15 @@ export function createScrollController(deps: ScrollDeps) {
     const duration = Number(msg.duration) || 0;
     const keyboardAnimating = !msg.settled && (msg.keyboardMoving === true || (duration > 0 && msg.keyboardMoving !== false && kbChanged));
     dockLayoutDeferred = keyboardAnimating;
+    clearDockDeferTimer();
     if (msg.settled) {
       viewportBusyUntil = 0;
     } else if (keyboardAnimating) {
       if (!touchMoved) releasedAt = 0;
-      viewportBusyUntil = performance.now() + Math.max(duration * 1000, 300) + 1000;
+      const busyMs = Math.max(duration * 1000, 300) + 500;
+      viewportBusyUntil = performance.now() + busyMs;
+      // Self-heal if native drops `settled` (e.g. interactive dismiss or view detachment).
+      dockDeferTimer = window.setTimeout(flushDeferredDock, busyMs);
     }
     const ackSeq = typeof msg.dockSeq === "number" ? msg.dockSeq : undefined;
     syncDock(duration, { deferLayout: keyboardAnimating, ackSeq });
@@ -721,6 +779,7 @@ export function createScrollController(deps: ScrollDeps) {
 
   const contentObserver = new ResizeObserver(() => {
     if (appState.screen !== "chat") return;
+    reportContentHeight();
     if (deps.getActiveHeightAnims() > 0) {
       followBottom(120);
       return;
@@ -799,6 +858,9 @@ export function createScrollController(deps: ScrollDeps) {
     followNow,
     syncDock,
     receiveDock,
+    flushDeferredDock,
+    reportContentHeight,
+    resetReportedContentHeight() { lastReportedContentHeight = -1; },
     pushComposerState,
     hideChatNav,
     syncBackBottom,

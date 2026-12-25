@@ -528,6 +528,8 @@ import "../fileview/main";
 
         if (changed) {
           scroll.hideChatNav();
+          scroll.flushDeferredDock();
+          scroll.resetReportedContentHeight();
           scroll.setFloorTotal(0);
           scroll.setFloor(0);
           reconciler.clearSessionState();
