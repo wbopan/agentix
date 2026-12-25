@@ -1107,3 +1107,50 @@ if (bad) process.exit(1);
   }
   console.log("macOS titlebar double-click lint: PASSED");
 }
+
+// Native macOS trackpad back/forward navigation guards: respects System Settings
+// (`isSwipeTrackingFromScrollEventsEnabled`), uses AppKit `trackSwipeEvent`, binds per-window via
+// `MacWindows.bind`, and backs both main-column and right-pane history with `NavigationHistory`.
+{
+  const swipeSrc = fs.readFileSync(swiftPath("Platform/Mac/MacSwipeNavigation.swift"), "utf8");
+  const winSrc = fs.readFileSync(swiftPath("Platform/Mac/MacWindow.swift"), "utf8");
+  const appSrc = fs.readFileSync(swiftPath("SwarmApp.swift"), "utf8");
+  const chatSrc = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
+  const hostSrc = fs.readFileSync(swiftPath("ChatWebHost.swift"), "utf8");
+  const mediaSrc = fs.readFileSync(swiftPath("MediaPreviewSheet.swift"), "utf8");
+  const problems = [];
+  if (!swipeSrc.includes("NSEvent.isSwipeTrackingFromScrollEventsEnabled") ||
+      !swipeSrc.includes("event.trackSwipeEvent(") ||
+      !swipeSrc.includes("NSHapticFeedbackManager.defaultPerformer.perform(.alignment") ||
+      !swipeSrc.includes("SwipeNavigationPolicy.") ||
+      !swipeSrc.includes("scaleFactorForSizeToFit") ||
+      !swipeSrc.includes("scroll.documentVisibleRect") ||
+      !swipeSrc.includes("MacWindows.frontmostModal(for: window)")) {
+    problems.push("MacSwipeNavigation.swift: must gate on isSwipeTrackingFromScrollEventsEnabled, track via trackSwipeEvent, use SwipeNavigationPolicy, guard zoomed PDFView & documentVisibleRect & frontmostModal, and fire .alignment haptic");
+  }
+  if (!winSrc.includes("MacSwipeNavigationController(") ||
+      !winSrc.includes("swipeControllers.removeValue(") ||
+      !winSrc.includes("registerSwipeAnchor(")) {
+    problems.push("MacWindow.swift: must attach, buffer early anchors for, and tear down MacSwipeNavigationController per chat window");
+  }
+  if (!appSrc.includes("NavigationHistory<MainDestination>") ||
+      !appSrc.includes("NavigationHistory<Pane>") ||
+      !appSrc.includes("MacSwipeRegionAnchor(region: .main)") ||
+      !appSrc.includes("MacSwipeRegionAnchor(region: .detailContainer)")) {
+    problems.push("SwarmApp.swift: Nav must maintain mainHistory and per-scope paneHistories and mount MacSwipeRegionAnchor for main and detailContainer");
+  }
+  if (chatSrc.includes("if inPane { nav.keys.paneFocused = false }")) {
+    problems.push("ChatView.swift: pane ChatView.onDisappear must not clear paneFocused while the right pane stays visible (breaks Back->Forward focus continuity)");
+  }
+  if (!hostSrc.includes("trackpad?.('cancel')")) {
+    problems.push("ChatWebHost.swift: resetTrackpadGesture must cancel in-flight swipe-to-quote via trackpad('cancel'), not commit via 'rest'");
+  }
+  if (!mediaSrc.includes("MacMediaSwipeHost(")) {
+    problems.push("MediaPreviewSheet.swift: macOS multi-image paging must use persistent MacMediaSwipeHost without tearing down tracker on index change");
+  }
+  if (problems.length) {
+    console.error("macOS trackpad swipe navigation check FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("macOS trackpad swipe navigation lint: PASSED");
+}

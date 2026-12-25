@@ -80,7 +80,19 @@ struct MediaPreviewSheet: View {
                             ProgressView()
                         }
                     }
-                    .id(index)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(
+                        MacMediaSwipeHost(
+                            canPrevious: !capturingRegion && index > 0,
+                            canNext: !capturingRegion && index + 1 < urls.count,
+                            onPrevious: {
+                                if index > 0 { withAnimation(Motion.standard) { index -= 1 } }
+                            },
+                            onNext: {
+                                if index + 1 < urls.count { withAnimation(Motion.standard) { index += 1 } }
+                            }
+                        )
+                    )
                     .task(id: url) { await load(index: index, url: url) }
                 }
 #else

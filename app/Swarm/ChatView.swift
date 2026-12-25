@@ -384,7 +384,7 @@ struct ChatView: View {
                 host.suspendVoiceInput()
                 host.releaseOwner(hostOwnerID, hide: inPane)
                 updateVisibleSession(to: nil)
-                if inPane { nav.keys.paneFocused = false }
+                if inPane, !nav.isRightPaneVisible { nav.keys.paneFocused = false }
             }
             .onChange(of: sessionID) { oldID, newID in
                 let promoted = model.createdNew[oldID] == newID

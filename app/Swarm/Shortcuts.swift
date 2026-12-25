@@ -213,13 +213,13 @@ enum Cmd {
     }
     static let chatN = make("chatN", "Chat 1…9", [], "number", .chats, "1", label: "⌘1…9", listed: false) { _ in nil }
     static let back = make("back", "Back", ["后退", "返回"], "chevron.left", .chats, "[",
-                           needs: { ctx in let n = ctx.nav; return (n.split ? n.showPane : n.drawer == .swarm) && n.pane != .members }) {
-        $0.nav.goBack()
+                           needs: { ctx in ctx.nav.canGoBack }) {
+        $0.nav.goBack(model: $0.model)
         return nil
     }
     static let forward = make("forward", "Forward", ["前进"], "chevron.right", .chats, "]",
-                              needs: { ctx in ctx.nav.paneMember == nil && ctx.nav.keys.forwardPaneMember != nil }) {
-        $0.nav.goForward()
+                              needs: { ctx in ctx.nav.canGoForward }) {
+        $0.nav.goForward(model: $0.model)
         return nil
     }
     static let pin = make("pin", "Pin", ["置顶", "取消置顶", "固定"], "pin", .chats, "p", [.command, .option],
@@ -494,11 +494,9 @@ final class Keys {
     @ObservationIgnored fileprivate var archiving = Set<String>()
     var archiveError: String?
 
-    /// True when the user last interacted with (or currently focuses) the right-hand member pane.
+    /// True when the user last interacted with (or currently focuses) the right-hand pane.
     var paneFocused = false
     var memberCycle: [String] = []
-    /// Member conversation remembered when `⌘[` leaves the right pane back to `.members`, for `⌘]`.
-    var forwardPaneMember: String?
     @ObservationIgnored var undo: UndoManager?
 
     func send(_ command: ChatCommand) { signal = Signal(value: command) }
@@ -559,6 +557,7 @@ extension Nav {
     /// responds with zero wait; `archiveAgent` rolls back the sidebar row and reports an error on failure.
     func archive(_ id: String, model: AppModel) {
         guard id != model.homeSessionID, !AgentFacts(id: id, model: model).isSubagent, keys.archiving.insert(id).inserted else { return }
+        pruneArchivedSession(id)
         if current == id {
             home()
         } else if pane == .member(id) {
@@ -602,20 +601,66 @@ extension Nav {
         if n < ids.count { openEntry(ids[n], model) }
     }
 
-    func goBack() {
-        guard pane != .members else { return }
-        if !pane.isAgent, let agent = agentPane, agent != .members {
-            pane = agent
-            return
-        }
-        keys.forwardPaneMember = paneMember
-        pane = .members
+    /// True when the right pane is visible and holds keyboard/pointer focus for Back/Forward routing.
+    var isRightPaneVisible: Bool {
+        (split ? (showPane && page == nil && active != nil) : drawer == .swarm)
     }
 
-    func goForward() {
-        if paneMember == nil, let id = keys.forwardPaneMember {
-            keys.forwardPaneMember = nil
-            showMember(id)
+    var isRightPaneFocused: Bool {
+        guard isRightPaneVisible else { return false }
+        if !split { return true }
+        if paneCoversMain { return true }
+        if rootHost.webView.containsFirstResponder { return false }
+        if loadedPaneHost?.webView.containsFirstResponder == true { return true }
+        if loadedArtifactHost?.inner.webView.containsFirstResponder == true { return true }
+        return keys.paneFocused
+    }
+
+    var canGoBack: Bool {
+        if isRightPaneVisible && (!split || paneCoversMain) {
+            return canGoBackActiveWeb || canGoBackPane
+        }
+        return canGoBackMain || (isRightPaneVisible && (canGoBackActiveWeb || canGoBackPane))
+    }
+
+    var canGoForward: Bool {
+        if isRightPaneVisible && (!split || paneCoversMain) {
+            return canGoForwardActiveWeb || canGoForwardPane
+        }
+        return canGoForwardMain || (isRightPaneVisible && (canGoForwardActiveWeb || canGoForwardPane))
+    }
+
+    func goBack(model: AppModel? = nil) {
+        if isRightPaneFocused {
+            if goBackActiveWeb() { return }
+            if canGoBackPane { goBackPane(); return }
+            if split, !paneCoversMain, canGoBackMain { goBackMain(model: model) }
+            return
+        }
+        if canGoBackMain {
+            goBackMain(model: model)
+            return
+        }
+        if isRightPaneVisible {
+            if goBackActiveWeb() { return }
+            if canGoBackPane { goBackPane() }
+        }
+    }
+
+    func goForward(model: AppModel? = nil) {
+        if isRightPaneFocused {
+            if goForwardActiveWeb() { return }
+            if canGoForwardPane { goForwardPane(); return }
+            if split, !paneCoversMain, canGoForwardMain { goForwardMain(model: model) }
+            return
+        }
+        if canGoForwardMain {
+            goForwardMain(model: model)
+            return
+        }
+        if isRightPaneVisible {
+            if goForwardActiveWeb() { return }
+            if canGoForwardPane { goForwardPane() }
         }
     }
 
@@ -898,7 +943,6 @@ struct KeyboardHost: ViewModifier {
                 }
             }
             .onChange(of: nav.current) { _, _ in
-                keys.forwardPaneMember = nil
                 keys.paneFocused = false
             }
             .onChange(of: nav.showPane) { _, shown in
@@ -906,8 +950,8 @@ struct KeyboardHost: ViewModifier {
             }
             .onChange(of: nav.pane) { _, pane in
                 if case .member = pane {
-                    keys.forwardPaneMember = nil
-                } else {
+                    // Keep focus in pane while working inside a member thread.
+                } else if !nav.split {
                     keys.paneFocused = false
                 }
             }

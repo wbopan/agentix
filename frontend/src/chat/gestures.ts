@@ -687,6 +687,12 @@ export function createGestureController(deps: GestureDeps) {
     window.SwarmTrace?.log?.("trackpad", { state, swipe: swipe && !swipe.touch ? Math.round(-swipe.wheelX) : undefined });
     fingersDown = state === "down";
     if (state === "down") { clearTimeout(wheelQuiet); wheelCoasting = false; return; }
+    if (state === "cancel") {
+      clearTimeout(wheelQuiet);
+      wheelCoasting = false;
+      if (swipe && !swipe.touch) swipeEnd(false);
+      return;
+    }
     if (swipe && !swipe.touch) swipeEnd(true);
     wheelCoasting = state === "lift";
     if (wheelCoasting) quietThen(() => { wheelCoasting = false; });
