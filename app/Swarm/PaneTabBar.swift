@@ -147,6 +147,13 @@ struct PaneInlineTabStrip: View {
                         proxy.scrollTo(activeTabID, anchor: .center)
                     }
                 }
+                .onChange(of: editingWebTabID) { _, next in
+                    if let next {
+                        withAnimation(Motion.quick) {
+                            proxy.scrollTo(PaneTab.web(next).id, anchor: .center)
+                        }
+                    }
+                }
             }
             .frame(width: geo.size.width, height: trackHeight)
             .background(Color.tabTrackFill, in: Capsule())
@@ -183,12 +190,12 @@ struct PaneInlineTabStrip: View {
 
 #if os(macOS)
         let minInactive: CGFloat = 96
-        let minActive: CGFloat = 148
-        let minEditing: CGFloat = max(210, usable * 0.62)
+        let minActive: CGFloat = 168
+        let minEditing: CGFloat = min(usable, max(210, usable * 0.65))
 #else
         let minInactive: CGFloat = 108
-        let minActive: CGFloat = 164
-        let minEditing: CGFloat = max(220, usable * 0.64)
+        let minActive: CGFloat = 176
+        let minEditing: CGFloat = min(usable, max(220, usable * 0.68))
 #endif
 
         var mins: [CGFloat] = []
@@ -822,19 +829,19 @@ private struct SafariInlineWebTabPill: View {
                 .accessibilityLabel("Address, \(webTab.name)")
 
                 HStack(spacing: 1) {
-                    if webTab.url != nil {
+                    if page.isLoading, webTab.url != nil {
                         Button {
-                            if page.isLoading { page.stopLoading() } else { page.reload() }
+                            page.stopLoading()
                         } label: {
-                            Image(systemName: page.isLoading ? "xmark" : "arrow.clockwise")
-                                .font(.system(size: 11, weight: .medium))
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10.5, weight: .medium))
                                 .foregroundStyle(Color.ink2)
-                                .frame(width: 20, height: 20)
+                                .frame(width: 18, height: 18)
                                 .hitArea(.circle)
                         }
                         .buttonStyle(.plain)
-                        .help(page.isLoading ? "Stop" : "Reload")
-                        .accessibilityLabel(page.isLoading ? "Stop" : "Reload")
+                        .help("Stop")
+                        .accessibilityLabel("Stop")
                     }
 
                     Menu {

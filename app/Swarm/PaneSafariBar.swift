@@ -199,7 +199,7 @@ struct PaneSafariBar: View {
         let useInlineTabs = !openTabs.isEmpty && !isDesktop
         HStack(spacing: 8) {
             if useInlineTabs {
-                if isFullWidthOverlay {
+                if isFullWidthOverlay && availableWidth >= 300 {
                     Button {
                         nav.togglePane()
                     } label: {
