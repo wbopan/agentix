@@ -42,6 +42,24 @@ private struct Watch<Value: Equatable>: View {
     }
 }
 
+/// Isolates peer status observation for the right-pane toolbar button so peer state updates do not
+/// re-evaluate `ChatView.body` or re-layout the navigation bar.
+private struct PaneStatusDot: View {
+    @Environment(AppModel.self) private var model
+    let sessionID: String
+
+    var body: some View {
+        let currentPeers = model.peers(for: sessionID)
+        let anyAsking = currentPeers.contains(where: { model.agentState($0) == .asking })
+        let anyBusy = currentPeers.contains(where: { model.agentState($0).isBusy })
+        if anyAsking || anyBusy {
+            Circle().fill(anyAsking ? Color.orange : .green)
+                .frame(width: 8, height: 8)
+                .offset(x: 4, y: -4)
+        }
+    }
+}
+
 struct ChatView: View {
 #if os(macOS)
     @Environment(\.chatColumnWidth) private var chatColumnWidth
@@ -339,7 +357,7 @@ struct ChatView: View {
             .background(Watch(value: { syncToken }) { syncHost(forceFull: false) })
             .onChange(of: model.draftRevision) { _, _ in
                 if let draft = model.drafts[sessionID], !draft.isEmpty {
-                    syncHost(forceFull: true)
+                    host.applyExternalDraft(draft, for: sessionID)
                 }
             }
             .task(id: sessionID) {
@@ -888,14 +906,7 @@ struct ChatView: View {
                 Button { toggleMembers() } label: {
                     RoundIcon(glyph: .pane)
                         .overlay(alignment: .topTrailing) {
-                            let currentPeers = peers
-                            let anyAsking = currentPeers.contains(where: { model.agentState($0) == .asking })
-                            let anyBusy = currentPeers.contains(where: { model.agentState($0).isBusy })
-                            if anyAsking || anyBusy {
-                                Circle().fill(anyAsking ? Color.orange : .green)
-                                    .frame(width: 8, height: 8)
-                                    .offset(x: 4, y: -4)
-                            }
+                            PaneStatusDot(sessionID: sessionID)
                         }
                 }
                 .buttonBorderShape(.circle)

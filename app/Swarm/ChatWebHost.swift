@@ -389,7 +389,6 @@ final class ChatWebHost {
     private nonisolated(unsafe) var iconObserver: NSObjectProtocol?
     private nonisolated(unsafe) var voiceDraftsObserver: NSObjectProtocol?
     private var scrollOffsetObservation: NSKeyValueObservation?
-    private var contentSizeObservation: NSKeyValueObservation?
     /// The native composer over the page (none on an artifact page).
     let composer: ComposerView?
     private var composerConfig = ComposerConfig()
@@ -397,12 +396,41 @@ final class ChatWebHost {
     var sentCovers: [CGFloat] = []
     /// The latest keyboard move; its `settled` message is sent only if no later move started.
     var keyboardSettleMark = 0
-    /// Room the transcript's scroll view lends a pinned chat while the keyboard comes up, until the
-    /// page's own padding has grown by as much (see `keyboardMoved`).
-    private var lentInset: (amount: CGFloat, until: CGFloat)?
     private var scrollIndicatorRestoreTask: Task<Void, Never>?
     var scrollIndicatorPolicy = ScrollIndicatorPolicy()
 #if os(iOS)
+    /// True when the initial bootstrap was deferred until `HostContainerView` adopts a valid frame.
+    var pendingBootstrapOnAdopt = false
+    /// True if incremental patches arrived while initial bootstrap was deferred on adopt.
+    var hadPatchWhileDeferred = false
+    /// Latest `#root` content height (excluding floor spacer) reported by the page, used so short
+    /// chats (`body { min-height: 100dvh }`) know their real content height during keyboard motion.
+    var reportedContentHeight: CGFloat?
+    /// Temporary `scrollView.contentInset.bottom` held while the keyboard animates (cleared on
+    /// `dockApplied` ACK, fallback timer, hide settle, or session swap).
+    var keyboardScrollInset: CGFloat = 0
+    /// Keyboard extra clearance currently baked into CSS `--dock-height`.
+    var keyboardInsetBakedInCSS: CGFloat = 0
+    var dockAckSeq = 0
+    var pendingDockAckSeq: Int?
+    var pendingDockAckExpectedHeight: CGFloat = 0
+    var dockAckFallbackTask: Task<Void, Never>?
+    struct KeyboardScrollMotion {
+        let showing: Bool
+        let pinned: Bool
+        var startOverlap: CGFloat
+        var endOverlap: CGFloat
+        var startKbExtra: CGFloat
+        var endKbExtra: CGFloat
+        let startOffsetY: CGFloat
+        var targetOffsetY: CGFloat
+        let startTime: CFTimeInterval
+        let duration: Double
+        /// Document height excluding any keyboard inset already baked into CSS.
+        let contentWithoutKb: CGFloat
+    }
+    var keyboardScrollMotion: KeyboardScrollMotion?
+    var keyboardScrollLink: CADisplayLink?
     private nonisolated(unsafe) var keyboardObservers: [NSObjectProtocol] = []
     private nonisolated(unsafe) var hwKeyboardObservers: [NSObjectProtocol] = []
     var lastKeyboardEndFrame: CGRect = .zero
@@ -512,9 +540,6 @@ final class ChatWebHost {
                 self.handleUserScrollInteraction()
             }
         }
-        contentSizeObservation = scroll.observe(\.contentSize) { [weak self] scroll, _ in
-            MainActor.assumeIsolated { self?.returnLentInset(scroll) }
-        }
 #endif
         webView.composer = composer
 #if os(iOS)
@@ -595,6 +620,7 @@ final class ChatWebHost {
         if let iconObserver { NotificationCenter.default.removeObserver(iconObserver) }
         if let voiceDraftsObserver { NotificationCenter.default.removeObserver(voiceDraftsObserver) }
 #if os(iOS)
+        dockAckFallbackTask?.cancel()
         for observer in keyboardObservers { NotificationCenter.default.removeObserver(observer) }
         for observer in hwKeyboardObservers { NotificationCenter.default.removeObserver(observer) }
 #endif
@@ -611,9 +637,8 @@ final class ChatWebHost {
         if let voiceDraftsObserver { NotificationCenter.default.removeObserver(voiceDraftsObserver); self.voiceDraftsObserver = nil }
         scrollOffsetObservation?.invalidate()
         scrollOffsetObservation = nil
-        contentSizeObservation?.invalidate()
-        contentSizeObservation = nil
 #if os(iOS)
+        resetKeyboardScrollState(clearBaked: true)
         for observer in keyboardObservers { NotificationCenter.default.removeObserver(observer) }
         keyboardObservers.removeAll()
         for observer in hwKeyboardObservers { NotificationCenter.default.removeObserver(observer) }
@@ -739,8 +764,20 @@ final class ChatWebHost {
         if isPromoted, let promotedFrom {
             payload["promotedFrom"] = promotedFrom
         }
+#if os(iOS)
+        payload["nativeCover"] = (swapCover != nil || webView.alpha < 1)
+#endif
         latestBootstrap = payload
         if ready {
+#if os(iOS)
+            if webView.window == nil || !ScrollIndicatorPolicy.canAdoptFrame(webView.frame) {
+                pendingBootstrapOnAdopt = true
+                hadPatchWhileDeferred = false
+                return
+            }
+            pendingBootstrapOnAdopt = false
+            hadPatchWhileDeferred = false
+#endif
             deliver(payload)
             if swapping { armSwap() }
         }
@@ -754,7 +791,7 @@ final class ChatWebHost {
     private var swapMark = 0
     var swapPending = false
     /// A still picture of the old content, over the web view until the page has taken the new one.
-    private var swapCover: PlatformView?
+    var swapCover: PlatformView?
     /// A chat shown from nothing waits for its transcript (`arrived`), so it fades in whole.
     private var swapAwaitsArrived = false
 
@@ -773,6 +810,10 @@ final class ChatWebHost {
         presentedSession = nil
         swapMark += 1
         swapPending = true
+#if os(iOS)
+        reportedContentHeight = nil
+        resetKeyboardScrollState(clearBaked: false)
+#endif
         scrollIndicatorPolicy.beginSwap()
         syncVerticalScrollIndicator()
         if swapCover == nil {
@@ -785,7 +826,11 @@ final class ChatWebHost {
 #endif
             }
         }
+#if os(iOS)
+        swapAwaitsArrived = key.hasPrefix("session:")
+#else
         swapAwaitsArrived = swapCover == nil && key.hasPrefix("session:")
+#endif
         if MotionProbe.enabled { MotionProbe.log("swap \(key) cover=\(swapCover != nil) ready=\(ready) window=\(webView.window != nil)") }
         return true
     }
@@ -804,7 +849,7 @@ final class ChatWebHost {
             webView.callAsyncJavaScript("await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))",
                                         arguments: [:], in: nil, in: .page) { _ in done() }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + (swapCover == nil ? 1.2 : 0.3), execute: done)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (swapCover == nil ? 1.2 : 0.35), execute: done)
     }
 
     func endSwap() {
@@ -898,6 +943,10 @@ final class ChatWebHost {
         if let updatedAt = artifact.updatedAt { payload["updatedAt"] = updatedAt }
         if let theme = theme ?? currentTheme { payload["theme"] = theme }
         let swapping = swap(to: "artifact:\(sessionId):\(artifact.relPath)")
+#if os(iOS)
+        pendingBootstrapOnAdopt = false
+        hadPatchWhileDeferred = false
+#endif
         latestBootstrap = payload
         if ready {
             deliver(payload)
@@ -912,6 +961,10 @@ final class ChatWebHost {
         payload["type"] = "setFile"
         if let theme = theme ?? currentTheme { payload["theme"] = theme }
         let swapping = swap(to: "file:\(swapKey)")
+#if os(iOS)
+        pendingBootstrapOnAdopt = false
+        hadPatchWhileDeferred = false
+#endif
         latestBootstrap = payload
         if ready {
             deliver(payload)
@@ -935,6 +988,12 @@ final class ChatWebHost {
     func enqueuePatch(sessionId: String, fields: [String: Any] = [:], upsert: [Item] = [], remove: [String] = []) {
         patchComposer(sessionId: sessionId, fields: fields)
         guard ready else { return }
+#if os(iOS)
+        if pendingBootstrapOnAdopt {
+            hadPatchWhileDeferred = true
+            return
+        }
+#endif
         if pendingPatchSession != nil, pendingPatchSession != sessionId {
             clearPendingPatch()
         }
@@ -970,6 +1029,18 @@ final class ChatWebHost {
     }
 
     // MARK: Composer
+
+    /// Injects an externally updated draft (e.g. failed lock-screen notification reply) directly
+    /// into the active composer without triggering a full web transcript reload, preserving any
+    /// live text typed in the field that has not yet flushed back to `model.drafts`.
+    func applyExternalDraft(_ draft: String, for sessionID: String) {
+        guard composerConfig.screen == .chat, composerConfig.sessionId == sessionID else { return }
+        let live = (composer?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let incoming = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !incoming.isEmpty, live != incoming else { return }
+        let merged = live.isEmpty || incoming.contains(live) ? draft : "\(composer?.text ?? live)\n\(draft)"
+        configureComposer(composerConfig, draft: merged)
+    }
 
     private func configureComposer(_ next: ComposerConfig, draft: String?) {
         guard let composer else { return }
@@ -1073,65 +1144,314 @@ final class ChatWebHost {
     /// `settled`: the keyboard's move is over and a pinned chat's offset is where it rides to. The page
     /// waits for this rather than for the duration on its own clock: its frames can come hundreds of
     /// milliseconds apart, and its follower then moved the chat before the app had.
-    func syncComposerCovers(animated: (duration: Double, curve: UInt)?, settled: Bool = false, keyboardMoving: Bool = false) {
+    func syncComposerCovers(animated: (duration: Double, curve: UInt)?, settled: Bool = false, keyboardMoving: Bool = false, dockSeq: Int? = nil) {
         guard let owner = webView.owner, owner.hostWebView === webView else { return }
         let half: (CGFloat) -> CGFloat = { ($0 * 2).rounded() / 2 }
         let frame = composer?.panelFrame ?? .zero
         let panel: [CGFloat] = [half(frame.minX), half(frame.width), half(frame.height)]
         let keyboard = half(owner.keyboardCovers)
         let next = [half(owner.composerCovers), keyboard] + panel
-        guard next != sentCovers || keyboardMoving || settled else { return }
+        guard next != sentCovers || keyboardMoving || settled || dockSeq != nil else { return }
         sentCovers = next
         var msg: [String: Any] = ["type": "dock", "height": next[0], "keyboard": keyboard, "panel": panel]
         if let animated { msg["duration"] = animated.duration }
         if keyboardMoving { msg["keyboardMoving"] = true }
         if settled { msg["settled"] = true }
+        if let dockSeq { msg["dockSeq"] = dockSeq }
         sendOrQueue(msg)
     }
 
 #if os(iOS)
-    /// The keyboard came up or went down: the end of a pinned chat rides with the composer in the
-    /// keyboard's own animation. Going up, the scroll view lends the room the page's padding has not
-    /// grown by yet, so the offset is never cut short; it gives it back once the page caught up.
-    func keyboardMoved(from before: CGFloat, to after: CGFloat, duration: Double, curveRaw: UInt) {
-        let delta = after - before
-        guard abs(delta) > 0.5 else { return }
-        let scroll = webView.scrollView
-        let maxY = scroll.contentSize.height + scroll.contentInset.bottom - scroll.bounds.height
-        let y = scroll.contentOffset.y
-        var target = y
-        if delta > 0 {
-            // A reader in the history stays put; a chat at its end rises with the composer.
-            guard maxY > 1, y >= maxY - 2, !scroll.isDragging else { return }
-            let lend = (lentInset?.amount ?? 0) + delta
-            lentInset = (lend, (lentInset?.until ?? scroll.contentSize.height - 1) + delta)
-            scroll.contentInset.bottom += delta
-            target = y + delta
-        } else {
-            // Going down, whatever would be past the shorter page's end comes down with it.
-            target = min(y, max(0, maxY + delta))
-            if let lent = lentInset {
-                lentInset = nil
-                scroll.contentInset.bottom = max(0, scroll.contentInset.bottom - lent.amount)
+    /// Cancels any active keyboard scroll display link / ACK timer and zeroes temporary native inset.
+    /// When resetting mid-transition across a session swap (`clearBaked == false`), emits `settled`
+    /// so JS immediately releases `dockLayoutDeferred` for the new session.
+    func resetKeyboardScrollState(clearBaked: Bool) {
+        let wasMoving = keyboardScrollMotion != nil || keyboardTrack != nil || pendingDockAckSeq != nil
+        keyboardScrollLink?.invalidate()
+        keyboardScrollLink = nil
+        keyboardScrollMotion = nil
+        keyboardTrack?.invalidate()
+        keyboardTrack = nil
+        dockAckFallbackTask?.cancel()
+        dockAckFallbackTask = nil
+        pendingDockAckSeq = nil
+        pendingDockAckExpectedHeight = 0
+        keyboardSettleMark &+= 1
+        if keyboardScrollInset > 0 || webView.scrollView.contentInset.bottom > 0 {
+            keyboardScrollInset = 0
+            webView.scrollView.contentInset.bottom = 0
+        }
+        if clearBaked {
+            keyboardInsetBakedInCSS = 0
+            reportedContentHeight = nil
+            pendingBootstrapOnAdopt = false
+            hadPatchWhileDeferred = false
+        } else if wasMoving {
+            if let owner = webView.owner, owner.hostWebView === webView {
+                keyboardInsetBakedInCSS = owner.keyboardExtraCovers
             }
-            guard target < y - 0.5 else { return }
+            syncComposerCovers(animated: nil, settled: true)
         }
-        let move = { scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: target) }
-        if duration > 0.01, webView.window != nil {
-            UIView.animate(withDuration: duration, delay: 0, // design-lint: allow (the keyboard's own timing)
-                           options: UIView.AnimationOptions(rawValue: curveRaw << 16).union([.beginFromCurrentState, .allowUserInteraction]),
-                           animations: move)
-        } else {
-            move()
-        }
-        if MotionProbe.enabled { MotionProbe.log("keyboard transcript \(y) -> \(target) lent=\(lentInset?.amount ?? 0)") }
     }
 
-    /// The page's padding grew by what the scroll view lent: give it back. The offset stays valid.
-    private func returnLentInset(_ scroll: UIScrollView) {
-        guard let lent = lentInset, scroll.contentSize.height >= lent.until else { return }
-        lentInset = nil
-        scroll.contentInset.bottom = max(0, scroll.contentInset.bottom - lent.amount)
+    /// Evaluates UIKit's keyboard ease curve (`cubic-bezier(0.38, 0.7, 0.125, 1)`) as a smooth
+    /// fallback when `KeyboardPlaceholder.layer.presentation()` is not yet reporting mid-flight frames.
+    private static func keyboardCurveProgress(_ t: CGFloat) -> CGFloat {
+        let clamped = max(0, min(1, t))
+        // Fast ease-out closely matching iOS keyboard spring curve 7 (passes through ~0.82 at t=0.5).
+        let inv = 1 - clamped
+        return 1 - inv * inv * inv * inv
+    }
+
+    /// Computes real `#root` document height without baked keyboard padding, accounting for
+    /// `body { min-height: 100dvh }` keeping `scrollView.contentSize.height >= bounds.height` on short chats.
+    private func realContentHeightWithoutKeyboard(scroll: UIScrollView, baked: CGFloat) -> CGFloat {
+        let rawHeight: CGFloat
+        if let reported = reportedContentHeight {
+            rawHeight = reported
+        } else if scroll.contentSize.height > scroll.bounds.height + 1 {
+            rawHeight = scroll.contentSize.height
+        } else {
+            // Short chat whose real `#root` height has not been reported yet: avoid blind overshoot.
+            rawHeight = 0
+        }
+        return max(0, rawHeight - baked)
+    }
+
+    /// Starts frame-synced native scroll movement for a keyboard show/hide transition.
+    /// WebContent keeps `--dock-height` frozen during the animation (zero reflow / zero layer-commit
+    /// interruption), while this display link drives `scrollView.contentOffset.y` frame-by-frame in
+    /// lockstep with `KeyboardPlaceholder.layer.presentation()`.
+    func beginKeyboardScrollMotion(
+        startOverlap: CGFloat,
+        endOverlap: CGFloat,
+        startKbExtra: CGFloat,
+        endKbExtra: CGFloat,
+        duration: Double
+    ) {
+        keyboardScrollLink?.invalidate()
+        keyboardScrollLink = nil
+        keyboardScrollMotion = nil
+        dockAckFallbackTask?.cancel()
+        dockAckFallbackTask = nil
+        pendingDockAckSeq = nil
+        pendingDockAckExpectedHeight = 0
+
+        let delta = endKbExtra - startKbExtra
+        guard abs(delta) > 0.5 else { return }
+
+        let scroll = webView.scrollView
+        let height = scroll.bounds.height
+        guard height > 1 else { return }
+
+        let showing = delta > 0
+        let baked = keyboardInsetBakedInCSS
+        let contentWithoutKb = realContentHeightWithoutKeyboard(scroll: scroll, baked: baked)
+        let y0 = scroll.contentOffset.y
+        let maxBefore = max(0, contentWithoutKb + startKbExtra - height)
+        let maxAfter = max(0, contentWithoutKb + endKbExtra - height)
+        let pinned = (maxBefore <= 1 || y0 >= maxBefore - 4) && !scroll.isDragging
+
+        let targetY: CGFloat
+        if showing {
+            // Lend only the exact inset shortfall above `scroll.contentSize.height` so tiny chats
+            // get 0 inset, medium-short chats get `R + E - H`, and long chats get `E`.
+            let neededInset = max(0, (contentWithoutKb + endKbExtra) - scroll.contentSize.height)
+            if abs(scroll.contentInset.bottom - neededInset) > 0.5 {
+                keyboardScrollInset = neededInset
+                scroll.contentInset.bottom = neededInset
+            }
+            targetY = pinned ? maxAfter : y0
+        } else {
+            // Keep existing bottom clearance (`baked` or `keyboardScrollInset`) until hide settles
+            // so UIKit never clamps `contentOffset.y` down early.
+            targetY = min(y0, maxAfter)
+        }
+
+        if abs(targetY - y0) < 0.5 || duration <= 0.01 || webView.window == nil {
+            if abs(targetY - y0) >= 0.5 {
+                scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: targetY)
+            }
+            if !showing {
+                keyboardScrollInset = 0
+                scroll.contentInset.bottom = 0
+            }
+            if MotionProbe.enabled { MotionProbe.log("keyboard transcript instant \(y0) -> \(targetY) inset=\(scroll.contentInset.bottom)") }
+            return
+        }
+
+        keyboardScrollMotion = KeyboardScrollMotion(
+            showing: showing,
+            pinned: pinned,
+            startOverlap: startOverlap,
+            endOverlap: endOverlap,
+            startKbExtra: startKbExtra,
+            endKbExtra: endKbExtra,
+            startOffsetY: y0,
+            targetOffsetY: targetY,
+            startTime: CACurrentMediaTime(),
+            duration: duration,
+            contentWithoutKb: contentWithoutKb
+        )
+        let link = CADisplayLink(target: self, selector: #selector(stepKeyboardScrollMotion))
+        link.add(to: .main, forMode: .common)
+        keyboardScrollLink = link
+        if MotionProbe.enabled { MotionProbe.log("keyboard transcript track \(y0) -> \(targetY) inset=\(scroll.contentInset.bottom)") }
+    }
+
+    /// Updates the in-flight keyboard scroll target if `footGap` adjusted `endOverlap`/`endKbExtra` mid-flight.
+    func retargetKeyboardScrollMotion(endOverlap: CGFloat, endKbExtra: CGFloat) {
+        guard var motion = keyboardScrollMotion else { return }
+        guard abs(motion.endOverlap - endOverlap) > 0.5 || abs(motion.endKbExtra - endKbExtra) > 0.5 else { return }
+        let scroll = webView.scrollView
+        motion.endOverlap = endOverlap
+        motion.endKbExtra = endKbExtra
+        let liveContent = max(motion.contentWithoutKb, realContentHeightWithoutKeyboard(scroll: scroll, baked: keyboardInsetBakedInCSS))
+        let maxAfter = max(0, liveContent + endKbExtra - scroll.bounds.height)
+        if motion.showing {
+            let neededInset = max(0, (liveContent + endKbExtra) - scroll.contentSize.height)
+            if abs(scroll.contentInset.bottom - neededInset) > 0.5 {
+                keyboardScrollInset = neededInset
+                scroll.contentInset.bottom = neededInset
+            }
+            if motion.pinned { motion.targetOffsetY = maxAfter }
+        } else {
+            motion.targetOffsetY = min(motion.startOffsetY, maxAfter)
+        }
+        keyboardScrollMotion = motion
+    }
+
+    @objc private func stepKeyboardScrollMotion() {
+        guard let motion = keyboardScrollMotion else {
+            keyboardScrollLink?.invalidate()
+            keyboardScrollLink = nil
+            return
+        }
+        let scroll = webView.scrollView
+        // Yield immediately if detached or if the user grabs the transcript mid-transition.
+        if webView.window == nil || scroll.isTracking || scroll.isDragging {
+            finishKeyboardScrollMotion(snapFinal: false)
+            return
+        }
+        let now = CACurrentMediaTime()
+        let elapsed = now - motion.startTime
+        let timeT = max(0, min(1, CGFloat(elapsed / max(0.01, motion.duration))))
+
+        // Prefer the real iOS keyboard presentation frame when available; fall back to the
+        // keyboard timing curve for initial frames before the placeholder layer presents.
+        var progress: CGFloat? = nil
+        if let owner = webView.owner, owner.hostWebView === webView, let window = owner.window,
+           let top = keyboardTop(in: window), abs(motion.endOverlap - motion.startOverlap) > 1 {
+            let liveOverlap = max(0, owner.convert(owner.bounds, to: window).maxY - top)
+            let raw = (liveOverlap - motion.startOverlap) / (motion.endOverlap - motion.startOverlap)
+            if raw >= -0.05 && raw <= 1.05 {
+                let clamped = max(0, min(1, raw))
+                // Ignore a frozen 0 reading once time has meaningfully progressed (e.g. simulator).
+                if clamped > 0.005 || timeT < 0.15 {
+                    progress = clamped
+                }
+            }
+        }
+        let p = progress ?? Self.keyboardCurveProgress(timeT)
+        let liveKbExtra = motion.startKbExtra + (motion.endKbExtra - motion.startKbExtra) * p
+        let liveContent = max(motion.contentWithoutKb, realContentHeightWithoutKeyboard(scroll: scroll, baked: keyboardInsetBakedInCSS))
+        let liveMaxAfter = max(0, liveContent + motion.endKbExtra - scroll.bounds.height)
+        let targetY = motion.showing
+            ? (motion.pinned ? liveMaxAfter : motion.targetOffsetY)
+            : min(motion.startOffsetY, liveMaxAfter)
+        let liveBase = liveContent + liveKbExtra - scroll.bounds.height
+        let liveY: CGFloat
+        if motion.showing {
+            let neededInset = max(0, (liveContent + motion.endKbExtra) - scroll.contentSize.height)
+            if neededInset > scroll.contentInset.bottom + 0.5 {
+                keyboardScrollInset = neededInset
+                scroll.contentInset.bottom = neededInset
+            }
+            liveY = max(motion.startOffsetY, min(targetY, liveBase))
+        } else {
+            liveY = max(targetY, min(motion.startOffsetY, liveBase))
+        }
+        if abs(scroll.contentOffset.y - liveY) >= 0.25 {
+            scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: liveY)
+        }
+        if timeT >= 1 {
+            finishKeyboardScrollMotion(snapFinal: true)
+        }
+    }
+
+    func finishKeyboardScrollMotion(snapFinal: Bool) {
+        let motion = keyboardScrollMotion
+        keyboardScrollLink?.invalidate()
+        keyboardScrollLink = nil
+        keyboardScrollMotion = nil
+        guard let motion else { return }
+        let scroll = webView.scrollView
+        if snapFinal, !scroll.isTracking, !scroll.isDragging {
+            let liveContent = max(motion.contentWithoutKb, realContentHeightWithoutKeyboard(scroll: scroll, baked: keyboardInsetBakedInCSS))
+            let liveMaxAfter = max(0, liveContent + motion.endKbExtra - scroll.bounds.height)
+            let finalY = motion.showing
+                ? (motion.pinned ? liveMaxAfter : motion.targetOffsetY)
+                : min(motion.startOffsetY, liveMaxAfter)
+            if abs(scroll.contentOffset.y - finalY) >= 0.5 {
+                scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: finalY)
+            }
+        }
+        if !motion.showing, keyboardScrollInset > 0 || scroll.contentInset.bottom > 0 {
+            keyboardScrollInset = 0
+            scroll.contentInset.bottom = 0
+        }
+    }
+
+    /// Commits keyboard settle: on hide, clears native inset immediately; on show, sends an explicit
+    /// `dockSeq` so JS applies `--dock-height` and replies `dockApplied` to atomically zero native
+    /// `contentInset.bottom` (backed by a 1 s safety timer so inset can never leak even under heavy streaming).
+    func settleKeyboardDock(targetKbExtra: CGFloat) {
+        finishKeyboardScrollMotion(snapFinal: true)
+        if targetKbExtra <= 0.5 {
+            dockAckFallbackTask?.cancel()
+            dockAckFallbackTask = nil
+            pendingDockAckSeq = nil
+            pendingDockAckExpectedHeight = 0
+            keyboardScrollInset = 0
+            if webView.scrollView.contentInset.bottom > 0 {
+                webView.scrollView.contentInset.bottom = 0
+            }
+            keyboardInsetBakedInCSS = 0
+            syncComposerCovers(animated: nil, settled: true)
+            return
+        }
+        let scroll = webView.scrollView
+        let contentWithoutKb = realContentHeightWithoutKeyboard(scroll: scroll, baked: keyboardInsetBakedInCSS)
+        pendingDockAckExpectedHeight = max(scroll.bounds.height, contentWithoutKb + targetKbExtra)
+        dockAckSeq &+= 1
+        let seq = dockAckSeq
+        pendingDockAckSeq = seq
+        syncComposerCovers(animated: nil, settled: true, dockSeq: seq)
+        dockAckFallbackTask?.cancel()
+        dockAckFallbackTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1000))
+            guard !Task.isCancelled, let self, self.pendingDockAckSeq == seq else { return }
+            self.completeDockAck(seq: seq, fromFallback: true)
+        }
+    }
+
+    func completeDockAck(seq: Int, fromFallback: Bool = false) {
+        guard pendingDockAckSeq == seq else { return }
+        pendingDockAckSeq = nil
+        dockAckFallbackTask?.cancel()
+        dockAckFallbackTask = nil
+        let expectedHeight = pendingDockAckExpectedHeight
+        pendingDockAckExpectedHeight = 0
+        let scroll = webView.scrollView
+        if let owner = webView.owner, owner.hostWebView === webView {
+            if !fromFallback || scroll.contentSize.height >= expectedHeight - 1 {
+                keyboardInsetBakedInCSS = owner.keyboardExtraCovers
+            }
+        }
+        keyboardScrollInset = 0
+        if scroll.contentInset.bottom > 0 {
+            scroll.contentInset.bottom = 0
+        }
     }
 #endif
 

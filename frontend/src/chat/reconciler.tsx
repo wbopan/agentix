@@ -273,11 +273,13 @@ export function createReconciler(deps: ReconcilerDeps) {
     noAnimate?: boolean;
     tailEntranceOnly?: boolean;
     promotedFrom?: string;
+    nativeCover?: boolean;
   }): void {
     const forceScrollBottom = Boolean(opts && opts.forceScrollBottom);
     const preservePrepend = Boolean(opts && opts.preservePrepend);
     const noAnimate = Boolean(opts && opts.noAnimate);
     const tailEntranceOnly = Boolean(opts && opts.tailEntranceOnly);
+    const nativeCover = Boolean(opts && opts.nativeCover);
 
     if (appState.error && appState.itemsOrder.length === 0) {
       if (scroll.getFromPlaceholder()) {
@@ -308,9 +310,12 @@ export function createReconciler(deps: ReconcilerDeps) {
       scroll.setFromPlaceholder(true);
       return;
     }
-    if (scroll.getFromPlaceholder()) {
+    const fromPlaceholder = scroll.getFromPlaceholder();
+    if (fromPlaceholder) {
       scroll.setFromPlaceholder(false);
-      queueMicrotask(() => { if (appState.screen === "chat") scroll.arrive(); });
+      // Hide before portals.flush() so real transcript blocks never flash for one frame at opacity 1
+      // before fading in from the loading placeholder.
+      scroll.prepareArrive(nativeCover);
     }
 
     const wasSticky = forceScrollBottom || scroll.isStickToBottom();
@@ -503,6 +508,7 @@ export function createReconciler(deps: ReconcilerDeps) {
       const grown: [HTMLElement, number, number?][] = [];
       const enteringEls: HTMLElement[] = [];
       const updatedAgentEls: HTMLElement[] = [];
+      const updatedHeights: [HTMLElement, number][] = [];
       const cardMorphs: [HTMLElement, DOMRect, string][] = [];
       const userElsToSync: { el: HTMLElement; forceMeasure: boolean }[] = [];
       let liveUpdate: { el: HTMLElement; block: ChatBlock } | null = null;
@@ -609,15 +615,15 @@ export function createReconciler(deps: ReconcilerDeps) {
             const oldCard = entry.el.querySelector<HTMLElement>(".icard");
             const fromRect = oldCard ? oldCard.getBoundingClientRect() : null;
             const fromRadius = oldCard ? getComputedStyle(oldCard).borderRadius : "";
-            scroll.preserveFloor(entry.el.offsetHeight);
             if (fromRect && fromRect.height > 0) cardMorphs.push([entry.el, fromRect, fromRadius]);
+            else updatedHeights.push([entry.el, entry.el.offsetHeight]);
           } else if (patchAnimate && (text === null || block.explicit) && entry.el.isConnected) {
             const from = entry.el.offsetHeight;
-            scroll.preserveFloor(from);
+            updatedHeights.push([entry.el, from]);
             grown.push([entry.el, from]);
             if (block.type === "agent" && block.explicit) updatedAgentEls.push(entry.el);
           } else if (entry.el.isConnected) {
-            scroll.preserveFloor(entry.el.offsetHeight);
+            updatedHeights.push([entry.el, entry.el.offsetHeight]);
           }
           if (isPortalBlock) {
             if (!entry.portalId) {
@@ -689,6 +695,11 @@ export function createReconciler(deps: ReconcilerDeps) {
 
       // Single synchronous React 19 commit for all created/updated transcript blocks + question slot.
       portals.flush();
+      for (const [el, prevH] of updatedHeights) {
+        if (!el.isConnected) continue;
+        const shrink = prevH - el.offsetHeight;
+        if (shrink > 0.5) scroll.preserveFloor(shrink);
+      }
 
       const newUserTexts: HTMLElement[] = [];
       for (const { el, forceMeasure } of userElsToSync) clamps.watchUserClamp(el, newUserTexts, forceMeasure);
@@ -740,12 +751,19 @@ export function createReconciler(deps: ReconcilerDeps) {
       for (const [wrapEl, fromRect, fromRadius] of cardMorphs) {
         const nextCard = wrapEl.querySelector<HTMLElement>(".icard");
         if (nextCard) {
-          motion.animateBoxFrom(nextCard, fromRect, fromRadius, { duration: motionMs(260), morphWidth: false });
+          const anim = motion.animateBoxFrom(nextCard, fromRect, fromRadius, { duration: motionMs(260), morphWidth: false });
+          if (!anim) {
+            const shrink = fromRect.height - nextCard.getBoundingClientRect().height;
+            if (shrink > 0.5) scroll.preserveFloor(shrink);
+          }
           const receiptEl = nextCard.querySelector<HTMLElement>(".icard-receipt");
           if (receiptEl) {
             receiptEl.classList.add("morph-in");
             motion.syncElementAnims(receiptEl);
           }
+        } else if (wrapEl.isConnected) {
+          const shrink = fromRect.height - wrapEl.offsetHeight;
+          if (shrink > 0.5) scroll.preserveFloor(shrink);
         }
       }
       if (qMorphFrom) {
@@ -790,8 +808,10 @@ export function createReconciler(deps: ReconcilerDeps) {
         scroll.followBottom(Math.max(motionMs(360), motionMs(420) + maxEnterDelayMs));
       }
       fillOlder();
+      scroll.reportContentHeight();
       scroll.syncBackBottom();
       scroll.syncTopFade();
+      if (fromPlaceholder) scroll.arrive(nativeCover);
     } finally {
       scroll.setInRenderChat(false);
     }
