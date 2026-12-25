@@ -70,14 +70,24 @@ final class CirclePointerDelegate: NSObject, UIPointerInteractionDelegate {
         _ interaction: UIPointerInteraction,
         styleFor region: UIPointerRegion
     ) -> UIPointerStyle? {
-        guard let view = interaction.view, view.bounds.width > 0, view.bounds.height > 0 else {
+        guard let view = interaction.view,
+              view.window != nil,
+              view.bounds.width > 0,
+              view.bounds.height > 0 else {
             return nil
         }
         let preview = UITargetedPreview(view: view)
-        let radius = min(view.bounds.width, view.bounds.height) / 2
+        let side = min(view.bounds.width, view.bounds.height)
+        let localSquare = CGRect(
+            x: view.bounds.midX - side / 2,
+            y: view.bounds.midY - side / 2,
+            width: side,
+            height: side
+        )
+        let rect = view.convert(localSquare, to: preview.target.container)
         return UIPointerStyle(
             effect: .highlight(preview),
-            shape: .roundedRect(view.bounds, radius: radius)
+            shape: .roundedRect(rect, radius: min(rect.width, rect.height) / 2)
         )
     }
 }

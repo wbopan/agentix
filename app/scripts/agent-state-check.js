@@ -1167,6 +1167,7 @@ if (bad) process.exit(1);
   const overviewSrc = fs.readFileSync(swiftPath("PaneOverviewView.swift"), "utf8");
   const runtimeSrc = fs.readFileSync(swiftPath("Runtime/RuntimeView.swift"), "utf8");
   const mediaSrc = fs.readFileSync(swiftPath("MediaPreviewSheet.swift"), "utf8");
+  const composerControlsSrc = fs.readFileSync(swiftPath("Composer/IOSComposerControls.swift"), "utf8");
   const problems = [];
 
   if (!hapticsSrc.includes("enum Haptics") || !hapticsSrc.includes("static func trigger(webStyle:")) {
@@ -1192,6 +1193,9 @@ if (bad) process.exit(1);
   }
   if (!mediaSrc.includes("scrollView?.zoomScale") || !mediaSrc.includes("PreviewFilename.")) {
     problems.push("MediaPreviewSheet.swift: ZoomableImageView must guard zoomed drag start and sanitize filenames via PreviewFilename");
+  }
+  if (!composerControlsSrc.includes("view.window != nil") || !composerControlsSrc.includes("to: preview.target.container")) {
+    problems.push("IOSComposerControls.swift: CirclePointerDelegate must guard view.window != nil and convert the circular pointer shape into preview.target.container");
   }
   if (problems.length) {
     console.error("iOS native parity & haptics check FAILED:\n  " + problems.join("\n  "));

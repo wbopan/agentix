@@ -567,7 +567,7 @@ struct PaneOverviewView: View {
         if let externalURL = item.externalWebURL {
             if item.isLink {
                 Button {
-                    let resolvedNode = item.machine ?? (WebTab.remote(externalURL) != nil ? API.machine(of: item.session ?? focusID) : nil)
+                    let resolvedNode = item.machine ?? API.machine(of: item.session ?? focusID)
                     let open = WebTab(url: externalURL, node: resolvedNode).browserURL ?? externalURL
                     PlatformApp.open(open)
                 } label: {
