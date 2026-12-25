@@ -497,7 +497,11 @@ extension ChatWebHost {
         lastKeyboardEndFrame = hiding ? .zero : endFrame
         guard let owner = webView.owner, owner.hostWebView === webView, owner.window != nil else {
             if wasTracking || keyboardScrollMotion != nil || keyboardScrollInset > 0 {
-                settleKeyboardDock(targetKbExtra: 0)
+                if let owner = webView.owner, owner.hostWebView === webView {
+                    settleKeyboardDock(targetKbExtra: owner.keyboardExtraCovers)
+                } else {
+                    resetKeyboardScrollState(clearBaked: false)
+                }
             }
             return
         }
@@ -570,6 +574,7 @@ extension ChatWebHost {
             hadPatchWhileDeferred = false
             if hadPatches, let onReloadReady {
                 onReloadReady()
+                if swapPending { armSwap() }
             } else if var payload = latestBootstrap {
                 if (payload["type"] as? String) == "setSession" {
                     payload["nativeCover"] = (swapCover != nil || webView.alpha < 1)
@@ -619,7 +624,8 @@ extension ChatWebHost {
 #endif
         case "contentHeight":
 #if os(iOS)
-            if let h = (body["height"] as? NSNumber)?.doubleValue {
+            if let id = body["sessionId"] as? String, contentKey == "session:" + id,
+               let h = (body["height"] as? NSNumber)?.doubleValue {
                 reportedContentHeight = CGFloat(max(0, h))
             }
 #endif

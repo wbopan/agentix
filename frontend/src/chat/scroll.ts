@@ -163,14 +163,15 @@ export function createScrollController(deps: ScrollDeps) {
   }
 
   function reportContentHeight(force = false): void {
-    if (appState.screen !== "chat") return;
+    const sid = appState.sessionId;
+    if (appState.screen !== "chat" || !sid) return;
     if (!force && deps.getActiveHeightAnims() > 0) return;
     const h = Math.max(0, Math.round(contentHeight()));
     if (Math.abs(h - lastReportedContentHeight) < 1) return;
     lastReportedContentHeight = h;
     // Ambient layout metric for native WKWebView keyboard math only; omit from standalone
     // `window.__swarmSent` action logs so tap/action assertions stay clean.
-    window.webkit?.messageHandlers?.swarm?.postMessage({ action: "contentHeight", height: h });
+    window.webkit?.messageHandlers?.swarm?.postMessage({ action: "contentHeight", sessionId: sid, height: h });
   }
 
   function clearFloorEaseTimer(): void {
