@@ -61,6 +61,16 @@ struct SplitDetail<Content: View>: View {
 #endif
     }
 
+    /// Bottom inset inside `PaneSafariBar` on iPadOS so the bar's bottom hairline sits at the exact
+    /// bottom of `NavigationStack`'s navigation bar (86 pt on iPad Pro when `windowTopInset == 32`).
+    private var paneBarBottomPad: CGFloat {
+#if os(macOS)
+        return PaneSafariBar.bottomPad
+#else
+        windowTopInset >= 30 ? 10 : PaneSafariBar.bottomPad
+#endif
+    }
+
     private var handleHitWidth: CGFloat {
 #if os(macOS)
         12
@@ -73,7 +83,7 @@ struct SplitDetail<Content: View>: View {
 #if os(macOS)
         paneTopSafeInset
 #else
-        paneTopSafeInset + PaneSafariBar.barHeight(topPad: paneBarTopPad)
+        paneTopSafeInset + PaneSafariBar.barHeight(topPad: paneBarTopPad, bottomPad: paneBarBottomPad)
 #endif
     }
 
@@ -156,6 +166,7 @@ struct SplitDetail<Content: View>: View {
                             barWidth: width,
                             topSafeInset: paneTopSafeInset,
                             barTopPad: paneBarTopPad,
+                            barBottomPad: paneBarBottomPad,
                             titlebarInteractive: true
                         )
                             .frame(width: width)
@@ -200,6 +211,7 @@ struct SplitDetail<Content: View>: View {
                         barWidth: overlayWidth,
                         topSafeInset: paneTopSafeInset,
                         barTopPad: paneBarTopPad,
+                        barBottomPad: paneBarBottomPad,
                         isFullWidthOverlay: true,
                         titlebarInteractive: visible && !isDraggingOverlay
                     )
@@ -740,6 +752,7 @@ struct SwarmPane: View {
     let barWidth: CGFloat
     var topSafeInset: CGFloat = 0
     var barTopPad: CGFloat = PaneSafariBar.topPad
+    var barBottomPad: CGFloat = PaneSafariBar.bottomPad
     var isFullWidthOverlay: Bool = false
     var titlebarInteractive: Bool = true
 
@@ -753,25 +766,12 @@ struct SwarmPane: View {
         return false
     }
 
-    /// Content scrolls under the floating bar on iPad only when no opaque Safari Compact tab strip is mounted.
-    private var showsTopEdge: Bool {
-#if os(macOS)
-        return false
-#else
-        if !nav.openPaneTabs(in: scopeID).isEmpty { return false }
-        switch shown {
-        case .desktop, .web: return false
-        default: return true
-        }
-#endif
-    }
-
     private var effectiveBarHeight: CGFloat {
 #if os(macOS)
         // The toolbar already reserves this space above the content.
         0
 #else
-        PaneSafariBar.barHeight(topPad: barTopPad)
+        PaneSafariBar.barHeight(topPad: barTopPad, bottomPad: barBottomPad)
 #endif
     }
 
@@ -787,7 +787,6 @@ struct SwarmPane: View {
 
     var body: some View {
         let _ = Perf.count("body.SwarmPane")
-        let hasInlineTabs = !nav.openPaneTabs(in: scopeID).isEmpty && !isDesktop
         ZStack(alignment: .top) {
             ZStack { content }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -795,10 +794,16 @@ struct SwarmPane: View {
                 // chat's Overview replace each other in one frame: the old one fades out over it.
 #if os(iOS)
                 .splitCover(nav.pendingSplit)
+                .safeAreaBar(edge: .top, spacing: 0) {
+                    if !isDesktop {
+                        paneBar
+                    }
+                }
 #endif
                 .fadeSwap(PaneFace(scope: scopeID, shown: shown), top: topSafeInset + effectiveBarHeight)
 #if os(macOS)
             if !isDesktop {
+                let hasInlineTabs = !nav.openPaneTabs(in: scopeID).isEmpty
                 // Solid opaque paper backdrop above the pane + crisp hairline when Safari Compact
                 // tabs are open so scrolled Overview thumbnails and subpages never bleed behind the bar.
                 VStack(spacing: 0) {
@@ -818,10 +823,9 @@ struct SwarmPane: View {
                 .accessibilityHidden(true)
             }
 #else
-            if showsTopEdge {
-                TopEdgeBlur(depth: effectiveBarHeight + 22)
+            if isDesktop {
+                paneBar
             }
-            paneBar
 #endif
         }
 #if os(macOS)
@@ -870,6 +874,7 @@ struct SwarmPane: View {
             onFileReload: { fileReload += 1 },
             availableWidth: availableWidth,
             topPadOverride: barTopPad,
+            bottomPadOverride: barBottomPad,
             isFullWidthOverlay: isFullWidthOverlay,
             titlebarInteractive: titlebarInteractive
         )
@@ -893,7 +898,9 @@ struct SwarmPane: View {
                     }
                     .id(tab.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+#if os(macOS)
                     .padding(.top, effectiveBarHeight)
+#endif
                     .ignoresSafeArea(.container, edges: .bottom)
             } else {
                 overview.onAppear { fallBack() }
@@ -920,18 +927,19 @@ struct SwarmPane: View {
 #endif
 
         case .file(let ref):
+            let isNativeMedia = ref.isImage || ref.isPDF || ref.isMedia || ref.isQuickLook
             FileViewerView(
                 ref: ref,
                 scopeID: scopeID,
-                topPadding: (ref.isImage || ref.isPDF || ref.isMedia || ref.isQuickLook) ? effectiveBarHeight : artifactTopPadding,
-                minTopClearance: (ref.isImage || ref.isPDF || ref.isMedia || ref.isQuickLook) ? 0 : artifactMinTopClearance,
+                topPadding: isNativeMedia ? 0 : artifactTopPadding,
+                minTopClearance: isNativeMedia ? 0 : artifactMinTopClearance,
                 reloadTrigger: fileReload,
                 controller: fileController
             )
 #if os(macOS)
             .ignoresSafeArea(.container, edges: .bottom)
 #else
-            .ignoresSafeArea(.container, edges: [.top, .bottom])
+            .ignoresSafeArea(.container, edges: isNativeMedia ? [.bottom] : [.top, .bottom])
 #endif
         }
     }
@@ -940,7 +948,8 @@ struct SwarmPane: View {
         PaneOverviewView(
             scopeID: scopeID,
             current: nav.active ?? "",
-            topPadding: effectiveBarHeight + 6,
+            topPadding: 6,
+            topScrollEdgeHard: true,
             onOpenPeer: { nav.openBeside($0) }
         )
     }

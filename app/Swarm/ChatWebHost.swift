@@ -536,13 +536,15 @@ final class ChatWebHost {
         scroll.minimumZoomScale = 1
         scroll.maximumZoomScale = 1
         scroll.bouncesZoom = false
-        // The headers draw their own soft edge (`TopEdgeBlur`); the system's is a hard seam on the
-        // Mac and iPad and would stack on ours on iPhone.
-        scroll.topEdgeEffect.isHidden = true
+        // Native iOS 27 scroll-edge effect is controlled per-surface (`topEdgeEffectMode`):
+        // `.hardWhenScrolled` for iPhone main chat, `.hard` for iPad split columns, `.hidden` for iPhone drawer.
+        applyTopEdgeEffect()
 
         scrollOffsetObservation = scroll.observe(\.contentOffset) { [weak self] scroll, _ in
             MainActor.assumeIsolated {
-                guard let self, scroll.isTracking || scroll.isDragging else { return }
+                guard let self else { return }
+                self.syncScrolledTopEdgeEffect(scroll: scroll)
+                guard scroll.isTracking || scroll.isDragging else { return }
                 self.handleUserScrollInteraction()
             }
         }
@@ -1477,10 +1479,55 @@ final class ChatWebHost {
         didSet { if bottomInset != oldValue { sendInset(top: effectiveTopInset, bottom: bottomInset) } }
     }
     /// Disables the web page's top paper fade (`.top-fade`) when a native translucent header bar
-    /// sits directly over the scrolling transcript (Mac main chat).
+    /// or native iOS scroll-edge effect sits directly over the scrolling transcript.
     var suppressTopFade: Bool = false {
         didSet { if suppressTopFade != oldValue { sendInset(top: effectiveTopInset, bottom: bottomInset, topFade: !suppressTopFade) } }
     }
+#if os(iOS)
+    /// Controls the native iOS 27 top scroll-edge effect on `webView.scrollView`:
+    /// - `.hidden`: disabled (iPhone right drawer, which uses its own chrome).
+    /// - `.hard`: always enabled (iPad split columns, paired with an aligned 0.5pt hairline).
+    /// - `.hardWhenScrolled`: hidden at rest (`contentOffset.y <= 6`) so top-aligned/empty iPhone
+    ///   chats stay borderless over pure OLED black/white, and enabled as `.hard` once messages
+    ///   scroll toward the navigation bar.
+    enum TopEdgeEffectMode: Equatable {
+        case hidden
+        case hard
+        case hardWhenScrolled
+    }
+
+    var topEdgeEffectMode: TopEdgeEffectMode = .hidden {
+        didSet {
+            guard topEdgeEffectMode != oldValue else { return }
+            applyTopEdgeEffect()
+        }
+    }
+
+    private func applyTopEdgeEffect(scroll: UIScrollView? = nil) {
+        let scroll = scroll ?? webView.scrollView
+        let effect = scroll.topEdgeEffect
+        let shouldShow: Bool
+        switch topEdgeEffectMode {
+        case .hidden:
+            shouldShow = false
+        case .hard:
+            shouldShow = true
+        case .hardWhenScrolled:
+            shouldShow = scroll.contentOffset.y > 6
+        }
+        if shouldShow {
+            if effect.style != .hard { effect.style = .hard }
+            if effect.isHidden { effect.isHidden = false }
+        } else {
+            if !effect.isHidden { effect.isHidden = true }
+        }
+    }
+
+    private func syncScrolledTopEdgeEffect(scroll: UIScrollView) {
+        guard topEdgeEffectMode == .hardWhenScrolled else { return }
+        applyTopEdgeEffect(scroll: scroll)
+    }
+#endif
     var lastSentTopInset: Double = 0
 #if os(iOS)
     /// Interactive keyboard-dismiss tracking state (used by `ChatWebHostDelivery.swift`).

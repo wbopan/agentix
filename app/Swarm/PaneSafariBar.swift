@@ -123,6 +123,7 @@ struct PaneSafariBar: View {
     var onFileReload: () -> Void = {}
     let availableWidth: CGFloat
     var topPadOverride: CGFloat? = nil
+    var bottomPadOverride: CGFloat? = nil
     var isFullWidthOverlay: Bool = false
     var titlebarInteractive: Bool = true
 
@@ -151,8 +152,8 @@ struct PaneSafariBar: View {
     static let labelSize: CGFloat = 15
 #endif
 
-    static var barHeight: CGFloat { barHeight(topPad: topPad) }
-    static func barHeight(topPad: CGFloat) -> CGFloat {
+    static var barHeight: CGFloat { barHeight(topPad: topPad, bottomPad: bottomPad) }
+    static func barHeight(topPad: CGFloat, bottomPad: CGFloat = bottomPad) -> CGFloat {
 #if os(macOS)
         circleSize + topPad * 2
 #else
@@ -165,10 +166,10 @@ struct PaneSafariBar: View {
 #if os(macOS)
         effectiveTopPad
 #else
-        Self.bottomPad
+        bottomPadOverride ?? Self.bottomPad
 #endif
     }
-    private var effectiveBarHeight: CGFloat { Self.barHeight(topPad: effectiveTopPad) }
+    private var effectiveBarHeight: CGFloat { Self.barHeight(topPad: effectiveTopPad, bottomPad: effectiveBottomPad) }
 
     private var isSubpage: Bool { shown != .members }
     private var isDesktop: Bool {
@@ -264,14 +265,8 @@ struct PaneSafariBar: View {
         .padding(.bottom, effectiveBottomPad)
         .frame(height: effectiveBarHeight)
 #if os(iOS)
-        .background {
-            if useInlineTabs {
-                Color.paper
-                    .ignoresSafeArea(.container, edges: .top)
-            }
-        }
         .overlay(alignment: .bottom) {
-            if useInlineTabs {
+            if !isDesktop {
                 Rectangle()
                     .fill(Color.cardHairline)
                     .frame(height: 0.5)

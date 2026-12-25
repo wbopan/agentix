@@ -266,6 +266,7 @@ struct FileViewerView: View {
         .onChange(of: colorScheme) { _, _ in host.setTheme(themeName) }
         .onChange(of: topPadding) { _, _ in applyHostInsets() }
         .onChange(of: minTopClearance) { _, _ in applyHostInsets() }
+        .onChange(of: nav.split) { _, _ in applyHostInsets() }
         .onChange(of: ref.lines) { _, range in
             guard let range, loadedFile != nil else { return }
             host.fileCommand("jumpLines", extra: ["lineStart": range.lowerBound, "lineEnd": range.upperBound])
@@ -306,6 +307,10 @@ struct FileViewerView: View {
     }
 
     private func applyHostInsets() {
+#if os(iOS)
+        host.inner.suppressTopFade = nav.split
+        host.inner.topEdgeEffectMode = nav.split ? .hard : .hidden
+#endif
         host.inner.minTopClearance = Double(minTopClearance)
         host.setInsets(top: minTopClearance > 0 ? 0 : Double(topPadding), bottom: 28)
     }
