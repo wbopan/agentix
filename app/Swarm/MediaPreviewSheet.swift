@@ -63,136 +63,153 @@ struct MediaPreviewSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.paper.ignoresSafeArea()
-                if urls.isEmpty {
-                    ContentUnavailableView("Couldn't load image", systemImage: "photo")
-                } else {
+        ZStack {
+            Color.paper.ignoresSafeArea()
+            if urls.isEmpty {
+                ContentUnavailableView("Couldn't load image", systemImage: "photo")
+            } else {
 #if os(macOS)
-                    if urls.indices.contains(index) {
-                        let url = urls[index]
+                if urls.indices.contains(index) {
+                    let url = urls[index]
+                    ZStack {
+                        if let img = images[index] {
+                            ZoomableImageView(image: img, viewport: viewportTracker)
+                        } else if failed.contains(index) {
+                            ContentUnavailableView("Couldn't load image", systemImage: "photo")
+                        } else {
+                            ProgressView()
+                        }
+                    }
+                    .id(index)
+                    .task(id: url) { await load(index: index, url: url) }
+                }
+#else
+                TabView(selection: $index) {
+                    ForEach(Array(urls.enumerated()), id: \.offset) { i, url in
                         ZStack {
-                            if let img = images[index] {
-                                ZoomableImageView(image: img, viewport: viewportTracker)
-                            } else if failed.contains(index) {
+                            if let img = images[i] {
+                                ZoomableImageView(image: img, viewport: i == index ? viewportTracker : nil)
+                            } else if failed.contains(i) {
                                 ContentUnavailableView("Couldn't load image", systemImage: "photo")
                             } else {
                                 ProgressView()
                             }
                         }
-                        .id(index)
-                        .task(id: url) { await load(index: index, url: url) }
+                        .tag(i)
+                        .task(id: url) { await load(index: i, url: url) }
                     }
-#else
-                    TabView(selection: $index) {
-                        ForEach(Array(urls.enumerated()), id: \.offset) { i, url in
-                            ZStack {
-                                if let img = images[i] {
-                                    ZoomableImageView(image: img, viewport: i == index ? viewportTracker : nil)
-                                } else if failed.contains(i) {
-                                    ContentUnavailableView("Couldn't load image", systemImage: "photo")
-                                } else {
-                                    ProgressView()
-                                }
-                            }
-                            .tag(i)
-                            .task(id: url) { await load(index: i, url: url) }
-                        }
-                    }
-                    .tabViewStyle(.page(indexDisplayMode: urls.count > 1 ? .automatic : .never))
+                }
+                .tabViewStyle(.page(indexDisplayMode: urls.count > 1 ? .automatic : .never))
 #endif
-                }
-
-                if capturingRegion, let img = currentImage {
-                    RegionCaptureOverlay(
-                        handlesEscape: false,
-                        onCapture: { viewRect, size in
-                            captureRegion(viewRect, in: size, image: img)
-                        },
-                        onCancel: {
-                            withAnimation(Motion.quick) { capturingRegion = false }
-                        }
-                    )
-                    .transition(.opacity)
-                }
-
-                if !capturingRegion, showsNavArrows, urls.count > 1 {
-                    HStack {
-                        if index > 0 {
-                            navArrow("chevron.left") { withAnimation(Motion.standard) { index -= 1 } }
-                                .accessibilityLabel("Previous image")
-                                .transition(.opacity)
-                        }
-                        Spacer()
-                        if index + 1 < urls.count {
-                            navArrow("chevron.right") { withAnimation(Motion.standard) { index += 1 } }
-                                .accessibilityLabel("Next image")
-                                .transition(.opacity)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .animatedSwap(index, animation: Motion.quick)
-                }
             }
-            .navigationTitle(currentTitle)
-            .inlineNavigationTitle()
-            .toolbar {
-                if let img = currentImage {
-                    ToolbarItem(placement: .barLeading) {
-                        HStack(spacing: 12) {
+
+            if capturingRegion, let img = currentImage {
+                RegionCaptureOverlay(
+                    handlesEscape: false,
+                    onCapture: { viewRect, size in
+                        captureRegion(viewRect, in: size, image: img)
+                    },
+                    onCancel: {
+                        withAnimation(Motion.quick) { capturingRegion = false }
+                    }
+                )
+                .transition(.opacity)
+            }
+
+            if !capturingRegion, showsNavArrows, urls.count > 1 {
+                HStack {
+                    if index > 0 {
+                        navArrow("chevron.left") { withAnimation(Motion.standard) { index -= 1 } }
+                            .accessibilityLabel("Previous image")
+                            .transition(.opacity)
+                    }
+                    Spacer()
+                    if index + 1 < urls.count {
+                        navArrow("chevron.right") { withAnimation(Motion.standard) { index += 1 } }
+                            .accessibilityLabel("Next image")
+                            .transition(.opacity)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .animatedSwap(index, animation: Motion.quick)
+            }
+        }
+        .safeAreaBar(edge: .top, spacing: 0) {
+            ModalInspectorHeader {
+                Text(currentTitle)
+                    .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+            } trailing: {
+                HStack(spacing: 8) {
+                    if let img = currentImage {
+                        ModalGlassCluster {
                             Button { copy(img) } label: {
-                                RoundIcon(symbol: copied ? "checkmark" : "doc.on.doc")
+                                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                    .font(.system(size: ModalMetrics.iconSize, weight: .semibold))
+                                    .foregroundStyle(Color.primary)
+                                    .frame(width: ModalMetrics.buttonSize - 4, height: ModalMetrics.buttonSize - 4)
+                                    .hitArea(.circle)
                                     .animatedSwap(copied, animation: Motion.quick)
                             }
-                            .buttonBorderShape(.circle)
+                            .buttonStyle(.plain)
                             .keyboardShortcut("c", modifiers: .command)
                             .accessibilityLabel("Copy image")
 
+                            ModalGlassClusterDivider()
+
                             ShareLink(item: Image(platformImage: img), preview: SharePreview(currentTitle, image: Image(platformImage: img))) {
-                                RoundIcon(symbol: "square.and.arrow.up")
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: ModalMetrics.iconSize, weight: .semibold))
+                                    .foregroundStyle(Color.primary)
+                                    .frame(width: ModalMetrics.buttonSize - 4, height: ModalMetrics.buttonSize - 4)
+                                    .hitArea(.circle)
                             }
-                            .buttonBorderShape(.circle)
+                            .buttonStyle(.plain)
                             .accessibilityLabel("Share image")
 
                             if onCaptureRegion != nil {
+                                ModalGlassClusterDivider()
+
                                 Button {
                                     withAnimation(Motion.quick) { capturingRegion.toggle() }
                                 } label: {
-                                    RoundIcon(symbol: capturingRegion ? "xmark" : "viewfinder")
+                                    Image(systemName: capturingRegion ? "xmark" : "viewfinder")
+                                        .font(.system(size: ModalMetrics.iconSize, weight: .semibold))
                                         .foregroundStyle(capturingRegion ? Color.accentColor : Color.primary)
+                                        .frame(width: ModalMetrics.buttonSize - 4, height: ModalMetrics.buttonSize - 4)
+                                        .hitArea(.circle)
                                 }
-                                .buttonBorderShape(.circle)
+                                .buttonStyle(.plain)
                                 .help(capturingRegion ? "Cancel Selection" : "Select Region")
                                 .accessibilityLabel(capturingRegion ? "Cancel Selection" : "Select Region")
                             }
                         }
                     }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+
+                    ModalGlassCloseButton(bindCancelShortcut: false) { dismiss() }
                 }
             }
-            .onChange(of: index) { _, _ in
-                capturingRegion = false
-            }
-            .background {
-                Group {
-                    Button(capturingRegion ? "Cancel Selection" : "Done") {
-                        if capturingRegion {
-                            withAnimation(Motion.quick) { capturingRegion = false }
-                        } else {
-                            dismiss()
-                        }
+        }
+        .onChange(of: index) { _, _ in
+            capturingRegion = false
+        }
+        .background {
+            Group {
+                Button(capturingRegion ? "Cancel Selection" : "Done") {
+                    if capturingRegion {
+                        withAnimation(Motion.quick) { capturingRegion = false }
+                    } else {
+                        dismiss()
                     }
-                    .keyboardShortcut(.cancelAction)
-                    Button("Previous") { if index > 0 { withAnimation(Motion.standard) { index -= 1 } } }
-                        .keyboardShortcut(.leftArrow, modifiers: [])
-                    Button("Next") { if index + 1 < urls.count { withAnimation(Motion.standard) { index += 1 } } }
-                        .keyboardShortcut(.rightArrow, modifiers: [])
                 }
-                .hidden()
+                .keyboardShortcut(.cancelAction)
+                Button("Previous") { if index > 0 { withAnimation(Motion.standard) { index -= 1 } } }
+                    .keyboardShortcut(.leftArrow, modifiers: [])
+                Button("Next") { if index + 1 < urls.count { withAnimation(Motion.standard) { index += 1 } } }
+                    .keyboardShortcut(.rightArrow, modifiers: [])
             }
+            .hidden()
         }
     }
 

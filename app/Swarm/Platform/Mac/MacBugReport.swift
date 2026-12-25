@@ -175,7 +175,7 @@ final class BugReportPresenter {
             self?.dismiss(draftID: draftID)
         }.environment(model))
         let sheet = NSWindow(contentViewController: controller)
-        sheet.setContentSize(CGSize(width: 560, height: 600))
+        sheet.setContentSize(CGSize(width: 556, height: 590))
         self.sheet = sheet
         parent = host
         host.beginSheet(sheet) { [weak self] _ in

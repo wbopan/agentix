@@ -25,13 +25,17 @@ struct IconPicker: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                header
                 row("Color") { colors }
                 ForEach(Badge.groups, id: \.name) { g in
                     row(Self.groupTitles[g.name] ?? g.name) { glyphs(g.glyphs) }
                 }
             }
+            .padding(.top, 4)
             .padding(.bottom, 20)
+        }
+        .background(Color.paper.ignoresSafeArea())
+        .safeAreaBar(edge: .top, spacing: 0) {
+            header
         }
         .background {
             if !showClose {
@@ -46,39 +50,33 @@ struct IconPicker: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            AgentIcon(look: shown, size: 40)
-                .animatedSwap(shown, animation: Motion.quick)
-            Text(name).font(.ui(size: 17, weight: .semibold)).lineLimit(1)
-            Spacer(minLength: 8)
-            if isCustom {
-                Button("Automatic") {
-                    withAnimation(Motion.quick) {
-                        shape = nil
-                        hex = nil
-                    }
-                    save(["shape": NSNull(), "color": NSNull()])
-                    dismiss()
-                }
-                .font(.ui(size: 15, weight: .semibold))
-                .transition(.opacity)
+        ModalInspectorHeader {
+            HStack(spacing: 10) {
+                AgentIcon(look: shown, size: 32)
+                    .animatedSwap(shown, animation: Motion.quick)
+                Text(name)
+                    .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
             }
-            if showClose {
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.ink2)
-                        .frame(width: 30, height: 30)
-                        .background(Color.bubble, in: .circle)
+        } trailing: {
+            HStack(spacing: 8) {
+                if isCustom {
+                    ModalGlassCapsuleButton(title: "Automatic") {
+                        withAnimation(Motion.quick) {
+                            shape = nil
+                            hex = nil
+                        }
+                        save(["shape": NSNull(), "color": NSNull()])
+                        dismiss()
+                    }
+                    .transition(.opacity)
                 }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.cancelAction)
-                .accessibilityLabel("Close")
+                if showClose {
+                    ModalGlassCloseButton { dismiss() }
+                }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 18)
-        .padding(.bottom, 8)
         .animatedSwap(isCustom, animation: Motion.quick)
     }
 

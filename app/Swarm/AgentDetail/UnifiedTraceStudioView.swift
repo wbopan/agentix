@@ -54,7 +54,6 @@ struct UnifiedTraceStudioView: View {
     var body: some View {
         VStack(spacing: 0) {
             studioHeader
-            Rectangle().fill(Color.cardHairline).frame(height: 0.5)
 
             TrajectoryTimelineView(
                 info: info,
@@ -66,7 +65,8 @@ struct UnifiedTraceStudioView: View {
                 onSelectSlotTimestamp: { ts in jumpToTimestamp = ts }
             )
             .padding(.horizontal, ui(18))
-            .padding(.vertical, 8)
+            .padding(.top, 2)
+            .padding(.bottom, 8)
             .background(Color.paper)
             Rectangle().fill(Color.cardHairline).frame(height: 0.5)
 
@@ -102,7 +102,7 @@ struct UnifiedTraceStudioView: View {
         let subCount = info?.triggers?.subscriptions.count ?? 0
         let triggerCount = bgCount + wakeCount + subCount
 
-        return HStack(spacing: ui(12)) {
+        return ModalInspectorHeader {
             HStack(spacing: ui(10)) {
                 Button {
                     guard canEdit else { return }
@@ -144,75 +144,68 @@ struct UnifiedTraceStudioView: View {
                     .lineLimit(1)
                 }
             }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-            Button { showTriggersPopover.toggle() } label: {
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(costLine.amount)
-                        .font(.ui(size: 14.5, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(Color.primary)
-                    HStack(spacing: 6) {
-                        Text(costLine.window)
-                        if let hitLine { Text(hitLine) }
-                    }
-                    .font(.ui(size: 10.5))
-                    .monospacedDigit()
-                    .foregroundStyle(Color(.tertiaryLabel))
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
-
-            HStack(spacing: ui(2)) {
+        } trailing: {
+            HStack(spacing: ui(10)) {
                 Button { showTriggersPopover.toggle() } label: {
-                    HStack(spacing: 4.5) {
-                        Image(systemName: "bell")
-                            .font(.system(size: ui(12), weight: .medium))
-                        Text(triggerCount > 0 ? "Triggers \(triggerCount)" : "Triggers")
-                            .font(.ui(size: 12, weight: .medium))
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(costLine.amount)
+                            .font(.ui(size: 14, weight: .semibold))
                             .monospacedDigit()
+                            .foregroundStyle(Color.primary)
+                        HStack(spacing: 6) {
+                            Text(costLine.window)
+                            if let hitLine { Text(hitLine) }
+                        }
+                        .font(.ui(size: 10.5))
+                        .monospacedDigit()
+                        .foregroundStyle(Color(.tertiaryLabel))
                     }
-                    .foregroundStyle(triggerCount > 0 ? Color.primary : Color.ink2)
-                    .padding(.horizontal, ui(9))
-                    .frame(height: ui(28))
-                    .background(showTriggersPopover ? Color.pillFill : Color.clear, in: .rect(cornerRadius: Corner.row))
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .popover(isPresented: $showTriggersPopover, arrowEdge: .top) {
-                    ScrollView {
-                        ContextAndTriggersPanel(id: id, info: info, dismissAndRun: dismissAndRun)
-                            .padding(18)
+                .fixedSize()
+
+                ModalGlassCluster {
+                    Button { showTriggersPopover.toggle() } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "bell")
+                                .font(.system(size: ModalMetrics.capsuleIconSize, weight: .medium))
+                            Text(triggerCount > 0 ? "Triggers \(triggerCount)" : "Triggers")
+                                .font(.ui(size: ModalMetrics.capsuleFontSize, weight: .medium))
+                                .monospacedDigit()
+                        }
+                        .foregroundStyle(Color.primary)
+                        .padding(.horizontal, 9)
+                        .frame(height: ModalMetrics.buttonSize - 4)
+                        .hitArea(.capsule)
                     }
-                    .frame(width: ui(380), height: ui(440))
-                    .background(Color.paper)
-                    .environment(model)
+                    .buttonStyle(.plain)
+                    .popover(isPresented: $showTriggersPopover, arrowEdge: .top) {
+                        ScrollView {
+                            ContextAndTriggersPanel(id: id, info: info, dismissAndRun: dismissAndRun)
+                                .padding(18)
+                        }
+                        .frame(width: ui(380), height: ui(440))
+                        .background(Color.paper)
+                        .environment(model)
+                    }
+
+                    ModalGlassClusterDivider()
+
+                    AgentDetailMoreMenu(
+                        id: id,
+                        state: state,
+                        recycling: $recycling,
+                        clustered: true,
+                        dismissAndRun: dismissAndRun
+                    )
                 }
 
-                AgentDetailMoreMenu(
-                    id: id,
-                    state: state,
-                    recycling: $recycling,
-                    dismissAndRun: dismissAndRun
-                )
-
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: ui(12), weight: .semibold))
-                        .foregroundStyle(Color.ink2)
-                        .frame(width: ui(28), height: ui(28))
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Close")
+                ModalGlassCloseButton { dismiss() }
             }
         }
-        .padding(.horizontal, ui(18))
-        .frame(height: ui(54))
     }
 
     private var liveInlineStatus: some View {
@@ -255,6 +248,7 @@ struct AgentDetailMoreMenu: View {
     @Binding var recycling: Bool
     var showTriggersAction: (() -> Void)? = nil
     var triggerCount: Int = 0
+    var clustered: Bool = false
     var dismissAndRun: ((@escaping @MainActor () -> Void) -> Void)? = nil
 
     private var agent: AgentFacts { AgentFacts(id: id, model: model) }
@@ -328,11 +322,19 @@ struct AgentDetailMoreMenu: View {
                 }
             }
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: ui(13), weight: .semibold))
-                .foregroundStyle(Color.ink2)
-                .frame(width: ui(28), height: ui(28))
-                .contentShape(.rect)
+            if clustered {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: ModalMetrics.iconSize, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                    .frame(width: ModalMetrics.buttonSize - 4, height: ModalMetrics.buttonSize - 4)
+                    .hitArea(.circle)
+            } else {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: ModalMetrics.iconSize, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                    .frame(width: ModalMetrics.buttonSize, height: ModalMetrics.buttonSize)
+                    .glassControl(.circle)
+            }
         }
         .agentDetailQuietMenu()
         .accessibilityLabel("More")

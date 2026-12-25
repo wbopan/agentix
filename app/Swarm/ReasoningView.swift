@@ -107,7 +107,7 @@ struct ReasoningView: View {
         .inlineNavigationTitle()
         .closeButton()
         .navigationDestination(for: Item.self) { item in
-            StepDetail(item: item, sessionID: sessionID)
+            StepDetail(item: item, sessionID: sessionID, showCloseButton: false)
                 .environment(model)
         }
     }
@@ -504,10 +504,17 @@ private struct CloseButton: ViewModifier {
 
     func body(content: Content) -> some View {
         content.toolbar {
+#if os(macOS)
+            ToolbarItem(placement: .barTrailing) {
+                ModalGlassCloseButton { dismiss() }
+            }
+            .sharedBackgroundVisibility(.hidden)
+#else
             ToolbarItem(placement: .barTrailing) {
                 Button(role: .close) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
+#endif
         }
     }
 }
