@@ -10,12 +10,14 @@ For a signed Release build, set your team and unique app identifier in `Config/L
 
 ## Mac title bar regression check
 
-Open a chat with both sidebars visible. With double-click set to Zoom, double-click
-the blank space between the traffic lights and the sidebar toggle, then the gap just
-right of the sidebar divider. Both should toggle the window size, including at the
-height of the buttons. Drag from the same points to move the window. Repeat with
-the right pane closed. Check that the sidebar search, pane toggle, web address field
-and split divider still respond independently.
+Open a chat with both sidebars visible. With double-click set to Fill or Zoom,
+double-click the blank space between the traffic lights and the sidebar toggle,
+the gap just right of the sidebar divider, and the chat title area itself. Each
+should toggle the window size once (expanding and staying expanded, then restoring
+on the next double-click, including cross-restoring between the gap and the chat
+title) at the full height of the toolbar. Drag from the same points to move the
+window. Repeat with the right pane closed. Check that the sidebar search, pane
+toggle, web address field and split divider still respond independently.
 
 ## Simulator regression tests
 
