@@ -13,6 +13,8 @@ enum MacWindows {
     private static var hasAdoptedAnyChatWindow = false
     private static var windowNavs = NSMapTable<NSWindow, Nav>.weakToWeakObjects()
     private static var swipeControllers: [ObjectIdentifier: MacSwipeNavigationController] = [:]
+    private final class WeakViewBox { weak var view: NSView?; init(_ view: NSView) { self.view = view } }
+    private static var pendingSwipeAnchors: [ObjectIdentifier: [MacSwipeRegionAnchor.Region: WeakViewBox]] = [:]
     private static var closeGuards: [ObjectIdentifier: @MainActor () async -> Bool] = [:]
     private static var closingWindows = Set<ObjectIdentifier>()
     private static var observersInstalled = false
@@ -71,10 +73,32 @@ enum MacWindows {
         adopt(window)
         windowNavs.setObject(nav, forKey: window)
         let key = ObjectIdentifier(window)
+        let controller: MacSwipeNavigationController
         if let existing = swipeControllers[key] {
             existing.update(nav: nav, model: model)
+            controller = existing
         } else {
-            swipeControllers[key] = MacSwipeNavigationController(window: window, nav: nav, model: model)
+            let created = MacSwipeNavigationController(window: window, nav: nav, model: model)
+            swipeControllers[key] = created
+            controller = created
+        }
+        if let pending = pendingSwipeAnchors.removeValue(forKey: key) {
+            for (region, box) in pending {
+                if let view = box.view {
+                    controller.registerAnchor(view, region: region)
+                }
+            }
+        }
+    }
+
+    static func registerSwipeAnchor(_ view: NSView, region: MacSwipeRegionAnchor.Region, for window: NSWindow) {
+        let key = ObjectIdentifier(window)
+        if let controller = swipeControllers[key] {
+            controller.registerAnchor(view, region: region)
+        } else {
+            var map = pendingSwipeAnchors[key] ?? [:]
+            map[region] = WeakViewBox(view)
+            pendingSwipeAnchors[key] = map
         }
     }
 
@@ -288,7 +312,9 @@ enum MacWindows {
             lastClosedDestination = SavedDestination(sessionID: chatNav.current, page: chatNav.page)
         }
         clearCloseGuard(for: window)
-        swipeControllers.removeValue(forKey: ObjectIdentifier(window))?.tearDown()
+        let key = ObjectIdentifier(window)
+        pendingSwipeAnchors.removeValue(forKey: key)
+        swipeControllers.removeValue(forKey: key)?.tearDown()
         windowNavs.removeObject(forKey: window)
     }
 

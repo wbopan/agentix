@@ -617,18 +617,24 @@ extension Nav {
     }
 
     var canGoBack: Bool {
-        canGoBackMain || (isRightPaneVisible && (canGoBackActiveWeb || canGoBackPane))
+        if isRightPaneVisible && (!split || paneCoversMain) {
+            return canGoBackActiveWeb || canGoBackPane
+        }
+        return canGoBackMain || (isRightPaneVisible && (canGoBackActiveWeb || canGoBackPane))
     }
 
     var canGoForward: Bool {
-        canGoForwardMain || (isRightPaneVisible && (canGoForwardActiveWeb || canGoForwardPane))
+        if isRightPaneVisible && (!split || paneCoversMain) {
+            return canGoForwardActiveWeb || canGoForwardPane
+        }
+        return canGoForwardMain || (isRightPaneVisible && (canGoForwardActiveWeb || canGoForwardPane))
     }
 
     func goBack(model: AppModel? = nil) {
         if isRightPaneFocused {
             if goBackActiveWeb() { return }
             if canGoBackPane { goBackPane(); return }
-            if canGoBackMain { goBackMain(model: model) }
+            if split, !paneCoversMain, canGoBackMain { goBackMain(model: model) }
             return
         }
         if canGoBackMain {
@@ -645,7 +651,7 @@ extension Nav {
         if isRightPaneFocused {
             if goForwardActiveWeb() { return }
             if canGoForwardPane { goForwardPane(); return }
-            if canGoForwardMain { goForwardMain(model: model) }
+            if split, !paneCoversMain, canGoForwardMain { goForwardMain(model: model) }
             return
         }
         if canGoForwardMain {

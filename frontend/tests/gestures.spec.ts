@@ -423,6 +423,20 @@ async function runSwipeQuoteTest(browser, baseUrl, outDir) {
   await mac.waitForTimeout(400);
   const shortDraft = await draftNow();
   assert(shortDraft === "", `momentum after a short swipe quotes nothing (${JSON.stringify(shortDraft)})`);
+  // Native trackpad forward navigation claims a horizontal gesture with `cancel`: even if the
+  // block was already pulled past the quote threshold, it springs back and quotes nothing.
+  await clearDraft();
+  await pad("rest");
+  await pad("down");
+  await frames([10, 30, 60, 80]);
+  const beforeCancel = await shiftOf();
+  await pad("cancel");
+  const afterCancel = await shiftOf();
+  await mac.waitForTimeout(200);
+  const cancelDraft = await draftNow();
+  assert(beforeCancel > 60, `swipe reached past threshold before cancel (${beforeCancel})`);
+  assert(afterCancel === 0, `trackpad('cancel') springs the block back immediately (${afterCancel})`);
+  assert(cancelDraft === "", `trackpad('cancel') cancels without quoting (${JSON.stringify(cancelDraft)})`);
   await pad("rest");
   await mac.close();
   console.log("swipe quote test: PASSED");

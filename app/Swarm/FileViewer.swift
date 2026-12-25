@@ -182,6 +182,10 @@ struct FileViewerView: View {
         }
         .onChange(of: fileIdentityKey, initial: true) { _, _ in
             controller?.reset(for: ref)
+            activeMember = nil
+            nav.activeFileBack = nil
+            nav.activeFileBackTitle = nil
+            nav.activeFileCapturingRegion = false
         }
         .onChange(of: controller?.capturingRegion ?? false, initial: true) { _, capturing in
             nav.activeFileCapturingRegion = capturing
@@ -255,6 +259,9 @@ struct FileViewerView: View {
         }
         .onDisappear {
             nav.loadedArtifactHost?.inner.releaseOwner(hostOwnerID, hide: true)
+            activeMember = nil
+            nav.activeFileBack = nil
+            nav.activeFileBackTitle = nil
         }
         .onChange(of: colorScheme) { _, _ in host.setTheme(themeName) }
         .onChange(of: topPadding) { _, _ in applyHostInsets() }

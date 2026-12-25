@@ -39,7 +39,7 @@ struct MacSwipeRegionAnchor: NSViewRepresentable {
 
         func registerIfAttached() {
             guard let window else { return }
-            MacWindows.swipeController(for: window)?.registerAnchor(self, region: region)
+            MacWindows.registerSwipeAnchor(self, region: region, for: window)
         }
     }
 }
@@ -169,7 +169,11 @@ final class MacSwipeOverlayHost: NSView {
         isHidden = false
     }
 
-    func update(progress: CGFloat, armed: Bool) {
+    func update(frame: NSRect? = nil, progress: CGFloat, armed: Bool) {
+        if let frame, self.frame != frame {
+            self.frame = frame
+            hosting.frame = bounds
+        }
         state.progress = progress
         state.armed = armed
     }
@@ -181,6 +185,7 @@ final class MacSwipeOverlayHost: NSView {
         state.progress = 0
         state.armed = false
         isHidden = true
+        removeFromSuperview()
     }
 
     /// Brief visual confirmation pulse for discrete 3-finger `.swipe` events.
@@ -234,6 +239,7 @@ final class MacSwipeNavigationController {
         let nativeProbe: HorizontalScrollProbe
         weak var webView: WKWebView?
         let startedAt: TimeInterval
+        var motionStartedAt: TimeInterval?
         var accumX: CGFloat = 0
         var accumY: CGFloat = 0
         var webProbe: ProbeState
@@ -257,6 +263,7 @@ final class MacSwipeNavigationController {
 
     private var state: GestureState = .idle
     private var gestureGen = 0
+    private var suppressingMomentum = false
     private var suppressMomentumUntil: TimeInterval = 0
 
     init(window: NSWindow, nav: Nav, model: AppModel?) {
@@ -320,7 +327,7 @@ final class MacSwipeNavigationController {
     // MARK: Focus tracking on pointer click
 
     private func handleMouseDown(_ event: NSEvent, window: NSWindow, nav: Nav) {
-        guard window.attachedSheet == nil, nav.keys.palette == nil,
+        guard MacWindows.frontmostModal(for: window) == nil, nav.keys.palette == nil,
               !ModelPickerPresenter.hasShownPopover(in: window) else { return }
         guard let target = columnTarget(at: event.locationInWindow, in: window, nav: nav) else { return }
         let inRightPane = (target.region == .rightPane)
@@ -368,10 +375,14 @@ final class MacSwipeNavigationController {
         }
 
         // Absorb stray horizontal momentum right after a tracked swipe finishes so the destination
-        // column does not jitter sideways.
+        // column does not jitter sideways, ending cleanly when momentum finishes or hits the cap.
         if !event.momentumPhase.isEmpty {
-            if now < suppressMomentumUntil, abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) {
-                return true
+            if suppressingMomentum {
+                let ended = event.momentumPhase == .ended || event.momentumPhase == .cancelled || now >= suppressMomentumUntil
+                if ended { suppressingMomentum = false }
+                if abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) {
+                    return true
+                }
             }
             return false
         }
@@ -392,11 +403,14 @@ final class MacSwipeNavigationController {
 
         // New physical touch on the trackpad: resolve column, native scrollability, and fire async DOM probe.
         if event.phase == .began || event.phase == .mayBegin {
-            // If `.mayBegin` just started a probe for this same touch sequence, preserve its probe result.
+            suppressingMomentum = false
+            // If `.mayBegin` just started a probe for this same touch sequence, preserve its probe result
+            // while anchoring `motionStartedAt` to `.began` so resting fingers never eat the 45 ms wait.
             if event.phase == .began,
                case .deciding(var existing) = state,
                now - existing.startedAt < 0.5,
                hypot(event.locationInWindow.x - existing.originInWindow.x, event.locationInWindow.y - existing.originInWindow.y) < 12 {
+                existing.motionStartedAt = now
                 existing.accumX = event.scrollingDeltaX
                 existing.accumY = event.scrollingDeltaY
                 state = .deciding(existing)
@@ -435,6 +449,7 @@ final class MacSwipeNavigationController {
                 nativeProbe: nativeProbe,
                 webView: webView,
                 startedAt: now,
+                motionStartedAt: event.phase == .began ? now : nil,
                 webProbe: probeState
             )
             if let webView {
@@ -454,6 +469,9 @@ final class MacSwipeNavigationController {
         case .tracking:
             return false
         case .deciding(var deciding):
+            if deciding.motionStartedAt == nil {
+                deciding.motionStartedAt = now
+            }
             deciding.accumX += event.scrollingDeltaX
             deciding.accumY += event.scrollingDeltaY
             state = .deciding(deciding)
@@ -469,12 +487,17 @@ final class MacSwipeNavigationController {
 
             case .undecided:
                 // When Forward navigation is available in a chat WebView, absorb tiny horizontal-leaning
-                // pre-threshold events so swipe-to-quote does not nudge a message bubble before Forward locks in.
-                if deciding.accumX < -0.5,
+                // pre-threshold left deltas so swipe-to-quote does not engage before Forward locks in,
+                // unless the DOM probe already reported a horizontal scroller (code block / wide table).
+                if deciding.accumX < 0,
                    abs(deciding.accumX) > abs(deciding.accumY) * 1.2,
                    deciding.webView is SwarmWebView,
                    canNavigate(region: deciding.region, direction: .forward, nav: nav),
                    !webTabHandlesOwnHistory(region: deciding.region, direction: .forward, nav: nav) {
+                    if case .resolved(let dom) = deciding.webProbe, !dom.allowsSwipe(in: .forward) {
+                        state = .passthrough
+                        return false
+                    }
                     return true
                 }
                 return false
@@ -487,13 +510,14 @@ final class MacSwipeNavigationController {
                     return false
                 }
 
-                // Wait briefly (up to 45 ms) for the WebKit DOM probe if still in flight.
+                // Wait briefly (up to 45 ms from motion start) for the WebKit DOM probe if still in flight.
                 let domProbe: HorizontalScrollProbe
                 switch deciding.webProbe {
                 case .notNeeded:
                     domProbe = .free
                 case .pending:
-                    if now - deciding.startedAt < 0.045 {
+                    let motionOrigin = deciding.motionStartedAt ?? deciding.startedAt
+                    if now - motionOrigin < 0.045 {
                         return true
                     }
                     // Conservative fallback: if WebContent did not answer in time, do not steal scroll.
@@ -548,6 +572,7 @@ final class MacSwipeNavigationController {
             overlay.show(in: contentView, frame: frameInContent, direction: direction, title: title)
         }
 
+        let overlayHost = overlay
         var armed = false
         var cancelled = false
         var committed = false
@@ -556,9 +581,12 @@ final class MacSwipeNavigationController {
             options: [.lockDirection, .clampGestureAmount],
             dampenAmountThresholdMin: CGFloat(bounds.min),
             max: CGFloat(bounds.max)
-        ) { [weak self, weak nav] gestureAmount, phase, isComplete, _ in
+        ) { [weak self, weak nav, weak window] gestureAmount, phase, isComplete, _ in
             MainActor.assumeIsolated {
-                guard let self else { return }
+                guard let self else {
+                    if isComplete { overlayHost.hide() }
+                    return
+                }
                 let progress = SwipeNavigationPolicy.directionalProgress(
                     gestureAmount: Double(gestureAmount),
                     direction: direction
@@ -573,7 +601,14 @@ final class MacSwipeNavigationController {
                         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
                     }
                 }
-                self.overlay.update(progress: CGFloat(progress), armed: armed && !cancelled)
+                let updatedFrame: NSRect? = {
+                    guard let window, let nav, let contentView = window.contentView,
+                          let liveRect = self.liveFrame(for: deciding.region, in: window, nav: nav) else {
+                        return nil
+                    }
+                    return contentView.convert(liveRect, from: nil)
+                }()
+                overlayHost.update(frame: updatedFrame, progress: CGFloat(progress), armed: armed && !cancelled)
 
                 if !committed,
                    SwipeNavigationPolicy.shouldCommit(
@@ -590,13 +625,15 @@ final class MacSwipeNavigationController {
                     if let nav {
                         self.performNavigation(region: deciding.region, direction: direction, nav: nav)
                     }
-                    self.suppressMomentumUntil = ProcessInfo.processInfo.systemUptime + 0.25
+                    self.suppressingMomentum = true
+                    self.suppressMomentumUntil = ProcessInfo.processInfo.systemUptime + 1.5
                 }
 
                 if isComplete {
-                    self.overlay.hide()
+                    overlayHost.hide()
                     self.state = .idle
-                    self.suppressMomentumUntil = ProcessInfo.processInfo.systemUptime + 0.2
+                    self.suppressingMomentum = true
+                    self.suppressMomentumUntil = ProcessInfo.processInfo.systemUptime + 1.5
                 }
             }
         }
@@ -605,13 +642,44 @@ final class MacSwipeNavigationController {
     // MARK: Column & hit-test helpers
 
     private func isEligibleWindow(_ window: NSWindow, nav: Nav) -> Bool {
-        guard window.attachedSheet == nil,
-              window.sheetParent == nil,
+        guard MacWindows.frontmostModal(for: window) == nil,
               nav.keys.palette == nil,
               !ModelPickerPresenter.hasShownPopover(in: window) else {
             return false
         }
         return true
+    }
+
+    private func liveFrame(for region: ColumnRegion, in window: NSWindow, nav: Nav) -> NSRect? {
+        let contentTop = window.contentLayoutRect.maxY
+        guard let detailAnchor = detailContainerAnchor, detailAnchor.window === window else { return nil }
+        var detailRect = detailAnchor.convert(detailAnchor.bounds, to: nil)
+        guard detailRect.width > 1, detailRect.height > 1 else { return nil }
+        detailRect.size.height = max(0, min(detailRect.maxY, contentTop) - detailRect.minY)
+        let paneVisible = nav.split && nav.showPane && nav.active != nil && nav.page == nil
+        guard paneVisible else {
+            return region == .main ? detailRect : nil
+        }
+        if nav.paneCoversMain {
+            return region == .rightPane ? detailRect : nil
+        }
+        if let mainAnchor, mainAnchor.window === window {
+            var mainRect = mainAnchor.convert(mainAnchor.bounds, to: nil)
+            mainRect.size.height = max(0, min(mainRect.maxY, contentTop) - mainRect.minY)
+            if mainRect.width > 1 {
+                switch region {
+                case .main: return mainRect
+                case .rightPane:
+                    return NSRect(
+                        x: mainRect.maxX,
+                        y: detailRect.minY,
+                        width: max(0, detailRect.maxX - mainRect.maxX),
+                        height: detailRect.height
+                    )
+                }
+            }
+        }
+        return region == .main ? detailRect : nil
     }
 
     private func columnTarget(at pointInWindow: NSPoint, in window: NSWindow, nav: Nav) -> (region: ColumnRegion, frameInWindow: NSRect)? {
@@ -683,12 +751,18 @@ final class MacSwipeNavigationController {
             if let webView = v as? WKWebView {
                 return (probe, webView)
             }
+            if let pdfView = v as? PDFView {
+                let fit = pdfView.scaleFactorForSizeToFit
+                if fit > 0, pdfView.scaleFactor > fit * 1.02 {
+                    return (.blocked, nil)
+                }
+            }
             if let scroll = v as? NSScrollView {
                 if scroll.magnification > 1.02 {
                     return (.blocked, nil)
                 }
                 if let doc = scroll.documentView {
-                    let visible = scroll.contentView.bounds
+                    let visible = scroll.documentVisibleRect
                     let docBounds = doc.bounds
                     if docBounds.width > visible.width + 1.5 {
                         if visible.minX > docBounds.minX + 1.5 { probe.canScrollLeft = true }
@@ -836,138 +910,254 @@ final class MacSwipeNavigationController {
     }
 }
 
-/// Reusable fluid trackpad swipe tracker for unzoomed multi-image `MediaPreviewSheet` paging.
-@MainActor
-final class MacMediaSwipeTracker {
-    private let overlay = MacSwipeOverlayHost(frame: .zero)
-    private var accumX: CGFloat = 0
-    private var accumY: CGFloat = 0
-    private var decided = false
-    private var tracking = false
-    private var suppressMomentumUntil: TimeInterval = 0
+/// Sheet-scoped macOS trackpad pager for `MediaPreviewSheet`. Survives sibling image swaps,
+/// loading/error frames, and sheet resizes cleanly without leaking overlay views.
+struct MacMediaSwipeHost: NSViewRepresentable {
+    let canPrevious: Bool
+    let canNext: Bool
+    let onPrevious: @MainActor () -> Void
+    let onNext: @MainActor () -> Void
 
-    func handleScrollWheel(
-        _ event: NSEvent,
-        in hostView: NSView,
-        canPrevious: Bool,
-        canNext: Bool,
-        onPrevious: @escaping @MainActor () -> Void,
-        onNext: @escaping @MainActor () -> Void
-    ) -> Bool {
-        let now = ProcessInfo.processInfo.systemUptime
-        if tracking { return true }
-        if !event.momentumPhase.isEmpty {
-            return now < suppressMomentumUntil && abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY)
+    func makeNSView(context: Context) -> HostView {
+        let view = HostView()
+        view.update(canPrevious: canPrevious, canNext: canNext, onPrevious: onPrevious, onNext: onNext)
+        return view
+    }
+
+    func updateNSView(_ view: HostView, context: Context) {
+        view.update(canPrevious: canPrevious, canNext: canNext, onPrevious: onPrevious, onNext: onNext)
+    }
+
+    static func dismantleNSView(_ view: HostView, coordinator: ()) {
+        view.tearDown()
+    }
+
+    @MainActor
+    final class HostView: NSView {
+        private var canPrevious = false
+        private var canNext = false
+        private var onPrevious: (@MainActor () -> Void)?
+        private var onNext: (@MainActor () -> Void)?
+        private let overlay = MacSwipeOverlayHost(frame: .zero)
+        private nonisolated(unsafe) var monitor: Any?
+        private var accumX: CGFloat = 0
+        private var accumY: CGFloat = 0
+        private var decided = false
+        private var tracking = false
+        private var suppressingMomentum = false
+        private var suppressMomentumUntil: TimeInterval = 0
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
         }
-        guard NSEvent.isSwipeTrackingFromScrollEventsEnabled,
-              event.hasPreciseScrollingDeltas,
-              event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else {
-            return false
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func update(
+            canPrevious: Bool,
+            canNext: Bool,
+            onPrevious: @escaping @MainActor () -> Void,
+            onNext: @escaping @MainActor () -> Void
+        ) {
+            self.canPrevious = canPrevious
+            self.canNext = canNext
+            self.onPrevious = onPrevious
+            self.onNext = onNext
         }
-        if event.phase == .ended || event.phase == .cancelled {
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            if newWindow == nil {
+                tearDown()
+            }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                installMonitorIfNeeded()
+            } else {
+                tearDown()
+            }
+        }
+
+        func tearDown() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            overlay.hide()
+            tracking = false
+            suppressingMomentum = false
             reset()
+        }
+
+        private func installMonitorIfNeeded() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .swipe]) { [weak self] event in
+                let consumed = MainActor.assumeIsolated {
+                    guard let self else { return false }
+                    return self.handle(event)
+                }
+                return consumed ? nil : event
+            }
+        }
+
+        private func handle(_ event: NSEvent) -> Bool {
+            guard let window, event.window === window else { return false }
+            guard MacWindows.frontmostModal(for: window) == nil || MacWindows.frontmostModal(for: window) === window else {
+                return false
+            }
+            guard canPrevious || canNext else { return false }
+            // Yield when the cursor is over a zoomed image scroll view or zoomed PDF.
+            if isZoomedUnderCursor(event, in: window) { return false }
+
+            switch event.type {
+            case .swipe:
+                return handleThreeFingerSwipe(event, in: window)
+            case .scrollWheel:
+                return handleScrollWheel(event, in: window)
+            default:
+                return false
+            }
+        }
+
+        private func isZoomedUnderCursor(_ event: NSEvent, in window: NSWindow) -> Bool {
+            guard let contentView = window.contentView else { return false }
+            let pointInSuper = contentView.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+            var cur = contentView.hitTest(pointInSuper)
+            while let v = cur {
+                if let scroll = v as? NSScrollView, scroll.magnification > 1.02 { return true }
+                if let pdfView = v as? PDFView {
+                    let fit = pdfView.scaleFactorForSizeToFit
+                    if fit > 0, pdfView.scaleFactor > fit * 1.02 { return true }
+                }
+                cur = v.superview
+            }
             return false
         }
-        if event.phase == .began || event.phase == .mayBegin {
-            reset()
-            return false
-        }
-        guard event.phase == .changed, !decided else { return false }
 
-        accumX += event.scrollingDeltaX
-        accumY += event.scrollingDeltaY
-        let axis = SwipeNavigationPolicy.classify(accumX: Double(accumX), accumY: Double(accumY))
-        switch axis {
-        case .undecided:
-            return false
-        case .vertical:
-            decided = true
-            return false
-        case .horizontal(let direction):
-            decided = true
-            let allowed = (direction == .back && canPrevious) || (direction == .forward && canNext)
-            guard allowed else { return false }
-            tracking = true
-            let bounds = SwipeNavigationPolicy.dampenRange(for: direction)
-            let parent = hostView.superview ?? hostView
-            let frameInParent = parent === hostView ? hostView.bounds : hostView.frame
-            overlay.show(in: parent, frame: frameInParent, direction: direction, title: "")
+        private func handleScrollWheel(_ event: NSEvent, in window: NSWindow) -> Bool {
+            let now = ProcessInfo.processInfo.systemUptime
+            // Must return false (pass event through) while AppKit's trackSwipeEvent owns the stream.
+            if tracking { return false }
+            if !event.momentumPhase.isEmpty {
+                if suppressingMomentum {
+                    let ended = event.momentumPhase == .ended || event.momentumPhase == .cancelled || now >= suppressMomentumUntil
+                    if ended { suppressingMomentum = false }
+                    if abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) { return true }
+                }
+                return false
+            }
+            guard NSEvent.isSwipeTrackingFromScrollEventsEnabled,
+                  event.hasPreciseScrollingDeltas,
+                  event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else {
+                return false
+            }
+            if event.phase == .ended || event.phase == .cancelled {
+                reset()
+                return false
+            }
+            if event.phase == .began || event.phase == .mayBegin {
+                suppressingMomentum = false
+                reset()
+                return false
+            }
+            guard event.phase == .changed, !decided else { return false }
 
-            var armed = false
-            var cancelled = false
-            var committed = false
-            event.trackSwipeEvent(
-                options: [.lockDirection, .clampGestureAmount],
-                dampenAmountThresholdMin: CGFloat(bounds.min),
-                max: CGFloat(bounds.max)
-            ) { [weak self] gestureAmount, phase, isComplete, _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    let progress = SwipeNavigationPolicy.directionalProgress(
-                        gestureAmount: Double(gestureAmount),
-                        direction: direction
-                    )
-                    if phase == .cancelled { cancelled = true }
-                    if phase == .began || phase == .changed {
-                        let step = SwipeNavigationPolicy.hapticTransition(progress: progress, wasArmed: armed)
-                        armed = step.armed
-                        if step.fireHaptic {
-                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            accumX += event.scrollingDeltaX
+            accumY += event.scrollingDeltaY
+            let axis = SwipeNavigationPolicy.classify(accumX: Double(accumX), accumY: Double(accumY))
+            switch axis {
+            case .undecided:
+                return false
+            case .vertical:
+                decided = true
+                return false
+            case .horizontal(let direction):
+                decided = true
+                let allowed = (direction == .back && canPrevious) || (direction == .forward && canNext)
+                guard allowed, let contentView = window.contentView else { return false }
+
+                tracking = true
+                let bounds = SwipeNavigationPolicy.dampenRange(for: direction)
+                let overlayHost = overlay
+                overlayHost.show(in: contentView, frame: contentView.bounds, direction: direction, title: "")
+
+                var armed = false
+                var cancelled = false
+                var committed = false
+                event.trackSwipeEvent(
+                    options: [.lockDirection, .clampGestureAmount],
+                    dampenAmountThresholdMin: CGFloat(bounds.min),
+                    max: CGFloat(bounds.max)
+                ) { [weak self, weak window] gestureAmount, phase, isComplete, _ in
+                    MainActor.assumeIsolated {
+                        guard let self else {
+                            if isComplete { overlayHost.hide() }
+                            return
                         }
-                    }
-                    self.overlay.update(progress: CGFloat(progress), armed: armed && !cancelled)
-                    if !committed,
-                       SwipeNavigationPolicy.shouldCommit(
-                        phaseEnded: phase == .ended,
-                        phaseCancelled: cancelled,
-                        isComplete: isComplete,
-                        gestureAmount: Double(gestureAmount),
-                        direction: direction
-                       ) {
-                        committed = true
-                        if !armed {
-                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                        let progress = SwipeNavigationPolicy.directionalProgress(
+                            gestureAmount: Double(gestureAmount),
+                            direction: direction
+                        )
+                        if phase == .cancelled { cancelled = true }
+                        if phase == .began || phase == .changed {
+                            let step = SwipeNavigationPolicy.hapticTransition(progress: progress, wasArmed: armed)
+                            armed = step.armed
+                            if step.fireHaptic {
+                                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                            }
                         }
-                        if direction == .back { onPrevious() } else { onNext() }
-                        self.suppressMomentumUntil = ProcessInfo.processInfo.systemUptime + 0.25
-                    }
-                    if isComplete {
-                        self.overlay.hide()
-                        self.tracking = false
-                        self.reset()
-                        self.suppressMomentumUntil = ProcessInfo.processInfo.systemUptime + 0.2
+                        overlayHost.update(
+                            frame: window?.contentView?.bounds,
+                            progress: CGFloat(progress),
+                            armed: armed && !cancelled
+                        )
+                        if !committed,
+                           SwipeNavigationPolicy.shouldCommit(
+                            phaseEnded: phase == .ended,
+                            phaseCancelled: cancelled,
+                            isComplete: isComplete,
+                            gestureAmount: Double(gestureAmount),
+                            direction: direction
+                           ) {
+                            committed = true
+                            if !armed {
+                                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                            }
+                            if direction == .back { self.onPrevious?() } else { self.onNext?() }
+                            self.suppressingMomentum = true
+                            self.suppressMomentumUntil = ProcessInfo.processInfo.systemUptime + 1.5
+                        }
+                        if isComplete {
+                            overlayHost.hide()
+                            self.tracking = false
+                            self.reset()
+                            self.suppressingMomentum = true
+                            self.suppressMomentumUntil = ProcessInfo.processInfo.systemUptime + 1.5
+                        }
                     }
                 }
+                return true
             }
+        }
+
+        private func handleThreeFingerSwipe(_ event: NSEvent, in window: NSWindow) -> Bool {
+            guard let direction = SwipeNavigationPolicy.threeFingerDirection(deltaX: Double(event.deltaX), deltaY: Double(event.deltaY)) else {
+                return false
+            }
+            let allowed = (direction == .back && canPrevious) || (direction == .forward && canNext)
+            guard allowed, let contentView = window.contentView else { return false }
+            if direction == .back { onPrevious?() } else { onNext?() }
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            overlay.pulse(in: contentView, frame: contentView.bounds, direction: direction, title: "")
             return true
         }
-    }
 
-    func handleThreeFingerSwipe(
-        _ event: NSEvent,
-        in hostView: NSView,
-        canPrevious: Bool,
-        canNext: Bool,
-        onPrevious: @escaping @MainActor () -> Void,
-        onNext: @escaping @MainActor () -> Void
-    ) -> Bool {
-        guard let direction = SwipeNavigationPolicy.threeFingerDirection(deltaX: Double(event.deltaX), deltaY: Double(event.deltaY)) else {
-            return false
+        private func reset() {
+            accumX = 0
+            accumY = 0
+            decided = false
         }
-        let allowed = (direction == .back && canPrevious) || (direction == .forward && canNext)
-        guard allowed else { return false }
-        if direction == .back { onPrevious() } else { onNext() }
-        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-        let parent = hostView.superview ?? hostView
-        let frameInParent = parent === hostView ? hostView.bounds : hostView.frame
-        overlay.pulse(in: parent, frame: frameInParent, direction: direction, title: "")
-        return true
-    }
-
-    private func reset() {
-        accumX = 0
-        accumY = 0
-        decided = false
     }
 }
 #endif

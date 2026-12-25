@@ -198,10 +198,10 @@ final class SwarmWebView: WKWebView {
         evaluateJavaScript("window.SwarmChat?.trackpad?.('\(state)')", completionHandler: nil)
     }
 
-    /// Resets in-flight trackpad finger state when native swipe navigation claims a horizontal gesture.
+    /// Cancels in-flight trackpad swipe-to-quote state without committing when native swipe navigation claims a gesture.
     func resetTrackpadGesture() {
         trackpadFingers = "rest"
-        evaluateJavaScript("window.SwarmChat?.trackpad?.('rest')", completionHandler: nil)
+        evaluateJavaScript("window.SwarmChat?.trackpad?.('cancel')", completionHandler: nil)
     }
 
     override func scrollWheel(with event: NSEvent) {

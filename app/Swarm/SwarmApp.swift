@@ -324,7 +324,7 @@ final class Nav {
                 artifactSessionID = sid
             }
             if !split { syncPhoneStack() }
-            if split, !isRestoringLayout, !isNavigatingPaneHistory, let scope = activeLayoutScope ?? current {
+            if !isRestoringLayout, !isNavigatingPaneHistory, let scope = activeLayoutScope ?? current {
                 recordPaneHistory(pane, in: scope)
             }
             saveCurrentPaneLayout()
@@ -900,6 +900,11 @@ final class Nav {
 
         guard let scopeID, split else {
             resetPhonePane()
+            if let scopeID {
+                var history = NavigationHistory<Pane>()
+                history.visit(.members)
+                paneHistories[scopeID] = history
+            }
             return
         }
 
@@ -1580,18 +1585,23 @@ final class Nav {
             return
         }
         guard let scope = activeLayoutScope ?? current else { return }
-        if var history = paneHistories[scope],
-           let target = history.goBack(where: { isValidPaneHistoryEntry($0, in: scope) }) {
+        if var history = paneHistories[scope] {
+            let target = history.goBack(where: { isValidPaneHistoryEntry($0, in: scope) })
             paneHistories[scope] = history
-            applyPaneFromHistory(target, in: scope)
-            return
+            if let target {
+                applyPaneFromHistory(target, in: scope)
+                return
+            }
         }
         guard pane != .members else { return }
-        if !pane.isAgent, let agent = agentPane, agent != .members {
-            applyPaneFromHistory(agent, in: scope)
-        } else {
-            applyPaneFromHistory(.members, in: scope)
-        }
+        let outgoing = pane
+        let fallback: Pane = (!outgoing.isAgent && agentPane != nil && agentPane != .members) ? agentPane! : .members
+        var synced = NavigationHistory<Pane>()
+        synced.visit(fallback)
+        synced.visit(outgoing)
+        _ = synced.goBack()
+        paneHistories[scope] = synced
+        applyPaneFromHistory(fallback, in: scope)
     }
 
     func goForwardPane() {
