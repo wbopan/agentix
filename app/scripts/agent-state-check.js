@@ -1083,3 +1083,27 @@ if (bad) process.exit(1);
   }
   console.log("macOS composer motion lint: PASSED");
 }
+
+// Mac titlebar gap handler must recognize double-clicks via an NSClickGestureRecognizer attached
+// directly to DragView (not in mouseDown:) and guard mouseDown: with direct hit-testing so clicks
+// owned by AppKit's toolbar items never trigger a second zoom right after native titlebar zoom.
+{
+  const paneViewsSrc = fs.readFileSync(swiftPath("Platform/Mac/MacPaneViews.swift"), "utf8");
+  const dragSlice = paneViewsSrc.split("struct TitlebarBackground:")[1]?.split("struct MacHeaderGlass:")[0] || "";
+  const mouseDownSlice = dragSlice.split("override func mouseDown(")[1]?.split("override func mouseDragged(")[0] || "";
+  const problems = [];
+  if (!dragSlice.includes("NSClickGestureRecognizer") || !dragSlice.includes("numberOfClicksRequired = 2")) {
+    problems.push("MacPaneViews.swift: TitlebarBackground.DragView must use a 2-click NSClickGestureRecognizer for gap double-clicks");
+  }
+  if (mouseDownSlice.includes("performZoom") || mouseDownSlice.includes("performMiniaturize")) {
+    problems.push("MacPaneViews.swift: TitlebarBackground.DragView.mouseDown must not invoke performZoom/performMiniaturize (AppKit forwards toolbar mouseDown: after native double-click zoom)");
+  }
+  if (!mouseDownSlice.includes("isDirectHit(") || !mouseDownSlice.includes("super.mouseDown(with: event)")) {
+    problems.push("MacPaneViews.swift: TitlebarBackground.DragView.mouseDown must gate dragging on direct hit-testing and forward non-direct events to super");
+  }
+  if (problems.length) {
+    console.error("macOS titlebar double-click check FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("macOS titlebar double-click lint: PASSED");
+}

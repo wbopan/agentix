@@ -9,14 +9,63 @@ struct TitlebarBackground: NSViewRepresentable {
     func updateNSView(_ view: DragView, context: Context) {}
 
     final class DragView: NSView {
+        private var trackingDirectClick = false
+        private var pendingDragEvent: NSEvent?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            // Attach double-click recognition to this view directly so clicks that hit AppKit's
+            // toolbar/titlebar views (and later forward `mouseDown:` through the responder chain)
+            // never trigger a second zoom on top of AppKit's own titlebar double-click action.
+            let doubleClick = NSClickGestureRecognizer(target: self, action: #selector(handleDoubleClick(_:)))
+            doubleClick.numberOfClicksRequired = 2
+            doubleClick.delaysPrimaryMouseButtonEvents = false
+            addGestureRecognizer(doubleClick)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+        private func isDirectHit(_ event: NSEvent) -> Bool {
+            guard let frameView = window?.contentView?.superview else { return false }
+            return frameView.hitTest(event.locationInWindow) === self
+        }
+
         override func mouseDown(with event: NSEvent) {
-            guard let window, !window.styleMask.contains(.fullScreen) else { return }
-            guard event.clickCount == 2 else {
-                window.performDrag(with: event)
+            guard let window, !window.styleMask.contains(.fullScreen), isDirectHit(event) else {
+                trackingDirectClick = false
+                pendingDragEvent = nil
+                super.mouseDown(with: event)
                 return
             }
+            trackingDirectClick = true
+            pendingDragEvent = event.clickCount == 1 ? event : nil
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let window, !window.styleMask.contains(.fullScreen), let downEvent = pendingDragEvent else {
+                if !trackingDirectClick { super.mouseDragged(with: event) }
+                return
+            }
+            let dx = event.locationInWindow.x - downEvent.locationInWindow.x
+            let dy = event.locationInWindow.y - downEvent.locationInWindow.y
+            guard hypot(dx, dy) >= 3 else { return }
+            pendingDragEvent = nil
+            window.performDrag(with: downEvent)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            let wasDirect = trackingDirectClick
+            trackingDirectClick = false
+            pendingDragEvent = nil
+            if !wasDirect { super.mouseUp(with: event) }
+        }
+
+        @objc private func handleDoubleClick(_ recognizer: NSClickGestureRecognizer) {
+            guard recognizer.state == .ended,
+                  let window, !window.styleMask.contains(.fullScreen) else { return }
             let defaults = UserDefaults.standard
             switch defaults.string(forKey: "AppleActionOnDoubleClick") {
             case "None": break
