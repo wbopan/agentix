@@ -176,6 +176,20 @@ Use these; do not draw another version. Names are where the one implementation l
  gives native press feedback (brightens and grows). Never hand-roll glass or its press. Over a
  remote desktop pass `tint:.darkGlassTint`. The lint fails on `.glassEffect`, `*Material` and
  `Color(white:)` literals outside `Theme.swift`.
+- **Unified Floating Liquid Glass Modal Chrome (`ModalChrome.swift`, Proposal A, 2026-12-25):**
+ every native modal sheet on macOS 27 and iOS/iPadOS 27 (`BugReportSheet`, `UnifiedTraceStudioView`,
+ `AgentCardSheet`, `IconPicker`, `MediaPreviewSheet`, `MarkdownSourceView`, `BoardMessageDetail`,
+ `StepDetail`) shares one borderless floating Liquid Glass header instead of per-modal toolbars or
+ legacy macOS `Form` dialogs:
+  - **Form modals** (`ModalFormHeader`, e.g. `BugReportSheet`): leading circular Liquid Glass close
+    (`ModalGlassCloseButton`, `Esc`), centered title, trailing prominent System Blue Liquid Glass
+    confirmation capsule (`ModalGlassPrimaryButton`, `.buttonStyle(.glassProminent)` with `⌘↩` on
+    Mac), over a clean grouped surface (`Color.bubble`) with elevated `Color.paper` `Corner.block`
+    cards and a soft `ModalTopFade` behind the floating bar.
+  - **Inspector modals** (`ModalInspectorHeader`, e.g. Agent Detail, Media Preview, Markdown,
+    Icon Picker, Board/Step details): leading identity or title, trailing paired secondary controls
+    inside `ModalGlassCluster` (or `ModalGlassCapsuleButton`) plus a separate circular
+    `ModalGlassCloseButton`. Guarded by `agent-state-check.js`.
 - Hit area: `.hitArea(shape)` (keeps clicks reliable on transparent regions of custom controls).
 - Menus & Agent Card: system menus everywhere for list rows (`AgentMenu`, a single source of items
   in `AgentMenu.items` shared by chat list rows, Overview card context menu and interacted-agent

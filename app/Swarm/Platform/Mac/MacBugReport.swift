@@ -175,7 +175,14 @@ final class BugReportPresenter {
             self?.dismiss(draftID: draftID)
         }.environment(model))
         let sheet = NSWindow(contentViewController: controller)
-        sheet.setContentSize(CGSize(width: 560, height: 600))
+        sheet.styleMask.insert(.fullSizeContentView)
+        sheet.titleVisibility = .hidden
+        sheet.titlebarAppearsTransparent = true
+        sheet.isMovableByWindowBackground = true
+        for btn: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
+            sheet.standardWindowButton(btn)?.isHidden = true
+        }
+        sheet.setContentSize(CGSize(width: 556, height: 590))
         self.sheet = sheet
         parent = host
         host.beginSheet(sheet) { [weak self] _ in

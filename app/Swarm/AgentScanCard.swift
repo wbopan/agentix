@@ -95,18 +95,12 @@ struct AgentCardSheet: View {
         .environment(model)
         .environment(nav)
         .modifier(AgentDetailSheetSizing(isWideDesktop: isWideDesktop, selectedDetent: $selectedDetent))
-        .background {
-            Button("Close") { dismiss() }
-                .keyboardShortcut(.cancelAction)
-                .hidden()
-        }
     }
 
     private var compactPhoneSheet: some View {
         NavigationStack(path: $navPath) {
             VStack(spacing: 0) {
                 compactPhoneHeader
-                Rectangle().fill(Color.cardHairline).frame(height: 0.5)
 
                 TrajectoryTimelineView(
                     info: info,
@@ -118,7 +112,8 @@ struct AgentCardSheet: View {
                     onSelectSlotTimestamp: { ts in jumpToTimestamp = ts }
                 )
                 .padding(.horizontal, 14)
-                .padding(.vertical, 8)
+                .padding(.top, 2)
+                .padding(.bottom, 8)
                 .background(Color.paper)
                 Rectangle().fill(Color.cardHairline).frame(height: 0.5)
 
@@ -147,26 +142,30 @@ struct AgentCardSheet: View {
             }
         }
         .sheet(isPresented: $showTriggersSheet) {
-            NavigationStack {
+            ZStack(alignment: .top) {
+                Color.paper.ignoresSafeArea()
                 ScrollView {
                     ContextAndTriggersPanel(id: id, info: info) { action in
                         showTriggersSheet = false
                         scheduleAfterDismiss(action)
                         dismiss()
                     }
-                    .padding(18)
+                    .padding(.top, ModalMetrics.headerHeight + 8)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 20)
                 }
-                .background(Color.paper)
-                .navigationTitle("Context & Triggers")
-                .inlineNavigationTitle()
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { showTriggersSheet = false }
-                    }
+                ModalInspectorHeader(fadeColor: .paper) {
+                    Text("Context & Triggers")
+                        .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
+                        .foregroundStyle(Color.primary)
+                        .lineLimit(1)
+                } trailing: {
+                    ModalGlassCloseButton { showTriggersSheet = false }
                 }
             }
             .environment(model)
             .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .task(id: "\(id)|\(state.isBusy)") {
             await loadInfo(id: id, isBusy: state.isBusy, model: model) { fresh in
@@ -191,116 +190,108 @@ struct AgentCardSheet: View {
         let subCount = info?.triggers?.subscriptions.count ?? 0
         let triggerCount = bgCount + wakeCount + subCount
 
-        return HStack(spacing: 10) {
-            Button {
-                guard canEdit else { return }
-                let target = agent.pickerTarget
-                scheduleAfterDismiss { nav.keys.picking = target }
-                dismiss()
-            } label: {
-                AgentIcon(look: look, size: 34, state: state).hitArea(.circle)
-            }
-            .buttonStyle(.plain)
-            .disabled(!canEdit)
-
-            VStack(alignment: .leading, spacing: 2) {
+        return ModalInspectorHeader(showTopFade: false) {
+            HStack(spacing: 10) {
                 Button {
                     guard canEdit else { return }
-                    let targetID = id
-                    scheduleAfterDismiss { nav.keys.renaming = targetID }
+                    let target = agent.pickerTarget
+                    scheduleAfterDismiss { nav.keys.picking = target }
                     dismiss()
                 } label: {
-                    Text(agent.name)
-                        .font(.ui(size: 15, weight: .semibold))
-                        .foregroundStyle(Color.primary)
-                        .lineLimit(1)
+                    AgentIcon(look: look, size: 34, state: state).hitArea(.circle)
                 }
                 .buttonStyle(.plain)
                 .disabled(!canEdit)
 
-                if working {
-                    TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
-                        let running = activeRunningItem
-                        let label: String = {
-                            guard let running else { return "Working" }
-                            if running.kind == "thought" { return "Thinking" }
-                            if running.kind == "commentary" { return "Responding" }
-                            return StepText.line(running, running: true)
-                        }()
-                        let sec = running?.ts.map { max(0.1, ctx.date.timeIntervalSince1970 - $0) }
-                        Button {
-                            if let running { navPath.append(running) }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(label)
-                                if let sec {
-                                    Text(StepText.duration(sec))
-                                        .monospacedDigit()
-                                }
-                            }
-                            .font(.ui(size: 11.5, weight: .medium))
-                            .foregroundStyle(Color.green)
+                VStack(alignment: .leading, spacing: 2) {
+                    Button {
+                        guard canEdit else { return }
+                        let targetID = id
+                        scheduleAfterDismiss { nav.keys.renaming = targetID }
+                        dismiss()
+                    } label: {
+                        Text(agent.name)
+                            .font(.ui(size: 15, weight: .semibold))
+                            .foregroundStyle(Color.primary)
                             .lineLimit(1)
-                        }
-                        .buttonStyle(.plain)
                     }
-                } else {
-                    HStack(spacing: 6) {
-                        if let boardID = agent.boardID(model) {
-                            Text("@\(boardID)")
-                        }
-                        if let modelLabel {
-                            Text(modelLabel)
-                        }
-                    }
-                    .font(.ui(size: 11.5))
-                    .foregroundStyle(Color(.tertiaryLabel))
-                    .lineLimit(1)
-                }
-            }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    .buttonStyle(.plain)
+                    .disabled(!canEdit)
 
-            Button { showTriggersSheet = true } label: {
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(costLine.amount)
-                        .font(.ui(size: 13.5, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(Color.primary)
-                    Text(hitLine ?? costLine.window)
-                        .font(.ui(size: 10))
-                        .monospacedDigit()
+                    if working {
+                        TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
+                            let running = activeRunningItem
+                            let label: String = {
+                                guard let running else { return "Working" }
+                                if running.kind == "thought" { return "Thinking" }
+                                if running.kind == "commentary" { return "Responding" }
+                                return StepText.line(running, running: true)
+                            }()
+                            let sec = running?.ts.map { max(0.1, ctx.date.timeIntervalSince1970 - $0) }
+                            Button {
+                                if let running { navPath.append(running) }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(label)
+                                    if let sec {
+                                        Text(StepText.duration(sec))
+                                            .monospacedDigit()
+                                    }
+                                }
+                                .font(.ui(size: 11.5, weight: .medium))
+                                .foregroundStyle(Color.green)
+                                .lineLimit(1)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    } else {
+                        HStack(spacing: 6) {
+                            if let boardID = agent.boardID(model) {
+                                Text("@\(boardID)")
+                            }
+                            if let modelLabel {
+                                Text(modelLabel)
+                            }
+                        }
+                        .font(.ui(size: 11.5))
                         .foregroundStyle(Color(.tertiaryLabel))
+                        .lineLimit(1)
+                    }
                 }
-                .contentShape(.rect)
             }
-            .buttonStyle(.plain)
-            .fixedSize()
-
-            AgentDetailMoreMenu(
-                id: id,
-                state: state,
-                recycling: $recycling,
-                showTriggersAction: { showTriggersSheet = true },
-                triggerCount: triggerCount,
-                dismissAndRun: { action in
-                    scheduleAfterDismiss(action)
-                    dismiss()
-                }
-            )
-
-            Button { dismiss() } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.ink2)
-                    .frame(width: 28, height: 28)
+        } trailing: {
+            HStack(spacing: 8) {
+                Button { showTriggersSheet = true } label: {
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(costLine.amount)
+                            .font(.ui(size: 13.5, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(Color.primary)
+                        Text(hitLine ?? costLine.window)
+                            .font(.ui(size: 10))
+                            .monospacedDigit()
+                            .foregroundStyle(Color(.tertiaryLabel))
+                    }
                     .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+
+                AgentDetailMoreMenu(
+                    id: id,
+                    state: state,
+                    recycling: $recycling,
+                    showTriggersAction: { showTriggersSheet = true },
+                    triggerCount: triggerCount,
+                    dismissAndRun: { action in
+                        scheduleAfterDismiss(action)
+                        dismiss()
+                    }
+                )
+
+                ModalGlassCloseButton { dismiss() }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Close")
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 14)
-        .padding(.bottom, 10)
     }
 }
 

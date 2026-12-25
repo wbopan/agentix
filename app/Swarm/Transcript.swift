@@ -125,61 +125,70 @@ struct BoardMessageDetail: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 12) {
-                    Sym(icon, size: 22)
+        ZStack(alignment: .top) {
+            Color.paper.ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let heading = message.heading {
+                        Text(heading)
+                            .font(.ui(size: 17, weight: .semibold))
+                            .textSelection(.enabled)
+                    }
+                    MarkdownText(text: message.text, size: 16)
+                        .textSelection(.enabled)
+                }
+                .padding(.top, ModalMetrics.headerHeight + 12)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 24)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            ModalInspectorHeader(fadeColor: .paper) {
+                HStack(spacing: 10) {
+                    Sym(icon, size: 18)
                         .foregroundStyle(message.dir == "out" ? Color.accentColor : Color.ink2)
-                        .frame(width: 36, height: 36)
-                        .background(Color.bubble, in: .rect(cornerRadius: Corner.tile))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title).font(.ui(size: 17, weight: .semibold)).lineLimit(2)
-                        HStack(spacing: 10) {
+                        .frame(width: 32, height: 32)
+                        .background(Color.bubble, in: .rect(cornerRadius: Corner.row))
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text(title)
+                            .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(1)
+                        HStack(spacing: 8) {
                             if let seq = message.seq { Text("#\(seq)").monospacedDigit() }
                             if let ts = message.ts { Text(stamp(ts)) }
                             if message.done {
                                 Label("Done", systemImage: "checkmark").labelStyle(.titleAndIcon)
                             }
                         }
-                        .font(.ui(size: 14))
+                        .font(.ui(size: 11.5))
                         .foregroundStyle(Color.ink2)
                         .lineLimit(1)
                     }
                 }
-                if let heading = message.heading {
-                    Text(heading)
-                        .font(.ui(size: 17, weight: .semibold))
-                        .textSelection(.enabled)
-                }
-                MarkdownText(text: message.text, size: 16)
-                    .textSelection(.enabled)
+            } trailing: {
+                ModalGlassCloseButton { dismiss() }
             }
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .background(Color.paper)
-        .background {
-            Button("Close") { dismiss() }
-                .keyboardShortcut(.cancelAction)
-                .hidden()
         }
         .halfSheet()
     }
 }
 
-/// Mac: a step, a board message or a turn's Reasoning as a sheet on the window, with the system
-/// close button in its bar.
+/// Mac: a step, a board message or a turn's Reasoning as a sheet on the window, with unified
+/// Liquid Glass modal chrome.
 struct StepSheet: View {
     let step: StepRef
 
     var body: some View {
-        NavigationStack {
+        Group {
             if let board = step.board {
-                BoardMessageDetail(message: board).closeButton()
+                BoardMessageDetail(message: board)
             } else if let from = step.turnFrom {
-                ReasoningView(fromID: from, sessionID: step.sessionID)
+                NavigationStack {
+                    ReasoningView(fromID: from, sessionID: step.sessionID)
+                }
             } else if let item = step.item {
-                StepDetail(item: item, sessionID: step.sessionID).closeButton()
+                StepDetail(item: item, sessionID: step.sessionID)
             }
         }
         .frame(idealWidth: 720, idealHeight: 820)
@@ -470,74 +479,101 @@ struct StepDetail: View {
     let item: Item
     let sessionID: String
     var embedded: Bool = false
+    var showCloseButton: Bool = true
     @State private var full: Item?
 
     private var shown: Item { full ?? item }
+    private var showsModalChrome: Bool { !embedded && showCloseButton }
 
     var body: some View {
         let call = shown.tool.map { ToolCall($0) }
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 12) {
-                    ToolIcon(name: StepText.icon(item), size: 22)
-                        .frame(width: 36, height: 36)
-                        .background(Color.bubble, in: .rect(cornerRadius: Corner.tile))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(call?.tool ?? title).font(.ui(size: 17, weight: .semibold)).lineLimit(2)
-                        if let sub = subtitle(call) { Text(sub).font(.ui(size: 14)).foregroundStyle(Color.ink2).lineLimit(1) }
-                    }
-                }
-                if shown.kind == "thought" {
-                    MarkdownText(text: shown.body, size: 16)
-                } else if let t = shown.tool, let call {
-                    Facts(rows: call.facts)
-                    let post = t.post.flatMap { $0.isEmpty ? nil : $0 }
-                    if call.command != nil || !call.fields.isEmpty || post != nil {
-                        DetailSection(title: "Request") {
-                            if let c = call.command { CodeBlock(code: c, lang: "bash", label: "command") }
-                            if let post {
-                                // A board post or a new member's brief: Markdown the agent wrote.
-                                MarkdownText(text: post, size: 15)
-                                    .padding(12)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(Color.bubble, in: .rect(cornerRadius: Corner.block))
-                                let rest = call.fields.filter { f in
-                                    if case .text(let s) = f.value { return s != post }
-                                    return true
-                                }
-                                if !rest.isEmpty { Fields(fields: rest) }
-                            } else if !call.fields.isEmpty {
-                                Fields(fields: call.fields)
-                            }
-                        }
-                    }
-                    if !call.outputs.isEmpty || call.response != nil {
-                        DetailSection(title: "Response") {
-                            ForEach(Array(call.outputs.enumerated()), id: \.offset) { _, o in
-                                CodeBlock(code: o.text, lang: "text", label: o.label)
-                            }
-                            if let r = call.response {
-                                if call.outputs.isEmpty {
-                                    CodeBlock(code: r, lang: call.responseIsJSON ? "json" : "text",
-                                              label: call.responseIsJSON ? "json" : (call.command != nil ? "output" : "text"))
-                                } else {
-                                    RawFold(title: "Response JSON", json: r)
-                                }
-                            }
-                        }
-                    }
-                    if let r = call.request, !call.fields.isEmpty { RawFold(title: "Request JSON", json: r) }
-                }
-            }
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .background(embedded ? Color.clear : Color.paper)
-        .background {
+        ZStack(alignment: .top) {
             if !embedded {
-                Button("Close") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .hidden()
+                Color.paper.ignoresSafeArea()
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if !showsModalChrome {
+                        HStack(spacing: 12) {
+                            ToolIcon(name: StepText.icon(item), size: 22)
+                                .frame(width: 36, height: 36)
+                                .background(Color.bubble, in: .rect(cornerRadius: Corner.tile))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(call?.tool ?? title).font(.ui(size: 17, weight: .semibold)).lineLimit(2)
+                                if let sub = subtitle(call) { Text(sub).font(.ui(size: 14)).foregroundStyle(Color.ink2).lineLimit(1) }
+                            }
+                        }
+                    }
+                    if shown.kind == "thought" {
+                        MarkdownText(text: shown.body, size: 16)
+                    } else if let t = shown.tool, let call {
+                        Facts(rows: call.facts)
+                        let post = t.post.flatMap { $0.isEmpty ? nil : $0 }
+                        if call.command != nil || !call.fields.isEmpty || post != nil {
+                            DetailSection(title: "Request") {
+                                if let c = call.command { CodeBlock(code: c, lang: "bash", label: "command") }
+                                if let post {
+                                    // A board post or a new member's brief: Markdown the agent wrote.
+                                    MarkdownText(text: post, size: 15)
+                                        .padding(12)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(Color.bubble, in: .rect(cornerRadius: Corner.block))
+                                    let rest = call.fields.filter { f in
+                                        if case .text(let s) = f.value { return s != post }
+                                        return true
+                                    }
+                                    if !rest.isEmpty { Fields(fields: rest) }
+                                } else if !call.fields.isEmpty {
+                                    Fields(fields: call.fields)
+                                }
+                            }
+                        }
+                        if !call.outputs.isEmpty || call.response != nil {
+                            DetailSection(title: "Response") {
+                                ForEach(Array(call.outputs.enumerated()), id: \.offset) { _, o in
+                                    CodeBlock(code: o.text, lang: "text", label: o.label)
+                                }
+                                if let r = call.response {
+                                    if call.outputs.isEmpty {
+                                        CodeBlock(code: r, lang: call.responseIsJSON ? "json" : "text",
+                                                  label: call.responseIsJSON ? "json" : (call.command != nil ? "output" : "text"))
+                                    } else {
+                                        RawFold(title: "Response JSON", json: r)
+                                    }
+                                }
+                            }
+                        }
+                        if let r = call.request, !call.fields.isEmpty { RawFold(title: "Request JSON", json: r) }
+                    }
+                }
+                .padding(.top, showsModalChrome ? ModalMetrics.headerHeight + 12 : 20)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 24)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if showsModalChrome {
+                ModalInspectorHeader(fadeColor: .paper) {
+                    HStack(spacing: 10) {
+                        ToolIcon(name: StepText.icon(item), size: 19)
+                            .frame(width: 32, height: 32)
+                            .background(Color.bubble, in: .rect(cornerRadius: Corner.row))
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text(call?.tool ?? title)
+                                .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
+                                .foregroundStyle(Color.primary)
+                                .lineLimit(1)
+                            if let sub = subtitle(call) {
+                                Text(sub)
+                                    .font(.ui(size: 11.5))
+                                    .foregroundStyle(Color.ink2)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                } trailing: {
+                    ModalGlassCloseButton { dismiss() }
+                }
             }
         }
         .modifier(StepDetailPresentation(embedded: embedded))
@@ -805,28 +841,36 @@ struct MarkdownSourceView: View {
     @State private var copied = false
 
     var body: some View {
-        NavigationStack {
+        ZStack(alignment: .top) {
+            Color.paper.ignoresSafeArea()
             ScrollView {
                 Text(text)
                     .font(.ui(size: 14, design: .monospaced))
                     .foregroundStyle(.primary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(20)
+                    .padding(.top, ModalMetrics.headerHeight + 12)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 24)
             }
-            .background(Color.paper)
-            .navigationTitle("Markdown")
-            .inlineNavigationTitle()
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                        .keyboardShortcut(.cancelAction)
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button(copied ? "Copied" : "Copy") {
+
+            ModalInspectorHeader(fadeColor: .paper) {
+                Text("Markdown")
+                    .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+            } trailing: {
+                HStack(spacing: 8) {
+                    ModalGlassCapsuleButton(
+                        title: copied ? "Copied" : "Copy",
+                        symbol: copied ? "checkmark" : "doc.on.doc"
+                    ) {
                         Pasteboard.string = text
-                        copied = true
+                        withAnimation(Motion.quick) { copied = true }
                     }
+                    .animatedSwap(copied, animation: Motion.quick)
+
+                    ModalGlassCloseButton { dismiss() }
                 }
             }
         }

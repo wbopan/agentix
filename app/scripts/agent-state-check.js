@@ -986,3 +986,54 @@ if (bad) process.exit(1);
   }
   console.log("REST load recovery lint: PASSED");
 }
+
+// Unified Floating Liquid Glass modal chrome (Proposal A): native sheets across macOS and iOS must
+// share ModalChrome.swift controls instead of legacy macOS Form dialogs or plain unstyled close
+// buttons.
+{
+  const chromeSrc = fs.readFileSync(swiftPath("ModalChrome.swift"), "utf8");
+  const bugSrc = fs.readFileSync(swiftPath("BugReport.swift"), "utf8");
+  const macBugSrc = fs.readFileSync(swiftPath("Platform/Mac/MacBugReport.swift"), "utf8");
+  const studioSrc = fs.readFileSync(swiftPath("AgentDetail/UnifiedTraceStudioView.swift"), "utf8");
+  const cardSrc = fs.readFileSync(swiftPath("AgentScanCard.swift"), "utf8");
+  const iconSrc = fs.readFileSync(swiftPath("IconPicker.swift"), "utf8");
+  const mediaSrc = fs.readFileSync(swiftPath("MediaPreviewSheet.swift"), "utf8");
+  const transcriptSrc = fs.readFileSync(swiftPath("Transcript.swift"), "utf8");
+  const problems = [];
+  for (const sym of ["ModalGlassCloseButton", "ModalGlassPrimaryButton", "ModalGlassCluster", "ModalFormHeader", "ModalInspectorHeader"]) {
+    if (!chromeSrc.includes(`struct ${sym}`)) problems.push(`ModalChrome.swift: missing ${sym}`);
+  }
+  const bugSheetSlice = bugSrc.split("struct BugReportSheet:")[1]?.split("// MARK: Top-level Presenter")[0] || "";
+  if (!bugSheetSlice.includes("ModalFormHeader(") || !bugSheetSlice.includes("ModalGlassPrimaryButton(")) {
+    problems.push("BugReport.swift: BugReportSheet must use ModalFormHeader and ModalGlassPrimaryButton");
+  }
+  if (/\bForm\s*\{/.test(bugSheetSlice) || bugSheetSlice.includes(".cancellationAction")) {
+    problems.push("BugReport.swift: BugReportSheet must not regress to legacy macOS Form / cancellationAction toolbar");
+  }
+  if (!macBugSrc.includes(".fullSizeContentView") || !macBugSrc.includes("titlebarAppearsTransparent = true")) {
+    problems.push("MacBugReport.swift: sheet NSWindow must hide the legacy AppKit titlebar strip via fullSizeContentView + titlebarAppearsTransparent");
+  }
+  if (!studioSrc.includes("ModalInspectorHeader(") || !studioSrc.includes("ModalGlassCluster") || !studioSrc.includes("ModalGlassCloseButton")) {
+    problems.push("UnifiedTraceStudioView.swift: Agent Detail header must use ModalInspectorHeader, ModalGlassCluster, and ModalGlassCloseButton");
+  }
+  if (!cardSrc.includes("ModalInspectorHeader(") || !cardSrc.includes("ModalGlassCloseButton")) {
+    problems.push("AgentScanCard.swift: phone Agent Detail and Triggers sheets must use ModalInspectorHeader and ModalGlassCloseButton");
+  }
+  if (!iconSrc.includes("ModalInspectorHeader(") || !iconSrc.includes("ModalGlassCloseButton")) {
+    problems.push("IconPicker.swift: IconPicker must use ModalInspectorHeader and ModalGlassCloseButton");
+  }
+  if (!mediaSrc.includes("ModalInspectorHeader(") || !mediaSrc.includes("ModalGlassCluster") || !mediaSrc.includes("ModalGlassCloseButton")) {
+    problems.push("MediaPreviewSheet.swift: MediaPreviewSheet must use ModalInspectorHeader, ModalGlassCluster, and ModalGlassCloseButton");
+  }
+  for (const sym of ["struct BoardMessageDetail:", "struct StepDetail:", "struct MarkdownSourceView:"]) {
+    const slice = transcriptSrc.split(sym)[1]?.split("\nstruct ")[0] || "";
+    if (!slice.includes("ModalInspectorHeader(") || !slice.includes("ModalGlassCloseButton")) {
+      problems.push(`Transcript.swift: ${sym} must use ModalInspectorHeader and ModalGlassCloseButton`);
+    }
+  }
+  if (problems.length) {
+    console.error("unified modal chrome check FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("unified modal chrome lint: PASSED");
+}

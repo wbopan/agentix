@@ -63,7 +63,7 @@ struct MediaPreviewSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        ZStack(alignment: .top) {
             ZStack {
                 Color.paper.ignoresSafeArea()
                 if urls.isEmpty {
@@ -135,64 +135,82 @@ struct MediaPreviewSheet: View {
                     .animatedSwap(index, animation: Motion.quick)
                 }
             }
-            .navigationTitle(currentTitle)
-            .inlineNavigationTitle()
-            .toolbar {
-                if let img = currentImage {
-                    ToolbarItem(placement: .barLeading) {
-                        HStack(spacing: 12) {
+
+            ModalInspectorHeader(fadeColor: .paper) {
+                Text(currentTitle)
+                    .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+            } trailing: {
+                HStack(spacing: 8) {
+                    if let img = currentImage {
+                        ModalGlassCluster {
                             Button { copy(img) } label: {
-                                RoundIcon(symbol: copied ? "checkmark" : "doc.on.doc")
+                                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                    .font(.system(size: ModalMetrics.iconSize, weight: .semibold))
+                                    .foregroundStyle(Color.primary)
+                                    .frame(width: ModalMetrics.buttonSize - 4, height: ModalMetrics.buttonSize - 4)
+                                    .contentShape(.circle)
                                     .animatedSwap(copied, animation: Motion.quick)
                             }
-                            .buttonBorderShape(.circle)
+                            .buttonStyle(.plain)
                             .keyboardShortcut("c", modifiers: .command)
                             .accessibilityLabel("Copy image")
 
+                            ModalGlassClusterDivider()
+
                             ShareLink(item: Image(platformImage: img), preview: SharePreview(currentTitle, image: Image(platformImage: img))) {
-                                RoundIcon(symbol: "square.and.arrow.up")
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: ModalMetrics.iconSize, weight: .semibold))
+                                    .foregroundStyle(Color.primary)
+                                    .frame(width: ModalMetrics.buttonSize - 4, height: ModalMetrics.buttonSize - 4)
+                                    .contentShape(.circle)
                             }
-                            .buttonBorderShape(.circle)
+                            .buttonStyle(.plain)
                             .accessibilityLabel("Share image")
 
                             if onCaptureRegion != nil {
+                                ModalGlassClusterDivider()
+
                                 Button {
                                     withAnimation(Motion.quick) { capturingRegion.toggle() }
                                 } label: {
-                                    RoundIcon(symbol: capturingRegion ? "xmark" : "viewfinder")
+                                    Image(systemName: capturingRegion ? "xmark" : "viewfinder")
+                                        .font(.system(size: ModalMetrics.iconSize, weight: .semibold))
                                         .foregroundStyle(capturingRegion ? Color.accentColor : Color.primary)
+                                        .frame(width: ModalMetrics.buttonSize - 4, height: ModalMetrics.buttonSize - 4)
+                                        .contentShape(.circle)
                                 }
-                                .buttonBorderShape(.circle)
+                                .buttonStyle(.plain)
                                 .help(capturingRegion ? "Cancel Selection" : "Select Region")
                                 .accessibilityLabel(capturingRegion ? "Cancel Selection" : "Select Region")
                             }
                         }
                     }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+
+                    ModalGlassCloseButton(bindCancelShortcut: false) { dismiss() }
                 }
             }
-            .onChange(of: index) { _, _ in
-                capturingRegion = false
-            }
-            .background {
-                Group {
-                    Button(capturingRegion ? "Cancel Selection" : "Done") {
-                        if capturingRegion {
-                            withAnimation(Motion.quick) { capturingRegion = false }
-                        } else {
-                            dismiss()
-                        }
+        }
+        .onChange(of: index) { _, _ in
+            capturingRegion = false
+        }
+        .background {
+            Group {
+                Button(capturingRegion ? "Cancel Selection" : "Done") {
+                    if capturingRegion {
+                        withAnimation(Motion.quick) { capturingRegion = false }
+                    } else {
+                        dismiss()
                     }
-                    .keyboardShortcut(.cancelAction)
-                    Button("Previous") { if index > 0 { withAnimation(Motion.standard) { index -= 1 } } }
-                        .keyboardShortcut(.leftArrow, modifiers: [])
-                    Button("Next") { if index + 1 < urls.count { withAnimation(Motion.standard) { index += 1 } } }
-                        .keyboardShortcut(.rightArrow, modifiers: [])
                 }
-                .hidden()
+                .keyboardShortcut(.cancelAction)
+                Button("Previous") { if index > 0 { withAnimation(Motion.standard) { index -= 1 } } }
+                    .keyboardShortcut(.leftArrow, modifiers: [])
+                Button("Next") { if index + 1 < urls.count { withAnimation(Motion.standard) { index += 1 } } }
+                    .keyboardShortcut(.rightArrow, modifiers: [])
             }
+            .hidden()
         }
     }
 
