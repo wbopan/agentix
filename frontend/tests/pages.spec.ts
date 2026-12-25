@@ -675,12 +675,22 @@ async function runMemoryPageTest(browser, baseUrl) {
     a.content = "---\nname: swarm\ndescription: Agentix\n---\n- [stated] Remote A content\n";
     b.sha = "remote-b-sha";
     b.content = "---\nname: preferences\ndescription: Preferences\n---\n- [stated] Remote B content\n";
+    // Hold A's 700ms autosave write while switching to and editing B so a slow run cannot
+    // reload S.files with remote-b-sha before B's draft locks its original baseSha.
+    window.__holdNextMemWrite = true;
+    window.__releaseMemWrite = null;
   });
   await replaceEditorText(page, "#mdtext", "---\nname: swarm\ndescription: Agentix\n---\n- [stated] Local A edit\n");
   await page.click('.frow[data-v="preferences.md"]');
   await page.waitForSelector("#mdtext");
   await replaceEditorText(page, "#mdtext", "---\nname: preferences\ndescription: Preferences\n---\n- [stated] Local B edit\n");
-  const dualFlush = await page.evaluate(() => window.Page.flushPendingSaves());
+  const dualFlush = await page.evaluate(() => {
+    window.__holdNextMemWrite = false;
+    const fn = window.__releaseMemWrite;
+    window.__releaseMemWrite = null;
+    if (fn) fn();
+    return window.Page.flushPendingSaves();
+  });
   await page.waitForTimeout(900); // verify B's autosave timer does not retry with reloaded remote-b-sha
   const dualState = await page.evaluate(() => ({
     aContent: window.__fx.files.find((x) => x.path === "areas/swarm.md").content,
