@@ -60,6 +60,28 @@ final class ComposerHoldGesture: UIGestureRecognizer {
 
 // MARK: - Toolbar pieces
 
+/// Rounds the iPad trackpad pointer highlight to match circular UIKit controls whose visible circle
+/// lives on a child layer rather than `self.layer`.
+@MainActor
+final class CirclePointerDelegate: NSObject, UIPointerInteractionDelegate {
+    static let shared = CirclePointerDelegate()
+
+    func pointerInteraction(
+        _ interaction: UIPointerInteraction,
+        styleFor region: UIPointerRegion
+    ) -> UIPointerStyle? {
+        guard let view = interaction.view, view.bounds.width > 0, view.bounds.height > 0 else {
+            return nil
+        }
+        let preview = UITargetedPreview(view: view)
+        let radius = min(view.bounds.width, view.bounds.height) / 2
+        return UIPointerStyle(
+            effect: .highlight(preview),
+            shape: .roundedRect(view.bounds, radius: radius)
+        )
+    }
+}
+
 /// The single action at the toolbar's right end: Send, Stop, the waveform, or a spinner.
 @MainActor
 final class ComposerActionButton: UIControl {
@@ -80,7 +102,7 @@ final class ComposerActionButton: UIControl {
         icon.isUserInteractionEnabled = false
         addSubview(circle)
         addSubview(icon)
-        addInteraction(UIPointerInteraction(delegate: nil))
+        addInteraction(UIPointerInteraction(delegate: CirclePointerDelegate.shared))
         isAccessibilityElement = true
         accessibilityTraits = .button
     }
@@ -197,7 +219,7 @@ final class ComposerRoundButton: UIControl {
         icon.isUserInteractionEnabled = false
         addSubview(circle)
         addSubview(icon)
-        addInteraction(UIPointerInteraction(delegate: nil))
+        addInteraction(UIPointerInteraction(delegate: CirclePointerDelegate.shared))
         isAccessibilityElement = true
         accessibilityTraits = .button
     }

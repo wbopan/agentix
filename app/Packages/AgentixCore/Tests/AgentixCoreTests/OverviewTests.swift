@@ -157,4 +157,27 @@ final class OverviewTests: XCTestCase {
         let parts = OverviewGrouping.partitionTracks(ov.tracks, now: now)
         XCTAssertEqual(parts.active.map(\.name), ["worker-1"])
     }
+
+    func testDeliverableExternalWebURLRejectsRelativeAndNonHTTP() {
+        let relativeFS = OverviewDeliverable(id: "1", name: "a.png", kind: .image, path: "/tmp/a.png", url: "/v1/fs/raw?path=%2Ftmp%2Fa.png")
+        XCTAssertNil(relativeFS.externalWebURL)
+
+        let relativeBrain = OverviewDeliverable(id: "2", name: "demo.html", kind: .html, url: "/v1/sessions/s1/brain/demo.html")
+        XCTAssertNil(relativeBrain.externalWebURL)
+
+        let fileScheme = OverviewDeliverable(id: "3", name: "local", kind: .link, url: "file:///etc/passwd")
+        XCTAssertNil(fileScheme.externalWebURL)
+
+        let sshScheme = OverviewDeliverable(id: "4", name: "ssh", kind: .link, url: "ssh://host.example")
+        XCTAssertNil(sshScheme.externalWebURL)
+
+        let noHost = OverviewDeliverable(id: "5", name: "bad", kind: .link, url: "https:///just-path")
+        XCTAssertNil(noHost.externalWebURL)
+
+        let localhost = OverviewDeliverable(id: "6", name: "dev", kind: .link, url: "http://localhost:3000/dashboard")
+        XCTAssertEqual(localhost.externalWebURL?.absoluteString, "http://localhost:3000/dashboard")
+
+        let external = OverviewDeliverable(id: "7", name: "docs", kind: .link, url: "HTTPS://example.com/guide?a=1")
+        XCTAssertEqual(external.externalWebURL?.absoluteString, "HTTPS://example.com/guide?a=1")
+    }
 }

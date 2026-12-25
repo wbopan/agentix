@@ -258,3 +258,51 @@ public enum PreviewTargetRoute: Equatable, Sendable {
         return .main
     }
 }
+
+/// Sanitizes image/file URLs and draft names into safe drag-and-drop filenames.
+public enum PreviewFilename {
+    public static func suggested(from rawURL: String, draftName: String? = nil) -> String {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.hasPrefix("data:") { return "Image" }
+        if trimmed.hasPrefix("swarm://draft/") {
+            return sanitize(draftName ?? "")
+        }
+        var pathPart: String
+        if let components = URLComponents(string: trimmed), components.scheme != nil {
+            pathPart = components.percentEncodedPath
+        } else {
+            var base = trimmed
+            if let hash = base.firstIndex(of: "#") { base = String(base[..<hash]) }
+            if let query = base.firstIndex(of: "?") { base = String(base[..<query]) }
+            pathPart = base
+        }
+        while pathPart.hasSuffix("/") { pathPart.removeLast() }
+        guard !pathPart.isEmpty else { return "Image" }
+        let rawSegment = pathPart.split(separator: "/").last.map(String.init) ?? pathPart
+        let decoded = rawSegment.removingPercentEncoding ?? rawSegment
+        return sanitize(decoded)
+    }
+
+    public static func sanitize(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != ".", trimmed != ".." else { return "Image" }
+        var out = ""
+        out.reserveCapacity(trimmed.count)
+        for scalar in trimmed.unicodeScalars {
+            if CharacterSet.controlCharacters.contains(scalar) || scalar == "\u{007F}" {
+                continue
+            }
+            if scalar == "/" || scalar == "\\" || scalar == ":" {
+                out.append("-")
+            } else {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        let cleaned = out.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, cleaned != ".", cleaned != ".." else { return "Image" }
+        guard cleaned.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) }) else {
+            return "Image"
+        }
+        return cleaned
+    }
+}

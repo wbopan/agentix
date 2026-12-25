@@ -1181,11 +1181,17 @@ if (bad) process.exit(1);
   if (!overviewSrc.includes(".refreshable") || !overviewSrc.includes("deliverableContextMenu(")) {
     problems.push("PaneOverviewView.swift: must provide .refreshable pull-to-refresh and deliverableContextMenu");
   }
+  if (!overviewSrc.includes("item.externalWebURL") || !overviewSrc.includes("WebTab(url: externalURL")) {
+    problems.push("PaneOverviewView.swift: deliverableContextMenu must gate Copy Link / Open in Browser on externalWebURL and route via WebTab.browserURL");
+  }
   if (!runtimeSrc.includes(".refreshable")) {
     problems.push("RuntimeView.swift: must provide .refreshable pull-to-refresh");
   }
   if (!mediaSrc.includes("UIDragInteraction(") || !mediaSrc.includes("UIContextMenuInteraction(")) {
     problems.push("MediaPreviewSheet.swift: iOS ZoomableImageView must keep UIDragInteraction and UIContextMenuInteraction");
+  }
+  if (!mediaSrc.includes("scrollView?.zoomScale") || !mediaSrc.includes("PreviewFilename.")) {
+    problems.push("MediaPreviewSheet.swift: ZoomableImageView must guard zoomed drag start and sanitize filenames via PreviewFilename");
   }
   if (problems.length) {
     console.error("iOS native parity & haptics check FAILED:\n  " + problems.join("\n  "));

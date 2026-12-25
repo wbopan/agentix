@@ -38,17 +38,12 @@ struct MediaPreviewSheet: View {
     private func suggestedFilename(at i: Int) -> String {
         guard urls.indices.contains(i) else { return "Image" }
         let raw = urls[i]
-        if raw.hasPrefix("data:") { return "Image" }
-        if raw.hasPrefix("swarm://draft/") {
-            let id = String(raw.dropFirst("swarm://draft/".count))
-            if let name = ChatMediaCache.shared.draft(id)?.name, !name.isEmpty {
-                return name.replacingOccurrences(of: "/", with: "-")
-            }
-            return "Image"
+        let draftName: String? = if raw.hasPrefix("swarm://draft/") {
+            ChatMediaCache.shared.draft(String(raw.dropFirst("swarm://draft/".count)))?.name
+        } else {
+            nil
         }
-        let clean = raw.split(separator: "?", maxSplits: 1).first.map(String.init) ?? raw
-        let name = (clean as NSString).lastPathComponent.replacingOccurrences(of: "/", with: "-")
-        return name.isEmpty ? "Image" : name
+        return PreviewFilename.suggested(from: raw, draftName: draftName)
     }
 
     private var showsNavArrows: Bool {
@@ -248,6 +243,7 @@ struct MediaPreviewSheet: View {
         }
         .buttonStyle(.plain)
 #if os(iOS)
+        .contentShape(.circle)
         .padHoverHighlight()
 #endif
     }
@@ -337,6 +333,7 @@ struct ZoomableImageView: UIViewRepresentable {
             imageView.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
         ])
 
+        context.coordinator.scrollView = scroll
         context.coordinator.imageView = imageView
         context.coordinator.image = image
         context.coordinator.title = title
@@ -361,6 +358,7 @@ struct ZoomableImageView: UIViewRepresentable {
             context.coordinator.imageView?.image = image
             uiView.setZoomScale(1, animated: false)
         }
+        context.coordinator.scrollView = uiView
         context.coordinator.image = image
         context.coordinator.title = title
         context.coordinator.onCopy = onCopy
@@ -387,6 +385,7 @@ struct ZoomableImageView: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, UIScrollViewDelegate, UIDragInteractionDelegate, UIContextMenuInteractionDelegate {
+        weak var scrollView: UIScrollView?
         weak var imageView: UIImageView?
         var image: UIImage?
         var title: String = "Image"
@@ -424,13 +423,52 @@ struct ZoomableImageView: UIViewRepresentable {
             }
         }
 
+        private func fittedImagePreview() -> UITargetedPreview? {
+            guard let imageView, imageView.window != nil, let image else { return nil }
+            let bounds = imageView.bounds
+            guard bounds.width > 0, bounds.height > 0, image.size.width > 0, image.size.height > 0 else {
+                return nil
+            }
+            let scale = min(bounds.width / image.size.width, bounds.height / image.size.height)
+            let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+            var rect = CGRect(
+                x: bounds.midX - size.width / 2,
+                y: bounds.midY - size.height / 2,
+                width: size.width,
+                height: size.height
+            )
+            if let scrollView {
+                let visible = scrollView.convert(scrollView.bounds, to: imageView)
+                let clipped = rect.intersection(visible)
+                if !clipped.isNull, clipped.width > 10, clipped.height > 10 {
+                    rect = clipped
+                }
+            }
+            let params = UIPreviewParameters()
+            params.backgroundColor = .clear
+            params.visiblePath = UIBezierPath(roundedRect: rect, cornerRadius: Corner.row)
+            return UITargetedPreview(view: imageView, parameters: params)
+        }
+
         func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: any UIDragSession) -> [UIDragItem] {
-            guard let image else { return [] }
+            guard let image, (scrollView?.zoomScale ?? 1) <= 1.05 else { return [] }
             let provider = NSItemProvider(object: image)
-            if !title.isEmpty { provider.suggestedName = title }
+            provider.suggestedName = PreviewFilename.sanitize(title)
             let item = UIDragItem(itemProvider: provider)
             item.localObject = image
             return [item]
+        }
+
+        func dragInteraction(_ interaction: UIDragInteraction, previewForLifting item: UIDragItem, session: any UIDragSession) -> UITargetedDragPreview? {
+            guard let targeted = fittedImagePreview() else { return nil }
+            return UITargetedDragPreview(view: targeted.view, parameters: targeted.parameters)
+        }
+
+        func contextMenuInteraction(
+            _ interaction: UIContextMenuInteraction,
+            previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+        ) -> UITargetedPreview? {
+            fittedImagePreview()
         }
 
         func contextMenuInteraction(

@@ -139,7 +139,8 @@ enum Haptics {
         case "warning": warning()
         case "error": error()
         case "detent": detent()
-        default: threshold()
+        case "light", "threshold", nil: threshold()
+        default: break
         }
     }
 }

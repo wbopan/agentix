@@ -179,4 +179,21 @@ struct PreviewAnnotationTests {
         let pdfSource = FileRef(path: "/home/ada/paper.pdf", forceSource: true)
         #expect(!pdfSource.isPDF)
     }
+
+    @Test("PreviewFilename sanitizes URLs, fragments, percent-encoding, traversal dots, and control chars")
+    func previewFilenameSanitization() {
+        #expect(PreviewFilename.suggested(from: "/") == "Image")
+        #expect(PreviewFilename.suggested(from: "///") == "Image")
+        #expect(PreviewFilename.suggested(from: "https://example.com") == "Image")
+        #expect(PreviewFilename.suggested(from: "https://example.com/") == "Image")
+        #expect(PreviewFilename.suggested(from: "https://example.com/dir/..") == "Image")
+        #expect(PreviewFilename.suggested(from: "https://example.com/dir/.") == "Image")
+        #expect(PreviewFilename.suggested(from: "data:image/png;base64,abc") == "Image")
+        #expect(PreviewFilename.suggested(from: "swarm://draft/1", draftName: "..") == "Image")
+        #expect(PreviewFilename.suggested(from: "swarm://draft/1", draftName: "a/b:c\\d\n.png") == "a-b-c-d.png")
+        #expect(PreviewFilename.suggested(from: "https://example.com/files/my%20chart%20%E5%9B%BE.png?v=1#frag") == "my chart 图.png")
+        #expect(PreviewFilename.suggested(from: "https://example.com/files/sub%2Fpic.png#section") == "sub-pic.png")
+        #expect(PreviewFilename.suggested(from: "/v1/fs/raw/plot%201.png?token=abc#top") == "plot 1.png")
+        #expect(PreviewFilename.sanitize("   ---   ") == "Image")
+    }
 }

@@ -71,12 +71,17 @@ final class RuntimeStore {
         _ = await (accounts, agents)
     }
 
+    private static func isCancellation(_ error: Error) -> Bool {
+        Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+
     private func fetchUsageAccounts(api: API) async {
         do {
             let u: Usage = try await api.get("/v1/usage", timeout: 30)
             usage = u
             usageError = nil
         } catch {
+            guard !Self.isCancellation(error) else { return }
             if usage == nil { usageError = error.localizedDescription }
         }
     }
@@ -87,6 +92,7 @@ final class RuntimeStore {
             agentUsage[days] = r.agents
             agentUsageErrors[days] = nil
         } catch {
+            guard !Self.isCancellation(error) else { return }
             if agentUsage[days] == nil { agentUsageErrors[days] = error.localizedDescription }
         }
     }
@@ -121,9 +127,10 @@ final class RuntimeStore {
             pluginsError = nil
             applyEnvPluginStates()
         } catch {
-            pluginsError = error.localizedDescription
+            guard !Self.isCancellation(error) else { return }
+            if plugins == nil { pluginsError = error.localizedDescription }
         }
-        if let selected = selectedPlugin {
+        if let selected = selectedPlugin, !Task.isCancelled {
             await loadPluginDetail(selected, api: api, quiet: true)
         }
     }
@@ -134,6 +141,7 @@ final class RuntimeStore {
             let d: RuntimePluginDetail = try await api.get("/v1/plugins/\(encoded)?days=7", timeout: 30)
             pluginDetails[name] = d
         } catch {
+            guard !Self.isCancellation(error) else { return }
             if !quiet { showToast(error.localizedDescription) }
         }
     }
@@ -267,6 +275,7 @@ final class RuntimeStore {
                 selectedMachine = r.machines.first?.machine
             }
         } catch {
+            guard !Self.isCancellation(error) else { return }
             if processes == nil { processesError = error.localizedDescription }
         }
     }
@@ -294,6 +303,7 @@ final class RuntimeStore {
             envConfig = .empty
             envError = nil
         } catch {
+            guard !Self.isCancellation(error) else { return }
             if envConfig == nil { envError = error.localizedDescription }
         }
 

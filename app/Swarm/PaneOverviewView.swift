@@ -113,11 +113,11 @@ struct PaneOverviewView: View {
         .background(Color.paper)
         .refreshable {
             now = Date().timeIntervalSince1970
+            Task { await nav.loadMachines() }
             async let ov: () = model.loadOverview(focusID)
             async let pr: () = model.loadPeers(focusID)
             async let ar: () = model.loadArtifacts(focusID)
-            async let mc: () = nav.loadMachines()
-            _ = await (ov, pr, ar, mc)
+            _ = await (ov, pr, ar)
             now = Date().timeIntervalSince1970
         }
 #if os(macOS)
@@ -167,7 +167,7 @@ struct PaneOverviewView: View {
                 let isSelected = tab == selected
                 Button {
                     guard !nav.isIgnoringDrawerTap else { return }
-                    if filter != tab { Haptics.selection() }
+                    if !isSelected { Haptics.selection() }
                     withAnimation(reduceMotion ? nil : Motion.quick) {
                         filter = tab
                     }
@@ -564,16 +564,18 @@ struct PaneOverviewView: View {
         } label: {
             Label("Open", systemImage: item.isLink ? "safari" : "doc.text")
         }
-        if let raw = item.url, let url = URL(string: raw) {
+        if let externalURL = item.externalWebURL {
             if item.isLink {
                 Button {
-                    PlatformApp.open(url)
+                    let resolvedNode = item.machine ?? (WebTab.remote(externalURL) != nil ? API.machine(of: item.session ?? focusID) : nil)
+                    let open = WebTab(url: externalURL, node: resolvedNode).browserURL ?? externalURL
+                    PlatformApp.open(open)
                 } label: {
                     Label("Open in Browser", systemImage: "arrow.up.right.square")
                 }
             }
             Button {
-                Pasteboard.copy(url)
+                Pasteboard.copy(externalURL)
                 Haptics.copied()
             } label: {
                 Label("Copy Link", systemImage: "link")

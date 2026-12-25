@@ -50,6 +50,7 @@ struct ModalGlassCloseButton: View {
                 .glassControl(.circle)
         }
         .buttonStyle(.plain)
+        .contentShape(.circle)
         .padHoverHighlight()
         .accessibilityLabel("Close")
     }
@@ -72,6 +73,7 @@ struct ModalGlassIconButton: View {
                 .glassControl(.circle, tint: activeTint)
         }
         .buttonStyle(.plain)
+        .contentShape(.circle)
         .padHoverHighlight()
         .accessibilityLabel(label)
     }
@@ -102,6 +104,7 @@ struct ModalGlassCapsuleButton: View {
             .glassControl(.capsule)
         }
         .buttonStyle(.plain)
+        .contentShape(.capsule)
         .padHoverHighlight()
         .disabled(isDisabled)
         .opacity(isDisabled ? 0.45 : 1)
