@@ -197,11 +197,6 @@ enum Cmd {
         return nil
     }
     static let messageBox = make("messageBox", "Focus Message Box", ["输入框"], "text.cursor", .general, "l") {
-        let paneVisible = $0.nav.split ? $0.nav.showPane : $0.nav.drawer == .swarm
-        if paneVisible, case .web = $0.nav.pane, !$0.nav.rootHost.webView.containsFirstResponder {
-            $0.nav.keys.focusWebAddress &+= 1
-            return nil
-        }
         $0.nav.keys.send(.focus)
         return nil
     }
@@ -374,6 +369,14 @@ enum Cmd {
         $0.nav.openWeb(nil, in: $0.nav.active)
         return nil
     }
+    static let editWebAddress = make("editWebAddress", "Edit Webpage Address", ["编辑网址", "地址栏"], "globe", .swarm, "l", [.command, .shift],
+                                     needs: { ctx in
+                                         guard case .web = ctx.nav.pane else { return false }
+                                         return ctx.nav.split ? ctx.nav.showPane : ctx.nav.drawer == .swarm
+                                     }) {
+        $0.nav.keys.focusWebAddress &+= 1
+        return nil
+    }
     static let desktop = make("desktop", "Open Remote Desktop", ["远程桌面"], "desktopcomputer", .swarm,
                               needs: { $0.paneChat && !$0.nav.machines.isEmpty }) { ctx in
         guard let scope = ctx.nav.active else { return nil }
@@ -420,7 +423,7 @@ enum Cmd {
     static let all: [AppCommand] = [
         goToEverything, commandCenter, showCommands, goToAgent, memory, environment, channels, settings, appearance, voice, chatList, searchChats, members, messageBox, reportBug,
         nextChat, previousChat, chatN, back, forward, pin, pinUnder, rename, avatar, changeModel, recycle, stop, archive, copyID,
-        memberN, goToMember, nextMember, previousMember, overview, artifact, newTab, desktop, closeTab,
+        memberN, goToMember, nextMember, previousMember, overview, artifact, newTab, editWebAddress, desktop, closeTab,
         queue, attach,
     ]
 }
@@ -750,6 +753,7 @@ struct SwarmCommands: Commands {
             item(Cmd.previousMember)
             Divider()
             item(Cmd.newTab)
+            item(Cmd.editWebAddress)
             item(Cmd.desktop)
 #if !os(macOS)
             item(Cmd.closeTab)

@@ -71,29 +71,34 @@ struct PaneOverviewAddMenu: View {
     let scopeID: String
     var titlebarInteractive = true
 
+    @MainActor @ViewBuilder
+    static func menuContent(nav: Nav, scopeID: String) -> some View {
+        Button {
+            nav.openWeb(nil, in: scopeID)
+        } label: {
+            Label("New Web Page", systemImage: "globe")
+        }
+        if !nav.machines.isEmpty {
+            Menu {
+                ForEach(nav.machines) { machine in
+                    Button {
+                        nav.openDesktop(machine.id, in: scopeID)
+                    } label: {
+                        Label(
+                            machine.name,
+                            systemImage: machine.isLocal ? "laptopcomputer" : "desktopcomputer"
+                        )
+                    }
+                }
+            } label: {
+                Label("Remote Desktop", systemImage: "desktopcomputer")
+            }
+        }
+    }
+
     var body: some View {
         Menu {
-            Button {
-                nav.openWeb(nil, in: scopeID)
-            } label: {
-                Label("New Web Page", systemImage: "globe")
-            }
-            if !nav.machines.isEmpty {
-                Menu {
-                    ForEach(nav.machines) { machine in
-                        Button {
-                            nav.openDesktop(machine.id, in: scopeID)
-                        } label: {
-                            Label(
-                                machine.name,
-                                systemImage: machine.isLocal ? "laptopcomputer" : "desktopcomputer"
-                            )
-                        }
-                    }
-                } label: {
-                    Label("Remote Desktop", systemImage: "desktopcomputer")
-                }
-            }
+            Self.menuContent(nav: nav, scopeID: scopeID)
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: PaneSafariBar.iconSize, weight: .medium))
@@ -279,27 +284,7 @@ struct PaneSafariBar: View {
         if !isSubpage {
             HStack(spacing: 0) {
                 Menu {
-                    Button {
-                        nav.openWeb(nil, in: scopeID)
-                    } label: {
-                        Label("New Web Page", systemImage: "globe")
-                    }
-                    if !nav.machines.isEmpty {
-                        Menu {
-                            ForEach(nav.machines) { machine in
-                                Button {
-                                    nav.openDesktop(machine.id, in: scopeID)
-                                } label: {
-                                    Label(
-                                        machine.name,
-                                        systemImage: machine.isLocal ? "laptopcomputer" : "desktopcomputer"
-                                    )
-                                }
-                            }
-                        } label: {
-                            Label("Remote Desktop", systemImage: "desktopcomputer")
-                        }
-                    }
+                    PaneOverviewAddMenu.menuContent(nav: nav, scopeID: scopeID)
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: Self.iconSize, weight: .medium))
@@ -744,7 +729,11 @@ struct SafariAddressCapsule: View {
             }
         }
         .onChange(of: nav.keys.focusWebAddress) { _, _ in
-            beginEditing()
+            if editing {
+                focused = true
+            } else {
+                beginEditing()
+            }
         }
     }
 

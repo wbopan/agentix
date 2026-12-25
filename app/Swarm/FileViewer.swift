@@ -1130,7 +1130,9 @@ struct PhoneFilePage: View {
             )
             .ignoresSafeArea(.container, edges: isNativeMedia ? [.bottom] : [.top, .bottom])
 
-            TopEdgeBlur(depth: MembersView.topBarBlurDepth + tabExtra)
+            if tabExtra == 0 {
+                TopEdgeBlur(depth: MembersView.topBarBlurDepth)
+            }
 
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
@@ -1170,6 +1172,11 @@ struct PhoneFilePage: View {
 
                 if !effectiveScope.isEmpty {
                     PhonePaneTabStrip(scopeID: effectiveScope, shown: .file(ref))
+                }
+            }
+            .background {
+                if tabExtra > 0 {
+                    Color.paper.ignoresSafeArea(.container, edges: .top)
                 }
             }
         }

@@ -72,7 +72,7 @@ struct PaneInlineTabStrip: View {
 
     var body: some View {
         GeometryReader { geo in
-            let innerWidth = max(120, geo.size.width - 4)
+            let innerWidth = max(0, geo.size.width - 4)
             let layout = Self.tabWidths(
                 tabs: tabs,
                 activeTabID: activeTabID,
@@ -127,11 +127,12 @@ struct PaneInlineTabStrip: View {
                             .id(tab.id)
                         }
                     }
-                    .frame(minWidth: innerWidth, alignment: .leading)
+                    .padding(2)
+                    .frame(minWidth: geo.size.width, minHeight: trackHeight, alignment: .leading)
                 }
                 .scrollDisabled(!layout.scrolls)
                 .clipShape(Capsule())
-                .onChange(of: activeTabID) { _, next in
+                .onChange(of: activeTabID, initial: true) { _, next in
                     if let editingID = editingWebTabID, next != PaneTab.web(editingID).id {
                         editingWebTabID = nil
                     }
@@ -141,8 +142,12 @@ struct PaneInlineTabStrip: View {
                         }
                     }
                 }
+                .onChange(of: Int(geo.size.width)) { _, _ in
+                    if let activeTabID {
+                        proxy.scrollTo(activeTabID, anchor: .center)
+                    }
+                }
             }
-            .padding(2)
             .frame(width: geo.size.width, height: trackHeight)
             .background(Color.tabTrackFill, in: Capsule())
             .overlay(
@@ -171,7 +176,10 @@ struct PaneInlineTabStrip: View {
     ) -> TrackLayout {
         guard !tabs.isEmpty else { return TrackLayout(widths: [], scrolls: false) }
         let separatorBudget = CGFloat(max(0, tabs.count - 1))
-        let usable = max(80, availableWidth - separatorBudget)
+        let usable = max(0, availableWidth - separatorBudget)
+        if tabs.count == 1 {
+            return TrackLayout(widths: [usable], scrolls: false)
+        }
 
 #if os(macOS)
         let minInactive: CGFloat = 96
@@ -207,10 +215,7 @@ struct PaneInlineTabStrip: View {
         }
 
         let totalMin = mins.reduce(0, +)
-        if totalMin >= usable {
-            if tabs.count == 1 {
-                return TrackLayout(widths: [usable], scrolls: false)
-            }
+        if totalMin > usable + 0.5 {
             return TrackLayout(widths: mins, scrolls: true)
         }
 
@@ -274,6 +279,7 @@ struct PhonePaneTabStrip: View {
                             }
                         }
                         .padding(2)
+                        .frame(minHeight: 32)
                     }
                     .clipShape(Capsule())
                     .background(Color.tabTrackFill, in: Capsule())
@@ -286,7 +292,7 @@ struct PhonePaneTabStrip: View {
                     .padding(.horizontal, MembersView.topBarHorizontalPad)
                     .padding(.top, 2)
                     .padding(.bottom, 9)
-                    .onChange(of: activeTabID) { _, next in
+                    .onChange(of: activeTabID, initial: true) { _, next in
                         withAnimation(Motion.quick) {
                             proxy.scrollTo(next ?? "overview", anchor: .center)
                         }
@@ -324,7 +330,7 @@ struct PhonePaneTabStrip: View {
                 Capsule()
                     .strokeBorder(isOverviewActive ? Color.tabActiveStroke : Color.clear, lineWidth: 0.5)
             )
-            .shadow(color: isOverviewActive ? Color.tabActiveShadow : .clear, radius: 2, y: 1)
+            .shadow(color: isOverviewActive ? Color.tabActiveShadow : .clear, radius: 1.5, y: 0.75)
             .hitArea(.capsule)
         }
         .buttonStyle(.plain)
@@ -424,30 +430,38 @@ private struct SafariCompactTabCell: View {
                 standardPill
             }
         }
-        .onHover { hovering = $0 }
+        .onHover { over in
+            hovering = over
+            if !over { hoveringClose = false }
+        }
         .contextMenu { tabContextMenu }
     }
 
     private var standardPill: some View {
-        HStack(spacing: 5) {
-            leadingSlot
-
+        ZStack {
             Button(action: onSelect) {
+                Color.hitFill
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+
+            HStack(spacing: 5) {
+                leadingSlot
+
                 Text(title)
                     .font(.system(size: compact ? 12.5 : PaneSafariBar.labelSize - 0.5, weight: isActive ? .semibold : .medium))
                     .foregroundStyle(isActive ? Color.primary : Color.tabInactiveInk)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: compact ? 156 : .infinity, alignment: compact ? .leading : .center)
-                    .frame(height: pillHeight)
-                    .hitArea(.rect)
-            }
-            .buttonStyle(.plain)
+                    .allowsHitTesting(false)
 
-            trailingSlot
+                trailingSlot
+            }
+            .padding(.leading, 9)
+            .padding(.trailing, trailingPadding)
         }
-        .padding(.leading, 9)
-        .padding(.trailing, trailingPadding)
         .frame(height: pillHeight)
         .background(pillBackground, in: Capsule())
         .overlay(
@@ -455,7 +469,7 @@ private struct SafariCompactTabCell: View {
                 .strokeBorder(isActive ? Color.tabActiveStroke : Color.clear, lineWidth: 0.5)
                 .allowsHitTesting(false)
         )
-        .shadow(color: isActive ? Color.tabActiveShadow : .clear, radius: 2, y: 1)
+        .shadow(color: isActive ? Color.tabActiveShadow : .clear, radius: 1.5, y: 0.75)
     }
 
     private var pillBackground: Color {
@@ -910,7 +924,7 @@ private struct SafariInlineWebTabPill: View {
                 .allowsHitTesting(false)
             }
         }
-        .shadow(color: Color.tabActiveShadow, radius: 2, y: 1)
+        .shadow(color: Color.tabActiveShadow, radius: 1.5, y: 0.75)
         .onAppear {
             draft = webTab.address
             if webTab.url == nil {
@@ -942,7 +956,11 @@ private struct SafariInlineWebTabPill: View {
             }
         }
         .onChange(of: nav.keys.focusWebAddress) { _, _ in
-            beginEditing()
+            if editing {
+                focused = true
+            } else {
+                beginEditing()
+            }
         }
     }
 
