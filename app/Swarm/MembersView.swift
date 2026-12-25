@@ -1,10 +1,16 @@
 import AgentixCore
 import SwiftUI
 
-/// iPhone full-width right drawer: a push stack of pages over the Overview (`Nav.phoneStack`).
-/// A page opened from the drawer slides in from the right over the one below it; Back or a swipe
-/// from the left edge (driven by `RootView`'s drawer gesture through `Nav.phonePop`) slides it off
-/// again. Only the top page and the one under it are on screen.
+/// Identity for in-place content crossfades inside the iPhone tabbed right drawer.
+private struct PhonePaneFace: Equatable {
+    let scope: String
+    let shown: Nav.Pane
+}
+
+/// iPhone full-width right drawer: Overview plus opened companion tabs under one persistent Safari
+/// Compact tab bar (`PhonePaneTabStrip`). Opening or switching tabs swaps cleanly in place with a
+/// subtle content crossfade (`fadeSwap`), while a left-edge swipe interactively peels back to the
+/// underlying page or slides the drawer off to the chat.
 struct MembersView: View {
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
@@ -35,35 +41,51 @@ struct MembersView: View {
             let top = layers.last ?? .members
             let pop = nav.phonePop
             ZStack(alignment: .top) {
-                ForEach(Array(layers.enumerated()), id: \.element) { index, page in
-                    let isTop = index == layers.count - 1
-                    let stacked = layers.count > 1
-                    layer(page, top: top, isTop: isTop)
-                        .frame(width: width, height: geo.size.height)
-                        .background(Color.paper.ignoresSafeArea())
-                        .overlay {
-                            if stacked, !isTop {
-                                Color.black.opacity(0.08 * (1 - pop))
-                                    .ignoresSafeArea()
-                                    .allowsHitTesting(false)
+                ZStack(alignment: .top) {
+                    ForEach(Array(layers.enumerated()), id: \.element) { index, page in
+                        let isTop = index == layers.count - 1
+                        let stacked = layers.count > 1
+                        layer(page, top: top, isTop: isTop)
+                            .frame(width: width, height: geo.size.height)
+                            .background(Color.paper.ignoresSafeArea())
+                            .overlay {
+                                if stacked, !isTop {
+                                    Color.black.opacity(0.08 * (1 - pop))
+                                        .ignoresSafeArea()
+                                        .allowsHitTesting(false)
+                                }
                             }
-                        }
-                        // A shade along the page's left edge while it slides (not `.shadow`, which
-                        // renders the subtree as one effect layer and leaves a web view in it blank).
-                        .overlay(alignment: .leading) {
-                            if stacked, isTop, pop > 0 {
-                                LinearGradient(colors: [.black.opacity(0), .black.opacity(0.12)],
-                                               startPoint: .trailing, endPoint: .leading)
-                                    .frame(width: 14)
-                                    .offset(x: -14)
-                                    .ignoresSafeArea()
-                                    .allowsHitTesting(false)
+                            // A shade along the page's left edge while it slides (not `.shadow`, which
+                            // renders the subtree as one effect layer and leaves a web view in it blank).
+                            .overlay(alignment: .leading) {
+                                if stacked, isTop, pop > 0 {
+                                    LinearGradient(colors: [.black.opacity(0), .black.opacity(0.12)],
+                                                   startPoint: .trailing, endPoint: .leading)
+                                        .frame(width: 14)
+                                        .offset(x: -14)
+                                        .ignoresSafeArea()
+                                        .allowsHitTesting(false)
+                                }
                             }
-                        }
-                        .offset(x: stacked ? (isTop ? width * pop : -width * 0.3 * (1 - pop)) : 0)
-                        .allowsHitTesting(isTop && pop == 0)
-                        .accessibilityHidden(!isTop)
-                        .zIndex(Double(index))
+                            .offset(x: stacked ? (isTop ? width * pop : -width * 0.3 * (1 - pop)) : 0)
+                            .allowsHitTesting(isTop && pop == 0)
+                            .accessibilityHidden(!isTop)
+                            .zIndex(Double(index))
+                    }
+                }
+                .fadeSwap(
+                    PhonePaneFace(scope: scopeID, shown: top),
+                    top: windowTopInset + Self.topBarHeight + phoneTabStripHeight,
+                    enabled: nav.drawer == .swarm && pop == 0
+                )
+
+                // Single persistent Safari Compact tab strip pinned below row 1 so switching tabs
+                // never re-mounts the strip, loses scroll position, or slides two strips over each other.
+                if hasPhoneTabs {
+                    PhonePaneTabStrip(scopeID: scopeID, shown: top)
+                        .padding(.top, Self.topBarHeight)
+                        .allowsHitTesting(pop == 0)
+                        .zIndex(10)
                 }
             }
             .frame(width: width, height: geo.size.height, alignment: .top)
@@ -198,8 +220,6 @@ struct MembersView: View {
                 .padding(.top, Self.topBarTopPad)
                 .padding(.bottom, Self.topBarBottomPad)
                 .frame(height: Self.topBarHeight)
-
-                PhonePaneTabStrip(scopeID: scopeID, shown: shown)
             }
             .background {
                 if hasPhoneTabs {
