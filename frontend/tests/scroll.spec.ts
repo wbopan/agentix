@@ -1339,7 +1339,16 @@ async function runImageOpenStabilityTest(browser, baseUrl) {
         } },
       ],
     });
-    await wait(350);
+    // Wait for `arrived` and at least 4 post-reveal visible rAF samples before stopping `tick`,
+    // avoiding a race under heavy concurrent Playwright load where `running = false` stops `tick`
+    // before it observes `!arriving`.
+    const revealDeadline = performance.now() + 4000;
+    while (performance.now() < revealDeadline) {
+      const arrived = window.__swarmSent.filter((m) => m.action === "arrived").length;
+      const vis = samples.filter((s) => !s.arriving && s.lastBot !== null).length;
+      if (arrived >= 1 && vis >= 4) break;
+      await wait(50);
+    }
     running = false;
     const visible = samples.filter((s) => !s.arriving && s.lastBot !== null);
     let maxBotJump = 0;
@@ -1431,7 +1440,12 @@ async function runImageOpenStabilityTest(browser, baseUrl) {
         } },
       ],
     });
-    await wait(1050); // past snapUntil (800ms) and arriveUntil (900ms)
+    // Wait past snapUntil (800ms) and arriveUntil (900ms), and confirm `.arriving` has cleared.
+    await wait(1050);
+    const lateArriveDeadline = performance.now() + 2000;
+    while (document.getElementById("root").classList.contains("arriving") && performance.now() < lateArriveDeadline) {
+      await wait(50);
+    }
     const lastEl = () => [...document.querySelectorAll("[data-slot='blocks'] > [data-block-id]:not(.meta-host)")].at(-1);
     const beforeBot = Math.round(lastEl().getBoundingClientRect().bottom);
     const bots = [];
@@ -1461,7 +1475,11 @@ async function runImageOpenStabilityTest(browser, baseUrl) {
         } },
       ],
     });
-    await wait(350);
+    const lateStart = performance.now();
+    const lateDeadline = lateStart + 3000;
+    while ((performance.now() - lateStart < 350 || bots.length < 4) && performance.now() < lateDeadline) {
+      await wait(50);
+    }
     watching = false;
     const maxDrift = Math.max(0, ...bots.map((b) => Math.abs(b - beforeBot)));
     const gap = Math.round(document.documentElement.scrollHeight - (window.scrollY + window.innerHeight));
@@ -1509,16 +1527,19 @@ async function runWhiteScreenAndRevealTest(browser, baseUrl) {
     window.SwarmChat.receive({
       type: "setSession", sessionId: "ws-kb", title: "WS", state: "working", working: true, items,
     });
-    await wait(450);
+    const wsArriveDeadline = performance.now() + 2000;
+    while (document.getElementById("root").classList.contains("arriving") && performance.now() < wsArriveDeadline) {
+      await wait(50);
+    }
     window.scrollTo(0, document.documentElement.scrollHeight);
-    await wait(120);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 
     // Contract the tall reply drastically while still working (simulating turn rewrite / collapse).
     window.SwarmChat.receive({
       type: "patch", sessionId: "ws-kb", state: "working", working: true,
       upsert: [{ id: "tall", ord: 100, kind: "agent", ts: now - 1, text: "Short." }],
     });
-    await wait(120);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const peakFloor = floorH();
     const visibleBlocks = [...document.querySelectorAll("[data-slot='blocks'] > [data-block-id]:not(.meta-host)")]
       .filter((el) => {
@@ -1578,7 +1599,9 @@ async function runWhiteScreenAndRevealTest(browser, baseUrl) {
       type: "setSession", sessionId: "cold-placeholder", title: "Cold", state: "loading",
       loading: true, items: [],
     });
-    await wait(1200); // let placeholder settle with .arriving removed
+    // Let loading placeholder settle past its 1000ms arriveUntil with `.arriving` removed.
+    const coldDeadline = performance.now() + 3000;
+    while (root.classList.contains("arriving") && performance.now() < coldDeadline) await wait(50);
     let flashedVisibleBlock = false;
     const mo = new MutationObserver(() => {
       if (root.querySelector("[data-block-id]") && !root.classList.contains("arriving")) {
