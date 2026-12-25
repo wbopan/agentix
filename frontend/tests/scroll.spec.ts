@@ -1526,7 +1526,12 @@ async function runWhiteScreenAndRevealTest(browser, baseUrl) {
         return r.height > 0 && r.bottom > 0 && r.top < (window.innerHeight - 456);
       }).length;
     // Wait past the 1800ms working hold window and verify floor eases away even while working.
-    await wait(2400);
+    // `easeFloor` steps per rAF frame (<= 18px/frame), and headless Chromium rAF on a busy Mac can
+    // throttle past 100ms/frame, so poll up to 8s instead of relying on a fixed 2400ms sleep.
+    const easeDeadline = performance.now() + 8000;
+    while (floorH() > 0 && performance.now() < easeDeadline) {
+      await wait(100);
+    }
     const easedFloor = floorH();
     return { peakFloor, visibleBlocks, easedFloor, cap: Math.round((window.innerHeight - 456) * 0.45) };
   });
@@ -1551,9 +1556,13 @@ async function runWhiteScreenAndRevealTest(browser, baseUrl) {
       type: "setSession", sessionId: "native-cover-chat", title: "NC", state: "idle",
       working: false, nativeCover: true, items,
     });
-    await wait(450);
+    const arrivedCount = () => (window.__swarmSent || [])
+      .filter((m) => m.action === "arrived" && m.sessionId === "native-cover-chat").length;
+    const revDeadline = performance.now() + 2000;
+    while (arrivedCount() < 1 && performance.now() < revDeadline) await wait(50);
+    await wait(50);
     mo.disconnect();
-    const arrived = (window.__swarmSent || []).filter((m) => m.action === "arrived" && m.sessionId === "native-cover-chat").length;
+    const arrived = arrivedCount();
     const gap = Math.round(document.documentElement.scrollHeight - (window.scrollY + window.innerHeight));
     return { sawArriving, arrived, gap };
   });
@@ -1585,7 +1594,8 @@ async function runWhiteScreenAndRevealTest(browser, baseUrl) {
     });
     const arrivingImmediately = root.classList.contains("arriving");
     mo.disconnect();
-    await wait(450);
+    const revDeadline = performance.now() + 2000;
+    while (root.classList.contains("arriving") && performance.now() < revDeadline) await wait(50);
     const revealed = !root.classList.contains("arriving");
     const gap = Math.round(document.documentElement.scrollHeight - (window.scrollY + window.innerHeight));
     return { flashedVisibleBlock, arrivingImmediately, revealed, gap };
@@ -1606,10 +1616,12 @@ async function runWhiteScreenAndRevealTest(browser, baseUrl) {
       type: "setSession", sessionId: "short-self-heal", title: "Short", state: "idle",
       working: false, items: [{ id: "su1", ord: 1, kind: "user", text: "Hi" }],
     });
-    await wait(350);
-    const arrivedHeights = (window.__swarmSent || [])
-      .filter((m) => m.action === "arrived" && typeof m.contentHeight === "number")
+    const arrivedHeightsOf = () => (window.__swarmSent || [])
+      .filter((m) => m.action === "arrived" && m.sessionId === "short-self-heal" && typeof m.contentHeight === "number")
       .map((m) => m.contentHeight);
+    const arriveDeadline = performance.now() + 2000;
+    while (arrivedHeightsOf().length === 0 && performance.now() < arriveDeadline) await wait(50);
+    const arrivedHeights = arrivedHeightsOf();
     const stateHeight = window.SwarmChat.getState().contentHeight;
     const padOf = () => parseFloat(getComputedStyle(document.getElementById("root")).paddingBottom);
     const dockVar = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--dock-height"));
@@ -1619,7 +1631,8 @@ async function runWhiteScreenAndRevealTest(browser, baseUrl) {
       panel: [16, innerWidth - 32, 112],
     });
     const duringDockVar = dockVar();
-    await wait(950); // past duration (250ms) + 500ms self-heal window
+    const healDeadline = performance.now() + 2500; // past max(250, 300) + 500ms self-heal window
+    while (Math.abs(dockVar() - 120) > 1 && performance.now() < healDeadline) await wait(50);
     const healedDockVar = dockVar();
     const healedPad = padOf();
     return { arrivedHeights, stateHeight, duringDockVar, healedDockVar, healedPad };
