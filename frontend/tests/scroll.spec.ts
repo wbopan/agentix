@@ -1607,9 +1607,10 @@ async function runWhiteScreenAndRevealTest(browser, baseUrl) {
       working: false, items: [{ id: "su1", ord: 1, kind: "user", text: "Hi" }],
     });
     await wait(350);
-    const shortHeights = (window.__swarmSent || [])
-      .filter((m) => m.action === "contentHeight")
-      .map((m) => m.height);
+    const arrivedHeights = (window.__swarmSent || [])
+      .filter((m) => m.action === "arrived" && typeof m.contentHeight === "number")
+      .map((m) => m.contentHeight);
+    const stateHeight = window.SwarmChat.getState().contentHeight;
     const padOf = () => parseFloat(getComputedStyle(document.getElementById("root")).paddingBottom);
     const dockVar = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--dock-height"));
     // Keyboard starts dismissing with `keyboardMoving: true`, then `settled` is intentionally dropped.
@@ -1621,9 +1622,9 @@ async function runWhiteScreenAndRevealTest(browser, baseUrl) {
     await wait(950); // past duration (250ms) + 500ms self-heal window
     const healedDockVar = dockVar();
     const healedPad = padOf();
-    return { shortHeights, duringDockVar, healedDockVar, healedPad };
+    return { arrivedHeights, stateHeight, duringDockVar, healedDockVar, healedPad };
   });
-  assert(recovery.shortHeights.length > 0 && recovery.shortHeights.at(-1) < 700,
+  assert(recovery.arrivedHeights.length > 0 && recovery.arrivedHeights.at(-1) < 700 && recovery.stateHeight < 700,
     `short chat must report real #root contentHeight (< viewport 874px): ${JSON.stringify(recovery)}`);
   assert(recovery.duringDockVar > 400 && Math.abs(recovery.healedDockVar - 120) <= 1,
     `dockLayoutDeferred latch failed to self-heal after dropped settled: ${JSON.stringify(recovery)}`);

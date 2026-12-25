@@ -592,7 +592,7 @@ extension ChatWebHost {
 
     func handleJSMessage(_ body: [String: Any]) {
         guard let action = body["action"] as? String else { return }
-        if action != "telemetry", action != "perf", action != "motionProbe" {
+        if action != "telemetry", action != "perf", action != "motionProbe", action != "contentHeight" {
             Trace.log("from_web", ["action": action, "page": hostMode ?? "chat"])
         }
         switch action {
@@ -600,6 +600,11 @@ extension ChatWebHost {
             handleReady()
         case "arrived":
             guard let id = body["sessionId"] as? String, contentKey == "session:" + id else { return }
+#if os(iOS)
+            if let h = (body["contentHeight"] as? NSNumber)?.doubleValue {
+                reportedContentHeight = CGFloat(max(0, h))
+            }
+#endif
             endSwap()
             if body["loading"] as? Bool != true {
                 presentedSession = id

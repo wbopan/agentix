@@ -162,12 +162,15 @@ export function createScrollController(deps: ScrollDeps) {
     return height - floorHeight();
   }
 
-  function reportContentHeight(): void {
+  function reportContentHeight(force = false): void {
     if (appState.screen !== "chat") return;
+    if (!force && deps.getActiveHeightAnims() > 0) return;
     const h = Math.max(0, Math.round(contentHeight()));
     if (Math.abs(h - lastReportedContentHeight) < 1) return;
     lastReportedContentHeight = h;
-    postToSwift({ action: "contentHeight", height: h });
+    // Ambient layout metric for native WKWebView keyboard math only; omit from standalone
+    // `window.__swarmSent` action logs so tap/action assertions stay clean.
+    window.webkit?.messageHandlers?.swarm?.postMessage({ action: "contentHeight", height: h });
   }
 
   function clearFloorEaseTimer(): void {
@@ -294,7 +297,9 @@ export function createScrollController(deps: ScrollDeps) {
 
   function reportArrival(sessionId: string | null): void {
     if (appState.screen !== "chat" || appState.sessionId !== sessionId) return;
-    postToSwift({ action: "arrived", sessionId, loading: appState.loading && !appState.itemsMap.size });
+    const h = Math.max(0, Math.round(contentHeight()));
+    lastReportedContentHeight = h;
+    postToSwift({ action: "arrived", sessionId, loading: appState.loading && !appState.itemsMap.size, contentHeight: h });
   }
 
   function prepareArrive(nativeCover = false): void {

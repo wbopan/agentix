@@ -671,6 +671,7 @@ import "../fileview/main";
       openFolds: Array.from(openFolds),
       stickToBottom: scroll.isStickToBottom(),
       floorEasing: scroll.isFloorEasing(),
+      contentHeight: Math.round(scroll.contentHeight()),
       itemCount: appState.itemsOrder.length,
       artifactCount: appState.artifacts.length,
       embedCount: liveEmbeds.size,
