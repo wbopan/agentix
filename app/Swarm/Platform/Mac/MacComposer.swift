@@ -189,7 +189,7 @@ final class ComposerView: NSView {
             hideDownOverlay(animated: false)
             hideCompletionOverlay(animated: false)
         }
-        relayout(animated: shouldAnimate && next.readOnly != wasReadOnly)
+        relayout(animated: shouldAnimate)
     }
 
     func promote(to sessionId: String) {
