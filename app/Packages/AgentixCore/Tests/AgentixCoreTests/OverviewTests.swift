@@ -132,4 +132,29 @@ final class OverviewTests: XCTestCase {
         XCTAssertEqual(s1.rowKey, "1:a0")
         XCTAssertEqual(s2.rowKey, "1:a1")
     }
+
+    func testFallbackOverviewMarksAskingPeerWithQuestionReason() {
+        let now: Double = 1_000_000
+        let peer = PeerAgent(
+            name: "worker-1",
+            displayName: "Worker 1",
+            session: "sess-w1",
+            state: "asking",
+            lastTs: now - 48 * 3600,
+            spawnedBy: "lead"
+        )
+        let ov = OverviewGrouping.fallbackOverview(
+            sessionID: "sess-lead",
+            selfBoardID: "lead",
+            peers: [peer],
+            artifacts: [],
+            cwd: nil,
+            liveState: { _ in .asking }
+        )
+        XCTAssertEqual(ov.tracks.first?.status, .needsInput)
+        XCTAssertEqual(ov.tracks.first?.statusReason, .question)
+        // Must survive 24h staleness expiry because statusReason is .question.
+        let parts = OverviewGrouping.partitionTracks(ov.tracks, now: now)
+        XCTAssertEqual(parts.active.map(\.name), ["worker-1"])
+    }
 }

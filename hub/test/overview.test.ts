@@ -690,19 +690,21 @@ describe("GET /v1/sessions/:id/overview", () => {
     expect(order.indexOf("fresh-unread")).toBeLessThan(order.indexOf("stale-unread"));
   });
 
-  it("filters dev-pipeline PR/CI/commit and machine API URLs from references, preserves Markdown titles, and trims CJK punctuation", async () => {
+  it("filters dev-pipeline PR/CI/commit and machine API URLs from references without false-positiving human docs, preserves Markdown titles and balanced parens, and trims CJK/Markdown punctuation", async () => {
     const { hub } = makeHub();
     seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
     seedAgent(hub, { name: "worker", displayName: "Worker", sessionId: "sess-w", spawnedBy: "lead" });
 
     hub.board.call(hub.board.agent("worker")!, "send_message", {
       text: [
-        "Merged https://github.com/org/repo/pull/103），前端检查通过",
-        "CI log: https://github.com/org/repo/actions/runs/999/job/123",
+        "Merged https://github.com/org/repo/pull/103#discussion_r1），checks passed",
+        "CI log: https://github.com/org/repo/actions/runs/999/job/123 and https://github.com/org/repo/runs/555 and https://github.com/org/repo/pulls",
         "Commit: https://github.com/org/repo/commit/abc1234 and https://github.com/org/repo/compare/main...feat",
         "File: https://github.com/org/repo/blob/main/README.md and https://github.com/org/repo/tree/main/src",
-        "API endpoint: https://api.example.test/v1/chat/completions and https://svc.example.test/health and https://svc.example.test/metrics",
-        "Human docs: [Q4 Review Doc](https://docs.example.test/collabpage/2807875464），还有 https://docs.example.test/page/99887766。",
+        "API endpoints: https://api.example.test/v1/chat/completions and https://svc.example.test/health and https://svc.example.test/metrics and https://svc.example.test/internal/healthz and https://svc.example.test/api/v1/items",
+        "Human docs: [Q4 Review Doc](https://docs.example.test/doc/12345678），also **https://docs.example.test/guide** and https://docs.example.test/page/99887766——updated…",
+        "Balanced parens: [Python](https://en.wikipedia.org/wiki/Python_(programming_language))",
+        "Non-API human pages: https://www.nytimes.com/section/health https://developer.apple.com/health/ https://web.dev/articles/metrics https://docs.datadoghq.com/metrics/overview https://svc.example.test/api/status-page https://pydantic.dev/v2/concepts/models/",
         "Repo & issue: https://github.com/org/repo and https://github.com/org/repo/issues/12",
       ].join("\n"),
       last_message: true,
@@ -710,29 +712,86 @@ describe("GET /v1/sessions/:id/overview", () => {
         { kind: "link", ref: "https://github.com/org/repo/pull/104", title: "PR #104" },
         { kind: "link", ref: "https://api.example.test/v1", title: "v1" },
         { kind: "link", ref: "https://blog.example.test/post/design", title: "Design Notes" },
+        { kind: "link", ref: "https://docs.example.test/doc/12345678", title: "link" },
       ],
     });
 
     const parsed = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
     const urls = parsed.references.map((r) => r.url);
 
-    // Filtered out: GitHub PR/actions/commit/compare/blob/tree + /v1 + /health + /metrics.
+    // Filtered out: GitHub pipeline URLs + machine API / probe endpoints.
     expect(urls.some((u) => u?.includes("/pull/"))).toBe(false);
+    expect(urls.some((u) => u?.includes("/pulls"))).toBe(false);
     expect(urls.some((u) => u?.includes("/actions/"))).toBe(false);
+    expect(urls.some((u) => u?.includes("/runs/"))).toBe(false);
     expect(urls.some((u) => u?.includes("/commit/"))).toBe(false);
     expect(urls.some((u) => u?.includes("/compare/"))).toBe(false);
     expect(urls.some((u) => u?.includes("/blob/"))).toBe(false);
     expect(urls.some((u) => u?.includes("/tree/"))).toBe(false);
-    expect(urls.some((u) => u?.includes("/v1"))).toBe(false);
-    expect(urls.some((u) => u?.includes("/health"))).toBe(false);
-    expect(urls.some((u) => u?.includes("/metrics"))).toBe(false);
+    expect(urls.some((u) => u === "https://api.example.test/v1")).toBe(false);
+    expect(urls.some((u) => u?.includes("/v1/chat/completions"))).toBe(false);
+    expect(urls.some((u) => u === "https://svc.example.test/health")).toBe(false);
+    expect(urls.some((u) => u === "https://svc.example.test/metrics")).toBe(false);
+    expect(urls.some((u) => u?.includes("/healthz"))).toBe(false);
+    expect(urls.some((u) => u?.includes("/api/v1/"))).toBe(false);
 
-    // Kept: human docs (with Markdown title & clean CJK trimming), repo homepage, issue, attached blog.
+    // Kept: human docs, balanced-paren Wikipedia link, non-API health/metrics/v2 docs, repo homepage, issue.
     const byUrl = new Map(parsed.references.map((r) => [r.url, r]));
-    expect(byUrl.get("https://docs.example.test/collabpage/2807875464")?.name).toBe("Q4 Review Doc");
+    expect(byUrl.get("https://docs.example.test/doc/12345678")?.name).toBe("Q4 Review Doc");
+    expect(byUrl.get("https://docs.example.test/guide")?.name).toBe("guide");
     expect(byUrl.get("https://docs.example.test/page/99887766")?.name).toBe("99887766");
+    expect(byUrl.get("https://en.wikipedia.org/wiki/Python_(programming_language)")?.name).toBe("Python");
+    expect(byUrl.has("https://www.nytimes.com/section/health")).toBe(true);
+    expect(byUrl.has("https://developer.apple.com/health/")).toBe(true);
+    expect(byUrl.has("https://web.dev/articles/metrics")).toBe(true);
+    expect(byUrl.has("https://docs.datadoghq.com/metrics/overview")).toBe(true);
+    expect(byUrl.has("https://svc.example.test/api/status-page")).toBe(true);
+    expect(byUrl.has("https://pydantic.dev/v2/concepts/models/")).toBe(true);
     expect(byUrl.get("https://github.com/org/repo")?.name).toBe("repo");
     expect(byUrl.get("https://github.com/org/repo/issues/12")?.name).toBe("Issue #12");
     expect(byUrl.get("https://blog.example.test/post/design")?.name).toBe("Design Notes");
+  });
+
+  it("drops >24h stale cards and unread during >60 owned-track pre-ranking so expired tracks do not crowd out newer work", async () => {
+    const { hub } = makeHub();
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+
+    const nowMs = Date.now();
+    const staleMs = nowMs - 48 * 3600 * 1000;
+    const staleSec = Math.round(staleMs / 1000);
+
+    for (let i = 0; i < 65; i += 1) {
+      const name = `t${i}`;
+      seedAgent(hub, { name, displayName: `Track ${i}`, sessionId: `sess-t${i}`, spawnedBy: "lead" });
+      // t0..t4 are 48h old; t5..t64 (60 tracks) are fresh within the last hour.
+      const tsMs = i < 5 ? staleMs + i * 1000 : nowMs - (65 - i) * 10_000;
+      hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = ?", tsMs, name);
+    }
+
+    // Give oldest t0 a 48h-old unanswered card and t1 a 48h-old unread mirror summary.
+    hub.board.call(hub.board.agent("t0")!, "send_message", {
+      text: "Old expired card",
+      last_message: true,
+      card: { blocks: [{ type: "actions", elements: [{ type: "button", id: "ok", label: "OK" }] }] },
+    });
+    hub.board.sql.exec("UPDATE user_messages SET created_at = ? WHERE agent = ?", staleMs, "t0");
+
+    hub.mirror.push({
+      machine: "cloud",
+      id: "sess-t1",
+      first: true,
+      stamp: "s1",
+      summary: { id: "sess-t1", title: "Track 1", unread_at: staleSec, read_at: staleSec - 60, updated: staleSec, working: false },
+      detail: { id: "sess-t1", title: "Track 1", working: false },
+      items: [],
+    });
+
+    const parsed = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    expect(parsed.tracks).toHaveLength(60);
+    const names = new Set(parsed.tracks.map((t) => t.name));
+    expect(names.has("t0")).toBe(false);
+    expect(names.has("t1")).toBe(false);
+    expect(names.has("t64")).toBe(true);
+    expect(names.has("t5")).toBe(true);
   });
 });

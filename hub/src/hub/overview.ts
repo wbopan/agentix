@@ -25,16 +25,21 @@ const CODE_EXTS = new Set([
   "swift", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "rs", "go", "c", "h", "cpp", "hpp",
   "java", "kt", "rb", "sh", "zsh", "bash", "json", "jsonl", "yaml", "yml", "toml", "css", "sql", "diff", "patch",
 ]);
-const URL_CHARS = "[^\\s<>()[\\]\"'`\\u3000-\\u303F\\uFF00-\\uFFEF\\u2018-\\u201F]+";
-const URL_RE = new RegExp(`https?:\\/\\/${URL_CHARS}`, "g");
-const MD_LINK_RE = new RegExp(`\\[([^\\]\\n]{1,120})\\]\\((https?:\\/\\/${URL_CHARS})[)）]`, "g");
+// Stop URLs before whitespace, brackets, quotes, Markdown emphasis, em-dash, ellipsis, and CJK
+// full-width punctuation, while permitting single-level balanced parentheses (e.g. Wikipedia URLs)
+// in strictly linear time (no nested quantifiers).
+const URL_CLASS = "[^\\s<>()[\\]\"'`*\\u2014\\u2018-\\u201F\\u2026\\u3000-\\u303F\\uFF00-\\uFFEF]";
+const URL_BODY = `${URL_CLASS}+(?:\\(${URL_CLASS}+\\)${URL_CLASS}*)*`;
+const URL_RE = new RegExp(`https?:\\/\\/${URL_BODY}`, "g");
+const MD_LINK_RE = new RegExp(`\\[([^\\]\\n]{1,120})\\]\\((https?:\\/\\/${URL_BODY})[)）]`, "g");
 
 /** Non-live status signals (unanswered cards, pending approvals, unread replies) expire after 24h. */
 const STALE_SIGNAL_SEC = 24 * 3600;
 const STALE_SIGNAL_MS = STALE_SIGNAL_SEC * 1000;
 
-const GITHUB_PIPELINE_PATH_RE = /^\/[^/]+\/[^/]+\/(?:pull\/\d+|actions|commits?|compare|blob|tree|checks)(?:\/|$)/i;
-const MACHINE_ENDPOINT_PATH_RE = /(?:^\/v\d+(?:\/|$)|\/(?:health|healthz|readyz|livez|metrics)(?:\/|$)|^\/api\/(?:v\d+(?:\/|$)|health|metrics|status))/i;
+const GITHUB_PIPELINE_PATH_RE = /^\/[^/]+\/[^/]+\/(?:pull\/\d+|pulls|actions|runs|commits?|compare|blob|tree|checks)(?:\/|$)/i;
+const DOC_HOST_RE = /^(?:docs|developer|developers|dev|help|guide|guides|wiki|blog)\./i;
+const MACHINE_ENDPOINT_PATH_RE = /(?:^\/v\d+(?:\/(?:chat|completions|models|messages|responses|embeddings|audio|images|files|batches|moderations|assistants|threads|runs|realtime)(?:\/|$)|\/?$)|^\/(?:health|metrics)\/?$|\/(?:healthz|readyz|livez)(?:\/|$)|^\/api\/(?:v\d+|health|healthz|readyz|livez|metrics|status)(?:\/|$))/i;
 
 function extOf(nameOrPath: string): string {
   const clean = nameOrPath.split("?")[0].split("#")[0];
@@ -141,7 +146,7 @@ function isExcludedReferenceUrl(urlStr: string): boolean {
     if (host === "github.com" && GITHUB_PIPELINE_PATH_RE.test(u.pathname)) {
       return true;
     }
-    if (MACHINE_ENDPOINT_PATH_RE.test(u.pathname)) {
+    if (!DOC_HOST_RE.test(host) && MACHINE_ENDPOINT_PATH_RE.test(u.pathname)) {
       return true;
     }
     return false;
@@ -297,9 +302,10 @@ async function collectForAgent(
             if (out.kind === "link") {
               if (isExcludedReferenceUrl(ref)) continue;
               const linkMeta = labelForLink(ref);
+              const cleanedTitle = cleanLinkTitle(title);
               pushReference({
                 id: `link:${ref}`,
-                name: title || linkMeta.name,
+                name: cleanedTitle || linkMeta.name,
                 kind: "link",
                 url: ref,
                 session: opts.sessionId,
@@ -307,7 +313,7 @@ async function collectForAgent(
                 owner_label: opts.agentLabel,
                 mtime,
                 badge: linkMeta.badge,
-              }, Boolean(title));
+              }, Boolean(cleanedTitle));
             } else if (out.kind === "file") {
               const kind = inferDeliverableKind(ref);
               const name = title || basenameOf(ref);
@@ -334,7 +340,7 @@ async function collectForAgent(
       // human-readable anchor text wins over bare numeric path segments).
       if (i < 4 && typeof m.text === "string") {
         for (const match of m.text.matchAll(MD_LINK_RE)) {
-          const rawUrl = match[2].replace(/[),.;:!?]+$/, "");
+          const rawUrl = match[2].replace(/[,.;:!?~]+$/, "");
           if (isExcludedReferenceUrl(rawUrl)) continue;
           const linkMeta = labelForLink(rawUrl);
           const mdTitle = cleanLinkTitle(match[1]);
@@ -351,7 +357,7 @@ async function collectForAgent(
           }, Boolean(mdTitle));
         }
         for (const match of m.text.matchAll(URL_RE)) {
-          const rawUrl = match[0].replace(/[),.;:!?]+$/, "");
+          const rawUrl = match[0].replace(/[,.;:!?~]+$/, "");
           if (isExcludedReferenceUrl(rawUrl)) continue;
           const linkMeta = labelForLink(rawUrl);
           pushReference({

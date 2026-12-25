@@ -538,6 +538,11 @@ public enum OverviewGrouping {
             case .working, .speaking: .working
             case .idle: .idle
             }
+            let statusReason: OverviewStatusReason? = switch status {
+            case .needsInput: .question
+            case .working: .working
+            case .ready, .idle: nil
+            }
             let isOwn = p.isSubagent || (selfBoardID != nil && p.spawnedBy == selfBoardID)
             let track = OverviewTrack(
                 name: p.name,
@@ -550,6 +555,7 @@ public enum OverviewGrouping {
                 state: p.state,
                 pose: p.pose ?? "idle",
                 status: status,
+                statusReason: statusReason,
                 summary: p.activity ?? p.subtitle ?? "",
                 lastTs: p.effectiveTs,
                 lastWork: p.lastWork,
