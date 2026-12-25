@@ -141,6 +141,7 @@ import "../fileview/main";
     postToSwift,
     getTranscriptEl: () => reconciler?.getTranscriptEl() || null,
     getActiveHeightAnims: () => motion.getActiveHeightAnims(),
+    isFillingOlder: () => Boolean(reconciler?.isFillingOlder()),
     visiblePinAnchors: (fromBottom) => motion.visiblePinAnchors(fromBottom),
     setUserClampHeight: (vh) => clamps.setUserClampHeight(vh),
     syncPendingScrollable: () => pendingTrayCtrl.syncScrollable(),

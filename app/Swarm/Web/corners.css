@@ -14,7 +14,7 @@
 .user-file-chip { -webkit-mask-box-image: var(--sq-12); }
 
 /* Chat: replies */
-.md img, .agent-embed, .artifact-image { -webkit-mask-box-image: var(--sq-14); }
+.md img, .transcript-blocks .md .md-img-frame, .agent-embed, .artifact-image { -webkit-mask-box-image: var(--sq-14); }
 .md-code, .md-table-wrap, .md-mermaid, .agent-embed-error {
   -webkit-mask-box-image: var(--sq-14);
   border-image: var(--sqb-line-14);

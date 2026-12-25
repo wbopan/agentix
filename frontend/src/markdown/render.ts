@@ -222,7 +222,7 @@ rules.image = (tokens, idx, options, env, self) => {
   const t = tokens[idx];
   const alt = escapeHtml(self.renderInlineAsText(t.children || [], options, env));
   const src = safeUrl(t.attrGet("src") ?? "", "img");
-  return src ? `<img src="${escapeHtml(src)}" alt="${alt}" loading="lazy" data-md-img="1">` : alt;
+  return src ? `<span class="md-img-frame"><img src="${escapeHtml(src)}" alt="${alt}" loading="lazy" data-md-img="1"></span>` : alt;
 };
 rules.fence = (tokens, idx) => {
   const t = tokens[idx];
