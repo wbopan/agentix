@@ -1,6 +1,7 @@
 import io
 import json
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+import subprocess
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -66,6 +67,22 @@ class BurstTests(unittest.TestCase):
         self.assertIn("shell sigtest", digest)
         self.assertIn("failed 1", digest)
 
+    def test_credentials_and_agent_reply(self):
+        secrets = ['GITHUB_TOKEN=hidden', 'SECRET = "hidden text"', "PASSWORD='two hidden words'",
+                   'API_KEY=hidden', 'COOKIE="hidden; abc=hidden"', 'KEY=hidden', 'Cookie: a=hidden; b=hidden',
+                   'https://user:hidden@example.invalid?token=hidden&key=hidden&sig=hidden',
+                   '?X-Amz-Signature=hidden', 'ghp_hidden', 'github_pat_hidden',
+                   'AKIAhidden', 'ASIAhidden', 'Bearer hidden', 'TOKEN=Bearer hidden', 'ya29.hidden',
+                   'export SERVICE_SECRET_KEY="demo hidden"']
+        for value in secrets:
+            with self.subTest(value=value):
+                self.assertNotIn("hidden", w.snippet(value, 300))
+        b, = w.group_turns(work(1) + [item(5, "agent", "resolved COOKIE='hidden details'")])
+        digest = w.render_burst_digest(session("123456789", name="task"), 1, b)
+        self.assertIn("task [12345678]", digest)
+        self.assertIn("Final reply/note: resolved", digest)
+        self.assertNotIn("hidden", digest)
+
     def test_byte_budget_and_runner_message(self):
         long = "𝄞" * 2000
         b, = w.group_turns([item(1, text=long)] +
@@ -87,7 +104,8 @@ class WatchTests(unittest.TestCase):
         paths.start()
         self.addCleanup(paths.stop)
         self.args = SimpleNamespace(repo_map={}, exclude=[], quiet=600, preview=False,
-                                    repo="demo", replay_last=2)
+                                    repo="demo", replay_last=2, backfill=True, target="demo-notes-replay",
+                                    worktree=None, wake_timeout=240, max_wakes=None)
 
     @patch.object(w, "runner")
     def test_discovery(self, runner):
@@ -148,7 +166,7 @@ class WatchTests(unittest.TestCase):
         w.tick(self.args)
         self.assertEqual(json.loads(state.read_text()), {
             "trivial": dict(cursor_item_id="4", bursts=1, filtered=1, updated=1)})
-        board.side_effect = ["- @demo-notes: idle.", "Posted demo-notes#1. @demo-notes was idle and is woken now."]
+        board.side_effect = ["- @demo-notes: idle.", "Posts after #0; the newest is #0.", "Posted demo-notes#1. @demo-notes was idle and is woken now."]
         with redirect_stdout(io.StringIO()):
             w.tick(self.args)
         self.assertEqual(board.call_args.kwargs["to"], ["demo-notes"])
@@ -179,12 +197,29 @@ class WatchTests(unittest.TestCase):
     @patch.object(w.time, "sleep")
     def test_serial_replay_and_cap(self, sleep, board):
         self.args.target = "demo-notes-replay"
-        self.args.worktree = Path(__file__).resolve().parents[1]
+        self.args.worktree = self.root
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        subprocess.run(["git", "-C", self.root, "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                        "commit", "-q", "--allow-empty", "-m", "Initialize"], check=True)
         self.args.max_wakes = 1
         self.args.wake_timeout = 240
         idle = "- @demo-notes-replay: idle."
-        board.side_effect = [idle, "Posted demo-notes-replay#1. @demo-notes-replay was idle.",
-                             "- @demo-notes-replay: working.", idle]
+        states = iter([idle, "- @demo-notes-replay: working.", idle])
+
+        def respond(session, action, **kwargs):
+            if action == "agents":
+                return next(states)
+            if action == "post":
+                return "Posted demo-notes-replay#1. @demo-notes-replay was idle."
+            self.assertEqual(action, "read")
+            self.assertEqual(kwargs["since"], 1)
+            if kwargs["from"] == "agentix":
+                return "No posts from agentix after #1; the newest is #2."
+            self.assertEqual(kwargs["from"], self.args.target)
+            marker = board.call_args_list[1].kwargs["title"].split()[-1]
+            return f"## #2 Done\nFrom demo-notes-replay, today\n\nNOOP {marker} no changes"
+
+        board.side_effect = respond
         items = [item(1)] + work(800) + work(1600)
         events = [(session("topic"), j, b) for j, b in enumerate(w.coalesce(w.group_turns(items)), 1)]
         with redirect_stdout(io.StringIO()):
@@ -192,6 +227,8 @@ class WatchTests(unittest.TestCase):
         report, = self.root.glob("replay/*/report.jsonl")
         row = json.loads(report.read_text())
         self.assertEqual(row["burst_idx"], 2)
+        self.assertEqual(row["status"], "NOOP")
+        self.assertEqual(row["post_seq"], 1)
         self.assertFalse(row["timed_out"])
         self.assertFalse(row["commit_changed"])
         self.assertTrue(row["commit_sha"])
@@ -201,14 +238,15 @@ class WatchTests(unittest.TestCase):
     @patch.object(w, "discover")
     @patch.object(w, "runner")
     def test_interleave_latest_copies_and_dry_run(self, runner, discover):
-        discover.return_value = set(), [session("new", name="first"), session("old", name="first"),
+        discover.return_value = set(), [session("busy", working=True), session("new", name="first"), session("old", name="first"),
                                         session("second"), session("third")]
         runner.side_effect = [page(work(1) + [item(800)]), page(work(100) + work(1000))]
-        chosen, events = w.timeline(self.args)
+        chosen, events, omitted = w.timeline(self.args)
+        self.assertEqual(omitted, dict(recycled=1, working=1, outside_limit=1))
         self.assertEqual([s["id"] for s in chosen], ["new", "second"])
         self.assertEqual([b.end_ts for _, _, b in events], [4, 103, 800, 1003])
         with redirect_stdout(io.StringIO()) as out:
-            w.describe(chosen, events, True)
+            w.describe(chosen, events, omitted, True)
         result = json.loads(out.getvalue())
         self.assertEqual([r["passed"] for r in result["timeline"]], [True, True, False, True])
         self.assertEqual(result["totals"], dict(sessions=2, raw_turns=4, quiet_bursts=4,
@@ -231,3 +269,123 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(board.call_args.args, ("watch-notes-replay", "post"))
         self.assertIn("wake-001.md", board.call_args.kwargs["text"])
         self.assertFalse((report.parent / "wake-002.md").exists())
+
+    @patch.object(w, "board")
+    @patch.object(w, "runner")
+    def test_baseline_and_one_bad_session(self, runner, board):
+        self.args.backfill = False
+        self.board.write_text(json.dumps({"agents": {"a": "a", "b": "b", "m": "demo-notes"}}))
+        path = self.root / "state.json"
+        path.touch()
+        listing = dict(sessions=[session("a"), session("b")])
+        runner.side_effect = [listing, page([item(3)]), page([item(4)])]
+        w.tick(self.args)
+        board.assert_not_called()
+        state = json.loads(path.read_text())
+        self.assertEqual(state["a"]["cursor_item_id"], "3")
+        listing = dict(sessions=[session("a", updated=2), session("b", updated=2)])
+        runner.side_effect = [listing, page([item(9)]), page([item(4)] + work(700)), listing]
+        board.side_effect = ["- @demo-notes: idle.", "Posts after #0; the newest is #2.",
+                             "Posted demo-notes#3. @demo-notes was idle."]
+        with redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()):
+            w.tick(self.args)
+        self.assertIn("Missing cursor for session a", err.getvalue())
+        result = json.loads(path.read_text())
+        self.assertEqual(result["a"], state["a"])
+        self.assertEqual(result["b"]["cursor_item_id"], "703")
+
+    @patch.object(w, "board")
+    @patch.object(w, "runner")
+    def test_missing_channel_does_not_block_other_repo(self, runner, board):
+        self.args.repo = None
+        self.board.write_text(json.dumps({"agents": {
+            "a": "a", "b": "b", "x": "other-notes", "y": "demo-notes"}}))
+        listing = dict(sessions=[session("a", cwd="/projects/other"), session("b")])
+        runner.side_effect = [listing, page(work(1)), page(work(11)), listing, listing]
+        board.side_effect = [RuntimeError("no such channel"), "- @demo-notes: idle.",
+                             "Posts after #0; the newest is #2.", "Posted demo-notes#3. @demo-notes was idle."]
+        with redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()):
+            w.tick(self.args)
+        self.assertIn("other-notes: no such channel", err.getvalue())
+        result = json.loads((self.root / "state.json").read_text())
+        self.assertNotIn("a", result)
+        self.assertEqual(result["b"]["cursor_item_id"], "14")
+
+    @patch.object(w, "board")
+    @patch.object(w, "runner")
+    def test_recover_interrupted_delivery(self, runner, board):
+        self.board.write_text(json.dumps({"agents": {"a": "a", "x": "demo-notes"}}))
+        listing = dict(sessions=[session("a")])
+        runner.side_effect = [listing, page(work(1)), listing, listing, page(work(1))]
+        board.side_effect = ["- @demo-notes: idle.", "Posts after #0; the newest is #2.",
+                             RuntimeError("lost response")]
+        with redirect_stderr(io.StringIO()) as err:
+            w.tick(self.args)
+        self.assertIn("lost response", err.getvalue())
+        path = self.root / "state.json"
+        state = json.loads(path.read_text())
+        self.assertNotIn("a", state)
+        marker = state["_pending"]["demo-notes"]["id"]
+        self.assertIn(marker, board.call_args.kwargs["title"])
+        board.reset_mock()
+        board.side_effect = [f"## #3 Engineering notes catch-up {marker}\nFrom watcher, today"]
+        w.tick(self.args)
+        self.assertEqual(board.call_count, 1)
+        self.assertEqual(board.call_args.args[1], "read")
+        self.assertEqual(board.call_args.kwargs["since"], 2)
+        self.assertEqual(json.loads(path.read_text())["a"]["cursor_item_id"], "4")
+
+    @patch.object(w.time, "sleep")
+    @patch.object(w, "board")
+    def test_idle_without_confirmation_stops(self, board, sleep):
+        idle = "- @demo-notes-replay: idle."
+        board.side_effect = [idle, "Posted demo-notes-replay#4. @demo-notes-replay was idle.",
+                             idle, "No posts from demo-notes-replay after #4; the newest is #5."]
+        events = [(session("topic"), j, b) for j, b in enumerate(w.coalesce(w.group_turns(work(1) + work(800))), 1)]
+        with self.assertRaisesRegex(RuntimeError, "Missing confirmation"), redirect_stdout(io.StringIO()):
+            w.replay(self.args, events)
+        report, = self.root.glob("replay/*/report.jsonl")
+        row = json.loads(report.read_text())
+        self.assertEqual(row["status"], "FAILED")
+        self.assertEqual(row["post_seq"], 4)
+        self.assertFalse((report.parent / "wake-002.md").exists())
+
+    @patch.object(w.time, "sleep")
+    @patch.object(w, "board")
+    def test_confirmation_sender_marker_and_sequence(self, board, sleep):
+        for seq, sender, body in [(2, "other", "NOOP mark"), (2, "demo", "NOOP stale"),
+                                  (1, "demo", "PRUNED mark"), (2, "demo", "FAILED mark")]:
+            board.side_effect = ["- @demo: idle.", f"## #{seq} Done\nFrom {sender}, today\n\n{body}"]
+            with self.assertRaises(RuntimeError):
+                w.wait_for_reply("demo", 1, "mark", w.time.monotonic() + 10)
+
+    @patch.object(w.time, "sleep")
+    @patch.object(w, "board")
+    def test_failure_after_confirmation(self, board, sleep):
+        board.side_effect = ["- @demo: idle.", "## #2 Done\nFrom demo, today\n\nRECORDED mark lesson",
+                             "## #3 Error\nFrom agentix, today\n\n@demo's turn failed"]
+        with self.assertRaisesRegex(RuntimeError, "failed turn"):
+            w.wait_for_reply("demo", 1, "mark", w.time.monotonic() + 10)
+
+    def test_target_lock(self):
+        with w.target_lock(self.args.target), w.target_lock("other"):
+            with self.assertRaises(BlockingIOError):
+                w.replay(self.args, [])
+        self.assertFalse((self.root / "replay").exists())
+
+    @patch.object(w, "board")
+    def test_export_only_passed_bursts(self, board):
+        directory = self.root / "export"
+        items = work(1) + [item(700)] + work(1400) + [item(1404, "agent", "later answer")]
+        chosen = [session("topic")]
+        events = [(chosen[0], j, b) for j, b in enumerate(w.coalesce(w.group_turns(items)), 1)]
+        with redirect_stdout(io.StringIO()):
+            manifest = w.describe(chosen, events, {}, True)
+        w.export_replay(directory, manifest, events)
+        board.assert_not_called()
+        rows = json.loads((directory / "manifest.json").read_text())["timeline"]
+        self.assertEqual([r.get("file") for r in rows], ["wake-001.md", None, "wake-002.md"])
+        self.assertNotIn("later answer", (directory / "wake-001.md").read_text())
+        self.assertIn("later answer", (directory / "wake-002.md").read_text())
+        with self.assertRaises(FileExistsError):
+            w.export_replay(directory, manifest, events)
