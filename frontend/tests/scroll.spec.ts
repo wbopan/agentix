@@ -1728,32 +1728,37 @@ async function runMacComposerMotionTest(browser, baseUrl) {
     const finalShrinkFloor = floorH();
 
     // 3. Pending tray sending -> failed state morph & smooth exit ghost on clear.
+    const pollUntil = async (pred: () => boolean, timeoutMs = 1500) => {
+      const deadline = performance.now() + timeoutMs;
+      while (!pred() && performance.now() < deadline) {
+        await frame();
+      }
+    };
     const now = Math.floor(Date.now() / 1000);
     window.SwarmChat.receive({
       type: "patch",
       sessionId: "mac-motion",
       upsert: [{ id: "loc-p1", ord: 200, kind: "user", ts: now, text: "Queued note", local: "sending", queued: true }],
     });
-    await frame();
-    await wait(80);
-    const trayVisible = !document.getElementById("pending-tray").hidden;
+    const trayEl = document.getElementById("pending-tray");
+    await pollUntil(() => Boolean(trayEl && !trayEl.hidden && trayEl.getBoundingClientRect().height > 1));
+    const trayVisible = Boolean(trayEl && !trayEl.hidden);
     window.SwarmChat.receive({
       type: "patch",
       sessionId: "mac-motion",
       upsert: [{ id: "loc-p1", ord: 200, kind: "user", ts: now, text: "Queued note", local: "failed" }],
     });
-    await frame();
-    await wait(60);
+    await pollUntil(() => {
+      const card = document.querySelector('#pending-tray .pending-card[data-pending-id="loc-p1"]');
+      return Boolean(card && card.querySelector(".pending-failed-bar") && trayEl && trayEl.getBoundingClientRect().height > 1);
+    });
     const failedCard = document.querySelector('#pending-tray .pending-card[data-pending-id="loc-p1"]');
     const failedHasBar = Boolean(failedCard && failedCard.querySelector(".pending-failed-bar"));
     window.SwarmChat.receive({ type: "patch", sessionId: "mac-motion", remove: ["loc-p1"] });
     await frame();
-    const trayHiddenSync = document.getElementById("pending-tray").hidden;
+    const trayHiddenSync = Boolean(trayEl && trayEl.hidden);
     const ghostSpawned = document.querySelectorAll('[data-motion-ghost="1"]').length;
-    const ghostDeadline = performance.now() + 1500;
-    while (document.querySelectorAll('[data-motion-ghost="1"]').length > 0 && performance.now() < ghostDeadline) {
-      await wait(40);
-    }
+    await pollUntil(() => document.querySelectorAll('[data-motion-ghost="1"]').length === 0, 1500);
     const ghostLeft = document.querySelectorAll('[data-motion-ghost="1"]').length;
     return {
       afterOneFrame,

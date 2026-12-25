@@ -319,7 +319,7 @@ export function createLiveArea(deps: LiveAreaDeps) {
       r.dataset.stepStatus = status;
       r.className = `live-row progress-row ${status}`;
       r.innerHTML = progressRowHtml(pr, agents.agentTextHtml);
-      if (prevSig && prevStatus && prevStatus !== status && (status === "completed" || status === "failed") &&
+      if (prevSig && prevStatus && prevStatus !== status && status === "completed" &&
           !reduceMotion.matches && !document.hidden) {
         const glyph = r.querySelector<HTMLElement>(".glyph");
         if (glyph) {

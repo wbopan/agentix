@@ -460,7 +460,7 @@ final class ComposerView: NSView {
                 let seq = panelShrinkSeq
                 panelShrinkTask?.cancel()
                 panelShrinkTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .milliseconds(420))
+                    try? await Task.sleep(for: .milliseconds(560))
                     guard let self, !Task.isCancelled, self.panelShrinkSeq == seq else { return }
                     self.panelShrinkTask = nil
                     let currentCol = self.column
@@ -491,11 +491,11 @@ final class ComposerView: NSView {
             let padded = downHitFrame.insetBy(dx: -MacComposerOverlayMetrics.downPad, dy: -MacComposerOverlayMetrics.downPad)
             state.downBelow = page.below
             state.downLook = agentLook
-            downSeq &+= 1
-            let seq = downSeq
             downHideTask?.cancel()
             downHideTask = nil
             if !state.showDown {
+                downSeq &+= 1
+                let seq = downSeq
                 state.showDown = true
                 downHost.frame = padded
                 downHost.isHidden = false
@@ -512,6 +512,8 @@ final class ComposerView: NSView {
             } else if canAnimate {
                 Motion.animateFrame(downHost, to: padded)
             } else {
+                downSeq &+= 1
+                state.downShown = true
                 downHost.frame = padded
             }
         } else {
@@ -526,11 +528,11 @@ final class ComposerView: NSView {
                 completionHitFrame = CGRect(x: col.x, y: y, width: col.width, height: h)
                 let padded = CGRect(x: col.x, y: y, width: col.width, height: h + MacComposerOverlayMetrics.completionBottomBleed)
                 state.presentedCompletion = comp
-                completionSeq &+= 1
-                let seq = completionSeq
                 completionHideTask?.cancel()
                 completionHideTask = nil
                 if !state.completionVisible {
+                    completionSeq &+= 1
+                    let seq = completionSeq
                     state.completionVisible = true
                     completionHost.frame = padded
                     completionHost.isHidden = false
@@ -547,6 +549,8 @@ final class ComposerView: NSView {
                 } else if canAnimate {
                     Motion.animateFrame(completionHost, to: padded, duration: Motion.arriveTime)
                 } else {
+                    completionSeq &+= 1
+                    state.completionShown = true
                     completionHost.frame = padded
                 }
             } else {
