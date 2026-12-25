@@ -1169,10 +1169,7 @@ struct PhoneFilePage: View {
                 .padding(.horizontal, MembersView.topBarHorizontalPad)
                 .padding(.top, MembersView.topBarTopPad)
                 .padding(.bottom, MembersView.topBarBottomPad)
-
-                if !effectiveScope.isEmpty {
-                    PhonePaneTabStrip(scopeID: effectiveScope, shown: .file(ref))
-                }
+                .frame(height: MembersView.topBarHeight)
             }
             .background {
                 if tabExtra > 0 {

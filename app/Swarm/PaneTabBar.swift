@@ -149,6 +149,7 @@ struct PaneInlineTabStrip: View {
                 scrollPos.scrollTo(id: targetID, anchor: anchor)
                 await Task.yield()
                 try? await Task.sleep(for: .milliseconds(30)) // design-lint: allow (wait for ScrollView contentSize layout pass)
+                guard !Task.isCancelled else { return }
                 scrollPos.scrollTo(id: targetID, anchor: anchor)
             }
             .frame(width: geo.size.width, height: trackHeight)
@@ -287,6 +288,7 @@ struct PhonePaneTabStrip: View {
                     .scrollTargetLayout()
                     .padding(2)
                     .frame(minHeight: 32)
+                    .animatedSwap(activeTabID ?? "overview", animation: Motion.quick)
                 }
                 .scrollPosition($phoneScrollPos)
                 .clipShape(Capsule())
@@ -306,6 +308,7 @@ struct PhonePaneTabStrip: View {
                     phoneScrollPos.scrollTo(id: target, anchor: anchor)
                     await Task.yield()
                     try? await Task.sleep(for: .milliseconds(30)) // design-lint: allow (wait for ScrollView contentSize layout pass)
+                    guard !Task.isCancelled else { return }
                     phoneScrollPos.scrollTo(id: target, anchor: anchor)
                 }
 

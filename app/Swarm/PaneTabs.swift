@@ -1052,11 +1052,12 @@ struct PhoneWebPage: View {
                 .padding(.horizontal, MembersView.topBarHorizontalPad)
                 .padding(.top, MembersView.topBarTopPad)
                 .padding(.bottom, MembersView.topBarBottomPad)
+                .frame(height: MembersView.topBarHeight)
                 .background(Color.paper.ignoresSafeArea(.container, edges: .top))
 
-                if let scopeID {
-                    PhonePaneTabStrip(scopeID: scopeID, shown: .web(tab.id))
-                        .background(Color.paper)
+                if let scopeID, !nav.openPaneTabs(in: scopeID).isEmpty {
+                    Color.paper
+                        .frame(height: PhonePaneTabStrip.height)
                 }
 
                 PageView(tab: tab)

@@ -346,20 +346,13 @@ final class Nav {
             phonePop = 0
             return
         }
-        var pushing = false
+        // Switching or opening tabs inside the already-open iPhone right drawer swaps cleanly in
+        // place under the persistent Safari Compact tab bar (crossfaded by `MembersView.fadeSwap`),
+        // never sliding sideways like a legacy push stack.
         withoutAnimation {
             let drawerOpen = drawer == .swarm
-            pushing = phoneDrawer.sync(to: pane, isOverview: false, drawerOpen: drawerOpen)
-            if pushing {
-                phonePop = 1
-            } else if !drawerOpen {
-                phonePop = 0
-            }
-        }
-        if pushing {
-            DispatchQueue.main.async { [weak self] in
-                withAnimation(Nav.slide) { self?.phonePop = 0 }
-            }
+            _ = phoneDrawer.sync(to: pane, isOverview: false, drawerOpen: drawerOpen)
+            phonePop = 0
         }
     }
 
@@ -393,7 +386,8 @@ final class Nav {
         phoneDrawer.popsInDrawer
     }
 
-    /// The drawer's Back: slides the top page off to the page under it, or the drawer off the chat.
+    /// The drawer's Back: returns in place to the page under it (Overview / prior tab) without a
+    /// sideways slide, or slides the whole drawer off back to the main chat.
     func phoneBack(then done: (() -> Void)? = nil) {
         dismissKeyboard()
         guard phonePopsInDrawer else {
@@ -403,10 +397,8 @@ final class Nav {
             }
             return
         }
-        withAnimation(Self.slide) { phonePop = 1 } completion: { [weak self] in
-            self?.finishPhonePop()
-            done?()
-        }
+        finishPhonePop()
+        done?()
     }
 
     /// Ends a pop once the top page is off screen: the page under it becomes the top.

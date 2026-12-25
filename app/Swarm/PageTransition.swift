@@ -207,11 +207,11 @@ extension View {
     /// The Mac swaps at once: its web views draw outside the app's layers, so there is no picture of
     /// the old content to fade.
     @ViewBuilder
-    func fadeSwap<Key: Equatable>(_ key: Key, top: CGFloat = 0) -> some View {
+    func fadeSwap<Key: Equatable>(_ key: Key, top: CGFloat = 0, enabled: Bool = true) -> some View {
 #if os(macOS)
         self
 #else
-        overlay { SwapFade(key: key, top: top).ignoresSafeArea().allowsHitTesting(false) }
+        overlay { SwapFade(key: key, top: top, enabled: enabled).ignoresSafeArea().allowsHitTesting(false) }
 #endif
     }
 }
@@ -230,6 +230,7 @@ private struct ReducedMotionAnimationModifier<V: Equatable>: ViewModifier {
 private struct SwapFade<Key: Equatable>: UIViewRepresentable {
     let key: Key
     let top: CGFloat
+    var enabled: Bool = true
 
     final class Coordinator {
         var key: Key
@@ -245,6 +246,7 @@ private struct SwapFade<Key: Equatable>: UIViewRepresentable {
     func updateUIView(_ view: SwapFadeView, context: Context) {
         guard context.coordinator.key != key else { return }
         context.coordinator.key = key
+        guard enabled else { return }
         view.swap(top: top)
     }
 }

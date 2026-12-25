@@ -495,8 +495,7 @@ struct PhoneArtifactPage: View {
                 .padding(.horizontal, MembersView.topBarHorizontalPad)
                 .padding(.top, MembersView.topBarTopPad)
                 .padding(.bottom, MembersView.topBarBottomPad)
-
-                PhonePaneTabStrip(scopeID: effectiveScope, shown: .artifact(relPath, sessionID: sessionID))
+                .frame(height: MembersView.topBarHeight)
             }
             .background {
                 if tabExtra > 0 {
