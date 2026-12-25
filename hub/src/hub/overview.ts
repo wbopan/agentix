@@ -25,7 +25,16 @@ const CODE_EXTS = new Set([
   "swift", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "rs", "go", "c", "h", "cpp", "hpp",
   "java", "kt", "rb", "sh", "zsh", "bash", "json", "jsonl", "yaml", "yml", "toml", "css", "sql", "diff", "patch",
 ]);
-const URL_RE = /https?:\/\/[^\s<>()[\]"'`]+/g;
+const URL_CHARS = "[^\\s<>()[\\]\"'`\\u3000-\\u303F\\uFF00-\\uFFEF\\u2018-\\u201F]+";
+const URL_RE = new RegExp(`https?:\\/\\/${URL_CHARS}`, "g");
+const MD_LINK_RE = new RegExp(`\\[([^\\]\\n]{1,120})\\]\\((https?:\\/\\/${URL_CHARS})[)）]`, "g");
+
+/** Non-live status signals (unanswered cards, pending approvals, unread replies) expire after 24h. */
+const STALE_SIGNAL_SEC = 24 * 3600;
+const STALE_SIGNAL_MS = STALE_SIGNAL_SEC * 1000;
+
+const GITHUB_PIPELINE_PATH_RE = /^\/[^/]+\/[^/]+\/(?:pull\/\d+|actions|commits?|compare|blob|tree|checks)(?:\/|$)/i;
+const MACHINE_ENDPOINT_PATH_RE = /(?:^\/v\d+(?:\/|$)|\/(?:health|healthz|readyz|livez|metrics)(?:\/|$)|^\/api\/(?:v\d+(?:\/|$)|health|metrics|status))/i;
 
 function extOf(nameOrPath: string): string {
   const clean = nameOrPath.split("?")[0].split("#")[0];
@@ -117,10 +126,25 @@ function labelForLink(urlStr: string): { name: string; badge: string } {
   }
 }
 
-function isLocalhostOrInternalLink(urlStr: string): boolean {
+function cleanLinkTitle(raw: string): string {
+  const cleaned = raw.replace(/[*_`#]+/g, "").replace(/\s+/g, " ").trim();
+  if (!cleaned || /^https?:\/\//i.test(cleaned)) return "";
+  if (/^(link|here|url|链接|这里|点此|点击查看)$/i.test(cleaned)) return "";
+  return cleaned.length > 72 ? `${cleaned.slice(0, 71).trimEnd()}…` : cleaned;
+}
+
+function isExcludedReferenceUrl(urlStr: string): boolean {
   try {
     const u = new URL(urlStr);
-    return u.protocol !== "http:" && u.protocol !== "https:";
+    if (u.protocol !== "http:" && u.protocol !== "https:") return true;
+    const host = u.host.toLowerCase().replace(/^www\./, "");
+    if (host === "github.com" && GITHUB_PIPELINE_PATH_RE.test(u.pathname)) {
+      return true;
+    }
+    if (MACHINE_ENDPOINT_PATH_RE.test(u.pathname)) {
+      return true;
+    }
+    return false;
   } catch {
     return true;
   }
@@ -145,17 +169,20 @@ function scoreForInlineThumb(item: OverviewDeliverable): number {
 
 /**
  * Returns the subset of `agentNames` that currently have at least one unanswered interactive
- * action card (sent after the user's latest reply mentioning that agent in its channel).
- * Unbounded by the 12-message deliverable window so follow-up notes never silently dismiss a card.
+ * action card sent within the last 24h (after the user's latest reply mentioning that agent in its
+ * channel). Unbounded by the 12-message deliverable window so follow-up notes never silently dismiss
+ * a fresh card, while stale >24h cards expire naturally instead of pinning old tracks forever.
  */
-function findPendingCardAgents(h: Hub, agentNames: string[]): Set<string> {
+function findPendingCardAgents(h: Hub, agentNames: string[], nowMs: number): Set<string> {
   const out = new Set<string>();
   if (!agentNames.length) return out;
+  const minCreatedAt = nowMs - STALE_SIGNAL_MS;
   for (const r of h.board.all(
     `SELECT um.agent, um.card
      FROM user_messages um
      JOIN agents a ON a.name = um.agent
      WHERE um.card != ''
+       AND um.created_at >= ?
        AND um.agent IN (SELECT value FROM json_each(?))
        AND um.created_at > COALESCE((
          SELECT max(p.ts)
@@ -165,6 +192,7 @@ function findPendingCardAgents(h: Hub, agentNames: string[]): Set<string> {
            AND p.sender = ?
            AND m.name = a.name
        ), 0)`,
+    minCreatedAt,
     JSON.stringify(agentNames),
     person.id,
   )) {
@@ -179,6 +207,7 @@ interface AgentCollectResult {
   deliverables: OverviewDeliverable[];
   references: OverviewDeliverable[];
   hasPendingApproval: boolean;
+  latestPendingApprovalTs: number;
   latestMessageText: string;
   latestMessageAtMs: number;
   hasPendingCard: boolean;
@@ -195,30 +224,45 @@ async function collectForAgent(
     includeR2: boolean;
     includeMirror: boolean;
     hasPendingCard?: boolean;
+    nowMs: number;
   },
 ): Promise<AgentCollectResult> {
   const deliverables: OverviewDeliverable[] = [];
   const references: OverviewDeliverable[] = [];
   const seen = new Set<string>();
+  const refByKey = new Map<string, OverviewDeliverable>();
   let hasPendingApproval = false;
+  let latestPendingApprovalTs = 0;
   let latestMessageText = "";
   let latestMessageAtMs = 0;
   const hasPendingCard = opts.agentName
-    ? (opts.hasPendingCard ?? findPendingCardAgents(h, [opts.agentName]).has(opts.agentName))
+    ? (opts.hasPendingCard ?? findPendingCardAgents(h, [opts.agentName], opts.nowMs).has(opts.agentName))
     : false;
 
   const pushDeliverable = (d: OverviewDeliverable) => {
     const key = normalizeDedupKey(d);
     if (seen.has(key)) return;
     seen.add(key);
-    if (d.needs_review) hasPendingApproval = true;
+    if (d.needs_review) {
+      hasPendingApproval = true;
+      if (d.mtime && d.mtime > latestPendingApprovalTs) {
+        latestPendingApprovalTs = d.mtime;
+      }
+    }
     deliverables.push(d);
   };
 
-  const pushReference = (r: OverviewDeliverable) => {
+  const pushReference = (r: OverviewDeliverable, hasExplicitTitle = false) => {
     const key = normalizeDedupKey(r);
-    if (seen.has(key)) return;
+    const prev = refByKey.get(key);
+    if (prev) {
+      if (hasExplicitTitle && r.url && prev.name === labelForLink(r.url).name && r.name !== prev.name) {
+        prev.name = r.name;
+      }
+      return;
+    }
     seen.add(key);
+    refByKey.set(key, r);
     references.push(r);
   };
 
@@ -251,7 +295,7 @@ async function collectForAgent(
             if (!ref) continue;
             const title = typeof out?.title === "string" ? out.title.trim() : "";
             if (out.kind === "link") {
-              if (isLocalhostOrInternalLink(ref)) continue;
+              if (isExcludedReferenceUrl(ref)) continue;
               const linkMeta = labelForLink(ref);
               pushReference({
                 id: `link:${ref}`,
@@ -263,7 +307,7 @@ async function collectForAgent(
                 owner_label: opts.agentLabel,
                 mtime,
                 badge: linkMeta.badge,
-              });
+              }, Boolean(title));
             } else if (out.kind === "file") {
               const kind = inferDeliverableKind(ref);
               const name = title || basenameOf(ref);
@@ -286,11 +330,29 @@ async function collectForAgent(
       } catch {
         // Ignore malformed attached_outputs JSON.
       }
-      // Extract external reference links from the 4 newest messages.
+      // Extract external reference links from the 4 newest messages (Markdown links first so
+      // human-readable anchor text wins over bare numeric path segments).
       if (i < 4 && typeof m.text === "string") {
+        for (const match of m.text.matchAll(MD_LINK_RE)) {
+          const rawUrl = match[2].replace(/[),.;:!?]+$/, "");
+          if (isExcludedReferenceUrl(rawUrl)) continue;
+          const linkMeta = labelForLink(rawUrl);
+          const mdTitle = cleanLinkTitle(match[1]);
+          pushReference({
+            id: `link:${rawUrl}`,
+            name: mdTitle || linkMeta.name,
+            kind: "link",
+            url: rawUrl,
+            session: opts.sessionId,
+            owner_name: opts.agentName,
+            owner_label: opts.agentLabel,
+            mtime,
+            badge: linkMeta.badge,
+          }, Boolean(mdTitle));
+        }
         for (const match of m.text.matchAll(URL_RE)) {
           const rawUrl = match[0].replace(/[),.;:!?]+$/, "");
-          if (isLocalhostOrInternalLink(rawUrl)) continue;
+          if (isExcludedReferenceUrl(rawUrl)) continue;
           const linkMeta = labelForLink(rawUrl);
           pushReference({
             id: `link:${rawUrl}`,
@@ -387,7 +449,15 @@ async function collectForAgent(
     }
   }
 
-  return { deliverables, references, hasPendingApproval, latestMessageText, latestMessageAtMs, hasPendingCard };
+  return {
+    deliverables,
+    references,
+    hasPendingApproval,
+    latestPendingApprovalTs,
+    latestMessageText,
+    latestMessageAtMs,
+    hasPendingCard,
+  };
 }
 
 /** Extracts up to `limit` recently edited or read workspace files from mirrored transcript items. */
@@ -447,13 +517,18 @@ function trackPriority(t: OverviewTrack): number {
   switch (t.status) {
     case "needs_input": return 0;
     case "working": return 1;
-    case "ready": return 2;
-    case "idle": return 3;
+    // Fresh unread (`ready`) and recent `idle` share Tier 2 so they sort purely chronologically
+    // instead of letting a stale unread jump ahead of a task that just finished minutes ago.
+    case "ready":
+    case "idle":
+      return 2;
   }
 }
 
 /** Computes the companion task overview for `id` (session id or board agent name). */
 export async function sessionOverview(h: Hub, id: string): Promise<SessionOverview> {
+  const nowMs = h.board.now();
+  const nowSec = Math.round(nowMs / 1000);
   const me = h.board.bySession(id) ?? h.board.agent(id);
   const myName = me ? String(me.name) : null;
   const myLabel = me ? String(me.display_name || me.name) : null;
@@ -544,7 +619,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     const sum = sid ? h.mirror.summary(sid) : null;
     const unreadAt = Number(sum?.unread_at) || 0;
     const readAt = Number(sum?.read_at) || 0;
-    const unread = unreadAt > readAt;
+    const rawUnread = unreadAt > readAt;
 
     const collected = await collectForAgent(h, {
       agentName: name,
@@ -555,6 +630,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
       includeR2,
       includeMirror,
       hasPendingCard,
+      nowMs,
     });
 
     // Latest board post title by this agent as fallback summary.
@@ -578,6 +654,11 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
       Number(sum?.updated) || 0,
     );
 
+    const unreadTs = unreadAt > 0 ? unreadAt : lastTs;
+    const freshUnread = rawUnread && unreadTs > 0 && (nowSec - unreadTs) <= STALE_SIGNAL_SEC;
+    const approvalTs = collected.latestPendingApprovalTs > 0 ? collected.latestPendingApprovalTs : lastTs;
+    const freshApproval = collected.hasPendingApproval && approvalTs > 0 && (nowSec - approvalTs) <= STALE_SIGNAL_SEC;
+
     let status: OverviewTrackStatus = "idle";
     let statusReason: OverviewStatusReason | null = null;
     if (isAsking) {
@@ -586,13 +667,13 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     } else if (collected.hasPendingCard) {
       status = "needs_input";
       statusReason = "card";
-    } else if (collected.hasPendingApproval) {
+    } else if (freshApproval) {
       status = "needs_input";
       statusReason = "approval";
     } else if (isWorking) {
       status = "working";
       statusReason = "working";
-    } else if (unread) {
+    } else if (freshUnread) {
       status = "ready";
       statusReason = "unread";
     }
@@ -618,7 +699,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
         summary,
         last_ts: lastTs,
         last_work: lastWorkSec,
-        unread,
+        unread: freshUnread,
         next_wake: wake?.at ?? null,
         next_wake_title: wake?.title || null,
         subagent: false,
@@ -648,6 +729,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     includeR2: true,
     includeMirror: true,
     hasPendingCard: false,
+    nowMs,
   });
 
   const allDeliverables: OverviewDeliverable[] = [...selfCollected.deliverables];
@@ -655,15 +737,15 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
   const ownedTracks: OverviewTrack[] = [...liveSubagents];
   const ownedNames = new Set<string>(myName ? [myName] : []);
 
-  // Compute unanswered interactive action cards ONCE across ALL ownedRows (for all sizes) so
-  // both pre-ranking and final track status stay accurate even after >12 follow-up plain notes.
+  // Compute fresh (<24h) unanswered interactive action cards ONCE across ALL ownedRows (for all
+  // sizes) so both pre-ranking and final track status stay accurate even after >12 follow-up notes.
   const recencySec = (row: Row): number => {
     const lw = Number(row.last_work) || 0;
     const cr = Math.round((Number(row.created) || 0) / 1000);
     return Math.max(lw, cr);
   };
   const allOwnedNamesList = ownedRows.map((r) => String(r.name));
-  const cardAgents = findPendingCardAgents(h, allOwnedNamesList);
+  const cardAgents = findPendingCardAgents(h, allOwnedNamesList, nowMs);
   const unreadSessions = new Set<string>();
   if (ownedRows.length > 60) {
     const allOwnedSids = ownedRows.map((r) => (r.session_id ? String(r.session_id) : "")).filter(Boolean);
@@ -674,7 +756,9 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
       )) {
         try {
           const sum = JSON.parse(String(r.summary || "{}")) as Record<string, unknown>;
-          if ((Number(sum.unread_at) || 0) > (Number(sum.read_at) || 0)) {
+          const uAt = Number(sum.unread_at) || 0;
+          const rAt = Number(sum.read_at) || 0;
+          if (uAt > rAt && (nowSec - uAt) <= STALE_SIGNAL_SEC) {
             unreadSessions.add(String(r.id));
           }
         } catch {
@@ -756,15 +840,27 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     }
   }
 
-  // 3) Deduplicate deliverables & references.
+  // 3) Deduplicate deliverables & references (keeping the newest timestamp and upgrading fallback
+  //    bare-URL names when another message supplies a human-readable Markdown/attached title).
   const dedupList = (list: OverviewDeliverable[], cap: number): OverviewDeliverable[] => {
-    const seen = new Set<string>();
+    const byKey = new Map<string, OverviewDeliverable>();
     const out: OverviewDeliverable[] = [];
     for (const item of list) {
       const key = normalizeDedupKey(item);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(item);
+      const prev = byKey.get(key);
+      if (prev) {
+        if ((item.mtime ?? 0) > (prev.mtime ?? 0)) prev.mtime = item.mtime;
+        if (item.kind === "link" && item.url) {
+          const fallback = labelForLink(item.url).name;
+          if (prev.name === fallback && item.name !== fallback) {
+            prev.name = item.name;
+          }
+        }
+        continue;
+      }
+      const copy = { ...item };
+      byKey.set(key, copy);
+      out.push(copy);
     }
     out.sort((a, b) => ((b.mtime ?? 0) - (a.mtime ?? 0)) || a.name.localeCompare(b.name));
     return out.slice(0, cap);

@@ -3,20 +3,41 @@ import XCTest
 
 final class OverviewTests: XCTestCase {
     func testPartitionTracksSeparatesSignalsRecentIdleEarlierAndScheduledMonitors() {
-        let now: Double = 100_000
+        let now: Double = 1_000_000
         let tracks: [OverviewTrack] = [
             OverviewTrack(name: "t-old", displayName: "Old", status: .idle, lastTs: now - 10 * 3600),
             OverviewTrack(name: "t-watch", displayName: "Monitor", status: .idle, lastTs: now - 120, nextWake: now + 3600),
             OverviewTrack(name: "t-watch-busy", displayName: "Busy Monitor", status: .working, lastTs: now - 10, nextWake: now + 3600),
-            OverviewTrack(name: "t-ready", displayName: "Ready Track", status: .ready, lastTs: now - 300, unread: true),
+            OverviewTrack(name: "t-ready-older", displayName: "Ready Track", status: .ready, lastTs: now - 3600, unread: true),
             OverviewTrack(name: "t-ask", displayName: "Asking Track", status: .needsInput, statusReason: .question, lastTs: now - 60),
-            OverviewTrack(name: "t-recent-idle", displayName: "Recent Idle", status: .idle, lastTs: now - 1800),
+            OverviewTrack(name: "t-recent-idle", displayName: "Recent Idle", status: .idle, lastTs: now - 600),
         ]
 
         let result = OverviewGrouping.partitionTracks(tracks, now: now)
-        XCTAssertEqual(result.active.map(\.name), ["t-ask", "t-watch-busy", "t-ready", "t-recent-idle"])
+        // Tier 1 (live ask + working) precedes Tier 2, where fresh ready and recent idle sort chronologically.
+        XCTAssertEqual(result.active.map(\.name), ["t-ask", "t-watch-busy", "t-recent-idle", "t-ready-older"])
         // Idle scheduled monitors live in Scheduled, not in Active or Earlier.
         XCTAssertEqual(result.earlier.map(\.name), ["t-old"])
+    }
+
+    func testPartitionTracksExpiresStaleUnreadCardsAndApprovalsAfter24HoursButKeepsLiveQuestions() {
+        let now: Double = 1_000_000
+        let sixDays: Double = 6 * 86_400
+        let stale26h: Double = 26 * 3600
+        let tracks: [OverviewTrack] = [
+            OverviewTrack(name: "t-live-question", displayName: "Live Ask", status: .needsInput, statusReason: .question, lastTs: now - sixDays),
+            OverviewTrack(name: "t-stale-unread", displayName: "Stale Unread", status: .ready, statusReason: .unread, lastTs: now - sixDays, unread: true),
+            OverviewTrack(name: "t-stale-card", displayName: "Stale Card", status: .needsInput, statusReason: .card, lastTs: now - stale26h),
+            OverviewTrack(name: "t-stale-approval", displayName: "Stale Approval", status: .needsInput, statusReason: .approval, lastTs: now - stale26h),
+            OverviewTrack(name: "t-fresh-card", displayName: "Fresh Card", status: .needsInput, statusReason: .card, lastTs: now - 12 * 3600),
+            OverviewTrack(name: "t-recent-idle", displayName: "Recent Idle", status: .idle, lastTs: now - 300),
+        ]
+
+        let result = OverviewGrouping.partitionTracks(tracks, now: now)
+        XCTAssertEqual(result.active.map(\.name), ["t-fresh-card", "t-live-question", "t-recent-idle"])
+        XCTAssertEqual(result.earlier.map(\.name), ["t-stale-approval", "t-stale-card", "t-stale-unread"])
+        // Demoted stale tracks are normalized to idle so Earlier never shows stale warning badges.
+        XCTAssertTrue(result.earlier.allSatisfy { $0.status == .idle && $0.statusReason == nil && !$0.unread })
     }
 
     func testAvailableFiltersHidesStripForStandaloneWorker() {

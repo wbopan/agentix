@@ -137,17 +137,18 @@ describe("GET /v1/sessions/:id/overview", () => {
       },
       attached_outputs: [
         { kind: "file", ref: "/home/ada/artifacts/track-card/mockup.png", title: "Mockup A" },
-        { kind: "link", ref: "https://github.com/example/repo/pull/42", title: "PR #42" },
+        { kind: "link", ref: "https://docs.example.com/design/spec", title: "Design Spec" },
       ],
     });
 
-    // track-ready has an unread mirrored reply.
+    // track-ready has a fresh (<24h) unread mirrored reply.
+    const nowSec = Math.round(Date.now() / 1000);
     hub.mirror.push({
       machine: "cloud",
       id: "sess-ready",
       first: true,
       stamp: "s1",
-      summary: { id: "sess-ready", title: "Report Track", unread_at: 2000, read_at: 1000, updated: 2000, working: false },
+      summary: { id: "sess-ready", title: "Report Track", unread_at: nowSec - 60, read_at: nowSec - 600, updated: nowSec - 60, working: false },
       detail: { id: "sess-ready", title: "Report Track", working: false },
       items: [],
     });
@@ -185,7 +186,7 @@ describe("GET /v1/sessions/:id/overview", () => {
 
     // Deliverables and references aggregated from tracks.
     expect(parsed.deliverables.some((d) => d.name === "Mockup A" && d.kind === "image")).toBe(true);
-    expect(parsed.references.some((r) => r.name === "PR #42" && r.kind === "link")).toBe(true);
+    expect(parsed.references.some((r) => r.name === "Design Spec" && r.kind === "link")).toBe(true);
 
     // Scheduled wakes scoped only to proj-a + owned tracks.
     expect(parsed.scheduled.map((s) => s.agent)).toEqual(["track-watch"]);
@@ -273,19 +274,24 @@ describe("GET /v1/sessions/:id/overview", () => {
       );
     }
 
-    // Track 7 has two mirrored writes to result.md (ts 100 then ts 200) and an approved mtime=200 row.
+    // Track 7 has two mirrored writes to result.md and an approved mtime row (all fresh within 24h).
+    const nowSec = Math.round(Date.now() / 1000);
+    const tsV1 = nowSec - 400;
+    const tsV2 = nowSec - 300;
+    const tsApproved = nowSec - 200;
+    const tsV3 = nowSec - 60;
     hub.mirror.push({
       machine: "cloud",
       id: "sess-w7",
       first: true,
       stamp: "s1",
-      summary: { id: "sess-w7", title: "Worker 7", updated: 200, working: false },
+      summary: { id: "sess-w7", title: "Worker 7", updated: tsV2, working: false },
       detail: { id: "sess-w7", title: "Worker 7", working: false },
       items: [
         {
           id: "w1",
           ord: 1,
-          ts: 100,
+          ts: tsV1,
           kind: "tool",
           tool: {
             name: "write_file",
@@ -296,7 +302,7 @@ describe("GET /v1/sessions/:id/overview", () => {
         {
           id: "w2",
           ord: 2,
-          ts: 200,
+          ts: tsV2,
           kind: "tool",
           tool: {
             name: "write_file",
@@ -306,7 +312,7 @@ describe("GET /v1/sessions/:id/overview", () => {
         },
       ],
     });
-    hub.artifacts.approve("sess-w7", "result.md", 250, 200);
+    hub.artifacts.approve("sess-w7", "result.md", tsApproved, tsV2);
 
     // Two tracks on different machines attach the exact same path `/tmp/a.png`.
     hub.board.call(hub.board.agent("worker-0")!, "send_message", {
@@ -345,7 +351,7 @@ describe("GET /v1/sessions/:id/overview", () => {
     expect(w7?.status_reason).toBeNull();
     expect(w7?.artifacts).toHaveLength(1);
     expect(w7?.artifacts[0].name).toBe("Result v2");
-    expect(w7?.artifacts[0].mtime).toBe(200);
+    expect(w7?.artifacts[0].mtime).toBe(tsV2);
     expect(w7?.artifacts[0].needs_review).toBe(false);
 
     // 2) Same path `/tmp/a.png` on machine-a and machine-b must both survive dedup with distinct ids.
@@ -357,19 +363,19 @@ describe("GET /v1/sessions/:id/overview", () => {
     // 3) Multi-recipient scheduled post emits one row per unique recipient (no duplicate for repeated worker-0).
     expect(parsed.scheduled.map((s) => s.agent)).toEqual(["worker-0", "worker-1"]);
 
-    // 4) Writing a newer revision (ts 350 > approved_at 250) re-flags needs_review/needs_input while STILL keeping artifact_approvals untouched.
+    // 4) Writing a newer revision (tsV3 > tsApproved) re-flags needs_review/needs_input while STILL keeping artifact_approvals untouched.
     hub.mirror.push({
       machine: "cloud",
       id: "sess-w7",
       first: true,
       stamp: "s2",
-      summary: { id: "sess-w7", title: "Worker 7", updated: 350, working: false },
+      summary: { id: "sess-w7", title: "Worker 7", updated: tsV3, working: false },
       detail: { id: "sess-w7", title: "Worker 7", working: false },
       items: [
         {
           id: "w1",
           ord: 1,
-          ts: 100,
+          ts: tsV1,
           kind: "tool",
           tool: {
             name: "write_file",
@@ -380,7 +386,7 @@ describe("GET /v1/sessions/:id/overview", () => {
         {
           id: "w2",
           ord: 2,
-          ts: 200,
+          ts: tsV2,
           kind: "tool",
           tool: {
             name: "write_file",
@@ -391,7 +397,7 @@ describe("GET /v1/sessions/:id/overview", () => {
         {
           id: "w3",
           ord: 3,
-          ts: 350,
+          ts: tsV3,
           kind: "tool",
           tool: {
             name: "write_file",
@@ -412,7 +418,7 @@ describe("GET /v1/sessions/:id/overview", () => {
     expect(w7After?.status).toBe("needs_input");
     expect(w7After?.status_reason).toBe("approval");
     expect(w7After?.artifacts[0].name).toBe("Result v3");
-    expect(w7After?.artifacts[0].mtime).toBe(350);
+    expect(w7After?.artifacts[0].mtime).toBe(tsV3);
     expect(w7After?.artifacts[0].needs_review).toBe(true);
   });
 
@@ -574,5 +580,159 @@ describe("GET /v1/sessions/:id/overview", () => {
     const w2 = afterReply.tracks.find((t) => t.name === "worker");
     expect(w2?.status).toBe("idle");
     expect(w2?.status_reason).toBeNull();
+  });
+
+  it("expires >24h unread/card/approval signals, sorts fresh unread chronologically with recent idle, and never expires live ask_question", async () => {
+    const { hub } = makeHub({
+      asking: ["sess-live-ask"],
+      working: [],
+      poses: {},
+      subagents: {},
+    });
+    const nowMs = Date.now();
+    const nowSec = Math.round(nowMs / 1000);
+    const sixDaysAgoSec = nowSec - 6 * 86_400;
+    const sixDaysAgoMs = sixDaysAgoSec * 1000;
+    const stale26hSec = nowSec - 26 * 3600;
+    const stale26hMs = stale26hSec * 1000;
+
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+    seedAgent(hub, { name: "live-ask", displayName: "Live Ask", sessionId: "sess-live-ask", spawnedBy: "lead" });
+    seedAgent(hub, { name: "stale-unread", displayName: "Stale Unread", sessionId: "sess-stale-unread", spawnedBy: "lead" });
+    seedAgent(hub, { name: "stale-card", displayName: "Stale Card", sessionId: "sess-stale-card", spawnedBy: "lead" });
+    seedAgent(hub, { name: "stale-approval", displayName: "Stale Approval", sessionId: "sess-stale-approval", spawnedBy: "lead" });
+    seedAgent(hub, { name: "fresh-unread", displayName: "Fresh Unread", sessionId: "sess-fresh-unread", spawnedBy: "lead" });
+    seedAgent(hub, { name: "recent-idle", displayName: "Recent Idle", sessionId: "sess-recent-idle", spawnedBy: "lead" });
+
+    // Backdate created timestamps so recency comes strictly from each track's real event.
+    for (const n of ["live-ask", "stale-unread", "stale-card", "stale-approval", "fresh-unread", "recent-idle"]) {
+      hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = ?", sixDaysAgoMs, n);
+    }
+
+    // 1) Stale 6-day unread must expire to idle (unread=false).
+    hub.mirror.push({
+      machine: "cloud",
+      id: "sess-stale-unread",
+      first: true,
+      stamp: "s1",
+      summary: { id: "sess-stale-unread", title: "Stale Unread", unread_at: sixDaysAgoSec, read_at: sixDaysAgoSec - 100, updated: sixDaysAgoSec, working: false },
+      detail: { id: "sess-stale-unread", title: "Stale Unread", working: false },
+      items: [],
+    });
+
+    // 2) Stale 26h unanswered action card must expire out of needs_input.
+    hub.board.call(hub.board.agent("stale-card")!, "send_message", {
+      text: "Old decision",
+      last_message: true,
+      card: { blocks: [{ type: "actions", elements: [{ type: "button", id: "ok", label: "OK" }] }] },
+    });
+    hub.board.sql.exec("UPDATE user_messages SET created_at = ? WHERE agent = ?", stale26hMs, "stale-card");
+
+    // 3) Stale 26h pending approval artifact must expire out of needs_input.
+    hub.mirror.push({
+      machine: "cloud",
+      id: "sess-stale-approval",
+      first: true,
+      stamp: "s1",
+      summary: { id: "sess-stale-approval", title: "Stale Approval", updated: stale26hSec, working: false },
+      detail: { id: "sess-stale-approval", title: "Stale Approval", working: false },
+      items: [
+        {
+          id: "old-art",
+          ord: 1,
+          ts: stale26hSec,
+          kind: "tool",
+          tool: {
+            name: "write_file",
+            status: "done",
+            artifact: { name: "Old Draft", relPath: "draft.md", kind: "markdown", userFacing: true, requestFeedback: true },
+          },
+        },
+      ],
+    });
+
+    // 4) Fresh 10h unread stays `ready`, while a 10m-ago idle track sorts ABOVE it chronologically.
+    hub.mirror.push({
+      machine: "cloud",
+      id: "sess-fresh-unread",
+      first: true,
+      stamp: "s1",
+      summary: { id: "sess-fresh-unread", title: "Fresh Unread", unread_at: nowSec - 10 * 3600, read_at: nowSec - 12 * 3600, updated: nowSec - 10 * 3600, working: false },
+      detail: { id: "sess-fresh-unread", title: "Fresh Unread", working: false },
+      items: [],
+    });
+    hub.mirror.push({
+      machine: "cloud",
+      id: "sess-recent-idle",
+      first: true,
+      stamp: "s1",
+      summary: { id: "sess-recent-idle", title: "Recent Idle", updated: nowSec - 600, working: false },
+      detail: { id: "sess-recent-idle", title: "Recent Idle", working: false },
+      items: [],
+    });
+
+    const parsed = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    const byName = new Map(parsed.tracks.map((t) => [t.name, t]));
+
+    expect(byName.get("live-ask")?.status).toBe("needs_input");
+    expect(byName.get("live-ask")?.status_reason).toBe("question");
+    expect(byName.get("stale-unread")?.status).toBe("idle");
+    expect(byName.get("stale-unread")?.unread).toBe(false);
+    expect(byName.get("stale-card")?.status).toBe("idle");
+    expect(byName.get("stale-approval")?.status).toBe("idle");
+    expect(byName.get("fresh-unread")?.status).toBe("ready");
+    expect(byName.get("fresh-unread")?.unread).toBe(true);
+
+    // Ordering: live-ask (Tier 1) -> recent-idle (10m) -> fresh-unread (10h) -> stale tracks.
+    const order = parsed.tracks.map((t) => t.name);
+    expect(order.indexOf("live-ask")).toBe(0);
+    expect(order.indexOf("recent-idle")).toBeLessThan(order.indexOf("fresh-unread"));
+    expect(order.indexOf("fresh-unread")).toBeLessThan(order.indexOf("stale-unread"));
+  });
+
+  it("filters dev-pipeline PR/CI/commit and machine API URLs from references, preserves Markdown titles, and trims CJK punctuation", async () => {
+    const { hub } = makeHub();
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+    seedAgent(hub, { name: "worker", displayName: "Worker", sessionId: "sess-w", spawnedBy: "lead" });
+
+    hub.board.call(hub.board.agent("worker")!, "send_message", {
+      text: [
+        "Merged https://github.com/org/repo/pull/103），前端检查通过",
+        "CI log: https://github.com/org/repo/actions/runs/999/job/123",
+        "Commit: https://github.com/org/repo/commit/abc1234 and https://github.com/org/repo/compare/main...feat",
+        "File: https://github.com/org/repo/blob/main/README.md and https://github.com/org/repo/tree/main/src",
+        "API endpoint: https://api.example.test/v1/chat/completions and https://svc.example.test/health and https://svc.example.test/metrics",
+        "Human docs: [Q4 Review Doc](https://docs.example.test/collabpage/2807875464），还有 https://docs.example.test/page/99887766。",
+        "Repo & issue: https://github.com/org/repo and https://github.com/org/repo/issues/12",
+      ].join("\n"),
+      last_message: true,
+      attached_outputs: [
+        { kind: "link", ref: "https://github.com/org/repo/pull/104", title: "PR #104" },
+        { kind: "link", ref: "https://api.example.test/v1", title: "v1" },
+        { kind: "link", ref: "https://blog.example.test/post/design", title: "Design Notes" },
+      ],
+    });
+
+    const parsed = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    const urls = parsed.references.map((r) => r.url);
+
+    // Filtered out: GitHub PR/actions/commit/compare/blob/tree + /v1 + /health + /metrics.
+    expect(urls.some((u) => u?.includes("/pull/"))).toBe(false);
+    expect(urls.some((u) => u?.includes("/actions/"))).toBe(false);
+    expect(urls.some((u) => u?.includes("/commit/"))).toBe(false);
+    expect(urls.some((u) => u?.includes("/compare/"))).toBe(false);
+    expect(urls.some((u) => u?.includes("/blob/"))).toBe(false);
+    expect(urls.some((u) => u?.includes("/tree/"))).toBe(false);
+    expect(urls.some((u) => u?.includes("/v1"))).toBe(false);
+    expect(urls.some((u) => u?.includes("/health"))).toBe(false);
+    expect(urls.some((u) => u?.includes("/metrics"))).toBe(false);
+
+    // Kept: human docs (with Markdown title & clean CJK trimming), repo homepage, issue, attached blog.
+    const byUrl = new Map(parsed.references.map((r) => [r.url, r]));
+    expect(byUrl.get("https://docs.example.test/collabpage/2807875464")?.name).toBe("Q4 Review Doc");
+    expect(byUrl.get("https://docs.example.test/page/99887766")?.name).toBe("99887766");
+    expect(byUrl.get("https://github.com/org/repo")?.name).toBe("repo");
+    expect(byUrl.get("https://github.com/org/repo/issues/12")?.name).toBe("Issue #12");
+    expect(byUrl.get("https://blog.example.test/post/design")?.name).toBe("Design Notes");
   });
 });
