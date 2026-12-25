@@ -131,9 +131,58 @@ export class PendingTrayController {
   private stableKeyById = new Map<string, string>();
   private keySeq = 0;
   private lastSig = "";
+  private exitGhost: HTMLElement | null = null;
   public count = 0;
 
   constructor(private readonly trayEl: HTMLElement | null) {}
+
+  private clearExitGhost(): void {
+    if (this.exitGhost) {
+      this.exitGhost.remove();
+      this.exitGhost = null;
+    }
+  }
+
+  private spawnExitGhost(trayEl: HTMLElement): void {
+    this.clearExitGhost();
+    const rect = trayEl.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return;
+    const ghost = trayEl.cloneNode(true) as HTMLElement;
+    ghost.removeAttribute("id");
+    ghost.querySelectorAll("[id]").forEach((n) => n.removeAttribute("id"));
+    ghost.setAttribute("aria-hidden", "true");
+    ghost.dataset.motionGhost = "1";
+    ghost.inert = true;
+    ghost.style.position = "fixed";
+    ghost.style.left = `${rect.left}px`;
+    ghost.style.top = `${rect.top}px`;
+    ghost.style.width = `${rect.width}px`;
+    ghost.style.height = `${rect.height}px`;
+    ghost.style.margin = "0";
+    ghost.style.pointerEvents = "none";
+    ghost.style.zIndex = "30";
+    document.body.appendChild(ghost);
+    this.exitGhost = ghost;
+    const dur = motionMs(160);
+    const anim = ghost.animate(
+      [
+        { opacity: 1, translate: "0 0", scale: "1" },
+        { opacity: 0, translate: "0 6px", scale: "0.96" },
+      ],
+      { duration: dur, easing: "cubic-bezier(.4, 0, 1, 1)", fill: "forwards" },
+    );
+    window.SwarmMotion?.syncStart(anim);
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (this.exitGhost === ghost) this.exitGhost = null;
+      ghost.remove();
+    };
+    anim.addEventListener("finish", cleanup, { once: true });
+    anim.addEventListener("cancel", cleanup, { once: true });
+    window.setTimeout(cleanup, dur + 90);
+  }
 
   syncScrollable() {
     if (!this.trayEl || this.trayEl.hidden) return;
@@ -147,23 +196,32 @@ export class PendingTrayController {
     }
   }
 
-  clear(): boolean {
+  clear(animate = false, reduceMotion = false): boolean {
     const wasVisible = Boolean(this.trayEl && !this.trayEl.hidden);
     const hadItems = this.stableKeyById.size > 0 || this.count > 0;
     if (!wasVisible && !hadItems) return false;
     this.stableKeyById.clear();
     this.count = 0;
     this.lastSig = "";
+    if (this.trayEl) {
+      if (animate && !reduceMotion && !document.hidden && wasVisible) {
+        // Spawn a fixed-position non-interactive exit ghost before unmounting React so the final
+        // card eases out without shifting `.composer-dock` or delaying `trayEl.hidden = true`.
+        this.spawnExitGhost(this.trayEl);
+      } else {
+        this.clearExitGhost();
+      }
+      this.trayEl.hidden = true;
+    }
     if (this.reactRoot) {
       flushSync(() => this.reactRoot!.render(null));
     }
-    if (this.trayEl) this.trayEl.hidden = true;
     return true;
   }
 
   render(items: ChatItem[], animate: boolean, helpers: PendingTrayHelpers, reduceMotion: boolean): boolean {
     if (!this.trayEl) return false;
-    if (!items.length) return this.clear();
+    if (!items.length) return this.clear(animate, reduceMotion);
 
     const sig = items.map((it) => {
       const k = pendingKind(it);
@@ -206,9 +264,22 @@ export class PendingTrayController {
     const prevList = !wasHidden ? this.trayEl.querySelector<HTMLElement>(".pending-list") : null;
     const beforeRect = prevList && allowEnter ? prevList.getBoundingClientRect() : null;
     const beforeRadius = prevList && beforeRect ? getComputedStyle(prevList).borderRadius : "";
+    const beforeCards = new Map<string, { state: string; rect: DOMRect; radius: string }>();
+    if (prevList && allowEnter) {
+      for (const card of prevList.querySelectorAll<HTMLElement>(".pending-card[data-pending-id]")) {
+        const id = card.dataset.pendingId || "";
+        if (!id) continue;
+        beforeCards.set(id, {
+          state: card.dataset.pendingState || "",
+          rect: card.getBoundingClientRect(),
+          radius: getComputedStyle(card).borderRadius,
+        });
+      }
+    }
 
     this.stableKeyById = nextMap;
     this.count = items.length;
+    this.clearExitGhost();
     this.trayEl.hidden = false;
 
     if (!this.reactRoot) this.reactRoot = createRoot(this.trayEl);
@@ -222,6 +293,19 @@ export class PendingTrayController {
           window.SwarmMotion?.morphFrom(nextList, beforeRect, beforeRadius, { duration: motionMs(240), morphWidth: false });
         } else if (wasHidden) {
           window.SwarmMotion?.reveal(nextList, 0, { duration: motionMs(240), fade: false });
+        }
+        for (const card of nextList.querySelectorAll<HTMLElement>(".pending-card[data-pending-id]")) {
+          const id = card.dataset.pendingId || "";
+          const prev = beforeCards.get(id);
+          const nextState = card.dataset.pendingState || "";
+          if (prev && prev.state !== nextState) {
+            window.SwarmMotion?.morphFrom(card, prev.rect, prev.radius, { duration: motionMs(240), morphWidth: false });
+            const bar = card.querySelector<HTMLElement>(".pending-failed-bar");
+            if (bar) {
+              bar.classList.add("morph-in");
+              for (const anim of bar.getAnimations()) window.SwarmMotion?.syncStart(anim);
+            }
+          }
         }
       }
     }

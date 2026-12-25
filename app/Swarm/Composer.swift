@@ -368,8 +368,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// A new screen or chat resets the draft to `draft`; the same chat keeps what is typed.
     func configure(_ next: ComposerConfig, draft: String?) {
         let changed = next.screen != config.screen || next.sessionId != config.sessionId
+        let shouldAnimate = !changed && draft == nil && config.screen != .none && next.screen == config.screen
         let wasSuppressed = suppressChromeAnimation
-        suppressChromeAnimation = true
+        suppressChromeAnimation = !shouldAnimate
         defer { suppressChromeAnimation = wasSuppressed }
         if changed {
             flushDraft()
@@ -402,9 +403,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         }
         isHidden = next.screen == .none
         chipButton.chip = next.readOnly ? nil : next.chip
-        renderQuote(animated: false)
-        renderChrome(animated: false)
-        relayout(animated: false)
+        renderQuote(animated: shouldAnimate)
+        renderChrome(animated: shouldAnimate)
+        relayout(animated: shouldAnimate && next.readOnly != wasReadOnly)
 #if DEBUG
         // Screenshots of the recording state (`-composerVoice YES`): starts dictation once, 3 s (`-composerVoiceDelay`) after a chat shows.
         if next.screen == .chat, !Self.voiceShotDone, UserDefaults.standard.bool(forKey: "composerVoice") {
@@ -1186,8 +1187,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     private func renderAttachments(animated: Bool = true) {
         let wasEmpty = attachmentStrip.isHidden
+        let isEmpty = attachments.isEmpty
         attachmentStrip.subviews.forEach { $0.removeFromSuperview() }
-        attachmentStrip.isHidden = attachments.isEmpty
+        let canAnimate = animated && !suppressChromeAnimation && window != nil && wasEmpty != isEmpty
         var x: CGFloat = 8
         for (index, att) in attachments.enumerated() {
             let tile: UIView
@@ -1236,7 +1238,21 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             x = tile.frame.maxX + 8
         }
         attachmentStrip.contentSize = CGSize(width: x, height: 56 + 12)
-        relayout(animated: animated && wasEmpty != attachmentStrip.isHidden)
+        if isEmpty {
+            attachmentStrip.isHidden = true
+            attachmentStrip.alpha = 1
+        } else {
+            attachmentStrip.isHidden = false
+            if canAnimate {
+                attachmentStrip.alpha = 0
+                Motion.springAnimate(duration: 0.24, damping: 0.86) {
+                    self.attachmentStrip.alpha = 1
+                }
+            } else {
+                attachmentStrip.alpha = 1
+            }
+        }
+        relayout(animated: canAnimate)
     }
 
     @objc private func removeAttachment(_ sender: UIButton) {
@@ -1760,6 +1776,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     private func renderVoiceDrafts() {
+        let countChanged = voiceDraftRows.count != voiceDrafts.count
         voiceDraftRows.forEach { $0.removeFromSuperview() }
         voiceDraftRows = voiceDrafts.map { d in
             let row = VoiceDraftRow(seconds: d.seconds, state: d.state)
@@ -1767,7 +1784,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             addSubview(row)
             return row
         }
-        relayout()
+        relayout(animated: countChanged)
     }
 
     // MARK: Hold to talk (three-way magnetic snap)
@@ -1927,15 +1944,19 @@ extension ComposerView: UIDropInteractionDelegate {
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
-        dropRing.isHidden = false
+        if dropRing.isHidden { Motion.setVisible(dropRing, visible: true, offsetY: 0, scale: 1) }
         return UIDropProposal(operation: .copy)
     }
 
-    func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) { dropRing.isHidden = true }
-    func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) { dropRing.isHidden = true }
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) {
+        Motion.setVisible(dropRing, visible: false, offsetY: 0, scale: 1)
+    }
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) {
+        Motion.setVisible(dropRing, visible: false, offsetY: 0, scale: 1)
+    }
 
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
-        dropRing.isHidden = true
+        Motion.setVisible(dropRing, visible: false, offsetY: 0, scale: 1)
         let providers = session.items.map(\.itemProvider)
         prepareAttachments {
             var out: [Attachment] = []

@@ -6,9 +6,35 @@ import UniformTypeIdentifiers
 
 // MARK: - SwiftUI Panel & Overlays
 
+enum MacComposerOverlayMetrics {
+    static let panelTopBleed: CGFloat = 12
+    static let downPad: CGFloat = 12
+    static let completionBottomBleed: CGFloat = 10
+}
+
+private struct MacComposerPressStyle: ButtonStyle {
+    var scale: CGFloat = 0.90
+    var dimOpacity: Double = 0.85
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(!reduceMotion && configuration.isPressed ? scale : 1)
+            .opacity(configuration.isPressed ? dimOpacity : 1)
+            .animation(reduceMotion ? nil : Motion.press, value: configuration.isPressed)
+    }
+}
+
 struct MacComposerPanelView: View {
     let state: MacComposerState
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var allowMotion: Bool { !reduceMotion && state.animateTransitions }
+    private var surfaceAnim: Animation? { allowMotion ? Motion.surface : nil }
+    private var standardAnim: Animation? { allowMotion ? Motion.standard : nil }
+    private var quickAnim: Animation? { allowMotion ? Motion.quick : nil }
+    private var pressAnim: Animation? { allowMotion ? Motion.press : nil }
 
     var body: some View {
         let m = ComposerMetrics.self
@@ -17,8 +43,10 @@ struct MacComposerPanelView: View {
                 VStack(spacing: 6) {
                     ForEach(state.voiceDrafts) { draft in
                         voiceDraftRow(draft)
+                            .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
                     }
                 }
+                .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
             }
             if let error = state.activeError {
                 Text(error)
@@ -28,6 +56,7 @@ struct MacComposerPanelView: View {
                     .frame(height: 26)
                     .background(Color.bubble, in: .capsule)
                     .overlay(Capsule().stroke(Color.line, lineWidth: 0.5))
+                    .transition(.opacity.combined(with: .scale(scale: 0.92)).combined(with: .offset(y: 6)))
             }
             if state.config.readOnly {
                 Text(state.config.readOnlyText.isEmpty ? "Read only: from the Antigravity app" : state.config.readOnlyText)
@@ -36,10 +65,14 @@ struct MacComposerPanelView: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 46)
                     .glassPanel(.capsule)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
             } else {
                 mainPanel
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
         }
+        .animation(surfaceAnim, value: state.panelLayoutSignature)
+        .animation(quickAnim, value: state.activeError)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
 
@@ -47,28 +80,32 @@ struct MacComposerPanelView: View {
         let m = ComposerMetrics.self
         let panelShape = RoundedRectangle(cornerRadius: m.radius, style: .continuous)
         let fieldShape = RoundedRectangle(cornerRadius: m.radius - m.pad, style: .continuous)
+        let voiceActive = state.voicePhase != .idle
+        let showPlaceholder = !voiceActive && state.text.isEmpty
         return VStack(spacing: 0) {
             if !state.attachments.isEmpty {
                 attachmentStrip
                     .frame(height: 56 + 12)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
             }
             VStack(spacing: m.quoteGap) {
                 if let quote = state.pendingQuote, state.config.screen == .chat {
                     quotePill(quote)
                         .padding(.top, m.quoteInset)
                         .padding(.horizontal, m.quoteInset)
+                        .transition(.opacity.combined(with: .offset(y: -4)).combined(with: .scale(scale: 0.98, anchor: .top)))
                 }
                 ZStack(alignment: .topLeading) {
                     MacComposerTextField(state: state)
                         .frame(height: max(m.field, state.measuredFieldHeight))
-                    if state.voicePhase == .idle && state.text.isEmpty {
-                        Text("Ask anything")
-                            .font(.system(size: (m.baseFont * state.textScale).rounded(.toNearestOrEven)))
-                            .foregroundStyle(Color(.tertiaryLabel))
-                            .padding(.horizontal, 16)
-                            .padding(.top, max(6, (m.field - m.lineHeight) / 2))
-                            .allowsHitTesting(false)
-                    }
+                    Text("Ask anything")
+                        .font(.system(size: (m.baseFont * state.textScale).rounded(.toNearestOrEven)))
+                        .foregroundStyle(Color(.tertiaryLabel))
+                        .padding(.horizontal, 16)
+                        .padding(.top, max(6, (m.field - m.lineHeight) / 2))
+                        .opacity(showPlaceholder ? 1 : 0)
+                        .animation(quickAnim, value: showPlaceholder)
+                        .allowsHitTesting(false)
                 }
             }
             .background(Color(platform: ComposerFill.field), in: fieldShape)
@@ -76,35 +113,45 @@ struct MacComposerPanelView: View {
 
             Spacer().frame(height: m.rowGap)
 
-            if state.voicePhase != .idle {
-                voiceBar.frame(height: m.toolbar)
-            } else {
-                toolbar.frame(height: m.toolbar)
+            ZStack {
+                if voiceActive {
+                    voiceBar
+                        .transition(.opacity)
+                } else {
+                    toolbar
+                        .transition(.opacity)
+                }
             }
+            .frame(height: m.toolbar)
+            .animation(standardAnim, value: voiceActive)
         }
         .padding(m.pad)
         .glassPanel(panelShape)
         .overlay {
-            if state.isDropTargeted {
-                panelShape.strokeBorder(Color.accentColor, lineWidth: 2)
-                    .allowsHitTesting(false)
-            }
+            panelShape.strokeBorder(Color.accentColor, lineWidth: 2)
+                .opacity(state.isDropTargeted ? 1 : 0)
+                .animation(quickAnim, value: state.isDropTargeted)
+                .allowsHitTesting(false)
         }
     }
 
     private func quotePill(_ raw: String) -> some View {
         let m = ComposerMetrics.self
         let shape = RoundedRectangle(cornerRadius: m.quoteRadius, style: .continuous)
+        let preview = ComposerQuote.preview(raw)
         return HStack(spacing: 7) {
             Image(systemName: "arrowshape.turn.up.left")
                 .font(.system(size: m.quoteIcon, weight: .semibold))
                 .foregroundStyle(Color.ink2)
-            Text(ComposerQuote.preview(raw)) // design-lint: allow (plain quote excerpt matching iOS ComposerQuotePill)
+            Text(preview) // design-lint: allow (plain quote excerpt matching iOS ComposerQuotePill)
                 .font(.system(size: m.subFont))
                 .foregroundStyle(Color(platform: ComposerFill.quoteInk))
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .id(preview)
+                .transition(.opacity)
+                .animation(quickAnim, value: preview)
             Button {
                 state.onDismissQuote?()
             } label: {
@@ -114,7 +161,7 @@ struct MacComposerPanelView: View {
                     .frame(width: 24, height: 24)
                     .hitArea(.circle)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MacComposerPressStyle(scale: 0.86))
             .accessibilityLabel("Remove quote")
         }
         .padding(.leading, 10)
@@ -138,7 +185,7 @@ struct MacComposerPanelView: View {
                                     .frame(width: 56, height: 56)
                                     .clipShape(.rect(cornerRadius: Corner.block))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(MacComposerPressStyle(scale: 0.94))
                             .accessibilityLabel(item.attachment.name)
                         } else {
                             HStack(spacing: 6) {
@@ -161,14 +208,16 @@ struct MacComposerPanelView: View {
                                 .foregroundStyle(Color.ink2)
                                 .background(Color.paper, in: .circle)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(MacComposerPressStyle(scale: 0.86))
                         .offset(x: 4, y: -4)
                         .accessibilityLabel("Remove \(item.attachment.name)")
                     }
                     .padding(.top, 6)
+                    .transition(.scale(scale: 0.84).combined(with: .opacity))
                 }
             }
             .padding(.horizontal, 8)
+            .animation(surfaceAnim, value: state.attachments.map(\.id))
         }
     }
 
@@ -225,8 +274,9 @@ struct MacComposerPanelView: View {
                     .frame(height: m.button)
                     .hitArea(.capsule)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MacComposerPressStyle(scale: 0.95, dimOpacity: 0.72))
                 .accessibilityLabel("Model and effort")
+                .transition(.opacity)
             }
 
             Spacer(minLength: 4)
@@ -244,10 +294,12 @@ struct MacComposerPanelView: View {
                         }
                     }
                     .foregroundStyle(progress.expanded ? Color.accentColor : Color.primary)
+                    .animation(quickAnim, value: progress.expanded)
                     .frame(width: m.progress.width, height: m.progress.height)
                     .background(Color(platform: ComposerFill.control), in: .capsule)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MacComposerPressStyle(scale: 0.92, dimOpacity: 0.8))
+                .transition(.scale(scale: 0.86).combined(with: .opacity))
             }
 
             if state.actionKind == .continueTurn {
@@ -262,13 +314,16 @@ struct MacComposerPanelView: View {
                     .frame(height: m.button)
                     .background(Color.accentColor, in: .capsule)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MacComposerPressStyle(scale: 0.92))
                 .accessibilityLabel("Continue")
+                .transition(.scale(scale: 0.86).combined(with: .opacity))
             } else {
                 actionButton
+                    .transition(.scale(scale: 0.86).combined(with: .opacity))
             }
         }
         .padding(.horizontal, 4)
+        .animation(standardAnim, value: state.toolbarSignature)
     }
 
     @ViewBuilder
@@ -278,29 +333,36 @@ struct MacComposerPanelView: View {
         let onAccent = kind == .send
         let button = Button { state.onAction?() } label: {
             ZStack {
-                Circle().fill(onAccent ? Color.accentColor : Color(platform: ComposerFill.control))
-                switch kind {
-                case .stopping:
-                    NativeSpinner(size: 13)
-                case .send:
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                case .stop:
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.primary)
-                case .voice:
-                    Image(systemName: "waveform")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(.primary)
-                case .continueTurn:
-                    EmptyView()
+                Circle()
+                    .fill(onAccent ? Color.accentColor : Color(platform: ComposerFill.control))
+                    .animation(standardAnim, value: onAccent)
+                Group {
+                    switch kind {
+                    case .stopping:
+                        NativeSpinner(size: 13)
+                    case .send:
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                    case .stop:
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.primary)
+                    case .voice:
+                        Image(systemName: "waveform")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                    case .continueTurn:
+                        EmptyView()
+                    }
                 }
+                .id(kind)
+                .transition(.scale(scale: 0.65).combined(with: .opacity))
+                .animation(pressAnim, value: kind)
             }
             .frame(width: m.button, height: m.button)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MacComposerPressStyle(scale: 0.88))
         .disabled(kind == .stopping)
         .accessibilityLabel(kind == .send ? "Send" : kind == .stop ? "Stop" : kind == .voice ? "Voice input" : "Working")
 
@@ -321,8 +383,10 @@ struct MacComposerPanelView: View {
                     .foregroundStyle(Color.ink2)
                     .frame(width: m.button, height: m.button)
                     .background(Color(platform: ComposerFill.control), in: .circle)
+                    .opacity(finalizing ? 0.38 : 1)
+                    .animation(quickAnim, value: finalizing)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MacComposerPressStyle(scale: 0.88))
             .disabled(finalizing)
             .accessibilityLabel("Cancel voice input")
 
@@ -336,37 +400,54 @@ struct MacComposerPanelView: View {
                         .frame(width: 3, height: h)
                 }
             }
+            .animation(reduceMotion ? nil : Motion.quick, value: state.waveLevels)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(.rect)
             .onTapGesture { state.onVoiceStop?() }
 
             Button { state.onVoiceStop?() } label: {
+                let spinning = finalizing && state.voiceFinishMode == "stop"
                 ZStack {
                     Circle().fill(Color(platform: ComposerFill.control))
-                    if finalizing && state.voiceFinishMode == "stop" {
-                        NativeSpinner(size: 13)
-                    } else {
-                        Image(systemName: "stop.fill").font(.system(size: 10, weight: .semibold)).foregroundStyle(.primary)
+                    Group {
+                        if spinning {
+                            NativeSpinner(size: 13)
+                        } else {
+                            Image(systemName: "stop.fill").font(.system(size: 10, weight: .semibold)).foregroundStyle(.primary)
+                        }
                     }
+                    .id(spinning)
+                    .transition(.scale(scale: 0.72).combined(with: .opacity))
+                    .animation(quickAnim, value: spinning)
                 }
+                .opacity(finalizing && !spinning ? 0.38 : 1)
+                .animation(quickAnim, value: finalizing)
                 .frame(width: m.button, height: m.button)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MacComposerPressStyle(scale: 0.88))
             .disabled(finalizing)
             .accessibilityLabel("Stop recording")
 
             Button { state.onVoiceSend?() } label: {
+                let spinning = finalizing && state.voiceFinishMode == "send"
                 ZStack {
                     Circle().fill(Color.accentColor)
-                    if finalizing && state.voiceFinishMode == "send" {
-                        NativeSpinner(size: 13)
-                    } else {
-                        Image(systemName: "arrow.up").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                    Group {
+                        if spinning {
+                            NativeSpinner(size: 13)
+                        } else {
+                            Image(systemName: "arrow.up").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                        }
                     }
+                    .id(spinning)
+                    .transition(.scale(scale: 0.72).combined(with: .opacity))
+                    .animation(quickAnim, value: spinning)
                 }
+                .opacity(finalizing && !spinning ? 0.38 : 1)
+                .animation(quickAnim, value: finalizing)
                 .frame(width: m.button, height: m.button)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MacComposerPressStyle(scale: 0.88))
             .disabled(finalizing)
             .accessibilityLabel("Stop and send")
         }
@@ -393,7 +474,7 @@ struct MacComposerPanelView: View {
                         .frame(width: 28, height: 28)
                         .hitArea(.circle)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MacComposerPressStyle(scale: 0.88))
                 .accessibilityLabel("Transcribe recording")
             }
             Button { state.onVoiceDraftOp?(draft.id, "discard") } label: {
@@ -403,7 +484,7 @@ struct MacComposerPanelView: View {
                     .frame(width: 28, height: 28)
                     .hitArea(.circle)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MacComposerPressStyle(scale: 0.88))
             .accessibilityLabel("Discard recording")
         }
         .padding(.leading, 14)
@@ -445,79 +526,99 @@ private struct RightClickVoiceMenuCatcher: NSViewRepresentable {
 
 struct MacComposerDownView: View {
     let state: MacComposerState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if let below = state.page.below, let look = state.agentLook {
-            let iconState: AgentState? = below == "working" ? .working : below == "waiting" ? .asking : nil
-            Button { state.onScrollToBottom?() } label: {
-                AgentIcon(look: look, size: 28, state: iconState, unread: below == "unread")
-                    .shadow(color: .black.opacity(0.16), radius: 6, y: 2)
+        let visible = state.downShown
+        Group {
+            if let below = state.downBelow, let look = state.downLook {
+                let iconState: AgentState? = below == "working" ? .working : below == "waiting" ? .asking : nil
+                Button { state.onScrollToBottom?() } label: {
+                    AgentIcon(look: look, size: 28, state: iconState, unread: below == "unread")
+                        .shadow(color: .black.opacity(0.16), radius: 6, y: 2)
+                }
+                .buttonStyle(MacComposerPressStyle(scale: 0.88))
+                .accessibilityLabel("Back to bottom")
+                .opacity(visible ? 1 : 0)
+                .scaleEffect(visible ? 1 : 0.72)
+                .offset(y: visible ? 0 : 10)
+                .animation(reduceMotion ? nil : (visible ? Motion.surface : Motion.quick), value: visible)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Back to bottom")
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
 struct MacComposerCompletionView: View {
     let state: MacComposerState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if let comp = state.completion, !comp.items.isEmpty {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(comp.items.enumerated()), id: \.offset) { idx, item in
-                            Button { state.onPickCompletion?(idx) } label: {
-                                HStack(spacing: 10) {
-                                    switch item.kind {
-                                    case .command:
-                                        Image(systemName: "bolt")
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(Color.ink2)
-                                            .frame(width: 20, height: 20)
-                                    case .agent(_, _, let look):
-                                        BadgeMark(look: look, size: 20)
-                                    }
-                                    Text(item.label)
-                                        .font(.system(size: ComposerMetrics.uiFont, weight: .semibold))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    if !item.detail.isEmpty {
-                                        Text(item.detail)
-                                            .font(.system(size: ComposerMetrics.subFont))
-                                            .foregroundStyle(Color.ink2)
+        let visible = state.completionShown
+        Group {
+            if let comp = state.presentedCompletion, !comp.items.isEmpty {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(comp.items.enumerated()), id: \.offset) { idx, item in
+                                Button { state.onPickCompletion?(idx) } label: {
+                                    HStack(spacing: 10) {
+                                        switch item.kind {
+                                        case .command:
+                                            Image(systemName: "bolt")
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(Color.ink2)
+                                                .frame(width: 20, height: 20)
+                                        case .agent(_, _, let look):
+                                            BadgeMark(look: look, size: 20)
+                                        }
+                                        Text(item.label)
+                                            .font(.system(size: ComposerMetrics.uiFont, weight: .semibold))
+                                            .foregroundStyle(.primary)
                                             .lineLimit(1)
+                                        if !item.detail.isEmpty {
+                                            Text(item.detail)
+                                                .font(.system(size: ComposerMetrics.subFont))
+                                                .foregroundStyle(Color.ink2)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: 0)
                                     }
-                                    Spacer(minLength: 0)
+                                    .padding(.horizontal, 10)
+                                    .frame(height: CompletionLayout.rowHeight)
+                                    .background(
+                                        idx == comp.index ? Color.accentSoft : Color.clear,
+                                        in: .rect(cornerRadius: Corner.row)
+                                    )
+                                    .animation(reduceMotion ? nil : Motion.quick, value: comp.index)
+                                    .contentShape(.rect)
                                 }
-                                .padding(.horizontal, 10)
-                                .frame(height: CompletionLayout.rowHeight)
-                                .background(
-                                    idx == comp.index ? Color.accentSoft : Color.clear,
-                                    in: .rect(cornerRadius: Corner.row)
-                                )
-                                .contentShape(.rect)
-                            }
-                            .buttonStyle(.plain)
-                            .id(idx)
-                            .onHover { over in
-                                if over { state.onHoverCompletion?(idx) }
+                                .buttonStyle(.plain)
+                                .id(idx)
+                                .onHover { over in
+                                    if over { state.onHoverCompletion?(idx) }
+                                }
                             }
                         }
                     }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        if height > 0 { proxy.scrollTo(comp.index) }
+                    }
+                    .padding(CompletionLayout.inset)
+                    .onChange(of: comp.index) { _, idx in
+                        proxy.scrollTo(idx)
+                    }
+                    .onChange(of: comp.query) { _, _ in proxy.scrollTo(0, anchor: .top) }
                 }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    if height > 0 { proxy.scrollTo(comp.index) }
-                }
-                .padding(CompletionLayout.inset)
-                .onChange(of: comp.index) { _, idx in
-                    proxy.scrollTo(idx)
-                }
-                .onChange(of: comp.query) { _, _ in proxy.scrollTo(0, anchor: .top) }
+                .glassPanel(.rect(cornerRadius: Corner.card))
+                .padding(.bottom, MacComposerOverlayMetrics.completionBottomBleed)
+                .opacity(visible ? 1 : 0)
+                .scaleEffect(visible ? 1 : 0.96, anchor: .bottom)
+                .offset(y: visible ? 0 : 8)
+                .animation(reduceMotion ? nil : (visible ? Motion.surface : Motion.quick), value: visible)
             }
-            .glassPanel(.rect(cornerRadius: Corner.card))
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }
 
