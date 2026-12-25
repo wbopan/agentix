@@ -536,13 +536,15 @@ final class ChatWebHost {
         scroll.minimumZoomScale = 1
         scroll.maximumZoomScale = 1
         scroll.bouncesZoom = false
-        // Native iOS 27 scroll-edge effect is enabled per-surface (`useHardTopEdgeEffect`):
-        // `.hard` for iPhone/iPad main chat and iPad split subpages, hidden for iPhone drawer.
+        // Native iOS 27 scroll-edge effect is controlled per-surface (`topEdgeEffectMode`):
+        // `.hardWhenScrolled` for iPhone main chat, `.hard` for iPad split columns, `.hidden` for iPhone drawer.
         applyTopEdgeEffect()
 
         scrollOffsetObservation = scroll.observe(\.contentOffset) { [weak self] scroll, _ in
             MainActor.assumeIsolated {
-                guard let self, scroll.isTracking || scroll.isDragging else { return }
+                guard let self else { return }
+                self.syncScrolledTopEdgeEffect(scroll: scroll)
+                guard scroll.isTracking || scroll.isDragging else { return }
                 self.handleUserScrollInteraction()
             }
         }
@@ -1482,23 +1484,48 @@ final class ChatWebHost {
         didSet { if suppressTopFade != oldValue { sendInset(top: effectiveTopInset, bottom: bottomInset, topFade: !suppressTopFade) } }
     }
 #if os(iOS)
-    /// Enables native iOS 27 `.hard` top scroll-edge frosted glass blur when content scrolls
-    /// directly under the navigation bar or iPad right-pane bar.
-    var useHardTopEdgeEffect: Bool = false {
+    /// Controls the native iOS 27 top scroll-edge effect on `webView.scrollView`:
+    /// - `.hidden`: disabled (iPhone right drawer, which uses its own chrome).
+    /// - `.hard`: always enabled (iPad split columns, paired with an aligned 0.5pt hairline).
+    /// - `.hardWhenScrolled`: hidden at rest (`contentOffset.y <= 6`) so top-aligned/empty iPhone
+    ///   chats stay borderless over pure OLED black/white, and enabled as `.hard` once messages
+    ///   scroll toward the navigation bar.
+    enum TopEdgeEffectMode: Equatable {
+        case hidden
+        case hard
+        case hardWhenScrolled
+    }
+
+    var topEdgeEffectMode: TopEdgeEffectMode = .hidden {
         didSet {
-            guard useHardTopEdgeEffect != oldValue else { return }
+            guard topEdgeEffectMode != oldValue else { return }
             applyTopEdgeEffect()
         }
     }
 
-    private func applyTopEdgeEffect() {
-        let effect = webView.scrollView.topEdgeEffect
-        if useHardTopEdgeEffect {
-            effect.isHidden = false
-            effect.style = .hard
-        } else {
-            effect.isHidden = true
+    private func applyTopEdgeEffect(scroll: UIScrollView? = nil) {
+        let scroll = scroll ?? webView.scrollView
+        let effect = scroll.topEdgeEffect
+        let shouldShow: Bool
+        switch topEdgeEffectMode {
+        case .hidden:
+            shouldShow = false
+        case .hard:
+            shouldShow = true
+        case .hardWhenScrolled:
+            shouldShow = scroll.contentOffset.y > 6
         }
+        if shouldShow {
+            if effect.style != .hard { effect.style = .hard }
+            if effect.isHidden { effect.isHidden = false }
+        } else {
+            if !effect.isHidden { effect.isHidden = true }
+        }
+    }
+
+    private func syncScrolledTopEdgeEffect(scroll: UIScrollView) {
+        guard topEdgeEffectMode == .hardWhenScrolled else { return }
+        applyTopEdgeEffect(scroll: scroll)
     }
 #endif
     var lastSentTopInset: Double = 0

@@ -236,7 +236,7 @@ struct ArtifactPaneView: View {
     private func applyHostInsets() {
 #if os(iOS)
         host.inner.suppressTopFade = nav.split
-        host.inner.useHardTopEdgeEffect = nav.split
+        host.inner.topEdgeEffectMode = nav.split ? .hard : .hidden
 #endif
         host.inner.minTopClearance = Double(minTopClearance)
         host.setInsets(top: minTopClearance > 0 ? 0 : Double(topPadding), bottom: bottomWebInset)

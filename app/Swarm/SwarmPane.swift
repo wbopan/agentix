@@ -787,7 +787,6 @@ struct SwarmPane: View {
 
     var body: some View {
         let _ = Perf.count("body.SwarmPane")
-        let hasInlineTabs = !nav.openPaneTabs(in: scopeID).isEmpty && !isDesktop
         ZStack(alignment: .top) {
             ZStack { content }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -804,6 +803,7 @@ struct SwarmPane: View {
                 .fadeSwap(PaneFace(scope: scopeID, shown: shown), top: topSafeInset + effectiveBarHeight)
 #if os(macOS)
             if !isDesktop {
+                let hasInlineTabs = !nav.openPaneTabs(in: scopeID).isEmpty
                 // Solid opaque paper backdrop above the pane + crisp hairline when Safari Compact
                 // tabs are open so scrolled Overview thumbnails and subpages never bleed behind the bar.
                 VStack(spacing: 0) {

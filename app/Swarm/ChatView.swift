@@ -263,11 +263,12 @@ struct ChatView: View {
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .overlay(alignment: .top) {
                 if nav.split {
-                    // Crisp 0.5pt bottom hairline anchored to `NavigationStack`'s top safe-area edge,
-                    // matching `PaneSafariBar`'s bottom hairline across iPad split columns.
+                    // Crisp 0.5pt bottom hairline offset up by 0.5pt so it shares the exact
+                    // `85.5..86.0pt` anchor with `PaneSafariBar`'s `.overlay(alignment: .bottom)`.
                     Rectangle()
                         .fill(Color.cardHairline)
                         .frame(height: 0.5)
+                        .offset(y: -0.5)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
@@ -299,13 +300,13 @@ struct ChatView: View {
 #else
     private func applyIOSMainHeaderChrome() {
         host.suppressTopFade = true
-        host.useHardTopEdgeEffect = true
+        host.topEdgeEffectMode = nav.split ? .hard : .hardWhenScrolled
         host.topInset = headerRoom
     }
 
     private func applyIOSPaneHeaderChrome() {
         host.suppressTopFade = nav.split
-        host.useHardTopEdgeEffect = nav.split
+        host.topEdgeEffectMode = nav.split ? .hard : .hidden
     }
 #endif
 
