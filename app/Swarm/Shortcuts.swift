@@ -197,6 +197,11 @@ enum Cmd {
         return nil
     }
     static let messageBox = make("messageBox", "Focus Message Box", ["输入框"], "text.cursor", .general, "l") {
+        let paneVisible = $0.nav.split ? $0.nav.showPane : $0.nav.drawer == .swarm
+        if paneVisible, case .web = $0.nav.pane, !$0.nav.rootHost.webView.containsFirstResponder {
+            $0.nav.keys.focusWebAddress &+= 1
+            return nil
+        }
         $0.nav.keys.send(.focus)
         return nil
     }
@@ -464,6 +469,8 @@ final class Keys {
     @ObservationIgnored var dismissPreview: DismissAction?
     @ObservationIgnored var homeAfterPreview = false
     var searchFocus = 0
+    /// Incremented by `⌘L` when a web tab is active in the right pane to focus its inline URL field.
+    var focusWebAddress = 0
     /// The sidebar column: shown (`.all`) or hidden (`.detailOnly`), remembered across launches.
     /// Never `.automatic`, which came back hidden whenever iPadOS resized the scene for a snapshot.
     var columns: NavigationSplitViewVisibility = UserDefaults.standard.bool(forKey: "sidebarHidden") ? .detailOnly : .all {
