@@ -18,6 +18,7 @@ struct PaneOverviewView: View {
     let scopeID: String
     let current: String
     var topPadding: CGFloat = 0
+    var topScrollEdgeHard: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let onOpenPeer: (String) -> Void
 
@@ -113,6 +114,8 @@ struct PaneOverviewView: View {
 #if os(macOS)
         .scrollEdgeEffectHidden(true, for: .top)
         .clipped()
+#else
+        .scrollEdgeEffectStyle(topScrollEdgeHard ? .hard : .automatic, for: .top)
 #endif
         .iconPicker($picking)
         .onChange(of: focusID) { _, _ in

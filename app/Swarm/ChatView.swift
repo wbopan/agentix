@@ -213,6 +213,9 @@ struct ChatView: View {
             chat
                 .ignoresSafeArea(.container, edges: [.top, .bottom])
                 .ignoresSafeArea(.keyboard, edges: .bottom)
+                .onAppear { applyIOSPaneHeaderChrome() }
+                .onChange(of: nav.split) { _, _ in applyIOSPaneHeaderChrome() }
+                .onChange(of: sessionID) { _, _ in applyIOSPaneHeaderChrome() }
 #endif
         } else {
             mainChatContent
@@ -229,7 +232,9 @@ struct ChatView: View {
                 .onChange(of: sessionID) { _, _ in applyMacHeaderInsets() }
 #else
                 .navigationBarBackgroundHidden()
-                .onAppear { host.topInset = headerRoom }
+                .onAppear { applyIOSMainHeaderChrome() }
+                .onChange(of: nav.split) { _, _ in applyIOSMainHeaderChrome() }
+                .onChange(of: sessionID) { _, _ in applyIOSMainHeaderChrome() }
 #endif
         }
     }
@@ -256,7 +261,17 @@ struct ChatView: View {
         chat
             .ignoresSafeArea(.container, edges: [.top, .bottom])
             .ignoresSafeArea(.keyboard, edges: .bottom)
-            .overlay(alignment: .top) { TopEdgeBlur(depth: headerRoom + 28) }
+            .overlay(alignment: .top) {
+                if nav.split {
+                    // Crisp 0.5pt bottom hairline anchored to `NavigationStack`'s top safe-area edge,
+                    // matching `PaneSafariBar`'s bottom hairline across iPad split columns.
+                    Rectangle()
+                        .fill(Color.cardHairline)
+                        .frame(height: 0.5)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
 #endif
     }
 
@@ -280,6 +295,17 @@ struct ChatView: View {
         host.suppressTopFade = true
         host.minTopClearance = windowTopInset > 0 ? Double(windowTopInset) + headerRoom : 0
         host.topInset = headerRoom
+    }
+#else
+    private func applyIOSMainHeaderChrome() {
+        host.suppressTopFade = true
+        host.useHardTopEdgeEffect = true
+        host.topInset = headerRoom
+    }
+
+    private func applyIOSPaneHeaderChrome() {
+        host.suppressTopFade = nav.split
+        host.useHardTopEdgeEffect = nav.split
     }
 #endif
 

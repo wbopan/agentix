@@ -536,9 +536,9 @@ final class ChatWebHost {
         scroll.minimumZoomScale = 1
         scroll.maximumZoomScale = 1
         scroll.bouncesZoom = false
-        // The headers draw their own soft edge (`TopEdgeBlur`); the system's is a hard seam on the
-        // Mac and iPad and would stack on ours on iPhone.
-        scroll.topEdgeEffect.isHidden = true
+        // Native iOS 27 scroll-edge effect is enabled per-surface (`useHardTopEdgeEffect`):
+        // `.hard` for iPhone/iPad main chat and iPad split subpages, hidden for iPhone drawer.
+        applyTopEdgeEffect()
 
         scrollOffsetObservation = scroll.observe(\.contentOffset) { [weak self] scroll, _ in
             MainActor.assumeIsolated {
@@ -1477,10 +1477,30 @@ final class ChatWebHost {
         didSet { if bottomInset != oldValue { sendInset(top: effectiveTopInset, bottom: bottomInset) } }
     }
     /// Disables the web page's top paper fade (`.top-fade`) when a native translucent header bar
-    /// sits directly over the scrolling transcript (Mac main chat).
+    /// or native iOS scroll-edge effect sits directly over the scrolling transcript.
     var suppressTopFade: Bool = false {
         didSet { if suppressTopFade != oldValue { sendInset(top: effectiveTopInset, bottom: bottomInset, topFade: !suppressTopFade) } }
     }
+#if os(iOS)
+    /// Enables native iOS 27 `.hard` top scroll-edge frosted glass blur when content scrolls
+    /// directly under the navigation bar or iPad right-pane bar.
+    var useHardTopEdgeEffect: Bool = false {
+        didSet {
+            guard useHardTopEdgeEffect != oldValue else { return }
+            applyTopEdgeEffect()
+        }
+    }
+
+    private func applyTopEdgeEffect() {
+        let effect = webView.scrollView.topEdgeEffect
+        if useHardTopEdgeEffect {
+            effect.isHidden = false
+            effect.style = .hard
+        } else {
+            effect.isHidden = true
+        }
+    }
+#endif
     var lastSentTopInset: Double = 0
 #if os(iOS)
     /// Interactive keyboard-dismiss tracking state (used by `ChatWebHostDelivery.swift`).
