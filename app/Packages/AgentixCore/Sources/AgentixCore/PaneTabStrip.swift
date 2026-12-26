@@ -278,7 +278,6 @@ public struct PaneTabStrip: Equatable, Codable, Sendable {
         mainMachine: String? = nil,
         webKey: ((UUID) -> String?)? = nil
     ) -> Bool {
-        let resolveArtifact = resolveArtifactSession ?? resolveSession
         let resolvedCurrent = currentSession.map(resolveSession)
         var seenKeys = Set<String>()
         var seenWebKeys = Set<String>()
@@ -293,7 +292,7 @@ public struct PaneTabStrip: Equatable, Codable, Sendable {
                 if resolved.isEmpty || resolved == resolvedCurrent { continue }
                 mapped = .member(resolved)
             case .artifact(let sid, let relPath):
-                let resolved = resolveArtifact(sid)
+                let resolved = resolveArtifactSession?(sid) ?? resolveSession(sid)
                 let normPath = PaneTab.normalizedArtifactPath(relPath)
                 if resolved.isEmpty || normPath.isEmpty { continue }
                 mapped = .artifact(sessionID: resolved, relPath: normPath)
