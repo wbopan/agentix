@@ -834,19 +834,35 @@ How to build it (use these, do not write another):
  swipe starting within 56 pt of either side (`Space.edgeSwipe`) opens Chats (left) or the right
  pane (right), and pops or closes a pane over a page that scrolls sideways. Nothing in a page takes
  a touch that starts there, swipe to quote included.
-- **iPhone right drawer** keeps a page stack (`Overview`, then peer, page, artifact, file) beneath
- a single persistent `PhonePaneTabStrip`. Opening or switching tabs and tapping Back inside an open
- drawer swap in place with `.fadeSwap` (no horizontal push/pop slide of duplicate headers), while
- sliding the drawer open/closed over the main chat and dragging the left-edge peel (`phonePop`) keep
- their sideways slide motion. Opening a main conversation dismisses the drawer.
- Every floating-bar drawer page (`MembersView.topBar` for Overview and `PhoneMemberPane`,
- plus `PhoneArtifactPage` and `PhoneFilePage`; never `PhoneWebPage`, whose solid bar
- sits above `PageView`) renders one `TopEdgeBlur(depth: MembersView.topBarBlurDepth)` directly behind
- its bar controls when no tab strip is shown (and uses an opaque `Color.paper` bar when tabs are
- open so content never bleeds through behind the tab strip), and `MembersView`'s stack clips
- horizontally only (`HorizontalBoundsClip`, never all-edges `.clipped`) so interactive left-edge
- `phonePop` peels do not leak sideways while scrolled content and `TopEdgeBlur` extend seamlessly
- into the status bar and home-indicator safe areas (guarded by `scripts/agent-state-check.js`).
+- **iPhone right drawer (Proposal B, 2026-12-26)** keeps its entire top chrome on one single `50 pt`
+ Liquid Glass row across all 5 page types (`Overview`, `Member`, `File`/Archive, `Artifact`, `Web`),
+ with no second horizontal tab bar row underneath:
+  - **0 open tabs**: trailing slot renders each page's single `44 × 44 pt` circular Liquid Glass
+    action (Overview shows `[ < ]  Overview  [ + ]`, dropping the redundant `⊞` toggle since `<`
+    already closes the drawer).
+  - **1+ open tabs**: every page keeps its native center control (`Overview` strictly centered with
+    zero horizontal shift, `FileCapsule` menu, `ArtifactCapsuleMenu`, in-place `SafariAddressCapsule`
+    which expands full-width while editing a URL, and `Member` icon + title), while the trailing
+    slot pairs the page's primary action (`+`, file quick action, artifact reload, web `•••`, or
+    member `⊞`) with a Safari-style rounded-square tab count button `[N]` (carrying an orange dot
+    whenever a background tab or peer asks for input) inside one `80 × 44 pt` Liquid Glass capsule
+    (`PhoneTrailingGlassCluster` in `PhoneTabSwitcher.swift`).
+  - **Floating Liquid Glass tab dropdown (`PhoneTabSwitcherDropdown`)**: hosted once at the top of
+    `MembersView` below `[N]` so switching pages never unmounts the menu mid-dismissal; pins
+    `Overview` at top, lists open tabs with live `AgentIcon` / file / web icons, active checkmark,
+    per-row `×` close button (keeping the menu open while tabs remain), `+ New Web Page`, and
+    `Close All` (when 2+ tabs are open).
+  - Opening or switching tabs and tapping Back inside an open drawer swap in place with `.fadeSwap`
+    (no horizontal push/pop slide of duplicate headers), while sliding the drawer open/closed over
+    the main chat and dragging the left-edge peel (`phonePop`) keep their sideways slide motion.
+    Opening a main conversation dismisses the drawer. Every floating-bar drawer page
+    (`MembersView.topBar` for Overview and `PhoneMemberPane`, plus `PhoneArtifactPage` and
+    `PhoneFilePage`; never `PhoneWebPage`, whose solid bar sits above `PageView`) always renders
+    `TopEdgeBlur(depth: MembersView.topBarBlurDepth)` behind its bar controls, and `MembersView`'s
+    stack clips horizontally only (`HorizontalBoundsClip`, never all-edges `.clipped`) so
+    interactive left-edge `phonePop` peels do not leak sideways while scrolled content and
+    `TopEdgeBlur` extend seamlessly into the status bar and home-indicator safe areas (guarded by
+    `scripts/agent-state-check.js`).
 - **Drawer depth**: what slides
  over something else reads as on top of it. On the iPhone the chat pushed aside by Chats is a card
  with the screen's continuous corners (0 when closed, the screen's own radius when out), a

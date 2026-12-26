@@ -80,6 +80,17 @@ public struct PaneTabStrip: Equatable, Codable, Sendable {
         tabs = tabs.filter { $0.id == tab.id }
     }
 
+    /// Removes all open companion tabs.
+    public mutating func closeAll() {
+        tabs.removeAll()
+    }
+
+    /// Compact Safari-style tab badge label for the iPhone single-row tab switcher button.
+    public static func badgeText(for count: Int) -> String {
+        guard count > 0 else { return "" }
+        return count > 99 ? "99+" : "\(count)"
+    }
+
     /// Updates member session IDs in place after session recycles, dropping duplicates or self.
     public mutating func rewriteMembers(_ replacements: [String: String], excluding currentSession: String? = nil) {
         guard !replacements.isEmpty || currentSession != nil else { return }

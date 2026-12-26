@@ -531,6 +531,7 @@ struct SafariAddressCapsule: View {
     /// Also fold Reload/Stop into the page menu on ultra-narrow iPad panes (`< 360 pt`).
     var reloadInMenu = false
     var onClose: (() -> Void)? = nil
+    var onEditingChange: ((Bool) -> Void)? = nil
 
     @State private var editing = false
     @State private var draft = ""
@@ -729,6 +730,9 @@ struct SafariAddressCapsule: View {
                 editing = true
                 focused = true
             }
+        }
+        .onChange(of: editing, initial: true) { _, isEditing in
+            onEditingChange?(isEditing)
         }
         .onChange(of: nav.keys.focusWebAddress) { _, _ in
             if editing {

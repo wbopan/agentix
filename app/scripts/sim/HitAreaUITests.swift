@@ -56,9 +56,10 @@ final class HitAreaUITests: XCTestCase {
         // Open the right pane if it is closed (iPhone, or a collapsed iPad pane).
         let show = app.buttons["Show Right Pane"].firstMatch
         let hide = app.buttons["Hide Right Pane"].firstMatch
-        if !hide.waitForExistence(timeout: 4), show.exists {
+        let closeOverview = isPad ? hide : app.buttons["Back to Chat"].firstMatch
+        if !closeOverview.waitForExistence(timeout: 4), show.exists {
             tapEdge(show)
-            XCTAssertTrue(hide.waitForExistence(timeout: 5), "Show Right Pane: edge tap did nothing")
+            XCTAssertTrue(closeOverview.waitForExistence(timeout: 5), "Show Right Pane: edge tap did nothing")
         }
         wait(1)
         shot("1-pane")
@@ -93,10 +94,10 @@ final class HitAreaUITests: XCTestCase {
             }
         }
 
-        // Pane toggle: edge tap must close the pane.
-        if hide.exists {
-            tapEdge(hide)
-            XCTAssertTrue(show.waitForExistence(timeout: 5), "Hide Right Pane: edge tap did nothing")
+        // Pane toggle / Back to Chat: edge tap must close the pane.
+        if closeOverview.exists {
+            tapEdge(closeOverview)
+            XCTAssertTrue(show.waitForExistence(timeout: 5), "Close Overview: edge tap did nothing")
             shot("4-closed")
         }
     }

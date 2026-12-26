@@ -7,11 +7,13 @@ private struct PhonePaneFace: Equatable {
     let shown: Nav.Pane
 }
 
-/// iPhone full-width right drawer: Overview plus opened companion tabs under one persistent Safari
-/// Compact tab bar (`PhonePaneTabStrip`). Opening or switching tabs swaps cleanly in place with a
-/// subtle content crossfade (`fadeSwap`), while a left-edge swipe interactively peels back to the
+/// iPhone full-width right drawer: Overview plus opened companion tabs on one single 50pt Liquid
+/// Glass top bar via the Safari-style numbered tab switcher (`PhoneTrailingGlassCluster` +
+/// `PhoneTabSwitcherDropdown`). Opening or switching tabs swaps cleanly in place with a subtle
+/// content crossfade (`fadeSwap`), while a left-edge swipe interactively peels back to the
 /// underlying page or slides the drawer off to the chat.
 struct MembersView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
     let scopeID: String
@@ -40,6 +42,7 @@ struct MembersView: View {
             let layers = self.layers
             let top = layers.last ?? .members
             let pop = nav.phonePop
+            let switcherOpen = nav.phoneTabSwitcherOpen && !nav.openPaneTabs(in: scopeID).isEmpty
             ZStack(alignment: .top) {
                 ZStack(alignment: .top) {
                     ForEach(Array(layers.enumerated()), id: \.element) { index, page in
@@ -68,26 +71,28 @@ struct MembersView: View {
                                 }
                             }
                             .offset(x: stacked ? (isTop ? width * pop : -width * 0.3 * (1 - pop)) : 0)
-                            .allowsHitTesting(isTop && pop == 0)
-                            .accessibilityHidden(!isTop)
+                            .allowsHitTesting(isTop && pop == 0 && !switcherOpen)
+                            .accessibilityHidden(!isTop || switcherOpen)
                             .zIndex(Double(index))
                     }
                 }
                 .fadeSwap(
                     PhonePaneFace(scope: scopeID, shown: top),
-                    top: windowTopInset + Self.topBarHeight + phoneTabStripHeight,
+                    top: windowTopInset + Self.topBarHeight,
                     enabled: nav.drawer == .swarm && pop == 0
                 )
 
-                // Single persistent Safari Compact tab strip pinned below row 1 so switching tabs
-                // never re-mounts the strip, loses scroll position, or slides two strips over each other.
-                if hasPhoneTabs {
-                    PhonePaneTabStrip(scopeID: scopeID, shown: top)
-                        .padding(.top, Self.topBarHeight)
-                        .allowsHitTesting(pop == 0)
-                        .zIndex(10)
+                if switcherOpen {
+                    PhoneTabSwitcherDropdown(
+                        scopeID: scopeID,
+                        focusID: current.isEmpty ? scopeID : current,
+                        shown: top,
+                        containerSize: geo.size
+                    )
+                    .zIndex(20)
                 }
             }
+            .animation(reduceMotion ? nil : Motion.surface, value: switcherOpen)
             .frame(width: width, height: geo.size.height, alignment: .top)
             .clipShape(HorizontalBoundsClip())
         }
@@ -97,20 +102,23 @@ struct MembersView: View {
                 if abs(top - windowTopInset) > 0.5 { windowTopInset = top }
             }
         }
+        .onChange(of: nav.drawer) { _, next in
+            if next != .swarm, nav.phoneTabSwitcherOpen {
+                nav.phoneTabSwitcherOpen = false
+            }
+        }
+        .onChange(of: nav.phonePop) { _, pop in
+            if pop > 0, nav.phoneTabSwitcherOpen {
+                nav.phoneTabSwitcherOpen = false
+            }
+        }
         .onChange(of: scopeID) { oldScope, newScope in
             if SwarmRouting.resolvedSession(oldScope, replacements: model.createdNew) == newScope {
                 return
             }
+            nav.phoneTabSwitcherOpen = false
             if nav.pane != .members { nav.resetPhonePane(afterSlide: true) }
         }
-    }
-
-    private var hasPhoneTabs: Bool {
-        !nav.openPaneTabs(in: scopeID).isEmpty
-    }
-
-    private var phoneTabStripHeight: CGFloat {
-        hasPhoneTabs ? PhonePaneTabStrip.height : 0
     }
 
     @ViewBuilder
@@ -120,7 +128,7 @@ struct MembersView: View {
             PaneOverviewView(
                 scopeID: scopeID,
                 current: current,
-                topPadding: Self.topBarHeight + phoneTabStripHeight + 4,
+                topPadding: Self.topBarHeight + 4,
                 onOpenPeer: open
             )
             .overlay(alignment: .top) {
@@ -134,8 +142,7 @@ struct MembersView: View {
             } else {
                 PhoneMemberPane(
                     conversation: id,
-                    windowTopInset: windowTopInset,
-                    extraTabHeight: phoneTabStripHeight
+                    windowTopInset: windowTopInset
                 )
                 .overlay(alignment: .top) {
                     topBar(shown: .member(id)) { workerTitle(conversationID: id) }
@@ -185,12 +192,10 @@ struct MembersView: View {
 
     private func topBar<Center: View>(overview isOverview: Bool = false, shown: Nav.Pane = .members, @ViewBuilder center: () -> Center) -> some View {
         ZStack(alignment: .top) {
-            if !hasPhoneTabs {
-                TopEdgeBlur(depth: Self.topBarBlurDepth)
-            }
+            TopEdgeBlur(depth: Self.topBarBlurDepth)
 
-            VStack(spacing: 0) {
-                ZStack {
+            ZStack {
+                GlassEffectContainer(spacing: 8) {
                     HStack(spacing: 8) {
                         Button {
                             if isOverview { nav.close() } else { nav.phoneBack() }
@@ -206,33 +211,54 @@ struct MembersView: View {
 
                         Spacer(minLength: 0)
 
-                        if isOverview {
-                            PaneOverviewAddMenu(scopeID: scopeID, titlebarInteractive: false)
+                        PhoneTrailingGlassCluster(scopeID: scopeID, shown: shown) { slotWidth in
+                            if isOverview {
+                                Menu {
+                                    PaneOverviewAddMenu.menuContent(nav: nav, scopeID: scopeID)
+                                } label: {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: PaneSafariBar.iconSize, weight: .medium))
+                                        .foregroundStyle(Color.primary)
+                                        .frame(width: slotWidth, height: PaneSafariBar.circleSize)
+                                        .hitArea(.rect)
+                                }
+                                .modifier(QuietMenu())
+                                .accessibilityLabel("Add")
+                            } else {
+                                Button {
+                                    nav.close()
+                                } label: {
+                                    BarGlyph(kind: .pane, size: PaneSafariBar.glyphSize)
+                                        .foregroundStyle(Color.primary)
+                                        .frame(width: slotWidth, height: PaneSafariBar.circleSize)
+                                        .hitArea(.rect)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Hide Right Pane")
+                            }
                         }
-
-                        PaneSidebarToggle(darkSurface: false)
                     }
+                }
 
-                    center()
-                        .padding(.horizontal, isOverview ? (PaneSafariBar.circleSize * 2 + 20) : (PaneSafariBar.circleSize + 12))
-                }
-                .padding(.horizontal, Self.topBarHorizontalPad)
-                .padding(.top, Self.topBarTopPad)
-                .padding(.bottom, Self.topBarBottomPad)
-                .frame(height: Self.topBarHeight)
+                // Symmetric horizontal clearance matching the 80pt paired trailing capsule so
+                // Overview stays strictly centered with zero horizontal shift between 0 and N tabs.
+                center()
+                    .padding(.horizontal, PhoneTabMetrics.pairedWidth + 8)
             }
-            .background {
-                if hasPhoneTabs {
-                    Color.paper.ignoresSafeArea(.container, edges: .top)
-                }
-            }
+            .padding(.horizontal, Self.topBarHorizontalPad)
+            .padding(.top, Self.topBarTopPad)
+            .padding(.bottom, Self.topBarBottomPad)
+            .frame(height: Self.topBarHeight)
         }
     }
 
     private func workerTitle(conversationID id: String) -> some View {
         let peer = model.peer(for: id, in: scopeID)
         let name = peer?.label ?? model.summary(id).map { plain($0.title) } ?? "Agent"
-        return ChatHeader(title: name, height: PaneSafariBar.circleSize, fontSize: 15)
+        return HStack(spacing: 0) {
+            PhoneMemberTitleGlyph(conversationID: id)
+            ChatHeader(title: name, height: PaneSafariBar.circleSize, fontSize: 15)
+        }
     }
 
     private var bottomHomeIndicatorFade: some View {
@@ -244,6 +270,17 @@ struct MembersView: View {
         .frame(height: 34)
         .allowsHitTesting(false)
         .ignoresSafeArea(.container, edges: .bottom)
+    }
+}
+
+/// Separate avatar helper for the iPhone peer title bar (keeps `AgentIcon` isolated from `ChatHeader`).
+private struct PhoneMemberTitleGlyph: View {
+    @Environment(AppModel.self) private var model
+    let conversationID: String
+
+    var body: some View {
+        AgentIcon(look: model.look(of: conversationID), size: 18, state: model.agentState(conversationID) ?? .idle)
+            .allowsHitTesting(false)
     }
 }
 
@@ -270,10 +307,9 @@ private struct PhoneMemberPane: View {
     @Environment(Nav.self) private var nav
     let conversation: String
     let windowTopInset: CGFloat
-    var extraTabHeight: CGFloat = 0
 
     private func applyInsets() {
-        nav.paneHost.minTopClearance = Double(windowTopInset + MembersView.topBarHeight + extraTabHeight + 6)
+        nav.paneHost.minTopClearance = Double(windowTopInset + MembersView.topBarHeight + 6)
         nav.paneHost.topInset = 0
     }
 
@@ -286,6 +322,5 @@ private struct PhoneMemberPane: View {
         .onAppear { applyInsets() }
         .onChange(of: conversation) { _, _ in applyInsets() }
         .onChange(of: windowTopInset) { _, _ in applyInsets() }
-        .onChange(of: extraTabHeight) { _, _ in applyInsets() }
     }
 }

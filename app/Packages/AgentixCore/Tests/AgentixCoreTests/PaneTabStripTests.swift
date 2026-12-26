@@ -71,4 +71,25 @@ final class PaneTabStripTests: XCTestCase {
         otherScopeStrip.rewriteMembers(["old-main": "new-main"], excluding: "other-scope")
         XCTAssertEqual(otherScopeStrip.tabs, [.member("new-main"), .member("worker-1")])
     }
+
+    func testCloseAllClearsEveryTab() {
+        var strip = PaneTabStrip(tabs: [
+            .file(FileRef(path: "/a.swift")),
+            .member("worker-1"),
+            .artifact(sessionID: "sess-1", relPath: "report.html"),
+        ])
+        strip.closeAll()
+        XCTAssertTrue(strip.isEmpty)
+        XCTAssertEqual(strip.count, 0)
+    }
+
+    func testBadgeTextFormatsCountsSafely() {
+        XCTAssertEqual(PaneTabStrip.badgeText(for: 0), "")
+        XCTAssertEqual(PaneTabStrip.badgeText(for: -3), "")
+        XCTAssertEqual(PaneTabStrip.badgeText(for: 1), "1")
+        XCTAssertEqual(PaneTabStrip.badgeText(for: 4), "4")
+        XCTAssertEqual(PaneTabStrip.badgeText(for: 99), "99")
+        XCTAssertEqual(PaneTabStrip.badgeText(for: 100), "99+")
+        XCTAssertEqual(PaneTabStrip.badgeText(for: 250), "99+")
+    }
 }

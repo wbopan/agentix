@@ -6,9 +6,11 @@ import AppKit
 import UIKit
 #endif
 
-// Proposal 2 · Detached Overview glass circle + Safari Compact equal-width Liquid Glass tab bar.
+// Proposal 2 · Detached Overview glass circle + Safari Compact equal-width Liquid Glass tab bar
+// (Mac and iPad right pane; iPhone uses the single-row Safari numbered tab switcher in
+// `PhoneTabSwitcher.swift`).
 // - Zero tabs open -> this strip is not mounted at all (pure Overview top bar).
-// - Mac, iPad & iPhone: independent circular Liquid Glass Overview button on the left + single
+// - Mac and iPad: independent circular Liquid Glass Overview button on the left + single
 //   borderless translucent capsule well holding equal-width companion tabs (never resizing on click).
 //   The active tab renders directly with native Liquid Glass (`.glassControl(.capsule)`) flush to
 //   the track height and glides cleanly across equal-width slots via `.glassEffectID`.
@@ -205,134 +207,6 @@ struct PaneInlineTabStrip: View {
             return TrackLayout(tabWidth: equalWidth, scrolls: false)
         }
         return TrackLayout(tabWidth: min(usable, minTabWidth), scrolls: true)
-    }
-}
-
-/// iPhone Safari Compact equal-width Liquid Glass tab strip rendered on an opaque band beneath the
-/// top bar only when open tabs exist: detached circular Liquid Glass Overview button on the left +
-/// equal-width translucent capsule well on the right so tapping any tab never shifts its neighbors.
-struct PhonePaneTabStrip: View {
-    @Environment(AppModel.self) private var model
-    @Environment(Nav.self) private var nav
-    let scopeID: String
-    let shown: Nav.Pane
-
-    static let height: CGFloat = 44
-    private static let trackHeight: CGFloat = 32
-    private static let minTabWidth: CGFloat = 112
-
-    @Namespace private var phoneGlassNS
-    @State private var phoneScrollPos = ScrollPosition(edge: .leading)
-
-    private var tabs: [PaneTab] { nav.openPaneTabs(in: scopeID) }
-    private var isOverviewActive: Bool { shown == .members }
-    private var activeTabID: String? { nav.activePaneTab(in: scopeID)?.id }
-
-    var body: some View {
-        if !tabs.isEmpty {
-            VStack(spacing: 0) {
-                GlassEffectContainer(spacing: 8) {
-                    HStack(spacing: 8) {
-                        overviewButton
-
-                        GeometryReader { geo in
-                            let layout = PaneInlineTabStrip.tabLayout(
-                                count: tabs.count,
-                                availableWidth: geo.size.width,
-                                minTabWidth: Self.minTabWidth
-                            )
-                            let scrollKey = "\(activeTabID ?? "")|\(tabs.count)|\(Int(geo.size.width))"
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 0) {
-                                    ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
-                                        let active = activeTabID == tab.id
-                                        let prevActive = idx > 0 && activeTabID == tabs[idx - 1].id
-                                        HStack(spacing: 0) {
-                                            if idx > 0 {
-                                                Rectangle()
-                                                    .fill(Color.tabDivider)
-                                                    .frame(width: 1, height: 14)
-                                                    .opacity(active || prevActive ? 0 : 1)
-                                                    .allowsHitTesting(false)
-                                            }
-
-                                            SafariCompactTabCell(
-                                                tab: tab,
-                                                scopeID: scopeID,
-                                                title: PaneTabLabel.title(for: tab, scopeID: scopeID, model: model, nav: nav),
-                                                isActive: active,
-                                                compact: true,
-                                                pillHeight: Self.trackHeight,
-                                                tabWidth: layout.tabWidth,
-                                                glassNS: phoneGlassNS,
-                                                glassID: "activePhoneTab",
-                                                onSelect: { nav.selectPaneTab(tab, in: scopeID) },
-                                                onClose: {
-                                                    withAnimation(Motion.quick) {
-                                                        nav.closePaneTab(tab, in: scopeID)
-                                                    }
-                                                }
-                                            )
-                                            .frame(width: layout.tabWidth)
-                                        }
-                                        .id(tab.id)
-                                    }
-                                }
-                                .scrollTargetLayout()
-                                .frame(minWidth: geo.size.width, minHeight: Self.trackHeight, alignment: .leading)
-                                .animatedSwap(activeTabID ?? "overview", animation: Motion.standard)
-                            }
-                            .scrollPosition($phoneScrollPos)
-                            .scrollDisabled(!layout.scrolls)
-                            .scrollClipDisabled(!layout.scrolls)
-                            .clipShape(layout.scrolls ? AnyShape(Capsule()) : AnyShape(UnclippedOverflowShape()))
-                            .task(id: scrollKey) {
-                                guard layout.scrolls, let target = activeTabID else { return }
-                                phoneScrollPos.scrollTo(id: target)
-                                await Task.yield()
-                                try? await Task.sleep(for: .milliseconds(30)) // design-lint: allow (wait for ScrollView contentSize layout pass)
-                                guard !Task.isCancelled else { return }
-                                phoneScrollPos.scrollTo(id: target)
-                            }
-                            .frame(width: geo.size.width, height: Self.trackHeight)
-                            .background(Color.tabTrackFill, in: Capsule())
-                        }
-                        .frame(height: Self.trackHeight)
-                    }
-                }
-                .padding(.horizontal, MembersView.topBarHorizontalPad)
-                .padding(.top, 2)
-                .padding(.bottom, 9.5)
-
-                Rectangle()
-                    .fill(Color.cardHairline)
-                    .frame(height: 0.5)
-            }
-            .frame(height: Self.height)
-            .background(Color.paper)
-        }
-    }
-
-    private var overviewButton: some View {
-        Button {
-            dismissKeyboard()
-            nav.pane = .members
-        } label: {
-            Image(systemName: "rectangle.stack")
-                .font(.system(size: 13.5, weight: isOverviewActive ? .semibold : .medium))
-                .foregroundStyle(isOverviewActive ? Color.accentColor : Color.primary)
-                .frame(width: Self.trackHeight, height: Self.trackHeight)
-                .glassControl(.circle)
-                .overlay {
-                    if isOverviewActive {
-                        Circle()
-                            .strokeBorder(Color.tabHomeActiveStroke, lineWidth: 1)
-                            .allowsHitTesting(false)
-                    }
-                }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Overview")
     }
 }
 

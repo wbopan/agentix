@@ -339,8 +339,10 @@ struct ArtifactCapsuleMenu: View {
     let relPath: String
     let height: CGFloat
     let fontSize: CGFloat
+    var fillWidth: Bool = false
     let onSelect: (String) -> Void
     let onReload: () -> Void
+    var onClose: (() -> Void)? = nil
 
     private var artifacts: [ArtifactSummary] {
         model.artifacts(for: sessionID)
@@ -386,6 +388,12 @@ struct ArtifactCapsuleMenu: View {
             Button(action: onReload) {
                 Label("Reload", systemImage: "arrow.clockwise")
             }
+            if let onClose {
+                Divider()
+                Button(role: .destructive, action: onClose) {
+                    Label("Close Tab", systemImage: "xmark")
+                }
+            }
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: symbolName)
@@ -396,6 +404,7 @@ struct ArtifactCapsuleMenu: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
                 if current?.needsReview == true {
                     Circle()
                         .fill(Color.orange)
@@ -407,6 +416,7 @@ struct ArtifactCapsuleMenu: View {
             }
             .padding(.leading, 13)
             .padding(.trailing, 11)
+            .frame(maxWidth: fillWidth ? .infinity : nil)
             .frame(height: height)
             .glassControl(.capsule)
         }
@@ -428,29 +438,22 @@ struct PhoneArtifactPage: View {
 
     @State private var reloadTrigger = 0
 
-    private var currentArtifact: ArtifactSummary? {
-        model.artifacts(for: sessionID).first(where: { $0.relPath == relPath })
-    }
-
     var body: some View {
         let effectiveScope = scopeID ?? sessionID
-        let tabExtra: CGFloat = nav.openPaneTabs(in: effectiveScope).isEmpty ? 0 : PhonePaneTabStrip.height
         ZStack(alignment: .top) {
             ArtifactPaneView(
                 sessionID: sessionID,
                 relPath: relPath,
                 scopeID: effectiveScope,
-                topPadding: MembersView.topBarHeight + tabExtra + 6,
-                minTopClearance: windowTopInset + MembersView.topBarHeight + tabExtra + 6,
+                topPadding: MembersView.topBarHeight + 6,
+                minTopClearance: windowTopInset + MembersView.topBarHeight + 6,
                 reloadTrigger: reloadTrigger
             )
             .ignoresSafeArea(.container, edges: [.top, .bottom])
 
-            if tabExtra == 0 {
-                TopEdgeBlur(depth: MembersView.topBarBlurDepth)
-            }
+            TopEdgeBlur(depth: MembersView.topBarBlurDepth)
 
-            VStack(spacing: 0) {
+            GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     Button {
                         nav.phoneBack()
@@ -464,51 +467,44 @@ struct PhoneArtifactPage: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Back")
 
-                    Spacer(minLength: 0)
-
                     ArtifactCapsuleMenu(
                         sessionID: sessionID,
                         relPath: relPath,
                         height: PaneSafariBar.circleSize,
                         fontSize: 15,
+                        fillWidth: true,
                         onSelect: { next in
                             nav.recordPaneTab(.artifact(sessionID: sessionID, relPath: next), in: effectiveScope)
                             nav.phoneReplaceTop(.artifact(next, sessionID: sessionID))
                         },
-                        onReload: { reloadTrigger += 1 }
+                        onReload: { reloadTrigger += 1 },
+                        onClose: {
+                            nav.closePaneTab(.artifact(sessionID: sessionID, relPath: relPath), in: effectiveScope)
+                        }
                     )
 
-                    Spacer(minLength: 0)
-
-                    Menu {
+                    PhoneTrailingGlassCluster(
+                        scopeID: effectiveScope,
+                        shown: .artifact(relPath, sessionID: sessionID)
+                    ) { slotWidth in
                         Button {
-                            Pasteboard.string = currentArtifact?.url ?? relPath
+                            reloadTrigger += 1
                         } label: {
-                            Label("Copy Link", systemImage: "link")
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: slotWidth, height: PaneSafariBar.circleSize)
+                                .hitArea(.rect)
                         }
-                        Button { reloadTrigger += 1 } label: {
-                            Label("Reload", systemImage: "arrow.clockwise")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
-                            .glassControl(.circle)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Reload")
                     }
-                    .modifier(QuietMenu())
-                    .accessibilityLabel("Artifact Actions")
-                }
-                .padding(.horizontal, MembersView.topBarHorizontalPad)
-                .padding(.top, MembersView.topBarTopPad)
-                .padding(.bottom, MembersView.topBarBottomPad)
-                .frame(height: MembersView.topBarHeight)
-            }
-            .background {
-                if tabExtra > 0 {
-                    Color.paper.ignoresSafeArea(.container, edges: .top)
                 }
             }
+            .padding(.horizontal, MembersView.topBarHorizontalPad)
+            .padding(.top, MembersView.topBarTopPad)
+            .padding(.bottom, MembersView.topBarBottomPad)
+            .frame(height: MembersView.topBarHeight)
         }
         .background(Color.paper)
     }
