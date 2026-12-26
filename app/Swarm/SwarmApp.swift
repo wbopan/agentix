@@ -726,8 +726,7 @@ final class Nav {
     }
 
     private func paneForTab(_ tab: PaneTab) -> Pane {
-        let canonical = canonicalTab(tab)
-        switch canonical {
+        switch canonicalTab(tab) {
         case .member(let id): .member(id)
         case .web(let id): .web(id)
         case .file(let ref): .file(ref)
