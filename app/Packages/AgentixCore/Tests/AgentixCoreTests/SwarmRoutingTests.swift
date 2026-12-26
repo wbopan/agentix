@@ -90,4 +90,73 @@ struct SwarmRoutingTests {
         #expect(SwarmRouting.closeAction(hasModal: false, hasPalette: false, hasSubpage: false, hasClosableWindow: false) == nil,
               "no target returns nil")
     }
+
+    @Test("canonicalSessionID resolves recycled chains, retired board sessions, and bare board agent names")
+    func canonicalSessionIDResolution() {
+        let replacements = ["s-old": "s-mid", "s-mid": "s-live"]
+        let boardIDs = ["s-live": "worker-a", "s-other": "worker-b"]
+        let boardRetired = ["s-ancient": "worker-a", "s-gone": "archived-agent"]
+        let boardSessions = ["worker-a": "s-live", "worker-c": "s-c-live"]
+
+        #expect(
+            SwarmRouting.canonicalSessionID(
+                "s-old",
+                replacements: replacements,
+                boardIDs: boardIDs,
+                boardRetired: boardRetired,
+                boardSessions: boardSessions
+            ) == "s-live",
+            "follows createdNew replacement chains"
+        )
+        #expect(
+            SwarmRouting.canonicalSessionID(
+                "s-ancient",
+                replacements: replacements,
+                boardIDs: boardIDs,
+                boardRetired: boardRetired,
+                boardSessions: boardSessions
+            ) == "s-live",
+            "maps retired board session ID across relaunches to the agent's live session"
+        )
+        #expect(
+            SwarmRouting.canonicalSessionID(
+                "worker-a",
+                replacements: replacements,
+                boardIDs: boardIDs,
+                boardRetired: boardRetired,
+                boardSessions: boardSessions
+            ) == "s-live",
+            "maps bare board agent name to its live session ID"
+        )
+        #expect(
+            SwarmRouting.canonicalSessionID(
+                "worker-c",
+                replacements: replacements,
+                boardIDs: boardIDs,
+                boardRetired: boardRetired,
+                boardSessions: boardSessions
+            ) == "s-c-live",
+            "falls back to boardSessions when boardIDs does not yet list the agent"
+        )
+        #expect(
+            SwarmRouting.canonicalSessionID(
+                "s-gone",
+                replacements: replacements,
+                boardIDs: boardIDs,
+                boardRetired: boardRetired,
+                boardSessions: boardSessions
+            ) == "s-gone",
+            "keeps retired ID unchanged when no live replacement exists"
+        )
+        #expect(
+            SwarmRouting.canonicalSessionID(
+                "  plain-conv  ",
+                replacements: replacements,
+                boardIDs: boardIDs,
+                boardRetired: boardRetired,
+                boardSessions: boardSessions
+            ) == "plain-conv",
+            "trims whitespace and preserves unrelated session IDs"
+        )
+    }
 }

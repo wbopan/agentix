@@ -92,4 +92,98 @@ final class PaneTabStripTests: XCTestCase {
         XCTAssertEqual(PaneTabStrip.badgeText(for: 100), "99+")
         XCTAssertEqual(PaneTabStrip.badgeText(for: 250), "99+")
     }
+
+    func testOpenDeduplicatesMemberSessionsFilesAndArtifacts() {
+        var strip = PaneTabStrip()
+        strip.open(.member("sess-a"))
+        strip.open(.member("sess-b"))
+        strip.open(.member("sess-a"))
+        XCTAssertEqual(strip.tabs, [.member("sess-a"), .member("sess-b")])
+
+        // Same file with redundant path segments and implicit vs explicit mainMachine collapses to 1 tab.
+        strip.open(.file(FileRef(path: "/repo//src/./App.swift", lineStart: 5, machine: nil)), mainMachine: "hub-box")
+        strip.open(.file(FileRef(path: "/repo/src/App.swift", lineStart: 20, machine: "hub-box")), mainMachine: "hub-box")
+        // Same path on a different machine stays distinct.
+        strip.open(.file(FileRef(path: "/repo/src/App.swift", machine: "laptop")), mainMachine: "hub-box")
+        // Artifact with leading ./ collapses to existing artifact tab.
+        strip.open(.artifact(sessionID: "sess-a", relPath: "./plan.md"))
+        strip.open(.artifact(sessionID: "sess-a", relPath: "/plan.md"))
+
+        XCTAssertEqual(strip.count, 5)
+        if case .file(let updated) = strip.tabs[2] {
+            XCTAssertEqual(updated.lineStart, 20)
+        } else {
+            XCTFail("Expected canonicalized file tab at index 2")
+        }
+    }
+
+    func testCanonicalWebKeyNormalizesEquivalentURLsAndMachines() {
+        let a = PaneTab.canonicalWebKey(url: URL(string: "HTTPS://Example.COM:443"), node: nil, mainMachine: "hub-box")
+        let b = PaneTab.canonicalWebKey(url: URL(string: "https://example.com/"), node: "laptop", mainMachine: "hub-box")
+        XCTAssertEqual(a, b)
+
+        let local1 = PaneTab.canonicalWebKey(url: URL(string: "http://127.0.0.1:8080"), node: nil, mainMachine: "hub-box")
+        let local2 = PaneTab.canonicalWebKey(url: URL(string: "http://localhost:8080/"), node: "hub-box", mainMachine: "hub-box")
+        let localOther = PaneTab.canonicalWebKey(url: URL(string: "http://localhost:8080/"), node: "laptop", mainMachine: "hub-box")
+        XCTAssertEqual(local1, local2)
+        XCTAssertNotEqual(local1, localOther)
+
+        let file1 = PaneTab.canonicalWebKey(url: URL(fileURLWithPath: "/tmp//a/../demo.html"), node: nil, mainMachine: "hub-box")
+        let file2 = PaneTab.canonicalWebKey(url: URL(fileURLWithPath: "/tmp/demo.html"), node: "hub-box", mainMachine: "hub-box")
+        let fileOther = PaneTab.canonicalWebKey(url: URL(fileURLWithPath: "/tmp/demo.html"), node: "laptop", mainMachine: "hub-box")
+        XCTAssertEqual(file1, file2)
+        XCTAssertNotEqual(file1, fileOther)
+
+        XCTAssertNil(PaneTab.canonicalWebKey(url: nil, node: nil, mainMachine: "hub-box"))
+    }
+
+    func testCanonicalizeCollapsesRetiredMembersDuplicateWebsAndBlankTabs() {
+        let web1 = UUID()
+        let web2 = UUID()
+        let blank1 = UUID()
+        let blank2 = UUID()
+        let urls: [UUID: URL?] = [
+            web1: URL(string: "https://example.test"),
+            web2: URL(string: "https://EXAMPLE.TEST/"),
+            blank1: nil,
+            blank2: nil,
+        ]
+        var strip = PaneTabStrip(tabs: [
+            .member("retired-worker"),
+            .member("live-worker"),
+            .member("main-scope"),
+            .web(web1),
+            .web(web2),
+            .web(blank1),
+            .web(blank2),
+            .artifact(sessionID: "retired-worker", relPath: "./notes/spec.md"),
+            .artifact(sessionID: "live-worker", relPath: "notes/spec.md"),
+        ])
+
+        let changed = strip.canonicalize(
+            resolveSession: { id in id == "retired-worker" ? "live-worker" : id },
+            excluding: "main-scope",
+            mainMachine: "hub-box",
+            webKey: { id in
+                guard let url = urls[id] ?? nil else { return nil }
+                return PaneTab.canonicalWebKey(url: url, node: nil, mainMachine: "hub-box")
+            }
+        )
+
+        XCTAssertTrue(changed)
+        XCTAssertEqual(strip.tabs, [
+            .member("live-worker"),
+            .web(web1),
+            .web(blank1),
+            .artifact(sessionID: "live-worker", relPath: "notes/spec.md"),
+        ])
+    }
+
+    func testBrainArtifactExtractionMatchesCanonicalArtifactPaths() {
+        let art = PaneTab.brainArtifact(from: "/home/ada/.gemini/brain/sess-1/./plan.md")
+        XCTAssertEqual(art?.sessionID, "sess-1")
+        XCTAssertEqual(art?.relPath, "plan.md")
+        XCTAssertNil(PaneTab.brainArtifact(from: "/home/ada/.gemini/brain/sess-1/plan.md", forceSource: true))
+        XCTAssertNil(PaneTab.brainArtifact(from: "/repo/src/main.swift"))
+    }
 }

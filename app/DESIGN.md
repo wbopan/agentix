@@ -852,17 +852,20 @@ How to build it (use these, do not write another):
     `Overview` at top, lists open tabs with live `AgentIcon` / file / web icons, active checkmark,
     per-row `×` close button (keeping the menu open while tabs remain), `+ New Web Page`, and
     `Close All` (when 2+ tabs are open).
-  - Opening or switching tabs and tapping Back inside an open drawer swap in place with `.fadeSwap`
-    (no horizontal push/pop slide of duplicate headers), while sliding the drawer open/closed over
-    the main chat and dragging the left-edge peel (`phonePop`) keep their sideways slide motion.
-    Opening a main conversation dismisses the drawer. Every floating-bar drawer page
-    (`MembersView.topBar` for Overview and `PhoneMemberPane`, plus `PhoneArtifactPage` and
-    `PhoneFilePage`; never `PhoneWebPage`, whose solid bar sits above `PageView`) always renders
-    `TopEdgeBlur(depth: MembersView.topBarBlurDepth)` behind its bar controls, and `MembersView`'s
-    stack clips horizontally only (`HorizontalBoundsClip`, never all-edges `.clipped`) so
-    interactive left-edge `phonePop` peels do not leak sideways while scrolled content and
-    `TopEdgeBlur` extend seamlessly into the status bar and home-indicator safe areas (guarded by
-    `scripts/agent-state-check.js`).
+  - **Browser-style swipe & tab uniqueness**: opening or switching tabs and tapping `<` inside an
+    open drawer swap in place with `.fadeSwap` (no horizontal push/pop slide of duplicate headers),
+    while a horizontal edge swipe from any tab or Overview always slides the entire right drawer
+    off in one step back to the main chat and preserves the active tab so swiping back from the
+    right edge returns straight to that same tab. Companion tabs are strictly unique per scope
+    across iPhone, iPad, and Mac: re-opening an already-open conversation (including retired or
+    aliased board IDs), file, artifact, web page, or desktop switches to the existing tab instead
+    of opening a duplicate. Opening a main conversation dismisses the drawer. Every floating-bar
+    drawer page (`MembersView.topBar` for Overview and `PhoneMemberPane`, plus `PhoneArtifactPage`
+    and `PhoneFilePage`; never `PhoneWebPage`, whose solid bar sits above `PageView`) always
+    renders `TopEdgeBlur(depth: MembersView.topBarBlurDepth)` behind its bar controls, and
+    `MembersView` clips horizontally only (`HorizontalBoundsClip`, never all-edges `.clipped`) so
+    scrolled content and `TopEdgeBlur` extend seamlessly into the status bar and home-indicator
+    safe areas (guarded by `scripts/agent-state-check.js`).
 - **Drawer depth**: what slides
  over something else reads as on top of it. On the iPhone the chat pushed aside by Chats is a card
  with the screen's continuous corners (0 when closed, the screen's own radius when out), a

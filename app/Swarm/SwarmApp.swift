@@ -336,15 +336,15 @@ final class Nav {
         }
     }
 
-    // MARK: iPhone right drawer: tabbed page stack
+    // MARK: iPhone right drawer: browser-style tabbed pane
     //
-    // The drawer tracks a stack of pages over the Overview under a single persistent tab strip:
-    // opening or switching tabs and tapping Back inside an already-open drawer swap cleanly in
-    // place (crossfaded by `MembersView.fadeSwap`), while the interactive left-edge swipe peel
-    // (`phonePop`) slides the top page off to reveal the page under it.
-    // A page opened while the drawer is closed (a link in the main chat) slides the whole drawer
-    // in over the chat, so popping it slides the drawer away. `pane` is always the top of the
-    // stack; setting it pushes (or pops back to a page already in the stack).
+    // The right drawer behaves like a companion browser beside the main chat:
+    // - Swiping right from the left edge (or top bar / Overview) slides the entire drawer off in
+    //   one step back to the main chat while preserving the active tab (`pane`), so swiping back
+    //   from the right edge returns straight to that same tab.
+    // - Switching tabs via the Safari `[N]` switcher or tapping `<` inside the drawer swaps cleanly
+    //   in place (crossfaded by `MembersView.fadeSwap`).
+    // - `phoneDrawer` tracks in-drawer `<` return targets and preview annotation ownership.
 
     var phoneDrawer = PhoneDrawerStack<Pane>()
 
@@ -358,8 +358,6 @@ final class Nav {
         get { phoneDrawer.overChat }
         set { phoneDrawer.overChat = newValue }
     }
-    /// How far the top page has slid off to the right during an interactive left-edge peel, 0...1.
-    var phonePop: CGFloat = 0
     /// Whether the iPhone single-row Safari tab switcher dropdown is currently open in `MembersView`.
     var phoneTabSwitcherOpen = false
 
@@ -376,16 +374,13 @@ final class Nav {
         guard !replacingTop else { return }
         if pane == .members {
             phoneDrawer.reset()
-            phonePop = 0
             return
         }
         // Switching or opening tabs inside the already-open iPhone right drawer swaps cleanly in
-        // place under the persistent Safari Compact tab bar (crossfaded by `MembersView.fadeSwap`),
-        // never sliding sideways like a legacy push stack.
+        // place under the single-row Safari switcher bar (crossfaded by `MembersView.fadeSwap`).
         withoutAnimation {
             let drawerOpen = drawer == .swarm
             _ = phoneDrawer.sync(to: pane, isOverview: false, drawerOpen: drawerOpen)
-            phonePop = 0
         }
     }
 
@@ -414,19 +409,19 @@ final class Nav {
         pane = page
     }
 
-    /// Whether popping the top page reveals another page in the drawer (otherwise it reveals the chat).
+    /// Whether tapping `<` reveals another page in the drawer (otherwise it slides back to chat).
     var phonePopsInDrawer: Bool {
         phoneDrawer.popsInDrawer
     }
 
-    /// The drawer's Back: returns in place to the page under it (Overview / prior tab) without a
-    /// sideways slide, or slides the whole drawer off back to the main chat.
+    /// The drawer's `<` button: returns in place to the page under it (Overview / prior tab)
+    /// without a sideways slide, or slides the whole drawer back to the main chat while keeping
+    /// the active tab intact.
     func phoneBack(then done: (() -> Void)? = nil) {
         dismissKeyboard()
         phoneTabSwitcherOpen = false
         guard phonePopsInDrawer else {
-            withAnimation(Self.slide) { drawer = .none } completion: { [weak self] in
-                self?.resetPhonePane()
+            withAnimation(Self.slide) { drawer = .none } completion: {
                 done?()
             }
             return
@@ -435,11 +430,10 @@ final class Nav {
         done?()
     }
 
-    /// Ends a pop once the top page is off screen: the page under it becomes the top.
+    /// Returns in place to the page under the top of `phoneDrawer` (or Overview).
     func finishPhonePop() {
         withoutAnimation {
             pane = phoneDrawer.pageUnderTop ?? .members
-            phonePop = 0
         }
     }
     /// The peer (or Overview) remembered behind content stacked in `pane`, used by Back and `⌘W`.
@@ -652,7 +646,8 @@ final class Nav {
                 if case .web(let id) = tab { return validWebIDs.contains(id) }
                 return true
             }
-            if !kept.isEmpty { cleaned[scope] = PaneTabStrip(tabs: kept) }
+            let deduped = PaneTabStrip(tabs: kept).deduplicated(mainMachine: API.mainMachine)
+            if !deduped.isEmpty { cleaned[scope] = deduped }
         }
         return cleaned
     }
@@ -669,6 +664,21 @@ final class Nav {
         paneTabStrips[scope]?.tabs ?? []
     }
 
+    /// Normalizes a `PaneTab` against current session-ID aliases and artifact path formatting.
+    func canonicalTab(_ tab: PaneTab) -> PaneTab {
+        switch tab {
+        case .member(let id):
+            return .member(resolvedSessionID(id))
+        case .artifact(let sid, let relPath):
+            return .artifact(
+                sessionID: resolvedSessionID(sid),
+                relPath: PaneTab.normalizedArtifactPath(relPath)
+            )
+        default:
+            return tab
+        }
+    }
+
     /// The open `PaneTab` matching the currently visible right-pane subpage, or `nil` on Overview
     /// or when a legacy restored subpage is not tracked in `paneTabStrips[scope]`.
     func activePaneTab(in scope: String) -> PaneTab? {
@@ -676,30 +686,38 @@ final class Nav {
         case .members:
             nil
         case .member(let id):
-            .member(id)
+            .member(resolvedSessionID(id))
         case .web(let id):
             .web(id)
         case .file(let ref):
             .file(ref)
         case .artifact(let relPath, let sid):
-            .artifact(sessionID: sid ?? artifactSessionID ?? scope, relPath: relPath)
+            .artifact(
+                sessionID: resolvedSessionID(sid ?? artifactSessionID ?? scope),
+                relPath: PaneTab.normalizedArtifactPath(relPath)
+            )
         case .desktop(let node):
             .desktop(node)
         }
         guard let candidate else { return nil }
-        return openPaneTabs(in: scope).first(where: { $0.id == candidate.id })
+        let mainMachine = API.mainMachine
+        let targetKey = candidate.canonicalID(mainMachine: mainMachine)
+        return openPaneTabs(in: scope).first(where: { canonicalTab($0).canonicalID(mainMachine: mainMachine) == targetKey })
     }
 
     private func paneMatches(_ page: Pane, _ tab: PaneTab, defaultArtifactScope: String) -> Bool {
-        switch (page, tab) {
+        let mainMachine = API.mainMachine
+        let canonical = canonicalTab(tab)
+        switch (page, canonical) {
         case (.member(let a), .member(let b)):
-            return a == b
+            return resolvedSessionID(a) == b
         case (.web(let a), .web(let b)):
             return a == b
         case (.file(let a), .file(let b)):
-            return PaneTab.file(a).id == PaneTab.file(b).id
+            return PaneTab.file(a).canonicalID(mainMachine: mainMachine) == PaneTab.file(b).canonicalID(mainMachine: mainMachine)
         case (.artifact(let a, let aSid), .artifact(let bSid, let b)):
-            return a == b && (aSid ?? defaultArtifactScope) == bSid
+            return PaneTab.normalizedArtifactPath(a) == b
+                && resolvedSessionID(aSid ?? defaultArtifactScope) == bSid
         case (.desktop(let a), .desktop(let b)):
             return a == b
         default:
@@ -708,7 +726,8 @@ final class Nav {
     }
 
     private func paneForTab(_ tab: PaneTab) -> Pane {
-        switch tab {
+        let canonical = canonicalTab(tab)
+        switch canonical {
         case .member(let id): .member(id)
         case .web(let id): .web(id)
         case .file(let ref): .file(ref)
@@ -720,29 +739,37 @@ final class Nav {
     /// Records `tab` into `scope`'s inline tab strip without duplicating equivalent entries.
     func recordPaneTab(_ tab: PaneTab, in scope: String?) {
         guard let scope, !scope.isEmpty else { return }
+        let canonical = canonicalTab(tab)
+        if case .member(let sid) = canonical, sid.isEmpty || sid == resolvedSessionID(scope) {
+            return
+        }
         var strip = paneTabStrips[scope] ?? PaneTabStrip()
-        strip.open(tab)
+        strip.open(canonical, mainMachine: API.mainMachine)
         paneTabStrips[scope] = strip
         savePaneTabStrips()
     }
 
-    /// Switches the right pane to `tab` (and ensures it is recorded in `scope`'s strip).
+    /// Switches the right pane to `tab` (and ensures it is recorded uniquely in `scope`'s strip).
     func selectPaneTab(_ tab: PaneTab, in scope: String) {
-        recordPaneTab(tab, in: scope)
-        switch tab {
+        let canonical = canonicalTab(tab)
+        switch canonical {
         case .member(let id):
-            guard id != current else {
+            let activeMain = current.map(resolvedSessionID)
+            guard !id.isEmpty, id != activeMain else {
                 pane = .members
                 return
             }
+            recordPaneTab(.member(id), in: scope)
             if split {
                 showAgent(.member(id))
             } else {
                 phoneOpen(.member(id))
             }
         case .web(let id):
+            recordPaneTab(.web(id), in: scope)
             show(id)
         case .file(let ref):
+            recordPaneTab(.file(ref), in: scope)
             if split {
                 pane = .file(ref)
                 setShowPane(true, animated: false)
@@ -750,6 +777,8 @@ final class Nav {
                 phoneOpen(.file(ref))
             }
         case .artifact(let sid, let relPath):
+            guard !sid.isEmpty, !relPath.isEmpty else { return }
+            recordPaneTab(.artifact(sessionID: sid, relPath: relPath), in: scope)
             artifactSessionID = sid
             if split {
                 pane = .artifact(relPath, sessionID: sid)
@@ -758,6 +787,7 @@ final class Nav {
                 phoneOpen(.artifact(relPath, sessionID: sid))
             }
         case .desktop(let node):
+            recordPaneTab(.desktop(node), in: scope)
             openDesktop(node, in: scope)
         }
     }
@@ -765,31 +795,37 @@ final class Nav {
     /// Closes `tab` from `scope`'s inline strip, pruning any stale `agentPane` / `phoneDrawer`
     /// references, and selecting the neighbor tab or Overview if `tab` was active.
     func closePaneTab(_ tab: PaneTab, in scope: String) {
-        let wasActive = paneMatches(pane, tab, defaultArtifactScope: scope)
+        let mainMachine = API.mainMachine
+        let canonical = canonicalTab(tab)
+        let wasActive = paneMatches(pane, canonical, defaultArtifactScope: scope)
         var strip = paneTabStrips[scope] ?? PaneTabStrip()
-        let wasInStrip = strip.tabs.contains(where: { $0.id == tab.id })
-        let nextTab = strip.close(tab, active: wasActive ? tab : activePaneTab(in: scope))
+        let wasInStrip = strip.contains(canonical, mainMachine: mainMachine)
+        let nextTab = strip.close(
+            canonical,
+            active: wasActive ? canonical : activePaneTab(in: scope),
+            mainMachine: mainMachine
+        )
         paneTabStrips[scope] = strip.isEmpty ? nil : strip
         savePaneTabStrips()
 
-        if case .web(let id) = tab {
+        if case .web(let id) = canonical {
             removeWebTabBacking(id, in: scope)
-        } else if case .desktop(let node) = tab {
+        } else if case .desktop(let node) = canonical {
             if var list = openDesktops[scope] {
                 list.removeAll { $0 == node }
                 openDesktops[scope] = list.isEmpty ? nil : list
             }
             if desktopCover == node { desktopCover = nil }
         }
-        prunePaneHistory(matching: tab, in: scope)
+        prunePaneHistory(matching: canonical, in: scope)
 
-        if let rememberedAgent = agentPane, paneMatches(rememberedAgent, tab, defaultArtifactScope: scope) {
+        if let rememberedAgent = agentPane, paneMatches(rememberedAgent, canonical, defaultArtifactScope: scope) {
             agentPane = nil
         }
 
         if !split {
             phoneDrawer.mapPagesInPlace { page in
-                paneMatches(page, tab, defaultArtifactScope: scope) ? nil : page
+                paneMatches(page, canonical, defaultArtifactScope: scope) ? nil : page
             }
             if openPaneTabs(in: scope).isEmpty {
                 phoneTabSwitcherOpen = false
@@ -807,7 +843,6 @@ final class Nav {
             }
             if !split, pane == .members {
                 phoneDrawer.reset()
-                phonePop = 0
             }
             return
         }
@@ -825,7 +860,6 @@ final class Nav {
                     replacingTop = true
                     defer { replacingTop = false }
                     pane = targetPane
-                    phonePop = 0
                 }
             }
         } else {
@@ -833,14 +867,16 @@ final class Nav {
             agentPane = .members
             if !split {
                 phoneDrawer.reset()
-                phonePop = 0
             }
         }
     }
 
     func closeOtherPaneTabs(keeping tab: PaneTab, in scope: String) {
+        let mainMachine = API.mainMachine
+        let canonical = canonicalTab(tab)
+        let keepKey = canonical.canonicalID(mainMachine: mainMachine)
         let existing = openPaneTabs(in: scope)
-        for other in existing where other.id != tab.id {
+        for other in existing where canonicalTab(other).canonicalID(mainMachine: mainMachine) != keepKey {
             if case .web(let id) = other {
                 removeWebTabBacking(id, in: scope)
             } else if case .desktop(let node) = other {
@@ -851,23 +887,23 @@ final class Nav {
                 if desktopCover == node { desktopCover = nil }
             }
         }
-        if let rememberedAgent = agentPane, !paneMatches(rememberedAgent, tab, defaultArtifactScope: scope) {
+        if let rememberedAgent = agentPane, !paneMatches(rememberedAgent, canonical, defaultArtifactScope: scope) {
             agentPane = nil
         }
         if var history = paneHistories[scope] {
-            history.removeAll { $0 != .members && !paneMatches($0, tab, defaultArtifactScope: scope) }
+            history.removeAll { $0 != .members && !paneMatches($0, canonical, defaultArtifactScope: scope) }
             paneHistories[scope] = history
         }
         if !split {
             phoneDrawer.mapPagesInPlace { page in
-                paneMatches(page, tab, defaultArtifactScope: scope) ? page : nil
+                paneMatches(page, canonical, defaultArtifactScope: scope) ? page : nil
             }
         }
         var strip = paneTabStrips[scope] ?? PaneTabStrip()
-        strip.closeOthers(keeping: tab)
+        strip.closeOthers(keeping: canonical, mainMachine: mainMachine)
         paneTabStrips[scope] = strip.isEmpty ? nil : strip
         savePaneTabStrips()
-        selectPaneTab(tab, in: scope)
+        selectPaneTab(canonical, in: scope)
     }
 
     /// Closes every open companion tab in `scope` and returns cleanly to Overview.
@@ -894,7 +930,6 @@ final class Nav {
         agentPane = .members
         if !split {
             phoneDrawer.reset()
-            phonePop = 0
             phoneTabSwitcherOpen = false
         }
     }
@@ -1048,9 +1083,170 @@ final class Nav {
         }
     }
 
-    private func resolvedSessionID(_ id: String) -> String {
-        guard let map = appModel?.createdNew, !map.isEmpty else { return id }
-        return SwarmRouting.resolvedSession(id, replacements: map)
+    func resolvedSessionID(_ id: String) -> String {
+        guard let model = appModel else {
+            return id.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let boardSessions = model.boardLabels.compactMapValues(\.session)
+        return SwarmRouting.canonicalSessionID(
+            id,
+            replacements: model.createdNew,
+            boardIDs: model.boardIDs,
+            boardRetired: model.boardRetired,
+            boardSessions: boardSessions
+        )
+    }
+
+    /// Reconciles persisted and live right-pane tabs against live session-ID aliases
+    /// (`createdNew`, `boardRetired`, `boardIDs`, `boardLabels`), canonical file/artifact paths,
+    /// and canonical web URLs so every tab across iPhone, iPad, and Mac stays strictly unique.
+    func reconcilePaneTabs(using model: AppModel) {
+        appModel = model
+        let boardSessions = model.boardLabels.compactMapValues(\.session)
+        let replacements = model.createdNew
+        let boardIDs = model.boardIDs
+        let boardRetired = model.boardRetired
+        let mainMachine = API.mainMachine
+        let resolve: (String) -> String = { raw in
+            SwarmRouting.canonicalSessionID(
+                raw,
+                replacements: replacements,
+                boardIDs: boardIDs,
+                boardRetired: boardRetired,
+                boardSessions: boardSessions
+            )
+        }
+
+        var webRemap: [UUID: UUID] = [:]
+        var stripsChanged = false
+        var webBackingToDrop: [(UUID, String)] = []
+
+        for scope in Array(paneTabStrips.keys) {
+            var strip = paneTabStrips[scope] ?? PaneTabStrip()
+            let before = strip
+            strip.tabs.removeAll { tab in
+                if case .web(let id) = tab { return webTabs[id] == nil }
+                return false
+            }
+            var keptWebByKey: [String: UUID] = [:]
+            var firstBlankWeb: UUID?
+
+            for tab in strip.tabs {
+                if case .web(let id) = tab, let web = webTabs[id] {
+                    if let key = PaneTab.canonicalWebKey(url: web.url, node: web.node, mainMachine: mainMachine) {
+                        if let kept = keptWebByKey[key] {
+                            webRemap[id] = kept
+                            webBackingToDrop.append((id, scope))
+                        } else {
+                            keptWebByKey[key] = id
+                        }
+                    } else if let kept = firstBlankWeb {
+                        webRemap[id] = kept
+                        webBackingToDrop.append((id, scope))
+                    } else {
+                        firstBlankWeb = id
+                    }
+                }
+            }
+
+            let changed = strip.canonicalize(
+                resolveSession: resolve,
+                excluding: scope,
+                mainMachine: mainMachine,
+                webKey: { id in
+                    guard let web = self.webTabs[id] else { return nil }
+                    return PaneTab.canonicalWebKey(url: web.url, node: web.node, mainMachine: mainMachine)
+                }
+            )
+            if changed || strip != before {
+                paneTabStrips[scope] = strip.isEmpty ? nil : strip
+                stripsChanged = true
+            }
+        }
+
+        let rewritePane: (Pane) -> Pane = { page in
+            switch page {
+            case .member(let id):
+                let next = resolve(id)
+                return next == id ? page : .member(next)
+            case .artifact(let relPath, let sid):
+                let normPath = PaneTab.normalizedArtifactPath(relPath)
+                let nextSID = sid.map(resolve)
+                if normPath == relPath && nextSID == sid { return page }
+                return .artifact(normPath, sessionID: nextSID)
+            case .web(let id):
+                if let kept = webRemap[id] { return .web(kept) }
+                return page
+            default:
+                return page
+            }
+        }
+
+        withoutAnimation {
+            let resolvedCurrent = current.map(resolve)
+            let nextPane = rewritePane(pane)
+            let nextAgentPane = agentPane.map(rewritePane)
+            let hadStack = !phoneDrawer.pages.isEmpty
+            phoneDrawer.mapPagesInPlace { page in
+                let updated = rewritePane(page)
+                if case .member(let id) = updated, id == resolvedCurrent { return nil }
+                return updated
+            }
+            if nextPane != pane {
+                let effectivePane: Pane = {
+                    if case .member(let id) = nextPane, id == resolvedCurrent {
+                        return split ? .members : (phoneDrawer.pages.last ?? .members)
+                    }
+                    return nextPane
+                }()
+                if !split {
+                    if effectivePane == .members {
+                        phoneDrawer.reset()
+                    } else if !hadStack || phoneDrawer.pages.last != effectivePane {
+                        phoneDrawer.replaceTop(with: effectivePane)
+                        if phoneDrawer.pages.isEmpty {
+                            phoneDrawer.pages = [effectivePane]
+                        }
+                    }
+                    replacingTop = true
+                    defer { replacingTop = false }
+                    pane = effectivePane
+                } else {
+                    pane = effectivePane
+                }
+            }
+            if let nextAgentPane, nextAgentPane != agentPane {
+                if case .member(let id) = nextAgentPane, id == resolvedCurrent {
+                    agentPane = .members
+                } else {
+                    agentPane = nextAgentPane
+                }
+            }
+            if let artID = artifactSessionID {
+                let nextArtID = resolve(artID)
+                if nextArtID != artID { artifactSessionID = nextArtID }
+            }
+            for scopeKey in Array(paneHistories.keys) {
+                if var history = paneHistories[scopeKey] {
+                    let resolvedScope = resolve(scopeKey)
+                    history.rewrite { entry in
+                        let updated = rewritePane(entry)
+                        if case .member(let id) = updated, id == resolvedScope { return nil }
+                        return updated
+                    }
+                    paneHistories[scopeKey] = history
+                }
+            }
+            for (dupID, scope) in webBackingToDrop {
+                removeWebTabBacking(dupID, in: scope)
+            }
+            if stripsChanged {
+                savePaneTabStrips()
+                if phoneTabSwitcherOpen, let currentScope = active, openPaneTabs(in: currentScope).isEmpty {
+                    phoneTabSwitcherOpen = false
+                }
+            }
+        }
     }
 
     /// The worker chat on screen in the pane.
@@ -1134,7 +1330,6 @@ final class Nav {
                 if !split {
                     if effectivePane == .members {
                         phoneDrawer.reset()
-                        phonePop = 0
                     } else if !hadStack || phoneDrawer.pages.last != effectivePane {
                         phoneDrawer.replaceTop(with: effectivePane)
                         if phoneDrawer.pages.isEmpty {
@@ -1245,7 +1440,6 @@ final class Nav {
                     replacingTop = true
                     defer { replacingTop = false }
                     pane = next
-                    if next == .members { phonePop = 0 }
                 } else if case .artifact(let relPath, let sid) = pane, sid == oldID {
                     replacingTop = true
                     defer { replacingTop = false }
@@ -1300,7 +1494,9 @@ final class Nav {
     /// Only the main transcript and Overview open an agent alongside the current chat.
     func openBeside(_ conversation: String) {
         let target = resolvedSessionID(conversation)
-        guard target != current else {
+        guard !target.isEmpty else { return }
+        let activeMain = current.map(resolvedSessionID)
+        guard target != activeMain else {
             if split { showAgent(.members) } else { slideClosed() }
             return
         }
@@ -1316,10 +1512,12 @@ final class Nav {
     /// Opens a member beside the conversation; the conversation itself goes back to Overview.
     func showMember(_ conversation: String) {
         let target = resolvedSessionID(conversation)
-        if target != current {
+        guard !target.isEmpty else { return }
+        let activeMain = current.map(resolvedSessionID)
+        if target != activeMain {
             recordPaneTab(.member(target), in: current)
         }
-        showAgent(target == current ? .members : .member(target))
+        showAgent(target == activeMain ? .members : .member(target))
     }
 
     /// Shows an agent page in the right pane.
@@ -1329,19 +1527,22 @@ final class Nav {
     }
 
     func openArtifact(_ relPath: String, in sessionID: String) {
-        guard !relPath.isEmpty else { return }
-        artifactSessionID = sessionID
-        recordPaneTab(.artifact(sessionID: sessionID, relPath: relPath), in: current ?? sessionID)
+        let normalizedPath = PaneTab.normalizedArtifactPath(relPath)
+        let resolvedSID = resolvedSessionID(sessionID)
+        guard !normalizedPath.isEmpty, !resolvedSID.isEmpty else { return }
+        artifactSessionID = resolvedSID
+        recordPaneTab(.artifact(sessionID: resolvedSID, relPath: normalizedPath), in: current ?? resolvedSID)
         if split {
-            pane = .artifact(relPath, sessionID: sessionID)
+            pane = .artifact(normalizedPath, sessionID: resolvedSID)
             setShowPane(true, animated: false)
         } else {
-            phoneOpen(.artifact(relPath, sessionID: sessionID))
+            phoneOpen(.artifact(normalizedPath, sessionID: resolvedSID))
         }
     }
 
     /// Opens a file from a `file://` link beside the conversation (iPad, Mac) or over it (iPhone);
-    /// an HTML file opens as a web page in `scope`.
+    /// an HTML file opens as a web page in `scope`, and `/brain/<sid>/<relPath>` routes to `.artifact`
+    /// so every entry point deduplicates to one tab.
     func openFile(_ ref: FileRef, in scope: String?) {
         var ref = ref
         let named = FileRef.split(ref.path)
@@ -1359,6 +1560,11 @@ final class Nav {
             return
         }
         if ref.machine == "" { ref.machine = nil }
+        if PaneTab.canonicalMachine(ref.machine, mainMachine: API.mainMachine).isEmpty,
+           let artifact = PaneTab.brainArtifact(from: ref.path, forceSource: ref.forceSource) {
+            openArtifact(artifact.relPath, in: artifact.sessionID)
+            return
+        }
         if ref.isPage {
             // The page loads through the ports site from the machine that has the file; swarmd finds it when unknown.
             if let node = ref.machine {
@@ -1493,7 +1699,7 @@ final class Nav {
         paneHistories[scope] = history
     }
 
-    private func prunePaneHistory(matching tab: PaneTab, in scope: String) {
+    func prunePaneHistory(matching tab: PaneTab, in scope: String) {
         guard var history = paneHistories[scope] else { return }
         history.removeAll { paneMatches($0, tab, defaultArtifactScope: scope) }
         paneHistories[scope] = history
@@ -1759,7 +1965,6 @@ final class Nav {
             self.agentPane = .members
             self.artifactSessionID = nil
             self.phoneDrawer.reset()
-            self.phonePop = 0
             self.phoneTabSwitcherOpen = false
         }
         guard afterSlide || drawer == .swarm, pane != .members else { return reset() }
@@ -1859,8 +2064,6 @@ struct RootView: View {
     @State private var dragOffset: CGFloat = 0
     @State private var isDraggingDrawer = false
     @State private var drawerDetentArmed = false
-    /// The current right swipe pops the drawer's top page rather than moving the drawer.
-    @State private var poppingPage = false
     /// The layout in use (drawer when true); changes only while the window is active (`applySize`).
     @State private var compact: Bool?
     /// When the window last became active: the snapshot resizes can still land just after that.
@@ -1889,7 +2092,6 @@ struct RootView: View {
             nav.drawer = .none
             nav.phoneStack = nav.pane == .members ? [] : [nav.pane]
             nav.phoneStackOverChat = nav.pane != .members
-            nav.phonePop = 0
             dragOffset = 0
             isDraggingDrawer = false
         } else {
@@ -2078,66 +2280,34 @@ struct RootView: View {
                                 isDraggingDrawer = true
                                 drawerDetentArmed = false
                                 Haptics.prepareGesture()
-                                // In the open drawer a right swipe pops the top page while one
-                                // sits on another page or the Overview; the drawer itself moves
-                                // only when the chat is what lies underneath.
-                                poppingPage = nav.drawer == .swarm && nav.phonePopsInDrawer
                                 dismissKeyboard()
                             },
                             onChange: { tx in
-                                if poppingPage {
-                                    let progress = min(1, max(0, tx) / max(1, rightWidth))
-                                    nav.phonePop = progress
-                                    let step = DrawerDetentPolicy.step(
-                                        progress: progress,
-                                        wasArmed: drawerDetentArmed,
-                                        threshold: DrawerDetentPolicy.phonePopThreshold
-                                    )
-                                    drawerDetentArmed = step.armed
-                                    if step.fireHaptic { Haptics.threshold() }
-                                } else {
-                                    dragOffset = tx
-                                    let progress: CGFloat
-                                    switch nav.drawer {
-                                    case .none:
-                                        if tx > 0, canOpenLeft {
-                                            progress = DrawerDetentPolicy.directionalProgress(translationX: tx, activeWidth: leftWidth, expectsPositive: true)
-                                        } else if tx < 0, canOpenRight {
-                                            progress = DrawerDetentPolicy.directionalProgress(translationX: tx, activeWidth: rightWidth, expectsPositive: false)
-                                        } else {
-                                            progress = 0
-                                        }
-                                    case .threads:
-                                        progress = DrawerDetentPolicy.directionalProgress(translationX: tx, activeWidth: leftWidth, expectsPositive: false)
-                                    case .swarm:
-                                        progress = DrawerDetentPolicy.directionalProgress(translationX: tx, activeWidth: rightWidth, expectsPositive: true)
+                                dragOffset = tx
+                                let progress: CGFloat
+                                switch nav.drawer {
+                                case .none:
+                                    if tx > 0, canOpenLeft {
+                                        progress = DrawerDetentPolicy.directionalProgress(translationX: tx, activeWidth: leftWidth, expectsPositive: true)
+                                    } else if tx < 0, canOpenRight {
+                                        progress = DrawerDetentPolicy.directionalProgress(translationX: tx, activeWidth: rightWidth, expectsPositive: false)
+                                    } else {
+                                        progress = 0
                                     }
-                                    let step = DrawerDetentPolicy.step(progress: progress, wasArmed: drawerDetentArmed)
-                                    drawerDetentArmed = step.armed
-                                    if step.fireHaptic { Haptics.threshold() }
+                                case .threads:
+                                    progress = DrawerDetentPolicy.directionalProgress(translationX: tx, activeWidth: leftWidth, expectsPositive: false)
+                                case .swarm:
+                                    progress = DrawerDetentPolicy.directionalProgress(translationX: tx, activeWidth: rightWidth, expectsPositive: true)
                                 }
+                                let step = DrawerDetentPolicy.step(progress: progress, wasArmed: drawerDetentArmed)
+                                drawerDetentArmed = step.armed
+                                if step.fireHaptic { Haptics.threshold() }
                             },
                             onEnd: { tx, vx in
                                 nav.endDrawerDrag()
                                 isDraggingDrawer = false
                                 let wasArmed = drawerDetentArmed
                                 drawerDetentArmed = false
-                                if poppingPage {
-                                    poppingPage = false
-                                    let passed = tx > rightWidth * 0.3 || (tx > 24 && vx > 420)
-                                    let committed = passed && vx >= -100
-                                    if DrawerDetentPolicy.shouldFireOnCommit(committed: committed, wasArmed: wasArmed) {
-                                        Haptics.threshold()
-                                    }
-                                    if committed {
-                                        withAnimation(Nav.slide) { nav.phonePop = 1 } completion: {
-                                            nav.finishPhonePop()
-                                        }
-                                    } else {
-                                        withAnimation(Nav.slide) { nav.phonePop = 0 }
-                                    }
-                                    return
-                                }
                                 let activeWidth = (nav.drawer == .swarm || (nav.drawer == .none && tx < 0)) ? rightWidth : leftWidth
                                 let passed = abs(tx) > activeWidth * 0.22 || (abs(tx) > 24 && abs(vx) > 420)
                                 var next = nav.drawer
@@ -2153,23 +2323,19 @@ struct RootView: View {
                                 if DrawerDetentPolicy.shouldFireOnCommit(committed: next != nav.drawer, wasArmed: wasArmed) {
                                     Haptics.threshold()
                                 }
-                                // Swiping a page opened from the chat off the chat drops it.
-                                let dropsPage = nav.drawer == .swarm && next == .none && nav.phoneStackOverChat
+                                // Browser-tab model: swiping back to main chat preserves the active
+                                // right-drawer tab so swiping back returns directly to that tab.
                                 withAnimation(Nav.slide) {
                                     dragOffset = 0
                                     nav.drawer = next
-                                } completion: {
-                                    if dropsPage, nav.drawer == .none { nav.resetPhonePane() }
                                 }
                             },
                             onCancel: {
                                 nav.endDrawerDrag()
                                 isDraggingDrawer = false
                                 drawerDetentArmed = false
-                                poppingPage = false
                                 withAnimation(Nav.slide) {
                                     dragOffset = 0
-                                    nav.phonePop = 0
                                 }
                             }
                         )
@@ -2566,6 +2732,15 @@ private struct Detail: View {
             if !updates.isEmpty {
                 nav.applyRecycledMembers(updates)
             }
+        }
+        .onChange(of: model.boardIDs, initial: true) { _, _ in
+            nav.reconcilePaneTabs(using: model)
+        }
+        .onChange(of: model.boardRetired, initial: true) { _, _ in
+            nav.reconcilePaneTabs(using: model)
+        }
+        .onChange(of: model.boardLabels, initial: true) { _, _ in
+            nav.reconcilePaneTabs(using: model)
         }
     }
 }

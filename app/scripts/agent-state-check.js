@@ -336,6 +336,17 @@ if (bad) process.exit(1);
   ) {
     drawerProblems.push("SwarmApp.swift: Nav must provide closeAllPaneTabs(in:) and isPhoneTabSwitcherVisible(in:) and gate DrawerPanGesture on !nav.isPhoneTabSwitcherVisible(...)");
   }
+  if (/\bpoppingPage\b/.test(appSrcForTabs) || /\bdropsPage\b/.test(appSrcForTabs)) {
+    drawerProblems.push("SwarmApp.swift: iPhone right-drawer swipe must slide directly back to main chat while preserving the active tab (never pop tab-to-Overview or reset pane on swipe-close)");
+  }
+  if (
+    !appSrcForTabs.includes("SwarmRouting.canonicalSessionID(") ||
+    !appSrcForTabs.includes("func reconcilePaneTabs(") ||
+    !tabsSrc.includes("PaneTab.canonicalWebKey(") ||
+    !tabsSrc.includes("func navigateWebTab(")
+  ) {
+    drawerProblems.push("SwarmApp.swift / PaneTabs.swift: must canonicalize sessions via SwarmRouting.canonicalSessionID, reconcile tabs via reconcilePaneTabs, and deduplicate web tabs via PaneTab.canonicalWebKey + navigateWebTab");
+  }
 
   if (drawerProblems.length) {
     console.error("phone drawer top-edge blur check FAILED:\n  " + drawerProblems.join("\n  "));

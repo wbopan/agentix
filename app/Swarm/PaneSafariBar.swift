@@ -488,8 +488,7 @@ struct PaneSafariBar: View {
                 height: Self.circleSize,
                 fontSize: Self.labelSize,
                 onSelect: { next in
-                    nav.recordPaneTab(.artifact(sessionID: artSID, relPath: next), in: scopeID)
-                    nav.pane = .artifact(next, sessionID: artSID)
+                    nav.openArtifact(next, in: artSID)
                 },
                 onReload: onArtifactReload
             )
@@ -760,8 +759,7 @@ struct SafariAddressCapsule: View {
             cancelEditing()
             return
         }
-        tab.open(url)
-        nav.saveTabs()
+        nav.navigateWebTab(tab, to: url, in: scopeID)
         editing = false
         focused = false
     }
