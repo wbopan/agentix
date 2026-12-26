@@ -221,6 +221,17 @@ final class TimelineTickLayoutTests: XCTestCase {
             carryIdleTail: true
         )
         XCTAssertEqual(tailBlocked, [TimelineContextPoint(ts: 2000, frac: 0.69)])
+
+        // Compaction after last point also blocks stale idle tail extension.
+        let tailCompacted = TimelineTrackGeometry.visibleContextPoints(
+            [TimelineContextPoint(ts: 2000, frac: 0.69)],
+            windowStart: 0,
+            windowEnd: 95_000,
+            recycles: [],
+            compactions: [40_000],
+            carryIdleTail: true
+        )
+        XCTAssertEqual(tailCompacted, [TimelineContextPoint(ts: 2000, frac: 0.69)])
     }
 
     func testCanvasSpanAndSpendScalingAndAxisLabel() {
@@ -252,13 +263,25 @@ final class TimelineTickLayoutTests: XCTestCase {
         XCTAssertEqual(TimelineTrackGeometry.spendScaleCeiling(windowPeak: 0, allPeak: 0), 0.05, accuracy: 0.0001)
         XCTAssertEqual(TimelineTrackGeometry.spendScaleCeiling(windowPeak: .nan, allPeak: .infinity), 0.05, accuracy: 0.0001)
 
-        // Compact left-axis dollar labels.
+        // Compact left-axis dollar labels: no "$0.00", clean rounding boundaries, K compression >= $1K.
         XCTAssertNil(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0))
         XCTAssertNil(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0.0004))
+        XCTAssertNil(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0.0005))
         XCTAssertNil(TimelineTrackGeometry.spendAxisLabel(maxSpend: .nan))
+        XCTAssertNil(TimelineTrackGeometry.spendAxisLabel(maxSpend: .infinity))
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0.004), "$0.01")
         XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0.22), "$0.22")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0.994), "$0.99")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0.995), "$1.0")
         XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 6.61), "$6.6")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 9.94), "$9.9")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 9.95), "$10")
         XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 12.4), "$12")
         XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 128.7), "$129")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 999.4), "$999")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 999.5), "$1.0K")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 1500), "$1.5K")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 9950), "$10K")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 12_500), "$13K")
     }
 }

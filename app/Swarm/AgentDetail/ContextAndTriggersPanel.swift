@@ -502,22 +502,38 @@ enum AgentCardInfoCache {
 }
 
 @MainActor
-func loadInfo(id: String, isBusy: Bool, model: AppModel, onUpdate: @escaping (SessionInfo) -> Void) async {
+func loadInfo(
+    id: String,
+    isBusy: Bool,
+    model: AppModel,
+    onUpdate: @escaping (SessionInfo) -> Void,
+    onFailure: (() -> Void)? = nil
+) async {
     var loaded = AgentCardInfoCache.get(id) != nil
     var retries = 0
     while !Task.isCancelled {
-        if let fresh = try? await model.api.info(id) {
+        do {
+            let fresh = try await model.api.info(id)
+            guard !Task.isCancelled else { return }
             AgentCardInfoCache.set(fresh)
             onUpdate(fresh)
             loaded = true
             retries = 0
-        } else if !loaded && retries < 3 {
-            retries += 1
-            let delay: Double = retries == 1 ? 1.0 : (retries == 2 ? 2.0 : 3.5)
-            try? await Task.sleep(for: .seconds(delay))
-            continue
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            if !loaded && retries < 3 {
+                retries += 1
+                let delay: Double = retries == 1 ? 1.0 : (retries == 2 ? 2.0 : 3.5)
+                try? await Task.sleep(for: .seconds(delay))
+                continue
+            }
+            if !loaded {
+                onFailure?()
+            }
         }
-        guard isBusy else { return }
+        guard isBusy, !Task.isCancelled else { return }
         try? await Task.sleep(for: .seconds(30))
     }
 }

@@ -52,6 +52,8 @@ public struct TimelineTrackGeometry: Equatable, Sendable {
     /// Smallest non-zero visual height fraction inside `[0K .. max]` so low non-zero usage stays
     /// distinguishable from an exact zero floor without artificially floating mid-track.
     public static let minNonZeroFraction: Double = 0.015
+    /// Minimum USD spend value considered visible for spend bars, peak readouts, and axis labels.
+    public static let minVisibleSpend: Double = 0.0005
 
     public let compact: Bool
     public let canvasHeight: Double
@@ -130,18 +132,26 @@ public struct TimelineTrackGeometry: Equatable, Sendable {
     /// spike in the 72h buffer cannot crush recent bars into flat dots. Falls back to the full buffer
     /// peak when the active window is empty so scrolled-back history still scales proportionally.
     public static func spendScaleCeiling(windowPeak: Double, allPeak: Double) -> Double {
-        if windowPeak.isFinite, windowPeak > 0.0005 { return max(0.01, windowPeak) }
-        if allPeak.isFinite, allPeak > 0.0005 { return max(0.01, allPeak) }
+        if windowPeak.isFinite, windowPeak > minVisibleSpend { return max(0.01, windowPeak) }
+        if allPeak.isFinite, allPeak > minVisibleSpend { return max(0.01, allPeak) }
         return 0.05
     }
 
     /// Compact dollar label for the spend track's left-axis ceiling (nil when no spend exists).
+    /// Clamps sub-cent visible values to `$0.01` to match `spendScaleCeiling` and compresses `>= $1K`.
     public static func spendAxisLabel(maxSpend: Double) -> String? {
-        guard maxSpend.isFinite, maxSpend > 0.0005 else { return nil }
-        if maxSpend >= 100 { return "$\(Int(maxSpend.rounded()))" }
-        if maxSpend >= 10 { return String(format: "$%.0f", maxSpend) }
-        if maxSpend >= 1 { return String(format: "$%.1f", maxSpend) }
-        return String(format: "$%.2f", maxSpend)
+        guard maxSpend.isFinite, maxSpend > minVisibleSpend else { return nil }
+        let v = max(0.01, maxSpend)
+        if v >= 999.5 {
+            let k = v / 1000.0
+            if k >= 9.95 {
+                return String(format: "$%.0fK", k)
+            }
+            return String(format: "$%.1fK", k)
+        }
+        if v >= 9.95 { return String(format: "$%.0f", v) }
+        if v >= 0.995 { return String(format: "$%.1f", v) }
+        return String(format: "$%.2f", v)
     }
 
     /// Returns context points within `[windowStart, windowEnd]` plus an interpolated or idle-held
