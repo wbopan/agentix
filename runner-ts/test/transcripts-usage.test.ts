@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DETAIL_FULL } from "../src/engines/agy-steps";
 import { serializeBoundedJson } from "../src/transcript/text";
 import { claudeFind, claudeGateway, claudeSessionMeta } from "../src/engines/claude";
@@ -182,11 +182,17 @@ describe("transcript readers (Claude, Codex, Agy) & PR #26 idle pose", () => {
     expect(xSess.dbItems.some((i) => i.kind === "agent" && String(i.text).includes("All clean."))).toBe(true);
 
     const au = new AgentUse(join(state, "usage.db"), [agyDir], unitCost, claudeDir, join(root, "codex-sessions"));
+    onTestFinished(() => { vi.useRealTimers(); });
+    // Both transcripts are from December 19. Query just before and after they age out.
+    vi.setSystemTime(new Date("2026-12-26T09:00:00Z"));
     au.scan();
-    const rows = au.agents(7, {}, { [cSid]: "Claude Demo", [xSid]: "Codex Demo" });
+    const titles = { [cSid]: "Claude Demo", [xSid]: "Codex Demo" };
+    const rows = au.agents(7, {}, titles);
     expect(rows.length).toBe(2);
     expect(rows.some((r) => r.id === cSid && r.engine === "claude" && r.cost > 0)).toBe(true);
     expect(rows.some((r) => r.id === xSid && r.engine === "codex" && r.cost > 0)).toBe(true);
+    vi.setSystemTime(new Date("2026-12-26T12:00:00Z"));
+    expect(au.agents(7, {}, titles)).toHaveLength(0);
     au.stop();
     store.telemetry.close();
   });
