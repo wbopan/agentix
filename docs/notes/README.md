@@ -1,0 +1,15 @@
+# Engineering Notes
+
+Tacit pitfalls, falsified approaches, cross-module invariants, and verification traps across Agentix subsystems that cannot be read off the code or commit history alone. Skim the matching note before modifying an area.
+
+| Topic | Read when touching |
+| --- | --- |
+| [acp-engines.md](acp-engines.md) | ACP engine hosts, Antigravity/Claude/Codex turn queues, prompt handoff, gateway model catalogs, transcript parsing, or worktree sandboxing |
+| [hub-runner.md](hub-runner.md) | Hub SQLite/DO storage, mirror uplink, send/recycle idempotency, self-hosted Node Hub/APNs, or `runner-ts` CPU/heap hot paths |
+| [hub-overview.md](hub-overview.md) | `hub/src/hub/overview.ts`, `AppModelConnection.swift` (`reconcileOverviewTrack`), `OverviewModels.swift`, `PaneOverviewView.swift`, or Overview ranking/references |
+| [frontend-webkit.md](frontend-webkit.md) | `frontend/src/chat/`, `frontend/src/markdown/`, `app/Swarm/Web/app.css`, `TranscriptWindow.swift`, scroll pinning, animations, selection/quoting, Markdown images, or recycle UI |
+| [ios-chat-host.md](ios-chat-host.md) | `app/Swarm/ChatView.swift`, `ChatWebHost*.swift`, `app/Swarm/WebHost/`, `IOSComposerControls.swift`, `SwarmPane.swift` (iPad top glass), or iOS keyboard/pointer/swap transitions |
+| [ios-swiftui.md](ios-swiftui.md) | Shared SwiftUI/iOS UI, Liquid Glass hit targets, drawer/tab navigation, Agent Detail rendering, mention picker, REST HTTP/2 pools, or iOS background presence |
+| [macos-appkit.md](macos-appkit.md) | `app/Swarm/Platform/Mac/` (`MacChatWebHost.swift`, `MacComposer.swift`, `MacPaneViews.swift`, `MacWindow.swift`), `PaneSafariBar.swift`, `PreviewAnnotation.swift`, or Swift 6 `NSImage` |
+| [navigation-and-gestures.md](navigation-and-gestures.md) | `MacSwipeNavigation.swift`, `NavigationHistory.swift`, `MediaPreviewSheet.swift`, `MacMediaViews.swift`, `FileViewer.swift`, `Shortcuts.swift`, `frontend/src/chat/gestures.ts`, or `paneFocused` / `paneHistories` |
+| [build-and-ci.md](build-and-ci.md) | CI flakes, Playwright `@gate` races, Xcode/RPATH/entitlements, guardrails ratchets, or `runner-ts` test isolation |
