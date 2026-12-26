@@ -192,5 +192,97 @@ final class TimelineTickLayoutTests: XCTestCase {
             carryIdleWhenEmpty: true
         )
         XCTAssertTrue(invalidatedOut.isEmpty)
+
+        // Quiet tail (e.g. idle >24h within a 72h buffer) extends dashed hold to windowEnd when carryIdleTail is enabled.
+        let tailCarried = TimelineTrackGeometry.visibleContextPoints(
+            [
+                TimelineContextPoint(ts: 1000, frac: 0.30),
+                TimelineContextPoint(ts: 2000, frac: 0.69),
+            ],
+            windowStart: 0,
+            windowEnd: 95_000,
+            recycles: [],
+            compactions: [],
+            carryIdleTail: true
+        )
+        XCTAssertEqual(tailCarried, [
+            TimelineContextPoint(ts: 1000, frac: 0.30),
+            TimelineContextPoint(ts: 2000, frac: 0.69, idleAfter: true),
+            TimelineContextPoint(ts: 95_000, frac: 0.69),
+        ])
+
+        // Recycle after last point blocks idle tail extension.
+        let tailBlocked = TimelineTrackGeometry.visibleContextPoints(
+            [TimelineContextPoint(ts: 2000, frac: 0.69)],
+            windowStart: 0,
+            windowEnd: 95_000,
+            recycles: [40_000],
+            compactions: [],
+            carryIdleTail: true
+        )
+        XCTAssertEqual(tailBlocked, [TimelineContextPoint(ts: 2000, frac: 0.69)])
+
+        // Compaction after last point also blocks stale idle tail extension.
+        let tailCompacted = TimelineTrackGeometry.visibleContextPoints(
+            [TimelineContextPoint(ts: 2000, frac: 0.69)],
+            windowStart: 0,
+            windowEnd: 95_000,
+            recycles: [],
+            compactions: [40_000],
+            carryIdleTail: true
+        )
+        XCTAssertEqual(tailCompacted, [TimelineContextPoint(ts: 2000, frac: 0.69)])
+    }
+
+    func testCanvasSpanAndSpendScalingAndAxisLabel() {
+        // Reserving the full trailing bucket keeps an in-progress bucket just past a boundary inside the canvas.
+        // 72h / 1h at +5s past the hour: dataSpan = 71h + 5s, bucketSpan = 72h -> canvasSpan = 72h.
+        let span72 = TimelineTrackGeometry.canvasSpanSeconds(
+            visibleSeconds: 72 * 3600,
+            dataSpanSeconds: 71 * 3600 + 5,
+            bucketCount: 72,
+            bucketSeconds: 3600
+        )
+        XCTAssertEqual(span72, 72 * 3600, accuracy: 0.001)
+
+        // 24h / 15m at +30s past the quarter-hour: 288 * 900s = 259,200s > 287 * 900 + 30.
+        let span24 = TimelineTrackGeometry.canvasSpanSeconds(
+            visibleSeconds: 24 * 3600,
+            dataSpanSeconds: 287 * 900 + 30,
+            bucketCount: 288,
+            bucketSeconds: 900
+        )
+        XCTAssertEqual(span24, 288 * 900, accuracy: 0.001)
+
+        // Visible window peak governs Y-scale so a 40h-old off-screen spike never dwarfs recent bars.
+        XCTAssertEqual(TimelineTrackGeometry.spendScaleCeiling(windowPeak: 0.22, allPeak: 6.61), 0.22, accuracy: 0.0001)
+        // Tiny non-zero window spend clamps to a 1-cent floor instead of dividing by noise.
+        XCTAssertEqual(TimelineTrackGeometry.spendScaleCeiling(windowPeak: 0.004, allPeak: 0.004), 0.01, accuracy: 0.0001)
+        // Empty visible window falls back to full-buffer peak so scrolled-back history stays legible.
+        XCTAssertEqual(TimelineTrackGeometry.spendScaleCeiling(windowPeak: 0, allPeak: 3.66), 3.66, accuracy: 0.0001)
+        XCTAssertEqual(TimelineTrackGeometry.spendScaleCeiling(windowPeak: 0, allPeak: 0), 0.05, accuracy: 0.0001)
+        XCTAssertEqual(TimelineTrackGeometry.spendScaleCeiling(windowPeak: .nan, allPeak: .infinity), 0.05, accuracy: 0.0001)
+
+        // Compact left-axis dollar labels: no "$0.00", clean rounding boundaries, K compression >= $1K.
+        XCTAssertNil(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0))
+        XCTAssertNil(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0.0004))
+        XCTAssertNil(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0.0005))
+        XCTAssertNil(TimelineTrackGeometry.spendAxisLabel(maxSpend: .nan))
+        XCTAssertNil(TimelineTrackGeometry.spendAxisLabel(maxSpend: .infinity))
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0.004), "$0.01")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0.22), "$0.22")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0.994), "$0.99")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0.995), "$1.0")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 6.61), "$6.6")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 9.94), "$9.9")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 9.95), "$10")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 12.4), "$12")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 128.7), "$129")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 999.4), "$999")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 999.5), "$1.0K")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 1500), "$1.5K")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 9950), "$10K")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 12_400), "$12K")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 12_600), "$13K")
     }
 }

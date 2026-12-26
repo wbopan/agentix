@@ -34,6 +34,8 @@ struct AgentCardSheet: View {
 
     @State private var selectedDetent: PresentationDetent = .large
     @State private var info: SessionInfo?
+    @State private var infoLoadFailed = false
+    @State private var infoReloadNonce = 0
     @State private var window: TimelineWindow = .h24
     @State private var selectedSlotIdx: Int? = nil
     @State private var timelineExpanded = true
@@ -106,6 +108,11 @@ struct AgentCardSheet: View {
                     info: info,
                     liveItems: liveItems,
                     compactMode: true,
+                    infoLoadFailed: infoLoadFailed,
+                    onRetryInfo: {
+                        infoLoadFailed = false
+                        infoReloadNonce += 1
+                    },
                     expanded: $timelineExpanded,
                     window: $window,
                     selectedSlotIdx: $selectedSlotIdx,
@@ -172,10 +179,20 @@ struct AgentCardSheet: View {
                 .keyboardShortcut(.cancelAction)
                 .hidden()
         }
-        .task(id: "\(id)|\(state.isBusy)") {
-            await loadInfo(id: id, isBusy: state.isBusy, model: model) { fresh in
-                withAnimation(Motion.slow) { info = fresh }
-            }
+        .task(id: "\(id)|\(state.isBusy)|\(infoReloadNonce)") {
+            infoLoadFailed = false
+            await loadInfo(
+                id: id,
+                isBusy: state.isBusy,
+                model: model,
+                onUpdate: { fresh in
+                    info = fresh
+                    infoLoadFailed = false
+                },
+                onFailure: {
+                    if info == nil { infoLoadFailed = true }
+                }
+            )
         }
         .onReceive(NotificationCenter.default.publisher(for: .openConversationFromDetail)) { note in
             if let conv = note.object as? String {
