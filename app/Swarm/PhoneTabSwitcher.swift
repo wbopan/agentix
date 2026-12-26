@@ -6,9 +6,9 @@ import SwiftUI
 // - Zero tabs open -> trailing slot renders the page's single 44pt Liquid Glass circle (`+`, quick
 //   action, reload, `•••`, or `⊞`) with zero tab chrome.
 // - 1+ tabs open -> trailing slot groups the page's primary action with the Safari rounded-square
-//   tab count glyph `[N]` inside one 80×44pt Liquid Glass capsule, keeping every page's native
-//   center control intact (Overview centered title, FileCapsule, ArtifactCapsuleMenu, in-place
-//   SafariAddressCapsule, Member header) on a single 50pt row.
+//   tab count glyph `[N]` inside one 88×44pt Liquid Glass capsule (two full 44×44pt HIG slots),
+//   keeping every page's native center control intact (Overview centered title, FileCapsule,
+//   ArtifactCapsuleMenu, in-place SafariAddressCapsule, Member header) on a single 50pt row.
 
 /// Safari-style rounded square badge (`[4]`) with optional orange asking dot.
 struct PhoneTabCountBadge: View {
@@ -84,14 +84,17 @@ enum PhoneTabStatus {
 }
 
 /// Shared layout metrics for the iPhone single-row Safari tab switcher (Proposal B).
+/// Each half of the paired trailing capsule keeps a full 44×44pt Apple HIG touch target
+/// (88pt total, matching iPad `PaneSafariBar.trailingInlineControls`).
+@MainActor
 enum PhoneTabMetrics {
-    static let pairedWidth: CGFloat = 80
-    static let pairedSlotWidth: CGFloat = 39.5
+    static let pairedSlotWidth: CGFloat = PaneSafariBar.circleSize
+    static let pairedWidth: CGFloat = PaneSafariBar.circleSize * 2
 }
 
 /// Trailing Liquid Glass control on every iPhone right-drawer page:
 /// - 0 open tabs -> single 44×44pt circular glass control (`primary(44)`).
-/// - 1+ open tabs -> single 80×44pt paired glass capsule `[ primary(39.5) | [N] ]`.
+/// - 1+ open tabs -> single 88×44pt paired glass capsule `[ primary(44) | [N](44) ]`.
 struct PhoneTrailingGlassCluster<Primary: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(AppModel.self) private var model
@@ -108,7 +111,7 @@ struct PhoneTrailingGlassCluster<Primary: View>: View {
                 .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
                 .glassControl(.circle)
         } else {
-            let isOpen = nav.phoneTabSwitcherOpen
+            let isOpen = nav.isPhoneTabSwitcherVisible(in: scopeID)
             let asking = PhoneTabStatus.hasBackgroundAsking(
                 scopeID: scopeID,
                 shown: shown,
@@ -119,11 +122,6 @@ struct PhoneTrailingGlassCluster<Primary: View>: View {
                 primary(PhoneTabMetrics.pairedSlotWidth)
                     .frame(width: PhoneTabMetrics.pairedSlotWidth, height: PaneSafariBar.circleSize)
                     .hitArea(.rect)
-
-                Rectangle()
-                    .fill(Color.tabDivider)
-                    .frame(width: 0.5, height: 18)
-                    .allowsHitTesting(false)
 
                 Button {
                     dismissKeyboard()
@@ -138,6 +136,12 @@ struct PhoneTrailingGlassCluster<Primary: View>: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(tabs.count == 1 ? "1 Open Tab" : "\(tabs.count) Open Tabs")
                 .accessibilityAddTraits(isOpen ? .isSelected : [])
+            }
+            .overlay {
+                Rectangle()
+                    .fill(Color.tabDivider)
+                    .frame(width: 0.5, height: 18)
+                    .allowsHitTesting(false)
             }
             .frame(width: PhoneTabMetrics.pairedWidth, height: PaneSafariBar.circleSize)
             .glassControl(.capsule)
@@ -230,14 +234,20 @@ struct PhoneTabSwitcherDropdown: View {
                 .ignoresSafeArea()
                 .contentShape(.rect)
                 .onTapGesture { dismiss() }
+                .accessibilityElement()
+                .accessibilityLabel("Dismiss Tab Switcher")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { dismiss() }
                 .transition(.opacity)
 
             card
                 .frame(width: cardWidth)
                 .padding(.top, MembersView.topBarHeight + 6)
                 .padding(.trailing, MembersView.topBarHorizontalPad)
+                .accessibilityAction(.escape) { dismiss() }
                 .transition(reduceMotion ? .opacity : .scale(scale: 0.92, anchor: .topTrailing).combined(with: .opacity))
         }
+        .accessibilityAction(.escape) { dismiss() }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
     }
 
@@ -345,7 +355,7 @@ struct PhoneTabSwitcherDropdown: View {
         let title = PaneTabLabel.title(for: tab, scopeID: scopeID, model: model, nav: nav)
         let meta = tabSubtitle(tab)
 
-        return HStack(spacing: 4) {
+        return HStack(spacing: 0) {
             Button {
                 dismiss()
                 nav.selectPaneTab(tab, in: scopeID)
@@ -405,11 +415,10 @@ struct PhoneTabSwitcherDropdown: View {
                     .foregroundStyle(Color.ink2)
                     .frame(width: 24, height: 24)
                     .background(Color.tabCloseFill, in: Circle())
-                    .frame(width: 34, height: 38)
+                    .frame(width: 44, height: 44)
                     .hitArea(.rect)
             }
             .buttonStyle(.plain)
-            .padding(.trailing, 4)
             .accessibilityLabel("Close \(title)")
         }
         .background(isActive ? Color.accentSoft : Color.clear, in: .rect(cornerRadius: Corner.tile))
@@ -428,8 +437,8 @@ struct PhoneTabSwitcherDropdown: View {
                         .font(.system(size: 14, weight: .semibold))
                 }
                 .foregroundStyle(Color.accentColor)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 8)
+                .frame(minHeight: 44)
                 .hitArea(.rect)
             }
             .buttonStyle(.plain)
@@ -447,15 +456,15 @@ struct PhoneTabSwitcherDropdown: View {
                     Text("Close All")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(Color.ink2)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 44)
                         .hitArea(.rect)
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 2)
     }
 
     private func tabSubtitle(_ tab: PaneTab) -> (text: String?, dotOrange: Bool) {

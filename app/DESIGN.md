@@ -845,8 +845,8 @@ How to build it (use these, do not write another):
     which expands full-width while editing a URL, and `Member` icon + title), while the trailing
     slot pairs the page's primary action (`+`, file quick action, artifact reload, web `•••`, or
     member `⊞`) with a Safari-style rounded-square tab count button `[N]` (carrying an orange dot
-    whenever a background tab or peer asks for input) inside one `80 × 44 pt` Liquid Glass capsule
-    (`PhoneTrailingGlassCluster` in `PhoneTabSwitcher.swift`).
+    whenever a background tab or peer asks for input) inside one `88 × 44 pt` Liquid Glass capsule
+    (two full `44 × 44 pt` HIG slots, `PhoneTrailingGlassCluster` in `PhoneTabSwitcher.swift`).
   - **Floating Liquid Glass tab dropdown (`PhoneTabSwitcherDropdown`)**: hosted once at the top of
     `MembersView` below `[N]` so switching pages never unmounts the menu mid-dismissal; pins
     `Overview` at top, lists open tabs with live `AgentIcon` / file / web icons, active checkmark,

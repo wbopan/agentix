@@ -902,6 +902,7 @@ struct SwarmCommands: Commands {
             || model.actionError != nil
         let hasModal = hasSwiftUIModal || activeIOSPresentedViewController() != nil
         let hasPalette = nav?.keys.palette != nil
+            || (nav.map { $0.isPhoneTabSwitcherVisible(in: $0.active) } ?? false)
         let hasSubpage: Bool = {
             guard let nav else { return false }
             let paneVisible = nav.split ? nav.showPane : (nav.drawer == .swarm)
@@ -963,8 +964,14 @@ struct SwarmCommands: Commands {
                 vc.dismiss(animated: true)
             }
         case .dismissPalette:
-            nav?.keys.palette = nil
-            nav?.keys.paletteStep = nil
+            if nav?.keys.palette != nil {
+                nav?.keys.palette = nil
+                nav?.keys.paletteStep = nil
+            } else if let nav, nav.isPhoneTabSwitcherVisible(in: nav.active) {
+                withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : Motion.surface) {
+                    nav.phoneTabSwitcherOpen = false
+                }
+            }
         case .closeSubpage:
             guard let nav else { return }
             if let back = nav.activeFileBack, back() { return }

@@ -667,6 +667,7 @@ extension Nav {
             let next = strip.close(.web(id), active: activePaneTab(in: scope))
             paneTabStrips[scope] = strip.isEmpty ? nil : strip
             savePaneTabStrips()
+            if strip.isEmpty, scope == active { phoneTabSwitcherOpen = false }
             if pane == tab, let next {
                 removeWebTabBacking(id, in: scope)
                 selectPaneTab(next, in: scope)

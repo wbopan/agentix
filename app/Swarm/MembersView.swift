@@ -39,9 +39,9 @@ struct MembersView: View {
         let _ = Perf.count("body.MembersView")
         // Read `@Observable` switcher & tab state unconditionally outside `GeometryReader`
         // without short-circuiting `&&` so SwiftUI always tracks toggles reliably.
-        let rawSwitcherOpen = nav.phoneTabSwitcherOpen
-        let hasTabs = !nav.openPaneTabs(in: scopeID).isEmpty
-        let switcherOpen = rawSwitcherOpen && hasTabs
+        let _ = nav.phoneTabSwitcherOpen
+        let _ = nav.openPaneTabs(in: scopeID)
+        let switcherOpen = nav.isPhoneTabSwitcherVisible(in: scopeID)
         GeometryReader { geo in
             let width = geo.size.width
             let layers = self.layers
@@ -122,6 +122,11 @@ struct MembersView: View {
             }
             nav.phoneTabSwitcherOpen = false
             if nav.pane != .members { nav.resetPhonePane(afterSlide: true) }
+        }
+        .onDisappear {
+            if nav.phoneTabSwitcherOpen {
+                nav.phoneTabSwitcherOpen = false
+            }
         }
     }
 
@@ -244,7 +249,7 @@ struct MembersView: View {
                     }
                 }
 
-                // Symmetric horizontal clearance matching the 80pt paired trailing capsule so
+                // Symmetric horizontal clearance matching the 88pt paired trailing capsule so
                 // Overview stays strictly centered with zero horizontal shift between 0 and N tabs.
                 center()
                     .padding(.horizontal, PhoneTabMetrics.pairedWidth + 8)

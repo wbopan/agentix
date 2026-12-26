@@ -329,8 +329,12 @@ if (bad) process.exit(1);
       drawerProblems.push(`${fname}: iPhone drawer page must use PhoneTrailingGlassCluster`);
     }
   }
-  if (!appSrcForTabs.includes("func closeAllPaneTabs(") || !appSrcForTabs.includes("!nav.phoneTabSwitcherOpen")) {
-    drawerProblems.push("SwarmApp.swift: Nav must provide closeAllPaneTabs(in:) and gate DrawerPanGesture on !nav.phoneTabSwitcherOpen");
+  if (
+    !appSrcForTabs.includes("func closeAllPaneTabs(") ||
+    !appSrcForTabs.includes("func isPhoneTabSwitcherVisible(") ||
+    !appSrcForTabs.includes("!nav.isPhoneTabSwitcherVisible(")
+  ) {
+    drawerProblems.push("SwarmApp.swift: Nav must provide closeAllPaneTabs(in:) and isPhoneTabSwitcherVisible(in:) and gate DrawerPanGesture on !nav.isPhoneTabSwitcherVisible(...)");
   }
 
   if (drawerProblems.length) {
