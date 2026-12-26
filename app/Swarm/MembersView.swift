@@ -37,12 +37,16 @@ struct MembersView: View {
 
     var body: some View {
         let _ = Perf.count("body.MembersView")
+        // Read `@Observable` switcher & tab state unconditionally outside `GeometryReader`
+        // without short-circuiting `&&` so SwiftUI always tracks toggles reliably.
+        let rawSwitcherOpen = nav.phoneTabSwitcherOpen
+        let hasTabs = !nav.openPaneTabs(in: scopeID).isEmpty
+        let switcherOpen = rawSwitcherOpen && hasTabs
         GeometryReader { geo in
             let width = geo.size.width
             let layers = self.layers
             let top = layers.last ?? .members
             let pop = nav.phonePop
-            let switcherOpen = nav.phoneTabSwitcherOpen && !nav.openPaneTabs(in: scopeID).isEmpty
             ZStack(alignment: .top) {
                 ZStack(alignment: .top) {
                     ForEach(Array(layers.enumerated()), id: \.element) { index, page in

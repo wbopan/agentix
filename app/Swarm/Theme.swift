@@ -27,8 +27,9 @@ extension Color {
     static let tabCloseFill = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.09), dark: PlatformColor(white: 1, alpha: 0.15)))
     static let tabCloseHoverFill = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.16), dark: PlatformColor(white: 1, alpha: 0.24)))
     static let tabHomeActiveStroke = Color.accentColor.opacity(0.32)
-    /// Soft dim scrim behind floating Liquid Glass popovers (e.g. iPhone tab switcher dropdown).
+    /// Soft dim scrim and frosted high-legibility surface backing behind floating Liquid Glass popovers.
     static let popoverScrim = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.12), dark: PlatformColor(white: 0, alpha: 0.36)))
+    static let popoverSurface = Color(platform: .dynamic(light: PlatformColor(white: 0.985, alpha: 0.94), dark: PlatformColor(rgb: 0x1E1E22).withAlphaComponent(0.94)))
     /// Glass controls over a remote desktop or other dark content: a charcoal tint keeps them legible.
     static let darkGlassTint = Color(white: 0.14).opacity(0.65)
 

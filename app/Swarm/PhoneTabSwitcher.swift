@@ -26,9 +26,11 @@ struct PhoneTabCountBadge: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: Corner.mark, style: .continuous)
-                .strokeBorder(active ? Color.accentColor : Color.primary, lineWidth: 1.7)
-                .frame(width: 19, height: 19)
+            // Native SF Symbol square shares the exact Liquid Glass glyph pipeline as `+` and `<`,
+            // avoiding iOS 27 Shape stroke-compositing drops inside `.glassControl(.capsule)`.
+            Image(systemName: "square")
+                .font(.system(size: 19.5, weight: .semibold))
+                .foregroundStyle(active ? Color.accentColor : Color.primary)
 
             Text(label)
                 .font(.system(size: fontSize, weight: .bold, design: .rounded))
@@ -37,8 +39,9 @@ struct PhoneTabCountBadge: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
                 .padding(.horizontal, 1.5)
-                .frame(width: 19, height: 19)
+                .frame(width: 18, height: 18)
         }
+        .frame(width: 21, height: 21)
         .overlay(alignment: .topTrailing) {
             if asking {
                 Circle()
@@ -284,8 +287,14 @@ struct PhoneTabSwitcherDropdown: View {
 
             footer
         }
+        .background(Color.popoverSurface, in: .rect(cornerRadius: Corner.card))
         .glassPanel(.rect(cornerRadius: Corner.card))
-        .shadow(color: .black.opacity(0.16), radius: 24, y: 10)
+        .overlay(
+            RoundedRectangle(cornerRadius: Corner.card, style: .continuous)
+                .strokeBorder(Color.cardHairline, lineWidth: 0.5)
+                .allowsHitTesting(false)
+        )
+        .shadow(color: .black.opacity(0.18), radius: 24, y: 10)
         .animation(reduceMotion ? nil : Motion.standard, value: tabs.map(\.id))
     }
 
