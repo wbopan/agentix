@@ -70,6 +70,52 @@ public enum SwarmRouting {
         return current
     }
 
+    /// Resolves any session alias (live session ID, recycled ID in `replacements`, retired board
+    /// session ID in `boardRetired`, or bare board agent name) to its canonical live session ID so
+    /// tabs and navigation never treat aliases of the same conversation as distinct entries.
+    public static func canonicalSessionID(
+        _ id: String,
+        replacements: [String: String],
+        boardIDs: [String: String] = [:],
+        boardRetired: [String: String] = [:],
+        boardSessions: [String: String] = [:]
+    ) -> String {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let current = resolvedSession(trimmed, replacements: replacements)
+
+        func liveSession(forAgent agentName: String) -> String? {
+            if let labeled = boardSessions[agentName], !labeled.isEmpty {
+                let resolved = resolvedSession(labeled, replacements: replacements)
+                if boardIDs[resolved] == agentName || !boardIDs.values.contains(agentName) {
+                    return resolved
+                }
+            }
+            let matches = boardIDs
+                .filter { $0.value == agentName && !$0.key.isEmpty }
+                .map(\.key)
+                .sorted()
+            if let first = matches.first {
+                return resolvedSession(first, replacements: replacements)
+            }
+            if let labeled = boardSessions[agentName], !labeled.isEmpty {
+                return resolvedSession(labeled, replacements: replacements)
+            }
+            return nil
+        }
+
+        if boardIDs[current] == nil {
+            if let retiredAgent = boardRetired[current], !retiredAgent.isEmpty,
+               let live = liveSession(forAgent: retiredAgent) {
+                return live
+            }
+            if let live = liveSession(forAgent: current) {
+                return live
+            }
+        }
+        return current
+    }
+
     /// Whether keyboard shortcuts target the right-hand member pane rather than the main column.
     /// Live keyboard focus (`firstResponder`) always wins over the last-interacted `paneFocused`
     /// fallback, so returning to the main column never keeps routing shortcuts (e.g. ⌘D) to the

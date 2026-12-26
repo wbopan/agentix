@@ -592,6 +592,61 @@ extension Nav {
         }
     }
 
+    /// Finds an existing web tab in `scope` matching `url` + `node` by canonical key (or an
+    /// existing blank `url == nil` tab when `url == nil`), skipping `excluding`.
+    func existingWebTabID(for url: URL?, node: String?, in scope: String, excluding: UUID? = nil) -> UUID? {
+        let mainMachine = API.mainMachine
+        let targetKey = PaneTab.canonicalWebKey(url: url, node: node, mainMachine: mainMachine)
+        var seen: Set<UUID> = []
+        var candidates: [UUID] = []
+        for tab in openPaneTabs(in: scope) {
+            if case .web(let id) = tab, id != excluding, seen.insert(id).inserted {
+                candidates.append(id)
+            }
+        }
+        for entry in tabs(in: scope) {
+            if case .web(let id) = entry, id != excluding, seen.insert(id).inserted {
+                candidates.append(id)
+            }
+        }
+        for id in candidates {
+            guard let existing = webTabs[id] else { continue }
+            if let targetKey {
+                if PaneTab.canonicalWebKey(url: existing.url, node: existing.node, mainMachine: mainMachine) == targetKey {
+                    return id
+                }
+            } else if existing.url == nil {
+                return id
+            }
+        }
+        return nil
+    }
+
+    /// Navigates `tab` to `url`, or switches directly to an existing tab in `scope` when that
+    /// canonical URL is already open (closing `tab` if it was a fresh blank placeholder).
+    func navigateWebTab(_ tab: WebTab, to url: URL, in scope: String?) {
+        if let scope, !scope.isEmpty,
+           let existingID = existingWebTabID(for: url, node: tab.node, in: scope, excluding: tab.id) {
+            let wasBlank = tab.url == nil
+            if wasBlank {
+                var strip = paneTabStrips[scope] ?? PaneTabStrip()
+                _ = strip.close(.web(tab.id), active: nil, mainMachine: API.mainMachine)
+                paneTabStrips[scope] = strip.isEmpty ? nil : strip
+                savePaneTabStrips()
+                removeWebTabBacking(tab.id, in: scope)
+                prunePaneHistory(matching: .web(tab.id), in: scope)
+                if !split {
+                    phoneDrawer.mapPagesInPlace { $0 == .web(tab.id) ? nil : $0 }
+                }
+            }
+            recordPaneTab(.web(existingID), in: scope)
+            show(existingID)
+            return
+        }
+        tab.open(url)
+        saveTabs()
+    }
+
     /// Opens a link: an outside web address in the system browser (`LinkRoute`), the user's own sites and
     /// machines in the built-in viewer: the right pane beside any conversation on iPad and Mac, the
     /// right drawer on iPhone, and the system browser only when no conversation scope exists.
@@ -613,12 +668,16 @@ extension Nav {
             if let url = WebTab(url: url, node: node).browserURL { PlatformApp.open(url) }
             return
         }
-        if let url, let scope, let existing = tabs(in: scope).first(where: { tab in
-            if case .web(let id) = tab { return webTabs[id]?.url == url && webTabs[id]?.node == node }
-            return false
-        }), case .web(let id) = existing {
-            recordPaneTab(.web(id), in: scope)
-            show(id)
+        if let scope, let existingID = existingWebTabID(for: url, node: node, in: scope) {
+            if !tabs(in: scope).contains(.web(existingID)) {
+                tabs[scope, default: []].append(.web(existingID))
+                saveTabs()
+            }
+            recordPaneTab(.web(existingID), in: scope)
+            show(existingID)
+            if url == nil {
+                keys.focusWebAddress &+= 1
+            }
             return
         }
         let tab = WebTab(url: url, node: node)
@@ -660,17 +719,11 @@ extension Nav {
         dropTab(.web(id))
     }
 
-    /// Closes a webpage entry in `scope` and returns to Overview when it was active.
+    /// Closes a webpage entry in `scope` and returns to the neighbor tab or Overview when active.
     func closeTab(_ tab: Pane, in scope: String) {
         if case .web(let id) = tab {
-            var strip = paneTabStrips[scope] ?? PaneTabStrip()
-            let next = strip.close(.web(id), active: activePaneTab(in: scope))
-            paneTabStrips[scope] = strip.isEmpty ? nil : strip
-            savePaneTabStrips()
-            if strip.isEmpty, scope == active { phoneTabSwitcherOpen = false }
-            if pane == tab, let next {
-                removeWebTabBacking(id, in: scope)
-                selectPaneTab(next, in: scope)
+            if paneTabStrips[scope]?.contains(.web(id), mainMachine: API.mainMachine) == true {
+                closePaneTab(.web(id), in: scope)
                 return
             }
         }
@@ -680,9 +733,13 @@ extension Nav {
             tabs[scope] = list
         }
         if !split, phoneStack.contains(tab) {
-            // iPhone: the page slides off first and goes once it is off screen.
+            // iPhone: the drawer slides off first and the deleted tab is cleared once off screen.
             if phoneStack.last == tab {
-                phoneBack { [weak self] in self?.dropTab(tab) }
+                phoneBack { [weak self] in
+                    guard let self else { return }
+                    if self.pane == tab { self.resetPhonePane() }
+                    self.dropTab(tab)
+                }
                 return
             }
             phoneStack.removeAll { $0 == tab }

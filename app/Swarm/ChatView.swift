@@ -909,13 +909,9 @@ struct ChatView: View {
             }
 
         case .openFileLink(let path, let lineStart, let lineEnd, _):
-            if let range = path.range(of: "/brain/") {
-                let tail = String(path[range.upperBound...])
-                let parts = tail.split(separator: "/", maxSplits: 1).map(String.init)
-                if parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty {
-                    nav.openArtifact(parts[1], in: parts[0])
-                    return
-                }
+            if let artifact = PaneTab.brainArtifact(from: path, hasLineAnchor: (lineStart ?? 0) > 0) {
+                nav.openArtifact(artifact.relPath, in: artifact.sessionID)
+                return
             }
             nav.openFile(FileRef(path: path, lineStart: lineStart, lineEnd: lineEnd), in: nav.active ?? sessionID)
 

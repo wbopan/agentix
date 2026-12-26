@@ -474,8 +474,10 @@ struct PhoneArtifactPage: View {
                         fontSize: 15,
                         fillWidth: true,
                         onSelect: { next in
-                            nav.recordPaneTab(.artifact(sessionID: sessionID, relPath: next), in: effectiveScope)
-                            nav.phoneReplaceTop(.artifact(next, sessionID: sessionID))
+                            let resolvedSID = nav.resolvedArtifactSessionID(sessionID)
+                            let normalizedNext = PaneTab.normalizedArtifactPath(next)
+                            nav.recordPaneTab(.artifact(sessionID: resolvedSID, relPath: normalizedNext), in: effectiveScope)
+                            nav.phoneReplaceTop(.artifact(normalizedNext, sessionID: resolvedSID))
                         },
                         onReload: { reloadTrigger += 1 },
                         onClose: {

@@ -10,8 +10,8 @@ private struct PhonePaneFace: Equatable {
 /// iPhone full-width right drawer: Overview plus opened companion tabs on one single 50pt Liquid
 /// Glass top bar via the Safari-style numbered tab switcher (`PhoneTrailingGlassCluster` +
 /// `PhoneTabSwitcherDropdown`). Opening or switching tabs swaps cleanly in place with a subtle
-/// content crossfade (`fadeSwap`), while a left-edge swipe interactively peels back to the
-/// underlying page or slides the drawer off to the chat.
+/// content crossfade (`fadeSwap`), while a horizontal edge swipe always slides the whole right
+/// drawer off in one step back to the main chat (preserving the active tab for the next swipe in).
 struct MembersView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(AppModel.self) private var model
@@ -28,13 +28,6 @@ struct MembersView: View {
 
     @State private var windowTopInset: CGFloat = WindowTopSafeAreaObserver.initialTopInset
 
-    /// The stack as drawn: the Overview at the bottom (unless the pages were opened over the
-    /// chat), then the pushed pages; only the top two are kept on screen.
-    private var layers: [Nav.Pane] {
-        let all = (nav.phoneStackOverChat ? [] : [Nav.Pane.members]) + nav.phoneStack
-        return Array((all.isEmpty ? [.members] : all).suffix(2))
-    }
-
     var body: some View {
         let _ = Perf.count("body.MembersView")
         // Read `@Observable` switcher & tab state unconditionally outside `GeometryReader`
@@ -42,55 +35,26 @@ struct MembersView: View {
         let _ = nav.phoneTabSwitcherOpen
         let _ = nav.openPaneTabs(in: scopeID)
         let switcherOpen = nav.isPhoneTabSwitcherVisible(in: scopeID)
+        let shown = nav.pane
         GeometryReader { geo in
             let width = geo.size.width
-            let layers = self.layers
-            let top = layers.last ?? .members
-            let pop = nav.phonePop
             ZStack(alignment: .top) {
-                ZStack(alignment: .top) {
-                    ForEach(Array(layers.enumerated()), id: \.element) { index, page in
-                        let isTop = index == layers.count - 1
-                        let stacked = layers.count > 1
-                        layer(page, top: top, isTop: isTop)
-                            .frame(width: width, height: geo.size.height)
-                            .background(Color.paper.ignoresSafeArea())
-                            .overlay {
-                                if stacked, !isTop {
-                                    Color.black.opacity(0.08 * (1 - pop))
-                                        .ignoresSafeArea()
-                                        .allowsHitTesting(false)
-                                }
-                            }
-                            // A shade along the page's left edge while it slides (not `.shadow`, which
-                            // renders the subtree as one effect layer and leaves a web view in it blank).
-                            .overlay(alignment: .leading) {
-                                if stacked, isTop, pop > 0 {
-                                    LinearGradient(colors: [.black.opacity(0), .black.opacity(0.12)],
-                                                   startPoint: .trailing, endPoint: .leading)
-                                        .frame(width: 14)
-                                        .offset(x: -14)
-                                        .ignoresSafeArea()
-                                        .allowsHitTesting(false)
-                                }
-                            }
-                            .offset(x: stacked ? (isTop ? width * pop : -width * 0.3 * (1 - pop)) : 0)
-                            .allowsHitTesting(isTop && pop == 0 && !switcherOpen)
-                            .accessibilityHidden(!isTop || switcherOpen)
-                            .zIndex(Double(index))
-                    }
-                }
-                .fadeSwap(
-                    PhonePaneFace(scope: scopeID, shown: top),
-                    top: windowTopInset + Self.topBarHeight,
-                    enabled: nav.drawer == .swarm && pop == 0
-                )
+                layer(shown)
+                    .frame(width: width, height: geo.size.height)
+                    .background(Color.paper.ignoresSafeArea())
+                    .allowsHitTesting(!switcherOpen)
+                    .accessibilityHidden(switcherOpen)
+                    .fadeSwap(
+                        PhonePaneFace(scope: scopeID, shown: shown),
+                        top: windowTopInset + Self.topBarHeight,
+                        enabled: nav.drawer == .swarm
+                    )
 
                 if switcherOpen {
                     PhoneTabSwitcherDropdown(
                         scopeID: scopeID,
                         focusID: current.isEmpty ? scopeID : current,
-                        shown: top,
+                        shown: shown,
                         containerSize: geo.size
                     )
                     .zIndex(20)
@@ -106,13 +70,11 @@ struct MembersView: View {
                 if abs(top - windowTopInset) > 0.5 { windowTopInset = top }
             }
         }
+        .onChange(of: nav.pane, initial: true) { _, next in
+            if case .web(let id) = next { nav.touch(id) }
+        }
         .onChange(of: nav.drawer) { _, next in
             if next != .swarm, nav.phoneTabSwitcherOpen {
-                nav.phoneTabSwitcherOpen = false
-            }
-        }
-        .onChange(of: nav.phonePop) { _, pop in
-            if pop > 0, nav.phoneTabSwitcherOpen {
                 nav.phoneTabSwitcherOpen = false
             }
         }
@@ -131,7 +93,7 @@ struct MembersView: View {
     }
 
     @ViewBuilder
-    private func layer(_ page: Nav.Pane, top: Nav.Pane, isTop: Bool) -> some View {
+    private func layer(_ page: Nav.Pane) -> some View {
         switch page {
         case .members:
             PaneOverviewView(
@@ -145,17 +107,12 @@ struct MembersView: View {
             }
             .overlay(alignment: .bottom) { bottomHomeIndicatorFade }
         case .member(let id):
-            // Two peer pages share the drawer's one peer web view: the one underneath is blank.
-            if !isTop, case .member = top {
-                Color.paper
-            } else {
-                PhoneMemberPane(
-                    conversation: id,
-                    windowTopInset: windowTopInset
-                )
-                .overlay(alignment: .top) {
-                    topBar(shown: .member(id)) { workerTitle(conversationID: id) }
-                }
+            PhoneMemberPane(
+                conversation: id,
+                windowTopInset: windowTopInset
+            )
+            .overlay(alignment: .top) {
+                topBar(shown: .member(id)) { workerTitle(conversationID: id) }
             }
         case .web(let id):
             if let tab = nav.webTabs[id] {
@@ -164,32 +121,16 @@ struct MembersView: View {
                 Color.paper
             }
         case .artifact(let relPath, let ownerSID):
-            if !isTop, isDocPane(top) {
-                Color.paper
-            } else {
-                PhoneArtifactPage(
-                    sessionID: ownerSID ?? nav.artifactSessionID ?? scopeID,
-                    relPath: relPath,
-                    scopeID: scopeID,
-                    windowTopInset: windowTopInset
-                )
-            }
+            PhoneArtifactPage(
+                sessionID: ownerSID ?? nav.artifactSessionID ?? scopeID,
+                relPath: relPath,
+                scopeID: scopeID,
+                windowTopInset: windowTopInset
+            )
         case .file(let ref):
-            if !isTop, isDocPane(top) {
-                Color.paper
-            } else {
-                PhoneFilePage(ref: ref, scopeID: scopeID, windowTopInset: windowTopInset)
-            }
+            PhoneFilePage(ref: ref, scopeID: scopeID, windowTopInset: windowTopInset)
         case .desktop:
             Color.paper
-        }
-    }
-
-    /// Both `.artifact` and `.file` share `nav.artifactHost`, so an underneath doc layer yields cleanly.
-    private func isDocPane(_ page: Nav.Pane) -> Bool {
-        switch page {
-        case .artifact, .file: return true
-        default: return false
         }
     }
 
@@ -293,9 +234,9 @@ private struct PhoneMemberTitleGlyph: View {
     }
 }
 
-/// Clips only horizontally to `[rect.minX, rect.maxX]` so `phonePop` slides never leak sideways
-/// while subpages and `TopEdgeBlur` extending into the top/bottom safe areas are never hard-sliced
-/// at the status bar or home indicator edge.
+/// Clips only horizontally to `[rect.minX, rect.maxX]` so horizontal transitions never leak
+/// sideways while subpages and `TopEdgeBlur` extending into the top/bottom safe areas are never
+/// hard-sliced at the status bar or home indicator edge.
 private struct HorizontalBoundsClip: Shape {
     func path(in rect: CGRect) -> Path {
         Path(rect.insetBy(dx: 0, dy: -10_000))

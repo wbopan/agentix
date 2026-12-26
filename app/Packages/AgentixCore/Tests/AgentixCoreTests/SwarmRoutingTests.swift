@@ -90,4 +90,101 @@ struct SwarmRoutingTests {
         #expect(SwarmRouting.closeAction(hasModal: false, hasPalette: false, hasSubpage: false, hasClosableWindow: false) == nil,
               "no target returns nil")
     }
+
+    @Test("canonicalSessionID resolves recycled chains, retired board sessions, and bare board agent names")
+    func canonicalSessionIDResolution() {
+        let replacements = ["s-old": "s-mid", "s-mid": "s-live"]
+        let boardIDs = ["s-live": "worker-a", "s-other": "worker-b"]
+        let boardRetired = ["s-ancient": "worker-a", "s-gone": "archived-agent"]
+        let boardSessions = ["worker-a": "s-live", "worker-c": "s-c-live"]
+
+        #expect(
+            SwarmRouting.canonicalSessionID(
+                "s-old",
+                replacements: replacements,
+                boardIDs: boardIDs,
+                boardRetired: boardRetired,
+                boardSessions: boardSessions
+            ) == "s-live",
+            "follows createdNew replacement chains"
+        )
+        #expect(
+            SwarmRouting.canonicalSessionID(
+                "s-ancient",
+                replacements: replacements,
+                boardIDs: boardIDs,
+                boardRetired: boardRetired,
+                boardSessions: boardSessions
+            ) == "s-live",
+            "maps retired board session ID across relaunches to the agent's live session"
+        )
+        #expect(
+            SwarmRouting.canonicalSessionID(
+                "worker-a",
+                replacements: replacements,
+                boardIDs: boardIDs,
+                boardRetired: boardRetired,
+                boardSessions: boardSessions
+            ) == "s-live",
+            "maps bare board agent name to its live session ID"
+        )
+        #expect(
+            SwarmRouting.canonicalSessionID(
+                "worker-c",
+                replacements: replacements,
+                boardIDs: boardIDs,
+                boardRetired: boardRetired,
+                boardSessions: boardSessions
+            ) == "s-c-live",
+            "falls back to boardSessions when boardIDs does not yet list the agent"
+        )
+        #expect(
+            SwarmRouting.canonicalSessionID(
+                "s-gone",
+                replacements: replacements,
+                boardIDs: boardIDs,
+                boardRetired: boardRetired,
+                boardSessions: boardSessions
+            ) == "s-gone",
+            "keeps retired ID unchanged when no live replacement exists"
+        )
+        #expect(
+            SwarmRouting.canonicalSessionID(
+                "  plain-conv  ",
+                replacements: replacements,
+                boardIDs: boardIDs,
+                boardRetired: boardRetired,
+                boardSessions: boardSessions
+            ) == "plain-conv",
+            "trims whitespace and preserves unrelated session IDs"
+        )
+        #expect(
+            SwarmRouting.canonicalSessionID(
+                "   ",
+                replacements: replacements,
+                boardIDs: boardIDs,
+                boardRetired: boardRetired,
+                boardSessions: boardSessions
+            ) == "",
+            "returns empty string for blank session IDs"
+        )
+
+        // 2-cycle and 3-cycle replacement maps must terminate deterministically without flipping back.
+        let cycle2 = ["a": "b", "b": "a"]
+        #expect(SwarmRouting.canonicalSessionID("a", replacements: cycle2) == "b")
+        let cycle3 = ["x": "y", "y": "z", "z": "x"]
+        #expect(SwarmRouting.canonicalSessionID("x", replacements: cycle3) == "z")
+
+        // Multi-hop: replacements -> boardRetired -> live boardID -> live replacement.
+        #expect(
+            SwarmRouting.canonicalSessionID(
+                "hop-0",
+                replacements: ["hop-0": "hop-retired", "hop-live": "hop-newest"],
+                boardIDs: ["hop-live": "agent-hop"],
+                boardRetired: ["hop-retired": "agent-hop"],
+                boardSessions: ["agent-hop": "stale-unlisted"]
+            ) == "hop-newest",
+            "follows replacements -> boardRetired -> boardIDs (over stale boardSessions) -> replacements"
+        )
+    }
 }

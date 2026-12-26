@@ -1,8 +1,12 @@
 import Foundation
 import XCTest
 
-/// iPhone right drawer as a push stack: Overview → page slides in; Back or a left-edge swipe pops
-/// to the Overview; a swipe on the Overview goes back to the chat. Web pages pop the same way.
+/// iPhone right drawer as a browser-like companion pane:
+/// - Swiping right from the left edge on any tab (worker, web, Overview) slides directly back to
+///   the main chat in one step, preserving the active tab.
+/// - Swiping left from the right edge of the main chat returns directly to that same active tab.
+/// - Re-opening an already-open session switches to its existing tab without creating duplicates.
+/// - Tapping the top-left `<` button inside a subpage still returns cleanly to Overview.
 @MainActor
 final class DrawerStackUITests: XCTestCase {
     private func wait(_ seconds: TimeInterval) {
@@ -24,11 +28,18 @@ final class DrawerStackUITests: XCTestCase {
         wait(1)
     }
 
+    private func swipeFromRightEdge(_ app: XCUIApplication) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.5))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+        wait(1)
+    }
+
     func testDrawerStack() throws {
         continueAfterFailure = true
         let env = ProcessInfo.processInfo.environment
         let app = XCUIApplication()
-        app.launchArguments = ["-base", env["SIM_BASE_URL"] ?? "http://127.0.0.1:41180", "-token", "mock", "-noNotifyPrompt", "YES", "-paneTabs", ""]
+        app.launchArguments = ["-base", env["SIM_BASE_URL"] ?? "http://127.0.0.1:41180", "-token", "mock", "-noNotifyPrompt", "YES", "-paneTabs", "", "-paneTabStrips", ""]
         app.launch()
         let dir = URL(fileURLWithPath: env["SIM_SHOT_DIR"] ?? NSTemporaryDirectory(), isDirectory: true)
         XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20))
@@ -48,10 +59,10 @@ final class DrawerStackUITests: XCTestCase {
         XCTAssertTrue(overview.waitForExistence(timeout: 5), "drawer did not open on the Overview")
         shot("1-overview")
 
-        // Worker: pushed, then popped with a left-edge swipe.
+        // Worker: opened from Overview -> left-edge swipe returns directly to main chat (NOT Overview),
+        // and right-edge swipe returns directly back to the same worker tab.
         let allAgents = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Agents '")).firstMatch
         if allAgents.waitForExistence(timeout: 3) { allAgents.tap(); wait(1) }
-        // The Overview's ui-builder row: the chat list (off screen, still in the tree) and the map come first.
         let agents = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'ui-builder' OR label BEGINSWITH 'table-fixer'"))
         let agent = agents.element(boundBy: max(0, agents.count - 2))
         XCTAssertTrue(agent.waitForExistence(timeout: 6), "worker row missing")
@@ -62,70 +73,76 @@ final class DrawerStackUITests: XCTestCase {
             try? app.debugDescription.write(to: dir.appendingPathComponent("after-tap-tree.txt"), atomically: true, encoding: .utf8)
             shot("2-after-tap")
         }
-        XCTAssertTrue(back.exists, "worker page not pushed")
-        wait(5)
-        try? app.debugDescription.write(to: dir.appendingPathComponent("worker-tree.txt"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(back.exists, "worker page not opened")
+        let oneTab = app.buttons["1 Open Tab"].firstMatch
+        XCTAssertTrue(oneTab.waitForExistence(timeout: 4), "expected 1 Open Tab after opening worker")
+        wait(3)
         shot("2-worker")
-        back.tap()
-        wait(1.5)
-        agent.tap()
-        wait(4)
-        try? app.debugDescription.write(to: dir.appendingPathComponent("worker-tree-again.txt"), atomically: true, encoding: .utf8)
-        shot("2b-worker-again")
-        swipeFromLeftEdge(app)
-        XCTAssertTrue(app.buttons["Back to Chat"].firstMatch.waitForExistence(timeout: 4), "edge swipe did not pop to the Overview")
-        XCTAssertTrue(app.staticTexts["Overview"].firstMatch.exists, "edge swipe closed the drawer instead of popping")
-        shot("3-popped")
 
-        // Worker again, popped with Back.
-        agent.tap()
-        XCTAssertTrue(back.waitForExistence(timeout: 5))
-        wait(0.8)
+        // Left-edge swipe from worker tab must slide directly back to main chat.
+        swipeFromLeftEdge(app)
+        XCTAssertTrue(show.waitForExistence(timeout: 4), "left-edge swipe from worker tab did not return directly to main chat")
+        shot("3-back-to-chat")
+
+        // Right-edge swipe from main chat must return directly to the same worker tab (still 1 Open Tab).
+        swipeFromRightEdge(app)
+        XCTAssertTrue(back.waitForExistence(timeout: 4), "right-edge swipe did not return directly to the active worker tab")
+        XCTAssertTrue(oneTab.exists, "active worker tab count changed unexpectedly")
+        shot("3b-returned-to-worker")
+
+        // Back button tap returns to Overview; tapping the same worker again must reuse the existing tab (still 1 Open Tab).
         back.tap()
         wait(1)
-        XCTAssertTrue(app.buttons["Back to Chat"].firstMatch.waitForExistence(timeout: 4), "Back did not pop to the Overview")
+        XCTAssertTrue(app.buttons["Back to Chat"].firstMatch.waitForExistence(timeout: 4), "Back tap did not return to Overview")
+        agent.tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 5), "re-tapping worker did not switch back to it")
+        XCTAssertTrue(oneTab.waitForExistence(timeout: 4), "re-opening the same worker created a duplicate tab")
+        XCTAssertFalse(app.buttons["2 Open Tabs"].firstMatch.exists, "duplicate tab created for the same worker")
+        back.tap()
+        wait(1)
 
-        // Web page from the + menu: pushed, then popped from the left edge.
+        // Web page from the + menu: left-edge swipe returns directly to main chat, right-edge swipe returns to the web page.
         let add = app.buttons["Add"].firstMatch
         XCTAssertTrue(add.waitForExistence(timeout: 5))
         add.tap()
         let newPage = app.buttons["New Web Page"].firstMatch
         XCTAssertTrue(newPage.waitForExistence(timeout: 4))
         newPage.tap()
-        XCTAssertTrue(app.buttons["Previous Page"].firstMatch.waitForExistence(timeout: 5), "web page not pushed in the drawer")
+        XCTAssertTrue(app.buttons["Previous Page"].firstMatch.waitForExistence(timeout: 5), "web page not opened in drawer")
         wait(1)
         shot("4-web")
         swipeFromLeftEdge(app)
-        XCTAssertTrue(app.buttons["Back to Chat"].firstMatch.waitForExistence(timeout: 4), "edge swipe on the web page did not pop")
-        shot("5-web-popped")
-
-        // Overview: swipe back to the chat.
+        XCTAssertTrue(show.waitForExistence(timeout: 4), "left-edge swipe on web page did not return directly to main chat")
+        shot("5-web-to-chat")
+        swipeFromRightEdge(app)
+        XCTAssertTrue(app.buttons["Previous Page"].firstMatch.waitForExistence(timeout: 4), "right-edge swipe did not return to web page tab")
+        shot("6-returned-to-web")
         swipeFromLeftEdge(app)
-        XCTAssertTrue(show.waitForExistence(timeout: 4), "swipe on the Overview did not return to the chat")
-        shot("6-chat")
+        XCTAssertTrue(show.waitForExistence(timeout: 4))
 
-        // A worker link in the chat: its page slides in over the chat; Back returns to the chat.
+        // A worker link in the chat: opens in the right drawer; Back returns to the chat.
         let link = app.webViews.links["table-fixer"].firstMatch
         if link.waitForExistence(timeout: 4) {
             link.tap()
-            wait(5)
-            try? app.debugDescription.write(to: dir.appendingPathComponent("worker-tree-2.txt"), atomically: true, encoding: .utf8)
+            wait(4)
             shot("7-worker-over-chat")
-            let backToChat = app.buttons["Back to Chat"].firstMatch
-            XCTAssertTrue(backToChat.waitForExistence(timeout: 4), "worker opened from the chat has no Back to Chat")
-            backToChat.tap()
-            XCTAssertTrue(show.waitForExistence(timeout: 4), "Back on a page opened from the chat did not return to the chat")
+            let backBtn = app.buttons["Back to Chat"].firstMatch.exists
+                ? app.buttons["Back to Chat"].firstMatch
+                : app.buttons["Back to Overview"].firstMatch
+            XCTAssertTrue(backBtn.waitForExistence(timeout: 4), "worker opened from chat missing Back button")
+            swipeFromLeftEdge(app)
+            XCTAssertTrue(show.waitForExistence(timeout: 4), "edge swipe on worker opened from chat did not return to chat")
         }
     }
 
     /// Regression check: sending a message to a member in the iPhone right drawer triggers a
-    /// session recycle; Back and left-edge swipe must still pop cleanly back to Overview
-    /// instead of bouncing back onto the recycled member.
+    /// session recycle; Back button returns cleanly to Overview without bouncing back onto the
+    /// recycled member, tab count stays deduplicated at 1, and left-edge swipe slides directly to main chat.
     func testRecycledMemberBackUnstuck() throws {
         continueAfterFailure = true
         let env = ProcessInfo.processInfo.environment
         let app = XCUIApplication()
-        app.launchArguments = ["-base", env["SIM_BASE_URL"] ?? "http://127.0.0.1:41180", "-token", "mock", "-noNotifyPrompt", "YES", "-paneTabs", ""]
+        app.launchArguments = ["-base", env["SIM_BASE_URL"] ?? "http://127.0.0.1:41180", "-token", "mock", "-noNotifyPrompt", "YES", "-paneTabs", "", "-paneTabStrips", ""]
         app.launch()
         XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20))
 
@@ -175,29 +192,28 @@ final class DrawerStackUITests: XCTestCase {
             XCTAssertTrue(text.contains("-r1"), "expected mock server to recycle the member session")
         }
 
-        // After recycle, Back label must still be "Back to Overview" (stack depth 1, not 2).
+        // After recycle, Back label must still be "Back to Overview" (stack depth 1, not 2)
+        // and open tab count must remain deduplicated at 1.
         XCTAssertTrue(backToOverview.waitForExistence(timeout: 4),
                       "recycled member pushed a duplicate onto phoneStack instead of replacing in place")
+        XCTAssertTrue(app.buttons["1 Open Tab"].firstMatch.waitForExistence(timeout: 4),
+                      "recycled member duplicated its tab instead of updating in place")
 
-        // Left-edge swipe must pop cleanly back to Overview without bouncing back to the member.
+        // Left-edge swipe from recycled member slides directly back to main chat; right-edge swipe returns to it.
         swipeFromLeftEdge(app)
-        wait(1.0)
-        XCTAssertTrue(app.buttons["Back to Chat"].firstMatch.waitForExistence(timeout: 4),
-                      "left-edge swipe after member recycle stayed stuck instead of popping to Overview")
-        XCTAssertTrue(app.staticTexts["Overview"].firstMatch.exists,
-                      "Overview not visible after popping recycled member")
+        XCTAssertTrue(show.waitForExistence(timeout: 4),
+                      "left-edge swipe after member recycle did not return directly to main chat")
+        swipeFromRightEdge(app)
+        XCTAssertTrue(backToOverview.waitForExistence(timeout: 4),
+                      "right-edge swipe did not return to recycled member tab")
 
-        // Reopen the recycled member and verify Back button also returns cleanly to Overview.
-        let recycledCandidates = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'table-fixer'"))
-        XCTAssertTrue(recycledCandidates.firstMatch.waitForExistence(timeout: 5), "recycled worker row missing")
-        let recycledAgent = recycledCandidates.allElementsBoundByIndex.first(where: \.isHittable) ?? recycledCandidates.firstMatch
-        recycledAgent.tap()
-        XCTAssertTrue(backToOverview.waitForExistence(timeout: 5), "reopened recycled worker missing Back to Overview")
-        wait(1.5)
+        // Back button tap returns cleanly to Overview without bouncing back.
         backToOverview.tap()
         wait(1.0)
         XCTAssertTrue(app.buttons["Back to Chat"].firstMatch.waitForExistence(timeout: 4),
                       "Back tap on recycled member did not return to Overview")
+        XCTAssertTrue(app.staticTexts["Overview"].firstMatch.exists,
+                      "Overview not visible after Back tap on recycled member")
     }
 
     /// Proposal B single-row Safari tab switcher verification:
@@ -254,12 +270,17 @@ final class DrawerStackUITests: XCTestCase {
         wait(0.8)
         shot("b-3-overview-1tab")
 
-        // Open an artifact from Overview deliverables -> 2 Open Tabs.
+        // Open an artifact from Overview deliverables -> 2 Open Tabs; left-edge swipe returns
+        // directly to main chat and right-edge swipe returns directly to the artifact tab.
         let artifactBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS 'plan.md'")).firstMatch
         if artifactBtn.waitForExistence(timeout: 4) {
             artifactBtn.tap()
             wait(1.5)
             shot("b-4-artifact-2tabs")
+            swipeFromLeftEdge(app)
+            XCTAssertTrue(show.waitForExistence(timeout: 4), "left-edge swipe from artifact tab did not return directly to main chat")
+            swipeFromRightEdge(app)
+            XCTAssertTrue(app.buttons["Reload"].firstMatch.waitForExistence(timeout: 4), "right-edge swipe did not return directly to artifact tab")
         }
 
         // Open dropdown -> tap New Web Page -> URL edit expands full-width, then cancel URL edit to verify [ ••• | N ].
@@ -281,7 +302,20 @@ final class DrawerStackUITests: XCTestCase {
             wait(0.8)
         }
         XCTAssertTrue(tabsBtn.waitForExistence(timeout: 5), "Tab switcher did not reappear after cancelling URL edit")
+        let countBeforeDupBlank = tabsBtn.label
         shot("b-7-web-resting")
+
+        // Tapping bottom-bar New Web Page while a blank page already exists must reuse it (no duplicate blank tab).
+        let bottomNewWeb = app.buttons["New Web Page"].firstMatch
+        if bottomNewWeb.waitForExistence(timeout: 3) {
+            bottomNewWeb.tap()
+            wait(0.6)
+            if cancelBtn.waitForExistence(timeout: 2) {
+                cancelBtn.tap()
+                wait(0.6)
+            }
+            XCTAssertEqual(tabsBtn.label, countBeforeDupBlank, "tapping New Web Page created a duplicate blank tab")
+        }
 
         // Open dropdown on Web page, close one tab via per-row ×, then Close All.
         tabsBtn.tap()

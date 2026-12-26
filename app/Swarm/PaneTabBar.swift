@@ -444,8 +444,7 @@ private struct SafariCompactTabCell: View {
                 if !allArtifacts.isEmpty {
                     ForEach(allArtifacts) { art in
                         Button {
-                            nav.recordPaneTab(.artifact(sessionID: sid, relPath: art.relPath), in: scopeID)
-                            nav.pane = .artifact(art.relPath, sessionID: sid)
+                            nav.openArtifact(art.relPath, in: sid)
                         } label: {
                             if art.relPath == relPath {
                                 Label(art.name, systemImage: "checkmark")
@@ -884,8 +883,7 @@ private struct SafariInlineWebTabPill: View {
             cancelEditing()
             return
         }
-        webTab.open(url)
-        nav.saveTabs()
+        nav.navigateWebTab(webTab, to: url, in: scopeID)
         editing = false
         focused = false
     }
