@@ -1,0 +1,34 @@
+description: Read before changing native macOS AppKit windows, titlebar dragging/zoom, activity/unread tracking, MacChatWebHost, MacComposer, PaneSafariBar geometry, or Swift 6 NSImage code.
+updated: 2026-12-26
+
+# Native macOS AppKit pitfalls and invariants
+
+For trackpad swipe navigation, `PDFView` zoom bounds, `.id(index)` sheet overlay leaks, and `FileViewerView` reuse, see [navigation-and-gestures.md](navigation-and-gestures.md).
+
+## Swift 6 concurrency and off-main drawing
+
+- **Lazy `NSImage(size:flipped:drawingHandler:)` crashes under Swift 6**: Under Swift 6 strict concurrency, a drawing-handler closure created inside a `@MainActor` function inherits `@MainActor` isolation. Calling `NSImage.jpegData` inside `Task.detached` triggers AppKit's `-[NSCustomImageRep draw]` on a cooperative background thread and traps with `EXC_BREAKPOINT` (`_swift_task_checkIsolatedSwift`).
+  - **Invariant**: Composite eagerly into a `CGContext` -> `NSImage(cgImage:size:)` and extract `CGImage` on `@MainActor` before handing off to `Task.detached` (`app/Swarm/Platform/Mac/MacBugReport.swift`, `Platform.swift`, `MessageSender.swift`, PR #41).
+
+## `MacChatWebHost` layout and resize invariants
+
+- **Never set `autoresizingMask = [.width, .height]` on `webView` or `composer` inside `HostContainerView`**: AppKit auto-resizes autoresizing children *before* `HostContainerView.layout()` / `adopt()` runs. That makes `webView.frame != bounds` evaluate to `false` inside `adopt()`, silently skipping `onLayoutChange -> syncComposerCovers` and leaving WebView CSS (`--panel-w`, `--dock-height`, `PendingTray`) stuck at stale dimensions after window or sidebar resizes.
+  - **Invariant**: Keep `autoresizingMask = []` on `webView` and `composer` in `app/Swarm/Platform/Mac/MacChatWebHost.swift`, detect geometry changes explicitly via `lastAdoptedBounds` and `composerResized` (resetting both in `release()`), and trigger `needsLayout = true` in `HostContainerView.setFrameSize(_:)` so child views cannot strand at old bounds (PR #113). Chromium Playwright never exercises `HostContainerView.layout()`; smoke-test sizing changes live in the Mac app across edge drags and sidebar toggles.
+
+## `MacComposer` overlays, voice input, and file drops
+
+- **Do not bump `downSeq`/`completionSeq` on every `syncOverlayLayout` pass ("interactive but invisible" deadlock)**: In `app/Swarm/Platform/Mac/MacComposer.swift`, `relayout()` fires synchronously twice on the same main-queue tick (`onEvent(.layout)` -> `composerChanged` -> `syncLayout`). Unconditionally bumping `downSeq`/`completionSeq` cancels the first tick's `DispatchQueue.main.async` reveal while the second tick hits the "already visible" branch without setting `downShown`/`completionShown = true`, leaving the overlay transparent yet active in `hitTest` and Enter handling.
+  - **Invariant**: Bump overlay `seq` only on initial show, hide, or non-animated sync (setting `downShown`/`completionShown = true` synchronously in non-animated paths). Delay shrinking the AppKit host container (`panelShrinkTask`, ~560ms for spring shadow clearance) while tightening `panelHitFrame` immediately so `hitTest` never swallows clicks over the transcript. Gate `hitTest`, `handleSpecialKey`, and `ReturnIntent` on `state.showDown` / `state.completionVisible` rather than view `isHidden`, and close completion with `animated: false` on session switch (PR #113).
+- **Tearing down `NSTextView` during voice spikes multiline height**: Keep `MacComposerTextField` permanently mounted across `.idle`/`.recording`/`.finalizing` (toggling `isEditable`/`isSelectable` in place) with identical `bodyAttributes` and `maxLines` caps (`ComposerFieldHeight.swift`, `MacComposerViews.swift`, `MacComposerTextField.swift`, PR #89).
+- **File drops pasted as text & `NSOpenPanel` pointer crash**: Intercept file/image pasteboards in `MacComposerTextField` before `NSTextView` inserts local paths as text, and skip pointer logging on non-finite coordinates from system sheets (`NSOpenPanel`) (`MacComposerTextField.swift`, PR #64).
+
+## Right-pane toolbar geometry parity (`PaneSafariBar` <-> `AgentixCore`)
+
+- **Duplicated toolbar constants mask `core-tests` failures**: `SafariBarLayout.addressTitleWidth` and `SafariBarLayout.controls` (`AgentixCore/PreviewAnnotation.swift`) hardcode macOS `circle` (`36`) and `mini` (`26`) button dimensions independently from `app/Swarm/PaneSafariBar.swift` (`circleSize`, `SafariAddressCapsule.miniButtonSize`). Updating `PaneSafariBar.swift` alone leaves `PreviewAnnotationTests` green while narrow widths (`300pt` with region button) silently break the `80pt` address-title floor. Keep `SafariBarLayout`, `PaneSafariBar`, and `reloadInMenu` (`< 304`) synced together, preserve `topPad + circleSize + bottomPad == 52pt` (`paneBarTopPad = 0` in `SplitDetail`), and keep `PaneTabGlyph` and `SafariInlineWebTabPill.leadingWebSlot` glyph sizes matched (`PaneTabBar.swift`, PR #115).
+
+## Window chrome, titlebar double-click, `scenePhase`, and `Cmd+W`
+
+- **Titlebar double-click zooms twice and snaps back**: Handling `event.clickCount == 2` in `TitlebarBackground.DragView.mouseDown(with:)` breaks over AppKit toolbar items (`ToolbarItemHostingView`): AppKit's native double-click recognizer zooms first, then `NSToolbarView -> NSTitlebarView` forwards `mouseDown:` up the responder chain into `DragView`, calling `performZoom(nil)` a second time and snapping back.
+  - **Invariant**: Handle blank-titlebar double-clicks via an `NSClickGestureRecognizer` (`numberOfClicksRequired = 2`, `delaysPrimaryMouseButtonEvents = false`) attached directly to `DragView`. Guard drag initiation in `mouseDown` with direct hit-testing from `window.contentView?.superview?.hitTest(event.locationInWindow) === self` (so higher-z titlebar views outside `contentView` win) and a 3 pt drag threshold (`MacPaneViews.swift`, `MacWindow.swift`, PR #95, #118).
+- **macOS `scenePhase` stalls at launch and blocks unread clearing**: Track foreground and visible non-miniaturized windows via `AppActivityState` + AppKit notifications rather than gating on `scenePhase` (which never updates on `Cmd+Tab` and can overwrite `sceneActive` during window restoration), and backfill `markRead()` on un-minimize (`AgentixCore/AppActivityState.swift`, `Notifications.swift`, PR #88).
+- **`Cmd+W` disabled-menu swallowing & sheet chrome**: Route `Cmd+W` through `SwarmRouting.closeAction` (modal -> Command Center -> subpage -> closable window) so a disabled `Close Subpage` item does not swallow `Cmd+W` (`Shortcuts.swift`, `MacWindow.swift`, PR #87). `isMovableByWindowBackground` is a no-op on `beginSheet` sheets; add `.sharedBackgroundVisibility(.hidden)` on custom glass buttons inside a macOS `ToolbarItem` to prevent double glass (`ModalChrome.swift`, `ReasoningView.swift`, PR #106).

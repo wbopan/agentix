@@ -18,5 +18,6 @@ This is a **public, English-default** open-source repository.
   - `agentix`: single-command launcher (`./agentix up|down|status`).
   - `scripts/guardrails.mjs`: CI ratchets for explicit `any`, Swift runtime reflection and file size (ceilings in `scripts/guardrails.json`; run `node scripts/guardrails.mjs`).
   - `docs/`: user documentation linked from `README.md`. The README says what Agentix is, how to start it and what it offers. Mechanisms, options and reference tables belong here.
+  - `docs/notes/`: tacit engineering notes (pitfalls, falsified approaches, cross-module invariants, and verification traps). Skim `docs/notes/README.md` before changing a subsystem.
 - **Verification**: run the test suite for every area you touch before opening a PR, and keep changes minimal and well-tested. CI runs the whole runner suite, which needs no network or installed engines.
 - **Pull requests**: one focused change per PR, with an imperative English commit subject. Update `docs/` in the same PR when users would notice the change. Changes to `skills/` or `home/` change how every agent behaves, so describe the behavior before and after.
