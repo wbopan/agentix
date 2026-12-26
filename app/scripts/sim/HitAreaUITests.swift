@@ -56,9 +56,10 @@ final class HitAreaUITests: XCTestCase {
         // Open the right pane if it is closed (iPhone, or a collapsed iPad pane).
         let show = app.buttons["Show Right Pane"].firstMatch
         let hide = app.buttons["Hide Right Pane"].firstMatch
-        if !hide.waitForExistence(timeout: 4), show.exists {
+        let closeOverview = isPad ? hide : app.buttons["Back to Chat"].firstMatch
+        if !closeOverview.waitForExistence(timeout: 4), show.exists {
             tapEdge(show)
-            XCTAssertTrue(hide.waitForExistence(timeout: 5), "Show Right Pane: edge tap did nothing")
+            XCTAssertTrue(closeOverview.waitForExistence(timeout: 5), "Show Right Pane: edge tap did nothing")
         }
         wait(1)
         shot("1-pane")
@@ -86,17 +87,39 @@ final class HitAreaUITests: XCTestCase {
             let back = app.buttons["Back to Overview"].firstMatch
             XCTAssertTrue(back.waitForExistence(timeout: 5), "Agent row: tap on blank space did nothing")
             shot("3-worker")
-            if back.exists {
+
+            if !isPad {
+                // Paired trailing capsule `[ Hide Right Pane | 1 Open Tab ]`: edge-tap the outer
+                // right edge of the `[1]` half to open the floating tab switcher dropdown.
+                let switcher = app.buttons["1 Open Tab"].firstMatch
+                XCTAssertTrue(switcher.waitForExistence(timeout: 5), "1 Open Tab button missing on paired capsule")
+                tapEdge(switcher, dx: 0.86, dy: 0.5)
+                let newWeb = app.buttons["New Web Page"].firstMatch
+                XCTAssertTrue(newWeb.waitForExistence(timeout: 4), "1 Open Tab: outer edge tap did not open switcher dropdown")
+                let overviewRow = app.buttons["Overview"].firstMatch
+                XCTAssertTrue(overviewRow.waitForExistence(timeout: 4), "Overview row missing inside switcher dropdown")
+                overviewRow.tap()
+                XCTAssertTrue(app.staticTexts["Overview"].firstMatch.waitForExistence(timeout: 5),
+                              "Overview row in dropdown did not switch back to Overview")
+
+                // Paired Overview trailing capsule `[ + | 1 ]`: edge-tap the outer left edge of `+`.
+                if add.waitForExistence(timeout: 4) {
+                    tapEdge(add, dx: 0.14, dy: 0.5)
+                    XCTAssertTrue(newWeb.waitForExistence(timeout: 4), "Paired Add: outer edge tap did not open Add menu")
+                    app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).tap()
+                    wait(1)
+                }
+            } else if back.exists {
                 tapEdge(back)
                 XCTAssertTrue(app.staticTexts["Overview"].firstMatch.waitForExistence(timeout: 5),
                               "Back to Overview: edge tap did nothing")
             }
         }
 
-        // Pane toggle: edge tap must close the pane.
-        if hide.exists {
-            tapEdge(hide)
-            XCTAssertTrue(show.waitForExistence(timeout: 5), "Hide Right Pane: edge tap did nothing")
+        // Pane toggle / Back to Chat: edge tap must close the pane.
+        if closeOverview.exists {
+            tapEdge(closeOverview)
+            XCTAssertTrue(show.waitForExistence(timeout: 5), "Close Overview: edge tap did nothing")
             shot("4-closed")
         }
     }

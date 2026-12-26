@@ -311,6 +311,32 @@ if (bad) process.exit(1);
   checkPhonePage("ArtifactPaneView.swift", artifactSrc, "struct PhoneArtifactPage", true);
   checkPhonePage("FileViewer.swift", fileSrc, "struct PhoneFilePage", true);
 
+  const switcherSrc = stripComments(fs.readFileSync(swiftPath("PhoneTabSwitcher.swift"), "utf8"));
+  const tabBarSrc = stripComments(fs.readFileSync(swiftPath("PaneTabBar.swift"), "utf8"));
+  const tabsSrc = stripComments(fs.readFileSync(swiftPath("PaneTabs.swift"), "utf8"));
+  const appSrcForTabs = stripComments(fs.readFileSync(swiftPath("SwarmApp.swift"), "utf8"));
+  if (/\bPhonePaneTabStrip\b/.test(membersSrc + "\n" + tabBarSrc + "\n" + artifactSrc + "\n" + fileSrc + "\n" + tabsSrc)) {
+    drawerProblems.push("iPhone right drawer must remain single-row (two-row PhonePaneTabStrip retired in Proposal B)");
+  }
+  if (!switcherSrc.includes("struct PhoneTrailingGlassCluster") || !switcherSrc.includes("struct PhoneTabSwitcherDropdown")) {
+    drawerProblems.push("PhoneTabSwitcher.swift: must define PhoneTrailingGlassCluster and PhoneTabSwitcherDropdown");
+  }
+  if (!membersSrc.includes("PhoneTabSwitcherDropdown(") || !membersSrc.includes("PhoneTrailingGlassCluster(")) {
+    drawerProblems.push("MembersView.swift: must host PhoneTabSwitcherDropdown and use PhoneTrailingGlassCluster");
+  }
+  for (const [fname, src] of [["ArtifactPaneView.swift", artifactSrc], ["FileViewer.swift", fileSrc], ["PaneTabs.swift", tabsSrc]]) {
+    if (!src.includes("PhoneTrailingGlassCluster(")) {
+      drawerProblems.push(`${fname}: iPhone drawer page must use PhoneTrailingGlassCluster`);
+    }
+  }
+  if (
+    !appSrcForTabs.includes("func closeAllPaneTabs(") ||
+    !appSrcForTabs.includes("func isPhoneTabSwitcherVisible(") ||
+    !appSrcForTabs.includes("!nav.isPhoneTabSwitcherVisible(")
+  ) {
+    drawerProblems.push("SwarmApp.swift: Nav must provide closeAllPaneTabs(in:) and isPhoneTabSwitcherVisible(in:) and gate DrawerPanGesture on !nav.isPhoneTabSwitcherVisible(...)");
+  }
+
   if (drawerProblems.length) {
     console.error("phone drawer top-edge blur check FAILED:\n  " + drawerProblems.join("\n  "));
     process.exit(1);

@@ -218,6 +218,9 @@ final class Nav {
 
     var drawer: Drawer = .none {
         didSet {
+            if drawer != .swarm, phoneTabSwitcherOpen {
+                phoneTabSwitcherOpen = false
+            }
             if drawer != oldValue {
                 Telemetry.log("nav", ["what": "drawer", "drawer": "\(drawer)"])
                 // Load the worker web view while the Overview shows: its first load takes seconds,
@@ -284,6 +287,7 @@ final class Nav {
     var split = false {
         didSet {
             if !split { pendingSplit = nil }
+            if split, phoneTabSwitcherOpen { phoneTabSwitcherOpen = false }
             if split != oldValue { syncPaneHostVisibility() }
         }
     }
@@ -356,6 +360,16 @@ final class Nav {
     }
     /// How far the top page has slid off to the right during an interactive left-edge peel, 0...1.
     var phonePop: CGFloat = 0
+    /// Whether the iPhone single-row Safari tab switcher dropdown is currently open in `MembersView`.
+    var phoneTabSwitcherOpen = false
+
+    /// Single source of truth for whether the iPhone tab switcher dropdown is actually visible.
+    /// Sharing this predicate between `MembersView` and `DrawerPanGesture` prevents an invisible
+    /// switcher flag from ever locking edge-swipe drawer gestures.
+    func isPhoneTabSwitcherVisible(in scope: String?) -> Bool {
+        guard !split, drawer == .swarm, phoneTabSwitcherOpen, let scope, !scope.isEmpty else { return false }
+        return !openPaneTabs(in: scope).isEmpty
+    }
     @ObservationIgnored private var replacingTop = false
 
     private func syncPhoneStack() {
@@ -409,6 +423,7 @@ final class Nav {
     /// sideways slide, or slides the whole drawer off back to the main chat.
     func phoneBack(then done: (() -> Void)? = nil) {
         dismissKeyboard()
+        phoneTabSwitcherOpen = false
         guard phonePopsInDrawer else {
             withAnimation(Self.slide) { drawer = .none } completion: { [weak self] in
                 self?.resetPhonePane()
@@ -776,6 +791,9 @@ final class Nav {
             phoneDrawer.mapPagesInPlace { page in
                 paneMatches(page, tab, defaultArtifactScope: scope) ? nil : page
             }
+            if openPaneTabs(in: scope).isEmpty {
+                phoneTabSwitcherOpen = false
+            }
         }
 
         guard wasActive else { return }
@@ -850,6 +868,35 @@ final class Nav {
         paneTabStrips[scope] = strip.isEmpty ? nil : strip
         savePaneTabStrips()
         selectPaneTab(tab, in: scope)
+    }
+
+    /// Closes every open companion tab in `scope` and returns cleanly to Overview.
+    func closeAllPaneTabs(in scope: String) {
+        let existing = openPaneTabs(in: scope)
+        for tab in existing {
+            if case .web(let id) = tab {
+                removeWebTabBacking(id, in: scope)
+            } else if case .desktop(let node) = tab {
+                if var list = openDesktops[scope] {
+                    list.removeAll { $0 == node }
+                    openDesktops[scope] = list.isEmpty ? nil : list
+                }
+                if desktopCover == node { desktopCover = nil }
+            }
+        }
+        if var history = paneHistories[scope] {
+            history.removeAll { $0 != .members }
+            paneHistories[scope] = history
+        }
+        paneTabStrips[scope] = nil
+        savePaneTabStrips()
+        pane = .members
+        agentPane = .members
+        if !split {
+            phoneDrawer.reset()
+            phonePop = 0
+            phoneTabSwitcherOpen = false
+        }
     }
 
     private static func loadPaneLayouts() -> [String: PaneLayout] {
@@ -1138,7 +1185,12 @@ final class Nav {
                     stripsChanged = true
                 }
             }
-            if stripsChanged { savePaneTabStrips() }
+            if stripsChanged {
+                savePaneTabStrips()
+                if phoneTabSwitcherOpen, let currentScope = active, openPaneTabs(in: currentScope).isEmpty {
+                    phoneTabSwitcherOpen = false
+                }
+            }
         }
     }
 
@@ -1224,6 +1276,7 @@ final class Nav {
                 migratedStrip.rewriteMembers([oldID: target], excluding: target)
                 paneTabStrips[target] = migratedStrip.isEmpty ? nil : migratedStrip
                 savePaneTabStrips()
+                if migratedStrip.isEmpty { phoneTabSwitcherOpen = false }
             }
             if let oldWebTabs = tabs.removeValue(forKey: oldID), !oldWebTabs.isEmpty {
                 var merged = tabs[target] ?? []
@@ -1683,6 +1736,7 @@ final class Nav {
 
     /// iPhone: slides an open drawer closed (and drops the keyboard of a chat inside it).
     func slideClosed() {
+        if phoneTabSwitcherOpen { phoneTabSwitcherOpen = false }
         guard drawer != .none else { return }
         dismissKeyboard()
         withAnimation(Self.slide) { drawer = .none }
@@ -1706,6 +1760,7 @@ final class Nav {
             self.artifactSessionID = nil
             self.phoneDrawer.reset()
             self.phonePop = 0
+            self.phoneTabSwitcherOpen = false
         }
         guard afterSlide || drawer == .swarm, pane != .members else { return reset() }
         let tapped = pane
@@ -1730,7 +1785,10 @@ final class Nav {
         withAnimation(Nav.slide) { drawer = opening ? .threads : .none }
     }
 
-    func close() { slideClosed() }
+    func close() {
+        phoneTabSwitcherOpen = false
+        slideClosed()
+    }
 }
 
 #if os(iOS)
@@ -1826,6 +1884,7 @@ struct RootView: View {
         nav.appModel = model
         nav.hasDrawer = size == .compact
         nav.split = size != .compact
+        nav.phoneTabSwitcherOpen = false
         if size == .compact {
             nav.drawer = .none
             nav.phoneStack = nav.pane == .members ? [] : [nav.pane]
@@ -2012,7 +2071,8 @@ struct RootView: View {
                                 canOpenRight: canOpenRight,
                                 rightCloseMaxX: rightCloseMaxX
                             ),
-                            enabled: nav.drawer != .threads || !nav.keys.reorderingSidebar,
+                            enabled: (nav.drawer != .threads || !nav.keys.reorderingSidebar)
+                                && !nav.isPhoneTabSwitcherVisible(in: nav.active),
                             onBegin: {
                                 nav.beginDrawerDrag()
                                 isDraggingDrawer = true

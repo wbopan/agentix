@@ -667,6 +667,7 @@ extension Nav {
             let next = strip.close(.web(id), active: activePaneTab(in: scope))
             paneTabStrips[scope] = strip.isEmpty ? nil : strip
             savePaneTabStrips()
+            if strip.isEmpty, scope == active { phoneTabSwitcherOpen = false }
             if pane == tab, let next {
                 removeWebTabBacking(id, in: scope)
                 selectPaneTab(next, in: scope)
@@ -974,16 +975,22 @@ struct PhoneCoverHost: View {
     }
 }
 
-/// iPhone: a web page in the right drawer, under the single-row Safari glass capsule top bar, with
-/// back, forward, share and new page along the bottom.
+/// iPhone: a web page in the right drawer, under the single-row Safari glass capsule top bar
+/// (`[ < ]  [ SafariAddressCapsule ]  [ ••• | N ]`), with back, forward, region select, share,
+/// and new page along the bottom.
 struct PhoneWebPage: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(Nav.self) private var nav
     let tab: WebTab
     var scopeID: String? = nil
 
+    @State private var editingAddress = false
+
     var body: some View {
         let page = tab.page
+        let effectiveScope = scopeID ?? ""
         VStack(spacing: 0) {
+            GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     Button {
                         nav.phoneBack()
@@ -1002,74 +1009,84 @@ struct PhoneWebPage: View {
                         scopeID: scopeID,
                         compact: true,
                         onClose: {
-                            if let scopeID { nav.closeTab(.web(tab.id), in: scopeID) }
+                            if let scopeID { nav.closePaneTab(.web(tab.id), in: scopeID) }
+                        },
+                        onEditingChange: { isEditing in
+                            if editingAddress != isEditing {
+                                editingAddress = isEditing
+                            }
+                            if isEditing, nav.phoneTabSwitcherOpen {
+                                nav.phoneTabSwitcherOpen = false
+                            }
                         }
                     )
 
-                    Menu {
-                        if let url = tab.url {
-                            Button {
-                                if let open = tab.browserURL { PlatformApp.open(open) }
-                            } label: {
-                                Label("Open in Browser", systemImage: "arrow.up.right.square")
-                            }
-                            Button {
-                                Pasteboard.copy(url)
-                            } label: {
-                                Label("Copy Link", systemImage: "link")
-                            }
-                            if url.isFileURL, ["html", "htm", "svg"].contains(url.pathExtension.lowercased()) {
-                                Button {
-                                    nav.openFile(FileRef(path: url.path, machine: tab.node, forceSource: true), in: scopeID)
-                                } label: {
-                                    Label("View Source", systemImage: "chevron.left.forwardslash.chevron.right")
+                    if !editingAddress {
+                        PhoneTrailingGlassCluster(scopeID: effectiveScope, shown: .web(tab.id)) { slotWidth in
+                            Menu {
+                                if let url = tab.url {
+                                    Button {
+                                        if let open = tab.browserURL { PlatformApp.open(open) }
+                                    } label: {
+                                        Label("Open in Browser", systemImage: "arrow.up.right.square")
+                                    }
+                                    Button {
+                                        Pasteboard.copy(url)
+                                    } label: {
+                                        Label("Copy Link", systemImage: "link")
+                                    }
+                                    if url.isFileURL, ["html", "htm", "svg"].contains(url.pathExtension.lowercased()) {
+                                        Button {
+                                            nav.openFile(FileRef(path: url.path, machine: tab.node, forceSource: true), in: scopeID)
+                                        } label: {
+                                            Label("View Source", systemImage: "chevron.left.forwardslash.chevron.right")
+                                        }
+                                    }
+                                    Divider()
                                 }
-                            }
-                            Divider()
-                        }
-                        Button {
-                            nav.openWeb(nil, in: scopeID)
-                        } label: {
-                            Label("New Web Page", systemImage: "plus")
-                        }
-                        if let scopeID {
-                            Button(role: .destructive) {
-                                nav.closeTab(.web(tab.id), in: scopeID)
+                                Button {
+                                    nav.openWeb(nil, in: scopeID)
+                                } label: {
+                                    Label("New Web Page", systemImage: "plus")
+                                }
+                                if let scopeID {
+                                    Button(role: .destructive) {
+                                        nav.closePaneTab(.web(tab.id), in: scopeID)
+                                    } label: {
+                                        Label("Close Webpage", systemImage: "xmark")
+                                    }
+                                }
                             } label: {
-                                Label("Close Webpage", systemImage: "xmark")
+                                Image(systemName: "ellipsis")
+                                    .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                    .frame(width: slotWidth, height: PaneSafariBar.circleSize)
+                                    .hitArea(.rect)
                             }
+                            .modifier(QuietMenu())
+                            .accessibilityLabel("Page Actions")
                         }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
-                            .glassControl(.circle)
+                        .transition(.opacity)
                     }
-                    .modifier(QuietMenu())
-                    .accessibilityLabel("Page Actions")
                 }
-                .padding(.horizontal, MembersView.topBarHorizontalPad)
-                .padding(.top, MembersView.topBarTopPad)
-                .padding(.bottom, MembersView.topBarBottomPad)
-                .frame(height: MembersView.topBarHeight)
-                .background(Color.paper.ignoresSafeArea(.container, edges: .top))
+            }
+            .animation(reduceMotion ? nil : Motion.quick, value: editingAddress)
+            .padding(.horizontal, MembersView.topBarHorizontalPad)
+            .padding(.top, MembersView.topBarTopPad)
+            .padding(.bottom, MembersView.topBarBottomPad)
+            .frame(height: MembersView.topBarHeight)
+            .background(Color.paper.ignoresSafeArea(.container, edges: .top))
 
-                if let scopeID, !nav.openPaneTabs(in: scopeID).isEmpty {
-                    Color.paper
-                        .frame(height: PhonePaneTabStrip.height)
-                }
-
-                PageView(tab: tab)
-                    .overlay {
-                        if tab.url == nil {
-                            Color.paper.allowsHitTesting(false)
-                        }
+            PageView(tab: tab)
+                .overlay {
+                    if tab.url == nil {
+                        Color.paper.allowsHitTesting(false)
                     }
-                    .id(tab.id)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .id(tab.id)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                bottomBar(page)
+            bottomBar(page)
         }
         .background(Color.paper)
     }

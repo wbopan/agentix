@@ -74,7 +74,7 @@ final class DrawerStackUITests: XCTestCase {
         shot("2b-worker-again")
         swipeFromLeftEdge(app)
         XCTAssertTrue(app.buttons["Back to Chat"].firstMatch.waitForExistence(timeout: 4), "edge swipe did not pop to the Overview")
-        XCTAssertTrue(app.buttons["Hide Right Pane"].firstMatch.exists, "edge swipe closed the drawer instead of popping")
+        XCTAssertTrue(app.staticTexts["Overview"].firstMatch.exists, "edge swipe closed the drawer instead of popping")
         shot("3-popped")
 
         // Worker again, popped with Back.
@@ -198,5 +198,113 @@ final class DrawerStackUITests: XCTestCase {
         wait(1.0)
         XCTAssertTrue(app.buttons["Back to Chat"].firstMatch.waitForExistence(timeout: 4),
                       "Back tap on recycled member did not return to Overview")
+    }
+
+    /// Proposal B single-row Safari tab switcher verification:
+    /// - 0 tabs on Overview hides `[N]` and keeps `[ < ] Overview [ + ]`
+    /// - Opening member, artifact, and web pages shows `[ op | N ]` on one 50pt row
+    /// - Tapping `[N]` opens the floating Liquid Glass dropdown with Overview, open tabs,
+    ///   per-row `×` close (keeping dropdown open while tabs remain), and `Close All`.
+    func testSingleRowTabSwitcher() throws {
+        continueAfterFailure = true
+        let env = ProcessInfo.processInfo.environment
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-base", env["SIM_BASE_URL"] ?? "http://127.0.0.1:41180",
+            "-token", "mock",
+            "-noNotifyPrompt", "YES",
+            "-paneTabs", "",
+            "-paneTabStrips", "",
+        ]
+        app.launch()
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20))
+
+        let chats = app.buttons["Chats"].firstMatch
+        XCTAssertTrue(chats.waitForExistence(timeout: 10))
+        chats.tap()
+        let row = app.sidebarRow("Fast Pipeline Swarm")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        wait(2.5)
+
+        let show = app.buttons["Show Right Pane"].firstMatch
+        XCTAssertTrue(show.waitForExistence(timeout: 6))
+        show.tap()
+        XCTAssertTrue(app.staticTexts["Overview"].firstMatch.waitForExistence(timeout: 5))
+        wait(1.0)
+        // 0 tabs: Add exists, no Open Tab switcher button yet.
+        XCTAssertTrue(app.buttons["Add"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["1 Open Tab"].firstMatch.exists)
+        shot("b-1-overview-0tabs")
+
+        // Open a peer worker -> 1 Open Tab.
+        let workerCandidates = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'ui-builder' OR label BEGINSWITH 'table-fixer'"))
+        XCTAssertTrue(workerCandidates.firstMatch.waitForExistence(timeout: 8))
+        let agent = workerCandidates.allElementsBoundByIndex.first(where: \.isHittable) ?? workerCandidates.firstMatch
+        agent.tap()
+        let oneTab = app.buttons["1 Open Tab"].firstMatch
+        XCTAssertTrue(oneTab.waitForExistence(timeout: 5), "1 Open Tab switcher button missing on member page")
+        wait(1.5)
+        shot("b-2-member-1tab")
+
+        // Back to Overview -> still shows [ + | 1 ] while Overview stays centered.
+        app.buttons["Back to Overview"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Overview"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(oneTab.waitForExistence(timeout: 4), "1 Open Tab switcher button missing on Overview")
+        wait(0.8)
+        shot("b-3-overview-1tab")
+
+        // Open an artifact from Overview deliverables -> 2 Open Tabs.
+        let artifactBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS 'plan.md'")).firstMatch
+        if artifactBtn.waitForExistence(timeout: 4) {
+            artifactBtn.tap()
+            wait(1.5)
+            shot("b-4-artifact-2tabs")
+        }
+
+        // Open dropdown -> tap New Web Page -> URL edit expands full-width, then cancel URL edit to verify [ ••• | N ].
+        let tabsBtn = app.buttons.matching(NSPredicate(format: "label ENDSWITH 'Open Tab' OR label ENDSWITH 'Open Tabs'")).firstMatch
+        XCTAssertTrue(tabsBtn.waitForExistence(timeout: 5))
+        tabsBtn.tap()
+        let newWeb = app.buttons["New Web Page"].firstMatch
+        XCTAssertTrue(newWeb.waitForExistence(timeout: 4), "Tab dropdown did not show New Web Page")
+        wait(0.6)
+        shot("b-5-dropdown-open")
+        newWeb.tap()
+        wait(1.0)
+        shot("b-6-web-editing")
+
+        // Dismiss URL editing to reveal resting address bar + [ ••• | N ].
+        let cancelBtn = app.buttons["Cancel"].firstMatch
+        if cancelBtn.waitForExistence(timeout: 3) {
+            cancelBtn.tap()
+            wait(0.8)
+        }
+        XCTAssertTrue(tabsBtn.waitForExistence(timeout: 5), "Tab switcher did not reappear after cancelling URL edit")
+        shot("b-7-web-resting")
+
+        // Open dropdown on Web page, close one tab via per-row ×, then Close All.
+        tabsBtn.tap()
+        let closeAll = app.buttons["Close All"].firstMatch
+        XCTAssertTrue(closeAll.waitForExistence(timeout: 4), "Close All missing with multiple tabs")
+        wait(0.6)
+        shot("b-8-web-dropdown")
+
+        let closeRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Close ' AND label != 'Close All'")).firstMatch
+        XCTAssertTrue(closeRow.waitForExistence(timeout: 4), "Per-row close button missing")
+        closeRow.tap()
+        wait(0.8)
+        shot("b-9-after-row-close")
+
+        if closeAll.exists {
+            closeAll.tap()
+        } else {
+            let lastClose = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Close ' AND label != 'Close All'")).firstMatch
+            if lastClose.exists { lastClose.tap() }
+        }
+        wait(0.8)
+        XCTAssertTrue(app.staticTexts["Overview"].firstMatch.waitForExistence(timeout: 4), "Close All did not return to Overview")
+        XCTAssertFalse(tabsBtn.exists, "Tab switcher button remained visible with 0 open tabs")
+        shot("b-10-after-close-all")
     }
 }

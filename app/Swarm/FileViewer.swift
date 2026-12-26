@@ -1080,7 +1080,9 @@ struct FileCapsule: View {
     var height: CGFloat = PaneSafariBar.circleSize
     var fontSize: CGFloat = 13
     var controller: FileViewerController? = nil
+    var fillWidth: Bool = false
     var onReload: () -> Void = {}
+    var onClose: (() -> Void)? = nil
 
     private var displayTitle: String {
         if let member = controller?.activeMember, !member.isEmpty {
@@ -1090,6 +1092,9 @@ struct FileCapsule: View {
     }
 
     private var displaySymbol: String {
+        if let member = controller?.activeMember, !member.isEmpty {
+            return FileRef(path: member).symbolName
+        }
         if controller?.isDir == true { return "folder" }
         return ref.symbolName
     }
@@ -1162,6 +1167,13 @@ struct FileCapsule: View {
             Button(action: onReload) {
                 Label("Reload", systemImage: "arrow.clockwise")
             }
+
+            if let onClose {
+                Divider()
+                Button(role: .destructive, action: onClose) {
+                    Label("Close Tab", systemImage: "xmark")
+                }
+            }
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: displaySymbol)
@@ -1172,6 +1184,7 @@ struct FileCapsule: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
                 if let label = ref.lineLabel {
                     Text(label)
                         .font(.system(size: fontSize - 2, weight: .semibold))
@@ -1187,6 +1200,7 @@ struct FileCapsule: View {
             }
             .padding(.leading, 13)
             .padding(.trailing, 11)
+            .frame(maxWidth: fillWidth ? .infinity : nil)
             .frame(height: height)
             .glassControl(.capsule)
         }
@@ -1229,8 +1243,8 @@ struct FileQuickActionButton: View {
     }
 }
 
-/// iPhone: the file as a page in the right drawer, with back on the left, `FileCapsule` centered,
-/// and the single high-frequency `FileQuickActionButton` on the right.
+/// iPhone: the file as a page in the right drawer, with back on the left, `FileCapsule` filling the
+/// center, and the single-row trailing glass cluster pairing the quick action with Safari `[N]`.
 struct PhoneFilePage: View {
     @Environment(Nav.self) private var nav
     let ref: FileRef
@@ -1243,26 +1257,28 @@ struct PhoneFilePage: View {
     var body: some View {
         let isNativeMedia = ref.isImage || ref.isPDF || ref.isMedia || ref.isQuickLook
         let effectiveScope = scopeID ?? ""
-        let tabExtra: CGFloat = (!effectiveScope.isEmpty && !nav.openPaneTabs(in: effectiveScope).isEmpty) ? PhonePaneTabStrip.height : 0
+        let inArchiveMember = controller.activeMember != nil && controller.onBackToArchive != nil
         ZStack(alignment: .top) {
             FileViewerView(
                 ref: ref,
                 scopeID: effectiveScope,
-                topPadding: isNativeMedia ? (MembersView.topBarHeight + tabExtra + 4) : (MembersView.topBarHeight + tabExtra + 6),
-                minTopClearance: isNativeMedia ? 0 : (windowTopInset + MembersView.topBarHeight + tabExtra + 6),
+                topPadding: isNativeMedia ? (MembersView.topBarHeight + 4) : (MembersView.topBarHeight + 6),
+                minTopClearance: isNativeMedia ? 0 : (windowTopInset + MembersView.topBarHeight + 6),
                 reloadTrigger: reloadTrigger,
                 controller: controller
             )
             .ignoresSafeArea(.container, edges: isNativeMedia ? [.bottom] : [.top, .bottom])
 
-            if tabExtra == 0 {
-                TopEdgeBlur(depth: MembersView.topBarBlurDepth)
-            }
+            TopEdgeBlur(depth: MembersView.topBarBlurDepth)
 
-            VStack(spacing: 0) {
+            GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     Button {
-                        nav.phoneBack()
+                        if inArchiveMember {
+                            controller.onBackToArchive?()
+                        } else {
+                            nav.phoneBack()
+                        }
                     } label: {
                         Image(systemName: "chevron.left")
                             .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
@@ -1271,36 +1287,45 @@ struct PhoneFilePage: View {
                             .glassControl(.circle)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Back")
-
-                    Spacer(minLength: 0)
+                    .accessibilityLabel(inArchiveMember ? "Back to Archive" : "Back")
 
                     FileCapsule(
                         ref: ref,
                         height: PaneSafariBar.circleSize,
                         fontSize: 15,
                         controller: controller,
-                        onReload: { reloadTrigger += 1 }
+                        fillWidth: true,
+                        onReload: { reloadTrigger += 1 },
+                        onClose: !effectiveScope.isEmpty ? {
+                            nav.closePaneTab(.file(ref), in: effectiveScope)
+                        } : nil
                     )
 
-                    Spacer(minLength: 0)
-
-                    FileQuickActionButton(
-                        controller: controller,
-                        size: PaneSafariBar.circleSize,
-                        iconSize: PaneSafariBar.iconSize
-                    )
+                    PhoneTrailingGlassCluster(scopeID: effectiveScope, shown: .file(ref)) { slotWidth in
+                        Button {
+                            controller.triggerQuickAction()
+                        } label: {
+                            Group {
+                                if controller.shareLoading {
+                                    NativeSpinner(size: PaneSafariBar.iconSize)
+                                } else {
+                                    Image(systemName: controller.quickActionSymbol)
+                                        .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
+                                        .foregroundStyle(controller.quickActionActive ? Color.accentColor : Color.primary)
+                                }
+                            }
+                            .frame(width: slotWidth, height: PaneSafariBar.circleSize)
+                            .hitArea(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(controller.quickActionLabel)
+                    }
                 }
-                .padding(.horizontal, MembersView.topBarHorizontalPad)
-                .padding(.top, MembersView.topBarTopPad)
-                .padding(.bottom, MembersView.topBarBottomPad)
-                .frame(height: MembersView.topBarHeight)
             }
-            .background {
-                if tabExtra > 0 {
-                    Color.paper.ignoresSafeArea(.container, edges: .top)
-                }
-            }
+            .padding(.horizontal, MembersView.topBarHorizontalPad)
+            .padding(.top, MembersView.topBarTopPad)
+            .padding(.bottom, MembersView.topBarBottomPad)
+            .frame(height: MembersView.topBarHeight)
         }
         .background(Color.paper)
     }
