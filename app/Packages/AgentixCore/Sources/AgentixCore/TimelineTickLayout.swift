@@ -44,8 +44,8 @@ public enum TimelineTickLayout {
 }
 
 /// Shared vertical layout geometry and bounded context scaling for Agent Detail's two-track
-/// Context & Spend timeline (Proposal B: bounded `[0K .. max]` context band on top, slim spend
-/// bar track below separated by an explicit gutter, and a dedicated non-scrolling left axis rail).
+/// Context & Activity timeline (bounded `[0K .. max]` context band on top, slim unlabeled
+/// activity bar track below separated by an explicit gutter, and a dedicated non-scrolling left axis rail).
 public struct TimelineTrackGeometry: Equatable, Sendable {
     /// Context utilization ratio at or above which the top ceiling cue warms to amber.
     public static let nearLimitThreshold: Double = 0.85
@@ -76,7 +76,7 @@ public struct TimelineTrackGeometry: Equatable, Sendable {
         self.compact = compact
         self.crownHeight = 14
         self.contextTop = 16
-        self.axisGutterWidth = compact ? 38 : 42
+        self.axisGutterWidth = compact ? 36 : 40
         if compact {
             self.canvasHeight = 110
             self.contextBottom = 60
@@ -100,6 +100,19 @@ public struct TimelineTrackGeometry: Equatable, Sendable {
         if fraction >= 1.0 { return contextTop }
         let clamped = max(Self.minNonZeroFraction, fraction)
         return contextBottom - clamped * contextHeight
+    }
+
+    /// Clamped context utilization ratio in `[0, 1]` for the header progress ring and breakdown views.
+    public static func contextUtilizationFraction(used: Int, max: Int) -> Double {
+        guard max > 0, used > 0 else { return 0 }
+        return Swift.min(1.0, Double(used) / Double(max))
+    }
+
+    /// Rounded whole-percent context utilization (`0...100`), or `nil` when no context limit is known.
+    public static func contextPercent(used: Int, max: Int) -> Int? {
+        guard max > 0 else { return nil }
+        let clamped = Swift.max(0, Swift.min(max, used))
+        return Int((Double(clamped) / Double(max) * 100).rounded())
     }
 
     public static func isNearContextLimit(used: Int, max: Int, hasDeclaredLimit: Bool = true) -> Bool {
@@ -135,23 +148,6 @@ public struct TimelineTrackGeometry: Equatable, Sendable {
         if windowPeak.isFinite, windowPeak > minVisibleSpend { return max(0.01, windowPeak) }
         if allPeak.isFinite, allPeak > minVisibleSpend { return max(0.01, allPeak) }
         return 0.05
-    }
-
-    /// Compact dollar label for the spend track's left-axis ceiling (nil when no spend exists).
-    /// Clamps sub-cent visible values to `$0.01` to match `spendScaleCeiling` and compresses `>= $1K`.
-    public static func spendAxisLabel(maxSpend: Double) -> String? {
-        guard maxSpend.isFinite, maxSpend > minVisibleSpend else { return nil }
-        let v = max(0.01, maxSpend)
-        if v >= 999.5 {
-            let k = v / 1000.0
-            if k >= 9.95 {
-                return String(format: "$%.0fK", k)
-            }
-            return String(format: "$%.1fK", k)
-        }
-        if v >= 9.95 { return String(format: "$%.0f", v) }
-        if v >= 0.995 { return String(format: "$%.1f", v) }
-        return String(format: "$%.2f", v)
     }
 
     /// Returns context points within `[windowStart, windowEnd]` plus an interpolated or idle-held

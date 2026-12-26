@@ -17,7 +17,6 @@ extension Color {
     static let accentSoft = Color.accentColor.opacity(0.14)
     /// Borderless neutral capsule fill for the Agent Card action dock (calm neutral grays, matching `ComposerFill`).
     static let pillFill = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.048), dark: PlatformColor(white: 1, alpha: 0.085)))
-    static let pillPressedFill = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.095), dark: PlatformColor(white: 1, alpha: 0.15)))
     static let cardHairline = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.085), dark: PlatformColor(white: 1, alpha: 0.09)))
     /// Safari Compact right-pane tab bar tokens (translucent recessed well + native Liquid Glass active capsule).
     static let tabTrackFill = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.065), dark: PlatformColor(white: 1, alpha: 0.10)))
@@ -483,12 +482,29 @@ struct LargeSheetSizing: PresentationSizing, Sendable {
         )
     }
 
-    func proposedSize(for root: PresentationSizingRoot, context: PresentationSizingContext) -> ProposedViewSize {
-        let windowSize = MainActor.assumeIsolated {
-            let win = NSApp.keyWindow ?? NSApp.mainWindow
-            return win?.contentLayoutRect.size ?? .zero
+    private static func hostWindowSize() -> CGSize {
+        MainActor.assumeIsolated {
+            func rootHost(_ win: NSWindow?) -> NSWindow? {
+                var cur = win
+                while let parent = cur?.sheetParent ?? cur?.parent {
+                    cur = parent
+                }
+                return cur
+            }
+            let candidates: [NSWindow?] = [
+                rootHost(NSApp.mainWindow),
+                rootHost(NSApp.keyWindow),
+                NSApp.windows.first(where: { $0.isVisible && $0.sheetParent == nil && $0.parent == nil && $0.canBecomeMain }),
+            ]
+            if let host = candidates.compactMap({ $0 }).first {
+                return host.contentLayoutRect.size
+            }
+            return .zero
         }
-        let size = Self.targetSize(for: windowSize)
+    }
+
+    func proposedSize(for root: PresentationSizingRoot, context: PresentationSizingContext) -> ProposedViewSize {
+        let size = Self.targetSize(for: Self.hostWindowSize())
         return ProposedViewSize(width: size.width, height: size.height)
     }
 }

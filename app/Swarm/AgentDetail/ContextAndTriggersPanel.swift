@@ -6,17 +6,111 @@ import AppKit
 import UIKit
 #endif
 
-// MARK: - Shared Context Breakdown + Triggers Section (Used in iPhone Status & Mac Triggers Popover)
+// MARK: - Circular Context Progress Ring Button (Header Entry Point for Context & Usage)
 
-struct ContextAndTriggersPanel: View {
-    @Environment(AppModel.self) private var model
+struct ContextRingButton: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let info: SessionInfo?
+    var infoLoadFailed: Bool = false
+    let action: () -> Void
+
+    private var used: Int { info?.context?.used ?? 0 }
+    private var maxCtx: Int { info?.context?.max ?? 0 }
+    private var hasDeclaredLimit: Bool { maxCtx > 0 }
+    private var fraction: Double {
+        TimelineTrackGeometry.contextUtilizationFraction(used: used, max: maxCtx)
+    }
+    private var percent: Int? {
+        TimelineTrackGeometry.contextPercent(used: used, max: maxCtx)
+    }
+    private var nearLimit: Bool {
+        TimelineTrackGeometry.isNearContextLimit(used: used, max: maxCtx, hasDeclaredLimit: hasDeclaredLimit)
+    }
+
+    private var ringSize: CGFloat {
+#if os(macOS)
+        17
+#else
+        19
+#endif
+    }
+
+    private var accessibilityText: String {
+        if let pct = percent {
+            return "Context \(pct)%, \(compact(used)) of \(compact(maxCtx))"
+        }
+        if used > 0 {
+            return "Context \(compact(used)) used"
+        }
+        if info == nil && infoLoadFailed {
+            return "Context and usage unavailable"
+        }
+        return "Context and usage"
+    }
+
+    private var tooltipText: String {
+        if let pct = percent {
+            return "Context \(compact(used)) / \(compact(maxCtx)) (\(pct)%)"
+        }
+        if used > 0 {
+            return "Context \(compact(used)) used"
+        }
+        if info == nil && infoLoadFailed {
+            return "Usage unavailable"
+        }
+        return "Context and usage"
+    }
+
+    var body: some View {
+        let dark = colorScheme == .dark
+        let visualTrim = fraction > 0 ? max(0.04, fraction) : 0
+        let trackColor = Color.primary.opacity(dark ? 0.16 : 0.11)
+        let fillColor = nearLimit ? Color.orange : Color.primary.opacity(dark ? 0.88 : 0.84)
+
+        Button(action: action) {
+            ZStack {
+                if info == nil && infoLoadFailed {
+                    Circle()
+                        .stroke(trackColor, style: StrokeStyle(lineWidth: 2.0, dash: [2.5, 2.5]))
+                } else {
+                    Circle()
+                        .stroke(trackColor, lineWidth: 2.3)
+                }
+                Circle()
+                    .trim(from: 0, to: visualTrim)
+                    .stroke(fillColor, style: StrokeStyle(lineWidth: 2.3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .opacity(visualTrim > 0 ? 1 : 0)
+            }
+            .frame(width: ringSize, height: ringSize)
+            .frame(width: ModalMetrics.buttonSize, height: ModalMetrics.buttonSize)
+            .glassControl(.circle)
+            .overlay {
+                if nearLimit {
+                    Circle()
+                        .strokeBorder(Color.orange.opacity(dark ? 0.34 : 0.28), lineWidth: 1)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .contentShape(.circle)
+        .padHoverHighlight()
+        .accessibilityLabel(accessibilityText)
+        .help(tooltipText)
+        .animation(reduceMotion ? nil : Motion.quick, value: visualTrim)
+    }
+}
+
+// MARK: - On-Demand Context & Usage Panel (Opened from Header Context Ring)
+
+struct ContextUsagePanel: View {
     @Environment(\.colorScheme) private var colorScheme
 
-    let id: String
     let info: SessionInfo?
-    var dismissAndRun: ((@escaping @MainActor () -> Void) -> Void)? = nil
-
-    @State private var showAllSubs = false
+    var infoLoadFailed: Bool = false
+    var onRetryInfo: (() -> Void)? = nil
 
     private struct ContextBucket: Identifiable {
         let id: String
@@ -27,7 +121,7 @@ struct ContextAndTriggersPanel: View {
     }
 
     private var contextBuckets: [ContextBucket] {
-        guard let c = info?.context, c.max > 0 else { return [] }
+        guard let c = info?.context else { return [] }
         var messages = 0, tools = 0, thinking = 0, other = 0
         for g in c.groups where g.tokens > 0 {
             switch g.key ?? "" {
@@ -37,7 +131,10 @@ struct ContextAndTriggersPanel: View {
             default: other += g.tokens
             }
         }
-        if messages + tools + thinking + other == 0, c.used > 0 { messages = c.used }
+        let sumTokens = messages + tools + thinking + other
+        if sumTokens == 0, c.used > 0 { messages = c.used }
+        let effectiveTotal = max(sumTokens, c.used)
+        let denom = max(c.max, effectiveTotal, 1)
         let raw: [(String, String, Int, Double)] = [
             ("messages", "Msg", messages, 0.84),
             ("tools", "Tools", tools, 0.54),
@@ -46,23 +143,103 @@ struct ContextAndTriggersPanel: View {
         ]
         return raw.compactMap { id, label, tok, op in
             guard tok > 0 else { return nil }
-            return ContextBucket(id: id, label: label, tokens: tok, share: min(1.0, Double(tok) / Double(c.max)), opacity: op)
+            return ContextBucket(id: id, label: label, tokens: tok, share: min(1.0, Double(tok) / Double(denom)), opacity: op)
         }
     }
 
+    private var tokenSummary: String? {
+        guard let t = info?.tokens ?? info?.cost48h?.tokens else { return nil }
+        let totalIn = t.input + t.cached
+        guard totalIn > 0 || t.output > 0 else { return nil }
+        return "\(compact(totalIn)) in, \(compact(t.output)) out"
+    }
+
+    private var primarySpend: (label: String, value: String) {
+        if let t72 = info?.timeline72h {
+            return ("24h Spend", money(t72.spend24h, estimated: t72.estimated))
+        }
+        if let c48 = info?.cost48h {
+            return ("48h Spend", money(c48.total, estimated: c48.estimated))
+        }
+        if let c = info?.cost {
+            return ("Total Spend", money(c.total, estimated: c.estimated))
+        }
+        return ("24h Spend", "–")
+    }
+
+    private var spend72hValue: String {
+        if let t72 = info?.timeline72h {
+            return money(t72.spend72h, estimated: t72.estimated)
+        }
+        return "–"
+    }
+
+    private var cacheHitPercent: String {
+        if let hit = info?.timeline72h?.cacheHit24h {
+            return "\(Int((hit * 100).rounded()))%"
+        }
+        if let hit = info?.cost48h?.cacheHit {
+            return "\(Int((hit * 100).rounded()))%"
+        }
+        if let t = info?.tokens, t.input + t.cached > 0 {
+            return "\(Int((Double(t.cached) / Double(t.input + t.cached) * 100).rounded()))%"
+        }
+        return "–"
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: ui(16)) {
-            contextSection
-            triggersSection
+        if info == nil {
+            HStack(spacing: 8) {
+                if infoLoadFailed {
+                    Text("Usage details unavailable")
+                        .font(.ui(size: 12))
+                        .foregroundStyle(Color(.tertiaryLabel))
+                    Spacer(minLength: 8)
+                    if let onRetryInfo {
+                        Button(action: onRetryInfo) {
+                            Text("Retry")
+                                .font(.ui(size: 11.5, weight: .medium))
+                                .foregroundStyle(Color.ink2)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Color.pillFill, in: .capsule)
+                                .hitArea(.capsule)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else {
+                    NativeSpinner(size: 11)
+                    Text("Loading usage…")
+                        .font(.ui(size: 12))
+                        .foregroundStyle(Color(.tertiaryLabel))
+                    Spacer(minLength: 0)
+                }
+            }
+            .padding(.vertical, 4)
+        } else {
+            VStack(alignment: .leading, spacing: ui(14)) {
+                contextSection
+                Rectangle()
+                    .fill(Color.cardHairline)
+                    .frame(height: 0.5)
+                usageSection
+            }
         }
     }
 
     private var contextSection: some View {
         let buckets = contextBuckets
-        let used = info?.context.map { compact($0.used) } ?? "–"
-        let maxText = info?.context.flatMap { $0.max > 0 ? "/ \(compact($0.max))" : nil }
+        let used = info?.context?.used ?? 0
+        let maxCtx = info?.context?.max ?? 0
+        let nearLimit = TimelineTrackGeometry.isNearContextLimit(
+            used: used,
+            max: maxCtx,
+            hasDeclaredLimit: maxCtx > 0
+        )
+        let usedText = info?.context.map { compact($0.used) } ?? "–"
+        let pctText = TimelineTrackGeometry.contextPercent(used: used, max: maxCtx).map { " (\($0)%)" } ?? ""
+        let maxText = maxCtx > 0 ? "/ \(compact(maxCtx))\(pctText)" : nil
         let dark = colorScheme == .dark
-        let caption = buckets.map { "\($0.label) \(compact($0.tokens))" }.joined(separator: "   ")
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
@@ -71,10 +248,10 @@ struct ContextAndTriggersPanel: View {
                     .foregroundStyle(Color.ink2)
                 Spacer(minLength: 8)
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(used)
+                    Text(usedText)
                         .font(.ui(size: 14, weight: .semibold))
                         .monospacedDigit()
-                        .foregroundStyle(Color.primary)
+                        .foregroundStyle(nearLimit ? Color.orange : Color.primary)
                     if let maxText {
                         Text(maxText)
                             .font(.ui(size: 12))
@@ -83,7 +260,7 @@ struct ContextAndTriggersPanel: View {
                     }
                 }
             }
-            .padding(.bottom, 7)
+            .padding(.bottom, 8)
 
             GeometryReader { geo in
                 let totalW = geo.size.width
@@ -99,23 +276,89 @@ struct ContextAndTriggersPanel: View {
                         }
                         Spacer(minLength: 0)
                     }
+                    .frame(width: totalW, alignment: .leading)
                     .clipShape(Capsule())
                 }
             }
             .frame(height: 6.5)
 
-            if !caption.isEmpty {
-                Text(caption)
-                    .font(.ui(size: 11))
-                    .monospacedDigit()
-                    .foregroundStyle(Color(.tertiaryLabel))
-                    .lineLimit(1)
-                    .padding(.top, 7)
+            if !buckets.isEmpty {
+                HStack(spacing: 8) {
+                    ForEach(buckets) { b in
+                        HStack(spacing: 3.5) {
+                            Circle()
+                                .fill(Color.primary.opacity(b.opacity))
+                                .frame(width: 5.5, height: 5.5)
+                            Text("\(b.label) \(compact(b.tokens))")
+                                .font(.ui(size: 10.5))
+                                .monospacedDigit()
+                                .foregroundStyle(Color(.tertiaryLabel))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                    }
+                }
+                .padding(.top, 8)
             }
         }
     }
 
-    private var triggersSection: some View {
+    private var usageSection: some View {
+        let primary = primarySpend
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Usage")
+                    .font(.ui(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.ink2)
+                Spacer(minLength: 8)
+                if let tokenSummary {
+                    Text(tokenSummary)
+                        .font(.ui(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(Color(.tertiaryLabel))
+                        .lineLimit(1)
+                }
+            }
+
+            HStack(spacing: 8) {
+                metricCell(label: primary.label, value: primary.value)
+                metricCell(label: "72h Spend", value: spend72hValue)
+                metricCell(label: "Cache Hit", value: cacheHitPercent)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Color.pillFill, in: .rect(cornerRadius: Corner.block))
+        }
+    }
+
+    private func metricCell(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.ui(size: 10.5))
+                .foregroundStyle(Color(.tertiaryLabel))
+                .lineLimit(1)
+            Text(value)
+                .font(.ui(size: 13, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Decoupled Triggers Panel (Active & Upcoming Only)
+
+struct TriggersPanel: View {
+    @Environment(AppModel.self) private var model
+
+    let id: String
+    let info: SessionInfo?
+    var dismissAndRun: ((@escaping @MainActor () -> Void) -> Void)? = nil
+
+    @State private var showAllSubs = false
+
+    var body: some View {
         let bgTasks = model.details[id]?.state.backgroundTasks ?? []
         let wakes = info?.triggers?.scheduledWakes ?? []
         let subs = info?.triggers?.subscriptions ?? []
@@ -376,120 +619,7 @@ struct ContextAndTriggersPanel: View {
     }
 }
 
-
-// MARK: - Shared Action Dock & Cache Helpers
-
-struct AgentActionDock: View {
-    @Environment(AppModel.self) private var model
-    @Environment(Nav.self) private var nav
-
-    let id: String
-    let state: AgentState
-    let compact: Bool
-    @Binding var copiedID: Bool
-    @Binding var recycling: Bool
-    var dismissAndRun: ((@escaping @MainActor () -> Void) -> Void)?
-
-    private var agent: AgentFacts { AgentFacts(id: id, model: model) }
-
-    var body: some View {
-        if agent.isSubagent {
-            HStack(spacing: ui(6)) {
-                if let parent = agent.parentConversation {
-                    let parentTitle = model.summary(parent).map { plain($0.title) }.flatMap { $0.isEmpty ? nil : $0 } ?? "Parent"
-                    dockButton(title: "Open \(parentTitle)", icon: "arrow.up.left") {
-                        runAfterDismiss { nav.openInMain(parent) }
-                    }
-                }
-                if let copied = agent.copyableBoardID(model) {
-                    copyButton(copied)
-                }
-                if compact { Spacer(minLength: 0) }
-            }
-        } else {
-            let pinned = agent.pinned
-            let hasBackgroundTasks = !(model.details[id]?.state.backgroundTasks ?? []).isEmpty
-            let canRecycle = agent.boardID(model) != nil && !state.isBusy && !hasBackgroundTasks && !recycling
-            HStack(spacing: ui(6)) {
-                if id != model.homeSessionID {
-                    dockButton(title: pinned ? "Unpin" : "Pin", icon: pinned ? "pin.slash" : "pin") {
-                        let targetID = id
-                        Task { await model.togglePin(targetID, pinned: pinned) }
-                    }
-                }
-                if agent.boardID(model) != nil {
-                    dockButton(title: "Recycle", icon: "arrow.2.circlepath", spinning: recycling, disabled: !canRecycle) {
-                        let targetID = id
-                        recycling = true
-                        Task {
-                            defer { recycling = false }
-                            await model.recycle(targetID)
-                            if let dismissAndRun, model.summary(targetID) == nil || nav.active != targetID {
-                                dismissAndRun {}
-                            }
-                        }
-                    }
-                }
-                if let copied = agent.copyableBoardID(model) {
-                    copyButton(copied)
-                }
-                if compact { Spacer(minLength: 0) }
-                if id != model.homeSessionID {
-                    dockButton(title: Cmd.archive.title, icon: Cmd.archive.symbol, destructive: true) {
-                        let targetID = id
-                        runAfterDismiss { nav.archive(targetID, model: model) }
-                    }
-                }
-            }
-        }
-    }
-
-    private func copyButton(_ copied: String) -> some View {
-        dockButton(title: copiedID ? "Copied" : "Copy ID", icon: copiedID ? "checkmark" : "doc.on.doc") {
-            Pasteboard.string = copied
-            withAnimation(Motion.quick) { copiedID = true }
-            Task {
-                try? await Task.sleep(for: .milliseconds(1200))
-                await MainActor.run { withAnimation(Motion.quick) { copiedID = false } }
-            }
-        }
-    }
-
-    private func dockButton(
-        title: String,
-        icon: String,
-        spinning: Bool = false,
-        destructive: Bool = false,
-        disabled: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: ui(4.5)) {
-                if spinning {
-                    NativeSpinner(size: ui(11))
-                        .frame(width: ui(11.5), height: ui(11.5))
-                } else {
-                    Image(systemName: icon)
-                        .font(.system(size: ui(11), weight: .medium))
-                        .foregroundStyle(destructive ? Color.red.opacity(0.88) : Color.ink2)
-                }
-                Text(title)
-                    .font(.ui(size: 11.5, weight: .medium))
-                    .foregroundStyle(destructive ? Color.red : Color.primary)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, ui(9.5))
-            .frame(height: compact ? 34 : ui(28))
-        }
-        .buttonStyle(CardCapsuleButtonStyle())
-        .disabled(disabled)
-        .opacity(disabled ? 0.45 : 1)
-    }
-
-    private func runAfterDismiss(_ action: @escaping @MainActor () -> Void) {
-        if let dismissAndRun { dismissAndRun(action) } else { action() }
-    }
-}
+// MARK: - Shared Info Cache & Formatting Helpers
 
 @MainActor
 enum AgentCardInfoCache {
@@ -538,22 +668,6 @@ func loadInfo(
     }
 }
 
-func formattedCostHeadline(_ info: SessionInfo?) -> (amount: String, window: String) {
-    if let t72 = info?.timeline72h { return (money(t72.spend24h, estimated: t72.estimated), "24h") }
-    if let c48 = info?.cost48h { return (money(c48.total, estimated: c48.estimated), "48h") }
-    if let c = info?.cost { return (money(c.total, estimated: c.estimated), "Total") }
-    return ("–", "24h")
-}
-
-func formattedCacheHit(_ info: SessionInfo?) -> String? {
-    if let hit = info?.timeline72h?.cacheHit24h { return "\(Int((hit * 100).rounded()))% cached" }
-    if let hit = info?.cost48h?.cacheHit { return "\(Int((hit * 100).rounded()))% cached" }
-    if let t = info?.tokens, t.input + t.cached > 0 {
-        return "\(Int((Double(t.cached) / Double(t.input + t.cached) * 100).rounded()))% cached"
-    }
-    return nil
-}
-
 func formattedModelName(info: SessionInfo?, fallback: String?) -> String? {
     let raw = info?.modelName ?? info?.model ?? fallback
     guard let raw, !raw.isEmpty else { return nil }
@@ -587,30 +701,3 @@ func relativeCountdown(_ ts: Double) -> String {
     f.dateFormat = "MMM d"
     return f.string(from: Date(timeIntervalSince1970: ts))
 }
-
-struct DownTriangle: Shape {
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
-        p.closeSubpath()
-        return p
-    }
-}
-
-struct CardCapsuleButtonStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hovering = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(configuration.isPressed || hovering ? Color.pillPressedFill : Color.pillFill, in: Capsule())
-            .contentShape(Capsule())
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
-            .animation(reduceMotion ? nil : Motion.press, value: configuration.isPressed)
-            .animation(Motion.quick, value: hovering)
-            .onHover { hovering = $0 }
-    }
-}
-

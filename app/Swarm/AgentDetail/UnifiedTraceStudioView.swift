@@ -23,7 +23,7 @@ struct UnifiedTraceStudioView: View {
     @State private var infoReloadNonce = 0
     @State private var window: TimelineWindow = .h24
     @State private var selectedSlotIdx: Int? = nil
-    @State private var timelineExpanded = true
+    @State private var showContextPopover = false
     @State private var showTriggersPopover = false
     @State private var recycling = false
     @State private var jumpToTimestamp: Double? = nil
@@ -66,7 +66,6 @@ struct UnifiedTraceStudioView: View {
                     infoLoadFailed = false
                     infoReloadNonce += 1
                 },
-                expanded: $timelineExpanded,
                 window: $window,
                 selectedSlotIdx: $selectedSlotIdx,
                 onSelectSlotTimestamp: { ts in jumpToTimestamp = ts }
@@ -111,8 +110,6 @@ struct UnifiedTraceStudioView: View {
     private var studioHeader: some View {
         let agent = facts
         let canEdit = !agent.isSubagent
-        let costLine = formattedCostHeadline(info)
-        let hitLine = formattedCacheHit(info)
         let modelLabel = formattedModelName(info: info, fallback: model.summary(id)?.model)
         let bgCount = model.details[id]?.state.backgroundTasks?.count ?? 0
         let wakeCount = info?.triggers?.scheduledWakes.count ?? 0
@@ -162,62 +159,88 @@ struct UnifiedTraceStudioView: View {
                 }
             }
         } trailing: {
-            HStack(spacing: ui(10)) {
-                Button { showTriggersPopover.toggle() } label: {
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(costLine.amount)
-                            .font(.ui(size: 14, weight: .semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(Color.primary)
-                        HStack(spacing: 6) {
-                            Text(costLine.window)
-                            if let hitLine { Text(hitLine) }
-                        }
-                        .font(.ui(size: 10.5))
-                        .monospacedDigit()
-                        .foregroundStyle(Color(.tertiaryLabel))
+            HStack(spacing: ui(8)) {
+                ContextRingButton(info: info, infoLoadFailed: infoLoadFailed) {
+                    if showContextPopover {
+                        showContextPopover = false
+                    } else {
+                        showTriggersPopover = false
+                        showContextPopover = true
                     }
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 2)
-                    .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
-                .fixedSize()
-
-                ModalGlassCluster {
-                    Button { showTriggersPopover.toggle() } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "bell")
-                                .font(.system(size: ModalMetrics.capsuleIconSize, weight: .medium))
-                            Text(triggerCount > 0 ? "Triggers \(triggerCount)" : "Triggers")
-                                .font(.ui(size: ModalMetrics.capsuleFontSize, weight: .medium))
-                                .monospacedDigit()
+                .popover(isPresented: $showContextPopover, arrowEdge: .top) {
+                    ContextUsagePanel(
+                        info: info,
+                        infoLoadFailed: infoLoadFailed,
+                        onRetryInfo: {
+                            infoLoadFailed = false
+                            infoReloadNonce += 1
                         }
-                        .foregroundStyle(Color.primary)
-                        .padding(.horizontal, 9)
-                        .frame(height: ModalMetrics.buttonSize - 4)
-                        .hitArea(.capsule)
-                    }
-                    .buttonStyle(.plain)
-                    .popover(isPresented: $showTriggersPopover, arrowEdge: .top) {
-                        ScrollView {
-                            ContextAndTriggersPanel(id: id, info: info, dismissAndRun: dismissAndRun)
-                                .padding(18)
-                        }
-                        .frame(width: ui(380), height: ui(440))
-                        .background(Color.paper)
-                        .environment(model)
-                    }
-
-                    ModalGlassClusterDivider()
-
-                    AgentDetailMoreMenu(
-                        id: id,
-                        state: state,
-                        recycling: $recycling,
-                        clustered: true,
-                        dismissAndRun: dismissAndRun
                     )
+                    .padding(16)
+                    .frame(width: ui(340))
+                    .background(Color.paper)
+                }
+
+                HStack(spacing: 0) {
+                    if triggerCount > 0 {
+                        ModalGlassCluster {
+                            Button {
+                                if showTriggersPopover {
+                                    showTriggersPopover = false
+                                } else {
+                                    showContextPopover = false
+                                    showTriggersPopover = true
+                                }
+                            } label: {
+                                HStack(spacing: 4.5) {
+                                    Image(systemName: "bell")
+                                        .font(.system(size: ModalMetrics.capsuleIconSize, weight: .medium))
+                                    Text("\(triggerCount)")
+                                        .font(.ui(size: ModalMetrics.capsuleFontSize, weight: .medium))
+                                        .monospacedDigit()
+                                }
+                                .foregroundStyle(Color.primary)
+                                .padding(.horizontal, 9)
+                                .frame(height: ModalMetrics.buttonSize - 4)
+                                .hitArea(.capsule)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(triggerCount == 1 ? "1 active trigger" : "\(triggerCount) active triggers")
+
+                            ModalGlassClusterDivider()
+
+                            AgentDetailMoreMenu(
+                                id: id,
+                                state: state,
+                                recycling: $recycling,
+                                clustered: true,
+                                dismissAndRun: dismissAndRun
+                            )
+                        }
+                    } else {
+                        AgentDetailMoreMenu(
+                            id: id,
+                            state: state,
+                            recycling: $recycling,
+                            showTriggersAction: {
+                                showContextPopover = false
+                                showTriggersPopover = true
+                            },
+                            triggerCount: 0,
+                            clustered: false,
+                            dismissAndRun: dismissAndRun
+                        )
+                    }
+                }
+                .popover(isPresented: $showTriggersPopover, arrowEdge: .top) {
+                    ScrollView {
+                        TriggersPanel(id: id, info: info, dismissAndRun: dismissAndRun)
+                            .padding(16)
+                    }
+                    .frame(width: ui(350), height: triggerCount > 0 ? ui(320) : ui(140))
+                    .background(Color.paper)
+                    .environment(model)
                 }
 
                 ModalGlassCloseButton { dismiss() }
@@ -280,7 +303,7 @@ struct AgentDetailMoreMenu: View {
                 Button {
                     showTriggersAction()
                 } label: {
-                    Label(triggerCount > 0 ? "Triggers & Context (\(triggerCount))" : "Triggers & Context", systemImage: "bell")
+                    Label(triggerCount > 0 ? "Triggers (\(triggerCount))" : "Triggers", systemImage: "bell")
                 }
                 Divider()
             }

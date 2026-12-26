@@ -112,6 +112,23 @@ final class TimelineTickLayoutTests: XCTestCase {
         XCTAssertEqual(TimelineTrackGeometry.contextCeiling(declaredMax: 200_000, peakTokens: 400_000), 200_000)
         XCTAssertEqual(TimelineTrackGeometry.contextCeiling(declaredMax: 0, peakTokens: 120_000), 120_000)
         XCTAssertEqual(TimelineTrackGeometry.contextCeiling(declaredMax: 0, peakTokens: 0), 1)
+
+        // Header progress ring fraction and rounded percent clamp cleanly at bounds and match nearLimit.
+        XCTAssertEqual(TimelineTrackGeometry.contextUtilizationFraction(used: 0, max: 512_000), 0, accuracy: 0.0001)
+        XCTAssertEqual(TimelineTrackGeometry.contextUtilizationFraction(used: -10, max: 512_000), 0, accuracy: 0.0001)
+        XCTAssertEqual(TimelineTrackGeometry.contextUtilizationFraction(used: 100_000, max: 0), 0, accuracy: 0.0001)
+        XCTAssertEqual(TimelineTrackGeometry.contextUtilizationFraction(used: 100_000, max: -512), 0, accuracy: 0.0001)
+        XCTAssertEqual(TimelineTrackGeometry.contextUtilizationFraction(used: 435_200, max: 512_000), 0.85, accuracy: 0.0001)
+        XCTAssertEqual(TimelineTrackGeometry.contextUtilizationFraction(used: 462_852, max: 512_000), 462_852.0 / 512_000.0, accuracy: 0.0001)
+        XCTAssertEqual(TimelineTrackGeometry.contextUtilizationFraction(used: 700_000, max: 512_000), 1.0, accuracy: 0.0001)
+
+        XCTAssertNil(TimelineTrackGeometry.contextPercent(used: 100_000, max: 0))
+        XCTAssertNil(TimelineTrackGeometry.contextPercent(used: 100_000, max: -512))
+        XCTAssertEqual(TimelineTrackGeometry.contextPercent(used: 0, max: 512_000), 0)
+        XCTAssertEqual(TimelineTrackGeometry.contextPercent(used: -50, max: 512_000), 0)
+        XCTAssertEqual(TimelineTrackGeometry.contextPercent(used: 435_200, max: 512_000), 85)
+        XCTAssertEqual(TimelineTrackGeometry.contextPercent(used: 462_852, max: 512_000), 90)
+        XCTAssertEqual(TimelineTrackGeometry.contextPercent(used: 700_000, max: 512_000), 100)
     }
 
     func testVisibleContextPointsInterpolatesActiveEntryAndRespectsCuts() {
@@ -262,27 +279,5 @@ final class TimelineTickLayoutTests: XCTestCase {
         XCTAssertEqual(TimelineTrackGeometry.spendScaleCeiling(windowPeak: 0, allPeak: 3.66), 3.66, accuracy: 0.0001)
         XCTAssertEqual(TimelineTrackGeometry.spendScaleCeiling(windowPeak: 0, allPeak: 0), 0.05, accuracy: 0.0001)
         XCTAssertEqual(TimelineTrackGeometry.spendScaleCeiling(windowPeak: .nan, allPeak: .infinity), 0.05, accuracy: 0.0001)
-
-        // Compact left-axis dollar labels: no "$0.00", clean rounding boundaries, K compression >= $1K.
-        XCTAssertNil(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0))
-        XCTAssertNil(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0.0004))
-        XCTAssertNil(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0.0005))
-        XCTAssertNil(TimelineTrackGeometry.spendAxisLabel(maxSpend: .nan))
-        XCTAssertNil(TimelineTrackGeometry.spendAxisLabel(maxSpend: .infinity))
-        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0.004), "$0.01")
-        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0.22), "$0.22")
-        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0.994), "$0.99")
-        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 0.995), "$1.0")
-        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 6.61), "$6.6")
-        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 9.94), "$9.9")
-        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 9.95), "$10")
-        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 12.4), "$12")
-        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 128.7), "$129")
-        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 999.4), "$999")
-        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 999.5), "$1.0K")
-        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 1500), "$1.5K")
-        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 9950), "$10K")
-        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 12_400), "$12K")
-        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 12_600), "$13K")
     }
 }
