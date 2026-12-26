@@ -76,7 +76,7 @@ public struct TimelineTrackGeometry: Equatable, Sendable {
         self.compact = compact
         self.crownHeight = 14
         self.contextTop = 16
-        self.axisGutterWidth = compact ? 38 : 42
+        self.axisGutterWidth = compact ? 36 : 40
         if compact {
             self.canvasHeight = 110
             self.contextBottom = 60
@@ -100,6 +100,19 @@ public struct TimelineTrackGeometry: Equatable, Sendable {
         if fraction >= 1.0 { return contextTop }
         let clamped = max(Self.minNonZeroFraction, fraction)
         return contextBottom - clamped * contextHeight
+    }
+
+    /// Clamped context utilization ratio in `[0, 1]` for the header progress ring and breakdown views.
+    public static func contextUtilizationFraction(used: Int, max: Int) -> Double {
+        guard max > 0, used > 0 else { return 0 }
+        return Swift.min(1.0, Double(used) / Double(max))
+    }
+
+    /// Rounded whole-percent context utilization (`0...100`), or `nil` when no context limit is known.
+    public static func contextPercent(used: Int, max: Int) -> Int? {
+        guard max > 0 else { return nil }
+        let clamped = Swift.max(0, Swift.min(max, used))
+        return Int((Double(clamped) / Double(max) * 100).rounded())
     }
 
     public static func isNearContextLimit(used: Int, max: Int, hasDeclaredLimit: Bool = true) -> Bool {

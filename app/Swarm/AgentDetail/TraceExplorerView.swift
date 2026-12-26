@@ -240,7 +240,6 @@ struct TraceExplorerView: View {
 
     private func turnPagerBar(turns: [TraceTurn], currentIndex: Int) -> some View {
         let total = turns.count
-        let current = turns.indices.contains(currentIndex) ? turns[currentIndex] : nil
         let canPrev = currentIndex > 0
         let canNext = currentIndex < total - 1
 
@@ -261,7 +260,7 @@ struct TraceExplorerView: View {
 
             Spacer(minLength: 4)
 
-            if total > 0, let current {
+            if total > 0 {
                 Menu {
                     ForEach(Array(turns.enumerated().reversed()), id: \.element.id) { idx, turn in
                         Button {
@@ -285,26 +284,13 @@ struct TraceExplorerView: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 6) {
-                        Text("Turn \(currentIndex + 1) / \(total)")
-                            .font(.ui(size: 12, weight: .semibold))
-                            .foregroundStyle(Color.primary)
-                        if let ts = current.startTs {
-                            Text(clockHM(ts))
-                                .font(.ui(size: 11.5))
-                                .foregroundStyle(Color(.tertiaryLabel))
-                        }
-                        Text("\(current.steps.count) \(current.steps.count == 1 ? "step" : "steps")")
-                            .font(.ui(size: 11.5))
-                            .foregroundStyle(Color(.tertiaryLabel))
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(Color(.tertiaryLabel))
-                    }
-                    .monospacedDigit()
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .contentShape(.rect)
+                    Text("Turn \(currentIndex + 1) / \(total)")
+                        .font(.ui(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.primary)
+                        .monospacedDigit()
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .contentShape(.rect)
                 }
                 .agentDetailQuietMenu()
             } else {

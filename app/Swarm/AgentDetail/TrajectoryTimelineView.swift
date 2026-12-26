@@ -60,12 +60,11 @@ struct TrajectorySnapshot {
     var windowMaxSpend: Double
     var spend24h: Double
     var spend72h: Double
+    var estimated: Bool
     var maxContext: Int
     var hasDeclaredContextLimit: Bool
     var usedContext: Int
     var points: [TimelineContextPoint]
-    var peakIdx: Int?
-    var peakSharePct: Int
     var recycles: [Double]
     var compactions: [Double]
     var activeGranularity: SpendGranularity
@@ -79,7 +78,6 @@ struct TrajectoryTimelineView: View {
     let compactMode: Bool
     var infoLoadFailed: Bool = false
     var onRetryInfo: (() -> Void)? = nil
-    @Binding var expanded: Bool
     @Binding var window: TimelineWindow
     @Binding var selectedSlotIdx: Int?
     var onSelectSlotTimestamp: ((Double) -> Void)? = nil
@@ -162,13 +160,6 @@ struct TrajectoryTimelineView: View {
         let slice = Array(rawSpend[sliceStart..<rawSpend.count])
         let windowTotal = slice.reduce(0, +)
         let maxVal = slice.max() ?? 0
-        var peakIdx: Int? = nil
-        var peakPct = 0
-        if maxVal > TimelineTrackGeometry.minVisibleSpend, let localIdx = slice.firstIndex(of: maxVal) {
-            peakIdx = sliceStart + localIdx
-            let denom = max(windowTotal, 0.0001)
-            peakPct = Int((maxVal / denom * 100).rounded())
-        }
 
         let allSpendTotal = rawSpend.reduce(0, +)
         return TrajectorySnapshot(
@@ -182,12 +173,11 @@ struct TrajectoryTimelineView: View {
             windowMaxSpend: maxVal,
             spend24h: t72?.spend24h ?? info?.cost48h?.total ?? windowTotal,
             spend72h: max(t72?.spend72h ?? 0, allSpendTotal),
+            estimated: t72?.estimated ?? info?.cost48h?.estimated ?? info?.cost?.estimated ?? false,
             maxContext: declaredMax > 0 ? declaredMax : peakTok,
             hasDeclaredContextLimit: declaredMax > 0,
             usedContext: info?.context.map(\.used) ?? (rawSeries.last?.1 ?? 0),
             points: points,
-            peakIdx: peakIdx,
-            peakSharePct: peakPct,
             recycles: (t72?.recycles ?? act48?.recycles ?? []).sorted(),
             compactions: (t72?.compactions ?? act48?.compactions ?? []).sorted(),
             activeGranularity: activeGran
@@ -199,22 +189,10 @@ struct TrajectoryTimelineView: View {
         let t0 = snap.start + Double(idx) * snap.bucketSeconds
         let t1 = min(snap.end, t0 + snap.bucketSeconds)
         let v = snap.spend[idx]
-        let denom = (idx >= snap.windowSliceStart) ? snap.spendWindowTotal : snap.spend.reduce(0, +)
-        let pct = (denom > 0 && v > 0) ? " (\(min(100, Int((v / denom * 100).rounded())))%)" : ""
-        return "\(clockHM(t0))–\(clockHM(t1))  \(money(v))\(pct)"
-    }
-
-    private func contextReadout(_ snap: TrajectorySnapshot) -> String? {
-        guard snap.maxContext > 0 else { return nil }
-        let pct = Int((Double(snap.usedContext) / Double(snap.maxContext) * 100).rounded())
-        return "\(compact(snap.usedContext)) / \(compact(snap.maxContext)) (\(pct)%)"
-    }
-
-    private struct PeakCallout {
-        var label: String
-        var barX: CGFloat
-        var barWidth: CGFloat
-        var barHeight: CGFloat
+        if v > TimelineTrackGeometry.minVisibleSpend {
+            return "\(clockHM(t0))–\(clockHM(t1))  \(money(v, estimated: snap.estimated))"
+        }
+        return "\(clockHM(t0))–\(clockHM(t1))"
     }
 
     var body: some View {
@@ -227,25 +205,13 @@ struct TrajectoryTimelineView: View {
             max: snap.maxContext,
             hasDeclaredLimit: snap.hasDeclaredContextLimit
         )
+        let hasEarlierActivity = info != nil
+            && snap.windowMaxSpend <= TimelineTrackGeometry.minVisibleSpend
+            && snap.spend72h > TimelineTrackGeometry.minVisibleSpend
+            && window != .h72
 
-        VStack(alignment: .leading, spacing: expanded ? 6 : 0) {
-            HStack(spacing: ui(10)) {
-                Button {
-                    withAnimation(Motion.quick) { expanded.toggle() }
-                } label: {
-                    HStack(spacing: 4.5) {
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(Color(.tertiaryLabel))
-                            .frame(width: 10)
-                        Text("Context & Spend")
-                            .font(.ui(size: 11.5, weight: .semibold))
-                            .foregroundStyle(Color.ink2)
-                    }
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: ui(8)) {
                 segmentedWindow
 
                 Spacer(minLength: 6)
@@ -254,200 +220,39 @@ struct TrajectoryTimelineView: View {
                     Text(readout)
                         .font(.ui(size: 11, weight: .medium))
                         .monospacedDigit()
-                        .foregroundStyle(Color.primary)
+                        .foregroundStyle(Color.accentColor)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
-                        .background(Color.pillFill, in: .rect(cornerRadius: Corner.mark))
+                        .background(Color.accentColor.opacity(dark ? 0.16 : 0.10), in: .rect(cornerRadius: Corner.mark))
                         .lineLimit(1)
-                } else if !compactMode {
-                    HStack(spacing: 8) {
-                        if info == nil {
-                            if infoLoadFailed, let onRetryInfo {
-                                Button(action: onRetryInfo) {
-                                    Text("Retry")
-                                        .font(.ui(size: 10.5, weight: .medium))
-                                        .foregroundStyle(Color.ink2)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(Color.pillFill, in: .rect(cornerRadius: Corner.mark))
-                                        .lineLimit(1)
-                                        .hitArea(.rect)
-                                }
-                                .buttonStyle(.plain)
-                            } else if !infoLoadFailed {
-                                NativeSpinner(size: 10)
-                            }
-                        } else if snap.peakIdx == nil,
-                                  snap.spend72h > TimelineTrackGeometry.minVisibleSpend,
-                                  window != .h72 {
-                            Button {
-                                withAnimation(Motion.quick) { window = .h72 }
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Text("$0 in \(window.label), \(money(snap.spend72h)) in 72h")
-                                        .lineLimit(1)
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 8, weight: .semibold))
-                                }
+                } else if info == nil {
+                    if infoLoadFailed, let onRetryInfo {
+                        Button(action: onRetryInfo) {
+                            Text(compactMode ? "Retry" : "Timeline unavailable, Retry")
                                 .font(.ui(size: 10.5, weight: .medium))
-                                .monospacedDigit()
                                 .foregroundStyle(Color.ink2)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
-                                .background(Color.pillFill, in: .rect(cornerRadius: Corner.mark))
-                                .hitArea(.rect)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        if let ctxStr = contextReadout(snap) {
-                            Text(ctxStr)
-                                .font(.ui(size: 11, weight: nearLimit ? .medium : .regular))
-                                .monospacedDigit()
-                                .foregroundStyle(nearLimit ? Color.orange : Color(.tertiaryLabel))
+                                .background(Color.pillFill, in: .capsule)
                                 .lineLimit(1)
+                                .hitArea(.capsule)
                         }
+                        .buttonStyle(.plain)
+                    } else if !infoLoadFailed {
+                        NativeSpinner(size: 10)
                     }
-                }
-            }
-
-            if expanded {
-                if compactMode {
-                    compactSubheader(snap: snap, nearLimit: nearLimit)
-                }
-
-                GeometryReader { geo in
-                    let axisW = CGFloat(metrics.axisGutterWidth)
-                    let hasMeasuredWidth = geo.size.width > axisW + 40
-                    let plotViewportW = max(140, geo.size.width - axisW)
-                    let dataAndBucketSpan = TimelineTrackGeometry.canvasSpanSeconds(
-                        visibleSeconds: 0,
-                        dataSpanSeconds: snap.end - snap.start,
-                        bucketCount: snap.spend.count,
-                        bucketSeconds: snap.bucketSeconds
-                    )
-                    let visibleSeconds = min(window.seconds, max(snap.bucketSeconds * 4, dataAndBucketSpan))
-                    let pxPerSec = plotViewportW / max(1, visibleSeconds)
-                    let totalSpan = TimelineTrackGeometry.canvasSpanSeconds(
-                        visibleSeconds: visibleSeconds,
-                        dataSpanSeconds: snap.end - snap.start,
-                        bucketCount: snap.spend.count,
-                        bucketSeconds: snap.bucketSeconds
-                    )
-                    let contentW = max(plotViewportW, ceil(totalSpan * pxPerSec))
-
-                    if hasMeasuredWidth {
-                        HStack(spacing: 0) {
-                            Canvas { g, size in
-                                drawLeftAxis(
-                                    &g,
-                                    size: size,
-                                    snap: snap,
-                                    metrics: metrics,
-                                    nearLimit: nearLimit,
-                                    dark: dark
-                                )
-                            }
-                            .frame(width: axisW, height: canvasHeight)
-                            .background(Color.paper)
-                            .allowsHitTesting(false)
-
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                Canvas { g, size in
-                                    drawTimelineCanvas(
-                                        &g,
-                                        size: size,
-                                        snap: snap,
-                                        metrics: metrics,
-                                        pxPerSec: pxPerSec,
-                                        selectedIdx: selectedSlotIdx,
-                                        nearLimit: nearLimit,
-                                        compact: compactMode,
-                                        dark: dark
-                                    )
-                                }
-                                .frame(width: contentW, height: canvasHeight)
-                                .contentShape(.rect)
-                                .onTapGesture { loc in
-                                    let ts = snap.start + Double(loc.x) / max(0.0001, pxPerSec)
-                                    let idx = Int(floor((ts - snap.start) / snap.bucketSeconds))
-                                    guard idx >= 0, idx < snap.spend.count else { return }
-                                    withAnimation(Motion.quick) {
-                                        selectedSlotIdx = (selectedSlotIdx == idx) ? nil : idx
-                                    }
-                                    onSelectSlotTimestamp?(ts)
-                                }
-                            }
-                            .defaultScrollAnchor(.trailing, for: .initialOffset)
-                            .id("\(window.rawValue)-\(info != nil ? 1 : 0)")
-                            .transaction { $0.animation = nil }
-                        }
-                    }
-                }
-                .frame(height: canvasHeight)
-            }
-        }
-        .onChange(of: window) { _, _ in
-            selectedSlotIdx = nil
-        }
-    }
-
-    @ViewBuilder
-    private func compactSubheader(snap: TrajectorySnapshot, nearLimit: Bool) -> some View {
-        let ctxStr = contextReadout(snap)
-        let hasPeak = snap.peakIdx.map {
-            $0 < snap.spend.count && snap.spend[$0] > TimelineTrackGeometry.minVisibleSpend
-        } ?? false
-        let hasEarlierSpend = !hasPeak && snap.spend72h > TimelineTrackGeometry.minVisibleSpend && window != .h72
-        if info == nil || ctxStr != nil || hasPeak || hasEarlierSpend {
-            HStack(spacing: 8) {
-                if let ctxStr {
-                    Text(ctxStr)
-                        .font(.ui(size: 10.5, weight: nearLimit ? .medium : .regular))
-                        .foregroundStyle(nearLimit ? Color.orange : Color.ink2)
-                } else if info == nil {
-                    if infoLoadFailed {
-                        HStack(spacing: 6) {
-                            Text("Timeline unavailable")
-                                .foregroundStyle(Color(.tertiaryLabel))
-                            if let onRetryInfo {
-                                Button(action: onRetryInfo) {
-                                    Text("Retry")
-                                        .font(.ui(size: 10.5, weight: .medium))
-                                        .foregroundStyle(Color.ink2)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(Color.pillFill, in: .capsule)
-                                        .hitArea(.capsule)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    } else {
-                        HStack(spacing: 5) {
-                            NativeSpinner(size: 9.5)
-                            Text("Loading timeline…")
-                                .foregroundStyle(Color(.tertiaryLabel))
-                        }
-                    }
-                }
-                Spacer(minLength: 4)
-                if let idx = snap.peakIdx,
-                   idx < snap.spend.count,
-                   snap.spend[idx] > TimelineTrackGeometry.minVisibleSpend {
-                    let t0 = snap.start + Double(idx) * snap.bucketSeconds
-                    Text("Peak \(money(snap.spend[idx])) at \(clockHM(t0))")
-                        .foregroundStyle(Color(.tertiaryLabel))
-                } else if hasEarlierSpend {
+                } else if hasEarlierActivity {
                     Button {
                         withAnimation(Motion.quick) { window = .h72 }
                     } label: {
                         HStack(spacing: 3) {
-                            Text("$0 in \(window.label), \(money(snap.spend72h)) in 72h")
+                            Text("Quiet in \(window.label), view 72h")
                                 .lineLimit(1)
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 8, weight: .semibold))
                         }
                         .font(.ui(size: 10.5, weight: .medium))
+                        .monospacedDigit()
                         .foregroundStyle(Color.ink2)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2.5)
@@ -457,9 +262,79 @@ struct TrajectoryTimelineView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .font(.ui(size: 10.5))
-            .monospacedDigit()
-            .lineLimit(1)
+
+            GeometryReader { geo in
+                let axisW = CGFloat(metrics.axisGutterWidth)
+                let hasMeasuredWidth = geo.size.width > axisW + 40
+                let plotViewportW = max(140, geo.size.width - axisW)
+                let dataAndBucketSpan = TimelineTrackGeometry.canvasSpanSeconds(
+                    visibleSeconds: 0,
+                    dataSpanSeconds: snap.end - snap.start,
+                    bucketCount: snap.spend.count,
+                    bucketSeconds: snap.bucketSeconds
+                )
+                let visibleSeconds = min(window.seconds, max(snap.bucketSeconds * 4, dataAndBucketSpan))
+                let pxPerSec = plotViewportW / max(1, visibleSeconds)
+                let totalSpan = TimelineTrackGeometry.canvasSpanSeconds(
+                    visibleSeconds: visibleSeconds,
+                    dataSpanSeconds: snap.end - snap.start,
+                    bucketCount: snap.spend.count,
+                    bucketSeconds: snap.bucketSeconds
+                )
+                let contentW = max(plotViewportW, ceil(totalSpan * pxPerSec))
+
+                if hasMeasuredWidth {
+                    HStack(spacing: 0) {
+                        Canvas { g, size in
+                            drawLeftAxis(
+                                &g,
+                                size: size,
+                                snap: snap,
+                                metrics: metrics,
+                                nearLimit: nearLimit,
+                                dark: dark
+                            )
+                        }
+                        .frame(width: axisW, height: canvasHeight)
+                        .background(Color.paper)
+                        .allowsHitTesting(false)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            Canvas { g, size in
+                                drawTimelineCanvas(
+                                    &g,
+                                    size: size,
+                                    snap: snap,
+                                    metrics: metrics,
+                                    pxPerSec: pxPerSec,
+                                    selectedIdx: selectedSlotIdx,
+                                    nearLimit: nearLimit,
+                                    compact: compactMode,
+                                    dark: dark
+                                )
+                            }
+                            .frame(width: contentW, height: canvasHeight)
+                            .contentShape(.rect)
+                            .onTapGesture { loc in
+                                let ts = snap.start + Double(loc.x) / max(0.0001, pxPerSec)
+                                let idx = Int(floor((ts - snap.start) / snap.bucketSeconds))
+                                guard idx >= 0, idx < snap.spend.count else { return }
+                                withAnimation(Motion.quick) {
+                                    selectedSlotIdx = (selectedSlotIdx == idx) ? nil : idx
+                                }
+                                onSelectSlotTimestamp?(ts)
+                            }
+                        }
+                        .defaultScrollAnchor(.trailing, for: .initialOffset)
+                        .id("\(window.rawValue)-\(info != nil ? 1 : 0)")
+                        .transaction { $0.animation = nil }
+                    }
+                }
+            }
+            .frame(height: canvasHeight)
+        }
+        .onChange(of: window) { _, _ in
+            selectedSlotIdx = nil
         }
     }
 
@@ -495,11 +370,8 @@ struct TrajectoryTimelineView: View {
     ) {
         let ctxTop = CGFloat(metrics.contextTop)
         let ctxBot = CGFloat(metrics.contextBottom)
-        let spTop = CGFloat(metrics.spendTop)
-        let spBot = CGFloat(metrics.spendBottom)
         let boundLine = Color.primary.opacity(dark ? 0.17 : 0.145)
         let maxLine = nearLimit ? Color.orange.opacity(dark ? 0.48 : 0.44) : boundLine
-        let spendLine = Color.primary.opacity(dark ? 0.14 : 0.11)
 
         let tickStart = size.width - 3.5
         let tickEnd = size.width
@@ -523,29 +395,6 @@ struct TrajectoryTimelineView: View {
             .font(.system(size: 9, weight: .medium).monospacedDigit())
             .foregroundStyle(Color(.tertiaryLabel))
         g.draw(g.resolve(zeroText), at: CGPoint(x: labelX, y: ctxBot), anchor: .trailing)
-
-        if snap.windowMaxSpend > TimelineTrackGeometry.minVisibleSpend {
-            let axisCeiling = TimelineTrackGeometry.spendScaleCeiling(
-                windowPeak: snap.windowMaxSpend,
-                allPeak: snap.spend.max() ?? 0
-            )
-            if let spendLabel = TimelineTrackGeometry.spendAxisLabel(maxSpend: axisCeiling) {
-                var spTopTick = Path()
-                spTopTick.move(to: CGPoint(x: tickStart, y: spTop))
-                spTopTick.addLine(to: CGPoint(x: tickEnd, y: spTop))
-                g.stroke(spTopTick, with: .color(spendLine), lineWidth: 0.75)
-
-                let spMaxText = Text(spendLabel)
-                    .font(.system(size: 8.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(Color.ink2)
-                g.draw(g.resolve(spMaxText), at: CGPoint(x: labelX, y: spTop - 1), anchor: .topTrailing)
-            }
-        }
-
-        let granText = Text(snap.activeGranularity.label)
-            .font(.system(size: 8, weight: .medium).monospacedDigit())
-            .foregroundStyle(Color(.tertiaryLabel))
-        g.draw(g.resolve(granText), at: CGPoint(x: labelX, y: spBot + 1), anchor: .bottomTrailing)
     }
 
     private func drawTimelineCanvas(
@@ -594,14 +443,13 @@ struct TrajectoryTimelineView: View {
             dark: dark
         )
 
-        let peakCallout = drawSpendTrack(
+        drawActivityTrack(
             &g,
             width: w,
             snap: snap,
             metrics: metrics,
             slotW: slotW,
             selectedIdx: selectedIdx,
-            compact: compact,
             dark: dark
         )
 
@@ -614,10 +462,6 @@ struct TrajectoryTimelineView: View {
             visibleCompactions: visibleCompactions,
             dark: dark
         )
-
-        if let peakCallout {
-            drawPeakCallout(&g, size: size, metrics: metrics, callout: peakCallout)
-        }
     }
 
     private func drawBackdropAndTicks(
@@ -720,18 +564,6 @@ struct TrajectoryTimelineView: View {
         spendBase.move(to: CGPoint(x: 0, y: spBot))
         spendBase.addLine(to: CGPoint(x: w, y: spBot))
         g.stroke(spendBase, with: .color(gridColor), lineWidth: 0.7)
-
-        if snap.windowMaxSpend > TimelineTrackGeometry.minVisibleSpend {
-            let spTop = CGFloat(metrics.spendTop)
-            var spendCeil = Path()
-            spendCeil.move(to: CGPoint(x: 0, y: spTop))
-            spendCeil.addLine(to: CGPoint(x: w, y: spTop))
-            g.stroke(
-                spendCeil,
-                with: .color(Color.primary.opacity(dark ? 0.07 : 0.055)),
-                style: StrokeStyle(lineWidth: 0.65, dash: [2, 3])
-            )
-        }
 
         if let sel = selectedIdx, sel >= 0, sel < snap.spend.count {
             let sx = CGFloat(sel) * slotW
@@ -861,16 +693,15 @@ struct TrajectoryTimelineView: View {
         )
     }
 
-    private func drawSpendTrack(
+    private func drawActivityTrack(
         _ g: inout GraphicsContext,
         width w: CGFloat,
         snap: TrajectorySnapshot,
         metrics: TimelineTrackGeometry,
         slotW: CGFloat,
         selectedIdx: Int?,
-        compact: Bool,
         dark: Bool
-    ) -> PeakCallout? {
+    ) {
         let spBot = CGFloat(metrics.spendBottom)
         let spH = CGFloat(metrics.spendHeight)
         let subtleGrid = Color.primary.opacity(dark ? 0.05 : 0.038)
@@ -881,9 +712,7 @@ struct TrajectoryTimelineView: View {
         let gap: CGFloat = slotW > 7 ? 1.8 : (slotW > 4 ? 1.0 : 0.5)
         let barW = max(1.6, slotW - gap)
         let barMuted = Color.primary.opacity(dark ? 0.36 : 0.30)
-        let barPeak = Color.primary
         let barSel = Color.accentColor
-        var peakCallout: PeakCallout? = nil
 
         for i in 0..<snap.spend.count {
             let v = snap.spend[i]
@@ -898,25 +727,10 @@ struct TrajectoryTimelineView: View {
             let drawW = min(barW, w)
             let bx = min(rawBx, max(0, w - drawW))
             let bh = min(spH - 1.5, max(3.0, CGFloat(v / maxSpend) * (spH - 1.5)))
-            let isPeak = (snap.peakIdx == i)
             let isSel = (selectedIdx == i)
             let rect = CGRect(x: bx, y: spBot - bh, width: drawW, height: bh)
-            let col = isSel ? barSel : (isPeak ? barPeak : barMuted)
-            g.fill(Path(roundedRect: rect, cornerRadius: 1.5), with: .color(col))
-
-            if !compact && isPeak && v > TimelineTrackGeometry.minVisibleSpend {
-                let t0 = snap.start + Double(i) * snap.bucketSeconds
-                let t1 = min(snap.end, t0 + snap.bucketSeconds)
-                let pctPart = snap.peakSharePct > 0 ? " (\(snap.peakSharePct)%)" : ""
-                peakCallout = PeakCallout(
-                    label: "\(money(v))\(pctPart) \(clockHM(t0))–\(clockHM(t1))",
-                    barX: bx,
-                    barWidth: drawW,
-                    barHeight: bh
-                )
-            }
+            g.fill(Path(roundedRect: rect, cornerRadius: 1.5), with: .color(isSel ? barSel : barMuted))
         }
-        return peakCallout
     }
 
     private func drawLifecycleCuts(
@@ -955,37 +769,6 @@ struct TrajectoryTimelineView: View {
             g.fill(Path(roundedRect: badge, cornerRadius: 3), with: .color(Color.orange.opacity(dark ? 0.24 : 0.16)))
             g.draw(g.resolve(Text("C").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.orange)), at: CGPoint(x: badge.midX, y: badge.midY), anchor: .center)
         }
-    }
-
-    private func drawPeakCallout(
-        _ g: inout GraphicsContext,
-        size: CGSize,
-        metrics: TimelineTrackGeometry,
-        callout: PeakCallout
-    ) {
-        let w = size.width
-        let spTop = CGFloat(metrics.spendTop)
-        let spBot = CGFloat(metrics.spendBottom)
-        let lbl = Text(callout.label)
-            .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
-            .foregroundStyle(Color.primary)
-        let resolved = g.resolve(lbl)
-        let measured = resolved.measure(in: size)
-        let padX: CGFloat = 3.5
-        guard w > measured.width + padX * 2 + 8 else { return }
-        let spaceRight = w - (callout.barX + callout.barWidth + 6)
-        let goLeft = spaceRight < measured.width + padX + 4
-        let lx = goLeft
-            ? max(measured.width + padX + 2, callout.barX - 6)
-            : min(w - measured.width - padX - 2, callout.barX + callout.barWidth + 6)
-        let pillH = max(13, measured.height + 2)
-        let halfH = pillH / 2
-        let idealY = spBot - callout.barHeight + 5
-        let ly = max(spTop + halfH, min(spBot - halfH, idealY))
-        let bgX = goLeft ? (lx - measured.width - padX) : (lx - padX)
-        let halo = CGRect(x: bgX, y: ly - halfH, width: measured.width + padX * 2, height: pillH)
-        g.fill(Path(roundedRect: halo, cornerRadius: 3), with: .color(Color.paper.opacity(0.92)))
-        g.draw(resolved, at: CGPoint(x: lx, y: ly), anchor: goLeft ? .trailing : .leading)
     }
 
     private func splitPointsByTs(_ pts: [TimelineContextPoint], cuts: [Double]) -> [[TimelineContextPoint]] {

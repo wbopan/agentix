@@ -38,7 +38,7 @@ struct AgentCardSheet: View {
     @State private var infoReloadNonce = 0
     @State private var window: TimelineWindow = .h24
     @State private var selectedSlotIdx: Int? = nil
-    @State private var timelineExpanded = true
+    @State private var showContextSheet = false
     @State private var showTriggersSheet = false
     @State private var recycling = false
     @State private var jumpToTimestamp: Double? = nil
@@ -113,7 +113,6 @@ struct AgentCardSheet: View {
                         infoLoadFailed = false
                         infoReloadNonce += 1
                     },
-                    expanded: $timelineExpanded,
                     window: $window,
                     selectedSlotIdx: $selectedSlotIdx,
                     onSelectSlotTimestamp: { ts in jumpToTimestamp = ts }
@@ -148,9 +147,30 @@ struct AgentCardSheet: View {
 #endif
             }
         }
+        .sheet(isPresented: $showContextSheet) {
+            ScrollView {
+                ContextUsagePanel(info: info)
+                    .padding(.top, 8)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 20)
+            }
+            .background(Color.paper.ignoresSafeArea())
+            .safeAreaBar(edge: .top, spacing: 0) {
+                ModalInspectorHeader {
+                    Text("Context & Usage")
+                        .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
+                        .foregroundStyle(Color.primary)
+                        .lineLimit(1)
+                } trailing: {
+                    ModalGlassCloseButton { showContextSheet = false }
+                }
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $showTriggersSheet) {
             ScrollView {
-                ContextAndTriggersPanel(id: id, info: info) { action in
+                TriggersPanel(id: id, info: info) { action in
                     showTriggersSheet = false
                     scheduleAfterDismiss(action)
                     dismiss()
@@ -162,7 +182,7 @@ struct AgentCardSheet: View {
             .background(Color.paper.ignoresSafeArea())
             .safeAreaBar(edge: .top, spacing: 0) {
                 ModalInspectorHeader {
-                    Text("Context & Triggers")
+                    Text("Triggers")
                         .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
                         .foregroundStyle(Color.primary)
                         .lineLimit(1)
@@ -204,8 +224,6 @@ struct AgentCardSheet: View {
     private var compactPhoneHeader: some View {
         let agent = facts
         let canEdit = !agent.isSubagent
-        let costLine = formattedCostHeadline(info)
-        let hitLine = formattedCacheHit(info)
         let modelLabel = formattedModelName(info: info, fallback: model.summary(id)?.model)
         let bgCount = model.details[id]?.state.backgroundTasks?.count ?? 0
         let wakeCount = info?.triggers?.scheduledWakes.count ?? 0
@@ -283,33 +301,54 @@ struct AgentCardSheet: View {
             }
         } trailing: {
             HStack(spacing: 8) {
-                Button { showTriggersSheet = true } label: {
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(costLine.amount)
-                            .font(.ui(size: 13.5, weight: .semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(Color.primary)
-                        Text(hitLine ?? costLine.window)
-                            .font(.ui(size: 10))
-                            .monospacedDigit()
-                            .foregroundStyle(Color(.tertiaryLabel))
-                    }
-                    .contentShape(.rect)
+                ContextRingButton(info: info) {
+                    showContextSheet = true
                 }
-                .buttonStyle(.plain)
-                .fixedSize()
 
-                AgentDetailMoreMenu(
-                    id: id,
-                    state: state,
-                    recycling: $recycling,
-                    showTriggersAction: { showTriggersSheet = true },
-                    triggerCount: triggerCount,
-                    dismissAndRun: { action in
-                        scheduleAfterDismiss(action)
-                        dismiss()
+                if triggerCount > 0 {
+                    ModalGlassCluster {
+                        Button { showTriggersSheet = true } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "bell")
+                                    .font(.system(size: ModalMetrics.capsuleIconSize, weight: .medium))
+                                Text("\(triggerCount)")
+                                    .font(.ui(size: ModalMetrics.capsuleFontSize, weight: .medium))
+                                    .monospacedDigit()
+                            }
+                            .foregroundStyle(Color.primary)
+                            .padding(.horizontal, 8)
+                            .frame(height: ModalMetrics.buttonSize - 4)
+                            .hitArea(.capsule)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(triggerCount) active triggers")
+
+                        ModalGlassClusterDivider()
+
+                        AgentDetailMoreMenu(
+                            id: id,
+                            state: state,
+                            recycling: $recycling,
+                            clustered: true,
+                            dismissAndRun: { action in
+                                scheduleAfterDismiss(action)
+                                dismiss()
+                            }
+                        )
                     }
-                )
+                } else {
+                    AgentDetailMoreMenu(
+                        id: id,
+                        state: state,
+                        recycling: $recycling,
+                        showTriggersAction: { showTriggersSheet = true },
+                        triggerCount: 0,
+                        dismissAndRun: { action in
+                            scheduleAfterDismiss(action)
+                            dismiss()
+                        }
+                    )
+                }
 
                 ModalGlassCloseButton(bindCancelShortcut: false) { dismiss() }
             }
@@ -319,17 +358,6 @@ struct AgentCardSheet: View {
 
 // MARK: - Window-Adaptive Large Sheet Sizing (Mac & Regular iPad)
 
-#if os(macOS)
-/// The Mac's Agent Detail sheet: most of the window it opens over, within limits.
-@MainActor
-private func desktopStudioTargetSize() -> CGSize {
-    let win = (NSApp.keyWindow ?? NSApp.mainWindow)?.contentLayoutRect.size ?? CGSize(width: 1440, height: 900)
-    let targetW = min(max(1140, win.width - 112), 1380)
-    let targetH = min(max(720, win.height - 72), 880)
-    return CGSize(width: targetW.rounded(), height: targetH.rounded())
-}
-#endif
-
 private struct AgentDetailSheetSizing: ViewModifier {
     let isWideDesktop: Bool
     @Binding var selectedDetent: PresentationDetent
@@ -337,15 +365,9 @@ private struct AgentDetailSheetSizing: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
 #if os(macOS)
-        let target = desktopStudioTargetSize()
-        content.frame(
-            minWidth: 960,
-            idealWidth: target.width,
-            maxWidth: 1480,
-            minHeight: 620,
-            idealHeight: target.height,
-            maxHeight: 940
-        )
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .presentationSizing(LargeSheetSizing())
 #else
         if isWideDesktop {
             content.presentationSizing(.page)

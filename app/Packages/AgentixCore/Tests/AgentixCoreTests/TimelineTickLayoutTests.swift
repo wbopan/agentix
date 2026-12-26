@@ -112,6 +112,19 @@ final class TimelineTickLayoutTests: XCTestCase {
         XCTAssertEqual(TimelineTrackGeometry.contextCeiling(declaredMax: 200_000, peakTokens: 400_000), 200_000)
         XCTAssertEqual(TimelineTrackGeometry.contextCeiling(declaredMax: 0, peakTokens: 120_000), 120_000)
         XCTAssertEqual(TimelineTrackGeometry.contextCeiling(declaredMax: 0, peakTokens: 0), 1)
+
+        // Header progress ring fraction and rounded percent clamp cleanly at bounds.
+        XCTAssertEqual(TimelineTrackGeometry.contextUtilizationFraction(used: 0, max: 512_000), 0, accuracy: 0.0001)
+        XCTAssertEqual(TimelineTrackGeometry.contextUtilizationFraction(used: -10, max: 512_000), 0, accuracy: 0.0001)
+        XCTAssertEqual(TimelineTrackGeometry.contextUtilizationFraction(used: 100_000, max: 0), 0, accuracy: 0.0001)
+        XCTAssertEqual(TimelineTrackGeometry.contextUtilizationFraction(used: 462_852, max: 512_000), 462_852.0 / 512_000.0, accuracy: 0.0001)
+        XCTAssertEqual(TimelineTrackGeometry.contextUtilizationFraction(used: 700_000, max: 512_000), 1.0, accuracy: 0.0001)
+
+        XCTAssertNil(TimelineTrackGeometry.contextPercent(used: 100_000, max: 0))
+        XCTAssertEqual(TimelineTrackGeometry.contextPercent(used: 0, max: 512_000), 0)
+        XCTAssertEqual(TimelineTrackGeometry.contextPercent(used: -50, max: 512_000), 0)
+        XCTAssertEqual(TimelineTrackGeometry.contextPercent(used: 462_852, max: 512_000), 90)
+        XCTAssertEqual(TimelineTrackGeometry.contextPercent(used: 700_000, max: 512_000), 100)
     }
 
     func testVisibleContextPointsInterpolatesActiveEntryAndRespectsCuts() {

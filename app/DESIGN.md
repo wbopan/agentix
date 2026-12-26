@@ -214,45 +214,38 @@ Use these; do not draw another version. Names are where the one implementation l
 - **On-Demand Agent Detail & Unified Trace Studio (`AgentCardSheet`, `UnifiedTraceStudioView`, `TrajectoryTimelineView`, `TraceExplorerView`, `TraceItemReader`, 2026-12-19 Proposal A):**
   strictly on-demand debug/runtime inspector occupying zero permanent space in Main Chat or Overview
   (removed from `PaneOverviewView` so Overview stays purely work/deliverables/sub-threads):
-  - **Mac & regular iPad (Unified Trace Studio, Proposal A):** window-adaptive large
-    desktop sheet (`1140–1380 × 720–880 pt`, ~85–90% of the Mac window, enforced via
-    `.presentationSizing(.fitted)` + `MacSheetSizeBridge` `preferredContentSize` so UIKit never
-    clamps to a narrow formSheet). Presents one cohesive trace studio without splitting telemetry
-    and steps across tabs:
-    - **Header:** tappable `AgentIcon` (Change Avatar), tappable name (Rename) + live ticking
-      running-step pill (`TimelineView`), model & context subtitle, right-aligned 24h metered spend
-      and cache hit rate, timeline collapse toggle, on-demand `Triggers` popover (`Context`
-      breakdown + `Active & Upcoming` background tasks, scheduled check-ins, and foldable channel
-      subscriptions), capsule actions (`Pin`/`Unpin`, `Recycle`, `Copy ID`, `Archive`), and `×`.
-    - **Collapsible Context & Spend Timeline (`TrajectoryTimelineView`, `TimelineTrackGeometry`):**
-      `1h / 6h / 24h / 72h` window with adaptive `1m / 5m / 15m / 1h` spend granularity
-      (horizontally scrollable across 72h anchored at `Now`), arranged in a 70/30 two-track
-      hierarchy behind a dedicated non-scrolling left axis rail (`max`, `0K`, active window `$max`
-      spend ceiling, and bucket granularity with tick notches so curves never collide with axis
-      text): a recessed bounded `[0K .. max]` Context corridor on top with explicit ceiling and
-      floor hairlines (warming the ceiling rule, `max` axis label, header readout, and terminal
-      point to subtle amber at `>= 85%` utilization, and carrying quiet held-context tails to
-      `Now`), an explicit `12–13 pt` gutter separating `0K` from the slim Spend bar track below
-      (normalized to the active window peak with full trailing-bucket width reservation, dashed
-      ceiling hairline, paper-haloed inline peak readout `$ (N%) HH:MM–HH:MM` on Mac/iPad, and a
-      one-tap `72h` jump when spend sits outside the selected window), and a dedicated top crown
-      lane for `R` (Recycle) / `C` (Compaction) micro-badges with vertical cuts running across both
-      tracks without touching the `max` ceiling line. Tapping a time slot jumps the Turn list below
-      to that timestamp.
-    - **Full-Width Trace Toolbar:** instant search (`⌘F`, hit count + `↑`/`↓` match navigation),
-      multi-select category filter chips (`All`, `User`, `Replies`, `Shell`, `Files`, `Board`,
-      `Think`, `Errors`) with live counts, `Fold turns` / `Expand`, and `Live` auto-follow toggle.
-    - **Master-Detail Split:** left column renders visually distinct bordered collapsible Turn
-      cards (left accent edge, trigger badge, colored dot fingerprint, fold chevron, live animating
-      running row with `NativeSpinner`, live ticking duration, and streaming command/detail tail);
-      right column renders `TraceItemReader` showing **100% untruncated content** for every item
-      kind (User messages, Board posts/wakes, Agent replies, Thoughts, Tool request/response, and
-      Errors) with trigger context, Turn summary, Prev/Next stepping, Copy, and a clickable live
-      footer strip when inspecting earlier steps while working.
-  - **iPhone & compact iPad:** keeps the crisp two-tab native bottom sheet (`Status` `.fraction(0.86)`
-    | `Steps` `.large`) upgraded with `5m / 15m / 1h` spend + call dots on `Status`, and Search,
-    multi-select filters, collapsible Turn cards, live ticking step, and full untruncated
-    `TraceItemReader` navigation on `Steps`.
+  - **Mac & regular iPad (Unified Trace Studio, Proposal A):** window-proportional large
+    desktop sheet (~90% of the presenting Mac window via `LargeSheetSizing()`, `.page` on iPad).
+    Presents one cohesive trace studio without splitting telemetry and steps across tabs:
+    - **Header:** tappable `AgentIcon` (Change Avatar), tappable name (Rename), `@id`, model, and
+      live ticking running-step status (`TimelineView`); trailing circular Liquid Glass
+      **Context Progress Ring** (`ContextRingButton`, warming to amber at `>= 85%` when a context
+      limit is declared; tapping opens the dedicated **Context & Usage** popover showing segmented
+      context breakdown, 24h/72h spend, cache hit rate, and token totals), a decoupled **Triggers**
+      bell (`TriggersPanel`, `Active & Upcoming` background tasks, scheduled check-ins, and
+      foldable channel subscriptions — shown inside `ModalGlassCluster` with its count only when
+      active triggers exist, and tucked into `…` when zero), overflow menu (`Pin`/`Unpin`,
+      `Recycle`, `Copy ID`, `Archive`), and circular `×`.
+    - **Context & Activity Timeline (`TrajectoryTimelineView`, `TimelineTrackGeometry`):**
+      clean `1h / 6h / 24h / 72h` window switcher with adaptive `1m / 5m / 15m / 1h` activity
+      bars (horizontally scrollable across 72h anchored at `Now`), arranged in a 70/30 two-track
+      hierarchy behind a dedicated non-scrolling left axis rail (`max` and `0K` only, with no
+      dollar figures or peak callout noise): a recessed bounded `[0K .. max]` Context corridor on
+      top with explicit ceiling and floor hairlines (warming the ceiling rule, `max` axis label,
+      and terminal point to subtle amber at `>= 85%` utilization, and carrying quiet held-context
+      tails to `Now`), an explicit `12–13 pt` gutter separating `0K` from the uniform muted
+      activity rhythm bars below (normalized to the active window peak with full trailing-bucket
+      width reservation; tapping any slot highlights that bar in accent blue, shows its inline
+      time/spend readout on demand, and jumps the Turn list below to that timestamp), and a
+      dedicated top crown lane for `R` (Recycle) / `C` (Compaction) micro-badges with vertical
+      cuts running across both tracks without touching the `max` ceiling line.
+    - **Turn Pager & Master-Detail Split:** quiet `< Turn N / M >` pager (clickable menu for
+      direct turn jumps) above grouped Turn cards on the left and full untruncated
+      `TraceItemReader` on the right.
+  - **iPhone & compact iPad:** shares the exact same decluttered header (`ContextRingButton`,
+    on-demand `Context & Usage` and `Triggers` sheets via `.safeAreaBar(edge: .top)`), unlabeled
+    `1h / 6h / 24h / 72h` context + activity timeline, `< Turn N / M >` pager, and push-to-detail
+    `TraceItemReader` inside one native `.large` bottom sheet.
   - **Web shell parity (`web/shell.js` + `web/shell.css`):** desktop (`>= 900px`) mirrors the large
     `1260 × 824 px` Unified Trace Studio (collapsible 15m/5m SVG timeline + call dots, Triggers
     drawer, search, multi-select filters, collapsible turns, and full-content reader); mobile keeps
