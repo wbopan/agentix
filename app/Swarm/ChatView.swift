@@ -909,7 +909,7 @@ struct ChatView: View {
             }
 
         case .openFileLink(let path, let lineStart, let lineEnd, _):
-            if let artifact = PaneTab.brainArtifact(from: path) {
+            if let artifact = PaneTab.brainArtifact(from: path, hasLineAnchor: (lineStart ?? 0) > 0) {
                 nav.openArtifact(artifact.relPath, in: artifact.sessionID)
                 return
             }

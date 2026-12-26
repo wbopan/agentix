@@ -270,12 +270,17 @@ final class DrawerStackUITests: XCTestCase {
         wait(0.8)
         shot("b-3-overview-1tab")
 
-        // Open an artifact from Overview deliverables -> 2 Open Tabs.
+        // Open an artifact from Overview deliverables -> 2 Open Tabs; left-edge swipe returns
+        // directly to main chat and right-edge swipe returns directly to the artifact tab.
         let artifactBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS 'plan.md'")).firstMatch
         if artifactBtn.waitForExistence(timeout: 4) {
             artifactBtn.tap()
             wait(1.5)
             shot("b-4-artifact-2tabs")
+            swipeFromLeftEdge(app)
+            XCTAssertTrue(show.waitForExistence(timeout: 4), "left-edge swipe from artifact tab did not return directly to main chat")
+            swipeFromRightEdge(app)
+            XCTAssertTrue(app.buttons["Reload"].firstMatch.waitForExistence(timeout: 4), "right-edge swipe did not return directly to artifact tab")
         }
 
         // Open dropdown -> tap New Web Page -> URL edit expands full-width, then cancel URL edit to verify [ ••• | N ].
@@ -297,7 +302,20 @@ final class DrawerStackUITests: XCTestCase {
             wait(0.8)
         }
         XCTAssertTrue(tabsBtn.waitForExistence(timeout: 5), "Tab switcher did not reappear after cancelling URL edit")
+        let countBeforeDupBlank = tabsBtn.label
         shot("b-7-web-resting")
+
+        // Tapping bottom-bar New Web Page while a blank page already exists must reuse it (no duplicate blank tab).
+        let bottomNewWeb = app.buttons["New Web Page"].firstMatch
+        if bottomNewWeb.waitForExistence(timeout: 3) {
+            bottomNewWeb.tap()
+            wait(0.6)
+            if cancelBtn.waitForExistence(timeout: 2) {
+                cancelBtn.tap()
+                wait(0.6)
+            }
+            XCTAssertEqual(tabsBtn.label, countBeforeDupBlank, "tapping New Web Page created a duplicate blank tab")
+        }
 
         // Open dropdown on Web page, close one tab via per-row ×, then Close All.
         tabsBtn.tap()

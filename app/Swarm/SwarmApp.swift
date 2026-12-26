@@ -629,8 +629,78 @@ final class Nav {
         (tabs, webTabs) = Self.loadTabs()
         paneLayouts = Self.loadPaneLayouts()
         paneTabStrips = Self.loadPaneTabStrips(validWebIDs: Set(webTabs.keys))
+        deduplicatePersistedWebTabs()
         rootHost.onTranscriptReady = { [weak self] in self?.revealSplitIfReady() }
         rootHost.onVoiceRecordingChanged = { [weak self] _ in self?.syncVoiceRecordingState() }
+    }
+
+    /// One-time startup deduplication of persisted web tabs across `paneTabStrips`, `tabs`,
+    /// `webTabs`, and `paneLayouts`. Never runs during live browsing so in-page navigation or
+    /// WebKit back/forward cannot unexpectedly destroy an active tab.
+    private func deduplicatePersistedWebTabs() {
+        let mainMachine = API.mainMachine
+        var webRemap: [UUID: UUID] = [:]
+        var duplicateEntries: [(UUID, String)] = []
+        var stripsChanged = false
+
+        for scope in Array(paneTabStrips.keys) {
+            var strip = paneTabStrips[scope] ?? PaneTabStrip()
+            let before = strip
+            strip.tabs.removeAll { tab in
+                if case .web(let id) = tab { return webTabs[id] == nil }
+                return false
+            }
+            var keptWebByKey: [String: UUID] = [:]
+            var firstBlankWeb: UUID?
+            for tab in strip.tabs {
+                guard case .web(let id) = tab, let web = webTabs[id] else { continue }
+                if let key = PaneTab.canonicalWebKey(url: web.url, node: web.node, mainMachine: mainMachine) {
+                    if let kept = keptWebByKey[key] {
+                        if kept != id {
+                            webRemap[id] = kept
+                            duplicateEntries.append((id, scope))
+                        }
+                    } else {
+                        keptWebByKey[key] = id
+                    }
+                } else if let kept = firstBlankWeb {
+                    if kept != id {
+                        webRemap[id] = kept
+                        duplicateEntries.append((id, scope))
+                    }
+                } else {
+                    firstBlankWeb = id
+                }
+            }
+            let changed = strip.canonicalize(
+                resolveSession: { $0 },
+                mainMachine: mainMachine,
+                webKey: { id in
+                    guard let web = self.webTabs[id] else { return nil }
+                    return PaneTab.canonicalWebKey(url: web.url, node: web.node, mainMachine: mainMachine)
+                }
+            )
+            if changed || strip != before {
+                paneTabStrips[scope] = strip.isEmpty ? nil : strip
+                stripsChanged = true
+            }
+        }
+
+        if !webRemap.isEmpty {
+            var layoutsChanged = false
+            for (scope, var layout) in paneLayouts {
+                if case .web(let id) = layout.pane, let kept = webRemap[id] {
+                    layout.pane = .web(kept)
+                    paneLayouts[scope] = layout
+                    layoutsChanged = true
+                }
+            }
+            if layoutsChanged { persistPaneLayouts() }
+        }
+        for (dupID, scope) in duplicateEntries {
+            removeWebTabBacking(dupID, in: scope)
+        }
+        if stripsChanged { savePaneTabStrips() }
     }
 
     private static let paneTabStripsKey = "paneTabStrips"
@@ -664,17 +734,29 @@ final class Nav {
         paneTabStrips[scope]?.tabs ?? []
     }
 
-    /// Normalizes a `PaneTab` against current session-ID aliases and artifact path formatting.
+    /// Normalizes a `PaneTab` against current session-ID aliases, file machine/path formatting,
+    /// artifact path formatting, and trimmed desktop node names so `PaneTab.id` stays stable.
     func canonicalTab(_ tab: PaneTab) -> PaneTab {
+        let mainMachine = API.mainMachine
         switch tab {
         case .member(let id):
             return .member(resolvedSessionID(id))
+        case .file(var ref):
+            let trimmedPath = ref.path.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isDir = trimmedPath.hasSuffix("/") && trimmedPath.count > 1
+            let normPath = PaneTab.normalizedFilePath(trimmedPath)
+            ref.path = (isDir && !normPath.hasSuffix("/")) ? (normPath + "/") : normPath
+            let normMachine = PaneTab.canonicalMachine(ref.machine, mainMachine: mainMachine)
+            ref.machine = normMachine.isEmpty ? nil : normMachine
+            return .file(ref)
         case .artifact(let sid, let relPath):
             return .artifact(
-                sessionID: resolvedSessionID(sid),
+                sessionID: resolvedArtifactSessionID(sid),
                 relPath: PaneTab.normalizedArtifactPath(relPath)
             )
-        default:
+        case .desktop(let node):
+            return .desktop(node.trimmingCharacters(in: .whitespacesAndNewlines))
+        case .web:
             return tab
         }
     }
@@ -690,14 +772,14 @@ final class Nav {
         case .web(let id):
             .web(id)
         case .file(let ref):
-            .file(ref)
+            canonicalTab(.file(ref))
         case .artifact(let relPath, let sid):
             .artifact(
-                sessionID: resolvedSessionID(sid ?? artifactSessionID ?? scope),
+                sessionID: resolvedArtifactSessionID(sid ?? artifactSessionID ?? scope),
                 relPath: PaneTab.normalizedArtifactPath(relPath)
             )
         case .desktop(let node):
-            .desktop(node)
+            .desktop(node.trimmingCharacters(in: .whitespacesAndNewlines))
         }
         guard let candidate else { return nil }
         let mainMachine = API.mainMachine
@@ -717,9 +799,9 @@ final class Nav {
             return PaneTab.file(a).canonicalID(mainMachine: mainMachine) == PaneTab.file(b).canonicalID(mainMachine: mainMachine)
         case (.artifact(let a, let aSid), .artifact(let bSid, let b)):
             return PaneTab.normalizedArtifactPath(a) == b
-                && resolvedSessionID(aSid ?? defaultArtifactScope) == bSid
+                && resolvedArtifactSessionID(aSid ?? defaultArtifactScope) == bSid
         case (.desktop(let a), .desktop(let b)):
-            return a == b
+            return a.trimmingCharacters(in: .whitespacesAndNewlines) == b
         default:
             return false
         }
@@ -1086,27 +1168,34 @@ final class Nav {
         guard let model = appModel else {
             return id.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        let boardSessions = model.boardLabels.compactMapValues(\.session)
         return SwarmRouting.canonicalSessionID(
             id,
             replacements: model.createdNew,
             boardIDs: model.boardIDs,
             boardRetired: model.boardRetired,
-            boardSessions: boardSessions
+            boardSessions: model.boardSessionsByName
         )
     }
 
-    /// Reconciles persisted and live right-pane tabs against live session-ID aliases
-    /// (`createdNew`, `boardRetired`, `boardIDs`, `boardLabels`), canonical file/artifact paths,
-    /// and canonical web URLs so every tab across iPhone, iPad, and Mac stays strictly unique.
+    /// Resolves an artifact's owning session ID only through live in-session promotions (`createdNew`),
+    /// never rewriting retired `brain/<oldSID>/` directories across `boardRetired` (which stay at `oldSID`).
+    func resolvedArtifactSessionID(_ id: String) -> String {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let map = appModel?.createdNew, !map.isEmpty else { return trimmed }
+        return SwarmRouting.resolvedSession(trimmed, replacements: map)
+    }
+
+    /// Reconciles right-pane session aliases (`createdNew`, `boardRetired`, `boardIDs`, `boardLabels`)
+    /// and removes orphaned missing web tabs without disturbing live web tabs whose URLs changed
+    /// through in-page browsing.
     func reconcilePaneTabs(using model: AppModel) {
         appModel = model
-        let boardSessions = model.boardLabels.compactMapValues(\.session)
         let replacements = model.createdNew
         let boardIDs = model.boardIDs
         let boardRetired = model.boardRetired
+        let boardSessions = model.boardSessionsByName
         let mainMachine = API.mainMachine
-        let resolve: (String) -> String = { raw in
+        let resolveMember: (String) -> String = { raw in
             SwarmRouting.canonicalSessionID(
                 raw,
                 replacements: replacements,
@@ -1115,11 +1204,13 @@ final class Nav {
                 boardSessions: boardSessions
             )
         }
+        let resolveArtifact: (String) -> String = { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !replacements.isEmpty else { return trimmed }
+            return SwarmRouting.resolvedSession(trimmed, replacements: replacements)
+        }
 
-        var webRemap: [UUID: UUID] = [:]
         var stripsChanged = false
-        var webBackingToDrop: [(UUID, String)] = []
-
         for scope in Array(paneTabStrips.keys) {
             var strip = paneTabStrips[scope] ?? PaneTabStrip()
             let before = strip
@@ -1127,35 +1218,11 @@ final class Nav {
                 if case .web(let id) = tab { return webTabs[id] == nil }
                 return false
             }
-            var keptWebByKey: [String: UUID] = [:]
-            var firstBlankWeb: UUID?
-
-            for tab in strip.tabs {
-                if case .web(let id) = tab, let web = webTabs[id] {
-                    if let key = PaneTab.canonicalWebKey(url: web.url, node: web.node, mainMachine: mainMachine) {
-                        if let kept = keptWebByKey[key] {
-                            webRemap[id] = kept
-                            webBackingToDrop.append((id, scope))
-                        } else {
-                            keptWebByKey[key] = id
-                        }
-                    } else if let kept = firstBlankWeb {
-                        webRemap[id] = kept
-                        webBackingToDrop.append((id, scope))
-                    } else {
-                        firstBlankWeb = id
-                    }
-                }
-            }
-
             let changed = strip.canonicalize(
-                resolveSession: resolve,
+                resolveSession: resolveMember,
+                resolveArtifactSession: resolveArtifact,
                 excluding: scope,
-                mainMachine: mainMachine,
-                webKey: { id in
-                    guard let web = self.webTabs[id] else { return nil }
-                    return PaneTab.canonicalWebKey(url: web.url, node: web.node, mainMachine: mainMachine)
-                }
+                mainMachine: mainMachine
             )
             if changed || strip != before {
                 paneTabStrips[scope] = strip.isEmpty ? nil : strip
@@ -1166,38 +1233,34 @@ final class Nav {
         let rewritePane: (Pane) -> Pane = { page in
             switch page {
             case .member(let id):
-                let next = resolve(id)
+                let next = resolveMember(id)
                 return next == id ? page : .member(next)
             case .artifact(let relPath, let sid):
                 let normPath = PaneTab.normalizedArtifactPath(relPath)
-                let nextSID = sid.map(resolve)
+                let nextSID = sid.map(resolveArtifact)
                 if normPath == relPath && nextSID == sid { return page }
                 return .artifact(normPath, sessionID: nextSID)
-            case .web(let id):
-                if let kept = webRemap[id] { return .web(kept) }
-                return page
             default:
                 return page
             }
         }
 
         withoutAnimation {
-            let resolvedCurrent = current.map(resolve)
-            let nextPane = rewritePane(pane)
-            let nextAgentPane = agentPane.map(rewritePane)
+            let resolvedCurrent = current.map(resolveMember)
             let hadStack = !phoneDrawer.pages.isEmpty
             phoneDrawer.mapPagesInPlace { page in
                 let updated = rewritePane(page)
                 if case .member(let id) = updated, id == resolvedCurrent { return nil }
                 return updated
             }
-            if nextPane != pane {
-                let effectivePane: Pane = {
-                    if case .member(let id) = nextPane, id == resolvedCurrent {
-                        return split ? .members : (phoneDrawer.pages.last ?? .members)
-                    }
-                    return nextPane
-                }()
+            let rawNextPane = rewritePane(pane)
+            let effectivePane: Pane = {
+                if case .member(let id) = rawNextPane, id == resolvedCurrent {
+                    return split ? .members : (phoneDrawer.pages.last ?? .members)
+                }
+                return rawNextPane
+            }()
+            if effectivePane != pane {
                 if !split {
                     if effectivePane == .members {
                         phoneDrawer.reset()
@@ -1214,20 +1277,23 @@ final class Nav {
                     pane = effectivePane
                 }
             }
-            if let nextAgentPane, nextAgentPane != agentPane {
-                if case .member(let id) = nextAgentPane, id == resolvedCurrent {
-                    agentPane = .members
-                } else {
-                    agentPane = nextAgentPane
+            let effectiveAgentPane: Pane? = agentPane.map { existing in
+                let rewritten = rewritePane(existing)
+                if case .member(let id) = rewritten, id == resolvedCurrent {
+                    return .members
                 }
+                return rewritten
+            }
+            if effectiveAgentPane != agentPane {
+                agentPane = effectiveAgentPane
             }
             if let artID = artifactSessionID {
-                let nextArtID = resolve(artID)
+                let nextArtID = resolveArtifact(artID)
                 if nextArtID != artID { artifactSessionID = nextArtID }
             }
             for scopeKey in Array(paneHistories.keys) {
                 if var history = paneHistories[scopeKey] {
-                    let resolvedScope = resolve(scopeKey)
+                    let resolvedScope = resolveMember(scopeKey)
                     history.rewrite { entry in
                         let updated = rewritePane(entry)
                         if case .member(let id) = updated, id == resolvedScope { return nil }
@@ -1235,9 +1301,6 @@ final class Nav {
                     }
                     paneHistories[scopeKey] = history
                 }
-            }
-            for (dupID, scope) in webBackingToDrop {
-                removeWebTabBacking(dupID, in: scope)
             }
             if stripsChanged {
                 savePaneTabStrips()
@@ -1502,7 +1565,7 @@ final class Nav {
         RecentUse.note(target)
         recordPaneTab(.member(target), in: current)
         if split {
-            showMember(target)
+            showAgent(.member(target))
         } else {
             phoneOpen(.member(target))
         }
@@ -1527,7 +1590,7 @@ final class Nav {
 
     func openArtifact(_ relPath: String, in sessionID: String) {
         let normalizedPath = PaneTab.normalizedArtifactPath(relPath)
-        let resolvedSID = resolvedSessionID(sessionID)
+        let resolvedSID = resolvedArtifactSessionID(sessionID)
         guard !normalizedPath.isEmpty, !resolvedSID.isEmpty else { return }
         artifactSessionID = resolvedSID
         recordPaneTab(.artifact(sessionID: resolvedSID, relPath: normalizedPath), in: current ?? resolvedSID)
@@ -1540,8 +1603,8 @@ final class Nav {
     }
 
     /// Opens a file from a `file://` link beside the conversation (iPad, Mac) or over it (iPhone);
-    /// an HTML file opens as a web page in `scope`, and `/brain/<sid>/<relPath>` routes to `.artifact`
-    /// so every entry point deduplicates to one tab.
+    /// an HTML file opens as a web page in `scope`, and eligible `/.gemini/.../brain/<sid>/<relPath>`
+    /// links route to `.artifact` so every entry point deduplicates to one tab.
     func openFile(_ ref: FileRef, in scope: String?) {
         var ref = ref
         let named = FileRef.split(ref.path)
@@ -1560,7 +1623,11 @@ final class Nav {
         }
         if ref.machine == "" { ref.machine = nil }
         if PaneTab.canonicalMachine(ref.machine, mainMachine: API.mainMachine).isEmpty,
-           let artifact = PaneTab.brainArtifact(from: ref.path, forceSource: ref.forceSource) {
+           let artifact = PaneTab.brainArtifact(
+               from: ref.path,
+               forceSource: ref.forceSource,
+               hasLineAnchor: ref.lines != nil
+           ) {
             openArtifact(artifact.relPath, in: artifact.sessionID)
             return
         }
@@ -1576,12 +1643,18 @@ final class Nav {
             }
             return
         }
-        recordPaneTab(.file(ref), in: scope ?? current)
+        let effectiveRef: FileRef
+        if case .file(let normalized) = canonicalTab(.file(ref)) {
+            effectiveRef = normalized
+        } else {
+            effectiveRef = ref
+        }
+        recordPaneTab(.file(effectiveRef), in: scope ?? current)
         if split {
-            pane = .file(ref)
+            pane = .file(effectiveRef)
             setShowPane(true, animated: false)
         } else {
-            phoneOpen(.file(ref))
+            phoneOpen(.file(effectiveRef))
         }
     }
 
@@ -1603,7 +1676,9 @@ final class Nav {
     func openInMain(_ id: String) {
         open(id)
         // iPhone: the drawer resets itself once it has slid away (`resetPhonePane`).
-        if split, pane == .member(id) { pane = .members }
+        if split, case .member(let openID) = pane, resolvedSessionID(openID) == resolvedSessionID(id) {
+            pane = .members
+        }
     }
 
     /// The drawers' slide (open, close, follow a finger's release).
@@ -2158,12 +2233,12 @@ struct RootView: View {
                     let scopeID = nav.active
                     let canOpenLeft = true
                     let canOpenRight = scopeID != nil
-                    // Pages that scroll or draw sideways (web views) pop only from the
-                    // left edge or the top bar, so the swipe never steals the page's own drags.
+                    // Pages that scroll or draw sideways (web views, code/PDF/media files) close
+                    // only from the left edge or top bar, matching iPad's `.trailingOverlay`.
                     let rightCloseMaxX: CGFloat? = {
                         guard nav.drawer == .swarm else { return nil }
                         switch nav.pane {
-                        case .member, .web, .artifact: return Space.edgeSwipe
+                        case .member, .web, .artifact, .file: return Space.edgeSwipe
                         default: return nil
                         }
                     }()

@@ -675,6 +675,9 @@ extension Nav {
             }
             recordPaneTab(.web(existingID), in: scope)
             show(existingID)
+            if url == nil {
+                keys.focusWebAddress &+= 1
+            }
             return
         }
         let tab = WebTab(url: url, node: node)
@@ -716,17 +719,11 @@ extension Nav {
         dropTab(.web(id))
     }
 
-    /// Closes a webpage entry in `scope` and returns to Overview when it was active.
+    /// Closes a webpage entry in `scope` and returns to the neighbor tab or Overview when active.
     func closeTab(_ tab: Pane, in scope: String) {
         if case .web(let id) = tab {
-            var strip = paneTabStrips[scope] ?? PaneTabStrip()
-            let next = strip.close(.web(id), active: activePaneTab(in: scope))
-            paneTabStrips[scope] = strip.isEmpty ? nil : strip
-            savePaneTabStrips()
-            if strip.isEmpty, scope == active { phoneTabSwitcherOpen = false }
-            if pane == tab, let next {
-                removeWebTabBacking(id, in: scope)
-                selectPaneTab(next, in: scope)
+            if paneTabStrips[scope]?.contains(.web(id), mainMachine: API.mainMachine) == true {
+                closePaneTab(.web(id), in: scope)
                 return
             }
         }

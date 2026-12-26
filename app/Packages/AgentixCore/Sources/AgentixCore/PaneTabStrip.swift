@@ -34,44 +34,88 @@ public enum PaneTab: Hashable, Codable, Sendable, Identifiable {
         }
     }
 
-    /// Standardizes file paths (resolving `.` / `..`, collapsing `//`, stripping non-root trailing `/`).
+    /// Pure lexical path normalization (resolving `.` / `..`, collapsing `//`, stripping non-root
+    /// trailing `/`) without touching the local filesystem or resolving client-side symlinks.
     public static func normalizedFilePath(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
-        let standardized: String
-        if trimmed.hasPrefix("/") {
-            standardized = URL(fileURLWithPath: trimmed).standardizedFileURL.path
-        } else {
-            standardized = trimmed.replacingOccurrences(of: "/+", with: "/", options: .regularExpression)
+        let isAbsolute = trimmed.hasPrefix("/")
+        var stack: [Substring] = []
+        for part in trimmed.split(separator: "/", omittingEmptySubsequences: true) {
+            if part == "." { continue }
+            if part == ".." {
+                if let last = stack.last, last != ".." {
+                    stack.removeLast()
+                } else if !isAbsolute {
+                    stack.append("..")
+                }
+            } else {
+                stack.append(part)
+            }
         }
-        if standardized.count > 1, standardized.hasSuffix("/") {
-            return String(standardized.dropLast())
-        }
-        return standardized
+        let joined = stack.joined(separator: "/")
+        if isAbsolute { return "/" + joined }
+        return joined.isEmpty ? "." : joined
     }
 
-    /// Normalizes artifact relative paths (trimming whitespace, leading `./` or `/`, and duplicate `/`).
+    /// Pure lexical normalization for artifact relative paths (trimming whitespace, collapsing
+    /// leading `./` or `/`, and resolving intermediate `.` / `..` segments).
     public static func normalizedArtifactPath(_ raw: String) -> String {
-        var out = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        while out.hasPrefix("./") { out = String(out.dropFirst(2)) }
-        while out.hasPrefix("/") { out = String(out.dropFirst()) }
-        out = out.replacingOccurrences(of: "/+", with: "/", options: .regularExpression)
-        if out.count > 1, out.hasSuffix("/") {
-            out = String(out.dropLast())
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        var stack: [Substring] = []
+        for part in trimmed.split(separator: "/", omittingEmptySubsequences: true) {
+            if part == "." { continue }
+            if part == ".." {
+                if !stack.isEmpty { stack.removeLast() }
+            } else {
+                stack.append(part)
+            }
         }
-        return out
+        return stack.joined(separator: "/")
     }
 
-    /// Extracts `(sessionID, relPath)` from a `.../brain/<sessionID>/<relPath>` file link unless
-    /// `forceSource` explicitly asks for raw source view.
-    public static func brainArtifact(from path: String, forceSource: Bool = false) -> (sessionID: String, relPath: String)? {
-        guard !forceSource, let range = path.range(of: "/brain/") else { return nil }
-        let tail = String(path[range.upperBound...])
+    /// Extensions served by `runner-ts`'s `resolveBrainFile` (`BRAIN_ALLOWED_EXT`).
+    private static let brainAllowedExtensions: Set<String> = [
+        "md", "txt", "csv", "html", "png", "jpg", "jpeg", "webp", "gif", "svg", "pdf", "json",
+    ]
+    private static let brainExcludedSegments: Set<String> = [
+        ".git", "node_modules", "scratch", ".system_generated",
+    ]
+
+    /// Extracts `(sessionID, relPath)` strictly from Antigravity `/.gemini/.../brain/<sid>/<relPath>`
+    /// paths eligible for the artifacts endpoint, returning `nil` for ordinary repo `/brain/` paths,
+    /// line-anchored file links, `forceSource`, hidden/scratch segments, or unsupported extensions.
+    public static func brainArtifact(
+        from path: String,
+        forceSource: Bool = false,
+        hasLineAnchor: Bool = false
+    ) -> (sessionID: String, relPath: String)? {
+        guard !forceSource, !hasLineAnchor else { return nil }
+        let normalized = normalizedFilePath(path)
+        guard let geminiRange = normalized.range(of: "/.gemini/"),
+              let brainRange = normalized.range(of: "/brain/", range: geminiRange.upperBound..<normalized.endIndex) else {
+            return nil
+        }
+        let tail = String(normalized[brainRange.upperBound...])
         let parts = tail.split(separator: "/", maxSplits: 1).map(String.init)
-        guard parts.count == 2, !parts[0].isEmpty else { return nil }
-        let relPath = normalizedArtifactPath(parts[1])
-        guard !relPath.isEmpty else { return nil }
-        return (parts[0], relPath)
+        guard parts.count == 2 else { return nil }
+        let sid = parts[0]
+        guard !sid.isEmpty, sid != ".", sid != "..",
+              sid.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" || $0 == "." }) else {
+            return nil
+        }
+        let rawRelSegments = parts[1].split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard !rawRelSegments.isEmpty else { return nil }
+        for seg in rawRelSegments {
+            if seg == "." || seg == ".." || seg.hasPrefix(".") || brainExcludedSegments.contains(seg) {
+                return nil
+            }
+        }
+        let relPath = rawRelSegments.joined(separator: "/")
+        let ext = (relPath as NSString).pathExtension.lowercased()
+        guard !ext.isEmpty, brainAllowedExtensions.contains(ext) else { return nil }
+        return (sid, relPath)
     }
 
     /// Treats `nil`, empty string, and `mainMachine` as the same default machine identifier.
@@ -87,13 +131,17 @@ public enum PaneTab: Hashable, Codable, Sendable, Identifiable {
 
     /// Canonical deduplication key for web tabs (returns `nil` for blank `url == nil` tabs).
     /// Normalizes scheme/host casing, default ports (`80`/`443`), empty path (`""` -> `"/"`),
-    /// loopback aliases (`127.0.0.1`/`::1`/`0.0.0.0` -> `localhost`), `file://` path standardization,
-    /// and default machine equivalence for localhost/`file://` URLs.
+    /// loopback aliases (`127.0.0.1`/`::1`/`0.0.0.0` -> `localhost`), `file://` path standardization
+    /// (preserving query and fragment), and default machine equivalence for localhost/`file://` URLs.
     public static func canonicalWebKey(url: URL?, node: String?, mainMachine: String? = nil) -> String? {
         guard let url else { return nil }
         if url.isFileURL {
             let machine = canonicalMachine(node, mainMachine: mainMachine)
-            return "file[\(machine)]:\(normalizedFilePath(url.path))"
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: true)
+            var suffix = ""
+            if let q = comps?.percentEncodedQuery, !q.isEmpty { suffix += "?\(q)" }
+            if let f = comps?.percentEncodedFragment, !f.isEmpty { suffix += "#\(f)" }
+            return "file[\(machine)]:\(normalizedFilePath(url.path))\(suffix)"
         }
         guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: true),
               let rawScheme = comps.scheme?.lowercased() else {
@@ -218,16 +266,19 @@ public struct PaneTabStrip: Equatable, Codable, Sendable {
         return count > 99 ? "99+" : "\(count)"
     }
 
-    /// Rewrites member/artifact session IDs through `resolveSession`, drops self-tabs matching
-    /// `excluding`, and deduplicates all tab types (including optional canonical web URL keys and
-    /// duplicate blank web tabs). Returns `true` when `tabs` changed.
+    /// Rewrites member session IDs through `resolveSession` (and artifact session IDs through
+    /// `resolveArtifactSession ?? resolveSession`), drops self-tabs matching `excluding`, and
+    /// deduplicates all tab types (including optional canonical web URL keys and duplicate blank
+    /// web tabs). Returns `true` when `tabs` changed.
     @discardableResult
     public mutating func canonicalize(
         resolveSession: (String) -> String,
+        resolveArtifactSession: ((String) -> String)? = nil,
         excluding currentSession: String? = nil,
         mainMachine: String? = nil,
         webKey: ((UUID) -> String?)? = nil
     ) -> Bool {
+        let resolveArtifact = resolveArtifactSession ?? resolveSession
         let resolvedCurrent = currentSession.map(resolveSession)
         var seenKeys = Set<String>()
         var seenWebKeys = Set<String>()
@@ -242,7 +293,7 @@ public struct PaneTabStrip: Equatable, Codable, Sendable {
                 if resolved.isEmpty || resolved == resolvedCurrent { continue }
                 mapped = .member(resolved)
             case .artifact(let sid, let relPath):
-                let resolved = resolveSession(sid)
+                let resolved = resolveArtifact(sid)
                 let normPath = PaneTab.normalizedArtifactPath(relPath)
                 if resolved.isEmpty || normPath.isEmpty { continue }
                 mapped = .artifact(sessionID: resolved, relPath: normPath)

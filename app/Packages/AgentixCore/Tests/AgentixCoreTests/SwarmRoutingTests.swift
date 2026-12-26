@@ -158,5 +158,33 @@ struct SwarmRoutingTests {
             ) == "plain-conv",
             "trims whitespace and preserves unrelated session IDs"
         )
+        #expect(
+            SwarmRouting.canonicalSessionID(
+                "   ",
+                replacements: replacements,
+                boardIDs: boardIDs,
+                boardRetired: boardRetired,
+                boardSessions: boardSessions
+            ) == "",
+            "returns empty string for blank session IDs"
+        )
+
+        // 2-cycle and 3-cycle replacement maps must terminate deterministically without flipping back.
+        let cycle2 = ["a": "b", "b": "a"]
+        #expect(SwarmRouting.canonicalSessionID("a", replacements: cycle2) == "b")
+        let cycle3 = ["x": "y", "y": "z", "z": "x"]
+        #expect(SwarmRouting.canonicalSessionID("x", replacements: cycle3) == "z")
+
+        // Multi-hop: replacements -> boardRetired -> live boardID -> live replacement.
+        #expect(
+            SwarmRouting.canonicalSessionID(
+                "hop-0",
+                replacements: ["hop-0": "hop-retired", "hop-live": "hop-newest"],
+                boardIDs: ["hop-live": "agent-hop"],
+                boardRetired: ["hop-retired": "agent-hop"],
+                boardSessions: ["agent-hop": "stale-unlisted"]
+            ) == "hop-newest",
+            "follows replacements -> boardRetired -> boardIDs (over stale boardSessions) -> replacements"
+        )
     }
 }

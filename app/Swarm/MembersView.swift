@@ -70,6 +70,9 @@ struct MembersView: View {
                 if abs(top - windowTopInset) > 0.5 { windowTopInset = top }
             }
         }
+        .onChange(of: nav.pane, initial: true) { _, next in
+            if case .web(let id) = next { nav.touch(id) }
+        }
         .onChange(of: nav.drawer) { _, next in
             if next != .swarm, nav.phoneTabSwitcherOpen {
                 nav.phoneTabSwitcherOpen = false
@@ -231,9 +234,9 @@ private struct PhoneMemberTitleGlyph: View {
     }
 }
 
-/// Clips only horizontally to `[rect.minX, rect.maxX]` so `phonePop` slides never leak sideways
-/// while subpages and `TopEdgeBlur` extending into the top/bottom safe areas are never hard-sliced
-/// at the status bar or home indicator edge.
+/// Clips only horizontally to `[rect.minX, rect.maxX]` so horizontal transitions never leak
+/// sideways while subpages and `TopEdgeBlur` extending into the top/bottom safe areas are never
+/// hard-sliced at the status bar or home indicator edge.
 private struct HorizontalBoundsClip: Shape {
     func path(in rect: CGRect) -> Path {
         Path(rect.insetBy(dx: 0, dy: -10_000))

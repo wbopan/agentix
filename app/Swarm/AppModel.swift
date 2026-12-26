@@ -177,10 +177,13 @@ final class AppModel {
     var boardLabels: [String: BoardLabel] = [:] {
         didSet {
             if boardLabels != oldValue {
+                boardSessionsByName = boardLabels.compactMapValues(\.session)
                 indexSessions(was: sessions)
             }
         }
     }
+    /// Cached `agentName -> sessionID` map derived from `boardLabels` to avoid per-render dictionary copies.
+    @ObservationIgnored private(set) var boardSessionsByName: [String: String] = [:]
     /// The board id of each conversation an agent left behind (a move to another engine or machine), by that
     /// retired conversation's id: what an older `conversation://<id>` in a message still points at.
     var boardRetired: [String: String] = [:]

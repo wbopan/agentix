@@ -82,8 +82,7 @@ public enum SwarmRouting {
     ) -> String {
         let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
-        var current = resolvedSession(trimmed, replacements: replacements)
-        var visited: Set<String> = [current]
+        let current = resolvedSession(trimmed, replacements: replacements)
 
         func liveSession(forAgent agentName: String) -> String? {
             if let labeled = boardSessions[agentName], !labeled.isEmpty {
@@ -107,15 +106,14 @@ public enum SwarmRouting {
 
         if boardIDs[current] == nil {
             if let retiredAgent = boardRetired[current], !retiredAgent.isEmpty,
-               let live = liveSession(forAgent: retiredAgent),
-               visited.insert(live).inserted {
-                current = live
-            } else if let live = liveSession(forAgent: current),
-                      visited.insert(live).inserted {
-                current = live
+               let live = liveSession(forAgent: retiredAgent) {
+                return live
+            }
+            if let live = liveSession(forAgent: current) {
+                return live
             }
         }
-        return resolvedSession(current, replacements: replacements)
+        return current
     }
 
     /// Whether keyboard shortcuts target the right-hand member pane rather than the main column.
