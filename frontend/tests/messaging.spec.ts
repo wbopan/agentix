@@ -895,8 +895,12 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
   // 2. Clicking a card choice radio updates in place (same DOM node, no innerHTML teardown);
   //    clicking an action button morphs card height smoothly into the receipt bar via `morphBox`.
   const refreshAndMorphAudit = await page.evaluate(async ({ look, members, nowSec }) => {
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const waitUntil = async (pred, timeoutMs = 4000) => {
+      const deadline = performance.now() + timeoutMs;
+      while (!pred() && performance.now() < deadline) {
+        await new Promise((r) => requestAnimationFrame(r));
+      }
+    };
     const baseItems = [
       { id: "rf-u1", ord: 1, kind: "user", ts: nowSec - 120, text: "先查旧记录" },
       { id: "rf-a1", ord: 2, kind: "agent", ts: nowSec - 110, text: "旧回复一条" },
@@ -905,7 +909,9 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
       type: "setSession", sessionId: "exp-refresh", state: "idle", working: false, hasOlder: false, look, members,
       items: baseItems,
     });
-    await wait(360);
+    // Wait deterministically for initial arrival to finish (`#root.arriving` removed via scrollFrame rAF)
+    // rather than sleeping a fixed 360ms, which can race throttled headless rAF frames.
+    await waitUntil(() => !document.getElementById("root")?.classList.contains("arriving"));
     // Same-session full snapshot refresh bringing 2 new bubbles + an interactive choice card
     const newItems = baseItems.concat([
       { id: "rf-new-1", ord: 3, kind: "tool", ts: nowSec - 10, tool: {
@@ -929,7 +935,8 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
       type: "setSession", sessionId: "exp-refresh", state: "idle", working: false, hasOlder: false, look, members,
       items: newItems,
     });
-    await raf();
+    // `setSession` renders synchronously via reconciler.renderChat + portals.flush(); sample entrance
+    // classes and stagger delays immediately before any delayed rAF could outlast the cleanup timer.
     const oldReplayed = [...document.querySelectorAll('[data-block-id="rf-u1"], [data-block-id="rf-a1"]')]
       .filter((el) => el.classList.contains("bubble-pop") || el.classList.contains("user-in") || el.classList.contains("fade-in")).length;
     const newBlocks = [...document.querySelectorAll('[data-slot="blocks"] > [data-block-id^="rf-new-1:"]')].map((el) => ({
@@ -945,7 +952,8 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
       await new Promise((r) => requestAnimationFrame(r));
     };
 
-    await wait(650);
+    await waitUntil(() => !document.querySelector('[data-block-id^="rf-new-1:"].bubble-pop'));
+    await waitAnims(document.querySelector('.icard'));
     // Click second radio option -> must keep the exact same button DOM element (in-place update)
     const radioB = document.querySelector('.icard-radio[data-icard-choice-id="opt_b"]');
     const hBeforeRadio = document.querySelector('.icard')?.getBoundingClientRect().height || 0;

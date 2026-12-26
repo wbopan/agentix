@@ -249,7 +249,11 @@ async function runKeyboardMotionTest(browser, baseUrl) {
     window.SwarmChat.receive({ type: "init", platform: "ios", phone: true });
   });
   await sendDock(page, { height: REST });
-  await page.waitForTimeout(900);
+  await page.waitForFunction(() => {
+    const st = window.SwarmChat?.getState?.();
+    const end = document.documentElement.scrollHeight - window.innerHeight;
+    return Boolean(st && st.stickToBottom && !document.querySelector("#root.arriving") && window.scrollY > 600 && Math.abs(window.scrollY - end) < 1);
+  }, null, { timeout: 5000 });
   const sample = () => page.evaluate(async () => {
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const blocks = document.querySelectorAll("[data-slot='blocks'] > [data-block-id]");
@@ -282,7 +286,24 @@ async function runKeyboardMotionTest(browser, baseUrl) {
     if (reading) {
       await page.mouse.move(180, 300);
       await page.mouse.wheel(0, -550);
-      await page.waitForTimeout(350);
+      // Wait deterministically for Chromium's compositor wheel scroll to unstick and settle
+      // away from the end before sampling and measuring zero movement during keyboard motion.
+      await page.waitForFunction((threshold) => {
+        const st = window.SwarmChat?.getState?.();
+        return Boolean(st && !st.stickToBottom && window.scrollY < threshold);
+      }, start.y - 400, { timeout: 5000 });
+      await page.evaluate(() => new Promise((resolve) => {
+        let lastY = window.scrollY;
+        let stable = 0;
+        const deadline = performance.now() + 2000;
+        const step = () => {
+          if (Math.abs(window.scrollY - lastY) < 0.5) stable += 1;
+          else { stable = 0; lastY = window.scrollY; }
+          if (stable >= 2 || performance.now() >= deadline) resolve();
+          else requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }));
     }
     const before = await sample();
     if (reading) assert(!before.sticky && before.y < start.y - 400, "reader must be away from the end");
@@ -319,7 +340,10 @@ async function runKeyboardMotionTest(browser, baseUrl) {
       const seq = open ? 42 : undefined;
       await sendDock(page, { height: open ? REST + KB : REST, keyboard: open ? KB : 0, settled: true, ...(seq ? { dockSeq: seq } : {}) });
       if (!reading) await page.evaluate((dy) => window.scrollBy(0, dy), open ? KB : 0);
-      await page.waitForTimeout(500);
+      if (seq) {
+        await page.waitForFunction((s) => (window.__swarmSent || []).some((m) => m.action === "dockApplied" && m.seq === s), seq, { timeout: 5000 }).catch(() => {});
+      }
+      await page.waitForTimeout(350);
       if (seq) {
         const acked = await page.evaluate((s) => (window.__swarmSent || []).some((m) => m.action === "dockApplied" && m.seq === s), seq);
         if (!acked) failures.push({ reading, open, missingDockAck: seq });

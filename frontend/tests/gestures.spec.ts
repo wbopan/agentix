@@ -1273,7 +1273,8 @@ async function runChatUxUpgradesTest(browser, baseUrl) {
       items,
     });
   }, baseItems);
-  await page.waitForTimeout(160);
+  await page.waitForFunction(() => !document.querySelector("#root.arriving") && window.scrollY > 500, null, { timeout: 5000 });
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
   // 1. No turn rail on a wide window (the user removed it 2026-12-15); back-to-bottom is hidden at bottom; failed turn shows Continue button.
   const initState = await page.evaluate(() => ({
@@ -1306,15 +1307,17 @@ async function runChatUxUpgradesTest(browser, baseUrl) {
   // -> a reply arriving below marks it unread -> `scrollToBottom` returns to the end and hides it. The
   // avatar under the last message never floats.
   const below = async () => (await composerState(page))?.below;
-  await page.mouse.move(540, 360);
-  await page.mouse.wheel(0, -1400);
-  // scrollTo changes scrollY synchronously, but the scroll event and the page's
-  // scheduleNavSync callback need a rendering opportunity before we sample.
-  await page.evaluate(() => new Promise((resolve) => {
-    window.scrollTo(0, 0);
-    requestAnimationFrame(() => requestAnimationFrame(resolve));
-  }));
-  await page.waitForTimeout(140);
+  // Scroll all the way to top with a single wheel gesture and wait for compositor commit + nav sync
+  // instead of racing `mouse.wheel(0, -1400)` against a synchronous `window.scrollTo(0, 0)`.
+  const wheelToTop = async () => {
+    const delta = await page.evaluate(() => Math.max(2400, document.documentElement.scrollHeight + 400));
+    await page.mouse.move(540, 360);
+    await page.mouse.wheel(0, -delta);
+    await page.waitForFunction(() => window.scrollY === 0 && window.__composerState?.below != null, null, { timeout: 5000 });
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await page.waitForTimeout(140);
+  };
+  await wheelToTop();
   const scrolledState = await page.evaluate(() => ({
     y: scrollY,
     below: window.__composerState?.below,
@@ -1332,15 +1335,17 @@ async function runChatUxUpgradesTest(browser, baseUrl) {
       upsert: [{ id: "a5", ord: 9, kind: "agent", ts, text: "New reply arrived while reading earlier messages." }],
     });
   }, now);
-  await page.waitForTimeout(140);
-  // A patch schedules renderChat on the next frame. The timer can beat it.
-  await page.evaluate(() => new Promise(requestAnimationFrame));
-  await page.evaluate(() => new Promise(requestAnimationFrame));
+  // A patch schedules renderChat on frame 1, scheduleNavSync on frame 2, and composerState on a microtask.
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))));
   // A reply not yet seen outranks the agent working.
   assert(await below() === "unread", `unread+working state wrong: ${JSON.stringify(await below())}`);
 
   await sendCommand(page, "scrollToBottom");
-  await page.waitForTimeout(450);
+  await page.waitForFunction(
+    () => Math.max(0, document.documentElement.scrollHeight - (window.scrollY + window.innerHeight)) < 20 && window.__composerState?.below === null,
+    null,
+    { timeout: 5000 },
+  ).catch(() => {});
   const atBottom = await page.evaluate(() => ({
     dist: Math.max(0, document.documentElement.scrollHeight - (window.scrollY + window.innerHeight)),
     below: window.__composerState?.below,
@@ -1348,10 +1353,7 @@ async function runChatUxUpgradesTest(browser, baseUrl) {
   assert(atBottom.dist < 20 && atBottom.below === null, `scrollToBottom did not settle at bottom: ${JSON.stringify(atBottom)}`);
 
   // Away again while the agent works: the badge above the composer carries the rim arc.
-  await page.mouse.move(540, 360);
-  await page.mouse.wheel(0, -1400);
-  await page.evaluate(() => new Promise((resolve) => { window.scrollTo(0, 0); requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
-  await page.waitForTimeout(140);
+  await wheelToTop();
   assert(await below() === "working", `working state wrong: ${JSON.stringify(await below())}`);
 
   // Repeat the command with long frames, as on a busy Mac while a reply is streaming.
@@ -1365,7 +1367,11 @@ async function runChatUxUpgradesTest(browser, baseUrl) {
     requestAnimationFrame(busy);
     window.SwarmChat.receive({ type: "command", name: "scrollToBottom" });
   });
-  await page.waitForTimeout(450);
+  await page.waitForFunction(
+    () => Math.abs(document.documentElement.scrollHeight - window.scrollY - window.innerHeight) < 20,
+    null,
+    { timeout: 3000 },
+  ).catch(() => {});
   const busyDistance = await page.evaluate(() => document.documentElement.scrollHeight - window.scrollY - innerHeight);
   assert(Math.abs(busyDistance) < 20, `busy scrollToBottom did not settle: ${busyDistance}`);
 
