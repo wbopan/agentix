@@ -282,6 +282,7 @@ final class TimelineTickLayoutTests: XCTestCase {
         XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 999.5), "$1.0K")
         XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 1500), "$1.5K")
         XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 9950), "$10K")
-        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 12_500), "$13K")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 12_400), "$12K")
+        XCTAssertEqual(TimelineTrackGeometry.spendAxisLabel(maxSpend: 12_600), "$13K")
     }
 }
