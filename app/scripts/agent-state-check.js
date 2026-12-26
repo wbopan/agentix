@@ -1067,6 +1067,7 @@ if (bad) process.exit(1);
   const hostSrc = fs.readFileSync(swiftPath("Platform/Mac/MacChatWebHost.swift"), "utf8");
   const composerSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposer.swift"), "utf8");
   const viewsSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposerViews.swift"), "utf8");
+  const fieldSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposerTextField.swift"), "utf8");
   const problems = [];
   const changedSlice = hostSrc.split("func composerChanged(")[1]?.split("private func adopt(")[0] || "";
   if (!changedSlice.includes("composer.syncLayout(animated: animated)")) {
@@ -1080,6 +1081,20 @@ if (bad) process.exit(1);
       !composerSrc.includes("state.completionVisible") ||
       !composerSrc.includes("state.showDown")) {
     problems.push("MacComposer.swift: must expose syncLayout(animated:), animate overlays with Motion.animateFrame, and gate hit-testing/keys on state.showDown and state.completionVisible");
+  }
+  const panelFrameSlice = composerSrc.split("let targetPanelFrame = CGRect(")[1]?.split("panelHitFrame =")[0] || "";
+  if (!panelFrameSlice.includes("y: 0") || !panelFrameSlice.includes("bounds.height - bottomPad") ||
+      panelFrameSlice.includes("stackTop") || panelFrameSlice.includes("stackH")) {
+    problems.push("MacComposer.swift: keep panelHost frame anchored at y: 0 with height bounds.height - bottomPad so multiline growth never shifts the NSHostingView top origin");
+  }
+  const bottomFrameIdx = viewsSrc.indexOf(".frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)");
+  const layoutAnimIdx = viewsSrc.indexOf(".animation(surfaceAnim, value: state.panelLayoutSignature)");
+  if (bottomFrameIdx === -1 || layoutAnimIdx === -1 || bottomFrameIdx > layoutAnimIdx) {
+    problems.push("MacComposerViews.swift: apply .frame(..., alignment: .bottom) before .animation(surfaceAnim, value: state.panelLayoutSignature) so bottom-anchored growth animates in one transaction");
+  }
+  if (!fieldSrc.includes("override func scrollToVisible(_ rect: NSRect) -> Bool") ||
+      !fieldSrc.includes("contentFitsWithoutScrolling()")) {
+    problems.push("MacComposerTextField.swift: override scrollToVisible(_:) with contentFitsWithoutScrolling() so newlines within maxLines do not scroll line 1 out of view before SwiftUI expands the box");
   }
   for (const token of ["Motion.surface", "Motion.standard", "Motion.quick", "Motion.press", "accessibilityReduceMotion"]) {
     if (!viewsSrc.includes(token)) {

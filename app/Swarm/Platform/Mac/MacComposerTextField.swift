@@ -167,7 +167,12 @@ final class MacComposerTextView: NSTextView {
         }
     }
 
-    func setProgrammaticText(_ value: String, scrollToCaret: Int? = nil, deferStateNotify: Bool = false) {
+    func setProgrammaticText(
+        _ value: String,
+        scrollToCaret: Int? = nil,
+        deferStateNotify: Bool = false,
+        notifyHeightChange: Bool = true
+    ) {
         string = value
         if let storage = textStorage, storage.length > 0 {
             storage.beginEditing()
@@ -175,7 +180,7 @@ final class MacComposerTextView: NSTextView {
             storage.endEditing()
         }
         typingAttributes = bodyAttributes
-        recomputeHeight(deferStateNotify: deferStateNotify)
+        recomputeHeight(deferStateNotify: deferStateNotify, notifyHeightChange: notifyHeightChange)
         if let caret = scrollToCaret {
             revealCaret(caret)
         }
@@ -189,20 +194,63 @@ final class MacComposerTextView: NSTextView {
         scrollRangeToVisible(NSRange(location: clamped, length: 0))
     }
 
+    /// True when the full draft fits within the auto-grow ceiling (`ComposerMetrics.maxLines`),
+    /// so the box grows upward to reveal new lines instead of scrolling line 1 out of view.
+    private func contentFitsWithoutScrolling() -> Bool {
+        if string.isEmpty { return true }
+        let m = ComposerMetrics.self
+        let line = m.lineHeight
+        let maxH = CGFloat(ComposerFieldHeight.maxHeight(
+            minHeight: Double(m.field),
+            lineHeight: Double(line),
+            maxLines: m.maxLines
+        ))
+        guard let state, let lm = layoutManager, let tc = textContainer else { return true }
+        guard let usableWidth = ComposerFieldHeight.usableTextContainerWidth(
+            viewWidth: Double(frame.width),
+            knownFieldWidth: Double(state.fieldWidth),
+            horizontalInset: Double(textContainerInset.width)
+        ) else { return true }
+        let targetWidth = CGFloat(usableWidth)
+        if abs(tc.containerSize.width - targetWidth) > 0.5 {
+            tc.containerSize = NSSize(width: targetWidth, height: CGFloat.greatestFiniteMagnitude)
+        }
+        lm.ensureLayout(for: tc)
+        let insetY = CGFloat(ComposerFieldHeight.verticalInset(minHeight: Double(m.field), lineHeight: Double(line)))
+        return ceil(lm.usedRect(for: tc).height + 2 * insetY) <= maxH + 0.5
+    }
+
+    override func scrollToVisible(_ rect: NSRect) -> Bool {
+        if contentFitsWithoutScrolling() {
+            if let clip = enclosingScrollView?.contentView, abs(clip.bounds.origin.y) > 0.5 {
+                clip.setBoundsOrigin(.zero)
+            }
+            return false
+        }
+        return super.scrollToVisible(rect)
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         let widthChanged = abs(newSize.width - frame.width) > 0.5
         super.setFrameSize(newSize)
         if widthChanged { recomputeHeight(deferStateNotify: true) }
     }
 
-    func recomputeHeight(deferStateNotify: Bool = false) {
+    func recomputeHeight(deferStateNotify: Bool = false, notifyHeightChange: Bool = true) {
         guard let state else { return }
         let m = ComposerMetrics.self
         let line = m.lineHeight
         let insetY = CGFloat(ComposerFieldHeight.verticalInset(minHeight: Double(m.field), lineHeight: Double(line)))
+        let maxH = CGFloat(ComposerFieldHeight.maxHeight(
+            minHeight: Double(m.field),
+            lineHeight: Double(line),
+            maxLines: m.maxLines
+        ))
         let next: CGFloat
+        let fitsWithoutScrolling: Bool
         if string.isEmpty {
             next = m.field
+            fitsWithoutScrolling = true
         } else if let lm = layoutManager, let tc = textContainer {
             guard let usableWidth = ComposerFieldHeight.usableTextContainerWidth(
                 viewWidth: Double(frame.width),
@@ -215,8 +263,10 @@ final class MacComposerTextView: NSTextView {
             }
             lm.ensureLayout(for: tc)
             let used = lm.usedRect(for: tc).height
+            let needed = Double(used + 2 * insetY)
+            fitsWithoutScrolling = ceil(needed) <= Double(maxH) + 0.5
             next = CGFloat(ComposerFieldHeight.clamped(
-                measuredContentHeight: Double(used + 2 * insetY),
+                measuredContentHeight: needed,
                 isEmpty: false,
                 minHeight: Double(m.field),
                 lineHeight: Double(line),
@@ -224,6 +274,10 @@ final class MacComposerTextView: NSTextView {
             ))
         } else {
             next = m.field
+            fitsWithoutScrolling = true
+        }
+        if fitsWithoutScrolling, let clip = enclosingScrollView?.contentView, abs(clip.bounds.origin.y) > 0.5 {
+            clip.setBoundsOrigin(.zero)
         }
         guard abs(state.measuredFieldHeight - next) > 0.5 else { return }
         if deferStateNotify {
@@ -232,11 +286,11 @@ final class MacComposerTextView: NSTextView {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.pendingDeferredHeight = false
-                self.recomputeHeight(deferStateNotify: false)
+                self.recomputeHeight(deferStateNotify: false, notifyHeightChange: notifyHeightChange)
             }
         } else {
             state.measuredFieldHeight = next
-            state.onFieldHeightChanged?()
+            if notifyHeightChange { state.onFieldHeightChanged?() }
         }
     }
 
