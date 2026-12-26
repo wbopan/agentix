@@ -1201,9 +1201,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let canAnimate = animated && !suppressChromeAnimation && window != nil && wasEmpty != isEmpty
         var x: CGFloat = 8
         for (index, att) in attachments.enumerated() {
-            let tile: UIButton
+            let tile: AttachmentTileButton
             if let thumb = att.thumb {
-                let button = UIButton(type: .custom)
+                let button = AttachmentTileButton(attachmentID: att.id)
                 button.setImage(thumb, for: .normal)
                 button.imageView?.contentMode = .scaleAspectFill
                 button.frame = CGRect(x: x, y: 4, width: 56, height: 56)
@@ -1216,7 +1216,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
                 button.addTarget(self, action: #selector(previewAttachment(_:)), for: .touchUpInside)
                 tile = button
             } else {
-                let chip = UIButton(type: .custom)
+                let chip = AttachmentTileButton(attachmentID: att.id)
                 chip.frame = CGRect(x: x, y: 12, width: 0, height: 40)
                 chip.backgroundColor = .secondarySystemBackground
                 chip.layer.cornerRadius = Corner.block
@@ -1285,18 +1285,24 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     @objc private func previewAttachment(_ sender: UIButton) {
-        previewImageAttachment(at: sender.tag)
+        if let tile = sender as? AttachmentTileButton {
+            previewImageAttachment(id: tile.attachmentID)
+        } else if attachments.indices.contains(sender.tag) {
+            previewImageAttachment(id: attachments[sender.tag].id)
+        }
     }
 
     @objc private func previewFileAttachment(_ sender: UIButton) {
-        previewQuickLookAttachment(at: sender.tag)
+        if let tile = sender as? AttachmentTileButton {
+            previewQuickLookAttachment(id: tile.attachmentID)
+        } else if attachments.indices.contains(sender.tag) {
+            previewQuickLookAttachment(id: attachments[sender.tag].id)
+        }
     }
 
-    private func previewImageAttachment(at index: Int) {
+    private func previewImageAttachment(id: String) {
         let images = attachments.filter { $0.thumb != nil }
-        guard attachments.indices.contains(index) else { return }
-        let id = attachments[index].id
-        let imageIndex = images.firstIndex { $0.id == id } ?? 0
+        guard let imageIndex = images.firstIndex(where: { $0.id == id }) else { return }
         onEvent?(.previewImages(urls: images.map { "swarm://draft/\($0.id)" }, index: imageIndex))
     }
 
@@ -1307,9 +1313,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     private func writeTempAttachment(_ attachment: Attachment) -> URL? {
-        let dir = FileManager.default.temporaryDirectory
+        let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("composer-quicklook", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        FileDragProvider.pruneStaleExports(in: root)
+        let dir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let safe = PreviewFilename.sanitize(attachment.name)
@@ -1321,22 +1328,31 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         }
     }
 
-    private func previewQuickLookAttachment(at index: Int) {
-        guard attachments.indices.contains(index),
+    private func previewQuickLookAttachment(id: String) {
+        guard let entry = attachments.first(where: { $0.id == id }),
               let presenter = topPresenterViewController(),
-              let url = writeTempAttachment(attachments[index].attachment) else { return }
-        let session = AttachmentQuickLookSession(url: url)
+              let url = writeTempAttachment(entry.attachment) else { return }
+        let token = UUID()
+        let session = AttachmentQuickLookSession(url: url, token: token) { [weak self] in
+            if self?.quickLookSession?.token == token {
+                self?.quickLookSession = nil
+            }
+        }
         quickLookSession = session
         let ql = QLPreviewController()
         ql.dataSource = session
+        ql.delegate = session.dismissDelegate
         presenter.present(ql, animated: true)
     }
 
-    private func shareDraftAttachment(at index: Int, sourceView: UIView?) {
-        guard attachments.indices.contains(index),
+    private func shareDraftAttachment(id: String, sourceView: UIView?) {
+        guard let entry = attachments.first(where: { $0.id == id }),
               let presenter = topPresenterViewController(),
-              let url = writeTempAttachment(attachments[index].attachment) else { return }
+              let url = writeTempAttachment(entry.attachment) else { return }
         let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        sheet.completionWithItemsHandler = { _, _, _, _ in
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        }
         if let pop = sheet.popoverPresentationController {
             pop.sourceView = sourceView ?? self
             pop.sourceRect = sourceView?.bounds ?? CGRect(x: bounds.midX, y: bounds.midY, width: 1, height: 1)
@@ -2050,8 +2066,6 @@ extension ComposerView: UIDropInteractionDelegate {
     }
 }
 
-import UniformTypeIdentifiers
-
 // MARK: - The field
 
 @MainActor
@@ -2317,13 +2331,50 @@ private final class ComposerQuotePill: UIView {
 
 // MARK: - Composer Draft Attachment Quick Look, Context Menu & Drag-Out
 
-/// Owns a temporary exported file URL for a presented `QLPreviewController` and cleans it up on release.
+/// Attachment strip button carrying its stable draft `attachmentID` so context menus and drag
+/// interactions never mismatch if the attachment list mutates while a menu is open.
+@MainActor
+private final class AttachmentTileButton: UIButton {
+    let attachmentID: String
+
+    init(attachmentID: String) {
+        self.attachmentID = attachmentID
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+/// Non-isolated `QLPreviewControllerDelegate` bridge (`QLPreviewControllerDataSource` is `@MainActor`,
+/// whereas `QLPreviewControllerDelegate` is non-isolated in the iOS SDK).
+private final class QuickLookDismissDelegate: NSObject, QLPreviewControllerDelegate {
+    private let onDismiss: @MainActor () -> Void
+
+    init(onDismiss: @escaping @MainActor () -> Void) {
+        self.onDismiss = onDismiss
+    }
+
+    func previewControllerDidDismiss(_ controller: QLPreviewController) {
+        let onDismiss = self.onDismiss
+        MainActor.assumeIsolated {
+            onDismiss()
+        }
+    }
+}
+
+/// Owns a temporary exported file URL for a presented `QLPreviewController` and cleans it up on dismiss/release.
 @MainActor
 private final class AttachmentQuickLookSession: NSObject, QLPreviewControllerDataSource {
     let url: URL
+    let token: UUID
+    let dismissDelegate: QuickLookDismissDelegate
 
-    init(url: URL) {
+    init(url: URL, token: UUID, onDismiss: @escaping @MainActor () -> Void) {
         self.url = url
+        self.token = token
+        self.dismissDelegate = QuickLookDismissDelegate(onDismiss: onDismiss)
+        super.init()
     }
 
     deinit {
@@ -2376,8 +2427,9 @@ extension ComposerView: UIContextMenuInteractionDelegate, UIDragInteractionDeleg
         _ interaction: UIContextMenuInteraction,
         configurationForMenuAtLocation location: CGPoint
     ) -> UIContextMenuConfiguration? {
-        guard let index = interaction.view?.tag, attachments.indices.contains(index) else { return nil }
-        let entry = attachments[index]
+        guard let tile = interaction.view as? AttachmentTileButton,
+              let entry = attachments.first(where: { $0.id == tile.attachmentID }) else { return nil }
+        let attachmentID = entry.id
         let isImage = entry.thumb != nil
         let previewProvider: UIContextMenuContentPreviewProvider? = isImage ? {
             let full = UIImage(data: entry.attachment.data) ?? entry.thumb
@@ -2385,7 +2437,7 @@ extension ComposerView: UIContextMenuInteractionDelegate, UIDragInteractionDeleg
         } : nil
 
         return UIContextMenuConfiguration(
-            identifier: NSNumber(value: index),
+            identifier: attachmentID as NSString,
             previewProvider: previewProvider
         ) { [weak self, weak sourceView = interaction.view] _ in
             var actions: [UIMenuElement] = [
@@ -2395,9 +2447,9 @@ extension ComposerView: UIContextMenuInteractionDelegate, UIDragInteractionDeleg
                 ) { _ in
                     guard let self else { return }
                     if isImage {
-                        self.previewImageAttachment(at: index)
+                        self.previewImageAttachment(id: attachmentID)
                     } else {
-                        self.previewQuickLookAttachment(at: index)
+                        self.previewQuickLookAttachment(id: attachmentID)
                     }
                 },
             ]
@@ -2417,16 +2469,16 @@ extension ComposerView: UIContextMenuInteractionDelegate, UIDragInteractionDeleg
                 })
             }
             actions.append(UIAction(title: "Share…", image: UIImage(systemName: "square.and.arrow.up")) { _ in
-                self?.shareDraftAttachment(at: index, sourceView: sourceView)
+                self?.shareDraftAttachment(id: attachmentID, sourceView: sourceView)
             })
             actions.append(UIAction(
                 title: "Remove",
                 image: UIImage(systemName: "trash"),
                 attributes: .destructive
             ) { _ in
-                guard let self, self.attachments.indices.contains(index) else { return }
+                guard let self, let idx = self.attachments.firstIndex(where: { $0.id == attachmentID }) else { return }
                 Haptics.interrupt()
-                self.attachments.remove(at: index)
+                self.attachments.remove(at: idx)
                 self.renderAttachments()
                 self.syncActionButton()
             })
@@ -2439,22 +2491,22 @@ extension ComposerView: UIContextMenuInteractionDelegate, UIDragInteractionDeleg
         willPerformPreviewActionForMenuWith configuration: UIContextMenuConfiguration,
         animator: any UIContextMenuInteractionCommitAnimating
     ) {
-        guard let idx = (configuration.identifier as? NSNumber)?.intValue,
-              attachments.indices.contains(idx) else { return }
-        let isImage = attachments[idx].thumb != nil
+        guard let attachmentID = configuration.identifier as? String,
+              let entry = attachments.first(where: { $0.id == attachmentID }) else { return }
+        let isImage = entry.thumb != nil
         animator.addCompletion { [weak self] in
             guard let self else { return }
             if isImage {
-                self.previewImageAttachment(at: idx)
+                self.previewImageAttachment(id: attachmentID)
             } else {
-                self.previewQuickLookAttachment(at: idx)
+                self.previewQuickLookAttachment(id: attachmentID)
             }
         }
     }
 
     func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: any UIDragSession) -> [UIDragItem] {
-        guard let index = interaction.view?.tag, attachments.indices.contains(index) else { return [] }
-        let entry = attachments[index]
+        guard let tile = interaction.view as? AttachmentTileButton,
+              let entry = attachments.first(where: { $0.id == tile.attachmentID }) else { return [] }
         let safeName = PreviewFilename.sanitize(entry.attachment.name)
         let provider: NSItemProvider
         if entry.thumb != nil, let img = UIImage(data: entry.attachment.data) ?? entry.thumb {

@@ -299,6 +299,35 @@ public enum SwipeNavigationPolicy {
 /// Pure decision rules for iPadOS continuous trackpad two-finger navigation and split right-pane
 /// leading-edge touch swipe-back.
 public enum IOSTrackpadSwipePolicy {
+    /// Classifies a UIKit continuous trackpad pan using a consistent-unit vector (either both axes
+    /// in translation points once movement >= `translationCutoff`, or both axes in velocity pt/s),
+    /// never mixing points on one axis with pt/s on the other.
+    public static func classifyPan(
+        translationX: Double,
+        translationY: Double,
+        velocityX: Double,
+        velocityY: Double,
+        translationCutoff: Double = 4.0,
+        axisRatio: Double = 1.5
+    ) -> SwipeNavigationPolicy.AxisDecision {
+        if max(abs(translationX), abs(translationY)) >= translationCutoff {
+            return SwipeNavigationPolicy.classify(
+                accumX: translationX,
+                accumY: translationY,
+                horizontalThreshold: translationCutoff,
+                verticalLockThreshold: 6.0,
+                axisRatio: axisRatio
+            )
+        }
+        return SwipeNavigationPolicy.classify(
+            accumX: velocityX,
+            accumY: velocityY,
+            horizontalThreshold: 60.0,
+            verticalLockThreshold: 80.0,
+            axisRatio: axisRatio
+        )
+    }
+
     /// Directional progress in `0...1` for a UIKit pan translation along `direction`.
     public static func panProgress(
         translationX: Double,
@@ -350,7 +379,7 @@ public enum IOSTrackpadSwipePolicy {
 /// and pinch-back-to-fit haptic detent).
 public enum PDFZoomPolicy {
     public static func scaleBounds(fitScale: Double) -> (min: Double, max: Double) {
-        let fit = max(0.25, fitScale)
+        let fit = max(0.05, fitScale)
         return (min: fit, max: max(4.0, fit * 4.0))
     }
 
@@ -362,7 +391,7 @@ public enum PDFZoomPolicy {
         maxScale: Double,
         zoomMultiplier: Double = 2.2
     ) -> (scale: Double, resetsToFit: Bool) {
-        let fit = max(0.25, fitScale)
+        let fit = max(0.05, fitScale)
         let upper = max(fit, maxScale)
         if currentScale > fit * 1.05 {
             return (scale: fit, resetsToFit: true)
@@ -376,7 +405,7 @@ public enum PDFZoomPolicy {
         fitScale: Double,
         wasZoomed: Bool
     ) -> (wasZoomed: Bool, fireDetent: Bool) {
-        let fit = max(0.25, fitScale)
+        let fit = max(0.05, fitScale)
         if currentScale > fit * 1.10 {
             return (wasZoomed: true, fireDetent: false)
         }

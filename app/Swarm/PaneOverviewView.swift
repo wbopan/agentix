@@ -567,7 +567,14 @@ struct PaneOverviewView: View {
             provider.suggestedName = PreviewFilename.sanitize(item.name)
             return provider
         }
-        if let path = item.path, !path.isEmpty {
+        if !item.opensAsFile, let rawURL = item.url, rawURL.hasPrefix("/v1/") {
+            let appModel = model
+            let name = item.name.isEmpty ? PreviewFilename.suggested(from: rawURL) : item.name
+            return FileDragProvider.asyncProvider(name: name, fallbackType: .data) {
+                try? await appModel.api.data(rawURL, timeout: 120)
+            }
+        }
+        if let path = item.path, path.hasPrefix("/") {
             let fileRef = FileRef(path: path, machine: item.machine)
             let appModel = model
             return FileDragProvider.asyncProvider(name: fileRef.name, fallbackType: .data) {

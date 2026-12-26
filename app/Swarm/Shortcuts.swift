@@ -200,15 +200,27 @@ enum Cmd {
         $0.nav.keys.send(.focus)
         return nil
     }
-    static let zoomIn = make("zoomIn", "Larger Text", ["放大文字", "放大字号", "缩放"], "plus.magnifyingglass", .general, "=", label: "⌘+") { _ in
+    static let zoomIn = make("zoomIn", "Larger Text", ["放大文字", "放大字号", "缩放"], "plus.magnifyingglass", .general, "=", label: "⌘+") { ctx in
+        if ctx.nav.keys.dismissPreview != nil {
+            if !ctx.nav.keys.previewCapturingRegion { ctx.nav.keys.previewViewport?.zoomIn?() }
+            return nil
+        }
         applyTextScale(TextScalePolicy.step(from: UserDefaults.standard.double(forKey: Prefs.textScale), delta: 1), isReset: false)
         return nil
     }
-    static let zoomOut = make("zoomOut", "Smaller Text", ["缩小文字", "缩小字号", "缩放"], "minus.magnifyingglass", .general, "-") { _ in
+    static let zoomOut = make("zoomOut", "Smaller Text", ["缩小文字", "缩小字号", "缩放"], "minus.magnifyingglass", .general, "-") { ctx in
+        if ctx.nav.keys.dismissPreview != nil {
+            if !ctx.nav.keys.previewCapturingRegion { ctx.nav.keys.previewViewport?.zoomOut?() }
+            return nil
+        }
         applyTextScale(TextScalePolicy.step(from: UserDefaults.standard.double(forKey: Prefs.textScale), delta: -1), isReset: false)
         return nil
     }
-    static let zoomReset = make("zoomReset", "Actual Size", ["重置字号", "默认大小", "缩放"], "textformat.size", .general, "0") { _ in
+    static let zoomReset = make("zoomReset", "Actual Size", ["重置字号", "默认大小", "缩放"], "textformat.size", .general, "0") { ctx in
+        if ctx.nav.keys.dismissPreview != nil {
+            if !ctx.nav.keys.previewCapturingRegion { ctx.nav.keys.previewViewport?.resetZoom?() }
+            return nil
+        }
         applyTextScale(TextScalePolicy.reset(from: UserDefaults.standard.double(forKey: Prefs.textScale)), isReset: true)
         return nil
     }
@@ -495,6 +507,9 @@ final class Keys {
     var signal: Signal<ChatCommand>?
     @ObservationIgnored var dismissPreview: DismissAction?
     @ObservationIgnored var homeAfterPreview = false
+    /// Active `MediaPreviewSheet` viewport tracker so `⌘+`/`⌘-`/`⌘0` zoom the open image instead of changing `Prefs.textScale`.
+    @ObservationIgnored weak var previewViewport: ImageViewportTracker?
+    @ObservationIgnored var previewCapturingRegion = false
     var searchFocus = 0
     /// Incremented by `⌘L` when a web tab is active in the right pane to focus its inline URL field.
     var focusWebAddress = 0
@@ -865,9 +880,13 @@ struct SwarmCommands: Commands {
 #else
     private func activeIOSPresentedViewController() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let activeScene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
-        let window = activeScene?.windows.first(where: \.isKeyWindow) ?? activeScene?.windows.first
-        var top = window?.rootViewController
+        let keyWindow = scenes
+            .filter { $0.activationState == .foregroundActive }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+            ?? scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? scenes.first { $0.activationState == .foregroundActive }?.windows.first
+        var top = keyWindow?.rootViewController
         guard top?.presentedViewController != nil else { return nil }
         while let next = top?.presentedViewController { top = next }
         return top
@@ -916,9 +935,19 @@ struct SwarmCommands: Commands {
         guard let action = iosCloseDecision() else { return }
         switch action {
         case .dismissModal:
+            // BugReportPresenter sits in its own overlay window above every sheet.
             if model.bugDraft != nil {
                 model.bugDraft = nil
-            } else if let dismiss = nav?.keys.dismissPreview {
+                return
+            }
+            // Dismiss nested/stacked modals (e.g. ShareLink over MediaPreviewSheet or sub-sheet
+            // over AgentCardSheet) top-down before closing the underlying SwiftUI sheet.
+            if let topVC = activeIOSPresentedViewController(),
+               topVC.presentingViewController?.presentingViewController != nil {
+                topVC.dismiss(animated: true)
+                return
+            }
+            if let dismiss = nav?.keys.dismissPreview {
                 dismiss()
             } else if model.showSettings {
                 model.showSettings = false
@@ -982,10 +1011,13 @@ struct PreviewShortcut: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .environment(nav)
             .focusedSceneValue(nav)
             .onAppear { nav.keys.dismissPreview = dismiss }
             .onDisappear {
                 nav.keys.dismissPreview = nil
+                nav.keys.previewViewport = nil
+                nav.keys.previewCapturingRegion = false
                 guard nav.keys.homeAfterPreview else { return }
                 nav.keys.homeAfterPreview = false
                 DispatchQueue.main.async { nav.openEverything(model) }
@@ -1029,6 +1061,11 @@ struct KeyboardHost: ViewModifier {
             }
             .animation(reduceMotion ? nil : Motion.surface, value: keys.palette?.id)
             .background {
+                Button("Larger Text (Shift)") {
+                    _ = Cmd.zoomIn.run(CommandContext(nav: nav, model: model, openWindow: nil, target: nav.focusedSessionID))
+                }
+                .keyboardShortcut("+", modifiers: [.command, .shift])
+                .hidden()
                 if voiceKeysActive {
                     Button("Stop Voice Recording") {
                         nav.finishVoiceWithEnter()

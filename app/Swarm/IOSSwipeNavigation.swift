@@ -147,7 +147,135 @@ final class IOSSwipeOverlayHost: UIView {
     }
 }
 
-// MARK: - Shared UIKit Horizontal Scroll & Exclusion Probing
+// MARK: - Live WebKit DOM Horizontal Scroll Probe Registry
+
+/// Tracks live DOM horizontal-scroll capability under the iPad trackpad pointer for `WKWebView`
+/// surfaces (`SwarmWebView`, `ArtifactWebHost`, `PageWebHost`) so synchronous UIKit gesture guards
+/// yield to code blocks, wide tables, KaTeX, HTML artifacts, sliders, `[data-no-swipe]`, and
+/// iframes — matching `MacSwipeNavigation`'s `inspectDoc` rules with zero synchronous JS blocking.
+@MainActor
+enum IOSWebScrollProbeRegistry {
+    private final class ProbeBox {
+        var probe: HorizontalScrollProbe = .free
+    }
+
+    private static var probes = NSMapTable<WKWebView, ProbeBox>.weakToStrongObjects()
+
+    static func install(on webView: WKWebView, handlerName: String, keyField: String) {
+        let script = userScriptSource(handlerName: handlerName, keyField: keyField)
+        webView.configuration.userContentController.addUserScript(
+            WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        )
+    }
+
+    static func update(_ probe: HorizontalScrollProbe, for webView: WKWebView) {
+        let box = probes.object(forKey: webView) ?? {
+            let created = ProbeBox()
+            probes.setObject(created, forKey: webView)
+            return created
+        }()
+        box.probe = probe
+    }
+
+    static func update(from body: [String: Any], for webView: WKWebView) {
+        let probe = HorizontalScrollProbe(
+            canScrollLeft: (body["l"] as? Bool) ?? false,
+            canScrollRight: (body["r"] as? Bool) ?? false,
+            blocksSwipe: (body["b"] as? Bool) ?? false
+        )
+        update(probe, for: webView)
+    }
+
+    static func reset(for webView: WKWebView) {
+        probes.object(forKey: webView)?.probe = .free
+    }
+
+    static func probe(for webView: WKWebView) -> HorizontalScrollProbe {
+        probes.object(forKey: webView)?.probe ?? .free
+    }
+
+    private static func userScriptSource(handlerName: String, keyField: String) -> String {
+        """
+        (function() {
+          if (window.__agentixHScrollProbeInstalled) return;
+          window.__agentixHScrollProbeInstalled = true;
+          var lastX = -1, lastY = -1, lastKey = "000", timer = 0;
+          function inspectDoc(doc, px, py) {
+            if (!doc || !doc.elementFromPoint) return { l: false, r: false, b: false };
+            var el = doc.elementFromPoint(px, py);
+            var l = false, r = false;
+            if (el && el.tagName === "IFRAME") {
+              try {
+                var rect = el.getBoundingClientRect();
+                var inner = inspectDoc(el.contentDocument, px - rect.left, py - rect.top);
+                if (inner.b) return inner;
+                l = l || inner.l;
+                r = r || inner.r;
+              } catch (e) {
+                return { l: true, r: true, b: true };
+              }
+            }
+            var cur = el && el.nodeType === 1 ? el : (el && el.parentElement);
+            while (cur) {
+              if (cur.id === "graph" || cur.id === "seqscroll" ||
+                  (cur.matches && cur.matches("[data-no-swipe], input[type='range'], [role='slider']"))) {
+                return { l: true, r: true, b: true };
+              }
+              var st = doc.defaultView && doc.defaultView.getComputedStyle(cur);
+              var ox = st ? st.overflowX : "";
+              if ((ox === "auto" || ox === "scroll" || ox === "overlay") && cur.scrollWidth > cur.clientWidth + 1) {
+                if (cur.scrollLeft > 1) l = true;
+                if (cur.scrollLeft + cur.clientWidth < cur.scrollWidth - 1) r = true;
+                if (l && r) break;
+              }
+              cur = cur.parentElement;
+            }
+            var root = doc.scrollingElement || doc.documentElement;
+            if (root && root.scrollWidth > root.clientWidth + 1) {
+              var win = doc.defaultView;
+              var rootOx = win ? win.getComputedStyle(root).overflowX : "";
+              var bodyOx = (win && doc.body) ? win.getComputedStyle(doc.body).overflowX : "";
+              var hidden = rootOx === "hidden" || rootOx === "clip" || bodyOx === "hidden" || bodyOx === "clip";
+              if (!hidden) {
+                if (root.scrollLeft > 1) l = true;
+                if (root.scrollLeft + root.clientWidth < root.scrollWidth - 1) r = true;
+              }
+            }
+            return { l: l, r: r, b: false };
+          }
+          function report() {
+            timer = 0;
+            if (lastX < 0 || lastY < 0) return;
+            var res = inspectDoc(document, lastX, lastY);
+            var key = (res.l ? "1" : "0") + (res.r ? "1" : "0") + (res.b ? "1" : "0");
+            if (key === lastKey) return;
+            lastKey = key;
+            try {
+              var h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers["\(handlerName)"];
+              if (h) {
+                var msg = { "\(keyField)": "hscrollProbe", l: res.l, r: res.r, b: res.b };
+                h.postMessage(msg);
+              }
+            } catch (e) {}
+          }
+          function schedule() {
+            if (!timer) timer = window.setTimeout(report, 80);
+          }
+          document.addEventListener("pointermove", function(e) {
+            if (e.pointerType === "touch") return;
+            lastX = e.clientX;
+            lastY = e.clientY;
+            schedule();
+          }, { passive: true, capture: true });
+          document.addEventListener("scroll", function() {
+            if (lastX >= 0 && lastY >= 0) schedule();
+          }, { passive: true, capture: true });
+        })();
+        """
+    }
+}
+
+// MARK: - Shared UIKit Horizontal Scroll, Focus & Exclusion Probing
 
 @MainActor
 private enum IOSSwipeProbes {
@@ -155,6 +283,10 @@ private enum IOSSwipeProbes {
         var probe = HorizontalScrollProbe.free
         var cur = hit
         while let v = cur {
+            if let webView = v as? WKWebView {
+                probe = probe.merged(with: IOSWebScrollProbeRegistry.probe(for: webView))
+                if probe.blocksSwipe { return .blocked }
+            }
             if let pdf = v as? PDFView {
                 let fit = pdf.scaleFactorForSizeToFit
                 if fit > 0, pdf.scaleFactor > fit * 1.02 {
@@ -205,17 +337,37 @@ private enum IOSSwipeProbes {
         }
         return false
     }
+
+    /// Blurs the opposite column's `firstResponder` when focus shifts between the main chat column
+    /// and the right pane so `⌘[` / `⌘]` (`Nav.isRightPaneFocused`) immediately follow the newly
+    /// tapped or navigated column, matching `MacSwipeNavigationController`.
+    static func blurOppositeColumn(nav: Nav, targetRightPane: Bool) {
+        if targetRightPane {
+            if nav.rootHost.webView.containsFirstResponder {
+                nav.rootHost.composer?.blur()
+                PlatformApp.resignFirstResponder()
+            }
+        } else {
+            let paneHasFocus = nav.loadedPaneHost?.webView.containsFirstResponder == true
+                || nav.loadedArtifactHost?.inner.webView.containsFirstResponder == true
+            if paneHasFocus {
+                nav.loadedPaneHost?.composer?.blur()
+                PlatformApp.resignFirstResponder()
+            }
+        }
+    }
 }
 
 // MARK: - Per-Window iPadOS Trackpad Two-Finger Back/Forward Controller
 
-/// Anchors the geometry of `.detailContainer` (`SplitDetail`) and `.main` (`Detail`) on iPadOS
-/// so `IOSTrackpadSwipeController` can route continuous two-finger Magic Trackpad swipes to the
-/// right column without disturbing SwiftUI layouts or `WKWebView` safe areas.
+/// Anchors the geometry of `.detailContainer` (`SplitDetail`), `.main` (`Detail`), and `.sidebar`
+/// (`ThreadsView`) on iPadOS so `IOSTrackpadSwipeController` routes continuous two-finger Magic
+/// Trackpad swipes to the right column without firing through portrait overlay sidebars.
 struct IOSSwipeRegionAnchor: UIViewRepresentable {
     enum Region {
         case detailContainer
         case main
+        case sidebar
     }
 
     let region: Region
@@ -326,8 +478,8 @@ private enum IOSWindowSwipeRegistry {
 ///   (`paneHistories`), yielding to WebKit's own back/forward history while available and taking
 ///   over at the boundary.
 /// - Shows the Liquid Glass edge chevron pill + destination title and fires `Haptics.threshold()`.
-/// - Syncs `nav.keys.paneFocused` when clicking/tapping in the main column vs right pane so
-///   `⌘[` / `⌘]` follow the active column just like macOS.
+/// - Syncs `nav.keys.paneFocused` and blurs the opposite column's `firstResponder` on column taps
+///   and trackpad navigation so `⌘[` / `⌘]` follow the active column just like macOS.
 @MainActor
 final class IOSTrackpadSwipeController: NSObject, UIGestureRecognizerDelegate {
     private enum ColumnRegion {
@@ -341,6 +493,7 @@ final class IOSTrackpadSwipeController: NSObject, UIGestureRecognizerDelegate {
 
     private weak var detailContainerAnchor: UIView?
     private weak var mainAnchor: UIView?
+    private weak var sidebarAnchor: UIView?
 
     private let overlay = IOSSwipeOverlayHost(frame: .zero)
     private lazy var pan: UIPanGestureRecognizer = {
@@ -376,7 +529,7 @@ final class IOSTrackpadSwipeController: NSObject, UIGestureRecognizerDelegate {
     }
 
     var hasAnchors: Bool {
-        detailContainerAnchor != nil || mainAnchor != nil
+        detailContainerAnchor != nil || mainAnchor != nil || sidebarAnchor != nil
     }
 
     func update(nav: Nav, model: AppModel?) {
@@ -388,6 +541,7 @@ final class IOSTrackpadSwipeController: NSObject, UIGestureRecognizerDelegate {
         switch region {
         case .detailContainer: detailContainerAnchor = view
         case .main: mainAnchor = view
+        case .sidebar: sidebarAnchor = view
         }
     }
 
@@ -397,6 +551,8 @@ final class IOSTrackpadSwipeController: NSObject, UIGestureRecognizerDelegate {
             if detailContainerAnchor === view { detailContainerAnchor = nil }
         case .main:
             if mainAnchor === view { mainAnchor = nil }
+        case .sidebar:
+            if sidebarAnchor === view { sidebarAnchor = nil }
         }
     }
 
@@ -420,6 +576,7 @@ final class IOSTrackpadSwipeController: NSObject, UIGestureRecognizerDelegate {
         if nav.keys.paneFocused != inRightPane {
             nav.keys.paneFocused = inRightPane
         }
+        IOSSwipeProbes.blurOppositeColumn(nav: nav, targetRightPane: inRightPane)
     }
 
     // MARK: UIGestureRecognizerDelegate
@@ -436,11 +593,12 @@ final class IOSTrackpadSwipeController: NSObject, UIGestureRecognizerDelegate {
         _ gestureRecognizer: UIGestureRecognizer,
         shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
-        guard gestureRecognizer === pan else { return false }
+        guard gestureRecognizer === pan, let window, let nav, nav.split else { return false }
+        guard !IOSSwipeProbes.hasPresentedModal(in: window, nav: nav, model: model) else { return false }
         guard let otherPan = otherGestureRecognizer as? UIPanGestureRecognizer,
               let scroll = otherPan.view as? UIScrollView else { return false }
-        // Only hold back vertical-only scroll views so horizontal code blocks / wide tables /
-        // zoomed media scroll immediately without waiting on our horizontal-axis check.
+        // Only hold back vertical-only scroll views inside the eligible detail region so modals,
+        // horizontal code blocks, wide tables, and zoomed media scroll immediately.
         return scroll.zoomScale <= 1.02 && scroll.contentSize.width <= scroll.bounds.width + 1.5
     }
 
@@ -451,14 +609,11 @@ final class IOSTrackpadSwipeController: NSObject, UIGestureRecognizerDelegate {
 
         let v = pan.velocity(in: window)
         let t = pan.translation(in: window)
-        let dx = abs(t.x) >= 4 ? Double(t.x) : Double(v.x)
-        let dy = abs(t.y) >= 4 ? Double(t.y) : Double(v.y)
-        guard case .horizontal(let direction) = SwipeNavigationPolicy.classify(
-            accumX: dx,
-            accumY: dy,
-            horizontalThreshold: 4.0,
-            verticalLockThreshold: 6.0,
-            axisRatio: 1.5
+        guard case .horizontal(let direction) = IOSTrackpadSwipePolicy.classifyPan(
+            translationX: Double(t.x),
+            translationY: Double(t.y),
+            velocityX: Double(v.x),
+            velocityY: Double(v.y)
         ) else {
             return false
         }
@@ -555,6 +710,15 @@ final class IOSTrackpadSwipeController: NSObject, UIGestureRecognizerDelegate {
 
     // MARK: Geometry & routing
 
+    private func isPointOverSidebar(_ point: CGPoint, in window: UIWindow) -> Bool {
+        guard let sidebarAnchor, sidebarAnchor.window === window, !sidebarAnchor.isHidden, sidebarAnchor.alpha > 0.01 else {
+            return false
+        }
+        let rect = sidebarAnchor.convert(sidebarAnchor.bounds, to: window)
+        guard rect.width > 1, rect.height > 1 else { return false }
+        return rect.contains(point)
+    }
+
     private func liveFrame(for region: ColumnRegion, in window: UIWindow, nav: Nav) -> CGRect? {
         guard let detailAnchor = detailContainerAnchor, detailAnchor.window === window else { return nil }
         let detailRect = detailAnchor.convert(detailAnchor.bounds, to: window)
@@ -588,9 +752,10 @@ final class IOSTrackpadSwipeController: NSObject, UIGestureRecognizerDelegate {
     }
 
     private func columnTarget(at point: CGPoint, in window: UIWindow, nav: Nav) -> (region: ColumnRegion, frame: CGRect)? {
-        // Stay clear of top status / navigation bar chrome.
+        // Stay clear of top status / navigation bar chrome and any visible portrait overlay sidebar.
         let topExclude = max(window.safeAreaInsets.top, 20) + 44
         guard point.y >= topExclude else { return nil }
+        if isPointOverSidebar(point, in: window) { return nil }
 
         if let rightFrame = liveFrame(for: .rightPane, in: window, nav: nav), rightFrame.contains(point) {
             return (.rightPane, rightFrame)
@@ -642,15 +807,19 @@ final class IOSTrackpadSwipeController: NSObject, UIGestureRecognizerDelegate {
         switch (region, direction) {
         case (.main, .back):
             nav.keys.paneFocused = false
+            IOSSwipeProbes.blurOppositeColumn(nav: nav, targetRightPane: false)
             nav.goBackMain(model: model)
         case (.main, .forward):
             nav.keys.paneFocused = false
+            IOSSwipeProbes.blurOppositeColumn(nav: nav, targetRightPane: false)
             nav.goForwardMain(model: model)
         case (.rightPane, .back):
             nav.keys.paneFocused = true
+            IOSSwipeProbes.blurOppositeColumn(nav: nav, targetRightPane: true)
             nav.goBackPane()
         case (.rightPane, .forward):
             nav.keys.paneFocused = true
+            IOSSwipeProbes.blurOppositeColumn(nav: nav, targetRightPane: true)
             nav.goForwardPane()
         }
     }
@@ -660,62 +829,110 @@ final class IOSTrackpadSwipeController: NSObject, UIGestureRecognizerDelegate {
 
 /// Direct-touch leading-edge swipe-back for side-by-side split right-pane subpages (files,
 /// archive members, artifacts, peer threads, and web tabs at history boundary) on iPadOS.
-struct IOSPaneEdgeBackGesture: UIGestureRecognizerRepresentable {
+/// Mounted as a local `UIViewRepresentable` inside `SwarmPane` so touch coordinates and the Liquid
+/// Glass edge overlay always resolve in `SwarmPane`'s own local coordinate space, with guaranteed
+/// teardown if the pane closes mid-drag (`⌘W` / `⌘I` / narrow-mode switch).
+struct IOSPaneEdgeBackHost: UIViewRepresentable {
     let enabled: Bool
     let isExcludedSurface: Bool
     let nav: Nav
     let model: AppModel
 
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
-        Coordinator(nav: nav, model: model)
+    func makeUIView(context: Context) -> HostView {
+        let view = HostView()
+        view.update(enabled: enabled, isExcludedSurface: isExcludedSurface, nav: nav, model: model)
+        return view
     }
 
-    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
-        let pan = UIPanGestureRecognizer()
-        pan.isEnabled = enabled
-        pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        pan.maximumNumberOfTouches = 1
-        pan.cancelsTouchesInView = true
-        pan.delaysTouchesBegan = false
-        pan.delegate = context.coordinator
-        return pan
+    func updateUIView(_ view: HostView, context: Context) {
+        view.update(enabled: enabled, isExcludedSurface: isExcludedSurface, nav: nav, model: model)
     }
 
-    func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
-        context.coordinator.enabled = enabled
-        context.coordinator.isExcludedSurface = isExcludedSurface
-        context.coordinator.nav = nav
-        context.coordinator.model = model
-        if recognizer.isEnabled != enabled { recognizer.isEnabled = enabled }
-    }
-
-    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
-        context.coordinator.handle(recognizer)
+    static func dismantleUIView(_ view: HostView, coordinator: ()) {
+        view.tearDown()
     }
 
     @MainActor
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var enabled = true
-        var isExcludedSurface = false
-        weak var nav: Nav?
-        weak var model: AppModel?
+    final class HostView: UIView, UIGestureRecognizerDelegate {
+        private var enabled = false
+        private var isExcludedSurface = false
+        private weak var nav: Nav?
+        private weak var model: AppModel?
+        private weak var installedWindow: UIWindow?
 
         private let overlay = IOSSwipeOverlayHost(frame: .zero)
-        private var touchStart: CGPoint?
+        private var touchStartLocal: CGPoint?
         private var horizontalProbe = HorizontalScrollProbe.free
         private var armed = false
 
-        init(nav: Nav, model: AppModel) {
-            self.nav = nav
-            self.model = model
+        private lazy var pan: UIPanGestureRecognizer = {
+            let g = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+            g.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            g.maximumNumberOfTouches = 1
+            g.cancelsTouchesInView = true
+            g.delaysTouchesBegan = false
+            g.delegate = self
+            return g
+        }()
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            backgroundColor = .clear
+            isOpaque = false
+            isUserInteractionEnabled = false
         }
 
-        private func allowsStart(in view: UIView, startX: CGFloat, startY: CGFloat) -> Bool {
-            guard enabled, let nav else { return false }
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
+
+        func update(enabled: Bool, isExcludedSurface: Bool, nav: Nav, model: AppModel) {
+            self.enabled = enabled
+            self.isExcludedSurface = isExcludedSurface
+            self.nav = nav
+            self.model = model
+            pan.isEnabled = enabled
+            if !enabled {
+                resetGesture()
+            }
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if let window {
+                if installedWindow !== window {
+                    installedWindow?.removeGestureRecognizer(pan)
+                    window.addGestureRecognizer(pan)
+                    installedWindow = window
+                }
+            } else {
+                tearDown()
+            }
+        }
+
+        func tearDown() {
+            installedWindow?.removeGestureRecognizer(pan)
+            installedWindow = nil
+            resetGesture()
+        }
+
+        private func resetGesture() {
+            overlay.hide()
+            armed = false
+            touchStartLocal = nil
+            horizontalProbe = .free
+        }
+
+        private func allowsStart(localStart: CGPoint) -> Bool {
+            guard enabled, let window, let nav else { return false }
+            guard !IOSSwipeProbes.hasPresentedModal(in: window, nav: nav, model: model) else { return false }
+            guard bounds.width > 1, bounds.height > 1 else { return false }
+            guard localStart.y >= 0, localStart.y <= bounds.height else { return false }
             return IOSTrackpadSwipePolicy.allowsPaneEdgeBack(
-                startX: Double(startX),
-                startY: Double(startY),
-                containerHeight: Double(view.bounds.height),
+                startX: Double(localStart.x),
+                startY: Double(localStart.y),
+                containerHeight: Double(bounds.height),
                 canGoBackPane: nav.canGoBackPane,
                 webHandlesOwnHistory: nav.canGoBackActiveWeb,
                 isExcludedSurface: isExcludedSurface,
@@ -724,23 +941,27 @@ struct IOSPaneEdgeBackGesture: UIGestureRecognizerRepresentable {
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard enabled, !DrawerPanGesture.voiceHoldActive else { return false }
-            guard !IOSSwipeProbes.isInteractiveControl(touch.view) else { return false }
+            guard gestureRecognizer === pan, enabled, !DrawerPanGesture.voiceHoldActive else { return false }
+            guard window != nil, !IOSSwipeProbes.isInteractiveControl(touch.view) else { return false }
+            let local = touch.location(in: self)
+            guard local.x >= 0, local.x <= 44, local.y >= 0, local.y <= bounds.height else {
+                touchStartLocal = nil
+                return false
+            }
             horizontalProbe = IOSSwipeProbes.inspectHierarchy(from: touch.view)
-            touchStart = gestureRecognizer.view.map { touch.location(in: $0) }
+            touchStartLocal = local
             return true
         }
 
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
-                  let view = pan.view else { return false }
-            let v = pan.velocity(in: view)
+        override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard gestureRecognizer === pan else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
+            guard let window else { return false }
+            let v = pan.velocity(in: window)
             guard v.x > 0, abs(v.x) > abs(v.y) * 1.5 else { return false }
-            let loc = pan.location(in: view)
-            let t = pan.translation(in: view)
-            let startX = touchStart?.x ?? (loc.x - t.x)
-            let startY = touchStart?.y ?? (loc.y - t.y)
-            return allowsStart(in: view, startX: startX, startY: startY)
+            let locInSelf = pan.location(in: self)
+            let tInSelf = pan.translation(in: self)
+            let start = touchStartLocal ?? CGPoint(x: locInSelf.x - tInSelf.x, y: locInSelf.y - tInSelf.y)
+            return allowsStart(localStart: start)
         }
 
         func gestureRecognizer(
@@ -754,32 +975,32 @@ struct IOSPaneEdgeBackGesture: UIGestureRecognizerRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            guard otherGestureRecognizer is UIPanGestureRecognizer,
-                  let view = gestureRecognizer.view,
-                  let start = touchStart else { return false }
-            return allowsStart(in: view, startX: start.x, startY: start.y)
+            guard gestureRecognizer === pan,
+                  otherGestureRecognizer is UIPanGestureRecognizer,
+                  let start = touchStartLocal else { return false }
+            return allowsStart(localStart: start)
         }
 
-        func handle(_ pan: UIPanGestureRecognizer) {
-            guard let view = pan.view, let nav else {
-                overlay.hide()
-                armed = false
+        @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+            guard let window, let nav else {
+                resetGesture()
                 return
             }
-            let tx = pan.translation(in: view).x
-            let vx = pan.velocity(in: view).x
+            let tx = gesture.translation(in: self).x
+            let vx = gesture.velocity(in: self).x
+            let paneFrameInWindow = convert(bounds, to: window)
 
-            switch pan.state {
+            switch gesture.state {
             case .began:
                 armed = false
                 Haptics.prepareGesture()
                 dismissKeyboard()
                 let title = nav.backPaneTitle(model: model) ?? ""
-                overlay.show(in: view, frame: view.bounds, direction: .back, title: title)
-                updateProgress(tx: tx, view: view)
+                overlay.show(in: window, frame: paneFrameInWindow, direction: .back, title: title)
+                updateProgress(tx: tx, frame: paneFrameInWindow)
 
             case .changed:
-                updateProgress(tx: tx, view: view)
+                updateProgress(tx: tx, frame: paneFrameInWindow)
 
             case .ended:
                 let committed = IOSTrackpadSwipePolicy.shouldCommitPan(
@@ -791,23 +1012,20 @@ struct IOSPaneEdgeBackGesture: UIGestureRecognizerRepresentable {
                 if committed {
                     if !armed { Haptics.threshold() }
                     nav.keys.paneFocused = true
+                    IOSSwipeProbes.blurOppositeColumn(nav: nav, targetRightPane: true)
                     nav.goBackPane()
                 }
-                overlay.hide()
-                armed = false
-                touchStart = nil
+                resetGesture()
 
             case .cancelled, .failed:
-                overlay.hide()
-                armed = false
-                touchStart = nil
+                resetGesture()
 
             default:
                 break
             }
         }
 
-        private func updateProgress(tx: CGFloat, view: UIView) {
+        private func updateProgress(tx: CGFloat, frame: CGRect) {
             let progress = IOSTrackpadSwipePolicy.panProgress(
                 translationX: Double(tx),
                 direction: .back,
@@ -818,7 +1036,7 @@ struct IOSPaneEdgeBackGesture: UIGestureRecognizerRepresentable {
             if step.fireHaptic {
                 Haptics.threshold()
             }
-            overlay.update(frame: view.bounds, progress: CGFloat(progress), armed: armed)
+            overlay.update(frame: frame, progress: CGFloat(progress), armed: armed)
         }
     }
 }
@@ -911,9 +1129,31 @@ struct IOSMediaTrackpadSwipeHost: UIViewRepresentable {
             armed = false
         }
 
+        /// True when a sheet or popover (e.g. `ShareLink` activity sheet) is presented above this preview.
+        private func hasPresentedModalAbove() -> Bool {
+            var responder: UIResponder? = next
+            while let r = responder {
+                if let vc = r as? UIViewController {
+                    return vc.presentedViewController != nil
+                }
+                responder = r.next
+            }
+            return false
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            guard gestureRecognizer === pan, (canPrevious || canNext), !hasPresentedModalAbove() else { return false }
+            guard let otherPan = otherGestureRecognizer as? UIPanGestureRecognizer,
+                  let scroll = otherPan.view as? UIScrollView else { return false }
+            return scroll.zoomScale <= 1.02
+        }
+
         override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard gestureRecognizer === pan else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
-            guard let window, (canPrevious || canNext) else { return false }
+            guard let window, (canPrevious || canNext), !hasPresentedModalAbove() else { return false }
             let point = pan.location(in: window)
             let local = convert(point, from: window)
             guard bounds.contains(local) else { return false }
@@ -925,14 +1165,11 @@ struct IOSMediaTrackpadSwipeHost: UIViewRepresentable {
 
             let v = pan.velocity(in: window)
             let t = pan.translation(in: window)
-            let dx = abs(t.x) >= 4 ? Double(t.x) : Double(v.x)
-            let dy = abs(t.y) >= 4 ? Double(t.y) : Double(v.y)
-            guard case .horizontal(let direction) = SwipeNavigationPolicy.classify(
-                accumX: dx,
-                accumY: dy,
-                horizontalThreshold: 4.0,
-                verticalLockThreshold: 6.0,
-                axisRatio: 1.5
+            guard case .horizontal(let direction) = IOSTrackpadSwipePolicy.classifyPan(
+                translationX: Double(t.x),
+                translationY: Double(t.y),
+                velocityX: Double(v.x),
+                velocityY: Double(v.y)
             ) else {
                 return false
             }

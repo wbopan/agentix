@@ -1211,14 +1211,23 @@ if (bad) process.exit(1);
   if (!composerControlsSrc.includes("view.window != nil") || !composerControlsSrc.includes("to: preview.target.container")) {
     problems.push("IOSComposerControls.swift: CirclePointerDelegate must guard view.window != nil and convert the circular pointer shape into preview.target.container");
   }
-  if (!iosSwipeSrc.includes("allowedScrollTypesMask = .continuous") || !iosSwipeSrc.includes("IOSPaneEdgeBackGesture") || !iosSwipeSrc.includes("IOSMediaTrackpadSwipeHost")) {
-    problems.push("IOSSwipeNavigation.swift: must provide continuous iPad trackpad swipe navigation, split right-pane edge swipe-back, and media trackpad paging");
+  if (!iosSwipeSrc.includes("allowedScrollTypesMask = .continuous")
+      || !iosSwipeSrc.includes("IOSTrackpadSwipePolicy.classifyPan(")
+      || !iosSwipeSrc.includes("IOSPaneEdgeBackHost")
+      || !iosSwipeSrc.includes("IOSWebScrollProbeRegistry")
+      || !iosSwipeSrc.includes("IOSMediaTrackpadSwipeHost")) {
+    problems.push("IOSSwipeNavigation.swift: must provide consistent-unit continuous iPad trackpad swipe navigation, DOM scroll probe registry, local-coordinate split right-pane edge swipe-back, and media trackpad paging");
   }
-  if (!appSrc.includes("IOSSwipeRegionAnchor(region: .main") || !appSrc.includes("IOSSwipeRegionAnchor(region: .detailContainer") || !paneSrc.includes("IOSPaneEdgeBackGesture(")) {
-    problems.push("SwarmApp.swift / SwarmPane.swift: iPad split layout must mount IOSSwipeRegionAnchor and IOSPaneEdgeBackGesture");
+  if (!appSrc.includes("IOSSwipeRegionAnchor(region: .main")
+      || !appSrc.includes("IOSSwipeRegionAnchor(region: .detailContainer")
+      || !appSrc.includes("IOSSwipeRegionAnchor(region: .sidebar")
+      || !paneSrc.includes("IOSPaneEdgeBackHost(")) {
+    problems.push("SwarmApp.swift / SwarmPane.swift: iPad split layout must mount IOSSwipeRegionAnchor (.main/.detailContainer/.sidebar) and IOSPaneEdgeBackHost");
   }
-  if (!shortcutsSrc.includes("TextScalePolicy.step(") || !shortcutsSrc.includes("TextScalePolicy.reset(")) {
-    problems.push("Shortcuts.swift: must expose ⌘+/⌘-/⌘0 text scaling via TextScalePolicy");
+  if (!shortcutsSrc.includes("TextScalePolicy.step(")
+      || !shortcutsSrc.includes("TextScalePolicy.reset(")
+      || !shortcutsSrc.includes("previewViewport")) {
+    problems.push("Shortcuts.swift: must expose ⌘+/⌘-/⌘0 text scaling via TextScalePolicy and route preview zoom through previewViewport");
   }
   if (!pdfSrc.includes("PDFZoomPolicy.doubleTapTarget(") || !pdfSrc.includes("PDFZoomPolicy.pinchDetentTransition(")) {
     problems.push("FilePDFView.swift: iOS/iPadOS PDF viewer must wire PDFZoomPolicy smart double-tap zoom and pinch fit-width detent");

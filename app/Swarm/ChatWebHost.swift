@@ -544,6 +544,9 @@ final class ChatWebHost {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.syncScrolledTopEdgeEffect(scroll: scroll)
+                if let touched = self.touchedMedia, abs(scroll.contentOffset.y - touched.scrollY) > 4 {
+                    self.touchedMedia = nil
+                }
                 guard scroll.isTracking || scroll.isDragging else { return }
                 self.handleUserScrollInteraction()
             }
@@ -552,6 +555,7 @@ final class ChatWebHost {
         webView.composer = composer
 #if os(iOS)
         webView.suppressFormAccessoryBar()
+        IOSWebScrollProbeRegistry.install(on: webView, handlerName: "swarm", keyField: "action")
         let mediaDrag = ChatWebMediaDragDelegate(host: self)
         mediaDragDelegate = mediaDrag
         let dragInteraction = UIDragInteraction(delegate: mediaDrag)
@@ -731,6 +735,10 @@ final class ChatWebHost {
             swapping = swap(to: "session:" + sessionId)
         }
         if !isPromoted && prevSession != sessionId {
+#if os(iOS)
+            touchedMedia = nil
+            IOSWebScrollProbeRegistry.reset(for: webView)
+#endif
             webView.canReplySelection = false
             suspendVoiceInput()
         }
@@ -824,6 +832,8 @@ final class ChatWebHost {
         swapMark += 1
         swapPending = true
 #if os(iOS)
+        touchedMedia = nil
+        IOSWebScrollProbeRegistry.reset(for: webView)
         reportedContentHeight = nil
         resetKeyboardScrollState(clearBaked: false)
 #endif
@@ -960,6 +970,8 @@ final class ChatWebHost {
         if let theme = theme ?? currentTheme { payload["theme"] = theme }
         let swapping = swap(to: "artifact:\(sessionId):\(artifact.relPath)")
 #if os(iOS)
+        touchedMedia = nil
+        IOSWebScrollProbeRegistry.reset(for: webView)
         pendingBootstrapOnAdopt = false
         hadPatchWhileDeferred = false
 #endif
@@ -978,6 +990,8 @@ final class ChatWebHost {
         if let theme = theme ?? currentTheme { payload["theme"] = theme }
         let swapping = swap(to: "file:\(swapKey)")
 #if os(iOS)
+        touchedMedia = nil
+        IOSWebScrollProbeRegistry.reset(for: webView)
         pendingBootstrapOnAdopt = false
         hadPatchWhileDeferred = false
 #endif
@@ -1543,6 +1557,7 @@ final class ChatWebHost {
         let url: String
         let name: String
         let rect: CGRect
+        let scrollY: CGFloat
         let timestamp: TimeInterval
     }
 

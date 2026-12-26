@@ -9,6 +9,7 @@ import UIKit
 /// Native full-screen / sheet image viewer opened when tapping any image in the WebView transcript or composer.
 struct MediaPreviewSheet: View {
     @Environment(AppModel.self) private var model
+    @Environment(Nav.self) private var nav: Nav?
     @Environment(\.dismiss) private var dismiss
 
     let urls: [String]
@@ -223,8 +224,25 @@ struct MediaPreviewSheet: View {
                 }
             }
         }
+        .onAppear {
+            nav?.keys.previewViewport = viewportTracker
+            nav?.keys.previewCapturingRegion = capturingRegion
+        }
+        .onDisappear {
+            if nav?.keys.previewViewport === viewportTracker {
+                nav?.keys.previewViewport = nil
+            }
+            nav?.keys.previewCapturingRegion = false
+        }
+        .onChange(of: capturingRegion) { _, capturing in
+            nav?.keys.previewCapturingRegion = capturing
+        }
         .onChange(of: index) { _, _ in
             capturingRegion = false
+            viewportTracker.mapViewRectToNormalizedImage = nil
+            viewportTracker.zoomIn = nil
+            viewportTracker.zoomOut = nil
+            viewportTracker.resetZoom = nil
         }
         .background {
             Group {
@@ -240,12 +258,6 @@ struct MediaPreviewSheet: View {
                     .keyboardShortcut(.leftArrow, modifiers: [])
                 Button("Next") { if index + 1 < urls.count { withAnimation(Motion.standard) { index += 1 } } }
                     .keyboardShortcut(.rightArrow, modifiers: [])
-                Button("Zoom In") { viewportTracker.zoomIn?() }
-                    .keyboardShortcut("=", modifiers: .command)
-                Button("Zoom Out") { viewportTracker.zoomOut?() }
-                    .keyboardShortcut("-", modifiers: .command)
-                Button("Actual Size") { viewportTracker.resetZoom?() }
-                    .keyboardShortcut("0", modifiers: .command)
             }
             .hidden()
         }

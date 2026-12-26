@@ -292,18 +292,17 @@ struct FileViewerView: View {
         }
         let dragRef = ref
         let appModel = model
-        controller.makeDragProvider = { [weak controller] in
+        let asyncFileDrag: () -> NSItemProvider? = { [weak controller] in
             if controller?.isDir == true { return nil }
-            if let text = controller?.copyableText, let data = text.data(using: .utf8), !data.isEmpty {
-                return FileDragProvider.provider(forData: data, name: dragRef.name, fallbackType: .plainText)
-            }
             return FileDragProvider.asyncProvider(name: dragRef.name, fallbackType: .data) {
                 try? await appModel.api.data(dragRef.rawPath, timeout: 120)
             }
         }
+        controller.makeDragProvider = asyncFileDrag
         controller.onBackToArchive = {
             activeMember = nil
             controller.activeMember = nil
+            controller.makeDragProvider = asyncFileDrag
             nav.activeFileBack = nil
             nav.activeFileBackTitle = nil
             Task { await loadArchiveListing() }
@@ -461,6 +460,14 @@ struct FileViewerView: View {
             activeMember = member
             controller?.activeMember = member
             controller?.copyableText = res.text
+            let memberName = (member as NSString).lastPathComponent
+            if res.truncated != true, let text = res.text, let data = text.data(using: .utf8), !data.isEmpty {
+                controller?.makeDragProvider = {
+                    FileDragProvider.provider(forData: data, name: memberName, fallbackType: .plainText)
+                }
+            } else {
+                controller?.makeDragProvider = nil
+            }
             nav.activeFileBack = { [weak controller] in
                 guard let controller, controller.activeMember != nil else { return false }
                 controller.onBackToArchive?()
@@ -512,6 +519,22 @@ struct FileViewerView: View {
         if ref.forceSource { payload["preferSource"] = true }
         applyHostInsets()
         host.setFile(payload, swapKey: "\(file.path)|\(swapSuffix)|\(ref.forceSource)", theme: themeName)
+        if file.isDir == true {
+            controller?.makeDragProvider = nil
+        } else if !file.truncated, let data = file.text.data(using: .utf8), !data.isEmpty {
+            let fileName = file.name.isEmpty ? ref.name : file.name
+            controller?.makeDragProvider = {
+                FileDragProvider.provider(forData: data, name: fileName, fallbackType: .plainText)
+            }
+        } else {
+            let dragRef = ref
+            let appModel = model
+            controller?.makeDragProvider = {
+                FileDragProvider.asyncProvider(name: dragRef.name, fallbackType: .data) {
+                    try? await appModel.api.data(dragRef.rawPath, timeout: 120)
+                }
+            }
+        }
     }
 
     private func prepareAndShare() async {
@@ -1288,22 +1311,53 @@ struct PhoneFilePage: View {
 /// Creates `NSItemProvider` file representations with sanitized filenames for dragging local bytes,
 /// downloaded temp files, or on-demand remote files out of Agentix into other apps.
 enum FileDragProvider {
+    private static let exportRoot = FileManager.default.temporaryDirectory
+        .appendingPathComponent("drag-export", isDirectory: true)
+
+    /// Removes drag export directories older than 1 hour so temp storage stays bounded.
+    static func pruneStaleExports(in root: URL = exportRoot, maxAge: TimeInterval = 3600) {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let cutoff = Date().addingTimeInterval(-maxAge)
+        for item in items {
+            let modified = (try? item.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if modified < cutoff {
+                try? fm.removeItem(at: item)
+            }
+        }
+    }
+
     static func utType(forFilename name: String, fallback: UTType = .data) -> UTType {
         let ext = (name as NSString).pathExtension
         if !ext.isEmpty, let matched = UTType(filenameExtension: ext) { return matched }
         return fallback
     }
 
+    private static func filenameWithSniffedExtension(baseName: String, data: Data) -> String {
+        guard (baseName as NSString).pathExtension.isEmpty,
+              let mime = ImagePrep.sniffMIME(data) else { return baseName }
+        switch mime {
+        case "image/jpeg": return baseName + ".jpg"
+        case "image/png": return baseName + ".png"
+        case "image/gif": return baseName + ".gif"
+        case "image/webp": return baseName + ".webp"
+        default: return baseName
+        }
+    }
+
     static func provider(forData data: Data, name: String, fallbackType: UTType = .data) -> NSItemProvider {
-        let safeName = PreviewFilename.sanitize(name)
+        let safeName = filenameWithSniffedExtension(baseName: PreviewFilename.sanitize(name), data: data)
         let type = utType(forFilename: safeName, fallback: fallbackType)
         let item = NSItemProvider()
         item.suggestedName = safeName
         item.registerFileRepresentation(forTypeIdentifier: type.identifier, fileOptions: [], visibility: .all) { completion in
             do {
-                let dir = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("drag-export", isDirectory: true)
-                    .appendingPathComponent(UUID().uuidString, isDirectory: true)
+                pruneStaleExports()
+                let dir = exportRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 let url = dir.appendingPathComponent(safeName)
                 try data.write(to: url, options: .atomic)
@@ -1345,11 +1399,11 @@ enum FileDragProvider {
                     return
                 }
                 do {
-                    let dir = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("drag-export", isDirectory: true)
-                        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+                    pruneStaleExports()
+                    let finalName = filenameWithSniffedExtension(baseName: safeName, data: data)
+                    let dir = exportRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
                     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                    let url = dir.appendingPathComponent(safeName)
+                    let url = dir.appendingPathComponent(finalName)
                     try data.write(to: url, options: .atomic)
                     progress.completedUnitCount = 1
                     completion(url, false, nil)

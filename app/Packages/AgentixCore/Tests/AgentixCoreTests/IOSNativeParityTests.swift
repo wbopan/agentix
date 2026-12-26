@@ -43,6 +43,25 @@ struct IOSNativeParityTests {
         #expect(!resetAtDefault.changed)
     }
 
+    @Test("IOSTrackpadSwipePolicy.classifyPan keeps both axes in the same unit")
+    func trackpadPanAxisConsistentUnits() {
+        // Horizontal two-finger swipe: 10pt X, 1.5pt Y with 333pt/s X, 50pt/s Y must classify as .back.
+        #expect(IOSTrackpadSwipePolicy.classifyPan(
+            translationX: 10, translationY: 1.5, velocityX: 333, velocityY: 50
+        ) == .horizontal(.back))
+        // Vertical two-finger scroll: 1.5pt X, 10pt Y with 50pt/s X, 333pt/s Y must classify as .vertical.
+        #expect(IOSTrackpadSwipePolicy.classifyPan(
+            translationX: 1.5, translationY: 10, velocityX: 50, velocityY: 333
+        ) == .vertical)
+        // Small translation falls back to both velocity axes consistently.
+        #expect(IOSTrackpadSwipePolicy.classifyPan(
+            translationX: -2, translationY: 0.5, velocityX: -220, velocityY: 30
+        ) == .horizontal(.forward))
+        #expect(IOSTrackpadSwipePolicy.classifyPan(
+            translationX: 1, translationY: 2, velocityX: 40, velocityY: 240
+        ) == .vertical)
+    }
+
     @Test("IOSTrackpadSwipePolicy pan progress and commit rules respect direction and reverse cancellation")
     func trackpadPanCommitRules() {
         #expect(IOSTrackpadSwipePolicy.panProgress(translationX: 70, direction: .back, fullTravel: 140) == 0.5)
@@ -120,5 +139,22 @@ struct IOSNativeParityTests {
         let z3 = PDFZoomPolicy.pinchDetentTransition(currentScale: 0.8, fitScale: 0.8, wasZoomed: z2.wasZoomed)
         #expect(!z3.wasZoomed)
         #expect(!z3.fireDetent)
+
+        // Wide poster PDFs with fitScale < 0.25 stay allowed to fit width
+        let poster = PDFZoomPolicy.scaleBounds(fitScale: 0.12)
+        #expect(abs(poster.min - 0.12) < 0.001)
+        #expect(poster.max == 4.0)
+    }
+
+    @Test("PreviewFilename unwraps swarm://media hash URLs to preserve real filename extensions")
+    func previewFilenameSwarmMedia() {
+        #expect(PreviewFilename.suggested(
+            from: "swarm://media/a1b2c3d4?src=%2Fv1%2Fmedia%2Fphoto.jpg",
+            draftName: nil
+        ) == "photo.jpg")
+        #expect(PreviewFilename.suggested(
+            from: "swarm://media/a1b2c3d4?src=%2Fv1%2Fmedia%2Fopaque",
+            draftName: "chart.png"
+        ) == "chart.png")
     }
 }

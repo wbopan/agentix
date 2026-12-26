@@ -874,8 +874,8 @@ struct SwarmPane: View {
 #endif
         .background((isDesktop ? Color.black : Color.paper).ignoresSafeArea())
 #if os(iOS)
-        .gesture(
-            IOSPaneEdgeBackGesture(
+        .background(
+            IOSPaneEdgeBackHost(
                 enabled: !isFullWidthOverlay && !isDesktop,
                 isExcludedSurface: isDesktop
                     || nav.activeFileCapturingRegion

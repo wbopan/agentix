@@ -1515,17 +1515,28 @@ test("media pointerdown reports image drag metadata and clears on text tap @gate
           w: 240,
           h: 160,
         }],
+      }, {
+        id: "a1",
+        ord: 2,
+        kind: "agent",
+        text: "[![badge](data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7)](https://example.com)",
       }],
     });
     window.__swarmSent = [];
     const img = document.querySelector(".user-media-tile img") as HTMLElement;
+    const linkedImg = document.querySelector(".md a img") as HTMLElement | null;
     const text = document.querySelector(".user-bubble") as HTMLElement;
     img.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    if (linkedImg) linkedImg.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
     text.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-    return (window.__swarmSent || []).filter((m) => m.action === "mediaTouch" || m.action === "mediaTouchClear");
+    return {
+      hasLinkedImg: !!linkedImg,
+      events: (window.__swarmSent || []).filter((m) => m.action === "mediaTouch" || m.action === "mediaTouchClear"),
+    };
   });
-  assert(events.length === 2, `expected mediaTouch + mediaTouchClear, got ${JSON.stringify(events)}`);
-  assert(events[0].action === "mediaTouch" && events[0].url === "swarm://api/v1/media/chart.png" && events[0].name === "chart.png",
-    `bad mediaTouch payload: ${JSON.stringify(events[0])}`);
-  assert(events[1].action === "mediaTouchClear", `expected mediaTouchClear: ${JSON.stringify(events[1])}`);
+  assert(events.hasLinkedImg, "expected linked markdown image in transcript");
+  assert(events.events.length === 2, `expected mediaTouch + mediaTouchClear (linked img excluded), got ${JSON.stringify(events.events)}`);
+  assert(events.events[0].action === "mediaTouch" && events.events[0].url === "swarm://api/v1/media/chart.png" && events.events[0].name === "chart.png",
+    `bad mediaTouch payload: ${JSON.stringify(events.events[0])}`);
+  assert(events.events[1].action === "mediaTouchClear", `expected mediaTouchClear: ${JSON.stringify(events.events[1])}`);
 });

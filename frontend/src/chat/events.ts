@@ -127,7 +127,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
     if (!target?.closest?.(".live-card, .live-head")) liveArea.dismissCard();
 
     const tile = target?.closest?.<HTMLElement>(".user-media-tile, .att-media-tile, .pending-media-tile, .md img");
-    if (!tile) {
+    if (!tile || (tile.tagName === "IMG" && target?.closest?.("a"))) {
       if (hadMediaTouch) {
         hadMediaTouch = false;
         postToSwift({ action: "mediaTouchClear" });

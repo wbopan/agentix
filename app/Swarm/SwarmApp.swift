@@ -2147,6 +2147,7 @@ struct RootView: View {
                     SplitDetail(active: true) {
                         NavigationSplitView(columnVisibility: sidebarColumns) {
                             ThreadsView(open: { openFromSidebar($0) }, sidebar: true)
+                                .background(IOSSwipeRegionAnchor(region: .sidebar, nav: nav, model: model))
                         } detail: {
                             NavigationStack {
                                 Detail()

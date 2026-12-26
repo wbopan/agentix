@@ -289,6 +289,8 @@ extension ChatWebHost {
         webView.canReplySelection = false
         sentCovers = []
 #if os(iOS)
+        touchedMedia = nil
+        IOSWebScrollProbeRegistry.reset(for: webView)
         resetKeyboardScrollState(clearBaked: true)
 #endif
         scrollIndicatorPolicy.markProcessTerminated()
@@ -739,6 +741,7 @@ extension ChatWebHost {
                     url: url,
                     name: (body["name"] as? String) ?? "",
                     rect: CGRect(x: x, y: y, width: w, height: h),
+                    scrollY: webView.scrollView.contentOffset.y,
                     timestamp: CACurrentMediaTime()
                 )
             }
@@ -746,6 +749,10 @@ extension ChatWebHost {
         case "mediaTouchClear":
 #if os(iOS)
             touchedMedia = nil
+#endif
+        case "hscrollProbe":
+#if os(iOS)
+            IOSWebScrollProbeRegistry.update(from: body, for: webView)
 #endif
         case "copyText":
             onInteraction?()
@@ -890,7 +897,7 @@ final class ChatWebMediaDragDelegate: NSObject, UIDragInteractionDelegate {
             return []
         }
         let loc = session.location(in: view)
-        guard touched.rect.insetBy(dx: -16, dy: -16).contains(loc) else {
+        guard touched.rect.contains(loc) else {
             return []
         }
 
@@ -905,7 +912,7 @@ final class ChatWebMediaDragDelegate: NSObject, UIDragInteractionDelegate {
             provider.suggestedName = safeName
         } else {
             let url = touched.url
-            provider = FileDragProvider.asyncProvider(name: safeName, fallbackType: .png) { [weak host] in
+            provider = FileDragProvider.asyncProvider(name: safeName, fallbackType: .image) { [weak host] in
                 guard let host, let api = host.apiProvider?() else { return nil }
                 return await ChatMediaCache.shared.loadImageData(for: url, api: api)
             }
@@ -933,6 +940,7 @@ final class ChatWebMediaDragDelegate: NSObject, UIDragInteractionDelegate {
 
     func dragInteraction(_ interaction: UIDragInteraction, session: any UIDragSession, didEndWith operation: UIDropOperation) {
         liftingRect = nil
+        host?.touchedMedia = nil
     }
 }
 #endif
