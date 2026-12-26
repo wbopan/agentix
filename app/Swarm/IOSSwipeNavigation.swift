@@ -711,8 +711,12 @@ final class IOSTrackpadSwipeController: NSObject, UIGestureRecognizerDelegate {
     // MARK: Geometry & routing
 
     private func isPointOverSidebar(_ point: CGPoint, in window: UIWindow) -> Bool {
-        guard let sidebarAnchor, sidebarAnchor.window === window, !sidebarAnchor.isHidden, sidebarAnchor.alpha > 0.01 else {
-            return false
+        guard let sidebarAnchor, sidebarAnchor.window === window else { return false }
+        var cur: UIView? = sidebarAnchor
+        while let v = cur {
+            if v.isHidden || v.alpha <= 0.01 { return false }
+            if v === window { break }
+            cur = v.superview
         }
         let rect = sidebarAnchor.convert(sidebarAnchor.bounds, to: window)
         guard rect.width > 1, rect.height > 1 else { return false }
@@ -941,11 +945,11 @@ struct IOSPaneEdgeBackHost: UIViewRepresentable {
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            touchStartLocal = nil
             guard gestureRecognizer === pan, enabled, !DrawerPanGesture.voiceHoldActive else { return false }
             guard window != nil, !IOSSwipeProbes.isInteractiveControl(touch.view) else { return false }
             let local = touch.location(in: self)
             guard local.x >= 0, local.x <= 44, local.y >= 0, local.y <= bounds.height else {
-                touchStartLocal = nil
                 return false
             }
             horizontalProbe = IOSSwipeProbes.inspectHierarchy(from: touch.view)

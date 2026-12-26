@@ -237,12 +237,14 @@ struct MediaPreviewSheet: View {
         .onChange(of: capturingRegion) { _, capturing in
             nav?.keys.previewCapturingRegion = capturing
         }
-        .onChange(of: index) { _, _ in
+        .onChange(of: index) { _, next in
             capturingRegion = false
-            viewportTracker.mapViewRectToNormalizedImage = nil
-            viewportTracker.zoomIn = nil
-            viewportTracker.zoomOut = nil
-            viewportTracker.resetZoom = nil
+            if images[next] == nil {
+                viewportTracker.mapViewRectToNormalizedImage = nil
+                viewportTracker.zoomIn = nil
+                viewportTracker.zoomOut = nil
+                viewportTracker.resetZoom = nil
+            }
         }
         .background {
             Group {
