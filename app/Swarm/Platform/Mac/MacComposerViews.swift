@@ -7,7 +7,6 @@ import UniformTypeIdentifiers
 // MARK: - SwiftUI Panel & Overlays
 
 enum MacComposerOverlayMetrics {
-    static let panelTopBleed: CGFloat = 12
     static let downPad: CGFloat = 12
     static let completionBottomBleed: CGFloat = 10
 }
@@ -71,9 +70,9 @@ struct MacComposerPanelView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .animation(surfaceAnim, value: state.panelLayoutSignature)
         .animation(quickAnim, value: state.activeError)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
 
     private var mainPanel: some View {

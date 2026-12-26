@@ -29,18 +29,17 @@ final class ComposerView: NSView {
     private(set) var page = ComposerPageState()
     let state = MacComposerState()
 
-    // Tightly sized subviews so empty space around the panel passes clicks and scrolls straight
-    // through to `SwarmWebView` underneath.
+    // `panelHost` spans the full column height above `bottomPad` so its top-left AppKit origin
+    // never shifts when the composer grows or shrinks; `hitTest(_:)` gates pointer and scroll
+    // delivery strictly to `panelHitFrame` so empty space passes straight through to `SwarmWebView`.
     private let panelHost: NSHostingView<MacComposerPanelView>
     private let downHost: NSHostingView<MacComposerDownView>
     private let completionHost: NSHostingView<MacComposerCompletionView>
 
     private var errorClear: Task<Void, Never>?
     private var draftTask: Task<Void, Never>?
-    private var panelShrinkTask: Task<Void, Never>?
     private var downHideTask: Task<Void, Never>?
     private var completionHideTask: Task<Void, Never>?
-    private var panelShrinkSeq = 0
     private var downSeq = 0
     private var completionSeq = 0
     private var panelHitFrame = NSRect.zero
@@ -439,47 +438,17 @@ final class ComposerView: NSView {
         let bottomPad = bottomPadding(safeBottom: 0)
         let stackH = contentHeight
         let stackTop = max(0, bounds.height - bottomPad - stackH)
-        let topBleed = MacComposerOverlayMetrics.panelTopBleed
         let targetPanelFrame = CGRect(
             x: col.x,
-            y: max(0, stackTop - topBleed),
+            y: 0,
             width: col.width,
-            height: stackH + topBleed
+            height: max(0, bounds.height - bottomPad)
         )
         panelHitFrame = CGRect(x: col.x, y: stackTop, width: col.width, height: stackH)
         let panelHidden = config.screen == .none
         panelHost.isHidden = panelHidden
-        if !panelHidden {
-            let shrinking = canAnimate
-                && panelHost.frame.height > targetPanelFrame.height + 0.5
-                && abs(panelHost.frame.width - targetPanelFrame.width) < 0.5
-                && abs(panelHost.frame.minX - targetPanelFrame.minX) < 0.5
-                && abs(panelHost.frame.maxY - targetPanelFrame.maxY) < 0.5
-            if shrinking {
-                panelShrinkSeq &+= 1
-                let seq = panelShrinkSeq
-                panelShrinkTask?.cancel()
-                panelShrinkTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .milliseconds(560))
-                    guard let self, !Task.isCancelled, self.panelShrinkSeq == seq else { return }
-                    self.panelShrinkTask = nil
-                    let currentCol = self.column
-                    let currentStackH = self.contentHeight
-                    let currentTop = max(0, self.bounds.height - self.bottomPadding(safeBottom: 0) - currentStackH)
-                    self.panelHitFrame = CGRect(x: currentCol.x, y: currentTop, width: currentCol.width, height: currentStackH)
-                    self.panelHost.frame = CGRect(
-                        x: currentCol.x,
-                        y: max(0, currentTop - topBleed),
-                        width: currentCol.width,
-                        height: currentStackH + topBleed
-                    )
-                }
-            } else {
-                panelShrinkSeq &+= 1
-                panelShrinkTask?.cancel()
-                panelShrinkTask = nil
-                panelHost.frame = targetPanelFrame
-            }
+        if !panelHidden, panelHost.frame != targetPanelFrame {
+            panelHost.frame = targetPanelFrame
         }
 
         let showDown = page.below != nil && agentLook != nil && config.screen == .chat && !isHidden
@@ -510,7 +479,9 @@ final class ComposerView: NSView {
                     state.downShown = true
                 }
             } else if canAnimate {
-                Motion.animateFrame(downHost, to: padded)
+                if downHost.frame != padded {
+                    Motion.animateFrame(downHost, to: padded)
+                }
             } else {
                 downSeq &+= 1
                 state.downShown = true
@@ -547,7 +518,9 @@ final class ComposerView: NSView {
                         state.completionShown = true
                     }
                 } else if canAnimate {
-                    Motion.animateFrame(completionHost, to: padded, duration: Motion.arriveTime)
+                    if completionHost.frame != padded {
+                        Motion.animateFrame(completionHost, to: padded, duration: Motion.arriveTime)
+                    }
                 } else {
                     completionSeq &+= 1
                     state.completionShown = true
@@ -768,7 +741,7 @@ final class ComposerView: NSView {
         state.animateTransitions = canAnimate
         state.text = value
         if let tv = state.textView {
-            if state.voicePhase == .idle { tv.setProgrammaticText(value) }
+            if state.voicePhase == .idle { tv.setProgrammaticText(value, notifyHeightChange: false) }
         } else if value.isEmpty {
             state.measuredFieldHeight = ComposerMetrics.field
         }
@@ -1007,7 +980,7 @@ final class ComposerView: NSView {
         guard NSMaxRange(current.range) <= ns.length else { closeComplete(); return }
         let updated = ns.replacingCharacters(in: current.range, with: insert)
         state.text = updated
-        tv.setProgrammaticText(updated)
+        tv.setProgrammaticText(updated, notifyHeightChange: false)
         tv.setSelectedRange(NSRange(location: current.range.location + (insert as NSString).length, length: 0))
         completeDismissed = nil
         closeComplete()
