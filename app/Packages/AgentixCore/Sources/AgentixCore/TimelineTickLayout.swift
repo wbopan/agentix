@@ -74,21 +74,21 @@ public struct TimelineTrackGeometry: Equatable, Sendable {
         self.compact = compact
         self.crownHeight = 14
         self.contextTop = 16
-        self.axisGutterWidth = compact ? 36 : 40
+        self.axisGutterWidth = compact ? 38 : 42
         if compact {
-            self.canvasHeight = 106
-            self.contextBottom = 61
-            self.trackGutter = 10
-            self.spendTop = 71
-            self.spendBottom = 88
-            self.tickY = 99
+            self.canvasHeight = 110
+            self.contextBottom = 60
+            self.trackGutter = 12
+            self.spendTop = 72
+            self.spendBottom = 92
+            self.tickY = 103
         } else {
-            self.canvasHeight = 122
-            self.contextBottom = 71
-            self.trackGutter = 11
-            self.spendTop = 82
-            self.spendBottom = 104
-            self.tickY = 115
+            self.canvasHeight = 124
+            self.contextBottom = 70
+            self.trackGutter = 13
+            self.spendTop = 83
+            self.spendBottom = 106
+            self.tickY = 117
         }
     }
 
@@ -114,9 +114,39 @@ public struct TimelineTrackGeometry: Equatable, Sendable {
         declaredMax > 0 ? declaredMax : max(peakTokens, 1)
     }
 
+    /// Total timeline span in seconds, reserving the full trailing bucket so an in-progress current
+    /// spend bucket just past a clock boundary is never dropped or clipped to a hairline sliver.
+    public static func canvasSpanSeconds(
+        visibleSeconds: Double,
+        dataSpanSeconds: Double,
+        bucketCount: Int,
+        bucketSeconds: Double
+    ) -> Double {
+        let bucketSpan = bucketCount > 0 && bucketSeconds > 0 ? Double(bucketCount) * bucketSeconds : 0
+        return max(visibleSeconds, dataSpanSeconds, bucketSpan)
+    }
+
+    /// Computes the spend bar Y-scale ceiling from the active visible window so an older off-screen
+    /// spike in the 72h buffer cannot crush recent bars into flat dots. Falls back to the full buffer
+    /// peak when the active window is empty so scrolled-back history still scales proportionally.
+    public static func spendScaleCeiling(windowPeak: Double, allPeak: Double) -> Double {
+        if windowPeak.isFinite, windowPeak > 0.0005 { return max(0.01, windowPeak) }
+        if allPeak.isFinite, allPeak > 0.0005 { return max(0.01, allPeak) }
+        return 0.05
+    }
+
+    /// Compact dollar label for the spend track's left-axis ceiling (nil when no spend exists).
+    public static func spendAxisLabel(maxSpend: Double) -> String? {
+        guard maxSpend.isFinite, maxSpend > 0.0005 else { return nil }
+        if maxSpend >= 100 { return "$\(Int(maxSpend.rounded()))" }
+        if maxSpend >= 10 { return String(format: "$%.0f", maxSpend) }
+        if maxSpend >= 1 { return String(format: "$%.1f", maxSpend) }
+        return String(format: "$%.2f", maxSpend)
+    }
+
     /// Returns context points within `[windowStart, windowEnd]` plus an interpolated or idle-held
-    /// window-entry point when the session was already active before `windowStart` and no recycle
-    /// or pre-window compaction invalidates continuity.
+    /// window-entry point when the session was already active before `windowStart`, and optionally
+    /// extends a dashed idle tail to `windowEnd` when held context has been quiet without a cut.
     public static func visibleContextPoints(
         _ points: [TimelineContextPoint],
         windowStart: Double,
@@ -124,45 +154,57 @@ public struct TimelineTrackGeometry: Equatable, Sendable {
         recycles: [Double],
         compactions: [Double],
         carryIdleWhenEmpty: Bool = false,
+        carryIdleTail: Bool = false,
         idleHoldThreshold: Double = 1800,
         dropThreshold: Double = 0.14
     ) -> [TimelineContextPoint] {
         guard windowEnd > windowStart else { return [] }
         let ordered = points.sorted { $0.ts < $1.ts }
         var visible = ordered.filter { $0.ts >= windowStart && $0.ts <= windowEnd }
-        guard let leadIn = ordered.last(where: { $0.ts < windowStart }) else {
-            return visible
-        }
 
-        if let first = visible.first {
-            guard first.ts > windowStart else { return visible }
-            let recycledBeforeFirst = recycles.contains { $0 > leadIn.ts && $0 <= first.ts }
-            let compactedBeforeWindow = compactions.contains { $0 > leadIn.ts && $0 <= windowStart }
-            guard !recycledBeforeFirst, !compactedBeforeWindow else { return visible }
-
-            let dt = first.ts - leadIn.ts
-            let isDrop = (leadIn.frac - first.frac) > dropThreshold
-            if isDrop {
-                visible.insert(TimelineContextPoint(ts: windowStart, frac: leadIn.frac), at: 0)
-            } else if dt > idleHoldThreshold {
-                visible.insert(TimelineContextPoint(ts: windowStart, frac: leadIn.frac, idleAfter: true), at: 0)
-            } else if dt > 0 {
-                let ratio = (windowStart - leadIn.ts) / dt
-                let interpolated = leadIn.frac + (first.frac - leadIn.frac) * ratio
-                visible.insert(TimelineContextPoint(ts: windowStart, frac: interpolated), at: 0)
+        if let leadIn = ordered.last(where: { $0.ts < windowStart }) {
+            if let first = visible.first {
+                if first.ts > windowStart {
+                    let recycledBeforeFirst = recycles.contains { $0 > leadIn.ts && $0 <= first.ts }
+                    let compactedBeforeWindow = compactions.contains { $0 > leadIn.ts && $0 <= windowStart }
+                    if !recycledBeforeFirst, !compactedBeforeWindow {
+                        let dt = first.ts - leadIn.ts
+                        let isDrop = (leadIn.frac - first.frac) > dropThreshold
+                        if dt > idleHoldThreshold {
+                            visible.insert(TimelineContextPoint(ts: windowStart, frac: leadIn.frac, idleAfter: true), at: 0)
+                        } else if isDrop {
+                            visible.insert(TimelineContextPoint(ts: windowStart, frac: leadIn.frac), at: 0)
+                        } else if dt > 0 {
+                            let ratio = (windowStart - leadIn.ts) / dt
+                            let interpolated = leadIn.frac + (first.frac - leadIn.frac) * ratio
+                            visible.insert(TimelineContextPoint(ts: windowStart, frac: interpolated), at: 0)
+                        }
+                    }
+                }
+            } else if carryIdleWhenEmpty {
+                let invalidated =
+                    recycles.contains { $0 > leadIn.ts && $0 <= windowEnd }
+                    || compactions.contains { $0 > leadIn.ts && $0 <= windowEnd }
+                if !invalidated {
+                    return [
+                        TimelineContextPoint(ts: windowStart, frac: leadIn.frac, idleAfter: true),
+                        TimelineContextPoint(ts: windowEnd, frac: leadIn.frac),
+                    ]
+                }
             }
-            return visible
         }
 
-        guard carryIdleWhenEmpty else { return [] }
-        let invalidated =
-            recycles.contains { $0 > leadIn.ts && $0 <= windowEnd }
-            || compactions.contains { $0 > leadIn.ts && $0 <= windowEnd }
-        guard !invalidated else { return [] }
-        return [
-            TimelineContextPoint(ts: windowStart, frac: leadIn.frac, idleAfter: true),
-            TimelineContextPoint(ts: windowEnd, frac: leadIn.frac),
-        ]
+        if carryIdleTail, let last = visible.last, windowEnd - last.ts > idleHoldThreshold {
+            let invalidated =
+                recycles.contains { $0 > last.ts && $0 <= windowEnd }
+                || compactions.contains { $0 > last.ts && $0 <= windowEnd }
+            if !invalidated {
+                visible[visible.count - 1] = TimelineContextPoint(ts: last.ts, frac: last.frac, idleAfter: true)
+                visible.append(TimelineContextPoint(ts: windowEnd, frac: last.frac))
+            }
+        }
+
+        return visible
     }
 }
 

@@ -227,15 +227,18 @@ Use these; do not draw another version. Names are where the one implementation l
     - **Collapsible Context & Spend Timeline (`TrajectoryTimelineView`, `TimelineTrackGeometry`):**
       `1h / 6h / 24h / 72h` window with adaptive `1m / 5m / 15m / 1h` spend granularity
       (horizontally scrollable across 72h anchored at `Now`), arranged in a 70/30 two-track
-      hierarchy behind a dedicated non-scrolling left axis rail (`max`, `0K`, and active spend
-      granularity with tick notches so curves never collide with axis text): a recessed bounded
-      `[0K .. max]` Context corridor on top with explicit ceiling and floor hairlines (warming the
-      ceiling rule, `max` axis label, header readout, and terminal point to subtle amber at `>= 85%`
-      utilization), an explicit `10–11 pt` gutter separating `0K` from the slim Spend bar track
-      below (with paper-haloed inline peak readout `$ (N%) HH:MM–HH:MM` on Mac/iPad), and a
-      dedicated top crown lane for `R` (Recycle) / `C` (Compaction) micro-badges with vertical cuts
-      running across both tracks without touching the `max` ceiling line. Tapping a time slot jumps
-      the Turn list below to that timestamp.
+      hierarchy behind a dedicated non-scrolling left axis rail (`max`, `0K`, active window `$max`
+      spend ceiling, and bucket granularity with tick notches so curves never collide with axis
+      text): a recessed bounded `[0K .. max]` Context corridor on top with explicit ceiling and
+      floor hairlines (warming the ceiling rule, `max` axis label, header readout, and terminal
+      point to subtle amber at `>= 85%` utilization, and carrying quiet held-context tails to
+      `Now`), an explicit `12–13 pt` gutter separating `0K` from the slim Spend bar track below
+      (normalized to the active window peak with full trailing-bucket width reservation, dashed
+      ceiling hairline, paper-haloed inline peak readout `$ (N%) HH:MM–HH:MM` on Mac/iPad, and a
+      one-tap `72h` jump when spend sits outside the selected window), and a dedicated top crown
+      lane for `R` (Recycle) / `C` (Compaction) micro-badges with vertical cuts running across both
+      tracks without touching the `max` ceiling line. Tapping a time slot jumps the Turn list below
+      to that timestamp.
     - **Full-Width Trace Toolbar:** instant search (`⌘F`, hit count + `↑`/`↓` match navigation),
       multi-select category filter chips (`All`, `User`, `Replies`, `Shell`, `Files`, `Board`,
       `Think`, `Errors`) with live counts, `Fold turns` / `Expand`, and `Live` auto-follow toggle.

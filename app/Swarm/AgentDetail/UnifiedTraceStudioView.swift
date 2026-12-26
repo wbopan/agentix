@@ -81,7 +81,7 @@ struct UnifiedTraceStudioView: View {
         .background(Color.paper)
         .task(id: "\(id)|\(state.isBusy)") {
             await loadInfo(id: id, isBusy: state.isBusy, model: model) { fresh in
-                withAnimation(Motion.slow) { info = fresh }
+                info = fresh
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .openConversationFromDetail)) { note in
