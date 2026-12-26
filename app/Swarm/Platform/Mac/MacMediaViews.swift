@@ -55,6 +55,32 @@ struct ZoomableImageView: NSViewRepresentable {
                 imageSize: image.pixelSize
             )
         }
+        viewport?.zoomIn = { [weak scroll] in
+            guard let scroll else { return }
+            let next = min(scroll.maxMagnification, max(scroll.minMagnification, scroll.magnification * 1.35))
+            if abs(next - scroll.magnification) > 0.01 {
+                scroll.animator().magnification = next
+            } else {
+                Haptics.detent()
+            }
+        }
+        viewport?.zoomOut = { [weak scroll] in
+            guard let scroll else { return }
+            let next = max(scroll.minMagnification, scroll.magnification / 1.35)
+            if abs(next - scroll.magnification) > 0.01 {
+                scroll.animator().magnification = next
+                if next <= 1.02 { Haptics.detent() }
+            } else {
+                Haptics.detent()
+            }
+        }
+        viewport?.resetZoom = { [weak scroll] in
+            guard let scroll else { return }
+            if scroll.magnification > 1.02 {
+                scroll.animator().magnification = 1
+            }
+            Haptics.detent()
+        }
     }
 
     final class ZoomScrollView: NSScrollView {

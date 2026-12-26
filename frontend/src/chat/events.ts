@@ -120,9 +120,53 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
     }
   });
 
+  let hadMediaTouch = false;
+
   document.addEventListener("pointerdown", (e) => {
     const target = e.target as HTMLElement | null;
     if (!target?.closest?.(".live-card, .live-head")) liveArea.dismissCard();
+
+    const tile = target?.closest?.<HTMLElement>(".user-media-tile, .att-media-tile, .pending-media-tile, .md img");
+    if (!tile) {
+      if (hadMediaTouch) {
+        hadMediaTouch = false;
+        postToSwift({ action: "mediaTouchClear" });
+      }
+      return;
+    }
+    const img = tile.tagName === "IMG" ? tile as HTMLImageElement : tile.querySelector<HTMLImageElement>("img");
+    let url = "";
+    if (tile.classList.contains("att-media-tile")) {
+      const group = tile.closest<HTMLElement>("[data-att-media-urls]");
+      const idx = Number(tile.dataset.attMediaIdx) || 0;
+      try {
+        const urls = JSON.parse(group?.dataset.attMediaUrls || "[]") as string[];
+        if (urls[idx]) url = urls[idx];
+      } catch { /* ignore */ }
+    } else if (tile.classList.contains("user-media-tile") || tile.classList.contains("pending-media-tile")) {
+      const group = tile.closest<HTMLElement>("[data-media-urls]");
+      const idx = Number(tile.dataset.mediaIdx) || 0;
+      try {
+        const urls = JSON.parse(group?.dataset.mediaUrls || "[]") as string[];
+        if (urls[idx]) url = urls[idx];
+      } catch { /* ignore */ }
+    }
+    if (!url && img) url = img.getAttribute("src") || img.src || "";
+    if (!url) return;
+    const rectEl = img || tile;
+    const rect = rectEl.getBoundingClientRect();
+    if (rect.width <= 4 || rect.height <= 4) return;
+    const name = img?.getAttribute("alt") || tile.getAttribute("aria-label") || "";
+    hadMediaTouch = true;
+    postToSwift({
+      action: "mediaTouch",
+      url,
+      name,
+      x: rect.left,
+      y: rect.top,
+      w: rect.width,
+      h: rect.height,
+    });
   }, true);
 
   root.addEventListener("click", (e) => {

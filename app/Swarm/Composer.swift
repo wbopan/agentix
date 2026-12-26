@@ -1,7 +1,9 @@
 import AgentixCore
 #if os(iOS)
+import QuickLook
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
+import UniformTypeIdentifiers
 
 // MARK: - ComposerView
 
@@ -64,6 +66,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     // State
     private var attachments: [(id: String, attachment: Attachment, thumb: UIImage?)] = []
+    private var quickLookSession: AttachmentQuickLookSession?
     private var pendingQuote: String?
     private var showsQuotePill = false
     private var errorText: String?
@@ -1198,7 +1201,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let canAnimate = animated && !suppressChromeAnimation && window != nil && wasEmpty != isEmpty
         var x: CGFloat = 8
         for (index, att) in attachments.enumerated() {
-            let tile: UIView
+            let tile: UIButton
             if let thumb = att.thumb {
                 let button = UIButton(type: .custom)
                 button.setImage(thumb, for: .normal)
@@ -1213,18 +1216,25 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
                 button.addTarget(self, action: #selector(previewAttachment(_:)), for: .touchUpInside)
                 tile = button
             } else {
-                let chip = UIView(frame: CGRect(x: x, y: 12, width: 0, height: 40))
+                let chip = UIButton(type: .custom)
+                chip.frame = CGRect(x: x, y: 12, width: 0, height: 40)
                 chip.backgroundColor = .secondarySystemBackground
                 chip.layer.cornerRadius = Corner.block
                 chip.layer.cornerCurve = .continuous
+                chip.clipsToBounds = true
+                chip.accessibilityLabel = att.attachment.name
+                chip.tag = index
+                chip.addTarget(self, action: #selector(previewFileAttachment(_:)), for: .touchUpInside)
                 let icon = UIImageView(image: UIImage(systemName: "paperclip"))
                 icon.tintColor = .secondaryLabel
                 icon.frame = CGRect(x: 10, y: 12, width: 16, height: 16)
                 icon.contentMode = .scaleAspectFit
+                icon.isUserInteractionEnabled = false
                 let label = UILabel()
                 label.text = att.attachment.name
                 label.font = .systemFont(ofSize: ComposerMetrics.subFont)
                 label.lineBreakMode = .byTruncatingMiddle
+                label.isUserInteractionEnabled = false
                 let w = min(120, label.sizeThatFits(CGSize(width: 120, height: 40)).width)
                 label.frame = CGRect(x: 32, y: 0, width: w, height: 40)
                 chip.addSubview(icon)
@@ -1232,6 +1242,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
                 chip.frame.size.width = 32 + w + 30
                 tile = chip
             }
+            tile.isPointerInteractionEnabled = true
+            tile.addInteraction(UIContextMenuInteraction(delegate: self))
+            let drag = UIDragInteraction(delegate: self)
+            drag.isEnabled = true
+            tile.addInteraction(drag)
             attachmentStrip.addSubview(tile)
             let remove = UIButton(type: .system)
             remove.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
@@ -1239,6 +1254,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             remove.accessibilityLabel = "Remove \(att.attachment.name)"
             remove.tag = index
             remove.frame = CGRect(x: tile.frame.maxX - 22, y: tile.frame.minY - 4, width: 26, height: 26)
+            remove.addInteraction(UIPointerInteraction(delegate: CirclePointerDelegate.shared))
             remove.addTarget(self, action: #selector(removeAttachment(_:)), for: .touchUpInside)
             attachmentStrip.addSubview(remove)
             x = tile.frame.maxX + 8
@@ -1269,11 +1285,63 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     @objc private func previewAttachment(_ sender: UIButton) {
+        previewImageAttachment(at: sender.tag)
+    }
+
+    @objc private func previewFileAttachment(_ sender: UIButton) {
+        previewQuickLookAttachment(at: sender.tag)
+    }
+
+    private func previewImageAttachment(at index: Int) {
         let images = attachments.filter { $0.thumb != nil }
-        guard attachments.indices.contains(sender.tag) else { return }
-        let id = attachments[sender.tag].id
-        let index = images.firstIndex { $0.id == id } ?? 0
-        onEvent?(.previewImages(urls: images.map { "swarm://draft/\($0.id)" }, index: index))
+        guard attachments.indices.contains(index) else { return }
+        let id = attachments[index].id
+        let imageIndex = images.firstIndex { $0.id == id } ?? 0
+        onEvent?(.previewImages(urls: images.map { "swarm://draft/\($0.id)" }, index: imageIndex))
+    }
+
+    private func topPresenterViewController() -> UIViewController? {
+        guard var top = window?.rootViewController else { return nil }
+        while let next = top.presentedViewController { top = next }
+        return top
+    }
+
+    private func writeTempAttachment(_ attachment: Attachment) -> URL? {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("composer-quicklook", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let safe = PreviewFilename.sanitize(attachment.name)
+            let url = dir.appendingPathComponent(safe)
+            try attachment.data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    private func previewQuickLookAttachment(at index: Int) {
+        guard attachments.indices.contains(index),
+              let presenter = topPresenterViewController(),
+              let url = writeTempAttachment(attachments[index].attachment) else { return }
+        let session = AttachmentQuickLookSession(url: url)
+        quickLookSession = session
+        let ql = QLPreviewController()
+        ql.dataSource = session
+        presenter.present(ql, animated: true)
+    }
+
+    private func shareDraftAttachment(at index: Int, sourceView: UIView?) {
+        guard attachments.indices.contains(index),
+              let presenter = topPresenterViewController(),
+              let url = writeTempAttachment(attachments[index].attachment) else { return }
+        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = sourceView ?? self
+            pop.sourceRect = sourceView?.bounds ?? CGRect(x: bounds.midX, y: bounds.midY, width: 1, height: 1)
+        }
+        presenter.present(sheet, animated: true)
     }
 
     /// Paste: images become attachments, everything else is text.
@@ -2244,6 +2312,161 @@ private final class ComposerQuotePill: UIView {
         dismissButton.center = CGPoint(x: dismissX + h / 2, y: h / 2)
         let labelX = icon.frame.maxX + 8
         label.frame = CGRect(x: labelX, y: 0, width: max(0, dismissX - labelX - 2), height: h)
+    }
+}
+
+// MARK: - Composer Draft Attachment Quick Look, Context Menu & Drag-Out
+
+/// Owns a temporary exported file URL for a presented `QLPreviewController` and cleans it up on release.
+@MainActor
+private final class AttachmentQuickLookSession: NSObject, QLPreviewControllerDataSource {
+    let url: URL
+
+    init(url: URL) {
+        self.url = url
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+    }
+
+    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+
+    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+        url as NSURL
+    }
+}
+
+/// Aspect-fitted image preview controller for long-pressing an image tile in the composer attachment strip.
+@MainActor
+private final class DraftImagePreviewViewController: UIViewController {
+    private let image: UIImage
+
+    init(image: UIImage) {
+        self.image = image
+        super.init(nibName: nil, bundle: nil)
+        let maxSide: CGFloat = 320
+        let w = max(1, image.size.width)
+        let h = max(1, image.size.height)
+        let scale = min(maxSide / max(w, h), 1)
+        preferredContentSize = CGSize(width: max(120, (w * scale).rounded()), height: max(120, (h * scale).rounded()))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .secondarySystemBackground
+        let imageView = UIImageView(image: image)
+        imageView.contentMode = .scaleAspectFit
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(imageView)
+        NSLayoutConstraint.activate([
+            imageView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            imageView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            imageView.topAnchor.constraint(equalTo: view.topAnchor),
+            imageView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+    }
+}
+
+extension ComposerView: UIContextMenuInteractionDelegate, UIDragInteractionDelegate {
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        guard let index = interaction.view?.tag, attachments.indices.contains(index) else { return nil }
+        let entry = attachments[index]
+        let isImage = entry.thumb != nil
+        let previewProvider: UIContextMenuContentPreviewProvider? = isImage ? {
+            let full = UIImage(data: entry.attachment.data) ?? entry.thumb
+            return full.map(DraftImagePreviewViewController.init(image:))
+        } : nil
+
+        return UIContextMenuConfiguration(
+            identifier: NSNumber(value: index),
+            previewProvider: previewProvider
+        ) { [weak self, weak sourceView = interaction.view] _ in
+            var actions: [UIMenuElement] = [
+                UIAction(
+                    title: isImage ? "Preview" : "Quick Look",
+                    image: UIImage(systemName: "eye")
+                ) { _ in
+                    guard let self else { return }
+                    if isImage {
+                        self.previewImageAttachment(at: index)
+                    } else {
+                        self.previewQuickLookAttachment(at: index)
+                    }
+                },
+            ]
+            if isImage {
+                actions.append(UIAction(title: "Copy Image", image: UIImage(systemName: "doc.on.doc")) { _ in
+                    if let img = UIImage(data: entry.attachment.data) ?? entry.thumb {
+                        Pasteboard.copy(img)
+                        Haptics.copied()
+                    }
+                })
+            } else if entry.attachment.data.count <= 2_000_000,
+                      let text = String(data: entry.attachment.data, encoding: .utf8),
+                      !text.isEmpty {
+                actions.append(UIAction(title: "Copy Text", image: UIImage(systemName: "doc.on.doc")) { _ in
+                    Pasteboard.string = text
+                    Haptics.copied()
+                })
+            }
+            actions.append(UIAction(title: "Share…", image: UIImage(systemName: "square.and.arrow.up")) { _ in
+                self?.shareDraftAttachment(at: index, sourceView: sourceView)
+            })
+            actions.append(UIAction(
+                title: "Remove",
+                image: UIImage(systemName: "trash"),
+                attributes: .destructive
+            ) { _ in
+                guard let self, self.attachments.indices.contains(index) else { return }
+                Haptics.interrupt()
+                self.attachments.remove(at: index)
+                self.renderAttachments()
+                self.syncActionButton()
+            })
+            return UIMenu(title: PreviewFilename.sanitize(entry.attachment.name), children: actions)
+        }
+    }
+
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willPerformPreviewActionForMenuWith configuration: UIContextMenuConfiguration,
+        animator: any UIContextMenuInteractionCommitAnimating
+    ) {
+        guard let idx = (configuration.identifier as? NSNumber)?.intValue,
+              attachments.indices.contains(idx) else { return }
+        let isImage = attachments[idx].thumb != nil
+        animator.addCompletion { [weak self] in
+            guard let self else { return }
+            if isImage {
+                self.previewImageAttachment(at: idx)
+            } else {
+                self.previewQuickLookAttachment(at: idx)
+            }
+        }
+    }
+
+    func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: any UIDragSession) -> [UIDragItem] {
+        guard let index = interaction.view?.tag, attachments.indices.contains(index) else { return [] }
+        let entry = attachments[index]
+        let safeName = PreviewFilename.sanitize(entry.attachment.name)
+        let provider: NSItemProvider
+        if entry.thumb != nil, let img = UIImage(data: entry.attachment.data) ?? entry.thumb {
+            provider = NSItemProvider(object: img)
+            provider.suggestedName = safeName
+        } else {
+            let fallback: UTType = UTType(mimeType: entry.attachment.mime) ?? .data
+            provider = FileDragProvider.provider(forData: entry.attachment.data, name: safeName, fallbackType: fallback)
+        }
+        let item = UIDragItem(itemProvider: provider)
+        item.localObject = entry.id
+        return [item]
     }
 }
 

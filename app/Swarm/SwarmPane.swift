@@ -873,6 +873,21 @@ struct SwarmPane: View {
         }
 #endif
         .background((isDesktop ? Color.black : Color.paper).ignoresSafeArea())
+#if os(iOS)
+        .gesture(
+            IOSPaneEdgeBackGesture(
+                enabled: !isFullWidthOverlay && !isDesktop,
+                isExcludedSurface: isDesktop
+                    || nav.activeFileCapturingRegion
+                    || {
+                        if case .web(let id) = shown { return nav.webTabs[id]?.capturingRegion == true }
+                        return false
+                    }(),
+                nav: nav,
+                model: model
+            )
+        )
+#endif
         .onChange(of: shown, initial: true) { _, pane in
             if case .web(let id) = pane { nav.touch(id) }
         }

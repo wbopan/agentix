@@ -1,6 +1,7 @@
 import AgentixCore
 import PDFKit
 import SwiftUI
+import UniformTypeIdentifiers
 #if os(macOS)
 import AppKit
 #else
@@ -38,6 +39,7 @@ struct FilePDFView: View {
                     PDFKitHostView(
                         document: document,
                         bridge: bridge,
+                        capturingRegion: capturingRegion,
                         onSelectionChanged: { next in
                             withAnimation(Motion.quick) { selection = next }
                         },
@@ -134,6 +136,10 @@ struct FilePDFView: View {
             if let data = rawBox?.data, let url = try? writeTempPDF(name: name, data: data) {
                 share(url)
             }
+        }
+        controller?.makeDragProvider = { [weak rawBox] in
+            guard let data = rawBox?.data else { return nil }
+            return FileDragProvider.provider(forData: data, name: name, fallbackType: .pdf)
         }
     }
 
@@ -329,6 +335,7 @@ private final class AnnotatablePDFView: PDFView {
 private struct PDFKitHostView: NSViewRepresentable {
     let document: PDFDocument
     let bridge: PDFViewBridge
+    let capturingRegion: Bool
     let onSelectionChanged: (PreviewTextSelection?) -> Void
     let onQuoteMenu: () -> Void
 
@@ -386,6 +393,7 @@ private struct PDFKitHostView: NSViewRepresentable {
 private struct PDFKitHostView: UIViewRepresentable {
     let document: PDFDocument
     let bridge: PDFViewBridge
+    let capturingRegion: Bool
     let onSelectionChanged: (PreviewTextSelection?) -> Void
     let onQuoteMenu: () -> Void
 
@@ -401,7 +409,8 @@ private struct PDFKitHostView: UIViewRepresentable {
         view.document = document
         view.onQuoteMenu = onQuoteMenu
         bridge.pdfView = view
-        context.coordinator.observe(view: view, onSelectionChanged: onSelectionChanged)
+        context.coordinator.capturingRegion = capturingRegion
+        context.coordinator.attach(to: view, onSelectionChanged: onSelectionChanged)
         return view
     }
 
@@ -409,24 +418,39 @@ private struct PDFKitHostView: UIViewRepresentable {
         if view.document !== document {
             view.document = document
             view.autoScales = true
+            context.coordinator.resetZoomTracking(for: view)
         }
         view.onQuoteMenu = onQuoteMenu
         bridge.pdfView = view
+        context.coordinator.capturingRegion = capturingRegion
         context.coordinator.onSelectionChanged = onSelectionChanged
+        context.coordinator.syncScaleBoundsIfNeeded(for: view)
     }
 
     @MainActor
-    final class Coordinator {
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var capturingRegion = false
         var onSelectionChanged: ((PreviewTextSelection?) -> Void)?
-        private nonisolated(unsafe) var observer: NSObjectProtocol?
+        private weak var pdfView: AnnotatablePDFView?
+        private var wasZoomed = false
+        private nonisolated(unsafe) var selectionObserver: NSObjectProtocol?
+        private nonisolated(unsafe) var scaleObserver: NSObjectProtocol?
 
         deinit {
-            if let observer { NotificationCenter.default.removeObserver(observer) }
+            if let selectionObserver { NotificationCenter.default.removeObserver(selectionObserver) }
+            if let scaleObserver { NotificationCenter.default.removeObserver(scaleObserver) }
         }
 
-        func observe(view: PDFView, onSelectionChanged: @escaping (PreviewTextSelection?) -> Void) {
+        func attach(to view: AnnotatablePDFView, onSelectionChanged: @escaping (PreviewTextSelection?) -> Void) {
+            self.pdfView = view
             self.onSelectionChanged = onSelectionChanged
-            observer = NotificationCenter.default.addObserver(
+
+            let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+            doubleTap.numberOfTapsRequired = 2
+            doubleTap.delegate = self
+            view.addGestureRecognizer(doubleTap)
+
+            selectionObserver = NotificationCenter.default.addObserver(
                 forName: Notification.Name.PDFViewSelectionChanged,
                 object: view,
                 queue: .main
@@ -434,6 +458,110 @@ private struct PDFKitHostView: UIViewRepresentable {
                 MainActor.assumeIsolated {
                     guard let self, let view else { return }
                     self.onSelectionChanged?(extractPDFSelection(from: view))
+                }
+            }
+            scaleObserver = NotificationCenter.default.addObserver(
+                forName: Notification.Name.PDFViewScaleChanged,
+                object: view,
+                queue: .main
+            ) { [weak self, weak view] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let view else { return }
+                    self.handleScaleChanged(in: view)
+                }
+            }
+            DispatchQueue.main.async { [weak self, weak view] in
+                guard let self, let view else { return }
+                self.syncScaleBoundsIfNeeded(for: view)
+            }
+        }
+
+        func resetZoomTracking(for view: PDFView) {
+            wasZoomed = false
+            DispatchQueue.main.async { [weak self, weak view] in
+                guard let self, let view else { return }
+                self.syncScaleBoundsIfNeeded(for: view)
+            }
+        }
+
+        func syncScaleBoundsIfNeeded(for view: PDFView) {
+            let fit = Double(view.scaleFactorForSizeToFit)
+            guard fit > 0.05 else { return }
+            let bounds = PDFZoomPolicy.scaleBounds(fitScale: fit)
+            let minScale = CGFloat(bounds.min)
+            let maxScale = CGFloat(bounds.max)
+            if abs(view.minScaleFactor - minScale) > 0.01 {
+                view.minScaleFactor = minScale
+            }
+            if abs(view.maxScaleFactor - maxScale) > 0.01 {
+                view.maxScaleFactor = maxScale
+            }
+        }
+
+        private func handleScaleChanged(in view: PDFView) {
+            syncScaleBoundsIfNeeded(for: view)
+            let fit = Double(view.scaleFactorForSizeToFit)
+            guard fit > 0.05 else { return }
+            let step = PDFZoomPolicy.pinchDetentTransition(
+                currentScale: Double(view.scaleFactor),
+                fitScale: fit,
+                wasZoomed: wasZoomed
+            )
+            wasZoomed = step.wasZoomed
+            if step.fireDetent {
+                Haptics.detent()
+            }
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
+        }
+
+        @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
+            guard !capturingRegion, let view = pdfView else { return }
+            if let text = view.currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !text.isEmpty {
+                return
+            }
+            syncScaleBoundsIfNeeded(for: view)
+            let fit = Double(view.scaleFactorForSizeToFit)
+            guard fit > 0.05 else { return }
+            let decision = PDFZoomPolicy.doubleTapTarget(
+                currentScale: Double(view.scaleFactor),
+                fitScale: fit,
+                maxScale: Double(view.maxScaleFactor)
+            )
+            let tapInView = recognizer.location(in: view)
+            let targetPage = view.page(for: tapInView, nearest: true)
+            let pagePoint = targetPage.map { view.convert(tapInView, to: $0) }
+
+            if decision.resetsToFit {
+                wasZoomed = false
+                Haptics.detent()
+                Motion.springAnimate(duration: 0.28, damping: 0.9) {
+                    view.scaleFactor = CGFloat(decision.scale)
+                }
+                view.autoScales = true
+            } else {
+                wasZoomed = true
+                let targetScale = CGFloat(decision.scale)
+                view.autoScales = false
+                Motion.springAnimate(duration: 0.28, damping: 0.9) {
+                    view.scaleFactor = targetScale
+                }
+                if let page = targetPage, let pt = pagePoint, targetScale > 0 {
+                    let visibleW = view.bounds.width / targetScale
+                    let visibleH = view.bounds.height / targetScale
+                    let focusRect = CGRect(
+                        x: pt.x - visibleW / 2,
+                        y: pt.y - visibleH / 2,
+                        width: visibleW,
+                        height: visibleH
+                    )
+                    view.go(to: focusRect, on: page)
                 }
             }
         }

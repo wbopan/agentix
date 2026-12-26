@@ -200,6 +200,27 @@ enum Cmd {
         $0.nav.keys.send(.focus)
         return nil
     }
+    static let zoomIn = make("zoomIn", "Larger Text", ["放大文字", "放大字号", "缩放"], "plus.magnifyingglass", .general, "=", label: "⌘+") { _ in
+        applyTextScale(TextScalePolicy.step(from: UserDefaults.standard.double(forKey: Prefs.textScale), delta: 1), isReset: false)
+        return nil
+    }
+    static let zoomOut = make("zoomOut", "Smaller Text", ["缩小文字", "缩小字号", "缩放"], "minus.magnifyingglass", .general, "-") { _ in
+        applyTextScale(TextScalePolicy.step(from: UserDefaults.standard.double(forKey: Prefs.textScale), delta: -1), isReset: false)
+        return nil
+    }
+    static let zoomReset = make("zoomReset", "Actual Size", ["重置字号", "默认大小", "缩放"], "textformat.size", .general, "0") { _ in
+        applyTextScale(TextScalePolicy.reset(from: UserDefaults.standard.double(forKey: Prefs.textScale)), isReset: true)
+        return nil
+    }
+
+    private static func applyTextScale(_ next: (scale: Double, changed: Bool), isReset: Bool) {
+        if next.changed {
+            UserDefaults.standard.set(next.scale, forKey: Prefs.textScale)
+            if isReset { Haptics.detent() } else { Haptics.selection() }
+        } else {
+            Haptics.detent()
+        }
+    }
 
     // MARK: Chats
 
@@ -424,7 +445,7 @@ enum Cmd {
 
     /// In the command center's order.
     static let all: [AppCommand] = [
-        goToEverything, commandCenter, showCommands, goToAgent, memory, environment, channels, settings, appearance, voice, chatList, searchChats, members, messageBox, reportBug,
+        goToEverything, commandCenter, showCommands, goToAgent, memory, environment, channels, settings, appearance, voice, chatList, searchChats, members, messageBox, zoomIn, zoomOut, zoomReset, reportBug,
         nextChat, previousChat, chatN, back, forward, pin, pinUnder, rename, avatar, changeModel, recycle, stop, archive, copyID,
         memberN, goToMember, nextMember, previousMember, overview, artifact, newTab, editWebAddress, desktop, closeTab,
         queue, attach,
@@ -731,7 +752,14 @@ struct SwarmCommands: Commands {
             .keyboardShortcut("w", modifiers: [.command, .shift])
         }
 #else
-        CommandGroup(replacing: .saveItem) {}
+        CommandGroup(replacing: .saveItem) {
+            // Always enabled on iOS/iPadOS so presented sheets, Command Center, archive members,
+            // right-pane subpages, and an open split pane respond cleanly to layered ⌘W.
+            Button(iosCloseTitle) {
+                performIOSClose()
+            }
+            .keyboardShortcut("w", modifiers: .command)
+        }
 #endif
         CommandGroup(replacing: .printItem) {}
         CommandGroup(replacing: .textEditing) {}
@@ -763,6 +791,10 @@ struct SwarmCommands: Commands {
             item(Cmd.chatList)
             item(Cmd.searchChats)
             item(Cmd.members)
+            Divider()
+            item(Cmd.zoomIn)
+            item(Cmd.zoomOut)
+            item(Cmd.zoomReset)
             Divider()
             item(Cmd.memory)
             item(Cmd.environment)
@@ -805,9 +837,6 @@ struct SwarmCommands: Commands {
             item(Cmd.newTab)
             item(Cmd.editWebAddress)
             item(Cmd.desktop)
-#if !os(macOS)
-            item(Cmd.closeTab)
-#endif
             item(Cmd.queue)
             item(Cmd.messageBox)
             item(Cmd.stop)
@@ -832,6 +861,97 @@ struct SwarmCommands: Commands {
             return Cmd.closeTab.title
         }
         return "Close"
+    }
+#else
+    private func activeIOSPresentedViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        let window = activeScene?.windows.first(where: \.isKeyWindow) ?? activeScene?.windows.first
+        var top = window?.rootViewController
+        guard top?.presentedViewController != nil else { return nil }
+        while let next = top?.presentedViewController { top = next }
+        return top
+    }
+
+    private func iosCloseDecision() -> IOSCloseAction? {
+        let hasSwiftUIModal = nav?.keys.dismissPreview != nil
+            || model.showSettings
+            || model.bugDraft != nil
+            || nav?.keys.picking != nil
+            || nav?.keys.renaming != nil
+            || nav?.keys.archiveError != nil
+            || model.actionError != nil
+        let hasModal = hasSwiftUIModal || activeIOSPresentedViewController() != nil
+        let hasPalette = nav?.keys.palette != nil
+        let hasSubpage: Bool = {
+            guard let nav else { return false }
+            let paneVisible = nav.split ? nav.showPane : (nav.drawer == .swarm)
+            if paneVisible, nav.activeFileBack != nil { return true }
+            if Cmd.closeTab.needs(context(nav)) { return true }
+            if !nav.split, nav.drawer == .swarm, nav.pane != .members { return true }
+            return false
+        }()
+        let hasOpenPane: Bool = {
+            guard let nav else { return false }
+            if nav.split { return nav.showPane && nav.active != nil && nav.page == nil }
+            return nav.drawer != .none
+        }()
+        return SwarmRouting.iosCloseAction(
+            hasModal: hasModal,
+            hasPalette: hasPalette,
+            hasSubpage: hasSubpage,
+            hasOpenPane: hasOpenPane
+        )
+    }
+
+    private var iosCloseTitle: String {
+        switch iosCloseDecision() {
+        case .closeSubpage: return Cmd.closeTab.title
+        case .closePane: return "Close Pane"
+        default: return "Close"
+        }
+    }
+
+    private func performIOSClose() {
+        guard let action = iosCloseDecision() else { return }
+        switch action {
+        case .dismissModal:
+            if model.bugDraft != nil {
+                model.bugDraft = nil
+            } else if let dismiss = nav?.keys.dismissPreview {
+                dismiss()
+            } else if model.showSettings {
+                model.showSettings = false
+            } else if nav?.keys.picking != nil {
+                nav?.keys.picking = nil
+            } else if nav?.keys.renaming != nil {
+                nav?.keys.renaming = nil
+            } else if nav?.keys.archiveError != nil {
+                nav?.keys.archiveError = nil
+            } else if model.actionError != nil {
+                model.actionError = nil
+            } else if let vc = activeIOSPresentedViewController() {
+                vc.dismiss(animated: true)
+            }
+        case .dismissPalette:
+            nav?.keys.palette = nil
+            nav?.keys.paletteStep = nil
+        case .closeSubpage:
+            guard let nav else { return }
+            if let back = nav.activeFileBack, back() { return }
+            if !nav.split && nav.drawer == .swarm {
+                nav.phoneBack()
+                return
+            }
+            _ = Cmd.closeTab.run(context(nav))
+        case .closePane:
+            guard let nav else { return }
+            if nav.split && nav.showPane {
+                nav.togglePane()
+            } else if !nav.split && nav.drawer != .none {
+                withAnimation(Nav.slide) { nav.drawer = .none }
+            }
+        }
     }
 #endif
 

@@ -362,11 +362,57 @@ final class ChatMediaCache {
         return await task.value
     }
 
-    /// Loads image data for any URL scheme surfaced by the WebView (`swarm://api/...`, `swarm://draft/...`, `data:...`, `/v1/...`).
-    func loadImageData(for urlString: String, api: API) async -> Data? {
+    /// Synchronous cache hit for any WebView image URL scheme (used by native UIKit drag-out).
+    func cachedImageDataSync(for urlString: String) -> Data? {
         if urlString.hasPrefix("swarm://draft/") {
             let id = String(urlString.dropFirst("swarm://draft/".count))
             return draft(id)?.data
+        }
+        if urlString.hasPrefix("swarm://media/") {
+            if let comps = URLComponents(string: urlString) {
+                let key = String(comps.path.dropFirst(comps.path.hasPrefix("/") ? 1 : 0))
+                if !key.isEmpty, let hit = keyed(key) { return hit.data }
+                if let src = comps.queryItems?.first(where: { $0.name == "src" })?.value,
+                   src.hasPrefix("/v1/"),
+                   let hit = cachedRemote(for: src) {
+                    return hit.data
+                }
+            }
+            return nil
+        }
+        if urlString.hasPrefix("swarm://api/") {
+            let path = "/" + String(urlString.dropFirst("swarm://api/".count))
+            return cachedRemote(for: path)?.data
+        }
+        if urlString.hasPrefix("swarm://app/__api/") {
+            let path = "/" + String(urlString.dropFirst("swarm://app/__api/".count))
+            return cachedRemote(for: path)?.data
+        }
+        if urlString.hasPrefix("/v1/") {
+            return cachedRemote(for: urlString)?.data
+        }
+        if urlString.hasPrefix("data:"), let comma = urlString.firstIndex(of: ",") {
+            let payload = String(urlString[urlString.index(after: comma)...])
+            return Data(base64Encoded: payload, options: .ignoreUnknownCharacters)
+        }
+        return nil
+    }
+
+    /// Loads image data for any URL scheme surfaced by the WebView (`swarm://api/...`, `swarm://media/...`, `swarm://draft/...`, `data:...`, `/v1/...`).
+    func loadImageData(for urlString: String, api: API) async -> Data? {
+        if let hit = cachedImageDataSync(for: urlString) { return hit }
+        if urlString.hasPrefix("swarm://media/") {
+            if let comps = URLComponents(string: urlString),
+               let src = comps.queryItems?.first(where: { $0.name == "src" })?.value,
+               src.hasPrefix("/v1/") {
+                let fetched = await fetchRemote(apiPath: src, api: api)
+                let key = String(comps.path.dropFirst(comps.path.hasPrefix("/") ? 1 : 0))
+                if let fetched, !key.isEmpty {
+                    storeKeyed(fetched.data, mime: fetched.mime, key: key)
+                }
+                return fetched?.data
+            }
+            return nil
         }
         if urlString.hasPrefix("swarm://api/") {
             let path = "/" + String(urlString.dropFirst("swarm://api/".count))
@@ -378,10 +424,6 @@ final class ChatMediaCache {
         }
         if urlString.hasPrefix("/v1/") {
             return await fetchRemote(apiPath: urlString, api: api)?.data
-        }
-        if urlString.hasPrefix("data:"), let comma = urlString.firstIndex(of: ",") {
-            let payload = String(urlString[urlString.index(after: comma)...])
-            return Data(base64Encoded: payload, options: .ignoreUnknownCharacters)
         }
         return nil
     }

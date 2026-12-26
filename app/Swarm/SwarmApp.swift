@@ -2150,9 +2150,11 @@ struct RootView: View {
                         } detail: {
                             NavigationStack {
                                 Detail()
+                                    .background(IOSSwipeRegionAnchor(region: .main, nav: nav, model: model))
                             }
                         }
                     }
+                    .background(IOSSwipeRegionAnchor(region: .detailContainer, nav: nav, model: model))
                 }
                 // No keyboard safe area anywhere in the iPad layout; the web view makes room for a real
                 // software keyboard itself (`HostContainerView`, the composer rides the keyboard). Two ways it showed up:

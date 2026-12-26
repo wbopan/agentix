@@ -120,6 +120,18 @@ struct MediaPreviewSheet: View {
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: urls.count > 1 ? .automatic : .never))
+                .background(
+                    IOSMediaTrackpadSwipeHost(
+                        canPrevious: !capturingRegion && index > 0,
+                        canNext: !capturingRegion && index + 1 < urls.count,
+                        onPrevious: {
+                            if index > 0 { withAnimation(Motion.standard) { index -= 1 } }
+                        },
+                        onNext: {
+                            if index + 1 < urls.count { withAnimation(Motion.standard) { index += 1 } }
+                        }
+                    )
+                )
 #endif
             }
 
@@ -228,6 +240,12 @@ struct MediaPreviewSheet: View {
                     .keyboardShortcut(.leftArrow, modifiers: [])
                 Button("Next") { if index + 1 < urls.count { withAnimation(Motion.standard) { index += 1 } } }
                     .keyboardShortcut(.rightArrow, modifiers: [])
+                Button("Zoom In") { viewportTracker.zoomIn?() }
+                    .keyboardShortcut("=", modifiers: .command)
+                Button("Zoom Out") { viewportTracker.zoomOut?() }
+                    .keyboardShortcut("-", modifiers: .command)
+                Button("Actual Size") { viewportTracker.resetZoom?() }
+                    .keyboardShortcut("0", modifiers: .command)
             }
             .hidden()
         }
@@ -378,6 +396,33 @@ struct ZoomableImageView: UIViewRepresentable {
                 imageViewUnscaledSize: imageView.bounds.size,
                 imageSize: image.size
             )
+        }
+        viewport?.zoomIn = { [weak scroll] in
+            guard let scroll else { return }
+            let next = min(scroll.maximumZoomScale, max(scroll.minimumZoomScale, scroll.zoomScale * 1.35))
+            if abs(next - scroll.zoomScale) > 0.01 {
+                scroll.setZoomScale(next, animated: true)
+                Haptics.selection()
+            } else {
+                Haptics.detent()
+            }
+        }
+        viewport?.zoomOut = { [weak scroll] in
+            guard let scroll else { return }
+            let next = max(scroll.minimumZoomScale, scroll.zoomScale / 1.35)
+            if abs(next - scroll.zoomScale) > 0.01 {
+                scroll.setZoomScale(next, animated: true)
+                if next <= 1.02 { Haptics.detent() } else { Haptics.selection() }
+            } else {
+                Haptics.detent()
+            }
+        }
+        viewport?.resetZoom = { [weak scroll] in
+            guard let scroll else { return }
+            if scroll.zoomScale > 1.02 {
+                scroll.setZoomScale(1, animated: true)
+            }
+            Haptics.detent()
         }
     }
 

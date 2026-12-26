@@ -2,6 +2,7 @@ import AgentixCore
 import AVFoundation
 import AVKit
 import SwiftUI
+import UniformTypeIdentifiers
 #if os(macOS)
 import AppKit
 import QuickLookUI
@@ -41,6 +42,7 @@ final class FileViewerController {
     @ObservationIgnored var onShare: (() -> Void)?
     @ObservationIgnored var onReload: (() -> Void)?
     @ObservationIgnored var onBackToArchive: (() -> Void)?
+    @ObservationIgnored var makeDragProvider: (() -> NSItemProvider?)?
 
     func reset(for ref: FileRef) {
         if ref.isImage { viewKind = "image" }
@@ -62,6 +64,7 @@ final class FileViewerController {
         onShare = nil
         onReload = nil
         onBackToArchive = nil
+        makeDragProvider = nil
     }
 
     func clearCallbacks() {
@@ -70,6 +73,7 @@ final class FileViewerController {
         onShare = nil
         onReload = nil
         onBackToArchive = nil
+        makeDragProvider = nil
     }
 
     var supportsRegionCapture: Bool {
@@ -285,6 +289,17 @@ struct FileViewerView: View {
         }
         controller.onShare = {
             Task { await prepareAndShare() }
+        }
+        let dragRef = ref
+        let appModel = model
+        controller.makeDragProvider = { [weak controller] in
+            if controller?.isDir == true { return nil }
+            if let text = controller?.copyableText, let data = text.data(using: .utf8), !data.isEmpty {
+                return FileDragProvider.provider(forData: data, name: dragRef.name, fallbackType: .plainText)
+            }
+            return FileDragProvider.asyncProvider(name: dragRef.name, fallbackType: .data) {
+                try? await appModel.api.data(dragRef.rawPath, timeout: 120)
+            }
         }
         controller.onBackToArchive = {
             activeMember = nil
@@ -703,6 +718,10 @@ private struct FileImageView: View {
                 share(url)
             }
         }
+        controller?.makeDragProvider = { [weak rawBox] in
+            guard let data = rawBox?.data else { return nil }
+            return FileDragProvider.provider(forData: data, name: name, fallbackType: .image)
+        }
     }
 
     private func load() async {
@@ -788,6 +807,13 @@ private struct FileMediaView: View {
                 }
             }
         }
+        let dragRef = ref
+        let appModel = model
+        controller?.makeDragProvider = {
+            FileDragProvider.asyncProvider(name: dragRef.name, fallbackType: .audiovisualContent) {
+                try? await appModel.api.data(dragRef.rawPath, timeout: 240)
+            }
+        }
 
         // Prefer direct HTTP Range streaming with Authorization header; fall back to local cache if unavailable.
         if let req = model.api.rawResourceRequest(ref.rawPath) {
@@ -802,6 +828,9 @@ private struct FileMediaView: View {
             let data = try await model.api.data(ref.rawPath, timeout: 240)
             let url = try writeTempFile(name: ref.name, data: data)
             localURL = url
+            controller?.makeDragProvider = {
+                FileDragProvider.provider(forLocalURL: url, name: dragRef.name, fallbackType: .audiovisualContent)
+            }
             player = AVPlayer(url: url)
         } catch {
             self.error = error.localizedDescription
@@ -886,13 +915,19 @@ private struct FileQuickLookView: View {
         error = nil
         controller?.viewKind = "quicklook"
         controller?.canToggleMode = false
-        controller?.onShare = {
-            if let localURL { onShareURL(localURL) }
-        }
+        let dragName = ref.name
+        let share = onShareURL
+        controller?.onShare = nil
+        controller?.makeDragProvider = nil
         do {
             let data = try await model.api.data(ref.rawPath, timeout: 180)
             fileSize = data.count
-            localURL = try writeTempFile(name: ref.name, data: data)
+            let url = try writeTempFile(name: ref.name, data: data)
+            localURL = url
+            controller?.onShare = { share(url) }
+            controller?.makeDragProvider = {
+                FileDragProvider.provider(forLocalURL: url, name: dragName, fallbackType: .data)
+            }
         } catch {
             self.error = error.localizedDescription
         }
@@ -979,6 +1014,9 @@ private struct FileBinaryView: View {
                     Label("Share", systemImage: "square.and.arrow.up")
                 }
                 .buttonStyle(.bordered)
+                .onDrag {
+                    FileDragProvider.provider(forLocalURL: local, name: ref.name, fallbackType: .data)
+                }
             } else if let error {
                 Text(error)
                     .font(.caption)
@@ -996,9 +1034,14 @@ private struct FileBinaryView: View {
 
     private func fetch() async {
         guard size <= Self.shareMax else { return }
+        let dragName = ref.name
         do {
             let data = try await model.api.data(ref.rawPath, timeout: 300)
-            local = try writeTempFile(name: ref.name, data: data)
+            let url = try writeTempFile(name: ref.name, data: data)
+            local = url
+            controller?.makeDragProvider = {
+                FileDragProvider.provider(forLocalURL: url, name: dragName, fallbackType: .data)
+            }
         } catch {
             self.error = error.localizedDescription
         }
@@ -1126,6 +1169,9 @@ struct FileCapsule: View {
         }
         .modifier(QuietMenu())
         .menuOrder(.fixed)
+        .onDrag {
+            controller?.makeDragProvider?() ?? NSItemProvider(object: ref.reference as NSString)
+        }
         .accessibilityLabel(displayTitle)
     }
 }
@@ -1234,5 +1280,86 @@ struct PhoneFilePage: View {
             }
         }
         .background(Color.paper)
+    }
+}
+
+// MARK: - Cross-App File Drag-Out Provider
+
+/// Creates `NSItemProvider` file representations with sanitized filenames for dragging local bytes,
+/// downloaded temp files, or on-demand remote files out of Agentix into other apps.
+enum FileDragProvider {
+    static func utType(forFilename name: String, fallback: UTType = .data) -> UTType {
+        let ext = (name as NSString).pathExtension
+        if !ext.isEmpty, let matched = UTType(filenameExtension: ext) { return matched }
+        return fallback
+    }
+
+    static func provider(forData data: Data, name: String, fallbackType: UTType = .data) -> NSItemProvider {
+        let safeName = PreviewFilename.sanitize(name)
+        let type = utType(forFilename: safeName, fallback: fallbackType)
+        let item = NSItemProvider()
+        item.suggestedName = safeName
+        item.registerFileRepresentation(forTypeIdentifier: type.identifier, fileOptions: [], visibility: .all) { completion in
+            do {
+                let dir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("drag-export", isDirectory: true)
+                    .appendingPathComponent(UUID().uuidString, isDirectory: true)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let url = dir.appendingPathComponent(safeName)
+                try data.write(to: url, options: .atomic)
+                completion(url, false, nil)
+            } catch {
+                completion(nil, false, error)
+            }
+            return nil
+        }
+        return item
+    }
+
+    static func provider(forLocalURL url: URL, name: String, fallbackType: UTType = .data) -> NSItemProvider {
+        let safeName = PreviewFilename.sanitize(name)
+        let type = utType(forFilename: safeName, fallback: fallbackType)
+        let item = NSItemProvider()
+        item.suggestedName = safeName
+        item.registerFileRepresentation(forTypeIdentifier: type.identifier, fileOptions: [], visibility: .all) { completion in
+            completion(url, false, nil)
+            return nil
+        }
+        return item
+    }
+
+    static func asyncProvider(
+        name: String,
+        fallbackType: UTType = .data,
+        loadData: @escaping @MainActor () async -> Data?
+    ) -> NSItemProvider {
+        let safeName = PreviewFilename.sanitize(name)
+        let type = utType(forFilename: safeName, fallback: fallbackType)
+        let item = NSItemProvider()
+        item.suggestedName = safeName
+        item.registerFileRepresentation(forTypeIdentifier: type.identifier, fileOptions: [], visibility: .all) { completion in
+            let progress = Progress(totalUnitCount: 1)
+            let task = Task {
+                guard let data = await loadData(), !Task.isCancelled else {
+                    completion(nil, false, CocoaError(.fileReadUnknown))
+                    return
+                }
+                do {
+                    let dir = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("drag-export", isDirectory: true)
+                        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    let url = dir.appendingPathComponent(safeName)
+                    try data.write(to: url, options: .atomic)
+                    progress.completedUnitCount = 1
+                    completion(url, false, nil)
+                } catch {
+                    completion(nil, false, error)
+                }
+            }
+            progress.cancellationHandler = { task.cancel() }
+            return progress
+        }
+        return item
     }
 }
