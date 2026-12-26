@@ -147,10 +147,11 @@ console.log("agent name lint: PASSED");
   console.log(`shortcut check: PASSED (${bindings.size} bindings)`);
 }
 
-// macOS File > Close (⌘W) must remain wired in SwarmCommands (never replaced with an empty
-// CommandGroup(replacing: .saveItem) {} that drops ⌘W when no subpage is open), route through
-// MacWindows.performClose + SwarmRouting.closeAction, flush drafts/Wiki saves, and avoid a
-// duplicate ⌘W item in Agents.
+// macOS and iOS/iPadOS File > Close (⌘W) must remain wired in SwarmCommands (never replaced with an
+// empty CommandGroup(replacing: .saveItem) {} that drops ⌘W when no subpage is open), route through
+// MacWindows.performClose + SwarmRouting.closeAction on macOS and performIOSClose +
+// SwarmRouting.iosCloseAction on iOS/iPadOS, flush drafts/Wiki saves, and avoid a duplicate ⌘W item
+// in Agents.
 {
   const shortcutsSrc = fs.readFileSync(swiftPath("Shortcuts.swift"), "utf8");
   const macWindowSrc = fs.readFileSync(swiftPath("Platform/Mac/MacWindow.swift"), "utf8");
@@ -158,14 +159,22 @@ console.log("agent name lint: PASSED");
   const chatViewSrc = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
   const pagesWebSrc = fs.readFileSync(swiftPath("PagesWeb.swift"), "utf8");
   const closeProblems = [];
-  const saveGroupMatch = shortcutsSrc.match(/#if\s+os\(macOS\)\s*\n\s*CommandGroup\(replacing:\s*\.saveItem\)\s*\{([\s\S]*?)\n\s*\}\s*\n#else/);
+  const saveGroupMatch = shortcutsSrc.match(/#if\s+os\(macOS\)\s*\n\s*CommandGroup\(replacing:\s*\.saveItem\)\s*\{([\s\S]*?)\n\s*\}\s*\n#else\s*\n\s*CommandGroup\(replacing:\s*\.saveItem\)\s*\{([\s\S]*?)\n\s*\}\s*\n#endif/);
   if (!saveGroupMatch || !/MacWindows\.performClose\([\s\S]*?\.keyboardShortcut\("w",\s*modifiers:\s*\.command\)/.test(saveGroupMatch[1])) {
     closeProblems.push("Shortcuts.swift: macOS CommandGroup(replacing: .saveItem) must provide File > Close (⌘W) routed through MacWindows.performClose");
   } else if (/\.disabled\s*\(/.test(saveGroupMatch[1])) {
     closeProblems.push("Shortcuts.swift: macOS File > Close (⌘W) must not use .disabled(...) (AppKit swallows ⌘W on disabled menu items)");
   }
-  if (!/#if\s+!os\(macOS\)\s*\n\s*item\(Cmd\.closeTab\)\s*\n\s*#endif/.test(shortcutsSrc)) {
-    closeProblems.push("Shortcuts.swift: Agents menu must guard item(Cmd.closeTab) with #if !os(macOS) so macOS has only one ⌘W menu item");
+  if (!saveGroupMatch || !/performIOSClose\(\)[\s\S]*?\.keyboardShortcut\("w",\s*modifiers:\s*\.command\)/.test(saveGroupMatch[2])) {
+    closeProblems.push("Shortcuts.swift: iOS/iPadOS CommandGroup(replacing: .saveItem) must provide layered File > Close (⌘W) routed through performIOSClose()");
+  } else if (/\.disabled\s*\(/.test(saveGroupMatch[2])) {
+    closeProblems.push("Shortcuts.swift: iOS/iPadOS File > Close (⌘W) must not use .disabled(...)");
+  }
+  if (!shortcutsSrc.includes("SwarmRouting.iosCloseAction(")) {
+    closeProblems.push("Shortcuts.swift: performIOSClose() must route layered ⌘W through SwarmRouting.iosCloseAction");
+  }
+  if (/item\(Cmd\.closeTab\)/.test(shortcutsSrc)) {
+    closeProblems.push("Shortcuts.swift: Agents menu must not duplicate item(Cmd.closeTab) now that File > Close (⌘W) handles layered close on both macOS and iOS/iPadOS");
   }
   if (!macWindowSrc.includes("SwarmRouting.closeAction(") ||
       !macWindowSrc.includes("func bringChatWindowToFront()") ||
@@ -1168,6 +1177,11 @@ if (bad) process.exit(1);
   const runtimeSrc = fs.readFileSync(swiftPath("Runtime/RuntimeView.swift"), "utf8");
   const mediaSrc = fs.readFileSync(swiftPath("MediaPreviewSheet.swift"), "utf8");
   const composerControlsSrc = fs.readFileSync(swiftPath("Composer/IOSComposerControls.swift"), "utf8");
+  const composerSrc = fs.readFileSync(swiftPath("Composer.swift"), "utf8");
+  const iosSwipeSrc = fs.readFileSync(swiftPath("IOSSwipeNavigation.swift"), "utf8");
+  const pdfSrc = fs.readFileSync(swiftPath("FilePDFView.swift"), "utf8");
+  const fileViewerSrc = fs.readFileSync(swiftPath("FileViewer.swift"), "utf8");
+  const shortcutsSrc = fs.readFileSync(swiftPath("Shortcuts.swift"), "utf8");
   const problems = [];
 
   if (!hapticsSrc.includes("enum Haptics") || !hapticsSrc.includes("static func trigger(webStyle:")) {
@@ -1196,6 +1210,30 @@ if (bad) process.exit(1);
   }
   if (!composerControlsSrc.includes("view.window != nil") || !composerControlsSrc.includes("to: preview.target.container")) {
     problems.push("IOSComposerControls.swift: CirclePointerDelegate must guard view.window != nil and convert the circular pointer shape into preview.target.container");
+  }
+  if (!iosSwipeSrc.includes("allowedScrollTypesMask = .continuous")
+      || !iosSwipeSrc.includes("IOSTrackpadSwipePolicy.classifyPan(")
+      || !iosSwipeSrc.includes("IOSPaneEdgeBackHost")
+      || !iosSwipeSrc.includes("IOSWebScrollProbeRegistry")
+      || !iosSwipeSrc.includes("IOSMediaTrackpadSwipeHost")) {
+    problems.push("IOSSwipeNavigation.swift: must provide consistent-unit continuous iPad trackpad swipe navigation, DOM scroll probe registry, local-coordinate split right-pane edge swipe-back, and media trackpad paging");
+  }
+  if (!appSrc.includes("IOSSwipeRegionAnchor(region: .main")
+      || !appSrc.includes("IOSSwipeRegionAnchor(region: .detailContainer")
+      || !appSrc.includes("IOSSwipeRegionAnchor(region: .sidebar")
+      || !paneSrc.includes("IOSPaneEdgeBackHost(")) {
+    problems.push("SwarmApp.swift / SwarmPane.swift: iPad split layout must mount IOSSwipeRegionAnchor (.main/.detailContainer/.sidebar) and IOSPaneEdgeBackHost");
+  }
+  if (!shortcutsSrc.includes("TextScalePolicy.step(")
+      || !shortcutsSrc.includes("TextScalePolicy.reset(")
+      || !shortcutsSrc.includes("previewViewport")) {
+    problems.push("Shortcuts.swift: must expose ⌘+/⌘-/⌘0 text scaling via TextScalePolicy and route preview zoom through previewViewport");
+  }
+  if (!pdfSrc.includes("PDFZoomPolicy.doubleTapTarget(") || !pdfSrc.includes("PDFZoomPolicy.pinchDetentTransition(")) {
+    problems.push("FilePDFView.swift: iOS/iPadOS PDF viewer must wire PDFZoomPolicy smart double-tap zoom and pinch fit-width detent");
+  }
+  if (!deliverySrc.includes("ChatWebMediaDragDelegate") || !composerSrc.includes("AttachmentQuickLookSession") || !fileViewerSrc.includes("enum FileDragProvider")) {
+    problems.push("ChatWebHostDelivery.swift / Composer.swift / FileViewer.swift: must keep chat image drag-out, composer attachment Quick Look/drag, and FileDragProvider");
   }
   if (problems.length) {
     console.error("iOS native parity & haptics check FAILED:\n  " + problems.join("\n  "));

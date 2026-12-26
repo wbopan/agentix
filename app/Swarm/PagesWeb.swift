@@ -48,6 +48,7 @@ final class PageWebHost {
         webView.scrollView.showsHorizontalScrollIndicator = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
+        IOSWebScrollProbeRegistry.install(on: webView, handlerName: "page", keyField: "op")
 #endif
 #if os(iOS)
         // Hidden until the page has painted, then it fades in (DESIGN.md "Page transitions").
@@ -179,6 +180,10 @@ final class PageWebHost {
                 Pasteboard.string = t
                 Haptics.copied()
             }
+        case "hscrollProbe":
+#if os(iOS)
+            IOSWebScrollProbeRegistry.update(from: body, for: webView)
+#endif
         case "looks":
             guard let id = body["id"] as? Int else { return }
             let ids = body["ids"] as? [String] ?? []

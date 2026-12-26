@@ -1,6 +1,7 @@
 import AgentixCore
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 #if os(macOS)
 import AppKit
@@ -288,6 +289,8 @@ extension ChatWebHost {
         webView.canReplySelection = false
         sentCovers = []
 #if os(iOS)
+        touchedMedia = nil
+        IOSWebScrollProbeRegistry.reset(for: webView)
         resetKeyboardScrollState(clearBaked: true)
 #endif
         scrollIndicatorPolicy.markProcessTerminated()
@@ -728,6 +731,29 @@ extension ChatWebHost {
             let urls = (body["urls"] as? [String]) ?? []
             let idx = (body["index"] as? Int) ?? 0
             if !urls.isEmpty { onAction?(.previewImage(urls: urls, index: idx)) }
+        case "mediaTouch":
+#if os(iOS)
+            if let url = body["url"] as? String, !url.isEmpty,
+               let x = body["x"] as? Double, let y = body["y"] as? Double,
+               let w = body["w"] as? Double, let h = body["h"] as? Double,
+               w > 4, h > 4 {
+                touchedMedia = TouchedWebMedia(
+                    url: url,
+                    name: (body["name"] as? String) ?? "",
+                    rect: CGRect(x: x, y: y, width: w, height: h),
+                    scrollY: webView.scrollView.contentOffset.y,
+                    timestamp: CACurrentMediaTime()
+                )
+            }
+#endif
+        case "mediaTouchClear":
+#if os(iOS)
+            touchedMedia = nil
+#endif
+        case "hscrollProbe":
+#if os(iOS)
+            IOSWebScrollProbeRegistry.update(from: body, for: webView)
+#endif
         case "copyText":
             onInteraction?()
             if let text = body["text"] as? String {
@@ -847,3 +873,74 @@ extension ChatWebHost {
         return (data, ChatMediaCache.mimeFromPath(file.path))
     }
 }
+
+#if os(iOS)
+/// Native cross-app drag-out for chat image bubbles inside `SwarmWebView`:
+/// activates only when the most recent `pointerdown` landed on a chat/card/markdown image whose
+/// bounding rect contains the drag start point, leaving text selection, links, scrolling, and
+/// swipe-to-quote completely untouched.
+@MainActor
+final class ChatWebMediaDragDelegate: NSObject, UIDragInteractionDelegate {
+    weak var host: ChatWebHost?
+    private var liftingRect: CGRect?
+
+    init(host: ChatWebHost) {
+        self.host = host
+    }
+
+    func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: any UIDragSession) -> [UIDragItem] {
+        liftingRect = nil
+        guard let host,
+              let touched = host.touchedMedia,
+              CACurrentMediaTime() - touched.timestamp < 3.0,
+              let view = interaction.view else {
+            return []
+        }
+        let loc = session.location(in: view)
+        guard touched.rect.contains(loc) else {
+            return []
+        }
+
+        let safeName = PreviewFilename.suggested(
+            from: touched.url,
+            draftName: touched.name.isEmpty ? nil : touched.name
+        )
+        let provider: NSItemProvider
+        if let data = ChatMediaCache.shared.cachedImageDataSync(for: touched.url),
+           let image = UIImage(data: data) {
+            provider = NSItemProvider(object: image)
+            provider.suggestedName = safeName
+        } else {
+            let url = touched.url
+            provider = FileDragProvider.asyncProvider(name: safeName, fallbackType: .image) { [weak host] in
+                guard let host, let api = host.apiProvider?() else { return nil }
+                return await ChatMediaCache.shared.loadImageData(for: url, api: api)
+            }
+        }
+        liftingRect = touched.rect.intersection(view.bounds)
+        let item = UIDragItem(itemProvider: provider)
+        item.localObject = touched.url
+        return [item]
+    }
+
+    func dragInteraction(
+        _ interaction: UIDragInteraction,
+        previewForLifting item: UIDragItem,
+        session: any UIDragSession
+    ) -> UITargetedDragPreview? {
+        guard let view = interaction.view, view.window != nil,
+              let rect = liftingRect, !rect.isNull, rect.width > 8, rect.height > 8 else {
+            return nil
+        }
+        let params = UIPreviewParameters()
+        params.backgroundColor = .clear
+        params.visiblePath = UIBezierPath(roundedRect: rect, cornerRadius: Corner.block)
+        return UITargetedDragPreview(view: view, parameters: params)
+    }
+
+    func dragInteraction(_ interaction: UIDragInteraction, session: any UIDragSession, didEndWith operation: UIDropOperation) {
+        liftingRect = nil
+        host?.touchedMedia = nil
+    }
+}
+#endif

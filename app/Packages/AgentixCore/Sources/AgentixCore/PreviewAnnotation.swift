@@ -263,9 +263,32 @@ public enum PreviewTargetRoute: Equatable, Sendable {
 public enum PreviewFilename {
     public static func suggested(from rawURL: String, draftName: String? = nil) -> String {
         let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty || trimmed.hasPrefix("data:") { return "Image" }
+        if trimmed.isEmpty || trimmed.hasPrefix("data:") {
+            if let draft = draftName?.trimmingCharacters(in: .whitespacesAndNewlines), !draft.isEmpty {
+                return sanitize(draft)
+            }
+            return "Image"
+        }
         if trimmed.hasPrefix("swarm://draft/") {
             return sanitize(draftName ?? "")
+        }
+        if trimmed.hasPrefix("swarm://media/") {
+            if let draft = draftName?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !draft.isEmpty,
+               !(draft as NSString).pathExtension.isEmpty {
+                return sanitize(draft)
+            }
+            if let components = URLComponents(string: trimmed),
+               let src = components.queryItems?.first(where: { $0.name == "src" })?.value,
+               !src.isEmpty {
+                let fromSrc = suggested(from: src, draftName: nil)
+                if !(fromSrc as NSString).pathExtension.isEmpty {
+                    return fromSrc
+                }
+            }
+            if let draft = draftName?.trimmingCharacters(in: .whitespacesAndNewlines), !draft.isEmpty {
+                return sanitize(draft)
+            }
         }
         var pathPart: String
         if let components = URLComponents(string: trimmed), components.scheme != nil {

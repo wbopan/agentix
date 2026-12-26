@@ -295,3 +295,123 @@ public enum SwipeNavigationPolicy {
         return false
     }
 }
+
+/// Pure decision rules for iPadOS continuous trackpad two-finger navigation and split right-pane
+/// leading-edge touch swipe-back.
+public enum IOSTrackpadSwipePolicy {
+    /// Classifies a UIKit continuous trackpad pan using a consistent-unit vector (either both axes
+    /// in translation points once movement >= `translationCutoff`, or both axes in velocity pt/s),
+    /// never mixing points on one axis with pt/s on the other.
+    public static func classifyPan(
+        translationX: Double,
+        translationY: Double,
+        velocityX: Double,
+        velocityY: Double,
+        translationCutoff: Double = 4.0,
+        axisRatio: Double = 1.5
+    ) -> SwipeNavigationPolicy.AxisDecision {
+        if max(abs(translationX), abs(translationY)) >= translationCutoff {
+            return SwipeNavigationPolicy.classify(
+                accumX: translationX,
+                accumY: translationY,
+                horizontalThreshold: translationCutoff,
+                verticalLockThreshold: 6.0,
+                axisRatio: axisRatio
+            )
+        }
+        return SwipeNavigationPolicy.classify(
+            accumX: velocityX,
+            accumY: velocityY,
+            horizontalThreshold: 60.0,
+            verticalLockThreshold: 80.0,
+            axisRatio: axisRatio
+        )
+    }
+
+    /// Directional progress in `0...1` for a UIKit pan translation along `direction`.
+    public static func panProgress(
+        translationX: Double,
+        direction: SwipeDirection,
+        fullTravel: Double = 140.0
+    ) -> Double {
+        let signed = direction == .back ? translationX : -translationX
+        return min(1.0, max(0.0, signed / max(1.0, fullTravel)))
+    }
+
+    /// Whether a completed UIKit pan gesture commits navigation in `direction`.
+    /// Allows either crossing the travel threshold or a decisive flick along `direction`,
+    /// while rejecting releases where the user reversed direction cleanly.
+    public static func shouldCommitPan(
+        translationX: Double,
+        velocityX: Double,
+        direction: SwipeDirection,
+        commitDistance: Double = 64.0,
+        flickDistance: Double = 24.0,
+        flickVelocity: Double = 420.0,
+        reverseVelocityCutoff: Double = -120.0
+    ) -> Bool {
+        let signedT = direction == .back ? translationX : -translationX
+        let signedV = direction == .back ? velocityX : -velocityX
+        guard signedT > 0, signedV >= reverseVelocityCutoff else { return false }
+        return signedT >= commitDistance || (signedT >= flickDistance && signedV >= flickVelocity)
+    }
+
+    /// Whether a leading-edge direct touch inside a side-by-side split right pane may start swipe-back.
+    public static func allowsPaneEdgeBack(
+        startX: Double,
+        startY: Double,
+        containerHeight: Double,
+        edgeInset: Double = 44.0,
+        bottomExclude: Double = 20.0,
+        canGoBackPane: Bool,
+        webHandlesOwnHistory: Bool,
+        isExcludedSurface: Bool,
+        horizontalProbe: HorizontalScrollProbe
+    ) -> Bool {
+        guard canGoBackPane, !webHandlesOwnHistory, !isExcludedSurface else { return false }
+        guard startX >= 0, startX <= edgeInset else { return false }
+        guard startY <= max(0, containerHeight - bottomExclude) else { return false }
+        return horizontalProbe.allowsSwipe(in: .back)
+    }
+}
+
+/// Pure smart-zoom and fit-detent policy for PDF viewing (pinch bounds, double-tap zoom toggle,
+/// and pinch-back-to-fit haptic detent).
+public enum PDFZoomPolicy {
+    public static func scaleBounds(fitScale: Double) -> (min: Double, max: Double) {
+        let fit = max(0.05, fitScale)
+        return (min: fit, max: max(4.0, fit * 4.0))
+    }
+
+    /// Computes the target scale for a double-tap smart zoom on a PDF page.
+    /// When zoomed beyond `fitScale * 1.05`, snaps back to fit-width; otherwise zooms into `fitScale * zoomMultiplier`.
+    public static func doubleTapTarget(
+        currentScale: Double,
+        fitScale: Double,
+        maxScale: Double,
+        zoomMultiplier: Double = 2.2
+    ) -> (scale: Double, resetsToFit: Bool) {
+        let fit = max(0.05, fitScale)
+        let upper = max(fit, maxScale)
+        if currentScale > fit * 1.05 {
+            return (scale: fit, resetsToFit: true)
+        }
+        return (scale: min(upper, fit * zoomMultiplier), resetsToFit: false)
+    }
+
+    /// Tracks pinch-zoom state to emit a single tactile detent when returning to fit-width scale.
+    public static func pinchDetentTransition(
+        currentScale: Double,
+        fitScale: Double,
+        wasZoomed: Bool
+    ) -> (wasZoomed: Bool, fireDetent: Bool) {
+        let fit = max(0.05, fitScale)
+        if currentScale > fit * 1.10 {
+            return (wasZoomed: true, fireDetent: false)
+        }
+        if wasZoomed && currentScale <= fit * 1.02 {
+            return (wasZoomed: false, fireDetent: true)
+        }
+        return (wasZoomed: wasZoomed, fireDetent: false)
+    }
+}

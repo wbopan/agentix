@@ -9,6 +9,41 @@ public enum MacCloseAction: Equatable, Sendable {
     case closeWindow
 }
 
+/// Priority order for iOS/iPadOS `⌘W` (`File > Close`) across presented modals/sheets,
+/// Command Center, right-pane subpages, and an open split/overlay right pane.
+public enum IOSCloseAction: Equatable, Sendable {
+    case dismissModal
+    case dismissPalette
+    case closeSubpage
+    case closePane
+}
+
+/// Pure step/clamp rules for app-wide `Prefs.textScale` (`⌘+` / `⌘-` / `⌘0` and Settings slider).
+public enum TextScalePolicy {
+    public static let defaultScale: Double = 1.0
+    public static let scales: [Double] = [0.85, 0.92, 1.0, 1.08, 1.16, 1.25, 1.35]
+
+    public static func nearestIndex(for current: Double, in scales: [Double] = scales) -> Int {
+        guard !scales.isEmpty else { return 0 }
+        let normalized = current > 0 ? current : defaultScale
+        return scales.enumerated().min { abs($0.element - normalized) < abs($1.element - normalized) }?.offset ?? 0
+    }
+
+    public static func step(from current: Double, delta: Int, in scales: [Double] = scales) -> (scale: Double, changed: Bool) {
+        guard !scales.isEmpty else { return (defaultScale, false) }
+        let currentIdx = nearestIndex(for: current, in: scales)
+        let targetIdx = max(0, min(scales.count - 1, currentIdx + delta))
+        let target = scales[targetIdx]
+        let normalized = current > 0 ? current : defaultScale
+        return (target, abs(target - normalized) > 0.001)
+    }
+
+    public static func reset(from current: Double) -> (scale: Double, changed: Bool) {
+        let normalized = current > 0 ? current : defaultScale
+        return (defaultScale, abs(normalized - defaultScale) > 0.001)
+    }
+}
+
 /// Pure rules for right-pane persistence, focus routing, and Command Center navigation.
 /// In the flat agent architecture every board agent is a peer: there are no coordinator/worker
 /// ownership trees or top-level vs worker sidebar filters.
@@ -87,6 +122,21 @@ public enum SwarmRouting {
         if hasPalette { return .dismissPalette }
         if hasSubpage { return .closeSubpage }
         if hasClosableWindow { return .closeWindow }
+        return nil
+    }
+
+    /// Decides what iOS/iPadOS `⌘W` (`File > Close`) closes first: a presented sheet/modal,
+    /// the Command Center overlay, an active right-pane subpage (or archive member), or an open right pane.
+    public static func iosCloseAction(
+        hasModal: Bool,
+        hasPalette: Bool,
+        hasSubpage: Bool,
+        hasOpenPane: Bool
+    ) -> IOSCloseAction? {
+        if hasModal { return .dismissModal }
+        if hasPalette { return .dismissPalette }
+        if hasSubpage { return .closeSubpage }
+        if hasOpenPane { return .closePane }
         return nil
     }
 }

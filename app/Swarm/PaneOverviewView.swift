@@ -1,5 +1,6 @@
 import AgentixCore
 import SwiftUI
+import UniformTypeIdentifiers
 #if os(macOS)
 import AppKit
 #else
@@ -396,6 +397,7 @@ struct PaneOverviewView: View {
                             }
                             .frame(width: 132)
                             .contextMenu { deliverableContextMenu(item) }
+                            .onDrag { deliverableDragProvider(item) }
                         }
                     }
                 }
@@ -494,6 +496,7 @@ struct PaneOverviewView: View {
                         openDeliverable(item)
                     }
                     .contextMenu { deliverableContextMenu(item) }
+                    .onDrag { deliverableDragProvider(item) }
                 }
             }
         }
@@ -555,6 +558,31 @@ struct PaneOverviewView: View {
         }
         .buttonStyle(OverviewRowButtonStyle())
         .contextMenu { deliverableContextMenu(item) }
+        .onDrag { deliverableDragProvider(item) }
+    }
+
+    private func deliverableDragProvider(_ item: OverviewDeliverable) -> NSItemProvider {
+        if let externalURL = item.externalWebURL {
+            let provider = NSItemProvider(object: externalURL as NSURL)
+            provider.suggestedName = PreviewFilename.sanitize(item.name)
+            return provider
+        }
+        if !item.opensAsFile, let rawURL = item.url, rawURL.hasPrefix("/v1/") {
+            let appModel = model
+            let name = item.name.isEmpty ? PreviewFilename.suggested(from: rawURL) : item.name
+            return FileDragProvider.asyncProvider(name: name, fallbackType: .data) {
+                try? await appModel.api.data(rawURL, timeout: 120)
+            }
+        }
+        if let path = item.path, path.hasPrefix("/") {
+            let fileRef = FileRef(path: path, machine: item.machine)
+            let appModel = model
+            return FileDragProvider.asyncProvider(name: fileRef.name, fallbackType: .data) {
+                try? await appModel.api.data(fileRef.rawPath, timeout: 120)
+            }
+        }
+        let fallback = item.relPath ?? item.name
+        return NSItemProvider(object: fallback as NSString)
     }
 
     @ViewBuilder

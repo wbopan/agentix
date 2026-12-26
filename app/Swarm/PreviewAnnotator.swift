@@ -23,6 +23,9 @@ struct PreviewTextSelection: Equatable, Sendable {
 @MainActor
 final class ImageViewportTracker {
     var mapViewRectToNormalizedImage: ((CGRect) -> CGRect?)?
+    var zoomIn: (() -> Void)?
+    var zoomOut: (() -> Void)?
+    var resetZoom: (() -> Void)?
 }
 
 /// Renders a single expanded spotlight context image around a normalized `[0, 1]` selection rectangle.

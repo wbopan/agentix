@@ -9,6 +9,7 @@ import UIKit
 /// Native full-screen / sheet image viewer opened when tapping any image in the WebView transcript or composer.
 struct MediaPreviewSheet: View {
     @Environment(AppModel.self) private var model
+    @Environment(Nav.self) private var nav: Nav?
     @Environment(\.dismiss) private var dismiss
 
     let urls: [String]
@@ -120,6 +121,18 @@ struct MediaPreviewSheet: View {
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: urls.count > 1 ? .automatic : .never))
+                .background(
+                    IOSMediaTrackpadSwipeHost(
+                        canPrevious: !capturingRegion && index > 0,
+                        canNext: !capturingRegion && index + 1 < urls.count,
+                        onPrevious: {
+                            if index > 0 { withAnimation(Motion.standard) { index -= 1 } }
+                        },
+                        onNext: {
+                            if index + 1 < urls.count { withAnimation(Motion.standard) { index += 1 } }
+                        }
+                    )
+                )
 #endif
             }
 
@@ -211,8 +224,27 @@ struct MediaPreviewSheet: View {
                 }
             }
         }
-        .onChange(of: index) { _, _ in
+        .onAppear {
+            nav?.keys.previewViewport = viewportTracker
+            nav?.keys.previewCapturingRegion = capturingRegion
+        }
+        .onDisappear {
+            if nav?.keys.previewViewport === viewportTracker {
+                nav?.keys.previewViewport = nil
+            }
+            nav?.keys.previewCapturingRegion = false
+        }
+        .onChange(of: capturingRegion) { _, capturing in
+            nav?.keys.previewCapturingRegion = capturing
+        }
+        .onChange(of: index) { _, next in
             capturingRegion = false
+            if images[next] == nil {
+                viewportTracker.mapViewRectToNormalizedImage = nil
+                viewportTracker.zoomIn = nil
+                viewportTracker.zoomOut = nil
+                viewportTracker.resetZoom = nil
+            }
         }
         .background {
             Group {
@@ -378,6 +410,33 @@ struct ZoomableImageView: UIViewRepresentable {
                 imageViewUnscaledSize: imageView.bounds.size,
                 imageSize: image.size
             )
+        }
+        viewport?.zoomIn = { [weak scroll] in
+            guard let scroll else { return }
+            let next = min(scroll.maximumZoomScale, max(scroll.minimumZoomScale, scroll.zoomScale * 1.35))
+            if abs(next - scroll.zoomScale) > 0.01 {
+                scroll.setZoomScale(next, animated: true)
+                Haptics.selection()
+            } else {
+                Haptics.detent()
+            }
+        }
+        viewport?.zoomOut = { [weak scroll] in
+            guard let scroll else { return }
+            let next = max(scroll.minimumZoomScale, scroll.zoomScale / 1.35)
+            if abs(next - scroll.zoomScale) > 0.01 {
+                scroll.setZoomScale(next, animated: true)
+                if next <= 1.02 { Haptics.detent() } else { Haptics.selection() }
+            } else {
+                Haptics.detent()
+            }
+        }
+        viewport?.resetZoom = { [weak scroll] in
+            guard let scroll else { return }
+            if scroll.zoomScale > 1.02 {
+                scroll.setZoomScale(1, animated: true)
+            }
+            Haptics.detent()
         }
     }
 

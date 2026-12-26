@@ -70,7 +70,7 @@ enum Prefs {
     }
 
     /// The text sizes the slider stops at, as a scale of the platform's own body size.
-    static let textScales: [Double] = [0.85, 0.92, 1, 1.08, 1.16, 1.25, 1.35]
+    static let textScales: [Double] = TextScalePolicy.scales
 
     static func colorScheme(_ value: String) -> ColorScheme? {
         switch value {
