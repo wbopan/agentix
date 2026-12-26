@@ -160,70 +160,87 @@ struct UnifiedTraceStudioView: View {
             }
         } trailing: {
             HStack(spacing: ui(8)) {
-                ContextRingButton(info: info) {
-                    showContextPopover.toggle()
+                ContextRingButton(info: info, infoLoadFailed: infoLoadFailed) {
+                    if showContextPopover {
+                        showContextPopover = false
+                    } else {
+                        showTriggersPopover = false
+                        showContextPopover = true
+                    }
                 }
                 .popover(isPresented: $showContextPopover, arrowEdge: .top) {
-                    ContextUsagePanel(info: info)
-                        .padding(16)
-                        .frame(width: ui(340))
-                        .background(Color.paper)
+                    ContextUsagePanel(
+                        info: info,
+                        infoLoadFailed: infoLoadFailed,
+                        onRetryInfo: {
+                            infoLoadFailed = false
+                            infoReloadNonce += 1
+                        }
+                    )
+                    .padding(16)
+                    .frame(width: ui(340))
+                    .background(Color.paper)
                 }
 
-                if triggerCount > 0 {
-                    ModalGlassCluster {
-                        Button { showTriggersPopover.toggle() } label: {
-                            HStack(spacing: 4.5) {
-                                Image(systemName: "bell")
-                                    .font(.system(size: ModalMetrics.capsuleIconSize, weight: .medium))
-                                Text("\(triggerCount)")
-                                    .font(.ui(size: ModalMetrics.capsuleFontSize, weight: .medium))
-                                    .monospacedDigit()
+                HStack(spacing: 0) {
+                    if triggerCount > 0 {
+                        ModalGlassCluster {
+                            Button {
+                                if showTriggersPopover {
+                                    showTriggersPopover = false
+                                } else {
+                                    showContextPopover = false
+                                    showTriggersPopover = true
+                                }
+                            } label: {
+                                HStack(spacing: 4.5) {
+                                    Image(systemName: "bell")
+                                        .font(.system(size: ModalMetrics.capsuleIconSize, weight: .medium))
+                                    Text("\(triggerCount)")
+                                        .font(.ui(size: ModalMetrics.capsuleFontSize, weight: .medium))
+                                        .monospacedDigit()
+                                }
+                                .foregroundStyle(Color.primary)
+                                .padding(.horizontal, 9)
+                                .frame(height: ModalMetrics.buttonSize - 4)
+                                .hitArea(.capsule)
                             }
-                            .foregroundStyle(Color.primary)
-                            .padding(.horizontal, 9)
-                            .frame(height: ModalMetrics.buttonSize - 4)
-                            .hitArea(.capsule)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(triggerCount) active triggers")
-                        .popover(isPresented: $showTriggersPopover, arrowEdge: .top) {
-                            ScrollView {
-                                TriggersPanel(id: id, info: info, dismissAndRun: dismissAndRun)
-                                    .padding(16)
-                            }
-                            .frame(width: ui(360), height: ui(320))
-                            .background(Color.paper)
-                            .environment(model)
-                        }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(triggerCount == 1 ? "1 active trigger" : "\(triggerCount) active triggers")
 
-                        ModalGlassClusterDivider()
+                            ModalGlassClusterDivider()
 
+                            AgentDetailMoreMenu(
+                                id: id,
+                                state: state,
+                                recycling: $recycling,
+                                clustered: true,
+                                dismissAndRun: dismissAndRun
+                            )
+                        }
+                    } else {
                         AgentDetailMoreMenu(
                             id: id,
                             state: state,
                             recycling: $recycling,
-                            clustered: true,
+                            showTriggersAction: {
+                                showContextPopover = false
+                                showTriggersPopover = true
+                            },
+                            triggerCount: 0,
+                            clustered: false,
                             dismissAndRun: dismissAndRun
                         )
                     }
-                } else {
-                    AgentDetailMoreMenu(
-                        id: id,
-                        state: state,
-                        recycling: $recycling,
-                        showTriggersAction: { showTriggersPopover = true },
-                        triggerCount: 0,
-                        clustered: false,
-                        dismissAndRun: dismissAndRun
-                    )
-                    .popover(isPresented: $showTriggersPopover, arrowEdge: .top) {
+                }
+                .popover(isPresented: $showTriggersPopover, arrowEdge: .top) {
+                    ScrollView {
                         TriggersPanel(id: id, info: info, dismissAndRun: dismissAndRun)
                             .padding(16)
-                            .frame(width: ui(340))
-                            .background(Color.paper)
-                            .environment(model)
                     }
+                    .frame(width: ui(350), height: triggerCount > 0 ? ui(320) : ui(140))
+                    .background(Color.paper)
+                    .environment(model)
                 }
 
                 ModalGlassCloseButton { dismiss() }

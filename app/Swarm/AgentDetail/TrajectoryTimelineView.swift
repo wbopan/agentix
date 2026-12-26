@@ -36,18 +36,10 @@ enum SpendGranularity: Int, CaseIterable, Identifiable {
     case h1 = 3600
 
     var id: Int { rawValue }
-    var label: String {
-        switch self {
-        case .m1: return "1m"
-        case .m5: return "5m"
-        case .m15: return "15m"
-        case .h1: return "1h"
-        }
-    }
     var seconds: Double { Double(rawValue) }
 }
 
-// MARK: - Clean 2-Track Context & Spend Timeline
+// MARK: - Clean 2-Track Context & Activity Timeline
 
 struct TrajectorySnapshot {
     var start: Double
@@ -55,10 +47,7 @@ struct TrajectorySnapshot {
     var bucketSeconds: Double
     var spend: [Double]
     var calls: [Int]
-    var windowSliceStart: Int
-    var spendWindowTotal: Double
     var windowMaxSpend: Double
-    var spend24h: Double
     var spend72h: Double
     var estimated: Bool
     var maxContext: Int
@@ -67,7 +56,6 @@ struct TrajectorySnapshot {
     var points: [TimelineContextPoint]
     var recycles: [Double]
     var compactions: [Double]
-    var activeGranularity: SpendGranularity
 }
 
 struct TrajectoryTimelineView: View {
@@ -93,40 +81,34 @@ struct TrajectoryTimelineView: View {
 
         // Pick best available spend bucket series matching the adaptive target density,
         // falling back gracefully when connected to an older runner without 1m/5m arrays.
-        let activeGran: SpendGranularity
         let rawStart: Double
         let bucketSec: Double
         let rawSpend: [Double]
         let rawCalls: [Int]
 
         if targetGran == .m1, let s1 = t72?.spend1m, !s1.isEmpty, let st1 = t72?.spend1mStart {
-            activeGran = .m1
             rawStart = st1
             bucketSec = 60
             rawSpend = s1
             rawCalls = t72?.calls1m ?? Array(repeating: 0, count: s1.count)
         } else if (targetGran == .m5 || targetGran == .m1),
                   let s5 = t72?.spend5m, !s5.isEmpty, let st5 = t72?.spend5mStart {
-            activeGran = .m5
             rawStart = st5
             bucketSec = 300
             rawSpend = s5
             rawCalls = t72?.calls5m ?? Array(repeating: 0, count: s5.count)
         } else if targetGran != .h1,
                   let s15 = t72?.spend15m, !s15.isEmpty, let st15 = t72?.fineStart {
-            activeGran = .m15
             rawStart = st15
             bucketSec = t72?.fineBucketSeconds ?? 900
             rawSpend = s15
             rawCalls = t72?.calls15m ?? Array(repeating: 0, count: s15.count)
         } else if let t72 {
-            activeGran = .h1
             rawStart = t72.start
             bucketSec = max(60, t72.bucketSeconds)
             rawSpend = t72.hourlySpend
             rawCalls = t72.hourlyCalls ?? Array(repeating: 0, count: t72.hourlySpend.count)
         } else if let act48 {
-            activeGran = .h1
             rawStart = act48.start
             bucketSec = 3600
             var hourly: [Double] = []
@@ -138,7 +120,6 @@ struct TrajectoryTimelineView: View {
             rawSpend = hourly
             rawCalls = Array(repeating: 0, count: hourly.count)
         } else {
-            activeGran = targetGran
             let count = max(24, Int((window.seconds / targetGran.seconds).rounded()))
             rawStart = floor(end / targetGran.seconds) * targetGran.seconds - Double(count - 1) * targetGran.seconds
             bucketSec = targetGran.seconds
@@ -158,7 +139,6 @@ struct TrajectoryTimelineView: View {
         let visibleSlots = min(rawSpend.count, max(1, Int((window.seconds / bucketSec).rounded())))
         let sliceStart = max(0, rawSpend.count - visibleSlots)
         let slice = Array(rawSpend[sliceStart..<rawSpend.count])
-        let windowTotal = slice.reduce(0, +)
         let maxVal = slice.max() ?? 0
 
         let allSpendTotal = rawSpend.reduce(0, +)
@@ -168,10 +148,7 @@ struct TrajectoryTimelineView: View {
             bucketSeconds: bucketSec,
             spend: rawSpend,
             calls: rawCalls,
-            windowSliceStart: sliceStart,
-            spendWindowTotal: windowTotal,
             windowMaxSpend: maxVal,
-            spend24h: t72?.spend24h ?? info?.cost48h?.total ?? windowTotal,
             spend72h: max(t72?.spend72h ?? 0, allSpendTotal),
             estimated: t72?.estimated ?? info?.cost48h?.estimated ?? info?.cost?.estimated ?? false,
             maxContext: declaredMax > 0 ? declaredMax : peakTok,
@@ -179,9 +156,26 @@ struct TrajectoryTimelineView: View {
             usedContext: info?.context.map(\.used) ?? (rawSeries.last?.1 ?? 0),
             points: points,
             recycles: (t72?.recycles ?? act48?.recycles ?? []).sorted(),
-            compactions: (t72?.compactions ?? act48?.compactions ?? []).sorted(),
-            activeGranularity: activeGran
+            compactions: (t72?.compactions ?? act48?.compactions ?? []).sorted()
         )
+    }
+
+    private func timelineAccessibilityValue(_ snap: TrajectorySnapshot) -> String {
+        if info == nil {
+            return infoLoadFailed ? "Timeline unavailable" : "Loading timeline"
+        }
+        var parts: [String] = []
+        if let pct = TimelineTrackGeometry.contextPercent(used: snap.usedContext, max: snap.maxContext),
+           snap.hasDeclaredContextLimit {
+            parts.append("Context \(compact(snap.usedContext)) of \(compact(snap.maxContext)), \(pct)%")
+        } else if snap.usedContext > 0 {
+            parts.append("Context \(compact(snap.usedContext)) used")
+        }
+        parts.append("\(window.label) window")
+        if let sel = selectedReadout(snap) {
+            parts.append("Selected \(sel)")
+        }
+        return parts.joined(separator: ", ")
     }
 
     private func selectedReadout(_ snap: TrajectorySnapshot) -> String? {
@@ -316,19 +310,26 @@ struct TrajectoryTimelineView: View {
                             .frame(width: contentW, height: canvasHeight)
                             .contentShape(.rect)
                             .onTapGesture { loc in
+                                guard info != nil else { return }
                                 let ts = snap.start + Double(loc.x) / max(0.0001, pxPerSec)
                                 let idx = Int(floor((ts - snap.start) / snap.bucketSeconds))
                                 guard idx >= 0, idx < snap.spend.count else { return }
+                                let next: Int? = (selectedSlotIdx == idx) ? nil : idx
                                 withAnimation(Motion.quick) {
-                                    selectedSlotIdx = (selectedSlotIdx == idx) ? nil : idx
+                                    selectedSlotIdx = next
                                 }
-                                onSelectSlotTimestamp?(ts)
+                                if next != nil {
+                                    onSelectSlotTimestamp?(ts)
+                                }
                             }
                         }
                         .defaultScrollAnchor(.trailing, for: .initialOffset)
                         .id("\(window.rawValue)-\(info != nil ? 1 : 0)")
                         .transaction { $0.animation = nil }
                     }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Context and activity timeline")
+                    .accessibilityValue(timelineAccessibilityValue(snap))
                 }
             }
             .frame(height: canvasHeight)
@@ -354,10 +355,13 @@ struct TrajectoryTimelineView: View {
                         .hitArea(.rect)
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(active ? .isSelected : [])
             }
         }
         .padding(2)
         .background(Color.pillFill, in: .rect(cornerRadius: Corner.row))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Timeline window")
     }
 
     private func drawLeftAxis(

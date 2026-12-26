@@ -341,7 +341,7 @@ struct TraceItemReader: View {
             if embedded {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     dottedKeyLabel(prop, muted: mutedKey)
-                        .frame(minWidth: 180, maxWidth: 235, alignment: .leading)
+                        .frame(minWidth: 120, maxWidth: 235, alignment: .leading)
                     scalarValueView(prop)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }

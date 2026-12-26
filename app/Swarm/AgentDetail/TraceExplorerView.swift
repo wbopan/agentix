@@ -189,7 +189,7 @@ struct TraceExplorerView: View {
                         lastID: items.last?.id
                     )
                 }
-                .frame(minWidth: ui(410), idealWidth: ui(468), maxWidth: ui(540), maxHeight: .infinity)
+                .frame(minWidth: ui(310), idealWidth: ui(440), maxWidth: ui(540), maxHeight: .infinity)
 
                 Rectangle()
                     .fill(Color.cardHairline)
@@ -290,9 +290,11 @@ struct TraceExplorerView: View {
                         .monospacedDigit()
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .contentShape(.rect)
+                        .hitArea(.rect)
                 }
                 .agentDetailQuietMenu()
+                .accessibilityLabel("Turn \(currentIndex + 1) of \(total)")
+                .accessibilityHint("Jump to a turn")
             } else {
                 Text("No turns")
                     .font(.ui(size: 12))

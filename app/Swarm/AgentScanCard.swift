@@ -32,14 +32,19 @@ struct AgentCardSheet: View {
     var initialTab: AgentDetailTab = .status
     let scheduleAfterDismiss: (@escaping @MainActor () -> Void) -> Void
 
+    private enum PhoneOverlaySheet: String, Identifiable {
+        case context
+        case triggers
+        var id: String { rawValue }
+    }
+
     @State private var selectedDetent: PresentationDetent = .large
     @State private var info: SessionInfo?
     @State private var infoLoadFailed = false
     @State private var infoReloadNonce = 0
     @State private var window: TimelineWindow = .h24
     @State private var selectedSlotIdx: Int? = nil
-    @State private var showContextSheet = false
-    @State private var showTriggersSheet = false
+    @State private var activeOverlaySheet: PhoneOverlaySheet? = nil
     @State private var recycling = false
     @State private var jumpToTimestamp: Double? = nil
     @State private var navPath = NavigationPath()
@@ -147,50 +152,59 @@ struct AgentCardSheet: View {
 #endif
             }
         }
-        .sheet(isPresented: $showContextSheet) {
-            ScrollView {
-                ContextUsagePanel(info: info)
-                    .padding(.top, 8)
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 20)
-            }
-            .background(Color.paper.ignoresSafeArea())
-            .safeAreaBar(edge: .top, spacing: 0) {
-                ModalInspectorHeader {
-                    Text("Context & Usage")
-                        .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
-                        .foregroundStyle(Color.primary)
-                        .lineLimit(1)
-                } trailing: {
-                    ModalGlassCloseButton { showContextSheet = false }
+        .sheet(item: $activeOverlaySheet) { sheet in
+            Group {
+                switch sheet {
+                case .context:
+                    ScrollView {
+                        ContextUsagePanel(
+                            info: info,
+                            infoLoadFailed: infoLoadFailed,
+                            onRetryInfo: {
+                                infoLoadFailed = false
+                                infoReloadNonce += 1
+                            }
+                        )
+                        .padding(.top, 8)
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 20)
+                    }
+                    .background(Color.paper.ignoresSafeArea())
+                    .safeAreaBar(edge: .top, spacing: 0) {
+                        ModalInspectorHeader {
+                            Text("Context & Usage")
+                                .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
+                                .foregroundStyle(Color.primary)
+                                .lineLimit(1)
+                        } trailing: {
+                            ModalGlassCloseButton { activeOverlaySheet = nil }
+                        }
+                    }
+                case .triggers:
+                    ScrollView {
+                        TriggersPanel(id: id, info: info) { action in
+                            activeOverlaySheet = nil
+                            scheduleAfterDismiss(action)
+                            dismiss()
+                        }
+                        .padding(.top, 8)
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 20)
+                    }
+                    .background(Color.paper.ignoresSafeArea())
+                    .safeAreaBar(edge: .top, spacing: 0) {
+                        ModalInspectorHeader {
+                            Text("Triggers")
+                                .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
+                                .foregroundStyle(Color.primary)
+                                .lineLimit(1)
+                        } trailing: {
+                            ModalGlassCloseButton { activeOverlaySheet = nil }
+                        }
+                    }
+                    .environment(model)
                 }
             }
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-        }
-        .sheet(isPresented: $showTriggersSheet) {
-            ScrollView {
-                TriggersPanel(id: id, info: info) { action in
-                    showTriggersSheet = false
-                    scheduleAfterDismiss(action)
-                    dismiss()
-                }
-                .padding(.top, 8)
-                .padding(.horizontal, 18)
-                .padding(.bottom, 20)
-            }
-            .background(Color.paper.ignoresSafeArea())
-            .safeAreaBar(edge: .top, spacing: 0) {
-                ModalInspectorHeader {
-                    Text("Triggers")
-                        .font(.ui(size: ModalMetrics.titleFontSize, weight: .semibold))
-                        .foregroundStyle(Color.primary)
-                        .lineLimit(1)
-                } trailing: {
-                    ModalGlassCloseButton { showTriggersSheet = false }
-                }
-            }
-            .environment(model)
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
@@ -301,13 +315,13 @@ struct AgentCardSheet: View {
             }
         } trailing: {
             HStack(spacing: 8) {
-                ContextRingButton(info: info) {
-                    showContextSheet = true
+                ContextRingButton(info: info, infoLoadFailed: infoLoadFailed) {
+                    activeOverlaySheet = .context
                 }
 
                 if triggerCount > 0 {
                     ModalGlassCluster {
-                        Button { showTriggersSheet = true } label: {
+                        Button { activeOverlaySheet = .triggers } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "bell")
                                     .font(.system(size: ModalMetrics.capsuleIconSize, weight: .medium))
@@ -321,7 +335,7 @@ struct AgentCardSheet: View {
                             .hitArea(.capsule)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("\(triggerCount) active triggers")
+                        .accessibilityLabel(triggerCount == 1 ? "1 active trigger" : "\(triggerCount) active triggers")
 
                         ModalGlassClusterDivider()
 
@@ -341,7 +355,7 @@ struct AgentCardSheet: View {
                         id: id,
                         state: state,
                         recycling: $recycling,
-                        showTriggersAction: { showTriggersSheet = true },
+                        showTriggersAction: { activeOverlaySheet = .triggers },
                         triggerCount: 0,
                         dismissAndRun: { action in
                             scheduleAfterDismiss(action)

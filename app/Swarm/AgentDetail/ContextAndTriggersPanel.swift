@@ -10,8 +10,10 @@ import UIKit
 
 struct ContextRingButton: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let info: SessionInfo?
+    var infoLoadFailed: Bool = false
     let action: () -> Void
 
     private var used: Int { info?.context?.used ?? 0 }
@@ -39,12 +41,24 @@ struct ContextRingButton: View {
         if let pct = percent {
             return "Context \(pct)%, \(compact(used)) of \(compact(maxCtx))"
         }
+        if used > 0 {
+            return "Context \(compact(used)) used"
+        }
+        if info == nil && infoLoadFailed {
+            return "Context and usage unavailable"
+        }
         return "Context and usage"
     }
 
     private var tooltipText: String {
         if let pct = percent {
             return "Context \(compact(used)) / \(compact(maxCtx)) (\(pct)%)"
+        }
+        if used > 0 {
+            return "Context \(compact(used)) used"
+        }
+        if info == nil && infoLoadFailed {
+            return "Usage unavailable"
         }
         return "Context and usage"
     }
@@ -57,14 +71,18 @@ struct ContextRingButton: View {
 
         Button(action: action) {
             ZStack {
-                Circle()
-                    .stroke(trackColor, lineWidth: 2.3)
-                if visualTrim > 0 {
+                if info == nil && infoLoadFailed {
                     Circle()
-                        .trim(from: 0, to: visualTrim)
-                        .stroke(fillColor, style: StrokeStyle(lineWidth: 2.3, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
+                        .stroke(trackColor, style: StrokeStyle(lineWidth: 2.0, dash: [2.5, 2.5]))
+                } else {
+                    Circle()
+                        .stroke(trackColor, lineWidth: 2.3)
                 }
+                Circle()
+                    .trim(from: 0, to: visualTrim)
+                    .stroke(fillColor, style: StrokeStyle(lineWidth: 2.3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .opacity(visualTrim > 0 ? 1 : 0)
             }
             .frame(width: ringSize, height: ringSize)
             .frame(width: ModalMetrics.buttonSize, height: ModalMetrics.buttonSize)
@@ -81,7 +99,7 @@ struct ContextRingButton: View {
         .padHoverHighlight()
         .accessibilityLabel(accessibilityText)
         .help(tooltipText)
-        .animation(Motion.quick, value: visualTrim)
+        .animation(reduceMotion ? nil : Motion.quick, value: visualTrim)
     }
 }
 
@@ -91,6 +109,8 @@ struct ContextUsagePanel: View {
     @Environment(\.colorScheme) private var colorScheme
 
     let info: SessionInfo?
+    var infoLoadFailed: Bool = false
+    var onRetryInfo: (() -> Void)? = nil
 
     private struct ContextBucket: Identifiable {
         let id: String
@@ -101,7 +121,7 @@ struct ContextUsagePanel: View {
     }
 
     private var contextBuckets: [ContextBucket] {
-        guard let c = info?.context, c.max > 0 else { return [] }
+        guard let c = info?.context else { return [] }
         var messages = 0, tools = 0, thinking = 0, other = 0
         for g in c.groups where g.tokens > 0 {
             switch g.key ?? "" {
@@ -111,7 +131,10 @@ struct ContextUsagePanel: View {
             default: other += g.tokens
             }
         }
-        if messages + tools + thinking + other == 0, c.used > 0 { messages = c.used }
+        let sumTokens = messages + tools + thinking + other
+        if sumTokens == 0, c.used > 0 { messages = c.used }
+        let effectiveTotal = max(sumTokens, c.used)
+        let denom = max(c.max, effectiveTotal, 1)
         let raw: [(String, String, Int, Double)] = [
             ("messages", "Msg", messages, 0.84),
             ("tools", "Tools", tools, 0.54),
@@ -120,7 +143,7 @@ struct ContextUsagePanel: View {
         ]
         return raw.compactMap { id, label, tok, op in
             guard tok > 0 else { return nil }
-            return ContextBucket(id: id, label: label, tokens: tok, share: min(1.0, Double(tok) / Double(c.max)), opacity: op)
+            return ContextBucket(id: id, label: label, tokens: tok, share: min(1.0, Double(tok) / Double(denom)), opacity: op)
         }
     }
 
@@ -165,12 +188,42 @@ struct ContextUsagePanel: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: ui(14)) {
-            contextSection
-            Rectangle()
-                .fill(Color.cardHairline)
-                .frame(height: 0.5)
-            usageSection
+        if info == nil {
+            HStack(spacing: 8) {
+                if infoLoadFailed {
+                    Text("Usage details unavailable")
+                        .font(.ui(size: 12))
+                        .foregroundStyle(Color(.tertiaryLabel))
+                    Spacer(minLength: 8)
+                    if let onRetryInfo {
+                        Button(action: onRetryInfo) {
+                            Text("Retry")
+                                .font(.ui(size: 11.5, weight: .medium))
+                                .foregroundStyle(Color.ink2)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Color.pillFill, in: .capsule)
+                                .hitArea(.capsule)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else {
+                    NativeSpinner(size: 11)
+                    Text("Loading usage…")
+                        .font(.ui(size: 12))
+                        .foregroundStyle(Color(.tertiaryLabel))
+                    Spacer(minLength: 0)
+                }
+            }
+            .padding(.vertical, 4)
+        } else {
+            VStack(alignment: .leading, spacing: ui(14)) {
+                contextSection
+                Rectangle()
+                    .fill(Color.cardHairline)
+                    .frame(height: 0.5)
+                usageSection
+            }
         }
     }
 
@@ -223,6 +276,7 @@ struct ContextUsagePanel: View {
                         }
                         Spacer(minLength: 0)
                     }
+                    .frame(width: totalW, alignment: .leading)
                     .clipShape(Capsule())
                 }
             }

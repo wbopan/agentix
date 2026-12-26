@@ -44,8 +44,8 @@ public enum TimelineTickLayout {
 }
 
 /// Shared vertical layout geometry and bounded context scaling for Agent Detail's two-track
-/// Context & Spend timeline (Proposal B: bounded `[0K .. max]` context band on top, slim spend
-/// bar track below separated by an explicit gutter, and a dedicated non-scrolling left axis rail).
+/// Context & Activity timeline (bounded `[0K .. max]` context band on top, slim unlabeled
+/// activity bar track below separated by an explicit gutter, and a dedicated non-scrolling left axis rail).
 public struct TimelineTrackGeometry: Equatable, Sendable {
     /// Context utilization ratio at or above which the top ceiling cue warms to amber.
     public static let nearLimitThreshold: Double = 0.85
@@ -148,23 +148,6 @@ public struct TimelineTrackGeometry: Equatable, Sendable {
         if windowPeak.isFinite, windowPeak > minVisibleSpend { return max(0.01, windowPeak) }
         if allPeak.isFinite, allPeak > minVisibleSpend { return max(0.01, allPeak) }
         return 0.05
-    }
-
-    /// Compact dollar label for the spend track's left-axis ceiling (nil when no spend exists).
-    /// Clamps sub-cent visible values to `$0.01` to match `spendScaleCeiling` and compresses `>= $1K`.
-    public static func spendAxisLabel(maxSpend: Double) -> String? {
-        guard maxSpend.isFinite, maxSpend > minVisibleSpend else { return nil }
-        let v = max(0.01, maxSpend)
-        if v >= 999.5 {
-            let k = v / 1000.0
-            if k >= 9.95 {
-                return String(format: "$%.0fK", k)
-            }
-            return String(format: "$%.1fK", k)
-        }
-        if v >= 9.95 { return String(format: "$%.0f", v) }
-        if v >= 0.995 { return String(format: "$%.1f", v) }
-        return String(format: "$%.2f", v)
     }
 
     /// Returns context points within `[windowStart, windowEnd]` plus an interpolated or idle-held
