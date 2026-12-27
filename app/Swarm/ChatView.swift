@@ -1046,20 +1046,20 @@ struct ChatView: View {
                 .buttonBorderShape(.circle)
                 .accessibilityLabel("Show Right Pane")
             }
-        } else {
-#if os(iOS)
-            if !sessionID.hasPrefix("new-") {
-                ToolbarItem(placement: .primaryAction) {
-                    ChatHeaderActionsCluster(
-                        sessionID: sessionID,
-                        height: PaneSafariBar.circleSize,
-                        onOpenDetail: openAgentDetail
-                    )
-                }
-                .sharedBackgroundVisibility(.hidden)
-            }
-#endif
         }
+#if os(iOS)
+        if nav.split && !sessionID.hasPrefix("new-") {
+            ToolbarItem(placement: .primaryAction) {
+                ChatHeaderActionsCluster(
+                    sessionID: sessionID,
+                    height: PaneSafariBar.circleSize,
+                    onOpenDetail: openAgentDetail
+                )
+                .padding(.trailing, (!nav.showPane || nav.paneCoversMain) ? PaneSafariBar.circleSize + 10 : 0)
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
+#endif
     }
 
     /// A link that has been down for 3 s, shown as a small pill floating above the composer. The app

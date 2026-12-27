@@ -27,7 +27,7 @@ struct HeaderContextRingGlyph: View {
 
     @State private var info: SessionInfo?
 
-    private var isWorking: Bool { model.agentState(sessionID).isBusy }
+    private var isWorking: Bool { model.agentState(sessionID)?.isBusy == true }
     private var used: Int { info?.context?.used ?? 0 }
     private var maxCtx: Int { info?.context?.max ?? 0 }
     private var fraction: Double {
@@ -36,7 +36,7 @@ struct HeaderContextRingGlyph: View {
     private var nearLimit: Bool {
         TimelineTrackGeometry.isNearContextLimit(used: used, max: maxCtx, hasDeclaredLimit: maxCtx > 0)
     }
-    var summaryLabel: String {
+    private var summaryLabel: String {
         if let pct = TimelineTrackGeometry.contextPercent(used: used, max: maxCtx) {
             return "Context \(pct)% (\(compact(used)) / \(compact(maxCtx)))"
         }
@@ -60,6 +60,7 @@ struct HeaderContextRingGlyph: View {
                 .opacity(visualTrim > 0 ? 1 : 0)
         }
         .frame(width: size, height: size)
+        .accessibilityValue(summaryLabel)
         .animation(reduceMotion ? nil : Motion.quick, value: visualTrim)
         .onChange(of: sessionID, initial: true) { _, next in
             info = next.hasPrefix("new-") ? nil : AgentCardInfoCache.get(next)
@@ -132,13 +133,7 @@ struct ChatHeaderActionsCluster: View {
                     .frame(width: slotWidth, height: height)
                     .hitArea(.circle)
             }
-#if os(macOS)
             .modifier(QuietMenu())
-#else
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-#endif
             .contentShape(.circle)
             .padHoverHighlight()
             .help("More Actions")

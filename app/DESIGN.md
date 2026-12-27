@@ -157,14 +157,19 @@ Use these; do not draw another version. Names are where the one implementation l
 - **The right-pane button (four dots) carries the peers' status dot** wherever it shows: closed pane,
  iPhone toolbar, and the open pane's bar while it shows a subpage and another interacted peer waits
  on a question (orange) or is working (green on the closed toggle).
-- **Title label (`ChatHeader`):**
- the agent's avatar (`AgentIcon`) placed immediately to the left of the plain title label in normal
+- **Title label (`ChatHeader`) and grouped header glass capsules (`ChatHeaderActionsCluster`, `PaneSafariBar`):**
+ the agent's avatar (`AgentIcon`) placed immediately to the left of the title label in normal
  primary ink (`.semibold` weight, `.primary`, matching standard inline navigation titles and
- `PaneTitle`, with no glass capsule or chevron). Tapping opens Agent Detail (`AgentCardSheet`). It
- is the toolbar's `.principal` item on iPhone/iPad (with `.sharedBackgroundVisibility(.hidden)`),
- the leading `.navigation` toolbar item on Mac (above `MacChatHeaderBar`'s translucent glass
- backdrop and bottom hairline, keeping empty titlebar space draggable and double-click-zoomable),
- and reused for worker titles in the right pane (`PaneSafariBar`) and iPhone drawer (`MembersView`).
+ `PaneTitle`, with no chevron). Tapping opens Agent Detail (`AgentCardSheet`). On Mac and wide
+ iPad split views, the title stays plain in the leading/principal slot while the trailing edge of
+ the main chat header carries one grouped 2-icon Liquid Glass capsule (`ChatHeaderActionsCluster`:
+ `[ HeaderContextRingGlyph (opens Agent Detail) | ellipsis (AgentMenu) ]`), mirrored symmetrically
+ by the right pane's grouped trailing Liquid Glass capsules (`[ + | Right Pane ]` on Overview and
+ `[ Open in Main | Right Pane ]` on peer chats in `PaneSafariBar`). On iPhone, the narrow 3-item
+ navigation bar keeps `[ Chats ]`, a centered floating Liquid Glass `ChatHeader` capsule carrying
+ an inline 14 pt context progress ring (tap opens Agent Detail; long-press opens `AgentMenu`), and
+ `[ Right Pane ]`. It is reused in plain mode for worker titles in the right pane (`PaneSafariBar`)
+ and iPhone drawer (`MembersView`).
 - **Native macOS `.principal` toolbar items:** Native macOS supports `ToolbarItem(placement:.principal)`
  inside `NavigationSplitView`'s detail column directly, so chat titles, Channels switcher, and
  Runtime section pickers use native toolbar items on both iOS/iPadOS and macOS (zero Catalyst
