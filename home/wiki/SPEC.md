@@ -33,5 +33,7 @@ Source: <YYYY-MM-DD, channel#seq and a short quote, or a verified source>
 
 Include the last two fields for feedback and project entries. Leave unknown reasons
 blank. Preserve quotes in their original language and use absolute dates. Link related
-topics with `[[slug]]`. Keep the whole page under 4 KB including frontmatter.
+topics with `[[slug]]`. When linking external docs or spreadsheets, note the `creator`
+and whether it is {{name}}-authored or a shared team doc/sheet. Keep the whole page
+under 4 KB including frontmatter.
 The maintainer adds an index entry in the form `[Title](folder/slug.md) — when to read it`.

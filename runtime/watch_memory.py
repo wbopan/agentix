@@ -27,6 +27,8 @@ STATE = Path.home() / ".local/state" / TARGET
 BOARD = Path.home() / ".local/share/agentix/board.json"
 WIKI = Path.home() / "personal-wiki"
 INTERVAL, QUIET, SIZE = 60, 12 * 60, 10
+EXTERNAL_COMMIT_PREFIXES = ("agentix:", "mcp:", "sidecar:")
+_LOG_FORMAT = "%H%x1f%P%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%ct%x1f%s%x1e"
 
 
 def runner(path):
@@ -80,6 +82,133 @@ def scan(state, now):
     state.update(through=now, seen=seen)
 
 
+def _is_md_path(path: str) -> bool:
+    if not path or not path.endswith(".md"):
+        return False
+    parts = Path(path).parts
+    return ".git" not in parts and ".." not in parts
+
+
+def _git(wiki: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "--literal-pathspecs", "-c", "core.quotePath=false", *args],
+        cwd=wiki,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+
+
+def wiki_head(wiki: Path | None = None) -> str | None:
+    root = wiki or WIKI
+    if not (root / ".git").exists():
+        return None
+    result = _git(root, "rev-parse", "--verify", "-q", "HEAD")
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def _commit_exists(wiki: Path, rev: str) -> bool:
+    if not rev:
+        return False
+    return _git(wiki, "rev-parse", "--verify", "-q", f"{rev}^{{commit}}").returncode == 0
+
+
+def _local_git_identity(wiki: Path) -> tuple[str, str]:
+    name = _git(wiki, "config", "--get", "user.name")
+    email = _git(wiki, "config", "--get", "user.email")
+    return (
+        name.stdout.strip() if name.returncode == 0 else "",
+        email.stdout.strip().lower() if email.returncode == 0 else "",
+    )
+
+
+def is_maintainer_commit(
+    author_name: str,
+    author_email: str,
+    committer_name: str,
+    committer_email: str,
+    subject: str,
+    local_identity: tuple[str, str],
+) -> bool:
+    subj = (subject or "").strip().lower()
+    if any(subj.startswith(prefix) for prefix in EXTERNAL_COMMIT_PREFIXES):
+        return False
+    local_name, local_email = local_identity[0].strip(), local_identity[1].strip().lower()
+    if not local_name and not local_email:
+        return False
+    a_name, a_email = (author_name or "").strip(), (author_email or "").strip().lower()
+    c_name, c_email = (committer_name or "").strip(), (committer_email or "").strip().lower()
+    if local_name and (a_name != local_name or c_name != local_name):
+        return False
+    if local_email and (a_email != local_email or c_email != local_email):
+        return False
+    return True
+
+
+def _parse_commits(stdout: str) -> list[dict]:
+    commits = []
+    for rec in stdout.split("\x1e"):
+        rec = rec.strip("\r\n")
+        if not rec:
+            continue
+        parts = rec.split("\x1f")
+        if len(parts) < 8:
+            continue
+        sha, parents, an, ae, cn, ce, ct, subject = parts[:8]
+        commits.append({
+            "sha": sha,
+            "parents": parents.split() if parents else [],
+            "author_name": an,
+            "author_email": ae,
+            "committer_name": cn,
+            "committer_email": ce,
+            "committer_ts": int(ct) if ct.isdigit() else 0,
+            "subject": subject,
+        })
+    return commits
+
+
+def _commit_md_files(wiki: Path, sha: str, is_merge: bool = False) -> set[str]:
+    args = ["diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "-z"]
+    if is_merge:
+        args.append("--cc")
+    else:
+        args.append("--root")
+    args.append(sha)
+    result = _git(wiki, *args)
+    if result.returncode != 0:
+        return set()
+    return {p for p in result.stdout.split("\0") if _is_md_path(p)}
+
+
+def _uncommitted_md_changes(wiki: Path) -> set[str]:
+    result = _git(wiki, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    if result.returncode != 0:
+        raise RuntimeError(f"git status failed: {result.stderr.strip()}")
+    changed: set[str] = set()
+    tokens = result.stdout.split("\0")
+    i = 0
+    while i < len(tokens):
+        entry = tokens[i]
+        i += 1
+        if not entry or len(entry) < 4:
+            continue
+        xy = entry[:2]
+        paths = [entry[3:]]
+        if "R" in xy or "C" in xy:
+            if i < len(tokens):
+                paths.append(tokens[i])
+                i += 1
+        for p in paths:
+            if _is_md_path(p) and not (wiki / p).is_symlink() and not (wiki / p).is_dir():
+                changed.add(p)
+    return changed
+
+
 def snapshot():
     # Compare the files themselves so uncommitted edits are visible too. A Wiki
     # edit alone must never start a new turn (the maintainer edits it as well).
@@ -89,15 +218,72 @@ def snapshot():
             for p in WIKI.glob("**/*.md") if ".git" not in p.parts and not p.is_symlink() and p.is_file()}
 
 
-def payload(pending, previous, current):
+def wiki_changes(previous, current, previous_head=None, current_head=None, wiki=None):
+    root = wiki or WIKI
+    snap_diff = sorted(k for k in current.keys() | previous.keys() if current.get(k) != previous.get(k))
+    if current_head is None:
+        current_head = wiki_head(root)
+    if not current_head:
+        return snap_diff
+
+    try:
+        uncommitted = _uncommitted_md_changes(root)
+        local_id = _local_git_identity(root)
+    except RuntimeError:
+        return snap_diff
+
+    changed = set(uncommitted)
+    if previous_head == current_head:
+        return sorted(changed)
+
+    if previous_head and _commit_exists(root, previous_head):
+        res = _git(root, "log", f"--format={_LOG_FORMAT}", f"{previous_head}..{current_head}")
+        if res.returncode != 0:
+            return sorted(changed | set(snap_diff))
+        commits = _parse_commits(res.stdout)
+        if not commits:
+            # HEAD moved backwards (e.g. git reset); fall back to snapshot diff.
+            return sorted(changed | set(snap_diff))
+        for c in commits:
+            if not is_maintainer_commit(
+                c["author_name"], c["author_email"],
+                c["committer_name"], c["committer_email"],
+                c["subject"], local_id,
+            ):
+                changed.update(_commit_md_files(root, c["sha"], is_merge=len(c["parents"]) > 1))
+        return sorted(changed)
+
+    # Legacy state without wiki_head (or GC'd previous_head): classify snapshot-changed files by latest commit.
+    for path in snap_diff:
+        if path in changed:
+            continue
+        res = _git(root, "log", "-n", "1", f"--format={_LOG_FORMAT}", current_head, "--", path)
+        commits = _parse_commits(res.stdout) if res.returncode == 0 else []
+        if not commits:
+            changed.add(path)
+            continue
+        c = commits[0]
+        if not is_maintainer_commit(
+            c["author_name"], c["author_email"],
+            c["committer_name"], c["committer_email"],
+            c["subject"], local_id,
+        ):
+            changed.add(path)
+    return sorted(changed)
+
+
+def payload(pending, previous, current, changes=None):
     count = sum(v["count"] for v in pending.values())
     lines = ["Use the memory-maintainer skill to catch up from your cursors. Counts and last messages (UTC):"]
     for name, batch in sorted(pending.items()):
         when = datetime.fromtimestamp(batch["last"], timezone.utc).strftime("%m-%d %H:%M")
         lines.append(f'{name}  {batch["count"]}  {when}')
-    changes = sorted(k for k in current.keys() | previous.keys() if current.get(k) != previous.get(k))
+    if changes is None:
+        changes = sorted(k for k in current.keys() | previous.keys() if current.get(k) != previous.get(k))
+    else:
+        changes = sorted(changes)
     if changes:
-        lines.append("Wiki changes (may include your own): " + ", ".join(changes[:20]))
+        lines.append("Uncommitted or external Wiki changes: " + ", ".join(changes[:20]))
         if len(changes) > 20:
             lines.append(f"{len(changes)} files changed in total. Review the remaining changes too.")
     return {"channel": TARGET, "to": [TARGET], "title": f"Memory catch-up for {count} messages in {len(pending)} threads",
@@ -142,15 +328,24 @@ def tick(preview=False):
     pending = state["pending"]
     if "wiki" not in state:
         state["wiki"] = snapshot()
+        head = wiki_head()
+        if head:
+            state["wiki_head"] = head
     if not preview:
         save_json_atomic(path, state)
     due = ready(pending, now)
     if preview:
         print(json.dumps({"due": due, "pending": pending}, ensure_ascii=False))
     elif due:
+        current_head = wiki_head()
         current = snapshot()
-        if deliver(payload(pending, state["wiki"], current)):
+        changes = wiki_changes(state["wiki"], current, state.get("wiki_head"), current_head)
+        if deliver(payload(pending, state["wiki"], current, changes=changes)):
             state.update(pending={}, wiki=current, posted=now)
+            if current_head:
+                state["wiki_head"] = current_head
+            else:
+                state.pop("wiki_head", None)
             save_json_atomic(path, state)
 
 

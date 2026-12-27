@@ -1,6 +1,62 @@
+import json
+import os
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
-from watch_memory import QUIET, SIZE, direct, payload, ready
+import watch_memory
+from watch_memory import QUIET, SIZE, direct, is_maintainer_commit, payload, ready, wiki_changes, wiki_head
+
+
+def _run_git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> str:
+    full_env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", **(env or {})}
+    res = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        env=full_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return res.stdout.strip()
+
+
+def _init_wiki_repo(root: Path, name: str = "Ada", email: str = "ada@example.com") -> str:
+    _run_git(root, "init", "-b", "main")
+    if name:
+        _run_git(root, "config", "user.name", name)
+    if email:
+        _run_git(root, "config", "user.email", email)
+    (root / "MEMORY.md").write_text("# Index\n", encoding="utf-8")
+    (root / "topics").mkdir(exist_ok=True)
+    (root / "topics/base.md").write_text("base\n", encoding="utf-8")
+    _run_git(root, "add", ".")
+    _run_git(root, "commit", "-m", "Initial wiki")
+    return _run_git(root, "rev-parse", "HEAD")
+
+
+def _commit_as(
+    root: Path,
+    message: str,
+    author_name: str | None = None,
+    author_email: str | None = None,
+    committer_name: str | None = None,
+    committer_email: str | None = None,
+) -> str:
+    env: dict[str, str] = {}
+    if author_name is not None:
+        env["GIT_AUTHOR_NAME"] = author_name
+    if author_email is not None:
+        env["GIT_AUTHOR_EMAIL"] = author_email
+    if committer_name is not None:
+        env["GIT_COMMITTER_NAME"] = committer_name
+    if committer_email is not None:
+        env["GIT_COMMITTER_EMAIL"] = committer_email
+    _run_git(root, "add", "-A", env=env)
+    _run_git(root, "commit", "-m", message, env=env)
+    return _run_git(root, "rev-parse", "HEAD")
 
 
 class MemoryBatchTest(unittest.TestCase):
@@ -26,3 +82,377 @@ class MemoryBatchTest(unittest.TestCase):
         self.assertIn("gone.md", data["text"])
         self.assertIn("new.md", data["text"])
         self.assertNotIn("same.md", data["text"])
+
+    def test_payload_omits_wiki_line_when_explicit_changes_empty(self):
+        data = payload(
+            {"example": {"count": 2, "last": 0}},
+            {"MEMORY.md": "old"},
+            {"MEMORY.md": "new"},
+            changes=[],
+        )
+        self.assertNotIn("MEMORY.md", data["text"])
+        self.assertNotIn("Wiki", data["text"])
+
+
+class WikiSelfFilterTest(unittest.TestCase):
+    def test_is_maintainer_commit_classification(self):
+        local = ("Ada", "ada@example.com")
+        self.assertTrue(is_maintainer_commit("Ada", "ada@example.com", "Ada", "ada@example.com", "Audit topic", local))
+        self.assertTrue(is_maintainer_commit("Ada", "ADA@example.com", "Ada", "ada@example.com", "Daily Dream", local))
+        self.assertFalse(is_maintainer_commit("Ada", "ada@example.com", "Ada", "ada@example.com", "agentix: write topics/a.md", local))
+        self.assertFalse(is_maintainer_commit("Ada", "ada@example.com", "Ada", "ada@example.com", "Agentix: delete topics/b.md", local))
+        self.assertFalse(is_maintainer_commit("Ada", "ada@example.com", "Ada", "ada@example.com", "mcp: edit MEMORY.md", local))
+        self.assertFalse(is_maintainer_commit("Ada", "ada@example.com", "Ada", "ada@example.com", "sidecar: append areas/x.md", local))
+        self.assertFalse(is_maintainer_commit("External Sync", "sync@example.com", "External Sync", "sync@example.com", "Sync note", local))
+        self.assertFalse(is_maintainer_commit("External Sync", "sync@example.com", "Ada", "ada@example.com", "Rebased external", local))
+        self.assertFalse(is_maintainer_commit("Ada", "ada@example.com", "Web UI", "noreply@example.com", "Update MEMORY.md", local))
+        self.assertFalse(is_maintainer_commit("Bob", "ada@example.com", "Bob", "ada@example.com", "Manual edit", local))
+        self.assertFalse(is_maintainer_commit("Ada", "ada@example.com", "Ada", "ada@example.com", "Audit", ("", "")))
+
+    def test_filters_maintainer_own_commits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wiki = Path(tmp)
+            h0 = _init_wiki_repo(wiki)
+            with mock.patch.object(watch_memory, "WIKI", wiki):
+                prev_snap = watch_memory.snapshot()
+                (wiki / "MEMORY.md").write_text("# Index\n- base\n", encoding="utf-8")
+                (wiki / "recent.md").write_text("# Recent\n", encoding="utf-8")
+                h1 = _commit_as(wiki, "Daily Dream: update recent.md and MEMORY.md")
+                curr_snap = watch_memory.snapshot()
+                self.assertEqual(wiki_changes(prev_snap, curr_snap, h0, h1), [])
+
+    def test_reports_uncommitted_worker_edits_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wiki = Path(tmp)
+            h0 = _init_wiki_repo(wiki)
+            with mock.patch.object(watch_memory, "WIKI", wiki):
+                prev_snap = watch_memory.snapshot()
+                (wiki / "MEMORY.md").write_text("# Index v2\n", encoding="utf-8")
+                h1 = _commit_as(wiki, "Audit index")
+                (wiki / "topics/base.md").write_text("worker edit\n", encoding="utf-8")
+                (wiki / "proj-new").mkdir()
+                (wiki / "proj-new/notes.md").write_text("new note\n", encoding="utf-8")
+                (wiki / "scratch.txt").write_text("ignore non-md\n", encoding="utf-8")
+                (wiki / "topics/link.md").symlink_to(wiki / "MEMORY.md")
+                curr_snap = watch_memory.snapshot()
+                self.assertEqual(
+                    wiki_changes(prev_snap, curr_snap, h0, h1),
+                    ["proj-new/notes.md", "topics/base.md"],
+                )
+
+    def test_reports_uncommitted_delete_and_staged_rename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wiki = Path(tmp)
+            _init_wiki_repo(wiki)
+            (wiki / "topics/old.md").write_text("old\n", encoding="utf-8")
+            (wiki / "topics/delete-me.md").write_text("gone\n", encoding="utf-8")
+            h1 = _commit_as(wiki, "Seed extra files")
+            with mock.patch.object(watch_memory, "WIKI", wiki):
+                prev_snap = watch_memory.snapshot()
+                (wiki / "topics/delete-me.md").unlink()
+                _run_git(wiki, "mv", "topics/old.md", "topics/renamed.md")
+                curr_snap = watch_memory.snapshot()
+                self.assertEqual(
+                    wiki_changes(prev_snap, curr_snap, h1, h1),
+                    ["topics/delete-me.md", "topics/old.md", "topics/renamed.md"],
+                )
+
+    def test_reports_external_and_app_commits_while_filtering_maintainer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wiki = Path(tmp)
+            h0 = _init_wiki_repo(wiki)
+            with mock.patch.object(watch_memory, "WIKI", wiki):
+                prev_snap = watch_memory.snapshot()
+                (wiki / "areas").mkdir(exist_ok=True)
+                (wiki / "areas/external.md").write_text("external note\n", encoding="utf-8")
+                _commit_as(
+                    wiki,
+                    "External sync: update notes",
+                    author_name="External Sync",
+                    author_email="sync@example.com",
+                    committer_name="External Sync",
+                    committer_email="sync@example.com",
+                )
+                (wiki / "MEMORY.md").write_text("# Index v2\n", encoding="utf-8")
+                _commit_as(wiki, "Audit threads and update MEMORY.md")
+                (wiki / "topics/base.md").write_text("edited in app\n", encoding="utf-8")
+                h3 = _commit_as(wiki, "agentix: write topics/base.md")
+                curr_snap = watch_memory.snapshot()
+                self.assertEqual(
+                    wiki_changes(prev_snap, curr_snap, h0, h3),
+                    ["areas/external.md", "topics/base.md"],
+                )
+
+    def test_rebase_and_merge_preserve_external_commits_and_filter_maintainer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wiki = Path(tmp)
+            _init_wiki_repo(wiki)
+            _run_git(wiki, "checkout", "-b", "remote-sim")
+            (wiki / "people").mkdir()
+            (wiki / "people/alice.md").write_text("remote note\n", encoding="utf-8")
+            _commit_as(
+                wiki,
+                "External sync: alice note",
+                author_name="External Sync",
+                author_email="sync@example.com",
+                committer_name="External Sync",
+                committer_email="sync@example.com",
+            )
+            _run_git(wiki, "checkout", "main")
+            (wiki / "MEMORY.md").write_text("# Index local\n", encoding="utf-8")
+            h_local = _commit_as(wiki, "Audit local changes")
+            with mock.patch.object(watch_memory, "WIKI", wiki):
+                snap_before_rebase = watch_memory.snapshot()
+                _run_git(wiki, "rebase", "remote-sim")
+                h_rebased = wiki_head(wiki)
+                self.assertNotEqual(h_local, h_rebased)
+                snap_after_rebase = watch_memory.snapshot()
+                self.assertEqual(
+                    wiki_changes(snap_before_rebase, snap_after_rebase, h_local, h_rebased),
+                    ["people/alice.md"],
+                )
+
+                _run_git(wiki, "checkout", "remote-sim")
+                (wiki / "people/bob.md").write_text("schedule\n", encoding="utf-8")
+                _commit_as(
+                    wiki,
+                    "External sync: bob note",
+                    author_name="External Sync",
+                    author_email="sync@example.com",
+                    committer_name="External Sync",
+                    committer_email="sync@example.com",
+                )
+                _run_git(wiki, "checkout", "main")
+                (wiki / "recent.md").write_text("maintainer note\n", encoding="utf-8")
+                _commit_as(wiki, "Record recent note")
+                _run_git(wiki, "merge", "--no-ff", "remote-sim", "-m", "Merge origin/main")
+                h_merged = wiki_head(wiki)
+                snap_after_merge = watch_memory.snapshot()
+                self.assertEqual(
+                    wiki_changes(snap_after_rebase, snap_after_merge, h_rebased, h_merged),
+                    ["people/bob.md"],
+                )
+
+                # External merge commit must not leak maintainer commits while reporting
+                # external branch commits and manual edits made inside the merge commit.
+                _run_git(wiki, "checkout", "remote-sim")
+                (wiki / "people/carol.md").write_text("external branch note\n", encoding="utf-8")
+                _commit_as(
+                    wiki,
+                    "External sync: carol note",
+                    author_name="External Sync",
+                    author_email="sync@example.com",
+                    committer_name="External Sync",
+                    committer_email="sync@example.com",
+                )
+                _run_git(wiki, "checkout", "main")
+                (wiki / "recent.md").write_text("maintainer note 2\n", encoding="utf-8")
+                _commit_as(wiki, "Maintainer update recent.md")
+                _run_git(wiki, "merge", "--no-ff", "--no-commit", "remote-sim")
+                (wiki / "topics/merge-edit.md").write_text("resolved in merge\n", encoding="utf-8")
+                _run_git(wiki, "add", "topics/merge-edit.md")
+                _run_git(
+                    wiki,
+                    "commit",
+                    "-m",
+                    "Merge remote-sim via Web UI",
+                    env={
+                        "GIT_AUTHOR_NAME": "Web UI",
+                        "GIT_AUTHOR_EMAIL": "noreply@example.com",
+                        "GIT_COMMITTER_NAME": "Web UI",
+                        "GIT_COMMITTER_EMAIL": "noreply@example.com",
+                    },
+                )
+                h_ext_merge = wiki_head(wiki)
+                snap_after_ext_merge = watch_memory.snapshot()
+                self.assertEqual(
+                    wiki_changes(snap_after_merge, snap_after_ext_merge, h_merged, h_ext_merge),
+                    ["people/carol.md", "topics/merge-edit.md"],
+                )
+
+    def test_reverted_worker_edit_is_not_re_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wiki = Path(tmp)
+            h0 = _init_wiki_repo(wiki)
+            with mock.patch.object(watch_memory, "WIKI", wiki):
+                (wiki / "topics/base.md").write_text("bad worker edit\n", encoding="utf-8")
+                prev_snap = watch_memory.snapshot()
+                _run_git(wiki, "checkout", "--", "topics/base.md")
+                curr_snap = watch_memory.snapshot()
+                self.assertEqual(wiki_changes(prev_snap, curr_snap, h0, h0), [])
+
+    def test_worker_edit_after_maintainer_commit_on_same_file_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wiki = Path(tmp)
+            h0 = _init_wiki_repo(wiki)
+            with mock.patch.object(watch_memory, "WIKI", wiki):
+                prev_snap = watch_memory.snapshot()
+                (wiki / "topics/base.md").write_text("maintainer v1\n", encoding="utf-8")
+                h1 = _commit_as(wiki, "Audit topics/base.md")
+                (wiki / "topics/base.md").write_text("worker v2\n", encoding="utf-8")
+                curr_snap = watch_memory.snapshot()
+                self.assertEqual(wiki_changes(prev_snap, curr_snap, h0, h1), ["topics/base.md"])
+
+    def test_legacy_state_without_wiki_head_filters_maintainer_keeps_external(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wiki = Path(tmp)
+            _init_wiki_repo(wiki)
+            with mock.patch.object(watch_memory, "WIKI", wiki):
+                prev_snap = watch_memory.snapshot()
+                (wiki / "MEMORY.md").write_text("# Index v2\n", encoding="utf-8")
+                _commit_as(wiki, "Maintainer self commit")
+                (wiki / "areas").mkdir()
+                (wiki / "areas/external.md").write_text("from external\n", encoding="utf-8")
+                h_now = _commit_as(
+                    wiki,
+                    "External sync: note",
+                    author_name="External Sync",
+                    author_email="sync@example.com",
+                    committer_name="External Sync",
+                    committer_email="sync@example.com",
+                )
+                (wiki / "topics/base.md").write_text("uncommitted worker edit\n", encoding="utf-8")
+                curr_snap = watch_memory.snapshot()
+                self.assertEqual(
+                    wiki_changes(prev_snap, curr_snap, None, h_now),
+                    ["areas/external.md", "topics/base.md"],
+                )
+
+    def test_non_git_and_unborn_repo_fall_back_to_snapshot_diff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wiki = Path(tmp)
+            (wiki / "MEMORY.md").write_text("# Plain dir\n", encoding="utf-8")
+            with mock.patch.object(watch_memory, "WIKI", wiki):
+                prev = watch_memory.snapshot()
+                (wiki / "new.md").write_text("hello\n", encoding="utf-8")
+                curr = watch_memory.snapshot()
+                self.assertIsNone(wiki_head(wiki))
+                self.assertEqual(wiki_changes(prev, curr), ["new.md"])
+
+            _run_git(wiki, "init", "-b", "main")
+            with mock.patch.object(watch_memory, "WIKI", wiki):
+                self.assertIsNone(wiki_head(wiki))
+                self.assertEqual(wiki_changes(prev, curr), ["new.md"])
+
+    def test_reset_rollback_falls_back_to_snapshot_diff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wiki = Path(tmp)
+            h0 = _init_wiki_repo(wiki)
+            (wiki / "topics/extra.md").write_text("extra\n", encoding="utf-8")
+            h1 = _commit_as(wiki, "Add extra")
+            with mock.patch.object(watch_memory, "WIKI", wiki):
+                prev_snap = watch_memory.snapshot()
+                _run_git(wiki, "reset", "--hard", h0)
+                curr_snap = watch_memory.snapshot()
+                self.assertEqual(wiki_changes(prev_snap, curr_snap, h1, h0), ["topics/extra.md"])
+
+    def test_tick_persists_wiki_head_and_suppresses_self_commit_notice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wiki = root / "wiki"
+            state_dir = root / "state"
+            wiki.mkdir()
+            state_dir.mkdir()
+            h0 = _init_wiki_repo(wiki)
+            delivered = []
+
+            def fake_scan(state, now):
+                if not state.get("pending"):
+                    state["pending"] = {"alpha": {"count": SIZE, "last": now}}
+                state["through"] = now
+
+            with mock.patch.object(watch_memory, "WIKI", wiki), \
+                 mock.patch.object(watch_memory, "STATE", state_dir), \
+                 mock.patch.object(watch_memory, "scan", side_effect=fake_scan), \
+                 mock.patch.object(watch_memory, "deliver", side_effect=lambda data: (delivered.append(data) or True)):
+                (state_dir / "watch.json").write_text(json.dumps({
+                    "wiki": watch_memory.snapshot(),
+                    "wiki_head": h0,
+                    "pending": {"alpha": {"count": SIZE, "last": 1000}},
+                }), encoding="utf-8")
+
+                (wiki / "MEMORY.md").write_text("# Updated by maintainer\n", encoding="utf-8")
+                h1 = _commit_as(wiki, "Record alpha decision")
+                watch_memory.tick()
+
+                self.assertEqual(len(delivered), 1)
+                self.assertNotIn("MEMORY.md", delivered[0]["text"])
+                saved = json.loads((state_dir / "watch.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved["wiki_head"], h1)
+                self.assertEqual(saved["pending"], {})
+
+                (wiki / "topics/base.md").write_text("worker draft\n", encoding="utf-8")
+                with mock.patch.object(watch_memory, "deliver", return_value=False):
+                    watch_memory.tick()
+                saved_busy = json.loads((state_dir / "watch.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved_busy["wiki_head"], h1)
+                self.assertIn("alpha", saved_busy["pending"])
+
+                watch_memory.tick()
+                self.assertEqual(len(delivered), 2)
+                self.assertIn("topics/base.md", delivered[1]["text"])
+                self.assertNotIn("MEMORY.md", delivered[1]["text"])
+
+    def test_unicode_and_spaces_and_deletions_in_commits_and_worktree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wiki = Path(tmp)
+            _init_wiki_repo(wiki)
+            (wiki / "topics/café notes.md").write_text("v1\n", encoding="utf-8")
+            (wiki / "topics/self-del.md").write_text("bye\n", encoding="utf-8")
+            (wiki / "topics/ext-del.md").write_text("bye ext\n", encoding="utf-8")
+            h1 = _commit_as(wiki, "Seed unicode and deletion fixtures")
+            with mock.patch.object(watch_memory, "WIKI", wiki):
+                prev_snap = watch_memory.snapshot()
+                (wiki / "topics/self-del.md").unlink()
+                _commit_as(wiki, "Remove obsolete self-del.md")
+                (wiki / "topics/ext-del.md").unlink()
+                h2 = _commit_as(
+                    wiki,
+                    "External sync: drop ext-del.md",
+                    author_name="External Sync",
+                    author_email="sync@example.com",
+                    committer_name="External Sync",
+                    committer_email="sync@example.com",
+                )
+                (wiki / "topics/café notes.md").write_text("v2\n", encoding="utf-8")
+                curr_snap = watch_memory.snapshot()
+                self.assertEqual(
+                    wiki_changes(prev_snap, curr_snap, h1, h2),
+                    ["topics/café notes.md", "topics/ext-del.md"],
+                )
+                self.assertEqual(
+                    wiki_changes(prev_snap, curr_snap, None, h2),
+                    ["topics/café notes.md", "topics/ext-del.md"],
+                )
+
+    def test_unset_local_identity_fails_safe_without_dropping_commits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wiki = Path(tmp)
+            with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}):
+                _run_git(wiki, "init", "-b", "main")
+                (wiki / "MEMORY.md").write_text("# Index\n", encoding="utf-8")
+                h0 = _commit_as(
+                    wiki,
+                    "Initial",
+                    author_name="Someone",
+                    author_email="someone@example.com",
+                    committer_name="Someone",
+                    committer_email="someone@example.com",
+                )
+                with mock.patch.object(watch_memory, "WIKI", wiki):
+                    prev_snap = watch_memory.snapshot()
+                    (wiki / "MEMORY.md").write_text("# Edited\n", encoding="utf-8")
+                    h1 = _commit_as(
+                        wiki,
+                        "Unknown committer",
+                        author_name="Someone",
+                        author_email="someone@example.com",
+                        committer_name="Someone",
+                        committer_email="someone@example.com",
+                    )
+                    curr_snap = watch_memory.snapshot()
+                    self.assertEqual(wiki_changes(prev_snap, curr_snap, h0, h1), ["MEMORY.md"])
+
+
+if __name__ == "__main__":
+    unittest.main()
