@@ -246,12 +246,16 @@ export function boardInput(item: Record<string, unknown>, sid?: string | null): 
   if (wake) {
     return [{ ...item, kind: "inbox", source: "wake", sender: wake[1], text: text.slice(wake[0].length) }];
   }
+  const turnMeta = {
+    ...("turn_start" in item ? { turn_start: item.turn_start } : {}),
+    ...("queued" in item ? { queued: item.queued } : {}),
+  };
   const out = mdPosts(text).map((p, i) => ({
-    ...("ts" in item ? { ts: item.ts } : {}), ...("ord" in item ? { ord: item.ord } : {}),
+    ...("ts" in item ? { ts: item.ts } : {}), ...("ord" in item ? { ord: item.ord } : {}), ...turnMeta,
     id: i ? `${item.id}p${i}` : item.id, kind: "inbox", text: p.text, sender: p.from || "", seq: p.seq,
     ...Object.fromEntries((["title", "channel", "cite", "cite_ref"] as const).filter((k) => p[k]).map((k) => [k, p[k]])),
     ...postSource(p),
   }));
   // A board input whose posts cannot be read (a format this runner does not know yet) is still the board's.
-  return out.length ? out : [{ ...Object.fromEntries(["id", "ts", "ord"].filter((k) => k in item).map((k) => [k, item[k]])), kind: "inbox", text, sender: "" }];
+  return out.length ? out : [{ ...Object.fromEntries(["id", "ts", "ord"].filter((k) => k in item).map((k) => [k, item[k]])), ...turnMeta, kind: "inbox", text, sender: "" }];
 }

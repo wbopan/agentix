@@ -335,31 +335,76 @@ export function checklistProgress(items: Record<string, unknown>[]): Record<stri
 }
 
 const TURN_OPENER_KINDS = new Set(["user", "inbox", "wake", "turn-break"]);
+
+export interface ActiveStepInfo {
+  title: string;
+  ts: number;
+}
+
+function isTurnBoundaryItem(it: Record<string, unknown>): boolean {
+  const kind = String(it?.kind ?? "");
+  if (kind === "event") return it.event === "recycled" || it.event === "moved";
+  if (!TURN_OPENER_KINDS.has(kind)) return false;
+  if (it.turn_start === false || it.queued === true) return false;
+  return true;
+}
+
 /** Latest `in_progress` checklist step emitted during the current turn (agy `update_steps`, Claude `TodoWrite`,
- *  Codex `update_plan`), or null if no checklist was updated in this turn or none is currently in progress. */
-export function currentTurnActiveStep(items: Record<string, unknown>[]): string | null {
+ *  Codex `update_plan`) along with its item timestamp (seconds), or null if no checklist was updated in this turn
+ *  or none is currently in progress. Computed in a single O(N) pass with no array copies or sorting. */
+export function currentTurnActiveStepInfo(items: Record<string, unknown>[]): ActiveStepInfo | null {
   if (!items.length) return null;
-  const ordered = [...items].sort((a, b) => (Number(a.ord) || 0) - (Number(b.ord) || 0));
-  for (let i = ordered.length - 1; i >= 0; i--) {
-    const it = ordered[i];
-    const kind = String(it?.kind ?? "");
-    if (TURN_OPENER_KINDS.has(kind)) return null;
-    if (kind === "event" && (it.event === "recycled" || it.event === "moved")) return null;
-    if (kind !== "tool") continue;
+  let maxBoundaryOrd = -Infinity;
+  let maxBoundaryIdx = -1;
+  let latestChecklistOrd = -Infinity;
+  let latestChecklistIdx = -1;
+  let latestChecklistSteps: Array<{ title?: unknown; status?: unknown }> | null = null;
+  let latestChecklistTs = 0;
+
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (!it) continue;
+    const ord = Number(it.ord) || 0;
+    if (isTurnBoundaryItem(it)) {
+      if (ord > maxBoundaryOrd || (ord === maxBoundaryOrd && i > maxBoundaryIdx)) {
+        maxBoundaryOrd = ord;
+        maxBoundaryIdx = i;
+      }
+      continue;
+    }
+    if (it.kind !== "tool") continue;
     const tool = it.tool && typeof it.tool === "object" ? (it.tool as Record<string, unknown>) : null;
     const steps = Array.isArray(tool?.steps) ? (tool.steps as Array<{ title?: unknown; status?: unknown }>) : null;
     if (!steps?.length) continue;
-    for (let j = steps.length - 1; j >= 0; j--) {
-      const st = steps[j];
-      const status = String(st?.status ?? "").toLowerCase();
-      if (status === "in_progress" || status === "working") {
-        const title = String(st?.title ?? "").replace(/\s+/g, " ").trim();
-        if (title) return clipText(title, 160);
-      }
+    if (ord > latestChecklistOrd || (ord === latestChecklistOrd && i > latestChecklistIdx)) {
+      latestChecklistOrd = ord;
+      latestChecklistIdx = i;
+      latestChecklistSteps = steps;
+      latestChecklistTs = Number(it.ts) || 0;
     }
+  }
+
+  if (!latestChecklistSteps) return null;
+  if (
+    latestChecklistOrd < maxBoundaryOrd ||
+    (latestChecklistOrd === maxBoundaryOrd && latestChecklistIdx < maxBoundaryIdx)
+  ) {
     return null;
   }
+  for (let j = latestChecklistSteps.length - 1; j >= 0; j--) {
+    const st = latestChecklistSteps[j];
+    const status = String(st?.status ?? "").toLowerCase();
+    if (status === "in_progress" || status === "working") {
+      const title = String(st?.title ?? "").replace(/\s+/g, " ").trim();
+      if (title) return { title: clipText(title, 160), ts: latestChecklistTs };
+    }
+  }
   return null;
+}
+
+/** Latest `in_progress` checklist step title emitted during the current turn, or null. */
+export function currentTurnActiveStep(items: Record<string, unknown>[]): string | null {
+  return currentTurnActiveStepInfo(items)?.title ?? null;
 }
 
 const SLIM_TOOL_KEYS = ["name", "status", "verb", "icon", "summary", "doing", "done", "act", "detail", "member", "post", "title", "posts", "artifact", "steps", "path", "msg"];

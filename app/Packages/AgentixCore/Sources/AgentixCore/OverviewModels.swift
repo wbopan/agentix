@@ -879,3 +879,62 @@ public enum OverviewGrouping {
         }
     }
 }
+
+/// Coordinates coalesced `/overview` refreshes and prevents stale `workingDetail` subtitles from
+/// leaking across SSE working/idle transitions while a delayed HTTP fetch is still in flight.
+public struct OverviewRefreshState: Sendable {
+    public private(set) var snapshotStartedAt: [String: Double] = [:]
+    public private(set) var lastIdleAt: [String: Double] = [:]
+    public private(set) var lastWakeAt: [String: Double] = [:]
+    public private(set) var inFlight: Set<String> = []
+    public private(set) var pendingRerun: Set<String> = []
+
+    public init() {}
+
+    /// Returns `true` when the caller should start a fetch, or `false` if one is already in flight
+    /// (in which case a single trailing re-fetch is queued).
+    public mutating func beginFetch(_ parentID: String) -> Bool {
+        if inFlight.contains(parentID) {
+            pendingRerun.insert(parentID)
+            return false
+        }
+        inFlight.insert(parentID)
+        pendingRerun.remove(parentID)
+        return true
+    }
+
+    /// Completes an in-flight fetch started at `startedAt`. Returns `true` if another trigger
+    /// arrived while the request was in flight and the caller should immediately run one follow-up fetch.
+    public mutating func finishFetch(_ parentID: String, startedAt: Double, succeeded: Bool) -> Bool {
+        inFlight.remove(parentID)
+        if succeeded {
+            snapshotStartedAt[parentID] = max(snapshotStartedAt[parentID] ?? 0, startedAt)
+        }
+        return pendingRerun.remove(parentID) != nil
+    }
+
+    /// Records a live SSE working/idle transition for a track session.
+    public mutating func noteTransition(sessionID: String, wasWorking: Bool, isWorking: Bool, at now: Double) {
+        if wasWorking && !isWorking {
+            lastIdleAt[sessionID] = max(lastIdleAt[sessionID] ?? 0, now)
+        } else if !wasWorking && isWorking {
+            lastWakeAt[sessionID] = max(lastWakeAt[sessionID] ?? 0, now)
+        }
+    }
+
+    /// Returns `true` when `track.workingDetail` in `parentID`'s cached Overview snapshot predates
+    /// a newer SSE turn transition on `track.session` and must be suppressed until `/overview` reloads.
+    public func shouldClearWorkingDetail(parentID: String, track: OverviewTrack) -> Bool {
+        guard let sid = track.session, let snapAt = snapshotStartedAt[parentID] else { return false }
+        let lastTransition = max(lastIdleAt[sid] ?? 0, lastWakeAt[sid] ?? 0)
+        return lastTransition > snapAt
+    }
+
+    public mutating func reset() {
+        snapshotStartedAt.removeAll()
+        lastIdleAt.removeAll()
+        lastWakeAt.removeAll()
+        inFlight.removeAll()
+        pendingRerun.removeAll()
+    }
+}

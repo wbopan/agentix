@@ -167,16 +167,14 @@ extension AppModel {
             // Refresh peers whenever this visible chat has active subagents (or just finished one).
             // Note: `hasSubs` means channel subscriptions, whereas `subagents` is the active subagent count.
             if freshForDetail, visibleSessionIDs.contains(st.id), ((st.subagents ?? 0) > 0 || prevSubagents > 0) {
-                Task {
-                    await self.loadPeers(st.id)
-                    await self.loadOverview(st.id)
-                }
+                Task { await self.loadPeers(st.id) }
+                scheduleOverviewRefresh(for: st.id)
             }
         case "peers":
             guard let sid = e.session ?? e.id, let list = e.peers else { return }
             applyPeers(list, for: sid)
             if visibleSessionIDs.contains(sid) {
-                Task { await self.loadOverview(sid) }
+                scheduleOverviewRefresh(for: sid)
             }
         case "progress":
             guard let sid = e.session ?? e.id else { return }
@@ -184,7 +182,12 @@ extension AppModel {
             if pendingSSEDuringLoad[sid] != nil {
                 pendingProgressDuringLoad[sid] = (seq: e.seq, progress: e.progress)
             }
-            if progressBySession[sid] != e.progress { progressBySession[sid] = e.progress }
+            if progressBySession[sid] != e.progress {
+                progressBySession[sid] = e.progress
+                for parentID in visibleOverviewParents(referencing: sid, includeSelf: false) {
+                    scheduleOverviewRefresh(for: parentID, debounce: .milliseconds(250))
+                }
+            }
         case "live_summary":
             guard let sid = e.session ?? e.id, let summary = e.liveSummary else { return }
             if details.peek(sid) != nil && !watermarks.shouldApplyToDetail(sid, seq: e.seq) { return }
@@ -192,7 +195,7 @@ extension AppModel {
         case "artifacts":
             guard let sid = e.session ?? e.id, let list = e.artifacts else { return }
             if visibleSessionIDs.contains(sid) {
-                Task { await self.loadOverview(sid) }
+                scheduleOverviewRefresh(for: sid)
             }
             if details.peek(sid) != nil && !watermarks.shouldApplyToDetail(sid, seq: e.seq) { return }
             if artifactsBySession[sid] != list { artifactsBySession[sid] = list }

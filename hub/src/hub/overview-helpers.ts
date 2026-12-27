@@ -71,7 +71,8 @@ export function cleanLine(text: unknown, maxLen = 140): string {
     .replace(/^>\s+/, "")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/`+/g, "")
-    .replace(/\*\*|__/g, "")
+    .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "$1")
+    .replace(/(?<!\w)__(?=\S)([^_\n]*[\s\u4e00-\u9fff][^_\n]*)(?<=\S)__(?!\w)/g, "$1")
     .replace(/(^|\s)\*(?=\S)|(?<=\S)\*(?=\s|$|[.,!?;:，。！？；：）)])/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
@@ -395,43 +396,94 @@ export function findLatestUserSteps(
   return out;
 }
 
-const BOARD_POST_HEAD_RE = /^##\s+(?:[a-z0-9][a-z0-9-]*)?#\d+\s+(.+)$/gmi;
-const PRIVATE_WAKE_HEAD_RE = /^##\s+Private wake in [^\n:]+:\s*(.+)$/gmi;
-const CI_WAKE_RE = /^\[agentix\] GitHub CI ([^\s]+)\s+([a-f0-9]{7,40})\s+[^\s]+\s+\d+:\s*([a-z_]+)/mi;
+const BOARD_POST_HEAD_RE = /^##[ \t]+(?:[a-z0-9][a-z0-9-]*)?#\d+(?:[ \t]+([^\n]*))?\nFrom [^\n]+, \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/gmi;
+const PRIVATE_WAKE_HEAD_RE = /^##[ \t]+Private wake in [^\n:]+:[ \t]*([^\n]*)$/gmi;
+const CI_WAKE_RE = /^\[agentix\] GitHub CI ([^\s]+)\s+([a-f0-9]{7,40})\s+[^\s]+\s+\d+:\s*([a-z_]+)/i;
 
 /** Extracts the triggering post or private/CI wake title from a board-delivered user step;
- *  returns empty string for direct human chat turns so stale unrelated titles are never reused. */
+ *  returns empty string for direct human chat turns or untitled posts so stale/unrelated headings are never reused. */
 export function extractTurnTriggerTitle(stepText: string): string {
   if (!stepText) return "";
-  const visible = stripHiddenBlocks(stepText).replace(/<cited\b[^>]*>[\s\S]*?<\/cited>/gi, "");
-  let lastPost = "";
-  for (const m of visible.matchAll(BOARD_POST_HEAD_RE)) {
-    const candidate = cleanLine(m[1]);
-    if (candidate) lastPost = candidate;
+  const visible = stripHiddenBlocks(stepText)
+    .replace(/\r\n/g, "\n")
+    .replace(/<cited\b[^>]*>[\s\S]*?<\/cited>/gi, "")
+    .trimStart();
+  if (!visible) return "";
+
+  if (visible.startsWith("[agentix] GitHub CI ")) {
+    const ci = CI_WAKE_RE.exec(visible);
+    return ci ? cleanLine(`CI ${shortRepoName(ci[1])} ${ci[2].slice(0, 7)}: ${ci[3]}`) : "";
   }
-  if (lastPost) return lastPost;
+
+  const isBoardEnvelope = visible.startsWith("New posts for you on the board,");
+  const isRawPrivateWake = visible.startsWith("## Private wake in ");
+  if (!isBoardEnvelope && !isRawPrivateWake) return "";
+
+  let lastPost = "";
+  if (isBoardEnvelope) {
+    for (const m of visible.matchAll(BOARD_POST_HEAD_RE)) {
+      const candidate = cleanLine(m[1] ?? "");
+      if (candidate) lastPost = candidate;
+    }
+    if (lastPost) return lastPost;
+  }
 
   let lastPrivate = "";
   for (const m of visible.matchAll(PRIVATE_WAKE_HEAD_RE)) {
-    const candidate = cleanLine(m[1]);
+    const candidate = cleanLine(m[1] ?? "");
     if (candidate) lastPrivate = candidate;
   }
-  if (lastPrivate) return lastPrivate;
+  return lastPrivate;
+}
 
-  const ci = CI_WAKE_RE.exec(visible);
-  if (ci) {
-    return cleanLine(`CI ${shortRepoName(ci[1])} ${ci[2].slice(0, 7)}: ${ci[3]}`);
+export interface LiveActiveStep {
+  title: string;
+  snapshotAtMs: number;
+  stepAtMs: number;
+  integerSec: boolean;
+}
+
+/** Collects current-turn active checklist steps from live `/v1/board` answers, converting runner-clock
+ *  step timestamps into Hub-clock timestamps (`snapshotAtMs - stepAgeMs`) to avoid cross-machine skew. */
+export function collectLiveActiveSteps(
+  liveAnswers: [string, Row][],
+  cache: Map<string, { at: number; data: Row }>,
+  fallbackNowMs: number,
+): Map<string, LiveActiveStep> {
+  const out = new Map<string, LiveActiveStep>();
+  for (const [machineName, data] of liveAnswers) {
+    if (!data?.active_steps || typeof data.active_steps !== "object") continue;
+    const snapshotAtMs = cache.get(machineName)?.at ?? fallbackNowMs;
+    const runnerNowSec = typeof data?.now === "number" && data.now > 0 ? data.now : 0;
+    const stepTsMap = data?.active_step_ts && typeof data.active_step_ts === "object"
+      ? (data.active_step_ts as Record<string, unknown>)
+      : null;
+    for (const [sid, step] of Object.entries(data.active_steps as Record<string, unknown>)) {
+      const cleaned = cleanLine(step);
+      if (!cleaned) continue;
+      const rawStepTs = stepTsMap ? Number(stepTsMap[sid]) : NaN;
+      let stepAtMs = 0;
+      let integerSec = false;
+      if (runnerNowSec > 0 && Number.isFinite(rawStepTs) && rawStepTs > 0) {
+        stepAtMs = Math.max(1, snapshotAtMs - Math.max(0, Math.round((runnerNowSec - rawStepTs) * 1000)));
+        integerSec = Number.isInteger(rawStepTs);
+      }
+      out.set(String(sid), { title: cleaned, snapshotAtMs, stepAtMs, integerSec });
+    }
   }
-  return "";
+  return out;
 }
 
 /** Deterministic 4-tier single-line description for an actively executing track:
- *  1) Current-turn in_progress checklist step (from Runner `/v1/board`),
+ *  1) Current-turn in_progress checklist step (from Runner `/v1/board`, turn-gated by snapshot + step timestamps),
  *  2) Current-turn `send_message` first line (plain Markdown stripped, no filler heuristics),
  *  3) Current-turn outgoing titled post or inbound board/wake trigger title,
  *  4) `brief_title` fallback. */
 export function resolveWorkingDetail(opts: {
   activeStep: string | null;
+  activeStepSnapshotAtMs?: number;
+  activeStepAtMs?: number;
+  activeStepIntegerSec?: boolean;
   latestMessageText: string;
   latestMessageAtMs: number;
   latestPostTitle: string;
@@ -440,9 +492,6 @@ export function resolveWorkingDetail(opts: {
   lastIdleAtMs: number;
   briefTitle: string;
 }): string | null {
-  const step = cleanLine(opts.activeStep);
-  if (step) return step;
-
   const userStepTs = opts.latestUserStep?.ts ?? 0;
   const lastIdleAt = opts.lastIdleAtMs > 0 ? opts.lastIdleAtMs : 0;
   const hasCurrentTurnUserStep = userStepTs > 0 && userStepTs >= lastIdleAt;
@@ -452,6 +501,19 @@ export function resolveWorkingDetail(opts: {
     if (lastIdleAt > 0) return tsMs > lastIdleAt;
     return true;
   };
+  const inCurrentTurnWholeSec = (tsMs: number): boolean => {
+    if (tsMs <= 0) return false;
+    if (hasCurrentTurnUserStep) return tsMs >= Math.floor(userStepTs / 1000) * 1000;
+    if (lastIdleAt > 0) return tsMs >= Math.floor(lastIdleAt / 1000) * 1000;
+    return true;
+  };
+
+  const step = cleanLine(opts.activeStep);
+  const snapAt = opts.activeStepSnapshotAtMs ?? 0;
+  const stepAt = opts.activeStepAtMs ?? 0;
+  const snapOk = snapAt <= 0 || inCurrentTurn(snapAt);
+  const stepOk = stepAt <= 0 || (opts.activeStepIntegerSec ? inCurrentTurnWholeSec(stepAt) : inCurrentTurn(stepAt));
+  if (step && snapOk && stepOk) return step;
 
   if (opts.latestMessageText && inCurrentTurn(opts.latestMessageAtMs)) {
     return opts.latestMessageText;

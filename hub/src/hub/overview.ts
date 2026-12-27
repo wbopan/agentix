@@ -21,6 +21,7 @@ import {
   cleanLine,
   cleanLinkTitle,
   collectActiveCiWatches,
+  collectLiveActiveSteps,
   collectOwnedRows,
   collectUpcomingWakes,
   findLatestUserSteps,
@@ -457,7 +458,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
   const askingSet = new Set<string>();
   const workingSet = new Set<string>();
   const poses = new Map<string, string>();
-  const activeSteps = new Map<string, string>();
+  const activeSteps = collectLiveActiveSteps(liveAnswers, h.boardLiveCache, nowMs);
   const liveUnread = collectLiveUnread(liveAnswers);
   const liveSubagents: OverviewTrack[] = [];
   const seenSub = new Set<string>();
@@ -468,12 +469,6 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     if (data?.poses && typeof data.poses === "object") {
       for (const [sid, pose] of Object.entries(data.poses as Record<string, unknown>)) {
         poses.set(String(sid), String(pose));
-      }
-    }
-    if (data?.active_steps && typeof data.active_steps === "object") {
-      for (const [sid, step] of Object.entries(data.active_steps as Record<string, unknown>)) {
-        const cleaned = cleanLine(step);
-        if (cleaned) activeSteps.set(String(sid), cleaned);
       }
     }
     const subs = data?.subagents && typeof data.subagents === "object"
@@ -493,10 +488,12 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
         const subCreated = typeof sub?.since === "number" && sub.since > 0
           ? Math.round(sub.since)
           : Math.round(Number(sub?.updated) || Date.now() / 1000);
+        const subBrief = cleanLine(sub?.brief_title || "");
+        const subStep = cleanLine(sub?.active_step || "");
         liveSubagents.push({
           name: subId,
           display_name: String(sub?.title || sub?.name || "Subagent"),
-          brief_title: String(sub?.brief_title || ""),
+          brief_title: subBrief,
           session: subId,
           shape: null,
           color: null,
@@ -505,14 +502,14 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
           pose: String(sub?.pose || (isWorking ? "working" : "idle")),
           status,
           status_reason: statusReason,
-          summary: cleanLine(sub?.activity || sub?.brief_title || ""),
+          summary: subBrief,
           created: subCreated,
           last_ts: Math.round(Number(sub?.updated) || Date.now() / 1000),
           last_work: Math.round(Number(sub?.updated) || Date.now() / 1000),
           unread: false,
           next_wake: null,
           next_wake_title: null,
-          working_detail: isWorking ? (cleanLine(sub?.brief_title || sub?.activity || "") || null) : null,
+          working_detail: isWorking ? (subStep || subBrief || null) : null,
           waiting_detail: null,
           wait_kind: null,
           subagent: true,
@@ -655,8 +652,12 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
       const latestUserStep = batchedUserStep !== undefined
         ? batchedUserStep
         : (findLatestUserSteps(h.board, [name]).get(name) ?? null);
+      const stepInfo = sid ? (activeSteps.get(sid) ?? null) : null;
       workingDetail = resolveWorkingDetail({
-        activeStep: sid ? (activeSteps.get(sid) ?? null) : null,
+        activeStep: stepInfo?.title ?? null,
+        activeStepSnapshotAtMs: stepInfo?.snapshotAtMs,
+        activeStepAtMs: stepInfo?.stepAtMs,
+        activeStepIntegerSec: stepInfo?.integerSec,
         latestMessageText: collected.latestMessageText,
         latestMessageAtMs: collected.latestMessageAtMs,
         latestPostTitle,
@@ -834,6 +835,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
   // 2) Connected peers (parent coordinator, plus channel collaborators when not a coordinator).
   const connected: OverviewTrack[] = [];
   const connectedSeen = new Set<string>(ownedNames);
+  const connectedRows: Array<{ row: Row; relation: OverviewTrackRelation }> = [];
   if (me) {
     const parentCandidates = [
       typeof me.spawned_by === "string" ? me.spawned_by : "",
@@ -844,10 +846,8 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
       const pRow = h.board.one(`SELECT *, ${WORK} FROM agents WHERE name = ?`, pName);
       if (!pRow) continue;
       connectedSeen.add(pName);
-      const { track } = await hydrateAgentTrack(pRow, "parent", false, false);
-      connected.push(track);
+      connectedRows.push({ row: pRow, relation: "parent" });
     }
-
     if (ownedTracks.length === 0 && me.channel) {
       const collabRows = h.board.all(
         `SELECT p.sender AS peer, max(p.ts) AS ts
@@ -855,10 +855,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
          WHERE p.channel = ? AND p.sender NOT IN (?, ?, ?)
          GROUP BY p.sender
          ORDER BY ts DESC LIMIT 4`,
-        me.channel,
-        myName,
-        person.id,
-        SYSTEM,
+        me.channel, myName, person.id, SYSTEM,
       );
       for (const c of collabRows) {
         const cName = String(c.peer || "");
@@ -866,9 +863,21 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
         const cRow = h.board.one(`SELECT *, ${WORK} FROM agents WHERE name = ?`, cName);
         if (!cRow) continue;
         connectedSeen.add(cName);
-        const { track } = await hydrateAgentTrack(cRow, "collaborator", false, false);
-        connected.push(track);
+        connectedRows.push({ row: cRow, relation: "collaborator" });
       }
+    }
+  }
+  if (connectedRows.length) {
+    const cNames = connectedRows.map(({ row }) => String(row.name));
+    const cWorking = connectedRows
+      .filter(({ row }) => h.board.state(row) === "working" || (row.session_id && workingSet.has(String(row.session_id))))
+      .map(({ row }) => String(row.name));
+    const cTitled = findLatestTitledPosts(h, cNames);
+    const cSteps = findLatestUserSteps(h.board, cWorking);
+    for (const { row, relation } of connectedRows) {
+      const n = String(row.name);
+      const { track } = await hydrateAgentTrack(row, relation, false, false, undefined, cTitled.get(n) ?? null, cSteps.get(n) ?? null);
+      connected.push(track);
     }
   }
 

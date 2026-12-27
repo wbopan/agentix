@@ -310,9 +310,46 @@ final class OverviewTests: XCTestCase {
             briefTitle: "Initial mission",
             status: .working,
             summary: "Old summary",
-            waitingDetail: "Check AIData Fast6"
+            waitingDetail: "Check nightly build"
         )
-        XCTAssertEqual(sseJustWoke.workingSubtitle, "Check AIData Fast6")
+        XCTAssertEqual(sseJustWoke.workingSubtitle, "Check nightly build")
+
+        // plain(_:) preserves Python dunder / double-underscore identifiers while still stripping prose bold.
+        XCTAssertEqual(plain("Fix __init__.py and foo__bar"), "Fix __init__.py and foo__bar")
+        XCTAssertEqual(plain("__Important check__ on **PR #12**"), "Important check on PR #12")
+
+        // OverviewRefreshState clears stale workingDetail across SSE transitions and queues a single
+        // trailing re-fetch when a second transition arrives while a delayed HTTP fetch is in flight.
+        var refresh = OverviewRefreshState()
+        let cachedTrack = OverviewTrack(
+            name: "worker",
+            displayName: "Worker",
+            briefTitle: "Mission brief",
+            session: "sess-w",
+            status: .working,
+            workingDetail: "Old step A"
+        )
+        XCTAssertTrue(refresh.beginFetch("sess-lead"))
+        XCTAssertFalse(refresh.finishFetch("sess-lead", startedAt: 100, succeeded: true))
+        XCTAssertFalse(refresh.shouldClearWorkingDetail(parentID: "sess-lead", track: cachedTrack))
+
+        // Transition 1: worker goes idle at t=105 -> HTTP #1 starts at t=105 and is delayed in flight.
+        refresh.noteTransition(sessionID: "sess-w", wasWorking: true, isWorking: false, at: 105)
+        XCTAssertTrue(refresh.beginFetch("sess-lead"))
+        XCTAssertTrue(refresh.shouldClearWorkingDetail(parentID: "sess-lead", track: cachedTrack))
+
+        // Transition 2: while HTTP #1 is still in flight, worker starts a new turn at t=106.
+        refresh.noteTransition(sessionID: "sess-w", wasWorking: false, isWorking: true, at: 106)
+        XCTAssertFalse(refresh.beginFetch("sess-lead")) // coalesced into pendingRerun
+
+        // Delayed HTTP #1 (started at 105) finishes: triggers trailing rerun AND still clears stale workingDetail.
+        XCTAssertTrue(refresh.finishFetch("sess-lead", startedAt: 105, succeeded: true))
+        XCTAssertTrue(refresh.shouldClearWorkingDetail(parentID: "sess-lead", track: cachedTrack))
+
+        // Follow-up HTTP #2 starts at t=107 and lands with fresh state -> workingDetail is now fresh.
+        XCTAssertTrue(refresh.beginFetch("sess-lead"))
+        XCTAssertFalse(refresh.finishFetch("sess-lead", startedAt: 107, succeeded: true))
+        XCTAssertFalse(refresh.shouldClearWorkingDetail(parentID: "sess-lead", track: cachedTrack))
 
         let legacyWaiting = OverviewTrack(
             name: "sched",

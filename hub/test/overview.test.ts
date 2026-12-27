@@ -1375,4 +1375,118 @@ describe("GET /v1/sessions/:id/overview", () => {
     expect(byName.get("w-sched-notitle")?.wait_kind).toBe("schedule");
     expect(byName.get("w-sched-notitle")?.waiting_detail).toBe("Verify batch_01 completion");
   });
+
+  it("rejects stale liveBoard cached active_steps across turn boundaries, guards untitled/user headings, preserves __ identifiers, and avoids subagent tool churn", async () => {
+    const nowMs = Date.now();
+    const runnerNowSec = nowMs / 1000;
+    const { hub } = makeHub({
+      now: runnerNowSec,
+      asking: [],
+      working: ["sess-stale-snap", "sess-stale-step", "sess-codex-int", "sess-untitled", "sess-human-md", "sess-dunder"],
+      poses: {},
+      active_steps: {
+        "sess-stale-step": "Old step A from previous turn",
+        "sess-codex-int": "Run __init__.py and foo__bar checks",
+      },
+      active_step_ts: {
+        "sess-stale-step": runnerNowSec - 30,
+        "sess-codex-int": Math.floor(runnerNowSec),
+      },
+      subagents: {
+        "sess-lead": [
+          {
+            id: "sub-1",
+            title: "Codebase Researcher",
+            working: true,
+            pose: "working",
+            updated: runnerNowSec,
+            since: runnerNowSec - 10,
+            activity: "Read /tmp/random_file.ts",
+          },
+        ],
+      },
+    });
+
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+
+    // 1) Stale step timestamp (emitted 30s ago, before this turn started 2s ago) must NOT leak.
+    seedAgent(hub, { name: "w-stale-step", displayName: "Stale Step", sessionId: "sess-stale-step", spawnedBy: "lead", working: 1, briefTitle: "Turn 2 mission" });
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-stale-step'", nowMs - 5_000);
+    hub.board.sql.exec(
+      "INSERT INTO steps (agent, step, role, text, ts) VALUES (?, 1, 'user', ?, ?)",
+      "w-stale-step", "New turn started", nowMs - 2_000,
+    );
+
+    // 2) Whole-second Codex rollout active_step_ts in the current turn IS accepted, and preserves __init__.py & foo__bar.
+    seedAgent(hub, { name: "w-codex-int", displayName: "Codex Int", sessionId: "sess-codex-int", spawnedBy: "lead", working: 1, briefTitle: "Codex task" });
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-codex-int'", nowMs - 5_000);
+    hub.board.sql.exec(
+      "INSERT INTO steps (agent, step, role, text, ts) VALUES (?, 1, 'user', ?, ?)",
+      "w-codex-int", "Continue task", nowMs - 100,
+    );
+
+    // 3) Untitled board post `## lead#2\nFrom lead, 2026-12-27 20:00` must NOT capture the `From ...` line.
+    seedAgent(hub, { name: "w-untitled", displayName: "Untitled Post", sessionId: "sess-untitled", spawnedBy: "lead", working: 1, briefTitle: "Fallback brief" });
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-untitled'", nowMs - 5_000);
+    hub.board.sql.exec(
+      "INSERT INTO steps (agent, step, role, text, ts) VALUES (?, 1, 'user', ?, ?)",
+      "w-untitled",
+      "New posts for you on the board, w-untitled. [Message from other agent(s)]\n\n## lead#2\nFrom lead, 2026-12-27 20:00\n\nBody text",
+      nowMs - 1_000,
+    );
+
+    // 4) Direct human message containing a Markdown heading `## #123 prior iteration` must NOT be parsed as a board post title.
+    seedAgent(hub, { name: "w-human-md", displayName: "Human MD", sessionId: "sess-human-md", spawnedBy: "lead", working: 1, briefTitle: "Human task brief" });
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-human-md'", nowMs - 5_000);
+    hub.board.sql.exec(
+      "INSERT INTO steps (agent, step, role, text, ts) VALUES (?, 1, 'user', ?, ?)",
+      "w-human-md",
+      "Please compare:\n\n## #123 prior iteration\nDetails here",
+      nowMs - 1_000,
+    );
+
+    // 5) cleanLine strips prose `__bold phrase__` while keeping `__init__.py` and `foo__bar` verbatim.
+    seedAgent(hub, { name: "w-dunder", displayName: "Dunder", sessionId: "sess-dunder", spawnedBy: "lead", working: 1, briefTitle: "Brief" });
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-dunder'", nowMs - 5_000);
+    hub.board.sql.exec(
+      "INSERT INTO user_messages (id, agent, channel, seq, text, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?, ?)",
+      "msg_dunder", "w-dunder", "w-dunder", "__Important check__ on __init__.py and foo__bar (#12)", nowMs - 500, nowMs - 500,
+    );
+
+    const parsed = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    const byName = new Map(parsed.tracks.map((t) => [t.name, t]));
+
+    expect(byName.get("w-stale-step")?.working_detail).toBe("Turn 2 mission");
+    expect(byName.get("w-codex-int")?.working_detail).toBe("Run __init__.py and foo__bar checks");
+    expect(byName.get("w-untitled")?.working_detail).toBe("Fallback brief");
+    expect(byName.get("w-human-md")?.working_detail).toBe("Human task brief");
+    expect(byName.get("w-dunder")?.working_detail).toBe("Important check on __init__.py and foo__bar (#12)");
+    // Live subagent must not leak volatile `activity` into `working_detail` or `summary`.
+    expect(byName.get("sub-1")?.working_detail).toBeNull();
+    expect(byName.get("sub-1")?.summary).toBe("");
+
+    // 6) Cached liveBoard snapshot predating a new turn must NOT leak its old active_steps either.
+    seedAgent(hub, { name: "w-stale-snap", displayName: "Stale Snap", sessionId: "sess-stale-snap", spawnedBy: "lead", working: 1, briefTitle: "Fresh turn brief" });
+    const cachedAt = nowMs - 800;
+    hub.boardLiveCache.set("cloud", {
+      at: cachedAt,
+      data: {
+        asking: [],
+        working: ["sess-stale-snap"],
+        poses: {},
+        active_steps: { "sess-stale-snap": "Turn 1 step A" },
+        subagents: {},
+      },
+    });
+    hub.boardLiveAt = cachedAt;
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-stale-snap'", cachedAt + 100);
+    hub.board.sql.exec(
+      "INSERT INTO steps (agent, step, role, text, ts) VALUES (?, 1, 'user', ?, ?)",
+      "w-stale-snap", "Turn 2 start", cachedAt + 200,
+    );
+
+    const parsedCached = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    const snapTrack = parsedCached.tracks.find((t) => t.name === "w-stale-snap");
+    expect(snapTrack?.working_detail).toBe("Fresh turn brief");
+  });
 });

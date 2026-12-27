@@ -6,8 +6,22 @@ import { CodexSession } from "../engines/codex-session";
 import { log } from "../env/log";
 import { type Session } from "../transcript/session";
 import { type Item } from "../transcript/shape";
-import { currentTurnActiveStep, validSid } from "../transcript/text";
+import { currentTurnActiveStepInfo, validSid, type ActiveStepInfo } from "../transcript/text";
 import { boardCwd, claudeSessionOf, type Store } from "./index";
+
+function activeTurnStepForSession(s: Session): ActiveStepInfo | null {
+  if (s instanceof CodexSession) {
+    const livePlan = s.livePlanItem();
+    if (livePlan) return currentTurnActiveStepInfo([livePlan]);
+  }
+  const inQ = s.queue.length ? new Set(s.queue) : null;
+  for (const p of s.pending) {
+    if (p.kind !== "user") continue;
+    if (p.queued || inQ?.has(p) || p.turn_start === false) continue;
+    if (!s.pendingCommitted(p)) return null;
+  }
+  return currentTurnActiveStepInfo(s.dbItems);
+}
 
 export async function computeBoardState(store: Store): Promise<Record<string, unknown>> {
   await store.waitScanned(2000);
@@ -51,6 +65,7 @@ export async function computeBoardState(store: Store): Promise<Record<string, un
       const doing = t.doing || `${t.verb || t.name || ""} ${t.summary || ""}`.trim();
       const since = s.dbItems.find((i) => i.ts)?.ts ?? null;
       const steps = s.dbItems.filter((i) => i.kind === "tool").length;
+      const subStep = s.busy ? activeTurnStepForSession(s) : null;
       (subagents[parentSid] ??= []).push({
         id: s.id,
         title: s.title || "Subagent",
@@ -60,6 +75,7 @@ export async function computeBoardState(store: Store): Promise<Record<string, un
         since,
         steps,
         activity: doing || null,
+        active_step: subStep?.title ?? null,
         parent_conversation: parentSid,
       });
     }
@@ -86,13 +102,17 @@ export async function computeBoardState(store: Store): Promise<Record<string, un
   const models: Record<string, string> = {};
   const held: string[] = [];
   const active_steps: Record<string, string> = {};
+  const active_step_ts: Record<string, number> = {};
   for (const [sid, s] of boardList) {
     const isWorking = (s && s.busy && !s.compacting) || (!s && adoptedActive.has(sid));
     if (isWorking) {
       working.push(sid);
       if (s) {
-        const step = currentTurnActiveStep(s.items());
-        if (step) active_steps[sid] = step;
+        const step = activeTurnStepForSession(s);
+        if (step) {
+          active_steps[sid] = step.title;
+          if (step.ts > 0) active_step_ts[sid] = step.ts;
+        }
       }
     }
     if (s && s.recycleHeld) held.push(sid);
@@ -102,7 +122,7 @@ export async function computeBoardState(store: Store): Promise<Record<string, un
       models[sid] = s.model;
     }
   }
-  return { working, titles, models, asking, held, poses, unread, subagents, active_steps };
+  return { now: store.now(), working, titles, models, asking, held, poses, unread, subagents, active_steps, active_step_ts };
 }
 
 export function checkRecycleSourceFor(store: Store, oldSid?: string | null): { working: boolean; held: boolean } | null {

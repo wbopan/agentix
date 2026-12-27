@@ -1,11 +1,16 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { buildRouter } from "../src/api/routes";
+import { listen } from "../src/api/server";
 import { DETAIL_FULL, stepItems } from "../src/engines/agy-steps";
 import { currentTurnActiveStep, serializeBoundedJson } from "../src/transcript/text";
+import { newStreamState } from "../src/transcript/shape";
+import { PluginStats } from "../src/plugins/pluginstats";
 import { claudeFind, claudeGateway, claudeSessionMeta } from "../src/engines/claude";
 import { ClaudeSession } from "../src/engines/claude-session";
 import { CODEX_SHARED } from "../src/engines/codex";
@@ -904,6 +909,100 @@ it("currentTurnActiveStep returns only the latest in_progress step from the curr
       { id: "t2", ord: 30, kind: "tool", tool: { name: "update_steps", steps: [{ title: "Step A", status: "done" }] } },
     ]),
   ).toBeNull();
+
+  // Mid-turn steer (`turn_start: false`) and queued future-turn messages (`queued: true`) do NOT cut off the current turn's active step.
+  expect(
+    currentTurnActiveStep([
+      { id: "u1", ord: 10, kind: "user", text: "Start turn" },
+      { id: "t1", ord: 20, kind: "tool", tool: { name: "update_plan", steps: [{ title: "Verify", status: "in_progress" }] } },
+      { id: "u2", ord: 30, kind: "user", turn_start: false, text: "Mid-turn steer" },
+      { id: "u3", ord: 40, kind: "user", queued: true, text: "Queued for next turn" },
+    ]),
+  ).toBe("Verify");
+
+  // A genuine new turn (`turn_start: true` or omitted without queued) still cuts off the prior turn's step.
+  expect(
+    currentTurnActiveStep([
+      { id: "u1", ord: 10, kind: "user", text: "Turn 1" },
+      { id: "t1", ord: 20, kind: "tool", tool: { name: "update_plan", steps: [{ title: "Verify", status: "in_progress" }] } },
+      { id: "u2", ord: 30, kind: "user", turn_start: true, text: "Turn 2" },
+    ]),
+  ).toBeNull();
+});
+
+it("GET /v1/board exposes Codex live ACP plan and preserves rollout steps across mid-turn steers and queued inputs", async () => {
+  const root = makeTemp();
+  const state = join(root, "state");
+  const agyDir = join(root, "agy");
+  mkdirSync(state, { recursive: true });
+  mkdirSync(agyDir, { recursive: true });
+
+  const store = new Store({ agyDir, stateDir: state, readOnly: true });
+  const sidAcp = "cccccccc-1111-2222-3333-444444444444";
+  const sidRollout = "dddddddd-1111-2222-3333-444444444444";
+
+  // 1) Codex session with live ACP `notePlan` (not yet in rollout JSONL).
+  const sAcp = new CodexSession(sidAcp, store.sessionBridge(), root, "codex");
+  store.sessions.set(sidAcp, sAcp);
+  store.board.set(sidAcp, "codex-acp");
+  sAcp.turn = true;
+  sAcp.stream = newStreamState(store.now());
+  sAcp.notePlan({
+    sessionUpdate: "plan",
+    entries: [
+      { content: "Inspect diff", status: "completed" },
+      { content: "Build", status: "in_progress" },
+    ],
+  });
+
+  // 2) Codex session with rollout-backed update_plan + same-turn steer (`turn_start: false`) + queued next-turn user item.
+  const sRoll = new CodexSession(sidRollout, store.sessionBridge(), root, "codex");
+  store.sessions.set(sidRollout, sRoll);
+  store.board.set(sidRollout, "codex-rollout");
+  sRoll.turn = true;
+  const stepTs = Math.floor(store.now()) - 1;
+  sRoll.dbItems = [
+    { id: "u1", ord: 10, kind: "user", turn_start: true, text: "Run verification" },
+    { id: "p1", ord: 20, kind: "tool", ts: stepTs, tool: { name: "update_plan", steps: [{ title: "Verify", status: "in_progress" }] } },
+    { id: "u2", ord: 30, kind: "user", turn_start: false, text: "Check edge case too" },
+  ];
+  const queuedPending = { id: "live1", ord: 2_050_000_001, kind: "user", queued: true, text: "Follow-up after turn", ts: store.now(), base: 1 };
+  sRoll.pending.push(queuedPending);
+  sRoll.queue.push(queuedPending);
+  store.scanned = true;
+
+  const pluginStats = new PluginStats({ state, convDirs: [agyDir], claudeDir: null, codexDir: null, enabled: () => ({}) });
+  const agentUse = new AgentUse(join(state, "usage.db"), [agyDir], undefined, "", "");
+  const router = buildRouter({ store, pluginStats, agentUse, startedAt: Date.now() / 1000, readOnly: true });
+  const server = await listen((req) => router.handle(req), 0, "127.0.0.1");
+  onTestFinished(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    pluginStats.stop();
+    agentUse.stop();
+    store.telemetry.close();
+  });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  const board = (await (await fetch(`${base}/v1/board`)).json()) as {
+    now: number;
+    working: string[];
+    active_steps: Record<string, string>;
+    active_step_ts: Record<string, number>;
+  };
+  expect(board.now).toBeGreaterThan(0);
+  expect(board.working).toContain(sidAcp);
+  expect(board.working).toContain(sidRollout);
+  expect(board.active_steps[sidAcp]).toBe("Build");
+  expect(board.active_step_ts[sidAcp]).toBeGreaterThan(0);
+  expect(board.active_steps[sidRollout]).toBe("Verify");
+  expect(board.active_step_ts[sidRollout]).toBe(stepTs);
+
+  // Once a genuine uncommitted new-turn user prompt arrives, prior rollout step is cleared.
+  sRoll.pending.push({ id: "live2", ord: 2_050_000_002, kind: "user", turn_start: true, text: "Brand new turn", ts: store.now(), base: 99 });
+  const boardAfterNewTurn = (await (await fetch(`${base}/v1/board`)).json()) as {
+    active_steps: Record<string, string>;
+  };
+  expect(boardAfterNewTurn.active_steps[sidRollout]).toBeUndefined();
 });
 
 it("computeBoardState exposes active_steps only for currently working board sessions", async () => {
