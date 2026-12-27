@@ -11,6 +11,9 @@ enum PaneToolbar {
 extension EnvironmentValues {
     /// A visible split has its own chat column. Zero means the pane covers it.
     @Entry var chatColumnWidth: CGFloat? = nil
+    /// Total width of the detail column (`detailSpace`) so the chat header clamps safely even when
+    /// the right pane is closed in a narrow window.
+    @Entry var detailColumnWidth: CGFloat? = nil
     /// The Mac window's top toolbar height (~52 pt windowed, 0 pt fullscreen), shared so the main
     /// chat header and right pane align their bar height and bottom hairline cleanly.
     @Entry var windowTopInset: CGFloat = 52
@@ -155,6 +158,7 @@ struct SplitDetail<Content: View>: View {
                     content.frame(maxWidth: .infinity)
 #if os(macOS)
                         .environment(\.chatColumnWidth, visible ? (over ? 0 : chatWidth) : nil)
+                        .environment(\.detailColumnWidth, detailSpace)
                         .environment(\.windowTopInset, windowTopInset)
 #endif
                     if visible, !over, let scopeID {
@@ -794,6 +798,8 @@ struct SwarmPane: View {
     @State private var fileController = FileViewerController()
     @State private var artifactReload = 0
     @State private var fileReload = 0
+    @State private var agentCard: AgentCardTarget?
+    @State private var pendingAgentCardAction: (@MainActor () -> Void)?
 
     private var isDesktop: Bool {
         if case .desktop = shown { return true }
@@ -894,6 +900,19 @@ struct SwarmPane: View {
         .onChange(of: nav.machines) { _, _ in
             nav.validateRestoredPane(for: scopeID)
         }
+        .sheet(item: $agentCard, onDismiss: {
+            if let action = pendingAgentCardAction {
+                pendingAgentCardAction = nil
+                action()
+            }
+        }) { target in
+            AgentCardSheet(id: target.id, initialTab: target.initialTab) { action in
+                pendingAgentCardAction = action
+            }
+            .modifier(PreviewShortcut(nav: nav))
+            .environment(model)
+            .environment(nav)
+        }
     }
 
 #if os(macOS)
@@ -921,6 +940,11 @@ struct SwarmPane: View {
             fileController: fileController,
             onArtifactReload: { artifactReload += 1 },
             onFileReload: { fileReload += 1 },
+            onOpenAgentDetail: { id in
+                PlatformApp.resignFirstResponder()
+                pendingAgentCardAction = nil
+                agentCard = AgentCardTarget(id: id, initialTab: .status)
+            },
             availableWidth: availableWidth,
             topPadOverride: barTopPad,
             bottomPadOverride: barBottomPad,

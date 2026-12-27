@@ -64,7 +64,6 @@ final class MacComposerState {
 
     var config = ComposerConfig()
     var page = ComposerPageState()
-    var agentLook: Look?
     var text = ""
     var annotations: [DraftAnnotation] = []
     var annotationThumbs: [String: NSImage] = [:]
@@ -80,7 +79,6 @@ final class MacComposerState {
     var showDown = false
     var downShown = false
     var downBelow: String?
-    var downLook: Look?
     var animateTransitions = false
     var measuredFieldHeight: CGFloat = ComposerMetrics.field
     var textScale: CGFloat = ComposerMetrics.textScale

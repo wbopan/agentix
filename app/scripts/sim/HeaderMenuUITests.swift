@@ -1,8 +1,8 @@
 import Foundation
 import XCTest
 
-/// Verifies that the chat's header is a quiet plain label (no button capsule, no menu on tap).
-/// `AgentMenu` lives on the agent's avatar (right-click / long-press on `.live-avatar`, sidebar, Overview).
+/// Verifies that the chat's header carries the agent avatar beside a plain title label
+/// (no glass capsule or dropdown chevron) and opens Agent Detail on tap.
 @MainActor
 final class HeaderMenuUITests: XCTestCase {
     private func wait(_ seconds: TimeInterval) {
@@ -17,7 +17,7 @@ final class HeaderMenuUITests: XCTestCase {
             .write(to: dir.appendingPathComponent("\(prefix)-header-\(name).png"))
     }
 
-    func testHeaderIsQuietLabel() throws {
+    func testHeaderOpensAgentDetail() throws {
         continueAfterFailure = true
         let env = ProcessInfo.processInfo.environment
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
@@ -50,14 +50,13 @@ final class HeaderMenuUITests: XCTestCase {
         wait(3)
         shot("0-chat")
 
-        let label = app.navigationBars.staticTexts[title].firstMatch
-        XCTAssertTrue(label.waitForExistence(timeout: 5), "title label missing")
-        XCTAssertFalse(app.buttons[title].firstMatch.exists, "title must be a plain label, not a menu button")
+        let header = app.navigationBars.buttons[title].firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 5), "header title button missing")
 
-        // Tapping the header label must not open the agent menu.
-        label.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        // Tapping the header opens Agent Detail without a legacy dropdown menu.
+        header.tap()
         wait(1)
-        XCTAssertFalse(app.buttons["Rename"].firstMatch.exists, "tapping plain header label must not open agent menu")
+        XCTAssertFalse(app.buttons["Rename"].firstMatch.exists, "tapping header opens Agent Detail, not legacy dropdown menu")
         shot("1-after-tap")
     }
 }

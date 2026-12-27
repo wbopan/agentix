@@ -221,8 +221,8 @@ async function runSummaryTurnTest(browser, baseUrl) {
   const restart = await state();
   const samples = { empty, opened, hidden, first, commentary, steered, progress, again, idle, reopened, next, local, saved, restart };
   console.log("Summary turn", JSON.stringify(samples));
-  assert(Object.values(samples).every((s) => s.height === 40 && !s.jumps),
-    "Live area stays locked at 40px across working and idle states without inline expansion or navigation");
+  assert(Object.values(samples).every((s) => s.height === (s.workingCapsule ? 36 : 0) && !s.jumps),
+    "Live area stays 36px while working and collapses to 0px while idle without inline expansion or navigation");
   assert(Object.values(samples).every((s) => s.button === s.expanded && s.dockY === empty.dockY),
     "Toolbar and card agree and the composer never moves");
   assert(progress.count === "1/1" && again.count === "1/1" && next.count === "1/1", "Count follows the session");
@@ -230,8 +230,8 @@ async function runSummaryTurnTest(browser, baseUrl) {
   assert([first, commentary, steered].every((s) => s.rows.length === 1 && s.rows[0].includes("file2")),
     "Commentary and repeated steer preserve the live steps");
   assert([progress, again].every((s) => s.rows.length === 1 && s.rows[0].includes("核验输出")), "Progress wins for this turn");
-  assert(next.head.includes("file13") && restart.head.includes("file19"),
-    `Without an engine notice the live capsule shows the current step, got ${JSON.stringify([next.head, restart.head])}`);
+  assert(next.head === "Reading file13" && restart.head === "Reading file19",
+    `Without an engine notice the live capsule shows the concise concrete-object label, got ${JSON.stringify([next.head, restart.head])}`);
   assert(idle.expanded === "true" && reopened.expanded === "true" && reopened.rows.length === 1 && reopened.rows[0].includes("核验输出"),
     "Reopening the finished turn retains its completed checklist");
   assert(next.rows.length === 1 && next.rows[0].includes("核验输出") && !next.recent, "The checklist alone stays across turns");
@@ -320,14 +320,14 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
     shellH: Math.round(document.querySelector(".live-area .live-shell")?.getBoundingClientRect().height || 0),
     noCard: Boolean(document.querySelector(".live-area")?.classList.contains("no-card")),
   }));
-  assert(s1Before.capText === "Comparing lock types" && s1Before.shellH === 40 && s1Before.noCard,
-    `thought-only turn renders heading in 40px capsule before liveSummary arrives: ${JSON.stringify(s1Before)}`);
+  assert(s1Before.capText === "Thinking" && s1Before.shellH === 36 && s1Before.noCard,
+    `thought-only turn renders concise Thinking in 36px capsule before liveSummary arrives: ${JSON.stringify(s1Before)}`);
 
-  // Once liveSummary arrives for the pure-thinking turn, it shows in the shimmering capsule!
+  // Once liveSummary arrives for the pure-thinking turn, it maps to concise Retrying / Working in the shimmering capsule.
   await page.evaluate(({ nowSec }) => {
     window.SwarmChat.receive({
       type: "patch", sessionId: "ls-turn-1",
-      liveSummary: { turnId: "u1", entries: [{ seq: 1, text: "对比互斥锁和可重入锁的差别", ts: nowSec }] },
+      liveSummary: { turnId: "u1", entries: [{ seq: 1, text: "Retrying after 429 rate limit", ts: nowSec }] },
     });
   }, { nowSec });
   await flush();
@@ -337,10 +337,10 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
     shellH: Math.round(document.querySelector(".live-area .live-shell")?.getBoundingClientRect().height || 0),
     noCard: Boolean(document.querySelector(".live-area")?.classList.contains("no-card")),
   }));
-  assert(s1After.head === "对比互斥锁和可重入锁的差别" && s1After.shimmer && s1After.shellH === 40 && s1After.noCard,
-    `liveSummary notice renders with shimmer inside 40px capsule without opening composer Steps: ${JSON.stringify(s1After)}`);
+  assert(s1After.head === "Retrying" && s1After.shimmer && s1After.shellH === 36 && s1After.noCard,
+    `retry liveSummary notice renders concise Retrying with shimmer inside 36px capsule without opening composer Steps: ${JSON.stringify(s1After)}`);
 
-  // 2. Tool calls + liveSummary playback inside the fixed-height card + floating composer Steps popover.
+  // 2. Tool calls + liveSummary notice inside the 36px capsule + floating composer Steps popover.
   await page.evaluate(({ look, nowSec }) => {
     window.SwarmChat.receive({
       type: "setSession", sessionId: "ls-turn-2", state: "working", working: true, hasOlder: false, look,
@@ -348,7 +348,7 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
         turnId: "u1",
         entries: [
           { seq: 1, text: "翻完接口日志，定位到超时入口", ts: nowSec - 20 },
-          { seq: 2, text: "改完重试逻辑，准备跑单元测试", ts: nowSec - 5 },
+          { seq: 2, text: "Retrying request after backoff", ts: nowSec - 5 },
         ],
       },
       items: [
@@ -380,8 +380,8 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
       noCard: Boolean(document.querySelector(".live-area")?.classList.contains("no-card")),
     };
   });
-  assert(s2First.head === "翻完接口日志，定位到超时入口" && s2First.headShimmer && !s2First.noCard,
-    `first unseen summary plays with shimmer inside working capsule: ${JSON.stringify(s2First)}`);
+  assert(s2First.head === "Working" && s2First.headShimmer && !s2First.noCard,
+    `first unseen non-retry summary maps to Working with shimmer inside capsule: ${JSON.stringify(s2First)}`);
   assert(s2First.rowCount === 5 && s2First.firstHasSpinner && s2First.hasThoughtBulb && !s2First.anyCardShimmer && s2First.rowHeights.every((h) => h === 26),
     `Composer Steps popover caps at 5 rows (26px), spinner on running tool, lightbulb on thought, zero shimmer: ${JSON.stringify(s2First)}`);
 
@@ -394,45 +394,13 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
     await page.emulateMedia({ colorScheme: "light" });
   }
 
-  await page.waitForFunction(() => (document.querySelector(".live-area .live-capsule-text")?.textContent || "").trim() === "改完重试逻辑，准备跑单元测试", null, { timeout: 4500 });
-  const budgetSummary = "已核实 440469 因过滤过严丢掉四成样本";
-  await page.evaluate(({ nowSec, budgetSummary }) => {
-    window.SwarmChat.receive({
-      type: "patch", sessionId: "ls-turn-2",
-      liveSummary: {
-        turnId: "u1",
-        entries: [
-          { seq: 1, text: "翻完接口日志，定位到超时入口", ts: nowSec - 20 },
-          { seq: 2, text: "改完重试逻辑，准备跑单元测试", ts: nowSec - 5 },
-          { seq: 3, text: budgetSummary, ts: nowSec },
-        ],
-      },
-    });
-  }, { nowSec, budgetSummary });
-  await page.waitForFunction((target) => (document.querySelector(".live-area .live-capsule-text")?.textContent || "").trim() === target, budgetSummary, { timeout: 4500 });
-
-  const overlongSummary = "已核实 440469 确实踩中 selectType=7 配置异常并准备继续排查其余六组实验";
-  await page.evaluate(({ nowSec, overlongSummary }) => {
-    window.SwarmChat.receive({
-      type: "patch", sessionId: "ls-turn-2",
-      liveSummary: {
-        turnId: "u1",
-        entries: [
-          { seq: 1, text: "翻完接口日志，定位到超时入口", ts: nowSec - 20 },
-          { seq: 2, text: "改完重试逻辑，准备跑单元测试", ts: nowSec - 5 },
-          { seq: 3, text: "已核实 440469 因过滤过严丢掉四成样本", ts: nowSec - 2 },
-          { seq: 4, text: overlongSummary, ts: nowSec },
-        ],
-      },
-    });
-  }, { nowSec, overlongSummary });
-  await page.waitForFunction((target) => (document.querySelector(".live-area .live-capsule-text")?.textContent || "").trim() === target, overlongSummary, { timeout: 4500 });
+  await page.waitForFunction(() => (document.querySelector(".live-area .live-capsule-text")?.textContent || "").trim() === "Retrying", null, { timeout: 4500 });
   const singleLineGuard = await page.evaluate(() => ({
     shellH: Math.round(document.querySelector(".live-area .live-shell")?.getBoundingClientRect().height || 0),
     overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
   }));
-  assert(singleLineGuard.shellH === 40 && !singleLineGuard.overflowX,
-    `overlong summary keeps single-line 40px capsule without horizontal overflow: ${JSON.stringify(singleLineGuard)}`);
+  assert(singleLineGuard.shellH === 36 && !singleLineGuard.overflowX,
+    `summary keeps single-line 36px capsule without horizontal overflow: ${JSON.stringify(singleLineGuard)}`);
 
   // 2b. Only the composer collapses & expands the Steps card smoothly without opening Reasoning!
   await page.evaluate(() => { window.__swarmSent = []; });
@@ -467,30 +435,9 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
     `the composer again smoothly expands Steps card: ${JSON.stringify(afterExpand)}`);
 
   await sendCommand(page, "toggleProgress");
-  // 2b-menu. A tap or right-click on `.live-avatar` opens the native AgentMenu, neither toggling the Steps card
-  //          nor opening the HTML context menu.
+  // 2b-menu. Right-clicking or keyboard-activating the working capsule opens Agent Detail Steps without toggling the Steps card or HTML context menu.
   await page.evaluate(() => { window.__swarmSent = []; });
-  await page.locator(".live-area .live-avatar").click();
-  const afterShortTap = await page.evaluate(() => {
-    const sent = window.__swarmSent || [];
-    return {
-      menus: sent.filter((m) => m.action === "agentMenu"),
-      collapsed: document.querySelector(".live-area")?.classList.contains("collapsed"),
-      reasoningClicks: sent.filter((m) => m.action === "openReasoning").length,
-    };
-  });
-  assert(
-    afterShortTap.menus.length === 1 &&
-      afterShortTap.menus[0].sessionId === "ls-turn-2" &&
-      afterShortTap.menus[0].rect?.w >= 28 &&
-      afterShortTap.menus[0].rect?.h >= 28 &&
-      afterShortTap.collapsed &&
-      afterShortTap.reasoningClicks === 0,
-    `short tapping live avatar must dispatch native agentMenu without toggling Steps card: ${JSON.stringify(afterShortTap)}`
-  );
-
-  await page.evaluate(() => { window.__swarmSent = []; });
-  await page.locator(".live-area .live-avatar").click({ button: "right" });
+  await page.locator(".live-area.working-capsule .live-shell").click({ button: "right" });
   const afterRightClick = await page.evaluate(() => {
     const sent = window.__swarmSent || [];
     return {
@@ -503,13 +450,14 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
   assert(
     afterRightClick.menus.length === 1 &&
       afterRightClick.menus[0].sessionId === "ls-turn-2" &&
+      afterRightClick.menus[0].tab === "steps" &&
       afterRightClick.other.length === 0 &&
       afterRightClick.collapsed &&
       !afterRightClick.htmlMenuOpen,
-    `right-clicking live avatar must open the native AgentMenu without collapsing Steps card or opening the HTML menu: ${JSON.stringify(afterRightClick)}`
+    `right-clicking working capsule must open Agent Detail Steps without opening HTML menu: ${JSON.stringify(afterRightClick)}`
   );
 
-  // Resting avatar (no card, `.live-area.rest`): tap and right-click both open AgentMenu.
+  // Idle state hides the shell completely (zero resting avatar below the last bubble).
   await page.evaluate(({ look, nowSec }) => {
     window.__swarmSent = [];
     window.SwarmChat.receive({
@@ -525,25 +473,16 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
       ],
     });
   }, { look, nowSec });
-  await page.waitForFunction(() => Boolean(document.querySelector(".live-area.rest .live-avatar")), null, { timeout: 2000 });
-  await page.evaluate(() => { window.__swarmSent = []; });
-  await page.locator(".live-area.rest .live-avatar").click();
-  await page.locator(".live-area.rest .live-avatar").click({ button: "right" });
-  const restMenuCheck = await page.evaluate(() => {
-    const sent = window.__swarmSent || [];
-    return {
-      menus: sent.filter((m) => m.action === "agentMenu"),
-      reasoningClicks: sent.filter((m) => m.action === "openReasoning").length,
-    };
-  });
-  assert(
-    restMenuCheck.menus.length === 2 &&
-      restMenuCheck.menus.every((m) => m.sessionId === "ls-rest-menu") &&
-      restMenuCheck.reasoningClicks === 0,
-    `resting live avatar must open AgentMenu on tap and on right-click: ${JSON.stringify(restMenuCheck)}`
-  );
+  await flush();
+  const restHiddenCheck = await page.evaluate(() => ({
+    rest: Boolean(document.querySelector(".live-area.rest")),
+    hasAvatar: Boolean(document.querySelector(".live-avatar")),
+    shellH: Math.round(document.querySelector(".live-area .live-shell")?.getBoundingClientRect().height || 0),
+  }));
+  assert(restHiddenCheck.rest && !restHiddenCheck.hasAvatar && restHiddenCheck.shellH === 0,
+    `idle state renders no resting avatar and collapses shell to 0px: ${JSON.stringify(restHiddenCheck)}`);
 
-  // 3. Re-opening the same session skips already-played seq 1-2 and lands directly on seq 3.
+  // 3. Re-opening the same session lands directly on the latest played entry.
   await page.evaluate(({ look, nowSec }) => {
     window.SwarmChat.receive({
       type: "setSession", sessionId: "ls-other", state: "idle", working: false, hasOlder: false, look,
@@ -551,16 +490,14 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
     });
   }, { look, nowSec });
   await flush();
-  await page.evaluate(({ look, nowSec, budgetSummary, overlongSummary }) => {
+  await page.evaluate(({ look, nowSec }) => {
     window.SwarmChat.receive({
       type: "setSession", sessionId: "ls-turn-2", state: "working", working: true, hasOlder: false, look,
       liveSummary: {
         turnId: "u1",
         entries: [
           { seq: 1, text: "翻完接口日志，定位到超时入口", ts: nowSec - 20 },
-          { seq: 2, text: "改完重试逻辑，准备跑单元测试", ts: nowSec - 5 },
-          { seq: 3, text: budgetSummary, ts: nowSec - 2 },
-          { seq: 4, text: overlongSummary, ts: nowSec },
+          { seq: 2, text: "Retrying request after backoff", ts: nowSec - 5 },
         ],
       },
       items: [
@@ -568,16 +505,16 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
         { id: "t4", ord: 7, kind: "tool", ts: nowSec - 12, tool: { name: "run_command", status: "running", icon: "terminal", act: ["Run", "Run"], detail: "pytest tests/" } },
       ],
     });
-  }, { look, nowSec, budgetSummary, overlongSummary });
+  }, { look, nowSec });
   await flush();
   const reopened = await page.evaluate(() => document.querySelector(".live-area .live-capsule-text")?.textContent.trim() || "");
-  assert(reopened === overlongSummary, `re-opening session skips already-played seq 1-3: ${JSON.stringify(reopened)}`);
+  assert(reopened === "Retrying", `re-opening session skips already-played seq 1 and lands on Retrying: ${JSON.stringify(reopened)}`);
 
-  // 3. Multi-post board wake (grouped .turn-source): liveSummary matches whether turnId is the first or last inbox post!
+  // 3b. Multi-post board wake (grouped .turn-source): liveSummary matches whether turnId is the first or last inbox post.
   await page.evaluate(({ look, nowSec }) => {
     window.SwarmChat.receive({
       type: "setSession", sessionId: "ls-multi-inbox", state: "working", working: true, hasOlder: false, look,
-      liveSummary: { turnId: "s1127p2", entries: [{ seq: 1, text: "已核验门禁并准备合并", ts: nowSec }] },
+      liveSummary: { turnId: "s1127p2", entries: [{ seq: 1, text: "Retrying after transient error", ts: nowSec }] },
       items: [
         { id: "s1127p0", ord: 1, kind: "inbox", sender: "agentix-lead", ts: nowSec - 20, text: "post 1" },
         { id: "s1127p1", ord: 2, kind: "inbox", sender: "bug-watch", ts: nowSec - 19, text: "post 2" },
@@ -588,7 +525,7 @@ async function runLiveSummaryTest(browser, baseUrl, outDir) {
   }, { look, nowSec });
   await flush();
   const multiHead = await page.evaluate(() => document.querySelector(".live-area .live-capsule-text")?.textContent.trim() || "");
-  assert(multiHead === "已核验门禁并准备合并", `multi-post board wake renders Chinese summary notice: ${JSON.stringify(multiHead)}`);
+  assert(multiHead === "Retrying", `multi-post board wake renders concise summary notice: ${JSON.stringify(multiHead)}`);
 
   // 4. regression: send a message, switch away while the turn finishes in the background,
   //    return with `working: false` + stale previous-turn `liveSummary`, wait >3s (AFTER_TEXT_MS):
@@ -692,38 +629,29 @@ async function runLiveFooterRedesignTest(browser, baseUrl) {
   await flush();
   const idleInit = await page.evaluate(() => {
     const area = document.querySelector(".live-area");
-    const av = document.querySelector(".live-avatar");
-    const main = document.querySelector(".live-head-main");
     const cap = document.querySelector(".live-capsule-body");
     const card = document.querySelector(".live-card");
-    const avR = av.getBoundingClientRect();
-    const mainR = main.getBoundingClientRect();
+    const shell = document.querySelector(".live-shell");
     return {
       rest: area.classList.contains("rest"),
       workingCapsule: area.classList.contains("working-capsule"),
       waitingCapsule: area.classList.contains("waiting-capsule"),
+      hasAvatar: Boolean(area.querySelector(".live-avatar")),
       canToggle: Boolean(window.__composerState?.progress),
       collapsed: area.classList.contains("collapsed"),
       noCard: area.classList.contains("no-card"),
       statusHidden: cap.hidden,
       cardH: Math.round(card.getBoundingClientRect().height),
-      headH: Math.round(document.querySelector(".live-head").getBoundingClientRect().height),
-      avW: Math.round(avR.width),
-      avH: Math.round(avR.height),
-      mainLeftAfterAv: mainR.left >= avR.right,
+      shellH: Math.round(shell.getBoundingClientRect().height),
     };
   });
   assert(
-    idleInit.rest && !idleInit.workingCapsule && !idleInit.waitingCapsule && idleInit.canToggle && idleInit.collapsed && idleInit.noCard &&
-      idleInit.statusHidden && idleInit.cardH === 0 && idleInit.headH === 40 && idleInit.avW === 32 &&
-      idleInit.avH === 32 && idleInit.mainLeftAfterAv,
-    `idle finished turn with steps must rest as bare left-aligned 32pt avatar with collapsed popover: ${JSON.stringify(idleInit)}`
+    idleInit.rest && !idleInit.workingCapsule && !idleInit.waitingCapsule && !idleInit.hasAvatar &&
+      idleInit.canToggle && idleInit.collapsed && idleInit.noCard &&
+      idleInit.statusHidden && idleInit.cardH === 0 && idleInit.shellH === 0,
+    `idle finished turn with steps must hide live shell to 0px without resting avatar while keeping composer popover: ${JSON.stringify(idleInit)}`
   );
 
-  // Clicking blank space beside the resting avatar must not expand idle Steps.
-  const mainBox = await page.locator(".live-head-main").boundingBox();
-  await page.mouse.click(mainBox.x + Math.max(20, mainBox.width - 20), mainBox.y + mainBox.height / 2);
-  assert((await composerState(page))?.progress?.expanded === false, "blank status stays closed");
   // The composer's progress button, which reads 最近步骤 for steps alone (no tally).
   assert((await composerState(page))?.progress?.count === "", "steps alone have no tally");
   await sendCommand(page, "toggleProgress");
@@ -792,30 +720,41 @@ async function runLiveFooterRedesignTest(browser, baseUrl) {
   );
 
   await sendCommand(page, "toggleProgress");
-  // 3. `.live-avatar` in idle state: tap, keyboard and right-click open AgentMenu.
+  // 3. Working capsule supports tap, keyboard and right-click to open Agent Detail Steps.
+  await page.evaluate(({ nowSec }) => {
+    window.__swarmSent = [];
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "lf-idle-steps", state: "working", working: true,
+      upsert: [{ id: "u2", ord: 9, kind: "user", ts: nowSec - 2, text: "再检查下" }],
+    });
+  }, { nowSec });
+  await flush();
+  const capBtn = page.getByRole("button", { name: "Inspect live steps", exact: true });
+  await capBtn.press("Enter", { timeout: 2000 });
+  await capBtn.press("Space", { timeout: 2000 });
+  assert(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "agentMenu" && m.tab === "steps").length === 2),
+    "the working capsule retains keyboard access to Agent Detail Steps");
   await page.evaluate(() => { window.__swarmSent = []; });
-  const avatar = page.getByRole("button", { name: "Agent menu", exact: true });
-  await avatar.press("Enter", { timeout: 2000 });
-  await avatar.press("Space", { timeout: 2000 });
-  assert(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "agentMenu").length === 2),
-    "the avatar retains keyboard access to its own menu");
-  await page.evaluate(() => { window.__swarmSent = []; });
-  await avatar.click();
-  const avTap = await page.evaluate(() => ({
+  await capBtn.click();
+  const capTap = await page.evaluate(() => ({
     menus: (window.__swarmSent || []).filter((m) => m.action === "agentMenu"),
     collapsed: document.querySelector(".live-area")?.classList.contains("collapsed"),
   }));
-  assert(avTap.menus.length === 1 && avTap.menus[0].sessionId === "lf-idle-steps" && avTap.collapsed,
-    `short tap on live avatar opens AgentMenu without toggling card: ${JSON.stringify(avTap)}`);
+  assert(capTap.menus.length === 1 && capTap.menus[0].sessionId === "lf-idle-steps" && capTap.menus[0].tab === "steps" && capTap.collapsed,
+    `short tap on working capsule opens Agent Detail Steps without toggling card: ${JSON.stringify(capTap)}`);
 
   await page.evaluate(() => { window.__swarmSent = []; });
-  await page.locator(".live-area .live-avatar").click({ button: "right" });
-  const avRight = await page.evaluate(() => ({
+  await capBtn.click({ button: "right" });
+  const capRight = await page.evaluate(() => ({
     menus: (window.__swarmSent || []).filter((m) => m.action === "agentMenu"),
     collapsed: document.querySelector(".live-area")?.classList.contains("collapsed"),
   }));
-  assert(avRight.menus.length === 1 && avRight.menus[0].sessionId === "lf-idle-steps" && avRight.collapsed,
-    `right-click on live avatar opens AgentMenu without toggling card: ${JSON.stringify(avRight)}`);
+  assert(capRight.menus.length === 1 && capRight.menus[0].sessionId === "lf-idle-steps" && capRight.menus[0].tab === "steps" && capRight.collapsed,
+    `right-click on working capsule opens Agent Detail Steps without toggling card: ${JSON.stringify(capRight)}`);
+  await page.evaluate(() => {
+    window.SwarmChat.receive({ type: "patch", sessionId: "lf-idle-steps", state: "idle", working: false });
+  });
+  await flush();
 
   // 4. Full checklists, including mixed states, serial plans and substeps.
   const prog9 = {
@@ -1168,7 +1107,7 @@ async function runStatusCardTest(browser, baseUrl) {
       };
     });
 
-    // 1. Working state is a fixed 40px fluid Paper capsule (no inline expansion, continuous icon+text shimmer).
+    // 1. Working state is a fixed 36px avatar-free fluid Paper capsule (no inline expansion, continuous icon+text shimmer).
     await page.evaluate(({ look, members, progress, nowSec }) => {
       window.__swarmSent = [];
       window.SwarmChat.receive({
@@ -1182,9 +1121,9 @@ async function runStatusCardTest(browser, baseUrl) {
     await flush();
     const capInit = await measure();
     assert(capInit.workingCapsule && !capInit.waitingCapsule && !capInit.plainLeak && !capInit.hasLiveSource &&
-      capInit.shellH === 40 && capInit.shellRadius >= 18 && capInit.capVisible && capInit.capHasIcon &&
-      capInit.capAnim === "live-capsule-shimmer" && capInit.capText === "核查数据链路",
-      `${cfg.name}: working state must be 40px fluid shimmering capsule: ${JSON.stringify(capInit)}`);
+      capInit.shellH === 36 && capInit.shellRadius >= 18 && capInit.avLeft === -1 && capInit.capVisible && capInit.capHasIcon &&
+      capInit.capAnim === "live-capsule-shimmer" && capInit.capText === "Thinking",
+      `${cfg.name}: working state must be 36px avatar-free fluid shimmering capsule: ${JSON.stringify(capInit)}`);
 
     const waitMorph = () => page.evaluate(async () => {
       const shell = document.querySelector(".live-area .live-shell");
@@ -1193,7 +1132,7 @@ async function runStatusCardTest(browser, baseUrl) {
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     });
 
-    // Grow thinking + append inline tool call: capsule stays locked at 40px height
+    // Grow thinking + append inline tool call: capsule stays locked at 36px height with concise verb+object phrase
     await page.evaluate(({ nowSec }) => {
       window.SwarmChat.receive({
         type: "patch", sessionId: "sc-1", working: true,
@@ -1209,20 +1148,8 @@ async function runStatusCardTest(browser, baseUrl) {
     await flush();
     await waitMorph();
     const capLong = await measure();
-    assert(capLong.workingCapsule && capLong.shellH === 40 && capLong.capText === "Check how data-platform is set in Web/app.js",
-      `${cfg.name}: working capsule keeps full natural summary at 40px: ${JSON.stringify(capLong)}`);
-
-    // Clicking avatar inside capsule opens Agent Detail Status tab WITHOUT expanding capsule
-    await page.evaluate(() => { window.__swarmSent = []; });
-    await page.locator(".live-area .live-avatar").click();
-    await flush();
-    const capAfterAv = await page.evaluate(() => ({
-      stillCap: Boolean(document.querySelector(".live-area.working-capsule")),
-      shellH: Math.round(document.querySelector(".live-area .live-shell")?.getBoundingClientRect().height || 0),
-      menus: (window.__swarmSent || []).filter((m) => m.action === "agentMenu"),
-    }));
-    assert(capAfterAv.stillCap && capAfterAv.shellH === 40 && capAfterAv.menus.length === 1 && capAfterAv.menus[0].tab === "status",
-      `${cfg.name}: avatar click in capsule opens Status tab without expanding: ${JSON.stringify(capAfterAv)}`);
+    assert(capLong.workingCapsule && capLong.shellH === 36 && capLong.capText === "Running command",
+      `${cfg.name}: working capsule keeps concise verb+object label at 36px: ${JSON.stringify(capLong)}`);
 
     // Clicking capsule body opens Agent Detail Steps tab WITHOUT expanding inline
     await page.evaluate(() => { window.__swarmSent = []; });
@@ -1233,18 +1160,34 @@ async function runStatusCardTest(browser, baseUrl) {
       shellH: Math.round(document.querySelector(".live-area .live-shell")?.getBoundingClientRect().height || 0),
       menus: (window.__swarmSent || []).filter((m) => m.action === "agentMenu"),
     }));
-    assert(capAfterBody.stillCap && capAfterBody.shellH === 40 && capAfterBody.menus.length === 1 && capAfterBody.menus[0].tab === "steps",
+    assert(capAfterBody.stillCap && capAfterBody.shellH === 36 && capAfterBody.menus.length === 1 && capAfterBody.menus[0].tab === "steps",
       `${cfg.name}: capsule body click opens Steps tab without expanding: ${JSON.stringify(capAfterBody)}`);
 
-    // Verify fluid width adapts (short phrase narrower than long phrase) + domain-agnostic general phrase rules
+    // Verify fluid width adapts (short phrase narrower than long phrase) + concrete-object capsule rules
     const phraseChecks = [
-      [{ id: "p-th", ord: 4, kind: "thought", live: true, ts: nowSec - 9, text: "**Inspecting diff statistics**\n\nChecking lines." }, "Inspecting diff statistics"],
-      [{ id: "p-em", ord: 5, kind: "thought", live: true, ts: nowSec - 8, text: "**MAJOR FINDING.**\n\nDetails." }, "Thinking"],
-      [{ id: "p-if", ord: 6, kind: "tool", ts: nowSec - 7, tool: { name: "run_command", status: "running", icon: "terminal", act: ["Check", "Check"], detail: "if origin/main moved" } }, "Check if origin/main moved"],
-      [{ id: "p-zh", ord: 7, kind: "tool", ts: nowSec - 6, tool: { name: "run_command", status: "running", icon: "terminal", act: ["Run", "Run"], detail: "核对等价性实验日志中的数字" } }, "核对等价性实验日志中的数字"],
-      [{ id: "p-sh", ord: 8, kind: "tool", ts: nowSec - 5, tool: { name: "node_exec", status: "running", icon: "terminal", act: ["Run on build-box", "Run on build-box"], detail: "set -euo pipefail; cd /tmp && python3 - <<'PY'" } }, "Run Python on build-box"],
-      [{ id: "p-uu", ord: 9, kind: "tool", ts: nowSec - 4, tool: { name: "read_file", status: "running", icon: "description", act: ["Read", "Read"], detail: "21ab7bf8-6cee-4050-8408-89ee2b88da73.wav" } }, "Read audio"],
-      [{ id: "p-b1", ord: 10, kind: "tool", ts: nowSec - 3, tool: { name: "check", status: "running", icon: "terminal", act: ["Check a command", "Check a command"], detail: "+1" } }, "Check command"],
+      [{ id: "p-th", ord: 4, kind: "thought", live: true, ts: nowSec - 9, text: "**Inspecting diff statistics**\n\nChecking lines." }, "Thinking"],
+      [{ id: "p-rd-uuid", ord: 5, kind: "tool", ts: nowSec - 8, tool: { name: "read_file", status: "running", icon: "description", act: ["Read", "Read"], detail: "21ab7bf8-6cee-4050-8408-89ee2b88da73.wav" } }, "Reading file"],
+      [{ id: "p-rd-file", ord: 5.5, kind: "tool", ts: nowSec - 7.5, tool: { name: "read_file", status: "running", icon: "description", act: ["Read", "Read"], detail: "/repo/app/Swarm/ChatHeader.swift, lines 10–40" } }, "Reading ChatHeader.swift"],
+      [{ id: "p-ed", ord: 6, kind: "tool", ts: nowSec - 7, tool: { name: "edit_file", status: "running", icon: "edit", act: ["Edit", "Edit"], detail: "ChatHeader.swift" } }, "Editing ChatHeader.swift"],
+      [{ id: "p-wr", ord: 6.2, kind: "tool", ts: nowSec - 6.8, tool: { name: "write_file", status: "running", icon: "note_add", act: ["Create", "Create"], detail: "frontend/src/chat/capsule.ts" } }, "Writing capsule.ts"],
+      [{ id: "p-codex-patch", ord: 6.4, kind: "tool", ts: nowSec - 6.6, tool: { name: "exec", status: "running", icon: "edit", act: ["Edit", "Edit"], detail: "ChatView.swift, Icons.swift" } }, "Editing ChatView.swift +1"],
+      [{ id: "p-codex-post", ord: 6.6, kind: "tool", ts: nowSec - 6.4, tool: { name: "exec", status: "running", icon: "extension", act: ["Post to @reviewer", "Post to @reviewer"], detail: '"PR ready"' } }, "Messaging @reviewer"],
+      [{ id: "p-url", ord: 6.8, kind: "tool", ts: nowSec - 6.2, tool: { name: "read_url", status: "running", icon: "globe", act: ["Read", "Read"], detail: "https://docs.swift.org/swift-book/documentation/" } }, "Reading docs.swift.org"],
+      [{ id: "p-sr", ord: 7, kind: "tool", ts: nowSec - 6, tool: { name: "Grep", status: "running", icon: "search", act: ["Search code", "Search code"], detail: "BadgeRing" } }, "Searching files"],
+      [{ id: "p-git", ord: 7.2, kind: "tool", ts: nowSec - 5.8, tool: { name: "Bash", status: "running", icon: "terminal", act: ["Run a command", "Run a command"], detail: "cd repo && git status --short" } }, "Running git"],
+      [{ id: "p-git-cmd", ord: 7.3, kind: "tool", ts: nowSec - 5.7, tool: { name: "Bash", status: "running", icon: "terminal", act: ["Check", "Check"], detail: "working tree status", command: "git status --short" } }, "Running git"],
+      [{ id: "p-test", ord: 7.4, kind: "tool", ts: nowSec - 5.6, tool: { name: "Bash", status: "running", icon: "terminal", act: ["Run a command", "Run a command"], detail: "cd frontend && npx playwright test" } }, "Running tests"],
+      [{ id: "p-build", ord: 7.6, kind: "tool", ts: nowSec - 5.4, tool: { name: "Bash", status: "running", icon: "terminal", act: ["Run a command", "Run a command"], detail: "cd frontend && npm run build" } }, "Building"],
+      [{ id: "p-script", ord: 7.8, kind: "tool", ts: nowSec - 5.2, tool: { name: "Bash", status: "running", icon: "terminal", act: ["Run a command", "Run a command"], detail: "python3 scripts/eval.py --split dev" } }, "Running eval.py"],
+      [{ id: "p-py-inline", ord: 7.9, kind: "tool", ts: nowSec - 5.1, tool: { name: "Bash", status: "running", icon: "terminal", act: ["Run a command", "Run a command"], detail: 'python3 -c "import json; print(1)"' } }, "Running command"],
+      [{ id: "p-sh", ord: 8, kind: "tool", ts: nowSec - 5, tool: { name: "node_exec", status: "running", icon: "terminal", act: ["Run on build-box", "Run on build-box"], detail: "set -euo pipefail; cd /tmp && python3 - <<'PY'" } }, "Running command"],
+      [{ id: "p-mix", ord: 8.2, kind: "tool", ts: nowSec - 4.8, tool: { name: "Bash", status: "running", icon: "terminal", act: ["Run a command", "Run a command"], detail: "git status && pytest tests/" } }, "Running command"],
+      [{ id: "p-bd-ch", ord: 9, kind: "tool", ts: nowSec - 4, tool: { name: "post_message", status: "running", icon: "send", act: ["Post to #release", "Post to #release"], detail: "PR ready" } }, "Messaging #release"],
+      [{ id: "p-bd-to", ord: 9.5, kind: "tool", ts: nowSec - 3.5, tool: { name: "post_message", status: "running", icon: "send", act: ["Post to board", "Post to board"], to: ["agentix-lead"], detail: "PR ready" } }, "Messaging Lead"],
+      [{ id: "p-rb-compact", ord: 9.7, kind: "tool", ts: nowSec - 3.3, tool: { name: "read_board", status: "done", icon: "forum", act: ["Read the board", "Read the board"], detail: "@lead:已完成修复" } }, "Reading board"],
+      [{ id: "p-mcp", ord: 10, kind: "tool", ts: nowSec - 3, tool: { name: "wechat_read_chat", status: "running", icon: "extension", act: ["Read chat", "Read chat"], detail: "Team chat, last 40 messages" } }, "Reading Team chat"],
+      [{ id: "p-mcp-env", ord: 10.2, kind: "tool", ts: nowSec - 2.8, tool: { name: "mcp_read_file", status: "running", icon: "extension", act: ["Read file", "Read file"], detail: "/Users/alice/.env" } }, "Reading file"],
+      [{ id: "p-mcp-url", ord: 10.4, kind: "tool", ts: nowSec - 2.6, tool: { name: "mcp_read_page", status: "running", icon: "extension", act: ["Read page", "Read page"], detail: "https://x.com/secret" } }, "Reading x.com"],
     ];
     let shortW = 0;
     for (const [it, want] of phraseChecks) {
@@ -1252,16 +1195,17 @@ async function runStatusCardTest(browser, baseUrl) {
         window.SwarmChat.receive({ type: "patch", sessionId: "sc-1", working: true, upsert: [item] });
       }, it);
       await flush();
-      if (it.id === "p-em") await waitMorph();
+      if (it.id === "p-th") await waitMorph();
       const mCap = await measure();
-      assert(mCap.workingCapsule && mCap.capText === want && mCap.capAnim === "live-capsule-shimmer" && mCap.shellH === 40,
-        `${cfg.name}: capsule phrase mismatch for ${it.id}: got ${JSON.stringify(mCap.capText)}, want ${JSON.stringify(want)}`);
-      if (it.id === "p-em") shortW = mCap.shellW;
+      const capHasBadge = await page.evaluate(() => Boolean(document.querySelector(".live-capsule-body svg.badge")));
+      assert(mCap.workingCapsule && !capHasBadge && mCap.capText === want && mCap.capAnim === "live-capsule-shimmer" && mCap.shellH === 36,
+        `${cfg.name}: capsule phrase mismatch for ${it.id}: got ${JSON.stringify(mCap.capText)} (hasBadge=${capHasBadge}), want ${JSON.stringify(want)}`);
+      if (it.id === "p-th") shortW = mCap.shellW;
     }
     assert(shortW > 0 && shortW < capLong.shellW,
       `${cfg.name}: fluid capsule width must hug short phrase (${shortW}px) narrower than long phrase (${capLong.shellW}px)`);
 
-    // 2. Idle with running backgroundTasks: folds cleanly back to bare 32pt resting avatar (no capsule, no working rim animation)
+    // 2. Idle with running backgroundTasks: hides live shell cleanly (0px height, no avatar, no capsule, no working rim animation)
     await page.evaluate(({ look, nowSec }) => {
       window.SwarmChat.receive({
         type: "patch", sessionId: "sc-1", state: "waiting", working: false,
@@ -1273,18 +1217,12 @@ async function runStatusCardTest(browser, baseUrl) {
     await flush();
     await waitMorph();
     const bgRest = await measure();
-    const bgRing = await page.evaluate(() => Boolean(document.querySelector(".live-avatar .badge-ring")));
+    const bgRing = await page.evaluate(() => Boolean(document.querySelector(".badge-ring")));
     assert(!bgRest.workingCapsule && !bgRest.waitingCapsule && !bgRest.plainLeak &&
-      !bgRest.capVisible && bgRest.shellH === 40 && !bgRing,
-      `${cfg.name}: idle with background tasks must rest as bare 32pt avatar without capsule or badge ring: ${JSON.stringify({ bgRest, bgRing })}`);
-    await page.evaluate(() => { window.__swarmSent = []; });
-    await page.locator(".live-area .live-avatar").click();
-    await flush();
-    const bgTap = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "agentMenu"));
-    assert(bgTap.length === 1 && bgTap[0].tab === "status",
-      `${cfg.name}: tapping resting avatar opens Status tab: ${JSON.stringify(bgTap)}`);
+      !bgRest.capVisible && bgRest.shellH === 0 && !bgRing,
+      `${cfg.name}: idle with background tasks must hide capsule cleanly at 0px height with no badge ring: ${JSON.stringify({ bgRest, bgRing })}`);
 
-    // 3. Truly idle (no working, no backgroundTasks) folds cleanly back to bare 32pt left-aligned avatar
+    // 3. Truly idle (no working, no backgroundTasks) stays hidden at 0px height
     await page.evaluate(({ look }) => {
       window.SwarmChat.receive({
         type: "patch", sessionId: "sc-1", state: "idle", working: false,
@@ -1295,8 +1233,8 @@ async function runStatusCardTest(browser, baseUrl) {
     await flush();
     await waitMorph();
     const idle = await measure();
-    assert(!idle.workingCapsule && !idle.waitingCapsule && !idle.capVisible && idle.shellH === 40,
-      `${cfg.name}: idle folds cleanly to 40px bare resting avatar: ${JSON.stringify(idle)}`);
+    assert(!idle.workingCapsule && !idle.waitingCapsule && !idle.capVisible && idle.shellH === 0,
+      `${cfg.name}: idle stays collapsed to 0px height: ${JSON.stringify(idle)}`);
     await page.close();
   }
   assert(errors.length === 0, `status card test errors: ${errors.join("; ")}`);

@@ -27,6 +27,8 @@ struct MembersView: View {
     static var topBarBlurDepth: CGFloat { topBarHeight + 22 }
 
     @State private var windowTopInset: CGFloat = WindowTopSafeAreaObserver.initialTopInset
+    @State private var agentCard: AgentCardTarget?
+    @State private var pendingAgentCardAction: (@MainActor () -> Void)?
 
     var body: some View {
         let _ = Perf.count("body.MembersView")
@@ -89,6 +91,19 @@ struct MembersView: View {
             if nav.phoneTabSwitcherOpen {
                 nav.phoneTabSwitcherOpen = false
             }
+        }
+        .sheet(item: $agentCard, onDismiss: {
+            if let action = pendingAgentCardAction {
+                pendingAgentCardAction = nil
+                action()
+            }
+        }) { target in
+            AgentCardSheet(id: target.id, initialTab: target.initialTab) { action in
+                pendingAgentCardAction = action
+            }
+            .modifier(PreviewShortcut(nav: nav))
+            .environment(model)
+            .environment(nav)
         }
     }
 
@@ -205,10 +220,18 @@ struct MembersView: View {
     private func workerTitle(conversationID id: String) -> some View {
         let peer = model.peer(for: id, in: scopeID)
         let name = peer?.label ?? model.summary(id).map { plain($0.title) } ?? "Agent"
-        return HStack(spacing: 0) {
-            PhoneMemberTitleGlyph(conversationID: id)
-            ChatHeader(title: name, height: PaneSafariBar.circleSize, fontSize: 15)
-        }
+        return ChatHeader(
+            title: name,
+            conversationID: id,
+            avatarSize: 20,
+            height: PaneSafariBar.circleSize,
+            fontSize: 15,
+            onTap: {
+                PlatformApp.resignFirstResponder()
+                pendingAgentCardAction = nil
+                agentCard = AgentCardTarget(id: id, initialTab: .status)
+            }
+        )
     }
 
     private var bottomHomeIndicatorFade: some View {
@@ -220,17 +243,6 @@ struct MembersView: View {
         .frame(height: 34)
         .allowsHitTesting(false)
         .ignoresSafeArea(.container, edges: .bottom)
-    }
-}
-
-/// Separate avatar helper for the iPhone peer title bar (keeps `AgentIcon` isolated from `ChatHeader`).
-private struct PhoneMemberTitleGlyph: View {
-    @Environment(AppModel.self) private var model
-    let conversationID: String
-
-    var body: some View {
-        AgentIcon(look: model.look(of: conversationID), size: 18, state: model.agentState(conversationID) ?? .idle)
-            .allowsHitTesting(false)
     }
 }
 

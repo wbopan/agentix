@@ -58,7 +58,7 @@ async function runAgentStateTest(browser, baseUrl) {
   }, worker);
   await page.waitForTimeout(200);
   const working = await marks();
-  assert(working.length >= 2 && working.every((m) => m.spin && !m.ask), `Working agent carries the rim arc everywhere: ${JSON.stringify(working)}`);
+  assert(working.length >= 2 && working.every((m) => !m.spin && !m.ask), `Working agent carries no rim spinner on avatar: ${JSON.stringify(working)}`);
 
   await page.evaluate((w) => {
     window.SwarmChat.receive({ type: "patch", sessionId: "coord", members: [Object.assign({ state: "waiting", pose: "" }, w)] });
@@ -89,7 +89,7 @@ async function runAgentStateTest(browser, baseUrl) {
   assert(hiding.every((sel) => sel === ".live-status-mark .badge-corner"), `No place hides an agent's badge: ${JSON.stringify(hiding)}`);
 
   // Working after it wrote text: the capsule under the text says so (after a moment, in case the text ends
-  // the turn); not working, it rests as the bare avatar.
+  // the turn); not working, it hides cleanly.
   const look = { shape: "server", color: "#9A3550", state: "working", pose: "" };
   const card = () => page.evaluate(() => {
     const a = document.querySelector(".live-area");
@@ -102,14 +102,14 @@ async function runAgentStateTest(browser, baseUrl) {
   }, look);
   await page.waitForTimeout(300);
   const early = await card();
-  // The work capsule replaces the resting avatar after AFTER_TEXT_MS (3 s, app.js): wait for it, bounded,
+  // The work capsule appears after AFTER_TEXT_MS (3 s, app.js): wait for it, bounded,
   // instead of a 3.2 s sleep that leaves a busy Mac under half a second of slack.
   await page.waitForFunction(() => {
     const a = document.querySelector(".live-area");
-    return a && !a.classList.contains("rest") && /Working on your request/.test((a.querySelector(".live-capsule-text") || a).textContent);
+    return a && !a.classList.contains("rest") && /Working/.test((a.querySelector(".live-capsule-text") || a).textContent);
   }, null, { timeout: 6000 }).catch(() => {});
   const later = await card();
-  assert(early && early.rest && later && !later.rest && later.text.includes("Working on your request"), `Working after text shows 开始处理你的请求: ${JSON.stringify({ early, later })}`);
+  assert(early && early.rest && later && !later.rest && later.text === "Working", `Working after text shows concise Working capsule: ${JSON.stringify({ early, later })}`);
   await page.evaluate((look) => {
     window.SwarmChat.receive({ type: "patch", sessionId: "after-text", state: "idle", working: false, look: Object.assign({}, look, { state: "waiting" }) });
   }, look);
@@ -157,13 +157,13 @@ async function runBadgeCollisionTest(browser, baseUrl) {
   assert(f1.ask && !f1.spin, `asking agent has the orange dot: ${JSON.stringify(first)}`);
   assert(!u1.ask && !u1.spin, `idle agent with the same look stays quiet with no badge: ${JSON.stringify(first)}`);
 
-  // States swap: each chip follows its own agent.
-  await send("patch", [st(usage, "working"), st(floor, "waiting")], Object.assign({ state: "waiting", pose: "" }, LOOK));
+  // States swap: each chip follows its own agent (no spinning ring on working; asking dot only on asking).
+  await send("patch", [st(usage, "asking"), st(floor, "working")], Object.assign({ state: "waiting", pose: "" }, LOOK));
   await page.waitForTimeout(200);
   const second = await chips();
   const u2 = second.find((c) => c.name === "Usage 401 修复"), f2 = second.find((c) => c.name === "Floor spacer");
-  assert(u2.spin && !u2.ask, `working agent carries the spinner: ${JSON.stringify(second)}`);
-  assert(!f2.spin && !f2.ask, `idle agent with the same look shows no badge: ${JSON.stringify(second)}`);
+  assert(u2.ask && !u2.spin, `asking agent carries the orange dot: ${JSON.stringify(second)}`);
+  assert(!f2.spin && !f2.ask, `working agent with the same look shows no spinner or asking dot: ${JSON.stringify(second)}`);
 
   // Asking again, then gone from the members: its mark rests instead of keeping the dot.
   await send("patch", [st(usage, "working"), st(floor, "asking")], Object.assign({ state: "waiting", pose: "" }, LOOK));
@@ -201,32 +201,12 @@ async function runBadgeRenderTest(browser, baseUrl) {
       ],
     });
     await tick();
-    const live = document.querySelector(".live-avatar svg.badge");
+    const liveAvatar = document.querySelector(".live-avatar");
     const chip = (id) => document.querySelector(`.agent-body .member-ref .badge-corner[data-bb="@${id}"]`);
     const svgOf = (id) => chip(id) && chip(id).parentElement.querySelector("svg.badge");
     const bgFill = (el) => el && getComputedStyle(el.querySelector(".badge-bg")).fill;
     const work = svgOf("m-work");
-    const spin = chip("m-work") && chip("m-work").querySelector(".badge-ring");
-    // Every working rim arc (inline body, heading, source line, live avatar) must stay concentric
-    // with its badge disc and clear of the agent's name, regardless of rendered badge size.
-    const ringGeometry = [...document.querySelectorAll(".badge-ring")].map((r) => {
-      const mark = r.closest(".badge-mark");
-      const disc = mark.querySelector("svg.badge").getBoundingClientRect();
-      const rb = r.getBoundingClientRect();
-      const cs = getComputedStyle(r);
-      const name = mark.closest(".member-ref")?.querySelector(".member-ref-name")?.getBoundingClientRect();
-      const ringW = +parseFloat(cs.width).toFixed(2);
-      const ringCx = rb.left + rb.width / 2;
-      return {
-        host: mark.closest(".turn-source") ? "source" : mark.closest(".live-avatar") ? "live" : mark.closest("h2") ? "h2" : "body",
-        discW: +disc.width.toFixed(2),
-        ringW,
-        ringH: +parseFloat(cs.height).toFixed(2),
-        dx: +(ringCx - (disc.left + disc.width / 2)).toFixed(2),
-        dy: +((rb.top + rb.height / 2) - (disc.top + disc.height / 2)).toFixed(2),
-        overlap: name ? +(ringCx + ringW / 2 - name.left).toFixed(2) : null,
-      };
-    });
+    const ringCount = document.querySelectorAll(".badge-ring").length;
     const lightBg = bgFill(work);
     document.documentElement.setAttribute("data-theme", "dark");
     await tick();
@@ -236,16 +216,14 @@ async function runBadgeRenderTest(browser, baseUrl) {
     hollow.innerHTML = window.Badge.svg({ shape: "bug", color: "#215B8B", hollow: true }, 24);
     const ring = hollow.querySelector("svg circle");
     return {
-      liveKey: live && live.dataset.bk,
-      liveRing: Boolean(document.querySelector(".live-avatar .badge-corner .badge-ring")),
-      liveFace: live ? live.querySelectorAll("g > circle").length : -1,
-      liveGlyph: live ? live.querySelectorAll("g > path").length : 0,
+      hasLiveAvatar: Boolean(liveAvatar),
+      ringCount,
+      workFace: work ? work.querySelectorAll("g > circle").length : -1,
+      workGlyph: work ? work.querySelectorAll("g > path").length : 0,
       idleCorner: chip("m-idle") ? chip("m-idle").innerHTML : null,
       bgCorner: chip("m-bg") ? chip("m-bg").innerHTML : null,
       workKey: work && work.dataset.bk,
-      spinAnim: spin ? getComputedStyle(spin).animationName : "",
-      breathAnim: spin && spin.querySelector("circle") ? getComputedStyle(spin.querySelector("circle")).animationName : "",
-      ringGeometry,
+      workCorner: chip("m-work") ? chip("m-work").innerHTML : null,
       lightBg, darkBg,
       skyTint: window.Badge.swatch("#0099D4").tint,
       grayTint: window.Badge.swatch("#8E8E93").name,
@@ -254,11 +232,10 @@ async function runBadgeRenderTest(browser, baseUrl) {
       hollowCorner: Boolean(hollow.querySelector(".badge-corner")),
     };
   });
-  assert(out.liveKey === "rocket/#22663A" && out.liveRing && out.liveFace === 0 && out.liveGlyph === 2, `live avatar: the glyph with no face, and the rim arc while its agent works: ${JSON.stringify(out)}`);
+  assert(!out.hasLiveAvatar && out.ringCount === 0, `no live avatar in capsule and no spinning rim arcs anywhere: ${JSON.stringify(out)}`);
+  assert(out.workKey === "bug/#0099D4" && out.workFace === 0 && out.workGlyph === 2 && out.workCorner === "", `working badge draws the glyph with no face and no rim spinner: ${JSON.stringify(out)}`);
   assert(out.idleCorner === "", `an idle chip shows nothing at its corner: ${JSON.stringify(out)}`);
   assert(out.bgCorner === "", `a waiting chip with legacy working pose shows nothing at its corner: ${JSON.stringify(out)}`);
-  assert(out.workKey === "bug/#0099D4" && out.spinAnim === "badge-turn" && out.breathAnim === "badge-breathe", `a working chip carries the arc running and breathing round its rim: ${JSON.stringify(out)}`);
-  assert(["source", "body", "h2", "live"].every((h) => out.ringGeometry.some((g) => g.host === h)) && out.ringGeometry.every((g) => Math.abs(g.ringW - g.discW) <= 0.5 && Math.abs(g.ringH - g.discW) <= 0.5 && Math.abs(g.dx) <= 0.5 && Math.abs(g.dy) <= 0.5 && (g.overlap == null || g.overlap <= 0.5)), `every working rim arc must match its disc size and stay concentric without overlapping the name: ${JSON.stringify(out.ringGeometry)}`);
   assert(out.lightBg === "rgb(217, 234, 247)" && out.darkBg && out.darkBg !== out.lightBg, `an old blue lands on sky, darker in dark mode: ${JSON.stringify(out)}`);
   assert(out.skyTint === "#D9EAF7" && out.grayTint === "slate", `old colors map to the nearest swatch: ${JSON.stringify(out)}`);
   assert(out.hollowDash === "2.2 1.6" && !out.hollowDisc && !out.hollowCorner, `a hollow badge is a dashed ring: ${JSON.stringify(out)}`);
@@ -628,21 +605,21 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
   await flushRender();
   await page.waitForTimeout(350);
   const motion = await page.evaluate(async (ts) => {
-    const avatar = () => document.querySelector(".live-avatar").getBoundingClientRect();
-    const start = avatar().top;
+    const bubble = () => document.querySelector(".agent-body").getBoundingClientRect();
+    const start = bubble().top;
     let drift = 0;
     async function sample() {
       const until = performance.now() + 400;
       do {
         await new Promise(requestAnimationFrame);
-        drift = Math.max(drift, Math.abs(avatar().top - start));
+        drift = Math.max(drift, Math.abs(bubble().top - start));
       } while (performance.now() < until);
     }
     window.SwarmChat.receive({ type: "patch", sessionId: "quiet", working: true,
       upsert: [{ id: "in", ord: 2, kind: "inbox", sender: "turn-source", ts, text: "check" }] });
     await sample();
     const wakeNoSource = !document.querySelector(".live-source") && !document.querySelector(".turn-source");
-    // Once a step runs, the default working state is the 40px fluid Paper capsule with no `.live-source` trigger clutter.
+    // Once a step runs, the default working state is the 36px fluid Paper capsule with no avatar or `.live-source` trigger clutter.
     window.SwarmChat.receive({ type: "patch", sessionId: "quiet", working: true,
       upsert: [{ id: "step-src", ord: 2.5, kind: "tool", ts, tool: { name: "read_file", status: "running", icon: "description", act: ["Read", "Read"], detail: "/repo/app.css" } }] });
     await sample();
@@ -650,6 +627,7 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
     const capText = (document.querySelector(".live-capsule-text")?.textContent || "").trim();
     const working = {
       noSource: !document.querySelector(".live-source"),
+      noAvatar: !document.querySelector(".live-avatar"),
       isCapsule: Boolean(document.querySelector(".live-area.working-capsule")),
       shellH: Math.round(shellR.height),
       capText,
@@ -660,8 +638,8 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
     return { drift, wakeNoSource, working, left: !!document.querySelector(".turn-source") };
   }, nowSec);
   assert(motion.wakeNoSource && !motion.left, `silent wake omits trigger beside working capsule and leaves no orphan source row: ${JSON.stringify(motion)}`);
-  assert(motion.working.noSource && motion.working.isCapsule && motion.working.shellH === 40 && motion.working.capText.includes("app.css"),
-    `default working state is 40px fluid capsule showing step phrase with no trigger clutter: ${JSON.stringify(motion.working)}`);
+  assert(motion.working.noSource && motion.working.noAvatar && motion.working.isCapsule && motion.working.shellH === 36 && motion.working.capText === "Reading app.css",
+    `default working state is 36px avatar-free fluid capsule showing concise concrete-object phrase with no trigger clutter: ${JSON.stringify(motion.working)}`);
 
   // Streaming text is retired: live in-flight agent text stays hidden while working,
   // and the completed bubble pops in atomically once saved.
@@ -1012,13 +990,8 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
     await page.screenshot({ path: path.join(outDir, "avatar-status-silent-light.png") });
   }
 
-  // Short tap on `.live-avatar` opens native AgentMenu; the composer expands silent Steps,
-  // and tapping a Step row inside opens silent turn reasoning without collapsing the card!
+  // The composer expands silent Steps, and tapping a Step row inside opens silent turn reasoning without collapsing the card.
   await page.evaluate(() => { window.__swarmSent = []; });
-  await page.click(".live-area .live-avatar");
-  const tappedAvatarMenu = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action !== "composerState").map((m) => m.action));
-  assert(tappedAvatarMenu.join() === "agentMenu", `short tap on resting avatar opens AgentMenu, got ${JSON.stringify(tappedAvatarMenu)}`);
-  await checkReadOnlyStatus(page, ".live-area .live-head-main");
   await sendCommand(page, "toggleProgress");
   await page.waitForFunction(() => Math.round(document.querySelector(".live-area .live-card")?.getBoundingClientRect().height || 0) > 20, null, { timeout: 2000 });
   await page.evaluate(() => { window.__swarmSent = []; });
@@ -1041,7 +1014,6 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
   const s2bQuiet = await page.evaluate(() => document.querySelector(".live-capsule-body")?.hidden);
   assert(s2bQuiet === true, `nextWake alone stays hidden, got ${s2bQuiet}`);
   await page.evaluate(() => { window.__swarmSent = []; });
-  await checkReadOnlyStatus(page, ".live-area .live-head-main");
   await sendCommand(page, "toggleProgress");
   await page.waitForFunction(() => Math.round(document.querySelector(".live-area .live-card")?.getBoundingClientRect().height || 0) > 20, null, { timeout: 2000 });
   await sendCommand(page, "toggleProgress");
@@ -1072,12 +1044,7 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
     };
   });
   assert(!s3.workingCapsule && !s3.waitingCapsule && !s3.plainLeak && s3.capHidden && !s3.liveRing,
-    `idle session with bg task must rest as bare avatar without working animation, got ${JSON.stringify(s3)}`);
-  await page.evaluate(() => { window.__swarmSent = []; });
-  await page.locator(".live-area .live-avatar").click();
-  const tappedIdleAvatar = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "agentMenu"));
-  assert(tappedIdleAvatar.length === 1 && tappedIdleAvatar[0].tab === "status",
-    `tapping resting avatar opens Agent Detail Status tab, got ${JSON.stringify(tappedIdleAvatar)}`);
+    `idle session with bg task must hide status shell cleanly without working animation, got ${JSON.stringify(s3)}`);
   await page.evaluate(() => { window.__swarmSent = []; });
   await sendCommand(page, "toggleProgress");
   const tappedStep = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action !== "composerState").map((m) => `${m.action}:${m.itemId}`));
@@ -1251,7 +1218,6 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
 
   // The composer expands the collapsed Progress card without opening Reasoning!
   await page.evaluate(() => { window.__swarmSent = []; });
-  await checkReadOnlyStatus(page, ".live-area .live-head-main");
   await sendCommand(page, "toggleProgress");
   await page.waitForFunction(() => Math.round(document.querySelector(".live-area .live-card")?.getBoundingClientRect().height || 0) > 50, null, { timeout: 2000 });
   const s6aExpanded = await page.evaluate(() => ({
@@ -1476,19 +1442,19 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
     };
   });
   assert(s7Rest.rest && !s7Rest.workingCapsule && !s7Rest.waitingCapsule && !s7Rest.plainLeak &&
-    s7Rest.capHidden && !s7Rest.liveRing && s7Rest.shellH === 40 && s7Rest.noCard && !s7Rest.overflow,
-    `idle session with background task must rest quietly as bare 32pt avatar, got ${JSON.stringify(s7Rest)}`);
+    s7Rest.capHidden && !s7Rest.liveRing && s7Rest.shellH === 0 && s7Rest.noCard && !s7Rest.overflow,
+    `idle session with background task must collapse live shell to 0px height, got ${JSON.stringify(s7Rest)}`);
   await shotPair("unify-rest");
 
-  // 7a3. With the task finished and nothing else to report, the avatar rests bare.
+  // 7a3. With the task finished and nothing else to report, the shell stays hidden.
   await page.evaluate(() => {
     window.SwarmChat.receive({ type: "patch", sessionId: "as-unify-rest", backgroundTasks: [] });
   });
   await flushRender();
   assert((await page.evaluate(() => document.querySelector(".live-capsule-body")?.hidden)) === true,
-    "no background task and no progress hides to a quiet bare avatar");
+    "no background task and no progress keeps capsule hidden");
 
-  // 7b. Single-line phase replacement: 收到你的消息 -> 准备开始处理 -> 正在组织思路 (all on 1 borderless head row, no card).
+  // 7b. Single-line phase replacement: Starting -> Thinking inside the 36px working capsule.
   await page.evaluate(({ look, members, nowSec }) => {
     window.SwarmChat.receive({
       type: "setSession", sessionId: "as-unify-flow", state: "working", working: true, hasOlder: false,
@@ -1507,8 +1473,8 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
     noCard: Boolean(document.querySelector(".live-area")?.classList.contains("no-card")),
     shellH: Math.round(document.querySelector(".live-area .live-shell")?.getBoundingClientRect().height || 0),
   }));
-  assert(s7Send.capVisible && /Received your message/.test(s7Send.head) && s7Send.noCard && s7Send.shellH === 40,
-    `Send renders inside default 40px working capsule with no composer overlay, got ${JSON.stringify(s7Send)}`);
+  assert(s7Send.capVisible && s7Send.head === "Starting" && s7Send.noCard && s7Send.shellH === 36,
+    `Send renders Starting inside default 36px working capsule with no composer overlay, got ${JSON.stringify(s7Send)}`);
 
   await page.evaluate(({ nowSec }) => {
     window.SwarmChat.receive({
@@ -1524,11 +1490,11 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
     noCard: Boolean(document.querySelector(".live-area")?.classList.contains("no-card")),
     shellH: Math.round(document.querySelector(".live-area .live-shell")?.getBoundingClientRect().height || 0),
   }));
-  assert(s7Wait.capVisible && /Thinking/.test(s7Wait.head) && s7Wait.noCard && s7Wait.shellH === 40,
-    `Thinking replaces prior phase inside the 40px working capsule, got ${JSON.stringify(s7Wait)}`);
+  assert(s7Wait.capVisible && s7Wait.head === "Thinking" && s7Wait.noCard && s7Wait.shellH === 36,
+    `Thinking replaces prior phase inside the 36px working capsule, got ${JSON.stringify(s7Wait)}`);
   await shotPair("unify-phase");
 
-  // 7c. Thinking renders cleanly inside the 40px working capsule.
+  // 7c. Thinking renders concisely as "Thinking" inside the 36px working capsule (strips bold headings).
   await page.evaluate(({ nowSec }) => {
     window.SwarmChat.receive({
       type: "setSession", sessionId: "as-unify-think", state: "working", working: true, hasOlder: false,
@@ -1548,11 +1514,11 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
       noCard: Boolean(document.querySelector(".live-area")?.classList.contains("no-card")),
     };
   });
-  assert(s7Think.capText === "Organizing the explanation" && s7Think.shellH === 40 && s7Think.noCard,
-    `thinking shows clean heading in 40px capsule without inline expansion, got ${JSON.stringify(s7Think)}`);
+  assert(s7Think.capText === "Thinking" && s7Think.shellH === 36 && s7Think.noCard,
+    `thinking shows concise Thinking in 36px capsule without inline expansion, got ${JSON.stringify(s7Think)}`);
   await shotPair("unify-think");
 
-  // 7d. Single working tool call renders in the 40px capsule and in the floating composer steps popover.
+  // 7d. Single working tool call renders concise verb+object in the 36px capsule and full details in the floating composer steps popover.
   await page.evaluate(({ nowSec }) => {
     window.SwarmChat.receive({
       type: "setSession", sessionId: "as-unify-work1", state: "working", working: true, hasOlder: false,
@@ -1575,8 +1541,8 @@ async function runAvatarStatusTest(browser, baseUrl, outDir) {
       noCard: Boolean(document.querySelector(".live-area")?.classList.contains("no-card")),
     };
   });
-  assert(s7Work1.rows === 1 && !s7Work1.noCard && s7Work1.hasSpinner && !s7Work1.rowShimmer && s7Work1.capText.includes("app.js"),
-    `single working tool shows spinner in composer popover and phrase in capsule, got ${JSON.stringify(s7Work1)}`);
+  assert(s7Work1.rows === 1 && !s7Work1.noCard && s7Work1.hasSpinner && !s7Work1.rowShimmer && s7Work1.capText === "Reading app.js",
+    `single working tool shows spinner in composer popover and concise Reading app.js in capsule, got ${JSON.stringify(s7Work1)}`);
   await shotPair("unify-work-single");
 
   // 7e. Multi-line tool list (>1 row -> floating steps card).
@@ -1713,7 +1679,7 @@ async function runPendingNewAvatarTest(browser, baseUrl) {
   await page.goto(`${baseUrl}/index.html`, { waitUntil: "load" });
   const nowSec = Math.floor(Date.now() / 1000);
 
-  // 1. Pending new-UUID session renders neutral .spinner placeholder (zero fake badge).
+  // 1. Pending new-UUID session renders avatar-free working capsule (zero fake badge).
   await page.evaluate((nowSec) => {
     window.__swarmSent = [];
     window.SwarmChat.receive({
@@ -1727,43 +1693,37 @@ async function runPendingNewAvatarTest(browser, baseUrl) {
       items: [{ id: "local-1", ord: 1, kind: "user", local: "sending", ts: nowSec, text: "新建对话测试" }],
     });
   }, nowSec);
-  await page.waitForFunction(() => Boolean(document.querySelector(".live-avatar.pending .spinner")), null, { timeout: 2000 });
+  await page.waitForFunction(() => Boolean(document.querySelector(".live-area.working-capsule .live-capsule-text")), null, { timeout: 2000 });
   await page.waitForFunction(() => !document.getElementById("root")?.classList.contains("arriving"), null, { timeout: 2000 });
 
   const pendingState = await page.evaluate(() => {
-    const av = document.querySelector(".live-avatar");
     const head = document.querySelector(".live-head-main");
     const userBlock = document.querySelector("[data-block-id='local-1']");
     const area = document.querySelector(".live-area");
+    const shell = area.querySelector(".live-shell");
     window.__pendingUserEl = userBlock;
     window.__pendingLiveArea = area;
-    const avRect = av.getBoundingClientRect();
     const headRect = head.getBoundingClientRect();
     return {
-      isPending: av.classList.contains("pending"),
-      hasSpinner: Boolean(av.querySelector(".spinner")),
-      hasBadge: Boolean(av.querySelector("svg.badge")),
-      avW: Math.round(avRect.width),
-      avH: Math.round(avRect.height),
+      isPending: area.classList.contains("pending"),
+      hasAvatar: Boolean(area.querySelector(".live-avatar")),
+      hasBadge: Boolean(area.querySelector("svg.badge")),
+      shellRole: shell?.getAttribute("role") || "",
       headLeft: Math.round(headRect.left),
       headText: (area.querySelector(".live-capsule-text")?.textContent || "").trim(),
       openReasoning: area.querySelector(".live-card")?.dataset.openReasoning || "",
     };
   });
+  await page.locator(".live-area.working-capsule .live-shell").click();
+  const pendingMenuClicks = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "agentMenu").length);
   assert(
-    pendingState.isPending && pendingState.hasSpinner && !pendingState.hasBadge &&
-      pendingState.avW === 32 && pendingState.avH === 32 && pendingState.openReasoning === "",
-    `pending new chat must show neutral 32x32 spinner placeholder without a badge: ${JSON.stringify(pendingState)}`
+    pendingState.isPending && !pendingState.hasAvatar && !pendingState.hasBadge &&
+      pendingState.shellRole === "" && pendingMenuClicks === 0 &&
+      pendingState.headText === "Starting" && pendingState.openReasoning === "",
+    `pending new chat must show non-interactive avatar-free Starting capsule without a fake badge: ${JSON.stringify({ pendingState, pendingMenuClicks })}`
   );
 
-  // Tapping or right-clicking the pending placeholder must not open AgentMenu or Details.
-  await page.evaluate(() => { window.__swarmSent = []; });
-  await page.locator(".live-avatar.pending").click();
-  await page.locator(".live-avatar.pending").click({ button: "right" });
-  const pendingClicks = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "agentMenu" || m.action === "openReasoning"));
-  assert(pendingClicks.length === 0, `pending placeholder must ignore click/contextmenu: ${JSON.stringify(pendingClicks)}`);
-
-  // 2. Promote in place to the real session with its adopted board agent look.
+  // 2. Promote in place to the real session without remounting blocks or shifting capsule horizontally.
   const finalLook = { shape: "triangle", color: "#8B5A2B", state: "working", pose: "work" };
   await page.evaluate(({ nowSec, finalLook }) => {
     window.__swarmSent = [];
@@ -1783,39 +1743,35 @@ async function runPendingNewAvatarTest(browser, baseUrl) {
 
   const promotedState = await page.evaluate(() => {
     const root = document.getElementById("root");
-    const av = document.querySelector(".live-avatar");
     const head = document.querySelector(".live-head-main");
     const userBlock = document.querySelector("[data-block-id='srv-1']");
     const area = document.querySelector(".live-area");
-    const svg = av.querySelector("svg.badge");
     return {
       arriving: root.classList.contains("arriving"),
       sameUserEl: userBlock === window.__pendingUserEl,
       sameLiveArea: area === window.__pendingLiveArea,
-      isPending: av.classList.contains("pending"),
-      hasSpinner: Boolean(av.querySelector(".spinner")),
-      hasBadge: Boolean(svg),
-      hasBgPath: Boolean(svg && svg.querySelector(".badge-bg")),
+      isPending: area.classList.contains("pending"),
+      hasAvatar: Boolean(area.querySelector(".live-avatar")),
       headLeft: Math.round(head.getBoundingClientRect().left),
     };
   });
   assert(
     !promotedState.arriving && promotedState.sameUserEl && promotedState.sameLiveArea &&
-      !promotedState.isPending && !promotedState.hasSpinner && promotedState.hasBadge && promotedState.hasBgPath &&
+      !promotedState.isPending && !promotedState.hasAvatar &&
       promotedState.headLeft === pendingState.headLeft,
-    `promoting pending new chat must keep DOM intact with 0px shift and final badge: ${JSON.stringify(promotedState)} (was headLeft=${pendingState.headLeft})`
+    `promoting pending new chat must keep DOM intact with 0px shift: ${JSON.stringify(promotedState)} (was headLeft=${pendingState.headLeft})`
   );
 
-  // Tap and right-click on the promoted real badge both open AgentMenu.
+  // Tap and right-click on the working capsule open Agent Detail Steps for the promoted session.
   await page.evaluate(() => { window.__swarmSent = []; });
-  await page.locator(".live-avatar").click();
-  await page.locator(".live-avatar").click({ button: "right" });
+  await page.locator(".live-area.working-capsule .live-shell").click();
+  await page.locator(".live-area.working-capsule .live-shell").click({ button: "right" });
   const promotedActions = await page.evaluate(() => ({
     menus: (window.__swarmSent || []).filter((m) => m.action === "agentMenu"),
   }));
   assert(
-    promotedActions.menus.length === 2 && promotedActions.menus.every((m) => m.sessionId === "3eca2aa2-059d-4a24-b42d-80f866449ba0"),
-    `promoted real avatar must open AgentMenu on tap and on right-click: ${JSON.stringify(promotedActions)}`
+    promotedActions.menus.length === 2 && promotedActions.menus.every((m) => m.sessionId === "3eca2aa2-059d-4a24-b42d-80f866449ba0" && m.tab === "steps"),
+    `promoted working capsule must open Agent Detail Steps on tap and on right-click: ${JSON.stringify(promotedActions)}`
   );
 
   // 3. A failed pending new chat (working=false) shows no fake resting badge.
@@ -1832,10 +1788,10 @@ async function runPendingNewAvatarTest(browser, baseUrl) {
     });
   }, nowSec);
   const failedState = await page.evaluate(() => ({
-    hasBadge: Boolean(document.querySelector(".live-avatar svg.badge")),
+    hasBadge: Boolean(document.querySelector(".live-area svg.badge")),
     hasLive: Boolean(document.querySelector(".live-area")),
   }));
-  assert(!failedState.hasBadge && !failedState.hasLive, `failed pending new chat must not render a resting badge: ${JSON.stringify(failedState)}`);
+  assert(!failedState.hasBadge && !failedState.hasLive, `failed pending new chat must not render a live area: ${JSON.stringify(failedState)}`);
 
   assert(errors.length === 0, `page errors: ${errors.join("; ")}`);
   await page.close();

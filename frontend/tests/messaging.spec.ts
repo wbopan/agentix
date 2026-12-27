@@ -1043,7 +1043,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     liveShell.click();
     await new Promise((r) => requestAnimationFrame(r));
     const capsuleOpenSteps = window.__posted.some((m) => m.action === "agentMenu" && m.tab === "steps");
-    const capsuleStill40 = liveShell ? Math.round(liveShell.getBoundingClientRect().height) === 40 : false;
+    const capsuleStillFixed = liveShell ? Math.round(liveShell.getBoundingClientRect().height) === 36 : false;
     await waitAnims(liveShell);
 
     // Explicit multi-bubble + card while working=true, followed immediately by working=false (quick-replies):
@@ -1078,7 +1078,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
       oldReplayed, newBlocks, sameRadioNode, radioChecked, radioMorphAnims, hBeforeRadio, hAfterRadio,
       receiptMorphAnims, hasReceipt, receiptPrimaryBefore, receiptPrimaryAfter, receiptLabelBefore, receiptLabelAfter, receiptPreservedOnEcho,
       userInBefore, userSameWrap, userSameBubble, userChildMutations, userInStillPresent, userEchoElapsedMs, userInPreservedOnEcho,
-      liveRestToCapCount: liveRestToCapAnims.length, liveWidthMorphCount, maxRadiusInMorph, capsuleOpenSteps, capsuleStill40,
+      liveRestToCapCount: liveRestToCapAnims.length, liveWidthMorphCount, maxRadiusInMorph, capsuleOpenSteps, capsuleStillFixed,
       qrDelayMs, qrWaitElapsedMs,
     };
   }, { look, members, nowSec });
@@ -1100,7 +1100,7 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     `server echo replacing local sending user item must not strip .user-in or rewrite DOM: ${JSON.stringify(refreshAndMorphAudit)}`);
   assert(refreshAndMorphAudit.liveRestToCapCount > 0 && refreshAndMorphAudit.liveWidthMorphCount > 0 &&
     refreshAndMorphAudit.maxRadiusInMorph <= 24 &&
-    refreshAndMorphAudit.capsuleOpenSteps && refreshAndMorphAudit.capsuleStill40,
+    refreshAndMorphAudit.capsuleOpenSteps && refreshAndMorphAudit.capsuleStillFixed,
     `liveArea rest->capsule->width must morph smoothly with clamped borderRadius (<=24px) and tap opens Steps without expanding: ${JSON.stringify(refreshAndMorphAudit)}`);
   assert(refreshAndMorphAudit.qrDelayMs > 0 || refreshAndMorphAudit.qrWaitElapsedMs >= 330,
     `quick-replies arriving on trailing working=false patch must stagger after sibling card: ${JSON.stringify(refreshAndMorphAudit)}`);
@@ -1501,7 +1501,7 @@ async function runUnifiedMotionTest(browser, baseUrl) {
       remove: [],
     });
     await waitRaf();
-    const closeAnims = shell ? shell.getAnimations().length : 0;
+    const closeHeight = shell ? Math.round(shell.getBoundingClientRect().height) : -1;
 
     // B. Question card (qSlot) entrance & exit ghost
     const qSlot = document.querySelector('[data-slot="question"]');
@@ -1548,7 +1548,7 @@ async function runUnifiedMotionTest(browser, baseUrl) {
     const dropExitGhosts = document.querySelectorAll('.drop-ring[data-motion-ghost="1"]').length;
 
     return {
-      openAnims, capWidth, closeAnims,
+      openAnims, capWidth, closeHeight,
       maskSize, maskRepeat, kfStart, kfEnd,
       shimmerSameAnim, shimmerTimeBefore, shimmerTimeAfter, shimmerSameNodes, shimmerHasMorphInClass,
       qEnterAnims, qHasPop, qExitGhostAnims, qHiddenImmediate,
@@ -1569,7 +1569,7 @@ async function runUnifiedMotionTest(browser, baseUrl) {
     chatRes.shimmerTimeAfter > chatRes.shimmerTimeBefore,
     `capsule phrase update must preserve child nodes and continuous shimmer phase: ${JSON.stringify(chatRes)}`
   );
-  assert(chatRes.closeAnims > 0, `chat capsule->rest collapse must morph cleanly: ${JSON.stringify(chatRes)}`);
+  assert(chatRes.closeHeight === 0, `chat capsule->rest hides cleanly at 0px height: ${JSON.stringify(chatRes)}`);
   assert(chatRes.qEnterAnims > 0 && chatRes.qHasPop, `chat question card must animate in: ${JSON.stringify(chatRes)}`);
   assert(chatRes.qHiddenImmediate && chatRes.qExitGhostAnims > 0, `chat question card dismiss must hide immediately with exit ghost: ${JSON.stringify(chatRes)}`);
   assert(chatRes.clampAnims > 0, `chat user Show More must morph height: ${JSON.stringify(chatRes)}`);

@@ -1,84 +1,103 @@
 import AgentixCore
 import SwiftUI
 
-/// A conversation's header: one quiet plain label in the toolbar's row (the bar's principal item,
-/// and reused for worker titles in the right pane). No glass capsule, chevron or menu — `AgentMenu` lives on the agent's avatar
-/// (short tap on `.live-avatar`, sidebar rows, Overview cards). It hugs the name
-/// and shrinks (the name truncating) to the width its parent offers; connection trouble shows as
-/// a pill above the composer, never in here.
+/// Observes a single conversation's avatar look and state inside its own leaf `body` so parent
+/// views (`ChatView`, `MembersView`, `PaneSafariBar`) never subscribe to `AppModel.agentStatesVersion`.
+private struct ConversationHeaderAvatar: View {
+    @Environment(AppModel.self) private var model
+    let conversationID: String
+    let size: CGFloat
+
+    var body: some View {
+        if !conversationID.hasPrefix("new-") {
+            AgentIcon(look: model.look(of: conversationID), size: size, state: model.agentState(conversationID))
+        }
+    }
+}
+
+/// A conversation's header: the agent's avatar beside a plain title label in the toolbar row (used
+/// as the main chat title on iPhone/iPad/Mac and for worker titles in the right pane and iPhone
+/// drawer). No glass capsule or chevron; tapping opens Agent Detail when `onTap` is provided, while
+/// empty titlebar space on Mac still drags and double-click-zooms the window.
 struct ChatHeader: View {
     let title: String
+    var conversationID: String? = nil
+    var avatarSize: CGFloat? = nil
 
 #if os(macOS)
     static let height: CGFloat = 32
     static let nameSize: CGFloat = 13
+    static let defaultAvatarSize: CGFloat = 20
 #else
     static let height: CGFloat = 44
     static let nameSize: CGFloat = 15
+    static let defaultAvatarSize: CGFloat = 22
 #endif
 
     /// The pane's worker titles pass their bar's sizes; the chat's header uses the defaults.
     var height: CGFloat = Self.height
     var fontSize: CGFloat? = nil
+    var onTap: (() -> Void)? = nil
 
     var body: some View {
         let _ = Perf.count("body.ChatHeader")
         let size = fontSize ?? Self.nameSize
-        Text(title)
-            .font(.system(size: size, weight: .semibold))
-            .foregroundStyle(.primary)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .padding(.horizontal, 8)
-            .frame(height: height)
-            .allowsHitTesting(false)
+        let markSize = avatarSize ?? Self.defaultAvatarSize
+        let content = HStack(spacing: markSize >= 22 ? 8 : 6) {
+            if let conversationID {
+                ConversationHeaderAvatar(conversationID: conversationID, size: markSize)
+            }
+            Text(title)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.horizontal, 6)
+        .frame(height: height)
+
+        if let onTap {
+            Button(action: onTap) {
+                content
+                    .hitArea(.rect)
+            }
+            .buttonStyle(.plain)
             .accessibilityAddTraits(.isHeader)
             .accessibilityLabel(title)
+            .accessibilityHint("Open agent details")
+        } else {
+            content
+                .allowsHitTesting(false)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityLabel(title)
+        }
     }
 }
 
 #if os(macOS)
-/// Native macOS standard column titlebar for the main chat pane: edge-to-edge in-window translucent
-/// glass (`MacHeaderGlass`), crisp bottom hairline aligned with the right pane, and leading title
-/// matching standard macOS unified toolbar proportions (52 pt height, 15 pt semibold title).
-/// Non-interactive so `TitlebarBackground` owns window dragging and double-click zoom.
+/// Native macOS standard column titlebar backdrop for the main chat pane: edge-to-edge in-window
+/// translucent glass (`MacHeaderGlass`) and crisp 0.5 pt bottom hairline aligned with the right
+/// pane. Non-interactive so `TitlebarBackground` owns window dragging and double-click zoom, while
+/// the clickable avatar + title live in the leading native `ToolbarItem`.
 struct MacChatHeaderBar: View {
-    let title: String
     let height: CGFloat
-    let leadingInset: CGFloat
-    let trailingInset: CGFloat
 
     static let titleSize: CGFloat = 15
-    static let standardLeadingInset: CGFloat = 20
-    static let collapsedSidebarLeadingInset: CGFloat = 136
-    static let standardTrailingInset: CGFloat = 20
-    static let closedPaneTrailingInset: CGFloat = 56
+    static let avatarSize: CGFloat = 22
 
     var body: some View {
         let _ = Perf.count("body.MacChatHeaderBar")
         if height > 0 {
             VStack(spacing: 0) {
-                ZStack(alignment: .leading) {
-                    MacHeaderGlass()
-                    Text(title)
-                        .font(.system(size: Self.titleSize, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .padding(.leading, leadingInset)
-                        .padding(.trailing, trailingInset)
-                        .transaction(value: title) { $0.animation = nil }
-                }
-                .frame(height: height)
+                MacHeaderGlass()
+                    .frame(height: height)
                 Rectangle()
                     .fill(Color.cardHairline)
                     .frame(height: 0.5)
             }
             .frame(maxWidth: .infinity)
             .allowsHitTesting(false)
-            .accessibilityElement(children: .ignore)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityLabel(title)
+            .accessibilityHidden(true)
         }
     }
 }

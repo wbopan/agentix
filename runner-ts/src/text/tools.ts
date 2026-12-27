@@ -128,9 +128,17 @@ function firstScalar(a: unknown): string {
   return "";
 }
 
+function postTarget(a: Args, body = "", fallback = "board"): string {
+  const toList = Array.isArray(a.to) ? a.to.map((x) => member(x)).filter(Boolean) : [];
+  if (toList.length) return toList.length > 1 ? `${toList[0]} +${toList.length - 1}` : toList[0];
+  if (truthy(a.channel)) return "#" + s(a.channel, 24).replace(/^#+/, "");
+  const to = body ? AGENT_REF.exec(body) : null;
+  return to ? to[1] : fallback;
+}
+
 // Agentix MCP tool rows (scoped to the `agentix` server so generic names never collide).
 const AGENTIX_MCP: Record<string, (a: Args) => [Act, string]> = {
-  post: (a) => [truthy(a.channel) ? A("post", "to #" + s(a.channel, 24)) : A("post", "to board"), q(a.title, 50)],
+  post: (a) => [A("post", "to " + postTarget(a, "", "board")), q(a.title, 50)],
   read: (a) => [A("read", "board"), s(a.channel, 30)],
   spawn: (a) => [A("spawn", "agent"), J(s(or(a.name, a.id), 24), q(or(a.brief_title, a.title), 40))],
   agents: (a) => [A("list", "agents"), s(a.channel, 24)],
@@ -254,8 +262,7 @@ export function builtinRow(tool: string, verb: string, summary: unknown, a: Args
       return ["forum", A("read", "the board"), /No posts after #/.test(out) ? "no new posts" : ""];
     case "post_message": {
       const body = str0(or(post, a.text, a.message, a.body, ""));
-      const to = AGENT_REF.exec(body);
-      const where = to ? to[1] : "the board";
+      const where = postTarget(a, body, "the board");
       const text = body.replace(AGENT_REFS, "");
       return ["send", A("post to", where), clip(squash(str0(a.title)) || text, DETAIL_MAX)];
     }
@@ -637,7 +644,8 @@ function extractCodexExecMcp(raw: string): [string, string, Args][] {
   for (const [tname, argPos] of scanCodexExecJs(raw)[0]) {
     if (isMcpName(tname)) {
       const [, server, tool] = splitMax(tname, "__", 2);
-      out.push([server, tool, parseJsObjectTop(raw, argPos)]);
+      const lit = jsLiteral(raw, jsSkipWsAndComments(raw, argPos));
+      out.push([server, tool, isDict(lit) ? lit : parseJsObjectTop(raw, argPos)]);
     }
   }
   return out;

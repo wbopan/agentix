@@ -721,7 +721,7 @@ final class ChatWebHost {
                     model: String?, models: [ModelInfo], engine: String = "", chip: ModelChip? = nil,
                     items: [Item], peers: [PeerAgent], peerStates: [String: AgentState], peerLookFor: (PeerAgent) -> Look, artifacts: [ArtifactSummary] = [], progress: WorkProgress? = nil, liveSummary: LiveSummary? = nil,
                     hasOlder: Bool, refreshing: Bool = false, connection: String = "", draft: String,
-                    look: [String: Any] = [:], agentLook: Look? = nil, nextWake: Double? = nil, nextWakeTitle: String? = nil, backgroundTasks: [BackgroundTask] = [],
+                    look: [String: Any] = [:], nextWake: Double? = nil, nextWakeTitle: String? = nil, backgroundTasks: [BackgroundTask] = [],
                     promotedFrom: String? = nil) {
         clearPendingPatch()
         let prevSession = latestBootstrap?["sessionId"] as? String
@@ -750,7 +750,6 @@ final class ChatWebHost {
                                   working: working, chip: chip, hasModels: !models.isEmpty)
         configureComposer(next, draft: isPromoted || composerConfig.sessionId == sessionId ? nil : draft)
         composer?.setMembers(peers.map { ($0.label, $0.name, $0.session) })
-        composer?.agentLook = agentLook
         defer { pushVoiceDrafts() }
         var payload: [String: Any] = [
             "type": "setSession",

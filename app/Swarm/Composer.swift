@@ -20,10 +20,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     // A promotion changes the session ID in place and keeps the same draft.
     private(set) var draftID = UUID()
     private(set) var page = ComposerPageState()
-    /// The chat's agent (`AppModel.look(of:)`): its badge is the way back to the end of the chat.
-    var agentLook: Look? {
-        didSet { if agentLook != oldValue { renderChrome() } }
-    }
     /// The keyboard is docked under the composer (iPhone and iPad): the sides and foot tighten.
     var keyboardUp = false {
         didSet { if keyboardUp != oldValue { setNeedsLayout() } }
@@ -791,8 +787,12 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         // Only the drawn parts take touches: the rest of the dock lets them through to the page.
-        for v in [panel, readOnlyPill, errorPill, completion, downButton] as [UIView]
+        for v in [panel, readOnlyPill, errorPill, completion] as [UIView]
             where !v.isHidden && v.alpha > 0.05 && v.frame.contains(point) { return true }
+        if !downButton.isHidden && downButton.alpha > 0.05 &&
+            downButton.frame.insetBy(dx: -ComposerDownButton.hitOutset, dy: -ComposerDownButton.hitOutset).contains(point) {
+            return true
+        }
         return voiceDraftRows.contains { $0.frame.contains(point) }
     }
 
@@ -1189,9 +1189,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         } else if !progressShouldShow {
             progressButton.isHidden = true
         }
-        let downShouldShow = page.below != nil && agentLook != nil && config.screen == .chat
-        if let below = page.below, let look = agentLook, downShouldShow {
-            downButton.show(below, look: look)
+        let downShouldShow = page.below != nil && config.screen == .chat
+        if let below = page.below, downShouldShow {
+            downButton.show(below)
         }
         if downShouldShow != showsDownButton {
             showsDownButton = downShouldShow

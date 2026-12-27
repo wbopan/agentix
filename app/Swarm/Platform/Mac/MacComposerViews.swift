@@ -592,17 +592,47 @@ struct MacComposerDownView: View {
     let state: MacComposerState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private func statusDotColor(for below: String) -> Color? {
+        switch below {
+        case "waiting": return .orange
+        case "unread": return .accentColor
+        case "working": return .green
+        default: return nil
+        }
+    }
+
+    private func statusLabel(for below: String) -> String {
+        switch below {
+        case "waiting": return "Waiting for reply"
+        case "unread": return "Unread messages"
+        case "working": return "Working"
+        default: return ""
+        }
+    }
+
     var body: some View {
         let visible = state.downShown
         Group {
-            if let below = state.downBelow, let look = state.downLook {
-                let iconState: AgentState? = below == "working" ? .working : below == "waiting" ? .asking : nil
+            if let below = state.downBelow {
                 Button { state.onScrollToBottom?() } label: {
-                    AgentIcon(look: look, size: 28, state: iconState, unread: below == "unread")
-                        .shadow(color: .black.opacity(0.16), radius: 6, y: 2)
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 32, height: 32)
+                        .glassControl(.circle)
+                        .overlay(alignment: .topTrailing) {
+                            if let dotColor = statusDotColor(for: below) {
+                                Circle()
+                                    .fill(dotColor)
+                                    .frame(width: 9, height: 9)
+                                    .overlay(Circle().stroke(Color.paper, lineWidth: 1.5))
+                                    .offset(x: 1, y: -1)
+                            }
+                        }
                 }
-                .buttonStyle(MacComposerPressStyle(scale: 0.88))
+                .buttonStyle(.plain)
                 .accessibilityLabel("Back to bottom")
+                .accessibilityValue(statusLabel(for: below))
                 .opacity(visible ? 1 : 0)
                 .scaleEffect(visible ? 1 : 0.72)
                 .offset(y: visible ? 0 : 10)

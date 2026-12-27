@@ -69,7 +69,7 @@ async function runFailureTest(browser, baseUrl) {
     return {
       same: Boolean(card && after === card),
       heldForWords,
-      headError: Boolean(head && !head.hidden && head.classList.contains("live-error") && head.textContent.includes("agy restarted")),
+      headError: Boolean(head && !head.hidden && head.classList.contains("live-error") && head.textContent.includes("Failed")),
       running: document.querySelectorAll(".live-area .running, .live-area .live-card .spinner").length,
       redLine: document.querySelectorAll(".block-failure").length,
       tool: rows().some((x) => x.textContent.includes("make")),
@@ -295,7 +295,7 @@ async function runCollapseErrorsTest(browser, baseUrl, outDir) {
   assert(domStability.sameIncremental && domStability.count3 === "×2", `incremental duplicate error must reuse DOM node and show ×2: ${JSON.stringify(domStability)}`);
   assert(domStability.sameAfterSlide && domStability.count4 === "×2" && domStability.text4.includes("Final timeout"), `window slide must reuse DOM node and update text: ${JSON.stringify(domStability)}`);
   assert(domStability.errRowCount === 1, `live card should collapse 4 errors into 1 red row, got ${domStability.errRowCount}`);
-  assert(domStability.errRowText.includes("UNAVAILABLE (code 503)") && domStability.errRowText.includes("×4"), `live error row should show final error + ×4, got ${JSON.stringify(domStability.errRowText)}`);
+  assert(domStability.errRowText.includes("Failed") && domStability.errRowText.includes("×4"), `live error row should show concise Failed ×4, got ${JSON.stringify(domStability.errRowText)}`);
   assert(domStability.hasToolRow, "prior tool row must stay visible in live card below collapsed error");
   assert(!domStability.overflow, "live card collapsed error must not overflow");
 
@@ -402,7 +402,7 @@ async function runConnectionTest(browser, baseUrl, outDir) {
           resume: Boolean(document.querySelector(".composer-continue, [data-action='continue']")),
         };
       }, now - 30);
-      assert(live.head.includes("Cannot reach model service") && live.head.includes("×3") && live.quiet && !live.error && !live.agentText,
+      assert(live.head.includes("Connection error") && live.head.includes("×3") && live.quiet && !live.error && !live.agentText,
         `a failed latest turn on the network ends its card on the quiet row: ${JSON.stringify(live)}`);
       if (outDir) await page.screenshot({ path: path.join(outDir, "connection-live-iphone-light.png") });
     }
@@ -433,9 +433,9 @@ async function runConnectionTest(browser, baseUrl, outDir) {
     return { offline, online };
   });
   await page.close();
-  assert(down.offline.pill && /Preparing to handle/.test(down.offline.text) && !down.offline.error && !down.offline.quiet,
+  assert(down.offline.pill && /Starting/.test(down.offline.text) && !down.offline.error && !down.offline.quiet,
     `no send phase times out while this device reconnects: ${JSON.stringify(down)}`);
-  assert(!down.online.pill && /Received, but never started/.test(down.online.text) && down.online.quiet && !down.online.error,
+  assert(!down.online.pill && /Timed out/.test(down.online.text) && down.online.quiet && !down.online.error,
     `back online, the long wait shows quietly while the turn runs: ${JSON.stringify(down)}`);
   assert(errors.length === 0, `connection test errors: ${errors.join(", ")}`);
   console.log("connection test: PASSED");
@@ -482,10 +482,10 @@ async function runPhaseTimeoutTest(browser, baseUrl) {
   });
   await page.close();
   assert(errors.length === 0, `phase timeout test errors: ${errors.join(", ")}`);
-  assert(/Preparing to handle/.test(r.before.head) && !r.before.error, `a fresh send shows 准备开始处理: ${JSON.stringify(r)}`);
-  assert(/Received, but never started/.test(r.after.head) && !r.after.error && r.after.quiet && r.after.running === 0,
+  assert(/Starting/.test(r.before.head) && !r.before.error, `a fresh send shows concise Starting: ${JSON.stringify(r)}`);
+  assert(/Timed out/.test(r.after.head) && !r.after.error && r.after.quiet && r.after.running === 0,
     `Hand over past its limit stops counting in quiet ink while the turn still runs (Stop shows): ${JSON.stringify(r)}`);
-  assert(/Received, but never started/.test(r.ended.head) && r.ended.error, `once nothing runs, the timed-out phase is red: ${JSON.stringify(r)}`);
+  assert(/Timed out/.test(r.ended.head) && r.ended.error, `once nothing runs, the timed-out phase is red: ${JSON.stringify(r)}`);
   assert(r.after.reloads === 1 && r.after.reloadsLater === 1, `the page asks for the chat again once: ${JSON.stringify(r)}`);
   assert(r.moved, `a late step still comes into the card: ${JSON.stringify(r)}`);
   console.log("phase timeout test: PASSED");
@@ -594,21 +594,21 @@ async function runBehindStepTest(browser, baseUrl) {
   await page.close();
   const minutes = (t) => /[12]m( \d+s)?$/.test(t);
   assert(errors.length === 0, `behind-step test errors: ${errors.join(", ")}`);
-  assert(r3.waiting.text === "Finishing previous step" && !r3.waiting.error && r3.waiting.reloads === 0,
+  assert(r3.waiting.text === "Starting" && !r3.waiting.error && r3.waiting.reloads === 0,
     `a steer the engine took in but has not read yet waits behind the step, past 90 s: ${JSON.stringify(r3)}`);
-  assert(r3.long.text.includes("Received, queued behind previous step") && r3.long.quiet && !r3.long.error,
-    `past the step limit while the turn runs it says the message is received and queued, quietly: ${JSON.stringify(r3)}`);
-  assert(r3.ended.text.includes("Received, but never started") && r3.ended.error,
-    `once nothing runs, the untaken message turns red and still says it was received: ${JSON.stringify(r3)}`);
-  assert(r.fresh.text === "Finishing previous step" && !r.fresh.hasTimerEl && !r.fresh.error,
+  assert(r3.long.text === "Timed out" && r3.long.quiet && !r3.long.error,
+    `past the step limit while the turn runs it shows Timed out quietly: ${JSON.stringify(r3)}`);
+  assert(r3.ended.text === "Timed out" && r3.ended.error,
+    `once nothing runs, the untaken message turns red: ${JSON.stringify(r3)}`);
+  assert(r.fresh.text === "Starting" && !r.fresh.hasTimerEl && !r.fresh.error,
     `a send into a running turn waits for the current step without right-side timer: ${JSON.stringify(r)}`);
-  assert(r.later.text === "Finishing previous step" && !r.later.hasTimerEl && !r.later.error && minutes(r.later.elapsed),
+  assert(r.later.text === "Starting" && !r.later.hasTimerEl && !r.later.error && minutes(r.later.elapsed),
     `95 s behind a long step is not timed-out error and hides timer: ${JSON.stringify(r)}`);
-  assert(r.back.text === "Finishing previous step" && !r.back.hasTimerEl && !r.back.error && minutes(r.back.elapsed),
+  assert(r.back.text === "Starting" && !r.back.hasTimerEl && !r.back.error && minutes(r.back.elapsed),
     `looking at another chat and back keeps the send's clock silently: ${JSON.stringify(r)}`);
   assert(r.taken.text === "Thinking" && !r.taken.hasTimerEl && !r.taken.error && /ls/.test(r.moved.text),
-    `once taken, the head moves to 正在组织思路 (no timer) and the card shows its first step: ${JSON.stringify(r)}`);
-  assert(r2.text === "Finishing previous step" && !r2.hasTimerEl && !r2.error && minutes(r2.elapsed),
+    `once taken, the head moves to Thinking (no timer) and the card shows its first step: ${JSON.stringify(r)}`);
+  assert(r2.text === "Starting" && !r2.hasTimerEl && !r2.error && minutes(r2.elapsed),
     `a page opened on a waiting message times it from the runner's copy without visible timer: ${JSON.stringify(r2)}`);
   console.log("behind-step test: PASSED");
 }
@@ -688,12 +688,12 @@ async function runWaitForModelTest(browser, baseUrl) {
   const ms = (line) => { const m = /\|([\d.]+)(ms|s)$/.exec(line); return m ? parseFloat(m[1]) * (m[2] === "s" ? 1000 : 1) : -1; };
   assert(!r.earlyTimerEl, `Wait for model hides the right-side timer number (the user 2026-12-07): ${JSON.stringify(r)}`);
   assert(ms(r.early) >= 0 && ms(r.later) - ms(r.early) >= 900, `a notice or an empty step does not stop the clock: ${JSON.stringify(r)}`);
-  assert(r.replaced.length === 1 && r.replaced[0] === "Checking the numbers",
-    `thought arriving with saved message replaces Wait for model in place on one line: ${JSON.stringify(r.replaced)}`);
+  assert(r.replaced.length === 1 && r.replaced[0] === "Thinking",
+    `thought arriving with saved message stays on one concise Thinking line: ${JSON.stringify(r.replaced)}`);
   assert(!r.wakeEarly.resting && ms(r.wakeEarly.row) >= 11000 && ms(r.wakeLater.row) >= ms(r.wakeEarly.row) + 800,
     `a board-woken turn shows Wait for model ticking from the wake time: ${JSON.stringify(r.wakeEarly)} -> ${JSON.stringify(r.wakeLater)}`);
-  assert(r.wakeThought.some((l) => l.includes("Tracing the bug")) && !r.wakeThought.some((l) => l.startsWith("Thinking")),
-    `first thought replaces the synthetic wait row: ${JSON.stringify(r.wakeThought)}`);
+  assert(r.wakeThought.length === 1 && r.wakeThought[0] === "Thinking",
+    `first thought keeps concise single Thinking capsule: ${JSON.stringify(r.wakeThought)}`);
   assert(!r.timerWait.resting && ms(r.timerWait.row) >= 4000 && r.timerIdle.resting && !r.timerIdle.row,
     `a timer wake shows Wait for model while working and rests once idle: ${JSON.stringify(r.timerWait)} -> ${JSON.stringify(r.timerIdle)}`);
   console.log("wait for model test: PASSED");
@@ -1485,9 +1485,7 @@ async function runInitialWorkingTest(browser, baseUrl, outDir) {
         const initial = auditSpinners();
 
         send({ upsert: [{ id: "th-init-1", ord: 901, kind: "thought", live: true, text: "**Inspecting CSS**\n\nChecking the mask." }] });
-        // The head is one shimmering capsule beside the avatar (app.js renderCapsule): a thought shows its
-        // heading there, as in streaming.spec "thinking".
-        await waitFor(() => [...document.querySelectorAll(".live-capsule-body.running .live-capsule-text")].some((el) => el.textContent === "Inspecting CSS"));
+        await waitFor(() => [...document.querySelectorAll(".live-capsule-body.running .live-capsule-text")].some((el) => el.textContent === "Thinking"));
         const afterThought = auditSpinners();
         const heads = [...document.querySelectorAll(".live-capsule-body.running .live-capsule-text")];
         const thoughtHeadline = heads.length ? heads[heads.length - 1].textContent : "";
@@ -1546,7 +1544,7 @@ async function runInitialWorkingTest(browser, baseUrl, outDir) {
         assert(res.tailNodes === 0 && res.straySpinners === 0,
           `${c.name}-${scheme} (${phase}): transcript bottom must never render .working-tail or isolated spinner: ${JSON.stringify(res)}`);
       }
-      assert(transitions.thoughtHeadline === "Inspecting CSS",
+      assert(transitions.thoughtHeadline === "Thinking",
         `${c.name}-${scheme}: thinking shimmer must remain visible: ${JSON.stringify(transitions)}`);
 
       await page.close();
