@@ -200,6 +200,8 @@ enum PreviewSpotlightRenderer {
 /// note input right at the box's top-left edge (or deliver immediately if `onCommitNote` is nil).
 struct RegionCaptureOverlay: View {
     var handlesEscape: Bool = true
+    /// Top inset reserved for an overlapping translucent macOS header bar (`MacChatHeaderBar`).
+    var topInset: CGFloat = 0
     var onInteractionChanged: ((Bool) -> Void)? = nil
     var onCommitNote: ((_ viewRect: CGRect, _ containerSize: CGSize, _ note: String) -> Void)? = nil
     var onCapture: ((_ viewRect: CGRect, _ containerSize: CGSize) -> Void)? = nil
@@ -270,6 +272,7 @@ struct RegionCaptureOverlay: View {
                     FloatingRegionNoteBar(
                         anchorRect: rect,
                         containerSize: size,
+                        topLimit: topInset + 8,
                         onCommit: { note in
                             let committedRect = rect
                             let committedSize = pendingSize
@@ -346,9 +349,10 @@ struct RegionCaptureOverlay: View {
     }
 
     private func clamp(_ p: CGPoint, in size: CGSize) -> CGPoint {
-        CGPoint(
+        let minY = min(max(0, topInset), size.height)
+        return CGPoint(
             x: min(max(0, p.x), size.width),
-            y: min(max(0, p.y), size.height)
+            y: min(max(minY, p.y), size.height)
         )
     }
 }
@@ -434,6 +438,7 @@ struct PinnedRegionsOverlay: View {
 struct FloatingRegionNoteBar: View {
     let anchorRect: CGRect
     let containerSize: CGSize
+    var topLimit: CGFloat = 8
     let onCommit: (String) -> Void
     let onCancel: () -> Void
 
@@ -448,16 +453,17 @@ struct FloatingRegionNoteBar: View {
 
     private var barCenter: CGPoint {
         let pad: CGFloat = 12
+        let minTop = max(8, topLimit)
         let left = min(max(pad, anchorRect.minX), max(pad, containerSize.width - barWidth - pad))
         let aboveY = anchorRect.minY - barHeight - 8
         let belowY = anchorRect.maxY + 8
         let top: CGFloat
-        if aboveY >= 8 {
+        if aboveY >= minTop {
             top = aboveY
         } else if belowY + barHeight <= containerSize.height - 8 {
             top = belowY
         } else {
-            top = max(8, min(containerSize.height - barHeight - 8, aboveY))
+            top = max(minTop, min(containerSize.height - barHeight - 8, aboveY))
         }
         return CGPoint(x: left + barWidth / 2, y: top + barHeight / 2)
     }
@@ -518,15 +524,17 @@ struct FloatingRegionNoteBar: View {
 /// Tracks the Option (`⌥`) modifier key inside a visible macOS preview pane so holding `⌥`
 /// enables instant image-style region box dragging over HTML/Webpages and PDFs without mode switching.
 struct OptionKeyMonitorView: NSViewRepresentable {
+    var topInset: CGFloat = 0
     let onChange: (Bool) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(onChange: onChange) }
+    func makeCoordinator() -> Coordinator { Coordinator(topInset: topInset, onChange: onChange) }
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         context.coordinator.start(for: view)
         return view
     }
     func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.topInset = topInset
         context.coordinator.onChange = onChange
     }
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
@@ -535,6 +543,7 @@ struct OptionKeyMonitorView: NSViewRepresentable {
 
     @MainActor
     final class Coordinator {
+        var topInset: CGFloat
         var onChange: (Bool) -> Void
         private nonisolated(unsafe) var monitor: Any?
         private nonisolated(unsafe) var resignAppObserver: NSObjectProtocol?
@@ -542,7 +551,10 @@ struct OptionKeyMonitorView: NSViewRepresentable {
         private weak var hostView: NSView?
         private var lastOption = false
 
-        init(onChange: @escaping (Bool) -> Void) { self.onChange = onChange }
+        init(topInset: CGFloat, onChange: @escaping (Bool) -> Void) {
+            self.topInset = topInset
+            self.onChange = onChange
+        }
 
         func start(for view: NSView) {
             hostView = view
@@ -553,7 +565,8 @@ struct OptionKeyMonitorView: NSViewRepresentable {
                     let active: Bool
                     if rawOpt {
                         let pointerInHost = hv.convert(win.mouseLocationOutsideOfEventStream, from: nil)
-                        active = win.isKeyWindow && hv.bounds.contains(pointerInHost)
+                        let topY = hv.isFlipped ? pointerInHost.y : (hv.bounds.height - pointerInHost.y)
+                        active = win.isKeyWindow && hv.bounds.contains(pointerInHost) && topY >= self.topInset
                     } else {
                         active = false
                     }
@@ -935,6 +948,7 @@ struct FloatingTextOrbAnchor: View {
 
     init(
         selection: PreviewTextSelection,
+        topLimit: CGFloat = 8,
         onCopy: @escaping () -> Void,
         onCommit: @escaping (String) -> Void,
         onDismiss: (() -> Void)? = nil
@@ -947,7 +961,7 @@ struct FloatingTextOrbAnchor: View {
         // Webpages and multi-column PDFs lack bubble margin metadata; keep top-left placement
         // so mid-line or right-column selections never overlap text/columns to the left.
         self.preferLeftGutter = false
-        self.topLimit = 8
+        self.topLimit = topLimit
         self.bottomLimit = nil
         self.keyboardInset = 0
 #if os(iOS)

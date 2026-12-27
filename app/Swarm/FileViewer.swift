@@ -150,6 +150,7 @@ struct FileViewerView: View {
     var scopeID: String = ""
     var topPadding: CGFloat = 0
     var minTopClearance: CGFloat = 0
+    var overlayTopInset: CGFloat = 0
     var reloadTrigger: Int = 0
     var controller: FileViewerController? = nil
 
@@ -173,7 +174,14 @@ struct FileViewerView: View {
             if ref.isImage {
                 FileImageView(ref: ref, topPadding: topPadding, reloadTrigger: reloadTrigger, controller: controller, onShareURL: presentShare)
             } else if ref.isPDF {
-                FilePDFView(ref: ref, topPadding: topPadding, reloadTrigger: reloadTrigger, controller: controller, onShareURL: presentShare)
+                FilePDFView(
+                    ref: ref,
+                    topPadding: topPadding,
+                    overlayTopInset: overlayTopInset,
+                    reloadTrigger: reloadTrigger,
+                    controller: controller,
+                    onShareURL: presentShare
+                )
             } else if ref.isMedia {
                 FileMediaView(ref: ref, topPadding: topPadding, reloadTrigger: reloadTrigger, controller: controller, onShareURL: presentShare)
             } else if ref.isQuickLook {

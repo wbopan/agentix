@@ -793,6 +793,13 @@ if (bad) process.exit(1);
   if (/\.clipped\(\)/.test(overviewMacEdge)) {
     problems.push("PaneOverviewView.swift: Mac Overview ScrollView must not clip at the top safe area behind MacChatHeaderBar");
   }
+  const pdfSrc = fs.readFileSync(swiftPath("FilePDFView.swift"), "utf8");
+  if (!pane.includes("ref.isPDF ? topSafeInset : 0") ||
+      !pane.includes("overlayTopInset: pdfOverlayTopInset") ||
+      !pdfSrc.includes("topLimit: overlayTopInset + 8") ||
+      !pdfSrc.includes("topInset: overlayTopInset")) {
+    problems.push("SwarmPane.swift / FilePDFView.swift: Mac PDF overlays must respect overlayTopInset (topSafeInset) so selection orbs and region bars stay clear of MacChatHeaderBar");
+  }
   // A named return button and inline history can crowd the address out of a narrow toolbar.
   if (!/let agent = stackedAgent, availableWidth >=/.test(bar) ||
       !bar.includes("nav.pane = stackedAgent ?? .members") ||

@@ -977,11 +977,19 @@ struct SwarmPane: View {
 
         case .file(let ref):
             let isNativeMedia = ref.isImage || ref.isPDF || ref.isMedia || ref.isQuickLook
+            let pdfOverlayTopInset: CGFloat = {
+#if os(macOS)
+                ref.isPDF ? topSafeInset : 0
+#else
+                0
+#endif
+            }()
             FileViewerView(
                 ref: ref,
                 scopeID: scopeID,
                 topPadding: isNativeMedia ? 0 : artifactTopPadding,
                 minTopClearance: isNativeMedia ? 0 : artifactMinTopClearance,
+                overlayTopInset: pdfOverlayTopInset,
                 reloadTrigger: fileReload,
                 controller: fileController
             )
