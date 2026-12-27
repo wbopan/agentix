@@ -68,7 +68,7 @@ struct DraftAnnotationTests {
     func pillLabels() {
         let chatNote = AnnotationCodec.makeText(excerpt: "Long excerpt", note: "Tighten this", source: .chat)!
         #expect(chatNote.targetPreview == "Long excerpt")
-        #expect(chatNote.pillLabel == "Long excerpt: Tighten this")
+        #expect(chatNote.pillLabel == "“Long excerpt” Tighten this")
 
         let chatBare = AnnotationCodec.makeText(excerpt: "Bare excerpt", note: "", source: .chat)!
         #expect(chatBare.pillLabel == "Bare excerpt")
@@ -78,8 +78,8 @@ struct DraftAnnotationTests {
             note: "Use token",
             source: .init(kind: "file", label: "Theme.swift#L42", location: "/home/ada/Theme.swift", lines: "42")
         )!
-        #expect(fileNote.targetPreview == "Theme.swift#L42")
-        #expect(fileNote.pillLabel == "Theme.swift#L42: Use token")
+        #expect(fileNote.targetPreview == "Theme.swift#L42: let x = 1")
+        #expect(fileNote.pillLabel == "Theme.swift#L42 “let x = 1” Use token")
 
         let regionNoNote = AnnotationCodec.makeRegion(
             source: .init(kind: "image", label: "chart.png", location: "/home/ada/chart.png"),
