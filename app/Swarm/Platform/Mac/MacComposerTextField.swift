@@ -31,6 +31,7 @@ struct MacComposerTextField: NSViewRepresentable {
         tv.isAutomaticDashSubstitutionEnabled = false
         tv.isAutomaticSpellingCorrectionEnabled = false
         tv.isContinuousSpellCheckingEnabled = false
+        tv.writingToolsBehavior = .none
         tv.allowsUndo = true
         tv.drawsBackground = false
         tv.isVerticallyResizable = true

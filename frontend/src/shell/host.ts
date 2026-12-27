@@ -8,7 +8,7 @@ import { loadBoard } from "./data";
 import { closeAgentDetail, openAgentDetail } from "./detail";
 import { api, pageApi } from "./hub";
 import { agentLabels, looksFor } from "./looks";
-import { changed, S, setPendingQuote, type Frame, type PageName, type Route } from "./store";
+import { addPendingAnnotation, changed, S, type Frame, type PageName, type Route } from "./store";
 import { platform } from "./chat";
 
 export const PAGES: Record<PageName, string> = { chat: "/app/index.html", channels: "/app/channels.html", wiki: "/app/pages.html" };
@@ -101,7 +101,21 @@ function chatMessage(f: Frame, m: bridge.SwarmAction) {
     case "answer": if (S.chat) api("POST", `/v1/requests/${encodeURIComponent(m.questionId)}`, JSON.parse(m.payload || "{}")).catch(() => {}); break;
     case "openSession": case "openMember": if (m.sessionId) openConversation(m.sessionId); break;
     case "agentMenu": openAgentDetail(m.sessionId || (S.chat && S.chat.id), m.tab === "steps" ? "steps" : "status"); break;
-    case "composerQuote": if (m.text) setPendingQuote(String(m.text), m.focus !== false, m.preserveWhitespace); break;
+    case "composerQuote":
+      if (m.text) {
+        addPendingAnnotation({
+          text: String(m.text),
+          note: m.note,
+          sourceKind: m.sourceKind,
+          sourceLabel: m.sourceLabel,
+          sourceLocation: m.sourceLocation,
+          sourceLines: m.sourceLines,
+          focus: m.focus !== false,
+          unique: Boolean(m.unique),
+          preserveWhitespace: m.preserveWhitespace,
+        });
+      }
+      break;
     case "copyText": if (m.text) copy(m.text); break;
     case "previewImage": if (m.urls && m.urls.length) openLightbox(m.urls[m.index || 0]); break;
     default: break; // haptics, telemetry, selection and the native composer's state have no web side

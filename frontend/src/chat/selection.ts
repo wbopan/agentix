@@ -23,10 +23,14 @@ export interface PillPlacementInput {
   visibleBottom: number;
   gap: number;
   preferAbove?: boolean;
+  /** Width reserved when hovering/expanding rightward (defaults to `pillWidth`). */
+  expandedWidth?: number;
 }
 
 export const MESSAGE_BODY = ".agent-body, .icard-section-body, .icard-table-wrap, .user-text, .inbox-body .bpanel-line, .question-title, .question-answer:not(.empty), .block-failure-text";
-export const INLINE_CHROME = ".sr-only, .md-code-head, .md-carousel-nav, .md-alert-title, .md-diff-sign, .task-box, .block-failure-count, button";
+export const DOCUMENT_BODY = ".fv-code, .fv-md-article, .fv-data-table td:not(.fv-row-idx), .fv-json-tree, .fv-jsonl-list, .fv-diff-table td.fv-diff-code, .artifact-doc";
+export const ANNOTATABLE_BODY = `${MESSAGE_BODY}, ${DOCUMENT_BODY}`;
+export const INLINE_CHROME = ".sr-only, .md-code-head, .md-carousel-nav, .md-alert-title, .md-diff-sign, .task-box, .block-failure-count, .fv-ln, .fv-row-idx, .fv-path-strip, .fv-subbar, button";
 const NON_SELECTABLE_CHROME = INLINE_CHROME + ", .katex-mathml";
 
 // WebKit can end a paragraph selection at the start of the next selectable block.
@@ -39,12 +43,12 @@ export function insideBody(range: Range, body: Element): Range {
   return part;
 }
 
-export function messageRanges(range: Range): Range[] {
+export function messageRanges(range: Range, selector: string = MESSAGE_BODY): Range[] {
   const ancestor = range.commonAncestorContainer;
   const el = ancestor instanceof Element ? ancestor : ancestor.parentElement;
   if (!el) return [];
-  if (el.closest(MESSAGE_BODY)) return [range];
-  return Array.from(el.querySelectorAll(MESSAGE_BODY))
+  if (el.closest(selector)) return [range];
+  return Array.from(el.querySelectorAll(selector))
     .filter(body => range.intersectsNode(body))
     .map(body => insideBody(range, body))
     .filter(part => !part.collapsed && part.toString().trim());
@@ -55,18 +59,69 @@ const CULL_BLOCK_TAGS = new Set([
   "H1", "H2", "H3", "H4", "H5", "H6", "SECTION", "ARTICLE",
 ]);
 
-function clampNum(v: number, lo: number, hi: number): number {
+export function trimSelectionText(raw: unknown, preserveWhitespace = false): string {
+  const lines = String(raw || "").replace(/\r\n?/g, "\n").split("\n");
+  while (lines.length && lines[0].trim() === "") lines.shift();
+  while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
+  const text = lines.join("\n");
+  return preserveWhitespace ? text : text.trim();
+}
+
+export function elementOf(node: Node | null): Element | null {
+  if (!node) return null;
+  return node.nodeType === 1 ? (node as Element) : node.parentElement;
+}
+
+export function plainText(nodeOrFragment: Node, preserveWhitespace = false): string {
+  const box = document.createElement("div");
+  box.className = "md";
+  box.style.cssText = "position:fixed;left:-10000px;top:0;width:600px;white-space:normal";
+  if (preserveWhitespace) box.style.whiteSpace = "pre-wrap";
+  box.append(nodeOrFragment);
+  window.SwarmMarkdown.mathToTex(box);
+  for (const ref of box.querySelectorAll<HTMLElement>(".member-ref")) {
+    const name = ref.querySelector<HTMLElement>(".member-ref-name");
+    ref.replaceWith(document.createTextNode(name ? (name.textContent || "") : (ref.textContent || "")));
+  }
+  document.body.append(box);
+  const text = box.innerText;
+  box.remove();
+  return text;
+}
+
+export function selectedTextFromRange(range: Range): string {
+  const startEl = elementOf(range.startContainer);
+  const endEl = elementOf(range.endContainer);
+  const startKatex = startEl?.closest(".katex-display, .katex");
+  const endKatex = endEl?.closest(".katex-display, .katex");
+  const expanded = range.cloneRange();
+  const startChrome = startEl?.closest(INLINE_CHROME);
+  const endChrome = endEl?.closest(INLINE_CHROME);
+  if (startChrome) expanded.setStartAfter(startChrome);
+  else if (startKatex) expanded.setStartBefore(startKatex);
+  if (endChrome) expanded.setEndBefore(endChrome);
+  else if (endKatex) expanded.setEndAfter(endKatex);
+  const fragment = expanded.cloneContents();
+  fragment.querySelectorAll(INLINE_CHROME).forEach(el => el.remove());
+  return plainText(fragment, Boolean(startEl?.closest(".user-text, pre, .fv-code")));
+}
+
+export function clampNum(v: number, lo: number, hi: number): number {
   return Math.min(Math.max(v, lo), Math.max(lo, hi));
 }
 
-export function collectSelectionLines(range: Range, viewportHeight = window.innerHeight): LineRect[] {
+export function collectSelectionLines(
+  range: Range,
+  viewportHeight = window.innerHeight,
+  bodySelector: string = ANNOTATABLE_BODY,
+): LineRect[] {
   const rawRects: LineRect[] = [];
   const sub = document.createRange();
   const cullTop = -16;
   const cullBottom = viewportHeight + 16;
 
   const clipBounds = (el: Element | null): { left: number; right: number } | null => {
-    const scroller = el?.closest<HTMLElement>("pre, .md-table-wrap, .icard-table-wrap, .md-math, .md-carousel-track");
+    const scroller = el?.closest<HTMLElement>("pre, .md-table-wrap, .icard-table-wrap, .md-math, .md-carousel-track, .fv-code-scroll, .fv-table-scroll");
     if (!scroller) return null;
     const sr = scroller.getBoundingClientRect();
     return sr.width > 0.5 ? { left: sr.left, right: sr.right } : null;
@@ -74,7 +129,7 @@ export function collectSelectionLines(range: Range, viewportHeight = window.inne
 
   const pushTextNode = (node: Text) => {
     const parent = node.parentElement;
-    if (!parent || !parent.closest(MESSAGE_BODY) || parent.closest(NON_SELECTABLE_CHROME)) return;
+    if (!parent || !parent.closest(bodySelector) || parent.closest(NON_SELECTABLE_CHROME)) return;
     let s = node === range.startContainer ? range.startOffset : 0;
     let e = node === range.endContainer ? range.endOffset : node.length;
     if (e <= s) return;
@@ -166,40 +221,35 @@ export function collectSelectionLines(range: Range, viewportHeight = window.inne
 }
 
 export function computeSelectionPillPosition(input: PillPlacementInput): { left: number; top: number } | null {
-  const { lines, pillWidth, pillHeight, leftLimit, rightLimit, topLimit, bottomLimit, visibleBottom, gap, preferAbove } = input;
+  const {
+    lines, pillWidth, pillHeight, leftLimit, rightLimit, topLimit, bottomLimit,
+    visibleBottom, gap, expandedWidth,
+  } = input;
   const visible = lines.filter((l) => l.bottom > 0 && l.top < visibleBottom);
   if (!visible.length) return null;
 
   const firstLine = visible[0];
   const lastLine = visible[visible.length - 1];
 
-  // Anchor below the last visible selected line by default; flip above the first visible line
-  // when below would overflow the composer dock, or when caller indicates a short top-of-bubble
-  // selection whose below placement would cover a tightly stacked next bubble while open room
-  // exists directly above.
-  const belowTop = lastLine.bottom + gap;
+  // V2-B placement: anchor cleanly at the top-left edge of the first visible selected line
+  // so hovering expands rightward along the top edge without obstructing selected words;
+  // fall back below the last visible line only when pinned against the top viewport chrome.
   const aboveTop = firstLine.top - pillHeight - gap;
-  let placedBelow = true;
+  const belowTop = lastLine.bottom + gap;
   let top: number;
-  if (preferAbove && aboveTop >= topLimit) {
+  if (aboveTop >= topLimit) {
     top = aboveTop;
-    placedBelow = false;
   } else if (belowTop + pillHeight <= bottomLimit) {
     top = belowTop;
-  } else if (aboveTop >= topLimit) {
-    top = aboveTop;
-    placedBelow = false;
   } else {
-    top = bottomLimit - pillHeight;
+    top = aboveTop;
   }
   top = clampNum(top, topLimit, Math.max(topLimit, bottomLimit - pillHeight));
 
-  const anchorLine = placedBelow ? lastLine : firstLine;
-  const anchorW = Math.max(0, anchorLine.right - anchorLine.left);
-  const desiredLeft = anchorW <= pillWidth
-    ? anchorLine.left + anchorW / 2 - pillWidth / 2
-    : anchorLine.right - pillWidth;
-  const left = clampNum(desiredLeft, leftLimit, rightLimit - pillWidth);
+  // Anchor the resting 34px orb cleanly at the left edge of the selection bounding box;
+  // rightward hover-expansion dynamically slides left only when needed to clear rightLimit.
+  const minLeft = visible.reduce((acc, l) => Math.min(acc, l.left), firstLine.left);
+  const left = clampNum(minLeft, leftLimit, Math.max(leftLimit, rightLimit - pillWidth));
 
   return { left: Math.round(left), top: Math.round(top) };
 }

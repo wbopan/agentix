@@ -1,9 +1,13 @@
 // Selection floating Reply pill, message context menu, swipe-to-quote (touch & trackpad),
 // rich selection copy (preserving KaTeX TeX and agent chip names), and transcript keyboard shortcuts.
+import { createAnnotatorController, resolveWebViewAnnotationSource, type AnnotationSourceMeta } from "./annotator";
 import { formatSpan, splitLeadingQuote } from "./format";
 import { CHAT_MOTION_SPEED, motionMs } from "./motion";
-import { collectSelectionLines, computeSelectionPillPosition, insideBody, INLINE_CHROME, MESSAGE_BODY, messageRanges, type LineRect } from "./selection";
-import { HOVER_CHECK_SVG, HOVER_COPY_SVG } from "./TranscriptBlocks";
+import {
+  ANNOTATABLE_BODY, clampNum, collectSelectionLines, computeSelectionPillPosition,
+  elementOf, insideBody, INLINE_CHROME, MESSAGE_BODY, messageRanges, plainText,
+  selectedTextFromRange, trimSelectionText, type LineRect,
+} from "./selection";
 import type { ChatBlock, MemberLook } from "./types";
 
 interface SwipeState {
@@ -20,6 +24,19 @@ interface SwipeState {
   wheelX: number;
 }
 
+export interface InsertQuoteOptions {
+  focus?: boolean;
+  unique?: boolean;
+  preserveWhitespace?: boolean;
+  note?: string;
+  sourceKind?: string;
+  sourceLabel?: string;
+  sourceLocation?: string;
+  sourceLines?: string;
+  before?: string;
+  after?: string;
+}
+
 export interface GestureDeps {
   root: HTMLElement;
   dock: HTMLElement | null;
@@ -34,6 +51,7 @@ export interface GestureDeps {
   isReadOnly: () => boolean;
   getSessionId: () => string | null;
   getLook: () => MemberLook | null;
+  getArtifact: () => { name?: string; relPath?: string } | null;
   getSafeTop: () => number;
   getSafeBottom: () => number;
   syncTopFade: () => void;
@@ -41,7 +59,7 @@ export interface GestureDeps {
   isReaderScroll: () => boolean;
   getLastBlocks: () => ChatBlock[];
   metaClock: (ts: number) => string;
-  insertQuote: (text: string, opts?: { focus?: boolean; unique?: boolean; preserveWhitespace?: boolean }) => void;
+  insertQuote: (text: string, opts?: InsertQuoteOptions) => void;
   dismissLiveCard: () => void;
 }
 
@@ -50,45 +68,15 @@ const RICH_SELECTION = ".katex, .member-ref, pre, " + INLINE_CHROME;
 const SWIPE_QUOTE_AT = 60;
 const SWIPE_WHEEL_OVER = 24;
 
-function clampNum(v: number, lo: number, hi: number): number {
-  return Math.min(Math.max(v, lo), Math.max(lo, hi));
-}
-
-export function trimSelectionText(raw: unknown, preserveWhitespace = false): string {
-  const lines = String(raw || "").replace(/\r\n?/g, "\n").split("\n");
-  while (lines.length && lines[0].trim() === "") lines.shift();
-  while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
-  const text = lines.join("\n");
-  return preserveWhitespace ? text : text.trim();
-}
-
-function elementOf(node: Node | null): Element | null {
-  if (!node) return null;
-  return node.nodeType === 1 ? (node as Element) : node.parentElement;
-}
-
-export function plainText(nodeOrFragment: Node, preserveWhitespace = false): string {
-  const box = document.createElement("div");
-  box.className = "md";
-  box.style.cssText = "position:fixed;left:-10000px;top:0;width:600px;white-space:normal";
-  if (preserveWhitespace) box.style.whiteSpace = "pre-wrap";
-  box.append(nodeOrFragment);
-  window.SwarmMarkdown.mathToTex(box);
-  for (const ref of box.querySelectorAll<HTMLElement>(".member-ref")) {
-    const name = ref.querySelector<HTMLElement>(".member-ref-name");
-    ref.replaceWith(document.createTextNode(name ? (name.textContent || "") : (ref.textContent || "")));
-  }
-  document.body.append(box);
-  const text = box.innerText;
-  box.remove();
-  return text;
-}
+export { plainText, trimSelectionText } from "./selection";
 
 export function createGestureController(deps: GestureDeps) {
   const { root, dock, selectionReplyBtn, msgContextMenu, nativeHandler, esc, sym, postToSwift } = deps;
 
   let lastCanReplySent = "";
   let lastValidSelectionText = "";
+  let lastValidSource: AnnotationSourceMeta = { kind: "chat", label: "Chat" };
+  let lastValidPreserveWS = true;
   let selectionRaf = 0;
   let activeContextText = "";
   let activeContextCode = "";
@@ -100,7 +88,16 @@ export function createGestureController(deps: GestureDeps) {
   let pillSuppressed = false;
   let dragStartX = 0;
   let dragStartY = 0;
-  let selCopyTimer = 0;
+
+  function isDocumentSurface(): boolean {
+    if (window.SwarmFileView?.getState?.().active) return true;
+    return deps.getScreen() === "artifact";
+  }
+
+  function canAnnotateSurface(): boolean {
+    if (isDocumentSurface()) return true;
+    return deps.getScreen() === "chat" && !deps.isReadOnly();
+  }
 
   function setHasSelection(active: boolean) {
     document.documentElement.classList.toggle("has-selection", active);
@@ -123,37 +120,22 @@ export function createGestureController(deps: GestureDeps) {
     return Boolean(el && (el.closest(RICH_SELECTION) || el.querySelector(RICH_SELECTION)));
   }
 
-  function selectedText(range: Range): string {
-    const startEl = elementOf(range.startContainer);
-    const endEl = elementOf(range.endContainer);
-    const startKatex = startEl?.closest(".katex-display, .katex");
-    const endKatex = endEl?.closest(".katex-display, .katex");
-    const expanded = range.cloneRange();
-    const startChrome = startEl?.closest(INLINE_CHROME);
-    const endChrome = endEl?.closest(INLINE_CHROME);
-    if (startChrome) expanded.setStartAfter(startChrome);
-    else if (startKatex) expanded.setStartBefore(startKatex);
-    if (endChrome) expanded.setEndBefore(endChrome);
-    else if (endKatex) expanded.setEndAfter(endKatex);
-    const fragment = expanded.cloneContents();
-    fragment.querySelectorAll(INLINE_CHROME).forEach(el => el.remove());
-    return plainText(fragment, Boolean(startEl?.closest(".user-text, pre")));
-  }
-
   function readSelection(sel: Selection) {
     const raw = sel.getRangeAt(0);
     if (!root.contains(raw.commonAncestorContainer)) return null;
-    const parts = messageRanges(raw);
+    const selector = isDocumentSurface() ? ANNOTATABLE_BODY : MESSAGE_BODY;
+    const parts = messageRanges(raw, selector);
     if (!parts.length) return null;
     const range = parts[0].cloneRange();
     const last = parts[parts.length - 1];
     range.setEnd(last.endContainer, last.endOffset);
-    const native = parts[0] === raw && !richSelection(raw);
+    const native = parts[0] === raw && !richSelection(raw) && !isDocumentSurface();
+    const isCode = Boolean(elementOf(range.commonAncestorContainer)?.closest("pre, .fv-code, .fv-code-surface"));
     const text = native ? trimSelectionText(sel.toString()) : parts.map(part => {
       const el = elementOf(part.commonAncestorContainer);
-      return trimSelectionText(selectedText(part), Boolean(el?.closest("pre") || el?.querySelector("pre")));
+      return trimSelectionText(selectedTextFromRange(part), Boolean(el?.closest("pre, .fv-code") || el?.querySelector("pre, .fv-code")));
     }).filter(Boolean).join("\n");
-    return { range, text, native };
+    return { range, text, native, isCode };
   }
 
   document.addEventListener("copy", (e) => {
@@ -166,26 +148,31 @@ export function createGestureController(deps: GestureDeps) {
       e.clipboardData.setData("text/plain", info.text);
     } else {
       if (elementOf(raw.commonAncestorContainer)?.closest(".transcript-blocks") || !richSelection(raw)) return;
-      e.clipboardData.setData("text/plain", trimSelectionText(selectedText(raw)));
+      e.clipboardData.setData("text/plain", trimSelectionText(selectedTextFromRange(raw)));
     }
     e.preventDefault();
   });
 
   function getMessageSelection(includeLines = false) {
-    if (deps.getScreen() !== "chat" || deps.isReadOnly()) return null;
+    if (!canAnnotateSurface()) return null;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
     const info = readSelection(sel);
     if (!info?.text) return null;
-    const { range, text } = info;
+    const { range, text, isCode } = info;
     const startEl = elementOf(range.startContainer);
     const endEl = elementOf(range.endContainer);
     if (!startEl || !endEl) return null;
     const bbox = range.getBoundingClientRect();
     if ((!bbox.width && !bbox.height) || bbox.bottom < 0 || bbox.top > window.innerHeight) return null;
-    const lines = includeLines ? collectSelectionLines(range) : [];
+    const selector = isDocumentSurface() ? ANNOTATABLE_BODY : MESSAGE_BODY;
+    const lines = includeLines ? collectSelectionLines(range, window.innerHeight, selector) : [];
     if (includeLines && !lines.length) return null;
-    return { text, lines, startEl, endEl, hasOffscreenAbove: bbox.top < 0, hasOffscreenBelow: bbox.bottom > window.innerHeight };
+    const source = resolveWebViewAnnotationSource(range, deps.getScreen(), deps.getArtifact());
+    return {
+      text, lines, startEl, endEl, source, preserveWhitespace: true, isCode,
+      hasOffscreenAbove: bbox.top < 0, hasOffscreenBelow: bbox.bottom > window.innerHeight,
+    };
   }
 
   function turnOfMessage(msgEl: Element | null) {
@@ -226,6 +213,7 @@ export function createGestureController(deps: GestureDeps) {
 
   function hideSelectionPill() {
     if (!selectionReplyBtn) return;
+    annotator?.reset();
     const wasVisible = !selectionReplyBtn.hidden;
     selectionReplyBtn.classList.remove("visible");
     if (window.SwarmMotion?.present) {
@@ -259,7 +247,7 @@ export function createGestureController(deps: GestureDeps) {
     }
   }
 
-  function positionSelectionPill(lines: LineRect[], startEl: Element, endEl: Element, hasOffscreen = false) {
+  function positionSelectionPill(lines: LineRect[]) {
     if (!selectionReplyBtn || !lines.length) return;
     const wasHidden = selectionReplyBtn.hidden;
     if (wasHidden) {
@@ -269,10 +257,14 @@ export function createGestureController(deps: GestureDeps) {
         selectionReplyBtn.hidden = false;
       }
     }
-    const pillWidth = selectionReplyBtn.offsetWidth || 116;
-    const pillHeight = selectionReplyBtn.offsetHeight || 34;
+    const isCoarse = lastPointerType === "mouse"
+      ? false
+      : (deps.getPlatform() === "ios" || Boolean(window.matchMedia?.("(pointer: coarse)").matches));
+    const pillWidth = selectionReplyBtn.offsetWidth || (isCoarse ? 38 : 34);
+    const pillHeight = selectionReplyBtn.offsetHeight || (isCoarse ? 38 : 34);
+    const expandedWidth = Math.min(268, Math.max(180, window.innerWidth - 24));
     const viewportHeight = window.visualViewport ? window.visualViewport.height : window.innerHeight;
-    const topLimit = deps.getSafeTop() + 10;
+    const topLimit = deps.getSafeTop() + 8;
     const dockRect = dock && !dock.hidden ? dock.getBoundingClientRect() : null;
     const dockFloat = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--dock-float")) || 0;
     const dockTargetTop = dockFloat > 0 ? viewportHeight - dockFloat : viewportHeight;
@@ -281,45 +273,22 @@ export function createGestureController(deps: GestureDeps) {
       : (dockFloat > 0 && dockTargetTop > topLimit ? dockTargetTop : null);
     const bottomLimit = effectiveDockTop !== null ? effectiveDockTop - 10 : viewportHeight - deps.getSafeBottom() - 16;
     const visibleBottom = effectiveDockTop !== null ? effectiveDockTop : viewportHeight;
-
-    const isCoarse = lastPointerType === "mouse"
-      ? false
-      : (deps.getPlatform() === "ios" || Boolean(window.matchMedia?.("(pointer: coarse)").matches));
     const gap = isCoarse ? 10 : 6;
 
-    // Only flip above for a short selection at the very top of its bubble (no text above inside
-    // the bubble and no tightly stacked previous bubble) whose below position would cover a
-    // tightly stacked next bubble (e.g. a 1-line bubble sitting 4px above another bubble).
-    let preferAbove = false;
-    if (!isCoarse && !hasOffscreen && lines.length <= 2) {
-      const startSlot = startEl.closest<HTMLElement>("[data-block-id]");
-      const endSlot = endEl.closest<HTMLElement>("[data-block-id]");
-      const startBubble = startEl.closest<HTMLElement>(".agent-body, .user-card, .block-user, .inbox-card");
-      const nextSib = endSlot?.nextElementSibling as HTMLElement | null;
-      const prevSib = startSlot?.previousElementSibling as HTMLElement | null;
-      const hasMsg = (el: HTMLElement | null) => Boolean(el && el.querySelector(".agent-body, .user-text, .inbox-body"));
-      const atBubbleTop = Boolean(startBubble && lines[0].top - startBubble.getBoundingClientRect().top < 24);
-      const prevTight = hasMsg(prevSib) && Boolean(
-        startSlot && prevSib && startSlot.getBoundingClientRect().top - prevSib.getBoundingClientRect().bottom < pillHeight + 14,
-      );
-      const belowCoversNext = hasMsg(nextSib) && Boolean(
-        nextSib && lines[lines.length - 1].bottom + gap + pillHeight > nextSib.getBoundingClientRect().top,
-      );
-      preferAbove = atBubbleTop && !prevTight && belowCoversNext;
-    }
-
     const stage = root.getBoundingClientRect();
+    const leftLimit = Math.max(12, stage.left);
+    const rightLimit = Math.min(window.innerWidth - 12, stage.right);
     const pos = computeSelectionPillPosition({
       lines,
       pillWidth,
       pillHeight,
-      leftLimit: Math.max(12, stage.left),
-      rightLimit: Math.min(window.innerWidth - 12, stage.right),
+      expandedWidth,
+      leftLimit,
+      rightLimit,
       topLimit,
       bottomLimit,
       visibleBottom,
       gap,
-      preferAbove,
     });
     if (!pos) {
       hideSelectionPill();
@@ -328,6 +297,7 @@ export function createGestureController(deps: GestureDeps) {
 
     selectionReplyBtn.style.left = `${pos.left}px`;
     selectionReplyBtn.style.top = `${pos.top}px`;
+    annotator?.reclampForExpanded(rightLimit, leftLimit);
     selectionReplyBtn.classList.add("visible");
     if (wasHidden && window.SwarmMotion?.present) {
       selectionReplyBtn.dataset.motionOpen = "0";
@@ -337,34 +307,38 @@ export function createGestureController(deps: GestureDeps) {
 
   function syncSelectionUI() {
     selectionRaf = 0;
+    if (annotator?.isInputFocused) return;
     if (isPointerSelecting) {
-      // Avoid measuring full range geometry or serializing large selections during active drag;
-      // mouseup immediately re-runs full geometry + native state sync.
       const sel = window.getSelection();
       const active = Boolean(
-        deps.getScreen() === "chat" && !deps.isReadOnly() && sel && !sel.isCollapsed && sel.rangeCount > 0,
+        canAnnotateSurface() && sel && !sel.isCollapsed && sel.rangeCount > 0,
       );
       setHasSelection(active);
       hideSelectionPill();
       return;
     }
+    const suppressForNativeIOSChat = deps.getPlatform() === "ios" && Boolean(nativeHandler) &&
+      lastPointerType !== "mouse" && !isDocumentSurface();
     const willShowPill = !pillSuppressed &&
-      !(deps.getPlatform() === "ios" && nativeHandler && lastPointerType !== "mouse") &&
+      !suppressForNativeIOSChat &&
       !(msgContextMenu && !msgContextMenu.hidden);
     const info = getMessageSelection(willShowPill);
-    syncNativeSelectionState(Boolean(info), info);
+    syncNativeSelectionState(Boolean(info && info.source.kind === "chat"), info);
     setHasSelection(Boolean(info));
     if (!info) { hideSelectionPill(); return; }
     lastValidSelectionText = info.text;
+    lastValidSource = info.source;
+    lastValidPreserveWS = info.preserveWhitespace;
     if (!willShowPill) {
       hideSelectionPill();
       return;
     }
-    positionSelectionPill(info.lines, info.startEl, info.endEl, info.hasOffscreenAbove || info.hasOffscreenBelow);
+    positionSelectionPill(info.lines);
   }
 
   function scheduleSelectionSync() {
     const ae = document.activeElement;
+    if (ae && selectionReplyBtn?.contains(ae)) return;
     if (ae && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT")) {
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || (sel.anchorNode && ae.contains(sel.anchorNode))) {
@@ -378,9 +352,11 @@ export function createGestureController(deps: GestureDeps) {
     selectionRaf = requestAnimationFrame(syncSelectionUI);
   }
 
-  function applyQuoteReply(explicitText?: string) {
+  function applyQuoteReply(explicitText?: string, opts?: { note?: string; source?: AnnotationSourceMeta; focus?: boolean; preserveWhitespace?: boolean }) {
     const info = getMessageSelection();
     const text = explicitText || info?.text || lastValidSelectionText;
+    const source = opts?.source || info?.source || lastValidSource;
+    const preserveWhitespace = opts?.preserveWhitespace ?? info?.preserveWhitespace ?? lastValidPreserveWS;
     hideSelectionPill();
     hideContextMenu();
     syncNativeSelectionState(false);
@@ -389,8 +365,16 @@ export function createGestureController(deps: GestureDeps) {
     lastValidSelectionText = "";
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) sel.removeAllRanges();
-    if (!text || deps.getScreen() !== "chat" || deps.isReadOnly()) return;
-    deps.insertQuote(text, { preserveWhitespace: true });
+    if (!text || !canAnnotateSurface()) return;
+    deps.insertQuote(text, {
+      focus: opts?.focus ?? true,
+      preserveWhitespace,
+      note: opts?.note,
+      sourceKind: source.kind,
+      sourceLabel: source.label,
+      sourceLocation: source.location,
+      sourceLines: source.lines,
+    });
   }
 
   function extractMessageText(msgEl: Element | null): string {
@@ -479,32 +463,35 @@ export function createGestureController(deps: GestureDeps) {
     msgContextMenu.style.top = `${Math.round(top)}px`;
   }
 
-  if (selectionReplyBtn) {
-    const keepSelection = (e: Event) => e.preventDefault();
-    selectionReplyBtn.addEventListener("mousedown", keepSelection);
-    selectionReplyBtn.addEventListener("pointerdown", keepSelection);
-    selectionReplyBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const actBtn = (e.target as HTMLElement).closest<HTMLElement>("[data-sel-action]");
-      if (actBtn?.dataset.selAction === "copy") {
-        const info = getMessageSelection();
-        const text = info?.text || lastValidSelectionText;
-        if (text) {
+  const annotator = selectionReplyBtn
+    ? createAnnotatorController({
+        pillEl: selectionReplyBtn,
+        getSelectionText: () => getMessageSelection()?.text || lastValidSelectionText,
+        getSourceMeta: () => getMessageSelection()?.source || lastValidSource,
+        shouldPreserveWhitespace: () => getMessageSelection()?.preserveWhitespace ?? lastValidPreserveWS,
+        onCopy: (text) => {
           postToSwift({ action: "copyText", text });
           navigator.clipboard?.writeText(text).catch(() => {});
-          actBtn.classList.add("copied");
-          actBtn.innerHTML = HOVER_CHECK_SVG;
-          clearTimeout(selCopyTimer);
-          selCopyTimer = window.setTimeout(() => {
-            actBtn.classList.remove("copied");
-            actBtn.innerHTML = HOVER_COPY_SVG;
-          }, 900); // design-lint: allow (brief copied checkmark feedback matching hover bar)
-        }
-        return;
-      }
-      applyQuoteReply();
-    });
-  }
+        },
+        onCommit: (payload) => {
+          applyQuoteReply(payload.text, {
+            note: payload.note,
+            source: payload.source,
+            focus: false,
+            preserveWhitespace: payload.preserveWhitespace,
+          });
+        },
+        onDismiss: () => {
+          hideSelectionPill();
+          syncNativeSelectionState(false);
+          setHasSelection(false);
+          setIsSelecting(false);
+          lastValidSelectionText = "";
+          const sel = window.getSelection();
+          if (sel && !sel.isCollapsed) sel.removeAllRanges();
+        },
+      })
+    : null;
 
   // ---- Swipe to quote ------------------------------------------------------
   const swipeEdge = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--edge-swipe")) || 56;
@@ -728,7 +715,7 @@ export function createGestureController(deps: GestureDeps) {
     const turn = activeContextTurn;
     hideContextMenu();
     if (action === "reply") {
-      applyQuoteReply(text);
+      applyQuoteReply(text, { focus: true });
     } else if (action === "copy" && text) {
       postToSwift({ action: "copyText", text });
       navigator.clipboard?.writeText(text).catch(() => {});
@@ -837,6 +824,7 @@ export function createGestureController(deps: GestureDeps) {
 
   document.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229 || e.which === 229) return;
+    if (annotator?.handleGlobalKeydown(e)) return;
     if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
       if (!pageOwnsKey()) {
         e.preventDefault();

@@ -3,10 +3,12 @@ import AgentixCore
 import AppKit
 import SwiftUI
 
-/// A zoomable image: pinch or ⌘-scroll to zoom, double-click to zoom in on a point or back out.
+/// A zoomable image: drag directly at 1× (or ⌥-drag while zoomed) to draw an annotation region box;
+/// pinch or ⌘-scroll to zoom, double-click to zoom in on a point or back out.
 struct ZoomableImageView: NSViewRepresentable {
     let image: NSImage
     var viewport: ImageViewportTracker? = nil
+    var onDirectBox: ((DirectBoxPhase) -> Void)? = nil
 
     func makeNSView(context: Context) -> ZoomScrollView {
         let scroll = ZoomScrollView()
@@ -20,6 +22,7 @@ struct ZoomableImageView: NSViewRepresentable {
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.image = image
         scroll.documentView = imageView
+        scroll.onDirectBox = onDirectBox
         bindViewport(scroll: scroll, imageView: imageView)
         return scroll
     }
@@ -30,6 +33,7 @@ struct ZoomableImageView: NSViewRepresentable {
             imageView.image = image
             scroll.magnification = 1
         }
+        scroll.onDirectBox = onDirectBox
         bindViewport(scroll: scroll, imageView: imageView)
     }
 
@@ -84,6 +88,10 @@ struct ZoomableImageView: NSViewRepresentable {
     }
 
     final class ZoomScrollView: NSScrollView {
+        var onDirectBox: ((DirectBoxPhase) -> Void)?
+        private var dragStart: CGPoint?
+        private var dragEngaged = false
+
         override func layout() {
             super.layout()
             // At rest the image fills the view; zooming scales the whole document.
@@ -92,14 +100,83 @@ struct ZoomableImageView: NSViewRepresentable {
             }
         }
 
+        override func resetCursorRects() {
+            super.resetCursorRects()
+            if onDirectBox != nil, magnification <= 1.02 {
+                addCursorRect(bounds, cursor: .crosshair)
+            }
+        }
+
+        private func topLeftPoint(from event: NSEvent) -> CGPoint {
+            let p = convert(event.locationInWindow, from: nil)
+            let y = isFlipped ? p.y : (bounds.height - p.y)
+            return CGPoint(
+                x: min(max(0, p.x), bounds.width),
+                y: min(max(0, y), bounds.height)
+            )
+        }
+
         override func mouseDown(with event: NSEvent) {
-            guard event.clickCount == 2, let doc = documentView else { return super.mouseDown(with: event) }
-            if magnification > 1.05 {
-                Haptics.detent()
-                animator().magnification = 1
+            if event.clickCount == 2, let doc = documentView {
+                dragStart = nil
+                dragEngaged = false
+                if magnification > 1.05 {
+                    Haptics.detent()
+                    animator().magnification = 1
+                } else {
+                    let point = doc.convert(event.locationInWindow, from: nil)
+                    animator().setMagnification(2.5, centeredAt: point)
+                }
+                window?.invalidateCursorRects(for: self)
+                return
+            }
+            if onDirectBox != nil, magnification <= 1.02 || event.modifierFlags.contains(.option) {
+                dragStart = topLeftPoint(from: event)
+                dragEngaged = false
+                return
+            }
+            super.mouseDown(with: event)
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let start = dragStart else {
+                super.mouseDragged(with: event)
+                return
+            }
+            let cur = topLeftPoint(from: event)
+            if !dragEngaged, hypot(cur.x - start.x, cur.y - start.y) >= 6 {
+                dragEngaged = true
+            }
+            guard dragEngaged else { return }
+            let rect = CGRect(
+                x: min(start.x, cur.x),
+                y: min(start.y, cur.y),
+                width: abs(cur.x - start.x),
+                height: abs(cur.y - start.y)
+            )
+            onDirectBox?(.changed(rect, bounds.size))
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard let start = dragStart else {
+                super.mouseUp(with: event)
+                return
+            }
+            dragStart = nil
+            let wasEngaged = dragEngaged
+            dragEngaged = false
+            guard wasEngaged else { return }
+            let cur = topLeftPoint(from: event)
+            let rect = CGRect(
+                x: min(start.x, cur.x),
+                y: min(start.y, cur.y),
+                width: abs(cur.x - start.x),
+                height: abs(cur.y - start.y)
+            )
+            if rect.width >= 12, rect.height >= 12 {
+                onDirectBox?(.ended(rect, bounds.size))
             } else {
-                let point = doc.convert(event.locationInWindow, from: nil)
-                animator().setMagnification(2.5, centeredAt: point)
+                onDirectBox?(.cancelled)
             }
         }
     }

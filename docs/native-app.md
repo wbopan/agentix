@@ -23,9 +23,18 @@ matching case. Literal matches come before pinyin, fuzzy matches and brief descr
 Use ↑/↓ or Ctrl+P/Ctrl+N to move, Return or Tab to insert, and Escape to dismiss.
 Ctrl+B also moves up while the menu is open. The message stays in the current conversation.
 
-On Mac, triple-click a paragraph to select it, then choose **Copy** or **Quote** next to the selection.
-Drag across messages to include multiple replies, card text and tables. Selected code keeps its indentation.
-Sender labels, timestamps, quote previews and action buttons are excluded.
+Select text in chat, files, webpages, or PDFs to show a floating Liquid Glass annotation orb at the
+top-left edge of the selection. Hover it on Mac (or tap on iPad/iPhone) to expand rightward with an
+optional inline note, **Copy**, and **Annotate**; press Return to add it as a compact capsule above
+the message field without losing your place. Triple-click a paragraph or drag across messages to
+include replies, card text, and tables while preserving code indentation; sender labels, timestamps,
+annotation chips, and action buttons are excluded.
+
+On images, drag directly (at 1× zoom on Mac, or Option-drag while zoomed) to draw a spotlight box and
+attach a note; on HTML pages and PDFs, hold Option and drag (or tap the region button) to capture a
+visual region alongside the underlying DOM hint. Multiple text and region annotations accumulate in a
+wrapping capsule shelf inside the composer—click any capsule to inspect, edit its note, or remove it
+before sending.
 
 ## Build it
 

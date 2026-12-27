@@ -48,7 +48,8 @@ final class MacComposerState {
 
     struct PanelLayoutSignature: Equatable {
         var fieldHeight: CGFloat
-        var hasQuote: Bool
+        var annotationIDs: [String]
+        var shelfHeight: CGFloat
         var attachmentIDs: [String]
         var hasError: Bool
         var voiceDraftIDs: [String]
@@ -65,7 +66,10 @@ final class MacComposerState {
     var page = ComposerPageState()
     var agentLook: Look?
     var text = ""
-    var pendingQuote: String?
+    var annotations: [DraftAnnotation] = []
+    var annotationThumbs: [String: NSImage] = [:]
+    var inspectedAnnotationID: String?
+    var measuredShelfHeight: CGFloat = 0
     var attachments: [MacComposerAttachment] = []
     var errorText: String?
     var voiceDrafts: [MacVoiceDraft] = []
@@ -105,7 +109,10 @@ final class MacComposerState {
     @ObservationIgnored var onReturn: ((ReturnIntent) -> Bool)?
     @ObservationIgnored var onSpecialKey: ((MacComposerSpecialKey) -> Bool)?
     @ObservationIgnored var onAttachments: ((NSPasteboard) -> Bool)?
-    @ObservationIgnored var onDismissQuote: (() -> Void)?
+    @ObservationIgnored var onShelfHeightChanged: (() -> Void)?
+    @ObservationIgnored var onRemoveAnnotation: ((String) -> Void)?
+    @ObservationIgnored var onUpdateAnnotationNote: ((String, String) -> Void)?
+    @ObservationIgnored var onPreviewAnnotationImage: ((String) -> Void)?
     @ObservationIgnored var onRemoveAttachment: ((String) -> Void)?
     @ObservationIgnored var onPreviewAttachment: ((String) -> Void)?
     @ObservationIgnored var onAction: (() -> Void)?
@@ -129,7 +136,7 @@ final class MacComposerState {
     }
 
     var canSendNow: Bool {
-        !attachments.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        AnnotationCodec.canSend(text: text, attachmentCount: attachments.count, annotations: annotations)
     }
 
     var actionKind: ActionKind {
@@ -142,7 +149,8 @@ final class MacComposerState {
     var panelLayoutSignature: PanelLayoutSignature {
         PanelLayoutSignature(
             fieldHeight: measuredFieldHeight,
-            hasQuote: pendingQuote != nil && config.screen == .chat && !config.readOnly,
+            annotationIDs: config.screen == .chat && !config.readOnly ? annotations.map(\.id) : [],
+            shelfHeight: config.screen == .chat && !config.readOnly ? measuredShelfHeight.rounded() : 0,
             attachmentIDs: attachments.map(\.id),
             hasError: activeError != nil,
             voiceDraftIDs: voiceDrafts.map(\.id),

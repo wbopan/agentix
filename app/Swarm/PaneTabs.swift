@@ -345,8 +345,20 @@ final class WebTab: Identifiable {
             return;
           }
           var before = "", after = "";
+          var rect = null;
           try {
             var range = sel.getRangeAt(0);
+            var rects = range.getClientRects();
+            for (var ri = 0; ri < rects.length; ri++) {
+              if (rects[ri].width >= 1 && rects[ri].height >= 4) {
+                rect = { x: rects[ri].left, y: rects[ri].top, w: rects[ri].width, h: rects[ri].height };
+                break;
+              }
+            }
+            if (!rect) {
+              var br = range.getBoundingClientRect();
+              if (br.width >= 1 || br.height >= 1) rect = { x: br.left, y: br.top, w: br.width, h: br.height };
+            }
             var node = range.commonAncestorContainer;
             var el = node && node.nodeType === 1 ? node : (node && node.parentElement);
             var block = (el && el.closest && el.closest("p,li,td,th,blockquote,pre,h1,h2,h3,h4,h5,h6,article,section,div")) || el;
@@ -359,16 +371,80 @@ final class WebTab: Identifiable {
             before = "";
             after = "";
           }
-          mh.postMessage({ text: text.slice(0, 4000), before: before, after: after });
+          mh.postMessage({ text: text.slice(0, 4000), before: before, after: after, rect: rect });
         } catch (_) {}
       }
       document.addEventListener("selectionchange", function(){
         if (timer) clearTimeout(timer);
         timer = setTimeout(emit, 120);
       });
+      window.addEventListener("scroll", function(){
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(emit, 90);
+      }, { passive: true });
       emit();
     })();
     """#
+
+    /// Silently matches the best overlapping DOM element inside a normalized `[0, 1]` viewport box
+    /// so image-style HTML region annotations also carry a crisp CSS selector clue under the hood.
+    func probeDOMHint(in normalizedRect: CGRect) async -> String? {
+        guard let made else { return nil }
+        let js = #"""
+        (function(nx, ny, nw, nh) {
+          var vw = window.innerWidth || 1, vh = window.innerHeight || 1;
+          var bl = nx * vw, bt = ny * vh, br = (nx + nw) * vw, bb = (ny + nh) * vh;
+          var bArea = Math.max(1, (br - bl) * (bb - bt));
+          var sel = "button,a,input,select,textarea,[role],section,article,aside,header,nav,footer,table,tr,td,th,li,h1,h2,h3,h4,p,img,svg,canvas,[id],[class]";
+          var nodes = document.querySelectorAll(sel);
+          var best = null, bestScore = 0.12;
+          for (var i = 0; i < nodes.length && i < 600; i++) {
+            var el = nodes[i];
+            if (!el || el === document.body || el === document.documentElement) continue;
+            var r = el.getBoundingClientRect();
+            if (r.width < 4 || r.height < 4 || r.right < bl || r.left > br || r.bottom < bt || r.top > bb) continue;
+            var ix = Math.max(0, Math.min(br, r.right) - Math.max(bl, r.left));
+            var iy = Math.max(0, Math.min(bb, r.bottom) - Math.max(bt, r.top));
+            var inter = ix * iy;
+            var union = bArea + r.width * r.height - inter;
+            var iou = union > 0 ? inter / union : 0;
+            if (iou > bestScore) { bestScore = iou; best = el; }
+          }
+          if (!best) return "";
+          function cssPart(e) {
+            var tag = (e.tagName || "div").toLowerCase();
+            if (e.id && /^[A-Za-z_][\w-]*$/.test(e.id)) return tag + "#" + e.id;
+            var cls = typeof e.className === "string"
+              ? e.className.trim().split(/\s+/).filter(function(c){ return /^[A-Za-z_][\w-]*$/.test(c); }).slice(0, 2)
+              : [];
+            var out = tag + (cls.length ? "." + cls.join(".") : "");
+            if (e.parentElement) {
+              var sibs = Array.from(e.parentElement.children).filter(function(c){ return c.tagName === e.tagName; });
+              if (sibs.length > 1) out += ":nth-of-type(" + (sibs.indexOf(e) + 1) + ")";
+            }
+            return out;
+          }
+          var selector = cssPart(best);
+          if (best.parentElement && best.parentElement !== document.body && !best.id) {
+            selector = cssPart(best.parentElement) + " > " + selector;
+          }
+          var txt = (best.getAttribute("aria-label") || best.getAttribute("alt") || best.innerText || "").replace(/\s+/g, " ").trim().slice(0, 48);
+          return txt ? (selector + ' "' + txt + '"') : selector;
+        })(nx, ny, nw, nh);
+        """#
+        let raw = try? await made.callJavaScript(
+            "return " + js,
+            arguments: [
+                "nx": Double(normalizedRect.minX),
+                "ny": Double(normalizedRect.minY),
+                "nw": Double(normalizedRect.width),
+                "nh": Double(normalizedRect.height),
+            ],
+            contentWorld: .defaultClient
+        ) as? String
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
 
     /// Identity of the currently live `WebPage`, used to discard stale async captures if the page is dropped or recreated.
     func currentPageObjectID() -> ObjectIdentifier? {
@@ -792,10 +868,17 @@ struct PageView: View {
     let tab: WebTab
     @State private var covered = true
     @State private var captureTask: Task<Void, Never>?
+    @State private var optionHeld = false
+    @State private var regionInteracting = false
+    @State private var pinnedRegions: [PinnedRegionMark] = []
+
+    private var regionOverlayActive: Bool {
+        tab.capturingRegion || optionHeld || regionInteracting
+    }
 
     var body: some View {
         let page = tab.page
-        ZStack(alignment: .bottom) {
+        ZStack {
             PinnedWebView(page: page, backForward: nav.split)
                 .overlay(alignment: .top) {
                     if covered, let shot = tab.snapshot {
@@ -811,26 +894,52 @@ struct PageView: View {
                     }
                 }
                 .overlay {
-                    if tab.capturingRegion {
+                    if !pinnedRegions.isEmpty {
+                        PinnedRegionsOverlay(pins: pinnedRegions)
+                    }
+                }
+                .overlay {
+                    if regionOverlayActive {
                         RegionCaptureOverlay(
-                            onCapture: { viewRect, size in
-                                captureRegion(viewRect, in: size)
+                            onInteractionChanged: { active in
+                                regionInteracting = active
+                            },
+                            onCommitNote: { viewRect, size, note in
+                                regionInteracting = false
+                                captureRegion(viewRect, in: size, note: note)
                             },
                             onCancel: {
-                                withAnimation(Motion.quick) { tab.capturingRegion = false }
+                                withAnimation(Motion.quick) {
+                                    tab.capturingRegion = false
+                                    optionHeld = false
+                                    regionInteracting = false
+                                }
                             }
                         )
                         .transition(.opacity)
                     }
                 }
 
-            if !tab.capturingRegion, let sel = tab.selectedText {
-                SelectionQuotePill {
-                    quoteSelection(sel)
-                }
-                .padding(.bottom, 18)
+            if !regionOverlayActive, let sel = tab.selectedText {
+                FloatingTextOrbAnchor(
+                    selection: sel,
+                    onCopy: {
+                        Pasteboard.string = sel.text
+                        Haptics.copied()
+                    },
+                    onCommit: { note in
+                        annotateSelection(sel, note: note)
+                    }
+                )
             }
         }
+#if os(macOS)
+        .background(OptionKeyMonitorView { held in
+            if tab.url != nil, held != optionHeld {
+                withAnimation(Motion.quick) { optionHeld = held }
+            }
+        })
+#endif
             .onChange(of: page.title, initial: true) { _, title in
                 guard !title.isEmpty, title != tab.title else { return }
                 tab.title = title
@@ -844,6 +953,7 @@ struct PageView: View {
                 captureTask = nil
                 tab.selectedText = nil
                 tab.capturingRegion = false
+                pinnedRegions = []
                 nav.saveTabs()
             }
             .onChange(of: page.isLoading) { _, loading in
@@ -853,6 +963,7 @@ struct PageView: View {
                     captureTask = nil
                     tab.selectedText = nil
                     tab.capturingRegion = false
+                    pinnedRegions = []
                 } else if !covered {
                     // A finished navigation is what the page looks like now.
                     Task {
@@ -866,16 +977,19 @@ struct PageView: View {
             .onChange(of: nav.pane) { _, next in
                 if next != .web(tab.id), tab.capturingRegion {
                     tab.capturingRegion = false
+                    optionHeld = false
                 }
             }
             .onChange(of: nav.showPane) { _, shown in
                 if nav.split, !shown, tab.capturingRegion {
                     tab.capturingRegion = false
+                    optionHeld = false
                 }
             }
             .onChange(of: nav.drawer) { _, next in
                 if !nav.split, next != .swarm, tab.capturingRegion {
                     tab.capturingRegion = false
+                    optionHeld = false
                 }
             }
             .onDisappear {
@@ -883,25 +997,34 @@ struct PageView: View {
                 captureTask?.cancel()
                 captureTask = nil
                 tab.capturingRegion = false
+                optionHeld = false
+                regionInteracting = false
                 tab.selectedText = nil
+                pinnedRegions = []
                 tab.capture(force: true)
                 tab.hiddenSince = .now
             }
     }
 
-    private func quoteSelection(_ sel: PreviewTextSelection) {
-        guard let formatted = PreviewQuote.formatText(
-            selected: sel.text,
-            source: tab.sourceLabel,
+    private func annotateSelection(_ sel: PreviewTextSelection, note: String) {
+        let label = tab.address.isEmpty ? (tab.title.isEmpty ? "Webpage" : tab.title) : tab.address
+        let src = DraftAnnotation.Source(kind: "web", label: label, location: tab.sourceLabel)
+        guard let ann = AnnotationCodec.makeText(
+            excerpt: sel.text,
+            note: note,
+            source: src,
             before: sel.before,
             after: sel.after
         ) else { return }
         tab.clearSelection()
-        nav.deliverPreviewQuote(formatted)
+        _ = nav.deliverPreviewAnnotation(ann)
     }
 
-    private func captureRegion(_ viewRect: CGRect, in containerSize: CGSize) {
-        withAnimation(Motion.quick) { tab.capturingRegion = false }
+    private func captureRegion(_ viewRect: CGRect, in containerSize: CGSize, note: String) {
+        withAnimation(Motion.quick) {
+            tab.capturingRegion = false
+            optionHeld = false
+        }
         guard containerSize.width > 0, containerSize.height > 0 else { return }
         let normalized = CGRect(
             x: viewRect.minX / containerSize.width,
@@ -909,7 +1032,8 @@ struct PageView: View {
             width: viewRect.width / containerSize.width,
             height: viewRect.height / containerSize.height
         )
-        let sourceQuote = PreviewQuote.formatRegionSource(source: tab.sourceLabel)
+        let label = tab.address.isEmpty ? (tab.title.isEmpty ? "Webpage" : tab.title) : tab.address
+        let location = tab.sourceLabel
         let expectedDraftID = nav.previewTargetDraftID()
         let expectedTabID = tab.id
         let expectedRevision = tab.navigationRevision
@@ -918,16 +1042,25 @@ struct PageView: View {
 
         captureTask?.cancel()
         captureTask = Task {
-            guard let attachment = await tab.captureRegion(normalized) else { return }
+            async let shotTask = tab.captureRegion(normalized)
+            async let domTask = tab.probeDOMHint(in: normalized)
+            guard let attachment = await shotTask else { return }
+            let domHint = await domTask
             guard !Task.isCancelled,
                   tab.id == expectedTabID,
                   tab.navigationRevision == expectedRevision,
                   tab.currentPageObjectID() == expectedPageID else { return }
-            nav.deliverPreviewRegion(
-                attachment: attachment,
-                sourceQuote: sourceQuote,
-                expectedDraftID: expectedDraftID
+            let ann = AnnotationCodec.makeRegion(
+                source: .init(kind: "web", label: label, location: location),
+                rect: .init(normalized),
+                attachmentID: "",
+                attachmentName: attachment.name,
+                note: note,
+                domHint: domHint
             )
+            if nav.deliverPreviewAnnotation(ann, attachment: attachment, expectedDraftID: expectedDraftID) {
+                pinnedRegions.append(PinnedRegionMark(index: pinnedRegions.count + 1, normalizedRect: normalized))
+            }
         }
     }
 
@@ -967,6 +1100,7 @@ private struct PinnedWebView: View {
 
     var body: some View {
         WebView(page)
+            .writingToolsBehavior(.disabled)
             .webViewBackForwardNavigationGestures(backForward ? .enabled : .disabled)
             .clipped()
     }
@@ -992,6 +1126,7 @@ private struct PinnedWebView: UIViewControllerRepresentable {
         // page's own history is on the bottom bar.
         AnyView(
             WebView(page)
+                .writingToolsBehavior(.disabled)
                 .webViewBackForwardNavigationGestures(backForward ? .enabled : .disabled)
         )
     }
@@ -1221,6 +1356,12 @@ private final class WebSelectionHandler: NSObject, WKScriptMessageHandler {
         let maxCtx = PreviewQuote.contextRadius * 2
         let before = String(((body["before"] as? String) ?? "").suffix(maxCtx))
         let after = String(((body["after"] as? String) ?? "").prefix(maxCtx))
-        onUpdate(PreviewTextSelection(text: text, before: before, after: after))
+        var anchorRect: CGRect?
+        if let r = body["rect"] as? [String: Any],
+           let x = r["x"] as? Double, let y = r["y"] as? Double,
+           let w = r["w"] as? Double, let h = r["h"] as? Double {
+            anchorRect = CGRect(x: x, y: y, width: w, height: h)
+        }
+        onUpdate(PreviewTextSelection(text: text, before: before, after: after, anchorRect: anchorRect))
     }
 }

@@ -1,0 +1,256 @@
+// Shared unified annotation model, `<annotations>` wire serialization and parser mirroring
+// `app/Packages/AgentixCore/Sources/AgentixCore/DraftAnnotation.swift`.
+
+import { composeQuoted, normalizeQuote, previewQuote, splitQuotedDraft } from "../shell/quote";
+
+export type AnnotationKind = "text" | "region";
+
+export interface AnnotationSource {
+  kind: "chat" | "file" | "pdf" | "image" | "web" | "artifact";
+  label: string;
+  location?: string;
+  page?: number;
+  lines?: string;
+}
+
+export interface NormalizedBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface DraftAnnotation {
+  id: string;
+  kind: AnnotationKind;
+  source: AnnotationSource;
+  excerpt: string;
+  contextBefore?: string;
+  contextAfter?: string;
+  rect?: NormalizedBox;
+  attachmentName?: string;
+  domHint?: string;
+  note: string;
+}
+
+const OPEN_TAG = "<annotations>";
+const CLOSE_TAG = "</annotations>";
+const ESCAPED_CLOSE_TAG = "<\\/annotations>";
+
+export function singleLine(raw: string): string {
+  return String(raw || "").replace(/\s+/g, " ").trim();
+}
+
+function escapeTag(s: string): string {
+  return s.replaceAll(CLOSE_TAG, ESCAPED_CLOSE_TAG);
+}
+
+function unescapeTag(s: string): string {
+  return s.replaceAll(ESCAPED_CLOSE_TAG, CLOSE_TAG);
+}
+
+function formatField(key: string, value: string): string {
+  const parts = escapeTag(value).replace(/\r\n?/g, "\n").split("\n");
+  if (parts.length <= 1) return `${key}: ${parts[0] || ""}`;
+  return `${key}: ${parts[0]}\n${parts.slice(1).map((l) => `  ${l}`).join("\n")}`;
+}
+
+export function annotationPillLabel(ann: DraftAnnotation): string {
+  const note = singleLine(ann.note);
+  const prefix = ann.source.kind === "chat" ? "" : singleLine(ann.source.label);
+  if (note) return prefix ? `${prefix}: ${note}` : note;
+  if (ann.kind === "text") {
+    const ex = singleLine(ann.excerpt);
+    if (ex) return prefix ? `${prefix}: ${ex}` : ex;
+  }
+  return prefix || "Annotation";
+}
+
+export function composeAnnotations(annotations: DraftAnnotation[], body: string): string {
+  if (!annotations.length) return body;
+  if (
+    annotations.length === 1 &&
+    annotations[0].kind === "text" &&
+    annotations[0].source.kind === "chat" &&
+    !annotations[0].note.trim() &&
+    !annotations[0].contextBefore &&
+    !annotations[0].contextAfter
+  ) {
+    return composeQuoted(annotations[0].excerpt, body);
+  }
+
+  const blocks = annotations.map((ann, idx) => {
+    const lines: string[] = [];
+    const label = singleLine(ann.source.label || ann.source.kind);
+    lines.push(`[${idx + 1}] ${ann.kind} (${escapeTag(label)})`);
+    if (ann.source.location?.trim()) lines.push(`Source: ${escapeTag(singleLine(ann.source.location))}`);
+    if (ann.source.page && ann.source.page > 0) lines.push(`Page: ${ann.source.page}`);
+    if (ann.source.lines?.trim()) lines.push(`Lines: ${escapeTag(singleLine(ann.source.lines))}`);
+    if (ann.rect) {
+      const { x, y, w, h } = ann.rect;
+      lines.push(`BBox: ${x.toFixed(2)},${y.toFixed(2)},${w.toFixed(2)},${h.toFixed(2)}`);
+    }
+    if (ann.attachmentName?.trim()) lines.push(`Image: ${escapeTag(singleLine(ann.attachmentName))}`);
+    if (ann.domHint?.trim()) lines.push(`DOM: ${escapeTag(singleLine(ann.domHint))}`);
+    if (ann.excerpt) lines.push(formatField("Quote", ann.excerpt));
+    if (ann.contextBefore || ann.contextAfter) {
+      const single = previewQuote(ann.excerpt);
+      const left = ann.contextBefore ? `…${ann.contextBefore} ` : "";
+      const right = ann.contextAfter ? ` ${ann.contextAfter}…` : "";
+      lines.push(`Context: ${escapeTag(`${left}[${single}]${right}`)}`);
+    }
+    if (ann.note.trim()) lines.push(formatField("Note", ann.note.trim()));
+    return lines.join("\n");
+  });
+
+  const header = `${OPEN_TAG}\n${blocks.join("\n\n")}\n${CLOSE_TAG}`;
+  return body ? `${header}\n\n${body}` : header;
+}
+
+function parseHeader(line: string): { kind: AnnotationKind; label: string } | null {
+  const m = /^\[(\d+)\]\s+(text|region)\s+\((.+)\)$/.exec(line);
+  if (!m) return null;
+  return { kind: m[2] as AnnotationKind, label: unescapeTag(m[3]) };
+}
+
+function parseBox(raw: string): NormalizedBox | undefined {
+  const nums = raw.split(",").map((p) => Number(p.trim()));
+  if (nums.length !== 4 || nums.some((n) => !Number.isFinite(n))) return undefined;
+  return { x: nums[0], y: nums[1], w: nums[2], h: nums[3] };
+}
+
+function parseEntries(inner: string): DraftAnnotation[] {
+  const lines = inner.split("\n");
+  const out: DraftAnnotation[] = [];
+  let kind: AnnotationKind | null = null;
+  let label = "";
+  let location: string | undefined;
+  let page: number | undefined;
+  let lineRange: string | undefined;
+  let rect: NormalizedBox | undefined;
+  let attachmentName: string | undefined;
+  let domHint: string | undefined;
+  let quoteLines: string[] = [];
+  let noteLines: string[] = [];
+  let multi: "quote" | "note" | null = null;
+
+  const flush = () => {
+    if (!kind) return;
+    let srcKind: AnnotationSource["kind"] = "file";
+    if (page) srcKind = "pdf";
+    else if (location) {
+      if (/^https?:\/\//i.test(location)) srcKind = "web";
+      else if (kind === "region") srcKind = "image";
+      else srcKind = "file";
+    } else if (label.toLowerCase() === "chat") {
+      srcKind = "chat";
+    } else {
+      srcKind = kind === "region" ? "image" : "file";
+    }
+    out.push({
+      id: `ann-${out.length + 1}`,
+      kind,
+      source: { kind: srcKind, label, location, page, lines: lineRange },
+      excerpt: unescapeTag(quoteLines.join("\n")),
+      rect,
+      attachmentName,
+      domHint,
+      note: unescapeTag(noteLines.join("\n")).trim(),
+    });
+    kind = null;
+    label = "";
+    location = undefined;
+    page = undefined;
+    lineRange = undefined;
+    rect = undefined;
+    attachmentName = undefined;
+    domHint = undefined;
+    quoteLines = [];
+    noteLines = [];
+    multi = null;
+  };
+
+  for (const line of lines) {
+    if (line.startsWith("  ") && multi) {
+      const content = line.slice(2);
+      if (multi === "quote") quoteLines.push(content);
+      else noteLines.push(content);
+      continue;
+    }
+    if (!line) {
+      multi = null;
+      continue;
+    }
+    const h = parseHeader(line);
+    if (h) {
+      flush();
+      kind = h.kind;
+      label = h.label;
+      multi = null;
+      continue;
+    }
+    if (!kind) continue;
+    if (line.startsWith("Source: ")) { location = unescapeTag(line.slice(8)); multi = null; }
+    else if (line.startsWith("Page: ")) { const p = Number(line.slice(6).trim()); if (p > 0) page = p; multi = null; }
+    else if (line.startsWith("Lines: ")) { lineRange = unescapeTag(line.slice(7)); multi = null; }
+    else if (line.startsWith("BBox: ")) { rect = parseBox(line.slice(6)); multi = null; }
+    else if (line.startsWith("Image: ")) { attachmentName = unescapeTag(line.slice(7)); multi = null; }
+    else if (line.startsWith("DOM: ")) { domHint = unescapeTag(line.slice(5)); multi = null; }
+    else if (line.startsWith("Quote: ")) { quoteLines = [line.slice(7)]; multi = "quote"; }
+    else if (line.startsWith("Note: ")) { noteLines = [line.slice(6)]; multi = "note"; }
+    else { multi = null; }
+  }
+  flush();
+  return out;
+}
+
+/** Splits a leading `<annotations>...</annotations>` block from user message text (does NOT match legacy `> `). */
+export function splitLeadingAnnotations(raw: string): { annotations: DraftAnnotation[]; body: string } {
+  const text = String(raw || "").replace(/\r\n?/g, "\n");
+  if (!text.startsWith(`${OPEN_TAG}\n`)) return { annotations: [], body: raw };
+  const closeIdx = text.indexOf(`\n${CLOSE_TAG}`, OPEN_TAG.length + 1);
+  if (closeIdx < 0) return { annotations: [], body: raw };
+  const inner = text.slice(OPEN_TAG.length + 1, closeIdx);
+  const parsed = parseEntries(inner);
+  if (!parsed.length) return { annotations: [], body: raw };
+  let body = text.slice(closeIdx + CLOSE_TAG.length + 1);
+  while (body.startsWith("\n")) body = body.slice(1);
+  return { annotations: parsed, body };
+}
+
+/** Splits either `<annotations>...</annotations>` OR legacy leading `> ` quote runs for draft restoration. */
+export function splitDraftAnnotations(raw: string): { annotations: DraftAnnotation[]; body: string } {
+  const modern = splitLeadingAnnotations(raw);
+  if (modern.annotations.length) return modern;
+  const legacy = splitQuotedDraft(raw);
+  if (legacy.quote) {
+    return {
+      annotations: [{
+        id: "ann-legacy-1",
+        kind: "text",
+        source: { kind: "chat", label: "Chat" },
+        excerpt: legacy.quote,
+        note: "",
+      }],
+      body: legacy.body,
+    };
+  }
+  return { annotations: [], body: raw };
+}
+
+export function makeTextAnnotation(
+  rawExcerpt: string,
+  note = "",
+  source: AnnotationSource = { kind: "chat", label: "Chat" },
+  preserveWhitespace = false,
+): DraftAnnotation | null {
+  const excerpt = normalizeQuote(rawExcerpt, preserveWhitespace);
+  if (!excerpt) return null;
+  return {
+    id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    kind: "text",
+    source,
+    excerpt,
+    note: String(note || "").trim().slice(0, 2000),
+  };
+}

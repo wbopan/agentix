@@ -344,12 +344,18 @@ struct ChatView: View {
                     .modifier(PreviewShortcut(nav: nav))
             }
             .sheet(item: $previewImages) { req in
-                MediaPreviewSheet(urls: req.urls, initialIndex: req.index, onCaptureRegion: { att in
-                    guard let composer = host.composer, composer.draftID == req.draftID,
-                          composer.config.screen == .chat,
-                          !composer.config.readOnly else { return }
-                    if composer.addFiles([att]) > 0 { composer.focus() }
-                })
+                MediaPreviewSheet(
+                    urls: req.urls,
+                    initialIndex: req.index,
+                    onAnnotateRegion: { ann, att in
+                        guard let composer = host.composer, composer.draftID == req.draftID,
+                              composer.config.screen == .chat,
+                              !composer.config.readOnly else { return }
+                        if composer.addAnnotation(ann, attachment: att, focus: false, unique: false) {
+                            Haptics.success()
+                        }
+                    }
+                )
                     .modifier(PreviewShortcut(nav: nav))
                     .environment(model)
                     .sheetSize()
@@ -883,6 +889,9 @@ struct ChatView: View {
 
         case .showMarkdown(let text):
             markdown = MarkdownSource(text: text)
+
+        case .annotateText(let annotation):
+            _ = host.composer?.addAnnotation(annotation, focus: false, unique: false)
 
         case .retryLoad:
             model.failed[sessionID] = nil

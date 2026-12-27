@@ -5,6 +5,7 @@ import {
   BOARD_DIR_GLYPH, cachedImgDims, firstLine, QUOTE_CHEVRON_SVG, resolveMediaUrl,
   singleMediaBox, sym, type AgentHelpers,
 } from "./agents";
+import { singleLine, splitLeadingAnnotations, type DraftAnnotation } from "./annotations";
 import { AnsweredCard, ArtifactCard, AttachedOutputs, InteractiveCard, QuickReplies, type CardRenderCtx } from "./Cards";
 import {
   boardBody, boardWho, formatClock, formatNote, L as LBase, MONTHS_EN,
@@ -49,35 +50,67 @@ export interface BlockRenderEnv {
 function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | null; id: string; env: BlockRenderEnv }) {
   const { appState, agents, openFolds, openQuoteFolds } = env;
   const media = Array.isArray(item.media) ? item.media : [];
-  const images = media.filter((m) => (m.mime || "").toLowerCase().startsWith("image/") || m.isImage);
-  const nonImgMedia = media.filter((m) => !images.includes(m));
+  const allImages = media.filter((m) => (m.mime || "").toLowerCase().startsWith("image/") || m.isImage);
+  const nonImgMedia = media.filter((m) => !allImages.includes(m));
   const mediaNames = new Set(media.map((m) => m.name));
   const extraFiles = (Array.isArray(item.attachments) ? item.attachments : []).filter((n) => !mediaNames.has(n));
   const fileChips = [...nonImgMedia.map((m) => m.name || ""), ...extraFiles].filter(Boolean);
 
   const citedText = typeof item.cite === "string" ? item.cite.trim() : "";
   const relayNote = citedText ? String(item.text || "").trim() : "";
+  let sentAnnotations: DraftAnnotation[] = [];
   let hasDetachedQuote = false;
   let quoteFoldKey = "";
   let quoteIsOpen = false;
   let quoteHtml = "";
   let textHtml = "";
+  let hasBubbleBody = Boolean(citedText);
 
   if (citedText) {
     textHtml = `<div class="user-cited">${agents.userTextHtml(citedText, false, id ? `${id}:cite` : "")}</div>` +
       (relayNote ? `<div class="user-relay-note">${agents.userTextHtml(relayNote, true, id ? `${id}:note` : "")}</div>` : "");
   } else if (item.text) {
-    const parsed = splitLeadingQuote(item.text);
-    if (parsed.quote && parsed.body.trim()) {
-      hasDetachedQuote = true;
-      quoteFoldKey = `${id || "u"}:lead`;
-      quoteIsOpen = openQuoteFolds.has(quoteFoldKey);
-      quoteHtml = agents.renderUserSegment(parsed.quote, false, false);
-      textHtml = agents.userTextHtml(parsed.body, false, id);
+    const annParsed = splitLeadingAnnotations(item.text);
+    if (annParsed.annotations.length) {
+      sentAnnotations = annParsed.annotations;
+      if (annParsed.body.trim()) {
+        hasBubbleBody = true;
+        textHtml = agents.userTextHtml(annParsed.body, false, id);
+      }
     } else {
-      textHtml = agents.userTextHtml(item.text, false, id);
+      hasBubbleBody = true;
+      const parsed = splitLeadingQuote(item.text);
+      if (parsed.quote && parsed.body.trim()) {
+        hasDetachedQuote = true;
+        quoteFoldKey = `${id || "u"}:lead`;
+        quoteIsOpen = openQuoteFolds.has(quoteFoldKey);
+        quoteHtml = agents.renderUserSegment(parsed.quote, false, false);
+        textHtml = agents.userTextHtml(parsed.body, false, id);
+      } else {
+        textHtml = agents.userTextHtml(item.text, false, id);
+      }
     }
   }
+
+  // Link region annotations by attachmentName to their uploaded spotlight image,
+  // avoiding duplicate tiles in the standalone photo grid while keeping lightbox click-to-preview.
+  const annImageMap = new Map<string, { thumb: string; full: string }>();
+  const claimedImages = new Set<number>();
+  if (sentAnnotations.length && allImages.length) {
+    for (const ann of sentAnnotations) {
+      if (!ann.attachmentName) continue;
+      const idx = allImages.findIndex((m, i) => !claimedImages.has(i) && m.name === ann.attachmentName);
+      if (idx >= 0) {
+        claimedImages.add(idx);
+        const m = allImages[idx];
+        annImageMap.set(ann.id, {
+          thumb: resolveMediaUrl(m.thumbUrl || m.url),
+          full: resolveMediaUrl(m.url || m.thumbUrl),
+        });
+      }
+    }
+  }
+  const images = allImages.filter((_, i) => !claimedImages.has(i));
 
   const sep = timeSepLabel(item.ts, since, appState.lang);
   const clock = formatClock(item.ts);
@@ -87,7 +120,7 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
     headerWhoHtml = ref ? agents.agentChipHtml(ref) : "";
   }
   const hasHeader = Boolean(citedText && item.sender && (headerWhoHtml || clock));
-  const cls = `block-user${id && openFolds.has(id) ? " open" : ""}${sep || hasHeader ? " with-time" : ""}${hasDetachedQuote ? " has-quote" : ""}`;
+  const cls = `block-user${id && openFolds.has(id) ? " open" : ""}${sep || hasHeader ? " with-time" : ""}${hasDetachedQuote || sentAnnotations.length ? " has-quote" : ""}`;
   const fullUrls = images.map((m) => resolveMediaUrl(m.url || m.thumbUrl));
 
   return (
@@ -127,7 +160,43 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
             ))}
           </div>
         ) : null}
-        {citedText || item.text ? (
+        {sentAnnotations.length ? (
+          <div className="user-ann-stack">
+            {sentAnnotations.map((ann) => {
+              const img = annImageMap.get(ann.id);
+              const target = ann.kind === "region"
+                ? (ann.source.label || ann.attachmentName || "Region")
+                : (ann.source.kind === "chat"
+                  ? singleLine(ann.excerpt)
+                  : `${ann.source.label}${ann.excerpt ? ` ${singleLine(ann.excerpt)}` : ""}`);
+              const note = singleLine(ann.note);
+              const key = `${id || "u"}:ann:${ann.id}`;
+              const isOpen = openQuoteFolds.has(key);
+              return (
+                <button
+                  key={ann.id}
+                  type="button"
+                  className={`user-ann-chip${isOpen ? " open" : ""}`}
+                  data-ann-chip={key}
+                  data-ann-img={img?.full || undefined}
+                >
+                  {img ? (
+                    <span className="user-ann-thumb"><img src={img.thumb} alt={target} loading="lazy" /></span>
+                  ) : (
+                    <span className={`user-ann-ico${ann.kind === "region" ? " region" : ""}`}
+                      dangerouslySetInnerHTML={{ __html: sym(ann.kind === "region" ? "crop_free" : "format_quote", 13) }} />
+                  )}
+                  <span className="user-ann-lines">
+                    <span className="user-ann-target">{target}</span>
+                    {note ? <span className="user-ann-note">{note}</span> : null}
+                    {isOpen && ann.domHint ? <span className="user-ann-dom">{ann.domHint}</span> : null}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+        {hasBubbleBody ? (
           <div className="user-bubble">
             {hasDetachedQuote ? (
               <div className={`user-quote-pill user-quote-fold${quoteIsOpen ? " open" : ""}`} data-quote-fold={quoteFoldKey}>

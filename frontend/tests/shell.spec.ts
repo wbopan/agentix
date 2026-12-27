@@ -490,6 +490,8 @@ test("quoting selected code preserves indentation in the outgoing message @gate"
   await signIn(page, `#/chat/${id}`);
   const chat = chatFrame(page);
   await chat.locator("pre code").evaluate(el => getSelection()!.selectAllChildren(el));
+  await chat.locator("#selection-reply.visible").hover();
+  await expect(chat.locator("#selection-reply.expanded")).toBeVisible();
   await chat.locator('#selection-reply [data-sel-action="quote"]').click();
   await page.fill("#draft", "Reply");
   await page.click("#send");
@@ -498,56 +500,65 @@ test("quoting selected code preserves indentation in the outgoing message @gate"
   });
 });
 
-test("single-quote embedded pill in the composer @gate", async ({ page }) => {
+test("multi-annotation wrapping capsule shelf in the composer @gate", async ({ page }) => {
   const id = await newConversation("First message");
   const other = await newConversation("Second session");
   hub.sessions.get(id)!.items.push({ id: `${id}-a1`, ord: 5, kind: "agent", text: "Line one\nLine two", ts: Date.now() / 1000 });
   await signIn(page, `#/chat/${id}`);
   await expect(chatFrame(page).locator(".agent-body").first()).toContainText("Line one");
 
-  // Trigger composerQuote from the chat iframe (as swipe-to-quote / selection Reply / context menu does).
-  const sendQuote = (text: string) => page.evaluate((q) => {
+  const sendQuote = (text: string, note = "") => page.evaluate(({ q, n }) => {
     const win = (document.querySelector('#frames iframe[src="/app/index.html"]') as HTMLIFrameElement).contentWindow as any;
-    win.webkit.messageHandlers.swarm.postMessage({ action: "composerQuote", text: q, focus: true });
-  }, text);
+    win.webkit.messageHandlers.swarm.postMessage({ action: "composerQuote", text: q, note: n || undefined, focus: false });
+  }, { q: text, n: note });
 
   await sendQuote("Line one\nLine two");
-  await expect(page.locator(".composer-quote")).toBeVisible();
-  await expect(page.locator(".composer-quote-text")).toHaveText("Line one Line two");
-  // Bare quote cannot send by accident.
-  await expect(page.locator("#send")).toBeDisabled();
-
-  // Typing draft text keeps the quote; quoting again replaces it without touching the draft.
-  await page.fill("#draft", "Looks good");
+  await expect(page.locator(".composer-quote")).toHaveCount(1);
+  await expect(page.locator(".composer-quote-text").first()).toHaveText("Line one Line two");
+  // An accumulated annotation enables sending even without extra body text.
   await expect(page.locator("#send")).toBeEnabled();
-  await sendQuote("Replaced excerpt");
-  await expect(page.locator(".composer-quote-text")).toHaveText("Replaced excerpt");
+
+  // Adding a second annotation accumulates capsules without touching draft text.
+  await page.fill("#draft", "Looks good");
+  await sendQuote("Second excerpt", "Tighten wording");
+  await expect(page.locator(".composer-quote")).toHaveCount(2);
+  await expect(page.locator(".composer-quote-text").nth(1)).toHaveText("Tighten wording");
   await expect(page.locator("#draft")).toHaveValue("Looks good");
 
-  // Switching sessions preserves per-session draft + quote cleanly.
+  // Clicking a capsule opens the inspector popover to edit its note.
+  await page.locator(".composer-quote").nth(1).click();
+  await expect(page.locator(".composer-ann-inspector")).toBeVisible();
+  await page.fill(".composer-ann-insp-input", "Use exact SE");
+  await page.click(".composer-ann-insp-btn.primary");
+  await expect(page.locator(".composer-quote-text").nth(1)).toHaveText("Use exact SE");
+
+  // Switching sessions preserves per-session draft + accumulated capsules cleanly.
   await page.click(`#agents a[href="#/chat/${encodeURIComponent(other)}"]`);
   await expect(page.locator(".composer-quote")).toHaveCount(0);
   await expect(page.locator("#draft")).toHaveValue("");
   await page.click(`#agents a[href="#/chat/${encodeURIComponent(id)}"]`);
-  await expect(page.locator(".composer-quote-text")).toHaveText("Replaced excerpt");
+  await expect(page.locator(".composer-quote")).toHaveCount(2);
   await expect(page.locator("#draft")).toHaveValue("Looks good");
 
-  // Clearing with × removes the quote without touching draft text.
-  await page.click(".composer-quote-clear");
-  await expect(page.locator(".composer-quote")).toHaveCount(0);
-  await expect(page.locator("#draft")).toHaveValue("Looks good");
-
-  // Quote again with leading/trailing blank lines + blank interior line and send:
-  // normalizes edges, emits `>` for blank interior lines, and renders the sent user quote pill.
-  await sendQuote("\n  Line one\n\nLine two  \n");
-  await expect(page.locator(".composer-quote-text")).toHaveText("Line one Line two");
+  // Sending multiple annotations serializes <annotations> and renders compact chips in chat.
   await page.click("#send");
   await expect.poll(() => hub.seen.filter((r) => r.path === `/v1/sessions/${id}/messages`).at(-1)?.body).toMatchObject({
-    text: "> Line one\n>\n> Line two\n\nLooks good",
+    text: "<annotations>\n[1] text (Chat)\nQuote: Line one\n  Line two\n\n[2] text (Chat)\nQuote: Second excerpt\nNote: Use exact SE\n</annotations>\n\nLooks good",
     device: "Web",
   });
   await expect(page.locator(".composer-quote")).toHaveCount(0);
   await expect(page.locator("#draft")).toHaveValue("");
+  await expect(chatFrame(page).locator(".user-ann-chip")).toHaveCount(2);
+
+  // Single bare quote stays standard leading `> ` Markdown for zero clutter.
+  await page.fill("#draft", "Follow up");
+  await sendQuote("\n  Line one\n\nLine two  \n");
+  await expect(page.locator(".composer-quote-text")).toHaveText("Line one Line two");
+  await page.click("#send");
+  await expect.poll(() => hub.seen.filter((r) => r.path === `/v1/sessions/${id}/messages`).at(-1)?.body).toMatchObject({
+    text: "> Line one\n>\n> Line two\n\nFollow up",
+    device: "Web",
+  });
   await expect(chatFrame(page).locator(".user-quote-pill").last()).toContainText("Line one");
 
   // Helper parity with app/Swarm/ComposerQuote.swift (normalization, preview, quoteLines, compose, splitDraft).

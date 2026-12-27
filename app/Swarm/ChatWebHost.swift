@@ -65,6 +65,7 @@ enum WebAction: Sendable {
     case draftChanged(sessionId: String, text: String)
     case copyText(text: String)
     case showMarkdown(text: String)
+    case annotateText(DraftAnnotation)
     case retryLoad
     case openAgentMenu(sessionId: String?, rect: CGRect, tab: String? = nil)
     /// The model picker (ModelPicker.swift) at the chip above the composer or at +.
@@ -449,6 +450,7 @@ final class ChatWebHost {
         composer = mode == nil ? ComposerView() : nil
         UserDefaults.standard.register(defaults: Self.displayDefaults)
         let config = WKWebViewConfiguration()
+        config.writingToolsBehavior = .none
         config.setURLSchemeHandler(bridge, forURLScheme: "swarm")
         config.userContentController.add(bridge, name: "swarm")
         if let script = IconIndex.shared.webScript {
