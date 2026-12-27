@@ -72,6 +72,17 @@ public enum OverviewDeliverableKind: String, Codable, Hashable, Sendable {
     }
 }
 
+public enum OverviewWaitKind: String, Codable, Hashable, Sendable {
+    case schedule
+    case ci
+    case other
+
+    public init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+        self = Self(rawValue: raw) ?? .other
+    }
+}
+
 public struct OverviewDeliverable: Codable, Identifiable, Hashable, Sendable {
     public var id: String
     public var name: String
@@ -200,6 +211,9 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
     public var unread: Bool
     public var nextWake: Double?
     public var nextWakeTitle: String?
+    public var workingDetail: String?
+    public var waitingDetail: String?
+    public var waitKind: OverviewWaitKind?
     public var subagent: Bool
     public var since: Double?
     public var artifacts: [OverviewDeliverable]
@@ -220,6 +234,7 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
         return stableTs
     }
     public var hasScheduledWatch: Bool { (nextWake ?? 0) > 0 }
+    public var hasActiveWait: Bool { hasScheduledWatch || waitKind != nil }
 
     /// Primary 1-line description of what this thread owns (`briefTitle`), falling back to
     /// `summary` only when no brief title is set.
@@ -229,14 +244,42 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
         return summary.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Secondary live status / latest milestone line shown on Needs Attention and active Working
-    /// rows when distinct from `missionText`.
+    /// Secondary live status / latest milestone line when distinct from `missionText`.
     public var statusDetailText: String {
         let brief = briefTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let sum = summary.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !sum.isEmpty else { return "" }
         if brief.isEmpty || sum == brief { return "" }
         return sum
+    }
+
+    /// Single-line subtitle for `Needs Attention` rows (`summary` first, fallback `briefTitle`).
+    public var needsAttentionSubtitle: String {
+        for candidate in [summary, briefTitle] {
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return ""
+    }
+
+    /// Single-line subtitle for actively executing `Working` rows (`workingDetail`, then
+    /// `waitingDetail` during SSE wake transitions before `/overview` reloads, then `briefTitle`).
+    public var workingSubtitle: String {
+        for candidate in [workingDetail, waitingDetail, briefTitle, summary] {
+            let trimmed = (candidate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return ""
+    }
+
+    /// Single-line subtitle for idle trigger-waiting rows (`waitingDetail`, then `nextWakeTitle`,
+    /// then `briefTitle`, then `summary`).
+    public var waitingSubtitle: String {
+        for candidate in [waitingDetail, nextWakeTitle, briefTitle, summary] {
+            let trimmed = (candidate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return ""
     }
 
     /// Converts to a `PeerAgent` so existing `AppModel.agentState(_:)` and `AppModel.looks(of:)` work uniformly.
@@ -279,6 +322,9 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
         unread: Bool = false,
         nextWake: Double? = nil,
         nextWakeTitle: String? = nil,
+        workingDetail: String? = nil,
+        waitingDetail: String? = nil,
+        waitKind: OverviewWaitKind? = nil,
         subagent: Bool = false,
         since: Double? = nil,
         artifacts: [OverviewDeliverable] = []
@@ -301,6 +347,9 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
         self.unread = unread
         self.nextWake = nextWake
         self.nextWakeTitle = nextWakeTitle
+        self.workingDetail = workingDetail
+        self.waitingDetail = waitingDetail
+        self.waitKind = waitKind
         self.subagent = subagent
         self.since = since
         self.artifacts = artifacts
@@ -495,7 +544,7 @@ public enum OverviewGrouping {
                 normalized.statusReason = nil
                 normalized.unread = false
             }
-            if normalized.hasScheduledWatch {
+            if normalized.hasActiveWait {
                 working.append(normalized)
                 return
             }

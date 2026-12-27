@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DETAIL_FULL, stepItems } from "../src/engines/agy-steps";
-import { serializeBoundedJson } from "../src/transcript/text";
+import { currentTurnActiveStep, serializeBoundedJson } from "../src/transcript/text";
 import { claudeFind, claudeGateway, claudeSessionMeta } from "../src/engines/claude";
 import { ClaudeSession } from "../src/engines/claude-session";
 import { CODEX_SHARED } from "../src/engines/codex";
@@ -861,4 +861,80 @@ it("recovers AGY command, exit and output before UI clipping, including failed c
   expect(stepItems(1, 132, 3, read)[0].tool.output).toBe("local fixture");
   expect(stepItems(1, 132, 3, read, "board")[0].tool.io).toEqual({ input: "runtime.env" });
   expect(stepItems(1, 132, 7, payload)[0].tool.io).toBeUndefined();
+});
+
+it("currentTurnActiveStep returns only the latest in_progress step from the current turn", () => {
+  // Latest in_progress step in current turn (respecting ord order and picking the newest in_progress).
+  expect(
+    currentTurnActiveStep([
+      { id: "u1", ord: 10, kind: "user", text: "Start work" },
+      {
+        id: "t2",
+        ord: 25,
+        kind: "tool",
+        tool: {
+          name: "update_steps",
+          steps: [
+            { title: "Read files", status: "done" },
+            { title: "Edit Hub", status: "in_progress" },
+            { title: "Verify Swift", status: "in_progress" },
+          ],
+        },
+      },
+      { id: "t1", ord: 20, kind: "tool", tool: { name: "update_steps", steps: [{ title: "Older step", status: "in_progress" }] } },
+      { id: "t3", ord: 30, kind: "tool", tool: { name: "run_command", doing: "npm test" } },
+    ]),
+  ).toBe("Verify Swift");
+
+  // Unclosed in_progress step from an earlier turn must NOT leak across a user/inbox/wake boundary.
+  expect(
+    currentTurnActiveStep([
+      { id: "u1", ord: 10, kind: "user", text: "Turn 1" },
+      { id: "t1", ord: 20, kind: "tool", tool: { name: "update_steps", steps: [{ title: "Stale step from 4h ago", status: "in_progress" }] } },
+      { id: "w2", ord: 30, kind: "wake", text: "Turn 2 wake" },
+      { id: "t2", ord: 40, kind: "tool", tool: { name: "read_file" } },
+    ]),
+  ).toBeNull();
+
+  // When the latest checklist in this turn has all steps completed, do NOT fall back to an earlier in_progress checklist.
+  expect(
+    currentTurnActiveStep([
+      { id: "u1", ord: 10, kind: "inbox", text: "Task brief" },
+      { id: "t1", ord: 20, kind: "tool", tool: { name: "update_steps", steps: [{ title: "Step A", status: "in_progress" }] } },
+      { id: "t2", ord: 30, kind: "tool", tool: { name: "update_steps", steps: [{ title: "Step A", status: "done" }] } },
+    ]),
+  ).toBeNull();
+});
+
+it("computeBoardState exposes active_steps only for currently working board sessions", async () => {
+  const root = makeTemp();
+  const state = join(root, "state");
+  const agyDir = join(root, "agy");
+  mkdirSync(state, { recursive: true });
+  mkdirSync(agyDir, { recursive: true });
+
+  const store = new Store({ agyDir, stateDir: state, readOnly: true });
+  const sidWork = "aaaaaaaa-1111-2222-3333-444444444444";
+  const sidIdle = "bbbbbbbb-1111-2222-3333-444444444444";
+  const sWork = store.catalogSession(sidWork, "cli");
+  const sIdle = store.catalogSession(sidIdle, "cli");
+  store.board.set(sidWork, "worker-a");
+  store.board.set(sidIdle, "worker-b");
+
+  sWork.turn = true;
+  sWork.dbItems = [
+    { id: "u1", ord: 1, kind: "user", text: "Implement feature" },
+    { id: "s2", ord: 2, kind: "tool", tool: { name: "update_steps", steps: [{ title: "Run end-to-end checks", status: "in_progress" }] } },
+  ];
+  sIdle.turn = false;
+  sIdle.dbItems = [
+    { id: "u1", ord: 1, kind: "user", text: "Old turn" },
+    { id: "s2", ord: 2, kind: "tool", tool: { name: "update_steps", steps: [{ title: "Abandoned step", status: "in_progress" }] } },
+  ];
+  store.scanned = true;
+
+  const board = await store.boardState();
+  expect(board.working).toContain(sidWork);
+  expect(board.active_steps).toEqual({ [sidWork]: "Run end-to-end checks" });
+  store.telemetry.close();
 });

@@ -271,4 +271,97 @@ final class OverviewTests: XCTestCase {
         let external = OverviewDeliverable(id: "7", name: "docs", kind: .link, url: "HTTPS://example.com/guide?a=1")
         XCTAssertEqual(external.externalWebURL?.absoluteString, "HTTPS://example.com/guide?a=1")
     }
+
+    func testSingleLineSubtitleHelpersAndCIWaitGrouping() throws {
+        let now: Double = 2_000_000
+        let ciTrack = OverviewTrack(
+            name: "ci-worker",
+            displayName: "CI Worker",
+            briefTitle: "Implement #159",
+            status: .idle,
+            created: now - 500,
+            lastTs: now - 60,
+            waitingDetail: "CI agentix #159 (2 left)",
+            waitKind: .ci
+        )
+        XCTAssertTrue(ciTrack.hasActiveWait)
+        XCTAssertFalse(ciTrack.hasScheduledWatch)
+        XCTAssertEqual(ciTrack.waitingSubtitle, "CI agentix #159 (2 left)")
+
+        let sections = OverviewGrouping.partitionTrackSections([ciTrack], now: now)
+        XCTAssertEqual(sections.working.map(\.name), ["ci-worker"])
+        XCTAssertEqual(sections.done, [])
+
+        // Working subtitle prefers workingDetail, bridges via waitingDetail during SSE wake transition, then briefTitle.
+        let liveWithStep = OverviewTrack(
+            name: "live",
+            displayName: "Live",
+            briefTitle: "Initial mission",
+            status: .working,
+            summary: "Old summary",
+            workingDetail: "Verify PR #159 tests",
+            waitingDetail: "Check CI"
+        )
+        XCTAssertEqual(liveWithStep.workingSubtitle, "Verify PR #159 tests")
+
+        let sseJustWoke = OverviewTrack(
+            name: "woke",
+            displayName: "Woke",
+            briefTitle: "Initial mission",
+            status: .working,
+            summary: "Old summary",
+            waitingDetail: "Check AIData Fast6"
+        )
+        XCTAssertEqual(sseJustWoke.workingSubtitle, "Check AIData Fast6")
+
+        let legacyWaiting = OverviewTrack(
+            name: "sched",
+            displayName: "Sched",
+            briefTitle: "Old brief",
+            status: .idle,
+            nextWake: now + 600,
+            nextWakeTitle: "Nightly check"
+        )
+        XCTAssertEqual(legacyWaiting.waitingSubtitle, "Nightly check")
+
+        let attn = OverviewTrack(name: "attn", displayName: "Attn", briefTitle: "Task brief", summary: "Pick an option")
+        XCTAssertEqual(attn.needsAttentionSubtitle, "Pick an option")
+        let attnFallback = OverviewTrack(name: "attn2", displayName: "Attn2", briefTitle: "Task brief", summary: "")
+        XCTAssertEqual(attnFallback.needsAttentionSubtitle, "Task brief")
+
+        // Forward-compatible decoding for unknown wait_kind values.
+        let json = """
+        {
+          "name": "future",
+          "display_name": "Future",
+          "brief_title": "Mission",
+          "session": "s-future",
+          "shape": null,
+          "color": null,
+          "relation": "spawned",
+          "state": "idle",
+          "pose": "idle",
+          "status": "idle",
+          "status_reason": null,
+          "summary": "",
+          "created": 1999900,
+          "last_ts": 1999950,
+          "last_work": null,
+          "unread": false,
+          "next_wake": null,
+          "next_wake_title": null,
+          "working_detail": null,
+          "waiting_detail": "Waiting on external webhook",
+          "wait_kind": "webhook",
+          "subagent": false,
+          "artifacts": []
+        }
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let decoded = try decoder.decode(OverviewTrack.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.waitKind, .other)
+        XCTAssertTrue(decoded.hasActiveWait)
+        XCTAssertEqual(decoded.waitingSubtitle, "Waiting on external webhook")
+    }
 }

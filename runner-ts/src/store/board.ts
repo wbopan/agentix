@@ -6,7 +6,7 @@ import { CodexSession } from "../engines/codex-session";
 import { log } from "../env/log";
 import { type Session } from "../transcript/session";
 import { type Item } from "../transcript/shape";
-import { validSid } from "../transcript/text";
+import { currentTurnActiveStep, validSid } from "../transcript/text";
 import { boardCwd, claudeSessionOf, type Store } from "./index";
 
 export async function computeBoardState(store: Store): Promise<Record<string, unknown>> {
@@ -85,8 +85,16 @@ export async function computeBoardState(store: Store): Promise<Record<string, un
   const titles: Record<string, string> = {};
   const models: Record<string, string> = {};
   const held: string[] = [];
+  const active_steps: Record<string, string> = {};
   for (const [sid, s] of boardList) {
-    if ((s && s.busy && !s.compacting) || (!s && adoptedActive.has(sid))) working.push(sid);
+    const isWorking = (s && s.busy && !s.compacting) || (!s && adoptedActive.has(sid));
+    if (isWorking) {
+      working.push(sid);
+      if (s) {
+        const step = currentTurnActiveStep(s.items());
+        if (step) active_steps[sid] = step;
+      }
+    }
     if (s && s.recycleHeld) held.push(sid);
     const title = s ? s.mine.title || s.meta.title : null;
     if (title) titles[sid] = title;
@@ -94,7 +102,7 @@ export async function computeBoardState(store: Store): Promise<Record<string, un
       models[sid] = s.model;
     }
   }
-  return { working, titles, models, asking, held, poses, unread, subagents };
+  return { working, titles, models, asking, held, poses, unread, subagents, active_steps };
 }
 
 export function checkRecycleSourceFor(store: Store, oldSid?: string | null): { working: boolean; held: boolean } | null {

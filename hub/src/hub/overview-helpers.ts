@@ -1,7 +1,8 @@
 // Helpers for Overview ownership traversal, URL filtering, path canonicalization, and deliverable merging.
 
-import type { OverviewDeliverable, OverviewDeliverableKind } from "@agentix/protocol";
+import type { OverviewDeliverable, OverviewDeliverableKind, OverviewWaitKind } from "@agentix/protocol";
 import { WORK, type Row } from "../board";
+import { stripHiddenBlocks } from "../messages";
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "gif", "avif", "heic", "heif", "bmp", "tif", "tiff"]);
 const HTML_EXTS = new Set(["html", "htm", "svg"]);
@@ -66,8 +67,12 @@ export function cleanLine(text: unknown, maxLen = 140): string {
     .map((l) => l.trim())
     .find((l) => l.length > 0 && !l.startsWith("```") && !l.startsWith("---")) ?? "";
   const plain = first
+    .replace(/^#+\s+/, "")
+    .replace(/^>\s+/, "")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/[*_`#]+/g, "")
+    .replace(/`+/g, "")
+    .replace(/\*\*|__/g, "")
+    .replace(/(^|\s)\*(?=\S)|(?<=\S)\*(?=\s|$|[.,!?;:，。！？；：）)])/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
   return plain.length > maxLen ? `${plain.slice(0, maxLen - 1).trimEnd()}…` : plain;
@@ -285,4 +290,196 @@ export function collectOwnedRows(
   }
 
   return owned;
+}
+
+export interface UpcomingWakeInfo {
+  at: number;
+  title: string;
+  text: string;
+}
+
+/** Earliest upcoming scheduled wake per recipient agent (unix seconds + cleaned title and body lead). */
+export function collectUpcomingWakes(
+  board: {
+    all(query: string, ...bindings: unknown[]): Row[];
+    find(idOrName: string): Row | undefined;
+    now(): number;
+  },
+): Map<string, UpcomingWakeInfo> {
+  const wakes = new Map<string, UpcomingWakeInfo>();
+  for (const row of board.all("SELECT recipients, at, title, text FROM later WHERE at > ? ORDER BY at ASC", board.now())) {
+    let recipients: string[] = [];
+    try { recipients = JSON.parse(String(row.recipients)); } catch { continue; }
+    for (const raw of recipients) {
+      const cleaned = String(raw).replace(/^@/, "").trim();
+      const name = String(board.find(cleaned)?.name ?? cleaned);
+      if (name && !wakes.has(name)) {
+        wakes.set(name, {
+          at: Math.round(Number(row.at) / 1000),
+          title: cleanLine(row.title),
+          text: cleanLine(row.text),
+        });
+      }
+    }
+  }
+  return wakes;
+}
+
+export interface ActiveCiWatchInfo {
+  detail: string;
+  expires: number;
+}
+
+function shortRepoName(repo: string): string {
+  const parts = repo.split("/").filter(Boolean);
+  return parts.length >= 2 ? parts[parts.length - 1] : repo;
+}
+
+/** Deterministic concise single-line label for an active `ci_watches` row. */
+export function formatCiWatchDetail(row: Row): string {
+  const repo = shortRepoName(String(row.repo ?? "").trim());
+  const rawTarget = String(row.target ?? "").trim();
+  const target = rawTarget.startsWith("#") ? rawTarget : rawTarget.slice(0, 7);
+  let pendingCount = 0;
+  try {
+    const parsed = JSON.parse(String(row.pending || "[]"));
+    if (Array.isArray(parsed)) pendingCount = parsed.length;
+  } catch { /* ignore malformed pending JSON */ }
+  const failureOnly = Boolean(Number(row.failure_only));
+  const base = ["CI", repo, target].filter(Boolean).join(" ");
+  if (pendingCount > 0) return `${base} (${pendingCount} left)`;
+  if (failureOnly) return `${base} (on failure)`;
+  return base;
+}
+
+/** Earliest-expiring active GitHub CI watch per agent name. */
+export function collectActiveCiWatches(
+  board: { all(query: string, ...bindings: unknown[]): Row[]; now(): number },
+): Map<string, ActiveCiWatchInfo> {
+  const out = new Map<string, ActiveCiWatchInfo>();
+  for (const row of board.all(
+    "SELECT agent, repo, target, pending, failure_only, expires FROM ci_watches WHERE expires > ? ORDER BY expires ASC",
+    board.now(),
+  )) {
+    const agent = String(row.agent ?? "").trim();
+    if (!agent || out.has(agent)) continue;
+    const detail = formatCiWatchDetail(row);
+    if (detail) {
+      out.set(agent, { detail, expires: Math.round(Number(row.expires) / 1000) });
+    }
+  }
+  return out;
+}
+
+/** Batch-fetches the latest `role = 'user'` step (text + timestamp ms) per agent. */
+export function findLatestUserSteps(
+  board: { all(query: string, ...bindings: unknown[]): Row[] },
+  agentNames: string[],
+): Map<string, { text: string; ts: number }> {
+  const out = new Map<string, { text: string; ts: number }>();
+  if (!agentNames.length) return out;
+  for (const r of board.all(
+    `SELECT s.agent, s.text, s.ts
+     FROM steps s
+     JOIN (
+       SELECT agent, max(step) AS max_step
+       FROM steps
+       WHERE agent IN (SELECT value FROM json_each(?))
+         AND role = 'user'
+       GROUP BY agent
+     ) latest ON s.agent = latest.agent AND s.step = latest.max_step`,
+    JSON.stringify(agentNames),
+  )) {
+    out.set(String(r.agent), { text: String(r.text ?? ""), ts: Number(r.ts) || 0 });
+  }
+  return out;
+}
+
+const BOARD_POST_HEAD_RE = /^##\s+(?:[a-z0-9][a-z0-9-]*)?#\d+\s+(.+)$/gmi;
+const PRIVATE_WAKE_HEAD_RE = /^##\s+Private wake in [^\n:]+:\s*(.+)$/gmi;
+const CI_WAKE_RE = /^\[agentix\] GitHub CI ([^\s]+)\s+([a-f0-9]{7,40})\s+[^\s]+\s+\d+:\s*([a-z_]+)/mi;
+
+/** Extracts the triggering post or private/CI wake title from a board-delivered user step;
+ *  returns empty string for direct human chat turns so stale unrelated titles are never reused. */
+export function extractTurnTriggerTitle(stepText: string): string {
+  if (!stepText) return "";
+  const visible = stripHiddenBlocks(stepText).replace(/<cited\b[^>]*>[\s\S]*?<\/cited>/gi, "");
+  let lastPost = "";
+  for (const m of visible.matchAll(BOARD_POST_HEAD_RE)) {
+    const candidate = cleanLine(m[1]);
+    if (candidate) lastPost = candidate;
+  }
+  if (lastPost) return lastPost;
+
+  let lastPrivate = "";
+  for (const m of visible.matchAll(PRIVATE_WAKE_HEAD_RE)) {
+    const candidate = cleanLine(m[1]);
+    if (candidate) lastPrivate = candidate;
+  }
+  if (lastPrivate) return lastPrivate;
+
+  const ci = CI_WAKE_RE.exec(visible);
+  if (ci) {
+    return cleanLine(`CI ${shortRepoName(ci[1])} ${ci[2].slice(0, 7)}: ${ci[3]}`);
+  }
+  return "";
+}
+
+/** Deterministic 4-tier single-line description for an actively executing track:
+ *  1) Current-turn in_progress checklist step (from Runner `/v1/board`),
+ *  2) Current-turn `send_message` first line (plain Markdown stripped, no filler heuristics),
+ *  3) Current-turn outgoing titled post or inbound board/wake trigger title,
+ *  4) `brief_title` fallback. */
+export function resolveWorkingDetail(opts: {
+  activeStep: string | null;
+  latestMessageText: string;
+  latestMessageAtMs: number;
+  latestPostTitle: string;
+  latestTitledPostTsMs: number;
+  latestUserStep: { text: string; ts: number } | null;
+  lastIdleAtMs: number;
+  briefTitle: string;
+}): string | null {
+  const step = cleanLine(opts.activeStep);
+  if (step) return step;
+
+  const userStepTs = opts.latestUserStep?.ts ?? 0;
+  const lastIdleAt = opts.lastIdleAtMs > 0 ? opts.lastIdleAtMs : 0;
+  const hasCurrentTurnUserStep = userStepTs > 0 && userStepTs >= lastIdleAt;
+  const inCurrentTurn = (tsMs: number): boolean => {
+    if (tsMs <= 0) return false;
+    if (hasCurrentTurnUserStep) return tsMs >= userStepTs;
+    if (lastIdleAt > 0) return tsMs > lastIdleAt;
+    return true;
+  };
+
+  if (opts.latestMessageText && inCurrentTurn(opts.latestMessageAtMs)) {
+    return opts.latestMessageText;
+  }
+  if (opts.latestPostTitle && inCurrentTurn(opts.latestTitledPostTsMs)) {
+    return opts.latestPostTitle;
+  }
+  if (hasCurrentTurnUserStep && opts.latestUserStep?.text) {
+    const triggerTitle = extractTurnTriggerTitle(opts.latestUserStep.text);
+    if (triggerTitle) return triggerTitle;
+  }
+  return opts.briefTitle || null;
+}
+
+/** Deterministic single-line description for an idle track waiting on a CI watch or scheduled wake. */
+export function resolveWaitingDetail(opts: {
+  ciWatch: ActiveCiWatchInfo | null;
+  wake: UpcomingWakeInfo | null;
+  briefTitle: string;
+}): { waitKind: OverviewWaitKind | null; waitingDetail: string | null } {
+  if (opts.ciWatch) {
+    return { waitKind: "ci", waitingDetail: opts.ciWatch.detail };
+  }
+  if (opts.wake) {
+    return {
+      waitKind: "schedule",
+      waitingDetail: opts.wake.title || opts.wake.text || opts.briefTitle || null,
+    };
+  }
+  return { waitKind: null, waitingDetail: null };
 }

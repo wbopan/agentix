@@ -334,6 +334,34 @@ export function checklistProgress(items: Record<string, unknown>[]): Record<stri
   return null;
 }
 
+const TURN_OPENER_KINDS = new Set(["user", "inbox", "wake", "turn-break"]);
+/** Latest `in_progress` checklist step emitted during the current turn (agy `update_steps`, Claude `TodoWrite`,
+ *  Codex `update_plan`), or null if no checklist was updated in this turn or none is currently in progress. */
+export function currentTurnActiveStep(items: Record<string, unknown>[]): string | null {
+  if (!items.length) return null;
+  const ordered = [...items].sort((a, b) => (Number(a.ord) || 0) - (Number(b.ord) || 0));
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const it = ordered[i];
+    const kind = String(it?.kind ?? "");
+    if (TURN_OPENER_KINDS.has(kind)) return null;
+    if (kind === "event" && (it.event === "recycled" || it.event === "moved")) return null;
+    if (kind !== "tool") continue;
+    const tool = it.tool && typeof it.tool === "object" ? (it.tool as Record<string, unknown>) : null;
+    const steps = Array.isArray(tool?.steps) ? (tool.steps as Array<{ title?: unknown; status?: unknown }>) : null;
+    if (!steps?.length) continue;
+    for (let j = steps.length - 1; j >= 0; j--) {
+      const st = steps[j];
+      const status = String(st?.status ?? "").toLowerCase();
+      if (status === "in_progress" || status === "working") {
+        const title = String(st?.title ?? "").replace(/\s+/g, " ").trim();
+        if (title) return clipText(title, 160);
+      }
+    }
+    return null;
+  }
+  return null;
+}
+
 const SLIM_TOOL_KEYS = ["name", "status", "verb", "icon", "summary", "doing", "done", "act", "detail", "member", "post", "title", "posts", "artifact", "steps", "path", "msg"];
 /** An item without its large detail-only fields, for fast transcript pages. */
 export function slimItem(item: Record<string, unknown>): Record<string, unknown> {

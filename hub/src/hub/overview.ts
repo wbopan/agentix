@@ -20,7 +20,10 @@ import {
   cardHasActionButtons,
   cleanLine,
   cleanLinkTitle,
+  collectActiveCiWatches,
   collectOwnedRows,
+  collectUpcomingWakes,
+  findLatestUserSteps,
   fsUrl,
   inferDeliverableKind,
   isExcludedReferenceUrl,
@@ -30,6 +33,8 @@ import {
   normalizeDedupKey,
   parseLook,
   relDedupKey,
+  resolveWaitingDetail,
+  resolveWorkingDetail,
   scoreForInlineThumb,
   STALE_SIGNAL_MS,
   STALE_SIGNAL_SEC,
@@ -431,7 +436,7 @@ function trackPriority(t: OverviewTrack, nowSec: number): number {
     case "working":
       return 1;
     case "idle":
-      if ((t.next_wake ?? 0) > 0) return 1;
+      if ((t.next_wake ?? 0) > 0 || t.wait_kind != null) return 1;
       return t.last_ts > 0 && (nowSec - t.last_ts) <= STALE_SIGNAL_SEC ? 2 : 3;
   }
 }
@@ -452,6 +457,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
   const askingSet = new Set<string>();
   const workingSet = new Set<string>();
   const poses = new Map<string, string>();
+  const activeSteps = new Map<string, string>();
   const liveUnread = collectLiveUnread(liveAnswers);
   const liveSubagents: OverviewTrack[] = [];
   const seenSub = new Set<string>();
@@ -462,6 +468,12 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     if (data?.poses && typeof data.poses === "object") {
       for (const [sid, pose] of Object.entries(data.poses as Record<string, unknown>)) {
         poses.set(String(sid), String(pose));
+      }
+    }
+    if (data?.active_steps && typeof data.active_steps === "object") {
+      for (const [sid, step] of Object.entries(data.active_steps as Record<string, unknown>)) {
+        const cleaned = cleanLine(step);
+        if (cleaned) activeSteps.set(String(sid), cleaned);
       }
     }
     const subs = data?.subagents && typeof data.subagents === "object"
@@ -500,6 +512,9 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
           unread: false,
           next_wake: null,
           next_wake_title: null,
+          working_detail: isWorking ? (cleanLine(sub?.brief_title || sub?.activity || "") || null) : null,
+          waiting_detail: null,
+          wait_kind: null,
           subagent: true,
           ...(typeof sub?.since === "number" ? { since: sub.since } : {}),
           artifacts: [],
@@ -508,7 +523,8 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     }
   }
 
-  const wakesMap = h.board.upcomingWakes();
+  const wakesMap = collectUpcomingWakes(h.board);
+  const ciWatchesMap = collectActiveCiWatches(h.board);
 
   // Helper to hydrate a board agent row into an OverviewTrack + its deliverables/references.
   const hydrateAgentTrack = async (
@@ -518,6 +534,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     includeMirror: boolean,
     hasPendingCard?: boolean,
     batchedTitledPost?: { title: string; ts: number } | null,
+    batchedUserStep?: { text: string; ts: number } | null,
   ): Promise<{ track: OverviewTrack; collected: AgentCollectResult }> => {
     const name = String(row.name);
     const displayName = String(row.display_name || name);
@@ -626,7 +643,29 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
       statusReason = "unread";
     }
 
-    const wake = wakesMap.get(name);
+    const wake = wakesMap.get(name) ?? null;
+    const ciWatch = ciWatchesMap.get(name) ?? null;
+    const { waitKind, waitingDetail } = resolveWaitingDetail({
+      ciWatch,
+      wake,
+      briefTitle: cleanedBrief,
+    });
+    let workingDetail: string | null = null;
+    if (status === "working") {
+      const latestUserStep = batchedUserStep !== undefined
+        ? batchedUserStep
+        : (findLatestUserSteps(h.board, [name]).get(name) ?? null);
+      workingDetail = resolveWorkingDetail({
+        activeStep: sid ? (activeSteps.get(sid) ?? null) : null,
+        latestMessageText: collected.latestMessageText,
+        latestMessageAtMs: collected.latestMessageAtMs,
+        latestPostTitle,
+        latestTitledPostTsMs,
+        latestUserStep,
+        lastIdleAtMs: Number(row.last_idle_at) || 0,
+        briefTitle: cleanedBrief,
+      });
+    }
     const inlineArts = [...collected.deliverables]
       .sort((a, b) => (scoreForInlineThumb(a) - scoreForInlineThumb(b)) || ((b.mtime ?? 0) - (a.mtime ?? 0)))
       .slice(0, 3);
@@ -651,6 +690,9 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
         unread: freshUnread,
         next_wake: wake?.at ?? null,
         next_wake_title: wake?.title || null,
+        working_detail: workingDetail,
+        waiting_detail: waitingDetail,
+        wait_kind: waitKind,
         subagent: false,
         artifacts: inlineArts,
       },
@@ -723,7 +765,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     if ((sid && askingSet.has(sid)) || cardAgents.has(name)) return 0;
     if (sid && unreadSessions.has(sid)) return 1;
     if (h.board.state(row) === "working" || (sid && workingSet.has(sid))) return 2;
-    if (wakesMap.has(name)) return 3;
+    if (wakesMap.has(name) || ciWatchesMap.has(name)) return 3;
     const rec = recencySec(row);
     if (rec > 0 && (nowSec - rec) <= STALE_SIGNAL_SEC) return 4;
     return 5;
@@ -734,7 +776,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     if ((sid && askingSet.has(sid)) || cardAgents.has(name)) return 0;
     if (sid && unreadSessions.has(sid)) return 1;
     if (h.board.state(row) === "working" || (sid && workingSet.has(sid))) return 2;
-    if (wakesMap.has(name)) return 4;
+    if (wakesMap.has(name) || ciWatchesMap.has(name)) return 4;
     const rec = recencySec(row);
     if (rec > 0 && (nowSec - rec) <= STALE_SIGNAL_SEC) return 3;
     return 5;
@@ -749,10 +791,14 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
 
   const hydratedRows = ownedRows.slice(0, 60);
   const hydratedNames = hydratedRows.map((r) => String(r.name));
+  const workingNames = hydratedRows
+    .filter((r) => h.board.state(r) === "working" || (r.session_id && workingSet.has(String(r.session_id))))
+    .map((r) => String(r.name));
   const artifactOrdered = sortByRank([...hydratedRows], artifactRank);
   const r2Agents = new Set(artifactOrdered.slice(0, 6).map((r) => String(r.name)));
   const mirrorAgents = new Set(artifactOrdered.slice(0, 12).map((r) => String(r.name)));
   const titledPostsByAgent = findLatestTitledPosts(h, hydratedNames);
+  const userStepsByAgent = findLatestUserSteps(h.board, workingNames);
 
   for (let i = 0; i < ownedRows.length; i += 1) {
     const row = ownedRows[i];
@@ -768,6 +814,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
       mirrorAgents.has(name),
       cardAgents.has(name),
       titledPostsByAgent.get(name) ?? null,
+      userStepsByAgent.get(name) ?? null,
     );
     ownedTracks.push(track);
     for (const d of collected.deliverables) allDeliverables.push(d);
