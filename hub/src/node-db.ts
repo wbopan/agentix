@@ -34,6 +34,7 @@ export function ensureAlarm(db: DatabaseSync) {
 
 export function restoreAlarm(db: DatabaseSync) {
   db.exec(`INSERT OR IGNORE INTO host_alarm(id, at)
-    SELECT 1, min(at) FROM (SELECT at FROM later UNION ALL SELECT retry_at FROM agents WHERE retry_at > 0
+    SELECT 1, min(at) FROM (SELECT at FROM later UNION ALL SELECT expires FROM ci_watches
+      UNION ALL SELECT min(expires) FROM ci_receipts UNION ALL SELECT retry_at FROM agents WHERE retry_at > 0
       UNION ALL SELECT holding_due FROM agents WHERE holding_due > 0) HAVING min(at) IS NOT NULL`);
 }

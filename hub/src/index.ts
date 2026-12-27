@@ -1,5 +1,6 @@
 // swarmd, the cloud side of Agentix: every request goes to the one Hub object. Runners and the app carry a key, and so does the agentix plugin's MCP address.
 
+import { GITHUB_PATH } from "./github";
 import { feedResponse } from "./feed";
 import { setPersonFrom } from "./text";
 import { fsPage, hardenResponse } from "./fspage";
@@ -21,6 +22,7 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     const hub = env.HUB.get(env.HUB.idFromName("hub"), { locationHint: "apac" });
+    if (path === GITHUB_PATH) return hub.fetch(request);
     // The plugin's address, /mcp/<key>: the Hub sees it as /mcp.
     const plugin = /^\/mcp\/([^/]+)$/.exec(path);
     if (plugin) {

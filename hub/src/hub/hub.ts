@@ -8,6 +8,7 @@ import { BADGE_COLORS } from "../badges";
 import { reservationID } from "../board/home";
 import { Board, Refusal, type Row } from "../board";
 import { exportPage, PAUSED } from "../export";
+import { GITHUB_PATH, githubWebhook } from "../github";
 import { Mirror } from "../mirror";
 import { Shared } from "../shared";
 import { AppState } from "../appstate";
@@ -121,7 +122,7 @@ export class Hub implements DurableObject {
     return out;
   }
 
-  constructor(readonly ctx: DurableObjectState, readonly env: { HUB_KEY?: string; APNS?: string; pushPost?: PushPost; CLOUD?: DurableObjectNamespace; STATE?: R2Bucket; PERSON?: string; APNS_TOPIC?: string; EXPLICIT_MESSAGING?: string } = {}) {
+  constructor(readonly ctx: DurableObjectState, readonly env: { GITHUB_WEBHOOK_SECRET?: string; HUB_KEY?: string; APNS?: string; pushPost?: PushPost; CLOUD?: DurableObjectNamespace; STATE?: R2Bucket; PERSON?: string; APNS_TOPIC?: string; EXPLICIT_MESSAGING?: string } = {}) {
     // PERSON is "<id>/<name>/<pronoun>/<lang>", the person the board works for (src/text.ts).
     setPersonFrom(env.PERSON);
     // The first normal activation after an export-only deployment resumes overdue work.
@@ -133,6 +134,7 @@ export class Hub implements DurableObject {
     }
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.board = new Board(ctx.storage.sql, {
+      githubEnabled: !!env.GITHUB_WEBHOOK_SECRET,
       connected: (machine) => this.taking(machine).length > 0,
       homeAgent: () => this.appState.homeAgent(),
       defaultMachine: () => this.appState.defaultMachine(),
@@ -265,6 +267,7 @@ export class Hub implements DurableObject {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === GITHUB_PATH) return githubWebhook(this, request);
     if (url.pathname === "/api/admin/export") {
       return exportPage(request, this.env.HUB_KEY, this.ctx.storage.sql, this.instance);
     }

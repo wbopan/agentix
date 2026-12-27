@@ -326,6 +326,8 @@ export class Board {
   /** Sends the posts whose time has come and returns when the next one is due, in ms, or null. */
   due(): number | null {
     const now = this.now();
+    this.sql.exec("DELETE FROM ci_watches WHERE expires<=?", now);
+    this.sql.exec("DELETE FROM ci_receipts WHERE expires<=?", now);
     const chatAt = flushIdle(this, now);
     const rows = this.all("SELECT * FROM later WHERE at <= ? ORDER BY at, id", now);
     for (const p of rows) {
@@ -349,7 +351,9 @@ export class Board {
       this.pump(String(r.name));
     }
     const at = this.one(
-      "SELECT min(at) AS at FROM (SELECT at FROM later UNION ALL SELECT retry_at AS at FROM agents WHERE retry_at > 0 UNION ALL SELECT holding_due AS at FROM agents WHERE holding_due > 0)",
+      `SELECT min(at) AS at FROM (SELECT at FROM later UNION ALL SELECT expires FROM ci_watches
+        UNION ALL SELECT min(expires) FROM ci_receipts UNION ALL SELECT retry_at FROM agents WHERE retry_at > 0
+        UNION ALL SELECT holding_due FROM agents WHERE holding_due > 0)`,
     )?.at;
     return chatAt === null ? at ?? null : Math.min(chatAt, at ?? chatAt);
   }
@@ -830,6 +834,7 @@ export class Board {
     const subs = Number(this.one("SELECT count(*) AS n FROM subscriptions WHERE agent = ?", current.name)?.n) || 0;
     const later = Number(this.one("SELECT count(*) AS n FROM later WHERE sender = ?", current.name)?.n) || 0;
     const inbox = Number(this.one("SELECT count(*) AS n FROM inbox WHERE agent = ?", current.name)?.n) || 0;
+    this.sql.exec("DELETE FROM ci_watches WHERE agent = ?", current.name);
     this.sql.exec("DELETE FROM subscriptions WHERE agent = ?", current.name);
     this.sql.exec("DELETE FROM later WHERE sender = ?", current.name);
     this.sql.exec("DELETE FROM inbox WHERE agent = ?", current.name);
