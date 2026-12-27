@@ -761,10 +761,10 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     const pa = trackPriority(a, nowSec);
     const pb = trackPriority(b, nowSec);
     if (pa !== pb) return pa - pb;
-    if (pa === 3) {
-      return (b.last_ts - a.last_ts) || a.name.localeCompare(b.name);
+    if (pa === 1) {
+      return ((b.created ?? b.last_ts) - (a.created ?? a.last_ts)) || a.name.localeCompare(b.name);
     }
-    return ((b.created ?? b.last_ts) - (a.created ?? a.last_ts)) || a.name.localeCompare(b.name);
+    return (b.last_ts - a.last_ts) || a.name.localeCompare(b.name);
   });
 
   // 2) Connected peers (parent coordinator, plus channel collaborators when not a coordinator).

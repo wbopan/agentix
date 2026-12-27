@@ -469,10 +469,12 @@ public enum OverviewGrouping {
     /// - `earlier`: older finished tracks (`> 24h`) and overflow beyond `maxDoneTracks`, normalized
     ///   to `.idle` with no stale badges.
     ///
-    /// `Needs Attention`, `Working`, and `Done` sort strictly by immutable creation time descending
-    /// (`sortCreatedTs` desc, `name` asc tie-breaker) so active/recent rows never swap positions.
-    /// `Earlier` sorts by last real communication/milestone timestamp descending (`stableTs` desc,
-    /// `name` asc tie-breaker) so a long-lived thread that just aged out of `Done` lands at row 1.
+    /// `Working` locks its internal row order strictly by immutable creation time descending
+    /// (`sortCreatedTs` desc, `name` asc tie-breaker) so live workers and scheduled watches never
+    /// leapfrog each other as turns start/finish or `nextWake` advances. `Needs Attention`, `Done`,
+    /// and `Earlier` sort by last real communication/milestone timestamp descending (`stableTs`
+    /// desc, `name` asc tie-breaker) so the newest trigger, most recently finished track, and most
+    /// recently aged-out track each land at row 1 of their section.
     public static func partitionTrackSections(
         _ tracks: [OverviewTrack],
         now: Double
@@ -534,9 +536,9 @@ public enum OverviewGrouping {
             return a.name < b.name
         }
 
-        attention.sort(by: byCreatedDesc)
+        attention.sort(by: byStableTsDesc)
         working.sort(by: byCreatedDesc)
-        recentDone.sort(by: byCreatedDesc)
+        recentDone.sort(by: byStableTsDesc)
 
         let keptDone = Array(recentDone.prefix(maxDoneTracks))
         let overflowDone = Array(recentDone.dropFirst(maxDoneTracks))

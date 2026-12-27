@@ -846,9 +846,9 @@ describe("GET /v1/sessions/:id/overview", () => {
     const byName = new Map(parsed.tracks.map((t) => [t.name, t]));
     const order = parsed.tracks.map((t) => t.name);
 
-    // Within Done, order is strictly locked by creation time desc (mission-only > newer-msg > older-msg)
-    // regardless of newer posts, silent tool steps, or file mtime bumps.
-    expect(order).toEqual(["mission-only", "newer-msg", "older-msg"]);
+    // Within Done, order is strictly by last_ts desc (newer-msg 5m > older-msg 20m > mission-only 30m),
+    // immune to older-msg's fresh silent tool step & transcript file mtime bump; `created` is emitted on every track.
+    expect(order).toEqual(["newer-msg", "older-msg", "mission-only"]);
     expect(byName.get("mission-only")?.created).toBe(Math.round((nowMs - 1800_000) / 1000));
     expect(byName.get("newer-msg")?.created).toBe(Math.round((nowMs - 3600_000) / 1000));
     expect(byName.get("older-msg")?.created).toBe(Math.round((nowMs - 7200_000) / 1000));
@@ -938,8 +938,11 @@ describe("GET /v1/sessions/:id/overview", () => {
     const parsed = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
     expect(parsed.tracks).toHaveLength(60);
 
-    // 1) Old scheduled watch t0 survives the 60-track cap (preRank 4 beats quiet idle preRank 5).
+    // 1) Old scheduled watch t0 survives the 60-track cap (preRank 4 beats quiet idle preRank 5),
+    //    and Working tracks (t0..t8) stay locked by created desc (t8..t0) rather than next_wake.
     expect(parsed.tracks.some((t) => t.name === "t0")).toBe(true);
+    const watchNames = parsed.tracks.filter((t) => (t.next_wake ?? 0) > 0).map((t) => t.name);
+    expect(watchNames).toEqual(["t8", "t7", "t6", "t5", "t4", "t3", "t2", "t1", "t0"]);
 
     // 2) Fresh unread t9 ranks ahead of the 9 idle monitors and gets mirror/R2 hydration, so its
     //    needs_review approval + /brain/ URL + summary are merged (NOT swallowed by attached_outputs).

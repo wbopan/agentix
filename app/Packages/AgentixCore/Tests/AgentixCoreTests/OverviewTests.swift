@@ -2,30 +2,30 @@ import XCTest
 @testable import AgentixCore
 
 final class OverviewTests: XCTestCase {
-    func testPartitionTrackSectionsSortsActiveSectionsByCreatedAndEarlierByLastEvent() {
+    func testPartitionTrackSectionsLocksWorkingByCreatedAndOthersByLastEvent() {
         let now: Double = 1_000_000
         let tracks: [OverviewTrack] = [
-            // Earlier (>24h): long-lived thread created 10d ago that finished 25h ago must land at row 1
+            // Earlier (>24h): long-lived thread created 10d ago that finished 25h ago lands at row 1
             // ahead of a newer-created thread that finished 32h ago.
             OverviewTrack(name: "t-old-longlived", displayName: "Long-Lived", status: .idle, created: now - 10 * 86_400, lastTs: now - 25 * 3600),
             OverviewTrack(name: "t-old-short", displayName: "Short Earlier", status: .idle, created: now - 35 * 3600, lastTs: now - 32 * 3600),
-            // Working (live + scheduled watches): all sorted strictly by created desc, not live-vs-watch or nextWake.
+            // Working (live + scheduled watches): locked strictly by created desc, not live-vs-watch or nextWake.
             OverviewTrack(name: "t-watch-late", displayName: "Monitor Late", status: .idle, created: now - 1000, lastTs: now - 600, nextWake: now + 7200),
             OverviewTrack(name: "t-watch-soon", displayName: "Monitor Soon", status: .idle, created: now - 3000, lastTs: now - 120, nextWake: now + 1800),
             OverviewTrack(name: "t-watch-busy", displayName: "Busy Monitor", status: .working, created: now - 2000, lastTs: now - 10, nextWake: now + 3600),
-            // Needs Attention (needsInput + ready): sorted strictly by created desc, not needsInput-before-ready.
-            OverviewTrack(name: "t-ready-newer", displayName: "Ready Newer", status: .ready, created: now - 1200, lastTs: now - 3600, unread: true),
-            OverviewTrack(name: "t-ask-older", displayName: "Asking Older", status: .needsInput, statusReason: .question, created: now - 5000, lastTs: now - 60),
-            // Done (<=24h): sorted strictly by created desc (name asc tie-breaker).
-            OverviewTrack(name: "t-done-b", displayName: "Done B", status: .idle, created: now - 4000, lastTs: now - 100),
+            // Needs Attention (needsInput + ready): sorted by latest real event (stableTs) desc.
+            OverviewTrack(name: "t-ready-older-event", displayName: "Ready Older Event", status: .ready, created: now - 1200, lastTs: now - 3600, unread: true),
+            OverviewTrack(name: "t-ask-newer-event", displayName: "Asking Newer Event", status: .needsInput, statusReason: .question, created: now - 5000, lastTs: now - 60),
+            // Done (<=24h): sorted by latest real event (stableTs) desc, with name asc tie-breaker.
+            OverviewTrack(name: "t-done-b", displayName: "Done B", status: .idle, created: now - 1500, lastTs: now - 900),
             OverviewTrack(name: "t-done-a", displayName: "Done A", status: .idle, created: now - 4000, lastTs: now - 900),
-            OverviewTrack(name: "t-done-newest", displayName: "Done Newest", status: .idle, created: now - 1500, lastTs: now - 1200),
+            OverviewTrack(name: "t-done-latest", displayName: "Done Latest", status: .idle, created: now - 6000, lastTs: now - 100),
         ]
 
         let sections = OverviewGrouping.partitionTrackSections(tracks, now: now)
-        XCTAssertEqual(sections.needsAttention.map(\.name), ["t-ready-newer", "t-ask-older"])
+        XCTAssertEqual(sections.needsAttention.map(\.name), ["t-ask-newer-event", "t-ready-older-event"])
         XCTAssertEqual(sections.working.map(\.name), ["t-watch-late", "t-watch-busy", "t-watch-soon"])
-        XCTAssertEqual(sections.done.map(\.name), ["t-done-newest", "t-done-a", "t-done-b"])
+        XCTAssertEqual(sections.done.map(\.name), ["t-done-latest", "t-done-a", "t-done-b"])
         XCTAssertEqual(sections.earlier.map(\.name), ["t-old-longlived", "t-old-short"])
     }
 
@@ -39,9 +39,9 @@ final class OverviewTests: XCTestCase {
             OverviewTrack(name: "t-stale-card", displayName: "Stale Card", status: .needsInput, statusReason: .card, created: now - stale26h, lastTs: now - stale26h),
             OverviewTrack(name: "t-stale-approval", displayName: "Stale Approval", status: .needsInput, statusReason: .approval, created: now - stale26h, lastTs: now - stale26h),
             OverviewTrack(name: "t-fresh-card", displayName: "Fresh Card", status: .needsInput, statusReason: .card, created: now - 12 * 3600, lastTs: now - 12 * 3600),
-            // t-older-done has a newer silent `lastWork` and newer `lastTs`, but older `created` so it stays behind t-newer-done.
-            OverviewTrack(name: "t-older-done", displayName: "Older Done", status: .idle, created: now - 7200, lastTs: now - 10, lastWork: now - 5),
-            OverviewTrack(name: "t-newer-done", displayName: "Newer Done", status: .idle, created: now - 1800, lastTs: now - 300, lastWork: now - 300),
+            // t-older-done has a newer silent `lastWork` than t-newer-done, but older `lastTs`, so it must stay behind t-newer-done.
+            OverviewTrack(name: "t-older-done", displayName: "Older Done", status: .idle, created: now - 1800, lastTs: now - 1800, lastWork: now - 5),
+            OverviewTrack(name: "t-newer-done", displayName: "Newer Done", status: .idle, created: now - 7200, lastTs: now - 300, lastWork: now - 300),
         ]
 
         let sections = OverviewGrouping.partitionTrackSections(tracks, now: now)

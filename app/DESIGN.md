@@ -838,13 +838,15 @@ How to build it (use these, do not write another):
     vanish between turns; `Done` for recent `<= 24h` finished tracks; and collapsible `Earlier`).
     Track rows never render inline image thumbnails and lead with `briefTitle` (what the thread
     owns) plus a concise status/milestone line only on `Needs Attention` and active `Working` rows.
-    `Needs Attention`, `Working`, and `Done` lock their internal row order strictly by immutable
-    creation time descending (`created` desc, `name` asc tie-breaker), while `Earlier` sorts by
-    last real communication/milestone timestamp descending (`last_ts` desc, `name` asc tie-breaker)
-    so a long-lived thread that just aged out of `Done` lands at row 1. `Done` vs `Earlier`
-    membership and 24h signal expiry also anchor on `last_ts`, never silent tool steps or file
-    `mtime`. Deliverables and references live cleanly in `Files` (deduplicated across
-    `~/artifacts/...` and expanded paths, with `> 7d` artifacts collapsed under `Older Artifacts`).
+    `Working` locks its internal row order strictly by immutable creation time descending
+    (`created` desc, `name` asc tie-breaker) so live workers and scheduled watches never swap
+    positions between turns, while `Needs Attention`, `Done`, and `Earlier` sort by last real
+    communication/milestone timestamp descending (`last_ts` desc, `name` asc tie-breaker) so the
+    newest trigger, latest finished thread, and most recently aged-out thread each land at row 1.
+    `Done` vs `Earlier` membership and 24h signal expiry also anchor on `last_ts`, never silent
+    tool steps or file `mtime`. Deliverables and references live cleanly in `Files` (deduplicated
+    across `~/artifacts/...` and expanded paths, with `> 7d` artifacts collapsed under `Older
+    Artifacts`).
   - **Mac & iPad (`PaneSafariBar`)**: Overview shows `[ + ]  Overview  [ ⊞ ]`; pushing any peer,
     file, artifact, webpage, or desktop replaces the leading slot with `< Overview` (or `< <Agent>`
     when stacked, circular `<` on narrow panes), centers the subpage title/capsule, and keeps a
