@@ -159,7 +159,40 @@ test("V2-B Liquid Glass orb anchors at top-left edge, expands rightward on hover
   await page.keyboard.press("Enter");
   const committed = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").at(-1));
   expect(committed).toMatchObject({ text: agent, note: "Recompute with exact SE", sourceKind: "chat" });
+});
 
+test("nativeAnnotator mode hides DOM pill and bridges selectionAnchor, typing keys, blur, and clearSelection @gate", async ({ page }) => {
+  await page.evaluate(() => {
+    window.__swarmSent = [];
+    window.SwarmChat.receive({ type: "init", platform: "mac", hardwareKeyboard: true, lang: "en", nativeAnnotator: true });
+  });
+  const target = page.locator(".agent-body p").first();
+  await target.click({ clickCount: 3, position: { x: 24, y: 12 } });
+  await expect(page.locator("#selection-reply")).toBeHidden();
+
+  const anchor = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1));
+  expect(anchor).toMatchObject({ visible: true, text: agent, sourceKind: "chat", sourceLabel: "Chat" });
+  expect(anchor.rect.w).toBeGreaterThan(20);
+  expect(anchor.firstLineHeight).toBeGreaterThanOrEqual(12);
+  // gutterEdgeX is aligned to the enclosing bubble's left edge (<= selection rect.x).
+  expect(anchor.gutterEdgeX).toBeLessThanOrEqual(anchor.rect.x);
+
+  // Typing a printable key directly forwards selectionAnchorKey to native overlay.
+  await page.keyboard.press("x");
+  const keyMsg = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchorKey").at(-1));
+  expect(keyMsg).toMatchObject({ action: "selectionAnchorKey", key: "x" });
+
+  // Blurring WKWebView sends reason="blur" so native host can keep editing open when native TextField takes focus.
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  const blurMsg = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1));
+  expect(blurMsg).toMatchObject({ action: "selectionAnchor", visible: false, reason: "blur" });
+
+  // clearSelection command from Swift clears DOM selection cleanly.
+  await page.evaluate(() => window.SwarmChat.receive({ type: "command", name: "clearSelection" }));
+  expect(await page.evaluate(() => window.getSelection()?.isCollapsed ?? true)).toBe(true);
+});
+
+test("sent <annotations> chips deduplicate synthesized image names and separate thumb lightbox from body expand @gate", async ({ page }) => {
   // Sent <annotations> block renders compact .user-ann-chip pills cleanly above .user-card,
   // deduplicates engine-synthesized filenames (image-1.jpg, image-2.jpg, image-3.jpg) by tail order,
   // opens lightbox on thumbnail click, and expands domHint/full note on chip body click.

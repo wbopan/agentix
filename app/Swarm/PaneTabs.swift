@@ -1177,6 +1177,7 @@ private struct PinnedWebView: View {
     var body: some View {
         WebView(page)
             .writingToolsBehavior(.disabled)
+            .writingToolsAffordanceVisibility(.hidden)
             .webViewBackForwardNavigationGestures(backForward ? .enabled : .disabled)
             .clipped()
     }
@@ -1203,6 +1204,7 @@ private struct PinnedWebView: UIViewControllerRepresentable {
         AnyView(
             WebView(page)
                 .writingToolsBehavior(.disabled)
+                .writingToolsAffordanceVisibility(.hidden)
                 .webViewBackForwardNavigationGestures(backForward ? .enabled : .disabled)
         )
     }

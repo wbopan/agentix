@@ -301,7 +301,7 @@ final class HostContainerView: UIView {
     }
 }
 
-struct ChatWebView: UIViewRepresentable {
+private struct IOSChatWebViewHost: UIViewRepresentable {
     let host: ChatWebHost
 
     func makeUIView(context: Context) -> HostContainerView {
@@ -317,6 +317,25 @@ struct ChatWebView: UIViewRepresentable {
     static func dismantleUIView(_ uiView: HostContainerView, coordinator: ()) {
         // Never remove `host.webView` if a newer container has already adopted it.
         uiView.release()
+    }
+}
+
+struct ChatWebView: View {
+    let host: ChatWebHost
+    @State private var containerSize: CGSize = .zero
+
+    var body: some View {
+        IOSChatWebViewHost(host: host)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { next in
+                if abs(next.width - containerSize.width) > 0.5 || abs(next.height - containerSize.height) > 0.5 {
+                    containerSize = next
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if containerSize.width > 0 && containerSize.height > 0 {
+                    WebSelectionAnnotatorOverlay(anchor: host.selectionAnchor, fixedContainerSize: containerSize)
+                }
+            }
     }
 }
 #endif

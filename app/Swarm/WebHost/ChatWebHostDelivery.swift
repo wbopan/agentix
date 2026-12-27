@@ -330,6 +330,7 @@ extension ChatWebHost {
         ]
 #endif
         initMsg["lang"] = AppModel.configuredLang
+        initMsg["nativeAnnotator"] = true
         if let hostMode { initMsg["mode"] = hostMode }
         if let currentTheme { initMsg["theme"] = currentTheme }
         if Perf.on { initMsg["perf"] = true }
@@ -782,6 +783,12 @@ extension ChatWebHost {
                 return (id, title, ($0["icon"] as? String) ?? "")
             }
             if canReply { onInteraction?() }
+        case "selectionAnchor":
+            selectionAnchor.applyBridgeMessage(body)
+        case "selectionAnchorKey":
+            if let key = body["key"] as? String {
+                selectionAnchor.handleKey(key)
+            }
         case "composerState":
             composer?.setPageState(Self.composerPageState(body))
         case "composerQuote":

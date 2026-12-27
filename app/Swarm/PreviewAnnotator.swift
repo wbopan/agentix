@@ -726,162 +726,489 @@ private struct RegionCaptureTouchHost: UIViewRepresentable {
 }
 #endif
 
-// MARK: - V2-B Liquid Glass Top-Left Hover-Expand Orb (Native Web & PDF Text Selection)
+// MARK: - Unified Native Liquid Glass Selection Annotator (Option 1: Left Gutter + Top-Left Fallback)
 
-/// Floating 34pt circular Liquid Glass orb anchored at the top-left edge of a native Web/PDF text
-/// selection; hovering (Mac) or tapping (iOS/iPadOS) expands it smoothly rightward into an inline
-/// note input that commits directly to the composer's annotation shelf.
+/// Live selection anchor reported by WebKit (`Chat`, `FileViewer`, `Artifact`) for rendering the
+/// floating Liquid Glass annotator natively above `WKWebView`.
+struct WebSelectionAnchor: Equatable {
+    let text: String
+    let rect: CGRect
+    let firstLineHeight: CGFloat
+    let gutterEdgeX: CGFloat
+    let topLimit: CGFloat
+    let bottomLimit: CGFloat
+    let source: DraftAnnotation.Source
+    let preserveWhitespace: Bool
+    let isTouch: Bool
+}
+
+/// Observable per-host bridge state connecting JS selection coordinates to the native Liquid Glass
+/// annotator overlay without causing `ChatView` or `ArtifactPaneView` to re-evaluate.
+@Observable @MainActor
+final class SelectionAnchorModel {
+    var current: WebSelectionAnchor?
+    var isEditing = false
+    var isHovered = false
+    var seedKeyEvent: (id: UUID, key: String)?
+    var dismissSeq = 0
+
+    @ObservationIgnored var onPresenceChanged: ((Bool) -> Void)?
+    @ObservationIgnored var onHitRectChanged: ((CGRect?) -> Void)?
+    @ObservationIgnored var onCopy: ((String) -> Void)?
+    @ObservationIgnored var onCommit: ((WebSelectionAnchor, String) -> Void)?
+    @ObservationIgnored var onClearSelection: (() -> Void)?
+
+    func applyBridgeMessage(_ body: [String: Any]) {
+        let visible = (body["visible"] as? Bool) ?? false
+        if !visible {
+            let scrolling = (body["scrolling"] as? Bool) ?? false
+            let reason = body["reason"] as? String
+            if scrolling && isEditing { return }
+            if reason == "blur" && (isEditing || isHovered) { return }
+            clear()
+            return
+        }
+        guard let text = body["text"] as? String, !text.isEmpty,
+              let r = body["rect"] as? [String: Any],
+              let x = (r["x"] as? NSNumber)?.doubleValue,
+              let y = (r["y"] as? NSNumber)?.doubleValue,
+              let w = (r["w"] as? NSNumber)?.doubleValue,
+              let h = (r["h"] as? NSNumber)?.doubleValue else {
+            clear()
+            return
+        }
+        let firstLineHeight = CGFloat((body["firstLineHeight"] as? NSNumber)?.doubleValue ?? h)
+        let gutterEdgeX = CGFloat((body["gutterEdgeX"] as? NSNumber)?.doubleValue ?? x)
+        let topLimit = CGFloat((body["topLimit"] as? NSNumber)?.doubleValue ?? 8)
+        let bottomLimit = CGFloat((body["bottomLimit"] as? NSNumber)?.doubleValue ?? 10_000)
+        let kind = (body["sourceKind"] as? String) ?? "chat"
+        let label = (body["sourceLabel"] as? String) ?? (kind == "chat" ? "Chat" : "Selection")
+        let location = body["sourceLocation"] as? String
+        let lines = body["sourceLines"] as? String
+        let preserveWS = (body["preserveWhitespace"] as? Bool) ?? true
+        let pointerType = (body["pointerType"] as? String) ?? "mouse"
+        let next = WebSelectionAnchor(
+            text: text,
+            rect: CGRect(x: x, y: y, width: max(1, w), height: max(1, h)),
+            firstLineHeight: max(12, firstLineHeight),
+            gutterEdgeX: gutterEdgeX,
+            topLimit: topLimit,
+            bottomLimit: bottomLimit,
+            source: DraftAnnotation.Source(kind: kind, label: label, location: location, lines: lines),
+            preserveWhitespace: preserveWS,
+            isTouch: pointerType == "touch"
+        )
+        let wasNil = (current == nil)
+        if current != next {
+            current = next
+        }
+        if wasNil {
+            onPresenceChanged?(true)
+        }
+    }
+
+    func handleKey(_ key: String) {
+        guard current != nil else { return }
+        if key == "Escape" {
+            dismissSeq &+= 1
+            clear()
+            return
+        }
+        isEditing = true
+        seedKeyEvent = (UUID(), key)
+    }
+
+    func handleWindowResignedKey() {
+        guard current != nil else { return }
+        if !isEditing {
+            isHovered = false
+            dismissSeq &+= 1
+        }
+    }
+
+    func clear() {
+        let hadCurrent = (current != nil)
+        current = nil
+        isEditing = false
+        isHovered = false
+        onHitRectChanged?(nil)
+        if hadCurrent {
+            onPresenceChanged?(false)
+        }
+    }
+}
+
+/// Overlay hosted directly over `WKWebView` (`Chat`, `FileViewer`, `Artifact`) rendering the shared
+/// native Liquid Glass selection annotator.
+struct WebSelectionAnnotatorOverlay: View {
+    let anchor: SelectionAnchorModel
+    var fixedContainerSize: CGSize? = nil
+
+    var body: some View {
+        if let sel = anchor.current {
+            if let fixedContainerSize {
+                FloatingTextOrbAnchor(
+                    selectionText: sel.text,
+                    anchorRect: sel.rect,
+                    firstLineHeight: sel.firstLineHeight,
+                    gutterEdgeX: sel.gutterEdgeX,
+                    topLimit: sel.topLimit,
+                    bottomLimit: sel.bottomLimit,
+                    isTouch: sel.isTouch,
+                    fixedContainerSize: fixedContainerSize,
+                    seedKeyEvent: anchor.seedKeyEvent,
+                    dismissSeq: anchor.dismissSeq,
+                    onHoverChanged: { anchor.isHovered = $0 },
+                    onEditingChanged: { anchor.isEditing = $0 },
+                    onHitRectChanged: { anchor.onHitRectChanged?($0) },
+                    onCopy: { anchor.onCopy?(sel.text) },
+                    onCommit: { note in
+                        anchor.onCommit?(sel, note)
+                        anchor.clear()
+                        anchor.onClearSelection?()
+                    },
+                    onDismiss: {
+                        anchor.clear()
+                        anchor.onClearSelection?()
+                    }
+                )
+            } else {
+                FloatingTextOrbAnchor(
+                    selectionText: sel.text,
+                    anchorRect: sel.rect,
+                    firstLineHeight: sel.firstLineHeight,
+                    gutterEdgeX: sel.gutterEdgeX,
+                    topLimit: sel.topLimit,
+                    bottomLimit: sel.bottomLimit,
+                    isTouch: sel.isTouch,
+                    seedKeyEvent: anchor.seedKeyEvent,
+                    dismissSeq: anchor.dismissSeq,
+                    onHoverChanged: { anchor.isHovered = $0 },
+                    onEditingChanged: { anchor.isEditing = $0 },
+                    onHitRectChanged: { anchor.onHitRectChanged?($0) },
+                    onCopy: { anchor.onCopy?(sel.text) },
+                    onCommit: { note in
+                        anchor.onCommit?(sel, note)
+                        anchor.clear()
+                        anchor.onClearSelection?()
+                    },
+                    onDismiss: {
+                        anchor.clear()
+                        anchor.onClearSelection?()
+                    }
+                )
+            }
+        }
+    }
+}
+
+/// Unified native macOS/iOS 27 Liquid Glass selection annotator (Option 1):
+/// - Resting: quiet 30pt (36pt touch) monochrome Liquid Glass orb anchored in the left gutter on
+///   wide pointer layouts (zero text overlap) or top-left edge on narrow panes/touch.
+/// - Expanded: sleek 32pt (38pt touch) Liquid Glass capsule with restrained monochrome iconography
+///   matching Apple's native writing/Siri floating craft (no loud accent fills).
 struct FloatingTextOrbAnchor: View {
-    let selection: PreviewTextSelection
+    let selectionText: String
+    let anchorRect: CGRect?
+    var firstLineHeight: CGFloat? = nil
+    var gutterEdgeX: CGFloat? = nil
+    var topLimit: CGFloat = 8
+    var bottomLimit: CGFloat? = nil
+    var isTouch: Bool = false
+    var fixedContainerSize: CGSize? = nil
+    var seedKeyEvent: (id: UUID, key: String)? = nil
+    var dismissSeq: Int = 0
+    var onHoverChanged: ((Bool) -> Void)? = nil
+    var onEditingChanged: ((Bool) -> Void)? = nil
+    var onHitRectChanged: ((CGRect) -> Void)? = nil
     let onCopy: () -> Void
     let onCommit: (String) -> Void
+    var onDismiss: (() -> Void)? = nil
+
+    init(
+        selection: PreviewTextSelection,
+        onCopy: @escaping () -> Void,
+        onCommit: @escaping (String) -> Void
+    ) {
+        self.selectionText = selection.text
+        self.anchorRect = selection.anchorRect
+        self.firstLineHeight = nil
+        self.gutterEdgeX = selection.anchorRect?.minX
+        self.topLimit = 8
+        self.bottomLimit = nil
+#if os(iOS)
+        self.isTouch = true
+#else
+        self.isTouch = false
+#endif
+        self.fixedContainerSize = nil
+        self.seedKeyEvent = nil
+        self.dismissSeq = 0
+        self.onHoverChanged = nil
+        self.onEditingChanged = nil
+        self.onHitRectChanged = nil
+        self.onCopy = onCopy
+        self.onCommit = onCommit
+        self.onDismiss = nil
+    }
+
+    init(
+        selectionText: String,
+        anchorRect: CGRect?,
+        firstLineHeight: CGFloat? = nil,
+        gutterEdgeX: CGFloat? = nil,
+        topLimit: CGFloat = 8,
+        bottomLimit: CGFloat? = nil,
+        isTouch: Bool = false,
+        fixedContainerSize: CGSize? = nil,
+        seedKeyEvent: (id: UUID, key: String)? = nil,
+        dismissSeq: Int = 0,
+        onHoverChanged: ((Bool) -> Void)? = nil,
+        onEditingChanged: ((Bool) -> Void)? = nil,
+        onHitRectChanged: ((CGRect) -> Void)? = nil,
+        onCopy: @escaping () -> Void,
+        onCommit: @escaping (String) -> Void,
+        onDismiss: (() -> Void)? = nil
+    ) {
+        self.selectionText = selectionText
+        self.anchorRect = anchorRect
+        self.firstLineHeight = firstLineHeight
+        self.gutterEdgeX = gutterEdgeX
+        self.topLimit = topLimit
+        self.bottomLimit = bottomLimit
+        self.isTouch = isTouch
+        self.fixedContainerSize = fixedContainerSize
+        self.seedKeyEvent = seedKeyEvent
+        self.dismissSeq = dismissSeq
+        self.onHoverChanged = onHoverChanged
+        self.onEditingChanged = onEditingChanged
+        self.onHitRectChanged = onHitRectChanged
+        self.onCopy = onCopy
+        self.onCommit = onCommit
+        self.onDismiss = onDismiss
+    }
 
     @State private var expanded = false
     @State private var locked = false
     @State private var note = ""
+    @State private var copied = false
     @State private var collapseTask: Task<Void, Never>?
+    @State private var copiedTask: Task<Void, Never>?
     @FocusState private var focused: Bool
 
-    private let orbSize: CGFloat = ui(34)
+    private var hasNote: Bool {
+        !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var body: some View {
-        GeometryReader { geo in
-            let size = geo.size
-            let expandedW = min(268, max(188, size.width - 24))
-            let curW = expanded ? expandedW : orbSize
-            let curH = expanded ? ui(36) : orbSize
-            let pos = anchorOrigin(in: size, width: curW, height: curH)
-
-            HStack(spacing: 4) {
-                Button {
-                    collapseTask?.cancel()
-                    withAnimation(Motion.standard) {
-                        expanded = true
-                        locked = true
-                    }
-                    DispatchQueue.main.async { focused = true }
-                } label: {
-                    Image(systemName: "pencil")
-                        .font(.system(size: ui(14), weight: .semibold))
-                        .foregroundStyle(expanded ? Color.accentColor : Color.primary)
-                        .frame(width: expanded ? ui(30) : orbSize, height: curH)
-                        .hitArea(.circle)
+        Group {
+            if let fixedContainerSize {
+                pillContent(in: fixedContainerSize, positionedWithOffset: true)
+            } else {
+                GeometryReader { geo in
+                    pillContent(in: geo.size, positionedWithOffset: false)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Annotate selection")
+            }
+        }
+        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+    }
 
-                if expanded {
-                    TextField("Add note…", text: $note)
-                        .textFieldStyle(.plain)
-                        .focusEffectDisabled()
-                        .font(.ui(size: 13))
-                        .foregroundStyle(.primary)
-                        .focused($focused)
-                        .submitLabel(.done)
-                        .onSubmit { commit() }
+    @ViewBuilder
+    private func pillContent(in containerSize: CGSize, positionedWithOffset: Bool) -> some View {
+        let placement = SelectionOrbLayout.place(
+            containerSize: containerSize,
+            selectionRect: anchorRect,
+            firstLineHeight: firstLineHeight,
+            gutterEdgeX: gutterEdgeX,
+            topLimit: topLimit,
+            bottomLimit: bottomLimit,
+            expanded: expanded,
+            hasNoteText: hasNote,
+            isTouch: isTouch,
+            preferLeftGutter: !isTouch
+        )
+        let curW = placement.size.width
+        let curH = placement.size.height
+        let hitRect = CGRect(origin: placement.origin, size: placement.size)
 
+        let capsule = HStack(spacing: expanded ? 5 : 0) {
+            Button {
+                collapseTask?.cancel()
+                onEditingChanged?(true)
+                withAnimation(Motion.surface) {
+                    expanded = true
+                    locked = true
+                }
+                DispatchQueue.main.async { focused = true }
+            } label: {
+                Image(systemName: "pencil")
+                    .font(.system(size: expanded ? ui(12.5) : ui(13), weight: expanded ? .regular : .medium))
+                    .foregroundStyle(expanded ? Color.secondary : Color.primary.opacity(0.84))
+                    .frame(width: expanded ? ui(24) : curW, height: curH)
+                    .padding(.leading, expanded ? 5 : 0)
+                    .hitArea(.circle)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Annotate selection")
+
+            if expanded {
+                TextField("Add note…", text: $note)
+                    .textFieldStyle(.plain)
+                    .focusEffectDisabled()
+                    .font(.ui(size: 13))
+                    .foregroundStyle(.primary)
+                    .focused($focused)
+                    .submitLabel(.done)
+                    .onSubmit { commit() }
+
+                if !hasNote {
                     Button {
-                        onCopy()
+                        triggerCopy()
                     } label: {
-                        Image(systemName: "doc.on.doc")
-                            .font(.system(size: ui(12), weight: .medium))
-                            .foregroundStyle(Color.ink2)
-                            .frame(width: 26, height: 26)
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: ui(11.5), weight: .medium))
+                            .foregroundStyle(copied ? Color.green : Color.secondary)
+                            .frame(width: isTouch ? 28 : 22, height: isTouch ? 28 : 22)
                             .hitArea(.circle)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Copy selection")
+                    .transition(.opacity)
 
                     Button {
                         commit()
                     } label: {
                         Image(systemName: "return")
-                            .font(.system(size: ui(11), weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 26, height: 26)
-                            .background(Color.accentColor, in: .circle)
+                            .font(.system(size: ui(11), weight: .medium))
+                            .foregroundStyle(Color.secondary.opacity(0.85))
+                            .frame(width: isTouch ? 28 : 22, height: isTouch ? 28 : 22)
+                            .hitArea(.circle)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Add annotation")
-                }
-            }
-            .padding(.trailing, expanded ? 5 : 0)
-            .frame(width: curW, height: curH, alignment: .leading)
-            .glassControl(.capsule)
-            .position(x: pos.x + curW / 2, y: pos.y + curH / 2)
-            .animation(Motion.standard, value: expanded)
-#if os(macOS)
-            .onHover { over in
-                collapseTask?.cancel()
-                if over {
-                    withAnimation(Motion.standard) { expanded = true }
-                } else if !locked && !focused && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    collapseTask = Task {
-                        try? await Task.sleep(for: .milliseconds(220))
-                        guard !Task.isCancelled else { return }
-                        if !locked && !focused && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            withAnimation(Motion.standard) { expanded = false }
-                        }
+                    .transition(.opacity)
+                } else {
+                    Button {
+                        commit()
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: ui(11), weight: .semibold))
+                            .foregroundStyle(Color.paper)
+                            .frame(width: isTouch ? 26 : 22, height: isTouch ? 26 : 22)
+                            .background(Color.primary, in: .circle)
+                            .hitArea(.circle)
                     }
-                }
-            }
-#endif
-            .onChange(of: focused) { _, isFocused in
-                if isFocused { locked = true }
-            }
-            .onChange(of: selection.text) { _, _ in
-                collapseTask?.cancel()
-                expanded = false
-                locked = false
-                note = ""
-                focused = false
-            }
-            .background {
-                if expanded || focused {
-                    Button("Dismiss Annotation") {
-                        collapseTask?.cancel()
-                        note = ""
-                        locked = false
-                        focused = false
-                        withAnimation(Motion.standard) { expanded = false }
-                    }
-                    .keyboardShortcut(.cancelAction)
-                    .hidden()
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Add annotation")
+                    .transition(.scale(scale: 0.84).combined(with: .opacity))
                 }
             }
         }
-        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+        .padding(.trailing, expanded ? 5 : 0)
+        .frame(width: curW, height: curH, alignment: .leading)
+        .glassControl(.capsule)
+        .animation(Motion.surface, value: expanded)
+        .animation(Motion.quick, value: hasNote)
+#if os(macOS)
+        .onHover { over in
+            collapseTask?.cancel()
+            onHoverChanged?(over)
+            if over {
+                withAnimation(Motion.surface) { expanded = true }
+            } else if !locked && !focused && !hasNote {
+                collapseTask = Task {
+                    try? await Task.sleep(for: .milliseconds(220))
+                    guard !Task.isCancelled else { return }
+                    if !locked && !focused && !hasNote {
+                        withAnimation(Motion.surface) { expanded = false }
+                    }
+                }
+            }
+        }
+#endif
+        .onAppear {
+            onHitRectChanged?(hitRect)
+        }
+        .onChange(of: hitRect) { _, nextRect in
+            onHitRectChanged?(nextRect)
+        }
+        .onChange(of: focused) { _, isFocused in
+            if isFocused {
+                locked = true
+                onEditingChanged?(true)
+            } else if !hasNote {
+                onEditingChanged?(false)
+            }
+        }
+        .onChange(of: hasNote) { _, nonEmpty in
+            if nonEmpty {
+                locked = true
+                onEditingChanged?(true)
+            }
+        }
+        .onChange(of: selectionText) { _, _ in
+            resetLocalState()
+        }
+        .onChange(of: seedKeyEvent?.id) { _, _ in
+            guard let evt = seedKeyEvent, !evt.key.isEmpty else { return }
+            collapseTask?.cancel()
+            onEditingChanged?(true)
+            withAnimation(Motion.surface) {
+                expanded = true
+                locked = true
+            }
+            note += evt.key
+            DispatchQueue.main.async { focused = true }
+        }
+        .onChange(of: dismissSeq) { _, _ in
+            resetLocalState()
+        }
+        .background {
+            if expanded || focused {
+                Button("Dismiss Annotation") {
+                    resetLocalState()
+                    onDismiss?()
+                }
+                .keyboardShortcut(.cancelAction)
+                .hidden()
+            }
+        }
+
+        if positionedWithOffset {
+            capsule
+                .offset(x: placement.origin.x, y: placement.origin.y)
+        } else {
+            capsule
+                .position(x: placement.origin.x + curW / 2, y: placement.origin.y + curH / 2)
+        }
+    }
+
+    private func triggerCopy() {
+        onCopy()
+        copiedTask?.cancel()
+        withAnimation(Motion.quick) { copied = true }
+        copiedTask = Task {
+            try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled else { return }
+            withAnimation(Motion.quick) { copied = false }
+        }
+    }
+
+    private func resetLocalState() {
+        collapseTask?.cancel()
+        copiedTask?.cancel()
+        note = ""
+        copied = false
+        locked = false
+        focused = false
+        onEditingChanged?(false)
+        withAnimation(Motion.surface) { expanded = false }
     }
 
     private func commit() {
         let trimmed = note
-        note = ""
-        expanded = false
-        locked = false
-        focused = false
+        resetLocalState()
         onCommit(trimmed)
-    }
-
-    private func anchorOrigin(in size: CGSize, width: CGFloat, height: CGFloat) -> CGPoint {
-        let pad: CGFloat = 12
-        guard let rect = selection.anchorRect, rect.width > 0 || rect.height > 0 else {
-            return CGPoint(
-                x: max(pad, (size.width - width) / 2),
-                y: max(pad, size.height - height - 20)
-            )
-        }
-        let left = min(max(pad, rect.minX), max(pad, size.width - width - pad))
-        let aboveY = rect.minY - height - 6
-        let belowY = rect.maxY + 6
-        let top: CGFloat
-        if aboveY >= 8 {
-            top = aboveY
-        } else if belowY + height <= size.height - 12 {
-            top = belowY
-        } else {
-            top = max(8, min(size.height - height - 12, aboveY))
-        }
-        return CGPoint(x: left, y: top)
     }
 }
 

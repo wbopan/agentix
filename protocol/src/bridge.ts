@@ -50,6 +50,24 @@ export const SwarmAction = z.discriminatedUnion("action", [
   act("haptic", { style: z.string().optional() }),
   act("retryLoad", {}),
   act("selectionState", { canReply: z.boolean(), actions: z.array(MenuItem) }),
+  act("selectionAnchor", {
+    visible: z.boolean(),
+    scrolling: z.boolean().optional(),
+    reason: z.string().optional(),
+    rect: Rect.optional(),
+    firstLineHeight: z.number().optional(),
+    gutterEdgeX: z.number().optional(),
+    topLimit: z.number().optional(),
+    bottomLimit: z.number().optional(),
+    text: z.string().optional(),
+    sourceKind: z.string().optional(),
+    sourceLabel: z.string().optional(),
+    sourceLocation: z.string().optional(),
+    sourceLines: z.string().optional(),
+    preserveWhitespace: z.boolean().optional(),
+    pointerType: z.string().optional(),
+  }),
+  act("selectionAnchorKey", { key: z.string() }),
   act("composerState", {
     canContinue: z.boolean(),
     stopping: z.boolean(),
@@ -145,7 +163,7 @@ const msg = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) => z.
 
 /** Commands to the page (`command.name`); `menuPick` carries `{menu, id}` or `{menu, index}`. */
 export const ChatCommandName = z.enum([
-  "stop", "stopFailed", "continueTurn", "toggleProgress", "scrollToBottom", "dismissProgress", "submitQueue", "replySelection", "menuPick",
+  "stop", "stopFailed", "continueTurn", "toggleProgress", "scrollToBottom", "dismissProgress", "submitQueue", "replySelection", "menuPick", "clearSelection",
 ]);
 
 export const ChatMessage = z.discriminatedUnion("type", [
@@ -159,6 +177,7 @@ export const ChatMessage = z.discriminatedUnion("type", [
     mode: z.string().optional(),
     theme: z.string().optional(),
     perf: z.boolean().optional(),
+    nativeAnnotator: z.boolean().optional(),
   }),
   msg("inset", { top: z.number().optional(), bottom: z.number().optional(), topFade: z.boolean().optional() }),
   msg("setSession", {

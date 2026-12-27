@@ -348,6 +348,7 @@ export interface AppState {
   platform: Platform;
   lang: Lang;
   hardwareKeyboard: boolean;
+  nativeAnnotator: boolean;
   theme: string;
   screen: Screen;
   sessionId: string | null;

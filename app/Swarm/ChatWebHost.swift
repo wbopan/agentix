@@ -86,6 +86,8 @@ final class SwarmWebView: WKWebView {
     /// The native composer laid over this page (`HostContainerView` adopts it with the page); nil
     /// for pages without one (an artifact).
     var composer: ComposerView?
+    /// Native Liquid Glass floating selection annotator model bound to this page's `HostContainerView`.
+    var selectionAnchor: SelectionAnchorModel?
 
 #if os(iOS)
     /// The keyboard of the native composer is none of the page's business. WebKit otherwise takes it
@@ -156,6 +158,12 @@ final class SwarmWebView: WKWebView {
 #endif
 
 #if os(macOS)
+    /// macOS 27's `NSCampoLightweightUIController` ("Ask Siri" / "Summarize" / "Create Key Points")
+    /// gates visibility on `allowsWritingToolsAffordance` (public AppKit property from `NSTextField.h`)
+    /// via `NSTextInputContext` and ignores `WKWebViewConfiguration.writingToolsBehavior = .none` on
+    /// read-only range selections. Returning `false` suppresses the floating system affordance cleanly.
+    @objc var allowsWritingToolsAffordance: Bool { false }
+
     /// WebKit keeps first responder on its own subviews, so check whether the window's first
     /// responder is in this page or in the composer laid over it.
     var containsFirstResponder: Bool {
@@ -398,6 +406,8 @@ final class ChatWebHost {
     private var scrollOffsetObservation: NSKeyValueObservation?
     /// The native composer over the page (none on an artifact page).
     let composer: ComposerView?
+    /// Live text selection anchor reported by JS for the native Liquid Glass floating annotator.
+    let selectionAnchor = SelectionAnchorModel()
     private var composerConfig = ComposerConfig()
     /// What the page was last told the composer covers (`--dock-height`).
     var sentCovers: [CGFloat] = []
@@ -555,6 +565,31 @@ final class ChatWebHost {
         }
 #endif
         webView.composer = composer
+        webView.selectionAnchor = selectionAnchor
+        selectionAnchor.onCopy = { [weak self] text in
+            Pasteboard.string = text
+            Haptics.copied()
+            self?.onAction?(.copyText(text: text))
+        }
+        selectionAnchor.onClearSelection = { [weak self] in
+            self?.sendCommand("clearSelection")
+        }
+        selectionAnchor.onCommit = { [weak self] sel, note in
+            guard let self else { return }
+            guard let ann = AnnotationCodec.makeText(
+                excerpt: sel.text,
+                note: note,
+                source: sel.source,
+                preserveWhitespace: sel.preserveWhitespace
+            ) else { return }
+            if let composer = self.composer {
+                composer.addAnnotation(ann, focus: false, unique: false)
+                Haptics.success()
+            } else {
+                self.onInteraction?()
+                self.onAction?(.annotateText(ann))
+            }
+        }
 #if os(iOS)
         webView.suppressFormAccessoryBar()
         IOSWebScrollProbeRegistry.install(on: webView, handlerName: "swarm", keyField: "action")
@@ -702,6 +737,7 @@ final class ChatWebHost {
     func setHidden(_ hidden: Bool) {
         guard isHidden != hidden else { return }
         isHidden = hidden
+        if hidden { selectionAnchor.clear() }
         if !hidden { reloadIfNeededOnAttach() }
         guard ready else { return }
         deliver(["type": "setHidden", "hidden": hidden])
@@ -742,6 +778,7 @@ final class ChatWebHost {
             IOSWebScrollProbeRegistry.reset(for: webView)
 #endif
             webView.canReplySelection = false
+            selectionAnchor.clear()
             suspendVoiceInput()
         }
         currentVoiceSessionID = sessionId
@@ -970,6 +1007,7 @@ final class ChatWebHost {
         if let updatedAt = artifact.updatedAt { payload["updatedAt"] = updatedAt }
         if let theme = theme ?? currentTheme { payload["theme"] = theme }
         let swapping = swap(to: "artifact:\(sessionId):\(artifact.relPath)")
+        selectionAnchor.clear()
 #if os(iOS)
         touchedMedia = nil
         IOSWebScrollProbeRegistry.reset(for: webView)
@@ -990,6 +1028,7 @@ final class ChatWebHost {
         payload["type"] = "setFile"
         if let theme = theme ?? currentTheme { payload["theme"] = theme }
         let swapping = swap(to: "file:\(swapKey)")
+        selectionAnchor.clear()
 #if os(iOS)
         touchedMedia = nil
         IOSWebScrollProbeRegistry.reset(for: webView)

@@ -56,6 +56,7 @@ import "../fileview/main";
     platform: "ios",
     lang: "en",
     hardwareKeyboard: false,
+    nativeAnnotator: false,
     theme: "auto",
     screen: "none",
     sessionId: null,
@@ -250,6 +251,7 @@ import "../fileview/main";
     postToSwift,
     getScreen: () => appState.screen,
     getPlatform: () => appState.platform,
+    isNativeAnnotator: () => appState.nativeAnnotator,
     isReadOnly: () => Boolean(appState.readOnly),
     getSessionId: () => appState.sessionId,
     getLook: () => appState.look,
@@ -415,6 +417,7 @@ import "../fileview/main";
       case "stop": sendTracker.requestStop(); break;
       case "stopFailed": sendTracker.markStopFailed(); break;
       case "replySelection": applyQuoteReply(typeof payload === "string" ? payload : undefined); break;
+      case "clearSelection": gestures.clearSelection(); break;
       default: break;
     }
   }
@@ -434,6 +437,7 @@ import "../fileview/main";
           document.documentElement.style.setProperty("--screen-radius", `${msg.screenRadius}px`);
         }
         appState.hardwareKeyboard = typeof msg.hardwareKeyboard === "boolean" ? msg.hardwareKeyboard : (appState.platform === "mac");
+        appState.nativeAnnotator = Boolean(msg.nativeAnnotator);
         document.documentElement.dataset.hwKeyboard = appState.hardwareKeyboard ? "1" : "0";
         if (msg.display && typeof msg.display === "object") Object.assign(appState.display, msg.display);
         if (typeof msg.theme === "string") applyTheme(msg.theme);

@@ -181,13 +181,20 @@ struct ZoomableImageView: NSViewRepresentable {
             notifyViewportChanged()
         }
 
+        private var lastLayoutSize: CGSize = .zero
+
         override func layout() {
             super.layout()
             // At rest the image fills the view; zooming scales the whole document.
             if let doc = documentView, magnification <= 1.001, doc.frame.size != contentSize {
                 doc.frame = CGRect(origin: .zero, size: contentSize)
             }
-            onViewportTransform?()
+            if bounds.size != lastLayoutSize {
+                lastLayoutSize = bounds.size
+                DispatchQueue.main.async { [weak self] in
+                    self?.onViewportTransform?()
+                }
+            }
         }
 
         override func resetCursorRects() {
