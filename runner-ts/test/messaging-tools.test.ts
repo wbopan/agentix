@@ -28,7 +28,7 @@ import {
   stripNoReplyLines,
 } from "../src/transcript/shape";
 import { boardInput, boardResult } from "../src/transcript/board";
-import { claudeRow, codexRow, extractCodexExec, row, sentence } from "../src/text/tools";
+import { boardDetail, claudeRow, codexRow, extractCodexExec, row, sentence } from "../src/text/tools";
 import { buildOfferedEngines } from "../src/link/env-ops";
 import { stripHiddenBlocks } from "../src/transcript/text";
 
@@ -234,6 +234,8 @@ describe("transcript shaping & midstream 400", () => {
     const shown = {};
     boardResult("read", shown, { titles_only: true }, "## #3 Plan\nFrom lead, 2026-12-19 10:00\n\n## #4\nFrom worker, 2026-12-19 10:01");
     expect(shown).toMatchObject({ posts: [{ seq: 3, title: "Plan", text: "" }, { seq: 4, text: "" }] });
+    expect(boardDetail([{ agent: "worker", text: "" }])).toBe("@worker");
+    expect(boardDetail([{ agent: "lead", text: "", title: "Plan" }])).toBe("@lead: Plan");
     expect(row("mcp__agentix__cancel_scheduled", "", "", { replace_key: "watch" }).act[0]).toBe("Cancel scheduled post");
   });
 

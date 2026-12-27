@@ -923,7 +923,7 @@ export function boardDetail(posts: Args[] | null | undefined): string {
   const p = posts[posts.length - 1];
   const more = posts.length > 1 ? ` and ${posts.length - 1} more` : "";
   const line = squash(str0(or(p.title, p.text, "")));
-  return clip(`${member(p.agent)}${more}: ${line}`, DETAIL_MAX);
+  return clip(`${member(p.agent)}${more}${line ? `: ${line}` : ""}`, DETAIL_MAX);
 }
 
 /** The row of a tool step: `name` is the tool, `verb`/`summary` what agy says about it, `post` the board text a post

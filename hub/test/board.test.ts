@@ -1,3 +1,4 @@
+import { boardSnapshot } from "../src/board/recycle";
 import { startAgent } from "./fixtures";
 // @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
 import { DatabaseSync } from "node:sqlite";
@@ -156,6 +157,25 @@ describe("board", () => {
     t.tick(3600_000);
     expect(t.board.due()).toBeNull();
     expect(t.board.head("old")).toBe(2);
+  });
+
+  it("keeps unkeyed timers independent and shows timer options only to their owner", () => {
+    for (const name of ["lead", "peer"]) startAgent(t.board, { name, text: "go", model: "claude-code/haiku" });
+    const post = { channel: "lead", text: "note", at: new Date(t.now() + 120_000).toISOString() };
+    const head = t.board.head("lead");
+    for (const title of ["First", "Second"]) {
+      expect(t.call("lead", "post", { ...post, title, to: ["lead"], private: true }).isError).toBe(false);
+    }
+    expect(t.call("lead", "post", { ...post, title: "Shared", to: ["peer"], replace_key: "check" }).isError).toBe(false);
+    expect(t.board.head("lead")).toBe(head);
+    const timers = t.board.triggersFor("lead").scheduledWakes;
+    expect(timers.map(w => w.title).sort()).toEqual(["First", "Second"]);
+    const owner = boardSnapshot(t.board, t.board.agent("lead")!);
+    expect(owner).toContain("(private=true): First");
+    expect(owner).toContain('(replace_key="check"): Shared');
+    const peer = boardSnapshot(t.board, t.board.agent("peer")!);
+    expect(peer).toContain("Shared");
+    expect(peer).not.toMatch(/replace_key|private=true|First|Second/);
   });
 
   it("keeps private wakes out of posts, subscriptions and user input, including retries", () => {
