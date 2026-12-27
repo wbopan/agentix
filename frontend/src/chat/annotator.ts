@@ -1,10 +1,6 @@
-// V2-B Liquid Glass top-left edge hover-expand floating annotator for Chat, FileViewer, and Artifact WebViews.
-// Resting state: quiet 34px circular Liquid Glass orb anchored at the top-left edge of the selection
-// (focus stays on the selection so native Cmd+C copy works naturally). Hovering expands smoothly
-// rightward into a Liquid Glass inline note input; clicking or typing locks it open; Enter commits
-// a structured annotation capsule to the composer without cluttering the message field.
+// Claude Duet style floating Liquid Glass `Reply` capsule for Web Chat, FileViewer, and Artifact WebViews,
+// plus native `selectionAnchor` bridge coordination for the native macOS/iOS Liquid Glass Reply overlay.
 
-import { HOVER_CHECK_SVG, HOVER_COPY_SVG } from "./TranscriptBlocks";
 import type { LineRect } from "./selection";
 
 export interface AnnotationSourceMeta {
@@ -32,58 +28,183 @@ export interface AnnotatorDeps {
 }
 
 export interface AnnotatorController {
-  readonly isExpanded: boolean;
-  readonly isLocked: boolean;
   readonly isInputFocused: boolean;
+  readonly isVoiceActive: boolean;
+  readonly hasNote: boolean;
+  open(opts?: { autoFocus?: boolean; range?: Range | null; highlightRanges?: Range[] }): void;
   reset(): void;
-  expand(lock?: boolean, focusInput?: boolean, seedChar?: string): void;
-  collapse(): void;
-  reclampForExpanded(rightLimit: number, leftLimit: number): void;
+  canCopySelectionFromInput(): boolean;
+  consumeAutoFocusSelectionChange(): boolean;
+  isRecentInputInteraction(): boolean;
   handleGlobalKeydown(e: KeyboardEvent): boolean;
 }
 
-const COLLAPSE_GRACE_MS = 220;
-const EXPANDED_WIDTH = 252;
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  0?: SpeechRecognitionAlternativeLike;
+}
+interface SpeechRecognitionEventLike {
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+interface SpeechRecognitionLike {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
+}
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  const w = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
+}
+
+export function setSelectionReplyHighlight(input: Range[] | Range | null): boolean {
+  const cssHighlights = (globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights;
+  const HighlightCtor = (globalThis as unknown as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
+  if (!cssHighlights || !HighlightCtor) return false;
+  const list = Array.isArray(input) ? input : (input ? [input] : []);
+  const valid = list
+    .filter((r) => Boolean(r && !r.collapsed && r.commonAncestorContainer.isConnected))
+    .map((r) => r.cloneRange());
+  if (!valid.length) {
+    cssHighlights.delete("selection-reply");
+    return false;
+  }
+  try {
+    cssHighlights.set("selection-reply", new HighlightCtor(...valid));
+    return true;
+  } catch {
+    cssHighlights.delete("selection-reply");
+    return false;
+  }
+}
 
 export function createAnnotatorController(deps: AnnotatorDeps): AnnotatorController {
   const { pillEl } = deps;
-  const inputEl = pillEl.querySelector<HTMLInputElement>(".sel-ann-input");
-  const copyBtn = pillEl.querySelector<HTMLElement>("[data-sel-action='copy']");
-  const quoteBtn = pillEl.querySelector<HTMLElement>("[data-sel-action='quote']");
+  const inputEl = pillEl.querySelector<HTMLInputElement>(".sel-reply-input");
+  const micBtn = pillEl.querySelector<HTMLButtonElement>("[data-sel-action='voice']");
+  const submitBtn = pillEl.querySelector<HTMLButtonElement>("[data-sel-action='quote']");
 
-  let expanded = false;
-  let locked = false;
-  let collapseTimer = 0;
-  let copyTimer = 0;
-  let restAnchorLeft: number | null = null;
-  let boundsLeft = 12;
-  let boundsRight = window.innerWidth - 12;
+  let recognition: SpeechRecognitionLike | null = null;
+  let recording = false;
+  let commitAfterVoice = false;
+  let preVoiceValue = "";
+  let ignoreAutoFocusSelChange = false;
+  let autoFocusClearRaf = 0;
+  let lastInputInteractionAt = 0;
 
-  function applyLeftForState() {
-    if (restAnchorLeft === null) return;
-    if (expanded) {
-      const expW = Math.min(EXPANDED_WIDTH, Math.max(180, window.innerWidth - 24));
-      const clamped = Math.max(boundsLeft, Math.min(restAnchorLeft, Math.max(boundsLeft, boundsRight - expW)));
-      pillEl.style.left = `${Math.round(clamped)}px`;
-    } else {
-      pillEl.style.left = `${Math.round(restAnchorLeft)}px`;
-    }
+  const speechCtor = getSpeechRecognitionCtor();
+  if (micBtn && !speechCtor) {
+    micBtn.disabled = true;
   }
 
   function syncClasses() {
     const hasNote = Boolean(inputEl && inputEl.value.trim().length > 0);
-    pillEl.classList.toggle("expanded", expanded);
-    pillEl.classList.toggle("locked", locked);
     pillEl.classList.toggle("has-note", hasNote);
-    pillEl.setAttribute("aria-expanded", expanded ? "true" : "false");
-    applyLeftForState();
+    pillEl.classList.toggle("recording", recording);
+    if (micBtn) {
+      micBtn.setAttribute("aria-label", recording ? "Stop voice input" : "Voice input");
+      micBtn.setAttribute("aria-pressed", recording ? "true" : "false");
+    }
+    if (inputEl) {
+      inputEl.placeholder = recording ? "Listening…" : "Reply";
+    }
+  }
+
+  function stopVoice(commit: boolean) {
+    if (!recognition) {
+      recording = false;
+      commitAfterVoice = false;
+      syncClasses();
+      return;
+    }
+    commitAfterVoice = commit;
+    try {
+      if (commit) recognition.stop();
+      else recognition.abort();
+    } catch {
+      recording = false;
+      recognition = null;
+      commitAfterVoice = false;
+      syncClasses();
+    }
+  }
+
+  function startVoice() {
+    if (!speechCtor || !inputEl) return;
+    if (recording) {
+      stopVoice(false);
+      return;
+    }
+    try {
+      const rec = new speechCtor();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = document.documentElement.dataset.lang === "zh" ? "zh-CN" : (navigator.language || "en-US");
+      preVoiceValue = inputEl.value;
+      commitAfterVoice = false;
+      rec.onresult = (ev) => {
+        const parts: string[] = [];
+        for (let i = 0; i < ev.results.length; i += 1) {
+          const t = ev.results[i]?.[0]?.transcript?.trim();
+          if (t) parts.push(t);
+        }
+        const spoken = parts.join(" ").trim();
+        const prefix = preVoiceValue.trim();
+        inputEl.value = prefix && spoken ? `${prefix} ${spoken}` : (spoken || preVoiceValue);
+        syncClasses();
+      };
+      rec.onerror = () => {
+        recording = false;
+        recognition = null;
+        commitAfterVoice = false;
+        syncClasses();
+      };
+      rec.onend = () => {
+        const shouldCommit = commitAfterVoice;
+        recording = false;
+        recognition = null;
+        commitAfterVoice = false;
+        syncClasses();
+        if (shouldCommit) commitNow();
+      };
+      recognition = rec;
+      recording = true;
+      syncClasses();
+      rec.start();
+    } catch {
+      recording = false;
+      recognition = null;
+      syncClasses();
+    }
   }
 
   function reset() {
-    clearTimeout(collapseTimer);
-    expanded = false;
-    locked = false;
-    restAnchorLeft = null;
+    if (autoFocusClearRaf) {
+      cancelAnimationFrame(autoFocusClearRaf);
+      autoFocusClearRaf = 0;
+    }
+    ignoreAutoFocusSelChange = false;
+    if (recording || recognition) {
+      const rec = recognition;
+      recognition = null;
+      recording = false;
+      commitAfterVoice = false;
+      try { rec?.abort(); } catch { /* ignore */ }
+    }
+    setSelectionReplyHighlight(null);
     if (inputEl) {
       inputEl.value = "";
       if (document.activeElement === inputEl) inputEl.blur();
@@ -91,37 +212,29 @@ export function createAnnotatorController(deps: AnnotatorDeps): AnnotatorControl
     syncClasses();
   }
 
-  function expand(lock = false, focusInput = false, seedChar = "") {
-    clearTimeout(collapseTimer);
-    expanded = true;
-    if (lock) locked = true;
+  function open(opts?: { autoFocus?: boolean; range?: Range | null; highlightRanges?: Range[] }) {
+    if (opts?.highlightRanges?.length) {
+      setSelectionReplyHighlight(opts.highlightRanges);
+    } else if (opts?.range) {
+      setSelectionReplyHighlight(opts.range);
+    }
     syncClasses();
-    if (inputEl) {
-      if (seedChar) inputEl.value += seedChar;
-      if (focusInput) {
-        inputEl.focus({ preventScroll: true });
-      }
+    if (opts?.autoFocus && inputEl && document.activeElement !== inputEl) {
+      ignoreAutoFocusSelChange = true;
+      if (autoFocusClearRaf) cancelAnimationFrame(autoFocusClearRaf);
+      inputEl.focus({ preventScroll: true });
+      autoFocusClearRaf = requestAnimationFrame(() => {
+        autoFocusClearRaf = 0;
+        ignoreAutoFocusSelChange = false;
+      });
     }
   }
 
-  function collapse() {
-    clearTimeout(collapseTimer);
-    if (locked || (inputEl && inputEl.value.trim().length > 0)) return;
-    expanded = false;
-    syncClasses();
-  }
-
-  function scheduleCollapse() {
-    clearTimeout(collapseTimer);
-    if (locked || (inputEl && (inputEl.value.trim().length > 0 || document.activeElement === inputEl))) return;
-    collapseTimer = window.setTimeout(() => {
-      if (locked || (inputEl && (inputEl.value.trim().length > 0 || document.activeElement === inputEl))) return;
-      expanded = false;
-      syncClasses();
-    }, COLLAPSE_GRACE_MS); // design-lint: allow (brief pointer hover grace before collapsing orb)
-  }
-
   function commitNow() {
+    if (recording) {
+      stopVoice(true);
+      return;
+    }
     const text = deps.getSelectionText();
     if (!text) return;
     const note = (inputEl?.value || "").trim();
@@ -131,78 +244,70 @@ export function createAnnotatorController(deps: AnnotatorDeps): AnnotatorControl
     deps.onCommit({ text, note, source, preserveWhitespace });
   }
 
-  function copyNow() {
-    const text = deps.getSelectionText();
-    if (!text) return;
-    deps.onCopy(text);
-    if (copyBtn) {
-      copyBtn.classList.add("copied");
-      copyBtn.innerHTML = HOVER_CHECK_SVG;
-      clearTimeout(copyTimer);
-      copyTimer = window.setTimeout(() => {
-        copyBtn.classList.remove("copied");
-        copyBtn.innerHTML = HOVER_COPY_SVG;
-      }, 900); // design-lint: allow (brief copied checkmark feedback matching hover bar)
-    }
+  function canCopySelectionFromInput(): boolean {
+    if (!inputEl || document.activeElement !== inputEl) return false;
+    return (inputEl.selectionStart ?? 0) === (inputEl.selectionEnd ?? 0);
   }
 
-  // Hover on pointer devices smoothly morphs the 34px Liquid Glass orb rightward into the input pill.
-  pillEl.addEventListener("mouseenter", () => {
-    if (pillEl.hidden) return;
-    expand(false, false);
-  });
-  pillEl.addEventListener("mouseleave", () => {
-    scheduleCollapse();
-  });
+  function consumeAutoFocusSelectionChange(): boolean {
+    if (!ignoreAutoFocusSelChange) return false;
+    ignoreAutoFocusSelChange = false;
+    if (autoFocusClearRaf) {
+      cancelAnimationFrame(autoFocusClearRaf);
+      autoFocusClearRaf = 0;
+    }
+    return true;
+  }
 
-  // Preserve DOM text selection highlight when interacting with orb / buttons; allow normal focus on <input>.
-  const preserveSelection = (e: Event) => {
+  function isRecentInputInteraction(): boolean {
+    return performance.now() - lastInputInteractionAt < 120;
+  }
+
+  // Preserve input focus & selection when clicking capsule buttons; let the <input> handle its own pointer events.
+  const preserveOnChrome = (e: Event) => {
     if (inputEl && (e.target === inputEl || inputEl.contains(e.target as Node))) return;
     e.preventDefault();
   };
-  pillEl.addEventListener("mousedown", preserveSelection);
-  pillEl.addEventListener("pointerdown", preserveSelection);
+  pillEl.addEventListener("mousedown", preserveOnChrome);
+  pillEl.addEventListener("pointerdown", preserveOnChrome);
 
   pillEl.addEventListener("click", (e) => {
     e.stopPropagation();
     const target = e.target as HTMLElement;
     const actBtn = target.closest<HTMLElement>("[data-sel-action]");
-    if (actBtn?.dataset.selAction === "copy") {
-      copyNow();
+    if (actBtn?.dataset.selAction === "voice") {
+      startVoice();
       return;
     }
     if (actBtn?.dataset.selAction === "quote") {
       commitNow();
       return;
     }
-    if (!expanded || !locked) {
-      expand(true, true);
-    } else if (inputEl && document.activeElement !== inputEl) {
+    if (inputEl && document.activeElement !== inputEl) {
       inputEl.focus({ preventScroll: true });
     }
   });
 
   if (inputEl) {
-    inputEl.addEventListener("focus", () => {
-      clearTimeout(collapseTimer);
-      expanded = true;
-      locked = true;
-      syncClasses();
-    });
+    const markInputInteraction = () => { lastInputInteractionAt = performance.now(); };
+    inputEl.addEventListener("pointerdown", markInputInteraction);
+    inputEl.addEventListener("mousedown", markInputInteraction);
     inputEl.addEventListener("input", () => {
-      if (inputEl.value.length > 0) locked = true;
+      markInputInteraction();
       syncClasses();
     });
     inputEl.addEventListener("keydown", (e) => {
+      markInputInteraction();
       if (e.isComposing || e.keyCode === 229 || e.which === 229) return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c" && !inputEl.value) {
-        e.preventDefault();
-        copyNow();
-        return;
-      }
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        if (recording) {
+          stopVoice(false);
+          inputEl.value = preVoiceValue;
+          syncClasses();
+          return;
+        }
         reset();
         deps.onDismiss();
         return;
@@ -215,16 +320,8 @@ export function createAnnotatorController(deps: AnnotatorDeps): AnnotatorControl
     });
   }
 
-  // Keep quoteBtn clickable even if synthetic clicks target it directly.
-  if (quoteBtn) {
-    quoteBtn.setAttribute("data-sel-action", "quote");
-  }
-
-  function reclampForExpanded(rightLimit: number, leftLimit: number) {
-    boundsLeft = leftLimit;
-    boundsRight = rightLimit;
-    restAnchorLeft = parseFloat(pillEl.style.left) || leftLimit;
-    applyLeftForState();
+  if (submitBtn) {
+    submitBtn.setAttribute("data-sel-action", "quote");
   }
 
   function handleGlobalKeydown(e: KeyboardEvent): boolean {
@@ -237,24 +334,27 @@ export function createAnnotatorController(deps: AnnotatorDeps): AnnotatorControl
       ((ae as HTMLElement).isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName))) {
       return false;
     }
-    // Printable non-space character typed directly after selecting text -> auto-expand & capture into the orb input!
-    // Spacebar is left alone so scrolling a long transcript/document still works when the orb is merely resting.
     if (e.key.length === 1 && e.key !== " ") {
       e.preventDefault();
-      expand(true, true, e.key);
+      if (inputEl) {
+        inputEl.value += e.key;
+        syncClasses();
+        inputEl.focus({ preventScroll: true });
+      }
       return true;
     }
     return false;
   }
 
   return {
-    get isExpanded() { return expanded; },
-    get isLocked() { return locked; },
     get isInputFocused() { return Boolean(inputEl && document.activeElement === inputEl); },
+    get isVoiceActive() { return recording; },
+    get hasNote() { return Boolean(inputEl && inputEl.value.trim().length > 0); },
+    open,
     reset,
-    expand,
-    collapse,
-    reclampForExpanded,
+    canCopySelectionFromInput,
+    consumeAutoFocusSelectionChange,
+    isRecentInputInteraction,
     handleGlobalKeydown,
   };
 }
@@ -310,12 +410,7 @@ export interface NativeAnchorInput {
   sessionId?: string | null;
 }
 
-const GUTTER_CONTAINER_SELECTOR =
-  ".agent-body, .user-card, .icard, .inbox-card, .question-card, .block-failure, .artifact-doc, .fv-md-article";
-const STRUCTURED_FILE_SELECTOR =
-  ".fv-code-surface, .fv-data-table, .fv-tree-card, .fv-jsonl-list, .fv-diff-table";
-
-/** Builds a deduplicable bridge payload for the native Liquid Glass floating selection annotator. */
+/** Builds a deduplicable bridge payload for the native Liquid Glass inline `Reply` capsule. */
 export function buildNativeSelectionAnchorPayload(input: NativeAnchorInput): Record<string, unknown> | null {
   const visible = input.lines.filter((l) => l.bottom > 0 && l.top < input.visibleBottom);
   if (!visible.length) return null;
@@ -327,11 +422,6 @@ export function buildNativeSelectionAnchorPayload(input: NativeAnchorInput): Rec
     if (l.left < minLeft) minLeft = l.left;
     if (l.right > maxRight) maxRight = l.right;
   }
-  const gutterContainer = input.startEl.closest<HTMLElement>(GUTTER_CONTAINER_SELECTOR);
-  const isStructuredFile = Boolean(input.startEl.closest(STRUCTURED_FILE_SELECTOR));
-  const preferLeftGutter = Boolean(gutterContainer) && !isStructuredFile;
-  const containerLeft = gutterContainer ? gutterContainer.getBoundingClientRect().left : minLeft;
-  const gutterEdgeX = Math.min(minLeft, containerLeft);
   const payload: Record<string, unknown> = {
     visible: true,
     rect: {
@@ -341,8 +431,6 @@ export function buildNativeSelectionAnchorPayload(input: NativeAnchorInput): Rec
       h: Math.max(1, Math.round(lastLine.bottom - firstLine.top)),
     },
     firstLineHeight: Math.max(12, Math.round(firstLine.bottom - firstLine.top)),
-    gutterEdgeX: Math.round(gutterEdgeX),
-    preferLeftGutter,
     topLimit: Math.round(input.topLimit),
     bottomLimit: Math.round(input.bottomLimit),
     text: input.text,
@@ -424,7 +512,7 @@ export function createNativeAnchorBridge(
       if (mightBeOpen || visible) hide({ scrolling: true });
       clearTimeout(scrollTimer);
       if (shouldReanchor()) {
-        scrollTimer = window.setTimeout(reanchor, 100); // design-lint: allow (re-anchor native orb after scroll settles)
+        scrollTimer = window.setTimeout(reanchor, 100); // design-lint: allow (re-anchor native capsule after scroll settles)
       }
     },
     cancelPendingScroll() {

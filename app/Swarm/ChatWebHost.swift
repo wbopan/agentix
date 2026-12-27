@@ -566,6 +566,11 @@ final class ChatWebHost {
 #endif
         webView.composer = composer
         webView.selectionAnchor = selectionAnchor
+        selectionAnchor.apiProvider = { [weak self] in self?.apiProvider?() }
+        selectionAnchor.sessionIDProvider = { [weak self] in self?.currentVoiceSessionID }
+        selectionAnchor.onWillStartVoice = { [weak self] in
+            self?.suspendVoiceInput()
+        }
         selectionAnchor.onCopy = { [weak self] text in
             Pasteboard.string = text
             Haptics.copied()
@@ -573,6 +578,9 @@ final class ChatWebHost {
         }
         selectionAnchor.onClearSelection = { [weak self] in
             self?.sendCommand("clearSelection")
+        }
+        selectionAnchor.onHighlightChanged = { [weak self] active in
+            self?.sendCommand("selectionHighlight", payload: active)
         }
         selectionAnchor.onCommit = { [weak self] sel, note in
             guard let self else { return false }
@@ -1154,6 +1162,10 @@ final class ChatWebHost {
     func handleComposer(_ event: ComposerEvent) {
         switch event {
         case .send(let text, let mode, let attachments):
+            if selectionAnchor.current != nil {
+                selectionAnchor.clear()
+                sendCommand("clearSelection")
+            }
             onInteraction?()
             onAction?(.send(text: text, mode: mode, attachments: attachments))
             // The page holds the room of the emptied draft until the sent message comes back.
@@ -1186,6 +1198,10 @@ final class ChatWebHost {
         case .previewImages(let urls, let index):
             onAction?(.previewImage(urls: urls, index: index))
         case .voiceStart:
+            if selectionAnchor.current != nil {
+                selectionAnchor.clear()
+                sendCommand("clearSelection")
+            }
             onInteraction?()
             setVoiceRecording(true)
             sendOrQueue(["type": "command", "name": "dismissProgress"])
@@ -1214,6 +1230,10 @@ final class ChatWebHost {
             webView.owner?.composerChanged(animated: animated)
             syncComposerCovers(animated: animated ? (Motion.springDuration, 7) : nil)
         case .interaction:
+            if selectionAnchor.current != nil, composer?.isEditing == true {
+                selectionAnchor.clear()
+                sendCommand("clearSelection")
+            }
             onInteraction?()
         }
     }

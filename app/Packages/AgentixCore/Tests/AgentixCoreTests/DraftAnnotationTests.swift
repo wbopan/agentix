@@ -64,17 +64,22 @@ struct DraftAnnotationTests {
         #expect(parsed.annotations[2].domHint == "header > button.primary-cta \"Deploy\"")
     }
 
-    @Test("Pill labels stay concise and readable")
+    @Test("Pill labels always preserve target excerpt or source alongside note")
     func pillLabels() {
         let chatNote = AnnotationCodec.makeText(excerpt: "Long excerpt", note: "Tighten this", source: .chat)!
-        #expect(chatNote.pillLabel == "Tighten this")
+        #expect(chatNote.targetPreview == "Long excerpt")
+        #expect(chatNote.pillLabel == "“Long excerpt” Tighten this")
+
+        let chatBare = AnnotationCodec.makeText(excerpt: "Bare excerpt", note: "", source: .chat)!
+        #expect(chatBare.pillLabel == "Bare excerpt")
 
         let fileNote = AnnotationCodec.makeText(
             excerpt: "let x = 1",
             note: "Use token",
             source: .init(kind: "file", label: "Theme.swift#L42", location: "/home/ada/Theme.swift", lines: "42")
         )!
-        #expect(fileNote.pillLabel == "Theme.swift#L42: Use token")
+        #expect(fileNote.targetPreview == "Theme.swift#L42: let x = 1")
+        #expect(fileNote.pillLabel == "Theme.swift#L42 “let x = 1” Use token")
 
         let regionNoNote = AnnotationCodec.makeRegion(
             source: .init(kind: "image", label: "chart.png", location: "/home/ada/chart.png"),
@@ -82,6 +87,7 @@ struct DraftAnnotationTests {
             attachmentID: "a",
             attachmentName: "snip-chart.jpg"
         )
+        #expect(regionNoNote.targetPreview == "chart.png")
         #expect(regionNoNote.pillLabel == "chart.png")
     }
 
@@ -114,5 +120,13 @@ struct DraftAnnotationTests {
         #expect(p2.annotations.count == 1)
         #expect(p2.annotations[0].source.kind == "web")
         #expect(p2.annotations[0].source.page == nil)
+
+        // Interior blank lines inside multiline Quote/Note survive even if trailing spaces were trimmed.
+        let multilineTrimmed = "<annotations>\n[1] text (Chat)\nQuote: Paragraph one\n\n  Paragraph two\nNote: First point\n\n  Second point\n</annotations>\n\nBody"
+        let p3 = AnnotationCodec.split(multilineTrimmed)
+        #expect(p3.annotations.count == 1)
+        #expect(p3.annotations[0].excerpt == "Paragraph one\n\nParagraph two")
+        #expect(p3.annotations[0].note == "First point\n\nSecond point")
+        #expect(p3.body == "Body")
     }
 }

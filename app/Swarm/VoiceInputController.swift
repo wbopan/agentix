@@ -34,6 +34,10 @@ final class VoiceInputController {
     private let apiProvider: () -> API?
     private let deliver: ([String: Any]) -> Void
     private let drafts = VoiceDrafts.shared
+    /// Ephemeral controllers (inline `Reply` capsules) never persist drafts into a chat's
+    /// `VoiceDrafts` tray and never upload standalone WAV attachments.
+    private let ephemeral: Bool
+    private static weak var activeController: VoiceInputController?
 
     private var phase: Phase = .idle
     private var runToken: Int = 0
@@ -61,8 +65,13 @@ final class VoiceInputController {
     private var streamTask: Task<Void, Never>?
     private var finishTimeoutTask: Task<Void, Never>?
 
-    init(apiProvider: @escaping () -> API?, deliver: @escaping ([String: Any]) -> Void) {
+    init(
+        apiProvider: @escaping () -> API?,
+        ephemeral: Bool = false,
+        deliver: @escaping ([String: Any]) -> Void
+    ) {
         self.apiProvider = apiProvider
+        self.ephemeral = ephemeral
         self.deliver = deliver
     }
 
@@ -77,16 +86,28 @@ final class VoiceInputController {
     }
 
     func start(sessionId: String?) {
-        if isActive {
-            suspend()
+        if let other = Self.activeController, other !== self, other.isActive {
+            if other.ephemeral {
+                other.cancel()
+            } else {
+                other.suspend()
+            }
         }
+        if isActive {
+            if ephemeral {
+                cancel()
+            } else {
+                suspend()
+            }
+        }
+        Self.activeController = self
         runToken += 1
         let token = runToken
         resetState()
         phase = .recording
         startedAt = Date()
         chatId = sessionId
-        draftID = drafts.begin(chat: sessionId ?? "")
+        draftID = drafts.begin(chat: ephemeral ? "__inline-ephemeral__" : (sessionId ?? ""))
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -137,7 +158,10 @@ final class VoiceInputController {
         let wasActive = isActive
         let id = draftID
         stopEverything()
-        if let id { drafts.cancelled(id) }
+        if let id {
+            if ephemeral { drafts.remove(id) }
+            else { drafts.cancelled(id) }
+        }
         if wasActive {
             deliver(["type": "voice", "kind": "cancelled"])
         }
@@ -151,8 +175,12 @@ final class VoiceInputController {
         let id = draftID
         stopEverything()
         if let id {
-            Telemetry.log("voice_suspended", ["seconds": drafts.seconds(id)])
-            drafts.release(id)
+            if ephemeral {
+                drafts.remove(id)
+            } else {
+                Telemetry.log("voice_suspended", ["seconds": drafts.seconds(id)])
+                drafts.release(id)
+            }
         }
         if wasActive {
             deliver(["type": "voice", "kind": "cancelled"])
@@ -277,7 +305,7 @@ final class VoiceInputController {
     private func completeFinal(token: Int, text: String, mode: FinishMode) {
         guard runToken == token, !recovering else { return }
         var audioPath: String?
-        if !text.isEmpty, let id = draftID, let pcm = drafts.pcm(id) {
+        if !ephemeral, !text.isEmpty, let id = draftID, let pcm = drafts.pcm(id) {
             audioPath = VoiceDrafts.attach(api: apiProvider(), pcm: pcm, config: directConfig)
         }
         deliverFinal(token: token, text: text, mode: mode, audioPath: audioPath)
@@ -298,7 +326,7 @@ final class VoiceInputController {
         ]
         if let audioPath { event["audioPath"] = audioPath }
         if let id {
-            if text.isEmpty {
+            if ephemeral || text.isEmpty {
                 drafts.remove(id)
             } else {
                 // The file goes once the composer says the text is in (`voiceDelivered`).
@@ -321,7 +349,9 @@ final class VoiceInputController {
         let wasRecovering = recovering
         stopEverything()
         if let id {
-            if wasRecovering {
+            if ephemeral {
+                drafts.remove(id)
+            } else if wasRecovering {
                 drafts.disown(id)  // transcribe already marked it failed: it waits for a retry
             } else {
                 drafts.release(id)
@@ -418,6 +448,7 @@ final class VoiceInputController {
 
     /// Mic off, stream and timers cancelled, state back to idle. The draft file is left to the caller.
     private func stopEverything() {
+        if Self.activeController === self { Self.activeController = nil }
         runToken += 1
         createTask?.cancel()
         createTask = nil

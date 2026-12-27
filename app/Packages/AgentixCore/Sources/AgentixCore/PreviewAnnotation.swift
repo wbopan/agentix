@@ -330,70 +330,44 @@ public enum PreviewFilename {
     }
 }
 
-// MARK: - Option 1 Native Liquid Glass Floating Annotator Placement
+// MARK: - Inline Reply Capsule Placement (Claude Duet style)
 
-/// Placement geometry for the unified native Liquid Glass selection annotator across Chat,
-/// FileViewer, Artifact, Web, and PDF surfaces.
-///
-/// Option 1 layout:
-/// - On wide pointer screens with enough left margin (`availableLeftGutter >= minLeftGutterWidth`),
-///   anchors in the left gutter beside the selection's first visible line and blooms smoothly
-///   leftward on hover without covering any text above or inside the selection.
-/// - On narrow panes, FileViewer code views, or touch devices, falls back cleanly to the top-left
-///   edge above the selection (or below when near top chrome) and expands rightward.
-public struct SelectionOrbPlacement: Equatable, Sendable {
-    public enum Mode: Equatable, Sendable {
-        case leftGutter
-        case topLeftEdge
-    }
-
-    public let mode: Mode
+/// Placement geometry for the floating native Liquid Glass `Reply` capsule anchored directly above
+/// a text or region selection across Chat, FileViewer, Artifact, Web, PDF, and Image surfaces.
+public struct InlineReplyPlacement: Equatable, Sendable {
     public let origin: CGPoint
     public let size: CGSize
-    public let expandedWidth: CGFloat
-    public let alignsTrailing: Bool
+    public let placedAbove: Bool
 
-    public init(
-        mode: Mode,
-        origin: CGPoint,
-        size: CGSize,
-        expandedWidth: CGFloat,
-        alignsTrailing: Bool
-    ) {
-        self.mode = mode
+    public init(origin: CGPoint, size: CGSize, placedAbove: Bool) {
         self.origin = origin
         self.size = size
-        self.expandedWidth = expandedWidth
-        self.alignsTrailing = alignsTrailing
+        self.placedAbove = placedAbove
     }
 }
 
-public enum SelectionOrbLayout {
+public enum InlineReplyLayout {
     public static let edgePadding: CGFloat = 12
-    public static let gutterGap: CGFloat = 10
-    public static let minLeftGutterWidth: CGFloat = 186
-    public static let defaultExpandedWidth: CGFloat = 248
-    public static let fallbackExpandedWidth: CGFloat = 252
-    public static let macOrbSize: CGFloat = 30
-    public static let macPillHeight: CGFloat = 32
-    public static let touchOrbSize: CGFloat = 36
-    public static let touchPillHeight: CGFloat = 38
+    public static let defaultWidth: CGFloat = 300
+    public static let minWidth: CGFloat = 180
+    public static let macHeight: CGFloat = 36
+    public static let touchHeight: CGFloat = 40
+    public static let macGap: CGFloat = 8
+    public static let touchGap: CGFloat = 10
 
+    /// Anchors the `Reply` capsule at the top-left edge directly above the first visible line of the
+    /// selection, clamping within `[edgePadding, containerWidth - edgePadding]` and falling back
+    /// below the selection only when placing above would collide with `topLimit`.
     public static func place(
         containerSize: CGSize,
         selectionRect: CGRect?,
-        firstLineHeight: CGFloat? = nil,
-        gutterEdgeX: CGFloat? = nil,
         topLimit: CGFloat = 8,
         bottomLimit: CGFloat? = nil,
-        expanded: Bool,
-        hasNoteText: Bool = false,
-        isTouch: Bool = false,
-        preferLeftGutter: Bool = true
-    ) -> SelectionOrbPlacement {
-        let orbSize = isTouch ? touchOrbSize : macOrbSize
-        let pillHeight = isTouch ? touchPillHeight : macPillHeight
-        let curH = expanded ? pillHeight : orbSize
+        isTouch: Bool = false
+    ) -> InlineReplyPlacement {
+        let curH = isTouch ? touchHeight : macHeight
+        let curW = min(defaultWidth, max(minWidth, containerSize.width - edgePadding * 2))
+        let gap = isTouch ? touchGap : macGap
         let effectiveBottom = min(
             containerSize.height - edgePadding,
             bottomLimit ?? (containerSize.height - edgePadding)
@@ -401,60 +375,35 @@ public enum SelectionOrbLayout {
         let safeBottom = max(topLimit + curH, effectiveBottom)
 
         guard let rect = selectionRect, rect.width > 0 || rect.height > 0 else {
-            let expW = min(fallbackExpandedWidth, max(180, containerSize.width - edgePadding * 2))
-            let curW = expanded ? expW : orbSize
             let x = max(edgePadding, (containerSize.width - curW) / 2)
             let y = max(topLimit, safeBottom - curH - 8)
-            return SelectionOrbPlacement(
-                mode: .topLeftEdge,
+            return InlineReplyPlacement(
                 origin: CGPoint(x: x.rounded(), y: y.rounded()),
-                size: CGSize(width: curW, height: curH),
-                expandedWidth: expW,
-                alignsTrailing: false
+                size: CGSize(width: curW.rounded(), height: curH),
+                placedAbove: true
             )
         }
 
-        let anchorEdgeX = min(rect.minX, gutterEdgeX ?? rect.minX)
-        let availableLeftGutter = anchorEdgeX - edgePadding - gutterGap
-
-        if preferLeftGutter && !isTouch && availableLeftGutter >= minLeftGutterWidth {
-            let expW = min(defaultExpandedWidth, availableLeftGutter)
-            let curW = expanded ? expW : orbSize
-            let rightEdge = anchorEdgeX - gutterGap
-            let x = max(edgePadding, rightEdge - curW)
-            let lineH = max(12, min(firstLineHeight ?? rect.height, 32))
-            let midY = rect.minY + lineH / 2
-            let y = clamp(midY - curH / 2, lo: topLimit, hi: max(topLimit, safeBottom - curH))
-            return SelectionOrbPlacement(
-                mode: .leftGutter,
-                origin: CGPoint(x: x.rounded(), y: y.rounded()),
-                size: CGSize(width: curW, height: curH),
-                expandedWidth: expW,
-                alignsTrailing: true
-            )
-        }
-
-        let expW = min(fallbackExpandedWidth, max(180, containerSize.width - edgePadding * 2))
-        let curW = expanded ? expW : orbSize
-        let gap: CGFloat = isTouch ? 10 : 6
         let aboveY = rect.minY - curH - gap
         let belowY = rect.maxY + gap
         let rawY: CGFloat
+        let placedAbove: Bool
         if aboveY >= topLimit {
             rawY = aboveY
+            placedAbove = true
         } else if belowY + curH <= safeBottom {
             rawY = belowY
+            placedAbove = false
         } else {
             rawY = aboveY
+            placedAbove = true
         }
         let y = clamp(rawY, lo: topLimit, hi: max(topLimit, safeBottom - curH))
         let x = clamp(rect.minX, lo: edgePadding, hi: max(edgePadding, containerSize.width - edgePadding - curW))
-        return SelectionOrbPlacement(
-            mode: .topLeftEdge,
+        return InlineReplyPlacement(
             origin: CGPoint(x: x.rounded(), y: y.rounded()),
-            size: CGSize(width: curW, height: curH),
-            expandedWidth: expW,
-            alignsTrailing: false
+            size: CGSize(width: curW.rounded(), height: curH),
+            placedAbove: placedAbove
         )
     }
 
