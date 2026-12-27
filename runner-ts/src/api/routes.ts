@@ -3,7 +3,7 @@
 
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
-import { api as wire } from "@agentix/protocol";
+import { api as wire, tunnelLogPath } from "@agentix/protocol";
 import { AcpDetached, AcpError } from "../acp/rpc";
 import { shuttingDown } from "../env/lifecycle";
 import { log, now as nowSec, RECENT, remember } from "../env/log";
@@ -176,7 +176,7 @@ export function buildRouter(deps: RouteDeps): Router {
     const err = e as { code?: string; message?: string };
     if (err?.code === "ENOENT") return json(404, { error: "not found" });
     if (err?.code === "EACCES" || err?.code === "EPERM") return json(403, { error: String(err.message || err) });
-    log(req.method, req.url, "failed", e);
+    log(req.method, tunnelLogPath(req.url), "failed", e);
     return json(500, { error: String(err?.message ?? e) });
   };
 
@@ -184,19 +184,29 @@ export function buildRouter(deps: RouteDeps): Router {
   const origHandle = router.handle.bind(router);
   router.handle = async (req: ApiRequest): Promise<ApiResponse> => {
     if (shuttingDown()) return json(503, { error: "runner restarting" });
-    const t0 = nowSec();
-    const res = await origHandle(req);
-    const ms = (nowSec() - t0) * 1000;
-    const qi = req.url.indexOf("?");
-    const p = qi < 0 ? req.url : req.url.slice(0, qi);
-    if (!p.endsWith("/telemetry")) {
-      remember("http", { method: req.method, path: req.url.slice(0, 160), status: res.status, ms: Math.round(ms * 10) / 10 });
+    const started = Date.now();
+    const path = tunnelLogPath(req.url);
+    const timed = path !== "/v1/events" && !path.startsWith("/v1/telemetry");
+    const warning = timed ? setTimeout(() => {
+      if (req.signal?.aborted || shuttingDown()) return;
+      log("http_inflight", JSON.stringify({ method: req.method, path, ms: Date.now() - started }));
+    }, 20_000) : undefined;
+    warning?.unref();
+    let res: ApiResponse;
+    try {
+      res = await origHandle(req);
+    } finally {
+      clearTimeout(warning);
     }
-    if (!shuttingDown() && !p.endsWith("/events") && !p.endsWith("/telemetry") && (ms > 1000 || res.status >= 500)) {
+    const ms = Date.now() - started;
+    if (!path.startsWith("/v1/telemetry")) {
+      remember("http", { method: req.method, path, status: res.status, ms });
+    }
+    if (!shuttingDown() && timed && (ms > 1000 || res.status >= 500)) {
       store.telemetry.record("http_slow", {
         ms,
         method: req.method,
-        path: p.replace(/\/[0-9a-f-]{36}/g, "/<id>"),
+        path,
         status: res.status,
       });
     }

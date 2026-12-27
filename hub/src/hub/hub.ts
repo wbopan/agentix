@@ -174,7 +174,7 @@ export class Hub implements DurableObject {
   }
 
   /** A machine's runner socket, unless it is closing/closed, still pre-hello, or has gone silent: closing/silent sockets are ended here. */
-  live(machine: string | undefined): WebSocket | undefined {
+  live(machine: string | undefined, unansweredSince?: number): WebSocket | undefined {
     if (!machine) return undefined;
     const sockets = this.ctx.getWebSockets(machine);
     for (let i = sockets.length - 1; i >= 0; i--) {
@@ -183,13 +183,19 @@ export class Hub implements DurableObject {
         this.ended(ws);
         continue;
       }
-      if (this.state(ws).ready === false) continue;
-      const last = this.ctx.getWebSocketAutoResponseTimestamp(ws);
-      if (last && Date.now() - last.getTime() > SILENT_MS) {
-        this.trace("runner_silent", { machine, ms: Date.now() - last.getTime() });
+      const state = this.state(ws);
+      if (state.ready === false) continue;
+      const last = this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? state.helloAt;
+      if (last !== undefined && Date.now() - last > SILENT_MS) {
+        this.trace("runner_silent", { machine, ms: Date.now() - last });
         try { ws.close(1011, "silent"); } catch { /* gone */ }
         this.webSocketClose(ws);
         continue;
+      }
+      // If no ping arrived during a stalled read, check once more at the heartbeat deadline even
+      // when no further reads come in. A later ping or a replacement socket makes this harmless.
+      if (unansweredSince !== undefined && last !== undefined && last <= unansweredSince) {
+        setTimeout(() => this.live(machine), last + SILENT_MS + 1 - Date.now());
       }
       return ws;
     }
@@ -368,7 +374,7 @@ export class Hub implements DurableObject {
         this.ctx.waitUntil(machines.giveShared(this, ws));
         // Its changes are followed again from where they stopped, then mark the socket ready for routing.
         relay.follow(this, ws);
-        ws.serializeAttachment({ ...this.state(ws), ready: true } satisfies RunnerState);
+        ws.serializeAttachment({ ...this.state(ws), ready: true, helloAt: Date.now() } satisfies RunnerState);
         // An idle runner can resume from the same cursor without sending any state changes.
         // Invalidate cached mirror details only once it can answer the clients' reloads.
         if (this.events.takeOfflineReads(machine)) this.broadcastEvent({ type: "reset", boot: this.events.boot() });

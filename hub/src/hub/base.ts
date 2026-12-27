@@ -53,6 +53,8 @@ export interface ClientSendInFlight {
 export interface RunnerState {
   /** False after WebSocket upgrade until `hello` + `follow(ws)` finish; undefined on legacy pre-deploy sockets. */
   ready?: boolean;
+  /** Heartbeat baseline until the first ping. */
+  helloAt?: number;
   always_on?: boolean;
   events?: number;
   /** The machine new conversations start on (the cloud runtime's hello says so; its name is its own config). */

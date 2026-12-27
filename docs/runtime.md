@@ -26,6 +26,14 @@ Include the watch service if enabled. Keep the data directories intact.
 Without either service manager, use `runtime/install.sh --manager none`, then run
 `runtime/keep.sh hub` and `runtime/keep.sh runner` in separate foreground sessions.
 
+## Diagnose a slow request
+
+The runner logs `http_inflight` when a handler is still waiting after 20 seconds. If a relayed GET
+has no response headers after 45 seconds, the hub logs `no_answer` and returns HTTP 504 for that
+request. Both logs include the method, a redacted route and elapsed milliseconds. Other requests
+can continue on the same connection. The hub checks for more than 70 seconds of missing runner
+heartbeats before closing an open socket as silent.
+
 ## Connect a runner to another hub
 
 Use `runtime/install.sh --runner-only` with a configured `~/.config/agentix/` directory.

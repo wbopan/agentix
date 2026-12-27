@@ -117,6 +117,21 @@ export type HandedOff = z.infer<typeof HandedOff>;
 export type BoardMessage = Exclude<RunnerMessage, { type: "http_head" | "http_body" | "http_end" | "whose_answer" | "handed_off" }>;
 export type TunnelMessage = Extract<RunnerMessage, { type: "http_head" | "http_body" | "http_end" }>;
 
+// Only static route labels can enter diagnostics. Even path segments may be filenames or credentials.
+const routeLabels = new Set((
+  "archive artifacts asr board brain calls cancel check commands complete control direct dismiss dream error events " +
+  "file files fs icon info instructions items media memory messages meta model names notifications organize overview " +
+  "plugins prefs presence processes read recordings reports requests sessions settings state status summary telemetry " +
+  "timeline turn uploads usage agents whose write"
+).split(" "));
+
+export function tunnelLogPath(url: string): string {
+  const [root, version, ...parts] = url.split(/[?#]/, 1)[0].split("/", 7);
+  if (root !== "" || version !== "v1") return "/*";
+  if (parts[0] === "fs") return "/v1/fs/*";
+  return ["/v1", ...parts.map(part => routeLabels.has(part) ? part : "*")].join("/");
+}
+
 // Hub → runner ----------------------------------------------------------------------------------------------------
 
 /** A board turn: run `text` in the agent's conversation (`session_id` null starts a new one). */
