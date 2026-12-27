@@ -28,7 +28,7 @@ export interface TestHub {
   sessions: Map<string, Session>;
   // A change on the runner's event stream, as the runner writes it.
   emit(event: Record<string, unknown>): void;
-  // Marks an agent idle with >=180k context and >=45m idle gap so the next plain user message triggers real Hub auto-recycle.
+  // Marks an agent idle with >=180k context and >=60m idle gap so the next plain user message triggers real Hub auto-recycle.
   makeRecycleEligible(sessionId: string): void;
   close(): Promise<void>;
 }
@@ -179,7 +179,7 @@ export async function startHub(): Promise<TestHub> {
     makeRecycleEligible(sessionId: string) {
       const db = new DatabaseSync(path.join(data, "hub.db"));
       try {
-        const idleAt = Date.now() - 60 * 60 * 1000;
+        const idleAt = Date.now() - 65 * 60 * 1000;
         const res = db.prepare("UPDATE agents SET working = 0, local_busy = 0, turn_outcome = '', context_used = 220000, last_idle_at = ? WHERE session_id = ?").run(idleAt, sessionId);
         if (!res.changes) throw new Error(`agent for session ${sessionId} not found in hub.db`);
       } finally {
