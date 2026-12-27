@@ -6,6 +6,9 @@ import { webRoot, assert, webkitPage, assertAgentSpans } from "./helpers";
 test("chat switch @gate", async ({ browser, baseURL }) => {
   await runChatSwitchTest(browser, baseURL);
 });
+test("mac switch zero white-flash and bubble stability @gate", async ({ browser, baseURL }) => {
+  await runMacSwitchStabilityTest(browser, baseURL);
+});
 test("board @gate", async ({ browser, baseURL }) => {
   await runBoardTest(browser, baseURL);
 });
@@ -120,6 +123,224 @@ async function runChatSwitchTest(browser, baseUrl) {
     `chat switch: empty and failed chats should report their own first frame without a loading delay: ${JSON.stringify(timing)}`);
   await page.close();
   console.log(`chat switch test: PASSED (hidden ${hiddenFrames} frames)`);
+}
+
+// Mac session-switch regression gate:
+// 1. Switching between ready cached chats (including rapid A -> B -> C) swaps synchronously with
+//    zero `#root.arriving` blank white frames, parks at bottom on frame 1, and emits `arrived`.
+// 2. Trailing `patch({ members })` and board-wide `/v1/agent-labels` updates never replay
+//    `.morph-in` / `growHeight` on unchanged explicit agent bubbles (including bubbles with
+//    backticks or `@mentions`) or `.icard-receipt.morph-in` on already-answered cards, while
+//    still updating resolved mention labels in place and animating genuine `update_message` edits.
+// 3. During a `nativeCover: true` switch, `scroll.isArriving()` suppresses premature patch
+//    entrance animations before arrival completes.
+async function runMacSwitchStabilityTest(browser, baseUrl) {
+  const page = await webkitPage(browser, { viewport: { width: 1100, height: 900 }, colorScheme: "light" });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  await page.addInitScript(() => {
+    window.__looksSeq = 0;
+    window.SwarmDemoComplete = (reqPath) => {
+      if (reqPath !== "/v1/agent-labels") return null;
+      window.__looksSeq += 1;
+      if (window.__looksSeq === 1) {
+        return {
+          labels: { lead: "Lead" },
+          looks: { lead: { name: "lead", label: "Lead", shape: "bolt", color: "#215B8B" } },
+          pending: true,
+        };
+      }
+      return {
+        labels: { lead: "Lead", peer2: "Peer Two" },
+        looks: {
+          lead: { name: "lead", label: "Lead", shape: "bolt", color: "#215B8B" },
+          peer2: { name: "peer2", label: "Peer Two", shape: "spark", color: "#2E7D32" },
+        },
+      };
+    };
+  });
+  await page.goto(`${baseUrl}/index.html?demo=none&platform=mac`, { waitUntil: "networkidle" });
+
+  const res = await page.evaluate(async () => {
+    const raf = () => new Promise((r) => requestAnimationFrame(r));
+    const pollUntil = async (pred, timeoutMs = 2000) => {
+      const deadline = performance.now() + timeoutMs;
+      while (!pred() && performance.now() < deadline) await raf();
+      return pred();
+    };
+    const makeItems = (prefix) => Array.from({ length: 12 }, (_, i) => ([
+      { id: `${prefix}-u${i}`, ord: i * 2 + 1, kind: "user", ts: 1700000000 + i * 20, text: `Turn ${prefix} ${i}` },
+      {
+        id: `${prefix}-m${i}`, ord: i * 2 + 2, kind: "tool", ts: 1700000005 + i * 20,
+        tool: {
+          name: "user_message", status: "done",
+          msg: {
+            ids: [`msg_${prefix === "a" ? 100 : prefix === "b" ? 200 : 300}${i}`],
+            head_id: `msg_${prefix === "a" ? 100 : prefix === "b" ? 200 : 300}${i}`,
+            bubbles: [i % 2 === 0
+              ? `Reply ${prefix} ${i} mentioning \`ChatWebHost.swift\` and @lead`
+              : `Reply ${prefix} ${i} with only \`inline_code\` and no mentions.`],
+            last_message: true,
+          },
+        },
+      },
+    ])).flat();
+
+    const itemsA = makeItems("a");
+    const itemsB = makeItems("b").concat([
+      {
+        id: "b-card", ord: 100, kind: "tool", ts: 1700001000,
+        tool: {
+          name: "user_message", status: "done",
+          msg: {
+            ids: ["msg_501"], head_id: "msg_501",
+            bubbles: ["Decision card intro with `code`."],
+            card: {
+              blocks: [
+                { type: "header", text: "Deploy check" },
+                { type: "actions", elements: [{ type: "button", id: "ok", label: "Deploy", done_label: "Deployed", style: "primary" }] },
+              ],
+            },
+            last_message: true,
+          },
+        },
+      },
+      { id: "b-press", ord: 101, kind: "user", ts: 1700001005, text: 'Pressed the button "Deploy" (action_id: ok) on card msg_501.' },
+    ]);
+    const itemsC = makeItems("c");
+
+    // 1. Seed initial visible chat A and wait for cold arrival to finish.
+    window.SwarmChat.receive({ type: "setSession", sessionId: "A", title: "A", working: false, items: itemsA, members: [] });
+    await pollUntil(() => !document.getElementById("root").classList.contains("arriving"));
+
+    const root = document.getElementById("root");
+    let sawArrivingOnReadySwitch = false;
+    let spuriousAgentMorphs = 0;
+    let spuriousReceiptMorphs = 0;
+    let spuriousBubblePops = 0;
+    const mo = new MutationObserver((records) => {
+      for (const r of records) {
+        if (r.target === root && root.classList.contains("arriving")) {
+          sawArrivingOnReadySwitch = true;
+        }
+        if (r.target instanceof HTMLElement) {
+          if (r.target.classList.contains("morph-in") && r.target.classList.contains("agent-body")) {
+            spuriousAgentMorphs += 1;
+          }
+          if (r.target.classList.contains("morph-in") && r.target.classList.contains("icard-receipt")) {
+            spuriousReceiptMorphs += 1;
+          }
+          if (r.target.classList.contains("bubble-pop")) {
+            spuriousBubblePops += 1;
+          }
+        }
+      }
+    });
+    mo.observe(root, { attributes: true, attributeFilter: ["class"], subtree: true });
+
+    // 2. Rapid A -> C -> B switch between ready cached chats: zero .arriving white frames.
+    window.__swarmSent = [];
+    window.SwarmChat.receive({ type: "setSession", sessionId: "C", title: "C", working: false, items: itemsC, members: [] });
+    window.SwarmChat.receive({ type: "setSession", sessionId: "B", title: "B", working: false, items: itemsB, members: [] });
+    const frame1Gap = Math.round(document.documentElement.scrollHeight - (window.scrollY + window.innerHeight));
+    const arrivedB = await pollUntil(() => (window.__swarmSent || []).some((m) => m.action === "arrived" && m.sessionId === "B"));
+    const codeOnlyBubbleBefore = document.querySelector('[data-block-id="b-m1:b0"] .agent-body');
+
+    // 3. Deliver two trailing member patches (simulating model.load inline peers + model.loadPeers).
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "B",
+      members: [{ id: "lead", name: "lead", label: "Lead", conversation: "c-lead", shape: "bolt", color: "#215B8B", state: "idle" }],
+    });
+    await raf(); await raf();
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "B",
+      members: [
+        { id: "lead", name: "lead", label: "Lead Updated", conversation: "c-lead", shape: "bolt", color: "#215B8B", state: "idle" },
+        { id: "peer2", name: "peer2", label: "Peer Two", conversation: "c-p2", shape: "spark", color: "#2E7D32", state: "working" },
+      ],
+    });
+    await raf(); await raf();
+    mo.disconnect();
+
+    const codeOnlyBubbleAfter = document.querySelector('[data-block-id="b-m1:b0"] .agent-body');
+    const leadLabel = document.querySelector('[data-block-id="b-m0:b0"] .member-ref-name')?.textContent || "";
+    const histReceiptText = document.querySelector('[data-block-id="b-card:card"] .icard-receipt')?.textContent || "";
+
+    // 4. Genuine `update_message` text edit still runs .morph-in + growHeight.
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "B",
+      upsert: [{
+        id: "b-upd", ord: 200, kind: "tool", ts: 1700001200,
+        tool: {
+          name: "update_message", status: "done",
+          msg: { message_id: "msg_20011", text: "Edited reply line 1.\n\nEdited reply line 2 grows height." },
+        },
+      }],
+    });
+    await raf();
+    const editedEl = document.querySelector('[data-block-id="b-m11:b0"]');
+    const editedHasMorphIn = Boolean(editedEl?.querySelector(".agent-body.morph-in"));
+    const editedHasGrow = Boolean(editedEl && editedEl.getAnimations().some((a) => !a.animationName));
+
+    // 5. nativeCover: true switch keeps scroll.isArriving() active until arrival settles,
+    //    suppressing premature .bubble-pop on a trailing patch delivered mid-arrival.
+    window.__swarmSent = [];
+    let midArrivalPop = false;
+    const ncMo = new MutationObserver((records) => {
+      for (const r of records) {
+        if (r.target instanceof HTMLElement && r.target.classList.contains("bubble-pop")) midArrivalPop = true;
+      }
+    });
+    ncMo.observe(root, { attributes: true, attributeFilter: ["class"], subtree: true });
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "NC", title: "NC", working: false,
+      refreshing: true, nativeCover: true, items: itemsA,
+    });
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "NC",
+      upsert: [{
+        id: "nc-extra", ord: 999, kind: "tool", ts: 1700002000,
+        tool: {
+          name: "user_message", status: "done",
+          msg: { ids: ["msg_999"], head_id: "msg_999", bubbles: ["Arrived while nativeCover held arrival."], last_message: true },
+        },
+      }],
+    });
+    await raf(); await raf();
+    window.SwarmChat.receive({ type: "patch", sessionId: "NC", refreshing: false });
+    await pollUntil(() => (window.__swarmSent || []).some((m) => m.action === "arrived" && m.sessionId === "NC"));
+    ncMo.disconnect();
+
+    return {
+      sawArrivingOnReadySwitch,
+      frame1Gap,
+      arrivedB,
+      spuriousAgentMorphs,
+      spuriousReceiptMorphs,
+      spuriousBubblePops,
+      codeOnlyStableNode: codeOnlyBubbleBefore === codeOnlyBubbleAfter,
+      leadLabel,
+      histReceiptText,
+      editedHasMorphIn,
+      editedHasGrow,
+      midArrivalPop,
+    };
+  });
+
+  assert(errors.length === 0, `unexpected page errors: ${errors.join("; ")}`);
+  assert(!res.sawArrivingOnReadySwitch, `ready cached chat switch must not flash #root.arriving: ${JSON.stringify(res)}`);
+  assert(res.arrivedB && Math.abs(res.frame1Gap) <= 2,
+    `ready cached chat switch must park at bottom on frame 1 and emit arrived: ${JSON.stringify(res)}`);
+  assert(res.spuriousAgentMorphs === 0 && res.spuriousReceiptMorphs === 0 && res.spuriousBubblePops === 0,
+    `trailing members/looks patches must never replay bubble/receipt animations: ${JSON.stringify(res)}`);
+  assert(res.codeOnlyStableNode && res.leadLabel === "Lead Updated" && res.histReceiptText.includes("Deployed"),
+    `mention labels must update silently without touching code-only bubbles or card receipts: ${JSON.stringify(res)}`);
+  assert(res.editedHasMorphIn && res.editedHasGrow,
+    `genuine update_message edits must still animate .morph-in + growHeight: ${JSON.stringify(res)}`);
+  assert(!res.midArrivalPop,
+    `nativeCover switch must suppress premature patch bubble-pop while arriving: ${JSON.stringify(res)}`);
+  await page.close();
+  console.log("mac switch zero white-flash and bubble stability test: PASSED");
 }
 
 async function runBoardTest(browser, baseUrl) {

@@ -152,7 +152,7 @@ export function rememberImgDims(url: string, w: number, h: number): void {
 
 reloadSessionImgDims();
 
-export function installImageArrivalListener(root: HTMLElement): void {
+export function installImageArrivalListener(root: HTMLElement, isArriving?: () => boolean): void {
   const shownPictures = new Set<string>();
   document.addEventListener("load", (e) => {
     const img = e.target;
@@ -164,7 +164,7 @@ export function installImageArrivalListener(root: HTMLElement): void {
     const src = img.currentSrc || img.src;
     if (!src || src.startsWith("data:") || shownPictures.has(src)) return;
     shownPictures.add(src);
-    if (img.width < 48 || img.height < 48 || root.classList.contains("arriving")) return;
+    if (img.width < 48 || img.height < 48 || root.classList.contains("arriving") || isArriving?.()) return;
     img.classList.add("arrive");
   }, true);
 }
@@ -362,15 +362,49 @@ export function createAgentHelpers(deps: {
 
   function relevantMembersKey(text: string | undefined, requireBacktick: boolean): string {
     if (!text || (!appState.members.length && !appState.agentLooksKey)) return "";
-    if (requireBacktick && !text.includes("`") && !text.includes("@") && !text.includes("conversation://")) return "";
-    let out = "";
-    for (const m of appState.members) {
-      const conv = m.conversation || m.id || "";
-      if ((m.name && text.includes(m.name)) || (conv && text.includes(conv))) {
-        out += `${m.name}:${m.label || ""}:${m.conversation || m.id || ""}:${m.color || ""}:${m.shape || ""},`;
+    const hasAt = text.includes("@");
+    const hasConv = text.includes("conversation://");
+    if (requireBacktick && !hasAt && !hasConv) return "";
+    const tokens = new Set<string>();
+    if (hasAt) {
+      AGENT_ID_RE.lastIndex = 0;
+      for (let m: RegExpExecArray | null; (m = AGENT_ID_RE.exec(text));) {
+        if (m[3]) tokens.add(m[3]);
       }
     }
-    return out + (appState.agentLooksKey || "");
+    if (hasConv) {
+      const convRe = /conversation:\/\/([A-Za-z0-9_-]+)/g;
+      for (let m: RegExpExecArray | null; (m = convRe.exec(text));) {
+        if (m[1]) tokens.add(m[1]);
+      }
+    }
+    if (!tokens.size) {
+      if (requireBacktick) return "";
+      let out = "";
+      for (const m of appState.members) {
+        const conv = m.conversation || m.id || "";
+        if ((m.name && text.includes(m.name)) || (conv && text.includes(conv))) {
+          out += `${m.name}:${m.label || ""}:${m.conversation || m.id || ""}:${m.color || ""}:${m.shape || ""},`;
+        }
+      }
+      return out;
+    }
+    const looks = appState.agentLooks || {};
+    let out = "";
+    for (const token of tokens) {
+      const member = appState.members.find((m) => m.name === token || (m.conversation || m.id) === token);
+      if (member && member.name) {
+        out += `${token}=m:${member.name}:${member.label || ""}:${member.conversation || member.id || ""}:${member.color || ""}:${member.shape || ""};`;
+        continue;
+      }
+      const agent = looks[token] || (hasConv ? Object.values(looks).find((a) => a.conversation === token) : undefined);
+      if (agent) {
+        out += `${token}=l:${agent.name || token}:${agent.label || ""}:${agent.conversation || ""}:${agent.color || ""}:${agent.shape || ""};`;
+      } else {
+        out += `${token}=?;`;
+      }
+    }
+    return out;
   }
 
   function memberChipHtml(name: string, extraClass?: string, subagent?: boolean): string {

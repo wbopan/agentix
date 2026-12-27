@@ -80,6 +80,11 @@ enum PageTransition {
         override var isOpaque: Bool { false }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            updateColor()
+        }
+
         override func viewDidChangeEffectiveAppearance() {
             super.viewDidChangeEffectiveAppearance()
             updateColor()

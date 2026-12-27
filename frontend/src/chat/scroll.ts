@@ -1,7 +1,8 @@
 // Explicit scroll anchoring, floor spacer, visual viewport sync, dock height sync, arrival reveal,
 // back-to-bottom navigation state, composer state sync, and drag-and-drop file forwarding.
+import { installFileDropForwarder } from "./drop";
 import { L as LBase } from "./format";
-import { CHAT_MOTION_SPEED, layoutDocTop, motionMs, type FoldAnchor, type PinState } from "./motion";
+import { layoutDocTop, motionMs, type FoldAnchor, type PinState } from "./motion";
 import type { AppState, DockState, ProgressRow } from "./types";
 
 export interface ScrollDeps {
@@ -310,6 +311,10 @@ export function createScrollController(deps: ScrollDeps) {
     postToSwift({ action: "arrived", sessionId, loading: appState.loading && !appState.itemsMap.size, contentHeight: h });
   }
 
+  function isArriving(): boolean {
+    return arriveUntil > 0 || root.classList.contains("arriving");
+  }
+
   function prepareArrive(nativeCover = false): void {
     if (reduceMotion.matches) return;
     if (nativeCover) root.classList.remove("arriving");
@@ -318,6 +323,8 @@ export function createScrollController(deps: ScrollDeps) {
 
   function arrive(nativeCover = false): void {
     if (reduceMotion.matches) {
+      arriveUntil = 0;
+      arriveOk = 0;
       root.classList.remove("arriving");
       const id = appState.sessionId;
       requestAnimationFrame(() => reportArrival(id));
@@ -333,6 +340,25 @@ export function createScrollController(deps: ScrollDeps) {
     arriveOk = 0;
     prepareArrive(nativeCover);
     followBottom(300);
+  }
+
+  function arriveInstant(): void {
+    const id = appState.sessionId;
+    arriveUntil = 0;
+    arriveOk = 0;
+    root.classList.remove("arriving");
+    snapUntil = performance.now() + 800;
+    const target = Math.max(0, contentHeight() - window.innerHeight);
+    if (Math.abs(window.scrollY - target) >= 1) setScroll(target);
+    pinBlock();
+    followBottom(300);
+    requestAnimationFrame(() => {
+      if (appState.screen !== "chat" || appState.sessionId !== id) return;
+      const end = Math.max(0, contentHeight() - window.innerHeight);
+      if (stickToBottom && Math.abs(window.scrollY - end) >= 1) setScroll(end);
+      reportContentHeight();
+      reportArrival(id);
+    });
   }
 
   function arrived(): void {
@@ -860,42 +886,7 @@ export function createScrollController(deps: ScrollDeps) {
   contentObserver.observe(root, { box: "border-box" });
   if (pendingTray) new ResizeObserver(() => syncDock()).observe(pendingTray);
 
-  // Drag-and-drop files anywhere on the page -> composer
-  if (dropRing) {
-    let dragDepth = 0;
-    const hasFiles = (e: DragEvent) => Boolean(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"));
-    const canDrop = () => appState.screen !== "none" && !appState.readOnly;
-    window.addEventListener("dragenter", (e) => {
-      if (!hasFiles(e) || !canDrop()) return;
-      dragDepth += 1;
-      window.SwarmMotion?.present(dropRing, true, "fade", { speed: CHAT_MOTION_SPEED });
-    });
-    window.addEventListener("dragover", (e) => { if (hasFiles(e) && canDrop()) e.preventDefault(); });
-    const resetDrag = () => { dragDepth = 0; window.SwarmMotion?.present(dropRing, false, "fade", { speed: CHAT_MOTION_SPEED }); };
-    window.addEventListener("dragleave", (e) => {
-      if (e.relatedTarget == null) { resetDrag(); return; }
-      dragDepth = Math.max(0, dragDepth - 1);
-      if (dragDepth === 0) window.SwarmMotion?.present(dropRing, false, "fade", { speed: CHAT_MOTION_SPEED });
-    });
-    window.addEventListener("dragend", resetDrag);
-    window.addEventListener("blur", resetDrag);
-    window.addEventListener("drop", (e) => {
-      resetDrag();
-      if (!hasFiles(e) || !canDrop()) return;
-      e.preventDefault();
-      const draftId = appState.draftId;
-      const files = Array.from(e.dataTransfer!.files || []).slice(0, 10);
-      Promise.all(files.map((f) => new Promise((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve({ name: f.name, mime: f.type || "application/octet-stream", data: String(reader.result).replace(/^data:[^,]*,/, "") });
-        reader.onerror = () => resolve(null);
-        reader.readAsDataURL(f);
-      }))).then((list) => {
-        const out = list.filter(Boolean);
-        if (out.length && draftId === appState.draftId && canDrop()) postToSwift({ action: "composerFiles", draftId, files: out });
-      });
-    });
-  }
+  installFileDropForwarder(dropRing, appState, postToSwift);
 
   return {
     composer,
@@ -917,8 +908,10 @@ export function createScrollController(deps: ScrollDeps) {
     preserveFloor,
     holdFloor,
     stabilize,
+    isArriving,
     prepareArrive,
     arrive,
+    arriveInstant,
     followBottom,
     followNow,
     syncDock,

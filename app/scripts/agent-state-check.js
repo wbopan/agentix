@@ -1293,3 +1293,41 @@ if (bad) process.exit(1);
   }
   console.log("iOS native parity & haptics lint: PASSED");
 }
+
+// macOS session-switch zero-white-flash guard:
+// - ChatWebHost must not lay a solid paper VeilView over macOS WKWebView during session swaps,
+//   must keep swapAwaitsArrived = key.hasPrefix("session:") on macOS, and must set
+//   underPageBackgroundColor = .systemBackground to match paper across appearances.
+// - macOS NavigationSplitView detail must not overlay `.splitCover(nav.pendingSplit)` across the
+//   entire split detail (chat + composer + right pane).
+{
+  const hostSrc = fs.readFileSync(swiftPath("ChatWebHost.swift"), "utf8");
+  const appSrc = fs.readFileSync(swiftPath("SwarmApp.swift"), "utf8");
+  const ptSrc = fs.readFileSync(swiftPath("PageTransition.swift"), "utf8");
+  const problems = [];
+
+  if (!hostSrc.includes("webView.underPageBackgroundColor = .systemBackground")) {
+    problems.push("ChatWebHost.swift: macOS WKWebView must set underPageBackgroundColor = .systemBackground");
+  }
+  const swapSlice = hostSrc.split("private func swap(to key: String)")[1]?.split("func armSwap()")[0] || "";
+  if (swapSlice.includes("swapAwaitsArrived = swapCover == nil")) {
+    problems.push("ChatWebHost.swift: macOS swap(to:) must not disable swapAwaitsArrived when swapCover != nil");
+  }
+  const macSwapElse = swapSlice.split("#else")[1]?.split("#endif")[0] || "";
+  if (macSwapElse.includes("PageTransition.cover(") || !macSwapElse.includes('swapAwaitsArrived = key.hasPrefix("session:")')) {
+    problems.push("ChatWebHost.swift: macOS swap(to:) must skip solid VeilView cover and set swapAwaitsArrived = key.hasPrefix(\"session:\")");
+  }
+  const macDetailSlice = appSrc.split("NavigationSplitView(columnVisibility: sidebarColumns)")[1]?.split("#else")[0] || "";
+  if (macDetailSlice.includes(".splitCover(nav.pendingSplit)")) {
+    problems.push("SwarmApp.swift: macOS detail view must not overlay .splitCover(nav.pendingSplit) across the full split column");
+  }
+  if (!ptSrc.includes("override func viewDidMoveToWindow()")) {
+    problems.push("PageTransition.swift: macOS VeilView must refresh its appearance color in viewDidMoveToWindow()");
+  }
+
+  if (problems.length) {
+    console.error("macOS session-switch white-flash guard FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("macOS session-switch white-flash lint: PASSED");
+}
