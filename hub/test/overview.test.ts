@@ -956,4 +956,136 @@ describe("GET /v1/sessions/:id/overview", () => {
     expect(specs[0].url).toBe("/v1/sessions/sess-t9/brain/spec.html");
     expect(specs[0].summary).toBe("Interactive spec");
   });
+
+  it("includes legacy unparented agents in a coordinator's namesake channel without leaking promoted peers or into regular workers", async () => {
+    const { hub } = makeHub();
+    const futureMs = Date.now() + 3600_000;
+
+    // Coordinator owns its namesake channel with empty channel column (same as migrated top-level coordinators).
+    seedAgent(hub, { name: "coord", displayName: "Coordinator", sessionId: "sess-coord", channel: "", pin: "toplevel" });
+    seedAgent(hub, { name: "legacy-watch", displayName: "Legacy Watch", sessionId: "sess-legacy", channel: "coord", spawnedBy: null, pin: "none" });
+    seedAgent(hub, { name: "legacy-promoted", displayName: "Promoted", sessionId: "sess-promoted", channel: "coord", spawnedBy: null, pin: "toplevel" });
+    seedAgent(hub, { name: "other-watch", displayName: "Other Watch", sessionId: "sess-other", channel: "other", spawnedBy: null, pin: "none" });
+    seedAgent(hub, { name: "worker-a", displayName: "Worker A", sessionId: "sess-wa", channel: "worker-a", spawnedBy: "coord", pin: "none" });
+    seedAgent(hub, { name: "stray-peer", displayName: "Stray Peer", sessionId: "sess-stray", channel: "worker-a", spawnedBy: null, pin: "none" });
+
+    hub.board.sql.exec(
+      "INSERT INTO later (sender, channel, title, text, recipients, at) VALUES (?, ?, ?, ?, ?, ?)",
+      "legacy-watch", "coord", "Hourly watch", "check", JSON.stringify(["legacy-watch"]), futureMs,
+    );
+    hub.board.sql.exec(
+      "INSERT INTO later (sender, channel, title, text, recipients, at) VALUES (?, ?, ?, ?, ?, ?)",
+      "other-watch", "other", "Other watch", "check", JSON.stringify(["other-watch"]), futureMs,
+    );
+
+    const coordOv = SessionOverview.parse(await overview.sessionOverview(hub, "sess-coord"));
+    const coordTrackNames = coordOv.tracks.map((t) => t.name);
+    expect(coordTrackNames).toContain("legacy-watch");
+    expect(coordTrackNames).toContain("worker-a");
+    expect(coordTrackNames).not.toContain("legacy-promoted");
+    expect(coordTrackNames).not.toContain("other-watch");
+
+    const legacyTrack = coordOv.tracks.find((t) => t.name === "legacy-watch");
+    expect(legacyTrack?.relation).toBe("spawned");
+    expect(legacyTrack?.next_wake).toBeGreaterThan(0);
+    expect(coordOv.scheduled.map((s) => [s.agent, s.agent_session])).toEqual([
+      ["legacy-watch", "sess-legacy"],
+    ]);
+
+    // A regular spawned unpinned worker must NOT adopt unparented agents in its channel.
+    const workerOv = SessionOverview.parse(await overview.sessionOverview(hub, "sess-wa"));
+    expect(workerOv.is_coordinator).toBe(false);
+    expect(workerOv.tracks).toEqual([]);
+  });
+
+  it("traverses unpinned descendant tracks, stops at pinned sub-coordinators, excludes repinned descendants, and handles cycles safely", async () => {
+    const { hub } = makeHub();
+    const futureMs = Date.now() + 3600_000;
+
+    seedAgent(hub, { name: "coord", displayName: "Coordinator", sessionId: "sess-coord", channel: "coord", pin: "toplevel" });
+    seedAgent(hub, { name: "other-coord", displayName: "Other Coord", sessionId: "sess-other", channel: "other-coord", pin: "toplevel" });
+
+    // Unpinned multi-hop chain: coord -> mid -> grandchild-watch -> great-grandchild.
+    seedAgent(hub, { name: "mid", displayName: "Middle Worker", sessionId: "sess-mid", channel: "coord", spawnedBy: "coord", pin: "none" });
+    seedAgent(hub, { name: "grandchild-watch", displayName: "Grandchild Watch", sessionId: "sess-gc", channel: "coord", spawnedBy: "mid", pin: "none" });
+    seedAgent(hub, { name: "great-grandchild", displayName: "Great Grandchild", sessionId: "sess-ggc", channel: "coord", spawnedBy: "grandchild-watch", pin: "none" });
+
+    // Pinned sub-coordinator boundary: coord -> pinned-sub (pin=coord) -> sub-worker (must stay inside pinned-sub).
+    seedAgent(hub, { name: "pinned-sub", displayName: "Pinned Sub", sessionId: "sess-sub", channel: "pinned-sub", spawnedBy: "coord", pin: "coord" });
+    seedAgent(hub, { name: "sub-worker", displayName: "Sub Worker", sessionId: "sess-sub-w", channel: "pinned-sub", spawnedBy: "pinned-sub", pin: "none" });
+
+    // Descendants explicitly pinned to toplevel or another coordinator must NOT roll up to coord.
+    seedAgent(hub, { name: "promoted-gc", displayName: "Promoted GC", sessionId: "sess-pgc", channel: "promoted-gc", spawnedBy: "mid", pin: "toplevel" });
+    seedAgent(hub, { name: "promoted-child", displayName: "Promoted Child", sessionId: "sess-pchild", channel: "promoted-gc", spawnedBy: "promoted-gc", pin: "none" });
+    seedAgent(hub, { name: "repinned-gc", displayName: "Repinned GC", sessionId: "sess-rgc", channel: "other-coord", spawnedBy: "mid", pin: "other-coord" });
+
+    // Corrupted cycle reaching back to coord (coord -> cyc-a -> cyc-b -> coord) must terminate without duplicates or self-inclusion.
+    seedAgent(hub, { name: "cyc-a", displayName: "Cycle A", sessionId: "sess-ca", channel: "coord", spawnedBy: "coord", pin: "none" });
+    seedAgent(hub, { name: "cyc-b", displayName: "Cycle B", sessionId: "sess-cb", channel: "coord", spawnedBy: "cyc-a", pin: "none" });
+    hub.board.sql.exec("UPDATE agents SET spawned_by = 'cyc-b' WHERE name = 'coord'");
+
+    hub.board.sql.exec(
+      "INSERT INTO later (sender, channel, title, text, recipients, at) VALUES (?, ?, ?, ?, ?, ?)",
+      "grandchild-watch", "coord", "Grandchild check", "check", JSON.stringify(["grandchild-watch"]), futureMs,
+    );
+    hub.board.sql.exec(
+      "INSERT INTO later (sender, channel, title, text, recipients, at) VALUES (?, ?, ?, ?, ?, ?)",
+      "sub-worker", "pinned-sub", "Sub check", "check", JSON.stringify(["sub-worker"]), futureMs + 60_000,
+    );
+
+    const res = await hub.fetch(new Request("https://hub.test/v1/sessions/sess-coord/overview", {
+      headers: { Authorization: "Bearer app-secret" },
+    }));
+    expect(res.status).toBe(200);
+    const coordOv = SessionOverview.parse(await res.json());
+    const coordNames = coordOv.tracks.map((t) => t.name);
+    expect(coordNames).toEqual(expect.arrayContaining(["mid", "grandchild-watch", "great-grandchild", "pinned-sub", "cyc-a", "cyc-b"]));
+    expect(coordNames).not.toContain("coord");
+    expect(coordNames).not.toContain("sub-worker");
+    expect(coordNames).not.toContain("promoted-gc");
+    expect(coordNames).not.toContain("promoted-child");
+    expect(coordNames).not.toContain("repinned-gc");
+    expect(new Set(coordNames).size).toBe(coordNames.length);
+
+    const gcTrack = coordOv.tracks.find((t) => t.name === "grandchild-watch");
+    expect(gcTrack?.relation).toBe("spawned");
+    expect(gcTrack?.next_wake).toBeGreaterThan(0);
+    expect(coordOv.scheduled.map((s) => s.agent)).toEqual(["grandchild-watch"]);
+
+    // Pinned sub-coordinator retains its own worker and schedule cleanly.
+    const subOv = SessionOverview.parse(await overview.sessionOverview(hub, "sess-sub"));
+    expect(subOv.tracks.map((t) => t.name)).toEqual(["sub-worker"]);
+    expect(subOv.scheduled.map((s) => s.agent)).toEqual(["sub-worker"]);
+  });
+
+  it("ranks scheduled watches ahead of >60 recent Done tracks during pre-ranking so monitors never vanish from Working", async () => {
+    const { hub } = makeHub();
+    const nowMs = Date.now();
+    const staleMs = nowMs - 48 * 3600 * 1000;
+    const futureMs = nowMs + 3600_000;
+
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+
+    // 65 fresh idle Done tracks created within the last hour.
+    for (let i = 0; i < 65; i += 1) {
+      const name = `fresh-${i}`;
+      seedAgent(hub, { name, displayName: `Fresh ${i}`, sessionId: `sess-fresh-${i}`, spawnedBy: "lead" });
+      hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = ?", nowMs - (65 - i) * 10_000, name);
+    }
+
+    // 1 older (48h) idle monitor with an active future scheduled wake.
+    seedAgent(hub, { name: "old-watch", displayName: "Old Watch", sessionId: "sess-old-watch", spawnedBy: "lead" });
+    hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = 'old-watch'", staleMs);
+    hub.board.sql.exec(
+      "INSERT INTO later (sender, channel, title, text, recipients, at) VALUES (?, ?, ?, ?, ?, ?)",
+      "old-watch", "old-watch", "Daily watch", "check", JSON.stringify(["old-watch"]), futureMs,
+    );
+
+    const parsed = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    expect(parsed.tracks).toHaveLength(60);
+    const oldWatch = parsed.tracks.find((t) => t.name === "old-watch");
+    expect(oldWatch).toBeDefined();
+    expect(oldWatch?.next_wake).toBeGreaterThan(0);
+    expect(parsed.scheduled.map((s) => s.agent)).toEqual(["old-watch"]);
+  });
 });
