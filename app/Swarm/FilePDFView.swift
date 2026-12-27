@@ -15,6 +15,9 @@ struct FilePDFView: View {
 
     let ref: FileRef
     var topPadding: CGFloat
+    /// Top inset occupied by a translucent macOS header bar (`MacChatHeaderBar`) when `FilePDFView`
+    /// ignores the top safe area, keeping selection orbs, region note bars, and Option-drag clear.
+    var overlayTopInset: CGFloat = 0
     var reloadTrigger: Int
     var controller: FileViewerController?
     var onShareURL: (URL) -> Void
@@ -44,6 +47,7 @@ struct FilePDFView: View {
                         document: document,
                         bridge: bridge,
                         capturingRegion: capturingRegion,
+                        overlayTopInset: overlayTopInset,
                         onSelectionChanged: { next in
                             withAnimation(Motion.quick) { selection = next }
                         },
@@ -66,6 +70,7 @@ struct FilePDFView: View {
                     }
                     if capturingRegion {
                         RegionCaptureOverlay(
+                            topInset: overlayTopInset,
                             onInteractionChanged: { active in
                                 regionInteracting = active
                             },
@@ -86,6 +91,7 @@ struct FilePDFView: View {
                     if !capturingRegion, let sel = selection {
                         FloatingTextOrbAnchor(
                             selection: sel,
+                            topLimit: overlayTopInset + 8,
                             onCopy: {
                                 Pasteboard.string = sel.text
                                 Haptics.copied()
@@ -102,7 +108,7 @@ struct FilePDFView: View {
                 }
                 .padding(.top, topPadding)
 #if os(macOS)
-                .background(OptionKeyMonitorView { held in
+                .background(OptionKeyMonitorView(topInset: overlayTopInset) { held in
                     if held != optionHeld {
                         withAnimation(Motion.quick) { optionHeld = held }
                     }
@@ -363,7 +369,7 @@ private final class PDFViewBridge {
 
 /// Extracts selected text, 1-based page number, and surrounding page context from a `PDFView` selection.
 @MainActor
-private func extractPDFSelection(from pdfView: PDFView) -> PreviewTextSelection? {
+private func extractPDFSelection(from pdfView: PDFView, topInset: CGFloat = 0) -> PreviewTextSelection? {
     guard let sel = pdfView.currentSelection,
           let raw = sel.string?.trimmingCharacters(in: .whitespacesAndNewlines),
           !raw.isEmpty else { return nil }
@@ -406,7 +412,13 @@ private func extractPDFSelection(from pdfView: PDFView) -> PreviewTextSelection?
 #else
         let rect = converted
 #endif
-        let visibleBounds = CGRect(origin: .zero, size: pdfView.bounds.size)
+        let visibleTop = max(0, topInset)
+        let visibleBounds = CGRect(
+            x: 0,
+            y: visibleTop,
+            width: pdfView.bounds.width,
+            height: max(0, pdfView.bounds.height - visibleTop)
+        )
         guard rect.intersects(visibleBounds) else { return nil }
         anchorRect = rect
     }
@@ -475,6 +487,7 @@ private struct PDFKitHostView: NSViewRepresentable {
     let document: PDFDocument
     let bridge: PDFViewBridge
     let capturingRegion: Bool
+    var overlayTopInset: CGFloat = 0
     let onSelectionChanged: (PreviewTextSelection?) -> Void
     let onViewportChanged: () -> Void
     let onQuoteMenu: () -> Void
@@ -491,6 +504,7 @@ private struct PDFKitHostView: NSViewRepresentable {
         view.document = document
         view.onQuoteMenu = onQuoteMenu
         bridge.pdfView = view
+        context.coordinator.topInset = overlayTopInset
         context.coordinator.observe(view: view, onSelectionChanged: onSelectionChanged, onViewportChanged: onViewportChanged)
         return view
     }
@@ -502,12 +516,18 @@ private struct PDFKitHostView: NSViewRepresentable {
         }
         view.onQuoteMenu = onQuoteMenu
         bridge.pdfView = view
+        let insetChanged = abs(context.coordinator.topInset - overlayTopInset) > 0.5
+        context.coordinator.topInset = overlayTopInset
         context.coordinator.onSelectionChanged = onSelectionChanged
         context.coordinator.onViewportChanged = onViewportChanged
+        if insetChanged, view.currentSelection != nil {
+            onSelectionChanged(extractPDFSelection(from: view, topInset: overlayTopInset))
+        }
     }
 
     @MainActor
     final class Coordinator {
+        var topInset: CGFloat = 0
         var onSelectionChanged: ((PreviewTextSelection?) -> Void)?
         var onViewportChanged: (() -> Void)?
         private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
@@ -531,7 +551,7 @@ private struct PDFKitHostView: NSViewRepresentable {
             ) { [weak self, weak view] _ in
                 MainActor.assumeIsolated {
                     guard let self, let view else { return }
-                    self.onSelectionChanged?(extractPDFSelection(from: view))
+                    self.onSelectionChanged?(extractPDFSelection(from: view, topInset: self.topInset))
                 }
             })
             let viewportNames: [Notification.Name] = [
@@ -545,7 +565,7 @@ private struct PDFKitHostView: NSViewRepresentable {
                         guard let self, let view else { return }
                         self.onViewportChanged?()
                         if view.currentSelection != nil {
-                            self.onSelectionChanged?(extractPDFSelection(from: view))
+                            self.onSelectionChanged?(extractPDFSelection(from: view, topInset: self.topInset))
                         }
                     }
                 })
@@ -561,7 +581,7 @@ private struct PDFKitHostView: NSViewRepresentable {
                         guard let self, let view else { return }
                         self.onViewportChanged?()
                         if view.currentSelection != nil {
-                            self.onSelectionChanged?(extractPDFSelection(from: view))
+                            self.onSelectionChanged?(extractPDFSelection(from: view, topInset: self.topInset))
                         }
                     }
                 })
@@ -574,6 +594,7 @@ private struct PDFKitHostView: UIViewRepresentable {
     let document: PDFDocument
     let bridge: PDFViewBridge
     let capturingRegion: Bool
+    var overlayTopInset: CGFloat = 0
     let onSelectionChanged: (PreviewTextSelection?) -> Void
     let onViewportChanged: () -> Void
     let onQuoteMenu: () -> Void

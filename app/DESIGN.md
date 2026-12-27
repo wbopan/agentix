@@ -169,21 +169,21 @@ Use these; do not draw another version. Names are where the one implementation l
  titlebar overlays or private AppKit reflection, enforced by `agent-state-check.js`).
 - Put the Mac pane controls and closed toggle in native toolbar items alongside a flexible spacer.
  AppKit receives clicks in the title bar even when a button is visible underneath it.
- Keep the content clear of the toolbar without adding another row. On Mac the main chat extends
- behind a standard 52 pt translucent glass titlebar (`MacChatHeaderBar`: in-window `MacHeaderGlass`,
- 15 pt semibold leading title, and a 0.5 pt `Color.cardHairline` bottom separator aligned with the
- right pane) with the web `.top-fade` gradient disabled (`suppressTopFade = true`), so scrolled
- messages remain softly visible through the glass without a paper fade band. On iOS/iPadOS, main
- chat also disables `.top-fade` and replaces `TopEdgeBlur` with the native iOS 27 `.hard` scroll-edge
- blur so scrolled content frosts cleanly behind the navigation bar without an opaque paper veil or
- dark-mode OLED fog: iPhone hides the scroll-edge effect at rest (`contentOffset.y <= 6`, keeping
- top-aligned and empty chats completely borderless over pure OLED black/white) and enables `.hard`
- once messages scroll behind the navigation bar so the plain title stays legible; iPad split mode
- pairs both the main chat column and the right pane (`SwarmPane` via `.safeAreaBar(edge: .top,
- spacing: 0)` and `PaneSafariBar` across all non-desktop states) with always-on `.hard` scroll-edge
- glass and an aligned 0.5 pt `Color.cardHairline` bottom separator. Keep the Mac right pane fade on
- paper so the toolbar and pane materials do not form a bright band in dark mode. In narrow web
- panes, keep the address editable and move history navigation into the page menu.
+ Keep the content clear of the toolbar without adding another row. On Mac both the main chat and
+ the right pane (`SwarmPane`, all non-desktop states) share a standard 52 pt translucent glass
+ titlebar (`MacChatHeaderBar`: in-window `MacHeaderGlass` and an aligned 0.5 pt `Color.cardHairline`
+ bottom separator) with the web `.top-fade` gradient disabled (`suppressTopFade = true`), so
+ scrolled messages, Overview cards, Artifacts, and document/PDF files remain softly visible through
+ the glass and behind `PaneSafariBar`'s Liquid Glass controls with no opaque paper mask or white
+ fade band. On iOS/iPadOS, main chat also disables `.top-fade` and replaces `TopEdgeBlur` with the
+ native iOS 27 `.hard` scroll-edge blur so scrolled content frosts cleanly behind the navigation bar
+ without an opaque paper veil or dark-mode OLED fog: iPhone hides the scroll-edge effect at rest
+ (`contentOffset.y <= 6`, keeping top-aligned and empty chats completely borderless over pure OLED
+ black/white) and enables `.hard` once messages scroll behind the navigation bar so the plain title
+ stays legible; iPad split mode pairs both the main chat column and the right pane (`SwarmPane` via
+ `.safeAreaBar(edge: .top, spacing: 0)` and `PaneSafariBar` across all non-desktop states) with
+ always-on `.hard` scroll-edge glass and an aligned 0.5 pt `Color.cardHairline` bottom separator.
+ In narrow web panes, keep the address editable and move history navigation into the page menu.
 - Pane page title: `PaneTitle` (Overview), the same in the iPad/Mac pane bar and the iPhone drawer.
 - Custom glass control: `.glassControl(shape)` (`.glassEffect(.regular.interactive)`), which
  gives native press feedback (brightens and grows). Never hand-roll glass or its press. Over a

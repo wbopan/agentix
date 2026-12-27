@@ -818,8 +818,7 @@ struct SwarmPane: View {
     private var artifactTopPadding: CGFloat { effectiveBarHeight + 6 }
     private var artifactMinTopClearance: CGFloat {
 #if os(macOS)
-        // Mac subpages start strictly below the native toolbar safe area, matching `MemberPane`.
-        0
+        topSafeInset > 0 ? topSafeInset + artifactTopPadding : 0
 #else
         topSafeInset + artifactTopPadding
 #endif
@@ -843,24 +842,8 @@ struct SwarmPane: View {
                 .fadeSwap(PaneFace(scope: scopeID, shown: shown), top: topSafeInset + effectiveBarHeight)
 #if os(macOS)
             if !isDesktop {
-                let hasInlineTabs = !nav.openPaneTabs(in: scopeID).isEmpty
-                // Solid opaque paper backdrop above the pane + crisp hairline when Safari Compact
-                // tabs are open so scrolled Overview thumbnails and subpages never bleed behind the bar.
-                VStack(spacing: 0) {
-                    if hasInlineTabs {
-                        Rectangle()
-                            .fill(Color.cardHairline)
-                            .frame(height: 0.5)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .background(alignment: .bottom) {
-                    Color.paper
-                        .frame(height: topSafeInset)
-                        .ignoresSafeArea(.container, edges: .top)
-                }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+                MacChatHeaderBar(height: topSafeInset)
+                    .ignoresSafeArea(.container, edges: .top)
             }
 #else
             if isDesktop {
@@ -971,9 +954,6 @@ struct SwarmPane: View {
                     }
                     .id(tab.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-#if os(macOS)
-                    .padding(.top, effectiveBarHeight)
-#endif
                     .ignoresSafeArea(.container, edges: .bottom)
             } else {
                 overview.onAppear { fallBack() }
@@ -993,24 +973,28 @@ struct SwarmPane: View {
                 minTopClearance: artifactMinTopClearance,
                 reloadTrigger: artifactReload
             )
-#if os(macOS)
-            .ignoresSafeArea(.container, edges: .bottom)
-#else
             .ignoresSafeArea(.container, edges: [.top, .bottom])
-#endif
 
         case .file(let ref):
             let isNativeMedia = ref.isImage || ref.isPDF || ref.isMedia || ref.isQuickLook
+            let pdfOverlayTopInset: CGFloat = {
+#if os(macOS)
+                ref.isPDF ? topSafeInset : 0
+#else
+                0
+#endif
+            }()
             FileViewerView(
                 ref: ref,
                 scopeID: scopeID,
                 topPadding: isNativeMedia ? 0 : artifactTopPadding,
                 minTopClearance: isNativeMedia ? 0 : artifactMinTopClearance,
+                overlayTopInset: pdfOverlayTopInset,
                 reloadTrigger: fileReload,
                 controller: fileController
             )
 #if os(macOS)
-            .ignoresSafeArea(.container, edges: .bottom)
+            .ignoresSafeArea(.container, edges: (isNativeMedia && !ref.isPDF) ? [.bottom] : [.top, .bottom])
 #else
             .ignoresSafeArea(.container, edges: isNativeMedia ? [.bottom] : [.top, .bottom])
 #endif
@@ -1045,14 +1029,16 @@ private struct MemberPane: View {
 
     private var paneMinTopClearance: Double {
 #if os(macOS)
-        // The member chat already starts below the window toolbar.
-        0
+        topSafeInset > 0 ? Double(topSafeInset) + 6 : 0
 #else
         Double(topSafeInset + barHeight + 6)
 #endif
     }
 
     private func applyInsets() {
+#if os(macOS)
+        nav.paneHost.suppressTopFade = true
+#endif
         nav.paneHost.minTopClearance = paneMinTopClearance
         nav.paneHost.topInset = paneMinTopClearance > 0 ? 0 : paneTopInset
     }
