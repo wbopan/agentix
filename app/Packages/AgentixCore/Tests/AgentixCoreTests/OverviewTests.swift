@@ -187,7 +187,7 @@ final class OverviewTests: XCTestCase {
         XCTAssertEqual(chart?.needsReview, true)
         XCTAssertEqual(chart?.summary, "Domain breakdown")
         XCTAssertEqual(chart?.size, 4096)
-        XCTAssertEqual(chart?.url, "/v1/sessions/sess-1/brain/chart.png")
+        XCTAssertEqual(chart?.url, "/v1/sessions/sess-1/brain/chart.png?v=9136000")
 
         // Pending-review artifact stays in recent even when >7d old; non-review >7d settles into older.
         let partsWithReview = OverviewGrouping.partitionDeliverables(merged, now: now)
