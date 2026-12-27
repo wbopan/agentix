@@ -40,10 +40,14 @@ function tool(
 /** The board's MCP tools, worded for `person`. */
 export function tools() {
   const { id, name: P, him, his } = person;
+  const autoAttachProp = {
+    type: "boolean", default: true,
+    description: `Automatically cite ${P}'s message that triggered this turn, including through a handoff. Set false for blind reviews and internal coordination. Scheduled posts and broadcasts never auto-attach.`,
+  };
   const contextIdsProp = {
     type: "array",
     items: { type: "string" },
-    description: `Up to 8 message IDs (\`channel#seq\`, \`#seq\`, or your own \`msg_<n>\`) to cite verbatim from the server. Pass when routing a request or follow-up triggered by ${P}'s message (omit for background internal work such as blind reviews, Wiki syncs, or FYI notices). Must include at least one of ${P}'s message IDs (from \`<sent-at>\` or \`read\`). Injects server-verified \`<cited>\` blocks and treats delivery as a direct message from ${P} so recipients reply via \`send_message\`.`,
+    description: `Up to 8 message IDs (\`channel#seq\`, \`#seq\`, or your own \`msg_<n>\`) to cite verbatim from the server. Overrides auto_attach for specific or multiple messages. Must include at least one of ${P}'s message IDs (from \`<sent-at>\` or \`read\`). Injects server-verified \`<cited>\` blocks and treats delivery as a direct message from ${P} so recipients reply via \`send_message\`.`,
   };
   return [
   tool(
@@ -104,12 +108,13 @@ export function tools() {
   ),
   tool(
     "post",
-    `Post coordination, decisions, results, or user requests to a channel. Addressees in \`to\` and matching subscribers wake. Pass \`context_message_ids\` when routing ${P}'s request so recipients reply directly to ${P}; omit for internal peer posts. Include key refs or paths because idle recipients may start in a recycled session. Returns the post number and each addressee's delivery status.`,
+    `Post coordination, decisions, results, or user requests to a channel. Addressees in \`to\` and matching subscribers wake. Immediate posts to peers automatically cite ${P}'s triggering message so recipients reply directly. Set \`auto_attach: false\` for internal posts. Include key refs or paths because idle recipients may start in a recycled session. Returns the post number and each addressee's delivery status.`,
     {
       channel: str("The channel to post in, which must exist: normally the one the post you are answering came from, or one you spawned an agent into."),
       title: str(`One line saying what the post is, in ${P}'s language (${say("登录超时的根因已找到", "Found the cause of the login timeout")}), shown to ${him} in the app in place of the text. Like a commit subject: what it says, not who it is for.`),
       text: str("The message, in Markdown (may be empty only when `context_message_ids` is set). Cite posts as #seq, or channel#seq for a post in another channel. Writing @id refers to an agent and wakes nobody."),
       to: { type: "array", items: { type: "string" }, description: "The agents this post is for, by id (a name or conversation id also works): each gets a turn with it, so name only who has to act next. Leave out for a post nobody has to act on (required when `context_message_ids` is set)." },
+      auto_attach: autoAttachProp,
       context_message_ids: contextIdsProp,
       replace_key: str("With a future at, replace your pending post with this key across channels (1–128 characters). Use cancel_scheduled with the same key to cancel."),
       private: { type: "boolean", description: "With a future at and only yourself in to, deliver a wake without writing a channel post." },
@@ -166,12 +171,13 @@ export function tools() {
   ),
   tool(
     "spawn",
-    "Start a new peer agent in a channel with its first task, posted there from you to it. It has not seen your conversation. Pass `context_message_ids` when spawning in response to " + P + "'s message so it replies directly. Returns the requested id, where it runs, and its brief's channel#seq. `agents` lists backend-maintained engine defaults, models, and repos.",
+    "Start a new peer agent in a channel with its first task, posted there from you to it. It has not seen your conversation. It automatically receives " + P + "'s triggering message. Set `auto_attach: false` for blind reviews and internal work. Returns the requested id, where it runs, and its brief's channel#seq. `agents` lists backend-maintained engine defaults, models, and repos.",
     {
       id: str("Use a free id of 1–24 lowercase letters or digits with single hyphens between words. Reserved or taken ids are rejected. Reuse an existing agent with post or choose another id. Name it for its job (parser, verifier), not agent-1."),
       name: str(`Short display name in ${P}'s language (Parser, ${say("登录排查", "Login check")}).`),
       brief_title: str(`One line on what it is doing, in ${P}'s language (${say("排查登录超时的根因", "Finding why logins time out")}).`),
       channel: str("Where the brief is posted and the work discussed: a new name for new work (login-timeout; lowercase letters, digits, hyphens), or the channel of work under way. An existing channel you have never read is refused once so you read it first."),
+      auto_attach: autoAttachProp,
       context_message_ids: contextIdsProp,
       subscribe: { type: "boolean", default: true, description: `Follow ${P} and this peer in the task channel. User messages arrive immediately. The peer's visible replies and pending reports to you arrive together at turn end. Use subscribe explicitly to include its posts to others. Pass false to skip both subscriptions.` },
       brief: str("The assignment: what it owns, what it must not touch, what done looks like, and who to report to. Keep it concise; put long specs in a repo doc and cite the path."),

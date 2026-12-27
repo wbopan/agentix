@@ -2081,6 +2081,7 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
     expect(rOk.status).toBe(200);
     expect(createBodies).toHaveLength(2);
     expect(createBodies[1].message_id).toBe(`${name}#2`);
+    expect(hub.board.agent(name)?.turn_message_id).toBe(`${name}#2`);
     const allPosts = sql.exec("SELECT n, text FROM posts WHERE channel = ? ORDER BY n", name).toArray();
     expect(allPosts).toEqual([
       { n: 1, text: "回退直发消息" },

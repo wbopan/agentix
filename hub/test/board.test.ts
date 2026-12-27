@@ -256,13 +256,13 @@ describe("board", () => {
   it("spawn, report back, merge mentions that arrive mid-turn", () => {
     startAgent(t.board, { name: "lead", text: "go", model: "claude-code/haiku" });
     const spawned = t.call("lead", "spawn", { id: "lead-2", name: "lead", channel: "files", brief_title: "T lead", brief: "write a.txt and report to lead", model: "antigravity" , repo: "none" });
-    expect(spawned.text).toContain("Started @lead-2 on mac:~/workspace with antigravity/gemini-3.8-pro-high. Its brief is files#1. It is working on it now.");
+    expect(spawned.text).toContain("Started @lead-2 on mac:~/workspace with antigravity/gemini-3.8-pro-high. Its brief is files#1 (auto-attached lead#1). It is working on it now.");
     expect(t.sent[1]).toMatchObject({ agent: "lead-2", turn: 1 });
     expect(t.sent[1].text).toContain("write a.txt");
     expect(t.sent[1].by).toBe("board");
     // lead is still working: both posts wait for its turn to end, then arrive as one turn.
-    expect(t.call("lead-2", "post", { channel: "files", title: "T", to: ["lead"], text: "halfway" }).text).toBe("Posted files#2. @lead is working and gets it when its turn ends.");
-    t.call("lead-2", "post", { channel: "files", title: "T", to: ["lead", "nobody"], text: "a.txt written" });
+    expect(t.call("lead-2", "post", { channel: "files", title: "T", to: ["lead"], auto_attach: false, text: "halfway" }).text).toBe("Posted files#2. @lead is working and gets it when its turn ends.");
+    t.call("lead-2", "post", { channel: "files", title: "T", to: ["lead", "nobody"], auto_attach: false, text: "a.txt written" });
     // An @name in the text refers to an agent and wakes nobody.
     expect(t.call("lead", "post", { channel: "files", title: "T", text: "as @lead-2 said" }).text).toBe("Posted files#4. It woke nobody.\n@lead-2 is named in the text but not in `to`, so not woken. Post again with `to` if it has to act.");
     expect(t.call("lead-2", "post", { channel: "nowhere", title: "T", text: "x" }).text).toMatch(/no channel named nowhere/);
@@ -470,7 +470,7 @@ describe("board", () => {
     t.board.receive("mac", { type: "step", agent: "w", role: "tool", key: "c1", text: "ls\n" + "x".repeat(400) });
     t.board.receive("mac", { type: "step", agent: "w", role: "assistant", text: "done" });
     const read = t.call("w", "read", { channel: "work" }).text;
-    expect(read).toMatch(/^# work\n\nAll 1 post\.\n\n## #1 T w\nFrom lead to w, \d{4}-\d\d-\d\d \d\d:\d\d\n\ndo it$/);
+    expect(read).toMatch(/^# work\n\nAll 1 post\.\n\n## #1 T w\nFrom lead to w, \d{4}-\d\d-\d\d \d\d:\d\d\n<cited from="ada" ref="lead#1" lines="1">\ngo\n<\/cited>\n\ndo it$/);
     expect(t.call("w", "read", { seqs: "work#1" }).text).toMatch(/^## work#1 T w\n/);
     const agents = t.call("lead", "agents").text;
     expect(agents).toMatch(/^## Active & Pinned\n\n- @lead \(you\): \w+, pinned \(toplevel\), subscribed to work \(from ada\), work \(from w\)\.\n  mac:~\/workspace, claude-code\/opus, last post work#1\n- @w: \w+\. T w\n/);
@@ -917,7 +917,7 @@ describe("mirror", () => {
     expect(t.call("assistant", "read_conversation", { agent: "b9d3" }).isError).toBe(true);
     // Posts addressed by name or conversation id reach the agent under its id.
     t.call("assistant", "spawn", { id: "helper", name: "helper", channel: "help", brief_title: "H", brief: "help" , repo: "none" });
-    const posted = t.call("helper", "post", { channel: "help", title: "Done", text: "ok", to: ["aaaa1111-0000-4000-8000-000000000001"] }).text;
+    const posted = t.call("helper", "post", { channel: "help", title: "Done", auto_attach: false, text: "ok", to: ["aaaa1111-0000-4000-8000-000000000001"] }).text;
     expect(posted).toMatch(/^Posted help#2\. @assistant /);
     expect(t.call("assistant", "read", { channel: "help", seqs: "2" }).text).toContain("From helper to assistant,");
     expect(t.call("assistant", "update", { agent: "nobody" }).text).toContain(`${iris} (Iris)`);
@@ -1451,7 +1451,7 @@ describe("auto-resume on restart", () => {
 
   it.each([true, false])("coalesces a report and visible reply (report first: %s)", first => {
     const t = followWorker();
-    const report = () => t.call("worker", "post", { channel: "design", title: "Done", text: "report", to: ["lead"] });
+    const report = () => t.call("worker", "post", { channel: "design", title: "Done", auto_attach: false, text: "report", to: ["lead"] });
     if (first) report();
     t.call("worker", "send_message", { text: "visible", last_message: true });
     if (!first) report();
@@ -1465,7 +1465,7 @@ describe("auto-resume on restart", () => {
 
   it("delivers a report without a reply and never defers a cited request", () => {
     const t = followWorker();
-    const report = { channel: "design", title: "Done", to: ["lead"], text: "report only" };
+    const report = { channel: "design", title: "Done", to: ["lead"], auto_attach: false, text: "report only" };
     expect(t.call("worker", "post", report).text).toContain("end of your turn");
     expect(t.wakes()).toEqual([]);
     t.end("worker");
@@ -1524,7 +1524,7 @@ describe("auto-resume on restart", () => {
     t.board.receive("mac", { type: "step", agent: "worker", role: "user", text: "adjust scope" });
     expect(t.wakes()).toEqual([expect.stringContaining("adjust scope")]);
     t.end("lead");
-    t.call("worker", "post", { title: "Decision", text: "please check", channel: "design", to: ["lead"] });
+    t.call("worker", "post", { title: "Decision", auto_attach: false, text: "please check", channel: "design", to: ["lead"] });
     expect(t.wakes()[1]).toContain("[Message from other agent(s)]");
     t.end("lead");
     expect(t.wakes().join("")).not.toContain("progress one");
@@ -1961,6 +1961,53 @@ describe("auto-resume on restart", () => {
     expect(t.named.at(-1)?.agents?.lead?.compact_at).toBeUndefined();
   });
 
+  it("keeps the latest trigger through a Hub reopen and runner restart, then drops it on background wakes", () => {
+    const t = setup();
+    startAgent(t.board, { name: "lead", text: "first", model: "claude-code" });
+    t.board.receive("mac", { type: "session", agent: "lead", session_id: "s-lead" });
+    t.board.say("lead", "second");
+    t.board.say("lead", "third");
+    t.end("lead");
+    const reopened = new Board(t.sql, t.board.link, t.board.now);
+    expect(reopened.agent("lead")!.turn_message_id).toBe("lead#3");
+    reopened.receive("mac", { type: "hello", home: "~", engines: t.engines, busy: [] });
+    expect(t.sent.at(-1).by).toBe("runner");
+    const task = { id: "peer", name: "Peer", channel: "jobs", brief_title: "Task", brief: "start", repo: "none" };
+    expect(t.call("lead", "spawn", { ...task, auto_attach: "false" }).isError).toBe(true);
+    expect(t.call("lead", "spawn", task).text).toContain("auto-attached lead#3");
+    const post = { channel: "jobs", title: "Task", text: "details", to: ["peer"] };
+    expect(t.call("lead", "post", { ...post, auto_attach: 0 }).isError).toBe(true);
+    expect(t.call("lead", "post", { ...post, context_message_ids: ["lead#1"] }).text).toContain("(citing lead#1)");
+    expect(t.call("lead", "post", { ...post, context_message_ids: [] }).text).toContain("Posted jobs#3.");
+    expect(t.call("lead", "post", { ...post, at: "2020-01-01T00:00Z" }).text).toContain("Posted jobs#4.");
+    t.end("lead");
+    for (const text of ["[agentix] GitHub CI completed", "[System check] close"]) {
+      t.board.say("lead", text);
+      expect(t.board.agent("lead")).toMatchObject({ working: 1, turn_message_id: "" });
+      expect(t.call("lead", "post", post).text).toMatch(/^Posted jobs#\d+\./);
+      t.end("lead");
+    }
+  });
+
+  it("forwards only the last cited user ID to direct recipients, never to overhearing subscribers", () => {
+    const t = setup();
+    startAgent(t.board, { name: "lead", text: "first", model: "claude-code" });
+    t.board.say("lead", "second");
+    t.end("lead");
+    const task = { name: "Peer", channel: "jobs", brief_title: "Task", brief: "start", repo: "none" };
+    for (const id of ["peer", "observer"]) {
+      t.call("lead", "spawn", { ...task, id, auto_attach: false });
+      t.end(id);
+    }
+    t.call("observer", "subscribe", { channel: "jobs", from: "lead" });
+    const post = { channel: "jobs", title: "Task", text: "review" };
+    t.call("lead", "post", { ...post, to: ["peer"], context_message_ids: ["lead#2", "lead#1", "jobs#1"] });
+    expect(t.board.agent("observer")).toMatchObject({ working: 1, turn_source: "sub", turn_message_id: "" });
+    expect(t.call("observer", "post", { ...post, to: ["lead"] }).text).toContain("Posted jobs#4.");
+    expect(t.call("peer", "post", { ...post, to: ["lead"] }).text).toContain("(auto-attached lead#1)");
+    expect(t.board.feed("jobs", 0).at(-1)).toMatchObject({ cite_ref: "lead#1", cite: "first" });
+  });
+
   it("replaces forward with context_message_ids on post/spawn and marks core tools eager for Antigravity", () => {
     const allTools = tools();
     const byName = Object.fromEntries(allTools.map(t => [t.name, t]));
@@ -1969,6 +2016,10 @@ describe("auto-resume on restart", () => {
     expect(byName.post.inputSchema.properties).not.toHaveProperty("forward");
     expect(byName.spawn.inputSchema.properties).not.toHaveProperty("cite");
     expect(byName.spawn.inputSchema.properties).not.toHaveProperty("forward");
+    for (const tool of [byName.post, byName.spawn]) {
+      expect(tool.inputSchema.properties.auto_attach).toMatchObject({ type: "boolean", default: true });
+      expect(tool.inputSchema.required).not.toContain("auto_attach");
+    }
     expect(byName.post.inputSchema.properties.context_message_ids).toMatchObject({ type: "array" });
     expect(byName.spawn.inputSchema.properties.context_message_ids).toMatchObject({ type: "array" });
     expect(byName.spawn.inputSchema.required).not.toContain("context_message_ids");

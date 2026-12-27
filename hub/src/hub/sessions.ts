@@ -352,7 +352,7 @@ export async function executeSessionRecycle(
       }
       const newSid = typeof made?.session?.id === "string" ? made.session.id : "";
       if (made && newSid && newSid !== plan.oldSid) {
-        const updated = h.board.commitUserRecycle(plan.agent, plan.oldSid, newSid, plan.summary, plan.turnSource);
+        const updated = h.board.commitUserRecycle(plan.agent, plan.oldSid, newSid, plan.summary, plan.turnSource, reservedChat?.ref);
         h.board.commitUserChat(reservedChat);
         reservedChat = null;
         h.found.set(newSid, plan.machine);
