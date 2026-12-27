@@ -49,9 +49,13 @@ the user and may include the sender's own replies. The hub resolves those IDs fr
 Scheduled posts cannot carry citations. A subscriber overhearing a handoff receives it as background.
 
 In an explicit messaging session, `send_message` publishes a reply. Blank lines between prose
-paragraphs split the reply into up to four chat bubbles. For Codex JavaScript calls, the runner
-decodes string escapes once so literal backslashes in code examples survive. Setting `last_message=true`
-ends the turn. An agent can use `update_message` to edit its own reply or `no_reply_needed` to
+paragraphs split the reply into up to four chat bubbles. For Codex JavaScript calls, the runner uses
+the recorded MCP arguments and receipts, including calls made through helpers. Older transcripts
+without those records use literal arguments from the script. A single call can update the
+checklist and send a reply. Live checklists use the evaluated plan when available. History can
+reconstruct literal plans and simple status mappings over literal titles without executing scripts.
+
+Setting `last_message=true` ends the turn. An agent can use `update_message` to edit its own reply or `no_reply_needed` to
 finish without another message. See [Evaluation](evaluation.md) for what the recorded steps reveal.
 
 The same hub also serves the web client and an HTTP API, and gives any outside MCP client its own address on the

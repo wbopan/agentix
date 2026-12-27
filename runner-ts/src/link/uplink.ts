@@ -39,6 +39,8 @@ export function stampOf(store: Store, s: Session): string {
     if (s.mine && k in s.mine) visualMine[k] = s.mine[k];
   }
   const notifyTail = store.notifications.notifyFields(s.id, 0).slice(1);
+  // Re-read unchanged Codex rollouts once to restore previously missing messages and plans.
+  if (s.source === "codex") parts.push("nested-mcp-v1");
   return `chat-v2:${parts.join("|")}|${JSON.stringify([visualMine, notifyTail])}`;
 }
 

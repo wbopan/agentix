@@ -690,6 +690,58 @@ function jsLiteral(raw: string, i: number): unknown {
 
 const execSource = (a: Args) => str0(or(a.input, a.code, a.script, ""));
 
+// Historical rollouts contain the JS source but no evaluated update_plan arguments.
+// Recognize only literal titles and constant/indexed status expressions. Never run transcript JS.
+function mappedPlan(raw: string, start: number): Args | null {
+  if (raw[start] !== "{") return null;
+  let keyAt = jsSkipWsAndComments(raw, start + 1);
+  const explanation = /^(?:explanation|"explanation"|'explanation')\s*:\s*/.exec(raw.slice(keyAt));
+  if (explanation) {
+    const valueAt = keyAt + explanation[0].length;
+    if (!QUOTES.includes(raw[valueAt])) return null;
+    const [, next] = jsReadString(raw, valueAt, 0);
+    const comma = jsSkipWsAndComments(raw, next);
+    if (raw[comma] !== ",") return null;
+    keyAt = jsSkipWsAndComments(raw, comma + 1);
+  }
+  const prefix = /^(?:plan|"plan"|'plan')\s*:\s*/.exec(raw.slice(keyAt));
+  if (!prefix) return null;
+  const at = keyAt + prefix[0].length;
+  if (raw[at] !== "[") return null;
+  const titles = jsLiteral(raw, at);
+  if (!Array.isArray(titles) || !titles.every(t => typeof t === "string")) return null;
+  const tail = raw.slice(jsSkipBalanced(raw, at, "[", "]"));
+  const map = /^\s*\.\s*map\s*\(\s*(?:step|\(\s*step\s*(?:,\s*(\w+)\s*)?\))\s*=>\s*\(\s*\{\s*step\s*,\s*status\s*:([^}]+)\}\s*\)\s*\)\s*(?:\}|,\s*(?:\}|(?:explanation|"explanation"|'explanation')\s*:))/.exec(tail);
+  if (!map) return null;
+  const [, index, expr] = map;
+  const status = expr.trim();
+  let values: unknown[];
+  if (status.startsWith("[") && index) {
+    const end = jsSkipBalanced(status, 0, "[", "]");
+    const list = jsLiteral(status, 0);
+    if (!Array.isArray(list) || /^\s*\[\s*(\w+)\s*\]$/.exec(status.slice(end))?.[1] !== index) return null;
+    values = list;
+  } else {
+    // Parse a bounded chain of index tests once, without evaluating arbitrary expressions.
+    const branches: { matches: (i: number) => boolean; value: string }[] = [];
+    let rest = status;
+    while (index && branches.length < 8) {
+      const branch = /^(\w+)\s*(?:(<|<=|===?)\s*(\d+)\s*)?\?\s*(["'])(pending|in_progress|completed)\4\s*:\s*/.exec(rest);
+      if (!branch) break;
+      if (branch[1] !== index) return null;
+      const op = branch[2], n = Number(branch[3]);
+      const matches = (i: number) => !op ? i !== 0 : op === "<" ? i < n : op === "<=" ? i <= n : i === n;
+      branches.push({ matches, value: branch[5] });
+      rest = rest.slice(branch[0].length);
+    }
+    const fallback = /^(["'])(pending|in_progress|completed)\1$/.exec(rest)?.[2];
+    if (!fallback) return null;
+    values = titles.map((_, i) => branches.find(b => b.matches(i))?.value ?? fallback);
+  }
+  if (titles.some((_, i) => typeof values[i] !== "string" || !["pending", "in_progress", "completed"].includes(values[i]))) return null;
+  return { plan: titles.map((step, i) => ({ step, status: values[i] })) };
+}
+
 /** The arguments of the last `tools.update_plan({...})` in a Codex JS `exec` snippet, or null. */
 export function extractCodexPlan(a: Args): Args | null {
   const raw = execSource(a);
@@ -697,7 +749,8 @@ export function extractCodexPlan(a: Args): Args | null {
   let found: Args | null = null;
   for (const [tname, argPos] of scanCodexExecJs(raw)[0]) {
     if (tname === "update_plan") {
-      const obj = jsLiteral(raw, jsSkipWsAndComments(raw, argPos));
+      const start = jsSkipWsAndComments(raw, argPos);
+      const obj = jsLiteral(raw, start) ?? mappedPlan(raw, start);
       if (isDict(obj) && Array.isArray(obj.plan)) found = obj;
     }
   }

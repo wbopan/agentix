@@ -14,6 +14,7 @@ import { DETAIL_FULL, DETAIL_SHORT, STEP_STATUS } from "./agy-steps";
 const CLAUDE_AS_AGY: Record<string, string> = {
   AskUserQuestion: "ask_question",
   TodoWrite: "update_steps",
+  update_plan: "update_steps",
 };
 
 const CLAUDE_TODO_STATUS: Record<string, string> = {
@@ -32,6 +33,9 @@ export function claudeResultText(content: unknown): string {
   }
   return "";
 }
+
+export const codexCellYielded = (output: unknown): boolean =>
+  typeof output === "string" && /^Script running (?:with cell ID|in background)\b/.test(output);
 
 export function claudeTool(
   rawName: string,
@@ -52,7 +56,9 @@ export function claudeTool(
     name = board[1];
     args = board[2];
   }
-  const codexMsg = name === "exec" && !board ? tools.extractCodexMessaging(args) : null;
+  // A yielded cell can still send later, while a wait is open. Its source is not a receipt.
+  const yielded = name === "exec" && codexCellYielded(result);
+  const codexMsg = name === "exec" && !board && !yielded ? tools.extractCodexMessaging(args) : null;
   if (codexMsg) {
     board = boardCall(`mcp__agentix__${codexMsg[0]}`, codexMsg[1]);
     if (board) {
@@ -61,7 +67,7 @@ export function claudeTool(
       args = board[2];
     }
   }
-  const plan = name === "exec" ? tools.extractCodexPlan(args) : null;
+  const plan = name === "exec" && status === 3 && !yielded ? tools.extractCodexPlan(args) : null;
   if (plan) {
     name = "update_plan";
     args = plan;
@@ -390,7 +396,7 @@ export abstract class JsonlSession extends Session {
     for (const [tid, stepIdx] of [...this.openTools.entries()]) {
       const step = this.steps.get(stepIdx);
       if (step && !DONE.has(step.status)) {
-        step.items[0].tool.status = STEP_STATUS[status];
+        if (!step.items[0]._nested) step.items[0].tool.status = STEP_STATUS[status];
         delete step.items[0]._use;
         this.steps.set(stepIdx, { ...step, status });
         this.stepsVer++;
@@ -408,7 +414,10 @@ export abstract class JsonlSession extends Session {
     const rawItems: Item[] = [];
     for (const idx of order) {
       if (retried.has(idx)) continue;
-      rawItems.push(...this.steps.get(idx)!.items);
+      const step = this.steps.get(idx)!;
+      // Keep the primary tool at index zero for detail lookups, but publish sibling items in chat order.
+      if (step.kind === 132 && step.items.length > 1) rawItems.push(...step.items.toSorted((a, b) => a.ord - b.ord));
+      else rawItems.push(...step.items);
     }
     const fresh = new Set<string>();
     for (const idx of changed) {
