@@ -5,7 +5,7 @@ import {
   BOARD_DIR_GLYPH, cachedImgDims, firstLine, QUOTE_CHEVRON_SVG, resolveMediaUrl,
   singleMediaBox, sym, type AgentHelpers,
 } from "./agents";
-import { singleLine, splitLeadingAnnotations, type DraftAnnotation } from "./annotations";
+import { splitLeadingAnnotations, type DraftAnnotation } from "./annotations";
 import { AnsweredCard, ArtifactCard, AttachedOutputs, InteractiveCard, QuickReplies, type CardRenderCtx } from "./Cards";
 import {
   boardBody, boardWho, formatClock, formatNote, L as LBase, MONTHS_EN,
@@ -59,6 +59,7 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
   const citedText = typeof item.cite === "string" ? item.cite.trim() : "";
   const relayNote = citedText ? String(item.text || "").trim() : "";
   let sentAnnotations: DraftAnnotation[] = [];
+  let annGeneralBody = "";
   let hasDetachedQuote = false;
   let quoteFoldKey = "";
   let quoteIsOpen = false;
@@ -73,10 +74,7 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
     const annParsed = splitLeadingAnnotations(item.text);
     if (annParsed.annotations.length) {
       sentAnnotations = annParsed.annotations;
-      if (annParsed.body.trim()) {
-        hasBubbleBody = true;
-        textHtml = agents.userTextHtml(annParsed.body, false, id);
-      }
+      annGeneralBody = annParsed.body.trim();
     } else {
       hasBubbleBody = true;
       const parsed = splitLeadingQuote(item.text);
@@ -151,6 +149,42 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
   const cls = `block-user${id && openFolds.has(id) ? " open" : ""}${sep || hasHeader ? " with-time" : ""}${hasDetachedQuote || sentAnnotations.length ? " has-quote" : ""}`;
   const fullUrls = images.map((m) => resolveMediaUrl(m.url || m.thumbUrl));
 
+  interface ReplyGroup {
+    key: string;
+    annotation?: DraftAnnotation;
+    regionImage?: { thumb: string; full: string };
+    bodyText?: string;
+  }
+  const replyGroups: ReplyGroup[] = [];
+  if (sentAnnotations.length) {
+    for (const ann of sentAnnotations) {
+      const noteText = ann.note.trim();
+      replyGroups.push({
+        key: `${id || "u"}:ann:${ann.id}`,
+        annotation: ann,
+        regionImage: annImageMap.get(ann.id),
+        bodyText: noteText || undefined,
+      });
+    }
+    if (annGeneralBody) {
+      if (replyGroups.length === 1 && !replyGroups[0].bodyText) {
+        replyGroups[0].bodyText = annGeneralBody;
+      } else if (
+        replyGroups.length > 1 &&
+        !replyGroups[replyGroups.length - 1].bodyText &&
+        replyGroups.slice(0, -1).some((g) => Boolean(g.bodyText))
+      ) {
+        replyGroups[replyGroups.length - 1].bodyText = annGeneralBody;
+      } else {
+        replyGroups.push({
+          key: `${id || "u"}:body`,
+          bodyText: annGeneralBody,
+        });
+      }
+    }
+  }
+  const hasAnnotations = replyGroups.length > 0;
+
   return (
     <>
       {sep ? <div className="time-sep">{sep}</div> : null}
@@ -188,51 +222,77 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
             ))}
           </div>
         ) : null}
-        {sentAnnotations.length ? (
-          <div className="user-ann-stack">
-            {sentAnnotations.map((ann) => {
-              const img = annImageMap.get(ann.id);
-              const target = ann.kind === "region"
-                ? (ann.source.label || ann.attachmentName || "Region")
-                : (ann.source.kind === "chat"
-                  ? singleLine(ann.excerpt)
-                  : `${ann.source.label}${ann.excerpt ? ` ${singleLine(ann.excerpt)}` : ""}`);
-              const note = singleLine(ann.note);
-              const key = `${id || "u"}:ann:${ann.id}`;
-              const isOpen = openQuoteFolds.has(key);
+        {replyGroups.length ? (
+          <div className="user-reply-pairs">
+            {replyGroups.map((group, gIdx) => {
+              const ann = group.annotation;
+              const bubbleKey = id ? `${id}:g${gIdx}` : "";
+              const bubbleOpen = Boolean(bubbleKey && openFolds.has(bubbleKey));
+              const foldKey = ann ? group.key : "";
+              const isOpen = foldKey ? openQuoteFolds.has(foldKey) : false;
+              const showSource = Boolean(ann && ann.source.kind !== "chat" && ann.source.label);
+              const sourceText = ann
+                ? (ann.source.kind === "pdf" && ann.source.page && !ann.source.label.includes("p.")
+                  ? `${ann.source.label} p.${ann.source.page}`
+                  : ann.source.label)
+                : "";
+              const hasTextQuote = Boolean(ann && ann.kind === "text" && ann.excerpt);
+              const annQuoteHtml = hasTextQuote && ann ? agents.renderUserSegment(ann.excerpt, false, false) : "";
+              const bubbleHtml = group.bodyText
+                ? agents.userTextHtml(group.bodyText, false, bubbleKey)
+                : "";
               return (
-                <div
-                  key={ann.id}
-                  className={`user-ann-chip${isOpen ? " open" : ""}`}
-                  data-ann-chip={key}
-                >
-                  {img ? (
-                    <button
-                      type="button"
-                      className="user-ann-thumb"
-                      data-ann-img={img.full}
-                      aria-label={`Preview ${target}`}
-                    >
-                      <img src={img.thumb} alt={target} loading="lazy" />
-                    </button>
-                  ) : (
-                    <span className={`user-ann-ico${ann.kind === "region" ? " region" : ""}`}
-                      dangerouslySetInnerHTML={{ __html: sym(ann.kind === "region" ? "crop_free" : "format_quote", 13) }} />
-                  )}
-                  <button type="button" className="user-ann-body" data-ann-toggle={key}>
-                    <span className="user-ann-lines">
-                      <span className="user-ann-target">{target}</span>
-                      {note ? <span className="user-ann-note">{note}</span> : null}
-                      {ann.domHint ? <span className="user-ann-dom">{ann.domHint}</span> : null}
-                    </span>
-                  </button>
+                <div key={group.key} className={ann ? "user-reply-pair" : "user-reply-trailing"}>
+                  {ann && ann.kind === "region" ? (
+                    <div className="user-quote-media-wrap">
+                      {group.regionImage ? (
+                        <button
+                          type="button"
+                          className="user-quote-media"
+                          data-ann-img={group.regionImage.full}
+                          aria-label={`Preview ${sourceText || "Region"}`}
+                        >
+                          <img src={group.regionImage.thumb} alt={sourceText || "Region"} loading="lazy" />
+                          {sourceText ? <span className="user-quote-media-label">{sourceText}</span> : null}
+                        </button>
+                      ) : (
+                        <div className="user-quote-pill">
+                          <span className="user-quote-source">{sourceText || ann.attachmentName || "Region"}</span>
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
+                  {ann && ann.kind === "text" && (hasTextQuote || showSource) ? (
+                    <div className={`user-quote-pill user-quote-fold${isOpen ? " open" : ""}`} data-quote-fold={foldKey}>
+                      {showSource ? <span className="user-quote-source">{sourceText}</span> : null}
+                      {hasTextQuote ? <span className="user-quote-body" dangerouslySetInnerHTML={{ __html: annQuoteHtml }} /> : null}
+                      {hasTextQuote ? (
+                        <span className="user-quote-toggle" role="button" tabIndex={0} aria-label="Toggle quote"
+                          aria-expanded={isOpen ? "true" : "false"} dangerouslySetInnerHTML={{ __html: QUOTE_CHEVRON_SVG }} />
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {bubbleHtml ? (
+                    <div className={`user-bubble${bubbleOpen ? " open" : ""}`}>
+                      <div className="user-card">
+                        <div className="user-text" dangerouslySetInnerHTML={{ __html: bubbleHtml }} />
+                        {bubbleKey ? (
+                          <button className="user-more" type="button" data-user-more={bubbleKey}>
+                            <span className="more">Show More</span>
+                            <span className="less">Show Less</span>
+                          </button>
+                        ) : null}
+                      </div>
+                      <span className="user-tail" aria-hidden="true" dangerouslySetInnerHTML={{ __html: USER_TAIL_SVG }} />
+                    </div>
+                  ) : null}
                 </div>
               );
             })}
           </div>
         ) : null}
         {hasBubbleBody ? (
-          <div className="user-bubble">
+          <div className={`user-bubble${id && openFolds.has(id) ? " open" : ""}`}>
             {hasDetachedQuote ? (
               <div className={`user-quote-pill user-quote-fold${quoteIsOpen ? " open" : ""}`} data-quote-fold={quoteFoldKey}>
                 <span className="user-quote-body" dangerouslySetInnerHTML={{ __html: quoteHtml }} />
@@ -561,12 +621,15 @@ export function createUserClampController() {
   function syncUserClamps(textEls: HTMLElement[]): void {
     const connected = textEls.filter((el) => el && el.isConnected);
     if (!connected.length) return;
+    const seenFolds = new Set<HTMLElement>();
     const quoteJobs: [HTMLElement, boolean][] = [];
     for (const el of connected) {
       const scope = el.closest<HTMLElement>(".block-user") || el;
       const folds = scope.querySelectorAll<HTMLElement>(".user-quote-fold");
       if (!folds.length) continue;
       folds.forEach((fold) => {
+        if (seenFolds.has(fold)) return;
+        seenFolds.add(fold);
         const body = fold.querySelector<HTMLElement>(".user-quote-body");
         if (!body) { quoteJobs.push([fold, false]); return; }
         const lineH = parseFloat(getComputedStyle(body).lineHeight) || parseFloat(getComputedStyle(el).lineHeight) || 20;
@@ -583,24 +646,34 @@ export function createUserClampController() {
     }
     if (!userClampHeight) return;
     const threshold = userClampHeight + USER_CLAMP_SLACK;
-    const decisions: [HTMLElement | null, boolean][] = connected.map((el) => {
-      const block = el.closest<HTMLElement>(".block-user");
-      if (!block) return [null, false];
-      const wasClamped = block.classList.contains("clamp") || clampedEls.has(block);
-      if (!wasClamped && el.querySelector(".user-quote-fold.open")) return [null, false];
+    const bubbleJobs: [HTMLElement, boolean][] = [];
+    const touchedBlocks = new Set<HTMLElement>();
+    for (const el of connected) {
+      if (!el.classList.contains("user-text")) continue;
+      const bubble = el.closest<HTMLElement>(".user-bubble");
+      if (!bubble) continue;
+      const wasClamped = bubble.classList.contains("clamp") || clampedEls.has(bubble);
+      if (!wasClamped && el.querySelector(".user-quote-fold.open")) continue;
       const cs = getComputedStyle(el);
       const padTop = parseFloat(cs.paddingTop) || 0;
       const padBottom = parseFloat(cs.paddingBottom) || 0;
       const measuredH = el.scrollHeight - padBottom + padTop;
       const shouldClamp = wasClamped ? measuredH > threshold - USER_CLAMP_HYSTERESIS : measuredH > threshold;
-      return [block, shouldClamp];
-    });
-    for (const [block, shouldClamp] of decisions) {
-      if (!block) continue;
-      if (shouldClamp) clampedEls.add(block);
-      else clampedEls.delete(block);
-      if (block.classList.contains("clamp") !== shouldClamp) {
-        block.classList.toggle("clamp", shouldClamp);
+      bubbleJobs.push([bubble, shouldClamp]);
+      const block = bubble.closest<HTMLElement>(".block-user");
+      if (block) touchedBlocks.add(block);
+    }
+    for (const [bubble, shouldClamp] of bubbleJobs) {
+      if (shouldClamp) clampedEls.add(bubble);
+      else clampedEls.delete(bubble);
+      if (bubble.classList.contains("clamp") !== shouldClamp) {
+        bubble.classList.toggle("clamp", shouldClamp);
+      }
+    }
+    for (const block of touchedBlocks) {
+      const anyClamped = Boolean(block.querySelector(".user-bubble.clamp"));
+      if (block.classList.contains("clamp") !== anyClamped) {
+        block.classList.toggle("clamp", anyClamped);
       }
     }
   }
@@ -610,18 +683,19 @@ export function createUserClampController() {
     if (!h || h === userClampHeight) return;
     userClampHeight = h;
     document.documentElement.style.setProperty("--user-clamp-h", `${h}px`);
-    syncUserClamps(Array.from(document.querySelectorAll<HTMLElement>(".block-user .user-text")));
+    syncUserClamps(Array.from(document.querySelectorAll<HTMLElement>(".block-user .user-text, .block-user .user-quote-fold")));
   }
 
   function watchUserClamp(blockEl: HTMLElement, pending: HTMLElement[], forceMeasure = false): void {
-    const textEl = blockEl.querySelector<HTMLElement>(".block-user .user-text");
-    if (!textEl) return;
-    if (!userClampSeen.has(textEl)) {
-      userClampSeen.add(textEl);
-      pending.push(textEl);
-      if (userClampObserver) userClampObserver.observe(textEl);
-    } else if (forceMeasure) {
-      pending.push(textEl);
+    const targets = Array.from(blockEl.querySelectorAll<HTMLElement>(".block-user .user-text, .block-user .user-quote-fold"));
+    for (const el of targets) {
+      if (!userClampSeen.has(el)) {
+        userClampSeen.add(el);
+        pending.push(el);
+        if (userClampObserver) userClampObserver.observe(el);
+      } else if (forceMeasure) {
+        pending.push(el);
+      }
     }
   }
 

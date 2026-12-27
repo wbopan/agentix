@@ -23,8 +23,10 @@ agent, is a failure too.
   a one-hour cache that each turn renews; Antigravity and Codex keep theirs for minutes, so their scheduled wakes are
   nearly always cold. A cold turn pays for the whole context again: on a 300k-token conversation that is dollars for a
   turn that only calls `no_reply_needed`.
-- **Contexts shrink on idle recycle (45m / 180k) or active compaction (500k).** A watcher waking more often than every 45
-  minutes grows until 500k unless restarted or manually recycled (`update(recycle=true)`).
+- **Contexts shrink on idle recycle (60m / 180k) or active compaction (500k).** A watcher waking more often than every 60
+  minutes grows until 500k unless restarted or manually recycled (`update(recycle=true)`). Conversely, an already-idle
+  agent past 60m and 180k will auto-recycle lazily on its next wake—manually recycling it while idle spends an extra turn
+  now for no gain.
 - **Models are `<account>/<model>`.** Agents on one account share its quota. An account with no quota of its own is
   marked `[free]` in the snapshot. When an account runs out, its agents fail or get moved, and the next account fills
   up faster.
@@ -98,12 +100,14 @@ Suggest which one stays and what the other's work folds into, or that one stops.
 
 ### Money spent on nothing
 
-- A high share of cost in cold calls on a big context, from frequent timed wakes. Fix: wake less often, recycle
-  (`update(recycle=true)`), or start fresh with a short summary.
+- A high share of cost in cold calls on a big context, from frequent timed wakes. Fix: wake less often, or start fresh
+  with a short summary (only suggest manual `update(recycle=true)` for active, frequently-waking agents near `FULL` that
+  never sit idle for 60m; low-frequency watchers that already exceed 60m / 180k will recycle lazily on their next wake).
 - Many turns with little output: mostly `no_reply_needed` or the same status line again.
 - A flagship model on routine work (reading an inbox, checking a counter) where a cheaper one would do. Leave alone
   any model {{name}} chose for a role.
-- A context near its window (`FULL`), which risks hitting errors instead of a clean summary.
+- A context near its window (`FULL`) on an actively waking agent that will not hit the 60m idle recycle gap before its
+  next turn, which risks hitting errors instead of a clean summary.
 
 Example of a note worth sending: a watcher on a 400k context wakes every 30 minutes, 45% of its cost is cold calls,
 and nearly every turn ends in `no_reply_needed`. Not worth sending: a coding worker spent a lot today on a large but warm

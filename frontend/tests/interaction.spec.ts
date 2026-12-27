@@ -157,18 +157,20 @@ async function runInteractionTests(browser, baseUrl) {
   });
   await page.waitForSelector("#selection-reply.visible", { timeout: 3000 });
   const pillState = await page.evaluate(() => {
-    const sel = window.getSelection();
-    const rects = sel && sel.rangeCount
-      ? [...sel.getRangeAt(0).getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5)
-      : [];
-    const firstRect = rects[0];
+    const bodies = document.querySelectorAll(".agent-body");
+    const p = bodies[bodies.length - 1].querySelector("p");
+    const r = document.createRange();
+    r.selectNodeContents(p);
+    const firstRect = [...r.getClientRects()].find((rect) => rect.width > 0.5 && rect.height > 0.5);
     const pill = document.getElementById("selection-reply");
+    const input = pill?.querySelector(".sel-reply-input");
     const hoverBar = document.querySelector('.transcript-blocks [data-block-type="agent"] .msg-hover-bar');
     const hbStyle = hoverBar ? getComputedStyle(hoverBar) : null;
     return {
       hasSelClass: document.documentElement.classList.contains("has-selection"),
       pillGlass: Boolean(pill?.classList.contains("glass")),
       hoverGlass: Boolean(hoverBar?.classList.contains("glass")),
+      inputFocused: Boolean(input && document.activeElement === input),
       hoverVisibility: hbStyle?.visibility,
       hoverOpacity: hbStyle?.opacity,
       pillBottom: pill ? pill.getBoundingClientRect().bottom : -1,
@@ -177,25 +179,23 @@ async function runInteractionTests(browser, baseUrl) {
       firstLeft: firstRect ? firstRect.left : -1,
     };
   });
-  assert(pillState.hasSelClass && pillState.pillGlass && pillState.hoverGlass,
-    `Selection pill and hover bar must share Liquid Glass and set has-selection: ${JSON.stringify(pillState)}`);
+  assert(pillState.hasSelClass && pillState.pillGlass && pillState.hoverGlass && pillState.inputFocused,
+    `Selection Reply capsule must share Liquid Glass, set has-selection, and auto-focus input: ${JSON.stringify(pillState)}`);
   assert(pillState.hoverVisibility === "hidden" && pillState.hoverOpacity === "0",
     `Bubble hover bar must hide while text is selected: ${JSON.stringify(pillState)}`);
   assert(pillState.pillBottom <= pillState.firstTop + 1 && Math.abs(pillState.pillLeft - pillState.firstLeft) <= 12,
-    `V2-B selection orb should anchor at top-left edge above selection start: ${JSON.stringify(pillState)}`);
+    `Selection Reply capsule should anchor at top-left edge above selection start: ${JSON.stringify(pillState)}`);
   const pillBox = await page.locator("#selection-reply").boundingBox();
   assert(pillBox && pillBox.x >= 0 && pillBox.y >= 0 && pillBox.x + pillBox.width <= 980,
     `Selection Reply pill out of viewport: ${JSON.stringify(pillBox)}`);
 
-  // Hover Liquid Glass orb to expand rightward, then click Copy -> posts copyText while keeping selection ready
-  await page.hover("#selection-reply");
-  await page.waitForSelector("#selection-reply.expanded", { timeout: 2000 });
-  await page.click('#selection-reply [data-sel-action="copy"]');
+  // Cmd/Ctrl+C copies the selected text even while the Reply capsule input is auto-focused
+  await page.keyboard.press("ControlOrMeta+c");
   const copiedSel = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "copyText"));
   assert(copiedSel.length === 1 && /Liquid Glass/.test(copiedSel[0].text),
-    `Selection pill Copy must copy selected text, got ${JSON.stringify(copiedSel)}`);
+    `Cmd+C while Reply capsule focused must copy selected text, got ${JSON.stringify(copiedSel)}`);
 
-  // Click Commit button on the expanded orb -> sends composerQuote, selection & has-selection clear
+  // Click submit arrow on the Reply capsule -> sends composerQuote, selection & has-selection clear
   const quotes = () => page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "composerQuote"));
   await page.click('#selection-reply [data-sel-action="quote"]');
   const quoted = await quotes();
@@ -1386,18 +1386,24 @@ test("selection pill hides on horizontal table scroll, stays hidden when clipped
   for (const w of [380, 700]) {
     await waitViewportSize(w, 640);
     const reflowPill = await settlePill();
-    const selRect = await page.evaluate(() => window.getSelection()!.getRangeAt(0).getBoundingClientRect().toJSON());
+    const selRect = await page.evaluate(() => {
+      const p = document.querySelector('[data-block-id="short-target"] p') as HTMLElement;
+      const tn = p.firstChild as Text;
+      const idx = (tn.data || "").indexOf("short");
+      const r = document.createRange();
+      r.setStart(tn, idx);
+      r.setEnd(tn, idx + 5);
+      return r.getBoundingClientRect().toJSON();
+    });
     assert(
-      Math.abs(reflowPill.bottom - (selRect.top - 6)) <= 3,
-      `Width resize to ${w}px must keep orb anchored at top-left edge of visible selection: pill=${JSON.stringify(reflowPill)} sel=${JSON.stringify(selRect)}`,
+      Math.abs(reflowPill.bottom - (selRect.top - 8)) <= 3,
+      `Width resize to ${w}px must keep Reply capsule anchored above visible selection: pill=${JSON.stringify(reflowPill)} sel=${JSON.stringify(selRect)}`,
     );
   }
-  await page.hover("#selection-reply");
-  await page.waitForSelector("#selection-reply.expanded", { timeout: 2000 });
-  await page.click('#selection-reply [data-sel-action="copy"]');
+  await page.keyboard.press("ControlOrMeta+c");
   const reflowCopied = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "copyText").map((m) => m.text));
   assert(reflowCopied.length === 1 && reflowCopied[0].trim() === "short",
-    `Copy after width reflow must work and copy "short": ${JSON.stringify(reflowCopied)}`);
+    `Cmd+C copy after width reflow must copy "short": ${JSON.stringify(reflowCopied)}`);
 
   // 5. Active user scroll dismisses the pill and viewport resize must NOT resurrect it.
   await page.evaluate(async () => {

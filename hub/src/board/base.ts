@@ -11,6 +11,7 @@ export type Row = Record<string, any>;
 export interface Sql { exec(query: string, ...bindings: unknown[]): { toArray(): Row[] } }
 /** The runners' connections, by machine name. */
 export interface Link {
+  githubEnabled?: boolean;
   connected(machine: string): boolean; send(machine: string, message: object): boolean;
   /** The default cloud machine, when known from hub state before its next hello. */
   defaultMachine?(): string | undefined;
@@ -52,10 +53,10 @@ export const SYSTEM = "agentix";
 export const SUB_LOOP_MAX = 8;
 export const SUB_LOOP_WINDOW = 5 * 60_000;
 /** Unified cold-session recycle thresholds across all engines and wake sources (background and direct user):
- *  once an idle session crosses 45 minutes and 180k tokens with no local background tasks running,
+ *  once an idle session crosses 60 minutes and 180k tokens with no local background tasks running,
  *  retiring the old session and starting fresh with a compact structured handoff avoids cold-reading
  *  hundreds of thousands of stale tokens while keeping recycle frequency low. */
-export const RECYCLE_IDLE_MS = 45 * 60_000;
+export const RECYCLE_IDLE_MS = 60 * 60_000;
 export const RECYCLE_CTX_MIN = 180_000;
 export const RETIRED_PER_AGENT_MAX = 50;
 export const MAX_TURN_TOOLS = 40;

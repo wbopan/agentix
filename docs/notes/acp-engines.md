@@ -1,5 +1,5 @@
 description: Read before changing ACP engine hosts, Antigravity/Claude/Codex turn queues, prompt handoff, gateway model catalogs, transcript parsing, or worktree sandboxing.
-updated: 2026-12-26
+updated: 2026-12-27
 
 # ACP engines, turn queues, and sandboxing
 
@@ -11,6 +11,8 @@ updated: 2026-12-26
 
 ## Antigravity turn lifecycle and handoff ordering
 
+- **A finished reply can leave a live command waiting for the terminal.** In an unattended PTY, GitHub CLI 2.4.0 can send OSC 11 and a cursor position query during `gh pr view --json state`, then block reading a byte from fd 1. Even `TERM=dumb` and `PAGER=cat` allow this. The command keeps the prompt and recycle guard active. Check unfinished `run_command` steps and their processes before treating a long prompt as stale.
+  - The host sets `NO_COLOR=1` by default for new Antigravity processes. A runner handoff preserves the existing engine environment and any blocked commands.
 - **Errored planner step during generation retries triggers false `turn_end` and stalls next input**: Antigravity writes an errored planner step on each failed generation attempt; while the provider retries, that step can sit at the tail of the transcript longer than the runner's 10s quiet window. Counting it as a finished reply emits a false `turn_end`, letting the next board input enter the retrying prompt, get acknowledged, and stall when retries exhaust.
   - **Invariant**: Keep the turn open while the latest AGY planner step is failed and its prompt is still active; refresh the transcript on active direct sends, hold immediate inputs durably during that retry gap (preserving their original delivery mode across restarts), and release them individually once the prompt completes or leaves background work (`runner-ts/src/store/turns-send.ts`, `runner-ts/src/store/turns.ts`, PR #78).
 - **Adopted prompt + immediate-send hijacking vs ordinary-queue race**: An Antigravity prompt can remain open for background work after its visible reply ends. Hijacking direct `steer: true` sends (`queuedMessages: "send-immediately"`) into `s.queue` during active adopted turns violates AGY's immediate-send contract (PR #71), whereas letting ordinary queued items bypass an active adopted prompt lets them jump ahead of in-flight work across consecutive `SIGUSR1` handoffs (PR #46).

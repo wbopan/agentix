@@ -1,6 +1,7 @@
-// Pure stateless helpers for Overview URL filtering, path canonicalization, and deliverable merging.
+// Helpers for Overview ownership traversal, URL filtering, path canonicalization, and deliverable merging.
 
 import type { OverviewDeliverable, OverviewDeliverableKind } from "@agentix/protocol";
+import { WORK, type Row } from "../board";
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "gif", "avif", "heic", "heif", "bmp", "tif", "tiff"]);
 const HTML_EXTS = new Set(["html", "htm", "svg"]);
@@ -206,4 +207,82 @@ export function scoreForInlineThumb(item: OverviewDeliverable): number {
     case "markdown": return 3;
     default: return 4;
   }
+}
+
+const MAX_OWNED_DEPTH = 8;
+
+export function isUnpinnedAgent(row: Row): boolean {
+  const pin = typeof row.pin === "string" ? row.pin.trim() : "";
+  return !pin || pin === "none";
+}
+
+/**
+ * Collects all board agents owned by `myName` for Overview:
+ * 1) Direct children (`spawned_by = myName`) and directly pinned tracks (`pin = myName`).
+ * 2) Legacy pre-`spawned_by` agents (`spawned_by` NULL/empty, unpinned) living in `myName`'s
+ *    namesake channel when `myName` owns that channel (root or pinned coordinator).
+ * 3) Transitive descendants spawned through unpinned intermediaries (`pin = 'none'`), stopping at
+ *    any pinned sub-coordinator so its own tracks remain scoped to its own Overview and excluding
+ *    descendants explicitly pinned to `toplevel` or another coordinator.
+ */
+export function collectOwnedRows(
+  board: { all(query: string, ...bindings: unknown[]): Row[] },
+  me: Row | undefined,
+  myName: string | null,
+): Row[] {
+  if (!me || !myName) return [];
+  const myChannel = typeof me.channel === "string" ? me.channel.trim() : "";
+  const mySpawnedBy = typeof me.spawned_by === "string" ? me.spawned_by.trim() : "";
+  const ownsNamesakeChannel =
+    (myChannel === "" || myChannel === myName)
+    && (!mySpawnedBy || !isUnpinnedAgent(me));
+
+  const directRows = board.all(
+    `SELECT *, ${WORK} FROM agents
+     WHERE name != ?
+       AND (
+         spawned_by = ?
+         OR pin = ?
+         OR (? = 1 AND COALESCE(spawned_by, '') = '' AND COALESCE(NULLIF(trim(pin), ''), 'none') = 'none' AND channel = ?)
+       )`,
+    myName,
+    myName,
+    myName,
+    ownsNamesakeChannel ? 1 : 0,
+    myName,
+  );
+
+  const owned: Row[] = [];
+  const seen = new Set<string>([myName]);
+  let frontier: string[] = [];
+  for (const row of directRows) {
+    const name = String(row.name);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    owned.push(row);
+    if (isUnpinnedAgent(row)) frontier.push(name);
+  }
+
+  for (let depth = 0; depth < MAX_OWNED_DEPTH && frontier.length > 0; depth += 1) {
+    const childRows = board.all(
+      `SELECT *, ${WORK} FROM agents
+       WHERE spawned_by IN (SELECT value FROM json_each(?))
+         AND name != ?
+         AND COALESCE(NULLIF(trim(pin), ''), 'none') IN ('none', ?)`,
+      JSON.stringify(frontier),
+      myName,
+      myName,
+    );
+    const nextFrontier: string[] = [];
+    for (const row of childRows) {
+      const name = String(row.name);
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      owned.push(row);
+      if (isUnpinnedAgent(row)) nextFrontier.push(name);
+    }
+    frontier = nextFrontier;
+  }
+
+  return owned;
 }

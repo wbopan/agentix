@@ -418,6 +418,7 @@ import "../fileview/main";
       case "stopFailed": sendTracker.markStopFailed(); break;
       case "replySelection": applyQuoteReply(typeof payload === "string" ? payload : undefined); break;
       case "clearSelection": gestures.clearSelection(); break;
+      case "selectionHighlight": gestures.setSelectionHighlight(Boolean(payload)); break;
       default: break;
     }
   }

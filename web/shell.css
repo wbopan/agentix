@@ -146,7 +146,7 @@ html, body { margin: 0; height: 100%; background: var(--paper); overflow: hidden
   align-items: center;
   gap: 6px;
   height: 28px;
-  max-width: 240px;
+  max-width: 280px;
   padding: 0 5px 0 8px;
   border-radius: var(--r-capsule);
   background: light-dark(rgba(255, 255, 255, .86), rgba(255, 255, 255, .10));
@@ -180,6 +180,13 @@ html, body { margin: 0; height: 100%; background: var(--paper); overflow: hidden
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.composer-quote-ref {
+  color: var(--ink2);
+}
+.composer-quote-note {
+  font-weight: 500;
+  color: var(--ink);
 }
 .composer-quote-clear {
   flex: none;

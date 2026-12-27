@@ -1,6 +1,7 @@
 // The board's MCP tools, as agents call them.
 
 import { conversationMessages, expandedStep } from "./conversation";
+import { watchCI } from "./ci";
 import { CHAT_GRACE } from "./chat";
 import type { Board } from "./board";
 import { SpawnSubscribe, AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign } from "@agentix/protocol";
@@ -397,6 +398,7 @@ export function createTools(b: Board) {
       return [...(channel ? [`# ${channel}`] : []), ...(about ? [about] : []), ...(body ? [body] : []), ...tail].join("\n\n");
     },
 
+    watch_ci: (me: Row, args: Row) => watchCI(b, me.name, args),
     subscribe: (me: Row, args: Row) => {
       const hasChannel = args.channel !== undefined && args.channel !== null && String(args.channel).trim() !== "";
       const hasFrom = args.from !== undefined && args.from !== null && String(args.from).trim() !== "";

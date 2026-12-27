@@ -75,7 +75,8 @@ to disable these hooks.
 - Start the [memory maintainer](memory.md) on this runner with both its agent ID and channel set to
   `memory-maintainer`. After it has scheduled its next Dream in that channel, add `--watch-memory` to
   the install command. The watcher checks saved user messages once a minute.
-  It sends counts, last activity and changed Wiki paths after ten messages or twelve quiet minutes.
+  It sends counts, last activity and uncommitted or external Wiki changes (skipping the maintainer's own commits)
+  after ten messages or twelve quiet minutes.
   It waits for an idle maintainer with a scheduled wake, and keeps pending work until the board confirms
   delivery. Inspect `~/.local/state/memory-maintainer/watch.json` or run
   `python3 runtime/watch_memory.py --preview` without writing state or posting.

@@ -250,7 +250,7 @@ describe("Hub /v1/sessions and /v1/meta", () => {
     expect(hub.board.retiredLineage("real-1")).toEqual([]);
     hub.board.call(hub.board.agent("everything")!, "send_message", { text: "ok", last_message: true });
     hub.board.receive("cloud", { type: "own_end", session_id: "real-1", stop: "end_turn" });
-    hub.board.sql.exec("UPDATE agents SET context_used = 180000, last_idle_at = ? WHERE name = 'everything'", Date.now() - 46 * 60000);
+    hub.board.sql.exec("UPDATE agents SET context_used = 180000, last_idle_at = ? WHERE name = 'everything'", Date.now() - 61 * 60000);
     expect(await (await post("real-1/messages", { text: "again" })).json()).toMatchObject({ agent: "everything", recycled_to: "real-2" });
     expect(JSON.parse(requests.filter(r => r.method === "POST" && r.path === "/v1/sessions").at(-1)!.body).text).toContain("load the `everything` skill");
     expect(await list()).toMatchObject({ home_agent: "everything", sessions: [{ id: "real-2", is_home: true }] });
