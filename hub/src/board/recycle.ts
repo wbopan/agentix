@@ -358,6 +358,7 @@ export function commitUserRecycle(
   const a = b.agent(agentName);
   if (!a || String(a.session_id || "") !== oldSid || !newSid || newSid === oldSid) return a;
   const machine = String(a.machine);
+  b.finishChat(agentName);
   if (!reserved(b, a)) b.retireSession(oldSid, machine, agentName);
   // Atomically enter the new turn (working=2, matching link.py carry's own_turn/own_end lifecycle) so
   // concurrent pump() cannot collide and a fast send_message(last_message=true) cannot be overwritten.

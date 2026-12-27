@@ -477,7 +477,7 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
     const v2: any = await (await hub.fetch(new Request("https://hub.test/v1/sessions?v=2"))).json();
     expect(v2.sessions.map((s: any) => [s.id, s.pin, s.has_subs])).toEqual([
       ["home-everything", "toplevel", false],
-      ["S-HOST", "toplevel", false],
+      ["S-HOST", "toplevel", true],
       ["S-KID", host, true],
     ]);
     expect(v2.pins.toplevel[0].children).toHaveLength(0);

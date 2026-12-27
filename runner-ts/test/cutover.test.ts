@@ -130,7 +130,7 @@ it("binds a late local session on an unchanged directory after restart", async (
   expect(persisted()).toEqual({ [sid]: "localpeer" });
 });
 
-it("keeps direct sessions local until their first MCP call and binds them once", async () => {
+it("binds direct sessions once on first MCP use and delivers a spawned peer’s replies together", async () => {
   const f = setup();
   const hub = join(f.home, "hub.cjs");
   buildSync({ entryPoints: [resolve(__dirname, "../../hub/src/node.ts")], platform: "node", bundle: true, outfile: hub });
@@ -140,6 +140,7 @@ it("keeps direct sessions local until their first MCP call and binds them once",
   await vi.waitFor(async () => expect((await fetch(url + "/health")).ok).toBe(true), wait);
   const { e } = await f.engine();
   e.detach();
+  writeFileSync(join(f.state, "claude-models.json"), JSON.stringify({ models: [{ id: "m1", name: "Test" }], default: "m1" }));
   const { post } = await f.runner(url);
   const listAgents = async () => {
     const res = await fetch(url + "/api/agents", { headers: { Authorization: "Bearer tok" } });
@@ -160,13 +161,15 @@ it("keeps direct sessions local until their first MCP call and binds them once",
   const follow = await post("/v1/sessions/" + sid + "/messages", { text: "second" });
   expect(follow.status, await follow.text()).toBe(202);
   expect(await listAgents()).toMatchObject([home]);
-  const call = async () => {
+  const call = async (name = "agents", args: Record<string, unknown> = {}, session = sid) => {
     const response = await fetch(url + "/mcp/tok", {
-      method: "POST", headers: { "Content-Type": "application/json", "X-Agentix-Session": sid },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "agents", arguments: {} } }),
+      method: "POST", headers: { "Content-Type": "application/json", "X-Agentix-Session": session },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
     });
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ result: { isError: false } });
+    const payload = await response.json() as { result: { content: { text: string }[] } };
+    expect(payload, f.output() + JSON.stringify(payload)).toMatchObject({ result: { isError: false } });
+    return payload.result.content[0].text;
   };
   await call();
   const agents = await listAgents();
@@ -177,6 +180,31 @@ it("keeps direct sessions local until their first MCP call and binds them once",
   const direct = agents.filter(a => !a.is_home);
   expect(direct, f.output()).toMatchObject([{ session_id: sid, machine: "m1", engine: "claude-code", model: "m1" }]);
   await vi.waitFor(() => expect(JSON.parse(readFileSync(join(f.state, "board.json"), "utf8")).agents[sid]).toBe(direct[0].name), wait);
+
+  // Use the bound session over HTTP and observe prompts crossing the real runner socket.
+  await call("no_reply_needed");
+  // Link.follow waits for five seconds plus a quiet window before reporting own_end.
+  await vi.waitFor(async () => expect(await call()).toContain("(you): idle"), { timeout: 15_000 });
+  const task = { name: "Reviewer", brief_title: "Review", brief: "SLOW review", repo: "none" };
+  await call("spawn", { ...task, id: "reviewer", channel: "review" });
+  expect(await call("subscribe")).toContain("review (from reviewer)");
+  const worker = async () => (await listAgents()).find(a => a.name === "reviewer")?.session_id;
+  await vi.waitFor(async () => expect(await worker(), f.output()).toBeTruthy(), wait);
+  const workerId = await worker();
+  if (!workerId) throw new Error("missing worker session");
+  const prompts = () => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line))
+    .filter(c => c.method === "session/prompt" && c.params.sessionId === sid)
+    .map(c => JSON.stringify(c.params.prompt)).filter(text => text.includes("review-progress"));
+  await call("send_message", { text: "review-progress" }, workerId);
+  expect(prompts()).toEqual([]);
+  await call("send_message", { text: "review-complete", last_message: true }, workerId);
+  await call("post", { channel: "review", title: "Report", text: "review-report", to: [direct[0].name] }, workerId);
+  expect(await call()).toContain("(you): idle");
+  expect(prompts()).toEqual([]);
+  await vi.waitFor(() => expect(f.output()).toContain("turn 1 of reviewer end_turn"), { timeout: 15_000 });
+  await vi.waitFor(() => expect(prompts(), f.output()).toEqual([expect.stringMatching(/review-complete.*review-report/)]), wait);
+  await call("spawn", { ...task, id: "blind", channel: "blind", subscribe: false });
+  expect(await call("subscribe")).not.toContain("blind");
 });
 
 it("backs off after 409 and 503 upgrades and sends hello on reconnect", async () => {

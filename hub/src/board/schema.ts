@@ -54,12 +54,12 @@ CREATE TABLE IF NOT EXISTS user_messages (
 CREATE INDEX IF NOT EXISTS user_messages_agent ON user_messages (agent, seq);
 CREATE INDEX IF NOT EXISTS user_messages_seq ON user_messages (seq);
 CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, body TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS posts (seq INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, cite TEXT NOT NULL DEFAULT '', cite_ref TEXT NOT NULL DEFAULT '', cite_items TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, silent INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS posts (seq INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, cite TEXT NOT NULL DEFAULT '', cite_ref TEXT NOT NULL DEFAULT '', cite_items TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, silent INTEGER NOT NULL DEFAULT 0, chat_batch INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS posts_channel ON posts (channel, n);
 CREATE INDEX IF NOT EXISTS posts_sender ON posts (sender);
 CREATE TABLE IF NOT EXISTS mentions (name TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (name, seq)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS mentions_seq ON mentions (seq, name);
-CREATE TABLE IF NOT EXISTS subscriptions (agent TEXT NOT NULL, channel TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', since INTEGER NOT NULL, once INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, wakes TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (agent, channel, sender)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS subscriptions (agent TEXT NOT NULL, channel TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', since INTEGER NOT NULL, chat_after INTEGER NOT NULL DEFAULT 0, chat_since INTEGER NOT NULL DEFAULT 0, chat_only INTEGER NOT NULL DEFAULT 0, once INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, wakes TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (agent, channel, sender)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS subscriptions_channel ON subscriptions (channel, sender);
 CREATE TABLE IF NOT EXISTS steps (agent TEXT NOT NULL, step INTEGER NOT NULL, role TEXT NOT NULL, tool TEXT, text TEXT NOT NULL, ts INTEGER NOT NULL, key TEXT, PRIMARY KEY (agent, step)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS steps_key ON steps (agent, key) WHERE key IS NOT NULL;
@@ -118,6 +118,15 @@ export function migrate(sql: Sql): void {
   addCol("machines", "caps", "TEXT NOT NULL DEFAULT '{}'");
   addCol("posts", "cite_items", "TEXT NOT NULL DEFAULT ''");
   addCol("posts", "silent", "INTEGER NOT NULL DEFAULT 0");
+  // chat_batch is zero for ordinary posts, -1 while a reply is open and positive in release order.
+  addCol("posts", "chat_batch", "INTEGER NOT NULL DEFAULT 0");
+  addCol("subscriptions", "chat_after", "INTEGER NOT NULL DEFAULT 0");
+  addCol("subscriptions", "chat_only", "INTEGER NOT NULL DEFAULT 0");
+  addCol("subscriptions", "chat_since", "INTEGER NOT NULL DEFAULT 0");
+  sql.exec("CREATE INDEX IF NOT EXISTS posts_chat_batch ON posts (chat_batch, seq) WHERE chat_batch > 0");
+  sql.exec("CREATE INDEX IF NOT EXISTS posts_chat_sender ON posts (sender, chat_batch) WHERE chat_batch > 0");
+  sql.exec("CREATE INDEX IF NOT EXISTS posts_chat_channel ON posts (channel, chat_batch) WHERE chat_batch > 0");
+  sql.exec("CREATE INDEX IF NOT EXISTS posts_pending ON posts (sender) WHERE chat_batch = -1");
   addCol("inbox", "message_id", "TEXT NOT NULL DEFAULT ''");
   sql.exec("CREATE INDEX IF NOT EXISTS user_messages_seq ON user_messages (seq)");
   sql.exec("CREATE INDEX IF NOT EXISTS mentions_seq ON mentions (seq, name)");

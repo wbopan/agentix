@@ -67,6 +67,8 @@ describe("text", () => {
     const byName = Object.fromEntries(tools().map((t) => [t.name, t]));
     expect(byName.spawn.inputSchema.properties).not.toHaveProperty("cwd");
     expect(byName.spawn.inputSchema.properties).toHaveProperty("repo");
+    expect(byName.spawn.inputSchema.properties.subscribe).toMatchObject({ type: "boolean", default: true });
+    expect(byName.spawn.inputSchema.required).not.toContain("subscribe");
     expect(byName.spawn.inputSchema.required).toContain("repo");
     expect(byName.spawn.description).not.toContain("`cwd`");
     expect(byName.update.inputSchema.properties).not.toHaveProperty("cwd");
@@ -297,7 +299,7 @@ describe("board", () => {
     expect(read).toMatch(/^# work\n\nAll 1 post\.\n\n## #1 T w\nFrom lead to w, \d{4}-\d\d-\d\d \d\d:\d\d\n\ndo it$/);
     expect(t.call("w", "read", { seqs: "work#1" }).text).toMatch(/^## work#1 T w\n/);
     const agents = t.call("lead", "agents").text;
-    expect(agents).toMatch(/^## Active & Pinned\n\n- @lead \(you\): \w+, pinned \(toplevel\)\.\n  mac:~\/workspace, claude-code\/opus, last post work#1\n- @w: \w+\. T w\n/);
+    expect(agents).toMatch(/^## Active & Pinned\n\n- @lead \(you\): \w+, pinned \(toplevel\), subscribed to work \(from ada\), work \(from w\)\.\n  mac:~\/workspace, claude-code\/opus, last post work#1\n- @w: \w+\. T w\n/);
     expect(t.call("w", "agents", { channel: "work" }).text).toMatch(/^## Agents in work\n\n- @lead: /);
     expect(agents).not.toContain("## Where spawn can start agents (cwd)");
     expect(agents).toContain("## Models (model)");
@@ -768,6 +770,7 @@ describe("mirror", () => {
     const toAda = t.call("w", "post", { channel: "files", title: "Ping", to: ["ada"], text: "hi" }).text;
     expect(toAda).toContain("is not an agent on the board");
     expect(toAda).not.toContain("push notification");
+    expect(t.board.agent("lead")!.working).toBe(0);
 
     // Post from another agent wakes with non-Ada provenance notice, explicit-messaging close, and runner wake prefix.
     t.call("w", "post", { channel: "files", title: "Status", to: ["lead"], text: "still running" });
@@ -1250,11 +1253,211 @@ describe("auto-resume on restart", () => {
     }
   });
 
+  function followWorker() {
+    const t = setup();
+    startAgent(t.board, { name: "lead", text: "start", model: "claude-code/opus" });
+    const task = { id: "worker", name: "Worker", channel: "design", brief_title: "Draft", brief: "draft", repo: "none" };
+    expect(t.call("lead", "spawn", { ...task, subscribe: "false" }).isError).toBe(true);
+    expect(t.call("lead", "spawn", task).isError).toBe(false);
+    t.board.receive("mac", { type: "session", agent: "worker", session_id: "S-W" });
+    t.end("lead");
+    const wakes = () => t.sent.filter(m => m.type === "send" && m.agent === "lead").slice(1).map(m => m.text);
+    return { ...t, task, wakes };
+  }
+
+  it("delivers the complete answer after a reply-gate no_reply_needed", () => {
+    const t = followWorker();
+    t.call("worker", "send_message", { text: "complete answer" });
+    t.board.receive("mac", { type: "turn_end", agent: "worker", turn: 1, stop: "end_turn" });
+    expect(t.sent.at(-1).text).toContain("already gave the complete answer");
+    expect(t.wakes()).toEqual([]);
+    t.end("worker");
+    expect(t.wakes()).toEqual([expect.stringContaining("complete answer")]);
+  });
+
+  it.each([true, false])("coalesces a report and visible reply (report first: %s)", first => {
+    const t = followWorker();
+    const report = () => t.call("worker", "post", { channel: "design", title: "Done", text: "report", to: ["lead"] });
+    if (first) report();
+    t.call("worker", "send_message", { text: "visible", last_message: true });
+    if (!first) report();
+    expect(t.wakes()).toEqual([]);
+    t.end("worker");
+    t.end("lead");
+    expect(t.wakes()).toHaveLength(1);
+    expect(t.wakes()[0]).toMatch(first ? /report[\s\S]*visible/ : /visible[\s\S]*report/);
+    expect(t.wakes()[0]).toContain("[Message from other agent(s)]");
+  });
+
+  it("delivers a report without a reply and never defers a cited request", () => {
+    const t = followWorker();
+    const report = { channel: "design", title: "Done", to: ["lead"], text: "report only" };
+    expect(t.call("worker", "post", report).text).toContain("end of your turn");
+    expect(t.wakes()).toEqual([]);
+    t.end("worker");
+    expect(t.wakes()).toEqual([expect.stringContaining("report only")]);
+    t.end("lead");
+    t.board.receive("mac", { type: "own_turn", session_id: "S-W" });
+    t.call("worker", "post", { ...report, context_message_ids: ["lead#1"] });
+    expect(t.wakes()[1]).toContain("[Message from Ada]");
+  });
+
+  it("keeps internal posts out of automatic subscriptions even on a later pump", () => {
+    const t = followWorker();
+    t.call("lead", "spawn", { ...t.task, id: "other", name: "Other", subscribe: false });
+    t.call("worker", "post", { channel: "design", title: "Review", text: "internal", to: ["other"] });
+    t.end("worker");
+    t.board.pump("lead");
+    expect(t.wakes()).toEqual([]);
+    t.call("lead", "subscribe", { channel: "design", from: "worker" });
+    t.call("worker", "post", { channel: "design", title: "Review", text: "opted in", to: ["other"] });
+    expect(t.wakes()).toEqual([expect.stringContaining("opted in")]);
+    expect(t.wakes()[0]).not.toContain("internal");
+  });
+
+  it("recovers a reply before own_turn when the runner reconnects idle", () => {
+    const t = followWorker();
+    t.end("worker");
+    t.call("worker", "send_message", { text: "fast answer" });
+    t.board.receive("mac", { type: "hello", engines: t.engines, busy: [], own: ["S-W"] });
+    t.tick(20_000);
+    t.board.due();
+    expect(t.wakes()).toEqual([]);
+    t.board.receive("mac", { type: "hello", engines: t.engines, busy: [], own: [] });
+    expect(t.wakes()).toEqual([expect.stringContaining("fast answer")]);
+  });
+
+  it("orders released replies and later user input by post number", () => {
+    const t = followWorker();
+    t.online.delete("mac");
+    t.call("worker", "send_message", { text: "first answer", last_message: true });
+    t.end("worker");
+    t.board.post("ada", "design", "", "next question", ["worker"]);
+    t.online.add("mac");
+    t.board.pump("lead");
+    expect(t.wakes()).toEqual([expect.stringMatching(/first answer[\s\S]*next question/)]);
+  });
+
+  it("keeps replies together across user input, an addressed post and overlapping subscriptions", () => {
+    const t = followWorker();
+    expect(t.board.subsOf("lead").map(s => s.sender)).toEqual(["ada", "worker"]);
+    t.call("lead", "subscribe", { channel: "design" });
+    t.call("lead", "subscribe", { channel: "*", from: "worker" });
+    t.call("worker", "send_message", { text: "progress one" });
+    t.board.pump("lead");
+    expect(t.wakes()).toEqual([]);
+    expect(t.call("lead", "read", { channel: "design" }).text).toContain("progress one");
+    t.board.receive("mac", { type: "step", agent: "worker", role: "user", text: "adjust scope" });
+    expect(t.wakes()).toEqual([expect.stringContaining("adjust scope")]);
+    t.end("lead");
+    t.call("worker", "post", { title: "Decision", text: "please check", channel: "design", to: ["lead"] });
+    expect(t.wakes()[1]).toContain("[Message from other agent(s)]");
+    t.end("lead");
+    expect(t.wakes().join("")).not.toContain("progress one");
+    for (let i = 0; i < 31; i++) t.call("worker", "send_message", { text: "part " + i });
+    t.call("worker", "send_message", { text: "all done", last_message: true });
+    t.end("worker");
+    t.end("lead");
+    expect(t.wakes()).toHaveLength(3);
+    expect(t.wakes()[2]).toMatch(/progress one[\s\S]*part 30[\s\S]*all done/);
+    expect(t.wakes()[2].match(/## design#/g)).toHaveLength(33);
+    expect(t.wakes()[2]).not.toContain("please check");
+  });
+
+  it("keeps empty turns quiet and flushes an interrupted own turn exactly once", () => {
+    const t = followWorker();
+    t.end("worker");
+    t.board.pump("lead");
+    expect(t.wakes()).toEqual([]);
+    t.board.receive("mac", { type: "own_turn", session_id: "S-W" });
+    t.call("worker", "send_message", { text: "partial work" });
+    t.board.receive("mac", { type: "own_end", session_id: "S-W", stop: "error", error: "failed" });
+    t.end("lead");
+    expect(t.wakes()).toEqual([expect.stringContaining("partial work")]);
+  });
+
+  it("releases an orphaned local reply but waits if an own turn starts", () => {
+    const t = followWorker();
+    t.end("worker");
+    t.call("worker", "send_message", { text: "early" });
+    t.board.receive("mac", { type: "own_turn", session_id: "S-W" });
+    t.tick(20_000);
+    t.board.due();
+    expect(t.wakes()).toEqual([]);
+    t.board.receive("mac", { type: "own_end", session_id: "S-W", stop: "cancelled" });
+    t.end("lead");
+    t.call("worker", "send_message", { text: "orphan" });
+    t.tick(20_000);
+    t.board.due();
+    expect(t.wakes()).toEqual([expect.stringContaining("early"), expect.stringContaining("orphan")]);
+  });
+
+  it("delivers external messages without a runner lifecycle", () => {
+    const t = followWorker();
+    const ext = t.board.adopt("external", { engine: "client" });
+    t.call("lead", "subscribe", { channel: "*", from: ext.name });
+    t.call(ext.name, "send_message", { text: "external answer" });
+    expect(t.wakes()).toEqual([expect.stringContaining("external answer")]);
+  });
+
+  it.each(["cancelled", "error", "kill", "restart"])("retains pending replies on %s", stop => {
+    const t = followWorker();
+    t.call("worker", "send_message", { text: "saved progress" });
+    if (stop === "kill") t.board.kill(t.board.agent("worker")!);
+    else if (stop === "restart") t.board.receive("mac", { type: "hello", engines: t.engines, busy: [] });
+    else t.end("worker", stop, "failed");
+    expect(t.wakes()).toEqual([expect.stringContaining("saved progress")]);
+    t.end("lead");
+    expect(t.wakes()).toHaveLength(1);
+    if (stop === "error") expect(t.wakes()[0]).toContain("worker's turn failed");
+  });
+
+  it("delivers out-of-order peer turns once after reconnect", () => {
+    const t = followWorker();
+    t.call("lead", "spawn", { ...t.task, id: "second", name: "Second", subscribe: false });
+    t.call("lead", "subscribe", { channel: "design" });
+    t.call("worker", "send_message", { text: "first interim" });
+    t.online.delete("mac");
+    t.call("second", "send_message", { text: "second finished", last_message: true });
+    t.end("second");
+    t.call("worker", "send_message", { text: "first finished", last_message: true });
+    t.end("worker");
+    expect(t.wakes()).toEqual([]);
+    t.online.add("mac");
+    t.board.receive("mac", { type: "hello", engines: t.engines, busy: [] });
+    t.end("lead");
+    t.end("lead");
+    expect(t.wakes()).toEqual([expect.stringMatching(/first interim[\s\S]*second finished[\s\S]*first finished/)]);
+  });
+
+  it("preserves per-channel history and replays an undelivered once subscription", () => {
+    const t = followWorker();
+    t.call("lead", "spawn", { ...t.task, id: "second", name: "Second", subscribe: true });
+    expect(t.board.subsOf("lead").map(s => s.sender)).toEqual(["ada", "worker", "second"]);
+    t.call("lead", "subscribe", { channel: "design", remove: true });
+    t.call("worker", "send_message", { text: "before listen" });
+    t.call("lead", "subscribe", { channel: "design", once: true });
+    t.call("worker", "send_message", { text: "after listen", last_message: true });
+    expect(t.wakes()).toEqual([]);
+    t.end("worker");
+    expect(t.wakes()[0]).not.toContain("before listen");
+    expect(t.wakes()[0]).toContain("after listen");
+    t.board.receive("mac", { type: "turn_end", agent: "lead", turn: t.board.agent("lead")!.turn, stop: "error", undelivered: true });
+    t.tick(90_000);
+    t.board.due();
+    expect(t.wakes()).toEqual([t.wakes()[0], t.wakes()[0]]);
+    expect(t.board.subsOf("lead")).toEqual([]);
+    t.call("lead", "subscribe", { channel: "design", from: "worker", since: 2 });
+    t.end("lead");
+    expect(t.wakes()[2]).toMatch(/before listen[\s\S]*after listen/);
+  });
+
   it("records Ada <-> worker messages in the worker channel and wakes subscribers on from=ada", () => {
     const t = setup();
     startAgent(t.board, { name: "lead", text: "start project", model: "claude-code/opus" });
     t.board.receive("mac", { type: "session", agent: "lead", session_id: "S-LEAD" });
-    t.call("lead", "spawn", { id: "worker", name: "Worker", channel: "design", brief_title: "Design", brief: "draft spec" , repo: "none" });
+    t.call("lead", "spawn", { id: "worker", name: "Worker", channel: "design", brief_title: "Design", brief: "draft spec", repo: "none", subscribe: false });
+    expect(t.call("lead", "subscribe").text).toBe("No active subscriptions.");
     t.board.receive("mac", { type: "session", agent: "worker", session_id: "S-W" });
     // Coordinator subscribes to Ada in the worker's task channel (idempotent).
     expect(t.call("lead", "subscribe", { channel: "design", from: "ada" }).text).toBe("Subscribed to design (from ada). Matching posts will wake you.");
