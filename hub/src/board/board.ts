@@ -283,7 +283,7 @@ export class Board {
     const a = this.bySession(sessionId);
     if (!a) return null;
     const text = stripHiddenBlocks(rawText).trim();
-    if (!text || text.startsWith("/")) return null;
+    if (this.isSystemInput(text) || text.startsWith("/")) return null;
     const channel = this.chatChannel(a);
     if (!channel) return null;
     const n = this.head(channel) + 1;
@@ -294,7 +294,8 @@ export class Board {
     this.touch(person.id, channel);
     this.sql.exec("INSERT OR IGNORE INTO mentions (name, seq) VALUES (?, ?)", a.name, seq);
     this.touch(String(a.name), channel);
-    return { seq, channel, n, ref: `${channel}#${n}`, agentName: String(a.name) };
+    const idle = a.working ? undefined : { sessionId, turn: a.turn, lastIdleAt: a.last_idle_at };
+    return { seq, channel, n, ref: `${channel}#${n}`, agentName: String(a.name), idle };
   }
 
   /** Wakes matching subscribers after a reserved user message was accepted by the runner. */
@@ -591,7 +592,10 @@ export class Board {
       const latestCitation = !selfWake && batch.filter(p => p.is_direct && String(p.cite ?? "").trim()).at(-1);
       const hasCitedHuman = Boolean(latestCitation);
       // cite_ref contains only user IDs, even when the sender included adjacent replies.
-      if (latestCitation) triggerId = String(latestCitation.cite_ref).split(",").at(-1)!.trim();
+      if (latestCitation) {
+        const ref = String(latestCitation.cite_ref).split(",").at(-1)!.trim();
+        if (this.hasUserPostRef(ref)) triggerId = ref;
+      }
       turnSource = hasCitedHuman ? "person" : selfWake ? "self" : (personSubOnly || peerSubOnly) ? "sub" : "board";
       const isBackgroundWake = turnSource === "board" || turnSource === "self" || turnSource === "sub";
       const isUserWake = turnSource === "person";
@@ -765,8 +769,9 @@ export class Board {
 
   say(name: string, text: string): void {
     const a = this.agent(name);
-    const msgId = a && !this.isSystemInput(text)
-      ? this.recordChat(person.id, this.chatChannel(a), text, [a.name], a.name)
+    const clean = stripHiddenBlocks(text);
+    const msgId = a && !this.isSystemInput(clean) && !clean.startsWith("/")
+      ? this.recordChat(person.id, this.chatChannel(a), clean, [a.name], a.name)
       : "";
     this.sql.exec("INSERT INTO inbox (agent, text, message_id, ts) VALUES (?, ?, ?, ?)", name, text, msgId, this.now());
     this.pump(name);

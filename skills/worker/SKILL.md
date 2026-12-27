@@ -23,13 +23,13 @@ authority boundaries.
 
 - **Start working:** do not greet or acknowledge internal briefs in the channel—start executing directly, and avoid
   posting status noise that needs nothing from the channel.
-- **Receipts:** Use `to` only for peers who must act next. For a non-blocking `Approve` or `VALID`, a final release
+- **Receipts:** Set `auto_attach: false` for internal reports. Use `to` only for peers who must act next. For a non-blocking `Approve` or `VALID`, a final release
   receipt, or completion of a one-way handoff, mention any non-acting peer as `@id` in the body
   and omit them from `to`. Include the owner if the result unblocks their next step.
 - **Direct decisions with {{name}}:** when a design choice needs {{name}}'s call, present options and your recommendation in
   your conversation and post full context to the coordinator so it can point {{name}} to you. When {{name}} settles something
   directly in your thread, act on it without bouncing through the coordinator first, then report the outcome in the
-  channel with `auto_attach: false` for internal reports and blind reviews. Otherwise `spawn` and immediate posts
+  channel. Set `auto_attach: false` for blind reviews. Otherwise `spawn` and immediate posts
   to peers automatically cite {{his}} triggering message. Use `context_message_ids` for multiple or historical messages.
 - **Moving forward, scope, and titles:** do reversible steps without waiting; on ambiguous asks, take the most likely
   reading and state it. Do the assigned work directly—never re-delegate the whole task to a single subagent. Note

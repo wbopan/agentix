@@ -99,7 +99,7 @@ export function resolveContextMessages(b: Board, me: Row, rawIds: unknown, defau
 
 function handoffContext(b: Board, me: Row, args: Row, channel: string, immediate: boolean) {
   const enabled = parseOr(AutoAttach, args.auto_attach, refuse);
-  const automatic = enabled && immediate && !("context_message_ids" in args)
+  const automatic = enabled && immediate && args.context_message_ids == null
     && me.working && me.turn_source === "person" && me.turn_message_id;
   const cited = resolveContextMessages(b, me, automatic ? [me.turn_message_id] : args.context_message_ids, channel);
   const citeNote = cited ? ` (${automatic ? "auto-attached" : "citing"} ${cited.citeRef})` : "";

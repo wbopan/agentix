@@ -1938,6 +1938,36 @@ describe("manual context recycle (HTTP /recycle, slash /recycle, /v1/complete/co
     expect(rOffItem.status).toBe(503);
   });
 
+  it("only starts a turn for an accepted immediate user item and handles own_turn before the acknowledgement", async () => {
+    const { hub, connectRunner } = makeHub();
+    const sid = "direct";
+    connectRunner("local", { message_id: 2 }, req => {
+      const { text, message_id } = JSON.parse(req.body);
+      if (text === "immediate" || text === "finished") hub.board.receive("local", { type: "own_turn", session_id: sid });
+      if (text === "finished") hub.board.receive("local", { type: "own_end", session_id: sid, stop: "cancelled" });
+      const item = text === "answer" ? null : { kind: "user", text, message_id, queued: text === "queued" };
+      return { status: 202, body: { ok: true, item } };
+    });
+    const { name } = hub.board.adopt("local", { session_id: sid });
+    async function submit(text: string) {
+      const res = await hub.fetch(new Request("https://hub.test/v1/sessions/direct/messages", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }),
+      }));
+      expect(res.status).toBe(202);
+      await res.json();
+    }
+    for (const text of ["queued", "answer", "finished"]) {
+      await submit(text);
+      expect(hub.board.agent(name)).toMatchObject({ working: 0, turn_message_id: "" });
+    }
+    await submit("immediate");
+    expect(hub.board.agent(name)).toMatchObject({ working: 2, turn_message_id: `${name}#4` });
+    for (const text of ["queued", "answer", "steer"]) {
+      await submit(text);
+      expect(hub.board.agent(name)).toMatchObject({ working: 2, turn_message_id: `${name}#4` });
+    }
+  });
+
   it("pre-records direct user messages and injects message_id into runner requests when caps.message_id>=2, rolling back on failure", async () => {
     const { hub, connectRunner } = makeHub();
     const receivedBodies: any[] = [];

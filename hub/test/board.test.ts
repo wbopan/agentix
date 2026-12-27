@@ -1961,6 +1961,25 @@ describe("auto-resume on restart", () => {
     expect(t.named.at(-1)?.agents?.lead?.compact_at).toBeUndefined();
   });
 
+  it("treats null handoff options as omitted on both tools", () => {
+    const t = setup();
+    startAgent(t.board, { name: "lead", text: "start", model: "claude-code" });
+    const task = { id: "peer", name: "Peer", channel: "jobs", brief_title: "Task", brief: "start", repo: "none" };
+    expect(t.call("lead", "spawn", { ...task, context_message_ids: null }).text).toContain("auto-attached lead#1");
+    expect(t.call("lead", "post", { channel: "jobs", title: "Task", text: "go", to: ["peer"],
+      auto_attach: null, context_message_ids: null }).text).toContain("auto-attached lead#1");
+  });
+
+  it.each(["/recycle", "/compact", "New posts for you on the board", "[agentix] GitHub CI completed"])(
+    "does not promote wrapped commands or system steps to a user citation (%s)", text => {
+      const t = setup();
+      startAgent(t.board, { name: "lead", text: "[agentix] wake", model: "claude-code" });
+      t.board.receive("mac", { type: "step", agent: "lead", role: "user", text: `<agentix-handoff>context</agentix-handoff>\n\n${text}` });
+      expect(t.board.agent("lead")).toMatchObject({ turn_message_id: "", turn_source: "self" });
+      expect(t.board.head("lead")).toBe(0);
+    },
+  );
+
   it("keeps the latest trigger through a Hub reopen and runner restart, then drops it on background wakes", () => {
     const t = setup();
     startAgent(t.board, { name: "lead", text: "first", model: "claude-code" });

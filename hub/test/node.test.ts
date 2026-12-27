@@ -214,20 +214,47 @@ describe("swarmd on Node", () => {
     try {
       await new Promise((r, j) => { runner.once("open", r); runner.once("error", j); });
       const engines = { "claude-code": { models: ["opus"], default: "opus" } };
-      await send({ type: "hello", home: "~", engines, busy: [] });
+      await send({ type: "hello", home: "~", engines, busy: [], message_id: 2, recycle: 2 });
       const lead = host.hub.board.adopt("m1", { engine: "claude-code", model: "opus", session_id: "root" }).name;
-      await send({ type: "own_turn", session_id: "root" },
-        { type: "step", session_id: "root", role: "user", text: "Check the draft", key: "u1" });
+      const paths = new Map<number, string>();
+      runner.on("message", data => {
+        if (String(data) === "pong") return;
+        const m = JSON.parse(String(data));
+        if (m.type === "http") paths.set(m.id, m.path);
+        if (m.type !== "http_data") return;
+        const input = JSON.parse(Buffer.from(m.data, "base64").toString());
+        const recycle = paths.get(m.id) === "/v1/sessions";
+        const item = { kind: "user", id: "live1", text: input.text, message_id: input.message_id };
+        const body = JSON.stringify({ ok: true, item, ...(recycle && { session: { id: "fresh" } }) });
+        runner.send(JSON.stringify({ type: "http_head", id: m.id, status: recycle ? 200 : 202, headers: {} }));
+        runner.send(JSON.stringify({ type: "http_body", id: m.id, data: Buffer.from(body).toString("base64") }));
+        runner.send(JSON.stringify({ type: "http_end", id: m.id }));
+      });
+      async function submit(route: string, text: string, status: number) {
+        const res = await fetch(base + "/v1/sessions/root/" + route, {
+          method: "POST", headers: { Authorization: "Bearer tok", "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+        });
+        expect(res.status).toBe(status);
+        return res.json();
+      }
+      expect(await submit("messages", "Check the draft", 202)).toMatchObject({ item: { message_id: `${lead}#1` } });
       const task = { id: "writer", name: "Writer", brief: "Read it", brief_title: "Draft", channel: "draft", repo: "none" };
       expect(await call("root", "spawn", task)).toContain(`auto-attached ${lead}#1`);
+      await send({ type: "own_turn", session_id: "root" });
+      expect(host.hub.board.agent(lead)?.turn_message_id).toBe(`${lead}#1`);
+      expect(await call("root", "post", { channel: "draft", title: "First", text: "", to: ["writer"],
+        auto_attach: null, context_message_ids: null })).toContain(`auto-attached ${lead}#1`);
+      await send({ type: "step", session_id: "root", role: "user", text: "Check the draft", key: "u1", message_id: `${lead}#1` });
+      expect(host.hub.board.head(lead)).toBe(1);
       await send({ type: "session", agent: "writer", session_id: "s-w" });
       const post = { title: "Check", text: "review", channel: "draft", to: [lead] };
       expect(await call("s-w", "post", post)).toContain(`auto-attached ${lead}#1`);
-      expect(await call("s-w", "post", { ...post, auto_attach: false })).toContain("Posted draft#3.");
-      expect(await call("s-w", "post", { ...post, to: [] })).toContain("Posted draft#4.");
+      expect(await call("s-w", "post", { ...post, auto_attach: false })).toContain("Posted draft#4.");
+      expect(await call("s-w", "post", { ...post, to: [] })).toContain("Posted draft#5.");
       expect(await call("s-w", "post", { ...post, at: "2099-01-01T00:00Z" })).toContain("Will post");
       expect(await call("s-w", "spawn", { ...task, id: "blind", name: "Blind", auto_attach: false }))
-        .toContain("Its brief is draft#5.");
+        .toContain("Its brief is draft#6.");
       await call("root", "no_reply_needed", {});
       await send({ type: "own_end", session_id: "root", stop: "end_turn" });
       const wake = frames.find(f => f.type === "send" && f.agent === lead);
@@ -239,7 +266,11 @@ describe("swarmd on Node", () => {
       await call("s-w", "no_reply_needed", {});
       await send({ type: "turn_end", agent: "writer", turn: 1, stop: "end_turn" });
       expect(frames.filter(f => f.type === "send" && f.agent === lead).at(-1)?.text).toContain("[Message from other agent(s)]");
-      expect(await call("root", "post", { ...post, to: ["writer"] })).toContain("Posted draft#7.");
+      expect(await call("root", "post", { ...post, to: ["writer"] })).toContain("Posted draft#8.");
+      await call("root", "no_reply_needed", {});
+      await send({ type: "turn_end", agent: lead, turn: 2, stop: "end_turn" });
+      expect(await submit("recycle", "Check again", 200)).toMatchObject({ recycled_to: "fresh" });
+      expect(await call("fresh", "post", { ...post, to: ["writer"] })).toContain(`auto-attached ${lead}#2`);
     } finally {
       runner.close();
       await host.close();

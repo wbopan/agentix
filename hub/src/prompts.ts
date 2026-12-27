@@ -112,8 +112,8 @@ export function tools() {
     {
       channel: str("The channel to post in, which must exist: normally the one the post you are answering came from, or one you spawned an agent into."),
       title: str(`One line saying what the post is, in ${P}'s language (${say("登录超时的根因已找到", "Found the cause of the login timeout")}), shown to ${him} in the app in place of the text. Like a commit subject: what it says, not who it is for.`),
-      text: str("The message, in Markdown (may be empty only when `context_message_ids` is set). Cite posts as #seq, or channel#seq for a post in another channel. Writing @id refers to an agent and wakes nobody."),
-      to: { type: "array", items: { type: "string" }, description: "The agents this post is for, by id (a name or conversation id also works): each gets a turn with it, so name only who has to act next. Leave out for a post nobody has to act on (required when `context_message_ids` is set)." },
+      text: str("The message, in Markdown (may be empty with an automatic or explicit citation). Cite posts as #seq, or channel#seq for a post in another channel. Writing @id refers to an agent and wakes nobody."),
+      to: { type: "array", items: { type: "string" }, description: "The agents this post is for, by id (a name or conversation id also works): each gets a turn with it, so name only who has to act next. Citations require a peer recipient. Omit for a broadcast without citations." },
       auto_attach: autoAttachProp,
       context_message_ids: contextIdsProp,
       replace_key: str("With a future at, replace your pending post with this key across channels (1–128 characters). Use cancel_scheduled with the same key to cancel."),

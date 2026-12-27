@@ -4,7 +4,7 @@ import type { BoardMessage, Hello, OwnEnd, TurnEnd } from "@agentix/protocol";
 import type { Board } from "./board";
 import { buildReplyGateBounce, extractSentAtMessageId, stripHiddenBlocks } from "../messages";
 import { cut, person, say } from "../text";
-import { AUTO_RESUME_MAX, AUTO_RESUME_WINDOW, HOLDING_QUIET_MS, RETRY_BASE, RETRY_MAX, STOP_GRACE, type Row } from "./base";
+import { AUTO_RESUME_MAX, AUTO_RESUME_WINDOW, HOLDING_QUIET_MS, RETRY_BASE, RETRY_MAX, STOP_GRACE, type ReservedUserChat, type Row } from "./base";
 
 /** Reply Gate: when an agent ends a turn cleanly without calling `send_message(last_message=true)`
  *  or `no_reply_needed`, injects a bounce check (capped by wake source) so plain-text drafts are never silently dropped. */
@@ -143,6 +143,30 @@ export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart"
   return true;
 }
 
+/** An accepted immediate send can reach MCP before own_turn or the first transcript step.
+ *  An older acknowledgement must never reopen a finished turn or replace a different one. */
+export function acceptDirectInput(b: Board, reserved: ReservedUserChat, item?: Row): void {
+  if (item?.kind !== "user" || item.queued || item.behind || (item.message_id && item.message_id !== reserved.ref)) return;
+  const idle = reserved.idle;
+  if (!idle) return;
+  const a = b.agent(reserved.agentName);
+  if (!a || a.session_id !== idle.sessionId || a.turn !== idle.turn || a.last_idle_at !== idle.lastIdleAt) return;
+  if (!a.working) {
+    startOwnTurn(b, a, reserved.ref);
+  } else if (a.working === 2 && !a.turn_message_id && a.turn_outcome === "pending") {
+    // own_turn arrived while the HTTP acknowledgement was in flight.
+    b.sql.exec("UPDATE agents SET turn_message_id = ? WHERE name = ?", reserved.ref, a.name);
+  }
+}
+
+function startOwnTurn(b: Board, a: Row, messageId = ""): void {
+  const keepStop = Number(a.stopped_at) > 0 && b.now() - Number(a.stopped_at) < STOP_GRACE;
+  b.sql.exec(
+    "UPDATE agents SET working = 2, turn_message_id = ?, stopped_at = ?, closed_turn = 0, turn_targets = '[]', turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = 'person' WHERE name = ?",
+    messageId, keepStop ? a.stopped_at : 0, a.name,
+  );
+}
+
 /** A runner connected: remember what it offers, resume turns cut short by a restart, deliver what waited. */
 export function hello(b: Board, machine: string, m: Hello): void {
   const caps = JSON.stringify({
@@ -264,8 +288,8 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       return;
     }
     if (!a.working) {
-      const keepStop = Number(a.stopped_at) > 0 && b.now() - Number(a.stopped_at) < STOP_GRACE;
       if (m.adopted) {
+        const keepStop = Number(a.stopped_at) > 0 && b.now() - Number(a.stopped_at) < STOP_GRACE;
         // Adopted turn (post-restart tail or trailing watch() pickup after an already-finished turn):
         // set working = 2 without arming Reply Gate. Reset stale 'answered'/'no_reply' from a prior
         // finished turn to 'idle' so a genuine new user step arriving mid-turn still arms Reply Gate
@@ -273,10 +297,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
         const nextOutcome = a.turn_outcome === "held" ? "held" : "idle";
         b.sql.exec("UPDATE agents SET working = 2, turn_message_id = '', stopped_at = ?, turn_outcome = ? WHERE name = ?", keepStop ? a.stopped_at : 0, nextOutcome, a.name);
       } else {
-        b.sql.exec(
-          "UPDATE agents SET working = 2, turn_message_id = '', stopped_at = ?, closed_turn = 0, turn_targets = '[]', turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = 'person' WHERE name = ?",
-          keepStop ? a.stopped_at : 0, a.name,
-        );
+        startOwnTurn(b, a);
       }
     }
     if (m.type !== "step") return;
@@ -316,8 +337,9 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       io.output && `Output:\n${io.output}`,
     ].filter(Boolean).join("\n");
     const inserted = b.step(a.name, m.role, m.tool ?? null, text, scopeStepKey(m.key, m.session_id ?? a.session_id), preview || null);
-    if (inserted && m.role === "user" && !b.isSystemInput(text)) {
+    if (inserted && m.role === "user") {
       const cleanUser = stripHiddenBlocks(text);
+      if (b.isSystemInput(cleanUser) || cleanUser.startsWith("/")) return;
       const explicitId = typeof m.message_id === "string" ? m.message_id.trim() : "";
       const existingId = explicitId || extractSentAtMessageId(text);
       const chatChannel = b.chatChannel(a);
