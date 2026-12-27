@@ -229,12 +229,14 @@ export function tools() {
   ),
   tool(
     "read_conversation",
-    "Read or search an agent's conversation as numbered steps (your own included, preserved across recycles). With only `agent` you get the latest 30 steps in compact form; pass `query` for case-insensitive keyword search across all steps (returns up to 30 matches with snippets around the match). Find the steps that matter there, then fetch them in full with `steps`.",
+    "Read or search an agent's conversation as numbered steps (your own included, preserved across recycles). With only `agent` you get the latest 30 steps in compact form; pass `query` for case-insensitive keyword search across all steps (returns up to 30 matches with snippets around the match). Find the steps that matter there, then fetch full step text and available tool previews with `steps`.",
     {
       agent: str("The agent: its id, name or conversation id."),
       query: str("Case-insensitive keyword filter across all steps (text and tool name). Returns up to 30 newest matching steps with snippets around the hit, or forward from `from_step` when combined with `from_step`."),
       from_step: int("Return 30 compact steps (or 30 `query` matches) starting at this step number, instead of the latest ones. When the result says more steps follow, call again from the step it gives."),
-      steps: ints("Return exactly these steps in full, without cutting."),
+      steps: ints("Full text of exactly these steps, plus compact command/path, exit code and up to 2 KiB of head/tail output when recorded."),
+      only_messages: { type: "boolean", description: "Show full direct and cited user messages and send_message replies with channel#seq. Supports query. Uses before_message instead of steps or from_step." },
+      before_message: int("With only_messages, pass the returned cursor for older messages."),
     },
     ["agent"],
     EAGER_META,

@@ -307,7 +307,13 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
   } else if (m.type === "step") {
     const text = String(m.text ?? "");
     const toolName = String(m.tool ?? "");
-    const inserted = b.step(a.name, m.role, m.tool ?? null, text, scopeStepKey(m.key, m.session_id ?? a.session_id));
+    const io = m.role === "tool" && m.tool_io;
+    const preview = io && [
+      io.input && `Input: ${io.input}`,
+      io.exit_code !== undefined && `Exit code: ${io.exit_code}`,
+      io.output && `Output:\n${io.output}`,
+    ].filter(Boolean).join("\n");
+    const inserted = b.step(a.name, m.role, m.tool ?? null, text, scopeStepKey(m.key, m.session_id ?? a.session_id), preview || null);
     if (inserted && m.role === "user" && !b.isSystemInput(text)) {
       const cleanUser = stripHiddenBlocks(text);
       const explicitId = typeof m.message_id === "string" ? m.message_id.trim() : "";

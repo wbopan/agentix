@@ -76,7 +76,7 @@ CREATE TABLE IF NOT EXISTS mentions (name TEXT NOT NULL, seq INTEGER NOT NULL, P
 CREATE INDEX IF NOT EXISTS mentions_seq ON mentions (seq, name);
 CREATE TABLE IF NOT EXISTS subscriptions (agent TEXT NOT NULL, channel TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', since INTEGER NOT NULL, chat_after INTEGER NOT NULL DEFAULT 0, chat_since INTEGER NOT NULL DEFAULT 0, chat_only INTEGER NOT NULL DEFAULT 0, once INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, wakes TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (agent, channel, sender)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS subscriptions_channel ON subscriptions (channel, sender);
-CREATE TABLE IF NOT EXISTS steps (agent TEXT NOT NULL, step INTEGER NOT NULL, role TEXT NOT NULL, tool TEXT, text TEXT NOT NULL, ts INTEGER NOT NULL, key TEXT, PRIMARY KEY (agent, step)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS steps (agent TEXT NOT NULL, step INTEGER NOT NULL, role TEXT NOT NULL, tool TEXT, text TEXT NOT NULL, ts INTEGER NOT NULL, key TEXT, tool_io TEXT, PRIMARY KEY (agent, step)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS steps_key ON steps (agent, key) WHERE key IS NOT NULL;
 CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, text TEXT NOT NULL, message_id TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, private_wake INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS seen (agent TEXT NOT NULL, channel TEXT NOT NULL, PRIMARY KEY (agent, channel)) WITHOUT ROWID;
@@ -144,6 +144,7 @@ export function migrate(sql: Sql): void {
   sql.exec("CREATE INDEX IF NOT EXISTS posts_chat_sender ON posts (sender, chat_batch) WHERE chat_batch > 0");
   sql.exec("CREATE INDEX IF NOT EXISTS posts_chat_channel ON posts (channel, chat_batch) WHERE chat_batch > 0");
   sql.exec("CREATE INDEX IF NOT EXISTS posts_pending ON posts (sender) WHERE chat_batch = -1");
+  addCol("steps", "tool_io", "TEXT");
   addCol("later", "replace_key", "TEXT");
   addCol("later", "private_wake", "INTEGER NOT NULL DEFAULT 0");
   sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS later_key ON later (sender, replace_key)");

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { DETAIL_FULL } from "../src/engines/agy-steps";
+import { DETAIL_FULL, stepItems } from "../src/engines/agy-steps";
 import { serializeBoundedJson } from "../src/transcript/text";
 import { claudeFind, claudeGateway, claudeSessionMeta } from "../src/engines/claude";
 import { ClaudeSession } from "../src/engines/claude-session";
@@ -287,6 +287,10 @@ describe("transcript readers (Claude, Codex, Agy) & PR #26 idle pose", () => {
       for (const it of step.items) expect(it._use).toBeUndefined();
     }
     expect(String(cTool!.tool.output).length).toBeLessThan(longOut.length);
+    const preview = cSess.fullItem(String(cTool!.id), "board")?.tool.io;
+    expect(preview.input).toMatch(/^echo A+\n…\nA+$/);
+    expect(preview.output).toMatch(/^OUT:B+\n…\nB+$/);
+    expect(preview.exit_code).toBeUndefined();
     const cFull = cSess.fullItem(String(cTool!.id));
     expect(String(cFull?.tool?.command)).toBe(longCmd);
     expect(String(cFull?.tool?.output)).toBe(longOut);
@@ -840,4 +844,21 @@ describe("cost pricing & 72h timeline", () => {
     expect(Array.isArray(boundedDeep.items)).toBe(true);
     expect((boundedDeep.items as unknown[]).length).toBe(81);
   });
+});
+
+it("recovers AGY command, exit and output before UI clipping, including failed commands", () => {
+  // Protobuf step_payload: 140.2.3.10.3 is the rendered command.
+  const field = (id: number, bytes: number[]) => {
+    const tag = id * 8 + 2;
+    return [...(tag < 128 ? [tag] : [128 | (tag & 127), tag >> 7]), bytes.length, ...bytes];
+  };
+  const command = [...field(1, [...Buffer.from("exit 3")]), 24, 3, ...field(4, [...Buffer.from("error")])];
+  const payload = Buffer.from(field(140, field(2, field(3, field(10, field(3, command))))));
+  expect(stepItems(1, 132, 7, payload, "board")[0].tool).toEqual({ io: { input: "exit 3", exit_code: 3, output: "error" } });
+  const args = field(3, [...Buffer.from(JSON.stringify({ Path: "runtime.env" }))]);
+  const read = Buffer.from([...field(5, field(4, [...field(2, [...Buffer.from("read_file")]), ...args])),
+    ...field(140, field(2, field(1, [...Buffer.from("local fixture")])))]);
+  expect(stepItems(1, 132, 3, read)[0].tool.output).toBe("local fixture");
+  expect(stepItems(1, 132, 3, read, "board")[0].tool.io).toEqual({ input: "runtime.env" });
+  expect(stepItems(1, 132, 7, payload)[0].tool.io).toBeUndefined();
 });

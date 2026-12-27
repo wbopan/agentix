@@ -232,8 +232,8 @@ export class Session {
     queueMicrotask(() => fetchAgyTtft(this, user!, reply.idx));
   }
 
-  fullItem(itemId: string): Item | null {
-    return loadAgyFullItem(this, itemId);
+  fullItem(itemId: string, detail: true | "board" = true): Item | null {
+    return loadAgyFullItem(this, itemId, detail);
   }
 
   mediaBytes(stepIdx: number, mediaIdx: number, thumb = false): [Buffer, string] {
