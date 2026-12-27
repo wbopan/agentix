@@ -594,7 +594,8 @@ extension Nav {
     /// Capture the target at invocation and navigate away immediately so archiving an open chat
     /// responds with zero wait; `archiveAgent` rolls back the sidebar row and reports an error on failure.
     func archive(_ id: String, model: AppModel) {
-        guard id != model.homeSessionID, !AgentFacts(id: id, model: model).isSubagent, keys.archiving.insert(id).inserted else { return }
+        guard id != model.homeSessionID, !model.archivedSessions.contains(id),
+              !AgentFacts(id: id, model: model).isSubagent, keys.archiving.insert(id).inserted else { return }
         Haptics.interrupt()
         pruneArchivedSession(id)
         if current == id {

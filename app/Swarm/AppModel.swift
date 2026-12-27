@@ -164,6 +164,8 @@ final class AppModel {
         if hostByChildID != hostMap { hostByChildID = hostMap }
     }
 
+    var archivedSessions: Set<String> = []
+
     /// Board id of each conversation that is an agent on the board, by conversation id: what agents
     /// address it by, so what Copy ID copies.
     var boardIDs: [String: String] = [:] {
@@ -368,18 +370,18 @@ final class AppModel {
     /// Unlike `isUnread(_:)`, this is not gated on `isNotifiable` (RFC 1.2 push/app-badge eligibility)
     /// so inline `@mention` and source-arc avatars still show unread blue dots for unpinned peers.
     func hasUnread(_ id: String) -> Bool {
-        guard !id.isEmpty, let st = readStates[id] else { return false }
+        guard !archivedSessions.contains(id), !id.isEmpty, let st = readStates[id] else { return false }
         return st.unreadAt > st.readAt
     }
 
     /// True when a conversation (pinned or unpinned) has a fresh (`<= 24h`) unread reply.
     func hasFreshUnread(_ id: String, now: Double = Date().timeIntervalSince1970) -> Bool {
-        guard !id.isEmpty, let st = readStates[id] else { return false }
+        guard !archivedSessions.contains(id), !id.isEmpty, let st = readStates[id] else { return false }
         return st.unreadAt > st.readAt && (now - st.unreadAt) <= OverviewGrouping.staleSignalWindow
     }
 
     func isUnread(_ s: SessionSummary) -> Bool {
-        guard isNotifiable(s) else { return false }
+        guard !archivedSessions.contains(s.id), isNotifiable(s) else { return false }
         return (s.unreadAt ?? 0) > max(s.readAt ?? 0, optimisticReadAt[s.id] ?? 0)
     }
 

@@ -19,7 +19,9 @@ export const SessionRecycle = z.looseObject({
   client_msg_id: z.string().trim().min(1).max(128).nullish(),
 });
 
-/** `POST /v1/sessions/<id>/kill`: stop an agent fully, and unpin it. */
+/** `POST /v1/sessions/<id>/archive`: archive or reopen without restoring cleared work. */
+export const SessionArchive = z.object({ archived: z.boolean() });
+/** Older clients request archive via kill with unpin. Plain kill preserves the pin. */
 export const SessionKill = z.looseObject({ unpin: flag });
 
 /** `POST /v1/sessions/<id>/organize`: pin, fold, rename or restyle a conversation. */

@@ -59,7 +59,7 @@ struct AgentMenu: View {
             Action(title: "Rename", icon: "pencil") { nav.keys.renaming = id },
         ]
 
-        if id != model.homeSessionID {
+        if id != model.homeSessionID && !model.archivedSessions.contains(id) {
             let pinState = agent.pinState
             if pinState != "none" && pinState != "toplevel" {
                 out.append(Action(title: "Move to Top Level", icon: "arrow.up.left") {
@@ -99,12 +99,19 @@ struct AgentMenu: View {
                 Haptics.copied()
             })
         }
-        if agent.boardID(model) != nil {
+        if agent.boardID(model) != nil && !model.archivedSessions.contains(id) {
             out.append(Action(title: Cmd.recycle.title, icon: Cmd.recycle.symbol) {
                 Task { await model.recycle(id) }
             })
         }
-        if id != model.homeSessionID {
+        if model.archivedSessions.contains(id) {
+            out.append(Action(title: "Unarchive", icon: "arrow.up.bin") {
+                Task {
+                    do { try await model.unarchiveAgent(id) }
+                    catch { nav.keys.archiveError = error.localizedDescription }
+                }
+            })
+        } else if id != model.homeSessionID {
             out.append(Action(title: Cmd.archive.title, icon: Cmd.archive.symbol, destructive: true) {
                 nav.archive(id, model: model)
             })

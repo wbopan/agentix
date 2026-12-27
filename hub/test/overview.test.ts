@@ -191,6 +191,15 @@ describe("GET /v1/sessions/:id/overview", () => {
     // Scheduled wakes scoped only to proj-a + owned tracks.
     expect(parsed.scheduled.map((s) => s.agent)).toEqual(["track-watch"]);
 
+    const statuses = await overview.agentStatuses(hub, hub.board.agent("proj-a")!);
+    for (const t of parsed.tracks) expect(statuses.get(t.name)).toBe(t.status);
+    for (const name of ["track-card", "track-ask", "track-ready"]) hub.board.archive(hub.board.agent(name)!);
+    const after = await overview.sessionOverview(hub, "sess-a");
+    for (const name of ["track-card", "track-ask", "track-ready"]) {
+      expect(after.tracks.find(t => t.name === name)).toMatchObject({ status: "archived", unread: false });
+      hub.board.reopen(hub.board.agent(name)!);
+    }
+
     // Once user replies to track-card, pending card clears needs_input.
     hub.board.recordChat(person.id, "track-card", "Go with Option A", ["track-card"]);
     const afterReply = await overview.sessionOverview(hub, "sess-a");

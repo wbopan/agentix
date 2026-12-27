@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS agents (
   chat_step INTEGER NOT NULL DEFAULT 0, repo TEXT NOT NULL DEFAULT '',
   retries INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0,
   compact_at INTEGER NOT NULL DEFAULT 500000,
+  archived_at INTEGER NOT NULL DEFAULT 0,
   pin TEXT NOT NULL DEFAULT 'none',
   pin_order REAL NOT NULL DEFAULT 0,
   pin_folded INTEGER NOT NULL DEFAULT 0,
@@ -111,13 +112,15 @@ ${CI_SCHEMA}
 
 /** Idempotent column migrations for live Durable Object SQLite instances upgrading to explicit messaging.
  *  Uses direct ALTER TABLE with duplicate-column swallow (never pragma_table_info, which Cloudflare DO restricts). */
-export function migrate(sql: Sql): void {
+export function migrate(sql: Sql, now = Date.now()): void {
   sql.exec(CI_SCHEMA);
   const addCol = (table: string, col: string, def: string) => {
     try {
       sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+      return true;
     } catch (e) {
       if (!/duplicate column/i.test(String(e))) throw e;
+      return false;
     }
   };
   addCol("agents", "turn_outcome", "TEXT NOT NULL DEFAULT 'idle'");
@@ -170,6 +173,28 @@ export function migrate(sql: Sql): void {
     status INTEGER NOT NULL,
     body TEXT NOT NULL,
     ts INTEGER NOT NULL)`);
+  // The column itself is the one-shot marker. Steps and posts store milliseconds,
+  // unlike the derived last_work field in the client API (seconds).
+  if (addCol("agents", "archived_at", "INTEGER NOT NULL DEFAULT 0")) {
+    sql.exec(`UPDATE agents SET archived_at = coalesce(nullif((
+        SELECT ts FROM steps WHERE agent = agents.name AND role IN ('assistant','tool')
+        ORDER BY step DESC LIMIT 1), 0), nullif(created, 0), ?),
+        delivered = coalesce((SELECT max(seq) FROM posts), 0)
+      WHERE pin = 'none' AND working = 0 AND local_busy = 0 AND retry_at = 0
+        AND holding_due = 0 AND recycle_pending = '' AND taken IS NULL
+        AND max(created, last_idle_at, stopped_at,
+          coalesce((SELECT ts FROM steps WHERE agent = agents.name ORDER BY step DESC LIMIT 1), 0),
+          coalesce((SELECT ts FROM posts WHERE seq = agents.last_post), 0),
+          coalesce((SELECT max(ts) FROM mentions JOIN posts USING(seq) WHERE mentions.name = agents.name), 0),
+          coalesce((SELECT max(created_at) FROM user_messages WHERE agent = agents.name), 0)) < ?
+        AND NOT EXISTS (SELECT 1 FROM inbox WHERE agent = agents.name)
+        AND NOT EXISTS (SELECT 1 FROM later WHERE sender = agents.name
+          OR EXISTS (SELECT 1 FROM json_each(later.recipients)
+            WHERE ltrim(value, '@') IN (agents.name, agents.display_name, agents.session_id)))
+        AND NOT EXISTS (SELECT 1 FROM ci_watches WHERE agent = agents.name AND expires > ?)`,
+      now, now - 86400_000, now);
+    sql.exec("DELETE FROM subscriptions WHERE agent IN (SELECT name FROM agents WHERE archived_at > 0)");
+  }
   addCol("agents", "spawned_by", "TEXT");
   addCol("client_sends", "fingerprint", "TEXT NOT NULL DEFAULT ''");
   sql.exec("CREATE INDEX IF NOT EXISTS client_sends_ts ON client_sends (ts)");

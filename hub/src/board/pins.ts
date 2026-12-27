@@ -89,7 +89,7 @@ export function setPin(b: Board, name: string, target: unknown, order?: number):
       : (a.pin === resolved && Number(a.pin_order) > 0 ? Number(a.pin_order) : nextPinOrder(b, resolved));
     const pinFolded = resolved === "toplevel" ? Number(a.pin_folded) : 0;
     b.sql.exec(
-      "UPDATE agents SET pin = ?, pin_order = ?, pin_folded = ? WHERE name = ?",
+      "UPDATE agents SET archived_at = 0, pin = ?, pin_order = ?, pin_folded = ? WHERE name = ?",
       resolved, pinOrder, pinFolded, a.name,
     );
     if (prevPin !== resolved) avoidSiblingCollisions(b, String(a.name));

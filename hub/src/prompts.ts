@@ -185,10 +185,10 @@ export function tools() {
   ),
   tool(
     "agents",
-    "List agents ordered by active status (working / subscribed / scheduled wake), pin state, and recent activity. By default lists all active, pinned, and recently active (7 days) agents (up to 60); pass `all: true` to list all agents. For each: id, name, brief_title, state (`working`, `idle`, `offline`), pin status, active subscriptions, scheduled wake, model, last post, and conversation id. Ends with the backend-maintained engine defaults, full `model` list, and `repo` values that `spawn` and `update` accept.",
+    "List agents ordered by active status (working / subscribed / scheduled wake), pin state, and recent activity. By default lists all active, pinned, and recently active (7 days) agents (up to 60); pass `all: true` to list all agents. For each: id, name, brief_title, status (`needs_input`, `working`, `ready`, `idle`, `failed`, `archived`), pin status, active subscriptions, scheduled wake, model, last post, and conversation id. Ends with the backend-maintained engine defaults, full `model` list, and `repo` values that `spawn` and `update` accept.",
     {
       channel: str("List only the agents that have posted or been addressed in this channel."),
-      all: { type: "boolean", description: "Include older idle unpinned agents beyond the default recent/active/pinned window (default: false). Any tool still finds any agent by id, name or conversation id." },
+      all: { type: "boolean", description: "Expand archived agents and include older idle unpinned agents beyond the default recent/active/pinned window (default: false). Any tool still finds any agent by id, name or conversation id." },
     },
     [],
     EAGER_META,
@@ -204,6 +204,7 @@ export function tools() {
       pin: str("`\"none\"` (unpin, silent), `\"toplevel\"`, or `\"<host>\"` (under a `toplevel` agent)."),
       pin_folded: { type: "boolean", description: "Fold a `toplevel` host's children; folded children do not notify, the host still does." },
       stop: { type: "boolean", description: "`true` interrupts only the running turn; subscriptions, scheduled wakes, pin and history stay." },
+      archived: { type: "boolean", description: "Archive a closed goal (stop, unpin and clear subscriptions, watches, wakes and queued inputs) or reopen it with false. History stays searchable. Direct messages and addressed posts reopen automatically." },
       kill: { type: "boolean", description: "`true` stops the agent fully: interrupts its turn and removes its subscriptions, scheduled wakes and queued deliveries; pin and history stay." },
       recycle: { type: "boolean", description: "`true` immediately recycles an idle agent's conversation into a fresh lean session seeded with recent dialogue, role skill, board state, workspace files, and Wiki (bypasses idle/context minimums; refused while working or holding background tasks/questions)." },
       shape: str(`Badge glyph, what the agent does: ${GLYPHS.join(", ")}; an empty string goes back to the one its id, name and brief point to.`),

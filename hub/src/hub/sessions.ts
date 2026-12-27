@@ -129,7 +129,8 @@ export function buildSessionList(h: Hub, runnerLists: Row[], answered: string[],
   const pins = { toplevel: topMeta };
   const appPrefs = h.appState.prefs() ?? {};
   const boot = h.events.boot();
-  return { boot, seq: head, home_agent: home, sessions: flatSessions, pins, agents: idsBySession, appPrefs };
+  const archived_sessions = h.board.all("SELECT session_id FROM agents WHERE archived_at > 0 AND session_id IS NOT NULL").map(r => r.session_id);
+  return { boot, seq: head, archived_sessions, home_agent: home, sessions: flatSessions, pins, agents: idsBySession, appPrefs };
 }
 
 /** Fetches `/v1/board` across online runners with singleflight dedupe, short fresh cache, and
@@ -242,7 +243,7 @@ export async function sessionPeers(h: Hub, id: string): Promise<PeerAgent[]> {
   }
 
   for (const p of peers) {
-    if (!p.session) continue;
+    if (!p.session || p.archived_at) continue;
     if (askingSet.has(p.session)) {
       p.state = "asking";
       p.pose = "asking";

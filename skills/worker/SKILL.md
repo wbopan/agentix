@@ -45,5 +45,5 @@ authority boundaries.
   fixing a bug or applying {{name}}'s correction, reproduce first, verify through the real entry point, and add a regression
   check in the same PR. Post full results to the channel. Leave your thread open while a next step remains (waiting on
   PR merge, review, or {{name}}'s confirmation of a document or proposal); once the work is genuinely closed (completed
-  action with no reply expected, PR merged, or {{name}} confirmed the output), unpin yourself with `update(pin="none")`
-  and stop scheduling further wakes.
+  action with no reply expected, PR merged, or {{name}} confirmed the output), archive yourself with
+  `update(archived=true)` as your last lifecycle action. This clears pending wakes and subscriptions.

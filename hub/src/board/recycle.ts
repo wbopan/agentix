@@ -307,6 +307,7 @@ export function planManualRecycle(
  *  any companion updates cleanly, and returns the live `UserRecyclePlan` for Hub execution. */
 export function prepareUpdateRecycle(b: Board, me: Row, args: Row): { plan: UserRecyclePlan; companionChanges: string } {
   const a = args.agent ? b.existing(args.agent) : me;
+  if (args.archived !== undefined) refuse("cannot combine recycle with archive or unarchive");
   const killed = args.kill === true || args.kill === "true";
   const stopped = args.stop === true || args.stop === "true";
   if (killed || stopped) {

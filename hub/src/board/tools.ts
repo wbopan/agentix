@@ -101,6 +101,11 @@ export function call(b: Board, me: Row, tool: string, args: Row): ToolResult {
   try {
     const handler = (b.tools as Record<string, (me: Row, args: Row) => ToolReturn>)[tool];
     if (!handler) refuse(`no tool named ${tool}`);
+    if (me.archived_at && ((tool === "subscribe" && args.channel && !args.remove) ||
+        (tool === "watch_ci" && !args.remove) || (tool === "post" && args.at) ||
+        (tool === "no_reply_needed" && args.reason === "holding_updates"))) {
+      refuse("unarchive before scheduling or subscribing");
+    }
     const res = handler(me, args ?? {});
     return typeof res === "string"
       ? { text: res, isError: false }
@@ -579,10 +584,18 @@ export function createTools(b: Board) {
       for (const r of b.all("SELECT a.name, p.ts FROM agents a JOIN posts p ON p.seq = a.last_post")) {
         lastPostMap.set(String(r.name), Number(r.ts) || 0);
       }
+      const archived: Row[] = [];
+      const visible = (a: Row) => {
+        a.status = a.archived_at ? "archived" : (args.statuses instanceof Map && args.statuses.get(a.name))
+          || (a.working ? "working" : a.turn_outcome === "failed" ? "failed" : "idle");
+        if (!a.archived_at) return true;
+        archived.push(a);
+        return false;
+      };
       const enrich = (a: Row) => {
         const n = String(a.name);
         const lastActive = Math.max(Number(a.created) || 0, Number(a.last_step_at) || 0, lastPostMap.get(n) ?? 0);
-        const active = Boolean(a.working) || subsSet.has(n) || wakesMap.has(n);
+        const active = a.status !== "idle" || subsSet.has(n) || wakesMap.has(n);
         const pinned = String(a.pin || "none") !== "none";
         return { a, lastActive, active, pinned };
       };
@@ -600,12 +613,12 @@ export function createTools(b: Board) {
             `SELECT *, ${LAST_STEP} FROM agents WHERE (name IN (SELECT sender FROM posts WHERE channel = ?)
                OR name IN (SELECT m.name FROM mentions m JOIN posts p ON p.seq = m.seq WHERE p.channel = ?))`,
             channel, channel,
-          ).map(enrich),
+          ).filter(visible).map(enrich),
         );
         const body = rows.map((r) => b.record(r.a, me)).join("\n") || "None.";
         sections.push(`## Agents in ${channel}`, body);
       } else {
-        const allRows = sortEnriched(b.all(`SELECT *, ${LAST_STEP} FROM agents`).map(enrich));
+        const allRows = sortEnriched(b.all(`SELECT *, ${LAST_STEP} FROM agents`).filter(visible).map(enrich));
         const filtered = showAll
           ? allRows
           : allRows.filter((r) => r.a.name === me.name || r.active || r.pinned || (now - r.lastActive <= RECENT_ACTIVE_MS));
@@ -623,6 +636,11 @@ export function createTools(b: Board) {
         if (omitted > 0) {
           sections.push(`${omitted} older idle unpinned agent${omitted === 1 ? "" : "s"} omitted (pass all=true to list all; any tool still finds them by id, name or conversation id).`);
         }
+      }
+      if (archived.length) {
+        sections.push(`## Archived (${archived.length})`, showAll
+          ? archived.sort((x, y) => y.archived_at - x.archived_at).map(a => b.record(a, me)).join("\n")
+          : "Collapsed; pass all=true to expand.");
       }
       const machines = b.machines();
       const defaults: string[] = [];
@@ -664,6 +682,13 @@ export function createTools(b: Board) {
       const moving = engineChanged && !sameEngineFamily(a.engine, targetModel.engine, machEngines);
       if (moving && a.working) refuse(`${a.name} is in a turn; stop it first, then move it`);
 
+      if (args.archived !== undefined) {
+        if (![true, false, "true", "false"].includes(args.archived)) refuse("archived must be boolean");
+        if (args.kill || args.stop || args.pin !== undefined || args.pin_folded !== undefined || moving) {
+          refuse("change archive state separately from stop, kill, pin or engine moves");
+        }
+        if (a.name === b.link.homeAgent?.()) refuse("cannot archive home");
+      }
       // Validate pin target before writing anything.
       let pinTarget: string | undefined;
       if (args.pin !== undefined) {
@@ -702,7 +727,15 @@ export function createTools(b: Board) {
 
       const killed = args.kill === true || args.kill === "true";
       const stopped = args.stop === true || args.stop === "true";
-      if (killed) {
+      if (args.archived !== undefined) {
+        if (args.archived === true || args.archived === "true") {
+          b.archive(a, a.name === me.name);
+          changed.push("archived");
+        } else {
+          b.reopen(a);
+          changed.push("unarchived");
+        }
+      } else if (killed) {
         const res = b.kill(a);
         changed.push(`killed (cleared ${res.cleared.subs} sub(s), ${res.cleared.later} scheduled wake(s), ${res.cleared.inbox} queued inbox item(s))`);
       } else if (stopped) {

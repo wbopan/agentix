@@ -349,7 +349,13 @@ extension AppModel {
         }
     }
 
-    /// Archive is a client action (kill + unpin), never a separate stored state.
+    func unarchiveAgent(_ id: String) async throws {
+        try await api.unarchive(id)
+        archivedSessions.remove(id)
+        for sid in visibleSessionIDs { await loadOverview(sid) }
+    }
+
+    /// Older hubs also understand kill with unpin as the archive action.
     /// Applies optimistically so the sidebar responds immediately, guards against stale in-flight
     /// snapshots, and rolls back completely if the server rejects the stop/unpin.
     func archiveAgent(_ id: String) async -> String? {
@@ -380,6 +386,8 @@ extension AppModel {
                 try await api.organize(id, ["pin": "none"])
             }
             optimistic.commit(token, now: Date().timeIntervalSince1970)
+            archivedSessions.insert(id)
+            for sid in visibleSessionIDs { Task { await self.loadOverview(sid) } }
             Telemetry.log("archive", session: id, ms: Date().timeIntervalSince(started) * 1000)
             return nil
         } catch {

@@ -107,6 +107,11 @@ interface AgentCollectResult {
   hasPendingCard: boolean;
 }
 
+function emptyCollection(): AgentCollectResult {
+  return { deliverables: [], references: [], hasPendingApproval: false, latestPendingApprovalTs: 0,
+    latestMessageText: "", latestMessageAtMs: 0, hasPendingCard: false };
+}
+
 async function collectForAgent(
   h: Hub,
   opts: {
@@ -118,6 +123,7 @@ async function collectForAgent(
     includeR2: boolean;
     includeMirror: boolean;
     hasPendingCard?: boolean;
+    archived?: boolean;
     nowMs: number;
   },
 ): Promise<AgentCollectResult> {
@@ -135,6 +141,7 @@ async function collectForAgent(
     : false;
 
   const pushDeliverable = (d: OverviewDeliverable) => {
+    if (opts.archived) d.needs_review = false;
     if (d.needs_review) {
       hasPendingApproval = true;
       if (d.mtime && d.mtime > latestPendingApprovalTs) {
@@ -423,21 +430,38 @@ function extractWorkspaceFiles(
   });
 }
 
-function trackPriority(t: OverviewTrack, nowSec: number): number {
+function trackPriority(t: OverviewTrack): number {
   switch (t.status) {
+    case "failed":
     case "needs_input":
-    case "ready":
-      return 0;
-    case "working":
-      return 1;
-    case "idle":
-      if ((t.next_wake ?? 0) > 0) return 1;
-      return t.last_ts > 0 && (nowSec - t.last_ts) <= STALE_SIGNAL_SEC ? 2 : 3;
+    case "ready": return 0;
+    case "working": return 1;
+    case "idle": return (t.next_wake ?? 0) > 0 ? 1 : 2;
+    case "archived": return 3;
   }
 }
 
+function classify(row: Row, asking: boolean, card: boolean, approval: boolean, working: boolean, unread: boolean):
+  [OverviewTrackStatus, OverviewStatusReason | null] {
+  if (row.archived_at) return ["archived", null];
+  if (asking) return ["needs_input", "question"];
+  if (card) return ["needs_input", "card"];
+  if (approval) return ["needs_input", "approval"];
+  if (working) return ["working", "working"];
+  if (row.turn_outcome === "failed") return ["failed", null];
+  return unread ? ["ready", "unread"] : ["idle", null];
+}
+
+/** Use the caller's Overview for its bounded artifact checks. Elsewhere on the board
+ *  resolve live signals and fresh cards without listing every peer's files. */
+export async function agentStatuses(h: Hub, me: Row) {
+  const statuses = new Map<string, OverviewTrackStatus>();
+  await sessionOverview(h, me.session_id || me.name, statuses);
+  return statuses;
+}
+
 /** Computes the companion task overview for `id` (session id or board agent name). */
-export async function sessionOverview(h: Hub, id: string): Promise<SessionOverview> {
+export async function sessionOverview(h: Hub, id: string, statuses?: Map<string, OverviewTrackStatus>): Promise<SessionOverview> {
   const nowMs = h.board.now();
   const nowSec = Math.round(nowMs / 1000);
   const me = h.board.bySession(id) ?? h.board.agent(id);
@@ -527,6 +551,18 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     const machine = row.machine ? String(row.machine) : null;
     const look = parseLook(row.look);
 
+    if (row.archived_at) {
+      return {
+        track: {
+          name, display_name: displayName, brief_title: briefTitle, session: sid, relation,
+          shape: look.shape, color: look.color, state: "idle", pose: "idle",
+          status: "archived", archived_at: row.archived_at, unread: false, summary: "",
+          created: Math.round(row.created / 1000), last_ts: Math.round(row.archived_at / 1000),
+          subagent: false, artifacts: [],
+        },
+        collected: emptyCollection(),
+      };
+    }
     const baseState = h.board.state(row);
     const isAsking = Boolean(sid && askingSet.has(sid));
     const isWorking = baseState === "working" || Boolean(sid && workingSet.has(sid));
@@ -607,24 +643,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     const approvalTs = collected.latestPendingApprovalTs > 0 ? collected.latestPendingApprovalTs : lastTs;
     const freshApproval = collected.hasPendingApproval && approvalTs > 0 && (nowSec - approvalTs) <= STALE_SIGNAL_SEC;
 
-    let status: OverviewTrackStatus = "idle";
-    let statusReason: OverviewStatusReason | null = null;
-    if (isAsking) {
-      status = "needs_input";
-      statusReason = "question";
-    } else if (collected.hasPendingCard) {
-      status = "needs_input";
-      statusReason = "card";
-    } else if (freshApproval) {
-      status = "needs_input";
-      statusReason = "approval";
-    } else if (isWorking) {
-      status = "working";
-      statusReason = "working";
-    } else if (freshUnread) {
-      status = "ready";
-      statusReason = "unread";
-    }
+    const [status, statusReason] = classify(row, isAsking, collected.hasPendingCard, freshApproval, isWorking, freshUnread);
 
     const wake = wakesMap.get(name);
     const inlineArts = [...collected.deliverables]
@@ -663,8 +682,9 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
   const ownedRows: Row[] = collectOwnedRows(h.board, me, myName);
 
   // Collect self deliverables, references, and workspace files.
-  const selfCollected = await collectForAgent(h, {
+  const selfCollected = statuses ? emptyCollection() : await collectForAgent(h, {
     agentName: myName,
+    archived: !!me?.archived_at,
     agentLabel: myLabel,
     sessionId: mySession,
     channel: me ? String(me.channel || me.name) : null,
@@ -687,10 +707,11 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     const cr = Math.round((Number(row.created) || 0) / 1000);
     return Math.max(lw, cr);
   };
-  const allOwnedNamesList = ownedRows.map((r) => String(r.name));
+  const statusRows = statuses ? h.board.all("SELECT name, session_id, machine, working, turn_outcome, archived_at FROM agents") : ownedRows;
+  const allOwnedNamesList = statusRows.filter(r => !r.archived_at).map((r) => String(r.name));
   const cardAgents = findPendingCardAgents(h, allOwnedNamesList, nowMs);
   const unreadSessions = new Set<string>();
-  const allOwnedSids = ownedRows.map((r) => (r.session_id ? String(r.session_id) : "")).filter(Boolean);
+  const allOwnedSids = statusRows.filter(r => !r.archived_at).map((r) => (r.session_id ? String(r.session_id) : "")).filter(Boolean);
   const mirrorBySid = new Map<string, Row>();
   if (allOwnedSids.length) {
     for (const r of h.board.all(
@@ -704,23 +725,25 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
       }
     }
   }
-  for (const row of ownedRows) {
+  for (const row of statusRows) {
     const sid = row.session_id ? String(row.session_id) : "";
-    if (!sid) continue;
     const machine = row.machine ? String(row.machine) : null;
-    const [uAt, rAt] = resolveSessionUnread(sid, machine, liveUnread, mirrorBySid.get(sid)) ?? [0, 0];
+    const [uAt, rAt] = (sid && resolveSessionUnread(sid, machine, liveUnread, mirrorBySid.get(sid))) || [0, 0];
     if (uAt > rAt && (nowSec - uAt) <= STALE_SIGNAL_SEC) {
       unreadSessions.add(sid);
     }
+    statuses?.set(row.name, classify(row, askingSet.has(sid), cardAgents.has(row.name), false,
+      h.board.state(row) === "working" || workingSet.has(sid), unreadSessions.has(sid))[0]);
   }
-  // Decouple 60-track truncation (`preRank`: scheduled watches beat `<=24h` Done so monitors never
+  // Decouple 60-track truncation (`preRank`: scheduled watches beat `<=24h` idle threads so monitors never
   // vanish from `Working`) from top-6 R2 / top-12 Mirror deliverable & approval hydration
-  // (`artifactRank`: `<=24h` Done beats idle scheduled watches so monitors never crowd out fresh
+  // (`artifactRank`: `<=24h` idle work beats idle scheduled watches so monitors never crowd out fresh
   // deliverables or pending approval signals).
   const preRank = (row: Row): number => {
     const name = String(row.name);
     const sid = row.session_id ? String(row.session_id) : null;
-    if ((sid && askingSet.has(sid)) || cardAgents.has(name)) return 0;
+    if (row.archived_at) return 6;
+    if ((sid && askingSet.has(sid)) || cardAgents.has(name) || row.turn_outcome === "failed") return 0;
     if (sid && unreadSessions.has(sid)) return 1;
     if (h.board.state(row) === "working" || (sid && workingSet.has(sid))) return 2;
     if (wakesMap.has(name)) return 3;
@@ -731,7 +754,8 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
   const artifactRank = (row: Row): number => {
     const name = String(row.name);
     const sid = row.session_id ? String(row.session_id) : null;
-    if ((sid && askingSet.has(sid)) || cardAgents.has(name)) return 0;
+    if (row.archived_at) return 6;
+    if ((sid && askingSet.has(sid)) || cardAgents.has(name) || row.turn_outcome === "failed") return 0;
     if (sid && unreadSessions.has(sid)) return 1;
     if (h.board.state(row) === "working" || (sid && workingSet.has(sid))) return 2;
     if (wakesMap.has(name)) return 4;
@@ -747,7 +771,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     );
   sortByRank(ownedRows, preRank);
 
-  const hydratedRows = ownedRows.slice(0, 60);
+  const hydratedRows = ownedRows.filter(r => !r.archived_at).slice(0, 60);
   const hydratedNames = hydratedRows.map((r) => String(r.name));
   const artifactOrdered = sortByRank([...hydratedRows], artifactRank);
   const r2Agents = new Set(artifactOrdered.slice(0, 6).map((r) => String(r.name)));
@@ -758,7 +782,8 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     const row = ownedRows[i];
     const name = String(row.name);
     ownedNames.add(name);
-    if (i >= 60) continue;
+    if (statuses && (row.archived_at || !mirrorAgents.has(name))) continue;
+    if (i >= 60 && !row.archived_at) continue;
     const relation: OverviewTrackRelation =
       String(row.pin || "").trim() === myName && String(row.spawned_by || "").trim() !== myName ? "pinned" : "spawned";
     const { track, collected } = await hydrateAgentTrack(
@@ -769,14 +794,15 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
       cardAgents.has(name),
       titledPostsByAgent.get(name) ?? null,
     );
+    statuses?.set(name, track.status);
     ownedTracks.push(track);
     for (const d of collected.deliverables) allDeliverables.push(d);
     for (const r of collected.references) allReferences.push(r);
   }
 
   ownedTracks.sort((a, b) => {
-    const pa = trackPriority(a, nowSec);
-    const pb = trackPriority(b, nowSec);
+    const pa = trackPriority(a);
+    const pb = trackPriority(b);
     if (pa !== pb) return pa - pb;
     if (pa === 1) {
       return ((b.created ?? b.last_ts) - (a.created ?? a.last_ts)) || a.name.localeCompare(b.name);
@@ -787,7 +813,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
   // 2) Connected peers (parent coordinator, plus channel collaborators when not a coordinator).
   const connected: OverviewTrack[] = [];
   const connectedSeen = new Set<string>(ownedNames);
-  if (me) {
+  if (me && !statuses) {
     const parentCandidates = [
       typeof me.spawned_by === "string" ? me.spawned_by : "",
       typeof me.pin === "string" && me.pin !== "none" && me.pin !== "toplevel" ? me.pin : "",
@@ -854,7 +880,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
   // 4) Scheduled wakes for self + ALL owned tracks (populate metadata from all ownedRows so
   //    scheduled rows for tracks outside the 60-track hydration cap still carry agent_session).
   const scheduled: OverviewScheduled[] = [];
-  if (ownedNames.size > 0) {
+  if (!statuses && ownedNames.size > 0) {
     const agentMeta = new Map<string, { label: string; session: string | null; shape: string | null; color: string | null }>();
     if (me && myName) {
       const lk = parseLook(me.look);
@@ -904,7 +930,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     }
   }
 
-  const selfItems = h.mirror.sessionItems(mySession);
+  const selfItems = statuses ? [] : h.mirror.sessionItems(mySession);
   const workspaceFiles = extractWorkspaceFiles(selfItems, myMachine, mySession, 8);
 
   return {
@@ -918,7 +944,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
       machine: myMachine,
       files: workspaceFiles,
     },
-    tracks: ownedTracks.slice(0, 60),
+    tracks: ownedTracks.filter((t, i) => i < 60 || t.archived_at),
     connected,
     deliverables: dedupList(allDeliverables, 40),
     references: dedupList(allReferences, 16),

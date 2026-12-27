@@ -45,6 +45,7 @@ export type PinTree = z.infer<typeof PinTree>;
 
 /** `GET /v1/sessions`: the list at stream number `seq` of log `boot` (resume `/v1/events` from there). */
 export const SessionList = z.object({
+  archived_sessions: z.array(z.string()).optional(),
   home_agent: z.string().optional(),
   boot: z.string(),
   seq: z.number(),
