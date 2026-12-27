@@ -329,3 +329,136 @@ public enum PreviewFilename {
         return cleaned
     }
 }
+
+// MARK: - Option 1 Native Liquid Glass Floating Annotator Placement
+
+/// Placement geometry for the unified native Liquid Glass selection annotator across Chat,
+/// FileViewer, Artifact, Web, and PDF surfaces.
+///
+/// Option 1 layout:
+/// - On wide pointer screens with enough left margin (`availableLeftGutter >= minLeftGutterWidth`),
+///   anchors in the left gutter beside the selection's first visible line and blooms smoothly
+///   leftward on hover without covering any text above or inside the selection.
+/// - On narrow panes, FileViewer code views, or touch devices, falls back cleanly to the top-left
+///   edge above the selection (or below when near top chrome) and expands rightward.
+public struct SelectionOrbPlacement: Equatable, Sendable {
+    public enum Mode: Equatable, Sendable {
+        case leftGutter
+        case topLeftEdge
+    }
+
+    public let mode: Mode
+    public let origin: CGPoint
+    public let size: CGSize
+    public let expandedWidth: CGFloat
+    public let alignsTrailing: Bool
+
+    public init(
+        mode: Mode,
+        origin: CGPoint,
+        size: CGSize,
+        expandedWidth: CGFloat,
+        alignsTrailing: Bool
+    ) {
+        self.mode = mode
+        self.origin = origin
+        self.size = size
+        self.expandedWidth = expandedWidth
+        self.alignsTrailing = alignsTrailing
+    }
+}
+
+public enum SelectionOrbLayout {
+    public static let edgePadding: CGFloat = 12
+    public static let gutterGap: CGFloat = 10
+    public static let minLeftGutterWidth: CGFloat = 186
+    public static let defaultExpandedWidth: CGFloat = 248
+    public static let fallbackExpandedWidth: CGFloat = 252
+    public static let macOrbSize: CGFloat = 30
+    public static let macPillHeight: CGFloat = 32
+    public static let touchOrbSize: CGFloat = 36
+    public static let touchPillHeight: CGFloat = 38
+
+    public static func place(
+        containerSize: CGSize,
+        selectionRect: CGRect?,
+        firstLineHeight: CGFloat? = nil,
+        gutterEdgeX: CGFloat? = nil,
+        topLimit: CGFloat = 8,
+        bottomLimit: CGFloat? = nil,
+        expanded: Bool,
+        hasNoteText: Bool = false,
+        isTouch: Bool = false,
+        preferLeftGutter: Bool = true
+    ) -> SelectionOrbPlacement {
+        let orbSize = isTouch ? touchOrbSize : macOrbSize
+        let pillHeight = isTouch ? touchPillHeight : macPillHeight
+        let curH = expanded ? pillHeight : orbSize
+        let effectiveBottom = min(
+            containerSize.height - edgePadding,
+            bottomLimit ?? (containerSize.height - edgePadding)
+        )
+        let safeBottom = max(topLimit + curH, effectiveBottom)
+
+        guard let rect = selectionRect, rect.width > 0 || rect.height > 0 else {
+            let expW = min(fallbackExpandedWidth, max(180, containerSize.width - edgePadding * 2))
+            let curW = expanded ? expW : orbSize
+            let x = max(edgePadding, (containerSize.width - curW) / 2)
+            let y = max(topLimit, safeBottom - curH - 8)
+            return SelectionOrbPlacement(
+                mode: .topLeftEdge,
+                origin: CGPoint(x: x.rounded(), y: y.rounded()),
+                size: CGSize(width: curW, height: curH),
+                expandedWidth: expW,
+                alignsTrailing: false
+            )
+        }
+
+        let anchorEdgeX = min(rect.minX, gutterEdgeX ?? rect.minX)
+        let availableLeftGutter = anchorEdgeX - edgePadding - gutterGap
+
+        if preferLeftGutter && !isTouch && availableLeftGutter >= minLeftGutterWidth {
+            let expW = min(defaultExpandedWidth, availableLeftGutter)
+            let curW = expanded ? expW : orbSize
+            let rightEdge = anchorEdgeX - gutterGap
+            let x = max(edgePadding, rightEdge - curW)
+            let lineH = max(12, min(firstLineHeight ?? rect.height, 32))
+            let midY = rect.minY + lineH / 2
+            let y = clamp(midY - curH / 2, lo: topLimit, hi: max(topLimit, safeBottom - curH))
+            return SelectionOrbPlacement(
+                mode: .leftGutter,
+                origin: CGPoint(x: x.rounded(), y: y.rounded()),
+                size: CGSize(width: curW, height: curH),
+                expandedWidth: expW,
+                alignsTrailing: true
+            )
+        }
+
+        let expW = min(fallbackExpandedWidth, max(180, containerSize.width - edgePadding * 2))
+        let curW = expanded ? expW : orbSize
+        let gap: CGFloat = isTouch ? 10 : 6
+        let aboveY = rect.minY - curH - gap
+        let belowY = rect.maxY + gap
+        let rawY: CGFloat
+        if aboveY >= topLimit {
+            rawY = aboveY
+        } else if belowY + curH <= safeBottom {
+            rawY = belowY
+        } else {
+            rawY = aboveY
+        }
+        let y = clamp(rawY, lo: topLimit, hi: max(topLimit, safeBottom - curH))
+        let x = clamp(rect.minX, lo: edgePadding, hi: max(edgePadding, containerSize.width - edgePadding - curW))
+        return SelectionOrbPlacement(
+            mode: .topLeftEdge,
+            origin: CGPoint(x: x.rounded(), y: y.rounded()),
+            size: CGSize(width: curW, height: curH),
+            expandedWidth: expW,
+            alignsTrailing: false
+        )
+    }
+
+    private static func clamp(_ v: CGFloat, lo: CGFloat, hi: CGFloat) -> CGFloat {
+        min(max(v, lo), max(lo, hi))
+    }
+}

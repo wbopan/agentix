@@ -159,7 +159,99 @@ test("V2-B Liquid Glass orb anchors at top-left edge, expands rightward on hover
   await page.keyboard.press("Enter");
   const committed = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").at(-1));
   expect(committed).toMatchObject({ text: agent, note: "Recompute with exact SE", sourceKind: "chat" });
+});
 
+test("nativeAnnotator mode hides DOM pill and bridges selectionAnchor, typing keys, blur, and clearSelection @gate", async ({ page }) => {
+  await page.evaluate(() => {
+    window.__swarmSent = [];
+    window.SwarmChat.receive({ type: "init", platform: "mac", hardwareKeyboard: true, lang: "en", nativeAnnotator: true });
+  });
+  const target = page.locator(".agent-body p").first();
+  await target.click({ clickCount: 3, position: { x: 24, y: 12 } });
+  await expect(page.locator("#selection-reply")).toBeHidden();
+  await expect.poll(async () =>
+    page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1)?.visible)
+  ).toBe(true);
+
+  const anchor = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1));
+  expect(anchor).toMatchObject({
+    visible: true,
+    text: agent,
+    sourceKind: "chat",
+    sourceLabel: "Chat",
+    preferLeftGutter: true,
+    sessionId: "selection",
+  });
+  expect(anchor.rect.w).toBeGreaterThan(20);
+  expect(anchor.firstLineHeight).toBeGreaterThanOrEqual(12);
+  // gutterEdgeX is aligned to the enclosing bubble's left edge (<= selection rect.x).
+  expect(anchor.gutterEdgeX).toBeLessThanOrEqual(anchor.rect.x);
+
+  // Typing a printable key directly forwards selectionAnchorKey to native overlay and must NOT resurrect via keyup rAF after blur.
+  await page.keyboard.press("x");
+  const keyMsg = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchorKey").at(-1));
+  expect(keyMsg).toMatchObject({ action: "selectionAnchorKey", key: "x" });
+
+  // Blurring WKWebView cancels pending rAF and sends reason="blur" so native host can keep editing open.
+  await page.evaluate(async () => {
+    window.dispatchEvent(new Event("blur"));
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+  const blurMsg = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1));
+  expect(blurMsg).toMatchObject({ action: "selectionAnchor", visible: false, reason: "blur" });
+
+  // Clearing DOM selection AFTER blur must still emit an unconditional visible=false (not swallowed by blur state).
+  await page.evaluate(async () => {
+    window.getSelection()?.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+  const uncondHide = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1));
+  expect(uncondHide).toEqual({ action: "selectionAnchor", visible: false });
+
+  // Re-select and verify setHidden(true) resets native anchor, and clearSelection clears DOM selection.
+  await target.click({ clickCount: 3, position: { x: 24, y: 12 } });
+  await expect.poll(async () =>
+    page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1)?.visible)
+  ).toBe(true);
+  await page.evaluate(async () => {
+    window.SwarmChat.receive({ type: "setHidden", hidden: true });
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+  const hiddenHide = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1));
+  expect(hiddenHide).toEqual({ action: "selectionAnchor", visible: false });
+
+  await page.evaluate(() => window.SwarmChat.receive({ type: "setHidden", hidden: false }));
+  await page.evaluate(() => window.SwarmChat.receive({ type: "command", name: "clearSelection" }));
+  expect(await page.evaluate(() => window.getSelection()?.isCollapsed ?? true)).toBe(true);
+
+  // Structured FileViewer code surface must emit preferLeftGutter: false so mid-line selections never cover left code.
+  await page.goto("/index.html?mode=artifact&demo=none&platform=mac", { waitUntil: "networkidle" });
+  await page.evaluate(() => {
+    window.__swarmSent = [];
+    window.SwarmChat.receive({ type: "init", platform: "mac", hardwareKeyboard: true, lang: "en", nativeAnnotator: true });
+    window.SwarmFileView!.set({
+      path: "/home/ada/Theme.swift",
+      name: "Theme.swift",
+      text: "let veryLongPrefixIdentifier = computeValue(targetToken)\n",
+    });
+  });
+  await expect(page.locator("#fv-L1 .fv-code")).toBeVisible();
+  await page.evaluate(async () => {
+    const el = document.querySelector("#fv-L1 .fv-code")!;
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+    document.dispatchEvent(new Event("selectionchange"));
+    await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+  });
+  const codeAnchor = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1));
+  expect(codeAnchor).toMatchObject({ visible: true, sourceKind: "file", preferLeftGutter: false });
+});
+
+test("sent <annotations> chips deduplicate synthesized image names and separate thumb lightbox from body expand @gate", async ({ page }) => {
   // Sent <annotations> block renders compact .user-ann-chip pills cleanly above .user-card,
   // deduplicates engine-synthesized filenames (image-1.jpg, image-2.jpg, image-3.jpg) by tail order,
   // opens lightbox on thumbnail click, and expands domHint/full note on chip body click.

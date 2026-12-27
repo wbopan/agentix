@@ -196,4 +196,112 @@ struct PreviewAnnotationTests {
         #expect(PreviewFilename.suggested(from: "/v1/fs/raw/plot%201.png?token=abc#top") == "plot 1.png")
         #expect(PreviewFilename.sanitize("   ---   ") == "Image")
     }
+
+    @Test("SelectionOrbLayout Option 1 takes left gutter on wide chat without covering prior lines and falls back on narrow panes")
+    func selectionOrbOption1Placement() {
+        let wideContainer = CGSize(width: 1200, height: 800)
+        // Bubble left edge at x=280 -> available left gutter = 280 - 12 - 10 = 258pt (>= 186pt).
+        let midLineSel = CGRect(x: 340, y: 220, width: 220, height: 64)
+        let rest = SelectionOrbLayout.place(
+            containerSize: wideContainer,
+            selectionRect: midLineSel,
+            firstLineHeight: 22,
+            gutterEdgeX: 280,
+            topLimit: 60,
+            bottomLimit: 720,
+            expanded: false
+        )
+        #expect(rest.mode == .leftGutter)
+        #expect(rest.alignsTrailing)
+        #expect(rest.size == CGSize(width: 30, height: 30))
+        // Right edge sits 10pt left of the bubble edge (280 - 10 = 270 -> origin.x = 240).
+        #expect(rest.origin.x == 240)
+        // Vertically centered on first line (220 + 11 - 15 = 216), never overlapping text above.
+        #expect(rest.origin.y == 216)
+
+        let expanded = SelectionOrbLayout.place(
+            containerSize: wideContainer,
+            selectionRect: midLineSel,
+            firstLineHeight: 22,
+            gutterEdgeX: 280,
+            topLimit: 60,
+            bottomLimit: 720,
+            expanded: true,
+            hasNoteText: false
+        )
+        #expect(expanded.mode == .leftGutter)
+        #expect(expanded.size == CGSize(width: 248, height: 32))
+        // Trailing edge stays pinned at x = 270 as it blooms leftward into the gutter.
+        #expect(expanded.origin.x + expanded.size.width == 270)
+        #expect(expanded.origin.x >= SelectionOrbLayout.edgePadding)
+
+        // Typing text keeps identical width and pinned trailing edge (zero horizontal jump).
+        let expandedTyping = SelectionOrbLayout.place(
+            containerSize: wideContainer,
+            selectionRect: midLineSel,
+            firstLineHeight: 22,
+            gutterEdgeX: 280,
+            topLimit: 60,
+            bottomLimit: 720,
+            expanded: true,
+            hasNoteText: true
+        )
+        #expect(expandedTyping == expanded)
+
+        // When preferLeftGutter is false (FileViewer code/tables, Web, PDF), even wide margins stay top-left.
+        let codeMidLine = SelectionOrbLayout.place(
+            containerSize: wideContainer,
+            selectionRect: midLineSel,
+            firstLineHeight: 22,
+            gutterEdgeX: 340,
+            topLimit: 60,
+            bottomLimit: 720,
+            expanded: true,
+            preferLeftGutter: false
+        )
+        #expect(codeMidLine.mode == .topLeftEdge)
+        #expect(!codeMidLine.alignsTrailing)
+
+        // Narrow split / FileViewer code pane: bubble/selection left edge at x=56 -> falls back to top-left edge.
+        let narrowContainer = CGSize(width: 480, height: 700)
+        let codeSel = CGRect(x: 56, y: 180, width: 280, height: 40)
+        let narrowRest = SelectionOrbLayout.place(
+            containerSize: narrowContainer,
+            selectionRect: codeSel,
+            firstLineHeight: 20,
+            gutterEdgeX: 56,
+            topLimit: 52,
+            bottomLimit: 640,
+            expanded: false
+        )
+        #expect(narrowRest.mode == .topLeftEdge)
+        #expect(!narrowRest.alignsTrailing)
+        #expect(narrowRest.origin.x == 56)
+        #expect(narrowRest.origin.y == 144)
+
+        // Near top bar fallback places below selection instead of clipping top chrome.
+        let nearTop = SelectionOrbLayout.place(
+            containerSize: narrowContainer,
+            selectionRect: CGRect(x: 56, y: 58, width: 200, height: 22),
+            firstLineHeight: 22,
+            gutterEdgeX: 56,
+            topLimit: 52,
+            bottomLimit: 640,
+            expanded: true
+        )
+        #expect(nearTop.mode == .topLeftEdge)
+        #expect(nearTop.origin.y == 86)
+
+        // Touch mode always uses larger 36/38pt metrics and top-left placement.
+        let touch = SelectionOrbLayout.place(
+            containerSize: wideContainer,
+            selectionRect: midLineSel,
+            firstLineHeight: 22,
+            gutterEdgeX: 280,
+            expanded: true,
+            isTouch: true
+        )
+        #expect(touch.mode == .topLeftEdge)
+        #expect(touch.size.height == 38)
+    }
 }

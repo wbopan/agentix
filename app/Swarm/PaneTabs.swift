@@ -996,6 +996,9 @@ struct PageView: View {
                     },
                     onCommit: { note in
                         annotateSelection(sel, note: note)
+                    },
+                    onDismiss: {
+                        tab.selectedText = nil
                     }
                 )
             }
@@ -1177,6 +1180,7 @@ private struct PinnedWebView: View {
     var body: some View {
         WebView(page)
             .writingToolsBehavior(.disabled)
+            .writingToolsAffordanceVisibility(.hidden)
             .webViewBackForwardNavigationGestures(backForward ? .enabled : .disabled)
             .clipped()
     }
@@ -1203,6 +1207,7 @@ private struct PinnedWebView: UIViewControllerRepresentable {
         AnyView(
             WebView(page)
                 .writingToolsBehavior(.disabled)
+                .writingToolsAffordanceVisibility(.hidden)
                 .webViewBackForwardNavigationGestures(backForward ? .enabled : .disabled)
         )
     }

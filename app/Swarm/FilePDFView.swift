@@ -92,6 +92,10 @@ struct FilePDFView: View {
                             },
                             onCommit: { note in
                                 annotateCurrentSelection(note: note)
+                            },
+                            onDismiss: {
+                                bridge.clearSelection()
+                                selection = nil
                             }
                         )
                     }
@@ -420,12 +424,16 @@ private final class AnnotatablePDFView: PDFView {
         super.layoutSubviews()
         if bounds.size != lastBoundsSize {
             lastBoundsSize = bounds.size
-            onBoundsChange?()
+            DispatchQueue.main.async { [weak self] in
+                self?.onBoundsChange?()
+            }
         }
     }
 #endif
 
 #if os(macOS)
+    @objc var allowsWritingToolsAffordance: Bool { false }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = super.menu(for: event) ?? NSMenu()
         guard let text = currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines),

@@ -5,6 +5,7 @@
 // a structured annotation capsule to the composer without cluttering the message field.
 
 import { HOVER_CHECK_SVG, HOVER_COPY_SVG } from "./TranscriptBlocks";
+import type { LineRect } from "./selection";
 
 export interface AnnotationSourceMeta {
   kind: "chat" | "file" | "artifact";
@@ -42,7 +43,7 @@ export interface AnnotatorController {
 }
 
 const COLLAPSE_GRACE_MS = 220;
-const EXPANDED_WIDTH = 268;
+const EXPANDED_WIDTH = 252;
 
 export function createAnnotatorController(deps: AnnotatorDeps): AnnotatorController {
   const { pillEl } = deps;
@@ -70,8 +71,10 @@ export function createAnnotatorController(deps: AnnotatorDeps): AnnotatorControl
   }
 
   function syncClasses() {
+    const hasNote = Boolean(inputEl && inputEl.value.trim().length > 0);
     pillEl.classList.toggle("expanded", expanded);
     pillEl.classList.toggle("locked", locked);
+    pillEl.classList.toggle("has-note", hasNote);
     pillEl.setAttribute("aria-expanded", expanded ? "true" : "false");
     applyLeftForState();
   }
@@ -292,4 +295,169 @@ export function resolveWebViewAnnotationSource(
     return { kind: "artifact", label, location: artifact?.relPath || undefined };
   }
   return { kind: "chat", label: "Chat" };
+}
+
+export interface NativeAnchorInput {
+  lines: LineRect[];
+  text: string;
+  startEl: Element;
+  source: AnnotationSourceMeta;
+  preserveWhitespace: boolean;
+  topLimit: number;
+  bottomLimit: number;
+  visibleBottom: number;
+  pointerType: string;
+  sessionId?: string | null;
+}
+
+const GUTTER_CONTAINER_SELECTOR =
+  ".agent-body, .user-card, .icard, .inbox-card, .question-card, .block-failure, .artifact-doc, .fv-md-article";
+const STRUCTURED_FILE_SELECTOR =
+  ".fv-code-surface, .fv-data-table, .fv-tree-card, .fv-jsonl-list, .fv-diff-table";
+
+/** Builds a deduplicable bridge payload for the native Liquid Glass floating selection annotator. */
+export function buildNativeSelectionAnchorPayload(input: NativeAnchorInput): Record<string, unknown> | null {
+  const visible = input.lines.filter((l) => l.bottom > 0 && l.top < input.visibleBottom);
+  if (!visible.length) return null;
+  const firstLine = visible[0];
+  const lastLine = visible[visible.length - 1];
+  let minLeft = firstLine.left;
+  let maxRight = firstLine.right;
+  for (const l of visible) {
+    if (l.left < minLeft) minLeft = l.left;
+    if (l.right > maxRight) maxRight = l.right;
+  }
+  const gutterContainer = input.startEl.closest<HTMLElement>(GUTTER_CONTAINER_SELECTOR);
+  const isStructuredFile = Boolean(input.startEl.closest(STRUCTURED_FILE_SELECTOR));
+  const preferLeftGutter = Boolean(gutterContainer) && !isStructuredFile;
+  const containerLeft = gutterContainer ? gutterContainer.getBoundingClientRect().left : minLeft;
+  const gutterEdgeX = Math.min(minLeft, containerLeft);
+  const payload: Record<string, unknown> = {
+    visible: true,
+    rect: {
+      x: Math.round(minLeft),
+      y: Math.round(firstLine.top),
+      w: Math.max(1, Math.round(maxRight - minLeft)),
+      h: Math.max(1, Math.round(lastLine.bottom - firstLine.top)),
+    },
+    firstLineHeight: Math.max(12, Math.round(firstLine.bottom - firstLine.top)),
+    gutterEdgeX: Math.round(gutterEdgeX),
+    preferLeftGutter,
+    topLimit: Math.round(input.topLimit),
+    bottomLimit: Math.round(input.bottomLimit),
+    text: input.text,
+    sourceKind: input.source.kind,
+    sourceLabel: input.source.label,
+    preserveWhitespace: input.preserveWhitespace,
+    pointerType: input.pointerType,
+  };
+  if (input.sessionId !== undefined) payload.sessionId = input.sessionId;
+  if (input.source.location) payload.sourceLocation = input.source.location;
+  if (input.source.lines) payload.sourceLines = input.source.lines;
+  return payload;
+}
+
+export interface NativeAnchorBridge {
+  readonly visible: boolean;
+  readonly mightBeOpen: boolean;
+  emit(input: NativeAnchorInput): void;
+  hide(opts?: { scrolling?: boolean; reason?: string }): void;
+  handleScroll(shouldReanchor: () => boolean, reanchor: () => void): void;
+  cancelPendingScroll(): void;
+  handleKeydown(e: KeyboardEvent, onClear: () => void): boolean;
+  consumeSuppressedKeyup(): boolean;
+  reset(): void;
+}
+
+/** Coordinates deduplicated `selectionAnchor` / `selectionAnchorKey` IPC for native Liquid Glass overlays. */
+export function createNativeAnchorBridge(
+  postToSwift: (msg: Record<string, unknown>) => void,
+  isEnabled: () => boolean,
+): NativeAnchorBridge {
+  let lastSent = "";
+  let visible = false;
+  // Tracks whether Swift may still be keeping the overlay open across conditional hides (`blur` / `scrolling`).
+  let mightBeOpen = false;
+  let scrollTimer = 0;
+  let suppressNextKeyup = false;
+
+  function post(payload: Record<string, unknown>, conditionalHide = false) {
+    const key = JSON.stringify(payload);
+    if (key === lastSent) return;
+    lastSent = key;
+    if (payload.visible) {
+      visible = true;
+      mightBeOpen = true;
+    } else if (conditionalHide) {
+      visible = false;
+      // Keep `mightBeOpen = true` so a subsequent unconditional hide (empty selection / off-screen)
+      // is guaranteed to reach Swift even if Swift ignored `blur` / `scrolling` while editing.
+    } else {
+      visible = false;
+      mightBeOpen = false;
+    }
+    postToSwift({ action: "selectionAnchor", ...payload });
+  }
+
+  function hide(opts?: { scrolling?: boolean; reason?: string }) {
+    if (!isEnabled()) return;
+    const conditional = Boolean(opts?.scrolling || opts?.reason);
+    if (!mightBeOpen && !visible) return;
+    const payload: Record<string, unknown> = { visible: false };
+    if (opts?.scrolling) payload.scrolling = true;
+    if (opts?.reason) payload.reason = opts.reason;
+    post(payload, conditional);
+  }
+
+  return {
+    get visible() { return visible; },
+    get mightBeOpen() { return mightBeOpen; },
+    emit(input: NativeAnchorInput) {
+      if (!isEnabled()) return;
+      const payload = buildNativeSelectionAnchorPayload(input);
+      if (!payload) hide();
+      else post(payload, false);
+    },
+    hide,
+    handleScroll(shouldReanchor: () => boolean, reanchor: () => void) {
+      if (!isEnabled()) return;
+      if (mightBeOpen || visible) hide({ scrolling: true });
+      clearTimeout(scrollTimer);
+      if (shouldReanchor()) {
+        scrollTimer = window.setTimeout(reanchor, 100); // design-lint: allow (re-anchor native orb after scroll settles)
+      }
+    },
+    cancelPendingScroll() {
+      clearTimeout(scrollTimer);
+      scrollTimer = 0;
+    },
+    handleKeydown(e: KeyboardEvent, onClear: () => void): boolean {
+      if (!isEnabled() || !visible) return false;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        suppressNextKeyup = true;
+        postToSwift({ action: "selectionAnchorKey", key: "Escape" });
+        onClear();
+        return true;
+      }
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.length === 1 && e.key !== " ") {
+        e.preventDefault();
+        suppressNextKeyup = true;
+        postToSwift({ action: "selectionAnchorKey", key: e.key });
+        return true;
+      }
+      return false;
+    },
+    consumeSuppressedKeyup(): boolean {
+      if (!suppressNextKeyup) return false;
+      suppressNextKeyup = false;
+      return true;
+    },
+    reset() {
+      clearTimeout(scrollTimer);
+      scrollTimer = 0;
+      suppressNextKeyup = false;
+      hide();
+    },
+  };
 }

@@ -1,12 +1,15 @@
 // Selection floating Reply pill, message context menu, swipe-to-quote (touch & trackpad),
 // rich selection copy (preserving KaTeX TeX and agent chip names), and transcript keyboard shortcuts.
-import { createAnnotatorController, resolveWebViewAnnotationSource, type AnnotationSourceMeta } from "./annotator";
+import {
+  createAnnotatorController, createNativeAnchorBridge,
+  resolveWebViewAnnotationSource, type AnnotationSourceMeta,
+} from "./annotator";
 import { formatSpan, splitLeadingQuote } from "./format";
 import { CHAT_MOTION_SPEED, motionMs } from "./motion";
 import {
   ANNOTATABLE_BODY, clampNum, collectSelectionLines, computeSelectionPillPosition,
-  elementOf, insideBody, INLINE_CHROME, MESSAGE_BODY, messageRanges, plainText,
-  selectedTextFromRange, trimSelectionText, type LineRect,
+  elementOf, insideBody, INLINE_CHROME, isRichSelection, MESSAGE_BODY, plainText,
+  readRootSelection, selectedTextFromRange, trimSelectionText, type LineRect,
 } from "./selection";
 import type { ChatBlock, MemberLook } from "./types";
 
@@ -48,6 +51,7 @@ export interface GestureDeps {
   postToSwift: (msg: Record<string, unknown>) => void;
   getScreen: () => string;
   getPlatform: () => string;
+  isNativeAnnotator?: () => boolean;
   isReadOnly: () => boolean;
   getSessionId: () => string | null;
   getLook: () => MemberLook | null;
@@ -64,7 +68,6 @@ export interface GestureDeps {
 }
 
 const MSG_CONTEXT_SELECTOR = ".block-user, .agent-body, .inbox-card";
-const RICH_SELECTION = ".katex, .member-ref, pre, " + INLINE_CHROME;
 const SWIPE_QUOTE_AT = 60;
 const SWIPE_WHEEL_OVER = 24;
 
@@ -74,6 +77,7 @@ export function createGestureController(deps: GestureDeps) {
   const { root, dock, selectionReplyBtn, msgContextMenu, nativeHandler, esc, sym, postToSwift } = deps;
 
   let lastCanReplySent = "";
+  const nativeAnchor = createNativeAnchorBridge(postToSwift, () => Boolean(deps.isNativeAnnotator?.()));
   let lastValidSelectionText = "";
   let lastValidSource: AnnotationSourceMeta = { kind: "chat", label: "Chat" };
   let lastValidPreserveWS = true;
@@ -114,40 +118,16 @@ export function createGestureController(deps: GestureDeps) {
     lastPointerType = "touch";
   }, { capture: true, passive: true });
 
-  function richSelection(range: Range): boolean {
-    const anc = range.commonAncestorContainer;
-    const el = anc.nodeType === 1 ? (anc as Element) : anc.parentElement;
-    return Boolean(el && (el.closest(RICH_SELECTION) || el.querySelector(RICH_SELECTION)));
-  }
-
-  function readSelection(sel: Selection) {
-    const raw = sel.getRangeAt(0);
-    if (!root.contains(raw.commonAncestorContainer)) return null;
-    const selector = isDocumentSurface() ? ANNOTATABLE_BODY : MESSAGE_BODY;
-    const parts = messageRanges(raw, selector);
-    if (!parts.length) return null;
-    const range = parts[0].cloneRange();
-    const last = parts[parts.length - 1];
-    range.setEnd(last.endContainer, last.endOffset);
-    const native = parts[0] === raw && !richSelection(raw) && !isDocumentSurface();
-    const isCode = Boolean(elementOf(range.commonAncestorContainer)?.closest("pre, .fv-code, .fv-code-surface"));
-    const text = native ? trimSelectionText(sel.toString()) : parts.map(part => {
-      const el = elementOf(part.commonAncestorContainer);
-      return trimSelectionText(selectedTextFromRange(part), Boolean(el?.closest("pre, .fv-code") || el?.querySelector("pre, .fv-code")));
-    }).filter(Boolean).join("\n");
-    return { range, text, native, isCode };
-  }
-
   document.addEventListener("copy", (e) => {
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || !sel.rangeCount || !e.clipboardData) return;
     const raw = sel.getRangeAt(0);
-    const info = readSelection(sel);
+    const info = readRootSelection(sel, root, isDocumentSurface());
     if (info?.native) return;
     if (info) {
       e.clipboardData.setData("text/plain", info.text);
     } else {
-      if (elementOf(raw.commonAncestorContainer)?.closest(".transcript-blocks") || !richSelection(raw)) return;
+      if (elementOf(raw.commonAncestorContainer)?.closest(".transcript-blocks") || !isRichSelection(raw)) return;
       e.clipboardData.setData("text/plain", trimSelectionText(selectedTextFromRange(raw)));
     }
     e.preventDefault();
@@ -157,7 +137,7 @@ export function createGestureController(deps: GestureDeps) {
     if (!canAnnotateSurface()) return null;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
-    const info = readSelection(sel);
+    const info = readRootSelection(sel, root, isDocumentSurface());
     if (!info?.text) return null;
     const { range, text, isCode } = info;
     const startEl = elementOf(range.startContainer);
@@ -211,7 +191,10 @@ export function createGestureController(deps: GestureDeps) {
     else if (id === "reasoning") postToSwift({ action: "openReasoning", fromId: turn.from });
   }
 
-  function hideSelectionPill() {
+  function hideSelectionPill(opts?: { scrolling?: boolean; reason?: string }) {
+    if (selectionRaf) { cancelAnimationFrame(selectionRaf); selectionRaf = 0; }
+    nativeAnchor.cancelPendingScroll();
+    nativeAnchor.hide(opts);
     if (!selectionReplyBtn) return;
     annotator?.reset();
     const wasVisible = !selectionReplyBtn.hidden;
@@ -221,6 +204,19 @@ export function createGestureController(deps: GestureDeps) {
     } else {
       selectionReplyBtn.hidden = true;
     }
+  }
+
+  function clearSelection() {
+    nativeAnchor.reset();
+    lastValidSelectionText = "";
+    isPointerSelecting = false;
+    pillSuppressed = false;
+    setIsSelecting(false);
+    setHasSelection(false);
+    hideSelectionPill();
+    syncNativeSelectionState(false);
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) sel.removeAllRanges();
   }
 
   function hideContextMenu() {
@@ -247,8 +243,35 @@ export function createGestureController(deps: GestureDeps) {
     }
   }
 
-  function positionSelectionPill(lines: LineRect[]) {
-    if (!selectionReplyBtn || !lines.length) return;
+  function positionSelectionPill(lines: LineRect[], info?: { text: string; startEl: Element; source: AnnotationSourceMeta; preserveWhitespace: boolean }) {
+    if (!lines.length) return;
+    const viewportHeight = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    const topLimit = deps.getSafeTop() + 8;
+    const dockRect = dock && !dock.hidden ? dock.getBoundingClientRect() : null;
+    const dockFloat = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--dock-float")) || 0;
+    const dockTargetTop = dockFloat > 0 ? viewportHeight - dockFloat : viewportHeight;
+    const effectiveDockTop = dockRect && dockRect.top > topLimit
+      ? Math.min(dockRect.top, dockTargetTop)
+      : (dockFloat > 0 && dockTargetTop > topLimit ? dockTargetTop : null);
+    const bottomLimit = effectiveDockTop !== null ? effectiveDockTop - 10 : viewportHeight - deps.getSafeBottom() - 16;
+    const visibleBottom = effectiveDockTop !== null ? effectiveDockTop : viewportHeight;
+
+    // Native macOS/iOS host renders the floating annotator with real Liquid Glass above WKWebView.
+    if (deps.isNativeAnnotator?.() && info) {
+      if (selectionReplyBtn && !selectionReplyBtn.hidden) {
+        selectionReplyBtn.classList.remove("visible");
+        selectionReplyBtn.hidden = true;
+      }
+      nativeAnchor.emit({
+        lines, text: info.text, startEl: info.startEl, source: info.source,
+        preserveWhitespace: info.preserveWhitespace, topLimit, bottomLimit, visibleBottom,
+        pointerType: lastPointerType || (deps.getPlatform() === "ios" ? "touch" : "mouse"),
+        sessionId: deps.getSessionId(),
+      });
+      return;
+    }
+
+    if (!selectionReplyBtn) return;
     const wasHidden = selectionReplyBtn.hidden;
     if (wasHidden) {
       if (window.SwarmMotion?.present) {
@@ -260,20 +283,10 @@ export function createGestureController(deps: GestureDeps) {
     const isCoarse = lastPointerType === "mouse"
       ? false
       : (deps.getPlatform() === "ios" || Boolean(window.matchMedia?.("(pointer: coarse)").matches));
-    const restOrbSize = isCoarse ? 38 : 34;
+    const restOrbSize = isCoarse ? 36 : 30;
     const pillWidth = restOrbSize;
     const pillHeight = selectionReplyBtn.offsetHeight || restOrbSize;
-    const expandedWidth = Math.min(268, Math.max(180, window.innerWidth - 24));
-    const viewportHeight = window.visualViewport ? window.visualViewport.height : window.innerHeight;
-    const topLimit = deps.getSafeTop() + 8;
-    const dockRect = dock && !dock.hidden ? dock.getBoundingClientRect() : null;
-    const dockFloat = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--dock-float")) || 0;
-    const dockTargetTop = dockFloat > 0 ? viewportHeight - dockFloat : viewportHeight;
-    const effectiveDockTop = dockRect && dockRect.top > topLimit
-      ? Math.min(dockRect.top, dockTargetTop)
-      : (dockFloat > 0 && dockTargetTop > topLimit ? dockTargetTop : null);
-    const bottomLimit = effectiveDockTop !== null ? effectiveDockTop - 10 : viewportHeight - deps.getSafeBottom() - 16;
-    const visibleBottom = effectiveDockTop !== null ? effectiveDockTop : viewportHeight;
+    const expandedWidth = Math.min(252, Math.max(180, window.innerWidth - 24));
     const gap = isCoarse ? 10 : 6;
 
     const stage = root.getBoundingClientRect();
@@ -309,6 +322,10 @@ export function createGestureController(deps: GestureDeps) {
 
   function syncSelectionUI() {
     selectionRaf = 0;
+    if (document.documentElement.classList.contains("host-hidden")) {
+      hideSelectionPill();
+      return;
+    }
     if (annotator?.isInputFocused) return;
     if (isPointerSelecting) {
       const sel = window.getSelection();
@@ -335,7 +352,7 @@ export function createGestureController(deps: GestureDeps) {
       hideSelectionPill();
       return;
     }
-    positionSelectionPill(info.lines);
+    positionSelectionPill(info.lines, info);
   }
 
   function scheduleSelectionSync() {
@@ -746,6 +763,7 @@ export function createGestureController(deps: GestureDeps) {
     scheduleSelectionSync();
   });
   document.addEventListener("keyup", () => {
+    if (nativeAnchor.consumeSuppressedKeyup()) return;
     if (!pillSuppressed) scheduleSelectionSync();
   });
 
@@ -753,7 +771,7 @@ export function createGestureController(deps: GestureDeps) {
     const t = e.target as HTMLElement;
     if (msgContextMenu && !msgContextMenu.hidden && !t.closest<HTMLElement>("#msg-context-menu")) hideContextMenu();
     if (!t.closest<HTMLElement>("#selection-reply")) {
-      if (selectionReplyBtn && !selectionReplyBtn.hidden) {
+      if (nativeAnchor.mightBeOpen || (selectionReplyBtn && !selectionReplyBtn.hidden)) {
         pillSuppressed = true;
         hideSelectionPill();
       }
@@ -826,6 +844,7 @@ export function createGestureController(deps: GestureDeps) {
 
   document.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229 || e.which === 229) return;
+    if (!pageOwnsKey() && nativeAnchor.handleKeydown(e, clearSelection)) return;
     if (annotator?.handleGlobalKeydown(e)) return;
     if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
       if (!pageOwnsKey()) {
@@ -858,7 +877,9 @@ export function createGestureController(deps: GestureDeps) {
   window.addEventListener("scroll", () => {
     deps.syncTopFade();
     if (deps.isAutoScrolling()) return;
-    if (deps.isReaderScroll()) {
+    if (deps.isNativeAnnotator?.()) {
+      nativeAnchor.handleScroll(() => !pillSuppressed && !isPointerSelecting, scheduleSelectionSync);
+    } else if (deps.isReaderScroll()) {
       pillSuppressed = true;
       hideSelectionPill();
     } else if (!pillSuppressed && !isPointerSelecting) {
@@ -869,15 +890,21 @@ export function createGestureController(deps: GestureDeps) {
 
   root.addEventListener("scroll", (e) => {
     if (e.target === root) return;
+    if (deps.isNativeAnnotator?.()) {
+      nativeAnchor.handleScroll(() => !pillSuppressed && !isPointerSelecting, scheduleSelectionSync);
+      return;
+    }
     pillSuppressed = true;
     hideSelectionPill();
   }, { capture: true, passive: true });
 
   window.addEventListener("blur", () => {
+    if (selectionRaf) { cancelAnimationFrame(selectionRaf); selectionRaf = 0; }
+    nativeAnchor.cancelPendingScroll();
     isPointerSelecting = false;
-    pillSuppressed = true;
     setIsSelecting(false);
-    hideSelectionPill();
+    if (deps.isNativeAnnotator?.()) nativeAnchor.hide({ reason: "blur" });
+    else { pillSuppressed = true; hideSelectionPill(); }
     hideContextMenu();
   });
 
@@ -954,6 +981,7 @@ export function createGestureController(deps: GestureDeps) {
 
   return {
     hideSelectionPill,
+    clearSelection,
     hideContextMenu,
     syncNativeSelectionState,
     resetReplyGestures,

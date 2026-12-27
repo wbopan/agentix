@@ -61,9 +61,56 @@ enum TranscriptTap {
 #endif
 
 #if os(iOS)
+/// Click-through UIKit host for the native iOS/iPadOS 27 Liquid Glass selection annotator,
+/// mounted inside `HostContainerView` strictly above `SwarmWebView` and below `ComposerView`.
+@MainActor
+private final class IOSSelectionAnnotatorHostView: UIView {
+    private let hostingController: UIHostingController<WebSelectionAnnotatorOverlay>
+    private var activeHitRect: CGRect?
+
+    init(model: SelectionAnchorModel) {
+        hostingController = UIHostingController(rootView: WebSelectionAnnotatorOverlay(anchor: model))
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        isOpaque = false
+        hostingController.view.backgroundColor = .clear
+        hostingController.view.isOpaque = false
+        hostingController.safeAreaRegions = []
+        hostingController.view.translatesAutoresizingMaskIntoConstraints = true
+        hostingController.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(hostingController.view)
+        isHidden = (model.current == nil)
+        model.onPresenceChanged = { [weak self] present in
+            guard let self else { return }
+            self.isHidden = !present
+            if !present { self.activeHitRect = nil }
+        }
+        model.onHitRectChanged = { [weak self] rect in
+            self?.activeHitRect = rect
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if hostingController.view.frame != bounds {
+            hostingController.view.frame = bounds
+        }
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, let hitRect = activeHitRect else { return nil }
+        guard hitRect.insetBy(dx: -8, dy: -8).contains(point) else { return nil }
+        return super.hitTest(point, with: event)
+    }
+}
+
 final class HostContainerView: UIView {
     weak var hostWebView: SwarmWebView?
     private weak var composer: ComposerView?
+    private var annotatorOverlay: IOSSelectionAnnotatorHostView?
     private var composerConstraints: [NSLayoutConstraint] = []
     private var composerHeight: NSLayoutConstraint?
     private var composerBottom: NSLayoutConstraint?
@@ -89,6 +136,8 @@ final class HostContainerView: UIView {
     /// Lets go of the web view; a container still showing it takes it back on its next layout.
     func release() {
         if hostWebView?.owner === self { hostWebView?.owner = nil }
+        annotatorOverlay?.removeFromSuperview()
+        annotatorOverlay = nil
         hostWebView = nil
     }
 
@@ -121,6 +170,7 @@ final class HostContainerView: UIView {
                 webView.autoresizingMask = []
                 webView.frame = target
                 insertSubview(webView, at: 0)
+                adoptAnnotatorOverlay(webView.selectionAnchor)
                 adoptComposer(webView.composer)
                 // The page went to another screen: the cursor stays in
                 // the composer but the software keyboard goes down, as WebKit's focus did.
@@ -129,6 +179,9 @@ final class HostContainerView: UIView {
                 MotionProbe.shared.watch(webView)
             } else if frameChanged {
                 webView.frame = target
+            }
+            if let annotatorOverlay, annotatorOverlay.superview === self, annotatorOverlay.frame != bounds {
+                annotatorOverlay.frame = bounds
             }
             if adopted || frameChanged, webView.scrollView.verticalScrollIndicatorInsets != .zero {
                 webView.scrollView.verticalScrollIndicatorInsets = .zero
@@ -141,6 +194,30 @@ final class HostContainerView: UIView {
         if adopted || frameChanged || notifyIfChanged {
             webView.onLayoutChange?()
         }
+    }
+
+    private var selectionKeyboardInset: CGFloat {
+        guard keyboardOverlap > 1 else { return 0 }
+        guard let composer, !composer.isHidden else { return keyboardOverlap }
+        let safeBottom = window?.safeAreaInsets.bottom ?? safeAreaInsets.bottom
+        return keyboardOverlap + composer.contentHeight + composer.bottomPadding(safeBottom: safeBottom, keyboardUpOverride: true)
+    }
+
+    private func adoptAnnotatorOverlay(_ model: SelectionAnchorModel?) {
+        annotatorOverlay?.removeFromSuperview()
+        annotatorOverlay = nil
+        guard let model else { return }
+        model.keyboardInset = selectionKeyboardInset
+        let overlay = IOSSelectionAnnotatorHostView(model: model)
+        overlay.translatesAutoresizingMaskIntoConstraints = true
+        overlay.autoresizingMask = []
+        overlay.frame = bounds
+        if let webView = hostWebView, webView.superview === self {
+            insertSubview(overlay, aboveSubview: webView)
+        } else {
+            addSubview(overlay)
+        }
+        annotatorOverlay = overlay
     }
 
     private func adoptComposer(_ next: ComposerView?) {
@@ -250,6 +327,7 @@ final class HostContainerView: UIView {
     /// windows, so the keyboard's frame comes from its notifications.)
     func keyboardChanged(overlap: CGFloat, duration: Double, curveRaw: UInt) {
         keyboardOverlap = overlap
+        hostWebView?.selectionAnchor?.keyboardInset = selectionKeyboardInset
         guard let composer else { return }
         let apply = {
             composer.keyboardUp = overlap > 1

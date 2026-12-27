@@ -3,6 +3,74 @@ import AgentixCore
 import AppKit
 import SwiftUI
 
+/// Click-through AppKit overlay hosting the native macOS 27 Liquid Glass selection annotator
+/// directly above `SwarmWebView` and strictly below `ComposerView` popovers.
+@MainActor
+private final class MacSelectionAnnotatorHostView: NSView {
+    override var isFlipped: Bool { true }
+    private let model: SelectionAnchorModel
+    private let hostingView: NSHostingView<WebSelectionAnnotatorOverlay>
+    private var activeHitRect: CGRect?
+    private nonisolated(unsafe) var resignObserver: NSObjectProtocol?
+
+    init(model: SelectionAnchorModel) {
+        self.model = model
+        self.hostingView = NSHostingView(rootView: WebSelectionAnnotatorOverlay(anchor: model))
+        super.init(frame: .zero)
+        wantsLayer = true
+        hostingView.translatesAutoresizingMaskIntoConstraints = true
+        hostingView.autoresizingMask = []
+        hostingView.layer?.backgroundColor = NSColor.clear.cgColor
+        addSubview(hostingView)
+        isHidden = (model.current == nil)
+        model.onPresenceChanged = { [weak self] present in
+            guard let self else { return }
+            self.isHidden = !present
+            if !present { self.activeHitRect = nil }
+        }
+        model.onHitRectChanged = { [weak self] rect in
+            self?.activeHitRect = rect
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        if hostingView.frame != bounds {
+            hostingView.frame = bounds
+        }
+    }
+
+    deinit {
+        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+            self.resignObserver = nil
+        }
+        guard let window else { return }
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.model.handleWindowResignedKey() }
+        }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, let hitRect = activeHitRect else { return nil }
+        let local = convert(point, from: superview)
+        guard hitRect.insetBy(dx: -6, dy: -6).contains(local) else { return nil }
+        return super.hitTest(point)
+    }
+}
+
 /// Per-mount container view on the Mac that adopts a shared `WKWebView` (`SwarmWebView`) and its
 /// native `ComposerView`. Mirrors the iOS `HostContainerView` ownership contract (`webView.owner`)
 /// so two containers cross-fading on the same shared host never fight over it.
@@ -10,6 +78,7 @@ import SwiftUI
 final class HostContainerView: NSView {
     weak var hostWebView: SwarmWebView?
     private weak var composer: ComposerView?
+    private var annotatorOverlay: MacSelectionAnnotatorHostView?
     private var lastAdoptedBounds: CGRect = .zero
     /// The Mac has no docked software keyboard; kept at 0 for shared `ChatWebHost` queries.
     let keyboardOverlap: CGFloat = 0
@@ -33,6 +102,8 @@ final class HostContainerView: NSView {
     /// Lets go of the web view; a container still showing it takes it back on its next layout.
     func release() {
         if hostWebView?.owner === self { hostWebView?.owner = nil }
+        annotatorOverlay?.removeFromSuperview()
+        annotatorOverlay = nil
         hostWebView = nil
         lastAdoptedBounds = .zero
     }
@@ -70,12 +141,16 @@ final class HostContainerView: NSView {
             webView.autoresizingMask = []
             webView.frame = target
             addSubview(webView, positioned: .below, relativeTo: nil)
+            adoptAnnotatorOverlay(webView.selectionAnchor, above: webView)
             adoptComposer(webView.composer)
             if hadFocus { webView.composer?.focus(quiet: true) }
             adopted = true
             MotionProbe.shared.watch(webView)
         } else if frameChanged {
             webView.frame = target
+        }
+        if let annotatorOverlay, annotatorOverlay.superview === self, annotatorOverlay.frame != target {
+            annotatorOverlay.frame = target
         }
         var composerResized = false
         if let composer, composer.superview === self, composer.frame != target {
@@ -93,6 +168,18 @@ final class HostContainerView: NSView {
         }
     }
 
+    private func adoptAnnotatorOverlay(_ model: SelectionAnchorModel?, above webView: SwarmWebView) {
+        annotatorOverlay?.removeFromSuperview()
+        annotatorOverlay = nil
+        guard let model else { return }
+        let overlay = MacSelectionAnnotatorHostView(model: model)
+        overlay.translatesAutoresizingMaskIntoConstraints = true
+        overlay.autoresizingMask = []
+        overlay.frame = bounds
+        addSubview(overlay, positioned: .above, relativeTo: webView)
+        annotatorOverlay = overlay
+    }
+
     private func adoptComposer(_ next: ComposerView?) {
         composer = next
         guard let next else { return }
@@ -100,7 +187,8 @@ final class HostContainerView: NSView {
         next.translatesAutoresizingMaskIntoConstraints = true
         next.autoresizingMask = []
         next.frame = bounds
-        addSubview(next, positioned: .above, relativeTo: hostWebView)
+        let anchorView: NSView? = annotatorOverlay ?? hostWebView
+        addSubview(next, positioned: .above, relativeTo: anchorView)
         next.syncLayout(animated: false)
         MotionProbe.shared.keyboardDock = next
     }

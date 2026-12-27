@@ -31,7 +31,35 @@ export const MESSAGE_BODY = ".agent-body, .icard-section-body, .icard-table-wrap
 export const DOCUMENT_BODY = ".fv-code, .fv-md-article, .fv-data-table td:not(.fv-row-idx), .fv-tree-card, .fv-jsonl-list, .fv-diff-table td.fv-d-code, .artifact-doc";
 export const ANNOTATABLE_BODY = `${MESSAGE_BODY}, ${DOCUMENT_BODY}`;
 export const INLINE_CHROME = ".sr-only, .md-code-head, .md-carousel-nav, .md-alert-title, .md-diff-sign, .task-box, .block-failure-count, .fv-ln, .fv-row-idx, .fv-path-strip, .fv-subbar, button";
+export const RICH_SELECTION = ".katex, .member-ref, pre, " + INLINE_CHROME;
 const NON_SELECTABLE_CHROME = INLINE_CHROME + ", .katex-mathml";
+
+export function isRichSelection(range: Range): boolean {
+  const anc = range.commonAncestorContainer;
+  const el = anc.nodeType === 1 ? (anc as Element) : anc.parentElement;
+  return Boolean(el && (el.closest(RICH_SELECTION) || el.querySelector(RICH_SELECTION)));
+}
+
+export function readRootSelection(sel: Selection, root: HTMLElement, isDocumentSurface: boolean) {
+  const raw = sel.getRangeAt(0);
+  if (!root.contains(raw.commonAncestorContainer)) return null;
+  const selector = isDocumentSurface ? ANNOTATABLE_BODY : MESSAGE_BODY;
+  const parts = messageRanges(raw, selector);
+  if (!parts.length) return null;
+  const range = parts[0].cloneRange();
+  const last = parts[parts.length - 1];
+  range.setEnd(last.endContainer, last.endOffset);
+  const native = parts[0] === raw && !isRichSelection(raw) && !isDocumentSurface;
+  const isCode = Boolean(elementOf(range.commonAncestorContainer)?.closest("pre, .fv-code, .fv-code-surface"));
+  const text = native ? trimSelectionText(sel.toString()) : parts.map((part) => {
+    const el = elementOf(part.commonAncestorContainer);
+    return trimSelectionText(
+      selectedTextFromRange(part),
+      Boolean(el?.closest("pre, .fv-code") || el?.querySelector("pre, .fv-code")),
+    );
+  }).filter(Boolean).join("\n");
+  return { range, text, native, isCode };
+}
 
 // WebKit can end a paragraph selection at the start of the next selectable block.
 // The DOM range then includes every intervening label, even with user-select: none.

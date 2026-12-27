@@ -23,12 +23,13 @@ matching case. Literal matches come before pinyin, fuzzy matches and brief descr
 Use ↑/↓ or Ctrl+P/Ctrl+N to move, Return or Tab to insert, and Escape to dismiss.
 Ctrl+B also moves up while the menu is open. The message stays in the current conversation.
 
-Select text in chat, files, webpages, or PDFs to show a floating Liquid Glass annotation orb at the
-top-left edge of the selection. Hover it on Mac (or tap on iPad/iPhone) to expand rightward with an
-optional inline note, **Copy**, and **Annotate**; press Return to add it as a compact capsule above
-the message field without losing your place. Triple-click a paragraph or drag across messages to
-include replies, card text, and tables while preserving code indentation; sender labels, timestamps,
-annotation chips, and action buttons are excluded.
+Select text in chat, files, webpages, or PDFs to show a native Liquid Glass annotation orb beside
+the selection (in the left margin on wide Mac windows so surrounding lines stay uncovered, falling
+back to the top-left edge on narrow panes and touch). Hover it on Mac (or tap on iPad/iPhone) to
+expand with an optional inline note, **Copy**, and **Annotate**; press Return to add it as a compact
+capsule above the message field without losing your place. Triple-click a paragraph or drag across
+messages to include replies, card text, and tables while preserving code indentation; sender labels,
+timestamps, annotation chips, and action buttons are excluded.
 
 On images, drag directly (at 1× zoom on Mac, or Option-drag while zoomed) to draw a spotlight box and
 attach a note; on HTML pages and PDFs, hold Option and drag (or tap the region button) to capture a

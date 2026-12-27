@@ -7,6 +7,12 @@ import WebKit
 // for the interactive SVG sequence diagram and graph). Pure control panels (Runtime) live in native
 // SwiftUI (`Swarm/Runtime/`).
 
+private final class QuietPageWebView: WKWebView {
+#if os(macOS)
+    @objc var allowsWritingToolsAffordance: Bool { false }
+#endif
+}
+
 @Observable @MainActor
 final class PageWebHost {
     let webView: WKWebView
@@ -34,7 +40,7 @@ final class PageWebHost {
         let config = WKWebViewConfiguration()
         config.writingToolsBehavior = .none
         config.userContentController.add(handler, name: "page")
-        webView = WKWebView(frame: .zero, configuration: config)
+        webView = QuietPageWebView(frame: .zero, configuration: config)
         BugReport.watch(webView, name: page)
 #if os(macOS)
         webView.wantsLayer = true
