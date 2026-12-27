@@ -100,6 +100,13 @@ export function resumeNotice(reason: "runner_restart" | "agy_restart", attempt: 
  *  stops auto-resuming, records a visible error, and bounces back only to `turn_targets`. */
 export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart" | "agy_restart"): boolean {
   b.sql.exec("UPDATE agents SET working = 0, stopped_at = 0 WHERE name = ?", a.name);
+  // A restart can land between the terminal MCP receipt and runner teardown.
+  // App turns can have turn = 0, so require the terminal outcome as well.
+  if (Number(a.closed_turn) === Number(a.turn) && (a.turn_outcome === "answered" || a.turn_outcome === "no_reply")) {
+    b.sql.exec("UPDATE agents SET taken = NULL, turn_targets = '[]', recycle_pending = '', last_idle_at = ? WHERE name = ?", b.now(), a.name);
+    b.finishChat(a.name);
+    return false;
+  }
   if (Number(a.stopped_at) > 0) {
     b.finishChat(a.name);
     b.sql.exec("UPDATE agents SET turn_targets = '[]' WHERE name = ?", a.name);
@@ -250,7 +257,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
         recordTurnStats(b, String(a.name), m);
         const fresh = b.agent(a.name)!;
         if (m.stop !== "error" && m.stop !== "cancelled") {
-          nudged = maybeNudgeUnclosedTurn(b, fresh, String(m.stop ?? "end_turn"));
+          nudged = !m.background_active && maybeNudgeUnclosedTurn(b, fresh, String(m.stop ?? "end_turn"));
         } else {
           b.sql.exec("UPDATE agents SET turn_outcome = ? WHERE name = ?", m.stop === "cancelled" ? "stopped" : "failed", a.name);
         }
@@ -392,7 +399,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       recordTurnStats(b, String(a.name), m);
       const fresh = b.agent(a.name)!;
       if (m.stop !== "cancelled") {
-        const nudged = maybeNudgeUnclosedTurn(b, fresh, String(m.stop ?? "end_turn"));
+        const nudged = !m.background_active && maybeNudgeUnclosedTurn(b, fresh, String(m.stop ?? "end_turn"));
         if (nudged) return;
         b.finishChat(a.name);
       } else {

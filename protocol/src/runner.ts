@@ -52,7 +52,7 @@ export const SessionContext = z.looseObject({ type: z.literal("session_context")
 /** A conversation started a turn of its own; `adopted` marks a turn picked up after a restart (no Reply Gate). */
 export const OwnTurn = z.looseObject({ type: z.literal("own_turn"), ...about, adopted: opt(z.boolean()) });
 export const OwnEnd = z.looseObject({
-  type: z.literal("own_end"), ...about, stop: opt(StopReason.nullable()), error: opt(z.string().nullable()), context_used: opt(z.number().nullable()),
+  type: z.literal("own_end"), ...about, background_active: opt(z.boolean()), stop: opt(StopReason.nullable()), error: opt(z.string().nullable()), context_used: opt(z.number().nullable()),
 });
 /** A board turn's conversation has its id (`recycled_from`: it replaced that one). */
 export const SessionStarted = z.looseObject({ type: z.literal("session"), ...about, session_id: sid, recycled_from: opt(z.string().nullable()) });
@@ -67,6 +67,8 @@ export const StepMessage = z.looseObject({
 });
 export const TurnEnd = z.looseObject({
   type: z.literal("turn_end"), ...about,
+  /** Live local work at turn end. Independent of the asynchronous recycle hold. */
+  background_active: opt(z.boolean()),
   turn: z.number(),
   stop: opt(StopReason.nullable()),
   error: opt(z.string().nullable()),

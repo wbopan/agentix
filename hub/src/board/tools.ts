@@ -206,7 +206,7 @@ export function createTools(b: Board) {
           _meta: END_TURN_META,
         };
       }
-      return `Sent interim ${idList}${countNote}. Continue your work and close your turn with send_message(last_message=true) or no_reply_needed.`;
+      return `Sent interim ${idList}${countNote}. turn_still_open: true. Continue your work and close your turn with send_message(last_message=true) or no_reply_needed.`;
     },
 
     no_reply_needed: (me: Row, args: Row): ToolReturn => {

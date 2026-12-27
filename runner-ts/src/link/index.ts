@@ -99,6 +99,7 @@ export class Link {
     private readonly router: Router,
     opts: LinkOptions = {},
   ) {
+    store.linkTurn = sid => (this.own.get(sid) ?? [...this.turns.values()].find(t => t.sessionId === sid))?.done;
     this.onHandoff = opts.onHandoff;
     this.machine = opts.machine ?? machineName();
     this.key = opts.key ?? runnerKey();
@@ -176,14 +177,8 @@ export class Link {
   private async adoptWorking(): Promise<string[] | null> {
     try {
       const board = await this.store.boardState();
-      const ours = new Set([...this.turns.values()].map((t) => t.sessionId).filter(Boolean));
       const working = Array.isArray(board.working) ? (board.working as string[]) : [];
-      for (const sid of working) {
-        if (!ours.has(sid) && !this.own.has(sid)) {
-          this.own.set(sid, { sessionId: sid, recycleFrom: null, fromWatch: false, adopted: true, cancelled: false });
-          void this.runOwnTurn(sid);
-        }
-      }
+      for (const sid of working) this.ensureOwnTurn(sid, null, false, true);
       const held = board.held;
       return Array.isArray(held) ? [...held].map(String).sort() : null;
     } catch {
@@ -299,13 +294,14 @@ export class Link {
     } catch { /* transient */ }
   }
 
-  private ensureOwnTurn(sid: string, pollTs: number | null = null, fromWatch = false): void {
+  private ensureOwnTurn(sid: string, pollTs: number | null = null, fromWatch = false, adopted = false): void {
     if (this.halted || !sid) return;
     if (pollTs !== null && (this.lastEnded.get(sid) || 0) >= pollTs) return;
     for (const t of this.turns.values()) if (t.sessionId === sid) return;
     if (this.own.has(sid)) return;
-    this.own.set(sid, { sessionId: sid, recycleFrom: null, fromWatch, adopted: false, cancelled: false });
-    void this.runOwnTurn(sid);
+    const turn: TurnState = { sessionId: sid, recycleFrom: null, fromWatch, adopted, cancelled: false };
+    this.own.set(sid, turn);
+    turn.done = this.runOwnTurn(sid);
   }
 
   // ---- Main WebSocket lifecycle -----------------------------------------------------------
@@ -575,7 +571,7 @@ export class Link {
           cancelled: false,
         };
         this.turns.set(m.agent, turn);
-        void this.runBoardTurn(m, turn);
+        turn.done = this.runBoardTurn(m, turn);
         return;
       }
       case "cancel": {
@@ -717,6 +713,10 @@ export class Link {
     return left.length ? ["error", left[left.length - 1]] : ["end_turn", null];
   }
 
+  private backgroundActive(sid: string | null): boolean {
+    return !!sid && !!this.store.sessions.get(sid)?.backgroundTasks.length;
+  }
+
   private reportContextAsync(sid: string | null): void {
     if (!sid || this.halted || !this.swarmdRecycle) return;
     queueMicrotask(() => {
@@ -756,7 +756,7 @@ export class Link {
         if (this.halted) return;
         if (!turn || this.own.get(sid) === turn) this.own.delete(sid);
         this.lastEnded.set(sid, performance.now() / 1000);
-        this.sendMessage({ type: "own_end", session_id: sid, stop: "end_turn", error: null });
+        this.sendMessage({ type: "own_end", session_id: sid, background_active: this.backgroundActive(sid), stop: "end_turn", error: null });
         return;
       }
       const items: Item[] = Array.isArray(page.items) ? page.items : [];
@@ -803,7 +803,7 @@ export class Link {
     if (this.enableR2) r2State.save(sid);
     if (!turn || this.own.get(sid) === turn) this.own.delete(sid);
     this.lastEnded.set(sid, performance.now() / 1000);
-    this.sendMessage({ type: "own_end", session_id: sid, stop, error });
+    this.sendMessage({ type: "own_end", session_id: sid, background_active: this.backgroundActive(sid), stop, error });
     this.reportContextAsync(sid);
   }
 
@@ -927,7 +927,7 @@ export class Link {
     if (this.turns.get(m.agent) === turn) this.turns.delete(m.agent);
     if (turn.sessionId) this.lastEnded.set(turn.sessionId, performance.now() / 1000);
     this.sendMessage({
-      type: "turn_end",
+      type: "turn_end", background_active: this.backgroundActive(turn.sessionId),
       agent: m.agent,
       turn: m.turn,
       stop,

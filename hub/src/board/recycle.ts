@@ -377,10 +377,10 @@ export function handoff(
   b: Board,
   a: Row,
   summary: string,
-  opts: { silent?: boolean; userMessage?: boolean; manual?: boolean; manualAck?: boolean; peerManual?: boolean } = {},
+  opts: { incomingRefs?: Set<string>; silent?: boolean; userMessage?: boolean; manual?: boolean; manualAck?: boolean; peerManual?: boolean } = {},
 ): string {
   const record = opts.silent
-    ? b.transcript(a.name, 24_000, 16_000, 8, 1200, { explicitOnly: true, maxTurnTools: 10, toolTurnsLimit: 2 })
+    ? b.transcript(a.name, 24_000, 16_000, 8, 1200, { explicitOnly: true, maxTurnTools: 10, toolTurnsLimit: 2, incomingRefs: opts.incomingRefs })
     : b.transcript(a.name, 40_000, 30_000, 12, 3000, { explicitOnly: true, maxTurnTools: MAX_TURN_TOOLS });
   const snapshot = boardSnapshot(b, a);
   const roleSkill = a.name === b.link.homeAgent?.() ? "everything" : detectRoleSkill(b, String(a.name));
@@ -451,7 +451,21 @@ export function handoff(
   ].join("\n\n");
 }
 
-export interface TranscriptOptions { explicitOnly?: boolean; maxTurnTools?: number; toolTurnsLimit?: number }
+// Only parse formatted wake headers. A reference in prose is not a copy of a post.
+const POST_HEADER = /^## ([\w.-]+#\d+)(?: [^\n]*)?\nFrom ([^\n]+), \d{4}-\d\d-\d\d \d\d:\d\d$/gm;
+
+function clipPost(text: string, limit: number, ref: string): string {
+  if (text.length <= limit) return text;
+  let prefix = text.slice(0, limit);
+  // Never leave an open citation around the next post or turn.
+  const open = prefix.lastIndexOf("<cited ");
+  if (open > prefix.lastIndexOf("</cited>")) prefix = prefix.slice(0, open);
+  const ends = [...prefix.matchAll(/[。！？\n]|[.!?](?=\s)/g)];
+  const end = ends.at(-1)?.index;
+  return `${end === undefined ? "" : prefix.slice(0, end + 1).trimEnd()}\n… (read(seqs=["${ref}"]) for the full post)`;
+}
+
+export interface TranscriptOptions { incomingRefs?: Set<string>; explicitOnly?: boolean; maxTurnTools?: number; toolTurnsLimit?: number }
 
 export function transcript(
   b: Board,
@@ -470,10 +484,42 @@ export function transcript(
     else turns[turns.length - 1].push(r);
   }
   const clip = (text: string, limit: number) => text.length <= limit ? text : `${text.slice(0, limit)} … (step cut, ${text.length} characters in full)`;
+  const included = new Set(opts.incomingRefs);
+  // Turns are tried newest first and may be retried in brief form. Only
+  // commit the refs of a rendering that actually fit the history budget.
+  const staged = new Set<string>();
+  const remember = () => {
+    for (const ref of staged) included.add(ref);
+    staged.clear();
+  };
   const input = (r: Row, limit: number) => {
+    staged.clear();
     const t = String(r.text);
     if (t.startsWith("[agentix]")) return clip(t, 400);
-    return clip(t, t.startsWith("New posts for you") ? limit : limit * 2);
+    if (!t.startsWith("New posts for you")) return clip(t, limit * 2);
+    const headers = [...t.matchAll(POST_HEADER)];
+    if (!headers.length) return clip(t, limit);
+    const intro = t.slice(0, headers[0].index).trimEnd();
+    const parts: string[] = [];
+    let remaining = limit * 2 - intro.length;
+    let timersOnly = true;
+    for (const [i, header] of headers.entries()) {
+      const [, ref, route] = header;
+      if (included.has(ref) || staged.has(ref)) continue;
+      const timer = route === `${name} to ${name}`;
+      const title = timer ? header[0].split("\n")[0] : header[0];
+      if (remaining < title.length) {
+        parts.push(`… (more posts in step ${r.step})`);
+        break;
+      }
+      if (!timer) timersOnly = false;
+      const body = timer ? "" : t.slice(header.index + header[0].length, headers[i + 1]?.index).trim();
+      const part = body ? title + "\n\n" + clipPost(body, remaining - title.length, ref) : title;
+      parts.push(part);
+      staged.add(ref);
+      remaining -= part.length + 2;
+    }
+    return timersOnly ? parts.join("\n") : [intro, ...parts].join("\n\n");
   };
   const explicitOnly = Boolean(opts.explicitOnly);
   const maxTurnTools = opts.maxTurnTools ?? MAX_TURN_TOOLS;
@@ -554,6 +600,7 @@ export function transcript(
   for (; i >= 0; i--) {
     const text = whole(turns[i], recent.length < toolTurnsLimit);
     if (used + text.length > full && recent.length) break;
+    remember();
     recent.unshift(text);
     used += text.length;
   }
@@ -561,20 +608,30 @@ export function transcript(
   for (; i >= 0; i--) {
     const text = brief(turns[i]);
     if (used + text.length > short) break;
+    remember();
     earlier.unshift(text);
     used += text.length;
   }
   const omitted = i >= 0 ? turns[i][turns[i].length - 1].step : 0;
   const firstUser = omitted > 0 ? rows.find((r) => r.role === "user" && Number(r.step) <= omitted) : undefined;
-  const posts = b.all("SELECT * FROM posts WHERE sender = ? ORDER BY seq DESC LIMIT ?", name, postLimit).reverse()
-    .map((p) => ({ ...p, text: clip(String(p.text), postChars) }));
+  const assignment = firstUser ? input(firstUser, 1000) : "";
+  if (firstUser) remember();
+  const posts = b.all(`SELECT p.*, EXISTS (SELECT 1 FROM mentions WHERE seq=p.seq AND name=p.sender)
+    AND NOT EXISTS (SELECT 1 FROM mentions WHERE seq=p.seq AND name!=p.sender) AS self_only
+    FROM posts p WHERE sender = ? ORDER BY seq DESC LIMIT ?`, name, postLimit).reverse()
+    .filter(p => !included.has(`${p.channel}#${p.n}`))
+    .map(p => {
+      const ref = `${p.channel}#${p.n}`;
+      if (p.self_only) return `## ${ref} ${p.title}`;
+      return format.formatPost(b, { ...p, text: clipPost(String(p.text), postChars, ref) }, "");
+    });
   const text = [
     `# Record of the old conversation (${rows.length} steps)`,
     ...(omitted ? [`Steps 1 to ${omitted} are left out here.`] : []),
-    ...(firstUser ? [`## Original assignment (step ${firstUser.step})\n\n${clip(String(firstUser.text), 2000)}`] : []),
+    ...(firstUser ? [`## Original assignment (step ${firstUser.step})\n\n${assignment}`] : []),
     ...(earlier.length ? ["## Earlier turns: input and final reply", ...earlier] : []),
     "## The latest turns in full", ...recent,
-    ...(posts.length ? ["## Its latest posts on the board", format.posts(b, posts, "")] : []),
+    ...(posts.length ? ["## Its latest posts on the board", posts.join("\n\n")] : []),
   ].join("\n\n");
   return { text, omitted };
 }

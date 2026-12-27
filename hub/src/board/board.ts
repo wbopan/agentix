@@ -462,6 +462,7 @@ export class Board {
     let wrapRecycleHandoff = false;
     let recycleSummary = "";
     let fallbackText = "";
+    let incomingRefs: Set<string> | undefined;
     if (intro) {
       text = intro;
       turnSource = resumed ? String(a.turn_source || "board") : "board";
@@ -596,13 +597,14 @@ export class Board {
       const wakeKind: WakeKind = selfWake ? "self" : personSubOnly ? "person_sub" : peerSubOnly ? "peer_sub" : hasCitedHuman ? "cited" : "board";
       text = wakeHeader(name, wakeKind) + wakeBody;
       if (triggerRecycle) {
+        incomingRefs = new Set(batch.map(p => `${p.channel}#${p.n}`));
         fallbackText = text;
       }
     }
     const sendText = triggerRecycle
       ? (wrapRecycleHandoff
         ? `${wrapHandoff(recycle.handoff(this, a, recycleSummary, { silent: true, userMessage: true }))}\n\n${text}`
-        : `${recycle.handoff(this, a, recycleSummary, { silent: true })}\n\n---\n\n${text}`)
+        : `${recycle.handoff(this, a, recycleSummary, { silent: true, incomingRefs })}\n\n---\n\n${text}`)
       : text;
     // The `fresh` ablation: work from the board starts on a new conversation (the runner reports its id as usual).
     const fresh = ablation.has("fresh") && !resumed && !(direct.length && !directIsSystem && !intro);

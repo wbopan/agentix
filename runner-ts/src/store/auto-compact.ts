@@ -2,6 +2,7 @@
 
 import { AcpDetached } from "../acp/rpc";
 import { agyContextUsage } from "../engines/sqlite";
+import { shuttingDown } from "../env/lifecycle";
 import { log, sleep } from "../env/log";
 import { DEFAULT_COMPACT_AT } from "../engines/claude";
 import { type Session } from "../transcript/session";
@@ -30,11 +31,18 @@ async function runAutoCompact(store: Store, s: Session, threshold = DEFAULT_COMP
   let scheduledCleared = false;
   let compactingSet = false;
   try {
-    await sleep(AUTO_COMPACT_SETTLE_MS);
+    // The ACP prompt can finish seconds before Link reports turn_end/own_end.
+    // Keep /compact out of the transcript being followed, including a new turn
+    // that started during the settle window.
+    do {
+      await store.linkTurn?.(s.id);
+      if (shuttingDown()) return false;
+      await sleep(AUTO_COMPACT_SETTLE_MS);
+    } while (store.linkTurn?.(s.id));
     s.compactScheduled = false;
     scheduledCleared = true;
     const nowMono = performance.now() / 1000;
-    if (s.source !== "cli" || s.compacting || s.loading || store.inTurn(s) || s.working || s.busy || s.question || !s.loaded) return false;
+    if (shuttingDown() || s.backgroundTasks.length || s.source !== "cli" || s.compacting || s.loading || store.inTurn(s) || s.working || s.busy || s.question || !s.loaded) return false;
     if (nowMono < s.compactCooldownUntil) return false;
     if (s.userSteps <= s.compactLastUserSteps && s.plannerDone <= s.compactLastPlannerDone) return false;
 

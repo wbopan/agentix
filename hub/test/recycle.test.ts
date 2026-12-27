@@ -288,6 +288,48 @@ describe("idle cold-session recycle", () => {
     expect(send46.recycle_from).toBe("s-watch-1");
     expect(send46.text).toContain("Recycled idle conversation s-watch-1");
     expect(send46.text).toContain("Check queue after night");
+    expect(send46.text.match(/Check queue after night/g)).toHaveLength(1);
+    expect(send46.text.match(/Check 1/g)).toHaveLength(1);
+    expect(send46.text).not.toContain("Check queue\n");
+  });
+
+  it("keeps peer feedback after an old timer in the same batch and distinguishes channels", () => {
+    const t = setup();
+    seedAgent(t, "reader", "claude-code/opus", "s-reader", RECYCLE_CTX_MIN);
+    seedAgent(t, "peer", "claude-code/opus", "s-peer", 0);
+    t.board.say("reader", "wait");
+    t.board.post("reader", "ops", "Old timer", "large checklist ".repeat(400), ["reader"], true);
+    const feedback = "The release check failed. ".repeat(180) + "Re-run after fixing the queue.";
+    t.board.post("peer", "review", "Review notes", feedback, ["reader"]);
+    t.board.post("reader", "other", "Shared", "Keep shared details", ["reader", "peer"], true);
+    t.end("reader");
+    t.end("reader");
+    t.tick(RECYCLE_IDLE_MS + 1);
+    const text = t.board.planUserRecycle("s-reader", "next")!.handoffText;
+    expect(text).toContain(feedback);
+    expect(text).not.toContain("large checklist");
+    for (const id of ["ops#1", "review#1", "other#1"]) expect(text.split(id)).toHaveLength(2);
+    expect(text).toContain("Keep shared details");
+
+    // If the whole wake falls outside the step budget, use the posts table.
+    t.board.say("reader", "another turn");
+    const short = t.board.transcript("reader", 1, 0).text;
+    expect(short).toContain("## ops#1 Old timer");
+    expect(short).not.toContain("large checklist");
+    expect(short).toContain("Keep shared details");
+  });
+
+  it("clips oversized reviews at a sentence boundary and points to the right post", () => {
+    const t = setup();
+    seedAgent(t, "reader", "claude-code/opus", "s-reader", RECYCLE_CTX_MIN);
+    t.board.say("reader", "waiting");
+    t.board.post("reviewer", "review", "First", "Keep the guard. " + "unfinished ".repeat(1000), ["reader"]);
+    t.board.post("reviewer", "review", "Second", "Separate finding.", ["reader"]);
+    t.end("reader");
+    const text = t.board.transcript("reader").text;
+    expect(text).toContain('Keep the guard.\n… (read(seqs=["review#1"])');
+    expect(text).not.toContain("unfinished");
+    expect(text).toContain("Separate finding.");
   });
 
   it("recycles on subscription overhear when idle >=45m and context >=180k, but skips below 180k", () => {
