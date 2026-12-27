@@ -97,6 +97,16 @@ html[data-platform="mac"] {
   animation: apple-spin 0.8s steps(8, end) var(--spin-delay, 0s) infinite;
 }
 .spinner.sm { width: 14px; height: 14px; }
+/* A working agent's badge: an arc turning evenly round the rim while it breathes between 12% and 40%
+   of it, centred on the turning point (Web/badge.js `.badge-ring`, `BadgeRing` in Icons.swift). */
+@keyframes badge-turn {
+  from { transform: rotate(-90deg); }
+  to { transform: rotate(270deg); }
+}
+@keyframes badge-breathe {
+  from { stroke-dasharray: 12px 88px; stroke-dashoffset: 6px; }
+  to { stroke-dasharray: 40px 60px; stroke-dashoffset: 20px; }
+}
 @keyframes apple-spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
@@ -133,12 +143,13 @@ html[data-platform="mac"] {
   display: inline-block;
   width: 1em;
   height: 1em;
-  /* room for the corner dot, which reaches past the mark's right edge */
+  /* room for the corner badge (spinner or dot), which reaches past the mark's right edge */
   margin-right: .22em;
   vertical-align: -.14em;
 }
 .member-ref .member-ref-icon .badge-mark,
 .member-ref .member-ref-icon .badge-mark > svg,
+.member-ref .member-ref-icon .badge-ring,
 .member-ref .member-ref-icon > svg { width: 100% !important; height: 100% !important; }
 /* In the soft mist-blue user bubble the name takes the bubble's own link color. */
 .user-text .member-ref { color: var(--user-link); }

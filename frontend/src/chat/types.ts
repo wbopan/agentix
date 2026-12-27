@@ -112,6 +112,7 @@ export interface MemberLook {
   pending?: boolean;
   state?: string;
   pose?: string;
+  unread?: boolean;
 }
 
 export interface AgentRef {

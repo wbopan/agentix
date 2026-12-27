@@ -2648,8 +2648,13 @@ struct RootView: View {
         .onChange(of: nav.focusedSessionID ?? nav.active, initial: true) { _, focused in
             syncWindowPresenceState(focused: focused)
         }
-        .onChange(of: nav.windowVisibleSessionIDs, initial: true) { _, _ in
+        .onChange(of: nav.windowVisibleSessionIDs, initial: true) { _, visible in
             syncWindowPresenceState(focused: nav.focusedSessionID ?? nav.active)
+            if NotificationManager.shared.isWindowActive(nav.presenceWindowID) {
+                for id in visible where model.hasUnread(id) {
+                    model.markRead(id)
+                }
+            }
         }
 #if os(macOS)
         .macWindow { window in

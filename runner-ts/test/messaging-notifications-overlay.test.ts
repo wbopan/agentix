@@ -278,7 +278,7 @@ describe("overlay loading, APNs dispatch, notices, catalog, and timezone", () =>
     store.telemetry.close();
   });
 
-  it("tracks live boardNotify and boardNames across boardDirectory updates (spawn, recycle, pin/unpin, fold/unfold)", () => {
+  it("tracks live boardNotify and boardNames across boardDirectory updates (spawn, recycle, pin/unpin, fold/unfold)", async () => {
     const dir = makeTemp();
     const stateDir = join(dir, "state");
     mkdirSync(stateDir, { recursive: true });
@@ -327,7 +327,9 @@ describe("overlay loading, APNs dispatch, notices, catalog, and timezone", () =>
     store.notifications.process(false, 200);
     const [jobs, listChanged] = store.notifications.process(false, 210);
 
-    // Only `post` (notify=true after boardDirectory) must notify and become unread; `pre` (flipped to notify=false) must not.
+    // Only `post` (notify=true after boardDirectory) must dispatch an APNs alert and count toward app badge;
+    // `pre` (flipped to notify=false) must NOT alert or inflate unreadCount, while still tracking per-session
+    // unread_at so inline @mention / source-arc / Overview badges show its unread reply until read.
     expect(listChanged).toBe(true);
     expect(jobs.length).toBe(1);
     expect(jobs[0].kind).toBe("alert");
@@ -339,8 +341,19 @@ describe("overlay loading, APNs dispatch, notices, catalog, and timezone", () =>
     const postSummary = post.summary();
     expect(Number(postSummary.unread_at)).toBeGreaterThan(Number(postSummary.read_at));
     const preSummary = pre.summary();
-    expect(Number(preSummary.unread_at)).toBe(0);
+    expect(Number(preSummary.unread_at)).toBeGreaterThan(Number(preSummary.read_at));
     expect(store.notifications.unreadCount()).toBe(1);
+    expect(store.notifications.syncState().active_alerts).toEqual([postSid]);
+
+    const boardState = (await store.boardState()) as { unread?: Record<string, [number, number]> };
+    expect(boardState.unread?.[preSid]?.[0]).toBeGreaterThan(boardState.unread?.[preSid]?.[1] ?? 0);
+
+    // Marking the unpinned/silent session read clears its unread state without dispatching an APNs clear push.
+    const markRes = store.notifications.markRead(pre);
+    expect(markRes.cleared).toBe(false);
+    expect(markRes.read_at).toBeGreaterThanOrEqual(Number(preSummary.unread_at));
+    const afterReadState = (await store.boardState()) as { unread?: Record<string, [number, number]> };
+    expect(afterReadState.unread?.[preSid]?.[1]).toBeGreaterThanOrEqual(afterReadState.unread?.[preSid]?.[0] ?? 0);
 
     // Flipping `post` to notify=false excludes it from unreadCount and wakes the store again.
     wakes = 0;

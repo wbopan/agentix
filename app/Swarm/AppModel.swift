@@ -344,6 +344,40 @@ final class AppModel {
         return host.isPinnedTopLevel && !host.isFolded
     }
 
+    /// Monotonic per-conversation unread/read watermarks (pinned and unpinned) so `@mention` and
+    /// source-arc badges update live on SSE `state` events and clear instantly on `markRead`.
+    struct ReadState: Equatable, Sendable {
+        var unreadAt: Double = 0
+        var readAt: Double = 0
+    }
+    let readStates = Keyed<ReadState>()
+
+    func recordReadState(_ id: String, unreadAt: Double?, readAt: Double?) {
+        guard !id.isEmpty else { return }
+        let prev = readStates.peek(id) ?? ReadState()
+        let next = ReadState(
+            unreadAt: max(prev.unreadAt, unreadAt ?? 0),
+            readAt: max(prev.readAt, readAt ?? 0, optimisticReadAt[id] ?? 0)
+        )
+        if next != prev {
+            readStates[id] = next
+        }
+    }
+
+    /// True when any conversation (pinned or unpinned) has an unread visible reply.
+    /// Unlike `isUnread(_:)`, this is not gated on `isNotifiable` (RFC 1.2 push/app-badge eligibility)
+    /// so inline `@mention` and source-arc avatars still show unread blue dots for unpinned peers.
+    func hasUnread(_ id: String) -> Bool {
+        guard !id.isEmpty, let st = readStates[id] else { return false }
+        return st.unreadAt > st.readAt
+    }
+
+    /// True when a conversation (pinned or unpinned) has a fresh (`<= 24h`) unread reply.
+    func hasFreshUnread(_ id: String, now: Double = Date().timeIntervalSince1970) -> Bool {
+        guard !id.isEmpty, let st = readStates[id] else { return false }
+        return st.unreadAt > st.readAt && (now - st.unreadAt) <= OverviewGrouping.staleSignalWindow
+    }
+
     func isUnread(_ s: SessionSummary) -> Bool {
         guard isNotifiable(s) else { return false }
         return (s.unreadAt ?? 0) > max(s.readAt ?? 0, optimisticReadAt[s.id] ?? 0)
@@ -370,12 +404,16 @@ final class AppModel {
         guard !id.isEmpty else { return }
         let idx = sessions.firstIndex(where: { $0.id == id })
         let existing = idx.map { sessions[$0] } ?? details[id]?.state.summary
-        let wasUnread = existing.map { ( $0.unreadAt ?? 0 ) > max($0.readAt ?? 0, optimisticReadAt[id] ?? 0) } ?? false
+        let tracked = readStates.peek(id)
+        let existingUnreadAt = max(existing?.unreadAt ?? 0, tracked?.unreadAt ?? 0)
+        let existingReadAt = max(existing?.readAt ?? 0, tracked?.readAt ?? 0, optimisticReadAt[id] ?? 0)
+        let wasUnread = existingUnreadAt > existingReadAt
         guard force || wasUnread else { return }
 
         let now = Date().timeIntervalSince1970
-        let markTime = max(now, existing?.unreadAt ?? 0, existing?.effectiveSortAt ?? 0)
+        let markTime = max(now, existingUnreadAt, existing?.effectiveSortAt ?? 0)
         optimisticReadAt[id] = max(optimisticReadAt[id] ?? 0, markTime)
+        recordReadState(id, unreadAt: existingUnreadAt, readAt: markTime)
 
         if let idx {
             sessions[idx].readAt = max(sessions[idx].readAt ?? 0, markTime)
@@ -434,7 +472,8 @@ final class AppModel {
             if wasWorking && !s.working {
                 // A peer may finish without posting a message. Refresh its last work once, off the stream path.
                 Mentions.invalidate()
-                for id in visibleSessionIDs where peersBySession.peek(id)?.contains(where: { $0.session == s.id }) == true
+                for id in visibleSessionIDs where id == s.id
+                    || peersBySession.peek(id)?.contains(where: { $0.session == s.id }) == true
                     || overviewBySession.peek(id)?.tracks.contains(where: { $0.session == s.id }) == true {
                     Task {
                         await self.loadPeers(id)

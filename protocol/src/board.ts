@@ -84,6 +84,8 @@ export const PeerAgent = z.object({
   steps: z.number().optional(),
   activity: z.string().optional(),
   parent_conversation: z.string().optional(),
+  unread_at: z.number().optional(),
+  read_at: z.number().optional(),
 });
 export type PeerAgent = z.infer<typeof PeerAgent>;
 

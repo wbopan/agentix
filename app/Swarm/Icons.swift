@@ -173,8 +173,9 @@ struct NativeSpinner: UIViewRepresentable {
 }
 #endif
 
-/// Every agent's and conversation's badge. Waiting on the user shows an orange dot; unread shows a
-/// blue dot. The glyph itself never moves.
+/// Every agent's and conversation's badge. The glyph itself never moves:
+/// working (or speaking) has a short arc running round the rim (`BadgeRing`); waiting on the user an
+/// orange dot; unread a blue dot.
 struct AgentIcon: View {
     let look: Look
     var size: CGFloat = 24
@@ -185,6 +186,11 @@ struct AgentIcon: View {
     var body: some View {
         let _ = Perf.count("body.AgentIcon")
         BadgeMark(look: look, size: size)
+            .overlay {
+                if (state == .working || state == .speaking) && !look.hollow {
+                    BadgeRing(hex: look.hex, size: size)
+                }
+            }
             .overlay(alignment: .topTrailing) {
                 if state == .asking || unread {
                     Circle().fill(state == .asking ? Color.orange : Color.accentColor)
@@ -194,6 +200,36 @@ struct AgentIcon: View {
                 }
             }
             .accessibilityHidden(true)
+    }
+}
+
+/// A working badge: an arc in the badge's ink turning evenly round the rim (once every 2.4 s) while
+/// it breathes between 12% and 40% of the rim, centred on the turning point (every 1.8 s). Both run
+/// on the wall clock, so every copy of one agent (and the page's `.badge-ring`) moves in step.
+/// Paused while the scene is not active.
+struct BadgeRing: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
+    let hex: String
+    let size: CGFloat
+    static let turn = 2.4
+    static let breath = 1.8
+
+    var body: some View {
+        let width = max(1.3, size * (size <= 20 ? 2.2 : 1.6) / 24)
+        let ink = Badge.colors(hex, dark: colorScheme == .dark).ink
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: scenePhase != .active)) { ctx in
+            let now = ctx.date.timeIntervalSince1970
+            let spin = now.truncatingRemainder(dividingBy: Self.turn) / Self.turn
+            let length = 0.12 + 0.28 * (0.5 - 0.5 * cos(2 * .pi * now.truncatingRemainder(dividingBy: Self.breath) / Self.breath))
+            Circle()
+                .inset(by: width / 2)
+                .trim(from: 0, to: length)
+                .stroke(ink, style: StrokeStyle(lineWidth: width, lineCap: .round))
+                .rotationEffect(.degrees((spin - length / 2) * 360 - 90))
+        }
+        .frame(width: size, height: size)
+        .allowsHitTesting(false)
     }
 }
 

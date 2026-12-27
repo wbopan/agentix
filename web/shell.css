@@ -85,8 +85,12 @@ html, body { margin: 0; height: 100%; background: var(--paper); overflow: hidden
 .badge-mark { position: relative; display: inline-flex; flex: none; }
 .badge-mark > svg { display: block; width: 100%; height: 100%; }
 .badge-corner { position: absolute; inset: 0; pointer-events: none; }
-.badge-ask { position: absolute; border-radius: 50%; background: #ff9500; box-shadow: 0 0 0 2px var(--badge-under, var(--paper)); }
-#side .badge-ask { --badge-under: var(--side); }
+.badge-ask, .badge-unread { position: absolute; border-radius: 50%; box-shadow: 0 0 0 2px var(--badge-under, var(--paper)); }
+.badge-ask { background: #ff9500; }
+.badge-unread { background: var(--accent); }
+.badge-ring { position: absolute; inset: 0; width: 100%; height: 100%; display: block; transform-origin: 50% 50%; animation: badge-turn 2.4s linear infinite; }
+.badge-ring circle { animation: badge-breathe 0.9s cubic-bezier(0.37, 0, 0.63, 1) infinite alternate; }
+#side .badge-ask, #side .badge-unread { --badge-under: var(--side); }
 
 /* ---- The page ---- */
 #main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--paper); }

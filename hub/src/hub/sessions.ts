@@ -8,7 +8,7 @@ import { homeRole, reservationID } from "../board/home";
 import { runnerPostEngine } from "../board/recycle";
 import { wrapHandoff } from "../messages";
 import { say } from "../text";
-import { artifactKeysFor, json, objectOf, offline, withMachine } from "./base";
+import { artifactKeysFor, collectLiveUnread, json, objectOf, offline, resolveSessionUnread, withMachine } from "./base";
 import { withClientSendIdempotency } from "./idempotency";
 import * as machines from "./machines";
 import * as relay from "./relay";
@@ -200,6 +200,7 @@ export async function sessionPeers(h: Hub, id: string): Promise<PeerAgent[]> {
   const askingSet = new Set<string>();
   const workingSet = new Set<string>();
   const poses = new Map<string, string>();
+  const liveUnread = collectLiveUnread(liveAnswers);
   const liveSubagents: PeerAgent[] = [];
   const seenSub = new Set<string>();
 
@@ -247,6 +248,12 @@ export async function sessionPeers(h: Hub, id: string): Promise<PeerAgent[]> {
       p.pose = poses.get(p.session) ?? "working";
     } else if (poses.has(p.session)) {
       p.pose = poses.get(p.session)!;
+    }
+    const owner = h.board.machineOf(p.session) ?? h.found.get(p.session);
+    const pair = resolveSessionUnread(p.session, owner, liveUnread, h.mirror.summary(p.session));
+    if (pair) {
+      p.unread_at = pair[0];
+      p.read_at = pair[1];
     }
   }
 
@@ -734,6 +741,11 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
     if (response.status !== 404) {
       const machine = h.ctx.getTags(socket)[0];
       h.found.set(id, machine);
+      if (isSession && request.method === "POST" && parts.length === 4 && parts[3] === "read" && response.ok) {
+        h.boardLiveCache.delete(machine);
+        h.boardLiveAt = 0;
+        if (h.mirror.owner(id)) h.mirror.markRead(id);
+      }
       // A conversation's detail is a snapshot at the runner's number: the app keeps the changes the stream brought
       // while it loaded that are numbered after it, in this object's numbering.
       if (request.method === "GET" && response.ok && /^\/v1\/sessions\/[^/]+$/.test(url.pathname)) {

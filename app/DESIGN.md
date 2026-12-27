@@ -261,8 +261,10 @@ Use these; do not draw another version. Names are where the one implementation l
   Dark mode darkens the disc (ink 45% over `#1C1C1E`) and lightens the lines (fill 35% toward white).
   The glyph keeps a clear margin inside the disc: 0.74 of the disc, small
   badges (20 pt and under) 0.82, with
-  thicker lines so it still reads in a sidebar row. The glyph never moves and carries no spinning
-  rim animation while working: `asking` shows an orange dot at the top right, unread a blue dot. A hollow subagent is a dashed ring in the mid tone
+  thicker lines so it still reads in a sidebar row. The glyph never moves: working (and speaking) has a short arc running round the rim (in the badge's
+  ink, one even turn per 2.4 s while its length breathes between 12% and 40% of the rim every 1.8 s,
+  both on the wall clock so every copy moves in step;
+  `BadgeRing`, `.badge-ring`), `asking` an orange dot at the top right, unread a blue dot. A hollow subagent is a dashed ring in the mid tone
   around the bare line art, no disc and no corner. Tables: `Web/badge-data.js`, built by
   `scripts/badge_tables.js` with `swarmd/src/badges.ts`; drawing: `Badge` in `Marks.swift` and
   `Web/badge.js`, the same math. The `badge render` spec in `frontend/tests/agents.spec.ts` (in the gate) checks it.
@@ -278,7 +280,7 @@ Use these; do not draw another version. Names are where the one implementation l
   (`NativeSpinner` / `ProgressView`). Every web loading indicator (`statusGlyph`,
   composer buttons, loading placeholders, Wiki and Runtime pages) shares one `.spinner` in `tokens.css`
   matched 1:1 to macOS/iOS's 8-spoke `UIActivityIndicatorView` (`0.8s`, `steps(8)`). Never add a custom
-  ring or 12-spoke spinner.
+  ring or 12-spoke spinner. The one exception is a working badge, whose state is its rim arc (Avatars).
 - **Agent marks: one per agent.** An agent's glyph and color come only from
  `AppModel.look(of: conversationID)` (or `looks(of: swarm)` for a whole swarm). The hub picks every
  agent's glyph from its id, name and brief (`autoGlyph` / `rankGlyphs`: 93 glyphs with 92 weighted

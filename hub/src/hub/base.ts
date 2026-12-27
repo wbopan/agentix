@@ -79,3 +79,37 @@ export function artifactKeysFor(h: Hub, sid: string): string[] {
   const raw = [agent?.name, sid].filter((k): k is string => typeof k === "string" && /^[A-Za-z0-9._-]+$/.test(k));
   return [...new Set(raw)];
 }
+
+/** Extracts live per-session `[unread_at, read_at]` tuples and unread-capable machine names from `/v1/board` answers. */
+export function collectLiveUnread(liveAnswers: [string, Row][]): {
+  bySession: Map<string, [number, number]>;
+  capableMachines: Set<string>;
+} {
+  const bySession = new Map<string, [number, number]>();
+  const capableMachines = new Set<string>();
+  for (const [machine, data] of liveAnswers) {
+    if (data?.unread && typeof data.unread === "object") {
+      capableMachines.add(machine);
+      for (const [sid, pair] of Object.entries(data.unread as Record<string, unknown>)) {
+        if (Array.isArray(pair) && pair.length >= 2) {
+          bySession.set(String(sid), [Number(pair[0]) || 0, Number(pair[1]) || 0]);
+        }
+      }
+    }
+  }
+  return { bySession, capableMachines };
+}
+
+/** Resolves `[unread_at, read_at]` for a session: prefers live runner `/v1/board`, falls back to Mirror when offline. */
+export function resolveSessionUnread(
+  sid: string,
+  owner: string | null | undefined,
+  live: { bySession: Map<string, [number, number]>; capableMachines: Set<string> },
+  mirrorSummary: Row | null | undefined,
+): [number, number] | null {
+  const livePair = live.bySession.get(sid);
+  if (livePair) return livePair;
+  if (owner && live.capableMachines.has(owner)) return [0, 0];
+  if (mirrorSummary) return [Number(mirrorSummary.unread_at) || 0, Number(mirrorSummary.read_at) || 0];
+  return null;
+}
