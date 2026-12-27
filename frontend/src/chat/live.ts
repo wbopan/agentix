@@ -583,7 +583,7 @@ export function createLiveArea(deps: LiveAreaDeps) {
         }
       } else {
         el.innerHTML = `<div class="live-area paned no-card">` +
-          `<div class="live-shell glass">` +
+          `<div class="live-shell">` +
           `<div class="live-head">` +
           `<div class="live-head-main"><div class="live-capsule-body" hidden></div></div>` +
           `</div></div>` +

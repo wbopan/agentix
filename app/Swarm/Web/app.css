@@ -44,9 +44,6 @@
   --warn-soft: rgba(255, 149, 0, .14);
   --icard-shadow: 0 2px 4px rgba(0, 0, 0, .06), 0 6px 16px rgba(0, 0, 0, .08);
   --chip-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 2px 6px rgba(0, 0, 0, .05);
-  --capsule-bg: linear-gradient(180deg, rgba(255, 255, 255, .92), rgba(246, 247, 250, .86));
-  --capsule-border: rgba(0, 0, 0, .10);
-  --capsule-shadow: inset 0 0.75px 0 rgba(255, 255, 255, .95), 0 1.5px 5px rgba(15, 23, 42, .06);
   --line-soft: rgba(60, 60, 67, .09);
   --ev-compact-icon: #c46a00;
   --ev-recycle-icon: #0d8585;
@@ -150,9 +147,6 @@
     --warn-soft: rgba(255, 159, 10, .18);
     --icard-shadow: inset 0 0.5px 0 rgba(255, 255, 255, .12), 0 1px 3px rgba(0, 0, 0, .24), 0 4px 12px rgba(0, 0, 0, .18);
     --chip-shadow: 0 1px 2px rgba(0, 0, 0, .24), 0 2px 6px rgba(0, 0, 0, .18);
-    --capsule-bg: linear-gradient(180deg, rgba(64, 66, 70, .82), rgba(44, 46, 50, .80));
-    --capsule-border: rgba(255, 255, 255, .12);
-    --capsule-shadow: inset 0 0.75px 0 rgba(255, 255, 255, .24), inset 0 -0.5px 0 rgba(255, 255, 255, .06), 0 2px 6px rgba(0, 0, 0, .26);
     --line-soft: rgba(255, 255, 255, .08);
     --ev-compact-icon: #ffad33;
     --ev-recycle-icon: #3cc8c2;
@@ -249,9 +243,6 @@ html[data-theme="light"] {
   --warn-soft: rgba(255, 149, 0, .14);
   --icard-shadow: 0 2px 4px rgba(0, 0, 0, .06), 0 6px 16px rgba(0, 0, 0, .08);
   --chip-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 2px 6px rgba(0, 0, 0, .05);
-  --capsule-bg: linear-gradient(180deg, rgba(255, 255, 255, .92), rgba(246, 247, 250, .86));
-  --capsule-border: rgba(0, 0, 0, .10);
-  --capsule-shadow: inset 0 0.75px 0 rgba(255, 255, 255, .95), 0 1.5px 5px rgba(15, 23, 42, .06);
   --line-soft: rgba(60, 60, 67, .09);
   --ev-compact-icon: #c46a00;
   --ev-recycle-icon: #0d8585;
@@ -304,9 +295,6 @@ html[data-theme="dark"] {
   --warn-soft: rgba(255, 159, 10, .18);
   --icard-shadow: inset 0 0.5px 0 rgba(255, 255, 255, .12), 0 1px 3px rgba(0, 0, 0, .24), 0 4px 12px rgba(0, 0, 0, .18);
   --chip-shadow: 0 1px 2px rgba(0, 0, 0, .24), 0 2px 6px rgba(0, 0, 0, .18);
-  --capsule-bg: linear-gradient(180deg, rgba(64, 66, 70, .82), rgba(44, 46, 50, .80));
-  --capsule-border: rgba(255, 255, 255, .12);
-  --capsule-shadow: inset 0 0.75px 0 rgba(255, 255, 255, .24), inset 0 -0.5px 0 rgba(255, 255, 255, .06), 0 2px 6px rgba(0, 0, 0, .26);
   --line-soft: rgba(255, 255, 255, .08);
   --ev-compact-icon: #ffad33;
   --ev-recycle-icon: #3cc8c2;
@@ -370,21 +358,18 @@ html[data-theme="light"] body {
     --line: rgba(0, 0, 0, .34);
     --line-soft: rgba(0, 0, 0, .20);
     --icard-line: rgba(0, 0, 0, .28);
-    --capsule-border: rgba(0, 0, 0, .28);
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --line: rgba(255, 255, 255, .36);
       --line-soft: rgba(255, 255, 255, .20);
       --icard-line: rgba(255, 255, 255, .30);
-      --capsule-border: rgba(255, 255, 255, .30);
     }
   }
   html[data-theme="dark"] {
     --line: rgba(255, 255, 255, .36);
     --line-soft: rgba(255, 255, 255, .20);
     --icard-line: rgba(255, 255, 255, .30);
-    --capsule-border: rgba(255, 255, 255, .30);
   }
 }
 
@@ -3804,11 +3789,11 @@ html[data-platform="mac"] {
   min-height: var(--live-head-h);
   margin-top: 4px;
 }
-/* Unified Fixed-Height Liquid Glass Capsule:
+/* Unified Fixed-Height Assistant-Bubble Working Capsule:
    - Working (.working-capsule):
-     fluid-width 36 pt glass capsule (native `-apple-system-glass-material` on WebKit, frosted
-     fallback elsewhere) showing only icon + simplified status phrase with continuous unified
-     shimmer, never expanding inline inside the chat stream.
+     fluid-width 36 pt capsule sharing the Assistant message bubble surface (`--agent-bubble`,
+     no glass blur, border, or shadow) so it sits naturally in the message stream, showing only
+     icon + simplified status phrase with continuous unified shimmer, never expanding inline.
      Tapping the capsule opens Agent Detail -> Steps.
    - Idle (including idle with running background tasks): hidden cleanly with zero height;
      the agent avatar lives in the title bar. */
@@ -3835,28 +3820,16 @@ html[data-platform="mac"] {
   width: fit-content;
   max-width: 100%;
   height: var(--live-head-h);
-  background: var(--capsule-bg);
-  border: var(--hairline) solid var(--capsule-border);
+  background: var(--agent-bubble);
+  border: 0;
   border-radius: var(--r-capsule);
-  box-shadow: var(--capsule-shadow);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  box-shadow: none;
   overflow: hidden;
   cursor: default;
   user-select: none;
   -webkit-user-select: none;
-  --badge-under: var(--card);
-  transition: background-color var(--t-standard) ease, border-color var(--t-standard) ease, box-shadow var(--t-standard) ease, transform var(--t-quick) var(--ease-out-soft);
-}
-@supports (-apple-visual-effect: -apple-system-glass-material) {
-  .live-area.working-capsule .live-shell {
-    background: transparent;
-    border: 0;
-    box-shadow: none;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-    -apple-visual-effect: -apple-system-glass-material;
-  }
+  --badge-under: var(--agent-bubble);
+  transition: background-color var(--t-standard) ease, transform var(--t-quick) var(--ease-out-soft);
 }
 .live-area.working-capsule .live-shell:active {
   transform: scale(0.985);
@@ -4408,9 +4381,6 @@ html[data-mode="artifact"] #root.fv-wide {
 }
 
 @supports (-apple-visual-effect: -apple-system-vibrancy-label) {
-  .live-area.working-capsule .live-capsule-body:not(.running):not(.live-error):not(.live-quiet) .live-capsule-text {
-    -apple-visual-effect: -apple-system-vibrancy-label;
-  }
   .fv-find-bar > .sym,
   .fv-find-count,
   .fv-toc-head > span,
@@ -4422,7 +4392,6 @@ html[data-mode="artifact"] #root.fv-wide {
 /* Match native macOS unfocused toolbar dimming when the Mac window loses focus. */
 @supports (-apple-visual-effect: -apple-system-glass-material-subdued) {
   html[data-platform="mac"].window-blurred .glass,
-  html[data-platform="mac"].window-blurred .live-area.working-capsule .live-shell,
   html[data-platform="mac"].window-blurred .fv-find-bar.glass,
   html[data-platform="mac"].window-blurred .fv-toc-card.glass,
   html[data-platform="mac"].window-blurred .fv-inspector.glass {
@@ -4432,12 +4401,10 @@ html[data-mode="artifact"] #root.fv-wide {
 
 @media (prefers-reduced-transparency: reduce) {
   .glass,
-  .live-area.working-capsule .live-shell,
   .fv-find-bar.glass,
   .fv-toc-card.glass,
   .fv-inspector.glass,
   html[data-platform="mac"].window-blurred .glass,
-  html[data-platform="mac"].window-blurred .live-area.working-capsule .live-shell,
   html[data-platform="mac"].window-blurred .fv-find-bar.glass,
   html[data-platform="mac"].window-blurred .fv-toc-card.glass,
   html[data-platform="mac"].window-blurred .fv-inspector.glass {
@@ -4448,7 +4415,6 @@ html[data-mode="artifact"] #root.fv-wide {
     border: var(--hairline) solid var(--line);
     box-shadow: var(--glass-shadow);
   }
-  .live-area.working-capsule .live-capsule-body:not(.running):not(.live-error):not(.live-quiet) .live-capsule-text,
   .fv-find-bar > .sym,
   .fv-find-count,
   .fv-toc-head > span,

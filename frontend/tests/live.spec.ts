@@ -729,6 +729,29 @@ async function runLiveFooterRedesignTest(browser, baseUrl) {
     });
   }, { nowSec });
   await flush();
+  const capsuleStyle = await page.evaluate(() => {
+    const shell = document.querySelector(".live-area.working-capsule .live-shell");
+    const bubble = document.querySelector(".transcript-blocks .agent-body");
+    const shellCS = shell ? getComputedStyle(shell) : null;
+    const bubbleCS = bubble ? getComputedStyle(bubble) : null;
+    return {
+      found: Boolean(shell && bubble),
+      hasGlass: shell ? shell.classList.contains("glass") : null,
+      shellBg: shellCS?.backgroundColor || null,
+      bubbleBg: bubbleCS?.backgroundColor || null,
+      border: shellCS?.borderTopWidth || null,
+      shadow: shellCS?.boxShadow || null,
+      backdrop: shellCS?.backdropFilter || null,
+      cursor: shellCS?.cursor || null,
+    };
+  });
+  assert(
+    capsuleStyle.found && !capsuleStyle.hasGlass &&
+      capsuleStyle.shellBg === capsuleStyle.bubbleBg &&
+      capsuleStyle.border === "0px" && capsuleStyle.shadow === "none" &&
+      capsuleStyle.backdrop === "none" && capsuleStyle.cursor === "default",
+    `working capsule must match assistant bubble surface without glass/border/shadow: ${JSON.stringify(capsuleStyle)}`
+  );
   const capBtn = page.getByRole("button", { name: "Inspect live steps", exact: true });
   await capBtn.press("Enter", { timeout: 2000 });
   await capBtn.press("Space", { timeout: 2000 });

@@ -147,25 +147,15 @@ async function runInteractionTests(browser, baseUrl) {
     assert(styles.hoverBtnCursor === "default", `mac hover bar buttons should use native default cursor (got ${styles.hoverBtnCursor})`);
   }
 
-  // 7. Native macOS window focus dimming (window-blurred class synced from Swift) and working capsule glass class
+  // 7. Native macOS window focus dimming (window-blurred class synced from Swift)
   const blurCheck = await page.evaluate(() => {
     window.SwarmChat.setWindowActive(false);
     const blurred = document.documentElement.classList.contains("window-blurred");
     window.SwarmChat.setWindowActive(true);
     const active = !document.documentElement.classList.contains("window-blurred");
-    const liveShell = document.querySelector(".live-shell");
-    return {
-      blurred,
-      active,
-      liveShellHasGlass: liveShell ? liveShell.classList.contains("glass") : null,
-      liveShellCursor: liveShell ? getComputedStyle(liveShell).cursor : null,
-    };
+    return { blurred, active };
   });
   assert(blurCheck.blurred && blurCheck.active, `setWindowActive should toggle html.window-blurred: ${JSON.stringify(blurCheck)}`);
-  if (blurCheck.liveShellHasGlass !== null) {
-    assert(blurCheck.liveShellHasGlass === true, `working capsule .live-shell should carry .glass class`);
-    assert(blurCheck.liveShellCursor === "default", `working capsule .live-shell cursor should be default (got ${blurCheck.liveShellCursor})`);
-  }
 
   // 8. Selection floating Reply pill, quote to the composer, a sent quote's bubble, & right-click Reply
   await page.goto(`${baseUrl}/index.html?demo=chat&platform=mac`, { waitUntil: "networkidle" });
