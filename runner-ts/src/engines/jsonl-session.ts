@@ -14,6 +14,7 @@ import { DETAIL_FULL, DETAIL_SHORT, STEP_STATUS } from "./agy-steps";
 const CLAUDE_AS_AGY: Record<string, string> = {
   AskUserQuestion: "ask_question",
   TodoWrite: "update_steps",
+  update_plan: "update_steps",
 };
 
 const CLAUDE_TODO_STATUS: Record<string, string> = {
@@ -390,7 +391,7 @@ export abstract class JsonlSession extends Session {
     for (const [tid, stepIdx] of [...this.openTools.entries()]) {
       const step = this.steps.get(stepIdx);
       if (step && !DONE.has(step.status)) {
-        step.items[0].tool.status = STEP_STATUS[status];
+        if (!step.items[0]._nested) step.items[0].tool.status = STEP_STATUS[status];
         delete step.items[0]._use;
         this.steps.set(stepIdx, { ...step, status });
         this.stepsVer++;

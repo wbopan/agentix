@@ -419,6 +419,7 @@ export function onAcpNotify(store: Store, method: string, params: Record<string,
       s.stream.gap = Math.max(s.stream.gap, t - (s.stream.last ?? s.stream.start));
       s.stream.last = t;
       recordStreamUpdate(s.stream, kind, update, t, text);
+      if (s instanceof CodexSession && ["plan", "plan_update", "plan_removed"].includes(kind)) s.notePlan(update);
     }
     if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
       if (text) {

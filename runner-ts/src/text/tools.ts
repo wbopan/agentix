@@ -690,6 +690,36 @@ function jsLiteral(raw: string, i: number): unknown {
 
 const execSource = (a: Args) => str0(or(a.input, a.code, a.script, ""));
 
+// Historical rollouts contain the JS source but no evaluated update_plan arguments.
+// Recognize only literal titles and constant/indexed status expressions. Never run transcript JS.
+function mappedPlan(raw: string, start: number): Args | null {
+  const prefix = /^\{\s*(?:plan|"plan"|'plan')\s*:\s*/.exec(raw.slice(start));
+  if (!prefix) return null;
+  const at = start + prefix[0].length;
+  if (raw[at] !== "[") return null;
+  const titles = jsLiteral(raw, at);
+  if (!Array.isArray(titles) || !titles.every(t => typeof t === "string")) return null;
+  const tail = raw.slice(jsSkipBalanced(raw, at, "[", "]"));
+  const map = /^\s*\.\s*map\s*\(\s*(?:step|\(\s*step\s*(?:,\s*(\w+)\s*)?\))\s*=>\s*\(\s*\{\s*step\s*,\s*status\s*:\s*([^}]+)\}\s*\)\s*\)\s*,?\s*\}/.exec(tail);
+  if (!map) return null;
+  const [, index, expr] = map;
+  const status = expr.trim();
+  let values: unknown[];
+  if (status.startsWith("[") && index) {
+    const end = jsSkipBalanced(status, 0, "[", "]");
+    const list = jsLiteral(status, 0);
+    if (!Array.isArray(list) || /^\s*\[\s*(\w+)\s*\]$/.exec(status.slice(end))?.[1] !== index) return null;
+    values = list;
+  } else {
+    const branch = /^(\w+)\s*\?\s*(.+?)\s*:\s*(.+)$/.exec(status);
+    if (branch && (!index || branch[1] !== index)) return null;
+    const literal = (s: string) => /^(["'])(pending|in_progress|completed)\1$/.exec(s)?.[2];
+    values = titles.map((_, i) => literal(branch ? branch[i ? 2 : 3] : status));
+  }
+  if (titles.some((_, i) => typeof values[i] !== "string" || !["pending", "in_progress", "completed"].includes(values[i]))) return null;
+  return { plan: titles.map((step, i) => ({ step, status: values[i] })) };
+}
+
 /** The arguments of the last `tools.update_plan({...})` in a Codex JS `exec` snippet, or null. */
 export function extractCodexPlan(a: Args): Args | null {
   const raw = execSource(a);
@@ -697,7 +727,8 @@ export function extractCodexPlan(a: Args): Args | null {
   let found: Args | null = null;
   for (const [tname, argPos] of scanCodexExecJs(raw)[0]) {
     if (tname === "update_plan") {
-      const obj = jsLiteral(raw, jsSkipWsAndComments(raw, argPos));
+      const start = jsSkipWsAndComments(raw, argPos);
+      const obj = jsLiteral(raw, start) ?? mappedPlan(raw, start);
       if (isDict(obj) && Array.isArray(obj.plan)) found = obj;
     }
   }
