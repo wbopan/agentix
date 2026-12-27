@@ -435,6 +435,10 @@ struct API {
     func cancel(_ id: String) async throws { try await post("/v1/sessions/\(id)/cancel") }
 
     @discardableResult
+    func unarchive(_ id: String) async throws {
+        _ = try await post("/v1/sessions/\(id)/archive", ["archived": false])
+    }
+
     func kill(_ id: String, unpin: Bool = false) async throws -> KillResponse {
         let data = try await post("/v1/sessions/\(id)/kill", unpin ? ["unpin": true] : [:])
         return try await Self.decode(KillResponse.self, from: data)

@@ -99,7 +99,7 @@ export interface Chat {
 export interface Frame { el: HTMLIFrameElement | null; ready: boolean; win: Window | null }
 
 export interface DetailState {
-  open: boolean; sessionId: string; tab: "status" | "steps"; info: ShellSessionInfo | null; expandedId: string; showAllSubs: boolean;
+  open: boolean; sessionId: string; tab: "status" | "steps" | "overview"; info: ShellSessionInfo | null; expandedId: string; showAllSubs: boolean;
   fullItems: Map<string, ShellItem>; windowHrs: number; granSec: number; timelineOpen: boolean; showTriggers: boolean;
   search: string; filters: Set<string>; collapsedTurns: Set<string>; autoFollow: boolean;
 }
@@ -110,6 +110,7 @@ export const S = {
   boot: "",
   seq: 0,
   sessions: new Map<string, ShellSession>(),
+  archivedSessions: new Set<string>(),
   pins: [] as PinEntry[],
   agents: {} as Record<string, string>,
   retiredAgents: {} as Record<string, string>,

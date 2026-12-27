@@ -6,6 +6,7 @@ import { ablation } from "../ablation";
 import { stripHiddenBlocks, wrapHandoff } from "../messages";
 import { channelOf, engineFamily, parseModel, person, sameEngineFamily, uniqueName } from "../text";
 import { PAGE, RECYCLE_CTX_MIN, RECYCLE_IDLE_MS, RETIRED_PER_AGENT_MAX, SUB_LOOP_MAX, SUB_LOOP_WINDOW, SYSTEM, oneLine, refuse, type EngineInfo, type Link, type PeerAgent, type ReservedUserChat, type ResolvedContext, type Row, type Sql, type ToolResult, type TurnTarget, type UserRecyclePlan } from "./base";
+import * as lifecycle from "./lifecycle";
 import { CI_PREFIX } from "./ci";
 import { flushIdle, matchesChat, nextChat, releaseChat } from "./chat";
 import { ALARM_TIMES, SCHEMA, migrate } from "./schema";
@@ -31,8 +32,10 @@ export class Board {
     readonly now: () => number = Date.now,
   ) {
     sql.exec(SCHEMA);
-    migrate(sql);
+    this.atomic(() => migrate(sql, now()));
   }
+
+  private atomic<T>(run: () => T): T { return this.link.transaction ? this.link.transaction(run) : run(); }
 
   /** The agent's badge look, chosen from its id, name, brief and pinned siblings the first time it needs one. */
   private glyphOf(name: string): Row {
@@ -215,14 +218,19 @@ export class Board {
     const states: Record<string, string> = {};
     const wake: string[] = [];
     const ids = to.map((t) => t.replace(/^@/, "").trim()).filter(Boolean).map((t) => this.find(t)?.name ?? t);
+    const explicit = new Set(ids);
     if (ablation.has("broadcast")) {
       for (const r of this.all("SELECT agent FROM seen WHERE channel = ? AND agent NOT IN (?, ?) ORDER BY agent", channel, sender, person.id)) ids.push(String(r.agent));
     }
     for (const name of new Set(ids)) {
       if (name === sender && !self) continue;
       const a = this.agent(name);
-      states[name] = a ? this.state(a) : "unknown";
-      if (!a) continue;
+      if (!a) { states[name] = "unknown"; continue; }
+      if (a.archived_at) {
+        if (name === sender || sender === SYSTEM || !explicit.has(name)) continue;
+        this.reopen(a);
+      }
+      states[name] = this.state(a);
       this.sql.exec("INSERT OR IGNORE INTO mentions (name, seq) VALUES (?, ?)", name, seq);
       wake.push(name);
     }
@@ -448,7 +456,7 @@ export class Board {
 
   pump(name: string, _retrying = false): void {
     const a = this.agent(name);
-    if (!a || a.working || this.userRecycling.has(name) || !this.link.connected(a.machine)) return;
+    if (!a || a.archived_at || a.working || this.userRecycling.has(name) || !this.link.connected(a.machine)) return;
     // Backing off after an undelivered turn: due() sends it again when the time comes.
     if (Number(a.retry_at) > this.now()) return;
     // Deliver direct input first. CI and scheduled wakes must not inherit a user's message id.
@@ -672,6 +680,7 @@ export class Board {
 
   /** Moves an idle agent to another engine, machine or directory. */
   private move(a: Row, place: { machine: string; path: string }, model: { engine: string; model: string }): void {
+    if (a.archived_at) refuse("unarchive before moving this agent");
     this.finishChat(a.name);
     const placeChanged = place.machine !== a.machine || place.path !== a.cwd;
     const summary = placeChanged
@@ -770,7 +779,9 @@ export class Board {
   say(name: string, text: string): void {
     const a = this.agent(name);
     const clean = stripHiddenBlocks(text);
-    const msgId = a && !this.isSystemInput(clean) && !clean.startsWith("/")
+    const userInput = !this.isSystemInput(clean);
+    if (a?.archived_at && userInput) this.reopen(a);
+    const msgId = a && userInput && !clean.startsWith("/")
       ? this.recordChat(person.id, this.chatChannel(a), clean, [a.name], a.name)
       : "";
     this.sql.exec("INSERT INTO inbox (agent, text, message_id, ts) VALUES (?, ?, ?, ?)", name, text, msgId, this.now());
@@ -836,29 +847,17 @@ export class Board {
     }
   }
 
+  reopen(a: Row): void {
+    if (!a.archived_at) return;
+    this.sql.exec("UPDATE agents SET archived_at = 0, stopped_at = 0 WHERE name = ?", a.name);
+    this.link.onPinsChanged?.();
+  }
+
+  archive(a: Row, self = false) { return lifecycle.archive(this, a, self); }
+
   /** Thorough agent stop: interrupts active turn, clears all subscriptions, scheduled `later` wakes, and queued
    *  inbox/retries while preserving pin state, appearance, and conversation history. */
-  kill(a: Row): { ok: true; cleared: { subs: number; later: number; inbox: number } } {
-    const current = this.existing(a.name);
-    if (current.working) {
-      this.link.send(current.machine, { type: "cancel", agent: current.name, session_id: current.session_id });
-    }
-    this.finishChat(current.name);
-    const subs = Number(this.one("SELECT count(*) AS n FROM subscriptions WHERE agent = ?", current.name)?.n) || 0;
-    const later = Number(this.one("SELECT count(*) AS n FROM later WHERE sender = ?", current.name)?.n) || 0;
-    const inbox = Number(this.one("SELECT count(*) AS n FROM inbox WHERE agent = ?", current.name)?.n) || 0;
-    this.sql.exec("DELETE FROM ci_watches WHERE agent = ?", current.name);
-    this.sql.exec("DELETE FROM subscriptions WHERE agent = ?", current.name);
-    this.sql.exec("DELETE FROM later WHERE sender = ?", current.name);
-    this.sql.exec("DELETE FROM inbox WHERE agent = ?", current.name);
-    this.sql.exec(
-      "UPDATE agents SET working = 0, turn_message_id = '', retries = 0, retry_at = 0, taken = NULL, turn_targets = '[]', holding_due = 0, holding_max = 0, turn_outcome = 'idle', turn_nudge_count = 0, turn_last_send_err = '', closed_turn = 0, local_busy = 0, recycle_pending = '', last_idle_at = ?, stopped_at = ?, delivered = ? WHERE name = ?",
-      this.now(), this.now(), this.top(), current.name,
-    );
-    this.step(current.name, "system", null, "Agent killed (turn stopped; subscriptions, scheduled wakes, and queued inputs cleared).", null);
-    this.names();
-    return { ok: true, cleared: { subs, later, inbox } };
-  }
+  kill(a: Row) { return lifecycle.kill(this, a); }
 
   /** The user pressed Stop on a conversation in the app: mark it stopped so a concurrent restart never auto-resumes it. */
   markStopped(session: string): void {
@@ -869,7 +868,8 @@ export class Board {
   /** The user sent a message to a conversation from the app: clear manual stop flag. */
   clearStopped(session: string): void {
     const a = this.bySession(session);
-    if (a && a.stopped_at) {
+    if (a?.archived_at) this.reopen(a);
+    else if (a && a.stopped_at) {
       this.sql.exec("UPDATE agents SET stopped_at = 0 WHERE name = ?", a.name);
     }
   }

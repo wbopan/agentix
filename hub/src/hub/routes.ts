@@ -104,16 +104,19 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
       return res.response;
     });
   }
-  if (request.method === "POST" && parts[0] === "sessions" && parts[1] && parts.length === 3 && parts[2] === "kill") {
+  if (request.method === "POST" && parts[0] === "sessions" && parts[1] && parts.length === 3 && (parts[2] === "kill" || parts[2] === "archive")) {
     const sid = parts[1];
-    const body = await bodyOf(request, wire.SessionKill);
+    const explicit = parts[2] === "archive";
+    const unpin = explicit ? (await bodyOf(request, wire.SessionArchive)).archived
+      : (await bodyOf(request, wire.SessionKill)).unpin === true;
     const a = h.board.bySession(sid) ?? h.board.agent(sid);
-    if (body.unpin && a && a.name === h.appState.homeAgent()) return json({ error: "cannot archive home" }, 409);
-    const res = a ? h.board.kill(a) : { ok: true, cleared: { subs: 0, later: 0, inbox: 0 } };
-    const unpin = body.unpin === true;
-    if (unpin && a) {
-      h.board.setPin(String(a.name), "none");
+    if (explicit && !a) return json({ error: "unknown agent" }, 404);
+    if (explicit && !unpin && a) {
+      h.board.reopen(a);
+      return json({ ok: true, archived: false });
     }
+    if (unpin && a && a.name === h.appState.homeAgent()) return json({ error: "cannot archive home" }, 409);
+    const res = a ? (unpin ? h.board.archive(a) : h.board.kill(a)) : { ok: true, cleared: { subs: 0, later: 0, inbox: 0 } };
     // Forward cancel to owning runner asynchronously so any non-board / in-flight turn stops
     // without blocking the HTTP response on runner cold-starts or multi-runner probing.
     const targetSid = a?.session_id ? String(a.session_id) : sid;
@@ -123,7 +126,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
     const forwardCancel = sessions.forwardKillCancel(h, a, targetSid, cancelUrl);
     if (typeof h.ctx.waitUntil === "function") h.ctx.waitUntil(forwardCancel);
     else void forwardCancel;
-    return json(unpin ? { ...res, unpinned: true } : res);
+    return json(unpin ? { ...res, unpinned: true, ...(explicit && { archived: true }) } : res);
   }
   if ((parts[0] === "sessions" || parts[0] === "requests") && parts[1]) {
     if (request.method === "GET" && parts[0] === "sessions" && parts.length === 2) {
@@ -385,7 +388,8 @@ export async function api(h: Hub, request: Request, parts: string[], url: URL): 
     case "POST agents/*/kill":
       return json(h.board.kill(agent()));
     case "POST agents/*/call":
-      return json(h.board.call(agent(), body.tool, body.args ?? {}));
+      return json(h.board.call(agent(), body.tool, body.tool === "agents"
+        ? { ...body.args, statuses: await overview.agentStatuses(h, agent()) } : body.args ?? {}));
     case "GET agents/*/steps":
       return json(h.board.conversation(agent().name, Number(url.searchParams.get("from") ?? 0)));
     case "GET posts":

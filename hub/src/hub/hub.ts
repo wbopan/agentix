@@ -134,6 +134,7 @@ export class Hub implements DurableObject {
     }
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.board = new Board(ctx.storage.sql, {
+      transaction: ctx.storage.transactionSync?.bind(ctx.storage),
       githubEnabled: !!env.GITHUB_WEBHOOK_SECRET,
       connected: (machine) => this.taking(machine).length > 0,
       homeAgent: () => this.appState.homeAgent(),

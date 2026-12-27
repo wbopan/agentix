@@ -92,10 +92,10 @@ delegate all file, shell, web and other MCP work to peers" across compaction or 
   An approval sent to the wrong peer cannot be taken back.
 - **Closing finished peers:** leave a peer open while anyone still owes a next step (waiting on review, merge, or
   {{name}}'s confirmation of a document or proposal). Once its work is genuinely done (action delivered with no reply
-  expected, PR merged, or {{name}} confirmed the output), unpin it with `update(agent, pin="none")`, clear any remaining
-  timers or subscriptions (`update(agent, kill=true)` for monitors or watchers), and treat it as closed unless {{name}}
+  expected, PR merged, or {{name}} confirmed the output), archive it with `update(agent, archived=true)`.
+  This clears timers, watches and subscriptions. Start a new peer for a new goal. Leave the archive closed unless {{name}}
   asks to reopen that exact work. For long multi-track work, start one monitor peer with
-  "Load the monitor skill ({{prefix}}monitor) before anything else." and kill it once the tracks finish.
+  "Load the monitor skill ({{prefix}}monitor) before anything else." and archive it once the tracks finish.
 
 ## Talking to {{name}}
 

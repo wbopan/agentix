@@ -108,7 +108,7 @@ export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart"
   const now = b.now();
   const recent = parseResumes(a.resumes, now);
   if (recent.length >= AUTO_RESUME_MAX) {
-    b.sql.exec("UPDATE agents SET resumes = ? WHERE name = ?", JSON.stringify(recent), a.name);
+    b.sql.exec("UPDATE agents SET turn_outcome = 'failed', resumes = ? WHERE name = ?", JSON.stringify(recent), a.name);
     const why = reason === "agy_restart" ? say("引擎进程重启", "an engine restart") : say("机器或服务重启", "a machine or service restart");
     const msg = say(
       `回合因${why}中断，30 分钟内已自动续跑 ${AUTO_RESUME_MAX} 次，已停止自动续跑。请检查当前进度后手动继续。`,
@@ -263,6 +263,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
     }
     return;
   }
+  if (a.archived_at && (!m.agent || m.type === "turn_end")) return;
   if (!m.agent) {
     if (m.type === "own_end") {
       if (!a.working) return b.finishChat(a.name);
@@ -378,7 +379,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       const retries = Number(a.retries) + 1;
       const error = cut(String(m.error ?? "unknown error"), 300);
       if (retries > RETRY_MAX) {
-        b.sql.exec("UPDATE agents SET retries = 0, retry_at = 0 WHERE name = ?", a.name);
+        b.sql.exec("UPDATE agents SET turn_outcome = 'failed', retries = 0, retry_at = 0 WHERE name = ?", a.name);
         const errMsg = `Not delivered after ${RETRY_MAX} tries, stopped retrying: ${error}`;
         b.step(a.name, "system", null, errMsg, null);
         if (a.session_id && b.link.connected(a.machine)) {
@@ -404,7 +405,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       b.sql.exec("UPDATE agents SET recycle_pending = '' WHERE name = ?", a.name);
       retrying = handleInterruptedTurn(b, a, "agy_restart");
     } else if (m.stop === "error") {
-      b.sql.exec("UPDATE agents SET working = 0, turn_message_id = '', stopped_at = 0, taken = NULL, recycle_pending = '' WHERE name = ?", a.name);
+      b.sql.exec("UPDATE agents SET turn_outcome = 'failed', working = 0, turn_message_id = '', stopped_at = 0, taken = NULL, recycle_pending = '' WHERE name = ?", a.name);
       recordTurnStats(b, String(a.name), m);
       const errText = `Turn failed: ${m.error ?? "unknown error"}`;
       b.step(a.name, "system", null, errText, null);

@@ -370,7 +370,7 @@ export async function send(text: string, queue: boolean): Promise<boolean> {
 
 export async function recycle() {
   const r = S.route;
-  if (r.name !== "chat" || S.sending) return;
+  if (r.name !== "chat" || S.archivedSessions.has(r.id) || S.sending) return;
   S.sending = true;
   S.note = "";
   changed();

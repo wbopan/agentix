@@ -12,7 +12,7 @@ const fresh = (): DetailState => ({
 // The detail's state, made once and kept across openings (its window, filters and folds stay).
 export const detail = (): DetailState => (S.detail ??= fresh());
 
-export async function openAgentDetail(sid: string | null | undefined, tab: "status" | "steps") {
+export async function openAgentDetail(sid: string | null | undefined, tab: DetailState["tab"]) {
   if (!sid) return;
   const d = detail();
   Object.assign(d, { open: true, sessionId: sid, tab, expandedId: "", showAllSubs: false, showTriggers: false });

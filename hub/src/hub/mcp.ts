@@ -13,6 +13,7 @@ import { Refusal, type Row, type Sql, type UserRecyclePlan } from "../board";
 import { instructions, tools } from "../prompts";
 import { person, retried, say } from "../text";
 import { json, objectOf, type Whose } from "./base";
+import { agentStatuses } from "./overview";
 import * as machines from "./machines";
 import * as sessions from "./sessions";
 
@@ -76,6 +77,7 @@ export async function plugin(h: Hub, request: Request): Promise<Response> {
       }
       const name = call.data.name;
       const callArgs = call.data.arguments ?? {};
+      if (name === "agents") callArgs.statuses = await agentStatuses(h, me);
       const result = name === "settings"
         ? await settings(h, callArgs)
         : name === "configs"
