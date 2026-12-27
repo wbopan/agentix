@@ -53,7 +53,7 @@ function clearWork(b: Board, current: Row, archiving: boolean) {
     }
   }
   b.sql.exec(
-    "UPDATE agents SET working = 0, retries = 0, retry_at = 0, taken = NULL, turn_targets = '[]', holding_due = 0, holding_max = 0, turn_outcome = 'idle', turn_nudge_count = 0, turn_last_send_err = '', closed_turn = 0, local_busy = 0, recycle_pending = '', last_idle_at = ?, stopped_at = ?, delivered = ? WHERE name = ?",
+    "UPDATE agents SET working = 0, turn_message_id = '', retries = 0, retry_at = 0, taken = NULL, turn_targets = '[]', holding_due = 0, holding_max = 0, turn_outcome = 'idle', turn_nudge_count = 0, turn_last_send_err = '', closed_turn = 0, local_busy = 0, recycle_pending = '', last_idle_at = ?, stopped_at = ?, delivered = ? WHERE name = ?",
     b.now(), b.now(), b.one("SELECT max(seq) AS seq FROM posts")?.seq ?? 0, current.name,
   );
   b.step(current.name, "system", null, archiving ? "Agent archived." : "Agent killed (turn stopped; subscriptions, scheduled wakes, and queued inputs cleared).", null);

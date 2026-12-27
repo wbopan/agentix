@@ -4,7 +4,7 @@ import type { BoardMessage, Hello, OwnEnd, TurnEnd } from "@agentix/protocol";
 import type { Board } from "./board";
 import { buildReplyGateBounce, extractSentAtMessageId, stripHiddenBlocks } from "../messages";
 import { cut, person, say } from "../text";
-import { AUTO_RESUME_MAX, AUTO_RESUME_WINDOW, HOLDING_QUIET_MS, RETRY_BASE, RETRY_MAX, STOP_GRACE, type Row } from "./base";
+import { AUTO_RESUME_MAX, AUTO_RESUME_WINDOW, HOLDING_QUIET_MS, RETRY_BASE, RETRY_MAX, STOP_GRACE, type ReservedUserChat, type Row } from "./base";
 
 /** Reply Gate: when an agent ends a turn cleanly without calling `send_message(last_message=true)`
  *  or `no_reply_needed`, injects a bounce check (capped by wake source) so plain-text drafts are never silently dropped. */
@@ -99,7 +99,7 @@ export function resumeNotice(reason: "runner_restart" | "agy_restart", attempt: 
  *  Manually stopped turns are never resumed; exceeding AUTO_RESUME_MAX within AUTO_RESUME_WINDOW
  *  stops auto-resuming, records a visible error, and bounces back only to `turn_targets`. */
 export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart" | "agy_restart"): boolean {
-  b.sql.exec("UPDATE agents SET working = 0, stopped_at = 0 WHERE name = ?", a.name);
+  b.sql.exec("UPDATE agents SET working = 0, stopped_at = 0, turn_message_id = '' WHERE name = ?", a.name);
   if (Number(a.stopped_at) > 0) {
     b.finishChat(a.name);
     b.sql.exec("UPDATE agents SET turn_targets = '[]' WHERE name = ?", a.name);
@@ -130,7 +130,9 @@ export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart"
   }
   b.finishChat(a.name);
   recent.push(now);
-  b.sql.exec("UPDATE agents SET resumes = ? WHERE name = ?", JSON.stringify(recent), a.name);
+  // Only a restart resuming the same session keeps the original user request.
+  b.sql.exec("UPDATE agents SET resumes = ?, turn_message_id = ? WHERE name = ?",
+    JSON.stringify(recent), a.session_id ? a.turn_message_id : "", a.name);
   if (!a.session_id && a.taken) {
     restoreTaken(b, a.name, a.taken);
     b.step(a.name, "system", null, `Turn interrupted before session started (${reason}), retrying (${recent.length}/${AUTO_RESUME_MAX}).`, null);
@@ -139,6 +141,30 @@ export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart"
   if (!a.session_id) return false;
   b.step(a.name, "system", null, resumeNotice(reason, recent.length), `resume:${now}:${a.turn}:${recent.length}`);
   return true;
+}
+
+/** An accepted immediate send can reach MCP before own_turn or the first transcript step.
+ *  An older acknowledgement must never reopen a finished turn or replace a different one. */
+export function acceptDirectInput(b: Board, reserved: ReservedUserChat, item?: Row): void {
+  if (item?.kind !== "user" || item.queued || item.behind || (item.message_id && item.message_id !== reserved.ref)) return;
+  const idle = reserved.idle;
+  if (!idle) return;
+  const a = b.agent(reserved.agentName);
+  if (!a || a.session_id !== idle.sessionId || a.turn !== idle.turn || a.last_idle_at !== idle.lastIdleAt) return;
+  if (!a.working) {
+    startOwnTurn(b, a, reserved.ref);
+  } else if (a.working === 2 && !a.turn_message_id && a.turn_outcome === "pending") {
+    // own_turn arrived while the HTTP acknowledgement was in flight.
+    b.sql.exec("UPDATE agents SET turn_message_id = ? WHERE name = ?", reserved.ref, a.name);
+  }
+}
+
+function startOwnTurn(b: Board, a: Row, messageId = ""): void {
+  const keepStop = Number(a.stopped_at) > 0 && b.now() - Number(a.stopped_at) < STOP_GRACE;
+  b.sql.exec(
+    "UPDATE agents SET working = 2, turn_message_id = ?, stopped_at = ?, closed_turn = 0, turn_targets = '[]', turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = 'person' WHERE name = ?",
+    messageId, keepStop ? a.stopped_at : 0, a.name,
+  );
 }
 
 /** A runner connected: remember what it offers, resume turns cut short by a restart, deliver what waited. */
@@ -247,7 +273,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       if (m.stop === "error" && isRestartError(m.error)) {
         retrying = handleInterruptedTurn(b, a, "agy_restart");
       } else {
-        b.sql.exec("UPDATE agents SET working = 0, stopped_at = 0, retries = 0, retry_at = 0, taken = NULL, turn_targets = '[]', recycle_pending = '' WHERE name = ?", a.name);
+        b.sql.exec("UPDATE agents SET working = 0, turn_message_id = '', stopped_at = 0, retries = 0, retry_at = 0, taken = NULL, turn_targets = '[]', recycle_pending = '' WHERE name = ?", a.name);
         recordTurnStats(b, String(a.name), m);
         const fresh = b.agent(a.name)!;
         if (m.stop !== "error" && m.stop !== "cancelled") {
@@ -263,19 +289,16 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       return;
     }
     if (!a.working) {
-      const keepStop = Number(a.stopped_at) > 0 && b.now() - Number(a.stopped_at) < STOP_GRACE;
       if (m.adopted) {
+        const keepStop = Number(a.stopped_at) > 0 && b.now() - Number(a.stopped_at) < STOP_GRACE;
         // Adopted turn (post-restart tail or trailing watch() pickup after an already-finished turn):
         // set working = 2 without arming Reply Gate. Reset stale 'answered'/'no_reply' from a prior
         // finished turn to 'idle' so a genuine new user step arriving mid-turn still arms Reply Gate
         // below (instead of being skipped by alreadyClosedInFlight), while preserving 'held'.
         const nextOutcome = a.turn_outcome === "held" ? "held" : "idle";
-        b.sql.exec("UPDATE agents SET working = 2, stopped_at = ?, turn_outcome = ? WHERE name = ?", keepStop ? a.stopped_at : 0, nextOutcome, a.name);
+        b.sql.exec("UPDATE agents SET working = 2, turn_message_id = '', stopped_at = ?, turn_outcome = ? WHERE name = ?", keepStop ? a.stopped_at : 0, nextOutcome, a.name);
       } else {
-        b.sql.exec(
-          "UPDATE agents SET working = 2, stopped_at = ?, closed_turn = 0, turn_targets = '[]', turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = 'person' WHERE name = ?",
-          keepStop ? a.stopped_at : 0, a.name,
-        );
+        startOwnTurn(b, a);
       }
     }
     if (m.type !== "step") return;
@@ -315,14 +338,14 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       io.output && `Output:\n${io.output}`,
     ].filter(Boolean).join("\n");
     const inserted = b.step(a.name, m.role, m.tool ?? null, text, scopeStepKey(m.key, m.session_id ?? a.session_id), preview || null);
-    if (inserted && m.role === "user" && !b.isSystemInput(text)) {
+    if (inserted && m.role === "user") {
       const cleanUser = stripHiddenBlocks(text);
+      if (b.isSystemInput(cleanUser) || cleanUser.startsWith("/")) return;
       const explicitId = typeof m.message_id === "string" ? m.message_id.trim() : "";
       const existingId = explicitId || extractSentAtMessageId(text);
       const chatChannel = b.chatChannel(a);
-      if (cleanUser && !(existingId && b.hasUserPostRef(existingId, chatChannel))) {
-        b.recordChat(person.id, chatChannel, cleanUser, [a.name], a.name);
-      }
+      const triggerId = existingId && b.hasUserPostRef(existingId, chatChannel)
+        ? existingId : b.recordChat(person.id, chatChannel, cleanUser, [a.name], a.name);
       // Slide any held-updates quiet timer forward to 1 min after this user message, capped by holding_max (10 min).
       const holdingDue = Number(a.holding_due) || 0;
       const holdingCap = Number(a.holding_max) || holdingDue;
@@ -333,8 +356,8 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
         if (holdingDue > 0) b.sql.exec("UPDATE agents SET holding_due = ? WHERE name = ?", nextHolding, a.name);
       } else {
         b.sql.exec(
-          "UPDATE agents SET closed_turn = 0, turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = 'person', holding_due = ? WHERE name = ?",
-          nextHolding, a.name,
+          "UPDATE agents SET closed_turn = 0, turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = 'person', turn_message_id = ?, holding_due = ? WHERE name = ?",
+          triggerId, nextHolding, a.name,
         );
       }
       if (nextHolding > 0) b.link.alarm?.(nextHolding);
@@ -351,7 +374,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
     let retrying = false;
     if (m.stop === "cancelled") b.finishChat(a.name);
     if (m.stop === "error" && m.undelivered && a.taken) {
-      b.sql.exec("UPDATE agents SET working = 0, stopped_at = 0, recycle_pending = '' WHERE name = ?", a.name);
+      b.sql.exec("UPDATE agents SET working = 0, turn_message_id = '', stopped_at = 0, recycle_pending = '' WHERE name = ?", a.name);
       restoreTaken(b, a.name, a.taken);
       const retries = Number(a.retries) + 1;
       const error = cut(String(m.error ?? "unknown error"), 300);
@@ -382,7 +405,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       b.sql.exec("UPDATE agents SET recycle_pending = '' WHERE name = ?", a.name);
       retrying = handleInterruptedTurn(b, a, "agy_restart");
     } else if (m.stop === "error") {
-      b.sql.exec("UPDATE agents SET turn_outcome = 'failed', working = 0, stopped_at = 0, taken = NULL, recycle_pending = '' WHERE name = ?", a.name);
+      b.sql.exec("UPDATE agents SET turn_outcome = 'failed', working = 0, turn_message_id = '', stopped_at = 0, taken = NULL, recycle_pending = '' WHERE name = ?", a.name);
       recordTurnStats(b, String(a.name), m);
       const errText = `Turn failed: ${m.error ?? "unknown error"}`;
       b.step(a.name, "system", null, errText, null);
@@ -395,7 +418,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
         `@${a.name}'s turn failed and what it was given was not resent: ${cut(String(m.error ?? "unknown error"), 300)}`,
       );
     } else {
-      b.sql.exec("UPDATE agents SET working = 0, stopped_at = 0, taken = NULL, turn_targets = '[]', recycle_pending = '' WHERE name = ?", a.name);
+      b.sql.exec("UPDATE agents SET working = 0, turn_message_id = '', stopped_at = 0, taken = NULL, turn_targets = '[]', recycle_pending = '' WHERE name = ?", a.name);
       recordTurnStats(b, String(a.name), m);
       const fresh = b.agent(a.name)!;
       if (m.stop !== "cancelled") {

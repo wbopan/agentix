@@ -31,13 +31,14 @@ between the two files.
 
 | Role | Web | Native | Value |
 | --- | --- | --- | --- |
-| Card spanning a column (live area, checklist, question card, Overview cards, sheets) | `--r-card` | `Corner.card` | 24 |
-| Blue bubble, agent gray bubble, queued message, send-flight pill | `--r-bubble` | `Corner.bubble` | 22 |
-| Photo grid in a bubble | `--r-media` | | 18 |
+| Card spanning a column (live area, checklist, question card, Overview cards, sheets) | `--r-card` | `Corner.card` | 24 (iOS) / 18 (Mac) |
+| Blue bubble, agent gray bubble, queued message, send-flight pill | `--r-bubble` | `Corner.bubble` | 22 (iOS) / 16 (Mac) |
+| Photo grid in a bubble | `--r-media` | | 18 (iOS) / 12 (Mac) |
 | Floating menu / its rows | `--r-menu` / `--r-menu-item` | | 16 / 11 |
-| Block in a reply (code, table, image, embed, artifact card, attachment) | `--r-block` | `Corner.block` | 14 |
-| Control or thumbnail inside a card, 12 in from its edge | `--r-tile` | `Corner.tile` | 12 |
-| List row, small field | `--r-row` | `Corner.row` | 10 |
+| Block in a reply (code, table, image, embed, artifact card, attachment) | `--r-block` | `Corner.block` | 14 (iOS) / 12 (Mac) |
+| Control or thumbnail inside a card, 12 in from its edge | `--r-tile` | `Corner.tile` | 12 (iOS) / 10 (Mac) |
+| List row, small field | `--r-row` | `Corner.row` | 10 (iOS) / 8 (Mac) |
+| Recessed well / Overview group container | `--r-well` | `Corner.well` | 22 (iOS) / 8 (Mac) |
 | Small button in a block, file link | `--r-small` | | 8 |
 | Inline mark (inline code, tiny icon) | `--r-mark` | `Corner.mark` | 5 |
 | Pill, chip, capsule button | `--r-capsule` (or `999px`) | `Capsule` | |
@@ -61,10 +62,11 @@ between the two files.
 | Wait before a placeholder (spinner) shows | `--t-wait` | `Motion.wait` | 1 s |
 
 - **Concentric corners.** A shape inset by d inside another takes the outer radius minus d
- (card 24, 12 in, tile 12; bubble 22, 4 in, media 18; menu 16, 5 in, item 11). The iPhone
+ (iOS: card 24, 12 in, tile 12; bubble 22, 4 in, media 18; Mac: card 18, tile 10; bubble 16, 4 in,
+ media 12; menu 16, 5 in, item 11). The iPhone
  composer resting at the bottom is concentric with the screen corners (`Corner.screen`,
- `--screen-radius`). Softer radii across cards, bubbles, blocks, tiles and rows adopted 2026-12-18
- following the Claude Duet study.
+ `--screen-radius`). Softer radii stay on iOS/iPadOS while macOS uses tighter Xcode-aligned radii
+ across cards, bubbles, blocks, tiles, rows, and recessed wells (`Corner.well`).
 - **Continuous corners.** Native shapes use `.rect(cornerRadius:)` (continuous). Web rectangles get
  the UIKit curve from `Web/corners.css` + `corners.js`: when an element's radius changes, change
  its `--sq-<r>` there too. Capsules, circles, glass and shadowed menus are left out on purpose.
@@ -141,7 +143,7 @@ Use these; do not draw another version. Names are where the one implementation l
     children), `1 pt` vertical row inset (`2 pt` inter-row gap), `20 pt` / `18 pt` badges (`14 pt`
     medium SF Symbols for fixed pages), `13 pt` row labels, `11 pt` semibold search section headers,
     `8 pt` leading/gap/trailing pill padding, `28 pt` child leading indent (`lead + icon`), `24 pt`
-    fold hit width, `Corner.row` (`10 pt`) selection pills, and `12 pt` bottom foot inset.
+    fold hit width, `Capsule()` accent selection pills (dropping to neutral fill when inactive), and `12 pt` bottom foot inset.
   - **iOS / iPadOS (touch-friendly sidebar & drawer ergonomics):** `46 pt` top-level rows and `44 pt`
     children (`>= 44 pt` minimum touch target, with a `44 pt` fold hit width), `1.5 pt` vertical row
     inset (`3 pt` inter-row gap), `28 pt` / `24 pt` badges (`19 pt` regular SF Symbols for fixed pages),
@@ -252,22 +254,25 @@ Use these; do not draw another version. Names are where the one implementation l
     `1260 × 824 px` Unified Trace Studio (collapsible 15m/5m SVG timeline + call dots, Triggers
     drawer, search, multi-select filters, collapsible turns, and full-content reader); mobile keeps
     the two-tab bottom sheet.
-- Avatars: `AgentIcon` / `BadgeMark`. A badge is a tinted disc with a two-tone line glyph
-  that says what the agent does (63 glyphs in four groups: build, research, team, life), no face.
-  The glyph is drawn in the palette's mid tone (`fill`) under round-capped
-  ink lines (`ink`) on a 24 grid; the disc is the `tint`. Ten swatches (rose, peach, amber, olive,
-  green, teal, sky, indigo, violet, slate); a look stores the ink, and any other hex (a color picked
-  before the badges, a hex set by `update`) lands on the swatch nearest in hue, gray ones on slate.
-  Dark mode darkens the disc (ink 45% over `#1C1C1E`) and lightens the lines (fill 35% toward white).
-  The glyph keeps a clear margin inside the disc: 0.74 of the disc, small
-  badges (20 pt and under) 0.82, with
-  thicker lines so it still reads in a sidebar row. The glyph never moves: working (and speaking) has a short arc running round the rim (in the badge's
-  ink, one even turn per 2.4 s while its length breathes between 12% and 40% of the rim every 1.8 s,
-  both on the wall clock so every copy moves in step;
-  `BadgeRing`, `.badge-ring`), `asking` an orange dot at the top right, unread a blue dot. A hollow subagent is a dashed ring in the mid tone
-  around the bare line art, no disc and no corner. Tables: `Web/badge-data.js`, built by
-  `scripts/badge_tables.js` with `swarmd/src/badges.ts`; drawing: `Badge` in `Marks.swift` and
-  `Web/badge.js`, the same math. The `badge render` spec in `frontend/tests/agents.spec.ts` (in the gate) checks it.
+- Avatars: `AgentIcon` / `BadgeMark`. A badge is a bare jewel-colored vector glyph
+  that says what the agent does (63 glyphs in four groups: build, research, team, life), no face and
+  no opaque pastel disc (except Channels graph nodes, where lines run underneath and `disc: true`
+  preserves the circular edge-gap halo, and push notification avatars cropped by the OS).
+  The glyph is drawn with a subtle translucent interior tint (16% light / 22% dark) under round-capped
+  Xcode-calibrated jewel strokes on a 24 grid. Ten swatches (rose, peach, amber, olive,
+  green, teal, sky, indigo, violet, slate); a look stores the legacy swatch ink hex, and any other hex
+  lands on the swatch nearest in hue, gray ones on slate. Selected macOS sidebar rows render the badge
+  monochrome white over the system accent selection capsule so blue/violet/teal agents keep full
+  contrast. The glyph scales cleanly to 0.84 (0.88 at 20 pt and under) when idle, and tightens to
+  0.72 (0.68 at 20 pt and under) while working so all 63 glyphs clear the spinning rim arc without
+  overlap. The glyph never moves: working (and speaking) has a short arc running
+  round the rim (in the badge's jewel stroke, one even turn per 2.4 s while its length breathes
+  between 12% and 40% of the rim every 1.8 s, both on the wall clock so every copy moves in step;
+  `BadgeRing`, `.badge-ring`), `asking` an orange dot at the top right, unread a blue dot. A hollow
+  subagent is a dashed ring around the bare line art, no interior fill and no corner. Tables:
+  `Web/badge-data.js`, built by `scripts/badge_tables.js` with `hub/src/badges.ts`; drawing:
+  `Badge` in `Marks.swift` and `Web/badge.js`, the same math. The `badge render` spec in
+  `frontend/tests/agents.spec.ts` (in the gate) checks it.
 - **A mark's state belongs to its agent, never to its look**. Automatic looks
   share a glyph and color often (agents that do the same kind of work get the same glyph). In pages,
   `Badge` keys the corner by the agent's identity (`conversation`, else `id` / `name`; the page's own
@@ -361,17 +366,20 @@ Use these; do not draw another version. Names are where the one implementation l
  padding 10×14 pt (Mac 10×15 pt, raised with the 15 pt Mac type on 2026-12-18). Its left edge is the reading column's, the composer's. A short reply
  hugs its words; one with headings, lists, a quote, code or a table takes the column. Code blocks,
  tables and diagrams run to the bubble's side edges as a slightly darker band (`--agent-band`), no
- frame or radius of their own, so nothing is framed twice and code keeps the full width. The tail
- is the user's bubble's tail mirrored to the bottom left (the block's `::after`), under the last bubble
- of a run of replies only.
+ frame or radius of their own, so nothing is framed twice and code keeps the full width. On iOS/iPadOS,
+ the tail is the user's bubble's tail mirrored to the bottom left (the block's `::after`), under the
+ last bubble of a run of replies only; macOS omits both agent and user message tails for cleaner
+ desktop alignment.
 - the user's message: the soft mist-blue `.user-text` bubble (`--user-bg` / `--user-ink`, Option A,
  the user 2026-12-06; never raw `--accent`), Markdown rendered as typed
  (`SwarmMarkdown.renderSource`, markers kept and dimmed), a reply's `> ` quote too (no quote
- box). Wrapped in `.user-bubble` → `.user-card` (which holds `--sq-20` continuous corners) so an
+ box). Wrapped in `.user-bubble` → `.user-card` (which holds `--sq-20` continuous corners on iOS and
+ `--sq-16` on Mac) so an
  iOS 26 Messages-style bottom-right tail (`.user-tail`, dropping ~6.5 pt tucked strictly inside
- the right margin with 0 px right overhang) sits outside the squircle mask without clipping; shown
- on standalone messages and the final bubble of a consecutive burst, including clamped ones
-. Long messages clamp `.user-text` at `32%` of the viewport height
+ the right margin with 0 px right overhang) sits outside the squircle mask without clipping on
+ iOS/iPadOS; shown
+ on standalone messages and the final bubble of a consecutive burst, including clamped ones, and
+ omitted on macOS. Long messages clamp `.user-text` at `32%` of the viewport height
  and render `Show More` / `Show Less` **inside**
  `.user-card`'s bottom edge in `--user-link`, keeping consecutive bubbles 4 px
  apart without outside controls breaking the cluster and keeping `.user-text` height measurement,

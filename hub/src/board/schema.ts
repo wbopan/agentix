@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS agents (
   turn_nudge_count INTEGER NOT NULL DEFAULT 0,
   turn_last_send_err TEXT NOT NULL DEFAULT '',
   turn_source TEXT NOT NULL DEFAULT '',
+  turn_message_id TEXT NOT NULL DEFAULT '',
   holding_due INTEGER NOT NULL DEFAULT 0,
   holding_max INTEGER NOT NULL DEFAULT 0,
   closed_turn INTEGER NOT NULL DEFAULT 0,
@@ -126,6 +127,7 @@ export function migrate(sql: Sql, now = Date.now()): void {
   addCol("agents", "turn_outcome", "TEXT NOT NULL DEFAULT 'idle'");
   addCol("agents", "turn_nudge_count", "INTEGER NOT NULL DEFAULT 0");
   addCol("agents", "turn_last_send_err", "TEXT NOT NULL DEFAULT ''");
+  addCol("agents", "turn_message_id", "TEXT NOT NULL DEFAULT ''");
   addCol("agents", "turn_source", "TEXT NOT NULL DEFAULT ''");
   addCol("agents", "holding_due", "INTEGER NOT NULL DEFAULT 0");
   addCol("agents", "holding_max", "INTEGER NOT NULL DEFAULT 0");

@@ -227,13 +227,16 @@ async function runBadgeRenderTest(browser, baseUrl) {
     const liveAvatar = document.querySelector(".live-avatar");
     const chip = (id) => document.querySelector(`.agent-body .member-ref .badge-corner[data-bb="@${id}"]`);
     const svgOf = (id) => chip(id) && chip(id).parentElement.querySelector("svg.badge");
-    const bgFill = (el) => el && getComputedStyle(el.querySelector(".badge-bg")).fill;
+    const strokeOf = (el) => {
+      const paths = el ? el.querySelectorAll("g > path") : [];
+      return paths.length ? getComputedStyle(paths[paths.length - 1]).stroke : null;
+    };
     const work = svgOf("m-work");
     const ringCount = document.querySelectorAll(".badge-ring").length;
-    const lightBg = bgFill(work);
+    const lightStroke = strokeOf(work);
     document.documentElement.setAttribute("data-theme", "dark");
     await tick();
-    const darkBg = bgFill(work);
+    const darkStroke = strokeOf(work);
     document.documentElement.removeAttribute("data-theme");
     const hollow = document.createElement("div");
     hollow.innerHTML = window.Badge.svg({ shape: "bug", color: "#215B8B", hollow: true }, 24);
@@ -243,11 +246,12 @@ async function runBadgeRenderTest(browser, baseUrl) {
       ringCount,
       workFace: work ? work.querySelectorAll("g > circle").length : -1,
       workGlyph: work ? work.querySelectorAll("g > path").length : 0,
+      workDisc: Boolean(work && work.querySelector(".badge-bg")),
       idleCorner: chip("m-idle") ? chip("m-idle").innerHTML : null,
       bgCorner: chip("m-bg") ? chip("m-bg").innerHTML : null,
       workKey: work && work.dataset.bk,
       workRing: Boolean(chip("m-work") && chip("m-work").querySelector(".badge-ring")),
-      lightBg, darkBg,
+      lightStroke, darkStroke,
       skyTint: window.Badge.swatch("#0099D4").tint,
       grayTint: window.Badge.swatch("#8E8E93").name,
       hollowDash: ring && ring.getAttribute("stroke-dasharray"),
@@ -256,10 +260,10 @@ async function runBadgeRenderTest(browser, baseUrl) {
     };
   });
   assert(!out.hasLiveAvatar && out.ringCount > 0, `no live avatar in capsule while working chip shows rim arc: ${JSON.stringify(out)}`);
-  assert(out.workKey === "bug/#0099D4" && out.workFace === 0 && out.workGlyph === 2 && out.workRing, `working badge draws the glyph with no face and a spinning rim arc: ${JSON.stringify(out)}`);
+  assert(out.workKey === "bug/#0099D4" && out.workFace === 0 && out.workGlyph === 2 && !out.workDisc && out.workRing, `working badge draws bare jewel glyph with no disc or face and a spinning rim arc: ${JSON.stringify(out)}`);
   assert(out.idleCorner === "", `an idle chip shows nothing at its corner: ${JSON.stringify(out)}`);
   assert(out.bgCorner === "", `a waiting chip with legacy working pose shows nothing at its corner: ${JSON.stringify(out)}`);
-  assert(out.lightBg === "rgb(217, 234, 247)" && out.darkBg && out.darkBg !== out.lightBg, `an old blue lands on sky, darker in dark mode: ${JSON.stringify(out)}`);
+  assert(out.lightStroke === "rgb(0, 122, 255)" && out.darkStroke === "rgb(66, 173, 255)", `an old blue lands on sky jewel tone in light and dark mode: ${JSON.stringify(out)}`);
   assert(out.skyTint === "#D9EAF7" && out.grayTint === "slate", `old colors map to the nearest swatch: ${JSON.stringify(out)}`);
   assert(out.hollowDash === "2.2 1.6" && !out.hollowDisc && !out.hollowCorner, `a hollow badge is a dashed ring: ${JSON.stringify(out)}`);
   await page.context().close();

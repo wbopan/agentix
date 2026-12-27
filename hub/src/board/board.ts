@@ -291,7 +291,7 @@ export class Board {
     const a = this.bySession(sessionId);
     if (!a) return null;
     const text = stripHiddenBlocks(rawText).trim();
-    if (!text || text.startsWith("/")) return null;
+    if (this.isSystemInput(text) || text.startsWith("/")) return null;
     const channel = this.chatChannel(a);
     if (!channel) return null;
     const n = this.head(channel) + 1;
@@ -302,7 +302,8 @@ export class Board {
     this.touch(person.id, channel);
     this.sql.exec("INSERT OR IGNORE INTO mentions (name, seq) VALUES (?, ?)", a.name, seq);
     this.touch(String(a.name), channel);
-    return { seq, channel, n, ref: `${channel}#${n}`, agentName: String(a.name) };
+    const idle = a.working ? undefined : { sessionId, turn: a.turn, lastIdleAt: a.last_idle_at };
+    return { seq, channel, n, ref: `${channel}#${n}`, agentName: String(a.name), idle };
   }
 
   /** Wakes matching subscribers after a reserved user message was accepted by the runner. */
@@ -479,6 +480,7 @@ export class Board {
     let turnSource = "board";
     let directIsSystem = false;
     let directMessageId = "";
+    let triggerId = "";
     let triggerRecycle = false;
     let wrapRecycleHandoff = false;
     let recycleSummary = "";
@@ -494,6 +496,7 @@ export class Board {
       const msgIds = direct.map((d) => String(d.message_id || "").trim()).filter(Boolean);
       directMessageId = msgIds.length ? msgIds[msgIds.length - 1] : "";
       turnSource = directIsSystem ? "self" : "person";
+      if (!directIsSystem) triggerId = directMessageId;
       const idleMs = recycle.idleDurationMs(this, a, this.now());
       if (
         (!directIsSystem || privateWake || ciWake)
@@ -594,7 +597,13 @@ export class Board {
       const selfWake = batch.every((p) => p.sender === name);
       const personSubOnly = !selfWake && batch.every((p) => p.sender === person.id);
       const peerSubOnly = !selfWake && !personSubOnly && isSubOnly;
-      const hasCitedHuman = !selfWake && !isSubOnly && batch.some((p) => Boolean(p.is_direct) && Boolean(String(p.cite ?? "").trim()));
+      const latestCitation = !selfWake && batch.filter(p => p.is_direct && String(p.cite ?? "").trim()).at(-1);
+      const hasCitedHuman = Boolean(latestCitation);
+      // cite_ref contains only user IDs, even when the sender included adjacent replies.
+      if (latestCitation) {
+        const ref = String(latestCitation.cite_ref).split(",").at(-1)!.trim();
+        if (this.hasUserPostRef(ref)) triggerId = ref;
+      }
       turnSource = hasCitedHuman ? "person" : selfWake ? "self" : (personSubOnly || peerSubOnly) ? "sub" : "board";
       const isBackgroundWake = turnSource === "board" || turnSource === "self" || turnSource === "sub";
       const isUserWake = turnSource === "person";
@@ -661,17 +670,10 @@ export class Board {
           u.since, u.chatSince, u.wakes ?? null, name, u.channel, u.sender);
       }
     }
-    if (turnTargets === null) {
-      this.sql.exec(
-        "UPDATE agents SET working = 1, turn = turn + 1, delivered = ?, stopped_at = 0, closed_turn = 0, turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = ? WHERE name = ?",
-        delivered, turnSource, name,
-      );
-    } else {
-      this.sql.exec(
-        "UPDATE agents SET working = 1, turn = turn + 1, delivered = ?, stopped_at = 0, closed_turn = 0, turn_targets = ?, turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = ? WHERE name = ?",
-        delivered, JSON.stringify(turnTargets), turnSource, name,
-      );
-    }
+    this.sql.exec(
+      "UPDATE agents SET working = 1, turn = turn + 1, delivered = ?, stopped_at = 0, closed_turn = 0, turn_targets = ?, turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = ?, turn_message_id = ? WHERE name = ?",
+      delivered, turnTargets === null ? a.turn_targets : JSON.stringify(turnTargets), turnSource, resumed ? a.turn_message_id : triggerId, name,
+    );
     const resend = Number(a.retries) > 0 && this.one("SELECT text FROM steps WHERE agent = ? AND role = 'user' ORDER BY step DESC LIMIT 1", name)?.text === text;
     if (!resend) this.step(name, "user", null, text, null);
   }
@@ -776,9 +778,11 @@ export class Board {
 
   say(name: string, text: string): void {
     const a = this.agent(name);
-    if (a?.archived_at && !this.isSystemInput(text)) this.reopen(a);
-    const msgId = a && !this.isSystemInput(text)
-      ? this.recordChat(person.id, this.chatChannel(a), text, [a.name], a.name)
+    const clean = stripHiddenBlocks(text);
+    const userInput = !this.isSystemInput(clean);
+    if (a?.archived_at && userInput) this.reopen(a);
+    const msgId = a && userInput && !clean.startsWith("/")
+      ? this.recordChat(person.id, this.chatChannel(a), clean, [a.name], a.name)
       : "";
     this.sql.exec("INSERT INTO inbox (agent, text, message_id, ts) VALUES (?, ?, ?, ?)", name, text, msgId, this.now());
     this.pump(name);
@@ -976,8 +980,8 @@ export class Board {
   formatUpdateRecycleResult(me: Row, agentName: string, oldSid: string, newSid: string, companionChanges: string): string {
     return recycle.formatUpdateRecycleResult(this, me, agentName, oldSid, newSid, companionChanges);
   }
-  commitUserRecycle(agentName: string, oldSid: string, newSid: string, summary: string, turnSource?: "person" | "board"): Row | undefined {
-    return recycle.commitUserRecycle(this, agentName, oldSid, newSid, summary, turnSource);
+  commitUserRecycle(agentName: string, oldSid: string, newSid: string, summary: string, turnSource?: "person" | "board", messageId?: string): Row | undefined {
+    return recycle.commitUserRecycle(this, agentName, oldSid, newSid, summary, turnSource, messageId);
   }
   transcript(name: string, full?: number, short?: number, postLimit?: number, postChars?: number, opts?: recycle.TranscriptOptions) {
     return recycle.transcript(this, name, full, short, postLimit, postChars, opts);

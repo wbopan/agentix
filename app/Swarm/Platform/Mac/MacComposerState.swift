@@ -83,6 +83,8 @@ final class MacComposerState {
     var measuredFieldHeight: CGFloat = ComposerMetrics.field
     var textScale: CGFloat = ComposerMetrics.textScale
     var isDropTargeted = false
+    /// Quietly recedes the unfocused composer when main chat and a right-pane peer chat are both visible.
+    var dimmed = false
 
     // Voice state
     var voicePhase: VoicePhase = .idle

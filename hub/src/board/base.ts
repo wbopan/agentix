@@ -75,6 +75,7 @@ export interface ResolvedContext {
 }
 
 export interface ReservedUserChat {
+  idle?: { sessionId: string; turn: number; lastIdleAt: number };
   seq: number;
   channel: string;
   n: number;

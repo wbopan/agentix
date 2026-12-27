@@ -7,11 +7,13 @@ struct BadgeMark: View {
     @Environment(\.colorScheme) private var colorScheme
     let look: Look
     let size: CGFloat
+    var monochrome = false
+    var working = false
 
     var body: some View {
         let _ = Perf.count("body.BadgeMark")
-        let look = look, dark = colorScheme == .dark
-        Canvas { g, box in Badge.draw(&g, look: look, side: box.width, dark: dark) }
+        let look = look, dark = colorScheme == .dark, mono = monochrome, work = working
+        Canvas { g, box in Badge.draw(&g, look: look, side: box.width, dark: dark, monochrome: mono, working: work) }
             .frame(width: size, height: size)
     }
 }

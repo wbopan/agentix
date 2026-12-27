@@ -133,10 +133,11 @@ it("shares archive state across Node HTTP, MCP, Overview and direct messages", a
     b.sql.exec("INSERT INTO later(sender,channel,title,text,recipients,at) VALUES ('lead','lead','','',?,?)",
       JSON.stringify(["recent","busy"]), Date.now() + 60000);
     b.sql.exec("CREATE TRIGGER fail_archive BEFORE UPDATE OF archived_at ON agents BEGIN SELECT RAISE(ABORT,'interrupted'); END");
-    b.sql.exec("UPDATE agents SET working=1 WHERE name='recent'");
+    b.sql.exec("UPDATE agents SET working=1, turn_message_id='lead#1' WHERE name='recent'");
     const sent = vi.spyOn(b.link, "send");
     expect(() => b.archive(b.agent("recent")!)).toThrow("interrupted");
     expect(sent).not.toHaveBeenCalled();
+    expect(b.agent("recent")?.turn_message_id).toBe("lead#1");
     sent.mockRestore();
     expect(b.subsOf("recent")).toHaveLength(1);
     expect(b.upcomingWakes().has("recent")).toBe(true);
@@ -145,6 +146,7 @@ it("shares archive state across Node HTTP, MCP, Overview and direct messages", a
     expect(await call("update", { agent: "recent", archived: true }, true)).toContain("recycle");
     b.endUserRecycle("recent");
     await call("update", { agent: "recent", archived: true });
+    expect(b.agent("recent")?.turn_message_id).toBe("");
     expect(b.subsOf("recent")).toHaveLength(0);
     expect(b.upcomingWakes().has("recent")).toBe(false);
     expect(b.upcomingWakes().has("busy")).toBe(true);

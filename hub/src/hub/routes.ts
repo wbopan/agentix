@@ -88,7 +88,7 @@ export async function v1(h: Hub, request: Request, parts: string[], url: URL): P
         throw e;
       }
       const device = (typeof body.device === "string" ? body.device : request.headers.get("X-Agentix-Device") || "").trim();
-      const res = await sessions.executeSessionRecycle(h, plan, { device, copied });
+      const res = await sessions.executeSessionRecycle(h, plan, { device, userText: followUp || undefined, copied });
       if (res.kind === "ok") {
         return json({
           ok: true,

@@ -81,7 +81,7 @@ export const look = (id: string): AgentLook => S.looks.get(id) || { name: id, co
 const mentionsIn = (text: string) => [...String(text || "").matchAll(/(^|[^\w@./~-])@([a-z0-9][\w.-]*[a-z0-9]|[a-z0-9])/gi)].map((m) => m[2]);
 export const idsOf = (posts: Post[]) => posts.flatMap((p) => [p.sender, ...(p.to || []), ...mentionsIn(`${p.title} ${p.text}`)]);
 export const nameOf = (id: string) => look(id).name || id;
-export const mark = (id: string, size: number) => { const l = look(id); return Badge.svg({ shape: l.shape, color: l.color, hollow: l.hollow }, size, { badge: false }); };
+export const mark = (id: string, size: number, disc = false) => { const l = look(id); return Badge.svg({ shape: l.shape, color: l.color, hollow: l.hollow }, size, { badge: false, disc }); };
 export const chip = (id: string, size = 14) => `<span class="member-ref"><span class="member-ref-icon">${mark(id, size)}</span><span class="member-ref-name">${esc(nameOf(id))}</span></span>`;
 export const recips = (p: Post) => [...new Set((p.to || []).filter((t) => t && t !== p.sender))];
 // The ids the page asks the app to name: the graph's agents and links, and the posts' (when new).
