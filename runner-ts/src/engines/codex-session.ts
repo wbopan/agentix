@@ -28,13 +28,15 @@ function codexParseArgs(raw: unknown): Record<string, unknown> {
   return {};
 }
 
-function codexExtractOutput(raw: unknown): string {
+function codexResult(raw: unknown): unknown {
+  if (typeof raw !== "string") return raw;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+function codexExtractOutput(raw: unknown, data = codexResult(raw)): string {
   if (raw === null || raw === undefined) return "";
   if (typeof raw === "string") {
-    try {
-      const obj = JSON.parse(raw);
-      if (obj && typeof obj === "object" && "output" in obj) return String(obj.output || "");
-    } catch { /* ignore */ }
+    if (data && typeof data === "object" && "output" in data) return String(data.output || "");
     return raw;
   }
   if (Array.isArray(raw)) {
@@ -319,7 +321,8 @@ export class CodexSession extends JsonlSession {
       if (stepIdx === undefined || !this.steps.has(stepIdx)) return;
       const step = this.steps.get(stepIdx)!;
       const rawOut = payload.output;
-      const outText = codexExtractOutput(rawOut);
+      const data = codexResult(rawOut);
+      const outText = codexExtractOutput(rawOut, data);
       let isErr = Boolean(payload.is_error || payload.isError);
       const checkErrObj = (o: unknown) => {
         if (!o || typeof o !== "object") return false;
@@ -328,10 +331,7 @@ export class CodexSession extends JsonlSession {
         const ec = md?.exit_code;
         return d.isError === true || d.is_error === true || d.success === false || (typeof ec === "number" && ec !== 0) || Boolean(d.error);
       };
-      if (typeof rawOut === "object" && checkErrObj(rawOut)) isErr = true;
-      else if (typeof rawOut === "string") {
-        try { if (checkErrObj(JSON.parse(rawOut))) isErr = true; } catch { /* ignore */ }
-      }
+      if (checkErrObj(data)) isErr = true;
       if (!isErr && outText.includes("<tool_use_error>")) isErr = true;
       const use = step.items[0]._use;
       if (use.name === "wait" || use.name === "exec") {
@@ -706,7 +706,7 @@ export class CodexSession extends JsonlSession {
     return true;
   }
 
-  override fullItem(itemId: string): Item | null {
+  override fullItem(itemId: string, detail: true | "board" = true): Item | null {
     const m = /^s(\d+)/.exec(itemId || "");
     if (!m) return null;
     const stepIdx = Number(m[1]);
@@ -714,7 +714,7 @@ export class CodexSession extends JsonlSession {
     if (!step?.items.length) return null;
     const it = step.items.find(item => item.id === itemId) ?? step.items[0];
     if (it._nested || it !== step.items[0]) return this.publicItem(it);
-    if (it._use) return super.fullItem(itemId);
+    if (it._use) return super.fullItem(itemId, detail);
     const loc = this.toolLocs.get(stepIdx);
     if (!loc || loc.callAt < 0) return this.publicItem(it);
     const path = this.dbPath;
@@ -760,7 +760,7 @@ export class CodexSession extends JsonlSession {
     if (callPayload.type === "web_search_call") {
       const action = callPayload.action && typeof callPayload.action === "object" ? (callPayload.action as { query?: unknown }) : null;
       const q = String(action?.query || "");
-      return { ...this.publicItem(it), tool: claudeTool("web_search", q ? { query: q } : {}, step.status, null, null, true) };
+      return { ...this.publicItem(it), tool: claudeTool("web_search", q ? { query: q } : {}, step.status, null, null, detail) };
     }
     if (callPayload.type !== "function_call" && callPayload.type !== "custom_tool_call") {
       this.invalidateStaleTool(stepIdx);
@@ -801,8 +801,9 @@ export class CodexSession extends JsonlSession {
 
     const rawArgs = callPayload.type === "function_call" ? callPayload.arguments : callPayload.input;
     const args = codexParseArgs(rawArgs);
-    const outText = resPayload ? codexExtractOutput(resPayload.output) : null;
-    return { ...this.publicItem(it), tool: claudeTool(name, args, step.status, outText, null, true) };
+    const data = codexResult(resPayload?.output);
+    const outText = resPayload ? codexExtractOutput(resPayload.output, data) : null;
+    return { ...this.publicItem(it), tool: claudeTool(name, args, step.status, outText, detail === "board" ? data : null, detail) };
   }
 }
 

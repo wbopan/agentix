@@ -4,12 +4,13 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { join, sep } from "node:path";
-import { type EngineInfo, type HubMessage } from "@agentix/protocol";
+import { type EngineInfo, type StepMessage, type HubMessage } from "@agentix/protocol";
 import { log } from "../env/log";
 import { expandHome, HOME } from "../env/paths";
 import { BusyError } from "../store/errors";
 import { type EngineMetaEntry } from "../store/persist";
 import * as messaging from "../transcript/messaging";
+import type { Session } from "../transcript/session";
 import { type Item } from "../transcript/shape";
 
 export class HaltedError extends Error {}
@@ -62,6 +63,34 @@ export function stepText(item: Item): string {
     .map((k) => (tool[k] ? String(tool[k]) : ""))
     .filter(Boolean)
     .join("\n");
+}
+
+const STEP_LIMIT = 200_000;
+
+// A completion often changes only the status, leaving the slim summary identical.
+export const stepVersion = (item: Item, text = stepText(item)) =>
+  item.kind === "tool" ? `${item.tool?.status}\0${text}` : text;
+
+export function stepFrame(s: Session, item: Item, text: string): StepMessage {
+  const tool = item.kind === "tool" ? (item.tool?.name ?? null) : null;
+  const role = item.kind === "user" ? "user" : tool ? "tool" : "assistant";
+  const step: StepMessage = {
+    type: "step",
+    role,
+    tool,
+    text: text.slice(0, STEP_LIMIT),
+    key: `h-${s.id}:${item.id}`,
+  };
+  if (role === "user" && item.message_id) step.message_id = item.message_id;
+  if (tool && !item.tool?.msg && item.tool?.status !== "running") {
+    try {
+      const io = s.fullItem(item.id, "board")?.tool?.io;
+      if (io && Object.keys(io).length) step.tool_io = io;
+    } catch (e) {
+      log("step detail unavailable", e);
+    }
+  }
+  return step;
 }
 
 export function resolveTurnCwd(rawPath: string, instance: string, repo?: string): string {

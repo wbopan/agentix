@@ -3,6 +3,7 @@
 
 import { closeSync, openSync, readSync, type Stats } from "node:fs";
 import { crc32 } from "node:zlib";
+import { toolIO } from "../transcript/tool-io";
 import * as tools from "../text/tools";
 import { slimDigest } from "../transcript/agy-loader";
 import { BOARD_POST_MAX, boardArgs, boardCall, boardResult, TOOL_USE_ERROR } from "../transcript/board";
@@ -43,7 +44,7 @@ export function claudeTool(
   status: number | null,
   result: unknown = null,
   useResult: unknown = null,
-  full = false,
+  full: boolean | "board" = false,
 ): Item {
   let name = rawName;
   const limit = full || name === "AskUserQuestion" ? DETAIL_FULL : DETAIL_SHORT;
@@ -72,6 +73,17 @@ export function claudeTool(
     name = "update_plan";
     args = plan;
   }
+  let command: string | undefined;
+  if (name === "exec") {
+    const [cmd, execKind] = tools.extractCodexExec(args);
+    command = execKind === "mcp" || execKind === "tool_search" || !cmd ? String(args.input || args.code || args.script || cmd || "") : cmd;
+  } else if (["Bash", "exec_command", "shell_command", "shell", "container_exec"].includes(name)) {
+    const c = args.cmd || args.command || "";
+    command = Array.isArray(c) ? c.map(String).join(" ") : String(c);
+  }
+  const out = claudeResultText(result);
+  if (full === "board") return { io: toolIO(given, command, out, useResult) };
+
   const shown = CLAUDE_AS_AGY[name] ?? name;
   const tool: Item = {
     name: shown,
@@ -83,7 +95,6 @@ export function claudeTool(
     const fpath = args.file_path || args.Path || args.path;
     if (typeof fpath === "string" && fpath.trim()) tool.path = fpath.trim();
   }
-  const out = result !== null && result !== undefined ? claudeResultText(result) : "";
   if (board) {
     if (name === "post_message") {
       tool.post = clipText(String(args.text || ""), Math.max(limit, BOARD_POST_MAX));
@@ -96,23 +107,12 @@ export function claudeTool(
     }
     boardResult(board[0], tool, args, out, Math.max(limit, BOARD_POST_MAX));
   }
-  if (["Bash", "exec", "exec_command", "shell_command", "shell", "container_exec"].includes(name)) {
-    let c: unknown = "";
-    if (name === "exec") {
-      const [cmd, execKind] = tools.extractCodexExec(args);
-      c = execKind === "mcp" || execKind === "tool_search" || !cmd ? args.input || args.code || args.script || cmd || "" : cmd;
-    } else {
-      c = args.cmd || args.command || "";
-      if (Array.isArray(c)) c = c.map(String).join(" ");
-    }
-    tool.command = clipText(String(c), limit);
+  if (command !== undefined) {
+    tool.command = clipText(command, limit);
     tool.cwd = String(args.workdir || "");
-    tool.output = clipText(out, limit);
-    if (full && Object.keys(given).length) tool.args = serializeBoundedJson(given, limit);
-  } else {
-    tool.output = clipText(out, limit);
-    if (Object.keys(given).length) tool.args = serializeBoundedJson(given, limit);
   }
+  tool.output = clipText(out, limit);
+  if ((full || command === undefined) && Object.keys(given).length) tool.args = serializeBoundedJson(given, limit);
 
   if (name === "AskUserQuestion") {
     const answers = useResult && typeof useResult === "object" ? (useResult as Record<string, unknown>).answers : null;
@@ -459,7 +459,7 @@ export abstract class JsonlSession extends Session {
 
   protected override wantTtft(): void { /* only agy tracks DB TTFT */ }
 
-  override fullItem(itemId: string): Item | null {
+  override fullItem(itemId: string, detail: true | "board" = true): Item | null {
     const m = /^s(\d+)/.exec(itemId || "");
     if (!m) return null;
     const step = this.steps.get(Number(m[1]));
@@ -469,7 +469,7 @@ export abstract class JsonlSession extends Session {
     if (!use) return this.publicItem(it);
     return {
       ...this.publicItem(it),
-      tool: claudeTool(use.name, use.input, step.status, use.result, use.use_result, true),
+      tool: claudeTool(use.name, use.input, step.status, use.result, use.use_result, detail),
     };
   }
 }

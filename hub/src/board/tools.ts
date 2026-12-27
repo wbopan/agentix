@@ -1,5 +1,6 @@
 // The board's MCP tools, as agents call them.
 
+import { conversationMessages, expandedStep } from "./conversation";
 import { watchCI } from "./ci";
 import { CHAT_GRACE } from "./chat";
 import type { Board } from "./board";
@@ -695,21 +696,27 @@ export function createTools(b: Board) {
       const a = b.existing(args.agent);
       const steps = integers(args.steps, "steps");
       const from = integer(args.from_step, "from_step");
+      const before = integer(args.before_message, "before_message");
       const query = typeof args.query === "string" ? args.query.trim() : "";
       const head = `# ${a.name}\n\n${b.state(a)}, ${a.engine}/${a.model}.`;
+      if (args.only_messages === true || args.only_messages === "true") {
+        if (steps?.length || from !== undefined) refuse("only_messages uses before_message instead of step numbers");
+        return conversationMessages(b, a.name, head, query, before);
+      }
+      if (before !== undefined) refuse("before_message requires only_messages=true");
       const show = (s: Row, text: string) => `## Step ${s.step}, ${s.role}${s.tool ? ` ${s.tool}` : ""}\n\n${text}`;
       if (steps?.length) {
-        const rows = b.all("SELECT * FROM steps WHERE agent = ? AND step IN (SELECT value FROM json_each(?)) ORDER BY step", a.name, JSON.stringify(steps));
-        return [head, ...rows.map((s) => show(s, s.text))].join("\n\n") + (rows.length ? "" : " No such steps.");
+        const rows = b.all("SELECT step, role, tool, text, tool_io FROM steps WHERE agent = ? AND step IN (SELECT value FROM json_each(?)) ORDER BY step", a.name, JSON.stringify(steps));
+        return [head, ...rows.map((s) => show(s, expandedStep(s)))].join("\n\n") + (rows.length ? "" : " No such steps.");
       }
       if (query) {
         const raw = from === undefined
           ? b.all(
-            "SELECT * FROM steps WHERE agent = ? AND (instr(lower(text), lower(?)) > 0 OR instr(lower(coalesce(tool, '')), lower(?)) > 0) ORDER BY step DESC LIMIT ?",
+            "SELECT step, role, tool, text FROM steps WHERE agent = ? AND (instr(lower(text), lower(?)) > 0 OR instr(lower(coalesce(tool, '')), lower(?)) > 0) ORDER BY step DESC LIMIT ?",
             a.name, query, query, PAGE + 1,
           )
           : b.all(
-            "SELECT * FROM steps WHERE agent = ? AND step >= ? AND (instr(lower(text), lower(?)) > 0 OR instr(lower(coalesce(tool, '')), lower(?)) > 0) ORDER BY step ASC LIMIT ?",
+            "SELECT step, role, tool, text FROM steps WHERE agent = ? AND step >= ? AND (instr(lower(text), lower(?)) > 0 OR instr(lower(coalesce(tool, '')), lower(?)) > 0) ORDER BY step ASC LIMIT ?",
             a.name, from, query, query, PAGE + 1,
           );
         const more = raw.length > PAGE;
@@ -727,7 +734,7 @@ export function createTools(b: Board) {
           const suffix = end < text.length ? ` … (${text.length} characters in full)` : "";
           return `${prefix}${text.slice(start, end)}${suffix}`;
         };
-        const about = ` ${rows.length} step${rows.length === 1 ? "" : "s"} matching "${query}" (steps ${rows[0].step} to ${rows[rows.length - 1].step}); read_conversation with steps=[...] gives any step in full.`;
+        const about = ` ${rows.length} step${rows.length === 1 ? "" : "s"} matching "${query}" (steps ${rows[0].step} to ${rows[rows.length - 1].step}); read_conversation with steps=[...] includes full step text and available tool previews.`;
         const tail = more
           ? [from === undefined
             ? `Older matches exist before step ${rows[0].step}: pass from_step=1 with query to scan forward from the start.`
@@ -736,12 +743,12 @@ export function createTools(b: Board) {
         return [head + about, ...rows.map((s) => show(s, snippet(String(s.text)))), ...tail].join("\n\n");
       }
       let rows = from === undefined
-        ? b.all("SELECT * FROM steps WHERE agent = ? ORDER BY step DESC LIMIT ?", a.name, PAGE).reverse()
-        : b.all("SELECT * FROM steps WHERE agent = ? AND step >= ? ORDER BY step LIMIT ?", a.name, from, PAGE + 1);
+        ? b.all("SELECT step, role, tool, text FROM steps WHERE agent = ? ORDER BY step DESC LIMIT ?", a.name, PAGE).reverse()
+        : b.all("SELECT step, role, tool, text FROM steps WHERE agent = ? AND step >= ? ORDER BY step LIMIT ?", a.name, from, PAGE + 1);
       const more = rows.length > PAGE;
       rows = rows.slice(0, PAGE);
       if (!rows.length) return `${head} No steps yet.`;
-      const about = ` Steps ${rows[0].step} to ${rows[rows.length - 1].step}, each cut to about 300 characters; read_conversation with steps=[...] gives them in full.`;
+      const about = ` Steps ${rows[0].step} to ${rows[rows.length - 1].step}, each cut to about 300 characters; read_conversation with steps=[...] includes full step text and available tool previews.`;
       const tail = more ? [`More steps follow: from_step=${rows[rows.length - 1].step + 1}.`] : [];
       return [head + about, ...rows.map((s) => show(s, cut(s.text, 300))), ...tail].join("\n\n");
     },

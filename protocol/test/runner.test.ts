@@ -31,6 +31,16 @@ const SENT = [
 ];
 
 describe("RunnerMessage", () => {
+  it("bounds optional tool previews in UTF-8 bytes", () => {
+    const frame = { type: "step", role: "tool", text: "shell" };
+    expect(RunnerMessage.safeParse(frame).success).toBe(true);
+    const accepts = (tool_io: object) => RunnerMessage.safeParse({ ...frame, tool_io }).success;
+    expect(accepts({ input: "x".repeat(768), exit_code: 0, output: "😀".repeat(512) })).toBe(true);
+    expect(accepts({ output: "😀".repeat(513) })).toBe(false);
+    expect(accepts({ input: "x".repeat(769) })).toBe(false);
+    expect(accepts({ exit_code: 1.5 })).toBe(false);
+  });
+
   it("bounds the number and size of title updates and requires a session id", () => {
     const batch = (entries: unknown[]) => RunnerMessage.safeParse({ type: "titles", entries }).success;
     expect(batch([["s1", "x".repeat(80)]])).toBe(true);

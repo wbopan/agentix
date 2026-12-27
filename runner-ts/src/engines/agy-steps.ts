@@ -3,6 +3,7 @@
 import { existsSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { artifactKind, extractBrainRel, guessMime, parseArtifactMetadata } from "../api/local-files";
+import { toolIO } from "../transcript/tool-io";
 import * as tools from "../text/tools";
 import { BOARD_POST_MAX, boardArgs, boardCall, boardInput, boardResult } from "../transcript/board";
 import { extractSentAtMessageId } from "../transcript/messaging";
@@ -61,7 +62,7 @@ export function stepItems(
   kind: number,
   status: number,
   payload: Uint8Array | Msg,
-  full = false,
+  full: boolean | "board" = false,
   sid?: string | null,
 ): Item[] {
   const m = payload instanceof Msg ? payload : new Msg(payload);
@@ -152,6 +153,18 @@ export function stepItems(
     }
     const result = m.msg(140, 2);
     const render = result.msg(3);
+    const cmd = render.msg(10, 3);
+    const error = m.str(31, 2);
+    const command = cmd.fields.length ? cmd.str(1) : undefined;
+    let output = cmd.fields.length ? cmd.str(4) : render.str(10, 1);
+    if (!cmd.fields.length && (!output || output.startsWith("**Arguments**"))) {
+      output = result.str(1).replace(/^(Created At: .*\n)?(Completed At: .*\n)?/, "");
+    }
+    if (full === "board") {
+      const hasExit = cmd.fields.length && (cmd.raw(3) !== undefined || (!error && STEP_STATUS[status] === "done"));
+      const io = toolIO(given, command, error || output, { exit_code: hasExit ? cmd.int(3) : undefined });
+      return [{ ...base, id: `s${idx}`, kind: "tool", text: "", tool: { io } }];
+    }
     const rawSummary = render.raw(9);
     let summary = firstText(rawSummary instanceof Uint8Array ? rawSummary : undefined);
     if (summary.startsWith("file://")) summary = pyBasename(summary.split("\n")[0]);
@@ -182,11 +195,10 @@ export function stepItems(
       .filter(Boolean)
       .join(" ");
     if (desc) tool.desc = desc.slice(0, 100);
-    const cmd = render.msg(10, 3);
-    if (cmd.fields.length) {
-      tool.command = clipText(cmd.str(1), limit);
+    tool.output = clipText(command !== undefined ? output.replace(/\r\n/g, "\n") : output, limit);
+    if (command !== undefined) {
+      tool.command = clipText(command, limit);
       tool.cwd = cmd.str(2);
-      tool.output = clipText(cmd.str(4).replace(/\r\n/g, "\n"), limit);
       if (tool.status === "done") tool.exit = cmd.int(3);
       if (full && Object.keys(given).length) {
         tool.args = serializeBoundedJson(given, limit);
@@ -195,11 +207,6 @@ export function stepItems(
       if (baseName === "run_command" && typeof args.CommandLine === "string" && args.CommandLine.trim()) {
         tool.command = clipText(args.CommandLine, limit);
       }
-      let detail = render.str(10, 1);
-      if (!detail || detail.startsWith("**Arguments**")) {
-        detail = result.str(1).replace(/^(Created At: .*\n)?(Completed At: .*\n)?/, "");
-      }
-      tool.output = clipText(detail, limit);
       const shown: Record<string, unknown> = full ? given : {};
       if (!full) {
         for (const [k, v] of Object.entries(given)) {
@@ -259,7 +266,6 @@ export function stepItems(
       tool.doing = tools.sentence(r);
       tool.done = tools.sentence(r);
     } catch { /* fallback to agy's verb & summary */ }
-    const error = m.str(31, 2);
     if (error) {
       tool.output = clipText(error, limit);
       tool.status = "failed";
