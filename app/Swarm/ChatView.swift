@@ -282,12 +282,13 @@ struct ChatView: View {
 
 #if os(macOS)
     private var macHeaderTitleMaxWidth: CGFloat {
+        let clusterReserve: CGFloat = sessionID.hasPrefix("new-") ? 0 : 92
         if let width = chatColumnWidth {
-            let reserve: CGFloat = nav.keys.columns == .detailOnly ? 160 : 48
+            let reserve: CGFloat = (nav.keys.columns == .detailOnly ? 160 : 48) + clusterReserve
             return max(80, width - reserve)
         }
         guard let avail = detailColumnWidth else { return 520 }
-        let reserve: CGFloat = nav.keys.columns == .detailOnly ? 220 : 120
+        let reserve: CGFloat = (nav.keys.columns == .detailOnly ? 220 : 120) + clusterReserve
         return min(520, max(80, avail - reserve))
     }
 
@@ -984,6 +985,7 @@ struct ChatView: View {
             ChatHeader(
                 title: title,
                 conversationID: sessionID,
+                phoneGlassCapsule: !nav.split && !sessionID.hasPrefix("new-"),
                 onTap: openAgentDetail
             )
             .frame(maxWidth: 360)
@@ -1010,9 +1012,18 @@ struct ChatView: View {
             }
             .sharedBackgroundVisibility(.hidden)
         }
-        if chatColumnWidth != nil {
-            // Keep trailing right-pane toolbar items anchored to the trailing edge.
-            ToolbarSpacer(.flexible, placement: .primaryAction)
+        // Keep trailing main-chat actions and right-pane controls anchored cleanly to their trailing edges.
+        ToolbarSpacer(.flexible, placement: .primaryAction)
+        if chatColumnWidth != 0, !sessionID.hasPrefix("new-") {
+            ToolbarItem(placement: .primaryAction) {
+                ChatHeaderActionsCluster(
+                    sessionID: sessionID,
+                    height: PaneSafariBar.circleSize,
+                    onOpenDetail: openAgentDetail
+                )
+                .padding(.trailing, 8)
+            }
+            .sharedBackgroundVisibility(.hidden)
         }
 #else
         principalTitle
@@ -1036,6 +1047,19 @@ struct ChatView: View {
                 .accessibilityLabel("Show Right Pane")
             }
         }
+#if os(iOS)
+        if nav.split && !sessionID.hasPrefix("new-") {
+            ToolbarItem(placement: .primaryAction) {
+                ChatHeaderActionsCluster(
+                    sessionID: sessionID,
+                    height: PaneSafariBar.circleSize,
+                    onOpenDetail: openAgentDetail
+                )
+                .padding(.trailing, (!nav.showPane || nav.paneCoversMain) ? PaneSafariBar.circleSize + 10 : 0)
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
+#endif
     }
 
     /// A link that has been down for 3 s, shown as a small pill floating above the composer. The app
