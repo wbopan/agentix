@@ -466,16 +466,18 @@ final class AppModel {
         let wasWorking = agentStates.reports[s.id]?.working == true
         if agentStates.report(s, seq: seq) {
             agentStatesVersion += 1
-            if wasWorking && !s.working {
-                // A peer may finish without posting a message. Refresh its last work once, off the stream path.
-                Mentions.invalidate()
-                for id in visibleSessionIDs where id == s.id
-                    || peersBySession.peek(id)?.contains(where: { $0.session == s.id }) == true
-                    || overviewBySession.peek(id)?.tracks.contains(where: { $0.session == s.id }) == true {
-                    Task {
-                        await self.loadPeers(id)
-                        await self.loadOverview(id)
+            if wasWorking != s.working {
+                let now = Date().timeIntervalSince1970
+                overviewRefresh.noteTransition(sessionID: s.id, wasWorking: wasWorking, isWorking: s.working, at: now)
+                if wasWorking && !s.working {
+                    // A peer may finish without posting a message. Refresh its last work once, off the stream path.
+                    Mentions.invalidate()
+                }
+                for id in visibleOverviewParents(referencing: s.id) {
+                    if wasWorking && !s.working {
+                        Task { await self.loadPeers(id) }
                     }
+                    scheduleOverviewRefresh(for: id)
                 }
             }
         }
@@ -587,6 +589,8 @@ final class AppModel {
     var loadingOlder = Set<String>()
     var loadingPeers = Set<String>()
     var loadingOverview = Set<String>()
+    @ObservationIgnored var overviewRefresh = OverviewRefreshState()
+    @ObservationIgnored var overviewRefreshTasks: [String: Task<Void, Never>] = [:]
     /// Sessions invalidated by a reset or a stream gap. Keep the cache visible while fetching.
     var stale = Set<String>()
     @ObservationIgnored var watermarks = StreamWatermarks()

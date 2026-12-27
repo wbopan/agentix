@@ -32,7 +32,9 @@ Each turn re-reads your conversation, and the three engines cache very different
 
 Filter, count, or diff against last state instead of dumping full lists, logs, or pages. Always persist watch state
 (cursors, last seen ids, open alerts) in a small local state file—not only in conversation memory—and write
-self-contained `post(at)` wake notes so idle recycles (60m / 180k per `~/AGENTS.md`) resume cleanly in one step.
+self-contained `post(at)` wake notes so idle recycles (60m / 180k per `~/AGENTS.md`) resume cleanly in one step. Keep
+the `post(at)` `title` concise and direct about what the wake checks—the UI displays it directly next to the wake
+time, so skip timestamps or "scheduled wake" prefixes.
 
 ### End quietly & stop cleanly
 

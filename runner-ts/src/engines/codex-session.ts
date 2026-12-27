@@ -105,6 +105,10 @@ export class CodexSession extends JsonlSession {
     this.bridge.wake();
   }
 
+  livePlanItem(): Item | null {
+    return (this.stream && this.livePlans.get(this.stream)?.item) || null;
+  }
+
   override chatItems(): Item[] {
     const items = super.chatItems();
     const plan = this.stream && this.livePlans.get(this.stream);

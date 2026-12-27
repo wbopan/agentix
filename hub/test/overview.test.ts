@@ -1,7 +1,7 @@
 // @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
 import { DatabaseSync } from "node:sqlite";
 import { SessionOverview } from "@agentix/protocol";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Hub } from "../src/hub";
 import * as overview from "../src/hub/overview";
 import { person } from "../src/text";
@@ -1230,5 +1230,386 @@ describe("GET /v1/sessions/:id/overview", () => {
     expect(doneMirror?.status_reason).toBe("approval");
     expect(doneMirror?.artifacts.map((a) => a.name)).toContain("Proposal");
     expect(parsed.deliverables.some((d) => d.name === "Proposal")).toBe(true);
+  });
+
+  it("computes single-line working_detail with strict current-turn gating and cleanLine preservation", async () => {
+    const { hub } = makeHub({
+      asking: [],
+      working: ["sess-step", "sess-msg", "sess-stale-msg", "sess-trigger", "sess-priv", "sess-ci-wake", "sess-direct"],
+      poses: {},
+      active_steps: {
+        "sess-step": "Verify PR #159 builds and oneshot_plan tests",
+      },
+      subagents: {},
+    });
+
+    const nowMs = Date.now();
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+
+    // 1) Tier 1: Runner active_step beats current-turn send_message, post title, and brief_title.
+    seedAgent(hub, { name: "w-step", displayName: "Step Worker", sessionId: "sess-step", spawnedBy: "lead", working: 1, briefTitle: "Initial brief" });
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-step'", nowMs - 60_000);
+    hub.board.step("w-step", "user", null, "New posts for you on the board, w-step.\n\n## ch#1 Inbound title\nFrom lead", null);
+    hub.board.call(hub.board.agent("w-step")!, "send_message", { text: "Interim **update** on `foo_bar`", last_message: false });
+
+    // 2) Tier 2: Current-turn send_message first line preserves underscores and `#159` and keeps prose intact.
+    seedAgent(hub, { name: "w-msg", displayName: "Msg Worker", sessionId: "sess-msg", spawnedBy: "lead", working: 1, briefTitle: "Fallback brief" });
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-msg'", nowMs - 60_000);
+    hub.board.step("w-msg", "user", null, "Continue working on this", null);
+    hub.board.call(hub.board.agent("w-msg")!, "send_message", {
+      text: "Starting **PR #159** verification for `oneshot_plan` via [CI](https://example.com/ci).\nSecond line ignored.",
+      last_message: false,
+    });
+
+    // 3) Stale prior-turn send_message must NOT leak into a brand-new turn; falls back to brief_title.
+    seedAgent(hub, { name: "w-stale-msg", displayName: "Stale Msg", sessionId: "sess-stale-msg", spawnedBy: "lead", working: 1, briefTitle: "Daily ledger audit" });
+    hub.board.call(hub.board.agent("w-stale-msg")!, "send_message", { text: "Old message from yesterday's turn", last_message: true });
+    hub.board.sql.exec("UPDATE user_messages SET created_at = ? WHERE agent = 'w-stale-msg'", nowMs - 3_600_000);
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-stale-msg'", nowMs - 1_800_000);
+    hub.board.step("w-stale-msg", "user", null, "Direct prompt for the new turn", null);
+
+    // 4) Tier 3a/3b: Background worker woken by board post uses trigger post title (and ignores old turn posts).
+    seedAgent(hub, { name: "w-trigger", displayName: "Trigger Worker", sessionId: "sess-trigger", spawnedBy: "lead", working: 1, briefTitle: "Old brief" });
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-trigger'", nowMs - 60_000);
+    hub.board.step(
+      "w-trigger",
+      "user",
+      null,
+      "New posts for you on the board, w-trigger.\n\n## agentix#42 Audit `oneshot_plan` and #164\nFrom lead to w-trigger, 2026-12-27 21:00\n<cited from=\"user\">\n## #999 Quoted heading inside cited must be ignored\n</cited>\n\nPlease audit.",
+      null,
+    );
+
+    // 5) Private scheduled wake trigger title (`## Private wake in <ch>: <title>`).
+    seedAgent(hub, { name: "w-priv", displayName: "Private Wake", sessionId: "sess-priv", spawnedBy: "lead", working: 1, briefTitle: "Monitor brief" });
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-priv'", nowMs - 60_000);
+    hub.board.step(
+      "w-priv",
+      "user",
+      null,
+      "New posts for you on the board, w-priv (scheduled wake-up).\n\n## Private wake in ops: Verify 512-card run_v2\n\nCheck job health.",
+      null,
+    );
+
+    // 6) GitHub CI wake trigger extracts concise CI summary.
+    seedAgent(hub, { name: "w-ci-wake", displayName: "CI Woken", sessionId: "sess-ci-wake", spawnedBy: "lead", working: 1, briefTitle: "PR worker" });
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-ci-wake'", nowMs - 60_000);
+    hub.board.step(
+      "w-ci-wake",
+      "user",
+      null,
+      "[agentix] GitHub CI org/agentix abcdef1234567890abcdef1234567890abcdef12 workflow_run 99: failure. Verify HEAD.",
+      null,
+    );
+
+    // 7) Direct human turn with no checklist/message ignores hidden handoff blocks and falls back to brief_title.
+    seedAgent(hub, { name: "w-direct", displayName: "Direct Worker", sessionId: "sess-direct", spawnedBy: "lead", working: 1, briefTitle: "Fix #165 overview_row" });
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-direct'", nowMs - 60_000);
+    hub.board.step(
+      "w-direct",
+      "user",
+      null,
+      "<agentix-handoff>\n## old#1 Handoff heading\n</agentix-handoff>\n\nPlease continue directly.",
+      null,
+    );
+
+    const parsed = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    const byName = new Map(parsed.tracks.map((t) => [t.name, t]));
+
+    expect(byName.get("w-step")?.working_detail).toBe("Verify PR #159 builds and oneshot_plan tests");
+    expect(byName.get("w-msg")?.working_detail).toBe("Starting PR #159 verification for oneshot_plan via CI.");
+    expect(byName.get("w-stale-msg")?.working_detail).toBe("Daily ledger audit");
+    expect(byName.get("w-trigger")?.working_detail).toBe("Audit oneshot_plan and #164");
+    expect(byName.get("w-priv")?.working_detail).toBe("Verify 512-card run_v2");
+    expect(byName.get("w-ci-wake")?.working_detail).toBe("CI agentix abcdef1: failure");
+    expect(byName.get("w-direct")?.working_detail).toBe("Fix #165 overview_row");
+  });
+
+  it("surfaces active ci_watches and scheduled waiting_detail in Working and excludes expired CI watches", async () => {
+    const { hub } = makeHub();
+    const nowMs = Date.now();
+    const futureMs = nowMs + 3_600_000;
+
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+
+    // Active CI watch on PR with 2 pending IDs -> kept in Working with wait_kind="ci".
+    seedAgent(hub, { name: "w-ci-pr", displayName: "CI PR Worker", sessionId: "sess-ci-pr", spawnedBy: "lead", briefTitle: "Implement #159" });
+    hub.board.sql.exec(
+      "INSERT INTO ci_watches (agent, repo, target, sha, event, ids, pending, failure_only, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "w-ci-pr", "org/agentix", "#159", "", "workflow_run", "[101,102]", "[101,102]", 0, futureMs,
+    );
+
+    // Active CI watch on SHA with failure_only=1.
+    seedAgent(hub, { name: "w-ci-sha", displayName: "CI SHA Worker", sessionId: "sess-ci-sha", spawnedBy: "lead", briefTitle: "Deploy check" });
+    hub.board.sql.exec(
+      "INSERT INTO ci_watches (agent, repo, target, sha, event, ids, pending, failure_only, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "w-ci-sha", "org/infra", "1234567890abcdef1234567890abcdef12345678", "1234567890abcdef1234567890abcdef12345678", "check_suite", "[]", "[]", 1, futureMs,
+    );
+
+    // Expired CI watch -> must NOT appear as waiting.
+    seedAgent(hub, { name: "w-ci-expired", displayName: "Expired CI", sessionId: "sess-ci-expired", spawnedBy: "lead", briefTitle: "Old PR" });
+    hub.board.sql.exec(
+      "INSERT INTO ci_watches (agent, repo, target, sha, event, ids, pending, failure_only, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "w-ci-expired", "org/agentix", "#88", "", "workflow_run", "[]", "[]", 0, nowMs - 10_000,
+    );
+
+    // Scheduled wake with title vs empty title falling back to wake text.
+    seedAgent(hub, { name: "w-sched", displayName: "Scheduled Watch", sessionId: "sess-sched", spawnedBy: "lead", briefTitle: "Long-lived brief" });
+    hub.board.sql.exec(
+      "INSERT INTO later (sender, channel, title, text, recipients, at) VALUES (?, ?, ?, ?, ?, ?)",
+      "w-sched", "w-sched", "Check `eval_v2` #12", "Body text", JSON.stringify(["w-sched"]), futureMs,
+    );
+    seedAgent(hub, { name: "w-sched-notitle", displayName: "Untitled Wake", sessionId: "sess-sched-notitle", spawnedBy: "lead", briefTitle: "Fallback brief" });
+    hub.board.sql.exec(
+      "INSERT INTO later (sender, channel, title, text, recipients, at) VALUES (?, ?, ?, ?, ?, ?)",
+      "w-sched-notitle", "w-sched-notitle", "", "Verify **batch_01** completion\nMore details", JSON.stringify(["w-sched-notitle"]), futureMs,
+    );
+
+    // Flood with 62 recent Done tracks to confirm ci_watches survive preRank's 60-track cap.
+    for (let i = 0; i < 62; i += 1) {
+      const name = `done-flood-${i}`;
+      seedAgent(hub, { name, displayName: `Done ${i}`, sessionId: `sess-${name}`, spawnedBy: "lead" });
+      hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = ?", nowMs - (i + 1) * 1000, name);
+    }
+
+    const parsed = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    const byName = new Map(parsed.tracks.map((t) => [t.name, t]));
+
+    expect(byName.get("w-ci-pr")?.wait_kind).toBe("ci");
+    expect(byName.get("w-ci-pr")?.waiting_detail).toBe("CI agentix #159 (2 left)");
+    expect(byName.get("w-ci-sha")?.wait_kind).toBe("ci");
+    expect(byName.get("w-ci-sha")?.waiting_detail).toBe("CI infra 1234567 (on failure)");
+    expect(byName.get("w-ci-expired")?.wait_kind ?? null).toBeNull();
+    expect(byName.get("w-sched")?.wait_kind).toBe("schedule");
+    expect(byName.get("w-sched")?.waiting_detail).toBe("Check eval_v2 #12");
+    expect(byName.get("w-sched-notitle")?.wait_kind).toBe("schedule");
+    expect(byName.get("w-sched-notitle")?.waiting_detail).toBe("Verify batch_01 completion");
+  });
+
+  it("rejects stale liveBoard cached active_steps across turn boundaries, guards untitled/user headings, preserves __ identifiers, and avoids subagent tool churn", async () => {
+    const nowMs = Date.now();
+    const runnerNowSec = nowMs / 1000;
+    const { hub } = makeHub({
+      now: runnerNowSec,
+      asking: [],
+      working: ["sess-stale-snap", "sess-stale-step", "sess-codex-int", "sess-untitled", "sess-human-md", "sess-dunder"],
+      poses: {},
+      active_steps: {
+        "sess-stale-step": "Old step A from previous turn",
+        "sess-codex-int": "Run __init__.py and foo__bar checks",
+      },
+      active_step_ts: {
+        "sess-stale-step": runnerNowSec - 30,
+        "sess-codex-int": Math.floor(runnerNowSec),
+      },
+      subagents: {
+        "sess-lead": [
+          {
+            id: "sub-1",
+            title: "Codebase Researcher",
+            working: true,
+            pose: "working",
+            updated: runnerNowSec,
+            since: runnerNowSec - 10,
+            activity: "Read /tmp/random_file.ts",
+          },
+        ],
+      },
+    });
+
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+
+    // 1) Stale step timestamp (emitted 30s ago, before this turn started 2s ago) must NOT leak.
+    seedAgent(hub, { name: "w-stale-step", displayName: "Stale Step", sessionId: "sess-stale-step", spawnedBy: "lead", working: 1, briefTitle: "Turn 2 mission" });
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-stale-step'", nowMs - 5_000);
+    hub.board.sql.exec(
+      "INSERT INTO steps (agent, step, role, text, ts) VALUES (?, 1, 'user', ?, ?)",
+      "w-stale-step", "New turn started", nowMs - 2_000,
+    );
+
+    // 2) Whole-second Codex rollout active_step_ts in the current turn IS accepted, and preserves __init__.py & foo__bar.
+    seedAgent(hub, { name: "w-codex-int", displayName: "Codex Int", sessionId: "sess-codex-int", spawnedBy: "lead", working: 1, briefTitle: "Codex task" });
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-codex-int'", nowMs - 5_000);
+    hub.board.sql.exec(
+      "INSERT INTO steps (agent, step, role, text, ts) VALUES (?, 1, 'user', ?, ?)",
+      "w-codex-int", "Continue task", nowMs - 100,
+    );
+
+    // 3) Untitled board post `## lead#2\nFrom lead, 2026-12-27 20:00` must NOT capture the `From ...` line.
+    seedAgent(hub, { name: "w-untitled", displayName: "Untitled Post", sessionId: "sess-untitled", spawnedBy: "lead", working: 1, briefTitle: "Fallback brief" });
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-untitled'", nowMs - 5_000);
+    hub.board.sql.exec(
+      "INSERT INTO steps (agent, step, role, text, ts) VALUES (?, 1, 'user', ?, ?)",
+      "w-untitled",
+      "New posts for you on the board, w-untitled. [Message from other agent(s)]\n\n## lead#2\nFrom lead, 2026-12-27 20:00\n\nBody text",
+      nowMs - 1_000,
+    );
+
+    // 4) Direct human message containing a Markdown heading `## #123 prior iteration` must NOT be parsed as a board post title.
+    seedAgent(hub, { name: "w-human-md", displayName: "Human MD", sessionId: "sess-human-md", spawnedBy: "lead", working: 1, briefTitle: "Human task brief" });
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-human-md'", nowMs - 5_000);
+    hub.board.sql.exec(
+      "INSERT INTO steps (agent, step, role, text, ts) VALUES (?, 1, 'user', ?, ?)",
+      "w-human-md",
+      "Please compare:\n\n## #123 prior iteration\nDetails here",
+      nowMs - 1_000,
+    );
+
+    // 5) cleanLine strips prose `__bold phrase__` while keeping `__init__.py` and `foo__bar` verbatim.
+    seedAgent(hub, { name: "w-dunder", displayName: "Dunder", sessionId: "sess-dunder", spawnedBy: "lead", working: 1, briefTitle: "Brief" });
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-dunder'", nowMs - 5_000);
+    hub.board.sql.exec(
+      "INSERT INTO user_messages (id, agent, channel, seq, text, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?, ?)",
+      "msg_dunder", "w-dunder", "w-dunder", "__Important check__ on __init__.py and foo__bar (#12)", nowMs - 500, nowMs - 500,
+    );
+
+    const parsed = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    const byName = new Map(parsed.tracks.map((t) => [t.name, t]));
+
+    expect(byName.get("w-stale-step")?.working_detail).toBe("Turn 2 mission");
+    expect(byName.get("w-codex-int")?.working_detail).toBe("Run __init__.py and foo__bar checks");
+    expect(byName.get("w-untitled")?.working_detail).toBe("Fallback brief");
+    expect(byName.get("w-human-md")?.working_detail).toBe("Human task brief");
+    expect(byName.get("w-dunder")?.working_detail).toBe("Important check on __init__.py and foo__bar (#12)");
+    // Live subagent must not leak volatile `activity` into `working_detail` or `summary`.
+    expect(byName.get("sub-1")?.working_detail).toBeNull();
+    expect(byName.get("sub-1")?.summary).toBe("");
+
+    // 6) Cached liveBoard snapshot predating a new turn must NOT leak its old active_steps either.
+    seedAgent(hub, { name: "w-stale-snap", displayName: "Stale Snap", sessionId: "sess-stale-snap", spawnedBy: "lead", working: 1, briefTitle: "Fresh turn brief" });
+    const cachedAt = nowMs - 800;
+    hub.boardLiveCache.set("cloud", {
+      at: cachedAt,
+      data: {
+        asking: [],
+        working: ["sess-stale-snap"],
+        poses: {},
+        active_steps: { "sess-stale-snap": "Turn 1 step A" },
+        subagents: {},
+      },
+    });
+    hub.boardLiveAt = cachedAt;
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-stale-snap'", cachedAt + 100);
+    hub.board.sql.exec(
+      "INSERT INTO steps (agent, step, role, text, ts) VALUES (?, 1, 'user', ?, ?)",
+      "w-stale-snap", "Turn 2 start", cachedAt + 200,
+    );
+
+    const parsedCached = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    const snapTrack = parsedCached.tracks.find((t) => t.name === "w-stale-snap");
+    expect(snapTrack?.working_detail).toBe("Fresh turn brief");
+  });
+
+  it("keeps current-turn working_detail across mid-turn steer (turn_start=false) and invalidates boardLiveAt on progress SSE", async () => {
+    let fakeNow = Date.now();
+    let liveStep = "Build";
+    let liveStepTsSec = fakeNow / 1000;
+    const { sql } = makeSql();
+    const sockets: { ws: Record<string, unknown>; tags: string[] }[] = [];
+    let eventsTunnelId: number | null = null;
+    const ctx = {
+      storage: { sql, async getAlarm() { return null; }, setAlarm() {} },
+      setWebSocketAutoResponse() {},
+      getWebSocketAutoResponseTimestamp() { return null; },
+      acceptWebSocket(ws: Record<string, unknown>, tags: string[]) { sockets.push({ ws, tags }); },
+      getWebSockets(tag?: string) { return (tag ? sockets.filter((s) => s.tags.includes(tag)) : sockets).map((s) => s.ws); },
+      getTags(ws: Record<string, unknown>) { return sockets.find((s) => s.ws === ws)?.tags ?? []; },
+      waitUntil(p: Promise<unknown>) { void p; },
+    };
+    const hub = new Hub(ctx as never, { HUB_KEY: "hub-secret", APP_KEY: "app-secret" } as never);
+    vi.spyOn(hub.board, "now").mockImplementation(() => fakeNow);
+    let attachment: Record<string, unknown> = { ready: true, default: true };
+    const ws = {
+      readyState: 1,
+      send(raw: string) {
+        const msg = JSON.parse(raw) as { type?: string; id?: number; path?: string };
+        if (msg.type === "http" && msg.path?.startsWith("/v1/events") && msg.id != null) {
+          eventsTunnelId = msg.id;
+          queueMicrotask(() => {
+            void hub.webSocketMessage(this as never, JSON.stringify({
+              type: "http_head", id: msg.id, status: 200, headers: { "Content-Type": "text/event-stream" },
+            }));
+          });
+        } else if (msg.type === "http" && msg.path === "/v1/board" && msg.id != null) {
+          const bytes = new TextEncoder().encode(JSON.stringify({
+            now: fakeNow / 1000,
+            asking: [],
+            working: ["sess-steer"],
+            poses: { "sess-steer": "working" },
+            active_steps: { "sess-steer": liveStep },
+            active_step_ts: { "sess-steer": liveStepTsSec },
+            subagents: {},
+          }));
+          queueMicrotask(() => {
+            void hub.webSocketMessage(this as never, JSON.stringify({
+              type: "http_head", id: msg.id, status: 200, headers: { "Content-Type": "application/json" },
+            }));
+            void hub.webSocketMessage(this as never, JSON.stringify({
+              type: "http_body", id: msg.id, data: Buffer.from(bytes).toString("base64"),
+            }));
+            void hub.webSocketMessage(this as never, JSON.stringify({
+              type: "http_end", id: msg.id,
+            }));
+          });
+        }
+      },
+      deserializeAttachment() { return attachment; },
+      serializeAttachment(next: Record<string, unknown>) { attachment = next; },
+    };
+    ctx.acceptWebSocket(ws, ["cloud"]);
+    hub.webSocketMessage(ws as never, JSON.stringify({
+      type: "hello",
+      home: "~",
+      engines: { codex: { models: ["gpt-6.3"], default: "gpt-6.3" } },
+      busy: [],
+      default: true,
+    }));
+
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+    seedAgent(hub, { name: "w-steer", displayName: "Steer Worker", sessionId: "sess-steer", spawnedBy: "lead", working: 1, briefTitle: "Brief" });
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-steer'", fakeNow - 10_000);
+
+    // Turn 1 opens at fakeNow - 5000; step "Build" emitted at fakeNow - 4000.
+    fakeNow -= 5_000;
+    hub.webSocketMessage(ws as never, JSON.stringify({
+      type: "step", agent: "w-steer", session_id: "sess-steer", role: "user", text: "Start turn 1", key: "h-sess-steer:u1",
+    }));
+    fakeNow += 1_000;
+    liveStep = "Build";
+    liveStepTsSec = fakeNow / 1000;
+
+    // Initial overview caches "Build" inside boardLiveCache.
+    const first = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    expect(first.tracks.find((t) => t.name === "w-steer")?.working_detail).toBe("Build");
+
+    // 260ms later (< 1.5s BOARD_LIVE_FRESH_MS), runner updates plan to "Verify" and emits SSE progress.
+    fakeNow += 260;
+    liveStep = "Verify";
+    liveStepTsSec = fakeNow / 1000;
+    expect(eventsTunnelId).not.toBeNull();
+    const sseChunk = `data: ${JSON.stringify({ type: "progress", seq: 1, session: "sess-steer", progress: { groups: [{ steps: [{ id: "c0", title: "Verify", status: "working" }] }] } })}\n\n`;
+    hub.webSocketMessage(ws as never, JSON.stringify({
+      type: "http_body",
+      id: eventsTunnelId,
+      data: Buffer.from(sseChunk).toString("base64"),
+    }));
+
+    const afterProgress = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    expect(afterProgress.tracks.find((t) => t.name === "w-steer")?.working_detail).toBe("Verify");
+
+    // 2s later, mid-turn steer (`turn_start: false`) arrives: must NOT wipe out "Verify" (step emitted before steer).
+    fakeNow += 2_000;
+    hub.webSocketMessage(ws as never, JSON.stringify({
+      type: "step", agent: "w-steer", session_id: "sess-steer", role: "user", text: "Also check app", key: "h-sess-steer:u2", turn_start: false,
+    }));
+    const afterSteer = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    expect(afterSteer.tracks.find((t) => t.name === "w-steer")?.working_detail).toBe("Verify");
+
+    // 2s later, a genuine new turn (`turn_start` omitted / true) arrives: old "Verify" IS cleared back to "Brief".
+    fakeNow += 2_000;
+    hub.webSocketMessage(ws as never, JSON.stringify({
+      type: "step", agent: "w-steer", session_id: "sess-steer", role: "user", text: "Turn 2 start", key: "h-sess-steer:u3",
+    }));
+    const afterNewTurn = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    expect(afterNewTurn.tracks.find((t) => t.name === "w-steer")?.working_detail).toBe("Brief");
   });
 });

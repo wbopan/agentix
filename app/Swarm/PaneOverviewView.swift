@@ -11,8 +11,9 @@ import UIKit
 // Proposal A · Calm State Stream: companion collateral for the current conversation without
 // multi-tab chrome or inline thread image clutter.
 // - Coordinator: deterministic 4-section thread list (Needs Attention, Working, Idle, Archived)
-//   with clear mission (`briefTitle`) + live status/milestone lines; deliverables & references
-//   live in `Files` (deduplicated, >7d artifacts collapsed); upcoming wakes live in `Scheduled`.
+//   with a single subtitle line under every track title (`Failed`/`Needs input`/`Unread`,
+//   `Working`/`Waiting`, or `briefTitle`); deliverables & references live in `Files`
+//   (deduplicated, >7d artifacts collapsed); upcoming wakes live in `Scheduled`.
 // - Worker: workspace repo/branch, recent deliverables, workspace files, references, connected
 //   peers, and active background webpages/desktops.
 
@@ -427,27 +428,41 @@ struct PaneOverviewView: View {
         case archived
     }
 
+    private struct TrackSubtitle {
+        let badgeLabel: String?
+        let badgeTint: Color
+        let badgeWeight: Font.Weight
+        let text: String
+    }
+
+    private func trackSubtitle(for track: OverviewTrack, bucket: TrackBucket, isLiveWorking: Bool, isWaitOnly: Bool) -> TrackSubtitle {
+        switch bucket {
+        case .needsAttention:
+            if track.status == .failed {
+                TrackSubtitle(badgeLabel: "Failed", badgeTint: .red, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
+            } else if track.status == .needsInput {
+                TrackSubtitle(badgeLabel: "Needs input", badgeTint: Color.orange, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
+            } else {
+                TrackSubtitle(badgeLabel: "Unread", badgeTint: Color.accentColor, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
+            }
+        case .working:
+            if isLiveWorking {
+                TrackSubtitle(badgeLabel: "Working", badgeTint: Color.primary, badgeWeight: .medium, text: plain(track.workingSubtitle))
+            } else if isWaitOnly {
+                TrackSubtitle(badgeLabel: "Waiting", badgeTint: Color.ink2, badgeWeight: .medium, text: plain(track.waitingSubtitle))
+            } else {
+                TrackSubtitle(badgeLabel: nil, badgeTint: Color.ink2, badgeWeight: .regular, text: plain(track.missionText))
+            }
+        case .idle, .archived:
+            TrackSubtitle(badgeLabel: nil, badgeTint: Color.ink2, badgeWeight: .regular, text: plain(track.missionText))
+        }
+    }
+
     private func trackRow(_ track: OverviewTrack, look: Look, bucket: TrackBucket) -> some View {
         let peer = track.asPeerAgent
         let isLiveWorking = track.status == .working
-        let isWatchOnly = bucket == .working && !isLiveWorking && track.hasScheduledWatch
-        let mission = plain(track.missionText)
-        let detail = plain(track.statusDetailText)
-
-        let statusBadge: (label: String, tint: Color, weight: Font.Weight)? = switch bucket {
-        case .needsAttention:
-            if track.status == .failed {
-                ("Failed", .red, .semibold)
-            } else if track.status == .needsInput {
-                ("Waiting", .orange, .semibold)
-            } else {
-                ("Unread", Color.accentColor, .semibold)
-            }
-        case .working:
-            isLiveWorking ? ("Working", Color.primary, .medium) : nil
-        case .idle, .archived:
-            nil
-        }
+        let isWaitOnly = bucket == .working && !isLiveWorking && track.hasActiveWait
+        let subtitle = trackSubtitle(for: track, bucket: bucket, isLiveWorking: isLiveWorking, isWaitOnly: isWaitOnly)
 
         return Button {
             guard !nav.isIgnoringDrawerTap else { return }
@@ -472,31 +487,29 @@ struct PaneOverviewView: View {
                                 .background(Color.pillFill, in: Capsule())
                         }
                         Spacer(minLength: 6)
-                        trackRightMeta(track, isWatchOnly: isWatchOnly)
+                        trackRightMeta(track, isWaitOnly: isWaitOnly)
                     }
 
-                    if !mission.isEmpty {
-                        model.agentText(mission, size: 13)
-                            .font(.ui(size: 13))
-                            .foregroundStyle(Color.ink2)
-                            .lineLimit(1)
-                            .agentSpans()
-                    }
-
-                    if let statusBadge {
+                    if let badgeLabel = subtitle.badgeLabel {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(statusBadge.label)
-                                .font(.ui(size: 12.5, weight: statusBadge.weight))
-                                .foregroundStyle(statusBadge.tint)
+                            Text(badgeLabel)
+                                .font(.ui(size: 12.5, weight: subtitle.badgeWeight))
+                                .foregroundStyle(subtitle.badgeTint)
                                 .fixedSize()
-                            if !detail.isEmpty {
-                                model.agentText(detail, size: 12.5)
+                            if !subtitle.text.isEmpty {
+                                model.agentText(subtitle.text, size: 12.5)
                                     .font(.ui(size: 12.5))
                                     .foregroundStyle(Color.ink2)
                                     .lineLimit(1)
                                     .agentSpans()
                             }
                         }
+                    } else if !subtitle.text.isEmpty {
+                        model.agentText(subtitle.text, size: 13)
+                            .font(.ui(size: 13))
+                            .foregroundStyle(Color.ink2)
+                            .lineLimit(1)
+                            .agentSpans()
                     }
                 }
             }
@@ -511,19 +524,20 @@ struct PaneOverviewView: View {
     }
 
     @ViewBuilder
-    private func trackRightMeta(_ track: OverviewTrack, isWatchOnly: Bool) -> some View {
+    private func trackRightMeta(_ track: OverviewTrack, isWaitOnly: Bool) -> some View {
+        let hasWakeClock = (track.nextWake ?? 0) > 0
         HStack(spacing: 6) {
             if let wake = track.nextWake, wake > 0 {
                 HStack(spacing: 3) {
                     Image(systemName: "clock")
                         .font(.system(size: ui(10.5), weight: .medium))
-                    Text(isWatchOnly ? "Next \(clock(wake))" : clock(wake))
+                    Text(clock(wake))
                         .font(.ui(size: 12))
                         .monospacedDigit()
                 }
                 .foregroundStyle(Color(.tertiaryLabel))
             }
-            if !isWatchOnly, let timeText = trackTimestamp(track) {
+            if !(isWaitOnly && hasWakeClock), let timeText = trackTimestamp(track) {
                 Text(timeText)
                     .font(.ui(size: 12))
                     .monospacedDigit()
@@ -581,7 +595,7 @@ struct PaneOverviewView: View {
                     case .needsInput, .ready, .failed: .needsAttention
                     case .archived: .archived
                     case .working: .working
-                    case .idle: track.hasScheduledWatch ? .working : .idle
+                    case .idle: track.hasActiveWait ? .working : .idle
                     }
                     trackRow(track, look: resolvedLook(for: track, in: looks), bucket: bucket)
                 }

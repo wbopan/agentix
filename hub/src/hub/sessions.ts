@@ -139,9 +139,9 @@ export function buildSessionList(h: Hub, runnerLists: Row[], answered: string[],
 export async function liveBoard(h: Hub, waitMs = BOARD_LIVE_WAIT_MS): Promise<[string, Row][]> {
   const runners = machines.liveRunners(h);
   if (!runners.length) return [];
-  const now = Date.now();
+  const now = h.board.now();
   const cachedSnapshot = (maxAgeMs: number): [string, Row][] => {
-    const refNow = Date.now();
+    const refNow = h.board.now();
     const out: [string, Row][] = [];
     for (const [name] of runners) {
       const entry = h.boardLiveCache.get(name);
@@ -158,7 +158,7 @@ export async function liveBoard(h: Hub, waitMs = BOARD_LIVE_WAIT_MS): Promise<[s
     const req = machines.askAll(h, "GET", "/v1/board")
       .then((answers) => {
         if (h.boardLiveGen === gen) {
-          const doneAt = Date.now();
+          const doneAt = h.board.now();
           for (const [name, data] of answers) {
             h.boardLiveCache.set(name, { at: doneAt, data });
           }
@@ -183,7 +183,7 @@ export async function liveBoard(h: Hub, waitMs = BOARD_LIVE_WAIT_MS): Promise<[s
   }
   const byMachine = new Map<string, Row>(res);
   const merged: [string, Row][] = [];
-  const mergedNow = Date.now();
+  const mergedNow = h.board.now();
   for (const [name] of runners) {
     const live = byMachine.get(name);
     if (live) {

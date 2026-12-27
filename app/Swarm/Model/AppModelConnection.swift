@@ -37,6 +37,9 @@ extension AppModel {
             boot = ""
             watermarks.reset()
             agentStates.restartStream()
+            overviewRefresh.reset()
+            for task in overviewRefreshTasks.values { task.cancel() }
+            overviewRefreshTasks.removeAll()
         }
         if loadedOnce {
             reconnecting = true
@@ -677,21 +680,55 @@ extension AppModel {
         overviewBySession[sessionID]
     }
 
+    func visibleOverviewParents(referencing sid: String, includeSelf: Bool = true) -> [String] {
+        visibleSessionIDs.filter { id in
+            (includeSelf && id == sid)
+                || peersBySession.peek(id)?.contains(where: { $0.session == sid }) == true
+                || overviewBySession.peek(id)?.tracks.contains(where: { $0.session == sid }) == true
+                || overviewBySession.peek(id)?.connected.contains(where: { $0.session == sid }) == true
+        }
+    }
+
+    func scheduleOverviewRefresh(for sessionID: String, debounce: Duration = .zero) {
+        guard !sessionID.isEmpty else { return }
+        if debounce == .zero {
+            overviewRefreshTasks.removeValue(forKey: sessionID)?.cancel()
+            Task { await self.loadOverview(sessionID) }
+            return
+        }
+        if overviewRefreshTasks[sessionID] != nil { return }
+        overviewRefreshTasks[sessionID] = Task { [weak self] in
+            try? await Task.sleep(for: debounce)
+            guard let self, !Task.isCancelled else { return }
+            self.overviewRefreshTasks.removeValue(forKey: sessionID)
+            await self.loadOverview(sessionID)
+        }
+    }
+
     func loadOverview(_ sessionID: String) async {
         guard !sessionID.isEmpty else { return }
-        guard !loadingOverview.contains(sessionID) else { return }
+        guard overviewRefresh.beginFetch(sessionID) else { return }
         loadingOverview.insert(sessionID)
-        defer { loadingOverview.remove(sessionID) }
-        if let fetched = try? await api.overview(sessionID) {
-            overviewFetchedAt[sessionID] = Date().timeIntervalSince1970
-            if overviewBySession.peek(sessionID) != fetched {
-                overviewBySession[sessionID] = fetched
+        var shouldRerun = false
+        repeat {
+            let startedAt = Date().timeIntervalSince1970
+            let fetched = try? await api.overview(sessionID)
+            if let fetched {
+                overviewFetchedAt[sessionID] = Date().timeIntervalSince1970
+                if overviewBySession.peek(sessionID) != fetched {
+                    overviewBySession[sessionID] = fetched
+                }
+                let allPeers = (fetched.tracks + fetched.connected).map(\.asPeerAgent)
+                if !allPeers.isEmpty {
+                    rememberLooks(for: allPeers, parentID: sessionID)
+                }
             }
-            let allPeers = (fetched.tracks + fetched.connected).map(\.asPeerAgent)
-            if !allPeers.isEmpty {
-                rememberLooks(for: allPeers, parentID: sessionID)
+            shouldRerun = overviewRefresh.finishFetch(sessionID, startedAt: startedAt, succeeded: fetched != nil) && !Task.isCancelled
+            if shouldRerun {
+                _ = overviewRefresh.beginFetch(sessionID)
             }
-        }
+        } while shouldRerun
+        loadingOverview.remove(sessionID)
     }
 
     /// Returns the server overview reconciled with live SSE agent states, or a local fallback
@@ -705,12 +742,12 @@ extension AppModel {
             cwd: details[sessionID]?.state.cwd ?? summary(sessionID)?.cwd,
             liveState: { self.agentState($0) }
         )
-        overview.tracks = overview.tracks.map { reconcileOverviewTrack($0, now: now) }
-        overview.connected = overview.connected.map { reconcileOverviewTrack($0, now: now) }
+        overview.tracks = overview.tracks.map { reconcileOverviewTrack($0, parentID: sessionID, now: now) }
+        overview.connected = overview.connected.map { reconcileOverviewTrack($0, parentID: sessionID, now: now) }
         return overview
     }
 
-    private func reconcileOverviewTrack(_ track: OverviewTrack, now: Double) -> OverviewTrack {
+    private func reconcileOverviewTrack(_ track: OverviewTrack, parentID: String, now: Double) -> OverviewTrack {
         var next = track
         if (track.archivedAt ?? 0) > 0 || track.session.map(archivedSessions.contains) == true {
             next.archivedAt = track.archivedAt ?? now * 1000
@@ -718,7 +755,13 @@ extension AppModel {
             next.statusReason = nil
             next.unread = false
             next.nextWake = nil
+            next.workingDetail = nil
+            next.waitingDetail = nil
+            next.waitKind = nil
             return next
+        }
+        if overviewRefresh.shouldClearWorkingDetail(parentID: parentID, track: track) {
+            next.workingDetail = nil
         }
         if let sid = next.session, (readStates[sid] != nil || summary(sid) != nil) {
             let stillUnread = hasFreshUnread(sid, now: now)

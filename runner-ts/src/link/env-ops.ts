@@ -82,6 +82,7 @@ export function stepFrame(s: Session, item: Item, text: string): StepMessage {
     key: `h-${s.id}:${item.id}`,
   };
   if (role === "user" && item.message_id) step.message_id = item.message_id;
+  if (role === "user" && item.turn_start === false) step.turn_start = false;
   if (tool && !item.tool?.msg && item.tool?.status !== "running") {
     try {
       const io = s.fullItem(item.id, "board")?.tool?.io;

@@ -1647,7 +1647,9 @@ public func ago(_ ts: Double) -> String {
 /// A line of markdown as plain text, for previews.
 public func plain(_ text: String) -> String {
     var s = text.replacingOccurrences(of: "\n", with: " ")
-    for mark in ["**", "`", "__"] { s = s.replacingOccurrences(of: mark, with: "") }
+    s = s.replacingOccurrences(of: "`", with: "")
+    s = s.replacingOccurrences(of: #"\*\*(?=\S)(.+?)(?<=\S)\*\*"#, with: "$1", options: .regularExpression)
+    s = s.replacingOccurrences(of: #"(?<!\w)__(?=\S)([^_\n]*[\s\p{Han}][^_\n]*)(?<=\S)__(?!\w)"#, with: "$1", options: .regularExpression)
     s = s.replacingOccurrences(of: #"\[([^\]]*)\]\([^)]*\)?"#, with: "$1", options: .regularExpression)
     s = s.replacingOccurrences(of: #"(^|\s)(#{1,6}|[-*])\s"#, with: "$1", options: .regularExpression)
     s = s.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)

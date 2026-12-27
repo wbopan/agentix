@@ -710,7 +710,7 @@ export class Board {
     this.sql.exec("UPDATE agents SET local_busy = ? WHERE name = ?", busy ? 1 : 0, agentName);
   }
 
-  step(agent: string, role: string, tool: string | null, text: string, key: string | null, toolIO: string | null = null): boolean {
+  step(agent: string, role: string, tool: string | null, text: string, key: string | null, toolIO: string | null = null, turnStart = true): boolean {
     if (key) {
       const floor = this.one(
         "SELECT max(step) AS step FROM steps WHERE agent = ? AND (key LIKE 'move:%' OR key LIKE 'recycle:%')",
@@ -726,7 +726,7 @@ export class Board {
       }
     }
     const next = (this.one("SELECT max(step) AS step FROM steps WHERE agent = ?", agent)?.step ?? 0) + 1;
-    this.sql.exec("INSERT INTO steps (agent, step, role, tool, text, ts, key, tool_io) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", agent, next, role, tool, text, this.now(), key, toolIO);
+    this.sql.exec("INSERT INTO steps (agent, step, role, tool, text, ts, key, tool_io, turn_start) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", agent, next, role, tool, text, this.now(), key, toolIO, turnStart ? 1 : 0);
     return true;
   }
 

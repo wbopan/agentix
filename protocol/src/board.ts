@@ -144,6 +144,9 @@ export type OverviewTrackRelation = z.infer<typeof OverviewTrackRelation>;
 export const OverviewDeliverableKind = z.enum(["image", "html", "markdown", "pdf", "code", "file", "link"]);
 export type OverviewDeliverableKind = z.infer<typeof OverviewDeliverableKind>;
 
+export const OverviewWaitKind = z.enum(["schedule", "ci"]);
+export type OverviewWaitKind = z.infer<typeof OverviewWaitKind>;
+
 export const OverviewDeliverable = z.object({
   id: z.string(),
   name: z.string(),
@@ -183,6 +186,9 @@ export const OverviewTrack = z.object({
   unread: z.boolean(),
   next_wake: z.number().nullable().optional(),
   next_wake_title: z.string().nullable().optional(),
+  working_detail: z.string().nullable().optional(),
+  waiting_detail: z.string().nullable().optional(),
+  wait_kind: OverviewWaitKind.nullable().optional(),
   subagent: z.boolean(),
   since: z.number().optional(),
   artifacts: z.array(OverviewDeliverable),
