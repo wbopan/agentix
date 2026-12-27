@@ -28,7 +28,7 @@ import {
   stripNoReplyLines,
 } from "../src/transcript/shape";
 import { boardInput } from "../src/transcript/board";
-import { claudeRow, codexRow, row, sentence } from "../src/text/tools";
+import { claudeRow, codexRow, extractCodexExec, row, sentence } from "../src/text/tools";
 import { buildOfferedEngines } from "../src/link/env-ops";
 import { stripHiddenBlocks } from "../src/transcript/text";
 
@@ -63,10 +63,27 @@ describe("explicit messaging", () => {
     expect(claudeTool("exec", { input }, 3).msg).toMatchObject({ bubbles: ["Hi"], suggested_replies: [] });
   });
 
-  it.each(["\\u0041", "\\x41"])("keeps a partial %s escape at the scalar fallback limit", (escape) => {
+  it.each(["\\u0041", "\\x41"])("preserves %s across the preview boundary in messages only", (escape) => {
     const prefix = "a".repeat(510);
     const input = `tools.mcp__agentix__send_message({text:'${prefix}${escape}\\n\\nB',last_message:flag})`;
-    expect(claudeTool("exec", { input }, 3).msg).toMatchObject({ bubbles: [prefix + escape.slice(0, 2)] });
+    expect(claudeTool("exec", { input }, 3).msg).toMatchObject({ bubbles: [prefix + "A", "B"] });
+    const command = `tools.exec_command({cmd:'${prefix}${escape}\\n\\nB'})`;
+    expect(extractCodexExec({ input: command })).toEqual([prefix + escape.slice(0, 2), "exec"]);
+  });
+
+  it("retains all four bubbles when a late interpolation forces scalar fallback", () => {
+    const body = "First\n\nSecond\n\n" + "x".repeat(500) + " end\n\nSee ${link}";
+    const input = "tools.mcp__agentix__send_message({text:`" + body + "`,last_message:true})";
+    const receipt = "Sent msg_1, msg_2, msg_3, msg_4 (4 bubbles).";
+    expect(claudeTool("exec", { input }, 3, receipt).msg).toMatchObject({
+      bubbles: body.split("\n\n"), last_message: true,
+    });
+  });
+
+  it("keeps the full edit when another field is dynamic", () => {
+    const text = "🚲".repeat(530) + " end";
+    const input = `tools.mcp__agentix__update_message({message_id:'msg_1',text:'${text}',card:card})`;
+    expect(claudeTool("exec", { input }, 3).msg).toEqual({ message_id: "msg_1", text });
   });
 
   it.each(["", "'})"])("preserves malformed escapes in a complete or partial call", (suffix) => {

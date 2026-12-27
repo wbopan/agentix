@@ -420,6 +420,7 @@ const JS_NUM = /-?[0-9]+(?:\.[0-9]+)?/y;
 const JS_ALL_TOOLS_QUERY =
   /ALL_TOOLS(?![\p{L}\p{N}_])[^\n;]{0,160}?(?:includes|startsWith|===|==)\s*\(?\s*["'`]([^"'`]{1,48})["'`]|ALL_TOOLS(?![\p{L}\p{N}_])[^\n;]{0,160}?\/([^/\n]{1,48})\/[a-z]*\.test/u;
 const JS_STR_VALUE_CAP = 512;
+const JS_LITERAL_VALUE_CAP = 1 << 20;
 const QUOTES = "\"'`";
 
 /** The sticky match of `re` at `i`, as [text, end], or null. */
@@ -465,7 +466,7 @@ function jsSkipWsAndComments(raw: string, i: number): number {
 
 /** Scan to the closing quote even for capped previews. Only unescaped template
  *  interpolations make a string dynamic. Never evaluate the expression. */
-function jsReadString(raw: string, i: number, maxChars = JS_STR_VALUE_CAP): [value: string, next: number, dynamic: boolean] {
+function jsReadString(raw: string, i: number, maxChars: number): [value: string, next: number, dynamic: boolean] {
   const quote = raw[i];
   let dynamic = false;
   let j = i + 1;
@@ -507,7 +508,7 @@ const setOwn = (o: Args, k: string, v: unknown) =>
 
 /** The top-level scalar fields of the JS object literal at `start` (after the call's `(`), without failing on long
  *  string values or reading into string contents. Nested objects and arrays are skipped. */
-function parseJsObjectTop(raw: string, start: number): Args {
+function parseJsObjectTop(raw: string, start: number, textCap = JS_STR_VALUE_CAP): Args {
   const n = raw.length;
   let i = jsSkipWsAndComments(raw, start);
   if (i >= n || raw[i] !== "{") return {};
@@ -544,7 +545,7 @@ function parseJsObjectTop(raw: string, start: number): Args {
     const ch = raw[i];
     if (QUOTES.includes(ch)) {
       let val: string;
-      [val, i] = jsReadString(raw, i);
+      [val, i] = jsReadString(raw, i, key === "text" ? textCap : JS_STR_VALUE_CAP);
       if (!hasOwn(parsed, key)) setOwn(parsed, key, val);
     } else if (ch === "{") i = jsSkipBalanced(raw, i, "{", "}");
     else if (ch === "[") i = jsSkipBalanced(raw, i, "[", "]");
@@ -666,7 +667,7 @@ function jsLiteral(raw: string, i: number): unknown {
       out.push(ch);
       i++;
     } else if (QUOTES.includes(ch)) {
-      const [v, next, dynamic] = jsReadString(raw, i, 1 << 20);
+      const [v, next, dynamic] = jsReadString(raw, i, JS_LITERAL_VALUE_CAP);
       if (dynamic) return null;
       i = next;
       out.push(JSON.stringify(v));
@@ -719,7 +720,9 @@ export function extractCodexMessaging(a: Args): CodexMessaging | null {
     const [, server, mtool] = splitMax(tname, "__", 2);
     if (!server.includes("agentix") || !hasOwn(CODEX_MSG_PRIORITY, mtool)) continue;
     const lit = jsLiteral(raw, jsSkipWsAndComments(raw, argPos));
-    const obj = isDict(lit) ? lit : parseJsObjectTop(raw, argPos);
+    // A dynamic field can force scalar fallback. Message text still needs the
+    // literal budget because it supplies the chat bubbles, not a tool preview.
+    const obj = isDict(lit) ? lit : parseJsObjectTop(raw, argPos, JS_LITERAL_VALUE_CAP);
     const prio = CODEX_MSG_PRIORITY[mtool];
     if (prio >= bestPrio) {
       best = [mtool as CodexMessaging[0], obj];
