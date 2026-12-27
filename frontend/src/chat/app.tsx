@@ -453,6 +453,7 @@ import "../fileview/main";
         hostHidden = nextHidden;
         document.documentElement.classList.toggle("host-hidden", hostHidden);
         liveArea.setHidden(hostHidden);
+        if (hostHidden) hideSelectionPill();
         break;
       }
       case "display":

@@ -372,8 +372,7 @@ public enum SelectionOrbLayout {
     public static let edgePadding: CGFloat = 12
     public static let gutterGap: CGFloat = 10
     public static let minLeftGutterWidth: CGFloat = 186
-    public static let defaultExpandedWidth: CGFloat = 244
-    public static let typingExpandedWidth: CGFloat = 268
+    public static let defaultExpandedWidth: CGFloat = 248
     public static let fallbackExpandedWidth: CGFloat = 252
     public static let macOrbSize: CGFloat = 30
     public static let macPillHeight: CGFloat = 32
@@ -419,8 +418,7 @@ public enum SelectionOrbLayout {
         let availableLeftGutter = anchorEdgeX - edgePadding - gutterGap
 
         if preferLeftGutter && !isTouch && availableLeftGutter >= minLeftGutterWidth {
-            let targetExpW = hasNoteText ? typingExpandedWidth : defaultExpandedWidth
-            let expW = min(targetExpW, availableLeftGutter)
+            let expW = min(defaultExpandedWidth, availableLeftGutter)
             let curW = expanded ? expW : orbSize
             let rightEdge = anchorEdgeX - gutterGap
             let x = max(edgePadding, rightEdge - curW)

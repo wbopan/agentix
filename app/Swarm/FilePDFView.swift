@@ -92,6 +92,10 @@ struct FilePDFView: View {
                             },
                             onCommit: { note in
                                 annotateCurrentSelection(note: note)
+                            },
+                            onDismiss: {
+                                bridge.clearSelection()
+                                selection = nil
                             }
                         )
                     }

@@ -575,19 +575,24 @@ final class ChatWebHost {
             self?.sendCommand("clearSelection")
         }
         selectionAnchor.onCommit = { [weak self] sel, note in
-            guard let self else { return }
+            guard let self else { return false }
+            if self.hostMode == nil, let sid = sel.sessionId, let active = self.presentedSession, sid != active {
+                return false
+            }
             guard let ann = AnnotationCodec.makeText(
                 excerpt: sel.text,
                 note: note,
                 source: sel.source,
                 preserveWhitespace: sel.preserveWhitespace
-            ) else { return }
+            ) else { return false }
             if let composer = self.composer {
-                composer.addAnnotation(ann, focus: false, unique: false)
-                Haptics.success()
+                let added = composer.addAnnotation(ann, focus: false, unique: false)
+                if added { Haptics.success() }
+                return added
             } else {
                 self.onInteraction?()
                 self.onAction?(.annotateText(ann))
+                return true
             }
         }
 #if os(iOS)

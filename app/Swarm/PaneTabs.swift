@@ -996,6 +996,9 @@ struct PageView: View {
                     },
                     onCommit: { note in
                         annotateSelection(sel, note: note)
+                    },
+                    onDismiss: {
+                        tab.selectedText = nil
                     }
                 )
             }

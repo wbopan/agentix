@@ -287,6 +287,7 @@ extension ChatWebHost {
         clearPendingPatch()
         queuedMessages.removeAll()
         webView.canReplySelection = false
+        selectionAnchor.clear()
         sentCovers = []
 #if os(iOS)
         touchedMedia = nil
@@ -784,6 +785,16 @@ extension ChatWebHost {
             }
             if canReply { onInteraction?() }
         case "selectionAnchor":
+            let visible = (body["visible"] as? Bool) ?? false
+            if visible {
+                if swapPending { break }
+                if hostMode == nil,
+                   let sid = body["sessionId"] as? String,
+                   let active = presentedSession,
+                   sid != active {
+                    break
+                }
+            }
             selectionAnchor.applyBridgeMessage(body)
         case "selectionAnchorKey":
             if let key = body["key"] as? String {

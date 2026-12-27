@@ -192,6 +192,8 @@ export function createGestureController(deps: GestureDeps) {
   }
 
   function hideSelectionPill(opts?: { scrolling?: boolean; reason?: string }) {
+    if (selectionRaf) { cancelAnimationFrame(selectionRaf); selectionRaf = 0; }
+    nativeAnchor.cancelPendingScroll();
     nativeAnchor.hide(opts);
     if (!selectionReplyBtn) return;
     annotator?.reset();
@@ -264,6 +266,7 @@ export function createGestureController(deps: GestureDeps) {
         lines, text: info.text, startEl: info.startEl, source: info.source,
         preserveWhitespace: info.preserveWhitespace, topLimit, bottomLimit, visibleBottom,
         pointerType: lastPointerType || (deps.getPlatform() === "ios" ? "touch" : "mouse"),
+        sessionId: deps.getSessionId(),
       });
       return;
     }
@@ -319,6 +322,10 @@ export function createGestureController(deps: GestureDeps) {
 
   function syncSelectionUI() {
     selectionRaf = 0;
+    if (document.documentElement.classList.contains("host-hidden")) {
+      hideSelectionPill();
+      return;
+    }
     if (annotator?.isInputFocused) return;
     if (isPointerSelecting) {
       const sel = window.getSelection();
@@ -756,6 +763,7 @@ export function createGestureController(deps: GestureDeps) {
     scheduleSelectionSync();
   });
   document.addEventListener("keyup", () => {
+    if (nativeAnchor.consumeSuppressedKeyup()) return;
     if (!pillSuppressed) scheduleSelectionSync();
   });
 
@@ -763,7 +771,7 @@ export function createGestureController(deps: GestureDeps) {
     const t = e.target as HTMLElement;
     if (msgContextMenu && !msgContextMenu.hidden && !t.closest<HTMLElement>("#msg-context-menu")) hideContextMenu();
     if (!t.closest<HTMLElement>("#selection-reply")) {
-      if (selectionReplyBtn && !selectionReplyBtn.hidden) {
+      if (nativeAnchor.mightBeOpen || (selectionReplyBtn && !selectionReplyBtn.hidden)) {
         pillSuppressed = true;
         hideSelectionPill();
       }
@@ -891,6 +899,8 @@ export function createGestureController(deps: GestureDeps) {
   }, { capture: true, passive: true });
 
   window.addEventListener("blur", () => {
+    if (selectionRaf) { cancelAnimationFrame(selectionRaf); selectionRaf = 0; }
+    nativeAnchor.cancelPendingScroll();
     isPointerSelecting = false;
     setIsSelecting(false);
     if (deps.isNativeAnnotator?.()) nativeAnchor.hide({ reason: "blur" });

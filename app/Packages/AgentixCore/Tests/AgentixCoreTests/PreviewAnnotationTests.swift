@@ -230,10 +230,37 @@ struct PreviewAnnotationTests {
             hasNoteText: false
         )
         #expect(expanded.mode == .leftGutter)
-        #expect(expanded.size == CGSize(width: 244, height: 32))
+        #expect(expanded.size == CGSize(width: 248, height: 32))
         // Trailing edge stays pinned at x = 270 as it blooms leftward into the gutter.
         #expect(expanded.origin.x + expanded.size.width == 270)
         #expect(expanded.origin.x >= SelectionOrbLayout.edgePadding)
+
+        // Typing text keeps identical width and pinned trailing edge (zero horizontal jump).
+        let expandedTyping = SelectionOrbLayout.place(
+            containerSize: wideContainer,
+            selectionRect: midLineSel,
+            firstLineHeight: 22,
+            gutterEdgeX: 280,
+            topLimit: 60,
+            bottomLimit: 720,
+            expanded: true,
+            hasNoteText: true
+        )
+        #expect(expandedTyping == expanded)
+
+        // When preferLeftGutter is false (FileViewer code/tables, Web, PDF), even wide margins stay top-left.
+        let codeMidLine = SelectionOrbLayout.place(
+            containerSize: wideContainer,
+            selectionRect: midLineSel,
+            firstLineHeight: 22,
+            gutterEdgeX: 340,
+            topLimit: 60,
+            bottomLimit: 720,
+            expanded: true,
+            preferLeftGutter: false
+        )
+        #expect(codeMidLine.mode == .topLeftEdge)
+        #expect(!codeMidLine.alignsTrailing)
 
         // Narrow split / FileViewer code pane: bubble/selection left edge at x=56 -> falls back to top-left edge.
         let narrowContainer = CGSize(width: 480, height: 700)
