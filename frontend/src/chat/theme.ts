@@ -107,7 +107,8 @@ export function buildSandboxedHtml(
     `<meta http-equiv="Content-Security-Policy" content="${EMBED_CSP}">` +
     `<style data-swarm-embed-base="1">` +
     `:root{${varsCss};color-scheme:${theme};--swarm-inset-top:${topInset}px;--swarm-inset-bottom:${bottomInset}px;}` +
-    `html,body{margin:0;padding:0;color:var(--foreground);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;}` +
+    `html,body{margin:0;padding:0;color:var(--foreground);font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;font-optical-sizing:auto;font-synthesis:none;font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;}` +
+    `html.light,html.light body{-webkit-font-smoothing:auto;}` +
     (mode === "inline"
       ? `html,body{background:transparent;overflow-x:hidden;height:auto!important;min-height:0!important;}`
       : `html,body{background:var(--background);min-height:100%;}`) +

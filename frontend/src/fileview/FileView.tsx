@@ -498,7 +498,7 @@ function Overlays({ s, actions }: { s: FileViewState; actions: FileViewActions }
   return (
     <>
       {s.findOpen ? (
-        <div className="fv-find-bar" id="fv-find-bar">
+        <div className="fv-find-bar glass" id="fv-find-bar">
           <span className="sym" style={symStyle(15)} aria-hidden="true">search</span>
           <input id="fv-find-input" type="search" value={s.findQuery} placeholder="Find in file"
             onChange={(e) => actions.onFindQuery(e.target.value)} />
@@ -517,7 +517,7 @@ function Overlays({ s, actions }: { s: FileViewState; actions: FileViewActions }
         </div>
       ) : null}
       {s.tocOpen && s.headings.length ? (
-        <div className="fv-toc-card" id="fv-toc-card">
+        <div className="fv-toc-card glass" id="fv-toc-card">
           <div className="fv-toc-head">
             <span>Outline</span>
             <button type="button" className="fv-icon-btn" data-fv-toc-close="1" aria-label="Close" onClick={actions.onTocClose}>
@@ -532,7 +532,7 @@ function Overlays({ s, actions }: { s: FileViewState; actions: FileViewActions }
         </div>
       ) : null}
       {s.inspector ? (
-        <div className="fv-inspector" id="fv-inspector">
+        <div className="fv-inspector glass" id="fv-inspector">
           <div className="fv-insp-head">
             <span>{s.inspector.label}</span>
             <div className="fv-insp-actions">

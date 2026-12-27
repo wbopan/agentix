@@ -3,7 +3,7 @@
    card or plain paper, never cut off by a divider (DESIGN.md "Dividers"). iPhone stacks the diagram,
    the graph and the posts, and picks the channel from the native menu. */
 :root {
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  --font: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --paper: #ffffff; --ink: #000; --ink2: rgba(60,60,67,.62); --ink3: rgba(60,60,67,.3);
   --line: rgba(60,60,67,.14); --link: rgba(60,60,67,.16); --accent: #007aff;
   --card-bg: #f2f2f7; --sel: rgba(0,122,255,.12); --band: rgba(0,122,255,.08);
@@ -19,11 +19,27 @@ html[data-theme="dark"] {
 }
 html[data-platform="mac"] { --font-meta: 12px; --font-title: 14.5px; --font-body: 14.5px; --font-node: 11px; --font-row: 14px; }
 html[data-platform="mac"][data-theme="dark"] { --paper: #1e1e1e; --card-bg: #2a2a2c; }
+@supports (color: -apple-system-label) {
+  :root,
+  html[data-theme="dark"] {
+    --paper: -apple-system-background;
+    --ink: -apple-system-label;
+    --ink2: -apple-system-secondary-label;
+    --ink3: -apple-system-tertiary-label;
+    --line: -apple-system-separator;
+    --accent: -apple-system-blue;
+  }
+}
+@media (prefers-contrast: more) {
+  :root { --line: rgba(0,0,0,.32); --link: rgba(0,0,0,.34); }
+  html[data-theme="dark"] { --line: rgba(255,255,255,.32); --link: rgba(255,255,255,.34); }
+}
 * { box-sizing: border-box; margin: 0; }
 html, body { height: 100%; overflow: hidden; background: var(--paper); }
-body { font: var(--font-body)/1.4 var(--font); -webkit-tap-highlight-color: transparent; color: var(--ink); -webkit-font-smoothing: antialiased; -webkit-user-select: none; user-select: none; }
+body { font: var(--font-body)/1.4 var(--font); font-optical-sizing: auto; font-synthesis: none; -webkit-tap-highlight-color: transparent; color: var(--ink); -webkit-font-smoothing: auto; -webkit-user-select: none; user-select: none; cursor: default; }
+html[data-theme="dark"] body { -webkit-font-smoothing: antialiased; }
 ::-webkit-scrollbar { width: 0; height: 0; }
-button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+button { font: inherit; color: inherit; border: 0; background: none; cursor: default; }
 
 #app {
   height: 100%; padding: calc(var(--top) + 4px) var(--gap) var(--gap); display: grid; gap: var(--gap);
@@ -71,7 +87,7 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 /* No transitions in the diagram: hundreds of fading SVG shapes each become a compositor layer. */
 #seqsvg .aline { fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; opacity: .28; }
 #seqsvg .aline.lit { opacity: .75; stroke-width: 3; }
-#seqsvg .msg { cursor: pointer; }
+#seqsvg .msg { cursor: default; }
 #seqsvg .msg .hit { fill: transparent; }
 #seqsvg.focus #msgs { opacity: .4; }
 #seqsvg #litmsgs { pointer-events: none; }
@@ -89,7 +105,7 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 #links path { fill: none; stroke: var(--link); stroke-linecap: round; stroke-linejoin: round; }
 #links path.out { opacity: .5; }
 #nodes { position: absolute; inset: 0; }
-.node { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; transition: opacity var(--t-standard); cursor: pointer; }
+.node { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; transition: opacity var(--t-standard); cursor: default; }
 .node .mk { position: absolute; left: 0; top: 0; display: grid; place-items: center; translate: -50% -50%; transition: scale var(--t-standard); }
 /* The gap between a mark and the lines under it follows the mark's own outline (the user, 16:29). */
 .node svg:not([data-hollow]) .badge-bg { stroke: var(--card-bg); stroke-width: var(--ring); stroke-linejoin: round; paint-order: stroke; }
@@ -124,20 +140,20 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 .post .hd .t { font-variant-numeric: tabular-nums; margin-right: 4px; }
 .post .hd .chn { margin-left: auto; color: var(--ink3); }
 .post .hd svg.arr { flex: none; color: var(--ink3); }
-.post .tt { margin-top: 4px; font-size: var(--font-title); font-weight: 600; }
+.post .tt { margin-top: 4px; font-size: var(--font-title); font-weight: 600; text-autospace: normal; text-wrap: pretty; }
 .post .post-cite { margin-top: 5px; padding: 4px 10px; border-radius: var(--r-row); background: var(--sel);
   color: var(--ink); font-size: var(--font-body); line-height: 1.45; box-shadow: inset 2px 0 var(--accent);
-  -webkit-user-select: text; user-select: text; overflow-wrap: anywhere; }
-.post .bd { margin-top: 3px; font-size: var(--font-body); line-height: 1.5; -webkit-user-select: text; user-select: text; overflow-wrap: anywhere; }
+  -webkit-user-select: text; user-select: text; overflow-wrap: anywhere; text-autospace: normal; text-wrap: pretty; hanging-punctuation: first allow-end last; }
+.post .bd { margin-top: 3px; font-size: var(--font-body); line-height: 1.5; -webkit-user-select: text; user-select: text; overflow-wrap: anywhere; text-autospace: normal; text-wrap: pretty; hanging-punctuation: first allow-end last; }
 .bd p, .bd ul, .bd ol, .bd pre, .bd blockquote, .bd table { margin: 0 0 6px; }
 .bd > :last-child { margin-bottom: 0; }
 .bd ul, .bd ol { padding-left: 18px; }
-.bd code { font: .92em ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--line); padding: 0 3px; border-radius: var(--r-mark); }
-.bd pre { background: var(--card-bg); padding: 8px 10px; border-radius: var(--r-block); overflow-x: auto; }
+.bd code { font: .92em ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--line); padding: 0 3px; border-radius: var(--r-mark); text-autospace: no-autospace; hanging-punctuation: none; }
+.bd pre { background: var(--card-bg); padding: 8px 10px; border-radius: var(--r-block); overflow-x: auto; text-autospace: no-autospace; hanging-punctuation: none; }
 .bd pre code { background: none; padding: 0; }
 .bd h1, .bd h2, .bd h3, .bd h4 { font-size: var(--font-title); margin: 8px 0 4px; }
 .bd blockquote { padding-left: 10px; color: var(--ink2); box-shadow: inset 2px 0 var(--line); }
-.bd a { color: var(--accent); text-decoration: none; }
+.bd a { color: var(--accent); text-decoration: none; cursor: pointer; }
 .bd table { border-collapse: collapse; font-size: .92em; }
 .bd td, .bd th { padding: 2px 8px; box-shadow: inset 0 -1px var(--line); text-align: left; }
 .bd .md-code-head, .bd .md-copy-btn { display: none; }
@@ -183,3 +199,33 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 .sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform var(--t-quick); }
 .sw:checked { background: #34c759; }
 .sw:checked::after { transform: translateX(14px); }
+
+@supports (corner-shape: squircle) {
+  .card, .ch, .post, .post .post-cite, .bd pre, #gcard, .seg { corner-shape: squircle; }
+}
+@supports (-apple-visual-effect: -apple-system-glass-material) {
+  #zoom, #gset, #grange, #gcard {
+    background: transparent;
+    box-shadow: none;
+    -apple-visual-effect: -apple-system-glass-material;
+  }
+}
+@supports (-apple-visual-effect: -apple-system-glass-material-subdued) {
+  html[data-platform="mac"].window-blurred #zoom,
+  html[data-platform="mac"].window-blurred #gset,
+  html[data-platform="mac"].window-blurred #grange,
+  html[data-platform="mac"].window-blurred #gcard {
+    -apple-visual-effect: -apple-system-glass-material-subdued;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  #zoom, #gset, #grange, #gcard,
+  html[data-platform="mac"].window-blurred #zoom,
+  html[data-platform="mac"].window-blurred #gset,
+  html[data-platform="mac"].window-blurred #grange,
+  html[data-platform="mac"].window-blurred #gcard {
+    -apple-visual-effect: none;
+    background: var(--paper);
+    box-shadow: 0 1px 4px rgba(0,0,0,.18);
+  }
+}

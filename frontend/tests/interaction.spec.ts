@@ -113,23 +113,86 @@ async function runInteractionTests(browser, baseUrl) {
     const agent = cs(".agent-body");
     const user = cs(".user-text");
     const codeHead = cs(".md-code-head");
+    const code = cs(".md-code pre code");
+    const hoverBtn = document.querySelector(".msg-hover-btn") ? cs(".msg-hover-btn") : null;
     return {
       bodySelect: body.userSelect,
+      bodyFontSynthesis: body.fontSynthesisWeight + "/" + body.fontSynthesisStyle,
+      bodyOptical: body.fontOpticalSizing,
       btnSelect: btn.userSelect,
       btnCursor: btn.cursor,
       agentSelect: agent.userSelect,
       agentCursor: agent.cursor,
       userSelect: user.userSelect,
       codeHeadSelect: codeHead.userSelect,
+      codeTextWrap: code.textWrap,
+      hoverBtnCursor: hoverBtn ? hoverBtn.cursor : null,
     };
   });
   assert(styles.bodySelect === "none", `body userSelect should be none (got ${styles.bodySelect})`);
+  assert(styles.bodyFontSynthesis === "none/none", `body font-synthesis should disable weight and style synthesis (got ${styles.bodyFontSynthesis})`);
+  assert(styles.bodyOptical === "auto", `body font-optical-sizing should be auto (got ${styles.bodyOptical})`);
   assert(styles.btnSelect === "none", `button userSelect should be none (got ${styles.btnSelect})`);
   assert(styles.btnCursor === "default", `button cursor should be default (got ${styles.btnCursor})`);
   assert(styles.agentSelect === "text", `agent-body userSelect should be text (got ${styles.agentSelect})`);
   assert(styles.agentCursor === "text", `agent-body cursor should be text (got ${styles.agentCursor})`);
   assert(styles.userSelect === "text", `user-text userSelect should be text (got ${styles.userSelect})`);
   assert(styles.codeHeadSelect === "none", `md-code-head userSelect should be none (got ${styles.codeHeadSelect})`);
+  assert(styles.codeTextWrap !== "pretty" && styles.codeTextWrap !== "balance",
+    `code blocks must not inherit pretty/balance wrapping (got ${styles.codeTextWrap})`);
+  assert(styles.hoverBtnCursor === "default", `mac hover bar buttons must exist and use native default cursor (got ${styles.hoverBtnCursor})`);
+  const linkCursor = await page.evaluate(() => {
+    const a = document.querySelector(".md a") || (() => {
+      const host = document.querySelector(".agent-body.md p");
+      if (!host) return null;
+      const el = document.createElement("a");
+      el.href = "https://example.com";
+      el.textContent = "link";
+      el.dataset.testTmpLink = "1";
+      host.appendChild(el);
+      return el;
+    })();
+    const cur = a ? getComputedStyle(a).cursor : null;
+    if (a?.dataset.testTmpLink) a.remove();
+    return cur;
+  });
+  assert(linkCursor === "pointer", `markdown links should keep pointer cursor (got ${linkCursor})`);
+
+  // 7. Native macOS window focus dimming (window-blurred class synced from Swift) & prefers-contrast in auto theme
+  const blurCheck = await page.evaluate(() => {
+    window.SwarmChat.setWindowActive(false);
+    const blurred = document.documentElement.classList.contains("window-blurred");
+    window.SwarmChat.setWindowActive(true);
+    const active = !document.documentElement.classList.contains("window-blurred");
+    return { blurred, active };
+  });
+  assert(blurCheck.blurred && blurCheck.active, `setWindowActive should toggle html.window-blurred: ${JSON.stringify(blurCheck)}`);
+
+  const prevTheme = await page.evaluate(() => document.documentElement.getAttribute("data-theme"));
+  await page.evaluate(() => { window.SwarmChat.setTheme("auto"); });
+  await page.emulateMedia({ contrast: "more", colorScheme: "light" });
+  const hiLight = await page.evaluate(() => {
+    const cs = getComputedStyle(document.documentElement);
+    return {
+      hasAttr: document.documentElement.hasAttribute("data-theme"),
+      line: cs.getPropertyValue("--line").trim(),
+      icardLine: cs.getPropertyValue("--icard-line").trim(),
+    };
+  });
+  assert(!hiLight.hasAttr && hiLight.line === "rgba(0, 0, 0, .34)" && hiLight.icardLine === "rgba(0, 0, 0, .28)",
+    `auto light prefers-contrast:more must boost --line and --icard-line: ${JSON.stringify(hiLight)}`);
+  await page.emulateMedia({ contrast: "more", colorScheme: "dark" });
+  const hiDark = await page.evaluate(() => {
+    const cs = getComputedStyle(document.documentElement);
+    return {
+      line: cs.getPropertyValue("--line").trim(),
+      icardLine: cs.getPropertyValue("--icard-line").trim(),
+    };
+  });
+  assert(hiDark.line === "rgba(255, 255, 255, .36)" && hiDark.icardLine === "rgba(255, 255, 255, .30)",
+    `auto dark prefers-contrast:more must boost --line and --icard-line: ${JSON.stringify(hiDark)}`);
+  await page.emulateMedia({ contrast: "no-preference", colorScheme: "light" });
+  await page.evaluate((t) => { window.SwarmChat.setTheme(t || "auto"); }, prevTheme);
 
   // 8. Selection floating Reply pill, quote to the composer, a sent quote's bubble, & right-click Reply
   await page.goto(`${baseUrl}/index.html?demo=chat&platform=mac`, { waitUntil: "networkidle" });

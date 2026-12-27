@@ -442,12 +442,18 @@ import "../fileview/main";
         document.documentElement.dataset.hwKeyboard = appState.hardwareKeyboard ? "1" : "0";
         if (msg.display && typeof msg.display === "object") Object.assign(appState.display, msg.display);
         if (typeof msg.theme === "string") applyTheme(msg.theme);
+        if (typeof msg.windowActive === "boolean") {
+          document.documentElement.classList.toggle("window-blurred", !msg.windowActive);
+        }
         applyTextScale();
         scroll.syncVisualViewport();
         break;
 
       case "hardwareKeyboard": scroll.setHardwareKeyboard(Boolean(msg.connected)); break;
       case "setTheme": applyTheme(String(msg.theme || "auto")); break;
+      case "setWindowActive":
+        document.documentElement.classList.toggle("window-blurred", !Boolean(msg.active));
+        break;
       case "setHidden": {
         const nextHidden = Boolean(msg.hidden);
         if (hostHidden === nextHidden) break;
@@ -684,6 +690,7 @@ import "../fileview/main";
     setFile: (msg: Record<string, unknown>) => receive({ type: "setFile", ...msg }),
     fileCommand: (msg: Record<string, unknown>) => receive({ type: "fileCommand", ...msg }),
     setTheme: (theme: string) => receive({ type: "setTheme", theme }),
+    setWindowActive: (active: boolean) => receive({ type: "setWindowActive", active }),
     kit: { postToSwift, hydrateRichContent },
     getState: () => ({
       platform: appState.platform,

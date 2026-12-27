@@ -22,6 +22,7 @@ export interface PageGlobal {
   reply(id: number, status: number, text: string): void;
   init(o: Record<string, unknown>): void;
   setTheme(theme: string): void;
+  setWindowActive?(active: boolean): void;
   setTop?(px: number): void;
   select?(channel: string): void;
   pinch?(phase: string, scale: number, cx: number, cy: number): void;
@@ -54,6 +55,7 @@ export interface SwarmChatGlobal {
   setFile?(msg: Record<string, unknown>): void;
   fileCommand?(msg: Record<string, unknown>): void;
   setTheme?(theme: string): void;
+  setWindowActive?(active: boolean): void;
   kit?: {
     postToSwift: (msg: Record<string, unknown>) => void;
     hydrateRichContent: (container: Element | null) => void;

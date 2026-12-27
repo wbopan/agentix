@@ -1,13 +1,16 @@
 // Continuous (squircle) corners, the curve UIKit draws for rounded rects.
-// WebKit parses `corner-shape` behind a flag but paints anything other than `round` as a square
-// corner (checked on iOS/macOS 27), so the shapes are 9-slice SVG images instead:
+// macOS 27.4+ WebKit renders native `corner-shape: squircle` directly (keeping outer box-shadows
+// unclipped), while older WebKit and iOS 27.0 beta still need the 9-slice SVG fallback:
 //   --sq-<r>[-t|-b]               a -webkit-mask-box-image value: the element clipped to the shape
 //   --sqb-<color>-<r>[-t|-b][-w<n>]  a border-image value: the outline drawn along the curve,
 //                                 in var(--<color>), var(--hairline) wide (or n px)
 // -t rounds only the top corners (and leaves the bottom edge open in an outline), -b the bottom.
 // corners.css names the variables it uses; this script scans the style sheets for them and
-// defines each on:root, again when the theme changes (outline colors are baked into the SVG).
+// defines each on :root, again when the theme changes (outline colors are baked into the SVG).
 (() => {
+  if (typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("corner-shape", "squircle")) {
+    return;
+  }
   const K = 1.52866;
   // One corner from the incoming edge to the outgoing edge, as (along, across) multiples of r.
   const P = [[1.52866, 0], [1.08849, 0], [0.86840, 0.02253], [0.66993, 0.06549], [0.37282, 0.16858],
@@ -38,6 +41,24 @@
   const svg = (s, body) => "url(\"data:image/svg+xml," + encodeURIComponent(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 ${s} ${s}">${body}</svg>`) + "\")";
 
+  let probe = null;
+  function resolveColor(raw) {
+    const trimmed = (raw || "").trim();
+    if (!trimmed) return "#000";
+    if (/^(?:#|rgba?\(|hsla?\()/i.test(trimmed)) return trimmed;
+    const host = document.body || document.documentElement;
+    if (!host) return "#000";
+    if (!probe || !probe.isConnected) {
+      probe = document.createElement("span");
+      probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none;";
+      host.appendChild(probe);
+    }
+    probe.style.color = "";
+    probe.style.color = trimmed;
+    const resolved = getComputedStyle(probe).color;
+    return resolved && /^(?:rgba?|color)\(/i.test(resolved) ? resolved : "#000";
+  }
+
   function value(name, css) {
     const m = /^--sq(b-([a-z0-9-]+?))?-(\d+(?:\.\d+)?)(-[tb])?(-w(\d+(?:\.\d+)?))?$/.exec(name);
     if (!m) return null;
@@ -48,7 +69,7 @@
     const radii = side === "-t" ? [ri, ri, 0, 0] : side === "-b" ? [0, 0, ri, ri] : [ri, ri, ri, ri];
     if (!outline) return `${svg(s, `<path d="${path(0, 0, s, s, radii)}"/>`)} 100 fill / ${e}px`;
     const t = (ws ? +ws : parseFloat(css.getPropertyValue("--hairline")) || 1) * k;
-    const fill = css.getPropertyValue(`--${color}`).trim() || "#000";
+    const fill = resolveColor(css.getPropertyValue(`--${color}`));
     const inner = radii.map((x) => (x ? Math.max(x - t, 0) : 0));
     const iy0 = side === "-b" ? 0 : t, iy1 = side === "-t" ? s : s - t;
     const d = path(0, 0, s, s, radii) + path(t, iy0, s - t, iy1, inner);
@@ -72,6 +93,8 @@
     }
   }
   define();
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", define, { once: true });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", define);
+  matchMedia("(prefers-contrast: more)").addEventListener("change", define);
   new MutationObserver(define).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-platform"] });
 })();

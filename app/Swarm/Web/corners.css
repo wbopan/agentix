@@ -1,72 +1,115 @@
-/* Continuous corners: every rounded rectangle uses the UIKit curve instead of a circular arc.
-   corners.js defines the variables: --sq-<r> clips the element to the shape (a mask, so outer
-   box-shadows are clipped too), --sqb-<color>-<r> draws a border along it (border-image, so the
-   element keeps its border width for layout; the border's color is the variable's).
-   Keep each <r> equal to the element's border-radius. Left out on purpose: capsules and circles
-   (999px, 50%; a capsule is the same either way), radii under 8px, controls shorter than about
-   three times their radius (pills, chips, switches), glass elements (the system material draws
-   its own corners) and floating menus with drop shadows (the mask would clip the shadow). */
+/* Continuous corners: every rounded rectangle uses the UIKit superellipse curve instead of a
+   circular arc.
+   - macOS 27.4+ WebKit supports native `corner-shape: squircle`, which preserves outer box-shadows
+     and unlocks continuous corners on cards and floating menus too.
+   - Older WebKit and iOS 27.0 beta fall back to `corners.js` 9-slice SVG masks/borders
+     (`--sq-<r>` via `-webkit-mask-box-image`, `--sqb-<color>-<r>` via `border-image`), omitting
+     glass elements (the system material draws its own corners) and cards with drop shadows. */
 
-/* Chat: your messages */
-.user-card { -webkit-mask-box-image: var(--sq-22); }
-.transcript-blocks .agent-body { -webkit-mask-box-image: var(--sq-22); }
-.user-media-grid, .user-media-grid.count-1 .user-media-tile { -webkit-mask-box-image: var(--sq-18); }
-.user-file-chip { -webkit-mask-box-image: var(--sq-12); }
-
-/* Chat: replies */
-.md img, .transcript-blocks .md .md-img-frame, .agent-embed, .artifact-image { -webkit-mask-box-image: var(--sq-14); }
-.md-code, .md-table-wrap, .md-mermaid, .agent-embed-error {
-  -webkit-mask-box-image: var(--sq-14);
-  border-image: var(--sqb-line-14);
+@supports (corner-shape: squircle) {
+  .user-card,
+  .transcript-blocks .agent-body,
+  .user-media-grid,
+  .user-media-grid.count-1 .user-media-tile,
+  .user-file-chip,
+  .md img,
+  .transcript-blocks .md .md-img-frame,
+  .agent-embed,
+  .artifact-image,
+  .md-code,
+  .md-table-wrap,
+  .md-mermaid,
+  .agent-embed-error,
+  .md-carousel,
+  .artifact-card,
+  .bpanel,
+  .md-alert,
+  .question-card,
+  .question-opt,
+  .question-other,
+  .question-btn,
+  .icard,
+  .icard-callout,
+  .icard-btn,
+  .icard-receipt,
+  .checklist,
+  .live-card,
+  .pending-card,
+  .pending-quote,
+  .pending-media-tile,
+  .pending-media-more,
+  .pending-file-chip,
+  .msg-context-menu,
+  .pop-item,
+  .drop-ring,
+  .fv-toc-card,
+  .fv-inspector {
+    corner-shape: squircle;
+  }
 }
-.md-carousel, .artifact-card { -webkit-mask-box-image: var(--sq-14); border-image: var(--sqb-line-14); }
-.bpanel { -webkit-mask-box-image: var(--sq-24); border-image: var(--sqb-line-24); }
-.md-alert { -webkit-mask-box-image: var(--sq-12); }
 
-/* Questions (.question-card and interactive.icard keep their elevation drop shadows unmasked, like floating menus) */
-.question-opt { -webkit-mask-box-image: var(--sq-12); }
-.question-opt[aria-pressed="true"] { border-image: var(--sqb-accent-12); }
-.question-other { -webkit-mask-box-image: var(--sq-12); border-image: var(--sqb-line-12); }
-.question-other:focus { border-image: var(--sqb-accent-12); }
-.question-btn { -webkit-mask-box-image: var(--sq-12); }
+@supports not (corner-shape: squircle) {
+  /* Chat: your messages */
+  .user-card { -webkit-mask-box-image: var(--sq-22); }
+  .transcript-blocks .agent-body { -webkit-mask-box-image: var(--sq-22); }
+  .user-media-grid, .user-media-grid.count-1 .user-media-tile { -webkit-mask-box-image: var(--sq-18); }
+  .user-file-chip { -webkit-mask-box-image: var(--sq-12); }
 
-/* Progress: the checklist and the live card use continuous 24px hairline corners */
-.checklist { -webkit-mask-box-image: var(--sq-24); border-image: var(--sqb-line-24); }
-.checklist.joined { -webkit-mask-box-image: var(--sq-24-t); border-image: var(--sqb-line-24-t); }
+  /* Chat: replies */
+  .md img, .transcript-blocks .md .md-img-frame, .agent-embed, .artifact-image { -webkit-mask-box-image: var(--sq-14); }
+  .md-code, .md-table-wrap, .md-mermaid, .agent-embed-error {
+    -webkit-mask-box-image: var(--sq-14);
+    border-image: var(--sqb-line-14);
+  }
+  .md-carousel, .artifact-card { -webkit-mask-box-image: var(--sq-14); border-image: var(--sqb-line-14); }
+  .bpanel { -webkit-mask-box-image: var(--sq-24); border-image: var(--sqb-line-24); }
+  .md-alert { -webkit-mask-box-image: var(--sq-12); }
 
-/* Composer: queued messages, attachments, menus' rows, the drop target */
-.pending-quote { -webkit-mask-box-image: var(--sq-11); }
-.pending-media-tile, .pending-media-more, .pending-file-chip { -webkit-mask-box-image: var(--sq-10); }
-.pop-item { -webkit-mask-box-image: var(--sq-11); }
-.drop-ring { -webkit-mask-box-image: var(--sq-24); border-image: var(--sqb-accent-24-w2); }
+  /* Questions (.question-card and interactive .icard keep their elevation drop shadows unmasked, like floating menus) */
+  .question-opt { -webkit-mask-box-image: var(--sq-12); }
+  .question-opt[aria-pressed="true"] { border-image: var(--sqb-accent-12); }
+  .question-other { -webkit-mask-box-image: var(--sq-12); border-image: var(--sqb-line-12); }
+  .question-other:focus { border-image: var(--sqb-accent-12); }
+  .question-btn { -webkit-mask-box-image: var(--sq-12); }
 
-/* macOS desktop overrides matching Theme.swift Corner & tokens.css html[data-platform="mac"] */
-html[data-platform="mac"] .user-card,
-html[data-platform="mac"] .transcript-blocks .agent-body { -webkit-mask-box-image: var(--sq-16); }
-html[data-platform="mac"] .user-media-grid,
-html[data-platform="mac"] .user-media-grid.count-1 .user-media-tile { -webkit-mask-box-image: var(--sq-12); }
-html[data-platform="mac"] .user-file-chip,
-html[data-platform="mac"] .md-alert,
-html[data-platform="mac"] .question-opt,
-html[data-platform="mac"] .question-other,
-html[data-platform="mac"] .question-btn { -webkit-mask-box-image: var(--sq-10); }
-html[data-platform="mac"] .question-opt[aria-pressed="true"],
-html[data-platform="mac"] .question-other:focus { border-image: var(--sqb-accent-10); }
-html[data-platform="mac"] .question-other { border-image: var(--sqb-line-10); }
-html[data-platform="mac"] .md img,
-html[data-platform="mac"] .transcript-blocks .md .md-img-frame,
-html[data-platform="mac"] .agent-embed,
-html[data-platform="mac"] .artifact-image { -webkit-mask-box-image: var(--sq-12); }
-html[data-platform="mac"] .md-code,
-html[data-platform="mac"] .md-table-wrap,
-html[data-platform="mac"] .md-mermaid,
-html[data-platform="mac"] .agent-embed-error,
-html[data-platform="mac"] .md-carousel,
-html[data-platform="mac"] .artifact-card { -webkit-mask-box-image: var(--sq-12); border-image: var(--sqb-line-12); }
-html[data-platform="mac"] .bpanel,
-html[data-platform="mac"] .checklist { -webkit-mask-box-image: var(--sq-18); border-image: var(--sqb-line-18); }
-html[data-platform="mac"] .checklist.joined { -webkit-mask-box-image: var(--sq-18-t); border-image: var(--sqb-line-18-t); }
-html[data-platform="mac"] .pending-media-tile,
-html[data-platform="mac"] .pending-media-more,
-html[data-platform="mac"] .pending-file-chip { -webkit-mask-box-image: var(--sq-8); }
-html[data-platform="mac"] .drop-ring { -webkit-mask-box-image: var(--sq-18); border-image: var(--sqb-accent-18-w2); }
+  /* Progress: the checklist and the live card use continuous 24px hairline corners */
+  .checklist { -webkit-mask-box-image: var(--sq-24); border-image: var(--sqb-line-24); }
+  .checklist.joined { -webkit-mask-box-image: var(--sq-24-t); border-image: var(--sqb-line-24-t); }
+
+  /* Composer: queued messages, attachments, menus' rows, the drop target */
+  .pending-quote { -webkit-mask-box-image: var(--sq-11); }
+  .pending-media-tile, .pending-media-more, .pending-file-chip { -webkit-mask-box-image: var(--sq-10); }
+  .pop-item { -webkit-mask-box-image: var(--sq-11); }
+  .drop-ring { -webkit-mask-box-image: var(--sq-24); border-image: var(--sqb-accent-24-w2); }
+
+  /* macOS desktop overrides matching Theme.swift Corner & tokens.css html[data-platform="mac"] */
+  html[data-platform="mac"] .user-card,
+  html[data-platform="mac"] .transcript-blocks .agent-body { -webkit-mask-box-image: var(--sq-16); }
+  html[data-platform="mac"] .user-media-grid,
+  html[data-platform="mac"] .user-media-grid.count-1 .user-media-tile { -webkit-mask-box-image: var(--sq-12); }
+  html[data-platform="mac"] .user-file-chip,
+  html[data-platform="mac"] .md-alert,
+  html[data-platform="mac"] .question-opt,
+  html[data-platform="mac"] .question-other,
+  html[data-platform="mac"] .question-btn { -webkit-mask-box-image: var(--sq-10); }
+  html[data-platform="mac"] .question-opt[aria-pressed="true"],
+  html[data-platform="mac"] .question-other:focus { border-image: var(--sqb-accent-10); }
+  html[data-platform="mac"] .question-other { border-image: var(--sqb-line-10); }
+  html[data-platform="mac"] .md img,
+  html[data-platform="mac"] .transcript-blocks .md .md-img-frame,
+  html[data-platform="mac"] .agent-embed,
+  html[data-platform="mac"] .artifact-image { -webkit-mask-box-image: var(--sq-12); }
+  html[data-platform="mac"] .md-code,
+  html[data-platform="mac"] .md-table-wrap,
+  html[data-platform="mac"] .md-mermaid,
+  html[data-platform="mac"] .agent-embed-error,
+  html[data-platform="mac"] .md-carousel,
+  html[data-platform="mac"] .artifact-card { -webkit-mask-box-image: var(--sq-12); border-image: var(--sqb-line-12); }
+  html[data-platform="mac"] .bpanel,
+  html[data-platform="mac"] .checklist { -webkit-mask-box-image: var(--sq-18); border-image: var(--sqb-line-18); }
+  html[data-platform="mac"] .checklist.joined { -webkit-mask-box-image: var(--sq-18-t); border-image: var(--sqb-line-18-t); }
+  html[data-platform="mac"] .pending-media-tile,
+  html[data-platform="mac"] .pending-media-more,
+  html[data-platform="mac"] .pending-file-chip { -webkit-mask-box-image: var(--sq-8); }
+  html[data-platform="mac"] .drop-ring { -webkit-mask-box-image: var(--sq-18); border-image: var(--sqb-accent-18-w2); }
+}

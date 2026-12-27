@@ -44,9 +44,6 @@
   --warn-soft: rgba(255, 149, 0, .14);
   --icard-shadow: 0 2px 4px rgba(0, 0, 0, .06), 0 6px 16px rgba(0, 0, 0, .08);
   --chip-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 2px 6px rgba(0, 0, 0, .05);
-  --capsule-bg: linear-gradient(180deg, rgba(255, 255, 255, .92), rgba(246, 247, 250, .86));
-  --capsule-border: rgba(0, 0, 0, .10);
-  --capsule-shadow: inset 0 0.75px 0 rgba(255, 255, 255, .95), 0 1.5px 5px rgba(15, 23, 42, .06);
   --line-soft: rgba(60, 60, 67, .09);
   --ev-compact-icon: #c46a00;
   --ev-recycle-icon: #0d8585;
@@ -150,9 +147,6 @@
     --warn-soft: rgba(255, 159, 10, .18);
     --icard-shadow: inset 0 0.5px 0 rgba(255, 255, 255, .12), 0 1px 3px rgba(0, 0, 0, .24), 0 4px 12px rgba(0, 0, 0, .18);
     --chip-shadow: 0 1px 2px rgba(0, 0, 0, .24), 0 2px 6px rgba(0, 0, 0, .18);
-    --capsule-bg: linear-gradient(180deg, rgba(64, 66, 70, .82), rgba(44, 46, 50, .80));
-    --capsule-border: rgba(255, 255, 255, .12);
-    --capsule-shadow: inset 0 0.75px 0 rgba(255, 255, 255, .24), inset 0 -0.5px 0 rgba(255, 255, 255, .06), 0 2px 6px rgba(0, 0, 0, .26);
     --line-soft: rgba(255, 255, 255, .08);
     --ev-compact-icon: #ffad33;
     --ev-recycle-icon: #3cc8c2;
@@ -249,9 +243,6 @@ html[data-theme="light"] {
   --warn-soft: rgba(255, 149, 0, .14);
   --icard-shadow: 0 2px 4px rgba(0, 0, 0, .06), 0 6px 16px rgba(0, 0, 0, .08);
   --chip-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 2px 6px rgba(0, 0, 0, .05);
-  --capsule-bg: linear-gradient(180deg, rgba(255, 255, 255, .92), rgba(246, 247, 250, .86));
-  --capsule-border: rgba(0, 0, 0, .10);
-  --capsule-shadow: inset 0 0.75px 0 rgba(255, 255, 255, .95), 0 1.5px 5px rgba(15, 23, 42, .06);
   --line-soft: rgba(60, 60, 67, .09);
   --ev-compact-icon: #c46a00;
   --ev-recycle-icon: #0d8585;
@@ -304,9 +295,6 @@ html[data-theme="dark"] {
   --warn-soft: rgba(255, 159, 10, .18);
   --icard-shadow: inset 0 0.5px 0 rgba(255, 255, 255, .12), 0 1px 3px rgba(0, 0, 0, .24), 0 4px 12px rgba(0, 0, 0, .18);
   --chip-shadow: 0 1px 2px rgba(0, 0, 0, .24), 0 2px 6px rgba(0, 0, 0, .18);
-  --capsule-bg: linear-gradient(180deg, rgba(64, 66, 70, .82), rgba(44, 46, 50, .80));
-  --capsule-border: rgba(255, 255, 255, .12);
-  --capsule-shadow: inset 0 0.75px 0 rgba(255, 255, 255, .24), inset 0 -0.5px 0 rgba(255, 255, 255, .06), 0 2px 6px rgba(0, 0, 0, .26);
   --line-soft: rgba(255, 255, 255, .08);
   --ev-compact-icon: #ffad33;
   --ev-recycle-icon: #3cc8c2;
@@ -344,6 +332,26 @@ html[data-theme="light"] body {
   -webkit-font-smoothing: auto;
 }
 
+/* Native Apple semantic colors on WebKit (public, zero private SPI).
+   Keep Mac card/bubble elevation tokens explicit because -apple-system-secondary-background
+   matches -apple-system-background on macOS. */
+@supports (color: -apple-system-label) {
+  :root,
+  html[data-theme="light"],
+  html[data-theme="dark"] {
+    --paper: -apple-system-background;
+    --ink: -apple-system-label;
+    --ink2: -apple-system-secondary-label;
+    --ink3: -apple-system-tertiary-label;
+    --line: -apple-system-separator;
+    --accent: -apple-system-blue;
+    --danger: -apple-system-red;
+    --ok: -apple-system-green;
+    --warn: -apple-system-orange;
+    --alert-important: -apple-system-purple;
+  }
+}
+
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 
@@ -367,7 +375,7 @@ body {
   color: var(--ink);
   font: 400 var(--font-body)/var(--line-body) -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   font-optical-sizing: auto;
-  font-synthesis-weight: none;
+  font-synthesis: none;
   /* Light mode uses native CoreText/WebKit auto smoothing so SF Pro keeps its true stem weight */
   -webkit-font-smoothing: auto;
   -webkit-user-select: none;
@@ -409,12 +417,54 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+@supports (color: AccentColor) {
+  button:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+    outline-color: AccentColor;
+  }
+}
 
 /* Transcript chrome (sources, times, steps, cards, quote previews and actions)
    is inert by default. Even code inside a label inherits that default. */
 .transcript-blocks {
   -webkit-user-select: none;
   user-select: none;
+}
+
+/* Native Apple CJK/Latin micro-spacing and hanging punctuation on prose only; keep chat bubbles
+   on standard wrapping (`text-wrap: wrap`) so fit-content bubbles never leave ragged right gaps,
+   and reserve `text-wrap: pretty` for document/card prose. Code, tables, and KaTeX reset both. */
+.agent-body,
+.user-text,
+.icard-section-body,
+.question-title,
+.question-answer,
+.bpanel-line,
+.artifact-doc {
+  text-autospace: normal;
+  hanging-punctuation: first allow-end last;
+}
+.artifact-doc,
+.icard-section-body,
+.question-title,
+.question-answer,
+.bpanel-line {
+  text-wrap: pretty;
+}
+pre,
+code,
+kbd,
+samp,
+.md-code,
+.md-table-wrap,
+.md-math,
+.katex,
+.fv-code,
+.fv-table-card,
+.fv-data-table,
+.fv-insp-val {
+  text-autospace: no-autospace;
+  text-wrap: auto;
+  hanging-punctuation: none;
 }
 
 /* Text selection and iOS touch callout enabled strictly on readable/editable content */
@@ -1093,11 +1143,11 @@ html[data-platform="mac"] .user-tail {
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
-  cursor: pointer;
+  cursor: default;
   transition: opacity var(--t-quick) ease;
 }
 .user-quote-fold.clamp:not(.open) {
-  cursor: pointer;
+  cursor: default;
 }
 .user-quote-fold.clamp:not(.open) .user-quote-body {
   display: -webkit-box;
@@ -1145,7 +1195,7 @@ html[data-platform="mac"] .user-tail {
   font-size: var(--font-sub);
   font-weight: 600;
   line-height: 1.3;
-  cursor: pointer;
+  cursor: default;
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
@@ -1298,6 +1348,28 @@ html[data-platform="mac"] {
   --agent-pad-y: 10px;
   --agent-pad-x: 15px;
 }
+
+/* High-contrast hairline boost (placed after the :root bubble/card tokens so auto theme wins). */
+@media (prefers-contrast: more) {
+  :root,
+  html[data-theme="light"] {
+    --line: rgba(0, 0, 0, .34);
+    --line-soft: rgba(0, 0, 0, .20);
+    --icard-line: rgba(0, 0, 0, .28);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --line: rgba(255, 255, 255, .36);
+      --line-soft: rgba(255, 255, 255, .20);
+      --icard-line: rgba(255, 255, 255, .30);
+    }
+  }
+  html[data-theme="dark"] {
+    --line: rgba(255, 255, 255, .36);
+    --line-soft: rgba(255, 255, 255, .20);
+    --icard-line: rgba(255, 255, 255, .30);
+  }
+}
 .transcript-blocks [data-block-type="agent"] {
   position: relative;
   width: 100%;
@@ -1406,7 +1478,7 @@ html[data-platform="mac"] .transcript-blocks .agent-bubble { padding-bottom: 0; 
     align-items: center;
     justify-content: center;
     color: var(--ink2);
-    cursor: pointer;
+    cursor: default;
     transition: background-color var(--t-quick) ease, color var(--t-quick) ease;
   }
   .msg-hover-btn:hover { background: var(--hover); color: var(--ink); }
@@ -1827,7 +1899,7 @@ html[data-platform="mac"] .md blockquote { margin: 8px 0 9px; }
   overflow: hidden;
 }
 .bpanel-row[data-open-board-msg] {
-  cursor: pointer;
+  cursor: default;
   -webkit-tap-highlight-color: transparent;
   transition: background-color var(--t-quick) ease;
 }
@@ -2453,7 +2525,7 @@ html[data-platform="mac"] .icard-table td:last-child { padding-right: 0; }
   font-size: var(--font-ui);
   color: var(--ink);
   text-align: left;
-  cursor: pointer;
+  cursor: default;
   transition: background-color var(--t-quick) ease;
 }
 .icard-radio-ring {
@@ -2490,7 +2562,7 @@ html[data-platform="mac"] .icard-table td:last-child { padding-right: 0; }
   justify-content: center;
   gap: 6px;
   white-space: nowrap;
-  cursor: pointer;
+  cursor: default;
   transition: background-color var(--t-quick) ease, opacity var(--t-quick) ease;
 }
 html[data-platform="mac"] .icard-btn {
@@ -2573,7 +2645,7 @@ html[data-platform="mac"] .icard-btn {
   border-radius: var(--r-block);
   box-shadow: var(--icard-shadow);
   overflow: hidden;
-  cursor: pointer;
+  cursor: default;
   text-align: left;
   transition: opacity var(--t-quick) ease;
 }
@@ -2636,7 +2708,7 @@ html[data-platform="mac"] .icard-btn {
   color: var(--ink);
   text-align: left;
   text-decoration: none;
-  cursor: pointer;
+  cursor: default;
   transition: background-color var(--t-quick) ease;
 }
 html[data-platform="mac"] .att-output-row { min-height: 46px; padding: 7px 11px 7px 8px; }
@@ -2706,7 +2778,7 @@ html[data-platform="mac"] .att-output-row { min-height: 46px; padding: 7px 11px 
   font-weight: 450;
   line-height: 1.3;
   color: var(--ink);
-  cursor: pointer;
+  cursor: default;
   transition: background-color var(--t-quick) ease, opacity var(--t-quick) ease;
 }
 .bubble-pop .qr-chip {
@@ -2874,7 +2946,7 @@ html[data-platform="ios"] .selection-reply {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
+  cursor: default;
   flex: none;
   border: none;
   padding: 0;
@@ -3519,7 +3591,7 @@ html[data-platform="ios"] .pending-discard.armed { width: auto; padding: 0 11px;
   color: var(--ink);
   text-align: left;
   text-decoration: none;
-  cursor: pointer;
+  cursor: default;
   transition: background var(--t-quick) ease;
 }
 .artifact-card-icon {
@@ -3719,10 +3791,11 @@ html[data-platform="mac"] {
   min-height: var(--live-head-h);
   margin-top: 4px;
 }
-/* Unified Fixed-Height Editorial Paper Capsule:
+/* Unified Fixed-Height Assistant-Bubble Working Capsule:
    - Working (.working-capsule):
-     fluid-width 36 pt paper capsule showing only icon + simplified status phrase with continuous
-     unified shimmer, never expanding inline inside the chat stream.
+     fluid-width 36 pt capsule sharing the Assistant message bubble surface (`--agent-bubble`,
+     no glass blur, border, or shadow) so it sits naturally in the message stream, showing only
+     icon + simplified status phrase with continuous unified shimmer, never expanding inline.
      Tapping the capsule opens Agent Detail -> Steps.
    - Idle (including idle with running background tasks): hidden cleanly with zero height;
      the agent avatar lives in the title bar. */
@@ -3749,18 +3822,16 @@ html[data-platform="mac"] {
   width: fit-content;
   max-width: 100%;
   height: var(--live-head-h);
-  background: var(--capsule-bg);
-  border: var(--hairline) solid var(--capsule-border);
+  background: var(--agent-bubble);
+  border: 0;
   border-radius: var(--r-capsule);
-  box-shadow: var(--capsule-shadow);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  box-shadow: none;
   overflow: hidden;
-  cursor: pointer;
+  cursor: default;
   user-select: none;
   -webkit-user-select: none;
-  --badge-under: var(--card);
-  transition: background-color var(--t-standard) ease, border-color var(--t-standard) ease, box-shadow var(--t-standard) ease, transform var(--t-quick) var(--ease-out-soft);
+  --badge-under: var(--agent-bubble);
+  transition: background-color var(--t-standard) ease, transform var(--t-quick) var(--ease-out-soft);
 }
 .live-area.working-capsule .live-shell:active {
   transform: scale(0.985);
@@ -3940,7 +4011,7 @@ html[data-platform="mac"] .live-card.checklist-card { --card-width: min(390px, v
 html[data-lang="zh"] .live-pane:empty::before { content: "暂无步骤"; }
 @media (prefers-reduced-motion: reduce) { .live-area .live-card { transition: none; } }
 .live-area.still .live-card, .live-area.still .live-pane { transition: none; }
-.live-card[data-open-reasoning]:not([data-open-reasoning=""]) { cursor: pointer; }
+.live-card[data-open-reasoning]:not([data-open-reasoning=""]) { cursor: default; }
 @media (any-hover: hover) {
   .live-area:not(.no-card) .live-card[data-open-reasoning]:not([data-open-reasoning=""]):hover { background: var(--card); }
 }
@@ -4005,7 +4076,7 @@ html[data-lang="zh"] .live-pane:empty::before { content: "暂无步骤"; }
   background: transparent;
   border: var(--hairline) solid var(--line);
   text-align: left;
-  cursor: pointer;
+  cursor: default;
   transition: background-color var(--t-quick);
 }
 @media (any-hover: hover) { .checklist:hover { background: var(--pane-hover); } }
@@ -4298,6 +4369,62 @@ html[data-mode="artifact"] #root.fv-wide {
   user-select: text;
 }
 
+@supports (-apple-visual-effect: -apple-system-glass-material) {
+  .fv-find-bar.glass,
+  .fv-toc-card.glass,
+  .fv-inspector.glass {
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    -apple-visual-effect: -apple-system-glass-material;
+  }
+}
+
+@supports (-apple-visual-effect: -apple-system-vibrancy-label) {
+  .fv-find-bar > .sym,
+  .fv-find-count,
+  .fv-toc-head > span,
+  .fv-insp-head > span {
+    -apple-visual-effect: -apple-system-vibrancy-secondary-label;
+  }
+}
+
+/* Match native macOS unfocused toolbar dimming when the Mac window loses focus. */
+@supports (-apple-visual-effect: -apple-system-glass-material-subdued) {
+  html[data-platform="mac"].window-blurred .glass,
+  html[data-platform="mac"].window-blurred .fv-find-bar.glass,
+  html[data-platform="mac"].window-blurred .fv-toc-card.glass,
+  html[data-platform="mac"].window-blurred .fv-inspector.glass {
+    -apple-visual-effect: -apple-system-glass-material-subdued;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass,
+  .fv-find-bar.glass,
+  .fv-toc-card.glass,
+  .fv-inspector.glass,
+  html[data-platform="mac"].window-blurred .glass,
+  html[data-platform="mac"].window-blurred .fv-find-bar.glass,
+  html[data-platform="mac"].window-blurred .fv-toc-card.glass,
+  html[data-platform="mac"].window-blurred .fv-inspector.glass {
+    -apple-visual-effect: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: var(--card);
+    border: var(--hairline) solid var(--line);
+    box-shadow: var(--glass-shadow);
+  }
+  .fv-find-bar > .sym,
+  .fv-find-count,
+  .fv-toc-head > span,
+  .fv-insp-head > span {
+    -apple-visual-effect: none;
+  }
+}
+
 /* Sub-toolbar (search filter + compact pills) */
 .fv-subbar {
   display: flex;
@@ -4405,7 +4532,7 @@ html[data-mode="artifact"] #root.fv-wide {
   vertical-align: top;
   color: var(--ink3);
   font-variant-numeric: tabular-nums;
-  cursor: pointer;
+  cursor: default;
   -webkit-user-select: none;
   user-select: none;
 }
@@ -4456,7 +4583,7 @@ html[data-mode="artifact"] #root.fv-wide {
   padding: 8px 12px;
   border-bottom: var(--hairline) solid var(--line);
   white-space: nowrap;
-  cursor: pointer;
+  cursor: default;
   -webkit-user-select: none;
   user-select: none;
 }
@@ -4470,7 +4597,7 @@ html[data-mode="artifact"] #root.fv-wide {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  cursor: pointer;
+  cursor: default;
 }
 .fv-data-table tbody tr:last-child td { border-bottom: 0; }
 @media (any-hover: hover) { .fv-data-table tbody tr:hover td { background: var(--hover); } }
@@ -4510,7 +4637,7 @@ html[data-mode="artifact"] #root.fv-wide {
   gap: 4px;
   padding: 1px 4px;
   border-radius: var(--r-mark);
-  cursor: pointer;
+  cursor: default;
 }
 @media (any-hover: hover) { .fv-jrow:hover { background: var(--hover); } }
 .fv-jrow.hit { background: color-mix(in srgb, var(--warn) 26%, transparent); }
@@ -4539,7 +4666,7 @@ html[data-mode="artifact"] #root.fv-wide {
   align-items: center;
   gap: 8px;
   padding: 9px 12px;
-  cursor: pointer;
+  cursor: default;
   font-size: var(--font-ui);
   transition: background-color var(--t-quick);
 }

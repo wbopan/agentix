@@ -128,13 +128,16 @@ window.addEventListener("resize", measure);
 
 (window as Any).Page = {
   reply,
-  init(o: { page?: string; tab?: string; platform?: string; theme?: string; launch?: Any }) {
+  init(o: { page?: string; tab?: string; platform?: string; theme?: string; windowActive?: boolean; launch?: Any }) {
     S.page = o.page || "memory";
     if (S.page === "plugins" && o.tab && ["plugins", "usage", "processes", "settings"].includes(o.tab)) S.tab = o.tab;
     S.platform = o.platform || "ios";
     S.launch = o.launch || {};
     document.documentElement.dataset.platform = S.platform;
     applyTheme(o.theme);
+    if (typeof o.windowActive === "boolean") {
+      document.documentElement.classList.toggle("window-blurred", !o.windowActive);
+    }
     S.narrow = window.innerWidth < 640;
     render();
     const l = S.launch;
@@ -157,6 +160,9 @@ window.addEventListener("resize", measure);
     }
   },
   setTheme: applyTheme,
+  setWindowActive(active: boolean) {
+    document.documentElement.classList.toggle("window-blurred", !active);
+  },
   flushPendingSaves,
   setTab(v: string) {
     if (S.page !== "plugins" || S.tab === v) return;
