@@ -178,6 +178,41 @@ it.each([false, true])("aggregates across restarts and delivers once over the ru
   } finally { socket.close(); }
 });
 
+it("delivers user input, CI and private timers in separate turns after reconnect", async () => {
+  const { board, base, register, hook } = await listen();
+  expect((await register(target)).isError).toBe(false);
+  expect(await hook(delivery())).toBe(204);
+  board.post("worker", "log", "Start", "ready", []);
+  const scheduled = board.call(board.agent("worker")!, "post", {
+    channel: "log", to: ["worker"], title: "Reminder", text: "timer note",
+    private: true, at: new Date(Date.now() + 60_000).toISOString(),
+  });
+  expect(scheduled.isError, scheduled.text).toBe(false);
+  board.sql.exec("UPDATE later SET at=0 WHERE sender='worker'");
+  board.due();
+  board.say("worker", "direct");
+  const socket = new WebSocket(base.replace("http", "ws") + "/exec/machine", { headers: { Authorization: "Bearer board" } });
+  const frames: { by: string | null; text: string; message_id?: string; turn: number }[] = [];
+  try {
+    await once(socket, "open");
+    socket.on("message", raw => {
+      const frame = JSON.parse(String(raw));
+      if (frame.type === "send") frames.push(frame);
+    });
+    socket.send(JSON.stringify({ type: "hello", recycle: 2, engines: {}, busy: [] }));
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    expect(frames[0]).toMatchObject({ by: null, text: "direct", message_id: "worker#1" });
+    for (const [index, expected] of ["workflow_run 11: success", "timer note"].entries()) {
+      board.call(board.agent("worker")!, "no_reply_needed", { reason: "nothing_to_add" });
+      socket.send(JSON.stringify({ type: "turn_end", agent: "worker", turn: frames[index].turn, stop: "end_turn" }));
+      await vi.waitFor(() => expect(frames).toHaveLength(index + 2));
+      expect(frames[index + 1]).toMatchObject({ by: "board", text: expect.stringContaining(expected) });
+      expect(frames[index + 1].message_id).toBeUndefined();
+    }
+    expect(board.all("SELECT * FROM inbox")).toHaveLength(0);
+  } finally { socket.close(); }
+});
+
 it("fails fast, filters by PR, cancels, expires and clears watches on kill", async () => {
   const { board, register, hook } = await listen();
   const pr = { repo, pr: 7, event: "check_run" };

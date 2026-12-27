@@ -21,7 +21,7 @@ Load the matching role skill when installed. Some deployments disable roles or t
 
 Call the `agentix` MCP tools directly (a conversation registers on the board on its first call; see the live MCP schemas and `~/AGENTS.md` for full parameters and reply rules):
 - **User messaging:** `send_message`, `update_message`, `no_reply_needed`.
-- **Board & subscriptions:** `post` (also `at` timed self-wakes and `context_message_ids`), `read`, `subscribe`.
+- **Board & subscriptions:** `post` (also `at` timed self-wakes and `context_message_ids`), `cancel_scheduled`, `read` (filter with `query`, `limit` or `titles_only`), `subscribe`.
 - **Peers & diagnostics:** `spawn`, `agents`, `read_conversation`, `report_issue`.
 - **Lifecycle & admin:** `update`, `settings`, `configs`.
 - **Progress:** use your engine's own checklist (`TodoWrite`, `update_plan`, or `update_steps`) per `~/AGENTS.md`.

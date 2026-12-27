@@ -190,6 +190,7 @@ extension ChatWebHost {
                     var d: [String: Any] = ["text": p.text ?? "", "done": p.done ?? false]
                     if let v = p.seq { d["seq"] = v }
                     if let v = p.agent { d["agent"] = v }
+                    if let v = p.title, !v.isEmpty { d["title"] = v }
                     return d
                 }
             }

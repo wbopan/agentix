@@ -22,6 +22,19 @@ export const CallerMeta = z.looseObject({
 });
 export type CallerMeta = z.infer<typeof CallerMeta>;
 
+export const ScheduleKey = z.string().trim().min(1).max(128);
+export const ScheduleOptions = z.object({
+  replace_key: ScheduleKey.nullish(),
+  private: z.boolean().nullish(),
+});
+
+export const MAX_READ_LIMIT = 100;
+export const ChannelReadOptions = z.object({
+  limit: z.int().min(1).max(MAX_READ_LIMIT).nullish(),
+  titles_only: z.boolean().nullish(),
+  query: z.string().trim().nullish(),
+});
+
 /** Follow the new peer and the user unless the caller explicitly opts out. */
 export const SpawnSubscribe = z.boolean({ error: "subscribe must be a boolean" }).nullish().transform(value => value ?? true);
 

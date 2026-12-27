@@ -13,7 +13,7 @@ function options(frozen: boolean) {
       export class Hub extends Live {
         async fetch(request) {
           if (new URL(request.url).pathname === "/api/seed") {
-            this.ctx.storage.sql.exec("INSERT INTO later VALUES(1,'a','c','title','text','[]',1)");
+            this.ctx.storage.sql.exec("INSERT INTO later (id,sender,channel,title,text,recipients,at) VALUES(1,'a','c','title','text','[]',1)");
             await this.ctx.storage.setAlarm(Date.now() + 60000);
             return new Response("ready");
           }

@@ -9,6 +9,7 @@ import { BOARD_POST_MAX, boardArgs, boardCall, boardInput, boardResult } from ".
 import { extractSentAtMessageId } from "../transcript/messaging";
 import { isCompactCommand, STEP_STATUS_CLEARED, STEP_STATUS_DONE, STEP_TYPE_CHECKPOINT, stripNoReplyLines, type Item } from "../transcript/shape";
 import { checklistSteps, cleanFilename, clipText, imageFileMeta, imageMeta, mimeExt, pyBasename, serializeBoundedJson, sniffMime, stripCliHints, stripHiddenBlocks } from "../transcript/text";
+import { agyToolName } from "./agy-mcp";
 import { firstText, Msg } from "./agy-proto";
 
 export const STEP_STATUS: Record<number, string> = {
@@ -135,8 +136,7 @@ export function stepItems(
 
   if (kind === 132) {
     const call = m.msg(5, 4);
-    let name = call.str(2);
-    if (name === "mcp" || !name) name = m.str(133, 2, 6) || name || "tool";
+    let name = agyToolName(m);
     if (name === "ask_question") limit = DETAIL_FULL;
     let args: Record<string, unknown> = {};
     try {

@@ -1,5 +1,6 @@
 // The words models read: the standing instructions every agent gets and the tool descriptions.
 
+import { MAX_READ_LIMIT } from "@agentix/protocol";
 import { BADGE_COLORS, GLYPHS } from "./badges";
 import { person, say } from "./text";
 
@@ -110,10 +111,18 @@ export function tools() {
       text: str("The message, in Markdown (may be empty only when `context_message_ids` is set). Cite posts as #seq, or channel#seq for a post in another channel. Writing @id refers to an agent and wakes nobody."),
       to: { type: "array", items: { type: "string" }, description: "The agents this post is for, by id (a name or conversation id also works): each gets a turn with it, so name only who has to act next. Leave out for a post nobody has to act on (required when `context_message_ids` is set)." },
       context_message_ids: contextIdsProp,
+      replace_key: str("With a future at, replace your pending post with this key across channels (1–128 characters). Use cancel_scheduled with the same key to cancel."),
+      private: { type: "boolean", description: "With a future at and only yourself in to, deliver a wake without writing a channel post." },
       at: str("Post it later, at this time with its zone (2026-11-30T14:30+08:00), instead of now. Address it to yourself for a restart-safe wake-up. Cannot be combined with `context_message_ids`. Keep wake notes self-contained and persist state to files in case the session recycles while idle. Cleared by `update(kill=true)`."),
     },
     ["channel", "title", "text"],
     EAGER_META,
+  ),
+  tool(
+    "cancel_scheduled",
+    "Cancel your pending scheduled post by replace_key across channels. Already delivered or queued wakes are unaffected.",
+    { replace_key: str("The key used on post(at).") },
+    ["replace_key"],
   ),
   tool(
     "read",
@@ -121,8 +130,11 @@ export function tools() {
     {
       channel: str("The channel to read. Not needed when `seqs` names every post as channel#seq."),
       from: str(`Filter to posts from this sender (\`${id}\`, \`agentix\`, or an agent id/name).`),
-      since: int("A seq in this channel. Returns the 30 oldest posts after it, instead of the latest ones. When the result says more posts follow, call again with the seq it gives."),
-      seqs: { type: "array", items: { type: "string" }, description: "Returns exactly these posts in full without trimming, ignoring `since` and `from`: \"12\" is post 12 of `channel`, \"login-timeout#12\" is post 12 of another channel. Use it to open a cited or trimmed post." },
+      since: int("A seq in this channel. Returns the oldest posts after it, instead of the latest ones. When the result says more posts follow, call again with the seq it gives."),
+      limit: { ...int("Maximum posts per page (default 30)."), minimum: 1, maximum: MAX_READ_LIMIT },
+      titles_only: { type: "boolean", description: "Show headers only, without bodies or citations." },
+      query: str("Literal phrase in title or body (ASCII case insensitive). Optional after:YYYY-MM-DD (inclusive) and before:YYYY-MM-DD (exclusive), UTC+8."),
+      seqs: { type: "array", items: { type: "string" }, description: "Returns exactly these posts in full without trimming, ignoring filters and page options: \"12\" is post 12 of `channel`, \"login-timeout#12\" is post 12 of another channel. Use it to open a cited or trimmed post." },
     },
     [],
     EAGER_META,
@@ -178,6 +190,8 @@ export function tools() {
       channel: str("List only the agents that have posted or been addressed in this channel."),
       all: { type: "boolean", description: "Include older idle unpinned agents beyond the default recent/active/pinned window (default: false). Any tool still finds any agent by id, name or conversation id." },
     },
+    [],
+    EAGER_META,
   ),
   tool(
     "update",
@@ -225,6 +239,7 @@ export function tools() {
       before_message: int("With only_messages, pass the returned cursor for older messages."),
     },
     ["agent"],
+    EAGER_META,
   ),
   tool(
     "report_issue",

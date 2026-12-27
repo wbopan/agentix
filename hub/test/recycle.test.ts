@@ -261,7 +261,7 @@ describe("idle cold-session recycle", () => {
     expect(followSend.text).toContain("Disk 90%");
   });
 
-  it("uses unified 60m / 180k threshold for Claude Code as well and triggers on scheduled post(at) self-wake", () => {
+  it.each([false, true])("uses unified 60m / 180k threshold for Claude Code on scheduled self-wake (private=%s)", (privateWake) => {
     expect(RECYCLE_IDLE_MS).toBe(60 * 60_000);
     const t = setup();
     seedAgent(t, "watch", "claude-code/opus", "s-watch-1", RECYCLE_CTX_MIN);
@@ -269,7 +269,7 @@ describe("idle cold-session recycle", () => {
 
     // Schedule first wake at 50m (< 60m): stays in warm session, NO recycle.
     const t50 = t.now() + 50 * 60_000;
-    t.call("watch", "post", { channel: "watch", title: "Check 1", text: "Check queue", to: ["watch"], at: new Date(t50).toISOString() });
+    t.call("watch", "post", { channel: "watch", title: "Check 1", text: "Check queue", to: ["watch"], private: privateWake, at: new Date(t50).toISOString() });
     t.tick(50 * 60_000 + 5000);
     const before50 = t.sent.length;
     t.board.due();
@@ -280,7 +280,7 @@ describe("idle cold-session recycle", () => {
 
     // Schedule next wake at 61m (>= 60m): unified threshold reached, MUST recycle.
     const t61 = t.now() + RECYCLE_IDLE_MS + 60_000;
-    t.call("watch", "post", { channel: "watch", title: "Overnight check", text: "Check queue after night", to: ["watch"], at: new Date(t61).toISOString() });
+    t.call("watch", "post", { channel: "watch", title: "Overnight check", text: "Check queue after night", to: ["watch"], private: privateWake, at: new Date(t61).toISOString() });
     t.tick(RECYCLE_IDLE_MS + 65_000);
     const before61 = t.sent.length;
     t.board.due();

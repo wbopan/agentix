@@ -6,7 +6,7 @@
 // - Check: a real call of one side-effect-free tool over MCP (initialize, tools/list, tools/call) whose result is
 //   inspected, every 30 minutes (paid tools less often). A server that answers but returns an error, nothing, or
 //   stale data fails the check. A deployment registers its plugins' checks as `overlay.canaries`.
-// - Calls: every MCP tool call agents made, read from the conversation files (agy: step 132, call_mcp_tool; Claude
+// - Calls: every MCP tool call agents made, read from the conversation files (agy: step 132, eager or call_mcp_tool; Claude
 //   Code: mcp__<server>__<tool> tool_use and its tool_result in the transcripts under ~/.claude/projects; Codex: the
 //   McpToolCall items in ~/.codex/sessions), with its latency, outcome and an estimate of the tokens it returned.
 //   Only these numbers are kept, never the arguments or the returned text.
@@ -19,6 +19,7 @@ import { accessSync, closeSync, constants, existsSync, openSync, readdirSync, re
 import { basename, extname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate as yieldLoop } from "node:timers/promises";
+import { agyMcpCall } from "../engines/agy-mcp";
 import { Msg, pb as decodeProto } from "../engines/agy-proto";
 import { openStatsDb, withDb as withReadOnlyDb } from "../engines/sqlite";
 import { readJson } from "../env/fsx";
@@ -594,15 +595,10 @@ export class PluginStats {
 
   // -- the call log --
 
-  private agyCallRow(conv: string, idx: number, status: number, payload: unknown): CallRow | null {
+  private agyCallRow(conv: string, idx: number, status: number, payload: unknown, servers: Map<string, string>): CallRow | null {
     const m = new Msg(payload);
-    const call = m.msg(5, 4);
-    if (call.str(2) !== "call_mcp_tool") return null;
-    let a: unknown;
-    try { a = JSON.parse(call.str(3) || "{}"); } catch { return null; }
-    if (!isObj(a)) return null;
-    const server = String(a.ServerName || "");
-    const plugin = server.includes("_") ? server.split("_")[0]! : server;
+    const call = agyMcpCall(m, servers);
+    if (!call) return null;
     const t0 = m.msg(5, 6), t1 = m.msg(5, 8);
     const start = t0.int(1) + t0.int(2) / 1e9;
     const end = t1.int(1) + t1.int(2) / 1e9;
@@ -615,14 +611,22 @@ export class PluginStats {
       if (got !== null) text = sizeText = got;
     }
     const ok = status === 3 && !error && !ERROR_TEXT.test(text);
-    return [conv, idx, start || end, plugin, String(a.ToolName || ""),
+    return [conv, idx, start || end, call.plugin, call.tool,
       start && end >= start ? round2(end - start) : null, ok ? 1 : 0, tokensOf(sizeText)];
   }
 
   /** Read new MCP tool calls from agy conversations changed in the last SCAN_DAYS days. A step still running is
    * read again next time. */
   async scanAgy(): Promise<void> {
-    for (const [path, mtime, start] of this.changed(agyConversations(this.convDirs))) {
+    const changed = this.changed(agyConversations(this.convDirs));
+    if (!changed.length) return;
+    const servers = new Map<string, string>();
+    for (const plugin of listNames(this.places.pluginsDir)) {
+      for (const server of Object.keys(mcpServers(this.places.pluginsDir, plugin))) {
+        servers.set(plugin + "_" + server, plugin);
+      }
+    }
+    for (const [path, mtime, start] of changed) {
       await yieldLoop();
       let rows: { idx: number; status: number; step_payload: unknown }[];
       try {
@@ -639,7 +643,7 @@ export class PluginStats {
           nextIdx ??= idx;
           continue;
         }
-        const r = this.agyCallRow(conv, idx, status, step_payload);
+        const r = this.agyCallRow(conv, idx, status, step_payload, servers);
         if (r) out.push(r);
       }
       nextIdx ??= rows.length ? rows.at(-1)!.idx + 1 : start;

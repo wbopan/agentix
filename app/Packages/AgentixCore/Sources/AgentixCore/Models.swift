@@ -283,12 +283,14 @@ public struct ToolInfo: Codable, Hashable, Sendable {
 public struct BoardReadPost: Codable, Hashable, Sendable {
     public var seq: Int?
     public var agent: String?
+    public var title: String?
     public var text: String?
     public var done: Bool?
 
-    public init(seq: Int? = nil, agent: String? = nil, text: String? = nil, done: Bool? = nil) {
+    public init(seq: Int? = nil, agent: String? = nil, title: String? = nil, text: String? = nil, done: Bool? = nil) {
         self.seq = seq
         self.agent = agent
+        self.title = title
         self.text = text
         self.done = done
     }

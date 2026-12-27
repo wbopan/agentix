@@ -15,6 +15,7 @@
 // Port of runner/tools.py: same rows for the same inputs. Python's `str()`, truthiness and code-point lengths are kept
 // where they reach the row (see pyStr, truthy, cpLen).
 
+import { eagerMcp } from "../engines/agy-mcp";
 import { overlay } from "../overlay";
 import { VERBS, base, clip, cronWords, isVerb, num, quote, span as secondsSpan, squash, tag } from "./phrases";
 import {
@@ -139,6 +140,7 @@ function postTarget(a: Args, body = "", fallback = "board"): string {
 // Agentix MCP tool rows (scoped to the `agentix` server so generic names never collide).
 const AGENTIX_MCP: Record<string, (a: Args) => [Act, string]> = {
   post: (a) => [A("post", "to " + postTarget(a, "", "board")), q(a.title, 50)],
+  cancel_scheduled: (a) => [A("cancel", "scheduled post"), s(a.replace_key, 50)],
   read: (a) => [A("read", "board"), s(a.channel, 30)],
   spawn: (a) => [A("spawn", "agent"), J(s(or(a.name, a.id), 24), q(or(a.brief_title, a.title), 40))],
   agents: (a) => [A("list", "agents"), s(a.channel, 24)],
@@ -921,7 +923,7 @@ export function boardDetail(posts: Args[] | null | undefined): string {
   const p = posts[posts.length - 1];
   const more = posts.length > 1 ? ` and ${posts.length - 1} more` : "";
   const line = squash(str0(or(p.title, p.text, "")));
-  return clip(`${member(p.agent)}${more}: ${line}`, DETAIL_MAX);
+  return clip(`${member(p.agent)}${more}${line ? `: ${line}` : ""}`, DETAIL_MAX);
 }
 
 /** The row of a tool step: `name` is the tool, `verb`/`summary` what agy says about it, `post` the board text a post
@@ -940,7 +942,8 @@ export function row(name: unknown, verb = "", summary: unknown = "", args: unkno
     const [, server, inner] = splitMax(tool, "__", 2);
     [icon, act, detail] = mcpRow(server, inner, a, out);
   } else if (tool.startsWith("mcp_")) {
-    [icon, act, detail] = mcpRow("", tool.slice(4), a, out);
+    const direct = hasOwn(overlay.toolRows, tool.slice(4)) ? null : eagerMcp(tool);
+    [icon, act, detail] = mcpRow(direct?.server ?? "", direct?.tool ?? tool.slice(4), a, out);
   } else if (hasOwn(overlay.toolRows, tool)) {
     [icon, act, detail] = mcpRow("", tool, a, out);
   } else {
