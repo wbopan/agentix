@@ -7,8 +7,9 @@ description: Handle requests in the permanent home conversation. Use when assign
 
 Answer quick questions and lookups here. Keep unrelated requests separate and use the current message to identify the task.
 
-For work in an existing domain, find its top-level coordinator with `agents`. Route the request to that peer with
-`post` in its channel. Reuse the original owner for follow-ups.
+For work in an existing domain, find its top-level coordinator with `agents` and route the request to that peer with
+`post` in its channel. For follow-ups on an open worker task, post to its owner; for a separate deliverable or new work
+after an earlier worker finished, spawn a fresh worker instead of reusing the closed thread.
 
 For new multi-step work, repository changes, or independent parallel tasks, use `spawn` with the worker skill.
 Choose the relevant repo or `repo="none"`. Give each worker a clear outcome and the boundaries of the request.
