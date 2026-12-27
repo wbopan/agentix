@@ -1,5 +1,4 @@
 // Central single-threaded Store holding sessions, board state, engine pools, notifications, artifacts, and persistence.
-// Port of runner/runner.py Store, minus Python threading locks and sync/async splits.
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -173,6 +172,7 @@ export class Store {
   readonly annCache = new Map<string, { stamp: string; note: Record<string, string> }>();
 
   org: { sessions: Record<string, OrgSessionRec> } = { sessions: {} };
+  linkTurn?: (sid: string) => Promise<void> | undefined;
   board = new Map<string, string>();
   boardNames = new Map<string, string>();
   boardLabels = new Map<string, string>();

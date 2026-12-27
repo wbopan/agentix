@@ -25,6 +25,7 @@ export class RecycleBusyError extends BusyError {
 }
 
 export interface TurnState {
+  done?: Promise<void>;
   sessionId: string | null;
   recycleFrom: string | null;
   fromWatch: boolean;

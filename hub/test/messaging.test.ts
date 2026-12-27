@@ -187,6 +187,7 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     expect(interim.isError).toBe(false);
     expect(interim._meta).toBeUndefined();
     expect(interim.text).toContain("Sent interim msg_1");
+    expect(interim.text).toContain("turn_still_open: true");
     expect(t.board.agent("lead")!.turn_outcome).toBe("interim_sent");
 
     // Final multi-bubble message with attachments/chips: returns _meta["claude/endTurn"] = true.
@@ -201,6 +202,7 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
       ],
     });
     expect(finalRes.isError).toBe(false);
+    expect(finalRes.text).not.toContain("turn_still_open");
     expect(finalRes._meta).toEqual({ "claude/endTurn": true });
     expect(finalRes.text).toContain("msg_2, msg_3 (2 bubbles)");
     expect(t.board.agent("lead")!.turn_outcome).toBe("answered");
@@ -230,6 +232,41 @@ describe("explicit messaging protocol (send_message / no_reply_needed / update_m
     const after = t.board.userMessages("lead").find((m) => m.id === "msg_3")!;
     expect(after.text).toBe("已确认并更新。");
     expect(after.card.blocks).toHaveLength(3);
+  });
+
+  it("suspends board and app turns with live tasks and checks the next unclosed turn", () => {
+    const t = setup();
+    startAgent(t.board, { name: "lead", text: "run checks", model: "antigravity/gemini-4-neon-high" });
+    t.board.receive("mac", { type: "session", agent: "lead", session_id: "s-lead" });
+    const before = t.sent.length;
+    t.call("lead", "send_message", { text: "Running", last_message: false });
+    t.board.receive("mac", { type: "turn_end", agent: "lead", turn: 1, background_active: true });
+    expect(t.board.agent("lead")).toMatchObject({ working: 0, turn_nudge_count: 0 });
+    t.board.receive("mac", { type: "own_turn", session_id: "s-lead" });
+    t.board.receive("mac", { type: "own_end", session_id: "s-lead", background_active: true });
+    expect(t.sent).toHaveLength(before);
+    t.board.receive("mac", { type: "session_held", session_id: "s-lead", held: true });
+    t.board.receive("mac", { type: "own_turn", session_id: "s-lead" });
+    t.board.receive("mac", { type: "own_end", session_id: "s-lead", background_active: false });
+    expect(t.sent.at(-1).text).toContain("[System check]");
+  });
+
+  it.each(["hello", "turn_end", "own_end"])("does not resume a closed turn on %s during teardown", kind => {
+    const t = setup();
+    startAgent(t.board, { name: "lead", text: "run checks", model: "antigravity/gemini-4-neon-high" });
+    t.board.receive("mac", { type: "session", agent: "lead", session_id: "s-lead" });
+    if (kind === "own_end") {
+      t.call("lead", "no_reply_needed");
+      t.end("lead");
+      t.board.receive("mac", { type: "own_turn", session_id: "s-lead" });
+    }
+    t.call("lead", "send_message", { text: "Finished", last_message: true });
+    const before = t.sent.length;
+    if (kind === "hello") t.board.receive("mac", { type: "hello", busy: [], own: [] });
+    else if (kind === "own_end") t.board.receive("mac", { type: "own_end", session_id: "s-lead", stop: "error", error: "agy restarted" });
+    else t.end("lead", "error", "agy restarted");
+    expect(t.sent.slice(before).filter(m => m.type === "send")).toEqual([]);
+    expect(t.board.agent("lead")).toMatchObject({ working: 0, turn_outcome: "answered", taken: null });
   });
 
   it("Reply Gate bounces with [agentix] [System check], respects P1-1 ask_question re-arming, P1-3 taken clear, and P1-5 concurrent user step", () => {

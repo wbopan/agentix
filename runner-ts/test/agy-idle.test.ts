@@ -170,8 +170,44 @@ async function retryFixture(delayMs: number) {
   const fail = () => add.run(2, 17, 3, Buffer.from([
     ...metadata(new Date()), ...field(24, field(3, field(2, [...Buffer.from(failure)]))),
   ]));
-  return { f, sessionId, add, fail };
+  return { f, sessionId, add, fail, db };
 }
+
+it.each(["compact", "background"])("reports the board turn boundary before maintenance (%s)", async mode => {
+  const { f, sessionId, add, db } = await retryFixture(600);
+  db.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)");
+  db.prepare("INSERT INTO gen_metadata VALUES (0,?)").run(Buffer.from(field(1, field(4, [16, ...uint(510_000)]))));
+  const srv = createServer((_, res) => res.end('{"files":{}}'));
+  const ws = new WebSocketServer({ server: srv });
+  onTestFinished(() => { ws.close(); });
+  const ends: unknown[] = [];
+  const log = () => readFileSync(f.log, "utf8");
+  let compactAtEnd = false;
+  ws.on("connection", peer => peer.on("message", data => {
+    if (String(data) === "ping") return peer.send("pong");
+    const frame = JSON.parse(String(data));
+    if (frame.type === "hello") peer.send(JSON.stringify({
+      type: "send", agent: "test", turn: 1, engine: "antigravity", cwd: f.home,
+      model: "", by: "board", text: "PARKED", session_id: sessionId,
+    }));
+    if (frame.type === "turn_end") {
+      compactAtEnd = log().includes("/compact");
+      ends.push(frame);
+    }
+  }));
+  await f.runner("http://127.0.0.1:" + await listen(srv));
+  await vi.waitFor(() => expect(log(), f.output()).toContain("PARKED"), wait);
+  const d = new Date();
+  add.run(0, 14, 3, Buffer.from([...metadata(d), ...field(19, field(2, [...Buffer.from("PARKED")]))]));
+  if (mode === "background") add.run(1, 132, 1, Buffer.from(field(5, [
+    ...field(1, [8, ...uint(Math.floor(d.getTime() / 1000))]), ...field(4, field(2, [...Buffer.from("run_command")])),
+  ])));
+  add.run(2, 15, 3, Buffer.from([...metadata(d), ...field(20, field(1, [...Buffer.from("done")]))]));
+  await vi.waitFor(() => expect(ends, f.output()).toHaveLength(1), { timeout: 16000 });
+  if (mode === "background") expect(ends[0]).toMatchObject({ stop: "end_turn", background_active: true });
+  expect(compactAtEnd).toBe(false);
+  if (mode === "compact") await vi.waitFor(() => expect(log(), f.output()).toContain("/compact"), wait);
+});
 
 it("keeps a board turn open between failed AGY attempts and reports the final error", async () => {
   const { f, sessionId, add, fail } = await retryFixture(12000);
