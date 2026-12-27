@@ -7,6 +7,7 @@ import SwiftUI
 struct IconPicker: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     /// The conversation whose mark this is (a member's own conversation for a member).
     let id: String
     let name: String
@@ -97,7 +98,7 @@ struct IconPicker: View {
                     withAnimation(Motion.quick) { hex = c.ink }
                     save(["color": c.ink])
                 } label: {
-                    Circle().fill(Color(hex: c.fill)).frame(width: 26, height: 26)
+                    Circle().fill(Badge.colors(c.ink, dark: colorScheme == .dark).ink).frame(width: 26, height: 26)
                         .overlay(Circle().strokeBorder(Color.primary, lineWidth: 2).padding(-4)
                             .opacity(selected == c.name ? 1 : 0))
                         .frame(width: 36, height: 36)

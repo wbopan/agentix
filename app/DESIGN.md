@@ -252,22 +252,24 @@ Use these; do not draw another version. Names are where the one implementation l
     `1260 × 824 px` Unified Trace Studio (collapsible 15m/5m SVG timeline + call dots, Triggers
     drawer, search, multi-select filters, collapsible turns, and full-content reader); mobile keeps
     the two-tab bottom sheet.
-- Avatars: `AgentIcon` / `BadgeMark`. A badge is a tinted disc with a two-tone line glyph
-  that says what the agent does (63 glyphs in four groups: build, research, team, life), no face.
-  The glyph is drawn in the palette's mid tone (`fill`) under round-capped
-  ink lines (`ink`) on a 24 grid; the disc is the `tint`. Ten swatches (rose, peach, amber, olive,
-  green, teal, sky, indigo, violet, slate); a look stores the ink, and any other hex (a color picked
-  before the badges, a hex set by `update`) lands on the swatch nearest in hue, gray ones on slate.
-  Dark mode darkens the disc (ink 45% over `#1C1C1E`) and lightens the lines (fill 35% toward white).
-  The glyph keeps a clear margin inside the disc: 0.74 of the disc, small
-  badges (20 pt and under) 0.82, with
-  thicker lines so it still reads in a sidebar row. The glyph never moves: working (and speaking) has a short arc running round the rim (in the badge's
-  ink, one even turn per 2.4 s while its length breathes between 12% and 40% of the rim every 1.8 s,
-  both on the wall clock so every copy moves in step;
-  `BadgeRing`, `.badge-ring`), `asking` an orange dot at the top right, unread a blue dot. A hollow subagent is a dashed ring in the mid tone
-  around the bare line art, no disc and no corner. Tables: `Web/badge-data.js`, built by
-  `scripts/badge_tables.js` with `swarmd/src/badges.ts`; drawing: `Badge` in `Marks.swift` and
-  `Web/badge.js`, the same math. The `badge render` spec in `frontend/tests/agents.spec.ts` (in the gate) checks it.
+- Avatars: `AgentIcon` / `BadgeMark`. A badge is a bare jewel-colored vector glyph
+  that says what the agent does (63 glyphs in four groups: build, research, team, life), no face and
+  no opaque pastel disc (except Channels graph nodes, where lines run underneath and `disc: true`
+  preserves the circular edge-gap halo, and push notification avatars cropped by the OS).
+  The glyph is drawn with a subtle translucent interior tint (16% light / 22% dark) under round-capped
+  Xcode-calibrated jewel strokes on a 24 grid. Ten swatches (rose, peach, amber, olive,
+  green, teal, sky, indigo, violet, slate); a look stores the legacy swatch ink hex, and any other hex
+  lands on the swatch nearest in hue, gray ones on slate. Selected macOS sidebar rows render the badge
+  monochrome white over the system accent selection capsule so blue/violet/teal agents keep full
+  contrast. The glyph scales cleanly to 0.84 (0.88 at 20 pt and under) while leaving breathing room
+  inside the working rim arc. The glyph never moves: working (and speaking) has a short arc running
+  round the rim (in the badge's jewel stroke, one even turn per 2.4 s while its length breathes
+  between 12% and 40% of the rim every 1.8 s, both on the wall clock so every copy moves in step;
+  `BadgeRing`, `.badge-ring`), `asking` an orange dot at the top right, unread a blue dot. A hollow
+  subagent is a dashed ring around the bare line art, no interior fill and no corner. Tables:
+  `Web/badge-data.js`, built by `scripts/badge_tables.js` with `hub/src/badges.ts`; drawing:
+  `Badge` in `Marks.swift` and `Web/badge.js`, the same math. The `badge render` spec in
+  `frontend/tests/agents.spec.ts` (in the gate) checks it.
 - **A mark's state belongs to its agent, never to its look**. Automatic looks
   share a glyph and color often (agents that do the same kind of work get the same glyph). In pages,
   `Badge` keys the corner by the agent's identity (`conversation`, else `id` / `name`; the page's own
