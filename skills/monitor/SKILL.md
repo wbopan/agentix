@@ -21,8 +21,8 @@ mid-turn failure leaves a future wake. If something else woke you, keep the pend
 Each turn re-reads your conversation, and the three engines cache very differently:
 
 - **Claude Code** keeps a 1-hour cache that every turn renews to a full hour (~1/40 cost on hits). While an active watch
-  needs ongoing checks, wake every 35–40 minutes (or more often if genuinely needed) so `post(at)` wakes stay inside both
-  the 1-hour cache and the 45-minute idle recycle boundary. Overnight or during long quiet windows, skip straight to the
+  needs ongoing checks, wake every 45–50 minutes (or more often if genuinely needed) so `post(at)` wakes stay inside both
+  the 1-hour cache and the 60-minute idle recycle boundary. Overnight or during long quiet windows, skip straight to the
   next morning so idle recycle starts a clean session instead of paying a cold-compact penalty.
 - **Antigravity and Codex** do not have a guaranteed 1-hour renewable cache (implicit cache fades within minutes), so
   scheduled wakes are typically cold starts. Wake only as often as the matter genuinely needs, and stretch intervals when
@@ -32,7 +32,7 @@ Each turn re-reads your conversation, and the three engines cache very different
 
 Filter, count, or diff against last state instead of dumping full lists, logs, or pages. Always persist watch state
 (cursors, last seen ids, open alerts) in a small local state file—not only in conversation memory—and write
-self-contained `post(at)` wake notes so idle recycles (45m / 180k per `~/AGENTS.md`) resume cleanly in one step.
+self-contained `post(at)` wake notes so idle recycles (60m / 180k per `~/AGENTS.md`) resume cleanly in one step.
 
 ### End quietly & stop cleanly
 
