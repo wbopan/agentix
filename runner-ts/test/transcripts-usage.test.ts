@@ -16,6 +16,7 @@ import { ClaudeSession } from "../src/engines/claude-session";
 import { CODEX_SHARED } from "../src/engines/codex";
 import { findCodexSubagents, findCodexSubagentsStatus } from "../src/engines/codex-rollout";
 import { CodexSession } from "../src/engines/codex-session";
+import { stepFrame } from "../src/link/env-ops";
 import { runUplink } from "../src/link/uplink";
 import { Store } from "../src/store/index";
 import { AgentUse } from "../src/usage/agentuse";
@@ -1003,6 +1004,12 @@ it("GET /v1/board exposes Codex live ACP plan and preserves rollout steps across
     active_steps: Record<string, string>;
   };
   expect(boardAfterNewTurn.active_steps[sidRollout]).toBeUndefined();
+
+  // stepFrame preserves `turn_start: false` on mid-turn steers so Hub does not treat them as new turn boundaries.
+  const steerFrame = stepFrame(sRoll, { id: "u2", kind: "user", turn_start: false, text: "Also check app" }, "Also check app");
+  expect(steerFrame.turn_start).toBe(false);
+  const openerFrame = stepFrame(sRoll, { id: "u1", kind: "user", turn_start: true, text: "Run verification" }, "Run verification");
+  expect(openerFrame.turn_start).toBeUndefined();
 });
 
 it("computeBoardState exposes active_steps only for currently working board sessions", async () => {

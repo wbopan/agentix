@@ -336,7 +336,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       io.exit_code !== undefined && `Exit code: ${io.exit_code}`,
       io.output && `Output:\n${io.output}`,
     ].filter(Boolean).join("\n");
-    const inserted = b.step(a.name, m.role, m.tool ?? null, text, scopeStepKey(m.key, m.session_id ?? a.session_id), preview || null);
+    const inserted = b.step(a.name, m.role, m.tool ?? null, text, scopeStepKey(m.key, m.session_id ?? a.session_id), preview || null, m.turn_start !== false);
     if (inserted && m.role === "user") {
       const cleanUser = stripHiddenBlocks(text);
       if (b.isSystemInput(cleanUser) || cleanUser.startsWith("/")) return;

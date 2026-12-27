@@ -374,6 +374,11 @@ export class Hub implements DurableObject {
         if (this.events.takeOfflineReads(machine)) this.broadcastEvent({ type: "reset", boot: this.events.boot() });
       }
       this.board.receive(machine, message);
+      if (message.type === "turn_end" || message.type === "own_turn" || message.type === "own_end" || message.type === "session") {
+        this.boardLiveGen += 1;
+        this.boardLiveInFlight = undefined;
+        this.boardLiveAt = 0;
+      }
       if (message.type === "hello" || message.type === "engines") this.ensureHome();
     }
   }

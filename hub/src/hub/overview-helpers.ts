@@ -372,7 +372,7 @@ export function collectActiveCiWatches(
   return out;
 }
 
-/** Batch-fetches the latest `role = 'user'` step (text + timestamp ms) per agent. */
+/** Batch-fetches the latest turn-opening `role = 'user'` step (`turn_start != 0`, excluding mid-turn steers) per agent. */
 export function findLatestUserSteps(
   board: { all(query: string, ...bindings: unknown[]): Row[] },
   agentNames: string[],
@@ -387,6 +387,7 @@ export function findLatestUserSteps(
        FROM steps
        WHERE agent IN (SELECT value FROM json_each(?))
          AND role = 'user'
+         AND turn_start != 0
        GROUP BY agent
      ) latest ON s.agent = latest.agent AND s.step = latest.max_step`,
     JSON.stringify(agentNames),

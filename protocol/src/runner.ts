@@ -74,6 +74,7 @@ export const StepMessage = z.looseObject({
   text: opt(z.string().nullable()),
   key: opt(z.string().nullable()),
   message_id: opt(z.string().nullable()),
+  turn_start: opt(z.boolean()),
 });
 export const TurnEnd = z.looseObject({
   type: z.literal("turn_end"), ...about,

@@ -81,8 +81,22 @@ export function followed(h: Hub, ws: WebSocket, m: TunnelMessage): void {
   if (m.type === "http_body") {
     let decoder = h.decoders.get(machine);
     if (!decoder) h.decoders.set(machine, (decoder = new TextDecoder()));
-    const text = h.events.take(machine, decoder.decode(Uint8Array.from(atob(m.data!), (c) => c.charCodeAt(0)), { stream: true })).join("");
+    const blocks = h.events.take(machine, decoder.decode(Uint8Array.from(atob(m.data!), (c) => c.charCodeAt(0)), { stream: true }));
+    const text = blocks.join("");
     if (!text) return;
+    if (blocks.some((b) => {
+      if (!b.startsWith("data: ")) return false;
+      try {
+        const t = (JSON.parse(b.slice(6)) as { type?: unknown }).type;
+        return t === "progress" || t === "state";
+      } catch {
+        return false;
+      }
+    })) {
+      h.boardLiveGen += 1;
+      h.boardLiveInFlight = undefined;
+      h.boardLiveAt = 0;
+    }
     for (const feed of h.ctx.getWebSockets(FEED)) {
       try { feed.send(JSON.stringify({ e: text })); } catch { /* the Worker left */ }
     }

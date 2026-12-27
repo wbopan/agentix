@@ -1,7 +1,7 @@
 // @ts-ignore: node:sqlite has no types here; the test only needs a real SQLite.
 import { DatabaseSync } from "node:sqlite";
 import { SessionOverview } from "@agentix/protocol";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Hub } from "../src/hub";
 import * as overview from "../src/hub/overview";
 import { person } from "../src/text";
@@ -1488,5 +1488,119 @@ describe("GET /v1/sessions/:id/overview", () => {
     const parsedCached = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
     const snapTrack = parsedCached.tracks.find((t) => t.name === "w-stale-snap");
     expect(snapTrack?.working_detail).toBe("Fresh turn brief");
+  });
+
+  it("keeps current-turn working_detail across mid-turn steer (turn_start=false) and invalidates boardLiveAt on progress SSE", async () => {
+    let fakeNow = Date.now();
+    let liveStep = "Build";
+    let liveStepTsSec = fakeNow / 1000;
+    const { sql } = makeSql();
+    const sockets: { ws: Record<string, unknown>; tags: string[] }[] = [];
+    let eventsTunnelId: number | null = null;
+    const ctx = {
+      storage: { sql, async getAlarm() { return null; }, setAlarm() {} },
+      setWebSocketAutoResponse() {},
+      getWebSocketAutoResponseTimestamp() { return null; },
+      acceptWebSocket(ws: Record<string, unknown>, tags: string[]) { sockets.push({ ws, tags }); },
+      getWebSockets(tag?: string) { return (tag ? sockets.filter((s) => s.tags.includes(tag)) : sockets).map((s) => s.ws); },
+      getTags(ws: Record<string, unknown>) { return sockets.find((s) => s.ws === ws)?.tags ?? []; },
+      waitUntil(p: Promise<unknown>) { void p; },
+    };
+    const hub = new Hub(ctx as never, { HUB_KEY: "hub-secret", APP_KEY: "app-secret" } as never);
+    vi.spyOn(hub.board, "now").mockImplementation(() => fakeNow);
+    let attachment: Record<string, unknown> = { ready: true, default: true };
+    const ws = {
+      readyState: 1,
+      send(raw: string) {
+        const msg = JSON.parse(raw) as { type?: string; id?: number; path?: string };
+        if (msg.type === "http" && msg.path?.startsWith("/v1/events") && msg.id != null) {
+          eventsTunnelId = msg.id;
+          queueMicrotask(() => {
+            void hub.webSocketMessage(this as never, JSON.stringify({
+              type: "http_head", id: msg.id, status: 200, headers: { "Content-Type": "text/event-stream" },
+            }));
+          });
+        } else if (msg.type === "http" && msg.path === "/v1/board" && msg.id != null) {
+          const bytes = new TextEncoder().encode(JSON.stringify({
+            now: fakeNow / 1000,
+            asking: [],
+            working: ["sess-steer"],
+            poses: { "sess-steer": "working" },
+            active_steps: { "sess-steer": liveStep },
+            active_step_ts: { "sess-steer": liveStepTsSec },
+            subagents: {},
+          }));
+          queueMicrotask(() => {
+            void hub.webSocketMessage(this as never, JSON.stringify({
+              type: "http_head", id: msg.id, status: 200, headers: { "Content-Type": "application/json" },
+            }));
+            void hub.webSocketMessage(this as never, JSON.stringify({
+              type: "http_body", id: msg.id, data: Buffer.from(bytes).toString("base64"),
+            }));
+            void hub.webSocketMessage(this as never, JSON.stringify({
+              type: "http_end", id: msg.id,
+            }));
+          });
+        }
+      },
+      deserializeAttachment() { return attachment; },
+      serializeAttachment(next: Record<string, unknown>) { attachment = next; },
+    };
+    ctx.acceptWebSocket(ws, ["cloud"]);
+    hub.webSocketMessage(ws as never, JSON.stringify({
+      type: "hello",
+      home: "~",
+      engines: { codex: { models: ["gpt-6.3"], default: "gpt-6.3" } },
+      busy: [],
+      default: true,
+    }));
+
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+    seedAgent(hub, { name: "w-steer", displayName: "Steer Worker", sessionId: "sess-steer", spawnedBy: "lead", working: 1, briefTitle: "Brief" });
+    hub.board.sql.exec("UPDATE agents SET last_idle_at = ? WHERE name = 'w-steer'", fakeNow - 10_000);
+
+    // Turn 1 opens at fakeNow - 5000; step "Build" emitted at fakeNow - 4000.
+    fakeNow -= 5_000;
+    hub.webSocketMessage(ws as never, JSON.stringify({
+      type: "step", agent: "w-steer", session_id: "sess-steer", role: "user", text: "Start turn 1", key: "h-sess-steer:u1",
+    }));
+    fakeNow += 1_000;
+    liveStep = "Build";
+    liveStepTsSec = fakeNow / 1000;
+
+    // Initial overview caches "Build" inside boardLiveCache.
+    const first = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    expect(first.tracks.find((t) => t.name === "w-steer")?.working_detail).toBe("Build");
+
+    // 260ms later (< 1.5s BOARD_LIVE_FRESH_MS), runner updates plan to "Verify" and emits SSE progress.
+    fakeNow += 260;
+    liveStep = "Verify";
+    liveStepTsSec = fakeNow / 1000;
+    expect(eventsTunnelId).not.toBeNull();
+    const sseChunk = `data: ${JSON.stringify({ type: "progress", seq: 1, session: "sess-steer", progress: { groups: [{ steps: [{ id: "c0", title: "Verify", status: "working" }] }] } })}\n\n`;
+    hub.webSocketMessage(ws as never, JSON.stringify({
+      type: "http_body",
+      id: eventsTunnelId,
+      data: Buffer.from(sseChunk).toString("base64"),
+    }));
+
+    const afterProgress = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    expect(afterProgress.tracks.find((t) => t.name === "w-steer")?.working_detail).toBe("Verify");
+
+    // 2s later, mid-turn steer (`turn_start: false`) arrives: must NOT wipe out "Verify" (step emitted before steer).
+    fakeNow += 2_000;
+    hub.webSocketMessage(ws as never, JSON.stringify({
+      type: "step", agent: "w-steer", session_id: "sess-steer", role: "user", text: "Also check app", key: "h-sess-steer:u2", turn_start: false,
+    }));
+    const afterSteer = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    expect(afterSteer.tracks.find((t) => t.name === "w-steer")?.working_detail).toBe("Verify");
+
+    // 2s later, a genuine new turn (`turn_start` omitted / true) arrives: old "Verify" IS cleared back to "Brief".
+    fakeNow += 2_000;
+    hub.webSocketMessage(ws as never, JSON.stringify({
+      type: "step", agent: "w-steer", session_id: "sess-steer", role: "user", text: "Turn 2 start", key: "h-sess-steer:u3",
+    }));
+    const afterNewTurn = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    expect(afterNewTurn.tracks.find((t) => t.name === "w-steer")?.working_detail).toBe("Brief");
   });
 });
