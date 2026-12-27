@@ -174,7 +174,7 @@ final class OverviewTests: XCTestCase {
                 summary: "Domain breakdown",
                 mtime: now - 10 * 86_400,
                 size: 4096,
-                needsReview: true,
+                requestFeedback: true,
                 url: "/v1/sessions/sess-1/brain/chart.png",
                 path: "/home/ada/artifacts/proj/chart.png",
                 machine: nil
@@ -191,7 +191,7 @@ final class OverviewTests: XCTestCase {
 
         // Pending-review artifact stays in recent even when >7d old; non-review >7d settles into older.
         let partsWithReview = OverviewGrouping.partitionDeliverables(merged, now: now)
-        XCTAssertEqual(Set(partsWithReview.recent.map(\.name)), Set(["fresh.md", "chart.png"]))
+        XCTAssertEqual(Set(partsWithReview.recent.map { $0.name }), Set(["fresh.md", "chart.png"]))
         let olderOnly = OverviewGrouping.partitionDeliverables([
             OverviewDeliverable(id: "old", name: "old.png", kind: .image, mtime: now - 10 * 86_400),
             OverviewDeliverable(id: "new", name: "new.md", kind: .markdown, mtime: now - 3600),
