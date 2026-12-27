@@ -258,7 +258,6 @@ struct SplitDetail<Content: View>: View {
 #if os(macOS)
             .toolbar {
                 if canShow, !visible {
-                    ToolbarSpacer(.flexible, placement: .primaryAction)
                     ToolbarItem(placement: .primaryAction) {
                         PaneSidebarToggle(statusColor: closedStatusColor)
                             .padding(.trailing, PaneSafariBar.horizontalPad)

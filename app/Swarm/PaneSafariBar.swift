@@ -211,48 +211,44 @@ struct PaneSafariBar: View {
         let _ = Perf.count("body.PaneSafariBar")
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
-                leadingSlot
-                centerSlot
-                    .frame(maxWidth: .infinity)
-                if !isSubpage && isFullWidthOverlay {
-                    PaneOverviewAddMenu(scopeID: scopeID, titlebarInteractive: titlebarInteractive)
-                }
-                if case .member(let id) = shown {
-                    Button {
-                        dismissKeyboard()
-                        nav.openInMain(id)
-                    } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: Self.iconSize - 1, weight: .semibold))
-                            .foregroundStyle(Color.primary)
-                            .frame(width: Self.circleSize, height: Self.circleSize)
-                            .glassControl(.circle)
+                if !isSubpage && !isFullWidthOverlay {
+                    PaneTitle(text: "Overview")
+                        .padding(.leading, 4)
+                    Spacer(minLength: 8)
+                    overviewTrailingCluster
+                } else {
+                    leadingSlot
+                    centerSlot
+                        .frame(maxWidth: .infinity)
+                    if !isSubpage && isFullWidthOverlay {
+                        overviewTrailingCluster
+                    } else if case .member(let id) = shown {
+                        memberTrailingCluster(id: id)
+                    } else {
+                        if case .file = shown, let fileController {
+                            FileQuickActionButton(
+                                controller: fileController,
+                                size: Self.circleSize,
+                                iconSize: Self.iconSize,
+                                titlebarInteractive: titlebarInteractive
+                            )
+                        } else if case .web(let id) = shown, let tab = nav.webTabs[id], tab.url != nil {
+                            Button {
+                                withAnimation(Motion.quick) { tab.capturingRegion.toggle() }
+                            } label: {
+                                Image(systemName: tab.capturingRegion ? "xmark" : "viewfinder")
+                                    .font(.system(size: Self.iconSize, weight: .semibold))
+                                    .foregroundStyle(tab.capturingRegion ? Color.accentColor : Color.primary)
+                                    .frame(width: Self.circleSize, height: Self.circleSize)
+                                    .glassControl(.circle)
+                            }
+                            .buttonStyle(.plain)
+                            .help(tab.capturingRegion ? "Cancel Selection" : "Select Region")
+                            .accessibilityLabel(tab.capturingRegion ? "Cancel Selection" : "Select Region")
+                        }
+                        PaneSidebarToggle(darkSurface: isDesktop, statusColor: askingDot, titlebarInteractive: titlebarInteractive)
                     }
-                    .buttonStyle(.plain)
-                    .help("Open in Main")
-                    .accessibilityLabel("Open in Main")
-                } else if case .file = shown, let fileController {
-                    FileQuickActionButton(
-                        controller: fileController,
-                        size: Self.circleSize,
-                        iconSize: Self.iconSize,
-                        titlebarInteractive: titlebarInteractive
-                    )
-                } else if case .web(let id) = shown, let tab = nav.webTabs[id], tab.url != nil {
-                    Button {
-                        withAnimation(Motion.quick) { tab.capturingRegion.toggle() }
-                    } label: {
-                        Image(systemName: tab.capturingRegion ? "xmark" : "viewfinder")
-                            .font(.system(size: Self.iconSize, weight: .semibold))
-                            .foregroundStyle(tab.capturingRegion ? Color.accentColor : Color.primary)
-                            .frame(width: Self.circleSize, height: Self.circleSize)
-                            .glassControl(.circle)
-                    }
-                    .buttonStyle(.plain)
-                    .help(tab.capturingRegion ? "Cancel Selection" : "Select Region")
-                    .accessibilityLabel(tab.capturingRegion ? "Cancel Selection" : "Select Region")
                 }
-                PaneSidebarToggle(darkSurface: isDesktop, statusColor: askingDot, titlebarInteractive: titlebarInteractive)
             }
         }
         .padding(.horizontal, Self.horizontalPad)
@@ -269,6 +265,104 @@ struct PaneSafariBar: View {
             }
         }
 #endif
+    }
+
+    private var clusterSlotWidth: CGFloat {
+#if os(macOS)
+        Self.circleSize - 2
+#else
+        Self.circleSize - 4
+#endif
+    }
+
+    /// Grouped `[ + | Right Pane ]` Liquid Glass capsule matching `ChatHeaderActionsCluster` symmetry.
+    private var overviewTrailingCluster: some View {
+        HStack(spacing: 0) {
+            Menu {
+                PaneOverviewAddMenu.menuContent(nav: nav, scopeID: scopeID)
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: Self.iconSize, weight: .medium))
+                    .foregroundStyle(Color.primary)
+                    .frame(width: clusterSlotWidth, height: Self.circleSize)
+                    .hitArea(.circle)
+            }
+            .modifier(QuietMenu())
+            .contentShape(.circle)
+            .padHoverHighlight()
+            .help("Add")
+            .accessibilityLabel("Add")
+
+            Rectangle()
+                .fill(Color.cardHairline)
+                .frame(width: 0.5, height: Self.circleSize * 0.42)
+
+            Button { nav.togglePane() } label: {
+                BarGlyph(kind: .pane, size: Self.glyphSize)
+                    .foregroundStyle(Color.primary)
+                    .frame(width: clusterSlotWidth, height: Self.circleSize)
+                    .hitArea(.circle)
+            }
+            .buttonStyle(.plain)
+            .contentShape(.circle)
+            .padHoverHighlight()
+            .help("Hide Right Pane")
+            .accessibilityLabel("Hide Right Pane")
+        }
+        .padding(.horizontal, 2)
+        .frame(height: Self.circleSize)
+        .glassControl(.capsule)
+    }
+
+    /// Grouped `[ Open in Main | Right Pane ]` Liquid Glass capsule for a peer chat in the right pane.
+    private func memberTrailingCluster(id: String) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                dismissKeyboard()
+                nav.openInMain(id)
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: Self.iconSize - 1.5, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                    .frame(width: clusterSlotWidth, height: Self.circleSize)
+                    .hitArea(.circle)
+            }
+            .buttonStyle(.plain)
+            .contentShape(.circle)
+            .padHoverHighlight()
+            .help("Open in Main")
+            .accessibilityLabel("Open in Main")
+
+            Rectangle()
+                .fill(Color.cardHairline)
+                .frame(width: 0.5, height: Self.circleSize * 0.42)
+
+            Button { nav.togglePane() } label: {
+                BarGlyph(kind: .pane, size: Self.glyphSize)
+                    .foregroundStyle(Color.primary)
+                    .frame(width: clusterSlotWidth, height: Self.circleSize)
+                    .overlay(alignment: .topTrailing) {
+                        if let askingDot {
+                            Circle()
+                                .fill(askingDot)
+                                .frame(width: 8, height: 8)
+                                .overlay(Circle().stroke(Color.paper, lineWidth: 1.5))
+                                .offset(x: -4, y: 5)
+                                .transition(.scale(scale: 0.4).combined(with: .opacity))
+                        }
+                    }
+                    .animatedSwap(askingDot, animation: Motion.pop)
+                    .hitArea(.circle)
+            }
+            .buttonStyle(.plain)
+            .contentShape(.circle)
+            .padHoverHighlight()
+            .help("Hide Right Pane")
+            .accessibilityLabel("Hide Right Pane")
+        }
+        .padding(.horizontal, 2)
+        .frame(height: Self.circleSize)
+        .glassControl(.capsule)
     }
 
     @ViewBuilder
