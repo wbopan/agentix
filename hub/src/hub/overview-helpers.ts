@@ -1,0 +1,209 @@
+// Pure stateless helpers for Overview URL filtering, path canonicalization, and deliverable merging.
+
+import type { OverviewDeliverable, OverviewDeliverableKind } from "@agentix/protocol";
+
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "gif", "avif", "heic", "heif", "bmp", "tif", "tiff"]);
+const HTML_EXTS = new Set(["html", "htm", "svg"]);
+const MARKDOWN_EXTS = new Set(["md", "markdown", "mdx"]);
+const CODE_EXTS = new Set([
+  "swift", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "rs", "go", "c", "h", "cpp", "hpp",
+  "java", "kt", "rb", "sh", "zsh", "bash", "json", "jsonl", "yaml", "yml", "toml", "css", "sql", "diff", "patch",
+]);
+
+// Stop URLs before whitespace, brackets, quotes, Markdown emphasis, em-dash, ellipsis, and CJK
+// full-width punctuation, while permitting single-level balanced parentheses (e.g. Wikipedia URLs)
+// in strictly linear time (no nested quantifiers).
+const URL_CLASS = "[^\\s<>()[\\]\"'`*\\u2014\\u2018-\\u201F\\u2026\\u3000-\\u303F\\uFF00-\\uFFEF]";
+const URL_BODY = `${URL_CLASS}+(?:\\(${URL_CLASS}+\\)${URL_CLASS}*)*`;
+export const URL_RE = new RegExp(`https?:\\/\\/${URL_BODY}`, "g");
+export const MD_LINK_RE = new RegExp(`\\[([^\\]\\n]{1,120})\\]\\((https?:\\/\\/${URL_BODY})[)）]`, "g");
+
+/** Non-live status signals (unanswered cards, pending approvals, unread replies) expire after 24h. */
+export const STALE_SIGNAL_SEC = 24 * 3600;
+export const STALE_SIGNAL_MS = STALE_SIGNAL_SEC * 1000;
+
+const GITHUB_PIPELINE_PATH_RE = /^\/[^/]+\/[^/]+\/(?:pull\/\d+|pulls|actions|runs|commits?|compare|blob|tree|checks)(?:\/|$)/i;
+const DOC_HOST_RE = /^(?:docs|developer|developers|dev|help|guide|guides|wiki|blog)\./i;
+const MACHINE_ENDPOINT_PATH_RE = /(?:^\/v\d+(?:\/(?:chat|completions|models|messages|responses|embeddings|audio|images|files|batches|moderations|assistants|threads|runs|realtime)(?:\/|$)|\/?$)|^\/(?:health|metrics)\/?$|\/(?:healthz|readyz|livez)(?:\/|$)|^\/api\/(?:v\d+|health|healthz|readyz|livez|metrics|status)(?:\/|$))/i;
+
+function extOf(nameOrPath: string): string {
+  const clean = nameOrPath.split("?")[0].split("#")[0];
+  const base = clean.split("/").pop() ?? clean;
+  const dot = base.lastIndexOf(".");
+  return dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
+}
+
+export function basenameOf(pathStr: string): string {
+  const clean = pathStr.replace(/\/+$/, "");
+  return clean.split("/").pop() || clean;
+}
+
+export function inferDeliverableKind(pathOrName: string): OverviewDeliverableKind {
+  const ext = extOf(pathOrName);
+  if (IMAGE_EXTS.has(ext)) return "image";
+  if (HTML_EXTS.has(ext)) return "html";
+  if (MARKDOWN_EXTS.has(ext)) return "markdown";
+  if (ext === "pdf") return "pdf";
+  if (CODE_EXTS.has(ext)) return "code";
+  return "file";
+}
+
+export function fsUrl(pathStr: string, machine?: string | null): string {
+  const encodedPath = pathStr
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  const base = `/v1/fs${encodedPath.startsWith("/") ? encodedPath : `/${encodedPath}`}`;
+  return machine ? `${base}?machine=${encodeURIComponent(machine)}` : base;
+}
+
+export function cleanLine(text: unknown, maxLen = 140): string {
+  if (typeof text !== "string") return "";
+  const first = text
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((l) => l.trim())
+    .find((l) => l.length > 0 && !l.startsWith("```") && !l.startsWith("---")) ?? "";
+  const plain = first
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/[*_`#]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return plain.length > maxLen ? `${plain.slice(0, maxLen - 1).trimEnd()}…` : plain;
+}
+
+export function parseLook(raw: unknown): { shape: string | null; color: string | null } {
+  try {
+    const parsed = JSON.parse(String(raw || "{}")) as Record<string, unknown>;
+    return {
+      shape: typeof parsed.shape === "string" && parsed.shape ? parsed.shape : null,
+      color: typeof parsed.color === "string" && parsed.color ? parsed.color : null,
+    };
+  } catch {
+    return { shape: null, color: null };
+  }
+}
+
+export function cardHasActionButtons(rawCard: unknown): boolean {
+  if (typeof rawCard !== "string" || !rawCard.trim()) return false;
+  try {
+    const parsed = JSON.parse(rawCard) as { blocks?: Array<{ type?: unknown; elements?: unknown }> };
+    if (!Array.isArray(parsed?.blocks)) return false;
+    return parsed.blocks.some(
+      (b) => b && b.type === "actions" && Array.isArray(b.elements) && b.elements.length > 0,
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function labelForLink(urlStr: string): { name: string; badge: string } {
+  try {
+    const u = new URL(urlStr);
+    const host = u.host.replace(/^www\./, "");
+    const ghPr = /^\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(u.pathname);
+    if (host === "github.com" && ghPr) {
+      return { name: `PR #${ghPr[2]}`, badge: ghPr[1] };
+    }
+    const ghIssue = /^\/([^/]+\/[^/]+)\/issues\/(\d+)/.exec(u.pathname);
+    if (host === "github.com" && ghIssue) {
+      return { name: `Issue #${ghIssue[2]}`, badge: ghIssue[1] };
+    }
+    const seg = u.pathname.split("/").filter(Boolean).pop();
+    return { name: seg ? decodeURIComponent(seg).slice(0, 64) : host, badge: host };
+  } catch {
+    return { name: urlStr.slice(0, 64), badge: "Link" };
+  }
+}
+
+export function cleanLinkTitle(raw: string): string {
+  const cleaned = raw.replace(/[*_`#]+/g, "").replace(/\s+/g, " ").trim();
+  if (!cleaned || /^https?:\/\//i.test(cleaned)) return "";
+  if (/^(link|here|url|链接|这里|点此|点击查看)$/i.test(cleaned)) return "";
+  return cleaned.length > 72 ? `${cleaned.slice(0, 71).trimEnd()}…` : cleaned;
+}
+
+export function isExcludedReferenceUrl(urlStr: string): boolean {
+  try {
+    const u = new URL(urlStr);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return true;
+    const host = u.host.toLowerCase().replace(/^www\./, "");
+    if (host === "github.com" && GITHUB_PIPELINE_PATH_RE.test(u.pathname)) {
+      return true;
+    }
+    if (!DOC_HOST_RE.test(host) && MACHINE_ENDPOINT_PATH_RE.test(u.pathname)) {
+      return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+export function isBrainUrl(urlStr: string | null | undefined): boolean {
+  return typeof urlStr === "string" && (urlStr.includes("/brain/") || urlStr.includes("/artifacts/"));
+}
+
+export function canonicalArtifactPath(pathStr: string): string | null {
+  const cleaned = pathStr.trim().replace(/^file:\/\//i, "").split("#")[0].split("?")[0];
+  const m = /^(?:~\/|\/(?:home|Users)\/[^/]+\/)artifacts\/([A-Za-z0-9._-]+)\/(.+)$/.exec(cleaned);
+  if (!m) return null;
+  const rel = m[2].replace(/^\/+/, "").replace(/\/+$/, "");
+  return rel ? `${m[1]}/${rel}` : null;
+}
+
+export function relDedupKey(item: OverviewDeliverable): string | null {
+  if (item.kind === "link" || !item.rel_path || !item.session) return null;
+  const rel = item.rel_path.replace(/^\/+/, "").replace(/\/+$/, "");
+  return rel ? `rel:${item.session}:${rel}` : null;
+}
+
+export function normalizeDedupKey(item: OverviewDeliverable): string {
+  if (item.kind === "link" && item.url) return `link:${item.url}`;
+  if (item.path) {
+    const canonArt = canonicalArtifactPath(item.path);
+    if (canonArt) return `artifact:${item.machine ?? ""}:${canonArt}`;
+    return `path:${item.machine ?? ""}:${item.path}`;
+  }
+  const relKey = relDedupKey(item);
+  if (relKey) return relKey;
+  return `id:${item.id}`;
+}
+
+export function mergeDeliverable(prev: OverviewDeliverable, incoming: OverviewDeliverable): void {
+  if (incoming.needs_review) prev.needs_review = true;
+  if ((incoming.mtime ?? 0) > (prev.mtime ?? 0)) prev.mtime = incoming.mtime;
+  if (!prev.rel_path && incoming.rel_path) prev.rel_path = incoming.rel_path;
+  if (!prev.summary && incoming.summary) prev.summary = incoming.summary;
+  if (prev.size == null && incoming.size != null) prev.size = incoming.size;
+  if (!prev.owner_name && incoming.owner_name) prev.owner_name = incoming.owner_name;
+  if (!prev.owner_label && incoming.owner_label) prev.owner_label = incoming.owner_label;
+  if (!prev.session && incoming.session) prev.session = incoming.session;
+  if (!prev.path && incoming.path) {
+    prev.path = incoming.path;
+  } else if (prev.path?.startsWith("~/") && incoming.path?.startsWith("/")) {
+    prev.path = incoming.path;
+  }
+  if (isBrainUrl(incoming.url) && !isBrainUrl(prev.url)) {
+    prev.url = incoming.url;
+    prev.id = incoming.id;
+  } else if (!prev.url && incoming.url) {
+    prev.url = incoming.url;
+  }
+  if (incoming.kind === "link" && incoming.url) {
+    const fallback = labelForLink(incoming.url).name;
+    if (prev.name === fallback && incoming.name !== fallback) {
+      prev.name = incoming.name;
+    }
+  }
+}
+
+export function scoreForInlineThumb(item: OverviewDeliverable): number {
+  switch (item.kind) {
+    case "image": return 0;
+    case "html": return 1;
+    case "pdf": return 2;
+    case "markdown": return 3;
+    default: return 4;
+  }
+}

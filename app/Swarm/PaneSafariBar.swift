@@ -183,6 +183,10 @@ struct PaneSafariBar: View {
         if case .desktop = shown { return true }
         return false
     }
+    private var isWeb: Bool {
+        if case .web = shown { return true }
+        return false
+    }
     /// Content stacked over the peer it was opened from:
     /// the back button returns to that agent and names it.
     private var stackedAgent: Nav.Pane? {
@@ -269,7 +273,9 @@ struct PaneSafariBar: View {
 
     @ViewBuilder
     private var leadingSlot: some View {
-        if let agent = stackedAgent, availableWidth >= 480 {
+        // Web pages always keep a compact circular `<` so `SafariBarLayout.addressTitleWidth`
+        // preserves full address-bar legibility at narrow Mac (380pt) and iPad (380–440pt) widths.
+        if !isWeb, let agent = stackedAgent, availableWidth >= 480 {
             Button {
                 dismissKeyboard()
                 nav.pane = agent
@@ -292,7 +298,7 @@ struct PaneSafariBar: View {
             .modifier(GlassSurfaceModifier(darkSurface: isDesktop))
             .help("Back to \(agentName(agent))")
             .accessibilityLabel("Back to \(agentName(agent))")
-        } else if isSubpage, stackedAgent == nil, availableWidth >= 380 {
+        } else if !isWeb, isSubpage, stackedAgent == nil, availableWidth >= 380 {
             Button {
                 dismissKeyboard()
                 nav.pane = .members

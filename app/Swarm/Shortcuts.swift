@@ -380,6 +380,7 @@ enum Cmd {
         if nav.split {
             nav.showAgent(.members)
         } else {
+            nav.pane = .members
             withAnimation(Nav.slide) { nav.drawer = .swarm }
         }
         return nil

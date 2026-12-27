@@ -15,8 +15,8 @@ public enum OverviewTrackStatus: String, Codable, Hashable, Sendable {
     public var sortPriority: Int {
         switch self {
         case .needsInput: 0
-        case .working: 1
-        case .ready: 2
+        case .ready: 1
+        case .working: 2
         case .idle: 3
         }
     }
@@ -590,28 +590,65 @@ public enum OverviewGrouping {
         return out
     }
 
-    /// Merges server-aggregated deliverables with locally loaded `ArtifactSummary` items (deduplicated).
+    /// Merges server-aggregated deliverables with locally loaded `ArtifactSummary` items using
+    /// merge semantics so `needsReview`, `relPath`, `summary`, `size`, and `/brain/` URLs are
+    /// preserved across duplicate entries.
     public static func mergedDeliverables(
         overview: SessionOverview,
         localArtifacts: [ArtifactSummary],
-        sessionID: String
+        sessionID: String,
+        mainMachine: String? = nil
     ) -> [OverviewDeliverable] {
         var out: [OverviewDeliverable] = []
-        var seen = Set<String>()
-        var seenRel = Set<String>()
+        var indexByKey: [String: Int] = [:]
+        var indexByRel: [String: Int] = [:]
 
-        func insertIfUnique(_ item: OverviewDeliverable) {
-            let key = dedupKey(item)
+        func isBrainURL(_ url: String?) -> Bool {
+            guard let url else { return false }
+            return url.contains("/brain/") || url.contains("/artifacts/")
+        }
+
+        func merge(_ incoming: OverviewDeliverable, into idx: Int) {
+            var cur = out[idx]
+            if incoming.needsReview == true { cur.needsReview = true }
+            if (incoming.mtime ?? 0) > (cur.mtime ?? 0) { cur.mtime = incoming.mtime }
+            if cur.relPath == nil, let rel = incoming.relPath, !rel.isEmpty { cur.relPath = rel }
+            if cur.summary == nil || cur.summary?.isEmpty == true, let sum = incoming.summary, !sum.isEmpty {
+                cur.summary = sum
+            }
+            if cur.size == nil, let sz = incoming.size { cur.size = sz }
+            if cur.path == nil, let p = incoming.path {
+                cur.path = p
+            } else if cur.path?.hasPrefix("~/") == true, let p = incoming.path, p.hasPrefix("/") {
+                cur.path = p
+            }
+            if isBrainURL(incoming.url) && !isBrainURL(cur.url) {
+                cur.url = incoming.url
+            } else if cur.url == nil, let u = incoming.url {
+                cur.url = u
+            }
+            out[idx] = cur
+        }
+
+        func upsert(_ item: OverviewDeliverable) {
+            let key = dedupKey(item, mainMachine: mainMachine)
             let relKey = canonicalRelKey(item)
-            if seen.contains(key) { return }
-            if let relKey, seenRel.contains(relKey) { return }
-            seen.insert(key)
-            if let relKey { seenRel.insert(relKey) }
+            if let existingIdx = indexByKey[key] ?? (relKey.flatMap { indexByRel[$0] }) {
+                merge(item, into: existingIdx)
+                indexByKey[key] = existingIdx
+                if let mergedRel = canonicalRelKey(out[existingIdx]) {
+                    indexByRel[mergedRel] = existingIdx
+                }
+                return
+            }
+            let idx = out.count
             out.append(item)
+            indexByKey[key] = idx
+            if let relKey { indexByRel[relKey] = idx }
         }
 
         for item in overview.deliverables {
-            insertIfUnique(item)
+            upsert(item)
         }
         for art in localArtifacts where art.userFacing ?? true {
             let kind = kindFromArtifact(art)
@@ -629,9 +666,13 @@ public enum OverviewGrouping {
                 size: art.size,
                 needsReview: art.needsReview
             )
-            insertIfUnique(item)
+            upsert(item)
         }
-        out.sort { ($0.mtime ?? 0) != ($1.mtime ?? 0) ? ($0.mtime ?? 0) > ($1.mtime ?? 0) : $0.name < $1.name }
+        out.sort {
+            if ($0.mtime ?? 0) != ($1.mtime ?? 0) { return ($0.mtime ?? 0) > ($1.mtime ?? 0) }
+            if $0.name != $1.name { return $0.name < $1.name }
+            return $0.id < $1.id
+        }
         return out
     }
 
@@ -751,11 +792,18 @@ public enum OverviewGrouping {
         return "rel:\(session):\(rel)"
     }
 
-    private static func dedupKey(_ item: OverviewDeliverable) -> String {
+    private static func normalizedMachine(_ machine: String?, mainMachine: String?) -> String {
+        guard let m = machine?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty else { return "" }
+        if let mainMachine, !mainMachine.isEmpty, m == mainMachine { return "" }
+        return m
+    }
+
+    private static func dedupKey(_ item: OverviewDeliverable, mainMachine: String? = nil) -> String {
         if item.kind == .link, let url = item.url, !url.isEmpty { return "link:\(url)" }
+        let mach = normalizedMachine(item.machine, mainMachine: mainMachine)
         if let path = item.path, !path.isEmpty {
-            if let canon = canonicalArtifactKey(path) { return canon }
-            return "path:\(item.machine ?? ""):\(path)"
+            if let canon = canonicalArtifactKey(path) { return "\(canon):\(mach)" }
+            return "path:\(mach):\(path)"
         }
         if let relKey = canonicalRelKey(item) { return relKey }
         if let url = item.url, !url.isEmpty { return "url:\(url)" }

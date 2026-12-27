@@ -3,7 +3,6 @@
 
 import type {
   OverviewDeliverable,
-  OverviewDeliverableKind,
   OverviewScheduled,
   OverviewStatusReason,
   OverviewTrack,
@@ -16,172 +15,49 @@ import { SYSTEM, WORK, type Row } from "../board";
 import { person } from "../text";
 import { artifactKeysFor, collectLiveUnread, resolveSessionUnread } from "./base";
 import type { Hub } from "./hub";
+import {
+  basenameOf,
+  cardHasActionButtons,
+  cleanLine,
+  cleanLinkTitle,
+  fsUrl,
+  inferDeliverableKind,
+  isExcludedReferenceUrl,
+  labelForLink,
+  MD_LINK_RE,
+  mergeDeliverable,
+  normalizeDedupKey,
+  parseLook,
+  relDedupKey,
+  scoreForInlineThumb,
+  STALE_SIGNAL_MS,
+  STALE_SIGNAL_SEC,
+  URL_RE,
+} from "./overview-helpers";
 import { liveBoard } from "./sessions";
 
-const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "gif", "avif", "heic", "heif", "bmp", "tif", "tiff"]);
-const HTML_EXTS = new Set(["html", "htm", "svg"]);
-const MARKDOWN_EXTS = new Set(["md", "markdown", "mdx"]);
-const CODE_EXTS = new Set([
-  "swift", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "rs", "go", "c", "h", "cpp", "hpp",
-  "java", "kt", "rb", "sh", "zsh", "bash", "json", "jsonl", "yaml", "yml", "toml", "css", "sql", "diff", "patch",
-]);
-// Stop URLs before whitespace, brackets, quotes, Markdown emphasis, em-dash, ellipsis, and CJK
-// full-width punctuation, while permitting single-level balanced parentheses (e.g. Wikipedia URLs)
-// in strictly linear time (no nested quantifiers).
-const URL_CLASS = "[^\\s<>()[\\]\"'`*\\u2014\\u2018-\\u201F\\u2026\\u3000-\\u303F\\uFF00-\\uFFEF]";
-const URL_BODY = `${URL_CLASS}+(?:\\(${URL_CLASS}+\\)${URL_CLASS}*)*`;
-const URL_RE = new RegExp(`https?:\\/\\/${URL_BODY}`, "g");
-const MD_LINK_RE = new RegExp(`\\[([^\\]\\n]{1,120})\\]\\((https?:\\/\\/${URL_BODY})[)）]`, "g");
-
-/** Non-live status signals (unanswered cards, pending approvals, unread replies) expire after 24h. */
-const STALE_SIGNAL_SEC = 24 * 3600;
-const STALE_SIGNAL_MS = STALE_SIGNAL_SEC * 1000;
-
-const GITHUB_PIPELINE_PATH_RE = /^\/[^/]+\/[^/]+\/(?:pull\/\d+|pulls|actions|runs|commits?|compare|blob|tree|checks)(?:\/|$)/i;
-const DOC_HOST_RE = /^(?:docs|developer|developers|dev|help|guide|guides|wiki|blog)\./i;
-const MACHINE_ENDPOINT_PATH_RE = /(?:^\/v\d+(?:\/(?:chat|completions|models|messages|responses|embeddings|audio|images|files|batches|moderations|assistants|threads|runs|realtime)(?:\/|$)|\/?$)|^\/(?:health|metrics)\/?$|\/(?:healthz|readyz|livez)(?:\/|$)|^\/api\/(?:v\d+|health|healthz|readyz|livez|metrics|status)(?:\/|$))/i;
-
-function extOf(nameOrPath: string): string {
-  const clean = nameOrPath.split("?")[0].split("#")[0];
-  const base = clean.split("/").pop() ?? clean;
-  const dot = base.lastIndexOf(".");
-  return dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
-}
-
-function basenameOf(pathStr: string): string {
-  const clean = pathStr.replace(/\/+$/, "");
-  return clean.split("/").pop() || clean;
-}
-
-function inferDeliverableKind(pathOrName: string): OverviewDeliverableKind {
-  const ext = extOf(pathOrName);
-  if (IMAGE_EXTS.has(ext)) return "image";
-  if (HTML_EXTS.has(ext)) return "html";
-  if (MARKDOWN_EXTS.has(ext)) return "markdown";
-  if (ext === "pdf") return "pdf";
-  if (CODE_EXTS.has(ext)) return "code";
-  return "file";
-}
-
-function fsUrl(pathStr: string, machine?: string | null): string {
-  const encodedPath = pathStr
-    .split("/")
-    .map((seg) => encodeURIComponent(seg))
-    .join("/");
-  const base = `/v1/fs${encodedPath.startsWith("/") ? encodedPath : `/${encodedPath}`}`;
-  return machine ? `${base}?machine=${encodeURIComponent(machine)}` : base;
-}
-
-function cleanLine(text: unknown, maxLen = 140): string {
-  if (typeof text !== "string") return "";
-  const first = text
-    .replace(/\r\n/g, "\n")
-    .split("\n")
-    .map((l) => l.trim())
-    .find((l) => l.length > 0 && !l.startsWith("```") && !l.startsWith("---")) ?? "";
-  const plain = first
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/[*_`#]+/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  return plain.length > maxLen ? `${plain.slice(0, maxLen - 1).trimEnd()}…` : plain;
-}
-
-function parseLook(raw: unknown): { shape: string | null; color: string | null } {
-  try {
-    const parsed = JSON.parse(String(raw || "{}")) as Record<string, unknown>;
-    return {
-      shape: typeof parsed.shape === "string" && parsed.shape ? parsed.shape : null,
-      color: typeof parsed.color === "string" && parsed.color ? parsed.color : null,
-    };
-  } catch {
-    return { shape: null, color: null };
-  }
-}
-
-function cardHasActionButtons(rawCard: unknown): boolean {
-  if (typeof rawCard !== "string" || !rawCard.trim()) return false;
-  try {
-    const parsed = JSON.parse(rawCard) as { blocks?: Array<{ type?: unknown; elements?: unknown }> };
-    if (!Array.isArray(parsed?.blocks)) return false;
-    return parsed.blocks.some(
-      (b) => b && b.type === "actions" && Array.isArray(b.elements) && b.elements.length > 0,
-    );
-  } catch {
-    return false;
-  }
-}
-
-function labelForLink(urlStr: string): { name: string; badge: string } {
-  try {
-    const u = new URL(urlStr);
-    const host = u.host.replace(/^www\./, "");
-    const ghPr = /^\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(u.pathname);
-    if (host === "github.com" && ghPr) {
-      return { name: `PR #${ghPr[2]}`, badge: ghPr[1] };
+/** Batch-fetches the latest titled board post per agent in one query (avoiding per-agent N+1). */
+function findLatestTitledPosts(h: Hub, agentNames: string[]): Map<string, { title: string; ts: number }> {
+  const out = new Map<string, { title: string; ts: number }>();
+  if (!agentNames.length) return out;
+  for (const r of h.board.all(
+    `SELECT p.sender, p.title, p.ts
+     FROM posts p
+     JOIN (
+       SELECT sender, max(seq) AS max_seq
+       FROM posts
+       WHERE sender IN (SELECT value FROM json_each(?))
+         AND title != ''
+       GROUP BY sender
+     ) latest ON p.sender = latest.sender AND p.seq = latest.max_seq`,
+    JSON.stringify(agentNames),
+  )) {
+    const title = cleanLine(r.title);
+    if (title) {
+      out.set(String(r.sender), { title, ts: Number(r.ts) || 0 });
     }
-    const ghIssue = /^\/([^/]+\/[^/]+)\/issues\/(\d+)/.exec(u.pathname);
-    if (host === "github.com" && ghIssue) {
-      return { name: `Issue #${ghIssue[2]}`, badge: ghIssue[1] };
-    }
-    const seg = u.pathname.split("/").filter(Boolean).pop();
-    return { name: seg ? decodeURIComponent(seg).slice(0, 64) : host, badge: host };
-  } catch {
-    return { name: urlStr.slice(0, 64), badge: "Link" };
   }
-}
-
-function cleanLinkTitle(raw: string): string {
-  const cleaned = raw.replace(/[*_`#]+/g, "").replace(/\s+/g, " ").trim();
-  if (!cleaned || /^https?:\/\//i.test(cleaned)) return "";
-  if (/^(link|here|url|链接|这里|点此|点击查看)$/i.test(cleaned)) return "";
-  return cleaned.length > 72 ? `${cleaned.slice(0, 71).trimEnd()}…` : cleaned;
-}
-
-function isExcludedReferenceUrl(urlStr: string): boolean {
-  try {
-    const u = new URL(urlStr);
-    if (u.protocol !== "http:" && u.protocol !== "https:") return true;
-    const host = u.host.toLowerCase().replace(/^www\./, "");
-    if (host === "github.com" && GITHUB_PIPELINE_PATH_RE.test(u.pathname)) {
-      return true;
-    }
-    if (!DOC_HOST_RE.test(host) && MACHINE_ENDPOINT_PATH_RE.test(u.pathname)) {
-      return true;
-    }
-    return false;
-  } catch {
-    return true;
-  }
-}
-
-function canonicalArtifactPath(pathStr: string): string | null {
-  const cleaned = pathStr.trim().replace(/^file:\/\//i, "").split("#")[0].split("?")[0];
-  const m = /^(?:~\/|\/(?:home|Users)\/[^/]+\/)artifacts\/([A-Za-z0-9._-]+)\/(.+)$/.exec(cleaned);
-  if (!m) return null;
-  const rel = m[2].replace(/^\/+/, "").replace(/\/+$/, "");
-  return rel ? `${m[1]}/${rel}` : null;
-}
-
-function normalizeDedupKey(item: OverviewDeliverable): string {
-  if (item.kind === "link" && item.url) return `link:${item.url}`;
-  if (item.path) {
-    const canonArt = canonicalArtifactPath(item.path);
-    if (canonArt) return `artifact:${canonArt}`;
-    return `path:${item.machine ?? ""}:${item.path}`;
-  }
-  if (item.rel_path) return `rel:${item.session ?? ""}:${item.rel_path}`;
-  return `id:${item.id}`;
-}
-
-function scoreForInlineThumb(item: OverviewDeliverable): number {
-  switch (item.kind) {
-    case "image": return 0;
-    case "html": return 1;
-    case "pdf": return 2;
-    case "markdown": return 3;
-    default: return 4;
-  }
+  return out;
 }
 
 /**
@@ -246,7 +122,8 @@ async function collectForAgent(
 ): Promise<AgentCollectResult> {
   const deliverables: OverviewDeliverable[] = [];
   const references: OverviewDeliverable[] = [];
-  const seen = new Set<string>();
+  const delivByKey = new Map<string, OverviewDeliverable>();
+  const delivByRelKey = new Map<string, OverviewDeliverable>();
   const refByKey = new Map<string, OverviewDeliverable>();
   let hasPendingApproval = false;
   let latestPendingApprovalTs = 0;
@@ -257,16 +134,26 @@ async function collectForAgent(
     : false;
 
   const pushDeliverable = (d: OverviewDeliverable) => {
-    const key = normalizeDedupKey(d);
-    if (seen.has(key)) return;
-    seen.add(key);
     if (d.needs_review) {
       hasPendingApproval = true;
       if (d.mtime && d.mtime > latestPendingApprovalTs) {
         latestPendingApprovalTs = d.mtime;
       }
     }
-    deliverables.push(d);
+    const key = normalizeDedupKey(d);
+    const rKey = relDedupKey(d);
+    const existing = delivByKey.get(key) ?? (rKey ? delivByRelKey.get(rKey) : undefined);
+    if (existing) {
+      mergeDeliverable(existing, d);
+      delivByKey.set(key, existing);
+      const mergedRel = relDedupKey(existing);
+      if (mergedRel) delivByRelKey.set(mergedRel, existing);
+      return;
+    }
+    const copy = { ...d };
+    delivByKey.set(key, copy);
+    if (rKey) delivByRelKey.set(rKey, copy);
+    deliverables.push(copy);
   };
 
   const pushReference = (r: OverviewDeliverable, hasExplicitTitle = false) => {
@@ -278,7 +165,6 @@ async function collectForAgent(
       }
       return;
     }
-    seen.add(key);
     refByKey.set(key, r);
     references.push(r);
   };
@@ -329,12 +215,13 @@ async function collectForAgent(
             } else if (out.kind === "file") {
               const kind = inferDeliverableKind(ref);
               const name = title || basenameOf(ref);
+              const isAbs = ref.startsWith("/");
               pushDeliverable({
                 id: `file:${opts.machine ?? ""}:${ref}`,
                 name,
                 kind,
                 path: ref,
-                url: kind === "image" || kind === "html" ? fsUrl(ref, opts.machine) : null,
+                url: isAbs && (kind === "image" || kind === "html") ? fsUrl(ref, opts.machine) : null,
                 machine: opts.machine,
                 session: opts.sessionId,
                 owner_name: opts.agentName,
@@ -435,10 +322,12 @@ async function collectForAgent(
         const needsReview = Boolean(art.requestFeedback) && (!approval.approved || writtenAfterApproval);
         const name = typeof art.name === "string" && art.name ? art.name : basenameOf(relPath);
         const kind = inferDeliverableKind(relPath);
+        const artifactScope = opts.agentName || opts.sessionId;
         pushDeliverable({
           id: `art:${opts.sessionId}:${relPath}`,
           name,
           kind,
+          path: artifactScope ? `~/artifacts/${artifactScope}/${relPath}` : null,
           rel_path: relPath,
           url: typeof art.url === "string" ? art.url : null,
           machine: opts.machine,
@@ -453,12 +342,14 @@ async function collectForAgent(
     }
     for (const ref of extractArtifactKeysFromItems(items)) {
       const kind = inferDeliverableKind(ref.rel);
+      const matchesOwnScope = ref.scope === opts.agentName || ref.scope === opts.sessionId;
       pushDeliverable({
         id: `file:${opts.machine ?? ""}:${ref.rawPath}`,
         name: basenameOf(ref.rel),
         kind,
         path: ref.rawPath,
-        url: kind === "image" || kind === "html" ? fsUrl(ref.rawPath, opts.machine) : null,
+        rel_path: matchesOwnScope ? ref.rel : null,
+        url: null,
         machine: opts.machine,
         session: opts.sessionId,
         owner_name: opts.agentName,
@@ -618,6 +509,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     includeR2: boolean,
     includeMirror: boolean,
     hasPendingCard?: boolean,
+    batchedTitledPost?: { title: string; ts: number } | null,
   ): Promise<{ track: OverviewTrack; collected: AgentCollectResult }> => {
     const name = String(row.name);
     const displayName = String(row.display_name || name);
@@ -666,13 +558,12 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
       }
     }
     if (!latestPostTitle) {
-      const titled = h.board.one(
-        "SELECT title, ts FROM posts WHERE sender = ? AND title != '' ORDER BY seq DESC LIMIT 1",
-        name,
-      );
+      const titled = batchedTitledPost !== undefined
+        ? batchedTitledPost
+        : findLatestTitledPosts(h, [name]).get(name) ?? null;
       if (titled) {
-        latestPostTitle = cleanLine(titled.title);
-        latestTitledPostTsMs = Number(titled.ts) || 0;
+        latestPostTitle = titled.title;
+        latestTitledPostTsMs = titled.ts;
         if (latestTitledPostTsMs > latestPostTsMs) latestPostTsMs = latestTitledPostTsMs;
       }
     }
@@ -796,29 +687,27 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
   const allOwnedNamesList = ownedRows.map((r) => String(r.name));
   const cardAgents = findPendingCardAgents(h, allOwnedNamesList, nowMs);
   const unreadSessions = new Set<string>();
-  if (ownedRows.length > 60) {
-    const allOwnedSids = ownedRows.map((r) => (r.session_id ? String(r.session_id) : "")).filter(Boolean);
-    const mirrorBySid = new Map<string, Row>();
-    if (allOwnedSids.length) {
-      for (const r of h.board.all(
-        `SELECT id, summary FROM sessions WHERE id IN (SELECT value FROM json_each(?))`,
-        JSON.stringify(allOwnedSids),
-      )) {
-        try {
-          mirrorBySid.set(String(r.id), JSON.parse(String(r.summary || "{}")) as Row);
-        } catch {
-          // Ignore malformed mirrored summary JSON.
-        }
+  const allOwnedSids = ownedRows.map((r) => (r.session_id ? String(r.session_id) : "")).filter(Boolean);
+  const mirrorBySid = new Map<string, Row>();
+  if (allOwnedSids.length) {
+    for (const r of h.board.all(
+      `SELECT id, summary FROM sessions WHERE id IN (SELECT value FROM json_each(?))`,
+      JSON.stringify(allOwnedSids),
+    )) {
+      try {
+        mirrorBySid.set(String(r.id), JSON.parse(String(r.summary || "{}")) as Row);
+      } catch {
+        // Ignore malformed mirrored summary JSON.
       }
     }
-    for (const row of ownedRows) {
-      const sid = row.session_id ? String(row.session_id) : "";
-      if (!sid) continue;
-      const machine = row.machine ? String(row.machine) : null;
-      const [uAt, rAt] = resolveSessionUnread(sid, machine, liveUnread, mirrorBySid.get(sid)) ?? [0, 0];
-      if (uAt > rAt && (nowSec - uAt) <= STALE_SIGNAL_SEC) {
-        unreadSessions.add(sid);
-      }
+  }
+  for (const row of ownedRows) {
+    const sid = row.session_id ? String(row.session_id) : "";
+    if (!sid) continue;
+    const machine = row.machine ? String(row.machine) : null;
+    const [uAt, rAt] = resolveSessionUnread(sid, machine, liveUnread, mirrorBySid.get(sid)) ?? [0, 0];
+    if (uAt > rAt && (nowSec - uAt) <= STALE_SIGNAL_SEC) {
+      unreadSessions.add(sid);
     }
   }
   const preRank = (row: Row): number => {
@@ -827,8 +716,10 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     if ((sid && askingSet.has(sid)) || cardAgents.has(name)) return 0;
     if (sid && unreadSessions.has(sid)) return 1;
     if (h.board.state(row) === "working" || (sid && workingSet.has(sid))) return 2;
-    if (wakesMap.has(name)) return 3;
-    return 4;
+    const rec = recencySec(row);
+    if (rec > 0 && (nowSec - rec) <= STALE_SIGNAL_SEC) return 3;
+    if (wakesMap.has(name)) return 4;
+    return 5;
   };
   ownedRows.sort((a, b) =>
     (preRank(a) - preRank(b))
@@ -836,13 +727,23 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     || String(a.name).localeCompare(String(b.name)),
   );
 
+  const hydratedNames = ownedRows.slice(0, 60).map((r) => String(r.name));
+  const titledPostsByAgent = findLatestTitledPosts(h, hydratedNames);
+
   for (let i = 0; i < ownedRows.length; i += 1) {
     const row = ownedRows[i];
     const name = String(row.name);
     ownedNames.add(name);
     if (i >= 60) continue;
     const relation: OverviewTrackRelation = String(row.spawned_by || "") === myName ? "spawned" : "pinned";
-    const { track, collected } = await hydrateAgentTrack(row, relation, i < 6, i < 12, cardAgents.has(name));
+    const { track, collected } = await hydrateAgentTrack(
+      row,
+      relation,
+      i < 6,
+      i < 12,
+      cardAgents.has(name),
+      titledPostsByAgent.get(name) ?? null,
+    );
     ownedTracks.push(track);
     for (const d of collected.deliverables) allDeliverables.push(d);
     for (const r of collected.references) allReferences.push(r);
@@ -895,26 +796,26 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     }
   }
 
-  // 3) Deduplicate deliverables & references (keeping the newest timestamp and upgrading fallback
-  //    bare-URL names when another message supplies a human-readable Markdown/attached title).
+  // 3) Deduplicate deliverables & references with merge semantics so approval flags, rel_path,
+  //    summary, size, and offline `/brain/` URLs are never swallowed by earlier `attached_outputs`.
   const dedupList = (list: OverviewDeliverable[], cap: number): OverviewDeliverable[] => {
     const byKey = new Map<string, OverviewDeliverable>();
+    const byRelKey = new Map<string, OverviewDeliverable>();
     const out: OverviewDeliverable[] = [];
     for (const item of list) {
       const key = normalizeDedupKey(item);
-      const prev = byKey.get(key);
+      const rKey = relDedupKey(item);
+      const prev = byKey.get(key) ?? (rKey ? byRelKey.get(rKey) : undefined);
       if (prev) {
-        if ((item.mtime ?? 0) > (prev.mtime ?? 0)) prev.mtime = item.mtime;
-        if (item.kind === "link" && item.url) {
-          const fallback = labelForLink(item.url).name;
-          if (prev.name === fallback && item.name !== fallback) {
-            prev.name = item.name;
-          }
-        }
+        mergeDeliverable(prev, item);
+        byKey.set(key, prev);
+        const mergedRel = relDedupKey(prev);
+        if (mergedRel) byRelKey.set(mergedRel, prev);
         continue;
       }
       const copy = { ...item };
       byKey.set(key, copy);
+      if (rKey) byRelKey.set(rKey, copy);
       out.push(copy);
     }
     out.sort((a, b) => ((b.mtime ?? 0) - (a.mtime ?? 0)) || a.name.localeCompare(b.name));

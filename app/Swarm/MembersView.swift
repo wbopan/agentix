@@ -1,7 +1,7 @@
 import AgentixCore
 import SwiftUI
 
-/// Identity for in-place content crossfades inside the iPhone tabbed right drawer.
+/// Identity for in-place content crossfades inside the iPhone right drawer.
 private struct PhonePaneFace: Equatable {
     let scope: String
     let shown: Nav.Pane
@@ -117,10 +117,9 @@ struct MembersView: View {
         }
     }
 
-    /// What Back on a page reveals: the page under it, the Overview, or the chat.
+    /// What Back on a subpage reveals: the page under it or the Overview (never deadlocking on Chat).
     private var backLabel: String {
-        guard nav.phonePopsInDrawer else { return "Back to Chat" }
-        return nav.phoneStack.count >= 2 ? "Back" : "Back to Overview"
+        nav.phoneStack.count >= 2 ? "Back" : "Back to Overview"
     }
 
     private func topBar<Center: View>(overview isOverview: Bool = false, shown: Nav.Pane = .members, @ViewBuilder center: () -> Center) -> some View {

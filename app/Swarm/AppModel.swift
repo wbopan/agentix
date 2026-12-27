@@ -448,6 +448,9 @@ final class AppModel {
     let peersBySession = Keyed<[PeerAgent]>()
     /// Companion task overview per conversation (`GET /v1/sessions/<id>/overview`).
     let overviewBySession = Keyed<SessionOverview>()
+    /// Wall-clock timestamp of the latest successful `loadOverview` fetch per session so views can
+    /// advance their frozen snapshot clock in lockstep with Hub expiry without calling `Date()` in `body`.
+    var overviewFetchedAt: [String: Double] = [:]
     /// Incremented whenever `load(id, force: true)` replaces an already-loaded session detail so
     /// `ChatView` reconciles via a non-animated full snapshot instead of a mass animated patch.
     var detailSnapshotVersion: [String: Int] = [:]

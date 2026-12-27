@@ -116,18 +116,21 @@ final class DrawerStackUITests: XCTestCase {
         swipeFromLeftEdge(app)
         XCTAssertTrue(show.waitForExistence(timeout: 4))
 
-        // A worker link in the chat: opens in the right drawer; Back returns to the chat.
+        // A worker link in the chat: opens in the right drawer; `<` must return to Overview
+        // (never deadlocking on main chat), while left-edge swipe returns directly to main chat.
         let link = app.webViews.links["table-fixer"].firstMatch
         if link.waitForExistence(timeout: 4) {
             link.tap()
             wait(4)
             shot("7-worker-over-chat")
-            let backBtn = app.buttons["Back to Chat"].firstMatch.exists
-                ? app.buttons["Back to Chat"].firstMatch
-                : app.buttons["Back to Overview"].firstMatch
-            XCTAssertTrue(backBtn.waitForExistence(timeout: 4), "worker opened from chat missing Back button")
+            let backBtn = app.buttons["Back to Overview"].firstMatch
+            XCTAssertTrue(backBtn.waitForExistence(timeout: 4), "worker opened from chat must show Back to Overview")
+            backBtn.tap()
+            wait(1)
+            XCTAssertTrue(app.staticTexts["Overview"].firstMatch.waitForExistence(timeout: 4),
+                          "Back tap on worker opened directly from chat must reach Overview")
             swipeFromLeftEdge(app)
-            XCTAssertTrue(show.waitForExistence(timeout: 4), "edge swipe on worker opened from chat did not return to chat")
+            XCTAssertTrue(show.waitForExistence(timeout: 4), "edge swipe on Overview did not return to chat")
         }
     }
 

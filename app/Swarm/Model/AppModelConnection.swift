@@ -679,6 +679,7 @@ extension AppModel {
         loadingOverview.insert(sessionID)
         defer { loadingOverview.remove(sessionID) }
         if let fetched = try? await api.overview(sessionID) {
+            overviewFetchedAt[sessionID] = Date().timeIntervalSince1970
             if overviewBySession.peek(sessionID) != fetched {
                 overviewBySession[sessionID] = fetched
             }
@@ -717,11 +718,20 @@ extension AppModel {
                     next.status = .idle
                     next.statusReason = nil
                 }
-            } else if stillUnread && !next.unread {
-                next.unread = true
-                if next.status == .idle {
-                    next.status = .ready
-                    next.statusReason = .unread
+            } else if stillUnread {
+                // Advance `lastTs` to the fresh SSE `unreadAt` so a >24h quiet thread that just
+                // received a new reply is not immediately expired back to `.idle` before the next
+                // `/overview` fetch completes.
+                let uAt = max(readStates[sid]?.unreadAt ?? 0, summary(sid)?.unreadAt ?? 0)
+                if uAt > next.lastTs {
+                    next.lastTs = uAt
+                }
+                if !next.unread {
+                    next.unread = true
+                    if next.status == .idle {
+                        next.status = .ready
+                        next.statusReason = .unread
+                    }
                 }
             }
         }

@@ -855,4 +855,94 @@ describe("GET /v1/sessions/:id/overview", () => {
     const charts = parsed.deliverables.filter((d) => d.name === "chart.png");
     expect(charts).toHaveLength(1);
   });
+
+  it("merges attached_outputs with mirror artifacts without swallowing needs_review or /brain/ URLs, and keeps both unread hydration and >60 scheduled watches intact", async () => {
+    const { hub } = makeHub();
+    const nowMs = Date.now();
+    const nowSec = Math.round(nowMs / 1000);
+    const staleMs = nowMs - 48 * 3600 * 1000;
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+
+    // Create 65 owned tracks: t0 is an old scheduled watch; t1..t8 are old idle monitors;
+    // t9 is a fresh unread track with an artifact attached in user_messages AND mirrored with needs_review;
+    // t10..t64 are 55 old quiet idle tracks.
+    for (let i = 0; i < 65; i += 1) {
+      const name = `t${i}`;
+      seedAgent(hub, { name, displayName: `Track ${i}`, sessionId: `sess-t${i}`, spawnedBy: "lead" });
+      hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = ?", staleMs + i * 1000, name);
+    }
+
+    // Schedule watches on t0..t8 (9 idle monitors) so >6 monitors exist.
+    const futureMs = nowMs + 3600_000;
+    for (let i = 0; i <= 8; i += 1) {
+      hub.board.sql.exec(
+        "INSERT INTO later (sender, channel, title, text, recipients, at) VALUES (?, ?, ?, ?, ?, ?)",
+        `t${i}`, `t${i}`, `Watch ${i}`, "check", JSON.stringify([`t${i}`]), futureMs + i * 60_000,
+      );
+    }
+
+    // t9 has a fresh unread reply AND sends an attached_output referencing ~/artifacts/t9/spec.html
+    // BEFORE mirror reports tool.artifact with requestFeedback: true and /brain/ URL.
+    hub.board.call(hub.board.agent("t9")!, "send_message", {
+      text: "Review the spec please.",
+      last_message: true,
+      attached_outputs: [
+        { kind: "file", ref: "~/artifacts/t9/spec.html", title: "spec.html" },
+      ],
+    });
+    hub.mirror.push({
+      machine: "cloud",
+      id: "sess-t9",
+      first: true,
+      stamp: "s1",
+      summary: { id: "sess-t9", title: "Track 9", unread_at: nowSec - 30, read_at: nowSec - 600, updated: nowSec - 30, working: false },
+      detail: { id: "sess-t9", title: "Track 9", working: false },
+      items: [
+        {
+          id: "art-1",
+          ord: 1,
+          ts: nowSec - 40,
+          kind: "tool",
+          tool: {
+            name: "write_file",
+            status: "done",
+            artifact: {
+              name: "spec.html",
+              relPath: "spec.html",
+              kind: "html",
+              url: "/v1/sessions/sess-t9/brain/spec.html",
+              summary: "Interactive spec",
+              userFacing: true,
+              requestFeedback: true,
+            },
+          },
+        },
+        {
+          id: "msg-1",
+          ord: 2,
+          ts: nowSec - 35,
+          kind: "agent",
+          text: "Wrote ~/artifacts/t9/spec.html for review.",
+        },
+      ],
+    });
+
+    const parsed = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    expect(parsed.tracks).toHaveLength(60);
+
+    // 1) Old scheduled watch t0 survives the 60-track cap (preRank 4 beats quiet idle preRank 5).
+    expect(parsed.tracks.some((t) => t.name === "t0")).toBe(true);
+
+    // 2) Fresh unread t9 ranks ahead of the 9 idle monitors and gets mirror/R2 hydration, so its
+    //    needs_review approval + /brain/ URL + summary are merged (NOT swallowed by attached_outputs).
+    const t9 = parsed.tracks.find((t) => t.name === "t9");
+    expect(t9?.status).toBe("needs_input");
+    expect(t9?.status_reason).toBe("approval");
+    const specs = parsed.deliverables.filter((d) => d.name === "spec.html");
+    expect(specs).toHaveLength(1);
+    expect(specs[0].needs_review).toBe(true);
+    expect(specs[0].rel_path).toBe("spec.html");
+    expect(specs[0].url).toBe("/v1/sessions/sess-t9/brain/spec.html");
+    expect(specs[0].summary).toBe("Interactive spec");
+  });
 });

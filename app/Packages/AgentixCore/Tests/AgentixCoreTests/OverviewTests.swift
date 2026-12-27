@@ -161,16 +161,33 @@ final class OverviewTests: XCTestCase {
                 name: "chart.png",
                 relPath: "chart.png",
                 kind: "image",
+                summary: "Domain breakdown",
                 mtime: now - 10 * 86_400,
+                size: 4096,
+                needsReview: true,
+                url: "/v1/sessions/sess-1/brain/chart.png",
                 path: "/home/ada/artifacts/proj/chart.png",
                 machine: nil
             ),
         ]
-        let merged = OverviewGrouping.mergedDeliverables(overview: ov, localArtifacts: local, sessionID: "sess-1")
+        let merged = OverviewGrouping.mergedDeliverables(overview: ov, localArtifacts: local, sessionID: "sess-1", mainMachine: "cloud")
         XCTAssertEqual(merged.count, 2)
-        let parts = OverviewGrouping.partitionDeliverables(merged, now: now)
-        XCTAssertEqual(parts.recent.map(\.name), ["fresh.md"])
-        XCTAssertEqual(parts.older.map(\.name), ["chart.png"])
+        let chart = merged.first(where: { $0.name == "chart.png" })
+        // Merge semantics preserve local needsReview, summary, size, and /brain/ URL instead of dropping them.
+        XCTAssertEqual(chart?.needsReview, true)
+        XCTAssertEqual(chart?.summary, "Domain breakdown")
+        XCTAssertEqual(chart?.size, 4096)
+        XCTAssertEqual(chart?.url, "/v1/sessions/sess-1/brain/chart.png")
+
+        // Pending-review artifact stays in recent even when >7d old; non-review >7d settles into older.
+        let partsWithReview = OverviewGrouping.partitionDeliverables(merged, now: now)
+        XCTAssertEqual(Set(partsWithReview.recent.map(\.name)), Set(["fresh.md", "chart.png"]))
+        let olderOnly = OverviewGrouping.partitionDeliverables([
+            OverviewDeliverable(id: "old", name: "old.png", kind: .image, mtime: now - 10 * 86_400),
+            OverviewDeliverable(id: "new", name: "new.md", kind: .markdown, mtime: now - 3600),
+        ], now: now)
+        XCTAssertEqual(olderOnly.recent.map(\.name), ["new.md"])
+        XCTAssertEqual(olderOnly.older.map(\.name), ["old.png"])
     }
 
     func testMergedDeliverablesPreservesSamePathAcrossMachines() {

@@ -488,9 +488,7 @@ struct PhoneArtifactPage: View {
                             nav.phoneReplaceTop(.artifact(normalizedNext, sessionID: resolvedSID))
                         },
                         onReload: { reloadTrigger += 1 },
-                        onClose: {
-                            nav.closePaneTab(.artifact(sessionID: sessionID, relPath: relPath), in: effectiveScope)
-                        }
+                        onClose: nil
                     )
 
                     Button {

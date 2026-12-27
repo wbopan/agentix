@@ -1387,9 +1387,7 @@ struct PhoneFilePage: View {
                         controller: controller,
                         fillWidth: true,
                         onReload: { reloadTrigger += 1 },
-                        onClose: !effectiveScope.isEmpty ? {
-                            nav.closePaneTab(.file(ref), in: effectiveScope)
-                        } : nil
+                        onClose: nil
                     )
 
                     Button {

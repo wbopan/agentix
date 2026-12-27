@@ -24,6 +24,9 @@ struct PaneOverviewView: View {
     var topPadding: CGFloat = 0
     var topScrollEdgeHard: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+#if !os(macOS)
+    @Environment(\.scenePhase) private var scenePhase
+#endif
     let onOpenPeer: (String) -> Void
 
     @State private var filter: OverviewFilter = .all
@@ -49,7 +52,12 @@ struct PaneOverviewView: View {
 
     private var mergedDeliverables: [OverviewDeliverable] {
         let local = model.artifacts(for: focusID)
-        return OverviewGrouping.mergedDeliverables(overview: overview, localArtifacts: local, sessionID: focusID)
+        return OverviewGrouping.mergedDeliverables(
+            overview: overview,
+            localArtifacts: local,
+            sessionID: focusID,
+            mainMachine: API.mainMachine
+        )
     }
 
     private var deliverableParts: (recent: [OverviewDeliverable], older: [OverviewDeliverable]) {
@@ -145,6 +153,18 @@ struct PaneOverviewView: View {
             showOlderArtifacts = false
             now = Date().timeIntervalSince1970
         }
+        .onChange(of: model.overviewFetchedAt[focusID]) { _, fetchedAt in
+            if let fetchedAt { now = max(now, fetchedAt) }
+        }
+#if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            now = Date().timeIntervalSince1970
+        }
+#else
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { now = Date().timeIntervalSince1970 }
+        }
+#endif
         .task(id: "\(scopeID)|\(current)") {
             now = Date().timeIntervalSince1970
             Task { await nav.loadMachines() }
