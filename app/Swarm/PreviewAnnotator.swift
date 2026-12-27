@@ -759,6 +759,7 @@ final class SelectionAnchorModel {
     @ObservationIgnored var onWillStartVoice: (() -> Void)?
     @ObservationIgnored var onPresenceChanged: ((Bool) -> Void)?
     @ObservationIgnored var onHitRectChanged: ((CGRect?) -> Void)?
+    @ObservationIgnored var onHighlightChanged: ((Bool) -> Void)?
     @ObservationIgnored var onCopy: ((String) -> Void)?
     @ObservationIgnored var onCommit: ((WebSelectionAnchor, String) -> Bool)?
     @ObservationIgnored var onClearSelection: (() -> Void)?
@@ -853,6 +854,7 @@ final class SelectionAnchorModel {
         pendingSeedBuffer = ""
         onHitRectChanged?(nil)
         if hadCurrent {
+            onHighlightChanged?(false)
             onPresenceChanged?(false)
         }
     }
@@ -884,6 +886,9 @@ struct WebSelectionAnnotatorOverlay: View {
                 onInputActivityChanged: { hasInput, voiceActive in
                     anchor.hasUserInput = hasInput
                     anchor.isVoiceActive = voiceActive
+                },
+                onHighlightChanged: { active in
+                    anchor.onHighlightChanged?(active)
                 },
                 onHitRectChanged: { anchor.onHitRectChanged?($0) },
                 onCopy: { anchor.onCopy?(sel.text) },
@@ -926,6 +931,7 @@ struct InlineReplyAnchor: View {
     var sessionIDProvider: (() -> String?)? = nil
     var onWillStartVoice: (() -> Void)? = nil
     var onInputActivityChanged: ((_ hasInput: Bool, _ voiceActive: Bool) -> Void)? = nil
+    var onHighlightChanged: ((Bool) -> Void)? = nil
     var onHitRectChanged: ((CGRect) -> Void)? = nil
     let onCopy: () -> Void
     let onCommit: (String) -> Bool
@@ -934,6 +940,7 @@ struct InlineReplyAnchor: View {
     init(
         selection: PreviewTextSelection,
         topLimit: CGFloat = 8,
+        onHighlightChanged: ((Bool) -> Void)? = nil,
         onCopy: @escaping () -> Void,
         onCommit: @escaping (String) -> Void,
         onDismiss: (() -> Void)? = nil
@@ -957,6 +964,7 @@ struct InlineReplyAnchor: View {
         self.sessionIDProvider = nil
         self.onWillStartVoice = nil
         self.onInputActivityChanged = nil
+        self.onHighlightChanged = onHighlightChanged
         self.onHitRectChanged = nil
         self.onCopy = onCopy
         self.onCommit = { note in
@@ -982,6 +990,7 @@ struct InlineReplyAnchor: View {
         sessionIDProvider: (() -> String?)? = nil,
         onWillStartVoice: (() -> Void)? = nil,
         onInputActivityChanged: ((_ hasInput: Bool, _ voiceActive: Bool) -> Void)? = nil,
+        onHighlightChanged: ((Bool) -> Void)? = nil,
         onHitRectChanged: ((CGRect) -> Void)? = nil,
         onCopy: @escaping () -> Void,
         onCommit: @escaping (String) -> Bool,
@@ -1002,6 +1011,7 @@ struct InlineReplyAnchor: View {
         self.sessionIDProvider = sessionIDProvider
         self.onWillStartVoice = onWillStartVoice
         self.onInputActivityChanged = onInputActivityChanged
+        self.onHighlightChanged = onHighlightChanged
         self.onHitRectChanged = onHitRectChanged
         self.onCopy = onCopy
         self.onCommit = onCommit
@@ -1010,9 +1020,14 @@ struct InlineReplyAnchor: View {
 
     @State private var note = ""
     @State private var voice = InlineVoiceSession()
+    @State private var isInputFocused = false
 
     private var hasNote: Bool {
         !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var highlightActive: Bool {
+        isInputFocused || voice.isActive
     }
 
     private var shouldAutoFocus: Bool {
@@ -1035,7 +1050,9 @@ struct InlineReplyAnchor: View {
         }
         .transition(.opacity.combined(with: .scale(scale: 0.94)))
         .onDisappear {
+            isInputFocused = false
             voice.cancel()
+            onHighlightChanged?(false)
             onInputActivityChanged?(false, false)
         }
     }
@@ -1068,16 +1085,23 @@ struct InlineReplyAnchor: View {
             onCancel: {
                 resetLocalState()
                 onDismiss?()
+            },
+            onFocusChanged: { focused in
+                isInputFocused = focused
             }
         )
         .frame(width: placement.size.width, height: placement.size.height)
         .onAppear {
             wireVoice()
             onHitRectChanged?(hitRect)
+            if highlightActive { onHighlightChanged?(true) }
             drainSeedBufferIfNeeded()
         }
         .onChange(of: hitRect) { _, nextRect in
             onHitRectChanged?(nextRect)
+        }
+        .onChange(of: highlightActive) { _, active in
+            onHighlightChanged?(active)
         }
         .onChange(of: hasNote) { _, nonEmpty in
             onInputActivityChanged?(nonEmpty, voice.isActive)
@@ -1131,8 +1155,10 @@ struct InlineReplyAnchor: View {
     }
 
     private func resetLocalState() {
+        isInputFocused = false
         voice.cancel()
         note = ""
+        onHighlightChanged?(false)
         onInputActivityChanged?(false, false)
     }
 

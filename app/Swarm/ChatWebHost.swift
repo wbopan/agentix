@@ -579,6 +579,9 @@ final class ChatWebHost {
         selectionAnchor.onClearSelection = { [weak self] in
             self?.sendCommand("clearSelection")
         }
+        selectionAnchor.onHighlightChanged = { [weak self] active in
+            self?.sendCommand("selectionHighlight", payload: active)
+        }
         selectionAnchor.onCommit = { [weak self] sel, note in
             guard let self else { return false }
             if self.hostMode == nil, let sid = sel.sessionId, let active = self.presentedSession, sid != active {

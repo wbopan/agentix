@@ -335,6 +335,42 @@ final class WebTab: Identifiable {
         }
         return { before: before.slice(-72), after: after.slice(0, 72) };
       }
+      var lastRange = null;
+      function ensureHighlightStyle() {
+        if (document.getElementById("__agentix_sel_hl")) return;
+        var st = document.createElement("style");
+        st.id = "__agentix_sel_hl";
+        st.textContent = "::highlight(agentix-selection-reply){background-color:rgba(10,132,255,0.34);}html.__agentix_sel_blur ::selection{background-color:transparent;}";
+        (document.head || document.documentElement).appendChild(st);
+      }
+      function applyPersistentHighlight(active) {
+        try {
+          if (!window.CSS || !CSS.highlights || typeof Highlight === "undefined") return;
+          if (active && lastRange && !lastRange.collapsed && lastRange.commonAncestorContainer && lastRange.commonAncestorContainer.isConnected) {
+            ensureHighlightStyle();
+            CSS.highlights.set("agentix-selection-reply", new Highlight(lastRange.cloneRange()));
+            document.documentElement.classList.add("__agentix_sel_blur");
+          } else {
+            CSS.highlights.delete("agentix-selection-reply");
+            document.documentElement.classList.remove("__agentix_sel_blur");
+          }
+        } catch (_) {}
+      }
+      window.__agentixSetSelectionHighlight = function(active) {
+        if (active) {
+          if (!lastRange || lastRange.collapsed || !lastRange.commonAncestorContainer || !lastRange.commonAncestorContainer.isConnected) {
+            var s = window.getSelection();
+            if (s && !s.isCollapsed && s.rangeCount > 0) lastRange = s.getRangeAt(0).cloneRange();
+          }
+          applyPersistentHighlight(true);
+        } else {
+          applyPersistentHighlight(false);
+        }
+      };
+      window.__agentixClearSelectionHighlight = function() {
+        lastRange = null;
+        applyPersistentHighlight(false);
+      };
       function emit(){
         var mh = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agentixSelection;
         if (!mh) return;
@@ -343,11 +379,15 @@ final class WebTab: Identifiable {
         try {
           var sel = window.getSelection();
           if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+            lastRange = null;
+            applyPersistentHighlight(false);
             mh.postMessage({ text: "", before: "", after: "", scrollX: sx, scrollY: sy });
             return;
           }
           var text = String(sel.toString() || "").trim();
           if (!text) {
+            lastRange = null;
+            applyPersistentHighlight(false);
             mh.postMessage({ text: "", before: "", after: "", scrollX: sx, scrollY: sy });
             return;
           }
@@ -356,6 +396,8 @@ final class WebTab: Identifiable {
           var anyVisible = false;
           try {
             var range = sel.getRangeAt(0);
+            lastRange = range.cloneRange();
+            if (!document.hasFocus()) applyPersistentHighlight(true);
             var rects = range.getClientRects();
             for (var ri = 0; ri < rects.length; ri++) {
               var rr = rects[ri];
@@ -395,6 +437,12 @@ final class WebTab: Identifiable {
       document.addEventListener("selectionchange", function(){
         if (timer) clearTimeout(timer);
         timer = setTimeout(emit, 120);
+      });
+      window.addEventListener("blur", function(){
+        if (lastRange) applyPersistentHighlight(true);
+      });
+      window.addEventListener("focus", function(){
+        applyPersistentHighlight(false);
       });
       window.addEventListener("scroll", function(){
         if (timer) clearTimeout(timer);
@@ -511,11 +559,24 @@ final class WebTab: Identifiable {
         return url.isFileURL ? url.path : url.absoluteString
     }
 
+    func setPersistentHighlight(_ active: Bool) {
+        guard let made else { return }
+        let js = active
+            ? "window.__agentixSetSelectionHighlight?.(true)"
+            : "window.__agentixSetSelectionHighlight?.(false)"
+        Task {
+            _ = try? await made.callJavaScript(js, contentWorld: .defaultClient)
+        }
+    }
+
     func clearSelection() {
         selectedText = nil
         guard let made else { return }
         Task {
-            _ = try? await made.callJavaScript("window.getSelection()?.removeAllRanges()", contentWorld: .defaultClient)
+            _ = try? await made.callJavaScript(
+                "window.__agentixClearSelectionHighlight?.(); window.getSelection()?.removeAllRanges();",
+                contentWorld: .defaultClient
+            )
         }
     }
 
@@ -990,6 +1051,9 @@ struct PageView: View {
             if !regionOverlayActive, let sel = tab.selectedText {
                 InlineReplyAnchor(
                     selection: sel,
+                    onHighlightChanged: { active in
+                        tab.setPersistentHighlight(active)
+                    },
                     onCopy: {
                         Pasteboard.string = sel.text
                         Haptics.copied()
@@ -998,7 +1062,7 @@ struct PageView: View {
                         annotateSelection(sel, note: note)
                     },
                     onDismiss: {
-                        tab.selectedText = nil
+                        tab.clearSelection()
                     }
                 )
             }

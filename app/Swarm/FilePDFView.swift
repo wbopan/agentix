@@ -49,6 +49,7 @@ struct FilePDFView: View {
                         capturingRegion: capturingRegion,
                         overlayTopInset: overlayTopInset,
                         onSelectionChanged: { next in
+                            if next == nil { bridge.setPersistentHighlight(false) }
                             withAnimation(Motion.quick) { selection = next }
                         },
                         onViewportChanged: {
@@ -92,6 +93,9 @@ struct FilePDFView: View {
                         InlineReplyAnchor(
                             selection: sel,
                             topLimit: overlayTopInset + 8,
+                            onHighlightChanged: { active in
+                                bridge.setPersistentHighlight(active)
+                            },
                             onCopy: {
                                 Pasteboard.string = sel.text
                                 Haptics.copied()
@@ -291,7 +295,23 @@ private final class PDFViewBridge {
     weak var pdfView: AnnotatablePDFView?
 
     func clearSelection() {
+        pdfView?.highlightedSelections = nil
         pdfView?.clearSelection()
+    }
+
+    func setPersistentHighlight(_ active: Bool) {
+        guard let pdfView else { return }
+        guard active, let current = pdfView.currentSelection,
+              let copy = current.copy() as? PDFSelection else {
+            pdfView.highlightedSelections = nil
+            return
+        }
+#if os(macOS)
+        copy.color = NSColor.controlAccentColor.withAlphaComponent(0.32)
+#else
+        copy.color = UIColor.systemBlue.withAlphaComponent(0.30)
+#endif
+        pdfView.highlightedSelections = [copy]
     }
 
     func captureVisibleImage() -> CGImage? {

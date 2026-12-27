@@ -214,15 +214,34 @@ test("nativeAnnotator mode hides DOM pill and bridges selectionAnchor, typing ke
   const keyMsg = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchorKey").at(-1));
   expect(keyMsg).toMatchObject({ action: "selectionAnchorKey", key: "x" });
 
-  // Blurring WKWebView cancels pending rAF and sends reason="blur" so native host can keep editing open.
+  // Blurring WKWebView cancels pending rAF, sends reason="blur", and activates persistent CSS highlight
+  // so the selected text stays clearly highlighted while typing in the native Reply capsule.
   await page.evaluate(async () => {
     window.dispatchEvent(new Event("blur"));
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
   });
   const blurMsg = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1));
   expect(blurMsg).toMatchObject({ action: "selectionAnchor", visible: false, reason: "blur" });
+  const blurHighlight = await page.evaluate(() => ({
+    hasCssHighlight: Boolean((globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights?.has("selection-reply")),
+    hasClass: document.documentElement.classList.contains("native-reply-highlight"),
+    textIntact: document.querySelector(".agent-body p")?.textContent?.trim() || "",
+  }));
+  expect(blurHighlight).toEqual({ hasCssHighlight: true, hasClass: true, textIntact: agent });
 
-  // Clearing DOM selection AFTER blur must still emit an unconditional visible=false (not swallowed by blur state).
+  // Explicit selectionHighlight(false) and selectionHighlight(true) commands toggle the highlight cleanly.
+  await page.evaluate(() => window.SwarmChat.receive({ type: "command", name: "selectionHighlight", payload: false }));
+  expect(await page.evaluate(() => ({
+    hasCssHighlight: Boolean((globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights?.has("selection-reply")),
+    hasClass: document.documentElement.classList.contains("native-reply-highlight"),
+  }))).toEqual({ hasCssHighlight: false, hasClass: false });
+  await page.evaluate(() => window.SwarmChat.receive({ type: "command", name: "selectionHighlight", payload: true }));
+  expect(await page.evaluate(() => ({
+    hasCssHighlight: Boolean((globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights?.has("selection-reply")),
+    hasClass: document.documentElement.classList.contains("native-reply-highlight"),
+  }))).toEqual({ hasCssHighlight: true, hasClass: true });
+
+  // Clearing DOM selection AFTER blur must still emit an unconditional visible=false and remove persistent highlight.
   await page.evaluate(async () => {
     window.getSelection()?.removeAllRanges();
     document.dispatchEvent(new Event("selectionchange"));
@@ -230,8 +249,31 @@ test("nativeAnnotator mode hides DOM pill and bridges selectionAnchor, typing ke
   });
   const uncondHide = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1));
   expect(uncondHide).toEqual({ action: "selectionAnchor", visible: false });
+  expect(await page.evaluate(() => ({
+    hasCssHighlight: Boolean((globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights?.has("selection-reply")),
+    hasClass: document.documentElement.classList.contains("native-reply-highlight"),
+  }))).toEqual({ hasCssHighlight: false, hasClass: false });
 
-  // Re-select and verify setHidden(true) resets native anchor, and clearSelection clears DOM selection.
+  // Re-select, activate persistent highlight via blur, and verify clearSelection clears BOTH highlight and DOM selection.
+  await target.click({ clickCount: 3, position: { x: 24, y: 12 } });
+  await expect.poll(async () =>
+    page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1)?.visible)
+  ).toBe(true);
+  await page.evaluate(async () => {
+    window.dispatchEvent(new Event("blur"));
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+  expect(await page.evaluate(() =>
+    Boolean((globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights?.has("selection-reply"))
+  )).toBe(true);
+  await page.evaluate(() => window.SwarmChat.receive({ type: "command", name: "clearSelection" }));
+  expect(await page.evaluate(() => ({
+    collapsed: window.getSelection()?.isCollapsed ?? true,
+    hasCssHighlight: Boolean((globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights?.has("selection-reply")),
+    hasClass: document.documentElement.classList.contains("native-reply-highlight"),
+  }))).toEqual({ collapsed: true, hasCssHighlight: false, hasClass: false });
+
+  // Re-select and verify setHidden(true) resets native anchor and persistent highlight.
   await target.click({ clickCount: 3, position: { x: 24, y: 12 } });
   await expect.poll(async () =>
     page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1)?.visible)
@@ -242,10 +284,7 @@ test("nativeAnnotator mode hides DOM pill and bridges selectionAnchor, typing ke
   });
   const hiddenHide = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1));
   expect(hiddenHide).toEqual({ action: "selectionAnchor", visible: false });
-
   await page.evaluate(() => window.SwarmChat.receive({ type: "setHidden", hidden: false }));
-  await page.evaluate(() => window.SwarmChat.receive({ type: "command", name: "clearSelection" }));
-  expect(await page.evaluate(() => window.getSelection()?.isCollapsed ?? true)).toBe(true);
 
   // Structured FileViewer code surface bridges sourceKind="file" cleanly.
   await page.goto("/index.html?mode=artifact&demo=none&platform=mac", { waitUntil: "networkidle" });

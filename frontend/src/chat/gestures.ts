@@ -2,7 +2,7 @@
 // rich selection copy (preserving KaTeX TeX and agent chip names), and transcript keyboard shortcuts.
 import {
   createAnnotatorController, createNativeAnchorBridge,
-  resolveWebViewAnnotationSource, type AnnotationSourceMeta,
+  resolveWebViewAnnotationSource, setSelectionReplyHighlight, type AnnotationSourceMeta,
 } from "./annotator";
 import { formatSpan, splitLeadingQuote } from "./format";
 import { CHAT_MOTION_SPEED } from "./motion";
@@ -186,6 +186,31 @@ export function createGestureController(deps: GestureDeps) {
     else if (id === "reasoning") postToSwift({ action: "openReasoning", fromId: turn.from });
   }
 
+  function syncNativeReplyHighlight(active: boolean) {
+    if (active && savedSelectionRange && savedSelectionRange.commonAncestorContainer.isConnected) {
+      const applied = setSelectionReplyHighlight(savedSelectionRange);
+      document.documentElement.classList.toggle("native-reply-highlight", applied);
+    } else {
+      setSelectionReplyHighlight(null);
+      document.documentElement.classList.remove("native-reply-highlight");
+    }
+  }
+
+  function setSelectionHighlight(active: boolean) {
+    if (!deps.isNativeAnnotator?.()) return;
+    if (active) {
+      if (!savedSelectionRange || !savedSelectionRange.commonAncestorContainer.isConnected) {
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+          savedSelectionRange = sel.getRangeAt(0).cloneRange();
+        }
+      }
+      syncNativeReplyHighlight(true);
+    } else {
+      syncNativeReplyHighlight(false);
+    }
+  }
+
   function cancelDoubleClickTimer() {
     if (doubleClickTimer) {
       clearTimeout(doubleClickTimer);
@@ -198,7 +223,11 @@ export function createGestureController(deps: GestureDeps) {
     cancelDoubleClickTimer();
     nativeAnchor.cancelPendingScroll();
     nativeAnchor.hide(opts);
-    if (!opts?.keepSelection) savedSelectionRange = null;
+    const keepForNativeConditional = Boolean(deps.isNativeAnnotator?.() && (opts?.scrolling || opts?.reason === "blur"));
+    if (!opts?.keepSelection && !keepForNativeConditional) {
+      savedSelectionRange = null;
+      syncNativeReplyHighlight(false);
+    }
     if (!selectionReplyBtn) return;
     annotator?.reset();
     const wasVisible = !selectionReplyBtn.hidden;
@@ -215,6 +244,7 @@ export function createGestureController(deps: GestureDeps) {
     nativeAnchor.reset();
     lastValidSelectionText = "";
     savedSelectionRange = null;
+    syncNativeReplyHighlight(false);
     isPointerSelecting = false;
     isShiftSelecting = false;
     pillSuppressed = false;
@@ -270,6 +300,8 @@ export function createGestureController(deps: GestureDeps) {
         selectionReplyBtn.classList.remove("visible");
         selectionReplyBtn.hidden = true;
       }
+      if (info.range) savedSelectionRange = info.range.cloneRange();
+      if (!document.hasFocus()) syncNativeReplyHighlight(true);
       nativeAnchor.emit({
         lines, text: info.text, startEl: info.startEl, source: info.source,
         preserveWhitespace: info.preserveWhitespace, topLimit, bottomLimit, visibleBottom,
@@ -787,9 +819,22 @@ export function createGestureController(deps: GestureDeps) {
     nativeAnchor.cancelPendingScroll();
     isPointerSelecting = false;
     setIsSelecting(false);
-    if (deps.isNativeAnnotator?.()) nativeAnchor.hide({ reason: "blur" });
-    else { pillSuppressed = true; hideSelectionPill(); }
+    if (deps.isNativeAnnotator?.()) {
+      nativeAnchor.hide({ reason: "blur" });
+      if (nativeAnchor.mightBeOpen && savedSelectionRange) {
+        syncNativeReplyHighlight(true);
+      }
+    } else {
+      pillSuppressed = true;
+      hideSelectionPill();
+    }
     hideContextMenu();
+  });
+
+  window.addEventListener("focus", () => {
+    if (deps.isNativeAnnotator?.()) {
+      syncNativeReplyHighlight(false);
+    }
   });
 
   function liveCapsuleFrom(target: EventTarget | null): Element | null {
@@ -866,6 +911,7 @@ export function createGestureController(deps: GestureDeps) {
   return {
     hideSelectionPill,
     clearSelection,
+    setSelectionHighlight,
     hideContextMenu,
     syncNativeSelectionState,
     resetReplyGestures,

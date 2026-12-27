@@ -2798,7 +2798,13 @@ html[data-top-fade="off"] .top-fade { display: none; }
 /* ---- Floating Liquid Glass Inline Reply Capsule (Claude Duet style) ---- */
 
 ::highlight(selection-reply) {
-  background-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  background-color: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+html[data-theme="dark"] ::highlight(selection-reply) {
+  background-color: color-mix(in srgb, var(--accent) 44%, transparent);
+}
+html.native-reply-highlight ::selection {
+  background-color: transparent;
 }
 
 .selection-reply {

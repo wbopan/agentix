@@ -70,18 +70,20 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   return w.SpeechRecognition || w.webkitSpeechRecognition || null;
 }
 
-function setHighlightRange(range: Range | null): void {
+export function setSelectionReplyHighlight(range: Range | null): boolean {
   const cssHighlights = (globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights;
   const HighlightCtor = (globalThis as unknown as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
-  if (!cssHighlights || !HighlightCtor) return;
+  if (!cssHighlights || !HighlightCtor) return false;
   if (!range || range.collapsed) {
     cssHighlights.delete("selection-reply");
-    return;
+    return false;
   }
   try {
     cssHighlights.set("selection-reply", new HighlightCtor(range.cloneRange()));
+    return true;
   } catch {
     cssHighlights.delete("selection-reply");
+    return false;
   }
 }
 
@@ -198,7 +200,7 @@ export function createAnnotatorController(deps: AnnotatorDeps): AnnotatorControl
       commitAfterVoice = false;
       try { rec?.abort(); } catch { /* ignore */ }
     }
-    setHighlightRange(null);
+    setSelectionReplyHighlight(null);
     if (inputEl) {
       inputEl.value = "";
       if (document.activeElement === inputEl) inputEl.blur();
@@ -208,7 +210,7 @@ export function createAnnotatorController(deps: AnnotatorDeps): AnnotatorControl
 
   function open(opts?: { autoFocus?: boolean; range?: Range | null }) {
     if (opts?.range) {
-      setHighlightRange(opts.range);
+      setSelectionReplyHighlight(opts.range);
     }
     syncClasses();
     if (opts?.autoFocus && inputEl && document.activeElement !== inputEl) {
