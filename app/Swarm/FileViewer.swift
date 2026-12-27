@@ -205,8 +205,8 @@ struct FileViewerView: View {
                 urls: req.urls,
                 initialIndex: req.index,
                 onAnnotateRegion: { ann, att in
-                    guard let draftID = req.draftID else { return }
-                    _ = nav.deliverPreviewAnnotation(ann, attachment: att, expectedDraftID: draftID)
+                    guard let draftID = req.draftID else { return false }
+                    return nav.deliverPreviewAnnotation(ann, attachment: att, expectedDraftID: draftID)
                 }
             )
                 .modifier(PreviewShortcut(nav: nav))
@@ -623,6 +623,7 @@ private struct FileImageView: View {
     @State private var error: String?
     @State private var retryCount = 0
     @State private var viewportTracker = ImageViewportTracker()
+    @State private var viewportVersion = 0
     @State private var liveDragRect: CGRect?
     @State private var pendingBox: (rect: CGRect, containerSize: CGSize)?
     @State private var pinnedRegions: [PinnedRegionMark] = []
@@ -638,7 +639,13 @@ private struct FileImageView: View {
                 ZStack {
                     zoomableImage(image)
                     if !pinnedRegions.isEmpty {
-                        PinnedRegionsOverlay(pins: pinnedRegions)
+                        PinnedRegionsOverlay(
+                            pins: pinnedRegions,
+                            viewportVersion: viewportVersion,
+                            resolveRect: { pin, _ in
+                                viewportTracker.mapNormalizedImageToViewRect?(pin.normalizedRect)
+                            }
+                        )
                     }
                     if let live = liveDragRect {
                         SpotlightBoxLayer(rect: live)
@@ -697,7 +704,13 @@ private struct FileImageView: View {
             }
         }
         .animation(Motion.arrive, value: image == nil)
-        .onAppear { wireController() }
+        .onAppear {
+            wireController()
+            viewportTracker.onViewportTransform = { viewportVersion &+= 1 }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .agentixComposerAnnotationsChanged)) { _ in
+            pinnedRegions = PinnedRegionMark.prune(pinnedRegions)
+        }
         .onChange(of: nav.pane) { _, next in
             if next != .file(ref), controller?.capturingRegion == true {
                 controller?.capturingRegion = false
@@ -794,15 +807,8 @@ private struct FileImageView: View {
             attachmentName: attachment.name,
             note: note
         )
-        if nav.deliverPreviewAnnotation(ann, attachment: attachment),
-           containerSize.width > 0, containerSize.height > 0 {
-            let pinRect = CGRect(
-                x: viewRect.minX / containerSize.width,
-                y: viewRect.minY / containerSize.height,
-                width: viewRect.width / containerSize.width,
-                height: viewRect.height / containerSize.height
-            )
-            pinnedRegions.append(PinnedRegionMark(index: pinnedRegions.count + 1, normalizedRect: pinRect))
+        if nav.deliverPreviewAnnotation(ann, attachment: attachment) {
+            pinnedRegions.append(PinnedRegionMark(annotationID: ann.id, index: pinnedRegions.count + 1, normalizedRect: normalized))
         }
     }
 

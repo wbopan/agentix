@@ -42,11 +42,11 @@ export function singleLine(raw: string): string {
 }
 
 function escapeTag(s: string): string {
-  return s.replaceAll(CLOSE_TAG, ESCAPED_CLOSE_TAG);
+  return s.replace(/<(\\*)\/annotations>/g, "<\\$1/annotations>");
 }
 
 function unescapeTag(s: string): string {
-  return s.replaceAll(ESCAPED_CLOSE_TAG, CLOSE_TAG);
+  return s.replace(/<\\(\\*)\/annotations>/g, "<$1/annotations>");
 }
 
 function formatField(key: string, value: string): string {
@@ -57,7 +57,11 @@ function formatField(key: string, value: string): string {
 
 export function annotationPillLabel(ann: DraftAnnotation): string {
   const note = singleLine(ann.note);
-  const prefix = ann.source.kind === "chat" ? "" : singleLine(ann.source.label);
+  let prefix = ann.source.kind === "chat" ? "" : singleLine(ann.source.label);
+  if (ann.source.kind === "pdf" && ann.source.page && ann.source.page > 0) {
+    if (!prefix) prefix = `p.${ann.source.page}`;
+    else if (!prefix.includes("p.")) prefix = `${prefix} p.${ann.source.page}`;
+  }
   if (note) return prefix ? `${prefix}: ${note}` : note;
   if (ann.kind === "text") {
     const ex = singleLine(ann.excerpt);
@@ -116,7 +120,8 @@ function parseHeader(line: string): { kind: AnnotationKind; label: string } | nu
 function parseBox(raw: string): NormalizedBox | undefined {
   const nums = raw.split(",").map((p) => Number(p.trim()));
   if (nums.length !== 4 || nums.some((n) => !Number.isFinite(n))) return undefined;
-  return { x: nums[0], y: nums[1], w: nums[2], h: nums[3] };
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+  return { x: clamp01(nums[0]), y: clamp01(nums[1]), w: clamp01(nums[2]), h: clamp01(nums[3]) };
 }
 
 function parseEntries(inner: string): DraftAnnotation[] {
@@ -191,7 +196,14 @@ function parseEntries(inner: string): DraftAnnotation[] {
     }
     if (!kind) continue;
     if (line.startsWith("Source: ")) { location = unescapeTag(line.slice(8)); multi = null; }
-    else if (line.startsWith("Page: ")) { const p = Number(line.slice(6).trim()); if (p > 0) page = p; multi = null; }
+    else if (line.startsWith("Page: ")) {
+      const rawPage = line.slice(6).trim();
+      if (/^\d+$/.test(rawPage)) {
+        const p = Number(rawPage);
+        if (p > 0) page = p;
+      }
+      multi = null;
+    }
     else if (line.startsWith("Lines: ")) { lineRange = unescapeTag(line.slice(7)); multi = null; }
     else if (line.startsWith("BBox: ")) { rect = parseBox(line.slice(6)); multi = null; }
     else if (line.startsWith("Image: ")) { attachmentName = unescapeTag(line.slice(7)); multi = null; }
@@ -208,7 +220,18 @@ function parseEntries(inner: string): DraftAnnotation[] {
 export function splitLeadingAnnotations(raw: string): { annotations: DraftAnnotation[]; body: string } {
   const text = String(raw || "").replace(/\r\n?/g, "\n");
   if (!text.startsWith(`${OPEN_TAG}\n`)) return { annotations: [], body: raw };
-  const closeIdx = text.indexOf(`\n${CLOSE_TAG}`, OPEN_TAG.length + 1);
+  let searchFrom = OPEN_TAG.length + 1;
+  let closeIdx = -1;
+  while (true) {
+    const candidate = text.indexOf(`\n${CLOSE_TAG}`, searchFrom);
+    if (candidate < 0) break;
+    const afterClose = candidate + 1 + CLOSE_TAG.length;
+    if (afterClose === text.length || text[afterClose] === "\n") {
+      closeIdx = candidate;
+      break;
+    }
+    searchFrom = afterClose;
+  }
   if (closeIdx < 0) return { annotations: [], body: raw };
   const inner = text.slice(OPEN_TAG.length + 1, closeIdx);
   const parsed = parseEntries(inner);

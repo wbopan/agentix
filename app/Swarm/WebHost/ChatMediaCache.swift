@@ -189,6 +189,10 @@ enum ImageCounter {
 
 /// Shared 64 MB memory cache for `swarm://api/...` and staged `swarm://draft/...` attachments.
 /// Used by `ChatWebHost` (`WKURLSchemeHandler`), `AppModel.send`, and `MediaPreviewSheet`.
+extension Notification.Name {
+    static let agentixComposerAnnotationsChanged = Notification.Name("agentixComposerAnnotationsChanged")
+}
+
 @MainActor
 final class ChatMediaCache {
     static let shared = ChatMediaCache()
@@ -211,6 +215,10 @@ final class ChatMediaCache {
     private var drafts: [String: Attachment] = [:]
     private var draftOrder: [String] = []
     private var draftBytes = 0
+    /// Per-session structured draft annotations preserving local `attachmentID` links across chat switches.
+    private var sessionDraftAnnotations: [String: [DraftAnnotation]] = [:]
+    /// Currently active annotation IDs per session so open previews prune removed/sent pins immediately.
+    private var liveAnnotationIDsBySession: [String: Set<String>] = [:]
     private let maxDraftBytes = 32 * 1024 * 1024
     private var inFlight: [String: Task<CachedBytes?, Never>] = [:]
     private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
@@ -344,6 +352,37 @@ final class ChatMediaCache {
 
     func draft(_ id: String) -> Attachment? {
         drafts[id]
+    }
+
+    func saveDraftAnnotations(_ list: [DraftAnnotation], for sessionID: String) {
+        guard !sessionID.isEmpty else { return }
+        if list.isEmpty {
+            sessionDraftAnnotations.removeValue(forKey: sessionID)
+            liveAnnotationIDsBySession.removeValue(forKey: sessionID)
+        } else {
+            sessionDraftAnnotations[sessionID] = list
+            liveAnnotationIDsBySession[sessionID] = Set(list.map(\.id))
+        }
+        NotificationCenter.default.post(name: .agentixComposerAnnotationsChanged, object: nil, userInfo: ["sessionID": sessionID])
+    }
+
+    func draftAnnotations(for sessionID: String) -> [DraftAnnotation]? {
+        guard !sessionID.isEmpty else { return nil }
+        return sessionDraftAnnotations[sessionID]
+    }
+
+    func migrateDraftAnnotations(from oldID: String, to newID: String) {
+        guard !oldID.isEmpty, !newID.isEmpty, oldID != newID else { return }
+        if let list = sessionDraftAnnotations.removeValue(forKey: oldID), !list.isEmpty {
+            sessionDraftAnnotations[newID] = list
+            liveAnnotationIDsBySession[newID] = Set(list.map(\.id))
+        }
+        liveAnnotationIDsBySession.removeValue(forKey: oldID)
+        NotificationCenter.default.post(name: .agentixComposerAnnotationsChanged, object: nil, userInfo: ["sessionID": newID])
+    }
+
+    func isAnnotationActive(_ annotationID: String) -> Bool {
+        liveAnnotationIDsBySession.values.contains { $0.contains(annotationID) }
     }
 
     func fetchRemote(apiPath: String, api: API) async -> CachedBytes? {

@@ -29,6 +29,7 @@ struct FilePDFView: View {
     @State private var optionHeld = false
     @State private var regionInteracting = false
     @State private var pinnedRegions: [PinnedRegionMark] = []
+    @State private var viewportVersion = 0
 
     private var capturingRegion: Bool {
         controller?.capturingRegion == true || optionHeld || regionInteracting
@@ -46,12 +47,22 @@ struct FilePDFView: View {
                         onSelectionChanged: { next in
                             withAnimation(Motion.quick) { selection = next }
                         },
+                        onViewportChanged: {
+                            viewportVersion &+= 1
+                        },
                         onQuoteMenu: {
                             annotateCurrentSelection(note: "")
                         }
                     )
                     if !pinnedRegions.isEmpty {
-                        PinnedRegionsOverlay(pins: pinnedRegions)
+                        PinnedRegionsOverlay(
+                            pins: pinnedRegions,
+                            viewportVersion: viewportVersion,
+                            resolveRect: { pin, _ in
+                                guard let idx = pin.pageIndex, let pRect = pin.pageRect else { return nil }
+                                return bridge.viewRect(forPageIndex: idx, pageRect: pRect)
+                            }
+                        )
                     }
                     if capturingRegion {
                         RegionCaptureOverlay(
@@ -117,6 +128,9 @@ struct FilePDFView: View {
         }
         .animation(Motion.arrive, value: document == nil)
         .onAppear { wireController() }
+        .onReceive(NotificationCenter.default.publisher(for: .agentixComposerAnnotationsChanged)) { _ in
+            pinnedRegions = PinnedRegionMark.prune(pinnedRegions)
+        }
         .onChange(of: nav.pane) { _, next in
             if next != .file(ref), controller?.capturingRegion == true {
                 controller?.capturingRegion = false
@@ -237,7 +251,14 @@ struct FilePDFView: View {
             note: note
         )
         if nav.deliverPreviewAnnotation(ann, attachment: attachment) {
-            pinnedRegions.append(PinnedRegionMark(index: pinnedRegions.count + 1, normalizedRect: normalized))
+            let pageAnchor = bridge.pageAnchor(forViewRect: viewRect, in: containerSize)
+            pinnedRegions.append(PinnedRegionMark(
+                annotationID: ann.id,
+                index: pinnedRegions.count + 1,
+                normalizedRect: normalized,
+                pageIndex: pageAnchor?.pageIndex,
+                pageRect: pageAnchor?.pageRect
+            ))
         }
     }
 }
@@ -295,6 +316,45 @@ private final class PDFViewBridge {
         }
         return nil
     }
+
+    func pageAnchor(forViewRect viewRect: CGRect, in containerSize: CGSize) -> (pageIndex: Int, pageRect: CGRect)? {
+        guard let pdfView, let doc = pdfView.document,
+              containerSize.width > 0, containerSize.height > 0 else { return nil }
+        let sx = pdfView.bounds.width / containerSize.width
+        let sy = pdfView.bounds.height / containerSize.height
+        let topLeft = CGRect(
+            x: viewRect.minX * sx,
+            y: viewRect.minY * sy,
+            width: viewRect.width * sx,
+            height: viewRect.height * sy
+        )
+#if os(macOS)
+        let pdfRect = CGRect(
+            x: topLeft.minX,
+            y: pdfView.isFlipped ? topLeft.minY : (pdfView.bounds.height - topLeft.maxY),
+            width: topLeft.width,
+            height: topLeft.height
+        )
+#else
+        let pdfRect = topLeft
+#endif
+        let center = CGPoint(x: pdfRect.midX, y: pdfRect.midY)
+        guard let page = pdfView.page(for: center, nearest: true) ?? pdfView.currentPage else { return nil }
+        let pRect = pdfView.convert(pdfRect, to: page)
+        return (doc.index(for: page), pRect)
+    }
+
+    func viewRect(forPageIndex pageIndex: Int, pageRect: CGRect) -> CGRect? {
+        guard let pdfView, let doc = pdfView.document,
+              let page = doc.page(at: pageIndex) else { return nil }
+        let converted = pdfView.convert(pageRect, from: page)
+#if os(macOS)
+        let topY = pdfView.isFlipped ? converted.minY : (pdfView.bounds.height - converted.maxY)
+        return CGRect(x: converted.minX, y: topY, width: converted.width, height: converted.height)
+#else
+        return converted
+#endif
+    }
 }
 
 /// Extracts selected text, 1-based page number, and surrounding page context from a `PDFView` selection.
@@ -338,10 +398,13 @@ private func extractPDFSelection(from pdfView: PDFView) -> PreviewTextSelection?
         let converted = pdfView.convert(pageRect, from: firstPage)
 #if os(macOS)
         let topY = pdfView.isFlipped ? converted.minY : (pdfView.bounds.height - converted.maxY)
-        anchorRect = CGRect(x: converted.minX, y: topY, width: converted.width, height: converted.height)
+        let rect = CGRect(x: converted.minX, y: topY, width: converted.width, height: converted.height)
 #else
-        anchorRect = converted
+        let rect = converted
 #endif
+        let visibleBounds = CGRect(origin: .zero, size: pdfView.bounds.size)
+        guard rect.intersects(visibleBounds) else { return nil }
+        anchorRect = rect
     }
 
     return PreviewTextSelection(text: raw, before: before, after: after, page: pageNum, anchorRect: anchorRect)
@@ -405,6 +468,7 @@ private struct PDFKitHostView: NSViewRepresentable {
     let bridge: PDFViewBridge
     let capturingRegion: Bool
     let onSelectionChanged: (PreviewTextSelection?) -> Void
+    let onViewportChanged: () -> Void
     let onQuoteMenu: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -419,7 +483,7 @@ private struct PDFKitHostView: NSViewRepresentable {
         view.document = document
         view.onQuoteMenu = onQuoteMenu
         bridge.pdfView = view
-        context.coordinator.observe(view: view, onSelectionChanged: onSelectionChanged)
+        context.coordinator.observe(view: view, onSelectionChanged: onSelectionChanged, onViewportChanged: onViewportChanged)
         return view
     }
 
@@ -431,20 +495,28 @@ private struct PDFKitHostView: NSViewRepresentable {
         view.onQuoteMenu = onQuoteMenu
         bridge.pdfView = view
         context.coordinator.onSelectionChanged = onSelectionChanged
+        context.coordinator.onViewportChanged = onViewportChanged
     }
 
     @MainActor
     final class Coordinator {
         var onSelectionChanged: ((PreviewTextSelection?) -> Void)?
-        private nonisolated(unsafe) var observer: NSObjectProtocol?
+        var onViewportChanged: (() -> Void)?
+        private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
 
         deinit {
-            if let observer { NotificationCenter.default.removeObserver(observer) }
+            for obs in observers { NotificationCenter.default.removeObserver(obs) }
         }
 
-        func observe(view: PDFView, onSelectionChanged: @escaping (PreviewTextSelection?) -> Void) {
+        func observe(
+            view: PDFView,
+            onSelectionChanged: @escaping (PreviewTextSelection?) -> Void,
+            onViewportChanged: @escaping () -> Void
+        ) {
             self.onSelectionChanged = onSelectionChanged
-            observer = NotificationCenter.default.addObserver(
+            self.onViewportChanged = onViewportChanged
+            let nc = NotificationCenter.default
+            observers.append(nc.addObserver(
                 forName: Notification.Name.PDFViewSelectionChanged,
                 object: view,
                 queue: .main
@@ -453,6 +525,38 @@ private struct PDFKitHostView: NSViewRepresentable {
                     guard let self, let view else { return }
                     self.onSelectionChanged?(extractPDFSelection(from: view))
                 }
+            })
+            let viewportNames: [Notification.Name] = [
+                Notification.Name.PDFViewScaleChanged,
+                Notification.Name.PDFViewVisiblePagesChanged,
+                Notification.Name.PDFViewPageChanged,
+            ]
+            for name in viewportNames {
+                observers.append(nc.addObserver(forName: name, object: view, queue: .main) { [weak self, weak view] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, let view else { return }
+                        self.onViewportChanged?()
+                        if view.currentSelection != nil {
+                            self.onSelectionChanged?(extractPDFSelection(from: view))
+                        }
+                    }
+                })
+            }
+            if let clipView = view.documentView?.enclosingScrollView?.contentView {
+                clipView.postsBoundsChangedNotifications = true
+                observers.append(nc.addObserver(
+                    forName: NSView.boundsDidChangeNotification,
+                    object: clipView,
+                    queue: .main
+                ) { [weak self, weak view] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, let view else { return }
+                        self.onViewportChanged?()
+                        if view.currentSelection != nil {
+                            self.onSelectionChanged?(extractPDFSelection(from: view))
+                        }
+                    }
+                })
             }
         }
     }
@@ -463,6 +567,7 @@ private struct PDFKitHostView: UIViewRepresentable {
     let bridge: PDFViewBridge
     let capturingRegion: Bool
     let onSelectionChanged: (PreviewTextSelection?) -> Void
+    let onViewportChanged: () -> Void
     let onQuoteMenu: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -478,7 +583,7 @@ private struct PDFKitHostView: UIViewRepresentable {
         view.onQuoteMenu = onQuoteMenu
         bridge.pdfView = view
         context.coordinator.capturingRegion = capturingRegion
-        context.coordinator.attach(to: view, onSelectionChanged: onSelectionChanged)
+        context.coordinator.attach(to: view, onSelectionChanged: onSelectionChanged, onViewportChanged: onViewportChanged)
         return view
     }
 
@@ -492,6 +597,7 @@ private struct PDFKitHostView: UIViewRepresentable {
         bridge.pdfView = view
         context.coordinator.capturingRegion = capturingRegion
         context.coordinator.onSelectionChanged = onSelectionChanged
+        context.coordinator.onViewportChanged = onViewportChanged
         context.coordinator.syncScaleBoundsIfNeeded(for: view)
     }
 
@@ -499,24 +605,34 @@ private struct PDFKitHostView: UIViewRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var capturingRegion = false
         var onSelectionChanged: ((PreviewTextSelection?) -> Void)?
+        var onViewportChanged: (() -> Void)?
         private weak var pdfView: AnnotatablePDFView?
         private var wasZoomed = false
         private var lastFitScale: Double = 0
-        private nonisolated(unsafe) var selectionObserver: NSObjectProtocol?
-        private nonisolated(unsafe) var scaleObserver: NSObjectProtocol?
+        private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
+        private nonisolated(unsafe) var scrollObs: NSKeyValueObservation?
 
         deinit {
-            if let selectionObserver { NotificationCenter.default.removeObserver(selectionObserver) }
-            if let scaleObserver { NotificationCenter.default.removeObserver(scaleObserver) }
+            for obs in observers { NotificationCenter.default.removeObserver(obs) }
+            scrollObs?.invalidate()
         }
 
-        func attach(to view: AnnotatablePDFView, onSelectionChanged: @escaping (PreviewTextSelection?) -> Void) {
+        func attach(
+            to view: AnnotatablePDFView,
+            onSelectionChanged: @escaping (PreviewTextSelection?) -> Void,
+            onViewportChanged: @escaping () -> Void
+        ) {
             self.pdfView = view
             self.onSelectionChanged = onSelectionChanged
+            self.onViewportChanged = onViewportChanged
 
             view.onBoundsChange = { [weak self, weak view] in
                 guard let self, let view else { return }
                 self.syncScaleBoundsIfNeeded(for: view)
+                self.onViewportChanged?()
+                if view.currentSelection != nil {
+                    self.onSelectionChanged?(extractPDFSelection(from: view))
+                }
             }
 
             let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
@@ -524,7 +640,8 @@ private struct PDFKitHostView: UIViewRepresentable {
             doubleTap.delegate = self
             view.addGestureRecognizer(doubleTap)
 
-            selectionObserver = NotificationCenter.default.addObserver(
+            let nc = NotificationCenter.default
+            observers.append(nc.addObserver(
                 forName: Notification.Name.PDFViewSelectionChanged,
                 object: view,
                 queue: .main
@@ -533,8 +650,8 @@ private struct PDFKitHostView: UIViewRepresentable {
                     guard let self, let view else { return }
                     self.onSelectionChanged?(extractPDFSelection(from: view))
                 }
-            }
-            scaleObserver = NotificationCenter.default.addObserver(
+            })
+            observers.append(nc.addObserver(
                 forName: Notification.Name.PDFViewScaleChanged,
                 object: view,
                 queue: .main
@@ -542,12 +659,48 @@ private struct PDFKitHostView: UIViewRepresentable {
                 MainActor.assumeIsolated {
                     guard let self, let view else { return }
                     self.handleScaleChanged(in: view)
+                    self.onViewportChanged?()
+                    if view.currentSelection != nil {
+                        self.onSelectionChanged?(extractPDFSelection(from: view))
+                    }
                 }
-            }
+            })
+            observers.append(nc.addObserver(
+                forName: Notification.Name.PDFViewVisiblePagesChanged,
+                object: view,
+                queue: .main
+            ) { [weak self, weak view] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let view else { return }
+                    self.onViewportChanged?()
+                    if view.currentSelection != nil {
+                        self.onSelectionChanged?(extractPDFSelection(from: view))
+                    }
+                }
+            })
             DispatchQueue.main.async { [weak self, weak view] in
                 guard let self, let view else { return }
                 self.syncScaleBoundsIfNeeded(for: view)
+                if let scroll = Self.firstScrollView(in: view) {
+                    self.scrollObs = scroll.observe(\.contentOffset, options: [.new]) { [weak self, weak view] _, _ in
+                        Task { @MainActor in
+                            guard let self, let view else { return }
+                            self.onViewportChanged?()
+                            if view.currentSelection != nil {
+                                self.onSelectionChanged?(extractPDFSelection(from: view))
+                            }
+                        }
+                    }
+                }
             }
+        }
+
+        private static func firstScrollView(in view: UIView) -> UIScrollView? {
+            if let s = view as? UIScrollView { return s }
+            for sub in view.subviews {
+                if let s = firstScrollView(in: sub) { return s }
+            }
+            return nil
         }
 
         func resetZoomTracking(for view: PDFView) {

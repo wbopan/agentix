@@ -99,8 +99,8 @@ struct ArtifactPaneView: View {
                 urls: req.urls,
                 initialIndex: req.index,
                 onAnnotateRegion: { ann, att in
-                    guard let draftID = req.draftID else { return }
-                    _ = nav.deliverPreviewAnnotation(ann, attachment: att, expectedDraftID: draftID)
+                    guard let draftID = req.draftID else { return false }
+                    return nav.deliverPreviewAnnotation(ann, attachment: att, expectedDraftID: draftID)
                 }
             )
                 .modifier(PreviewShortcut(nav: nav))

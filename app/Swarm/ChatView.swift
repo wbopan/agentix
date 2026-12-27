@@ -350,10 +350,12 @@ struct ChatView: View {
                     onAnnotateRegion: { ann, att in
                         guard let composer = host.composer, composer.draftID == req.draftID,
                               composer.config.screen == .chat,
-                              !composer.config.readOnly else { return }
+                              !composer.config.readOnly else { return false }
                         if composer.addAnnotation(ann, attachment: att, focus: false, unique: false) {
                             Haptics.success()
+                            return true
                         }
+                        return false
                     }
                 )
                     .modifier(PreviewShortcut(nav: nav))

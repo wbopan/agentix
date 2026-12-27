@@ -23,9 +23,25 @@ struct PreviewTextSelection: Equatable, Sendable {
 /// Persistent numbered region pin drawn over an open Image, HTML, or PDF preview after committing a box.
 struct PinnedRegionMark: Identifiable, Equatable, Sendable {
     let id = UUID()
-    let index: Int
-    /// Normalized `[0, 1]` box in preview container coordinates (or image coordinates via mapper).
+    let annotationID: String
+    var index: Int
+    /// Normalized `[0, 1]` box in image/page/viewport coordinates (interpreted by the surface's resolver).
     let normalizedRect: CGRect
+    /// Optional page-local coordinates (for PDF) or capture scroll offset (for Web).
+    var pageIndex: Int? = nil
+    var pageRect: CGRect? = nil
+    var scrollOrigin: CGPoint? = nil
+
+    /// Removes pins whose backing annotation was removed or sent, and renumbers the remaining pins 1…N.
+    @MainActor
+    static func prune(_ pins: [PinnedRegionMark]) -> [PinnedRegionMark] {
+        let kept = pins.filter { ChatMediaCache.shared.isAnnotationActive($0.annotationID) }
+        return kept.enumerated().map { idx, pin in
+            var copy = pin
+            copy.index = idx + 1
+            return copy
+        }
+    }
 }
 
 enum DirectBoxPhase: Sendable {
@@ -39,6 +55,8 @@ enum DirectBoxPhase: Sendable {
 @MainActor
 final class ImageViewportTracker {
     var mapViewRectToNormalizedImage: ((CGRect) -> CGRect?)?
+    var mapNormalizedImageToViewRect: ((CGRect) -> CGRect?)?
+    var onViewportTransform: (() -> Void)?
     var zoomIn: (() -> Void)?
     var zoomOut: (() -> Void)?
     var resetZoom: (() -> Void)?
@@ -169,8 +187,9 @@ enum PreviewSpotlightRenderer {
         let base = ((raw as NSString).deletingPathExtension)
             .replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "-", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: "-._"))
-        let stem = base.isEmpty ? "region" : String(base.prefix(40))
-        return "snip-\(stem).jpg"
+        let stem = base.isEmpty ? "region" : String(base.prefix(34))
+        let tag = String(UUID().uuidString.prefix(4).lowercased())
+        return "snip-\(stem)-\(tag).jpg"
     }
 }
 
@@ -357,45 +376,57 @@ struct SpotlightBoxLayer: View {
 /// Renders persistent numbered red pins for committed region annotations while a preview stays open.
 struct PinnedRegionsOverlay: View {
     let pins: [PinnedRegionMark]
+    var viewportVersion: Int = 0
+    var resolveRect: ((PinnedRegionMark, CGSize) -> CGRect?)? = nil
 
     var body: some View {
+        let _ = viewportVersion
         GeometryReader { geo in
-            let w = geo.size.width
-            let h = geo.size.height
+            let size = geo.size
+            let viewport = CGRect(origin: .zero, size: size)
             ZStack {
                 ForEach(pins) { pin in
-                    let r = CGRect(
-                        x: pin.normalizedRect.minX * w,
-                        y: pin.normalizedRect.minY * h,
-                        width: pin.normalizedRect.width * w,
-                        height: pin.normalizedRect.height * h
-                    )
-                    ZStack(alignment: .topLeading) {
-                        RoundedRectangle(cornerRadius: Corner.mark, style: .continuous)
-                            .fill(Color.red.opacity(0.08))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: Corner.mark, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.85), lineWidth: 2.5)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: Corner.mark, style: .continuous)
-                                    .strokeBorder(Color.red, lineWidth: 1.5)
-                            )
-                            .frame(width: max(8, r.width), height: max(8, r.height))
+                    if let r = resolvedRect(for: pin, in: size),
+                       r.width >= 4, r.height >= 4,
+                       r.intersects(viewport) {
+                        ZStack(alignment: .topLeading) {
+                            RoundedRectangle(cornerRadius: Corner.mark, style: .continuous)
+                                .fill(Color.red.opacity(0.08))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: Corner.mark, style: .continuous)
+                                        .strokeBorder(Color.white.opacity(0.85), lineWidth: 2.5)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: Corner.mark, style: .continuous)
+                                        .strokeBorder(Color.red, lineWidth: 1.5)
+                                )
+                                .frame(width: max(8, r.width), height: max(8, r.height))
 
-                        Text("\(pin.index)")
-                            .font(.system(size: 10.5, weight: .bold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .frame(width: 20, height: 20)
-                            .background(Color.red, in: .circle)
-                            .overlay(Circle().strokeBorder(Color.white, lineWidth: 1.5))
-                            .offset(x: -9, y: -9)
+                            Text("\(pin.index)")
+                                .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .frame(width: 20, height: 20)
+                                .background(Color.red, in: .circle)
+                                .overlay(Circle().strokeBorder(Color.white, lineWidth: 1.5))
+                                .offset(x: -9, y: -9)
+                        }
+                        .position(x: r.midX, y: r.midY)
                     }
-                    .position(x: r.midX, y: r.midY)
                 }
             }
+            .clipped()
         }
         .allowsHitTesting(false)
+    }
+
+    private func resolvedRect(for pin: PinnedRegionMark, in size: CGSize) -> CGRect? {
+        if let resolveRect { return resolveRect(pin, size) }
+        return CGRect(
+            x: pin.normalizedRect.minX * size.width,
+            y: pin.normalizedRect.minY * size.height,
+            width: pin.normalizedRect.width * size.width,
+            height: pin.normalizedRect.height * size.height
+        )
     }
 }
 
@@ -506,6 +537,8 @@ struct OptionKeyMonitorView: NSViewRepresentable {
     final class Coordinator {
         var onChange: (Bool) -> Void
         private nonisolated(unsafe) var monitor: Any?
+        private nonisolated(unsafe) var resignAppObserver: NSObjectProtocol?
+        private nonisolated(unsafe) var resignKeyObserver: NSObjectProtocol?
         private weak var hostView: NSView?
         private var lastOption = false
 
@@ -515,15 +548,42 @@ struct OptionKeyMonitorView: NSViewRepresentable {
             hostView = view
             monitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
                 MainActor.assumeIsolated {
-                    guard let self, let hv = self.hostView, hv.window != nil else { return }
-                    let opt = event.modifierFlags.contains(.option)
-                    if opt != self.lastOption {
-                        self.lastOption = opt
-                        self.onChange(opt)
+                    guard let self, let hv = self.hostView, let win = hv.window else { return }
+                    let rawOpt = event.modifierFlags.contains(.option)
+                    let active: Bool
+                    if rawOpt {
+                        let pointerInHost = hv.convert(win.mouseLocationOutsideOfEventStream, from: nil)
+                        active = win.isKeyWindow && hv.bounds.contains(pointerInHost)
+                    } else {
+                        active = false
+                    }
+                    if active != self.lastOption {
+                        self.lastOption = active
+                        self.onChange(active)
                     }
                 }
                 return event
             }
+            resignAppObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.clearOption() }
+            }
+            resignKeyObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.clearOption() }
+            }
+        }
+
+        private func clearOption() {
+            guard lastOption else { return }
+            lastOption = false
+            onChange(false)
         }
 
         func stop() {
@@ -531,10 +591,20 @@ struct OptionKeyMonitorView: NSViewRepresentable {
                 NSEvent.removeMonitor(monitor)
                 self.monitor = nil
             }
+            if let resignAppObserver {
+                NotificationCenter.default.removeObserver(resignAppObserver)
+                self.resignAppObserver = nil
+            }
+            if let resignKeyObserver {
+                NotificationCenter.default.removeObserver(resignKeyObserver)
+                self.resignKeyObserver = nil
+            }
         }
 
         deinit {
             if let monitor { NSEvent.removeMonitor(monitor) }
+            if let resignAppObserver { NotificationCenter.default.removeObserver(resignAppObserver) }
+            if let resignKeyObserver { NotificationCenter.default.removeObserver(resignKeyObserver) }
         }
     }
 }
@@ -765,6 +835,19 @@ struct FloatingTextOrbAnchor: View {
                 locked = false
                 note = ""
                 focused = false
+            }
+            .background {
+                if expanded || focused {
+                    Button("Dismiss Annotation") {
+                        collapseTask?.cancel()
+                        note = ""
+                        locked = false
+                        focused = false
+                        withAnimation(Motion.standard) { expanded = false }
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    .hidden()
+                }
             }
         }
         .transition(.opacity.combined(with: .scale(scale: 0.92)))

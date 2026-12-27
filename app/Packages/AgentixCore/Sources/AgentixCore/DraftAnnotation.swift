@@ -301,15 +301,20 @@ public enum AnnotationCodec {
             .replacingOccurrences(of: "\r", with: "\n")
         if text.hasPrefix("\(openTag)\n") {
             let afterOpen = text.index(text.startIndex, offsetBy: openTag.count + 1)
-            if let closeRange = text.range(of: "\n\(closeTag)", range: afterOpen..<text.endIndex) {
-                let inner = String(text[afterOpen..<closeRange.lowerBound])
+            var searchStart = afterOpen
+            while let closeRange = text.range(of: "\n\(closeTag)", range: searchStart..<text.endIndex) {
                 let tailStart = closeRange.upperBound
-                var remainder = String(text[tailStart...])
-                while remainder.hasPrefix("\n") { remainder.removeFirst() }
-                let parsed = parseEntries(inner)
-                if !parsed.isEmpty {
-                    return (parsed, remainder)
+                if tailStart == text.endIndex || text[tailStart] == "\n" {
+                    let inner = String(text[afterOpen..<closeRange.lowerBound])
+                    var remainder = String(text[tailStart...])
+                    while remainder.hasPrefix("\n") { remainder.removeFirst() }
+                    let parsed = parseEntries(inner)
+                    if !parsed.isEmpty {
+                        return (parsed, remainder)
+                    }
+                    break
                 }
+                searchStart = closeRange.upperBound
             }
         }
         let legacy = ComposerQuote.splitDraft(raw)
@@ -334,11 +339,11 @@ public enum AnnotationCodec {
     // MARK: Private helpers
 
     private static func escapeTag(_ s: String) -> String {
-        s.replacingOccurrences(of: closeTag, with: escapedCloseTag)
+        s.replacingOccurrences(of: "<(\\\\*)\\/annotations>", with: "<\\\\$1/annotations>", options: .regularExpression)
     }
 
     private static func unescapeTag(_ s: String) -> String {
-        s.replacingOccurrences(of: escapedCloseTag, with: closeTag)
+        s.replacingOccurrences(of: "<\\\\(\\\\*)\\/annotations>", with: "<$1/annotations>", options: .regularExpression)
     }
 
     private static func formatField(_ key: String, _ value: String) -> String {
@@ -370,9 +375,10 @@ public enum AnnotationCodec {
         func flush() {
             guard let kind = curKind else { return }
             let srcKind: String
-            if curPage != nil { srcKind = "pdf" }
+            if let page = curPage, page > 0 { srcKind = "pdf" }
             else if let loc = curLocation {
-                if loc.hasPrefix("http://") || loc.hasPrefix("https://") { srcKind = "web" }
+                let lower = loc.lowercased()
+                if lower.hasPrefix("http://") || lower.hasPrefix("https://") { srcKind = "web" }
                 else if kind == .region { srcKind = "image" }
                 else { srcKind = "file" }
             } else if curLabel.lowercased() == "chat" {
@@ -433,7 +439,8 @@ public enum AnnotationCodec {
                 curLocation = unescapeTag(String(line.dropFirst(8)))
                 activeMultiline = nil
             } else if line.hasPrefix("Page: ") {
-                curPage = Int(line.dropFirst(6).trimmingCharacters(in: .whitespaces))
+                let rawPage = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                if let p = Int(rawPage), p > 0 { curPage = p }
                 activeMultiline = nil
             } else if line.hasPrefix("Lines: ") {
                 curLines = unescapeTag(String(line.dropFirst(7)))
@@ -471,7 +478,7 @@ public enum AnnotationCodec {
         guard let kind = DraftAnnotation.Kind(rawValue: kindRaw) else { return nil }
         let labelStart = rest.index(after: openParen)
         let labelEnd = rest.index(before: rest.endIndex)
-        guard labelStart <= labelEnd else { return nil }
+        guard labelStart < labelEnd else { return nil }
         return (kind, String(rest[labelStart..<labelEnd]))
     }
 

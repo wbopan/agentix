@@ -28,7 +28,7 @@ export interface PillPlacementInput {
 }
 
 export const MESSAGE_BODY = ".agent-body, .icard-section-body, .icard-table-wrap, .user-text, .inbox-body .bpanel-line, .question-title, .question-answer:not(.empty), .block-failure-text";
-export const DOCUMENT_BODY = ".fv-code, .fv-md-article, .fv-data-table td:not(.fv-row-idx), .fv-json-tree, .fv-jsonl-list, .fv-diff-table td.fv-diff-code, .artifact-doc";
+export const DOCUMENT_BODY = ".fv-code, .fv-md-article, .fv-data-table td:not(.fv-row-idx), .fv-tree-card, .fv-jsonl-list, .fv-diff-table td.fv-d-code, .artifact-doc";
 export const ANNOTATABLE_BODY = `${MESSAGE_BODY}, ${DOCUMENT_BODY}`;
 export const INLINE_CHROME = ".sr-only, .md-code-head, .md-carousel-nav, .md-alert-title, .md-diff-sign, .task-box, .block-failure-count, .fv-ln, .fv-row-idx, .fv-path-strip, .fv-subbar, button";
 const NON_SELECTABLE_CHROME = INLINE_CHROME + ", .katex-mathml";

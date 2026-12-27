@@ -23,6 +23,9 @@ struct ZoomableImageView: NSViewRepresentable {
         imageView.image = image
         scroll.documentView = imageView
         scroll.onDirectBox = onDirectBox
+        scroll.onViewportTransform = { [weak viewport] in
+            viewport?.onViewportTransform?()
+        }
         bindViewport(scroll: scroll, imageView: imageView)
         return scroll
     }
@@ -34,6 +37,9 @@ struct ZoomableImageView: NSViewRepresentable {
             scroll.magnification = 1
         }
         scroll.onDirectBox = onDirectBox
+        scroll.onViewportTransform = { [weak viewport] in
+            viewport?.onViewportTransform?()
+        }
         bindViewport(scroll: scroll, imageView: imageView)
     }
 
@@ -59,11 +65,32 @@ struct ZoomableImageView: NSViewRepresentable {
                 imageSize: image.pixelSize
             )
         }
+        viewport?.mapNormalizedImageToViewRect = { [weak scroll, weak imageView, image] normalized in
+            guard let scroll, let imageView else { return nil }
+            let fitted = PreviewImageMath.aspectFitRect(imageSize: image.pixelSize, in: imageView.bounds.size)
+            guard fitted.width > 0, fitted.height > 0 else { return nil }
+            let topLeftInDoc = CGRect(
+                x: fitted.minX + normalized.minX * fitted.width,
+                y: fitted.minY + normalized.minY * fitted.height,
+                width: normalized.width * fitted.width,
+                height: normalized.height * fitted.height
+            )
+            let inDoc = CGRect(
+                x: topLeftInDoc.minX,
+                y: imageView.isFlipped ? topLeftInDoc.minY : (imageView.bounds.height - topLeftInDoc.maxY),
+                width: topLeftInDoc.width,
+                height: topLeftInDoc.height
+            )
+            let inScroll = scroll.convert(inDoc, from: imageView)
+            let topY = scroll.isFlipped ? inScroll.minY : (scroll.bounds.height - inScroll.maxY)
+            return CGRect(x: inScroll.minX, y: topY, width: inScroll.width, height: inScroll.height)
+        }
         viewport?.zoomIn = { [weak scroll] in
             guard let scroll else { return }
             let next = min(scroll.maxMagnification, max(scroll.minMagnification, scroll.magnification * 1.35))
             if abs(next - scroll.magnification) > 0.01 {
                 scroll.animator().magnification = next
+                scroll.scheduleViewportSync()
             } else {
                 Haptics.detent()
             }
@@ -73,6 +100,7 @@ struct ZoomableImageView: NSViewRepresentable {
             let next = max(scroll.minMagnification, scroll.magnification / 1.35)
             if abs(next - scroll.magnification) > 0.01 {
                 scroll.animator().magnification = next
+                scroll.scheduleViewportSync()
                 if next <= 1.02 { Haptics.detent() }
             } else {
                 Haptics.detent()
@@ -82,6 +110,7 @@ struct ZoomableImageView: NSViewRepresentable {
             guard let scroll else { return }
             if scroll.magnification > 1.02 {
                 scroll.animator().magnification = 1
+                scroll.scheduleViewportSync()
             }
             Haptics.detent()
         }
@@ -89,8 +118,68 @@ struct ZoomableImageView: NSViewRepresentable {
 
     final class ZoomScrollView: NSScrollView {
         var onDirectBox: ((DirectBoxPhase) -> Void)?
+        var onViewportTransform: (() -> Void)?
         private var dragStart: CGPoint?
         private var dragEngaged = false
+        private nonisolated(unsafe) var liveScrollObs: NSObjectProtocol?
+        private nonisolated(unsafe) var liveMagnifyObs: NSObjectProtocol?
+        private nonisolated(unsafe) var boundsObs: NSObjectProtocol?
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            installObservers()
+        }
+
+        required init?(coder: NSCoder) {
+            super.init(coder: coder)
+            installObservers()
+        }
+
+        deinit {
+            if let liveScrollObs { NotificationCenter.default.removeObserver(liveScrollObs) }
+            if let liveMagnifyObs { NotificationCenter.default.removeObserver(liveMagnifyObs) }
+            if let boundsObs { NotificationCenter.default.removeObserver(boundsObs) }
+        }
+
+        private func installObservers() {
+            contentView.postsBoundsChangedNotifications = true
+            boundsObs = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: contentView,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.notifyViewportChanged() }
+            }
+            liveScrollObs = NotificationCenter.default.addObserver(
+                forName: NSScrollView.didLiveScrollNotification,
+                object: self,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.notifyViewportChanged() }
+            }
+            liveMagnifyObs = NotificationCenter.default.addObserver(
+                forName: NSScrollView.didEndLiveMagnifyNotification,
+                object: self,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.notifyViewportChanged() }
+            }
+        }
+
+        func scheduleViewportSync() {
+            DispatchQueue.main.async { [weak self] in self?.notifyViewportChanged() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.notifyViewportChanged() }
+        }
+
+        private func notifyViewportChanged() {
+            window?.invalidateCursorRects(for: self)
+            onViewportTransform?()
+        }
+
+        override func magnify(with event: NSEvent) {
+            super.magnify(with: event)
+            notifyViewportChanged()
+        }
 
         override func layout() {
             super.layout()
@@ -98,6 +187,7 @@ struct ZoomableImageView: NSViewRepresentable {
             if let doc = documentView, magnification <= 1.001, doc.frame.size != contentSize {
                 doc.frame = CGRect(origin: .zero, size: contentSize)
             }
+            onViewportTransform?()
         }
 
         override func resetCursorRects() {
@@ -128,6 +218,7 @@ struct ZoomableImageView: NSViewRepresentable {
                     animator().setMagnification(2.5, centeredAt: point)
                 }
                 window?.invalidateCursorRects(for: self)
+                scheduleViewportSync()
                 return
             }
             if onDirectBox != nil, magnification <= 1.02 || event.modifierFlags.contains(.option) {

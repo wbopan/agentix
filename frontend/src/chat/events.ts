@@ -317,20 +317,21 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
       return;
     }
 
+    const annThumb = target.closest<HTMLElement>("[data-ann-img]");
+    if (annThumb?.dataset.annImg) {
+      postToSwift({ action: "previewImage", urls: [annThumb.dataset.annImg], index: 0 });
+      return;
+    }
+
     const annChip = target.closest<HTMLElement>("[data-ann-chip]");
     if (annChip) {
-      const imgUrl = annChip.dataset.annImg;
-      if (imgUrl) {
-        postToSwift({ action: "previewImage", urls: [imgUrl], index: 0 });
-      } else {
-        const key = annChip.dataset.annChip || "";
-        const opening = !annChip.classList.contains("open");
-        if (key) {
-          if (opening) openQuoteFolds.add(key);
-          else openQuoteFolds.delete(key);
-        }
-        annChip.classList.toggle("open", opening);
+      const key = annChip.dataset.annChip || "";
+      const opening = !annChip.classList.contains("open");
+      if (key) {
+        if (opening) openQuoteFolds.add(key);
+        else openQuoteFolds.delete(key);
       }
+      annChip.classList.toggle("open", opening);
       return;
     }
 

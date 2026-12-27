@@ -212,6 +212,7 @@ function Composer() {
             aria-label="Edit annotation note"
             onChange={(e) => setInspectNote(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 updatePendingAnnotationNote(inspected.id, inspectNote, r);

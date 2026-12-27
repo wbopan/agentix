@@ -260,8 +260,9 @@ export function createGestureController(deps: GestureDeps) {
     const isCoarse = lastPointerType === "mouse"
       ? false
       : (deps.getPlatform() === "ios" || Boolean(window.matchMedia?.("(pointer: coarse)").matches));
-    const pillWidth = selectionReplyBtn.offsetWidth || (isCoarse ? 38 : 34);
-    const pillHeight = selectionReplyBtn.offsetHeight || (isCoarse ? 38 : 34);
+    const restOrbSize = isCoarse ? 38 : 34;
+    const pillWidth = restOrbSize;
+    const pillHeight = selectionReplyBtn.offsetHeight || restOrbSize;
     const expandedWidth = Math.min(268, Math.max(180, window.innerWidth - 24));
     const viewportHeight = window.visualViewport ? window.visualViewport.height : window.innerHeight;
     const topLimit = deps.getSafeTop() + 8;
@@ -298,6 +299,7 @@ export function createGestureController(deps: GestureDeps) {
     selectionReplyBtn.style.left = `${pos.left}px`;
     selectionReplyBtn.style.top = `${pos.top}px`;
     annotator?.reclampForExpanded(rightLimit, leftLimit);
+    if (wasHidden) void selectionReplyBtn.offsetWidth;
     selectionReplyBtn.classList.add("visible");
     if (wasHidden && window.SwarmMotion?.present) {
       selectionReplyBtn.dataset.motionOpen = "0";
@@ -790,7 +792,7 @@ export function createGestureController(deps: GestureDeps) {
     // Keep native word/paragraph granularity and deliberate cross-message drags.
     if (isPointerSelecting && e.target instanceof Element && e.detail >= 2 &&
         Math.hypot(e.clientX - dragStartX, e.clientY - dragStartY) <= 3) {
-      const body = e.target.closest(MESSAGE_BODY);
+      const body = e.target.closest(ANNOTATABLE_BODY);
       const sel = window.getSelection();
       if (body && sel?.rangeCount && !sel.isCollapsed) {
         const range = sel.getRangeAt(0);

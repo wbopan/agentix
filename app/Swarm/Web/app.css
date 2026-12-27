@@ -967,16 +967,31 @@ html[data-platform="mac"] .user-text { padding: 9.5px 15px; }
 .user-ann-thumb {
   width: 24px;
   height: 24px;
+  padding: 0;
   border-radius: var(--r-mark);
   overflow: hidden;
   flex: none;
   border: var(--hairline) solid var(--line);
+  background: transparent;
+  cursor: zoom-in;
 }
 .user-ann-thumb img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+}
+.user-ann-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 .user-ann-ico {
   width: 22px;
@@ -1027,6 +1042,9 @@ html[data-platform="mac"] .user-text { padding: 9.5px 15px; }
   font-size: var(--font-micro, 10.5px);
   color: var(--ink2);
   word-break: break-all;
+}
+.user-ann-chip:not(.open) .user-ann-dom {
+  display: none;
 }
 /* Cited user bubble: the user's quoted words lead in primary --user-ink; the forwarding agent's
    optional added context sits below a subtle hairline in --user-quote (WCAG AA on --user-bg). */
@@ -2834,15 +2852,13 @@ html[data-top-fade="off"] .top-fade { display: none; }
   opacity: 0;
   transition: width var(--t-standard) var(--ease-spring-soft), opacity var(--t-quick) ease;
 }
-.selection-reply.visible.expanded {
-  transition: width var(--t-standard) var(--ease-spring-soft), left var(--t-standard) var(--ease-spring-soft), opacity var(--t-quick) ease;
-}
 html[data-platform="ios"] .selection-reply {
   width: 38px;
   height: 38px;
 }
 .selection-reply.visible {
   opacity: 1;
+  transition: width var(--t-standard) var(--ease-spring-soft), left var(--t-standard) var(--ease-spring-soft), opacity var(--t-quick) ease;
 }
 .selection-reply.expanded {
   width: min(268px, calc(var(--vp-w, 100vw) - 24px));

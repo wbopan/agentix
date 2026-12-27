@@ -94,9 +94,13 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
 
   // Link region annotations by attachmentName to their uploaded spotlight image,
   // avoiding duplicate tiles in the standalone photo grid while keeping lightbox click-to-preview.
+  // When an engine persists ACP image blocks under synthetic names (`image-1.jpg`), fall back to
+  // matching remaining region annotations against the tail of unclaimed synthetic images (matching
+  // `submit()`, which appends region crops after regular composer attachments).
   const annImageMap = new Map<string, { thumb: string; full: string }>();
   const claimedImages = new Set<number>();
   if (sentAnnotations.length && allImages.length) {
+    const unmatched: DraftAnnotation[] = [];
     for (const ann of sentAnnotations) {
       if (!ann.attachmentName) continue;
       const idx = allImages.findIndex((m, i) => !claimedImages.has(i) && m.name === ann.attachmentName);
@@ -107,6 +111,30 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
           thumb: resolveMediaUrl(m.thumbUrl || m.url),
           full: resolveMediaUrl(m.url || m.thumbUrl),
         });
+      } else {
+        unmatched.push(ann);
+      }
+    }
+    if (unmatched.length) {
+      const syntheticIndices: number[] = [];
+      allImages.forEach((m, i) => {
+        if (!claimedImages.has(i) && /^(?:image|img)-\d+\.[a-z0-9]+$/i.test(m.name || "")) {
+          syntheticIndices.push(i);
+        }
+      });
+      if (syntheticIndices.length) {
+        const count = Math.min(unmatched.length, syntheticIndices.length);
+        const tailImgs = syntheticIndices.slice(-count);
+        const tailAnns = unmatched.slice(-count);
+        for (let j = 0; j < count; j++) {
+          const imgIdx = tailImgs[j];
+          claimedImages.add(imgIdx);
+          const m = allImages[imgIdx];
+          annImageMap.set(tailAnns[j].id, {
+            thumb: resolveMediaUrl(m.thumbUrl || m.url),
+            full: resolveMediaUrl(m.url || m.thumbUrl),
+          });
+        }
       }
     }
   }
@@ -173,25 +201,32 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
               const key = `${id || "u"}:ann:${ann.id}`;
               const isOpen = openQuoteFolds.has(key);
               return (
-                <button
+                <div
                   key={ann.id}
-                  type="button"
                   className={`user-ann-chip${isOpen ? " open" : ""}`}
                   data-ann-chip={key}
-                  data-ann-img={img?.full || undefined}
                 >
                   {img ? (
-                    <span className="user-ann-thumb"><img src={img.thumb} alt={target} loading="lazy" /></span>
+                    <button
+                      type="button"
+                      className="user-ann-thumb"
+                      data-ann-img={img.full}
+                      aria-label={`Preview ${target}`}
+                    >
+                      <img src={img.thumb} alt={target} loading="lazy" />
+                    </button>
                   ) : (
                     <span className={`user-ann-ico${ann.kind === "region" ? " region" : ""}`}
                       dangerouslySetInnerHTML={{ __html: sym(ann.kind === "region" ? "crop_free" : "format_quote", 13) }} />
                   )}
-                  <span className="user-ann-lines">
-                    <span className="user-ann-target">{target}</span>
-                    {note ? <span className="user-ann-note">{note}</span> : null}
-                    {isOpen && ann.domHint ? <span className="user-ann-dom">{ann.domHint}</span> : null}
-                  </span>
-                </button>
+                  <button type="button" className="user-ann-body" data-ann-toggle={key}>
+                    <span className="user-ann-lines">
+                      <span className="user-ann-target">{target}</span>
+                      {note ? <span className="user-ann-note">{note}</span> : null}
+                      {ann.domHint ? <span className="user-ann-dom">{ann.domHint}</span> : null}
+                    </span>
+                  </button>
+                </div>
               );
             })}
           </div>

@@ -91,4 +91,28 @@ struct DraftAnnotationTests {
         let ann = AnnotationCodec.makeText(excerpt: "Hello", note: "Check", source: .chat)!
         #expect(AnnotationCodec.canSend(text: "", attachmentCount: 0, annotations: [ann]))
     }
+
+    @Test("Closing tag boundary, backslash escape bijection, and strict page parsing")
+    func codecEdgeCases() {
+        // Trailing characters after </annotations> must not close the block prematurely.
+        let malformed = "<annotations>\n[1] text (Chat)\nQuote: hi\n</annotations>extra"
+        let splitMalformed = AnnotationCodec.split(malformed)
+        #expect(splitMalformed.annotations.isEmpty)
+        #expect(splitMalformed.body == malformed)
+
+        // Literal <\/annotations> survives round-trip losslessly.
+        let literalEscaped = AnnotationCodec.makeText(excerpt: "a <\\/annotations> b </annotations>", note: "c <\\/annotations>", source: .chat)!
+        let composed = AnnotationCodec.compose(annotations: [literalEscaped], body: "ok")
+        let parsed = AnnotationCodec.split(composed)
+        #expect(parsed.annotations.count == 1)
+        #expect(parsed.annotations[0].excerpt == "a <\\/annotations> b </annotations>")
+        #expect(parsed.annotations[0].note == "c <\\/annotations>")
+
+        // Uppercase HTTPS still maps to web, non-positive Page is ignored, empty () header is rejected.
+        let raw = "<annotations>\n[1] text (Site)\nSource: HTTPS://Example.COM/page\nPage: 0\nQuote: hello\n\n[2] text ()\nQuote: bad\n</annotations>\n\nBody"
+        let p2 = AnnotationCodec.split(raw)
+        #expect(p2.annotations.count == 1)
+        #expect(p2.annotations[0].source.kind == "web")
+        #expect(p2.annotations[0].source.page == nil)
+    }
 }

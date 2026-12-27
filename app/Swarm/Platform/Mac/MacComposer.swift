@@ -137,7 +137,7 @@ final class ComposerView: NSView {
         let m = ComposerMetrics.self
         let strip: CGFloat = state.attachments.isEmpty ? 0 : (56 + 12)
         let hasAnnotations = !state.annotations.isEmpty && config.screen == .chat && !config.readOnly
-        let shelfH = hasAnnotations ? max(m.quoteHeight, state.measuredShelfHeight) : 0
+        let shelfH = hasAnnotations ? max(28, state.measuredShelfHeight) : 0
         let quote: CGFloat = hasAnnotations ? (m.quoteInset + shelfH + m.quoteGap) : 0
         let fieldH = max(m.field, state.measuredFieldHeight)
         return 2 * m.pad + strip + quote + fieldH + m.rowGap + m.toolbar
@@ -180,10 +180,20 @@ final class ComposerView: NSView {
         if let draft {
             if next.screen == .chat {
                 let split = AnnotationCodec.split(draft)
-                state.annotations = split.annotations
+                let restored: [DraftAnnotation]
+                if let sid = next.sessionId,
+                   !split.annotations.isEmpty,
+                   let cached = ChatMediaCache.shared.draftAnnotations(for: sid),
+                   !cached.isEmpty {
+                    restored = Self.validRestoredAnnotations(cached)
+                } else {
+                    restored = Self.validRestoredAnnotations(split.annotations)
+                }
+                state.annotations = restored
                 state.annotationThumbs = [:]
                 state.inspectedAnnotationID = nil
                 rehydrateAnnotationThumbs()
+                syncDraftAnnotationsCache()
                 setText(split.body, animated: false)
             } else {
                 state.annotations = []
@@ -201,8 +211,13 @@ final class ComposerView: NSView {
     }
 
     func promote(to sessionId: String) {
+        let oldID = config.sessionId
         config.sessionId = sessionId
         state.config.sessionId = sessionId
+        if let oldID {
+            ChatMediaCache.shared.migrateDraftAnnotations(from: oldID, to: sessionId)
+        }
+        syncDraftAnnotationsCache()
     }
 
     func setMembers(_ list: [(label: String, name: String, conversation: String?)]) {
@@ -249,6 +264,7 @@ final class ComposerView: NSView {
         state.inspectedAnnotationID = nil
         state.measuredShelfHeight = 0
         state.errorText = nil
+        syncDraftAnnotationsCache()
         setText("", animated: canAnimate)
     }
 
@@ -288,6 +304,7 @@ final class ComposerView: NSView {
         showError(nil)
         state.annotations.append(ann)
         historyIndex = -1
+        syncDraftAnnotationsCache()
         if wantsFocus { focus() }
         scheduleDraftSync()
         relayout(animated: true)
@@ -313,6 +330,7 @@ final class ComposerView: NSView {
         if let attID = removed.attachmentID { state.annotationThumbs.removeValue(forKey: attID) }
         if state.inspectedAnnotationID == id { state.inspectedAnnotationID = nil }
         if state.annotations.isEmpty { state.measuredShelfHeight = 0 }
+        syncDraftAnnotationsCache()
         scheduleDraftSync()
         relayout(animated: true)
     }
@@ -320,7 +338,21 @@ final class ComposerView: NSView {
     func updateAnnotationNote(id: String, note: String) {
         guard let idx = state.annotations.firstIndex(where: { $0.id == id }) else { return }
         state.annotations[idx].note = AnnotationCodec.normalizeNote(note)
+        syncDraftAnnotationsCache()
         scheduleDraftSync()
+    }
+
+    private func syncDraftAnnotationsCache() {
+        guard config.screen == .chat, let sid = config.sessionId, !sid.isEmpty else { return }
+        ChatMediaCache.shared.saveDraftAnnotations(state.annotations, for: sid)
+    }
+
+    private static func validRestoredAnnotations(_ list: [DraftAnnotation]) -> [DraftAnnotation] {
+        list.filter { ann in
+            guard ann.kind == .region else { return true }
+            guard let attID = ann.attachmentID, ChatMediaCache.shared.draft(attID) != nil else { return false }
+            return true
+        }
     }
 
     private func rehydrateAnnotationThumbs() {
@@ -339,7 +371,8 @@ final class ComposerView: NSView {
         showError(nil)
         var added = 0
         for entry in list {
-            if state.attachments.count >= ImagePrep.maxAttachments {
+            let totalAtts = state.attachments.count + state.annotations.filter { $0.attachmentID != nil }.count
+            if totalAtts >= ImagePrep.maxAttachments {
                 showError("Up to \(ImagePrep.maxAttachments) attachments per message")
                 break
             }
@@ -715,7 +748,7 @@ final class ComposerView: NSView {
     // MARK: Internal actions & state wiring
 
     private var canSendNow: Bool {
-        !state.attachments.isEmpty || !state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        state.canSendNow
     }
 
     private func wireStateCallbacks() {
@@ -864,6 +897,7 @@ final class ComposerView: NSView {
     }
 
     func flushDraft() {
+        syncDraftAnnotationsCache()
         guard draftTask != nil else { return }
         draftTask?.cancel()
         draftTask = nil
@@ -940,7 +974,8 @@ final class ComposerView: NSView {
     }
 
     private func historyKey(up: Bool) -> Bool {
-        guard state.attachments.isEmpty, state.completion == nil else { return false }
+        guard state.attachments.isEmpty, state.completion == nil,
+              state.annotations.isEmpty || historyIndex >= 0 else { return false }
         let history = page.history
         if up, state.text.isEmpty || historyIndex >= 0, !history.isEmpty {
             historyIndex = historyIndex < 0 ? 0 : min(history.count - 1, historyIndex + 1)
@@ -959,10 +994,11 @@ final class ComposerView: NSView {
         let index = historyIndex
         let split = AnnotationCodec.split(value)
         state.animateTransitions = true
-        state.annotations = split.annotations
+        state.annotations = Self.validRestoredAnnotations(split.annotations)
         state.annotationThumbs = [:]
         state.inspectedAnnotationID = nil
         rehydrateAnnotationThumbs()
+        syncDraftAnnotationsCache()
         setText(split.body, animated: true)
         historyIndex = index
         focus(quiet: true)

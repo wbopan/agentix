@@ -150,6 +150,7 @@ extension AppModel {
            (drafts[newID] ?? "").isEmpty {
             drafts[newID] = carryDraft
         }
+        ChatMediaCache.shared.migrateDraftAnnotations(from: oldID, to: newID)
         createdNew[oldID] = newID
     }
 

@@ -81,7 +81,10 @@ export function createAnnotatorController(deps: AnnotatorDeps): AnnotatorControl
     expanded = false;
     locked = false;
     restAnchorLeft = null;
-    if (inputEl) inputEl.value = "";
+    if (inputEl) {
+      inputEl.value = "";
+      if (document.activeElement === inputEl) inputEl.blur();
+    }
     syncClasses();
   }
 
@@ -231,8 +234,9 @@ export function createAnnotatorController(deps: AnnotatorDeps): AnnotatorControl
       ((ae as HTMLElement).isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName))) {
       return false;
     }
-    // Printable character typed directly after selecting text -> auto-expand & capture into the orb input!
-    if (e.key.length === 1) {
+    // Printable non-space character typed directly after selecting text -> auto-expand & capture into the orb input!
+    // Spacebar is left alone so scrolling a long transcript/document still works when the orb is merely resting.
+    if (e.key.length === 1 && e.key !== " ") {
       e.preventDefault();
       expand(true, true, e.key);
       return true;
