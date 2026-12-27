@@ -1144,7 +1144,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
                 atts.append(IncomingAttachment(id: attID, name: ann.attachmentName ?? staged.name, mime: staged.mime, dataBase64: nil))
             }
         }
-        Haptics.send()
         onEvent?(.send(text: body, mode: mode == "queue" ? "queue" : "steer", attachments: atts))
         clearDraft(animated: true)
         onEvent?(.draftChanged(""))
@@ -1262,7 +1261,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     @objc private func continueTapped() {
         guard config.screen == .chat, !config.readOnly, !config.working else { return }
-        Haptics.send()
         page.canContinue = false
         syncActionButton()
         onEvent?(.continueTurn)

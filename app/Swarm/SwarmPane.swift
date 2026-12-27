@@ -137,7 +137,6 @@ struct SplitDetail<Content: View>: View {
                 guard let scopeID else { return nil }
                 let peers = model.peers(for: scopeID)
                 if peers.contains(where: { model.agentState($0) == .asking }) { return .orange }
-                if peers.contains(where: { model.agentState($0).isBusy }) { return .green }
                 return nil
             }()
 
@@ -180,7 +179,7 @@ struct SplitDetail<Content: View>: View {
 #if os(macOS)
                     if canShow, !visible {
                         // Trailing sibling after `content` so SwiftUI inserts `PaneSidebarToggle`
-                        // after `ChatView`'s flexible spacer and `ChatHeaderActionsCluster`.
+                        // after `ChatView`'s flexible spacer and `ChatHeaderMoreButton`.
                         Color.clear
                             .frame(width: 0, height: 0)
                             .toolbar {

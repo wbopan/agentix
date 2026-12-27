@@ -275,7 +275,7 @@ struct PaneSafariBar: View {
 #endif
     }
 
-    /// Grouped `[ + | Right Pane ]` Liquid Glass capsule matching `ChatHeaderActionsCluster` symmetry.
+    /// Grouped `[ + | Right Pane ]` Liquid Glass capsule for Overview's trailing header controls.
     private var overviewTrailingCluster: some View {
         HStack(spacing: 0) {
             Menu {

@@ -8,8 +8,8 @@ import UIKit
 /// Centralized, restrained cross-platform haptics (DESIGN.md).
 ///
 /// Ordinary navigation taps (opening a chat, tapping toolbar navigation buttons, opening menus)
-/// stay silent. Tactile feedback is reserved for physical threshold gestures, snaps/resets,
-/// message send/stop/voice state shifts, explicit confirmations (copy, capture, card actions),
+/// and sending messages stay silent. Tactile feedback is reserved for physical threshold gestures,
+/// snaps/resets, turn stop/voice state shifts, explicit confirmations (copy, capture),
 /// destructive actions, and error states.
 ///
 /// - iOS / iPadOS: reuses warmed UIKit Taptic Engine generators for crisp zero-latency feedback.
@@ -51,13 +51,6 @@ enum Haptics {
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
 #else
         selectionGenerator.selectionChanged()
-#endif
-    }
-
-    /// Sending or queueing a message, tapping Continue, or submitting a card / quick reply.
-    static func send() {
-#if os(iOS)
-        lightImpact.impactOccurred()
 #endif
     }
 
@@ -131,7 +124,6 @@ enum Haptics {
     /// Dispatches a haptic request posted from an in-app WebView (`{ action: "haptic", style }`).
     static func trigger(webStyle: String?) {
         switch webStyle {
-        case "send": send()
         case "medium", "interrupt": interrupt()
         case "selection": selection()
         case "copied": copied()

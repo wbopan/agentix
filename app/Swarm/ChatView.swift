@@ -43,17 +43,16 @@ private struct Watch<Value: Equatable>: View {
 }
 
 /// Isolates peer status observation for the right-pane toolbar button so peer state updates do not
-/// re-evaluate `ChatView.body` or re-layout the navigation bar.
+/// re-evaluate `ChatView.body` or re-layout the navigation bar. Shows only the orange dot when a
+/// peer waits on a question (no green working dot).
 private struct PaneStatusDot: View {
     @Environment(AppModel.self) private var model
     let sessionID: String
 
     var body: some View {
         let currentPeers = model.peers(for: sessionID)
-        let anyAsking = currentPeers.contains(where: { model.agentState($0) == .asking })
-        let anyBusy = currentPeers.contains(where: { model.agentState($0).isBusy })
-        if anyAsking || anyBusy {
-            Circle().fill(anyAsking ? Color.orange : .green)
+        if currentPeers.contains(where: { model.agentState($0) == .asking }) {
+            Circle().fill(Color.orange)
                 .frame(width: 8, height: 8)
                 .offset(x: 4, y: -4)
         }
@@ -282,13 +281,13 @@ struct ChatView: View {
 
 #if os(macOS)
     private var macHeaderTitleMaxWidth: CGFloat {
-        let clusterReserve: CGFloat = sessionID.hasPrefix("new-") ? 0 : 92
+        let moreReserve: CGFloat = sessionID.hasPrefix("new-") ? 0 : 52
         if let width = chatColumnWidth {
-            let reserve: CGFloat = (nav.keys.columns == .detailOnly ? 160 : 48) + clusterReserve
+            let reserve: CGFloat = (nav.keys.columns == .detailOnly ? 160 : 48) + moreReserve
             return max(80, width - reserve)
         }
         guard let avail = detailColumnWidth else { return 520 }
-        let reserve: CGFloat = (nav.keys.columns == .detailOnly ? 220 : 120) + clusterReserve
+        let reserve: CGFloat = (nav.keys.columns == .detailOnly ? 220 : 120) + moreReserve
         return min(520, max(80, avail - reserve))
     }
 
@@ -1016,10 +1015,9 @@ struct ChatView: View {
         ToolbarSpacer(.flexible, placement: .primaryAction)
         if chatColumnWidth != 0, !sessionID.hasPrefix("new-") {
             ToolbarItem(placement: .primaryAction) {
-                ChatHeaderActionsCluster(
+                ChatHeaderMoreButton(
                     sessionID: sessionID,
-                    height: PaneSafariBar.circleSize,
-                    onOpenDetail: openAgentDetail
+                    size: PaneSafariBar.circleSize
                 )
                 .padding(.trailing, 8)
             }
@@ -1050,10 +1048,9 @@ struct ChatView: View {
 #if os(iOS)
         if nav.split && !sessionID.hasPrefix("new-") {
             ToolbarItem(placement: .primaryAction) {
-                ChatHeaderActionsCluster(
+                ChatHeaderMoreButton(
                     sessionID: sessionID,
-                    height: PaneSafariBar.circleSize,
-                    onOpenDetail: openAgentDetail
+                    size: PaneSafariBar.circleSize
                 )
                 .padding(.trailing, (!nav.showPane || nav.paneCoversMain) ? PaneSafariBar.circleSize + 10 : 0)
             }
