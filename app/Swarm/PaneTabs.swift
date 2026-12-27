@@ -1263,7 +1263,6 @@ struct PhoneWebPage: View {
 
     var body: some View {
         let page = tab.page
-        let effectiveScope = scopeID ?? ""
         VStack(spacing: 0) {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
@@ -1290,57 +1289,52 @@ struct PhoneWebPage: View {
                             if editingAddress != isEditing {
                                 editingAddress = isEditing
                             }
-                            if isEditing, nav.phoneTabSwitcherOpen {
-                                nav.phoneTabSwitcherOpen = false
-                            }
                         }
                     )
 
                     if !editingAddress {
-                        PhoneTrailingGlassCluster(scopeID: effectiveScope, shown: .web(tab.id)) { slotWidth in
-                            Menu {
-                                if let url = tab.url {
-                                    Button {
-                                        if let open = tab.browserURL { PlatformApp.open(open) }
-                                    } label: {
-                                        Label("Open in Browser", systemImage: "arrow.up.right.square")
-                                    }
-                                    Button {
-                                        Pasteboard.copy(url)
-                                    } label: {
-                                        Label("Copy Link", systemImage: "link")
-                                    }
-                                    if url.isFileURL, ["html", "htm", "svg"].contains(url.pathExtension.lowercased()) {
-                                        Button {
-                                            nav.openFile(FileRef(path: url.path, machine: tab.node, forceSource: true), in: scopeID)
-                                        } label: {
-                                            Label("View Source", systemImage: "chevron.left.forwardslash.chevron.right")
-                                        }
-                                    }
-                                    Divider()
+                        Menu {
+                            if let url = tab.url {
+                                Button {
+                                    if let open = tab.browserURL { PlatformApp.open(open) }
+                                } label: {
+                                    Label("Open in Browser", systemImage: "arrow.up.right.square")
                                 }
                                 Button {
-                                    nav.openWeb(nil, in: scopeID)
+                                    Pasteboard.copy(url)
                                 } label: {
-                                    Label("New Web Page", systemImage: "plus")
+                                    Label("Copy Link", systemImage: "link")
                                 }
-                                if let scopeID {
-                                    Button(role: .destructive) {
-                                        nav.closePaneTab(.web(tab.id), in: scopeID)
+                                if url.isFileURL, ["html", "htm", "svg"].contains(url.pathExtension.lowercased()) {
+                                    Button {
+                                        nav.openFile(FileRef(path: url.path, machine: tab.node, forceSource: true), in: scopeID)
                                     } label: {
-                                        Label("Close Webpage", systemImage: "xmark")
+                                        Label("View Source", systemImage: "chevron.left.forwardslash.chevron.right")
                                     }
                                 }
-                            } label: {
-                                Image(systemName: "ellipsis")
-                                    .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
-                                    .foregroundStyle(.primary)
-                                    .frame(width: slotWidth, height: PaneSafariBar.circleSize)
-                                    .hitArea(.rect)
+                                Divider()
                             }
-                            .modifier(QuietMenu())
-                            .accessibilityLabel("Page Actions")
+                            Button {
+                                nav.openWeb(nil, in: scopeID)
+                            } label: {
+                                Label("New Web Page", systemImage: "plus")
+                            }
+                            if let scopeID {
+                                Button(role: .destructive) {
+                                    nav.closePaneTab(.web(tab.id), in: scopeID)
+                                } label: {
+                                    Label("Close Webpage", systemImage: "xmark")
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
+                                .glassControl(.circle)
                         }
+                        .modifier(QuietMenu())
+                        .accessibilityLabel("Page Actions")
                         .transition(.opacity)
                     }
                 }

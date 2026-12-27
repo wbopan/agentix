@@ -683,11 +683,13 @@ describe("GET /v1/sessions/:id/overview", () => {
     expect(byName.get("fresh-unread")?.status).toBe("ready");
     expect(byName.get("fresh-unread")?.unread).toBe(true);
 
-    // Ordering: live-ask (Tier 1) -> recent-idle (10m) -> fresh-unread (10h) -> stale tracks.
+    // Ordering: Needs Attention (fresh-unread, live-ask — both same created, name asc) -> Done (recent-idle)
+    // -> Earlier sorted by last_ts desc (26h stale-approval/stale-card ahead of 6d stale-unread).
     const order = parsed.tracks.map((t) => t.name);
-    expect(order.indexOf("live-ask")).toBe(0);
-    expect(order.indexOf("recent-idle")).toBeLessThan(order.indexOf("fresh-unread"));
-    expect(order.indexOf("fresh-unread")).toBeLessThan(order.indexOf("stale-unread"));
+    expect(order.slice(0, 2).sort()).toEqual(["fresh-unread", "live-ask"]);
+    expect(order.indexOf("fresh-unread")).toBeLessThan(order.indexOf("recent-idle"));
+    expect(order.indexOf("recent-idle")).toBeLessThan(order.indexOf("stale-approval"));
+    expect(order.indexOf("stale-card")).toBeLessThan(order.indexOf("stale-unread"));
   });
 
   it("filters dev-pipeline PR/CI/commit and machine API URLs from references without false-positiving human docs, preserves Markdown titles and balanced parens, and trims CJK/Markdown punctuation", async () => {
@@ -793,5 +795,165 @@ describe("GET /v1/sessions/:id/overview", () => {
     expect(names.has("t1")).toBe(false);
     expect(names.has("t64")).toBe(true);
     expect(names.has("t5")).toBe(true);
+  });
+
+  it("anchors last_ts on real posts/messages to prevent jitter, prefers board post titles, preserves scheduled watches under cap, and deduplicates tilde vs expanded artifact paths", async () => {
+    const { hub } = makeHub();
+    const nowMs = Date.now();
+    const nowSec = Math.round(nowMs / 1000);
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+    seedAgent(hub, { name: "older-msg", displayName: "Older Msg", sessionId: "sess-older", spawnedBy: "lead", briefTitle: "Audit old evals" });
+    seedAgent(hub, { name: "newer-msg", displayName: "Newer Msg", sessionId: "sess-newer", spawnedBy: "lead", briefTitle: "Run new evals" });
+    seedAgent(hub, { name: "mission-only", displayName: "Mission Only", sessionId: "sess-mission", spawnedBy: "lead", briefTitle: "Track queue health" });
+
+    hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = 'older-msg'", nowMs - 7200_000);
+    hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = 'newer-msg'", nowMs - 3600_000);
+    hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = 'mission-only'", nowMs - 1800_000);
+
+    // older-msg posted 20m ago; newer-msg posted 5m ago.
+    hub.board.post("older-msg", "older-msg", "Old milestone finished", "body", []);
+    hub.board.sql.exec("UPDATE posts SET ts = ? WHERE sender = 'older-msg'", nowMs - 20 * 60_000);
+    hub.board.post("newer-msg", "newer-msg", "New milestone finished", "body", []);
+    hub.board.sql.exec("UPDATE posts SET ts = ? WHERE sender = 'newer-msg'", nowMs - 5 * 60_000);
+
+    // newer-msg also sent a conversational bubble 10s earlier; board post title should still win.
+    hub.board.call(hub.board.agent("newer-msg")!, "send_message", {
+      text: "Take a quick look whenever you have a minute.",
+      last_message: true,
+      attached_outputs: [
+        { kind: "file", ref: "~/artifacts/lead/chart.png", title: "chart.png" },
+        { kind: "file", ref: "/home/ada/artifacts/lead/chart.png", title: "chart.png" },
+      ],
+    });
+    hub.board.sql.exec("UPDATE user_messages SET created_at = ? WHERE agent = 'newer-msg'", nowMs - 5 * 60_000 - 10_000);
+
+    // Silent background tool step + transcript file mtime bump on older-msg must NOT jump it above newer-msg.
+    hub.board.sql.exec(
+      "INSERT INTO steps (agent, step, role, tool, text, ts) VALUES (?, ?, ?, ?, ?, ?)",
+      "older-msg", 1, "tool", "read_file", "silent check", nowMs - 10_000,
+    );
+    hub.mirror.push({
+      machine: "cloud",
+      id: "sess-older",
+      first: true,
+      stamp: "s1",
+      summary: { id: "sess-older", title: "Older Msg", updated: nowSec - 5, working: false },
+      detail: { id: "sess-older", title: "Older Msg", working: false },
+      items: [],
+    });
+
+    const parsed = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    const byName = new Map(parsed.tracks.map((t) => [t.name, t]));
+    const order = parsed.tracks.map((t) => t.name);
+
+    // Within Done, order is strictly by last_ts desc (newer-msg 5m > older-msg 20m > mission-only 30m),
+    // immune to older-msg's fresh silent tool step & transcript file mtime bump; `created` is emitted on every track.
+    expect(order).toEqual(["newer-msg", "older-msg", "mission-only"]);
+    expect(byName.get("mission-only")?.created).toBe(Math.round((nowMs - 1800_000) / 1000));
+    expect(byName.get("newer-msg")?.created).toBe(Math.round((nowMs - 3600_000) / 1000));
+    expect(byName.get("older-msg")?.created).toBe(Math.round((nowMs - 7200_000) / 1000));
+    expect(byName.get("older-msg")?.last_ts).toBe(Math.round((nowMs - 20 * 60_000) / 1000));
+
+    // Board post title wins over conversational closing text; brief_title is never duplicated into summary.
+    expect(byName.get("newer-msg")?.summary).toBe("New milestone finished");
+    expect(byName.get("mission-only")?.brief_title).toBe("Track queue health");
+    expect(byName.get("mission-only")?.summary).toBe("");
+
+    // Tilde and expanded home artifact paths deduplicate to a single deliverable.
+    const charts = parsed.deliverables.filter((d) => d.name === "chart.png");
+    expect(charts).toHaveLength(1);
+  });
+
+  it("merges attached_outputs with mirror artifacts without swallowing needs_review or /brain/ URLs, and keeps both unread hydration and >60 scheduled watches intact", async () => {
+    const { hub } = makeHub();
+    const nowMs = Date.now();
+    const nowSec = Math.round(nowMs / 1000);
+    const staleMs = nowMs - 48 * 3600 * 1000;
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+
+    // Create 65 owned tracks: t0 is an old scheduled watch; t1..t8 are old idle monitors;
+    // t9 is a fresh unread track with an artifact attached in user_messages AND mirrored with needs_review;
+    // t10..t64 are 55 old quiet idle tracks.
+    for (let i = 0; i < 65; i += 1) {
+      const name = `t${i}`;
+      seedAgent(hub, { name, displayName: `Track ${i}`, sessionId: `sess-t${i}`, spawnedBy: "lead" });
+      hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = ?", staleMs + i * 1000, name);
+    }
+
+    // Schedule watches on t0..t8 (9 idle monitors) so >6 monitors exist.
+    const futureMs = nowMs + 3600_000;
+    for (let i = 0; i <= 8; i += 1) {
+      hub.board.sql.exec(
+        "INSERT INTO later (sender, channel, title, text, recipients, at) VALUES (?, ?, ?, ?, ?, ?)",
+        `t${i}`, `t${i}`, `Watch ${i}`, "check", JSON.stringify([`t${i}`]), futureMs + i * 60_000,
+      );
+    }
+
+    // t9 has a fresh unread reply AND sends an attached_output referencing ~/artifacts/t9/spec.html
+    // BEFORE mirror reports tool.artifact with requestFeedback: true and /brain/ URL.
+    hub.board.call(hub.board.agent("t9")!, "send_message", {
+      text: "Review the spec please.",
+      last_message: true,
+      attached_outputs: [
+        { kind: "file", ref: "~/artifacts/t9/spec.html", title: "spec.html" },
+      ],
+    });
+    hub.mirror.push({
+      machine: "cloud",
+      id: "sess-t9",
+      first: true,
+      stamp: "s1",
+      summary: { id: "sess-t9", title: "Track 9", unread_at: nowSec - 30, read_at: nowSec - 600, updated: nowSec - 30, working: false },
+      detail: { id: "sess-t9", title: "Track 9", working: false },
+      items: [
+        {
+          id: "art-1",
+          ord: 1,
+          ts: nowSec - 40,
+          kind: "tool",
+          tool: {
+            name: "write_file",
+            status: "done",
+            artifact: {
+              name: "spec.html",
+              relPath: "spec.html",
+              kind: "html",
+              url: "/v1/sessions/sess-t9/brain/spec.html",
+              summary: "Interactive spec",
+              userFacing: true,
+              requestFeedback: true,
+            },
+          },
+        },
+        {
+          id: "msg-1",
+          ord: 2,
+          ts: nowSec - 35,
+          kind: "agent",
+          text: "Wrote ~/artifacts/t9/spec.html for review.",
+        },
+      ],
+    });
+
+    const parsed = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    expect(parsed.tracks).toHaveLength(60);
+
+    // 1) Old scheduled watch t0 survives the 60-track cap (preRank 4 beats quiet idle preRank 5),
+    //    and Working tracks (t0..t8) stay locked by created desc (t8..t0) rather than next_wake.
+    expect(parsed.tracks.some((t) => t.name === "t0")).toBe(true);
+    const watchNames = parsed.tracks.filter((t) => (t.next_wake ?? 0) > 0).map((t) => t.name);
+    expect(watchNames).toEqual(["t8", "t7", "t6", "t5", "t4", "t3", "t2", "t1", "t0"]);
+
+    // 2) Fresh unread t9 ranks ahead of the 9 idle monitors and gets mirror/R2 hydration, so its
+    //    needs_review approval + /brain/ URL + summary are merged (NOT swallowed by attached_outputs).
+    const t9 = parsed.tracks.find((t) => t.name === "t9");
+    expect(t9?.status).toBe("needs_input");
+    expect(t9?.status_reason).toBe("approval");
+    const specs = parsed.deliverables.filter((d) => d.name === "spec.html");
+    expect(specs).toHaveLength(1);
+    expect(specs[0].needs_review).toBe(true);
+    expect(specs[0].rel_path).toBe("spec.html");
+    expect(specs[0].url).toBe("/v1/sessions/sess-t9/brain/spec.html");
+    expect(specs[0].summary).toBe("Interactive spec");
   });
 });

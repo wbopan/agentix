@@ -311,33 +311,19 @@ if (bad) process.exit(1);
   checkPhonePage("ArtifactPaneView.swift", artifactSrc, "struct PhoneArtifactPage", true);
   checkPhonePage("FileViewer.swift", fileSrc, "struct PhoneFilePage", true);
 
-  const switcherSrc = stripComments(fs.readFileSync(swiftPath("PhoneTabSwitcher.swift"), "utf8"));
-  const tabBarSrc = stripComments(fs.readFileSync(swiftPath("PaneTabBar.swift"), "utf8"));
+  const safariBarSrc = stripComments(fs.readFileSync(swiftPath("PaneSafariBar.swift"), "utf8"));
   const tabsSrc = stripComments(fs.readFileSync(swiftPath("PaneTabs.swift"), "utf8"));
   const appSrcForTabs = stripComments(fs.readFileSync(swiftPath("SwarmApp.swift"), "utf8"));
-  if (/\bPhonePaneTabStrip\b/.test(membersSrc + "\n" + tabBarSrc + "\n" + artifactSrc + "\n" + fileSrc + "\n" + tabsSrc)) {
-    drawerProblems.push("iPhone right drawer must remain single-row (two-row PhonePaneTabStrip retired in Proposal B)");
+  const overviewSrc = stripComments(fs.readFileSync(swiftPath("PaneOverviewView.swift"), "utf8"));
+  const retiredTabUI = /\b(PhonePaneTabStrip|PhoneTabSwitcherDropdown|PhoneTrailingGlassCluster|PaneInlineTabStrip|PaneOverviewHomeButton)\b/;
+  if (retiredTabUI.test(membersSrc + "\n" + safariBarSrc + "\n" + artifactSrc + "\n" + fileSrc + "\n" + tabsSrc)) {
+    drawerProblems.push("Right pane must use standard Overview + `<` Back hierarchy (multi-tab bar and iPhone tab switcher are retired)");
   }
-  if (!switcherSrc.includes("struct PhoneTrailingGlassCluster") || !switcherSrc.includes("struct PhoneTabSwitcherDropdown")) {
-    drawerProblems.push("PhoneTabSwitcher.swift: must define PhoneTrailingGlassCluster and PhoneTabSwitcherDropdown");
-  }
-  if (!membersSrc.includes("PhoneTabSwitcherDropdown(") || !membersSrc.includes("PhoneTrailingGlassCluster(")) {
-    drawerProblems.push("MembersView.swift: must host PhoneTabSwitcherDropdown and use PhoneTrailingGlassCluster");
-  }
-  for (const [fname, src] of [["ArtifactPaneView.swift", artifactSrc], ["FileViewer.swift", fileSrc], ["PaneTabs.swift", tabsSrc]]) {
-    if (!src.includes("PhoneTrailingGlassCluster(")) {
-      drawerProblems.push(`${fname}: iPhone drawer page must use PhoneTrailingGlassCluster`);
-    }
-  }
-  if (
-    !appSrcForTabs.includes("func closeAllPaneTabs(") ||
-    !appSrcForTabs.includes("func isPhoneTabSwitcherVisible(") ||
-    !appSrcForTabs.includes("!nav.isPhoneTabSwitcherVisible(")
-  ) {
-    drawerProblems.push("SwarmApp.swift: Nav must provide closeAllPaneTabs(in:) and isPhoneTabSwitcherVisible(in:) and gate DrawerPanGesture on !nav.isPhoneTabSwitcherVisible(...)");
+  if (/\bOverviewDeliverableCard\b/.test(overviewSrc)) {
+    drawerProblems.push("PaneOverviewView.swift: thread rows and Overview must not render retired inline image cards (OverviewDeliverableCard)");
   }
   if (/\bpoppingPage\b/.test(appSrcForTabs) || /\bdropsPage\b/.test(appSrcForTabs)) {
-    drawerProblems.push("SwarmApp.swift: iPhone right-drawer swipe must slide directly back to main chat while preserving the active tab (never pop tab-to-Overview or reset pane on swipe-close)");
+    drawerProblems.push("SwarmApp.swift: iPhone right-drawer swipe must slide directly back to main chat while preserving the active subpage (never pop subpage-to-Overview or reset pane on swipe-close)");
   }
   if (
     !appSrcForTabs.includes("SwarmRouting.canonicalSessionID(") ||

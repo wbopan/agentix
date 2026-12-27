@@ -2,42 +2,68 @@ import XCTest
 @testable import AgentixCore
 
 final class OverviewTests: XCTestCase {
-    func testPartitionTracksSeparatesSignalsRecentIdleEarlierAndScheduledMonitors() {
+    func testPartitionTrackSectionsLocksWorkingByCreatedAndOthersByLastEvent() {
         let now: Double = 1_000_000
         let tracks: [OverviewTrack] = [
-            OverviewTrack(name: "t-old", displayName: "Old", status: .idle, lastTs: now - 10 * 3600),
-            OverviewTrack(name: "t-watch", displayName: "Monitor", status: .idle, lastTs: now - 120, nextWake: now + 3600),
-            OverviewTrack(name: "t-watch-busy", displayName: "Busy Monitor", status: .working, lastTs: now - 10, nextWake: now + 3600),
-            OverviewTrack(name: "t-ready-older", displayName: "Ready Track", status: .ready, lastTs: now - 3600, unread: true),
-            OverviewTrack(name: "t-ask", displayName: "Asking Track", status: .needsInput, statusReason: .question, lastTs: now - 60),
-            OverviewTrack(name: "t-recent-idle", displayName: "Recent Idle", status: .idle, lastTs: now - 600),
+            // Earlier (>24h): long-lived thread created 10d ago that finished 25h ago lands at row 1
+            // ahead of a newer-created thread that finished 32h ago.
+            OverviewTrack(name: "t-old-longlived", displayName: "Long-Lived", status: .idle, created: now - 10 * 86_400, lastTs: now - 25 * 3600),
+            OverviewTrack(name: "t-old-short", displayName: "Short Earlier", status: .idle, created: now - 35 * 3600, lastTs: now - 32 * 3600),
+            // Working (live + scheduled watches): locked strictly by created desc, not live-vs-watch or nextWake.
+            OverviewTrack(name: "t-watch-late", displayName: "Monitor Late", status: .idle, created: now - 1000, lastTs: now - 600, nextWake: now + 7200),
+            OverviewTrack(name: "t-watch-soon", displayName: "Monitor Soon", status: .idle, created: now - 3000, lastTs: now - 120, nextWake: now + 1800),
+            OverviewTrack(name: "t-watch-busy", displayName: "Busy Monitor", status: .working, created: now - 2000, lastTs: now - 10, nextWake: now + 3600),
+            // Needs Attention (needsInput + ready): sorted by latest real event (stableTs) desc.
+            OverviewTrack(name: "t-ready-older-event", displayName: "Ready Older Event", status: .ready, created: now - 1200, lastTs: now - 3600, unread: true),
+            OverviewTrack(name: "t-ask-newer-event", displayName: "Asking Newer Event", status: .needsInput, statusReason: .question, created: now - 5000, lastTs: now - 60),
+            // Done (<=24h): sorted by latest real event (stableTs) desc, with name asc tie-breaker.
+            OverviewTrack(name: "t-done-b", displayName: "Done B", status: .idle, created: now - 1500, lastTs: now - 900),
+            OverviewTrack(name: "t-done-a", displayName: "Done A", status: .idle, created: now - 4000, lastTs: now - 900),
+            OverviewTrack(name: "t-done-latest", displayName: "Done Latest", status: .idle, created: now - 6000, lastTs: now - 100),
         ]
 
-        let result = OverviewGrouping.partitionTracks(tracks, now: now)
-        // Tier 1 (live ask + working) precedes Tier 2, where fresh ready and recent idle sort chronologically.
-        XCTAssertEqual(result.active.map(\.name), ["t-ask", "t-watch-busy", "t-recent-idle", "t-ready-older"])
-        // Idle scheduled monitors live in Scheduled, not in Active or Earlier.
-        XCTAssertEqual(result.earlier.map(\.name), ["t-old"])
+        let sections = OverviewGrouping.partitionTrackSections(tracks, now: now)
+        XCTAssertEqual(sections.needsAttention.map(\.name), ["t-ask-newer-event", "t-ready-older-event"])
+        XCTAssertEqual(sections.working.map(\.name), ["t-watch-late", "t-watch-busy", "t-watch-soon"])
+        XCTAssertEqual(sections.done.map(\.name), ["t-done-latest", "t-done-a", "t-done-b"])
+        XCTAssertEqual(sections.earlier.map(\.name), ["t-old-longlived", "t-old-short"])
     }
 
-    func testPartitionTracksExpiresStaleUnreadCardsAndApprovalsAfter24HoursButKeepsLiveQuestions() {
+    func testPartitionTrackSectionsExpiresStaleSignalsAndStabilizesOrderAgainstLastWork() {
         let now: Double = 1_000_000
         let sixDays: Double = 6 * 86_400
         let stale26h: Double = 26 * 3600
         let tracks: [OverviewTrack] = [
-            OverviewTrack(name: "t-live-question", displayName: "Live Ask", status: .needsInput, statusReason: .question, lastTs: now - sixDays),
-            OverviewTrack(name: "t-stale-unread", displayName: "Stale Unread", status: .ready, statusReason: .unread, lastTs: now - sixDays, unread: true),
-            OverviewTrack(name: "t-stale-card", displayName: "Stale Card", status: .needsInput, statusReason: .card, lastTs: now - stale26h),
-            OverviewTrack(name: "t-stale-approval", displayName: "Stale Approval", status: .needsInput, statusReason: .approval, lastTs: now - stale26h),
-            OverviewTrack(name: "t-fresh-card", displayName: "Fresh Card", status: .needsInput, statusReason: .card, lastTs: now - 12 * 3600),
-            OverviewTrack(name: "t-recent-idle", displayName: "Recent Idle", status: .idle, lastTs: now - 300),
+            OverviewTrack(name: "t-live-question", displayName: "Live Ask", status: .needsInput, statusReason: .question, created: now - sixDays, lastTs: now - sixDays),
+            OverviewTrack(name: "t-stale-unread", displayName: "Stale Unread", status: .ready, statusReason: .unread, created: now - sixDays, lastTs: now - sixDays, unread: true),
+            OverviewTrack(name: "t-stale-card", displayName: "Stale Card", status: .needsInput, statusReason: .card, created: now - stale26h, lastTs: now - stale26h),
+            OverviewTrack(name: "t-stale-approval", displayName: "Stale Approval", status: .needsInput, statusReason: .approval, created: now - stale26h, lastTs: now - stale26h),
+            OverviewTrack(name: "t-fresh-card", displayName: "Fresh Card", status: .needsInput, statusReason: .card, created: now - 12 * 3600, lastTs: now - 12 * 3600),
+            // t-older-done has a newer silent `lastWork` than t-newer-done, but older `lastTs`, so it must stay behind t-newer-done.
+            OverviewTrack(name: "t-older-done", displayName: "Older Done", status: .idle, created: now - 1800, lastTs: now - 1800, lastWork: now - 5),
+            OverviewTrack(name: "t-newer-done", displayName: "Newer Done", status: .idle, created: now - 7200, lastTs: now - 300, lastWork: now - 300),
         ]
 
-        let result = OverviewGrouping.partitionTracks(tracks, now: now)
-        XCTAssertEqual(result.active.map(\.name), ["t-fresh-card", "t-live-question", "t-recent-idle"])
-        XCTAssertEqual(result.earlier.map(\.name), ["t-stale-approval", "t-stale-card", "t-stale-unread"])
-        // Demoted stale tracks are normalized to idle so Earlier never shows stale warning badges.
-        XCTAssertTrue(result.earlier.allSatisfy { $0.status == .idle && $0.statusReason == nil && !$0.unread })
+        let sections = OverviewGrouping.partitionTrackSections(tracks, now: now)
+        XCTAssertEqual(sections.needsAttention.map(\.name), ["t-fresh-card", "t-live-question"])
+        XCTAssertEqual(sections.working, [])
+        XCTAssertEqual(sections.done.map(\.name), ["t-newer-done", "t-older-done"])
+        XCTAssertEqual(sections.earlier.map(\.name), ["t-stale-approval", "t-stale-card", "t-stale-unread"])
+        XCTAssertTrue(sections.earlier.allSatisfy { $0.status == .idle && $0.statusReason == nil && !$0.unread })
+    }
+
+    func testMissionAndStatusDetailAvoidDuplicateLines() {
+        let withBoth = OverviewTrack(name: "a", displayName: "A", briefTitle: "Audit eval scores", summary: "Waiting on GPU budget")
+        XCTAssertEqual(withBoth.missionText, "Audit eval scores")
+        XCTAssertEqual(withBoth.statusDetailText, "Waiting on GPU budget")
+
+        let duplicate = OverviewTrack(name: "b", displayName: "B", briefTitle: "Audit eval scores", summary: "Audit eval scores")
+        XCTAssertEqual(duplicate.missionText, "Audit eval scores")
+        XCTAssertEqual(duplicate.statusDetailText, "")
+
+        let summaryOnly = OverviewTrack(name: "c", displayName: "C", briefTitle: "", summary: "Legacy summary")
+        XCTAssertEqual(summaryOnly.missionText, "Legacy summary")
+        XCTAssertEqual(summaryOnly.statusDetailText, "")
     }
 
     func testAvailableFiltersHidesStripForStandaloneWorker() {
@@ -84,6 +110,7 @@ final class OverviewTests: XCTestCase {
               "status": "needs_input",
               "status_reason": "card",
               "summary": "Pick an option",
+              "created": 1699990000,
               "last_ts": 1700000000,
               "last_work": 1700000000,
               "unread": true,
@@ -106,7 +133,71 @@ final class OverviewTests: XCTestCase {
         XCTAssertEqual(decoded.tracks.count, 1)
         XCTAssertEqual(decoded.tracks[0].status, .needsInput)
         XCTAssertEqual(decoded.tracks[0].statusReason, .card)
+        XCTAssertEqual(decoded.tracks[0].created, 1_699_990_000)
+        XCTAssertEqual(decoded.tracks[0].sortCreatedTs, 1_699_990_000)
         XCTAssertEqual(decoded.tracks[0].label, "Worker One")
+    }
+
+    func testMergedDeliverablesDeduplicatesTildeVsExpandedArtifactPathsAndPartitionsRecency() {
+        let now: Double = 10_000_000
+        let ov = SessionOverview(
+            session: "sess-1",
+            deliverables: [
+                OverviewDeliverable(
+                    id: "art:sess-1:chart.png",
+                    name: "chart.png",
+                    kind: .image,
+                    path: "~/artifacts/proj/chart.png",
+                    relPath: "chart.png",
+                    machine: "cloud",
+                    session: "sess-1",
+                    mtime: now - 10 * 86_400
+                ),
+                OverviewDeliverable(
+                    id: "art:sess-1:fresh.md",
+                    name: "fresh.md",
+                    kind: .markdown,
+                    path: "~/artifacts/proj/fresh.md",
+                    relPath: "fresh.md",
+                    machine: "cloud",
+                    session: "sess-1",
+                    mtime: now - 3600
+                ),
+            ]
+        )
+        let local = [
+            ArtifactSummary(
+                id: "chart.png",
+                name: "chart.png",
+                relPath: "chart.png",
+                kind: "image",
+                summary: "Domain breakdown",
+                mtime: now - 10 * 86_400,
+                size: 4096,
+                requestFeedback: true,
+                url: "/v1/sessions/sess-1/brain/chart.png",
+                path: "/home/ada/artifacts/proj/chart.png",
+                machine: nil
+            ),
+        ]
+        let merged = OverviewGrouping.mergedDeliverables(overview: ov, localArtifacts: local, sessionID: "sess-1", mainMachine: "cloud")
+        XCTAssertEqual(merged.count, 2)
+        let chart = merged.first(where: { $0.name == "chart.png" })
+        // Merge semantics preserve local needsReview, summary, size, and /brain/ URL instead of dropping them.
+        XCTAssertEqual(chart?.needsReview, true)
+        XCTAssertEqual(chart?.summary, "Domain breakdown")
+        XCTAssertEqual(chart?.size, 4096)
+        XCTAssertEqual(chart?.url, "/v1/sessions/sess-1/brain/chart.png?v=9136000")
+
+        // Pending-review artifact stays in recent even when >7d old; non-review >7d settles into older.
+        let partsWithReview = OverviewGrouping.partitionDeliverables(merged, now: now)
+        XCTAssertEqual(Set(partsWithReview.recent.map { $0.name }), Set(["fresh.md", "chart.png"]))
+        let olderOnly = OverviewGrouping.partitionDeliverables([
+            OverviewDeliverable(id: "old", name: "old.png", kind: .image, mtime: now - 10 * 86_400),
+            OverviewDeliverable(id: "new", name: "new.md", kind: .markdown, mtime: now - 3600),
+        ], now: now)
+        XCTAssertEqual(olderOnly.recent.map(\.name), ["new.md"])
+        XCTAssertEqual(olderOnly.older.map(\.name), ["old.png"])
     }
 
     func testMergedDeliverablesPreservesSamePathAcrossMachines() {

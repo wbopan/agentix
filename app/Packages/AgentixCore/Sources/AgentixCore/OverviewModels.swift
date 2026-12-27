@@ -15,8 +15,8 @@ public enum OverviewTrackStatus: String, Codable, Hashable, Sendable {
     public var sortPriority: Int {
         switch self {
         case .needsInput: 0
-        case .working: 1
-        case .ready: 2
+        case .ready: 1
+        case .working: 2
         case .idle: 3
         }
     }
@@ -194,6 +194,7 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
     public var status: OverviewTrackStatus
     public var statusReason: OverviewStatusReason?
     public var summary: String
+    public var created: Double?
     public var lastTs: Double
     public var lastWork: Double?
     public var unread: Bool
@@ -208,8 +209,35 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
         let d = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         return d.isEmpty ? name : d
     }
-    public var effectiveTs: Double { max(lastTs, lastWork ?? 0) }
+    /// Stable milestone timestamp anchored on `lastTs` (real posts/messages/creation), falling
+    /// back to `lastWork` only when `lastTs` is absent so silent internal steps never cause jitter.
+    public var stableTs: Double { lastTs > 0 ? lastTs : (lastWork ?? 0) }
+    public var effectiveTs: Double { stableTs }
+    /// Immutable creation timestamp used to lock row order inside every Overview section
+    /// (falls back to `stableTs` only when talking to an older Hub that omits `created`).
+    public var sortCreatedTs: Double {
+        if let created, created > 0 { return created }
+        return stableTs
+    }
     public var hasScheduledWatch: Bool { (nextWake ?? 0) > 0 }
+
+    /// Primary 1-line description of what this thread owns (`briefTitle`), falling back to
+    /// `summary` only when no brief title is set.
+    public var missionText: String {
+        let brief = briefTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !brief.isEmpty { return brief }
+        return summary.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Secondary live status / latest milestone line shown on Needs Attention and active Working
+    /// rows when distinct from `missionText`.
+    public var statusDetailText: String {
+        let brief = briefTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sum = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sum.isEmpty else { return "" }
+        if brief.isEmpty || sum == brief { return "" }
+        return sum
+    }
 
     /// Converts to a `PeerAgent` so existing `AppModel.agentState(_:)` and `AppModel.looks(of:)` work uniformly.
     public var asPeerAgent: PeerAgent {
@@ -245,6 +273,7 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
         status: OverviewTrackStatus = .idle,
         statusReason: OverviewStatusReason? = nil,
         summary: String = "",
+        created: Double? = nil,
         lastTs: Double = 0,
         lastWork: Double? = nil,
         unread: Bool = false,
@@ -266,6 +295,7 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
         self.status = status
         self.statusReason = statusReason
         self.summary = summary
+        self.created = created
         self.lastTs = lastTs
         self.lastWork = lastWork
         self.unread = unread
@@ -387,58 +417,90 @@ public enum OverviewFilter: String, CaseIterable, Hashable, Sendable {
 
     public var title: String {
         switch self {
-        case .all: "All"
+        case .all: "Threads"
         case .files: "Files"
         case .scheduled: "Scheduled"
         }
     }
 }
 
-/// Pure grouping, filtering, and fallback rules for Proposal A Overview.
+/// Deterministic four-section Overview grouping (Proposal A).
+public struct OverviewTrackSections: Equatable, Sendable {
+    public var needsAttention: [OverviewTrack]
+    public var working: [OverviewTrack]
+    public var done: [OverviewTrack]
+    public var earlier: [OverviewTrack]
+
+    public var isEmpty: Bool {
+        needsAttention.isEmpty && working.isEmpty && done.isEmpty && earlier.isEmpty
+    }
+
+    public init(
+        needsAttention: [OverviewTrack] = [],
+        working: [OverviewTrack] = [],
+        done: [OverviewTrack] = [],
+        earlier: [OverviewTrack] = []
+    ) {
+        self.needsAttention = needsAttention
+        self.working = working
+        self.done = done
+        self.earlier = earlier
+    }
+}
+
+/// Pure grouping, deduplication, and fallback rules for Proposal A Overview.
 public enum OverviewGrouping {
-    /// Quiet idle tracks older than 6 hours naturally settle into collapsible `Earlier`.
-    public static let activeIdleWindow: TimeInterval = 6 * 3600
+    /// Completed idle tracks within 24 hours stay in `Done` before settling into `Earlier`.
+    public static let doneWindow: TimeInterval = 24 * 3600
     /// Non-live status signals (unanswered cards, pending approvals, unread replies) expire after 24h
     /// so stale items from days ago never pin above fresh work.
     public static let staleSignalWindow: TimeInterval = 24 * 3600
-    /// Cap recent-idle tracks surfaced in Active so active lists stay scannable.
-    public static let maxRecentIdleInActive = 4
+    /// Deliverables older than 7 days settle into collapsible `Older Artifacts` inside the Files tab.
+    public static let recentDeliverableWindow: TimeInterval = 7 * 86_400
+    /// Cap recent `Done` rows surfaced above `Earlier` so the thread list stays scannable.
+    public static let maxDoneTracks = 8
 
-    /// Splits owned tracks into `active` and `earlier`:
-    /// - Tier 1 (`liveActive`): live blocking questions (`needsInput/.question`, never expires),
-    ///   fresh `<24h` interactive cards/approvals (`needsInput`), and currently `working` tracks.
-    /// - Tier 2 (`recentActive`): fresh `<24h` `ready` (unread) tracks + up to `maxRecentIdleInActive`
-    ///   recent `idle` tracks (`<= 6h`), merged and sorted purely chronologically (`effectiveTs` desc)
-    ///   so an older unread never jumps above work that just finished minutes ago.
-    /// - `earlier`: older quiet tracks and expired (`>24h`) historical signals. Idle monitors with a
-    ///   future scheduled wake stay in `Scheduled` and only float into `active` when working, ready,
-    ///   or needing input.
-    public static func partitionTracks(
+    /// Deterministic four-section partitioning of owned tracks:
+    /// - `needsAttention`: live blocking questions (`needsInput/.question`, never expires), fresh
+    ///   `<24h` interactive cards/approvals (`needsInput`), and fresh `<24h` unread replies (`ready`).
+    /// - `working`: currently executing tracks (`working`) and idle tracks with an active future
+    ///   scheduled wake (`nextWake > 0`) so ongoing workers with self-wakes never vanish between turns.
+    /// - `done`: recently finished idle tracks (`<= 24h`, capped at `maxDoneTracks`).
+    /// - `earlier`: older finished tracks (`> 24h`) and overflow beyond `maxDoneTracks`, normalized
+    ///   to `.idle` with no stale badges.
+    ///
+    /// `Working` locks its internal row order strictly by immutable creation time descending
+    /// (`sortCreatedTs` desc, `name` asc tie-breaker) so live workers and scheduled watches never
+    /// leapfrog each other as turns start/finish or `nextWake` advances. `Needs Attention`, `Done`,
+    /// and `Earlier` sort by last real communication/milestone timestamp descending (`stableTs`
+    /// desc, `name` asc tie-breaker) so the newest trigger, most recently finished track, and most
+    /// recently aged-out track each land at row 1 of their section.
+    public static func partitionTrackSections(
         _ tracks: [OverviewTrack],
         now: Double
-    ) -> (active: [OverviewTrack], earlier: [OverviewTrack]) {
-        var liveActive: [OverviewTrack] = []
-        var freshReady: [OverviewTrack] = []
-        var recentIdle: [OverviewTrack] = []
+    ) -> OverviewTrackSections {
+        var attention: [OverviewTrack] = []
+        var working: [OverviewTrack] = []
+        var recentDone: [OverviewTrack] = []
         var earlier: [OverviewTrack] = []
 
         func isStale(_ track: OverviewTrack) -> Bool {
-            track.effectiveTs > 0 && (now - track.effectiveTs) > staleSignalWindow
+            track.stableTs > 0 && (now - track.stableTs) > staleSignalWindow
         }
 
         func placeAsIdle(_ track: OverviewTrack, expired: Bool = false) {
-            if track.hasScheduledWatch {
-                // Long-running scheduled monitors live in Scheduled while idle.
-                return
-            }
             var normalized = track
             if expired {
                 normalized.status = .idle
                 normalized.statusReason = nil
                 normalized.unread = false
             }
-            if normalized.effectiveTs > 0 && now - normalized.effectiveTs <= activeIdleWindow {
-                recentIdle.append(normalized)
+            if normalized.hasScheduledWatch {
+                working.append(normalized)
+                return
+            }
+            if normalized.stableTs > 0 && (now - normalized.stableTs) <= doneWindow {
+                recentDone.append(normalized)
             } else {
                 earlier.append(normalized)
             }
@@ -448,42 +510,78 @@ public enum OverviewGrouping {
             switch t.status {
             case .needsInput:
                 if t.statusReason == .question || !isStale(t) {
-                    liveActive.append(t)
+                    attention.append(t)
+                } else {
+                    placeAsIdle(t, expired: true)
+                }
+            case .ready:
+                if !isStale(t) {
+                    attention.append(t)
                 } else {
                     placeAsIdle(t, expired: true)
                 }
             case .working:
-                liveActive.append(t)
-            case .ready:
-                if !isStale(t) {
-                    freshReady.append(t)
-                } else {
-                    placeAsIdle(t, expired: true)
-                }
+                working.append(t)
             case .idle:
                 placeAsIdle(t)
             }
         }
 
-        liveActive.sort { a, b in
-            if a.status.sortPriority != b.status.sortPriority {
-                return a.status.sortPriority < b.status.sortPriority
-            }
-            if a.effectiveTs != b.effectiveTs { return a.effectiveTs > b.effectiveTs }
+        let byCreatedDesc: (OverviewTrack, OverviewTrack) -> Bool = { a, b in
+            if a.sortCreatedTs != b.sortCreatedTs { return a.sortCreatedTs > b.sortCreatedTs }
             return a.name < b.name
         }
-        recentIdle.sort { $0.effectiveTs != $1.effectiveTs ? $0.effectiveTs > $1.effectiveTs : $0.name < $1.name }
+        let byStableTsDesc: (OverviewTrack, OverviewTrack) -> Bool = { a, b in
+            if a.stableTs != b.stableTs { return a.stableTs > b.stableTs }
+            return a.name < b.name
+        }
 
-        let keptRecentIdle = Array(recentIdle.prefix(maxRecentIdleInActive))
-        let overflowIdle = Array(recentIdle.dropFirst(maxRecentIdleInActive))
+        attention.sort(by: byStableTsDesc)
+        working.sort(by: byCreatedDesc)
+        recentDone.sort(by: byStableTsDesc)
 
-        var recentActive = freshReady + keptRecentIdle
-        recentActive.sort { $0.effectiveTs != $1.effectiveTs ? $0.effectiveTs > $1.effectiveTs : $0.name < $1.name }
+        let keptDone = Array(recentDone.prefix(maxDoneTracks))
+        let overflowDone = Array(recentDone.dropFirst(maxDoneTracks))
+        earlier.append(contentsOf: overflowDone)
+        earlier.sort(by: byStableTsDesc)
 
-        earlier.append(contentsOf: overflowIdle)
-        earlier.sort { $0.effectiveTs != $1.effectiveTs ? $0.effectiveTs > $1.effectiveTs : $0.name < $1.name }
+        return OverviewTrackSections(
+            needsAttention: attention,
+            working: working,
+            done: keptDone,
+            earlier: earlier
+        )
+    }
 
-        return (active: liveActive + recentActive, earlier: earlier)
+    /// Convenience summary split preserving compatibility for callers needing active vs earlier counts.
+    public static func partitionTracks(
+        _ tracks: [OverviewTrack],
+        now: Double
+    ) -> (active: [OverviewTrack], earlier: [OverviewTrack]) {
+        let sections = partitionTrackSections(tracks, now: now)
+        return (
+            active: sections.needsAttention + sections.working + sections.done,
+            earlier: sections.earlier
+        )
+    }
+
+    /// Splits deliverables into recent (`<= 7d` or pending review) and collapsible `Older Artifacts`.
+    public static func partitionDeliverables(
+        _ items: [OverviewDeliverable],
+        now: Double
+    ) -> (recent: [OverviewDeliverable], older: [OverviewDeliverable]) {
+        var recent: [OverviewDeliverable] = []
+        var older: [OverviewDeliverable] = []
+        for item in items {
+            if item.needsReview == true {
+                recent.append(item)
+            } else if let mtime = item.mtime, mtime > 0, (now - mtime) > recentDeliverableWindow {
+                older.append(item)
+            } else {
+                recent.append(item)
+            }
+        }
+        return (recent: recent, older: older)
     }
 
     /// Top filter strip is omitted for standalone workers (no owned tracks and no scheduled watches).
@@ -496,16 +594,65 @@ public enum OverviewGrouping {
         return out
     }
 
-    /// Merges server-aggregated deliverables with locally loaded `ArtifactSummary` items (deduplicated).
+    /// Merges server-aggregated deliverables with locally loaded `ArtifactSummary` items using
+    /// merge semantics so `needsReview`, `relPath`, `summary`, `size`, and `/brain/` URLs are
+    /// preserved across duplicate entries.
     public static func mergedDeliverables(
         overview: SessionOverview,
         localArtifacts: [ArtifactSummary],
-        sessionID: String
+        sessionID: String,
+        mainMachine: String? = nil
     ) -> [OverviewDeliverable] {
-        var out = overview.deliverables
-        var seen = Set<String>()
-        for item in out {
-            seen.insert(dedupKey(item))
+        var out: [OverviewDeliverable] = []
+        var indexByKey: [String: Int] = [:]
+        var indexByRel: [String: Int] = [:]
+
+        func isBrainURL(_ url: String?) -> Bool {
+            guard let url else { return false }
+            return url.contains("/brain/") || url.contains("/artifacts/")
+        }
+
+        func merge(_ incoming: OverviewDeliverable, into idx: Int) {
+            var cur = out[idx]
+            if incoming.needsReview == true { cur.needsReview = true }
+            if (incoming.mtime ?? 0) > (cur.mtime ?? 0) { cur.mtime = incoming.mtime }
+            if cur.relPath == nil, let rel = incoming.relPath, !rel.isEmpty { cur.relPath = rel }
+            if cur.summary == nil || cur.summary?.isEmpty == true, let sum = incoming.summary, !sum.isEmpty {
+                cur.summary = sum
+            }
+            if cur.size == nil, let sz = incoming.size { cur.size = sz }
+            if cur.path == nil, let p = incoming.path {
+                cur.path = p
+            } else if cur.path?.hasPrefix("~/") == true, let p = incoming.path, p.hasPrefix("/") {
+                cur.path = p
+            }
+            if isBrainURL(incoming.url) && !isBrainURL(cur.url) {
+                cur.url = incoming.url
+            } else if cur.url == nil, let u = incoming.url {
+                cur.url = u
+            }
+            out[idx] = cur
+        }
+
+        func upsert(_ item: OverviewDeliverable) {
+            let key = dedupKey(item, mainMachine: mainMachine)
+            let relKey = canonicalRelKey(item)
+            if let existingIdx = indexByKey[key] ?? (relKey.flatMap { indexByRel[$0] }) {
+                merge(item, into: existingIdx)
+                indexByKey[key] = existingIdx
+                if let mergedRel = canonicalRelKey(out[existingIdx]) {
+                    indexByRel[mergedRel] = existingIdx
+                }
+                return
+            }
+            let idx = out.count
+            out.append(item)
+            indexByKey[key] = idx
+            if let relKey { indexByRel[relKey] = idx }
+        }
+
+        for item in overview.deliverables {
+            upsert(item)
         }
         for art in localArtifacts where art.userFacing ?? true {
             let kind = kindFromArtifact(art)
@@ -523,12 +670,13 @@ public enum OverviewGrouping {
                 size: art.size,
                 needsReview: art.needsReview
             )
-            let key = dedupKey(item)
-            if seen.insert(key).inserted {
-                out.append(item)
-            }
+            upsert(item)
         }
-        out.sort { ($0.mtime ?? 0) != ($1.mtime ?? 0) ? ($0.mtime ?? 0) > ($1.mtime ?? 0) : $0.name < $1.name }
+        out.sort {
+            if ($0.mtime ?? 0) != ($1.mtime ?? 0) { return ($0.mtime ?? 0) > ($1.mtime ?? 0) }
+            if $0.name != $1.name { return $0.name < $1.name }
+            return $0.id < $1.id
+        }
         return out
     }
 
@@ -572,6 +720,7 @@ public enum OverviewGrouping {
                 status: status,
                 statusReason: statusReason,
                 summary: p.activity ?? p.subtitle ?? "",
+                created: p.isSubagent ? p.since : nil,
                 lastTs: p.effectiveTs,
                 lastWork: p.lastWork,
                 unread: false,
@@ -615,9 +764,53 @@ public enum OverviewGrouping {
         )
     }
 
-    private static func dedupKey(_ item: OverviewDeliverable) -> String {
-        if let path = item.path, !path.isEmpty { return "path:\(item.machine ?? ""):\(path)" }
-        if let rel = item.relPath, !rel.isEmpty { return "rel:\(item.session ?? ""):\(rel)" }
+    private static func canonicalArtifactKey(_ rawPath: String) -> String? {
+        var cleaned = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        if cleaned.lowercased().hasPrefix("file://") {
+            cleaned = String(cleaned.dropFirst(7))
+        }
+        if let hash = cleaned.firstIndex(of: "#") { cleaned = String(cleaned[..<hash]) }
+        if let query = cleaned.firstIndex(of: "?") { cleaned = String(cleaned[..<query]) }
+
+        if cleaned.hasPrefix("~/artifacts/") {
+            let rest = String(cleaned.dropFirst("~/artifacts/".count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return rest.isEmpty ? nil : "artifact:\(rest)"
+        }
+        for prefix in ["/home/", "/Users/"] where cleaned.hasPrefix(prefix) {
+            let afterPrefix = cleaned.dropFirst(prefix.count)
+            if let slash = afterPrefix.firstIndex(of: "/") {
+                let tail = String(afterPrefix[slash...])
+                if tail.hasPrefix("/artifacts/") {
+                    let rest = String(tail.dropFirst("/artifacts/".count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    return rest.isEmpty ? nil : "artifact:\(rest)"
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func canonicalRelKey(_ item: OverviewDeliverable) -> String? {
+        guard let session = item.session, !session.isEmpty,
+              let rel = item.relPath?.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
+              !rel.isEmpty else { return nil }
+        return "rel:\(session):\(rel)"
+    }
+
+    private static func normalizedMachine(_ machine: String?, mainMachine: String?) -> String {
+        guard let m = machine?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty else { return "" }
+        if let mainMachine, !mainMachine.isEmpty, m == mainMachine { return "" }
+        return m
+    }
+
+    private static func dedupKey(_ item: OverviewDeliverable, mainMachine: String? = nil) -> String {
+        if item.kind == .link, let url = item.url, !url.isEmpty { return "link:\(url)" }
+        let mach = normalizedMachine(item.machine, mainMachine: mainMachine)
+        if let path = item.path, !path.isEmpty {
+            if let canon = canonicalArtifactKey(path) { return "\(canon):\(mach)" }
+            return "path:\(mach):\(path)"
+        }
+        if let relKey = canonicalRelKey(item) { return relKey }
         if let url = item.url, !url.isEmpty { return "url:\(url)" }
         return "id:\(item.id)"
     }

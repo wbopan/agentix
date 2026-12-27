@@ -1,5 +1,5 @@
-description: Read before changing Overview 24h signal expiry, track reconciliation, References URL filtering, or deliverable link actions across Hub and Swift clients.
-updated: 2026-12-26
+description: Read before changing Overview 24h signal expiry, 4-section track grouping, stable sorting, deliverable deduplication, References URL filtering, or deliverable link actions across Hub and Swift clients.
+updated: 2026-12-27
 
 # Hub and Client Overview State Reconciliation
 
@@ -23,3 +23,9 @@ updated: 2026-12-26
 
 - **Do not trust `URL(string:)` on Hub deliverable URLs or bypass `WebTab.browserURL`**: Hub populates non-link deliverables (images, HTML, artifacts) with site-relative paths (`/v1/fs/...`, `/v1/sessions/<id>/brain/...`), for which Swift's `URL(string:)` still returns a non-`nil` schemeless URL. Showing `Copy Link` or calling `PlatformApp.open(url)` on raw strings leaks broken relative paths, permits arbitrary non-HTTP schemes, and opens `http://localhost:...` on the iOS device's own localhost instead of the remote machine.
   - **Invariant**: Gate `Copy Link` and `Open in Browser` strictly on `OverviewDeliverable.externalWebURL` (`http`/`https` scheme + non-empty `host`), and always route `Open in Browser` through `WebTab(url: url, node: ...).browserURL ?? url` (PR #120).
+
+## Scheduled-watch visibility, sort stability, and artifact deduplication
+
+- **Never drop idle `hasScheduledWatch` tracks from the main `Threads` view**: Active long-running workers frequently set self-wakes (`post(at)`); dropping them inside `placeAsIdle` made flagship workers vanish completely between turns. Keep idle scheduled-watch tracks inside `Working` alongside live `.working` tracks (`OverviewModels.swift`).
+- **Lock `Working` by immutable `created` desc and sort the other three sections by `last_ts` desc**: Mixing `steps` tool timestamps (`last_work`), transcript file `mtime` (`sum.updated`), or live-vs-scheduled sub-buckets into `Working` caused active workers and monitors to leapfrog each other between turns. Emit `created` (Unix seconds from `agents.created` / subagent `since`) on every `OverviewTrack`; sort `Working` (live + scheduled watches) strictly by `created` desc (`name` asc tie-breaker), and sort `Needs Attention`, `Done`, and `Earlier` by `last_ts` (`stableTs`) desc (`name` asc tie-breaker) so the newest trigger, most recently finished track, and most recently aged-out track each land at row 1 — consistently in both `hub/src/hub/overview.ts` and `OverviewGrouping.partitionTrackSections`. Keep `last_ts` anchored on `max(created, lastPost, lastUserMessage, unreadAt)` for `Done` vs `Earlier` membership and 24h signal expiry, query the latest *titled* board post via batched `findLatestTitledPosts` because `send_message` overwrites `agents.last_post` with an untitled post, and sync `PaneOverviewView`'s `now` clock on `overviewFetchedAt` / foreground active instead of render-time `Date()`.
+- **Canonicalize `~/artifacts/<scope>/<rel>` vs expanded `/home|Users/<user>/artifacts/<scope>/<rel>` paths**: Hub R2 `listArtifacts` emits `~/artifacts/...` (`machine: "cloud"`) while Runner `/artifacts` emits `/home/.../artifacts/...` (`machine: nil`). Normalize both to `artifact:<scope>/<rel>` (plus `(session, relPath)`) in `overview.ts` and `OverviewGrouping.mergedDeliverables` while keeping distinct cross-machine non-artifact paths (e.g. `/tmp/a.png`) separate.

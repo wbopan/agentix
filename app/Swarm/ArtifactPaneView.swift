@@ -488,27 +488,20 @@ struct PhoneArtifactPage: View {
                             nav.phoneReplaceTop(.artifact(normalizedNext, sessionID: resolvedSID))
                         },
                         onReload: { reloadTrigger += 1 },
-                        onClose: {
-                            nav.closePaneTab(.artifact(sessionID: sessionID, relPath: relPath), in: effectiveScope)
-                        }
+                        onClose: nil
                     )
 
-                    PhoneTrailingGlassCluster(
-                        scopeID: effectiveScope,
-                        shown: .artifact(relPath, sessionID: sessionID)
-                    ) { slotWidth in
-                        Button {
-                            reloadTrigger += 1
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .frame(width: slotWidth, height: PaneSafariBar.circleSize)
-                                .hitArea(.rect)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Reload")
+                    Button {
+                        reloadTrigger += 1
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
+                            .glassControl(.circle)
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Reload")
                 }
             }
             .padding(.horizontal, MembersView.topBarHorizontalPad)

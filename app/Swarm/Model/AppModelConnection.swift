@@ -679,6 +679,7 @@ extension AppModel {
         loadingOverview.insert(sessionID)
         defer { loadingOverview.remove(sessionID) }
         if let fetched = try? await api.overview(sessionID) {
+            overviewFetchedAt[sessionID] = Date().timeIntervalSince1970
             if overviewBySession.peek(sessionID) != fetched {
                 overviewBySession[sessionID] = fetched
             }
@@ -691,9 +692,8 @@ extension AppModel {
 
     /// Returns the server overview reconciled with live SSE agent states, or a local fallback
     /// when connected to an older hub before `/v1/sessions/<id>/overview` is available.
-    func resolvedOverview(for sessionID: String) -> SessionOverview {
+    func resolvedOverview(for sessionID: String, now: Double = Date().timeIntervalSince1970) -> SessionOverview {
         if var cached = overviewBySession[sessionID] {
-            let now = Date().timeIntervalSince1970
             cached.tracks = cached.tracks.map { reconcileOverviewTrack($0, now: now) }
             cached.connected = cached.connected.map { reconcileOverviewTrack($0, now: now) }
             return cached
@@ -710,6 +710,40 @@ extension AppModel {
 
     private func reconcileOverviewTrack(_ track: OverviewTrack, now: Double) -> OverviewTrack {
         var next = track
+        if let sid = next.session, (readStates[sid] != nil || summary(sid) != nil) {
+            let stillUnread = hasFreshUnread(sid, now: now)
+            if !stillUnread && next.unread {
+                next.unread = false
+                if next.status == .ready {
+                    next.status = .idle
+                    next.statusReason = nil
+                }
+            } else if stillUnread {
+                // Advance `lastTs` to the fresh SSE `unreadAt` so a >24h quiet thread that just
+                // received a new reply is not immediately expired back to `.idle` before the next
+                // `/overview` fetch completes.
+                let uAt = max(readStates[sid]?.unreadAt ?? 0, summary(sid)?.unreadAt ?? 0)
+                if uAt > next.lastTs {
+                    next.lastTs = uAt
+                }
+                if !next.unread {
+                    next.unread = true
+                    if next.status == .idle {
+                        next.status = .ready
+                        next.statusReason = .unread
+                    }
+                }
+            }
+        }
+        // Defensively expire stale >24h non-live signals before live-SSE working overlay so a
+        // track woken over SSE against an older Hub is never overwritten back to `.idle`.
+        if next.status == .ready || (next.status == .needsInput && next.statusReason != .question) {
+            if next.stableTs > 0 && (now - next.stableTs) > OverviewGrouping.staleSignalWindow {
+                next.status = .idle
+                next.statusReason = nil
+                next.unread = false
+            }
+        }
         let live = agentState(track.asPeerAgent)
         switch live {
         case .asking:
@@ -724,31 +758,6 @@ extension AppModel {
             if next.status == .working {
                 next.status = next.unread ? .ready : .idle
                 next.statusReason = next.unread ? .unread : nil
-            }
-        }
-        if let sid = next.session, (readStates[sid] != nil || summary(sid) != nil) {
-            let stillUnread = hasFreshUnread(sid, now: now)
-            if !stillUnread && next.unread {
-                next.unread = false
-                if next.status == .ready {
-                    next.status = .idle
-                    next.statusReason = nil
-                }
-            } else if stillUnread && !next.unread {
-                next.unread = true
-                if next.status == .idle {
-                    next.status = .ready
-                    next.statusReason = .unread
-                }
-            }
-        }
-        // Defensively expire stale >24h non-live signals (also covers `connected` tracks, which do
-        // not pass through `OverviewGrouping.partitionTracks`).
-        if next.status == .ready || (next.status == .needsInput && next.statusReason != .question) {
-            if next.effectiveTs > 0 && (now - next.effectiveTs) > OverviewGrouping.staleSignalWindow {
-                next.status = .idle
-                next.statusReason = nil
-                next.unread = false
             }
         }
         return next
