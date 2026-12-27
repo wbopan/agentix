@@ -152,13 +152,16 @@ export async function liveBoard(h: Hub, waitMs = BOARD_LIVE_WAIT_MS): Promise<[s
     if (fresh.length === runners.length) return fresh;
   }
   if (!h.boardLiveInFlight) {
+    const gen = h.boardLiveGen;
     const req = machines.askAll(h, "GET", "/v1/board")
       .then((answers) => {
-        const doneAt = Date.now();
-        for (const [name, data] of answers) {
-          h.boardLiveCache.set(name, { at: doneAt, data });
+        if (h.boardLiveGen === gen) {
+          const doneAt = Date.now();
+          for (const [name, data] of answers) {
+            h.boardLiveCache.set(name, { at: doneAt, data });
+          }
+          if (answers.length > 0) h.boardLiveAt = doneAt;
         }
-        if (answers.length > 0) h.boardLiveAt = doneAt;
         return answers;
       })
       .finally(() => {
@@ -742,6 +745,8 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
       const machine = h.ctx.getTags(socket)[0];
       h.found.set(id, machine);
       if (isSession && request.method === "POST" && parts.length === 4 && parts[3] === "read" && response.ok) {
+        h.boardLiveGen += 1;
+        h.boardLiveInFlight = undefined;
         h.boardLiveCache.delete(machine);
         h.boardLiveAt = 0;
         if (h.mirror.owner(id)) h.mirror.markRead(id);

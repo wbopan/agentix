@@ -468,7 +468,13 @@ struct ChatView: View {
     private func updateVisibleSession(to newID: String?) {
         guard trackedVisibleID != newID else { return }
         if let old = trackedVisibleID { model.releaseVisible(old) }
-        if let newID { model.retainVisible(newID, windowID: nav.presenceWindowID) }
+        if let newID {
+            model.retainVisible(
+                newID,
+                windowID: nav.presenceWindowID,
+                allowMarkRead: !inPane || nav.isRightPaneVisible
+            )
+        }
         trackedVisibleID = newID
     }
 

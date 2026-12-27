@@ -348,6 +348,10 @@ describe("overlay loading, APNs dispatch, notices, catalog, and timezone", () =>
     const boardState = (await store.boardState()) as { unread?: Record<string, [number, number]> };
     expect(boardState.unread?.[preSid]?.[0]).toBeGreaterThan(boardState.unread?.[preSid]?.[1] ?? 0);
 
+    // Dismissing notifications on an unread unpinned/silent session must not dispatch an APNs clear push.
+    const dismissRes = store.notifications.dismissNotifications(pre);
+    expect(dismissRes.cleared).toBe(false);
+
     // Marking the unpinned/silent session read clears its unread state without dispatching an APNs clear push.
     const markRes = store.notifications.markRead(pre);
     expect(markRes.cleared).toBe(false);

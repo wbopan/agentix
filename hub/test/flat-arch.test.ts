@@ -693,15 +693,21 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
   it("enriches GET /v1/sessions/:id/peers with live unread_at/read_at for unpinned peers and clears on POST /read", async () => {
     const { hub, connectRunner } = makeHub();
     let unreadPair: [number, number] = [4000, 3000];
-    const { ws } = connectRunner("cloud", { always_on: true, default: true }, (req) => {
+    let holdBoard = false;
+    let releaseBoard: (() => void) | null = null;
+    const { ws } = connectRunner("cloud", { always_on: true, default: true }, async (req) => {
       if (req.path === "/v1/board") {
+        const snapshot = [...unreadPair] as [number, number];
+        if (holdBoard) {
+          await new Promise<void>((r) => { releaseBoard = r; });
+        }
         return {
           status: 200,
           body: {
             working: [],
             asking: [],
             poses: {},
-            unread: { "S-UNPINNED": unreadPair },
+            unread: { "S-UNPINNED": snapshot },
             subagents: {},
           },
         };
@@ -728,13 +734,25 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
     const beforePeer = beforeRes.peers.find((p: any) => p.session === "S-UNPINNED");
     expect(beforePeer).toMatchObject({ name: worker, unread_at: 4000, read_at: 3000 });
 
-    // POST /read invalidates boardLiveCache so immediate /peers reflects read_at >= unread_at.
+    // Start a slow in-flight /v1/board BEFORE POST /read, then resolve it AFTER POST /read:
+    // its stale pre-read snapshot must not overwrite boardLiveCache (boardLiveGen guard).
+    (hub as any).boardLiveAt = 0;
+    holdBoard = true;
+    const stalePeersReq = hub.fetch(new Request("https://hub.test/v1/sessions/S-HOST-U/peers"));
+    await new Promise((r) => setTimeout(r, 10));
+
+    // POST /read invalidates boardLiveCache & bumps boardLiveGen.
     const readRes = await hub.fetch(new Request("https://hub.test/v1/sessions/S-UNPINNED/read", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: "{}",
     }));
     expect(readRes.status).toBe(200);
+
+    // Release the stale in-flight /v1/board; subsequent /peers must still fetch fresh read state.
+    holdBoard = false;
+    (releaseBoard as (() => void) | null)?.();
+    await stalePeersReq;
 
     const afterRes: any = await (await hub.fetch(new Request("https://hub.test/v1/sessions/S-HOST-U/peers"))).json();
     const afterPeer = afterRes.peers.find((p: any) => p.session === "S-UNPINNED");

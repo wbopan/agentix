@@ -966,6 +966,8 @@ if (bad) process.exit(1);
   const appSrc = fs.readFileSync(swiftPath("SwarmApp.swift"), "utf8");
   const notifSrc = fs.readFileSync(swiftPath("Notifications.swift"), "utf8");
   const winSrc = fs.readFileSync(swiftPath("Platform/Mac/MacWindow.swift"), "utf8");
+  const chatSrc = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
+  const modelSrc = fs.readFileSync(swiftPath("AppModel.swift"), "utf8");
   const problems = [];
   const rootViewSlice = appSrc.split("private var rootView:")[1]?.split("var body: some Scene")[0] || "";
   if (rootViewSlice.includes("updateScenePhase(")) {
@@ -993,6 +995,18 @@ if (bad) process.exit(1);
   }
   if (!winSrc.includes("func visibleChatWindowIDs(") || !winSrc.includes("NotificationManager.shared.syncMacActivityState()")) {
     problems.push("MacWindow.swift: chat window adoption and visibleChatWindowIDs must feed NotificationManager.syncMacActivityState()");
+  }
+  const viewingSlice = notifSrc.split("private func isCurrentlyViewing(")[1]?.split("func isWindowActive(")[0] || "";
+  if (!viewingSlice || /model\??\.visibleSessionIDs/.test(viewingSlice) || !viewingSlice.includes("activity.effectiveVisibleSessions(visibleWindowOrder: [])")) {
+    problems.push("Notifications.swift: iOS/iPadOS viewing helpers must delegate to AppActivityState (never model.visibleSessionIDs, which includes offscreen closed drawers/panes)");
+  }
+  const updateVisibleSlice = chatSrc.split("private func updateVisibleSession(")[1]?.split("private func bindHost(")[0] || "";
+  if (!updateVisibleSlice.includes("allowMarkRead: !inPane || nav.isRightPaneVisible")) {
+    problems.push("ChatView.swift: updateVisibleSession must gate retainVisible markRead on `!inPane || nav.isRightPaneVisible`");
+  }
+  const retainVisibleSlice = modelSrc.split("func retainVisible(")[1]?.split("func releaseVisible(")[0] || "";
+  if (!retainVisibleSlice.includes("allowMarkRead") || !retainVisibleSlice.includes("if allowMarkRead && NotificationManager.shared.isWindowActive(windowID)")) {
+    problems.push("AppModel.swift: retainVisible must gate markRead on allowMarkRead and isWindowActive");
   }
   if (problems.length) {
     console.error("macOS activity and read-ack check FAILED:\n  " + problems.join("\n  "));

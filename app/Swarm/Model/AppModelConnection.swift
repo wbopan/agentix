@@ -726,7 +726,7 @@ extension AppModel {
                 next.statusReason = next.unread ? .unread : nil
             }
         }
-        if let sid = next.session, (summary(sid) != nil || readStates.peek(sid) != nil) {
+        if let sid = next.session, (readStates[sid] != nil || summary(sid) != nil) {
             let stillUnread = hasFreshUnread(sid, now: now)
             if !stillUnread && next.unread {
                 next.unread = false

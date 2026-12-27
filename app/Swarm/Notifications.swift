@@ -614,8 +614,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 #if os(macOS)
         return activity.isViewing(sessionID, visibleWindowOrder: Self.queryVisibleWindowOrder())
 #else
-        guard let model else { return false }
-        return model.visibleSessionIDs.contains(sessionID) || activeSessionID == sessionID
+        return activity.isViewing(sessionID, visibleWindowOrder: [])
 #endif
     }
 
@@ -625,9 +624,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 #if os(macOS)
         return activity.effectiveVisibleSessions(visibleWindowOrder: Self.queryVisibleWindowOrder())
 #else
-        var out = model?.visibleSessionIDs ?? []
-        if let sid = activeSessionID, !sid.isEmpty { out.insert(sid) }
-        return out
+        return activity.effectiveVisibleSessions(visibleWindowOrder: [])
 #endif
     }
 
@@ -637,7 +634,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 #if os(macOS)
         return activity.isViewing(sessionID, visibleWindowOrder: Self.queryVisibleWindowOrder())
 #else
-        return (model?.visibleSessionIDs.contains(sessionID) ?? false) || activeSessionID == sessionID
+        return activity.isViewing(sessionID, visibleWindowOrder: [])
 #endif
     }
 

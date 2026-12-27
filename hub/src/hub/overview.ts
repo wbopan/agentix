@@ -755,21 +755,26 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
   const unreadSessions = new Set<string>();
   if (ownedRows.length > 60) {
     const allOwnedSids = ownedRows.map((r) => (r.session_id ? String(r.session_id) : "")).filter(Boolean);
+    const mirrorBySid = new Map<string, Row>();
     if (allOwnedSids.length) {
       for (const r of h.board.all(
         `SELECT id, summary FROM sessions WHERE id IN (SELECT value FROM json_each(?))`,
         JSON.stringify(allOwnedSids),
       )) {
         try {
-          const sum = JSON.parse(String(r.summary || "{}")) as Record<string, unknown>;
-          const uAt = Number(sum.unread_at) || 0;
-          const rAt = Number(sum.read_at) || 0;
-          if (uAt > rAt && (nowSec - uAt) <= STALE_SIGNAL_SEC) {
-            unreadSessions.add(String(r.id));
-          }
+          mirrorBySid.set(String(r.id), JSON.parse(String(r.summary || "{}")) as Row);
         } catch {
           // Ignore malformed mirrored summary JSON.
         }
+      }
+    }
+    for (const row of ownedRows) {
+      const sid = row.session_id ? String(row.session_id) : "";
+      if (!sid) continue;
+      const machine = row.machine ? String(row.machine) : null;
+      const [uAt, rAt] = resolveSessionUnread(sid, machine, liveUnread, mirrorBySid.get(sid)) ?? [0, 0];
+      if (uAt > rAt && (nowSec - uAt) <= STALE_SIGNAL_SEC) {
+        unreadSessions.add(sid);
       }
     }
   }

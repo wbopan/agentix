@@ -383,14 +383,6 @@ final class AppModel {
         return (s.unreadAt ?? 0) > max(s.readAt ?? 0, optimisticReadAt[s.id] ?? 0)
     }
 
-    /// Pure read-only check for whether a session has a fresh (`<= 24h`) unread reply, honoring
-    /// local optimistic reads without mutating `@Observable` state during view body evaluation.
-    func hasFreshUnread(_ s: SessionSummary, now: Double = Date().timeIntervalSince1970) -> Bool {
-        let unreadAt = s.unreadAt ?? 0
-        let readAt = max(s.readAt ?? 0, optimisticReadAt[s.id] ?? 0)
-        return unreadAt > readAt && (now - unreadAt) <= OverviewGrouping.staleSignalWindow
-    }
-
     var notifiableUnreadCount: Int {
         sessions.reduce(0) { $0 + (isUnread($1) ? 1 : 0) }
     }
@@ -524,10 +516,10 @@ final class AppModel {
     @ObservationIgnored var visibleCounts: [String: Int] = [:]
     var visibleSessionIDs: Set<String> { Set(visibleCounts.keys) }
 
-    func retainVisible(_ id: String, windowID: String? = nil) {
+    func retainVisible(_ id: String, windowID: String? = nil, allowMarkRead: Bool = true) {
         visibleCounts[id, default: 0] += 1
         touchDetail(id)
-        if NotificationManager.shared.isWindowActive(windowID) {
+        if allowMarkRead && NotificationManager.shared.isWindowActive(windowID) {
             markRead(id)
         }
     }

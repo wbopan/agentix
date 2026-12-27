@@ -282,7 +282,7 @@ export class NotificationManager {
     const wasUndismissedUnread = st.alert_at === 0 && st.unread_at > Math.max(st.read_at, st.dismissed_at);
     const deferred = st.deferred_until;
     delete st.deferred_until;
-    const shouldClear = hadPendingAlert || (wasUndismissedUnread && !deferred);
+    const shouldClear = hadPendingAlert || (wasUndismissedUnread && !deferred && this.pushesTurns(s));
     st.dismissed_at = Math.max(st.dismissed_at, st.alert_at, st.unread_at, t);
     if (shouldClear) st.cleared_at = Math.max(st.cleared_at, st.alert_at, t);
     this.save();
