@@ -148,6 +148,8 @@ export function migrate(sql: Sql): void {
     status INTEGER NOT NULL,
     body TEXT NOT NULL,
     ts INTEGER NOT NULL)`);
+  addCol("agents", "spawned_by", "TEXT");
   addCol("client_sends", "fingerprint", "TEXT NOT NULL DEFAULT ''");
   sql.exec("CREATE INDEX IF NOT EXISTS client_sends_ts ON client_sends (ts)");
+  sql.exec("CREATE INDEX IF NOT EXISTS agents_spawned_by ON agents (spawned_by)");
 }

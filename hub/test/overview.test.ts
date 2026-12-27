@@ -20,7 +20,7 @@ function makeSql() {
   return { db, sql };
 }
 
-function makeHub(liveBoardData?: Record<string, unknown>) {
+function makeHub(liveBoardData?: Record<string, unknown>, extraEnv?: Record<string, unknown>) {
   (globalThis as Record<string, unknown>).WebSocketRequestResponsePair ??= class {
     constructor(public req: string, public res: string) {}
   };
@@ -35,7 +35,7 @@ function makeHub(liveBoardData?: Record<string, unknown>) {
     getTags(ws: Record<string, unknown>) { return sockets.find((s) => s.ws === ws)?.tags ?? []; },
     waitUntil(p: Promise<unknown>) { void p; },
   };
-  const env = { HUB_KEY: "hub-secret", APP_KEY: "app-secret" };
+  const env = { HUB_KEY: "hub-secret", APP_KEY: "app-secret", ...extraEnv };
   const hub = new Hub(ctx as never, env as never);
 
   const ws = {
@@ -938,7 +938,7 @@ describe("GET /v1/sessions/:id/overview", () => {
     const parsed = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
     expect(parsed.tracks).toHaveLength(60);
 
-    // 1) Old scheduled watch t0 survives the 60-track cap (preRank 4 beats quiet idle preRank 5),
+    // 1) Old scheduled watch t0 survives the 60-track cap (preRank 3 beats recent/quiet idle),
     //    and Working tracks (t0..t8) stay locked by created desc (t8..t0) rather than next_wake.
     expect(parsed.tracks.some((t) => t.name === "t0")).toBe(true);
     const watchNames = parsed.tracks.filter((t) => (t.next_wake ?? 0) > 0).map((t) => t.name);
@@ -1087,5 +1087,139 @@ describe("GET /v1/sessions/:id/overview", () => {
     expect(oldWatch).toBeDefined();
     expect(oldWatch?.next_wake).toBeGreaterThan(0);
     expect(parsed.scheduled.map((s) => s.agent)).toEqual(["old-watch"]);
+  });
+
+  it("decouples R2/Mirror artifact hydration from scheduled-watch preRank so >=12 working+watches do not crowd out recent Done deliverables or approvals", async () => {
+    const nowMs = Date.now();
+    const nowSec = Math.round(nowMs / 1000);
+    const futureMs = nowMs + 3600_000;
+
+    // Minimal in-memory R2 bucket hosting `chart.png` for `done-r2` (and its metadata).
+    const r2Objects = new Map<string, { body: Uint8Array; customMetadata: Record<string, string>; uploaded: Date }>();
+    const putR2 = (key: string, data: string, meta: Record<string, string> = {}) => {
+      const bytes = new TextEncoder().encode(data);
+      r2Objects.set(key, {
+        body: bytes,
+        customMetadata: { size: String(bytes.byteLength), ...meta },
+        uploaded: new Date(nowMs - 120_000),
+      });
+    };
+    putR2("artifacts/sess-done-r2/chart.png", "PNG", { mtime: String(nowSec - 120) });
+    putR2(
+      "artifacts/sess-done-r2/chart.png.metadata.json",
+      JSON.stringify({ name: "chart.png", userFacing: true, requestFeedback: true, summary: "Fresh R2 chart" }),
+    );
+    const fakeState = {
+      async list({ prefix }: { prefix: string }) {
+        const objects = [...r2Objects.entries()]
+          .filter(([k]) => k.startsWith(prefix))
+          .map(([key, o]) => ({ key, size: o.body.byteLength, uploaded: o.uploaded, customMetadata: o.customMetadata }));
+        return { objects, truncated: false };
+      },
+      async get(key: string) {
+        const o = r2Objects.get(key);
+        if (!o) return null;
+        return {
+          key,
+          size: o.body.byteLength,
+          uploaded: o.uploaded,
+          customMetadata: o.customMetadata,
+          async text() { return new TextDecoder().decode(o.body); },
+        };
+      },
+      async head(key: string) {
+        const o = r2Objects.get(key);
+        return o ? { key, size: o.body.byteLength, uploaded: o.uploaded, customMetadata: o.customMetadata } : null;
+      },
+    };
+
+    const { hub } = makeHub(
+      { asking: [], working: ["sess-work-0", "sess-work-1"], poses: {}, subagents: {} },
+      { STATE: fakeState },
+    );
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+
+    // 2 live working tracks + 10 idle scheduled watches = 12 tracks ahead of Done in preRank.
+    for (let i = 0; i < 2; i += 1) {
+      seedAgent(hub, { name: `work-${i}`, displayName: `Work ${i}`, sessionId: `sess-work-${i}`, spawnedBy: "lead", working: 1 });
+    }
+    for (let i = 0; i < 10; i += 1) {
+      const name = `watch-${i}`;
+      seedAgent(hub, { name, displayName: `Watch ${i}`, sessionId: `sess-watch-${i}`, spawnedBy: "lead" });
+      hub.board.sql.exec(
+        "INSERT INTO later (sender, channel, title, text, recipients, at) VALUES (?, ?, ?, ?, ?, ?)",
+        name, name, `Watch ${i}`, "check", JSON.stringify([name]), futureMs + i * 60_000,
+      );
+    }
+
+    // 5 recent read Done tracks: newest (`done-r2`) sits in artifactRank top-6 (R2),
+    // and 5th (`done-mirror`, behind 2 working + 4 newer Done -> artifact index 6) sits in top-12 (Mirror).
+    seedAgent(hub, { name: "done-r2", displayName: "Done R2", sessionId: "sess-done-r2", spawnedBy: "lead" });
+    hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = 'done-r2'", nowMs - 120_000);
+    hub.mirror.push({
+      machine: "cloud",
+      id: "sess-done-r2",
+      first: true,
+      stamp: "s1",
+      summary: { id: "sess-done-r2", title: "Done R2", unread_at: nowSec - 120, read_at: nowSec - 60, updated: nowSec - 120, working: false },
+      detail: { id: "sess-done-r2", title: "Done R2", working: false },
+      items: [],
+    });
+
+    for (let i = 0; i < 3; i += 1) {
+      const name = `done-mid-${i}`;
+      seedAgent(hub, { name, displayName: `Done Mid ${i}`, sessionId: `sess-${name}`, spawnedBy: "lead" });
+      hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = ?", nowMs - (180 + i * 30) * 1000, name);
+    }
+
+    seedAgent(hub, { name: "done-mirror", displayName: "Done Mirror", sessionId: "sess-done-mirror", spawnedBy: "lead" });
+    hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = 'done-mirror'", nowMs - 300_000);
+    hub.mirror.push({
+      machine: "cloud",
+      id: "sess-done-mirror",
+      first: true,
+      stamp: "s1",
+      summary: { id: "sess-done-mirror", title: "Done Mirror", unread_at: nowSec - 300, read_at: nowSec - 60, updated: nowSec - 300, working: false },
+      detail: { id: "sess-done-mirror", title: "Done Mirror", working: false },
+      items: [
+        {
+          id: "m1",
+          ord: 1,
+          ts: nowSec - 300,
+          kind: "tool",
+          tool: {
+            name: "write_file",
+            status: "done",
+            artifact: {
+              name: "Proposal",
+              relPath: "proposal.md",
+              kind: "markdown",
+              userFacing: true,
+              requestFeedback: true,
+            },
+          },
+        },
+      ],
+    });
+
+    const parsed = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+
+    // All 10 idle watches survive in tracks and scheduled.
+    expect(parsed.scheduled).toHaveLength(10);
+    expect(parsed.tracks.filter((t) => (t.next_wake ?? 0) > 0)).toHaveLength(10);
+
+    // Recent read Done `done-r2` retains R2 deliverable + approval signal despite 12 working+watch tracks.
+    const doneR2 = parsed.tracks.find((t) => t.name === "done-r2");
+    expect(doneR2?.status).toBe("needs_input");
+    expect(doneR2?.status_reason).toBe("approval");
+    expect(doneR2?.artifacts.map((a) => a.name)).toContain("chart.png");
+    expect(parsed.deliverables.some((d) => d.name === "chart.png")).toBe(true);
+
+    // 5th recent read Done `done-mirror` (artifactRank index 6) retains Mirror deliverable + approval signal.
+    const doneMirror = parsed.tracks.find((t) => t.name === "done-mirror");
+    expect(doneMirror?.status).toBe("needs_input");
+    expect(doneMirror?.status_reason).toBe("approval");
+    expect(doneMirror?.artifacts.map((a) => a.name)).toContain("Proposal");
+    expect(parsed.deliverables.some((d) => d.name === "Proposal")).toBe(true);
   });
 });

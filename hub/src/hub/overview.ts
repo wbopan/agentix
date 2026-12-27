@@ -20,6 +20,7 @@ import {
   cardHasActionButtons,
   cleanLine,
   cleanLinkTitle,
+  collectOwnedRows,
   fsUrl,
   inferDeliverableKind,
   isExcludedReferenceUrl,
@@ -435,80 +436,6 @@ function trackPriority(t: OverviewTrack, nowSec: number): number {
   }
 }
 
-const MAX_OWNED_DEPTH = 8;
-
-function isUnpinnedAgent(row: Row): boolean {
-  const pin = typeof row.pin === "string" ? row.pin.trim() : "";
-  return !pin || pin === "none";
-}
-
-/**
- * Collects all board agents owned by `myName` for Overview:
- * 1) Direct children (`spawned_by = myName`) and directly pinned tracks (`pin = myName`).
- * 2) Legacy pre-`spawned_by` agents (`spawned_by IS NULL`, unpinned) living in `myName`'s namesake
- *    channel when `myName` owns that channel (root or pinned coordinator).
- * 3) Transitive descendants spawned through unpinned intermediaries (`pin = 'none'`), stopping at
- *    any pinned sub-coordinator so its own tracks remain scoped to its own Overview and excluding
- *    descendants explicitly pinned to `toplevel` or another coordinator.
- */
-function collectOwnedRows(h: Hub, me: Row | undefined, myName: string | null): Row[] {
-  if (!me || !myName) return [];
-  const myChannel = typeof me.channel === "string" ? me.channel.trim() : "";
-  const mySpawnedBy = typeof me.spawned_by === "string" ? me.spawned_by.trim() : "";
-  const ownsNamesakeChannel =
-    (myChannel === "" || myChannel === myName)
-    && (!mySpawnedBy || !isUnpinnedAgent(me));
-
-  const directRows = h.board.all(
-    `SELECT *, ${WORK} FROM agents
-     WHERE name != ?
-       AND (
-         spawned_by = ?
-         OR pin = ?
-         OR (? = 1 AND COALESCE(spawned_by, '') = '' AND COALESCE(NULLIF(trim(pin), ''), 'none') = 'none' AND channel = ?)
-       )`,
-    myName,
-    myName,
-    myName,
-    ownsNamesakeChannel ? 1 : 0,
-    myName,
-  );
-
-  const owned: Row[] = [];
-  const seen = new Set<string>([myName]);
-  let frontier: string[] = [];
-  for (const row of directRows) {
-    const name = String(row.name);
-    if (!name || seen.has(name)) continue;
-    seen.add(name);
-    owned.push(row);
-    if (isUnpinnedAgent(row)) frontier.push(name);
-  }
-
-  for (let depth = 0; depth < MAX_OWNED_DEPTH && frontier.length > 0; depth += 1) {
-    const childRows = h.board.all(
-      `SELECT *, ${WORK} FROM agents
-       WHERE spawned_by IN (SELECT value FROM json_each(?))
-         AND name != ?
-         AND COALESCE(NULLIF(trim(pin), ''), 'none') IN ('none', ?)`,
-      JSON.stringify(frontier),
-      myName,
-      myName,
-    );
-    const nextFrontier: string[] = [];
-    for (const row of childRows) {
-      const name = String(row.name);
-      if (!name || seen.has(name)) continue;
-      seen.add(name);
-      owned.push(row);
-      if (isUnpinnedAgent(row)) nextFrontier.push(name);
-    }
-    frontier = nextFrontier;
-  }
-
-  return owned;
-}
-
 /** Computes the companion task overview for `id` (session id or board agent name). */
 export async function sessionOverview(h: Hub, id: string): Promise<SessionOverview> {
   const nowMs = h.board.now();
@@ -733,7 +660,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
 
   // 1) Owned tracks: direct children/pins, legacy unparented agents in our namesake channel,
   //    and transitive descendants beneath unpinned intermediaries.
-  const ownedRows: Row[] = collectOwnedRows(h, me, myName);
+  const ownedRows: Row[] = collectOwnedRows(h.board, me, myName);
 
   // Collect self deliverables, references, and workspace files.
   const selfCollected = await collectForAgent(h, {
@@ -786,6 +713,10 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
       unreadSessions.add(sid);
     }
   }
+  // Decouple 60-track truncation (`preRank`: scheduled watches beat `<=24h` Done so monitors never
+  // vanish from `Working`) from top-6 R2 / top-12 Mirror deliverable & approval hydration
+  // (`artifactRank`: `<=24h` Done beats idle scheduled watches so monitors never crowd out fresh
+  // deliverables or pending approval signals).
   const preRank = (row: Row): number => {
     const name = String(row.name);
     const sid = row.session_id ? String(row.session_id) : null;
@@ -797,13 +728,30 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     if (rec > 0 && (nowSec - rec) <= STALE_SIGNAL_SEC) return 4;
     return 5;
   };
-  ownedRows.sort((a, b) =>
-    (preRank(a) - preRank(b))
-    || (recencySec(b) - recencySec(a))
-    || String(a.name).localeCompare(String(b.name)),
-  );
+  const artifactRank = (row: Row): number => {
+    const name = String(row.name);
+    const sid = row.session_id ? String(row.session_id) : null;
+    if ((sid && askingSet.has(sid)) || cardAgents.has(name)) return 0;
+    if (sid && unreadSessions.has(sid)) return 1;
+    if (h.board.state(row) === "working" || (sid && workingSet.has(sid))) return 2;
+    if (wakesMap.has(name)) return 4;
+    const rec = recencySec(row);
+    if (rec > 0 && (nowSec - rec) <= STALE_SIGNAL_SEC) return 3;
+    return 5;
+  };
+  const sortByRank = (rows: Row[], rankFn: (row: Row) => number): Row[] =>
+    rows.sort((a, b) =>
+      (rankFn(a) - rankFn(b))
+      || (recencySec(b) - recencySec(a))
+      || String(a.name).localeCompare(String(b.name)),
+    );
+  sortByRank(ownedRows, preRank);
 
-  const hydratedNames = ownedRows.slice(0, 60).map((r) => String(r.name));
+  const hydratedRows = ownedRows.slice(0, 60);
+  const hydratedNames = hydratedRows.map((r) => String(r.name));
+  const artifactOrdered = sortByRank([...hydratedRows], artifactRank);
+  const r2Agents = new Set(artifactOrdered.slice(0, 6).map((r) => String(r.name)));
+  const mirrorAgents = new Set(artifactOrdered.slice(0, 12).map((r) => String(r.name)));
   const titledPostsByAgent = findLatestTitledPosts(h, hydratedNames);
 
   for (let i = 0; i < ownedRows.length; i += 1) {
@@ -812,12 +760,12 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     ownedNames.add(name);
     if (i >= 60) continue;
     const relation: OverviewTrackRelation =
-      String(row.pin || "") === myName && String(row.spawned_by || "") !== myName ? "pinned" : "spawned";
+      String(row.pin || "").trim() === myName && String(row.spawned_by || "").trim() !== myName ? "pinned" : "spawned";
     const { track, collected } = await hydrateAgentTrack(
       row,
       relation,
-      i < 6,
-      i < 12,
+      r2Agents.has(name),
+      mirrorAgents.has(name),
       cardAgents.has(name),
       titledPostsByAgent.get(name) ?? null,
     );
