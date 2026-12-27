@@ -176,7 +176,7 @@ export function boardCall(name: string, rawArgs: unknown): [string, string, Reco
       let text = str(args.text || "");
       if (!text && args.context_message_ids) text = Array.isArray(args.context_message_ids) ? args.context_message_ids.filter(Boolean).map(String).join(", ") : str(args.context_message_ids);
       else if (!text && args.cite) text = Array.isArray(args.cite) ? args.cite.filter(Boolean).map(String).join("\n\n") : str(args.cite);
-      return [tool, "post_message", { text, title: str(args.title || ""), to, at: str(args.at || "") }];
+      return [tool, "post_message", { text, title: str(args.title || ""), to, channel: str(args.channel || ""), at: str(args.at || "") }];
     }
     case "read": return [tool, "read_board", {}];
     case "spawn": return [tool, "swarm", { action: "add", name: str(args.id || args.name || ""), brief: str(args.brief || ""), title: str(args.brief_title || "") }];

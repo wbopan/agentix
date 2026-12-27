@@ -125,6 +125,7 @@ struct PaneSafariBar: View {
     var fileController: FileViewerController? = nil
     let onArtifactReload: () -> Void
     var onFileReload: () -> Void = {}
+    var onOpenAgentDetail: ((String) -> Void)? = nil
     let availableWidth: CGFloat
     var topPadOverride: CGFloat? = nil
     var bottomPadOverride: CGFloat? = nil
@@ -145,6 +146,7 @@ struct PaneSafariBar: View {
     static var horizontalPad: CGFloat { 12 }
     static let iconSize: CGFloat = 15.5
     static let labelSize: CGFloat = 13.5
+    static let workerAvatarSize: CGFloat = 18
 #else
     static let circleSize: CGFloat = 44
     static let topPad: CGFloat = 8
@@ -154,6 +156,7 @@ struct PaneSafariBar: View {
     }
     static let iconSize: CGFloat = 18.5
     static let labelSize: CGFloat = 15
+    static let workerAvatarSize: CGFloat = 20
 #endif
 
     static var barHeight: CGFloat { barHeight(topPad: topPad, bottomPad: bottomPad) }
@@ -511,7 +514,14 @@ struct PaneSafariBar: View {
         let peer = model.peer(for: id, in: scopeID)
         let summary = model.summary(id)
         let name = peer?.label ?? summary.map { plain($0.title) } ?? "Agent"
-        return ChatHeader(title: name, height: Self.circleSize, fontSize: Self.labelSize)
+        return ChatHeader(
+            title: name,
+            conversationID: id,
+            avatarSize: Self.workerAvatarSize,
+            height: Self.circleSize,
+            fontSize: Self.labelSize,
+            onTap: onOpenAgentDetail.map { open in { open(id) } }
+        )
     }
 }
 

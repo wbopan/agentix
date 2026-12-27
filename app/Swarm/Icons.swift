@@ -173,9 +173,8 @@ struct NativeSpinner: UIViewRepresentable {
 }
 #endif
 
-/// Every agent's and conversation's badge. The glyph itself never moves:
-/// working (or speaking) has a short arc running round the rim (`BadgeRing`); waiting on the user an
-/// orange dot; unread a blue dot.
+/// Every agent's and conversation's badge. Waiting on the user shows an orange dot; unread shows a
+/// blue dot. The glyph itself never moves.
 struct AgentIcon: View {
     let look: Look
     var size: CGFloat = 24
@@ -186,11 +185,6 @@ struct AgentIcon: View {
     var body: some View {
         let _ = Perf.count("body.AgentIcon")
         BadgeMark(look: look, size: size)
-            .overlay {
-                if (state == .working || state == .speaking) && !look.hollow {
-                    BadgeRing(hex: look.hex, size: size)
-                }
-            }
             .overlay(alignment: .topTrailing) {
                 if state == .asking || unread {
                     Circle().fill(state == .asking ? Color.orange : Color.accentColor)
@@ -203,56 +197,52 @@ struct AgentIcon: View {
     }
 }
 
-/// A working badge: an arc in the badge's ink turning evenly round the rim (once every 2.4 s) while
-/// it breathes between 12% and 40% of the rim, centred on the turning point (every 1.8 s). Both run
-/// on the wall clock, so every copy of one agent (and the page's `.badge-ring`) moves in step.
-/// Paused while the scene is not active.
-struct BadgeRing: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.scenePhase) private var scenePhase
-    let hex: String
-    let size: CGFloat
-    static let turn = 2.4
-    static let breath = 1.8
-
-    var body: some View {
-        let width = max(1.3, size * (size <= 20 ? 2.2 : 1.6) / 24)
-        let ink = Badge.colors(hex, dark: colorScheme == .dark).ink
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: scenePhase != .active)) { ctx in
-            let now = ctx.date.timeIntervalSince1970
-            let spin = now.truncatingRemainder(dividingBy: Self.turn) / Self.turn
-            let length = 0.12 + 0.28 * (0.5 - 0.5 * cos(2 * .pi * now.truncatingRemainder(dividingBy: Self.breath) / Self.breath))
-            Circle()
-                .inset(by: width / 2)
-                .trim(from: 0, to: length)
-                .stroke(ink, style: StrokeStyle(lineWidth: width, lineCap: .round))
-                .rotationEffect(.degrees((spin - length / 2) * 360 - 90))
-        }
-        .frame(width: size, height: size)
-        .allowsHitTesting(false)
-    }
-}
-
 #if os(iOS)
-/// The way back to the end of the chat: the agent's own badge above the composer's right end while the
-/// reader is away from the end, carrying what waits there as every badge does (`AgentIcon`): the rim arc
-/// while the agent works, an orange dot when it asks or waits, a blue dot for a reply not yet seen.
+/// The way back to the end of the chat: a circular Liquid Glass down-arrow button floating above
+/// the composer's right end while the reader is away from the end, carrying a top-right status dot
+/// when something waits below (orange for waiting on reply, blue for unread, green for working).
 @MainActor
 final class ComposerDownButton: UIControl {
-    static let side: CGFloat = 32
-    private let host = UIHostingController(rootView: AnyView(EmptyView()))
-    private var shown: (Look, String)?
+    static let side: CGFloat = 36
+    /// Expand touch hit area to 44×44 pt (HIG minimum) while keeping visual `bounds` at 36×36 pt
+    /// so `CirclePointerDelegate` iPad pointer hover matches the circular glass platter.
+    static let hitOutset: CGFloat = 4
+    private static let dotSide: CGFloat = 9
+    private let glassView: UIVisualEffectView
+    private let icon = UIImageView()
+    private let statusDot = UIView()
+    private var shownBadge: String?
 
     override init(frame: CGRect) {
+        let glass = UIGlassEffect(style: .regular)
+        glass.isInteractive = true
+        glassView = UIVisualEffectView(effect: glass)
         super.init(frame: frame)
-        host.view.backgroundColor = .clear
-        host.view.isUserInteractionEnabled = false
-        host.safeAreaRegions = []
-        addSubview(host.view)
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.16
-        layer.shadowRadius = 6
-        layer.shadowOffset = CGSize(width: 0, height: 2)
+        clipsToBounds = false
+        glassView.cornerConfiguration = .capsule()
+        glassView.clipsToBounds = true
+        glassView.isUserInteractionEnabled = false
+        addSubview(glassView)
+
+        icon.image = UIImage(
+            systemName: "arrow.down",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+        )
+        icon.tintColor = .label
+        icon.contentMode = .center
+        icon.isUserInteractionEnabled = false
+        glassView.contentView.addSubview(icon)
+
+        statusDot.isUserInteractionEnabled = false
+        statusDot.isHidden = true
+        statusDot.layer.cornerRadius = Self.dotSide / 2
+        statusDot.layer.borderWidth = 1.5
+        statusDot.layer.borderColor = UIColor.systemBackground.cgColor
+        addSubview(statusDot)
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.statusDot.layer.borderColor = UIColor.systemBackground.cgColor
+        }
         addInteraction(UIPointerInteraction(delegate: CirclePointerDelegate.shared))
         isAccessibilityElement = true
         accessibilityTraits = .button
@@ -262,25 +252,42 @@ final class ComposerDownButton: UIControl {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ badge: String, look: Look) {
-        if let shown, shown.0 == look, shown.1 == badge { return }
-        shown = (look, badge)
-        let state: AgentState? = badge == "working" ? .working : badge == "waiting" ? .asking : nil
-        host.rootView = AnyView(AgentIcon(look: look, size: Self.side, state: state, unread: badge == "unread"))
+    func show(_ badge: String) {
+        if shownBadge == badge { return }
+        shownBadge = badge
+        switch badge {
+        case "waiting":
+            statusDot.backgroundColor = .systemOrange
+            statusDot.isHidden = false
+        case "unread":
+            statusDot.backgroundColor = UIColor(named: "AccentColor") ?? .systemBlue
+            statusDot.isHidden = false
+        case "working":
+            statusDot.backgroundColor = .systemGreen
+            statusDot.isHidden = false
+        default:
+            statusDot.isHidden = true
+        }
         accessibilityValue = ["working": "Working", "unread": "Unread messages", "waiting": "Waiting for reply"][badge] ?? ""
     }
 
     override var isHighlighted: Bool {
         didSet {
             guard isHighlighted != oldValue else { return }
-            Motion.pressScale(host.view, pressed: isHighlighted, scale: 0.86, dimAlpha: 0.82)
+            Motion.pressScale(glassView, pressed: isHighlighted, scale: 0.9, dimAlpha: 0.9)
         }
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -Self.hitOutset, dy: -Self.hitOutset).contains(point)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        host.view.frame = bounds
-        layer.shadowPath = UIBezierPath(ovalIn: bounds).cgPath
+        glassView.frame = bounds
+        icon.frame = glassView.contentView.bounds
+        let d = Self.dotSide
+        statusDot.frame = CGRect(x: bounds.width - d + 1, y: -1, width: d, height: d)
     }
 }
 #endif

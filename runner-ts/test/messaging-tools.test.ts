@@ -238,6 +238,21 @@ describe("transcript shaping & midstream 400", () => {
     expect(sentence(r)).toBeTruthy();
     expect(claudeRow("Bash", { command: "ls -la" })).not.toBeNull();
     expect(codexRow("exec_command", { cmd: "git status" })).not.toBeNull();
+
+    const postTo = row("mcp__agentix__post", "", "", { channel: "dev", to: ["reviewer"], title: "PR ready" });
+    expect(postTo.act[0]).toBe("Post to @reviewer");
+    const postChannel = row("mcp__agentix__post", "", "", { channel: "dev", title: "FYI" });
+    expect(postChannel.act[0]).toBe("Post to #dev");
+    const codexPost = codexRow("exec", { input: 'await tools.mcp__agentix__post({channel:"dev",to:["reviewer","lead"],title:"Ready"})' });
+    expect(codexPost?.[1][0]).toBe("Post to @reviewer +1");
+
+    // Real claudeTool entry point routes mcp__agentix__post through boardCall -> post_message -> builtinRow.
+    const claudePostTo = claudeTool("mcp__agentix__post", { channel: "dev", to: ["reviewer"], title: "PR ready", text: "Looks good" }, 3);
+    expect(claudePostTo.act[0]).toBe("Post to @reviewer");
+    const claudePostChannel = claudeTool("mcp__agentix__post", { channel: "release", title: "Shipped", text: "v1.0 is out" }, 3);
+    expect(claudePostChannel.act[0]).toBe("Post to #release");
+    const claudeBash = claudeTool("Bash", { command: "git status --short", description: "Check working tree status" }, 3);
+    expect(claudeBash.command).toBe("git status --short");
   });
 
   it("strips legacy <agentix-reminder> tags from old transcripts and picks real flagship defaults", () => {

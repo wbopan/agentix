@@ -8,6 +8,7 @@ import { annotationPillLabel, composeAnnotations } from "../chat/annotations";
 import { plain } from "../shared/hub-data";
 import { AgentDetail } from "./AgentDetail";
 import { recycle, send, setModel, toChat } from "./chat";
+import { openAgentDetail } from "./detail";
 import { homeShortcut, pageOf, PAGES } from "./host";
 import { lookOf, stateOf } from "./looks";
 import { changed, getDraft, removePendingAnnotation, routeChat, S, setDraft, touch, updatePendingAnnotationNote, useShell } from "./store";
@@ -94,8 +95,18 @@ function Bar() {
       <button className="icon-btn" id="menu" type="button" aria-label="Show navigation" onClick={() => { S.drawer = true; changed(); }}>
         <Icon><path d="M4 7h16M4 12h16M4 17h16" /></Icon>
       </button>
-      <span id="bar-mark" dangerouslySetInnerHTML={{ __html: mark }} />
-      <span className="bar-text"><span id="bar-title">{title}</span><span id="bar-sub">{sub.replace(/^\/(?:home|Users)\/[^/]+/, "~")}</span></span>
+      <span id="bar-mark" role={r.name === "chat" ? "button" : undefined} tabIndex={r.name === "chat" ? 0 : undefined}
+        aria-label={r.name === "chat" ? "Open agent details" : undefined}
+        style={r.name === "chat" ? { cursor: "pointer" } : undefined}
+        onClick={r.name === "chat" ? () => { void openAgentDetail(r.id, "status"); } : undefined}
+        onKeyDown={r.name === "chat" ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void openAgentDetail(r.id, "status"); } } : undefined}
+        dangerouslySetInnerHTML={{ __html: mark }} />
+      <span className="bar-text" role={r.name === "chat" ? "button" : undefined} tabIndex={r.name === "chat" ? 0 : undefined}
+        style={r.name === "chat" ? { cursor: "pointer" } : undefined}
+        onClick={r.name === "chat" ? () => { void openAgentDetail(r.id, "status"); } : undefined}
+        onKeyDown={r.name === "chat" ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void openAgentDetail(r.id, "status"); } } : undefined}>
+        <span id="bar-title">{title}</span><span id="bar-sub">{sub.replace(/^\/(?:home|Users)\/[^/]+/, "~")}</span>
+      </span>
       <button className="icon-btn" id="recycle" type="button" aria-label="Recycle context" title="Recycle context"
         hidden={!(r.name === "chat" && isBoardAgent(r.id) && !readOnly)} disabled={S.sending || working} onClick={() => recycle()}>
         <Icon><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" /></Icon>

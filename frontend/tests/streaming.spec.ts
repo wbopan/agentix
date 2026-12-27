@@ -202,15 +202,7 @@ async function runThinkingTest(browser, baseUrl) {
     await wait(400);
     const thinkBorder = cardVisible();
     const thinkHasIcon = Boolean(headRows()[0] && headRows()[0].querySelector(".live-capsule-ico .sym"));
-    const avatar = (() => {
-      const a = document.querySelector(".live-area .live-avatar svg");
-      const area = document.querySelector(".live-area").getBoundingClientRect();
-      if (!a) return null;
-      const b = a.getBoundingClientRect();
-      const label = headRows()[0].querySelector(".live-capsule-text").getBoundingClientRect();
-      return { cx: Math.round(b.left + b.width / 2 - area.left), cy: Math.round(b.top + b.height / 2 - area.top), size: Math.round(b.width),
-        right: Math.round(b.right - area.left), labelLeft: Math.round(label.left - area.left), labelY: Math.round(label.top + label.height / 2 - area.top) };
-    })();
+    const hasLiveAvatar = Boolean(document.querySelector(".live-area .live-avatar"));
     think("live951", 951, "**Reading the request**\n\nThe user wants a plan.\n\n**Drafting the steps**\n\nFirst I'll");
     await wait(300);
     const second = headLine();
@@ -250,20 +242,16 @@ async function runThinkingTest(browser, baseUrl) {
     send({ upsert: [{ id: "ans959", ord: 958, kind: "agent", live: false, text: "Here is the plan." }] });
     await wait(300);
     const answer = { area: Boolean(document.querySelector(".live-area")), retained: rows().length === 5 && cardVisible(), text: [...document.querySelectorAll(".agent-body")].some((el) => el.textContent.includes("Here is")) };
-    return { answer, saved, opened, openedBorder, first, singleHeight, height, thinkBorder, thinkHasIcon, avatar, second, secondCount, partialCard, sentence, cardSentence, shimmerAlone, withTool, toolHasSpinner, cardThoughtHasBulb, shimmerInCard, headStillShimmers, toolBorder, pushed, rowHeights, look };
+    return { answer, saved, opened, openedBorder, first, singleHeight, height, thinkBorder, thinkHasIcon, hasLiveAvatar, second, secondCount, partialCard, sentence, cardSentence, shimmerAlone, withTool, toolHasSpinner, cardThoughtHasBulb, shimmerInCard, headStillShimmers, toolBorder, pushed, rowHeights, look };
   });
   assert(r.opened.length === 1 && /^Thinking/.test(r.opened[0]) && !r.openedBorder,
     `send phases replace each other in place on one borderless head row: ${JSON.stringify(r.opened)} card=${r.openedBorder}`);
-  assert(r.first === "Reading the request" && r.thinkHasIcon && r.thinkBorder,
-    `a thought heading sits in the capsule beside the avatar above the fixed card: ${JSON.stringify({ first: r.first, icon: r.thinkHasIcon, card: r.thinkBorder })}`);
-  assert(r.singleHeight === r.height && r.height === 40,
-    `single head height (${r.singleHeight}px) stays fixed with five floating rows (${r.height}px)`);
-  assert(r.avatar && r.avatar.size === 32 && Math.abs(r.avatar.cx - 20) <= 2 && Math.abs(r.avatar.cy - 20) <= 2,
-    `the standalone avatar sits 4 pt inside the capsule's left edge: ${JSON.stringify(r.avatar)}`);
-  assert(r.avatar.labelLeft >= r.avatar.right + 8 && Math.abs(r.avatar.labelY - 20) <= 2,
-    `thought text sits right of the avatar, aligned on its midline: ${JSON.stringify(r.avatar)}`);
-  assert(r.second === "Drafting the steps" && r.secondCount === 1,
-    `a thought line replaces in place on one capsule row: ${JSON.stringify({ second: r.second, secondCount: r.secondCount })}`);
+  assert(r.first === "Thinking" && r.thinkHasIcon && !r.hasLiveAvatar && r.thinkBorder,
+    `thought renders concise Thinking with icon and no avatar inside capsule above the fixed card: ${JSON.stringify({ first: r.first, icon: r.thinkHasIcon, hasLiveAvatar: r.hasLiveAvatar, card: r.thinkBorder })}`);
+  assert(r.singleHeight === r.height && r.height === 36,
+    `single head height (${r.singleHeight}px) stays fixed at 36px with five floating rows (${r.height}px)`);
+  assert(r.second === "Thinking" && r.secondCount === 1,
+    `a thought line stays concise on one capsule row: ${JSON.stringify({ second: r.second, secondCount: r.secondCount })}`);
   assert(!r.partialCard.includes("Looking at the files"), `a first sentence still being written waits: ${r.partialCard}`);
   assert(r.sentence === "Thinking" && r.cardSentence === "Looking at the files first, since the configs differ." && r.shimmerAlone,
     `a paragraph without a heading stays "Thinking" in the capsule and shows its first sentence in Steps, shimmering only on the capsule: ${JSON.stringify(r)}`);

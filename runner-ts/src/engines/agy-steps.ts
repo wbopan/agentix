@@ -192,6 +192,9 @@ export function stepItems(
         tool.args = serializeBoundedJson(given, limit);
       }
     } else {
+      if (baseName === "run_command" && typeof args.CommandLine === "string" && args.CommandLine.trim()) {
+        tool.command = clipText(args.CommandLine, limit);
+      }
       let detail = render.str(10, 1);
       if (!detail || detail.startsWith("**Arguments**")) {
         detail = result.str(1).replace(/^(Created At: .*\n)?(Completed At: .*\n)?/, "");

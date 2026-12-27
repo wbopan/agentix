@@ -175,6 +175,7 @@ extension ChatWebHost {
             if let v = t.done { toolDict["done"] = v }
             if let v = t.act { toolDict["act"] = v }
             if let v = t.detail { toolDict["detail"] = v }
+            if let v = t.command, !v.isEmpty { toolDict["command"] = String(v.prefix(256)) }
             if let v = t.secs { toolDict["secs"] = v }
             if let v = t.member { toolDict["member"] = v }
             if let v = t.post { toolDict["post"] = v }

@@ -59,6 +59,9 @@ export interface ToolInfo {
   title?: string;
   post?: string;
   posts?: RawBoardPost[];
+  to?: string[];
+  channel?: string;
+  command?: string;
   running?: boolean;
 }
 

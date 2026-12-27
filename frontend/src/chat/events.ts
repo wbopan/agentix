@@ -398,16 +398,6 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
       return;
     }
 
-    const liveAvatar = target.closest<HTMLElement>(".live-avatar");
-    if (liveAvatar) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (!liveAvatar.classList.contains("pending")) {
-        deps.openLiveAvatarMenu(liveAvatar, "status");
-      }
-      return;
-    }
-
     const liveCapsule = target.closest<HTMLElement>(".live-area.working-capsule .live-shell");
     if (liveCapsule) {
       e.preventDefault();

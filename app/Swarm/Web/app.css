@@ -1289,7 +1289,7 @@ html[data-platform="mac"] .user-more { padding: 2px 12px 7px; }
   .pending-surface, .pending-retry, .earlier-btn, .empty-retry,
   .md-carousel-btn, .pop-item, .bpanel-row[data-open-board-msg],
   .progress-title, .check-title, .live-tools .live-row,
-  .live-avatar, .live-area.working-capsule .live-shell { transition: none; }
+  .live-area.working-capsule .live-shell { transition: none; }
 }
 
 /* ---- Agent Markdown ---- */
@@ -1826,13 +1826,11 @@ html[data-platform="mac"] .md blockquote { margin: 8px 0 9px; }
 
 /* ---- Member Reference & Board Card ---- */
 
-/* An agent's badge, as in the native app: a short arc running round the rim (working) or an orange dot (asking). */
+/* An agent's badge, as in the native app: an orange dot while waiting on the user. */
 .badge-mark { position: relative; display: inline-flex; flex: none; }
 .badge-mark > svg { display: block; width: 100%; height: 100%; }
 .badge-corner { position: absolute; inset: 0; pointer-events: none; }
 .badge-ask { position: absolute; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 2px var(--badge-under, var(--paper)); }
-.badge-ring { position: absolute; inset: 0; width: 100%; height: 100%; display: block; transform-origin: 50% 50%; animation: badge-turn 2.4s linear infinite; }
-.badge-ring circle { animation: badge-breathe 0.9s cubic-bezier(0.37, 0, 0.63, 1) infinite alternate; }
 .member-ref-icon {
   display: inline-flex; flex: none; align-items: center; justify-content: center;
   width: 18px; height: 18px;
@@ -3728,8 +3726,7 @@ html[data-mode="artifact"] #root.artifact-kind-html {
 :root {
   --live-row: 26px;
   --live-font: 15px;
-  --live-head-h: 40px;
-  --cap-pad: 4px;
+  --live-head-h: 36px;
   --live-rest-gap: 22px;
 }
 html[data-platform="mac"] {
@@ -3737,7 +3734,7 @@ html[data-platform="mac"] {
   --live-font: 14px;
 }
 .live-area {
-  min-height: var(--live-head-h);
+  min-height: 0;
   display: block;
   position: relative;
   width: 100%;
@@ -3749,12 +3746,17 @@ html[data-platform="mac"] {
   cursor: default;
   overflow: visible;
 }
+.live-area.working-capsule {
+  min-height: var(--live-head-h);
+  margin-top: 4px;
+}
 /* Unified Fixed-Height Editorial Paper Capsule:
    - Working (.working-capsule):
-     fluid-width 40 pt paper capsule sharing the same surface tokens, continuous unified
-     shimmer across icon + text, never expanding inline inside the chat stream.
-     Tapping `.live-avatar` opens Agent Detail -> Status; tapping the capsule opens Detail -> Steps.
-   - Idle (including idle with running background tasks): bare left-aligned 32 pt resting avatar. */
+     fluid-width 36 pt paper capsule showing only icon + simplified status phrase with continuous
+     unified shimmer, never expanding inline inside the chat stream.
+     Tapping the capsule opens Agent Detail -> Steps.
+   - Idle (including idle with running background tasks): hidden cleanly with zero height;
+     the agent avatar lives in the title bar. */
 .live-shell {
   position: relative;
   display: flex;
@@ -3767,6 +3769,9 @@ html[data-platform="mac"] {
   border-radius: 0;
   box-shadow: none;
   transition: background-color var(--t-standard) ease, border-color var(--t-standard) ease, box-shadow var(--t-standard) ease;
+}
+.live-area:not(.working-capsule) .live-shell {
+  display: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .live-shell { transition: none; }
@@ -3797,19 +3802,17 @@ html[data-platform="mac"] .live-area.working-capsule .live-shell {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 8px;
   height: var(--live-head-h);
   width: 100%;
   min-width: 0;
-  padding: 0 var(--cap-pad);
+  padding: 0 14px;
   box-sizing: border-box;
 }
 .live-area.working-capsule .live-head {
   height: 100%;
   width: auto;
   max-width: 100%;
-  padding: 0 14px 0 var(--cap-pad);
-  gap: 8px;
+  padding: 0 14px;
 }
 .live-head-main {
   flex: 1;
@@ -3819,37 +3822,9 @@ html[data-platform="mac"] .live-area.working-capsule .live-shell {
   align-items: center;
   gap: 8px;
 }
-.live-capsule-body .member-ref { pointer-events: none; }
 .live-area.working-capsule .live-head-main {
   flex: 0 1 auto;
   height: auto;
-}
-.live-avatar {
-  position: relative;
-  width: 32px;
-  height: 32px;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 2;
-  cursor: pointer;
-  pointer-events: auto;
-  user-select: none;
-  -webkit-user-select: none;
-  -webkit-touch-callout: none;
-  transition: transform var(--t-quick) var(--ease-out-soft);
-}
-.live-avatar.pending {
-  cursor: default;
-}
-.live-avatar * {
-  user-select: none;
-  -webkit-user-select: none;
-  -webkit-touch-callout: none;
-}
-.live-avatar:not(.pending):active {
-  transform: scale(0.9);
 }
 /* Unified fluid capsule content: mask shimmer sweeps across icon and text while working. */
 .live-capsule-body {

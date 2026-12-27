@@ -2,7 +2,7 @@ import AgentixCore
 import SwiftUI
 
 /// One badge, `size` points square (`Badge` in Marks.swift). It never moves; `AgentIcon` puts the
-/// working spinner and the dots at its corner.
+/// asking/unread dots at its corner.
 struct BadgeMark: View {
     @Environment(\.colorScheme) private var colorScheme
     let look: Look

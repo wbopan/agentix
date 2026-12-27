@@ -20,7 +20,7 @@ struct PreviewRequest: Identifiable {
     let draftID: UUID?
 }
 
-private struct AgentCardTarget: Identifiable, Equatable {
+struct AgentCardTarget: Identifiable, Equatable {
     let id: String
     let initialTab: AgentDetailTab
 }
@@ -63,6 +63,7 @@ private struct PaneStatusDot: View {
 struct ChatView: View {
 #if os(macOS)
     @Environment(\.chatColumnWidth) private var chatColumnWidth
+    @Environment(\.detailColumnWidth) private var detailColumnWidth
     @Environment(\.windowTopInset) private var windowTopInset
 #endif
     @Environment(AppModel.self) private var model
@@ -248,12 +249,7 @@ struct ChatView: View {
         ZStack(alignment: .top) {
             chat
             if chatColumnWidth != 0 {
-                MacChatHeaderBar(
-                    title: title,
-                    height: windowTopInset,
-                    leadingInset: macHeaderLeadingInset,
-                    trailingInset: macHeaderTrailingInset
-                )
+                MacChatHeaderBar(height: windowTopInset)
             }
         }
         .ignoresSafeArea(.container, edges: [.top, .bottom])
@@ -280,16 +276,14 @@ struct ChatView: View {
     private let headerRoom: Double = 6
 
 #if os(macOS)
-    private var macHeaderLeadingInset: CGFloat {
-        nav.keys.columns == .detailOnly
-            ? MacChatHeaderBar.collapsedSidebarLeadingInset
-            : MacChatHeaderBar.standardLeadingInset
-    }
-
-    private var macHeaderTrailingInset: CGFloat {
-        chatColumnWidth == nil
-            ? MacChatHeaderBar.closedPaneTrailingInset
-            : MacChatHeaderBar.standardTrailingInset
+    private var macHeaderTitleMaxWidth: CGFloat {
+        if let width = chatColumnWidth {
+            let reserve: CGFloat = nav.keys.columns == .detailOnly ? 160 : 48
+            return max(80, width - reserve)
+        }
+        guard let avail = detailColumnWidth else { return 520 }
+        let reserve: CGFloat = nav.keys.columns == .detailOnly ? 220 : 120
+        return min(520, max(80, avail - reserve))
     }
 
     private func applyMacHeaderInsets() {
@@ -716,7 +710,6 @@ struct ChatView: View {
                 connection: snapshot.connection,
                 draft: model.drafts[sessionID] ?? "",
                 look: snapshot.look.map { ChatWebHost.serializeLook($0, state: snapshot.lookState) } ?? ChatWebHost.pendingLook,
-                agentLook: snapshot.look,
                 nextWake: snapshot.nextWake,
                 nextWakeTitle: snapshot.nextWakeTitle,
                 backgroundTasks: snapshot.backgroundTasks,
@@ -765,7 +758,6 @@ struct ChatView: View {
             if prev.connection != snapshot.connection { fields["connection"] = snapshot.connection }
             if prev.look != snapshot.look || prev.lookState != snapshot.lookState {
                 fields["look"] = snapshot.look.map { ChatWebHost.serializeLook($0, state: snapshot.lookState) } ?? ChatWebHost.pendingLook
-                host.composer?.agentLook = snapshot.look
             }
             if prev.nextWake != snapshot.nextWake {
                 fields["nextWake"] = snapshot.nextWake ?? NSNull()
@@ -943,11 +935,21 @@ struct ChatView: View {
 
     // MARK: Toolbar & navigation helpers
 
+    private func openAgentDetail() {
+        PlatformApp.resignFirstResponder()
+        pendingAgentCardAction = nil
+        agentCard = AgentCardTarget(id: sessionID, initialTab: .status)
+    }
+
     private var principalTitle: some ToolbarContent {
         ToolbarItem(placement: .principal) {
-            ChatHeader(title: title)
-                .frame(maxWidth: 360)
-                .transaction(value: sessionID) { $0.animation = nil }
+            ChatHeader(
+                title: title,
+                conversationID: sessionID,
+                onTap: openAgentDetail
+            )
+            .frame(maxWidth: 360)
+            .transaction(value: sessionID) { $0.animation = nil }
         }
         .sharedBackgroundVisibility(.hidden)
     }
@@ -955,6 +957,21 @@ struct ChatView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
 #if os(macOS)
+        if chatColumnWidth != 0 {
+            ToolbarItem(placement: .navigation) {
+                ChatHeader(
+                    title: title,
+                    conversationID: sessionID,
+                    avatarSize: MacChatHeaderBar.avatarSize,
+                    height: PaneSafariBar.circleSize,
+                    fontSize: MacChatHeaderBar.titleSize,
+                    onTap: openAgentDetail
+                )
+                .frame(maxWidth: macHeaderTitleMaxWidth, alignment: .leading)
+                .transaction(value: sessionID) { $0.animation = nil }
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
         if chatColumnWidth != nil {
             // Keep trailing right-pane toolbar items anchored to the trailing edge.
             ToolbarSpacer(.flexible, placement: .primaryAction)

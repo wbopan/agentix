@@ -881,22 +881,17 @@ export function createGestureController(deps: GestureDeps) {
     hideContextMenu();
   });
 
-  function liveAvatarFrom(target: EventTarget | null): Element | null {
+  function liveCapsuleFrom(target: EventTarget | null): Element | null {
     const el = target && (target as Element).closest ? (target as Element) : (target as Node)?.parentElement || null;
-    return el?.closest?.(".live-avatar") || null;
+    return el?.closest?.(".live-area.working-capsule:not(.pending) .live-shell[role=button]") || null;
   }
 
-  function openLiveAvatarMenu(target: Element | null, tab = "status") {
-    const avatar = target?.closest
-      ? (target.closest(".live-avatar") || target.closest(".live-shell")?.querySelector(".live-avatar"))
-      : target;
-    const look = deps.getLook();
+  function openLiveAvatarMenu(target: Element | null, tab = "steps") {
     const sid = deps.getSessionId();
-    if (!avatar || avatar.classList.contains("pending") || deps.getScreen() !== "chat" || !sid || !look || !look.shape) return;
+    if (!target || deps.getScreen() !== "chat" || !sid || sid.startsWith("new-")) return;
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) sel.removeAllRanges();
-    const anchor = target && typeof target.getBoundingClientRect === "function" ? target : avatar;
-    const r = anchor.getBoundingClientRect();
+    const r = target.getBoundingClientRect();
     postToSwift({
       action: "agentMenu",
       sessionId: sid,
@@ -913,15 +908,15 @@ export function createGestureController(deps: GestureDeps) {
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" && e.key !== " ") return;
     const t = e.target as HTMLElement;
-    if (t?.matches?.(".live-avatar[role=button]")) {
+    if (t?.matches?.(".live-area.working-capsule .live-shell[role=button]")) {
       e.preventDefault();
       t.click();
     }
   });
 
   document.addEventListener("contextmenu", (e) => {
-    const liveAvatar = liveAvatarFrom(e.target);
-    if (liveAvatar) { e.preventDefault(); openLiveAvatarMenu(liveAvatar); return; }
+    const liveCapsule = liveCapsuleFrom(e.target);
+    if (liveCapsule) { e.preventDefault(); openLiveAvatarMenu(liveCapsule, "steps"); return; }
     const t = e.target as HTMLElement;
     if (nativeHandler && t.closest?.("a[href]")) return;
     const msgEl = t.closest?.<HTMLElement>(MSG_CONTEXT_SELECTOR);
@@ -967,7 +962,6 @@ export function createGestureController(deps: GestureDeps) {
     pickContextAction,
     trackpad,
     openLiveAvatarMenu,
-    liveAvatarFrom,
     extractMessageText,
     turnOfMessage,
     showContextMenu,

@@ -15,14 +15,6 @@ final class ComposerView: NSView {
     var agentRows: ((String?, String) async -> [Mentions.Row])?
     var apiProvider: (() -> API?)?
 
-    var agentLook: Look? {
-        didSet {
-            guard agentLook != oldValue else { return }
-            state.agentLook = agentLook
-            syncOverlayLayout(animated: !suppressChromeAnimation)
-        }
-    }
-
     private(set) var config = ComposerConfig()
     // A promotion changes the session ID in place and keeps the same draft.
     private(set) var draftID = UUID()
@@ -567,15 +559,14 @@ final class ComposerView: NSView {
             panelHost.frame = targetPanelFrame
         }
 
-        let showDown = page.below != nil && agentLook != nil && config.screen == .chat && !isHidden
+        let showDown = page.below != nil && config.screen == .chat && !isHidden
         if showDown {
-            let side: CGFloat = 28
+            let side: CGFloat = 32
             let x = col.x + col.width - side - 6
             let y = max(0, stackTop - 10 - side)
             downHitFrame = CGRect(x: x, y: y, width: side, height: side)
             let padded = downHitFrame.insetBy(dx: -MacComposerOverlayMetrics.downPad, dy: -MacComposerOverlayMetrics.downPad)
             state.downBelow = page.below
-            state.downLook = agentLook
             downHideTask?.cancel()
             downHideTask = nil
             if !state.showDown {

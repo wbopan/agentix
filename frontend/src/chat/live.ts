@@ -2,7 +2,7 @@
 // overlay controller. Preserves CSS shimmer continuity across WAAPI box morphs.
 import { esc, sym, toolIconHtml, type AgentHelpers } from "./agents";
 import { hasCite, hiddenRevive } from "./blocks";
-import { capsulePhrase } from "./capsule";
+import { capsulePhasePhrase, capsulePhrase, capsuleSummaryPhrase } from "./capsule";
 import { isPendingLook, L as LBase, stepIcon, stepWaits, subagentCall } from "./format";
 import { motionMs } from "./motion";
 import {
@@ -38,7 +38,6 @@ interface LiveState {
   summarySession: string;
   capsuleKey: string;
   expanded: boolean;
-  look: string;
   after?: string;
   afterAt?: number;
   afterTimer?: number;
@@ -152,38 +151,6 @@ export function createLiveArea(deps: LiveAreaDeps) {
     render(st, motion);
   }
 
-  function avatar(st: LiveState): void {
-    const look = appState.look;
-    const pending = isPendingLook(look);
-    const key = pending ? "pending" : (look && look.shape ? `${look.conversation || ""}/${look.shape}/${look.color}` : "");
-    if (st.look === key) return;
-    const wasPending = st.look === "pending";
-    st.look = key;
-    const slot = st.el.querySelector<HTMLElement>(".live-avatar");
-    if (!slot) return;
-    slot.classList.toggle("pending", pending);
-    if (!pending && look?.shape) {
-      slot.setAttribute("role", "button");
-      slot.setAttribute("aria-label", "Agent menu");
-      slot.tabIndex = 0;
-    } else {
-      slot.removeAttribute("role");
-      slot.removeAttribute("aria-label");
-      slot.removeAttribute("tabindex");
-    }
-    if (pending) {
-      slot.innerHTML = `<span class="spinner" aria-hidden="true"></span>`;
-    } else if (look && look.shape) {
-      slot.innerHTML = window.Badge.svg(look, 32);
-      if (wasPending && !reduceMotion.matches && !document.hidden) {
-        const mark = slot.firstElementChild;
-        if (mark) mark.classList.add("arrive");
-      }
-    } else {
-      slot.innerHTML = "";
-    }
-  }
-
   function tick(st: LiveState): void {
     if (!st.el.isConnected) { stopClock(st); tracked.delete(st); return; }
     if ((!st.phases && !st.waiting) || st.done || st.rest || st.restingCard || deps.isHostHidden() || document.hidden) {
@@ -248,25 +215,34 @@ export function createLiveArea(deps: LiveAreaDeps) {
     }
   }
 
+  function capsuleTextHtml(text: string): string {
+    // Keep the status capsule avatar-free: resolve known @agent mentions to their display label
+    // in plain text instead of rendering inline mini avatar chips.
+    return esc(String(text || "").replace(/(^|[\s(])@([A-Za-z0-9][A-Za-z0-9_-]*)/g, (full, lead: string, id: string) => {
+      const ref = agents.agentRef(id, false);
+      return ref?.known ? `${lead}${ref.label}` : full;
+    }));
+  }
+
   function renderCapsule(st: LiveState, all: LiveEntry[], terminal: PhaseEntry | undefined): void {
     const slot = st.el.querySelector<HTMLElement>(".live-capsule-body");
     if (!slot) return;
     let iconHtml = "";
-    let text = "Working";
+    let text = L("Working", "处理中");
     let isErr = false;
     let isQuiet = false;
     let isRunning = true;
     let elapsed = "";
     if (terminal) {
       iconHtml = sym(terminal.icon || "error", 15);
-      text = String(terminal.act || L("Run failed", "执行出错")) + (terminal.id === "ph:error" && terminal.secs ? ` ${terminal.secs}` : "");
+      text = capsulePhasePhrase(terminal, appState.lang) + (terminal.id === "ph:error" && terminal.secs ? ` ${terminal.secs}` : "");
       isErr = Boolean(terminal.error);
       isQuiet = Boolean(terminal.quiet);
       isRunning = terminal.id === "ph:stop" ? Boolean(terminal.running) : false;
       elapsed = terminal.secs || "";
     } else if (st.summaryPlaying) {
       iconHtml = sym("info", 15);
-      text = String(st.summaryPlaying.text || "Working");
+      text = capsuleSummaryPhrase(st.summaryPlaying.text, appState.lang);
     } else {
       const rawSteps = st.rawSteps || [];
       const latest = rawSteps.length ? rawSteps[rawSteps.length - 1] : null;
@@ -274,14 +250,14 @@ export function createLiveArea(deps: LiveAreaDeps) {
         const t = latest.tool || {};
         const running = t.status === "running" && !stepWaits(latest);
         iconHtml = (subagentCall(latest) && agents.cloneHtml(15)) || toolIconHtml(stepIcon(latest), 15);
-        text = capsulePhrase(latest, running);
+        text = capsulePhrase(latest, running, appState.lang);
       } else if (latest && latest.kind === "thought") {
         iconHtml = sym("lightbulb", 15);
-        text = capsulePhrase(latest, true);
+        text = capsulePhrase(latest, true, appState.lang);
       } else {
         const ph = all[all.length - 1] as PhaseEntry | undefined;
         iconHtml = sym((ph && ph.icon) || "more_horiz", 15);
-        text = (ph && (ph.act || ph.text)) || "Working";
+        text = capsulePhasePhrase(ph, appState.lang);
         isErr = Boolean(ph && ph.error);
         isQuiet = Boolean(ph && ph.quiet);
         isRunning = Boolean(ph && !st.done && !ph.error && !ph.quiet && liveRunning(ph));
@@ -295,7 +271,7 @@ export function createLiveArea(deps: LiveAreaDeps) {
     slot.classList.toggle("live-error", isErr);
     slot.classList.toggle("live-quiet", isQuiet);
     slot.classList.toggle("running", isRunning);
-    setCapsuleContent(slot, iconHtml, agents.agentTextHtml(text));
+    setCapsuleContent(slot, iconHtml, capsuleTextHtml(text));
   }
 
   function sig(st: LiveState, it: LiveEntry): string {
@@ -444,19 +420,24 @@ export function createLiveArea(deps: LiveAreaDeps) {
     const nextMode = showCapsule ? "capsule" : "rest";
     const shouldMorph = Boolean(motion && shell && shell.isConnected && !reduceMotion.matches && !document.hidden);
     const prevCapsuleKey = st.capsuleKey;
-    const beforeRect = shouldMorph && shell && (prevMode !== nextMode || nextMode === "capsule")
+    const beforeRect = shouldMorph && shell && prevMode === "capsule" && nextMode === "capsule"
       ? shell.getBoundingClientRect()
       : null;
     const beforeStyle = beforeRect && shell ? getComputedStyle(shell) : null;
     const beforeRadius = beforeStyle ? beforeStyle.borderRadius : "";
-    const beforeVisual = prevMode === "capsule" && nextMode === "rest" && beforeStyle
-      ? {
-        backgroundColor: beforeStyle.backgroundColor,
-        borderColor: beforeStyle.borderColor,
-        boxShadow: beforeStyle.boxShadow,
-      }
-      : null;
     if (area) area.classList.toggle("working-capsule", working);
+    const canInspectSteps = showCapsule && !isPendingLook(appState.look);
+    if (shell) {
+      if (canInspectSteps) {
+        shell.setAttribute("role", "button");
+        shell.setAttribute("aria-label", "Inspect live steps");
+        shell.tabIndex = 0;
+      } else {
+        shell.removeAttribute("role");
+        shell.removeAttribute("aria-label");
+        shell.removeAttribute("tabindex");
+      }
+    }
     const capsuleBody = st.el.querySelector<HTMLElement>(".live-capsule-body");
     if (capsuleBody) {
       capsuleBody.hidden = !showCapsule;
@@ -472,24 +453,11 @@ export function createLiveArea(deps: LiveAreaDeps) {
 
     if (shouldMorph && shell) {
       if (prevMode === "rest" && nextMode === "capsule") {
-        const headH = Math.max(32, Math.round((beforeRect && beforeRect.height) || 40));
-        deps.animateBoxFrom(shell, { width: headH, height: headH }, `${headH / 2}px`, { duration: motionMs(260) });
-        if (capsuleBody) {
-          const fade = capsuleBody.animate(
-            [{ opacity: 0, transform: "translateX(-4px)" }, { opacity: 1, transform: "none" }],
-            { duration: motionMs(180), easing: "cubic-bezier(.2, .8, .2, 1)", fill: "backwards" },
-          );
-          deps.syncAnimStart(fade);
-        }
-      } else if (prevMode === "capsule" && nextMode === "rest" && beforeRect && beforeRect.width > 44) {
-        const restH = Math.max(32, Math.round(shell.getBoundingClientRect().height || beforeRect.height || 40));
-        deps.animateBoxFrom(shell, beforeRect, beforeRadius, {
-          duration: motionMs(240),
-          toRect: { width: restH, height: restH },
-          toRadius: `${restH / 2}px`,
-          fromStyle: beforeVisual || undefined,
-          toStyle: { backgroundColor: "transparent", borderColor: "transparent", boxShadow: "none" },
-        });
+        const enter = shell.animate(
+          [{ opacity: 0, transform: "translateY(4px) scale(0.96)" }, { opacity: 1, transform: "none" }],
+          { duration: motionMs(200), easing: "cubic-bezier(.2, .8, .2, 1)", fill: "backwards" },
+        );
+        deps.syncAnimStart(enter);
       } else if (prevMode === "capsule" && nextMode === "capsule" && st.capsuleKey !== prevCapsuleKey &&
                  beforeRect && beforeRect.width > 0) {
         window.SwarmMotion?.cancelMorph(shell);
@@ -590,7 +558,6 @@ export function createLiveArea(deps: LiveAreaDeps) {
       ((phases.copies || []).includes(opener) || opener === phases.local),
     );
     if (!st || (!block.rest && opener && st.opener && st.opener !== opener && !sameSendOpener)) {
-      const oldLook = st ? st.look : "";
       if (st) {
         stopClock(st);
         window.clearTimeout(st.afterTimer);
@@ -604,7 +571,6 @@ export function createLiveArea(deps: LiveAreaDeps) {
         summaryPlaying: null, summaryQueue: [], summarySession: appState.sessionId || "",
         capsuleKey: "",
         expanded: st?.expanded ?? false,
-        look: "",
       };
       const prev = el.querySelector<HTMLElement>(".live-area");
       if (prev && prev.querySelector(".live-shell") && prev.querySelector(".live-capsule-body") && prev.querySelector(".live-card")) {
@@ -615,11 +581,10 @@ export function createLiveArea(deps: LiveAreaDeps) {
           prev.querySelector(".live-capsule-body")!.replaceChildren();
           prev.classList.remove("working-capsule");
         }
-        st.look = oldLook;
       } else {
         el.innerHTML = `<div class="live-area paned no-card">` +
           `<div class="live-shell">` +
-          `<div class="live-head"><span class="live-avatar"></span>` +
+          `<div class="live-head">` +
           `<div class="live-head-main"><div class="live-capsule-body" hidden></div></div>` +
           `</div></div>` +
           `<div class="live-card glass" data-open-reasoning=""><div class="live-pane live-tools"></div></div></div>`;
@@ -687,7 +652,6 @@ export function createLiveArea(deps: LiveAreaDeps) {
     area.classList.toggle("pending", isPendingLook(appState.look));
     area.classList.toggle("static", restingCard && !cardOpenReasoning);
     area.classList.toggle("joined", Boolean(block.joined));
-    avatar(st);
 
     st.waiting = Boolean(block.waiting) && !phases && !rest && !steps.length && !(block.errors && block.errors.length) && !block.stop;
     if (st.waiting) {

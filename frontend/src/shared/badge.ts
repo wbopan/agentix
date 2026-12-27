@@ -1,7 +1,7 @@
 // Agents' and conversations' badges: a tinted disc with a two-tone line glyph, no face, in the
 // member's palette color, its glyph picked by swarmd or by hand. Same tables (`badge-data.js`, made by
 // app/scripts/badge_tables.js) and drawing as `Badge` in BadgeMark.swift. The glyph never moves: an
-// agent at work has a short arc running round the rim, one waiting on the user an orange dot.
+// agent waiting on the user carries an orange dot.
 //
 // Badges are HTML strings, because they also go inside rendered Markdown (an @id's chip). Each one's
 // corner is updated in place across the page when its agent's state changes (setMembers).
@@ -82,15 +82,11 @@ function colors(hex: string) {
   };
 }
 
-type State = "working" | "asking" | "still";
+type State = "asking" | "still";
 
-/** working (active turn), asking, or still. */
+/** asking or still. */
 function stateOf(member: Member): State {
-  switch (member.state) {
-    case "working": return "working";
-    case "asking": return "asking";
-    default: return "still";
-  }
+  return member.state === "asking" ? "asking" : "still";
 }
 
 // What a badge's corner shows belongs to the agent itself: its conversation, else its board id.
@@ -119,18 +115,9 @@ function body(look: Required<Pick<Look, "shape" | "color" | "hollow">>, size: nu
   return out;
 }
 
-/** What the badge carries for its state: a short arc running round its rim while the agent works
- *  (one even turn every 2.4 s while it breathes between 12% and 40% of the rim, centred on the
- *  turning point, every 1.8 s; both on the wall clock so every copy of one agent moves in step), an
- *  orange dot while it waits on the user. */
-const TURN_MS = 2400, BREATH_MS = 1800;
-function corner(key: string, size: number, ink: string): string {
+/** What the badge carries for its state: an orange dot while waiting on the user. */
+function corner(key: string, size: number): string {
   const st = live.get(key);
-  if (st === "working") {
-    const w = r2(Math.max(1.3, size * (size <= 20 ? 2.2 : 1.6) / 24));
-    return `<svg class="badge-ring" width="100%" height="100%" viewBox="0 0 ${size} ${size}" overflow="visible" aria-hidden="true" style="animation-delay:-${Date.now() % TURN_MS}ms">` +
-      `<circle cx="${size / 2}" cy="${size / 2}" r="${r2(size / 2 - w / 2)}" fill="none" style="stroke:${ink};animation-delay:-${Date.now() % BREATH_MS}ms" stroke-width="${w}" stroke-linecap="round" pathLength="100"/></svg>`;
-  }
   if (st === "asking") {
     const d = r2(Math.max(8, size * 0.32));
     return `<i class="badge-ask" style="width:${d}px;height:${d}px;right:-6%;top:-6%"></i>`;
@@ -145,10 +132,9 @@ const attr = (v: unknown) => String(v).replace(/&/g, "&amp;").replace(/"/g, "&qu
 export function svg(look: Look, size: number, opts?: { badge?: boolean }): string {
   const l = { shape: look.shape || FALLBACK, color: look.color || "#45505E", hollow: !!look.hollow };
   const sk = stateKeyOf({ ...look, ...l });
-  const ink = colors(l.color).ink;
   const cornerHtml = l.hollow || (opts && opts.badge === false)
     ? ""
-    : `<span class="badge-corner" data-bb="${attr(sk)}" data-size="${size}" data-ink="${attr(ink)}">${corner(sk, size, ink)}</span>`;
+    : `<span class="badge-corner" data-bb="${attr(sk)}" data-size="${size}">${corner(sk, size)}</span>`;
   return `<span class="badge-mark" style="width:${size}px;height:${size}px">` +
     `<svg class="badge" width="${size}" height="${size}" viewBox="0 0 24 24" overflow="visible" aria-hidden="true" data-bk="${attr(keyOf(l))}"${l.hollow ? ' data-hollow="1"' : ""}>${body(l, size)}</svg>` +
     `${cornerHtml}</span>`;
@@ -156,7 +142,7 @@ export function svg(look: Look, size: number, opts?: { badge?: boolean }): strin
 
 /** Every member the page knows, as the app sends them ({conversation | id | name, shape, color,
  *  state, pose}): what each one's corner shows. One whose agent left the list rests. */
-const RANK: Record<State, number> = { still: 1, asking: 2, working: 3 };
+const RANK: Record<State, number> = { still: 1, asking: 2 };
 export function setMembers(members: Member[] | null | undefined) {
   const batch = new Map<string, State>();
   for (const m of members || []) {
@@ -173,7 +159,7 @@ export function setMembers(members: Member[] | null | undefined) {
   }
   if (!changed.size) return;
   for (const el of Array.from(document.querySelectorAll<HTMLElement>(".badge-corner[data-bb]"))) {
-    if (changed.has(el.dataset.bb!)) el.innerHTML = corner(el.dataset.bb!, +el.dataset.size!, el.dataset.ink!);
+    if (changed.has(el.dataset.bb!)) el.innerHTML = corner(el.dataset.bb!, +el.dataset.size!);
   }
 }
 
