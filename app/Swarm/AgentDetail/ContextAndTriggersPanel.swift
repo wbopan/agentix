@@ -623,13 +623,11 @@ struct TriggersPanel: View {
 
 @MainActor
 enum AgentCardInfoCache {
-    static let didUpdate = Notification.Name("AgentCardInfoCacheDidUpdate")
     private static var entries: [String: SessionInfo] = [:]
     static func get(_ id: String) -> SessionInfo? { entries[id] }
     static func set(_ info: SessionInfo) {
         if entries.count > 64 { entries.removeAll(keepingCapacity: true) }
         entries[info.id] = info
-        NotificationCenter.default.post(name: didUpdate, object: info.id)
     }
 }
 

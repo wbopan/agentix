@@ -282,13 +282,13 @@ struct ChatView: View {
 
 #if os(macOS)
     private var macHeaderTitleMaxWidth: CGFloat {
-        let clusterReserve: CGFloat = sessionID.hasPrefix("new-") ? 0 : 92
+        let moreReserve: CGFloat = sessionID.hasPrefix("new-") ? 0 : 52
         if let width = chatColumnWidth {
-            let reserve: CGFloat = (nav.keys.columns == .detailOnly ? 160 : 48) + clusterReserve
+            let reserve: CGFloat = (nav.keys.columns == .detailOnly ? 160 : 48) + moreReserve
             return max(80, width - reserve)
         }
         guard let avail = detailColumnWidth else { return 520 }
-        let reserve: CGFloat = (nav.keys.columns == .detailOnly ? 220 : 120) + clusterReserve
+        let reserve: CGFloat = (nav.keys.columns == .detailOnly ? 220 : 120) + moreReserve
         return min(520, max(80, avail - reserve))
     }
 
@@ -1016,10 +1016,9 @@ struct ChatView: View {
         ToolbarSpacer(.flexible, placement: .primaryAction)
         if chatColumnWidth != 0, !sessionID.hasPrefix("new-") {
             ToolbarItem(placement: .primaryAction) {
-                ChatHeaderActionsCluster(
+                ChatHeaderMoreButton(
                     sessionID: sessionID,
-                    height: PaneSafariBar.circleSize,
-                    onOpenDetail: openAgentDetail
+                    size: PaneSafariBar.circleSize
                 )
                 .padding(.trailing, 8)
             }
@@ -1050,10 +1049,9 @@ struct ChatView: View {
 #if os(iOS)
         if nav.split && !sessionID.hasPrefix("new-") {
             ToolbarItem(placement: .primaryAction) {
-                ChatHeaderActionsCluster(
+                ChatHeaderMoreButton(
                     sessionID: sessionID,
-                    height: PaneSafariBar.circleSize,
-                    onOpenDetail: openAgentDetail
+                    size: PaneSafariBar.circleSize
                 )
                 .padding(.trailing, (!nav.showPane || nav.paneCoversMain) ? PaneSafariBar.circleSize + 10 : 0)
             }

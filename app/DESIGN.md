@@ -157,19 +157,19 @@ Use these; do not draw another version. Names are where the one implementation l
 - **The right-pane button (four dots) carries the peers' status dot** wherever it shows: closed pane,
  iPhone toolbar, and the open pane's bar while it shows a subpage and another interacted peer waits
  on a question (orange) or is working (green on the closed toggle).
-- **Title label (`ChatHeader`) and grouped header glass capsules (`ChatHeaderActionsCluster`, `PaneSafariBar`):**
+- **Title label (`ChatHeader`) and header Liquid Glass controls (`ChatHeaderMoreButton`, `PaneSafariBar`):**
  the agent's avatar (`AgentIcon`) placed immediately to the left of the title label in normal
  primary ink (`.semibold` weight, `.primary`, matching standard inline navigation titles and
- `PaneTitle`, with no chevron). Tapping opens Agent Detail (`AgentCardSheet`). On Mac and wide
- iPad split views, the title stays plain in the leading/principal slot while the trailing edge of
- the main chat header carries one grouped 2-icon Liquid Glass capsule (`ChatHeaderActionsCluster`:
- `[ HeaderContextRingGlyph (opens Agent Detail) | ellipsis (AgentMenu) ]`), mirrored symmetrically
- by the right pane's grouped trailing Liquid Glass capsules (`[ + | Right Pane ]` on Overview and
+ `PaneTitle`, with no chevron and no context progress indicator). Tapping opens Agent Detail
+ (`AgentCardSheet`). On Mac and wide iPad split views, the title stays plain in the
+ leading/principal slot while the trailing edge of the main chat header carries one circular
+ Liquid Glass `…` button (`ChatHeaderMoreButton` opening `AgentMenu`), and the right pane keeps
+ grouped trailing Liquid Glass capsules (`[ + | Right Pane ]` on Overview and
  `[ Open in Main | Right Pane ]` on peer chats in `PaneSafariBar`). On iPhone, the narrow 3-item
- navigation bar keeps `[ Chats ]`, a centered floating Liquid Glass `ChatHeader` capsule carrying
- an inline 14 pt context progress ring (tap opens Agent Detail; long-press opens `AgentMenu`), and
- `[ Right Pane ]`. It is reused in plain mode for worker titles in the right pane (`PaneSafariBar`)
- and iPhone drawer (`MembersView`).
+ navigation bar keeps `[ Chats ]`, a centered floating Liquid Glass `ChatHeader` capsule showing
+ only the agent avatar and title (tap opens Agent Detail; long-press opens `AgentMenu`), and
+ `[ Right Pane ]`. `ChatHeader` is reused in plain mode for worker titles in the right pane
+ (`PaneSafariBar`) and iPhone drawer (`MembersView`).
 - **Native macOS `.principal` toolbar items:** Native macOS supports `ToolbarItem(placement:.principal)`
  inside `NavigationSplitView`'s detail column directly, so chat titles, Channels switcher, and
  Runtime section pickers use native toolbar items on both iOS/iPadOS and macOS (zero Catalyst
@@ -861,12 +861,12 @@ How to build it (use these, do not write another):
     across `~/artifacts/...` and expanded paths, with `> 7d` artifacts collapsed under `Older
     Artifacts`).
   - **Mac & iPad (`PaneSafariBar`)**: Overview shows left-aligned `Overview` beside one trailing
-    grouped Liquid Glass capsule `[ + | ⊞ ]` (matching `ChatHeaderActionsCluster` symmetry);
-    pushing any peer, file, artifact, webpage, or desktop replaces the leading slot with
-    `< Overview` (or `< <Agent>` when stacked, circular `<` on narrow panes), centers the subpage
-    title/capsule, and pairs contextual trailing actions (`[ Open in Main | ⊞ ]` grouped capsule
-    on peers; quick action on files or region select on webpages beside `⊞`). Active background
-    webpages/desktops remain reachable from Overview without a persistent multi-tab bar.
+    grouped Liquid Glass capsule `[ + | ⊞ ]`; pushing any peer, file, artifact, webpage, or desktop
+    replaces the leading slot with `< Overview` (or `< <Agent>` when stacked, circular `<` on
+    narrow panes), centers the subpage title/capsule, and pairs contextual trailing actions
+    (`[ Open in Main | ⊞ ]` grouped capsule on peers; quick action on files or region select on
+    webpages beside `⊞`). Active background webpages/desktops remain reachable from Overview
+    without a persistent multi-tab bar.
   - **iPhone right drawer (`MembersView`)**: keeps its entire top chrome on one single `50 pt`
     Liquid Glass row across all 5 page types (`Overview`, `Member`, `File`/Archive, `Artifact`,
     `Web`) with symmetric `44 × 44 pt` circular glass buttons (`[ < ]  Overview  [ + ]`,

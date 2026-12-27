@@ -180,7 +180,7 @@ struct SplitDetail<Content: View>: View {
 #if os(macOS)
                     if canShow, !visible {
                         // Trailing sibling after `content` so SwiftUI inserts `PaneSidebarToggle`
-                        // after `ChatView`'s flexible spacer and `ChatHeaderActionsCluster`.
+                        // after `ChatView`'s flexible spacer and `ChatHeaderMoreButton`.
                         Color.clear
                             .frame(width: 0, height: 0)
                             .toolbar {
