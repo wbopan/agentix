@@ -72,6 +72,9 @@ export class EngineHost {
     this.env = { ...(o.env ?? process.env), PATH: `/opt/homebrew/bin:${this.home}/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` };
     this.binary = null;
     if (this.isAgy) {
+      // AGY command PTYs have no terminal emulator to answer color queries.
+      // Older gh versions otherwise block on OSC 11 and keep session/prompt open.
+      this.env.NO_COLOR ||= "1";
       try { const st = statSync(this.cmd[0]); this.binary = [st.mtimeMs / 1000, st.size]; } catch { this.binary = null; }
     }
     let mtime = 0;
