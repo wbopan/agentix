@@ -1392,25 +1392,23 @@ struct PhoneFilePage: View {
                         } : nil
                     )
 
-                    PhoneTrailingGlassCluster(scopeID: effectiveScope, shown: .file(ref)) { slotWidth in
-                        Button {
-                            controller.triggerQuickAction()
-                        } label: {
-                            Group {
-                                if controller.shareLoading {
-                                    NativeSpinner(size: PaneSafariBar.iconSize)
-                                } else {
-                                    Image(systemName: controller.quickActionSymbol)
-                                        .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
-                                        .foregroundStyle(controller.quickActionActive ? Color.accentColor : Color.primary)
-                                }
+                    Button {
+                        controller.triggerQuickAction()
+                    } label: {
+                        Group {
+                            if controller.shareLoading {
+                                NativeSpinner(size: PaneSafariBar.iconSize)
+                            } else {
+                                Image(systemName: controller.quickActionSymbol)
+                                    .font(.system(size: PaneSafariBar.iconSize, weight: .semibold))
+                                    .foregroundStyle(controller.quickActionActive ? Color.accentColor : Color.primary)
                             }
-                            .frame(width: slotWidth, height: PaneSafariBar.circleSize)
-                            .hitArea(.rect)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(controller.quickActionLabel)
+                        .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
+                        .glassControl(.circle)
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(controller.quickActionLabel)
                 }
             }
             .padding(.horizontal, MembersView.topBarHorizontalPad)

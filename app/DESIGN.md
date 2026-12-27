@@ -827,38 +827,37 @@ How to build it (use these, do not write another):
  swipe starting within 56 pt of either side (`Space.edgeSwipe`) opens Chats (left) or the right
  pane (right), and pops or closes a pane over a page that scrolls sideways. Nothing in a page takes
  a touch that starts there, swipe to quote included.
-- **iPhone right drawer (Proposal B, 2026-12-26)** keeps its entire top chrome on one single `50 pt`
- Liquid Glass row across all 5 page types (`Overview`, `Member`, `File`/Archive, `Artifact`, `Web`),
- with no second horizontal tab bar row underneath:
-  - **0 open tabs**: trailing slot renders each page's single `44 × 44 pt` circular Liquid Glass
-    action (Overview shows `[ < ]  Overview  [ + ]`, dropping the redundant `⊞` toggle since `<`
-    already closes the drawer).
-  - **1+ open tabs**: every page keeps its native center control (`Overview` strictly centered with
-    zero horizontal shift, `FileCapsule` menu, `ArtifactCapsuleMenu`, in-place `SafariAddressCapsule`
-    which expands full-width while editing a URL, and `Member` icon + title), while the trailing
-    slot pairs the page's primary action (`+`, file quick action, artifact reload, web `•••`, or
-    member `⊞`) with a Safari-style rounded-square tab count button `[N]` (carrying an orange dot
-    whenever a background tab or peer asks for input) inside one `88 × 44 pt` Liquid Glass capsule
-    (two full `44 × 44 pt` HIG slots, `PhoneTrailingGlassCluster` in `PhoneTabSwitcher.swift`).
-  - **Floating Liquid Glass tab dropdown (`PhoneTabSwitcherDropdown`)**: hosted once at the top of
-    `MembersView` below `[N]` so switching pages never unmounts the menu mid-dismissal; pins
-    `Overview` at top, lists open tabs with live `AgentIcon` / file / web icons, active checkmark,
-    per-row `×` close button (keeping the menu open while tabs remain), `+ New Web Page`, and
-    `Close All` (when 2+ tabs are open).
-  - **Browser-style swipe & tab uniqueness**: opening or switching tabs and tapping `<` inside an
-    open drawer swap in place with `.fadeSwap` (no horizontal push/pop slide of duplicate headers),
-    while a horizontal edge swipe from any tab or Overview always slides the entire right drawer
-    off in one step back to the main chat and preserves the active tab so swiping back from the
-    right edge returns straight to that same tab. Companion tabs are strictly unique per scope
-    across iPhone, iPad, and Mac: re-opening an already-open conversation (including retired or
-    aliased board IDs), file, artifact, web page, or desktop switches to the existing tab instead
-    of opening a duplicate. Opening a main conversation dismisses the drawer. Every floating-bar
-    drawer page (`MembersView.topBar` for Overview and `PhoneMemberPane`, plus `PhoneArtifactPage`
-    and `PhoneFilePage`; never `PhoneWebPage`, whose solid bar sits above `PageView`) always
-    renders `TopEdgeBlur(depth: MembersView.topBarBlurDepth)` behind its bar controls, and
-    `MembersView` clips horizontally only (`HorizontalBoundsClip`, never all-edges `.clipped`) so
-    scrolled content and `TopEdgeBlur` extend seamlessly into the status bar and home-indicator
-    safe areas (guarded by `scripts/agent-state-check.js`).
+- **Standard hierarchical right pane & Overview (Proposal A, 2026-12-27)** replaces the retired
+  Safari multi-tab bar (`PaneTabBar`) and iPhone numbered tab switcher (`PhoneTabSwitcher`) with a
+  calm, standard hierarchical navigation model (`Overview` root + `<` Back):
+  - **Overview (`PaneOverviewView`)**: Coordinators show a frameless white paper stream with top
+    pills `Threads | Files | Scheduled` (`Scheduled` omitted when empty). `Threads` partitions
+    owned tracks into 4 deterministic sections (`Needs Attention` from hard protocol signals only:
+    blocking question, fresh `<24h` action card/approval, or fresh `<24h` unread reply; `Working`
+    for live running tracks + idle tracks with an upcoming scheduled wake so active workers never
+    vanish between turns; `Done` for recent `<= 24h` finished tracks; and collapsible `Earlier`).
+    Track rows never render inline image thumbnails and lead with `briefTitle` (what the thread
+    owns) plus a concise status/milestone line only on `Needs Attention` and active `Working` rows.
+    Sort order anchors on real communication/milestone timestamps (`last_ts`), never silent tool
+    steps or file `mtime`. Deliverables and references live cleanly in `Files` (deduplicated across
+    `~/artifacts/...` and expanded paths, with `> 7d` artifacts collapsed under `Older Artifacts`).
+  - **Mac & iPad (`PaneSafariBar`)**: Overview shows `[ + ]  Overview  [ ⊞ ]`; pushing any peer,
+    file, artifact, webpage, or desktop replaces the leading slot with `< Overview` (or `< <Agent>`
+    when stacked, circular `<` on narrow panes), centers the subpage title/capsule, and keeps a
+    single contextual trailing action (`Open in Main` on peers, quick action on files, region select
+    on webpages) beside `⊞`. Active background webpages/desktops remain reachable from Overview
+    without a persistent multi-tab bar.
+  - **iPhone right drawer (`MembersView`)**: keeps its entire top chrome on one single `50 pt`
+    Liquid Glass row across all 5 page types (`Overview`, `Member`, `File`/Archive, `Artifact`,
+    `Web`) with symmetric `44 × 44 pt` circular glass buttons (`[ < ]  Overview  [ + ]`,
+    `[ < ]  Member  [ ⊞ ]`, `[ < ]  File  [ action ]`, `[ < ]  Artifact  [ reload ]`,
+    `[ < ]  Web  [ ••• ]`). Tapping `<` inside a subpage returns to `Overview` via `.fadeSwap`,
+    while a horizontal edge swipe from any subpage or Overview always slides the entire right drawer
+    off in one step back to the main chat and preserves the active subpage so swiping back from the
+    right edge returns straight to it. Every floating-bar drawer page (`MembersView.topBar`,
+    `PhoneArtifactPage`, `PhoneFilePage`; never `PhoneWebPage`) renders `TopEdgeBlur` behind its
+    bar controls and `MembersView` clips horizontally only (`HorizontalBoundsClip`, guarded by
+    `scripts/agent-state-check.js`).
 - **Drawer depth**: what slides
  over something else reads as on top of it. On the iPhone the chat pushed aside by Chats is a card
  with the screen's continuous corners (0 when closed, the screen's own radius when out), a

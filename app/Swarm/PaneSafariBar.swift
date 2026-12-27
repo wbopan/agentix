@@ -205,66 +205,50 @@ struct PaneSafariBar: View {
 
     var body: some View {
         let _ = Perf.count("body.PaneSafariBar")
-        let openTabs = nav.openPaneTabs(in: scopeID)
-        let useInlineTabs = !openTabs.isEmpty && !isDesktop
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
-                if useInlineTabs {
-                    if isFullWidthOverlay && availableWidth >= 300 {
-                        Button {
-                            nav.togglePane()
-                        } label: {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: Self.iconSize, weight: .semibold))
-                                .foregroundStyle(Color.primary)
-                                .frame(width: Self.circleSize, height: Self.circleSize)
-                                .glassControl(.circle)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Back to Chat")
-                        .accessibilityLabel("Back to Chat")
-                    }
-                    PaneOverviewHomeButton(isActive: !isSubpage)
-                    PaneInlineTabStrip(
-                        scopeID: scopeID,
-                        shown: shown,
-                        tabs: openTabs,
-                        fileController: fileController,
-                        onArtifactReload: onArtifactReload,
-                        onFileReload: onFileReload
-                    )
+                leadingSlot
+                centerSlot
                     .frame(maxWidth: .infinity)
-                    trailingInlineControls
-                } else {
-                    leadingSlot
-                    centerSlot
-                        .frame(maxWidth: .infinity)
-                    if !isSubpage && isFullWidthOverlay {
-                        PaneOverviewAddMenu(scopeID: scopeID, titlebarInteractive: titlebarInteractive)
-                    }
-                    if case .file = shown, let fileController {
-                        FileQuickActionButton(
-                            controller: fileController,
-                            size: Self.circleSize,
-                            iconSize: Self.iconSize,
-                            titlebarInteractive: titlebarInteractive
-                        )
-                    } else if case .web(let id) = shown, let tab = nav.webTabs[id], tab.url != nil {
-                        Button {
-                            withAnimation(Motion.quick) { tab.capturingRegion.toggle() }
-                        } label: {
-                            Image(systemName: tab.capturingRegion ? "xmark" : "viewfinder")
-                                .font(.system(size: Self.iconSize, weight: .semibold))
-                                .foregroundStyle(tab.capturingRegion ? Color.accentColor : Color.primary)
-                                .frame(width: Self.circleSize, height: Self.circleSize)
-                                .glassControl(.circle)
-                        }
-                        .buttonStyle(.plain)
-                        .help(tab.capturingRegion ? "Cancel Selection" : "Select Region")
-                        .accessibilityLabel(tab.capturingRegion ? "Cancel Selection" : "Select Region")
-                    }
-                    PaneSidebarToggle(darkSurface: isDesktop, statusColor: askingDot, titlebarInteractive: titlebarInteractive)
+                if !isSubpage && isFullWidthOverlay {
+                    PaneOverviewAddMenu(scopeID: scopeID, titlebarInteractive: titlebarInteractive)
                 }
+                if case .member(let id) = shown {
+                    Button {
+                        dismissKeyboard()
+                        nav.openInMain(id)
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: Self.iconSize - 1, weight: .semibold))
+                            .foregroundStyle(Color.primary)
+                            .frame(width: Self.circleSize, height: Self.circleSize)
+                            .glassControl(.circle)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open in Main")
+                    .accessibilityLabel("Open in Main")
+                } else if case .file = shown, let fileController {
+                    FileQuickActionButton(
+                        controller: fileController,
+                        size: Self.circleSize,
+                        iconSize: Self.iconSize,
+                        titlebarInteractive: titlebarInteractive
+                    )
+                } else if case .web(let id) = shown, let tab = nav.webTabs[id], tab.url != nil {
+                    Button {
+                        withAnimation(Motion.quick) { tab.capturingRegion.toggle() }
+                    } label: {
+                        Image(systemName: tab.capturingRegion ? "xmark" : "viewfinder")
+                            .font(.system(size: Self.iconSize, weight: .semibold))
+                            .foregroundStyle(tab.capturingRegion ? Color.accentColor : Color.primary)
+                            .frame(width: Self.circleSize, height: Self.circleSize)
+                            .glassControl(.circle)
+                    }
+                    .buttonStyle(.plain)
+                    .help(tab.capturingRegion ? "Cancel Selection" : "Select Region")
+                    .accessibilityLabel(tab.capturingRegion ? "Cancel Selection" : "Select Region")
+                }
+                PaneSidebarToggle(darkSurface: isDesktop, statusColor: askingDot, titlebarInteractive: titlebarInteractive)
             }
         }
         .padding(.horizontal, Self.horizontalPad)
@@ -281,115 +265,6 @@ struct PaneSafariBar: View {
             }
         }
 #endif
-    }
-
-    /// Safari-style trailing glass capsule grouping the contextual quick action with the pane toggle.
-    /// Every tab type keeps the exact same two-button capsule width (`circleSize * 2`) so switching
-    /// between Overview, Member, Artifact, File and Web never shifts the tab track's right edge.
-    @ViewBuilder
-    private var trailingInlineControls: some View {
-        if case .file = shown, let fileController {
-            HStack(spacing: 0) {
-                Button {
-                    fileController.triggerQuickAction()
-                } label: {
-                    Group {
-                        if fileController.shareLoading {
-                            NativeSpinner(size: Self.iconSize)
-                        } else {
-                            Image(systemName: fileController.quickActionSymbol)
-                                .font(.system(size: Self.iconSize, weight: .semibold))
-                                .foregroundStyle(fileController.quickActionActive ? Color.accentColor : Color.primary)
-                        }
-                    }
-                    .frame(width: Self.circleSize, height: Self.circleSize)
-                    .hitArea(.circle)
-                }
-                .buttonStyle(.plain)
-                .help(fileController.quickActionLabel)
-                .accessibilityLabel(fileController.quickActionLabel)
-
-                groupedSidebarToggle
-            }
-            .frame(height: Self.circleSize)
-            .glassControl(.capsule)
-        } else if case .web(let id) = shown, let tab = nav.webTabs[id] {
-            HStack(spacing: 0) {
-                if tab.url != nil {
-                    Button {
-                        withAnimation(Motion.quick) { tab.capturingRegion.toggle() }
-                    } label: {
-                        Image(systemName: tab.capturingRegion ? "xmark" : "viewfinder")
-                            .font(.system(size: Self.iconSize, weight: .semibold))
-                            .foregroundStyle(tab.capturingRegion ? Color.accentColor : Color.primary)
-                            .frame(width: Self.circleSize, height: Self.circleSize)
-                            .hitArea(.circle)
-                    }
-                    .buttonStyle(.plain)
-                    .help(tab.capturingRegion ? "Cancel Selection" : "Select Region")
-                    .accessibilityLabel(tab.capturingRegion ? "Cancel Selection" : "Select Region")
-                } else {
-                    Button {
-                        nav.openWeb(nil, in: scopeID)
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: Self.iconSize, weight: .medium))
-                            .foregroundStyle(Color.primary)
-                            .frame(width: Self.circleSize, height: Self.circleSize)
-                            .hitArea(.circle)
-                    }
-                    .buttonStyle(.plain)
-                    .help("New Web Page")
-                    .accessibilityLabel("New Web Page")
-                }
-
-                groupedSidebarToggle
-            }
-            .frame(height: Self.circleSize)
-            .glassControl(.capsule)
-        } else {
-            HStack(spacing: 0) {
-                Menu {
-                    PaneOverviewAddMenu.menuContent(nav: nav, scopeID: scopeID)
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: Self.iconSize, weight: .medium))
-                        .foregroundStyle(Color.primary)
-                        .frame(width: Self.circleSize, height: Self.circleSize)
-                        .hitArea(.circle)
-                }
-                .modifier(QuietMenu())
-                .help("Add")
-                .accessibilityLabel("Add")
-
-                groupedSidebarToggle
-            }
-            .frame(height: Self.circleSize)
-            .glassControl(.capsule)
-        }
-    }
-
-    private var groupedSidebarToggle: some View {
-        Button { nav.togglePane() } label: {
-            BarGlyph(kind: .pane, size: Self.glyphSize)
-                .foregroundStyle(Color.primary)
-                .frame(width: Self.circleSize, height: Self.circleSize)
-                .hitArea(.circle)
-                .overlay(alignment: .topTrailing) {
-                    if let askingDot {
-                        Circle()
-                            .fill(askingDot)
-                            .frame(width: 8, height: 8)
-                            .overlay(Circle().stroke(Color.paper, lineWidth: 1.5))
-                            .offset(x: -1, y: 1)
-                            .transition(.scale(scale: 0.4).combined(with: .opacity))
-                    }
-                }
-                .animatedSwap(askingDot, animation: Motion.pop)
-        }
-        .buttonStyle(.plain)
-        .help("Hide Right Pane")
-        .accessibilityLabel("Hide Right Pane")
     }
 
     @ViewBuilder
@@ -415,7 +290,31 @@ struct PaneSafariBar: View {
             }
             .buttonStyle(.plain)
             .modifier(GlassSurfaceModifier(darkSurface: isDesktop))
+            .help("Back to \(agentName(agent))")
             .accessibilityLabel("Back to \(agentName(agent))")
+        } else if isSubpage, stackedAgent == nil, availableWidth >= 380 {
+            Button {
+                dismissKeyboard()
+                nav.pane = .members
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: Self.iconSize - 1, weight: .semibold))
+                    Text("Overview")
+                        .font(.system(size: Self.labelSize, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(isDesktop ? Color.white : Color.primary)
+                .padding(.leading, 10)
+                .padding(.trailing, 12)
+                .frame(height: Self.circleSize)
+                .fixedSize()
+                .glassControl(.capsule, tint: isDesktop ? Color.darkGlassTint : nil)
+            }
+            .buttonStyle(.plain)
+            .modifier(GlassSurfaceModifier(darkSurface: isDesktop))
+            .help("Back to Overview")
+            .accessibilityLabel("Back to Overview")
         } else if isSubpage {
             Button {
                 dismissKeyboard()
@@ -429,7 +328,7 @@ struct PaneSafariBar: View {
             }
             .buttonStyle(.plain)
             .modifier(GlassSurfaceModifier(darkSurface: isDesktop))
-            .help(stackedAgent.map(agentName) ?? "Overview")
+            .help("Back to \(stackedAgent.map(agentName) ?? "Overview")")
             .accessibilityLabel("Back to \(stackedAgent.map(agentName) ?? "Overview")")
         } else if isFullWidthOverlay {
             Button {

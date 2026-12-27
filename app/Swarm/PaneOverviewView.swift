@@ -7,11 +7,14 @@ import AppKit
 import UIKit
 #endif
 
-// Native SwiftUI Level 1 Overview shared across Mac/iPad right pane and iPhone drawer.
-// Proposal A · Duet Stream: calm frameless paper stream of companion collateral for the current task
-// (delegated tracks with real status signals + inline deliverable thumbnails, deliverables grid,
-// workspace files, references, scheduled watches, and open webpages/desktops).
-// Single-turn step checklists live in the composer and Agent Detail, never here.
+// Native SwiftUI Overview shared across Mac/iPad right pane and iPhone drawer.
+// Proposal A · Calm State Stream: companion collateral for the current conversation without
+// multi-tab chrome or inline thread image clutter.
+// - Coordinator: deterministic 4-section thread list (Needs Attention, Working, Done, Earlier)
+//   with clear mission (`briefTitle`) + live status/milestone lines; deliverables & references
+//   live in `Files` (deduplicated, >7d artifacts collapsed); upcoming wakes live in `Scheduled`.
+// - Worker: workspace repo/branch, recent deliverables, workspace files, references, connected
+//   peers, and active background webpages/desktops.
 
 struct PaneOverviewView: View {
     @Environment(AppModel.self) private var model
@@ -25,6 +28,7 @@ struct PaneOverviewView: View {
 
     @State private var filter: OverviewFilter = .all
     @State private var showEarlier = false
+    @State private var showOlderArtifacts = false
     @State private var picking: IconPickerTarget?
     @State private var now: Double = Date().timeIntervalSince1970
 
@@ -32,7 +36,7 @@ struct PaneOverviewView: View {
     private var focusID: String { current.isEmpty ? scopeID : current }
 
     private var overview: SessionOverview {
-        model.resolvedOverview(for: focusID)
+        model.resolvedOverview(for: focusID, now: now)
     }
 
     private var availableFilters: [OverviewFilter] {
@@ -48,8 +52,12 @@ struct PaneOverviewView: View {
         return OverviewGrouping.mergedDeliverables(overview: overview, localArtifacts: local, sessionID: focusID)
     }
 
-    private var partitionedTracks: (active: [OverviewTrack], earlier: [OverviewTrack]) {
-        OverviewGrouping.partitionTracks(overview.tracks, now: now)
+    private var deliverableParts: (recent: [OverviewDeliverable], older: [OverviewDeliverable]) {
+        OverviewGrouping.partitionDeliverables(mergedDeliverables, now: now)
+    }
+
+    private var trackSections: OverviewTrackSections {
+        OverviewGrouping.partitionTrackSections(overview.tracks, now: now)
     }
 
     private var openWebTabs: [WebTab] { nav.webTabs(in: scopeID) }
@@ -77,13 +85,17 @@ struct PaneOverviewView: View {
             || !openDesktopMachines.isEmpty
     }
 
+    private var filesTabCount: Int {
+        deliverableParts.recent.count + overview.workspace.files.count + overview.references.count
+    }
+
     var body: some View {
         let _ = Perf.count("body.PaneOverviewView")
         let filters = availableFilters
         let activeFilter = effectiveFilter
         ScrollView {
             if hasAnyContent {
-                LazyVStack(alignment: .leading, spacing: 20) {
+                LazyVStack(alignment: .leading, spacing: 18) {
                     if !filters.isEmpty {
                         filterStrip(filters: filters, selected: activeFilter)
                     }
@@ -130,6 +142,7 @@ struct PaneOverviewView: View {
         .onChange(of: focusID) { _, _ in
             filter = .all
             showEarlier = false
+            showOlderArtifacts = false
             now = Date().timeIntervalSince1970
         }
         .task(id: "\(scopeID)|\(current)") {
@@ -159,12 +172,21 @@ struct PaneOverviewView: View {
         }
     }
 
-    // MARK: - Top Filter Strip (Proposal A)
+    // MARK: - Top Filter Strip (Proposal A: Threads | Files | Scheduled)
+
+    private func filterCount(for tab: OverviewFilter) -> Int? {
+        switch tab {
+        case .all: return nil
+        case .files: return filesTabCount > 0 ? filesTabCount : nil
+        case .scheduled: return overview.scheduled.isEmpty ? nil : overview.scheduled.count
+        }
+    }
 
     private func filterStrip(filters: [OverviewFilter], selected: OverviewFilter) -> some View {
         HStack(spacing: 4) {
             ForEach(filters, id: \.self) { tab in
                 let isSelected = tab == selected
+                let count = filterCount(for: tab)
                 Button {
                     guard !nav.isIgnoringDrawerTap else { return }
                     if !isSelected { Haptics.selection() }
@@ -172,16 +194,24 @@ struct PaneOverviewView: View {
                         filter = tab
                     }
                 } label: {
-                    Text(tab.title)
-                        .font(.ui(size: 13.5, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? Color.primary : Color.ink2)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                        .background(
-                            isSelected ? Color.pillFill : Color.clear,
-                            in: RoundedRectangle(cornerRadius: Corner.row, style: .continuous)
-                        )
-                        .hitArea(.rect)
+                    HStack(spacing: 5) {
+                        Text(tab.title)
+                            .font(.ui(size: 13.5, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? Color.primary : Color.ink2)
+                        if let count {
+                            Text("\(count)")
+                                .font(.ui(size: 11.5, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(Color(.tertiaryLabel))
+                        }
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                    .background(
+                        isSelected ? Color.pillFill : Color.clear,
+                        in: RoundedRectangle(cornerRadius: Corner.row, style: .continuous)
+                    )
+                    .hitArea(.rect)
                 }
                 .buttonStyle(.plain)
                 .padHoverHighlight()
@@ -191,7 +221,7 @@ struct PaneOverviewView: View {
         .padding(.top, 2)
     }
 
-    // MARK: - All Tab Content
+    // MARK: - Threads Tab Content (Proposal A)
 
     @ViewBuilder
     private var allContent: some View {
@@ -201,49 +231,58 @@ struct PaneOverviewView: View {
         let desktops = openDesktopMachines
 
         if ov.isCoordinator {
-            let parts = partitionedTracks
-            if !parts.active.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    sectionHeader("Active", count: parts.active.count)
+            let sections = trackSections
+
+            if !sections.needsAttention.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    attentionSectionHeader("Needs Attention", count: sections.needsAttention.count)
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(parts.active.enumerated()), id: \.element.id) { idx, track in
+                        ForEach(Array(sections.needsAttention.enumerated()), id: \.element.id) { idx, track in
                             if idx > 0 { streamDivider }
-                            trackRow(track, look: resolvedLook(for: track, in: looks), showInlineArtifacts: true)
+                            trackRow(track, look: resolvedLook(for: track, in: looks), bucket: .needsAttention)
                         }
                     }
                 }
-            } else if !ov.scheduled.isEmpty && parts.earlier.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    sectionHeader("Active")
-                    Text("All tracks are quiet. Scheduled watches are running in Scheduled.")
-                        .font(.ui(size: 13.5))
-                        .foregroundStyle(Color.ink2)
+            }
+
+            if !sections.working.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    sectionHeader("Working", count: sections.working.count)
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(sections.working.enumerated()), id: \.element.id) { idx, track in
+                            if idx > 0 { streamDivider }
+                            trackRow(track, look: resolvedLook(for: track, in: looks), bucket: .working)
+                        }
+                    }
                 }
             }
 
-            if !parts.earlier.isEmpty {
-                earlierSection(parts.earlier, looks: looks)
+            if !sections.done.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    sectionHeader("Done", count: sections.done.count)
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(sections.done.enumerated()), id: \.element.id) { idx, track in
+                            if idx > 0 { streamDivider }
+                            trackRow(track, look: resolvedLook(for: track, in: looks), bucket: .done)
+                        }
+                    }
+                }
             }
 
-            // Deliverables produced directly by the coordinator itself (if not already shown inline).
-            let selfDeliverables = mergedDeliverables.filter { $0.ownerName == nil || $0.ownerName == ov.agent }
-            if !selfDeliverables.isEmpty {
-                deliverablesGridSection(title: "Deliverables", items: Array(selfDeliverables.prefix(6)), showOwner: false)
-            }
-
-            if !ov.references.isEmpty {
-                referencesSection(ov.references)
+            if !sections.earlier.isEmpty {
+                earlierSection(sections.earlier, looks: looks)
             }
         } else {
-            // Standalone worker view: workspace header + deliverables grid + workspace files + references + connected.
+            // Standalone worker view: workspace context + recent deliverables + workspace files + references + connected.
             if let repo = ov.workspace.repo, !repo.isEmpty {
                 workspaceBadge(repo: repo, branch: ov.workspace.branch)
             } else if let cwd = ov.workspace.cwd, !cwd.isEmpty, !cwd.hasSuffix("/workspace") {
                 workspaceBadge(repo: (cwd as NSString).lastPathComponent, branch: nil)
             }
 
-            if !mergedDeliverables.isEmpty {
-                deliverablesGridSection(title: "Deliverables", items: mergedDeliverables, showOwner: false)
+            let delivParts = deliverableParts
+            if !delivParts.recent.isEmpty {
+                deliverablesListSection(title: "Deliverables", items: delivParts.recent, showOwner: false)
             }
 
             if !ov.workspace.files.isEmpty {
@@ -256,6 +295,10 @@ struct PaneOverviewView: View {
 
             if !ov.connected.isEmpty {
                 connectedSection(ov.connected, looks: looks)
+            }
+
+            if !delivParts.older.isEmpty {
+                olderArtifactsSection(delivParts.older, showOwner: false)
             }
         }
 
@@ -272,15 +315,15 @@ struct PaneOverviewView: View {
     @ViewBuilder
     private var filesContent: some View {
         let ov = overview
-        let deliverables = mergedDeliverables
+        let delivParts = deliverableParts
 
-        if deliverables.isEmpty && ov.workspace.files.isEmpty && ov.references.isEmpty && openWebTabs.isEmpty {
+        if delivParts.recent.isEmpty && delivParts.older.isEmpty && ov.workspace.files.isEmpty && ov.references.isEmpty && openWebTabs.isEmpty {
             ContentUnavailableView("No Files Yet", systemImage: "doc.on.doc")
                 .frame(maxWidth: .infinity)
                 .padding(.top, 36)
         } else {
-            if !deliverables.isEmpty {
-                deliverablesGridSection(title: "Deliverables", items: deliverables, showOwner: ov.isCoordinator)
+            if !delivParts.recent.isEmpty {
+                deliverablesListSection(title: "Recent Deliverables", items: delivParts.recent, showOwner: ov.isCoordinator)
             }
             if !ov.workspace.files.isEmpty {
                 workspaceFilesSection(ov.workspace.files)
@@ -290,6 +333,9 @@ struct PaneOverviewView: View {
             }
             if !openWebTabs.isEmpty {
                 webpagesSection(openWebTabs)
+            }
+            if !delivParts.older.isEmpty {
+                olderArtifactsSection(delivParts.older, showOwner: ov.isCoordinator)
             }
         }
     }
@@ -304,7 +350,7 @@ struct PaneOverviewView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.top, 36)
         } else {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 sectionHeader("Upcoming", count: items.count)
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(items.enumerated()), id: \.element.rowKey) { idx, item in
@@ -316,92 +362,114 @@ struct PaneOverviewView: View {
         }
     }
 
-    // MARK: - Track Rows (Frameless Duet Stream)
+    // MARK: - Track Rows (Frameless Calm State Stream — Zero Inline Images)
 
-    private func trackRow(_ track: OverviewTrack, look: Look, showInlineArtifacts: Bool) -> some View {
+    private enum TrackBucket {
+        case needsAttention
+        case working
+        case done
+        case earlier
+    }
+
+    private func trackRow(_ track: OverviewTrack, look: Look, bucket: TrackBucket) -> some View {
         let peer = track.asPeerAgent
-        let statusTint: Color? = switch track.status {
-        case .needsInput: .orange
-        case .ready: .green
-        case .working: Color.ink2
-        case .idle: nil
+        let isLiveWorking = track.status == .working
+        let isWatchOnly = bucket == .working && !isLiveWorking && track.hasScheduledWatch
+        let mission = plain(track.missionText)
+        let detail = plain(track.statusDetailText)
+
+        let statusBadge: (label: String, tint: Color, weight: Font.Weight)? = switch bucket {
+        case .needsAttention:
+            if track.status == .needsInput {
+                ("Waiting", .orange, .semibold)
+            } else {
+                ("Unread", Color.accentColor, .semibold)
+            }
+        case .working:
+            isLiveWorking ? ("Working", Color.primary, .medium) : nil
+        case .done, .earlier:
+            nil
         }
 
-        return VStack(alignment: .leading, spacing: 10) {
-            Button {
-                guard !nav.isIgnoringDrawerTap else { return }
-                if let session = track.session { onOpenPeer(session) }
-            } label: {
-                HStack(alignment: .top, spacing: 11) {
-                    AgentIcon(look: look, size: 28, state: model.agentState(peer))
-                        .padding(.top, 1)
+        return Button {
+            guard !nav.isIgnoringDrawerTap else { return }
+            if let session = track.session { onOpenPeer(session) }
+        } label: {
+            HStack(alignment: .top, spacing: 11) {
+                AgentIcon(look: look, size: 28, state: model.agentState(peer))
+                    .padding(.top, 1)
 
-                    VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(track.label)
+                            .font(.ui(size: 14.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if track.subagent {
+                            Text("Subagent")
+                                .font(.ui(size: 11, weight: .medium))
+                                .foregroundStyle(Color.ink2)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Color.pillFill, in: Capsule())
+                        }
+                        Spacer(minLength: 6)
+                        trackRightMeta(track, isWatchOnly: isWatchOnly)
+                    }
+
+                    if !mission.isEmpty {
+                        model.agentText(mission, size: 13)
+                            .font(.ui(size: 13))
+                            .foregroundStyle(Color.ink2)
+                            .lineLimit(1)
+                            .agentSpans()
+                    }
+
+                    if let statusBadge {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(track.label)
-                                .font(.ui(size: 14.5, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            if track.subagent {
-                                Text("Subagent")
-                                    .font(.ui(size: 11, weight: .medium))
+                            Text(statusBadge.label)
+                                .font(.ui(size: 12.5, weight: statusBadge.weight))
+                                .foregroundStyle(statusBadge.tint)
+                                .fixedSize()
+                            if !detail.isEmpty {
+                                model.agentText(detail, size: 12.5)
+                                    .font(.ui(size: 12.5))
                                     .foregroundStyle(Color.ink2)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1)
-                                    .background(Color.pillFill, in: Capsule())
-                            }
-                            Spacer(minLength: 6)
-                            if let timeText = trackTimestamp(track) {
-                                Text(timeText)
-                                    .font(.ui(size: 12))
-                                    .monospacedDigit()
-                                    .foregroundStyle(Color(.tertiaryLabel))
-                            }
-                        }
-
-                        if statusTint != nil || !track.summary.isEmpty {
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                if let statusTint {
-                                    Text(track.status.label)
-                                        .font(.ui(size: 13, weight: track.status == .working ? .medium : .semibold))
-                                        .foregroundStyle(statusTint)
-                                        .fixedSize()
-                                }
-                                if !track.summary.isEmpty {
-                                    model.agentText(plain(track.summary), size: 13)
-                                        .font(.ui(size: 13))
-                                        .foregroundStyle(Color.ink2)
-                                        .lineLimit(1)
-                                        .agentSpans()
-                                }
+                                    .lineLimit(1)
+                                    .agentSpans()
                             }
                         }
                     }
                 }
-                .padding(.vertical, 10)
-                .hitArea(.rect)
             }
-            .buttonStyle(OverviewRowButtonStyle())
-            .disabled(track.session == nil)
-            .contextMenu {
-                if let conv = track.session { AgentMenu(id: conv) }
-            }
+            .padding(.vertical, 9)
+            .hitArea(.rect)
+        }
+        .buttonStyle(OverviewRowButtonStyle())
+        .disabled(track.session == nil)
+        .contextMenu {
+            if let conv = track.session { AgentMenu(id: conv) }
+        }
+    }
 
-            if showInlineArtifacts, !track.artifacts.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(track.artifacts) { item in
-                            OverviewDeliverableCard(item: item, compact: true, showOwner: false) {
-                                openDeliverable(item)
-                            }
-                            .frame(width: 132)
-                            .contextMenu { deliverableContextMenu(item) }
-                            .onDrag { deliverableDragProvider(item) }
-                        }
-                    }
+    @ViewBuilder
+    private func trackRightMeta(_ track: OverviewTrack, isWatchOnly: Bool) -> some View {
+        HStack(spacing: 6) {
+            if let wake = track.nextWake, wake > 0 {
+                HStack(spacing: 3) {
+                    Image(systemName: "clock")
+                        .font(.system(size: ui(10.5), weight: .medium))
+                    Text(isWatchOnly ? "Next \(clock(wake))" : clock(wake))
+                        .font(.ui(size: 12))
+                        .monospacedDigit()
                 }
-                .padding(.leading, 39)
-                .padding(.bottom, 10)
+                .foregroundStyle(Color(.tertiaryLabel))
+            }
+            if !isWatchOnly, let timeText = trackTimestamp(track) {
+                Text(timeText)
+                    .font(.ui(size: 12))
+                    .monospacedDigit()
+                    .foregroundStyle(Color(.tertiaryLabel))
             }
         }
     }
@@ -437,7 +505,7 @@ struct PaneOverviewView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
                         if idx > 0 { streamDivider }
-                        trackRow(track, look: resolvedLook(for: track, in: looks), showInlineArtifacts: false)
+                        trackRow(track, look: resolvedLook(for: track, in: looks), bucket: .earlier)
                     }
                 }
                 .transition(.opacity)
@@ -446,18 +514,23 @@ struct PaneOverviewView: View {
     }
 
     private func connectedSection(_ tracks: [OverviewTrack], looks: [String: Look]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             sectionHeader("Connected", count: tracks.count)
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
                     if idx > 0 { streamDivider }
-                    trackRow(track, look: resolvedLook(for: track, in: looks), showInlineArtifacts: false)
+                    let bucket: TrackBucket = switch track.status {
+                    case .needsInput, .ready: .needsAttention
+                    case .working: .working
+                    case .idle: track.hasScheduledWatch ? .working : .done
+                    }
+                    trackRow(track, look: resolvedLook(for: track, in: looks), bucket: bucket)
                 }
             }
         }
     }
 
-    // MARK: - Deliverables, Workspace & References
+    // MARK: - Deliverables, Workspace & References (Compact Lists in Files / Worker)
 
     private func workspaceBadge(repo: String, branch: String?) -> some View {
         HStack(spacing: 8) {
@@ -482,27 +555,59 @@ struct PaneOverviewView: View {
         .background(Color.pillFill, in: RoundedRectangle(cornerRadius: Corner.tile, style: .continuous))
     }
 
-    private func deliverablesGridSection(title: String, items: [OverviewDeliverable], showOwner: Bool) -> some View {
-        let columns = [
-            GridItem(.flexible(), spacing: 10),
-            GridItem(.flexible(), spacing: 10),
-        ]
-        return VStack(alignment: .leading, spacing: 10) {
+    private func deliverablesListSection(title: String, items: [OverviewDeliverable], showOwner: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
             sectionHeader(title, count: items.count)
-            LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(items) { item in
-                    OverviewDeliverableCard(item: item, compact: false, showOwner: showOwner) {
-                        openDeliverable(item)
-                    }
-                    .contextMenu { deliverableContextMenu(item) }
-                    .onDrag { deliverableDragProvider(item) }
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                    if idx > 0 { compactDivider }
+                    fileOrRefRow(item: item, subtitle: deliverableSubtitle(item, showOwner: showOwner))
                 }
             }
         }
     }
 
+    private func olderArtifactsSection(_ items: [OverviewDeliverable], showOwner: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                guard !nav.isIgnoringDrawerTap else { return }
+                Haptics.selection()
+                withAnimation(reduceMotion ? nil : Motion.standard) {
+                    showOlderArtifacts.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text("Older Artifacts")
+                        .font(.ui(size: 13.5, weight: .semibold))
+                        .foregroundStyle(Color.ink2)
+                    Text("\(items.count)")
+                        .font(.ui(size: 12, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(Color(.tertiaryLabel))
+                    Spacer(minLength: 0)
+                    Image(systemName: showOlderArtifacts ? "chevron.up" : "chevron.down")
+                        .font(.system(size: ui(11), weight: .semibold))
+                        .foregroundStyle(Color(.tertiaryLabel))
+                }
+                .padding(.vertical, 6)
+                .hitArea(.rect)
+            }
+            .buttonStyle(.plain)
+
+            if showOlderArtifacts {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                        if idx > 0 { compactDivider }
+                        fileOrRefRow(item: item, subtitle: deliverableSubtitle(item, showOwner: showOwner))
+                    }
+                }
+                .transition(.opacity)
+            }
+        }
+    }
+
     private func workspaceFilesSection(_ files: [OverviewDeliverable]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             sectionHeader("Workspace Files", count: files.count)
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(files.enumerated()), id: \.element.id) { idx, file in
@@ -514,7 +619,7 @@ struct PaneOverviewView: View {
     }
 
     private func referencesSection(_ refs: [OverviewDeliverable]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             sectionHeader("References", count: refs.count)
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(refs.enumerated()), id: \.element.id) { idx, ref in
@@ -536,11 +641,18 @@ struct PaneOverviewView: View {
                     .foregroundStyle(Color.ink2)
                     .frame(width: 24, height: 24)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.name)
-                        .font(.ui(size: 14, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    HStack(spacing: 6) {
+                        Text(item.name)
+                            .font(.ui(size: 14, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if item.needsReview == true {
+                            Circle()
+                                .fill(Color.orange)
+                                .frame(width: 6, height: 6)
+                        }
+                    }
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
                             .font(.ui(size: 12.5))
@@ -552,7 +664,7 @@ struct PaneOverviewView: View {
                 Spacer(minLength: 6)
                 disclosureChevron
             }
-            .padding(.vertical, 9)
+            .padding(.vertical, 8)
             .hitArea(.rect)
         }
         .buttonStyle(OverviewRowButtonStyle())
@@ -666,7 +778,7 @@ struct PaneOverviewView: View {
                         .padding(.top, 4)
                 }
             }
-            .padding(.vertical, 10)
+            .padding(.vertical, 9)
             .hitArea(.rect)
         }
         .buttonStyle(OverviewRowButtonStyle())
@@ -678,10 +790,10 @@ struct PaneOverviewView: View {
         }
     }
 
-    // MARK: - Open Webpages & Remote Desktop (Preserved When Active)
+    // MARK: - Open Webpages & Remote Desktop (Preserved Without Multi-Tab Chrome)
 
     private func webpagesSection(_ pages: [WebTab]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
                 sectionHeader("Webpages", count: pages.count)
                 Button {
@@ -708,7 +820,7 @@ struct PaneOverviewView: View {
     }
 
     private func remoteDesktopSection(_ machines: [Machine]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             sectionHeader("Remote Desktop", count: machines.count)
             VStack(spacing: 0) {
                 ForEach(Array(machines.enumerated()), id: \.element.id) { index, machine in
@@ -748,7 +860,22 @@ struct PaneOverviewView: View {
         if track.subagent, let since = track.since, since > 0 {
             return Self.ran(since)
         }
-        return track.effectiveTs > 0 ? ago(track.effectiveTs) : nil
+        return track.stableTs > 0 ? ago(track.stableTs) : nil
+    }
+
+    private func deliverableSubtitle(_ item: OverviewDeliverable, showOwner: Bool) -> String? {
+        var parts: [String] = []
+        if showOwner, let owner = item.ownerLabel, !owner.isEmpty {
+            parts.append(owner)
+        } else if let badge = item.badge, !badge.isEmpty {
+            parts.append(badge)
+        } else if let summary = item.summary, !summary.isEmpty {
+            parts.append(plainPreview(summary, maxChars: 64))
+        }
+        if let mtime = item.mtime, mtime > 0 {
+            parts.append(ago(mtime))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "  ")
     }
 
     private func workspaceSubtitle(_ file: OverviewDeliverable) -> String? {
@@ -782,6 +909,22 @@ struct PaneOverviewView: View {
     }
 
     // MARK: - Primitives
+
+    private func attentionSectionHeader(_ title: String, count: Int) -> some View {
+        HStack(alignment: .center, spacing: 6) {
+            Circle()
+                .fill(Color.orange)
+                .frame(width: 6, height: 6)
+            Text(title)
+                .font(.ui(size: 13.5, weight: .semibold))
+                .foregroundStyle(Color.orange)
+            Spacer(minLength: 0)
+            Text("\(count)")
+                .font(.ui(size: 12, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(Color(.tertiaryLabel))
+        }
+    }
 
     private func sectionHeader(_ title: String, count: Int? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -881,7 +1024,7 @@ private struct OverviewWebpageRow: View {
                 .font(.system(size: ui(11.5), weight: .semibold))
                 .foregroundStyle(Color(.tertiaryLabel))
         }
-        .padding(.vertical, 9)
+        .padding(.vertical, 8)
         .onHover { hovering = $0 }
         .contextMenu {
             if let url = tab.url {
@@ -962,7 +1105,7 @@ private struct OverviewDesktopRow: View {
                 .font(.system(size: ui(11.5), weight: .semibold))
                 .foregroundStyle(Color(.tertiaryLabel))
         }
-        .padding(.vertical, 9)
+        .padding(.vertical, 8)
         .onHover { hovering = $0 }
     }
 }

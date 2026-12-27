@@ -1,5 +1,5 @@
-description: Read before changing Overview 24h signal expiry, track reconciliation, References URL filtering, or deliverable link actions across Hub and Swift clients.
-updated: 2026-12-26
+description: Read before changing Overview 24h signal expiry, 4-section track grouping, stable sorting, deliverable deduplication, References URL filtering, or deliverable link actions across Hub and Swift clients.
+updated: 2026-12-27
 
 # Hub and Client Overview State Reconciliation
 
@@ -23,3 +23,9 @@ updated: 2026-12-26
 
 - **Do not trust `URL(string:)` on Hub deliverable URLs or bypass `WebTab.browserURL`**: Hub populates non-link deliverables (images, HTML, artifacts) with site-relative paths (`/v1/fs/...`, `/v1/sessions/<id>/brain/...`), for which Swift's `URL(string:)` still returns a non-`nil` schemeless URL. Showing `Copy Link` or calling `PlatformApp.open(url)` on raw strings leaks broken relative paths, permits arbitrary non-HTTP schemes, and opens `http://localhost:...` on the iOS device's own localhost instead of the remote machine.
   - **Invariant**: Gate `Copy Link` and `Open in Browser` strictly on `OverviewDeliverable.externalWebURL` (`http`/`https` scheme + non-empty `host`), and always route `Open in Browser` through `WebTab(url: url, node: ...).browserURL ?? url` (PR #120).
+
+## Scheduled-watch visibility, sort stability, and artifact deduplication
+
+- **Never drop idle `hasScheduledWatch` tracks from the main `Threads` view**: Active long-running workers frequently set self-wakes (`post(at)`); dropping them inside `placeAsIdle` made flagship workers vanish completely between turns. Keep idle scheduled-watch tracks inside `Working` (sorted stably by `nextWake` asc) after live `.working` tracks (`OverviewModels.swift`).
+- **Anchor Overview ordering on real posts/messages, not `last_work` or `sum.updated`**: Mixing `steps` tool timestamps (`last_work`) and transcript file `mtime` (`sum.updated`) into `last_ts` caused idle threads to leapfrog each other with zero new messages. In `hub/src/hub/overview.ts`, compute `last_ts` from `max(created, lastPost, lastUserMessage, unreadAt)` whenever any post/message/unread exists (falling back to `last_work`/`sum.updated` only before first post/message), and query the latest *titled* board post separately because `send_message` overwrites `agents.last_post` with an untitled post. In Swift (`OverviewTrack.stableTs`), anchor on `lastTs` and pass the view's frozen `@State now` into `resolvedOverview(for:now:)`.
+- **Canonicalize `~/artifacts/<scope>/<rel>` vs expanded `/home|Users/<user>/artifacts/<scope>/<rel>` paths**: Hub R2 `listArtifacts` emits `~/artifacts/...` (`machine: "cloud"`) while Runner `/artifacts` emits `/home/.../artifacts/...` (`machine: nil`). Normalize both to `artifact:<scope>/<rel>` (plus `(session, relPath)`) in `overview.ts` and `OverviewGrouping.mergedDeliverables` while keeping distinct cross-machine non-artifact paths (e.g. `/tmp/a.png`) separate.

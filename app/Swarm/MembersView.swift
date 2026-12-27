@@ -7,13 +7,12 @@ private struct PhonePaneFace: Equatable {
     let shown: Nav.Pane
 }
 
-/// iPhone full-width right drawer: Overview plus opened companion tabs on one single 50pt Liquid
-/// Glass top bar via the Safari-style numbered tab switcher (`PhoneTrailingGlassCluster` +
-/// `PhoneTabSwitcherDropdown`). Opening or switching tabs swaps cleanly in place with a subtle
-/// content crossfade (`fadeSwap`), while a horizontal edge swipe always slides the whole right
-/// drawer off in one step back to the main chat (preserving the active tab for the next swipe in).
+/// iPhone full-width right drawer: standard hierarchical Overview + `<` Back navigation on one
+/// single 50pt Liquid Glass top bar (no multi-tab switcher). Tapping `<` returns to Overview
+/// (or closes to main chat from Overview), while a horizontal edge swipe always slides the whole
+/// right drawer off in one step directly back to main chat (preserving the active subpage for the
+/// next swipe in).
 struct MembersView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(AppModel.self) private var model
     @Environment(Nav.self) private var nav
     let scopeID: String
@@ -32,39 +31,19 @@ struct MembersView: View {
 
     var body: some View {
         let _ = Perf.count("body.MembersView")
-        // Read `@Observable` switcher & tab state unconditionally outside `GeometryReader`
-        // without short-circuiting `&&` so SwiftUI always tracks toggles reliably.
-        let _ = nav.phoneTabSwitcherOpen
-        let _ = nav.openPaneTabs(in: scopeID)
-        let switcherOpen = nav.isPhoneTabSwitcherVisible(in: scopeID)
         let shown = nav.pane
         GeometryReader { geo in
             let width = geo.size.width
-            ZStack(alignment: .top) {
-                layer(shown)
-                    .frame(width: width, height: geo.size.height)
-                    .background(Color.paper.ignoresSafeArea())
-                    .allowsHitTesting(!switcherOpen)
-                    .accessibilityHidden(switcherOpen)
-                    .fadeSwap(
-                        PhonePaneFace(scope: scopeID, shown: shown),
-                        top: windowTopInset + Self.topBarHeight,
-                        enabled: nav.drawer == .swarm
-                    )
-
-                if switcherOpen {
-                    PhoneTabSwitcherDropdown(
-                        scopeID: scopeID,
-                        focusID: current.isEmpty ? scopeID : current,
-                        shown: shown,
-                        containerSize: geo.size
-                    )
-                    .zIndex(20)
-                }
-            }
-            .animation(reduceMotion ? nil : Motion.surface, value: switcherOpen)
-            .frame(width: width, height: geo.size.height, alignment: .top)
-            .clipShape(HorizontalBoundsClip())
+            layer(shown)
+                .frame(width: width, height: geo.size.height)
+                .background(Color.paper.ignoresSafeArea())
+                .fadeSwap(
+                    PhonePaneFace(scope: scopeID, shown: shown),
+                    top: windowTopInset + Self.topBarHeight,
+                    enabled: nav.drawer == .swarm
+                )
+                .frame(width: width, height: geo.size.height, alignment: .top)
+                .clipShape(HorizontalBoundsClip())
         }
         .background(Color.paper.ignoresSafeArea())
         .background {
@@ -75,22 +54,11 @@ struct MembersView: View {
         .onChange(of: nav.pane, initial: true) { _, next in
             if case .web(let id) = next { nav.touch(id) }
         }
-        .onChange(of: nav.drawer) { _, next in
-            if next != .swarm, nav.phoneTabSwitcherOpen {
-                nav.phoneTabSwitcherOpen = false
-            }
-        }
         .onChange(of: scopeID) { oldScope, newScope in
             if SwarmRouting.resolvedSession(oldScope, replacements: model.createdNew) == newScope {
                 return
             }
-            nav.phoneTabSwitcherOpen = false
             if nav.pane != .members { nav.resetPhonePane(afterSlide: true) }
-        }
-        .onDisappear {
-            if nav.phoneTabSwitcherOpen {
-                nav.phoneTabSwitcherOpen = false
-            }
         }
         .sheet(item: $agentCard, onDismiss: {
             if let action = pendingAgentCardAction {
@@ -176,39 +144,26 @@ struct MembersView: View {
 
                         Spacer(minLength: 0)
 
-                        PhoneTrailingGlassCluster(scopeID: scopeID, shown: shown) { slotWidth in
-                            if isOverview {
-                                Menu {
-                                    PaneOverviewAddMenu.menuContent(nav: nav, scopeID: scopeID)
-                                } label: {
-                                    Image(systemName: "plus")
-                                        .font(.system(size: PaneSafariBar.iconSize, weight: .medium))
-                                        .foregroundStyle(Color.primary)
-                                        .frame(width: slotWidth, height: PaneSafariBar.circleSize)
-                                        .hitArea(.rect)
-                                }
-                                .modifier(QuietMenu())
-                                .accessibilityLabel("Add")
-                            } else {
-                                Button {
-                                    nav.close()
-                                } label: {
-                                    BarGlyph(kind: .pane, size: PaneSafariBar.glyphSize)
-                                        .foregroundStyle(Color.primary)
-                                        .frame(width: slotWidth, height: PaneSafariBar.circleSize)
-                                        .hitArea(.rect)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Hide Right Pane")
+                        if isOverview {
+                            PaneOverviewAddMenu(scopeID: scopeID)
+                        } else {
+                            Button {
+                                nav.close()
+                            } label: {
+                                BarGlyph(kind: .pane, size: PaneSafariBar.glyphSize)
+                                    .foregroundStyle(Color.primary)
+                                    .frame(width: PaneSafariBar.circleSize, height: PaneSafariBar.circleSize)
+                                    .glassControl(.circle)
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Hide Right Pane")
                         }
                     }
                 }
 
-                // Symmetric horizontal clearance matching the 88pt paired trailing capsule so
-                // Overview stays strictly centered with zero horizontal shift between 0 and N tabs.
+                // Symmetric horizontal clearance matching the leading/trailing 44pt glass circles.
                 center()
-                    .padding(.horizontal, PhoneTabMetrics.pairedWidth + 8)
+                    .padding(.horizontal, PaneSafariBar.circleSize + 8)
             }
             .padding(.horizontal, Self.topBarHorizontalPad)
             .padding(.top, Self.topBarTopPad)

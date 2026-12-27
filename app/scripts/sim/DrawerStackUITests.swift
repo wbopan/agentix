@@ -1,12 +1,11 @@
 import Foundation
 import XCTest
 
-/// iPhone right drawer as a browser-like companion pane:
-/// - Swiping right from the left edge on any tab (worker, web, Overview) slides directly back to
-///   the main chat in one step, preserving the active tab.
-/// - Swiping left from the right edge of the main chat returns directly to that same active tab.
-/// - Re-opening an already-open session switches to its existing tab without creating duplicates.
-/// - Tapping the top-left `<` button inside a subpage still returns cleanly to Overview.
+/// iPhone right drawer as a standard hierarchical companion pane (`Overview` root + `<` Back):
+/// - Swiping right from the left edge on any subpage (worker, web, Overview) slides directly back
+///   to the main chat in one step, preserving the active subpage.
+/// - Swiping left from the right edge of the main chat returns directly to that same active subpage.
+/// - Tapping the top-left `<` button inside a subpage returns cleanly to Overview (no tab switcher).
 @MainActor
 final class DrawerStackUITests: XCTestCase {
     private func wait(_ seconds: TimeInterval) {
@@ -74,30 +73,27 @@ final class DrawerStackUITests: XCTestCase {
             shot("2-after-tap")
         }
         XCTAssertTrue(back.exists, "worker page not opened")
-        let oneTab = app.buttons["1 Open Tab"].firstMatch
-        XCTAssertTrue(oneTab.waitForExistence(timeout: 4), "expected 1 Open Tab after opening worker")
+        XCTAssertFalse(app.buttons["1 Open Tab"].firstMatch.exists, "retired tab switcher should not appear")
         wait(3)
         shot("2-worker")
 
-        // Left-edge swipe from worker tab must slide directly back to main chat.
+        // Left-edge swipe from worker subpage must slide directly back to main chat.
         swipeFromLeftEdge(app)
-        XCTAssertTrue(show.waitForExistence(timeout: 4), "left-edge swipe from worker tab did not return directly to main chat")
+        XCTAssertTrue(show.waitForExistence(timeout: 4), "left-edge swipe from worker subpage did not return directly to main chat")
         shot("3-back-to-chat")
 
-        // Right-edge swipe from main chat must return directly to the same worker tab (still 1 Open Tab).
+        // Right-edge swipe from main chat must return directly to the same worker subpage.
         swipeFromRightEdge(app)
-        XCTAssertTrue(back.waitForExistence(timeout: 4), "right-edge swipe did not return directly to the active worker tab")
-        XCTAssertTrue(oneTab.exists, "active worker tab count changed unexpectedly")
+        XCTAssertTrue(back.waitForExistence(timeout: 4), "right-edge swipe did not return directly to the active worker subpage")
         shot("3b-returned-to-worker")
 
-        // Back button tap returns to Overview; tapping the same worker again must reuse the existing tab (still 1 Open Tab).
+        // Back button tap returns to Overview; tapping the same worker again opens cleanly.
         back.tap()
         wait(1)
         XCTAssertTrue(app.buttons["Back to Chat"].firstMatch.waitForExistence(timeout: 4), "Back tap did not return to Overview")
         agent.tap()
         XCTAssertTrue(back.waitForExistence(timeout: 5), "re-tapping worker did not switch back to it")
-        XCTAssertTrue(oneTab.waitForExistence(timeout: 4), "re-opening the same worker created a duplicate tab")
-        XCTAssertFalse(app.buttons["2 Open Tabs"].firstMatch.exists, "duplicate tab created for the same worker")
+        XCTAssertFalse(app.buttons["1 Open Tab"].firstMatch.exists, "retired tab switcher should not appear")
         back.tap()
         wait(1)
 
@@ -192,12 +188,11 @@ final class DrawerStackUITests: XCTestCase {
             XCTAssertTrue(text.contains("-r1"), "expected mock server to recycle the member session")
         }
 
-        // After recycle, Back label must still be "Back to Overview" (stack depth 1, not 2)
-        // and open tab count must remain deduplicated at 1.
+        // After recycle, Back label must still be "Back to Overview" (stack depth 1, not 2).
         XCTAssertTrue(backToOverview.waitForExistence(timeout: 4),
                       "recycled member pushed a duplicate onto phoneStack instead of replacing in place")
-        XCTAssertTrue(app.buttons["1 Open Tab"].firstMatch.waitForExistence(timeout: 4),
-                      "recycled member duplicated its tab instead of updating in place")
+        XCTAssertFalse(app.buttons["1 Open Tab"].firstMatch.exists,
+                       "retired tab switcher should not appear after recycle")
 
         // Left-edge swipe from recycled member slides directly back to main chat; right-edge swipe returns to it.
         swipeFromLeftEdge(app)
@@ -216,12 +211,11 @@ final class DrawerStackUITests: XCTestCase {
                       "Overview not visible after Back tap on recycled member")
     }
 
-    /// Proposal B single-row Safari tab switcher verification:
-    /// - 0 tabs on Overview hides `[N]` and keeps `[ < ] Overview [ + ]`
-    /// - Opening member, artifact, and web pages shows `[ op | N ]` on one 50pt row
-    /// - Tapping `[N]` opens the floating Liquid Glass dropdown with Overview, open tabs,
-    ///   per-row `×` close (keeping dropdown open while tabs remain), and `Close All`.
-    func testSingleRowTabSwitcher() throws {
+    /// Standard hierarchical iPhone right drawer verification (no tab switcher):
+    /// - Overview shows `[ < ] Overview [ + ]` with no Open Tab switcher button
+    /// - Opening member, artifact, and web pages shows clean `<` Back to Overview + single trailing action
+    /// - Swiping right from any subpage still slides directly back to main chat and preserves the subpage.
+    func testHierarchicalRightDrawer() throws {
         continueAfterFailure = true
         let env = ProcessInfo.processInfo.environment
         let app = XCUIApplication()
@@ -248,97 +242,46 @@ final class DrawerStackUITests: XCTestCase {
         show.tap()
         XCTAssertTrue(app.staticTexts["Overview"].firstMatch.waitForExistence(timeout: 5))
         wait(1.0)
-        // 0 tabs: Add exists, no Open Tab switcher button yet.
         XCTAssertTrue(app.buttons["Add"].firstMatch.exists)
         XCTAssertFalse(app.buttons["1 Open Tab"].firstMatch.exists)
-        shot("b-1-overview-0tabs")
+        shot("h-1-overview")
 
-        // Open a peer worker -> 1 Open Tab.
+        // Open a peer worker -> `<` Back to Overview + single Hide Right Pane button (no tab switcher).
         let workerCandidates = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'ui-builder' OR label BEGINSWITH 'table-fixer'"))
         XCTAssertTrue(workerCandidates.firstMatch.waitForExistence(timeout: 8))
         let agent = workerCandidates.allElementsBoundByIndex.first(where: \.isHittable) ?? workerCandidates.firstMatch
         agent.tap()
-        let oneTab = app.buttons["1 Open Tab"].firstMatch
-        XCTAssertTrue(oneTab.waitForExistence(timeout: 5), "1 Open Tab switcher button missing on member page")
+        XCTAssertTrue(app.buttons["Back to Overview"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["1 Open Tab"].firstMatch.exists)
         wait(1.5)
-        shot("b-2-member-1tab")
+        shot("h-2-member")
 
-        // Back to Overview -> still shows [ + | 1 ] while Overview stays centered.
+        // Back to Overview -> centered Overview, Add button, zero tab switcher.
         app.buttons["Back to Overview"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Overview"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(oneTab.waitForExistence(timeout: 4), "1 Open Tab switcher button missing on Overview")
+        XCTAssertTrue(app.buttons["Add"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["1 Open Tab"].firstMatch.exists)
         wait(0.8)
-        shot("b-3-overview-1tab")
+        shot("h-3-back-overview")
 
-        // Open an artifact from Overview deliverables -> 2 Open Tabs; left-edge swipe returns
-        // directly to main chat and right-edge swipe returns directly to the artifact tab.
-        let artifactBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS 'plan.md'")).firstMatch
-        if artifactBtn.waitForExistence(timeout: 4) {
-            artifactBtn.tap()
-            wait(1.5)
-            shot("b-4-artifact-2tabs")
-            swipeFromLeftEdge(app)
-            XCTAssertTrue(show.waitForExistence(timeout: 4), "left-edge swipe from artifact tab did not return directly to main chat")
-            swipeFromRightEdge(app)
-            XCTAssertTrue(app.buttons["Reload"].firstMatch.waitForExistence(timeout: 4), "right-edge swipe did not return directly to artifact tab")
-        }
-
-        // Open dropdown -> tap New Web Page -> URL edit expands full-width, then cancel URL edit to verify [ ••• | N ].
-        let tabsBtn = app.buttons.matching(NSPredicate(format: "label ENDSWITH 'Open Tab' OR label ENDSWITH 'Open Tabs'")).firstMatch
-        XCTAssertTrue(tabsBtn.waitForExistence(timeout: 5))
-        tabsBtn.tap()
-        let newWeb = app.buttons["New Web Page"].firstMatch
-        XCTAssertTrue(newWeb.waitForExistence(timeout: 4), "Tab dropdown did not show New Web Page")
-        wait(0.6)
-        shot("b-5-dropdown-open")
-        newWeb.tap()
-        wait(1.0)
-        shot("b-6-web-editing")
-
-        // Dismiss URL editing to reveal resting address bar + [ ••• | N ].
-        let cancelBtn = app.buttons["Cancel"].firstMatch
-        if cancelBtn.waitForExistence(timeout: 3) {
-            cancelBtn.tap()
+        // Switch to Files tab and open an artifact if present.
+        let filesTab = app.buttons["Files"].firstMatch
+        if filesTab.waitForExistence(timeout: 3) {
+            filesTab.tap()
             wait(0.8)
-        }
-        XCTAssertTrue(tabsBtn.waitForExistence(timeout: 5), "Tab switcher did not reappear after cancelling URL edit")
-        let countBeforeDupBlank = tabsBtn.label
-        shot("b-7-web-resting")
-
-        // Tapping bottom-bar New Web Page while a blank page already exists must reuse it (no duplicate blank tab).
-        let bottomNewWeb = app.buttons["New Web Page"].firstMatch
-        if bottomNewWeb.waitForExistence(timeout: 3) {
-            bottomNewWeb.tap()
-            wait(0.6)
-            if cancelBtn.waitForExistence(timeout: 2) {
-                cancelBtn.tap()
-                wait(0.6)
+            shot("h-4-files")
+            let artifactBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS 'plan.md'")).firstMatch
+            if artifactBtn.waitForExistence(timeout: 4) {
+                artifactBtn.tap()
+                wait(1.5)
+                shot("h-5-artifact")
+                swipeFromLeftEdge(app)
+                XCTAssertTrue(show.waitForExistence(timeout: 4), "left-edge swipe from artifact did not return directly to main chat")
+                swipeFromRightEdge(app)
+                XCTAssertTrue(app.buttons["Reload"].firstMatch.waitForExistence(timeout: 4), "right-edge swipe did not return directly to artifact")
+                app.buttons["Back"].firstMatch.tap()
+                wait(0.8)
             }
-            XCTAssertEqual(tabsBtn.label, countBeforeDupBlank, "tapping New Web Page created a duplicate blank tab")
         }
-
-        // Open dropdown on Web page, close one tab via per-row ×, then Close All.
-        tabsBtn.tap()
-        let closeAll = app.buttons["Close All"].firstMatch
-        XCTAssertTrue(closeAll.waitForExistence(timeout: 4), "Close All missing with multiple tabs")
-        wait(0.6)
-        shot("b-8-web-dropdown")
-
-        let closeRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Close ' AND label != 'Close All'")).firstMatch
-        XCTAssertTrue(closeRow.waitForExistence(timeout: 4), "Per-row close button missing")
-        closeRow.tap()
-        wait(0.8)
-        shot("b-9-after-row-close")
-
-        if closeAll.exists {
-            closeAll.tap()
-        } else {
-            let lastClose = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Close ' AND label != 'Close All'")).firstMatch
-            if lastClose.exists { lastClose.tap() }
-        }
-        wait(0.8)
-        XCTAssertTrue(app.staticTexts["Overview"].firstMatch.waitForExistence(timeout: 4), "Close All did not return to Overview")
-        XCTAssertFalse(tabsBtn.exists, "Tab switcher button remained visible with 0 open tabs")
-        shot("b-10-after-close-all")
     }
 }

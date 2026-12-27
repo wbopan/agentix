@@ -691,9 +691,8 @@ extension AppModel {
 
     /// Returns the server overview reconciled with live SSE agent states, or a local fallback
     /// when connected to an older hub before `/v1/sessions/<id>/overview` is available.
-    func resolvedOverview(for sessionID: String) -> SessionOverview {
+    func resolvedOverview(for sessionID: String, now: Double = Date().timeIntervalSince1970) -> SessionOverview {
         if var cached = overviewBySession[sessionID] {
-            let now = Date().timeIntervalSince1970
             cached.tracks = cached.tracks.map { reconcileOverviewTrack($0, now: now) }
             cached.connected = cached.connected.map { reconcileOverviewTrack($0, now: now) }
             return cached
@@ -710,22 +709,6 @@ extension AppModel {
 
     private func reconcileOverviewTrack(_ track: OverviewTrack, now: Double) -> OverviewTrack {
         var next = track
-        let live = agentState(track.asPeerAgent)
-        switch live {
-        case .asking:
-            next.status = .needsInput
-            next.statusReason = .question
-        case .working, .speaking:
-            if next.status != .needsInput {
-                next.status = .working
-                next.statusReason = .working
-            }
-        case .idle:
-            if next.status == .working {
-                next.status = next.unread ? .ready : .idle
-                next.statusReason = next.unread ? .unread : nil
-            }
-        }
         if let sid = next.session, (readStates[sid] != nil || summary(sid) != nil) {
             let stillUnread = hasFreshUnread(sid, now: now)
             if !stillUnread && next.unread {
@@ -742,13 +725,29 @@ extension AppModel {
                 }
             }
         }
-        // Defensively expire stale >24h non-live signals (also covers `connected` tracks, which do
-        // not pass through `OverviewGrouping.partitionTracks`).
+        // Defensively expire stale >24h non-live signals before live-SSE working overlay so a
+        // track woken over SSE against an older Hub is never overwritten back to `.idle`.
         if next.status == .ready || (next.status == .needsInput && next.statusReason != .question) {
-            if next.effectiveTs > 0 && (now - next.effectiveTs) > OverviewGrouping.staleSignalWindow {
+            if next.stableTs > 0 && (now - next.stableTs) > OverviewGrouping.staleSignalWindow {
                 next.status = .idle
                 next.statusReason = nil
                 next.unread = false
+            }
+        }
+        let live = agentState(track.asPeerAgent)
+        switch live {
+        case .asking:
+            next.status = .needsInput
+            next.statusReason = .question
+        case .working, .speaking:
+            if next.status != .needsInput {
+                next.status = .working
+                next.statusReason = .working
+            }
+        case .idle:
+            if next.status == .working {
+                next.status = next.unread ? .ready : .idle
+                next.statusReason = next.unread ? .unread : nil
             }
         }
         return next

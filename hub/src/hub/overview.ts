@@ -155,9 +155,21 @@ function isExcludedReferenceUrl(urlStr: string): boolean {
   }
 }
 
+function canonicalArtifactPath(pathStr: string): string | null {
+  const cleaned = pathStr.trim().replace(/^file:\/\//i, "").split("#")[0].split("?")[0];
+  const m = /^(?:~\/|\/(?:home|Users)\/[^/]+\/)artifacts\/([A-Za-z0-9._-]+)\/(.+)$/.exec(cleaned);
+  if (!m) return null;
+  const rel = m[2].replace(/^\/+/, "").replace(/\/+$/, "");
+  return rel ? `${m[1]}/${rel}` : null;
+}
+
 function normalizeDedupKey(item: OverviewDeliverable): string {
   if (item.kind === "link" && item.url) return `link:${item.url}`;
-  if (item.path) return `path:${item.machine ?? ""}:${item.path}`;
+  if (item.path) {
+    const canonArt = canonicalArtifactPath(item.path);
+    if (canonArt) return `artifact:${canonArt}`;
+    return `path:${item.machine ?? ""}:${item.path}`;
+  }
   if (item.rel_path) return `rel:${item.session ?? ""}:${item.rel_path}`;
   return `id:${item.id}`;
 }
@@ -522,12 +534,10 @@ function extractWorkspaceFiles(
 function trackPriority(t: OverviewTrack): number {
   switch (t.status) {
     case "needs_input": return 0;
-    case "working": return 1;
-    // Fresh unread (`ready`) and recent `idle` share Tier 2 so they sort purely chronologically
-    // instead of letting a stale unread jump ahead of a task that just finished minutes ago.
-    case "ready":
+    case "ready": return 1;
+    case "working": return 2;
     case "idle":
-      return 2;
+      return (t.next_wake ?? 0) > 0 ? 3 : 4;
   }
 }
 
@@ -639,26 +649,59 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
       nowMs,
     });
 
-    // Latest board post title by this agent as fallback summary.
+    // Latest titled board post (commit-subject milestone summary) plus latest post timestamp
+    // (remember `send_message` also records an untitled post and updates `agents.last_post`).
     let latestPostTitle = "";
+    let latestTitledPostTsMs = 0;
     let latestPostTsMs = 0;
     if (row.last_post) {
       const lp = h.board.one("SELECT title, text, ts FROM posts WHERE seq = ?", row.last_post);
       if (lp) {
-        latestPostTitle = cleanLine(lp.title || lp.text);
         latestPostTsMs = Number(lp.ts) || 0;
+        const rawTitle = cleanLine(lp.title);
+        if (rawTitle) {
+          latestPostTitle = rawTitle;
+          latestTitledPostTsMs = latestPostTsMs;
+        }
+      }
+    }
+    if (!latestPostTitle) {
+      const titled = h.board.one(
+        "SELECT title, ts FROM posts WHERE sender = ? AND title != '' ORDER BY seq DESC LIMIT 1",
+        name,
+      );
+      if (titled) {
+        latestPostTitle = cleanLine(titled.title);
+        latestTitledPostTsMs = Number(titled.ts) || 0;
+        if (latestTitledPostTsMs > latestPostTsMs) latestPostTsMs = latestTitledPostTsMs;
       }
     }
 
-    const summary = collected.latestMessageText || latestPostTitle || cleanLine(briefTitle);
+    const cleanedBrief = cleanLine(briefTitle);
+    // Prefer concise board post title when it is at least as recent as (or accompanies within 2m)
+    // the latest user-facing bubble; otherwise fall back to the newest direct message line.
+    // Never duplicate `briefTitle` into `summary` because the UI renders `briefTitle` separately
+    // as the thread's mission line.
+    let rawSummary = "";
+    if (latestPostTitle && (!collected.latestMessageText || latestTitledPostTsMs >= collected.latestMessageAtMs - 120_000)) {
+      rawSummary = latestPostTitle;
+    } else if (collected.latestMessageText) {
+      rawSummary = collected.latestMessageText;
+    }
+    const summary = rawSummary && rawSummary !== cleanedBrief ? rawSummary : "";
+
     const lastWorkSec = typeof row.last_work === "number" && row.last_work > 0 ? row.last_work : null;
-    const lastTs = Math.max(
-      Math.round((Number(row.created) || 0) / 1000),
-      Math.round(latestPostTsMs / 1000),
-      Math.round(collected.latestMessageAtMs / 1000),
-      lastWorkSec ? Math.round(lastWorkSec) : 0,
-      Number(sum?.updated) || 0,
-    );
+    const createdSec = Math.round((Number(row.created) || 0) / 1000);
+    const postSec = Math.round(latestPostTsMs / 1000);
+    const msgSec = Math.round(collected.latestMessageAtMs / 1000);
+    const unreadSec = rawUnread && unreadAt > 0 ? Math.round(unreadAt) : 0;
+    const meaningfulTs = Math.max(postSec, msgSec, unreadSec);
+    // Anchor sort timestamp on real communication/milestone events so silent background tool steps
+    // (`last_work`) and transcript file mtime updates (`sum.updated`) never shuffle idle tracks.
+    // Fall back to `last_work` / `sum.updated` only when a track has no posts or user messages yet.
+    const lastTs = meaningfulTs > 0
+      ? Math.max(createdSec, meaningfulTs)
+      : Math.max(createdSec, lastWorkSec ? Math.round(lastWorkSec) : 0, Number(sum?.updated) || 0);
 
     const unreadTs = unreadAt > 0 ? unreadAt : lastTs;
     const freshUnread = rawUnread && unreadTs > 0 && (nowSec - unreadTs) <= STALE_SIGNAL_SEC;
@@ -782,9 +825,10 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     const name = String(row.name);
     const sid = row.session_id ? String(row.session_id) : null;
     if ((sid && askingSet.has(sid)) || cardAgents.has(name)) return 0;
-    if (h.board.state(row) === "working" || (sid && workingSet.has(sid))) return 1;
-    if (sid && unreadSessions.has(sid)) return 2;
-    return 3;
+    if (sid && unreadSessions.has(sid)) return 1;
+    if (h.board.state(row) === "working" || (sid && workingSet.has(sid))) return 2;
+    if (wakesMap.has(name)) return 3;
+    return 4;
   };
   ownedRows.sort((a, b) =>
     (preRank(a) - preRank(b))

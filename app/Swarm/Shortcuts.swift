@@ -429,9 +429,7 @@ enum Cmd {
                                needs: { $0.paneChat && $0.nav.showPane && $0.nav.pane != .members }) { ctx in
         let nav = ctx.nav
         guard let scope = nav.active else { return nil }
-        if let activeTab = nav.activePaneTab(in: scope) {
-            nav.closePaneTab(activeTab, in: scope)
-        } else if case .web(let id) = nav.pane {
+        if case .web(let id) = nav.pane {
             nav.closeTab(.web(id), in: scope)
         } else if case .desktop(let node) = nav.pane {
             nav.closeDesktop(node, in: scope)
@@ -902,7 +900,6 @@ struct SwarmCommands: Commands {
             || model.actionError != nil
         let hasModal = hasSwiftUIModal || activeIOSPresentedViewController() != nil
         let hasPalette = nav?.keys.palette != nil
-            || (nav.map { $0.isPhoneTabSwitcherVisible(in: $0.active) } ?? false)
         let hasSubpage: Bool = {
             guard let nav else { return false }
             let paneVisible = nav.split ? nav.showPane : (nav.drawer == .swarm)
@@ -967,10 +964,6 @@ struct SwarmCommands: Commands {
             if nav?.keys.palette != nil {
                 nav?.keys.palette = nil
                 nav?.keys.paletteStep = nil
-            } else if let nav, nav.isPhoneTabSwitcherVisible(in: nav.active) {
-                withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : Motion.surface) {
-                    nav.phoneTabSwitcherOpen = false
-                }
             }
         case .closeSubpage:
             guard let nav else { return }

@@ -683,11 +683,11 @@ describe("GET /v1/sessions/:id/overview", () => {
     expect(byName.get("fresh-unread")?.status).toBe("ready");
     expect(byName.get("fresh-unread")?.unread).toBe(true);
 
-    // Ordering: live-ask (Tier 1) -> recent-idle (10m) -> fresh-unread (10h) -> stale tracks.
+    // Ordering: live-ask (Needs Attention) -> fresh-unread (Needs Attention) -> recent-idle (Done) -> stale tracks.
     const order = parsed.tracks.map((t) => t.name);
     expect(order.indexOf("live-ask")).toBe(0);
-    expect(order.indexOf("recent-idle")).toBeLessThan(order.indexOf("fresh-unread"));
-    expect(order.indexOf("fresh-unread")).toBeLessThan(order.indexOf("stale-unread"));
+    expect(order.indexOf("fresh-unread")).toBeLessThan(order.indexOf("recent-idle"));
+    expect(order.indexOf("recent-idle")).toBeLessThan(order.indexOf("stale-unread"));
   });
 
   it("filters dev-pipeline PR/CI/commit and machine API URLs from references without false-positiving human docs, preserves Markdown titles and balanced parens, and trims CJK/Markdown punctuation", async () => {
@@ -793,5 +793,66 @@ describe("GET /v1/sessions/:id/overview", () => {
     expect(names.has("t1")).toBe(false);
     expect(names.has("t64")).toBe(true);
     expect(names.has("t5")).toBe(true);
+  });
+
+  it("anchors last_ts on real posts/messages to prevent jitter, prefers board post titles, preserves scheduled watches under cap, and deduplicates tilde vs expanded artifact paths", async () => {
+    const { hub } = makeHub();
+    const nowMs = Date.now();
+    const nowSec = Math.round(nowMs / 1000);
+    seedAgent(hub, { name: "lead", displayName: "Lead", sessionId: "sess-lead", pin: "toplevel" });
+    seedAgent(hub, { name: "older-msg", displayName: "Older Msg", sessionId: "sess-older", spawnedBy: "lead", briefTitle: "Audit old evals" });
+    seedAgent(hub, { name: "newer-msg", displayName: "Newer Msg", sessionId: "sess-newer", spawnedBy: "lead", briefTitle: "Run new evals" });
+    seedAgent(hub, { name: "mission-only", displayName: "Mission Only", sessionId: "sess-mission", spawnedBy: "lead", briefTitle: "Track queue health" });
+
+    hub.board.sql.exec("UPDATE agents SET created = ? WHERE name IN ('older-msg', 'newer-msg', 'mission-only')", nowMs - 3600_000);
+
+    // older-msg posted 20m ago; newer-msg posted 5m ago.
+    hub.board.post("older-msg", "older-msg", "Old milestone finished", "body", []);
+    hub.board.sql.exec("UPDATE posts SET ts = ? WHERE sender = 'older-msg'", nowMs - 20 * 60_000);
+    hub.board.post("newer-msg", "newer-msg", "New milestone finished", "body", []);
+    hub.board.sql.exec("UPDATE posts SET ts = ? WHERE sender = 'newer-msg'", nowMs - 5 * 60_000);
+
+    // newer-msg also sent a conversational bubble 10s earlier; board post title should still win.
+    hub.board.call(hub.board.agent("newer-msg")!, "send_message", {
+      text: "Take a quick look whenever you have a minute.",
+      last_message: true,
+      attached_outputs: [
+        { kind: "file", ref: "~/artifacts/lead/chart.png", title: "chart.png" },
+        { kind: "file", ref: "/home/ada/artifacts/lead/chart.png", title: "chart.png" },
+      ],
+    });
+    hub.board.sql.exec("UPDATE user_messages SET created_at = ? WHERE agent = 'newer-msg'", nowMs - 5 * 60_000 - 10_000);
+
+    // Silent background tool step + transcript file mtime bump on older-msg must NOT jump it above newer-msg.
+    hub.board.sql.exec(
+      "INSERT INTO steps (agent, step, role, tool, text, ts) VALUES (?, ?, ?, ?, ?, ?)",
+      "older-msg", 1, "tool", "read_file", "silent check", nowMs - 10_000,
+    );
+    hub.mirror.push({
+      machine: "cloud",
+      id: "sess-older",
+      first: true,
+      stamp: "s1",
+      summary: { id: "sess-older", title: "Older Msg", updated: nowSec - 5, working: false },
+      detail: { id: "sess-older", title: "Older Msg", working: false },
+      items: [],
+    });
+
+    const parsed = SessionOverview.parse(await overview.sessionOverview(hub, "sess-lead"));
+    const byName = new Map(parsed.tracks.map((t) => [t.name, t]));
+    const order = parsed.tracks.map((t) => t.name);
+
+    // newer-msg stays strictly ahead of older-msg despite older-msg's fresh tool step & file mtime.
+    expect(order.indexOf("newer-msg")).toBeLessThan(order.indexOf("older-msg"));
+    expect(byName.get("older-msg")?.last_ts).toBe(Math.round((nowMs - 20 * 60_000) / 1000));
+
+    // Board post title wins over conversational closing text; brief_title is never duplicated into summary.
+    expect(byName.get("newer-msg")?.summary).toBe("New milestone finished");
+    expect(byName.get("mission-only")?.brief_title).toBe("Track queue health");
+    expect(byName.get("mission-only")?.summary).toBe("");
+
+    // Tilde and expanded home artifact paths deduplicate to a single deliverable.
+    const charts = parsed.deliverables.filter((d) => d.name === "chart.png");
+    expect(charts).toHaveLength(1);
   });
 });
