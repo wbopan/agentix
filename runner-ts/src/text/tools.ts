@@ -15,6 +15,7 @@
 // Port of runner/tools.py: same rows for the same inputs. Python's `str()`, truthiness and code-point lengths are kept
 // where they reach the row (see pyStr, truthy, cpLen).
 
+import { eagerMcp } from "../engines/agy-mcp";
 import { overlay } from "../overlay";
 import { VERBS, base, clip, cronWords, isVerb, num, quote, span as secondsSpan, squash, tag } from "./phrases";
 import {
@@ -941,7 +942,8 @@ export function row(name: unknown, verb = "", summary: unknown = "", args: unkno
     const [, server, inner] = splitMax(tool, "__", 2);
     [icon, act, detail] = mcpRow(server, inner, a, out);
   } else if (tool.startsWith("mcp_")) {
-    [icon, act, detail] = mcpRow("", tool.slice(4), a, out);
+    const direct = hasOwn(overlay.toolRows, tool.slice(4)) ? null : eagerMcp(tool);
+    [icon, act, detail] = mcpRow(direct?.server ?? "", direct?.tool ?? tool.slice(4), a, out);
   } else if (hasOwn(overlay.toolRows, tool)) {
     [icon, act, detail] = mcpRow("", tool, a, out);
   } else {
