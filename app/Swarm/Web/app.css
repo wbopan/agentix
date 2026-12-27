@@ -950,6 +950,7 @@ html[data-platform="mac"] .user-text { padding: 9.5px 15px; }
   flex-direction: column;
   align-items: flex-end;
   gap: 10px;
+  width: 100%;
   max-width: 100%;
 }
 .user-reply-pair,
@@ -957,6 +958,7 @@ html[data-platform="mac"] .user-text { padding: 9.5px 15px; }
   display: flex;
   flex-direction: column;
   align-items: flex-end;
+  width: 100%;
   max-width: 100%;
 }
 .user-reply-pair > .user-quote-pill {
@@ -1038,16 +1040,16 @@ html[data-platform="mac"] .user-tail {
 }
 .user-tail svg { display: block; width: 100%; height: 100%; }
 
-/* A message taller than ~32% of the screen clamps `.user-text` inside `.user-card`, fading into
-   the in-bubble Show More footer while keeping the bubble's tail intact. */
-.block-user.clamp .user-text {
+/* A bubble taller than ~32% of the screen clamps `.user-text` inside its own `.user-card`, fading into
+   the in-bubble Show More footer while keeping the bubble's tail intact and never masking sibling bubbles. */
+.user-bubble.clamp .user-text {
   padding-bottom: 2px;
 }
-.block-user.clamp:not(.open) .user-text {
+.user-bubble.clamp:not(.open) .user-text {
   max-height: var(--user-clamp-h, 32vh);
   overflow: hidden;
 }
-.block-user.clamp:not(.open) .user-text::after {
+.user-bubble.clamp:not(.open) .user-text::after {
   content: "";
   position: absolute;
   left: 0;
@@ -1139,12 +1141,12 @@ html[data-platform="mac"] .user-tail {
   transition: opacity var(--t-quick) ease;
 }
 html[data-platform="mac"] .user-more { padding: 2px 12px 7px; }
-.block-user.clamp .user-more { display: flex; }
-.block-user.clamp:not(.open) .user-more { margin-top: -4px; padding-top: 0; }
-.block-user.clamp.open .user-more { opacity: .88; }
+.user-bubble.clamp .user-more { display: flex; }
+.user-bubble.clamp:not(.open) .user-more { margin-top: -4px; padding-top: 0; }
+.user-bubble.clamp.open .user-more { opacity: .88; }
 .user-more .less,
-.block-user.open .user-more .more { display: none; }
-.block-user.open .user-more .less { display: inline; }
+.user-bubble.open .user-more .more { display: none; }
+.user-bubble.open .user-more .less { display: inline; }
 
 .user-text::selection, .user-text *::selection { background: var(--user-selection); }
 
@@ -1238,7 +1240,7 @@ html[data-platform="mac"] .user-more { padding: 2px 12px 7px; }
 @media (prefers-reduced-motion: reduce) {
   .fade-in, .bubble-pop, .bubble-pop.tall, .pending-card.pending-in,
   .bubble-pop .qr-chip, .glyph.glyph-pop,
-  .msg-hover-btn.copied svg, .sel-pill-copy.copied svg,
+  .msg-hover-btn.copied svg,
   .user-in .user-bubble, .user-in .user-media-grid, .user-in .user-files,
   .user-in .user-time, .user-in .user-from, .user-in .time-sep,
   .leaving.folding { animation: none; }
@@ -2802,6 +2804,11 @@ html[data-top-fade="off"] .top-fade { display: none; }
 }
 html[data-theme="dark"] ::highlight(selection-reply) {
   background-color: color-mix(in srgb, var(--accent) 44%, transparent);
+}
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) ::highlight(selection-reply) {
+    background-color: color-mix(in srgb, var(--accent) 44%, transparent);
+  }
 }
 html.native-reply-highlight ::selection {
   background-color: transparent;

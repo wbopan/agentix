@@ -923,6 +923,7 @@ struct InlineReplyAnchor: View {
     var bottomLimit: CGFloat? = nil
     var keyboardInset: CGFloat = 0
     var isTouch: Bool = false
+    var autoFocus: Bool = true
     var fixedContainerSize: CGSize? = nil
     var seedKeySeq: Int = 0
     var consumeSeedBuffer: (() -> String)? = nil
@@ -940,6 +941,8 @@ struct InlineReplyAnchor: View {
     init(
         selection: PreviewTextSelection,
         topLimit: CGFloat = 8,
+        autoFocus: Bool = true,
+        onInputActivityChanged: ((_ hasInput: Bool, _ voiceActive: Bool) -> Void)? = nil,
         onHighlightChanged: ((Bool) -> Void)? = nil,
         onCopy: @escaping () -> Void,
         onCommit: @escaping (String) -> Void,
@@ -956,6 +959,7 @@ struct InlineReplyAnchor: View {
 #else
         self.isTouch = false
 #endif
+        self.autoFocus = autoFocus
         self.fixedContainerSize = nil
         self.seedKeySeq = 0
         self.consumeSeedBuffer = nil
@@ -963,7 +967,7 @@ struct InlineReplyAnchor: View {
         self.apiProvider = nil
         self.sessionIDProvider = nil
         self.onWillStartVoice = nil
-        self.onInputActivityChanged = nil
+        self.onInputActivityChanged = onInputActivityChanged
         self.onHighlightChanged = onHighlightChanged
         self.onHitRectChanged = nil
         self.onCopy = onCopy
@@ -982,6 +986,7 @@ struct InlineReplyAnchor: View {
         bottomLimit: CGFloat? = nil,
         keyboardInset: CGFloat = 0,
         isTouch: Bool = false,
+        autoFocus: Bool = true,
         fixedContainerSize: CGSize? = nil,
         seedKeySeq: Int = 0,
         consumeSeedBuffer: (() -> String)? = nil,
@@ -1003,6 +1008,7 @@ struct InlineReplyAnchor: View {
         self.bottomLimit = bottomLimit
         self.keyboardInset = keyboardInset
         self.isTouch = isTouch
+        self.autoFocus = autoFocus
         self.fixedContainerSize = fixedContainerSize
         self.seedKeySeq = seedKeySeq
         self.consumeSeedBuffer = consumeSeedBuffer
@@ -1031,10 +1037,11 @@ struct InlineReplyAnchor: View {
     }
 
     private var shouldAutoFocus: Bool {
+        guard autoFocus else { return false }
 #if os(macOS)
-        true
+        return true
 #else
-        HardwareKeyboard.isConnected || !isTouch
+        return HardwareKeyboard.isConnected || !isTouch
 #endif
     }
 

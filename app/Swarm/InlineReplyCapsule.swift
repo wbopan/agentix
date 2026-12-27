@@ -27,11 +27,27 @@ final class InlineVoiceSession {
     @ObservationIgnored var onTextUpdate: ((String) -> Void)?
     @ObservationIgnored var onCommitFinal: ((String) -> Void)?
 
-    @ObservationIgnored private var controller: VoiceInputController?
+    @ObservationIgnored private nonisolated(unsafe) var controller: VoiceInputController?
     @ObservationIgnored private var preText = ""
     @ObservationIgnored private var finishMode = "stop"
+    @ObservationIgnored private var clearErrorTask: Task<Void, Never>?
 
     var isActive: Bool { phase != .idle }
+
+    deinit {
+        clearErrorTask?.cancel()
+        if let ctrl = controller {
+            Task { @MainActor in
+                ctrl.cancel()
+            }
+        }
+    }
+
+    func clearError() {
+        clearErrorTask?.cancel()
+        clearErrorTask = nil
+        errorMessage = nil
+    }
 
     func toggle(currentText: String) {
         switch phase {
@@ -47,7 +63,7 @@ final class InlineVoiceSession {
     func start(currentText: String) {
         guard phase == .idle else { return }
         onWillStart?()
-        errorMessage = nil
+        clearError()
         preText = currentText
         finishMode = "stop"
         phase = .recording
@@ -65,7 +81,7 @@ final class InlineVoiceSession {
     func cancel() {
         let wasActive = phase != .idle
         phase = .idle
-        errorMessage = nil
+        clearError()
         controller?.cancel()
         if wasActive {
             onTextUpdate?(preText)
@@ -76,6 +92,7 @@ final class InlineVoiceSession {
         if let existing = controller { return existing }
         let ctrl = VoiceInputController(
             apiProvider: { [weak self] in self?.apiProvider?() },
+            ephemeral: true,
             deliver: { [weak self] msg in
                 self?.handleEvent(msg)
             }
@@ -121,7 +138,14 @@ final class InlineVoiceSession {
         case "error":
             let wasActive = phase != .idle
             phase = .idle
-            errorMessage = (msg["message"] as? String) ?? "Voice input failed"
+            let rawErr = ((msg["message"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            errorMessage = rawErr.isEmpty ? "Voice input failed" : rawErr
+            clearErrorTask?.cancel()
+            clearErrorTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(3.5))
+                guard !Task.isCancelled else { return }
+                self?.errorMessage = nil
+            }
             Haptics.error()
             if wasActive {
                 onTextUpdate?(preText)
@@ -169,14 +193,20 @@ struct InlineReplyBar: View {
     var body: some View {
         let isRecording = voice.phase == .recording
         let isFinalizing = voice.phase == .finalizing
+        let hasVoiceError = !isRecording && !isFinalizing && voice.errorMessage != nil
         let activeSubmit = hasText || isRecording
         HStack(spacing: 4) {
             ZStack(alignment: .leading) {
                 if text.isEmpty {
-                    Text(isRecording ? "Listening…" : "Reply")
+                    Text(isRecording ? "Listening…" : (voice.errorMessage ?? "Reply"))
                         .font(.ui(size: isTouch ? 14 : 13.5))
-                        .foregroundStyle(isRecording ? Color.secondary : Color.ink2.opacity(0.75))
+                        .foregroundStyle(
+                            hasVoiceError
+                                ? Color.red
+                                : (isRecording ? Color.secondary : Color.ink2.opacity(0.75))
+                        )
                         .lineLimit(1)
+                        .truncationMode(.tail)
                         .allowsHitTesting(false)
                 }
                 InlineReplyTextField(
@@ -207,6 +237,11 @@ struct InlineReplyBar: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.leading, 14)
+            .onChange(of: text) { _, next in
+                if !next.isEmpty, voice.errorMessage != nil {
+                    voice.clearError()
+                }
+            }
 
             Button {
                 voice.toggle(currentText: text)
@@ -222,9 +257,9 @@ struct InlineReplyBar: View {
                             .font(.system(size: ui(9.5), weight: .semibold))
                             .foregroundStyle(Color.red)
                     } else {
-                        Image(systemName: "mic")
+                        Image(systemName: hasVoiceError ? "mic.slash" : "mic")
                             .font(.system(size: ui(isTouch ? 15 : 14), weight: .regular))
-                            .foregroundStyle(Color.secondary)
+                            .foregroundStyle(hasVoiceError ? Color.red : Color.secondary)
                     }
                 }
                 .frame(width: micSize, height: micSize)
@@ -232,6 +267,7 @@ struct InlineReplyBar: View {
             }
             .buttonStyle(.plain)
             .disabled(isFinalizing)
+            .help(voice.errorMessage ?? (isRecording ? "Stop voice input" : "Voice input"))
             .accessibilityLabel(isRecording ? "Stop voice input" : "Voice input")
 
             Button {
@@ -438,18 +474,20 @@ private final class InlineReplyNSTextView: NSTextView {
         attemptFocusNow()
     }
 
-    private func attemptFocusNow() {
+    private func attemptFocusNow(triggeredByDoubleClick: Bool = false) {
         guard let token = pendingFocusToken, let win = window, isEditable else { return }
         guard lastFocusedToken != token else { return }
         // Never steal first responder mid-drag (e.g. while dragging across PDFKit/WebKit text);
-        // focus the instant the primary mouse button releases.
+        // focus the instant the primary mouse button releases, capturing the mouseUp clickCount
+        // directly so subsequent .mouseMoved events cannot bypass the double-click defer window.
         if (NSEvent.pressedMouseButtons & 1) != 0 {
             if mouseUpMonitor == nil {
                 mouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
+                    let isDouble = event.clickCount == 2
                     MainActor.assumeIsolated {
                         self?.clearMouseUpMonitor()
                         DispatchQueue.main.async { [weak self] in
-                            self?.attemptFocusNow()
+                            self?.attemptFocusNow(triggeredByDoubleClick: isDouble)
                         }
                     }
                     return event
@@ -458,12 +496,21 @@ private final class InlineReplyNSTextView: NSTextView {
             return
         }
         clearMouseUpMonitor()
-        // If triggered directly from a double-click (e.g. PDFKit word selection), wait briefly so a
-        // third click can still expand the selection to the full line/paragraph before focus moves.
-        if let ev = NSApp.currentEvent, ev.type == .leftMouseUp, ev.clickCount == 2 {
+        let isDoubleClick = triggeredByDoubleClick
+            || (NSApp.currentEvent?.type == .leftMouseUp && NSApp.currentEvent?.clickCount == 2)
+        if isDoubleClick {
             clearDoubleClickDefer()
             mouseDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-                MainActor.assumeIsolated { self?.clearDoubleClickDefer() }
+                let isTriple = event.clickCount >= 3
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.clearDoubleClickDefer()
+                    if isTriple {
+                        // A third click on a single-word line may keep the same selectionKey; wait
+                        // for its matching mouseUp and focus immediately so the capsule never stays unfocused.
+                        self.attemptFocusNow(triggeredByDoubleClick: false)
+                    }
+                }
                 return event
             }
             let item = DispatchWorkItem { [weak self] in
@@ -557,23 +604,33 @@ private final class InlineReplyNSTextView: NSTextView {
             super.insertNewline(sender)
             return
         }
+        // Only bare Return / Enter submits; Shift/Option/Control/Command modifiers stay ignored on a single-line Reply field.
+        let mods = NSApp.currentEvent?.modifierFlags.intersection([.shift, .option, .control, .command]) ?? []
+        guard mods.isEmpty else { return }
         onSubmit?()
     }
 
+    override func cancelOperation(_ sender: Any?) {
+        guard !hasMarkedText() else { return }
+        onCancel?()
+    }
+
     override func keyDown(with event: NSEvent) {
-        if hasMarkedText() {
-            super.keyDown(with: event)
+        if !allowUserEdits {
+            // While voice is actively recording, block text edits while still allowing bare Return (commit) or Escape (cancel).
+            let mods = event.modifierFlags.intersection([.shift, .option, .control, .command])
+            if (event.keyCode == 36 || event.keyCode == 76), mods.isEmpty {
+                onSubmit?()
+                return
+            }
+            if event.keyCode == 53 {
+                onCancel?()
+                return
+            }
             return
         }
-        if event.keyCode == 36 || event.keyCode == 76 {
-            onSubmit?()
-            return
-        }
-        if event.keyCode == 53 {
-            onCancel?()
-            return
-        }
-        guard allowUserEdits else { return }
+        // Let AppKit's input manager handle IME candidate/association windows before dispatching
+        // insertNewline(_:) or cancelOperation(_:).
         super.keyDown(with: event)
     }
 }

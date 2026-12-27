@@ -49,6 +49,7 @@ export function readRootSelection(sel: Selection, root: HTMLElement, isDocumentS
   const range = parts[0].cloneRange();
   const last = parts[parts.length - 1];
   range.setEnd(last.endContainer, last.endOffset);
+  const highlightRanges = collectHighlightRangesFromParts(parts);
   const native = parts[0] === raw && !isRichSelection(raw) && !isDocumentSurface;
   const isCode = Boolean(elementOf(range.commonAncestorContainer)?.closest("pre, .fv-code, .fv-code-surface"));
   const text = native ? trimSelectionText(sel.toString()) : parts.map((part) => {
@@ -58,7 +59,40 @@ export function readRootSelection(sel: Selection, root: HTMLElement, isDocumentS
       Boolean(el?.closest("pre, .fv-code") || el?.querySelector("pre, .fv-code")),
     );
   }).filter(Boolean).join("\n");
-  return { range, text, native, isCode };
+  return { range, highlightRanges, text, native, isCode };
+}
+
+/** Splits selectable content ranges into text-node slices that strictly exclude non-selectable chrome
+ *  (line numbers, code headers, timestamps, attribution rows, KaTeX MathML) so CSS Custom Highlights
+ *  never bleed across UI chrome. */
+export function collectHighlightRangesFromParts(parts: Range[]): Range[] {
+  const out: Range[] = [];
+  for (const part of parts) {
+    if (part.collapsed) continue;
+    const anc = part.commonAncestorContainer;
+    if (anc.nodeType === 3) {
+      const parent = anc.parentElement;
+      if (parent && !parent.closest(NON_SELECTABLE_CHROME)) {
+        out.push(part.cloneRange());
+      }
+      continue;
+    }
+    const walker = document.createTreeWalker(anc, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+      if (!node.data.length) continue;
+      if (!part.intersectsNode(node)) continue;
+      const parent = node.parentElement;
+      if (!parent || parent.closest(NON_SELECTABLE_CHROME)) continue;
+      const start = node === part.startContainer ? part.startOffset : 0;
+      const end = node === part.endContainer ? part.endOffset : node.data.length;
+      if (end <= start) continue;
+      const slice = document.createRange();
+      slice.setStart(node, start);
+      slice.setEnd(node, end);
+      out.push(slice);
+    }
+  }
+  return out;
 }
 
 // WebKit can end a paragraph selection at the start of the next selectable block.
@@ -169,7 +203,7 @@ export function collectSelectionLines(
     sub.setStart(node, s);
     sub.setEnd(node, e);
     const clip = clipBounds(parent);
-    const folded = parent.closest(".block-user.clamp:not(.open) .user-text")?.getBoundingClientRect();
+    const folded = parent.closest(".user-bubble.clamp:not(.open) .user-text")?.getBoundingClientRect();
     for (const r of Array.from(sub.getClientRects())) {
       if (r.width <= 0.5 || r.height <= 4) continue;
       if (r.bottom <= 0 || r.top >= viewportHeight) continue;

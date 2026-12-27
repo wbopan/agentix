@@ -31,7 +31,7 @@ export interface AnnotatorController {
   readonly isInputFocused: boolean;
   readonly isVoiceActive: boolean;
   readonly hasNote: boolean;
-  open(opts?: { autoFocus?: boolean; range?: Range | null }): void;
+  open(opts?: { autoFocus?: boolean; range?: Range | null; highlightRanges?: Range[] }): void;
   reset(): void;
   canCopySelectionFromInput(): boolean;
   consumeAutoFocusSelectionChange(): boolean;
@@ -70,16 +70,20 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   return w.SpeechRecognition || w.webkitSpeechRecognition || null;
 }
 
-export function setSelectionReplyHighlight(range: Range | null): boolean {
+export function setSelectionReplyHighlight(input: Range[] | Range | null): boolean {
   const cssHighlights = (globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights;
   const HighlightCtor = (globalThis as unknown as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
   if (!cssHighlights || !HighlightCtor) return false;
-  if (!range || range.collapsed) {
+  const list = Array.isArray(input) ? input : (input ? [input] : []);
+  const valid = list
+    .filter((r) => Boolean(r && !r.collapsed && r.commonAncestorContainer.isConnected))
+    .map((r) => r.cloneRange());
+  if (!valid.length) {
     cssHighlights.delete("selection-reply");
     return false;
   }
   try {
-    cssHighlights.set("selection-reply", new HighlightCtor(range.cloneRange()));
+    cssHighlights.set("selection-reply", new HighlightCtor(...valid));
     return true;
   } catch {
     cssHighlights.delete("selection-reply");
@@ -208,8 +212,10 @@ export function createAnnotatorController(deps: AnnotatorDeps): AnnotatorControl
     syncClasses();
   }
 
-  function open(opts?: { autoFocus?: boolean; range?: Range | null }) {
-    if (opts?.range) {
+  function open(opts?: { autoFocus?: boolean; range?: Range | null; highlightRanges?: Range[] }) {
+    if (opts?.highlightRanges?.length) {
+      setSelectionReplyHighlight(opts.highlightRanges);
+    } else if (opts?.range) {
       setSelectionReplyHighlight(opts.range);
     }
     syncClasses();

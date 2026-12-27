@@ -183,13 +183,7 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
       }
     }
   }
-  let lastReplyBubbleIdx = -1;
-  for (let i = replyGroups.length - 1; i >= 0; i -= 1) {
-    if (replyGroups[i].bodyText) {
-      lastReplyBubbleIdx = i;
-      break;
-    }
-  }
+  const hasAnnotations = replyGroups.length > 0;
 
   return (
     <>
@@ -232,7 +226,8 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
           <div className="user-reply-pairs">
             {replyGroups.map((group, gIdx) => {
               const ann = group.annotation;
-              const isLastBubble = gIdx === lastReplyBubbleIdx;
+              const bubbleKey = id ? `${id}:g${gIdx}` : "";
+              const bubbleOpen = Boolean(bubbleKey && openFolds.has(bubbleKey));
               const foldKey = ann ? group.key : "";
               const isOpen = foldKey ? openQuoteFolds.has(foldKey) : false;
               const showSource = Boolean(ann && ann.source.kind !== "chat" && ann.source.label);
@@ -244,7 +239,7 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
               const hasTextQuote = Boolean(ann && ann.kind === "text" && ann.excerpt);
               const annQuoteHtml = hasTextQuote && ann ? agents.renderUserSegment(ann.excerpt, false, false) : "";
               const bubbleHtml = group.bodyText
-                ? agents.userTextHtml(group.bodyText, false, id ? `${id}:g${gIdx}` : "")
+                ? agents.userTextHtml(group.bodyText, false, bubbleKey)
                 : "";
               return (
                 <div key={group.key} className={ann ? "user-reply-pair" : "user-reply-trailing"}>
@@ -278,11 +273,11 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
                     </div>
                   ) : null}
                   {bubbleHtml ? (
-                    <div className="user-bubble">
+                    <div className={`user-bubble${bubbleOpen ? " open" : ""}`}>
                       <div className="user-card">
                         <div className="user-text" dangerouslySetInnerHTML={{ __html: bubbleHtml }} />
-                        {isLastBubble && id ? (
-                          <button className="user-more" type="button" data-user-more={id}>
+                        {bubbleKey ? (
+                          <button className="user-more" type="button" data-user-more={bubbleKey}>
                             <span className="more">Show More</span>
                             <span className="less">Show Less</span>
                           </button>
@@ -297,7 +292,7 @@ function UserBlock({ item, since, id, env }: { item: ChatItem; since: number | n
           </div>
         ) : null}
         {hasBubbleBody ? (
-          <div className="user-bubble">
+          <div className={`user-bubble${id && openFolds.has(id) ? " open" : ""}`}>
             {hasDetachedQuote ? (
               <div className={`user-quote-pill user-quote-fold${quoteIsOpen ? " open" : ""}`} data-quote-fold={quoteFoldKey}>
                 <span className="user-quote-body" dangerouslySetInnerHTML={{ __html: quoteHtml }} />
@@ -651,26 +646,34 @@ export function createUserClampController() {
     }
     if (!userClampHeight) return;
     const threshold = userClampHeight + USER_CLAMP_SLACK;
-    const byBlock = new Map<HTMLElement, boolean>();
+    const bubbleJobs: [HTMLElement, boolean][] = [];
+    const touchedBlocks = new Set<HTMLElement>();
     for (const el of connected) {
       if (!el.classList.contains("user-text")) continue;
-      const block = el.closest<HTMLElement>(".block-user");
-      if (!block) continue;
-      const wasClamped = block.classList.contains("clamp") || clampedEls.has(block);
+      const bubble = el.closest<HTMLElement>(".user-bubble");
+      if (!bubble) continue;
+      const wasClamped = bubble.classList.contains("clamp") || clampedEls.has(bubble);
       if (!wasClamped && el.querySelector(".user-quote-fold.open")) continue;
       const cs = getComputedStyle(el);
       const padTop = parseFloat(cs.paddingTop) || 0;
       const padBottom = parseFloat(cs.paddingBottom) || 0;
       const measuredH = el.scrollHeight - padBottom + padTop;
       const shouldClamp = wasClamped ? measuredH > threshold - USER_CLAMP_HYSTERESIS : measuredH > threshold;
-      if (shouldClamp) byBlock.set(block, true);
-      else if (!byBlock.has(block)) byBlock.set(block, false);
+      bubbleJobs.push([bubble, shouldClamp]);
+      const block = bubble.closest<HTMLElement>(".block-user");
+      if (block) touchedBlocks.add(block);
     }
-    for (const [block, shouldClamp] of byBlock.entries()) {
-      if (shouldClamp) clampedEls.add(block);
-      else clampedEls.delete(block);
-      if (block.classList.contains("clamp") !== shouldClamp) {
-        block.classList.toggle("clamp", shouldClamp);
+    for (const [bubble, shouldClamp] of bubbleJobs) {
+      if (shouldClamp) clampedEls.add(bubble);
+      else clampedEls.delete(bubble);
+      if (bubble.classList.contains("clamp") !== shouldClamp) {
+        bubble.classList.toggle("clamp", shouldClamp);
+      }
+    }
+    for (const block of touchedBlocks) {
+      const anyClamped = Boolean(block.querySelector(".user-bubble.clamp"));
+      if (block.classList.contains("clamp") !== anyClamped) {
+        block.classList.toggle("clamp", anyClamped);
       }
     }
   }

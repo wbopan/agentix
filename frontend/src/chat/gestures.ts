@@ -67,6 +67,7 @@ export function createGestureController(deps: GestureDeps) {
   let lastValidSource: AnnotationSourceMeta = { kind: "chat", label: "Chat" };
   let lastValidPreserveWS = true;
   let savedSelectionRange: Range | null = null;
+  let savedHighlightRanges: Range[] = [];
   let isShiftSelecting = false;
   let doubleClickTimer = 0;
   let selectionRaf = 0;
@@ -134,18 +135,32 @@ export function createGestureController(deps: GestureDeps) {
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
     const info = readRootSelection(sel, root, isDocumentSurface());
     if (!info?.text) return null;
-    const { range, text, isCode } = info;
+    const { range, highlightRanges, text, isCode } = info;
     const startEl = elementOf(range.startContainer);
     const endEl = elementOf(range.endContainer);
     if (!startEl || !endEl) return null;
+    const source = resolveWebViewAnnotationSource(range, deps.getScreen(), deps.getArtifact());
     const bbox = range.getBoundingClientRect();
-    if ((!bbox.width && !bbox.height) || bbox.bottom < 0 || bbox.top > window.innerHeight) return null;
+    const offscreen = (!bbox.width && !bbox.height) || bbox.bottom < 0 || bbox.top > window.innerHeight;
+    if (offscreen) {
+      return {
+        range, highlightRanges, text, lines: [] as LineRect[], startEl, endEl, source,
+        preserveWhitespace: true, isCode, offscreen: true,
+        hasOffscreenAbove: bbox.top < 0, hasOffscreenBelow: bbox.bottom > window.innerHeight,
+      };
+    }
     const selector = isDocumentSurface() ? ANNOTATABLE_BODY : MESSAGE_BODY;
     const lines = includeLines ? collectSelectionLines(range, window.innerHeight, selector) : [];
-    if (includeLines && !lines.length) return null;
-    const source = resolveWebViewAnnotationSource(range, deps.getScreen(), deps.getArtifact());
+    if (includeLines && !lines.length) {
+      return {
+        range, highlightRanges, text, lines: [] as LineRect[], startEl, endEl, source,
+        preserveWhitespace: true, isCode, offscreen: true,
+        hasOffscreenAbove: bbox.top < 0, hasOffscreenBelow: bbox.bottom > window.innerHeight,
+      };
+    }
     return {
-      range, text, lines, startEl, endEl, source, preserveWhitespace: true, isCode,
+      range, highlightRanges, text, lines, startEl, endEl, source, preserveWhitespace: true, isCode,
+      offscreen: false,
       hasOffscreenAbove: bbox.top < 0, hasOffscreenBelow: bbox.bottom > window.innerHeight,
     };
   }
@@ -187,8 +202,11 @@ export function createGestureController(deps: GestureDeps) {
   }
 
   function syncNativeReplyHighlight(active: boolean) {
-    if (active && savedSelectionRange && savedSelectionRange.commonAncestorContainer.isConnected) {
-      const applied = setSelectionReplyHighlight(savedSelectionRange);
+    const ranges = savedHighlightRanges.length
+      ? savedHighlightRanges
+      : (savedSelectionRange ? [savedSelectionRange] : []);
+    if (active && ranges.length) {
+      const applied = setSelectionReplyHighlight(ranges);
       document.documentElement.classList.toggle("native-reply-highlight", applied);
     } else {
       setSelectionReplyHighlight(null);
@@ -199,10 +217,14 @@ export function createGestureController(deps: GestureDeps) {
   function setSelectionHighlight(active: boolean) {
     if (!deps.isNativeAnnotator?.()) return;
     if (active) {
-      if (!savedSelectionRange || !savedSelectionRange.commonAncestorContainer.isConnected) {
+      if (!savedHighlightRanges.length && (!savedSelectionRange || !savedSelectionRange.commonAncestorContainer.isConnected)) {
         const sel = window.getSelection();
         if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
-          savedSelectionRange = sel.getRangeAt(0).cloneRange();
+          const parsed = readRootSelection(sel, root, isDocumentSurface());
+          if (parsed) {
+            savedSelectionRange = parsed.range.cloneRange();
+            savedHighlightRanges = parsed.highlightRanges;
+          }
         }
       }
       syncNativeReplyHighlight(true);
@@ -226,6 +248,7 @@ export function createGestureController(deps: GestureDeps) {
     const keepForNativeConditional = Boolean(deps.isNativeAnnotator?.() && (opts?.scrolling || opts?.reason === "blur"));
     if (!opts?.keepSelection && !keepForNativeConditional) {
       savedSelectionRange = null;
+      savedHighlightRanges = [];
       syncNativeReplyHighlight(false);
     }
     if (!selectionReplyBtn) return;
@@ -244,6 +267,7 @@ export function createGestureController(deps: GestureDeps) {
     nativeAnchor.reset();
     lastValidSelectionText = "";
     savedSelectionRange = null;
+    savedHighlightRanges = [];
     syncNativeReplyHighlight(false);
     isPointerSelecting = false;
     isShiftSelecting = false;
@@ -279,7 +303,7 @@ export function createGestureController(deps: GestureDeps) {
 
   function positionSelectionPill(
     lines: LineRect[],
-    info?: { range?: Range; text: string; startEl: Element; source: AnnotationSourceMeta; preserveWhitespace: boolean },
+    info?: { range?: Range; highlightRanges?: Range[]; text: string; startEl: Element; source: AnnotationSourceMeta; preserveWhitespace: boolean },
     opts?: { preserveFocusOnly?: boolean },
   ) {
     if (!lines.length) return;
@@ -301,6 +325,7 @@ export function createGestureController(deps: GestureDeps) {
         selectionReplyBtn.hidden = true;
       }
       if (info.range) savedSelectionRange = info.range.cloneRange();
+      if (info.highlightRanges) savedHighlightRanges = info.highlightRanges;
       if (!document.hasFocus()) syncNativeReplyHighlight(true);
       nativeAnchor.emit({
         lines, text: info.text, startEl: info.startEl, source: info.source,
@@ -356,7 +381,12 @@ export function createGestureController(deps: GestureDeps) {
     }
     if (!opts?.preserveFocusOnly) {
       if (info?.range) savedSelectionRange = info.range.cloneRange();
-      annotator?.open({ autoFocus: !isCoarse, range: savedSelectionRange });
+      if (info?.highlightRanges) savedHighlightRanges = info.highlightRanges;
+      annotator?.open({
+        autoFocus: !isCoarse,
+        range: savedSelectionRange,
+        highlightRanges: savedHighlightRanges,
+      });
     }
   }
 
@@ -397,6 +427,7 @@ export function createGestureController(deps: GestureDeps) {
         setHasSelection(true);
         positionSelectionPill(lines, {
           range: savedSelectionRange,
+          highlightRanges: savedHighlightRanges,
           text: lastValidSelectionText,
           startEl: elementOf(savedSelectionRange.startContainer) || root,
           source: lastValidSource,
@@ -405,6 +436,24 @@ export function createGestureController(deps: GestureDeps) {
         return;
       }
       hideSelectionPill({ keepSelection: true });
+      return;
+    }
+    if (info?.offscreen) {
+      // Selection still exists in DOM, just scrolled out of the current viewport.
+      // In nativeAnnotator mode, send a scrolling hide so Swift keeps an active typed/voice Reply
+      // draft alive instead of wiping it when the user scrolls the selection off-screen.
+      syncNativeSelectionState(Boolean(info.source.kind === "chat"), info);
+      setHasSelection(true);
+      lastValidSelectionText = info.text;
+      lastValidSource = info.source;
+      lastValidPreserveWS = info.preserveWhitespace;
+      savedSelectionRange = info.range.cloneRange();
+      savedHighlightRanges = info.highlightRanges;
+      if (deps.isNativeAnnotator?.()) {
+        nativeAnchor.hide({ scrolling: true });
+      } else {
+        hideSelectionPill({ keepSelection: true });
+      }
       return;
     }
     syncNativeSelectionState(Boolean(info && info.source.kind === "chat"), info);

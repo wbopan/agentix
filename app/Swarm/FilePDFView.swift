@@ -28,6 +28,9 @@ struct FilePDFView: View {
     @State private var error: String?
     @State private var retryCount = 0
     @State private var selection: PreviewTextSelection?
+    @State private var inlineReplyActive = false
+    @State private var lastSeenSelectionKey: String?
+    @State private var shouldAutoFocusSelection = false
     @State private var bridge = PDFViewBridge()
     @State private var optionHeld = false
     @State private var regionInteracting = false
@@ -49,8 +52,26 @@ struct FilePDFView: View {
                         capturingRegion: capturingRegion,
                         overlayTopInset: overlayTopInset,
                         onSelectionChanged: { next in
-                            if next == nil { bridge.setPersistentHighlight(false) }
-                            withAnimation(Motion.quick) { selection = next }
+                            if let next {
+                                let key = "\(next.page ?? 0)|\(next.before)|\(next.text)|\(next.after)"
+                                if key != lastSeenSelectionKey {
+                                    lastSeenSelectionKey = key
+                                    shouldAutoFocusSelection = true
+                                }
+                                withAnimation(Motion.quick) { selection = next }
+                            } else if bridge.hasSelection && inlineReplyActive {
+                                // Selection still exists in PDFView, just scrolled out of viewport while the user
+                                // is typing or recording in the inline Reply capsule: preserve their in-progress draft.
+                                return
+                            } else {
+                                bridge.setPersistentHighlight(false)
+                                shouldAutoFocusSelection = false
+                                if !bridge.hasSelection {
+                                    lastSeenSelectionKey = nil
+                                    inlineReplyActive = false
+                                }
+                                withAnimation(Motion.quick) { selection = nil }
+                            }
                         },
                         onViewportChanged: {
                             viewportVersion &+= 1
@@ -93,6 +114,10 @@ struct FilePDFView: View {
                         InlineReplyAnchor(
                             selection: sel,
                             topLimit: overlayTopInset + 8,
+                            autoFocus: shouldAutoFocusSelection,
+                            onInputActivityChanged: { hasInput, voiceActive in
+                                inlineReplyActive = hasInput || voiceActive
+                            },
                             onHighlightChanged: { active in
                                 bridge.setPersistentHighlight(active)
                             },
@@ -104,6 +129,9 @@ struct FilePDFView: View {
                                 annotateCurrentSelection(note: note)
                             },
                             onDismiss: {
+                                inlineReplyActive = false
+                                lastSeenSelectionKey = nil
+                                shouldAutoFocusSelection = false
                                 bridge.clearSelection()
                                 selection = nil
                             }
@@ -169,6 +197,10 @@ struct FilePDFView: View {
             rawBox.data = nil
             hasRawData = false
             document = nil
+            inlineReplyActive = false
+            lastSeenSelectionKey = nil
+            shouldAutoFocusSelection = false
+            bridge.clearSelection()
             selection = nil
         }
         .task(id: "\(ref.path)|\(ref.machine ?? "")|\(reloadTrigger)|\(retryCount)") {
@@ -230,6 +262,9 @@ struct FilePDFView: View {
             before: sel.before,
             after: sel.after
         ) else { return }
+        inlineReplyActive = false
+        lastSeenSelectionKey = nil
+        shouldAutoFocusSelection = false
         bridge.clearSelection()
         withAnimation(Motion.quick) { selection = nil }
         _ = nav.deliverPreviewAnnotation(ann)
@@ -293,6 +328,10 @@ private func writeTempPDF(name: String, data: Data) throws -> URL {
 @MainActor
 private final class PDFViewBridge {
     weak var pdfView: AnnotatablePDFView?
+
+    var hasSelection: Bool {
+        !(pdfView?.currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
 
     func clearSelection() {
         pdfView?.highlightedSelections = nil

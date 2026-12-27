@@ -25,6 +25,12 @@ final class WebTab: Identifiable {
     var capturingRegion = false
     /// Current non-empty DOM text selection inside this webpage (synced by `agentixSelection`).
     var selectedText: PreviewTextSelection?
+    /// True when the user has typed or started voice inside this tab's inline `Reply` capsule.
+    var hasActiveInlineReply = false
+    /// Only auto-focus `InlineReplyAnchor` on a fresh selection, never when scrolling an existing
+    /// selection back into view while the user is typing in the main chat composer.
+    var shouldAutoFocusSelection = false
+    @ObservationIgnored private var lastSeenSelectionKey: String?
     /// Live viewport scroll offset synced on scroll so pinned region marks move with webpage content.
     var liveScrollOrigin: CGPoint = .zero
     /// Monotonically incremented on navigation, reload, drop, or disappear to invalidate in-flight async captures.
@@ -235,13 +241,32 @@ final class WebTab: Identifiable {
             )
             config.userContentController.addUserScript(script)
         }
-        let handler = WebSelectionHandler { [weak self] next, scrollOrigin in
+        let handler = WebSelectionHandler { [weak self] next, scrollOrigin, offscreen in
             guard let self else { return }
             if let scrollOrigin, self.liveScrollOrigin != scrollOrigin {
                 self.liveScrollOrigin = scrollOrigin
             }
-            if self.selectedText != next {
-                withAnimation(Motion.quick) { self.selectedText = next }
+            if let next {
+                let key = "\(next.before)|\(next.text)|\(next.after)"
+                if key != self.lastSeenSelectionKey {
+                    self.lastSeenSelectionKey = key
+                    self.shouldAutoFocusSelection = true
+                }
+                if self.selectedText != next {
+                    withAnimation(Motion.quick) { self.selectedText = next }
+                }
+            } else if offscreen && self.hasActiveInlineReply {
+                // Keep the mounted inline Reply capsule intact while the user scrolls past the selection.
+                return
+            } else {
+                self.shouldAutoFocusSelection = false
+                if !offscreen {
+                    self.lastSeenSelectionKey = nil
+                    self.hasActiveInlineReply = false
+                }
+                if self.selectedText != nil {
+                    withAnimation(Motion.quick) { self.selectedText = nil }
+                }
             }
         }
         selectionHandler = handler
@@ -336,11 +361,34 @@ final class WebTab: Identifiable {
         return { before: before.slice(-72), after: after.slice(0, 72) };
       }
       var lastRange = null;
+      var highlightSheet = null;
+      var highlightRequested = false;
+      var isPointerSelecting = false;
+      var dragStartX = 0, dragStartY = 0;
+      var dblTimer = null;
+      function cancelDblTimer() {
+        if (dblTimer) { clearTimeout(dblTimer); dblTimer = null; }
+      }
       function ensureHighlightStyle() {
+        var css = "::highlight(agentix-selection-reply){background-color:rgba(0,122,255,0.28);}"
+          + "@media(prefers-color-scheme:dark){::highlight(agentix-selection-reply){background-color:rgba(10,132,255,0.44);}}"
+          + "html.__agentix_sel_blur ::selection{background-color:transparent;}";
+        try {
+          if (document.adoptedStyleSheets && typeof CSSStyleSheet === "function") {
+            if (!highlightSheet) {
+              highlightSheet = new CSSStyleSheet();
+              highlightSheet.replaceSync(css);
+            }
+            if (document.adoptedStyleSheets.indexOf(highlightSheet) === -1) {
+              document.adoptedStyleSheets = document.adoptedStyleSheets.concat([highlightSheet]);
+            }
+            return;
+          }
+        } catch (_) {}
         if (document.getElementById("__agentix_sel_hl")) return;
         var st = document.createElement("style");
         st.id = "__agentix_sel_hl";
-        st.textContent = "::highlight(agentix-selection-reply){background-color:rgba(10,132,255,0.34);}html.__agentix_sel_blur ::selection{background-color:transparent;}";
+        st.textContent = css;
         (document.head || document.documentElement).appendChild(st);
       }
       function applyPersistentHighlight(active) {
@@ -357,7 +405,8 @@ final class WebTab: Identifiable {
         } catch (_) {}
       }
       window.__agentixSetSelectionHighlight = function(active) {
-        if (active) {
+        highlightRequested = Boolean(active);
+        if (highlightRequested) {
           if (!lastRange || lastRange.collapsed || !lastRange.commonAncestorContainer || !lastRange.commonAncestorContainer.isConnected) {
             var s = window.getSelection();
             if (s && !s.isCollapsed && s.rangeCount > 0) lastRange = s.getRangeAt(0).cloneRange();
@@ -368,10 +417,12 @@ final class WebTab: Identifiable {
         }
       };
       window.__agentixClearSelectionHighlight = function() {
+        highlightRequested = false;
         lastRange = null;
         applyPersistentHighlight(false);
       };
       function emit(){
+        if (isPointerSelecting) return;
         var mh = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agentixSelection;
         if (!mh) return;
         var sx = window.scrollX || 0, sy = window.scrollY || 0;
@@ -379,16 +430,18 @@ final class WebTab: Identifiable {
         try {
           var sel = window.getSelection();
           if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+            highlightRequested = false;
             lastRange = null;
             applyPersistentHighlight(false);
-            mh.postMessage({ text: "", before: "", after: "", scrollX: sx, scrollY: sy });
+            mh.postMessage({ text: "", before: "", after: "", offscreen: false, scrollX: sx, scrollY: sy });
             return;
           }
           var text = String(sel.toString() || "").trim();
           if (!text) {
+            highlightRequested = false;
             lastRange = null;
             applyPersistentHighlight(false);
-            mh.postMessage({ text: "", before: "", after: "", scrollX: sx, scrollY: sy });
+            mh.postMessage({ text: "", before: "", after: "", offscreen: false, scrollX: sx, scrollY: sy });
             return;
           }
           var before = "", after = "";
@@ -397,7 +450,6 @@ final class WebTab: Identifiable {
           try {
             var range = sel.getRangeAt(0);
             lastRange = range.cloneRange();
-            if (!document.hasFocus()) applyPersistentHighlight(true);
             var rects = range.getClientRects();
             for (var ri = 0; ri < rects.length; ri++) {
               var rr = rects[ri];
@@ -416,9 +468,11 @@ final class WebTab: Identifiable {
               }
             }
             if (!anyVisible) {
-              mh.postMessage({ text: "", before: "", after: "", scrollX: sx, scrollY: sy });
+              if (!highlightRequested) applyPersistentHighlight(false);
+              mh.postMessage({ text: "", before: "", after: "", offscreen: true, scrollX: sx, scrollY: sy });
               return;
             }
+            if (highlightRequested && !document.hasFocus()) applyPersistentHighlight(true);
             var node = range.commonAncestorContainer;
             var el = node && node.nodeType === 1 ? node : (node && node.parentElement);
             var block = (el && el.closest && el.closest("p,li,td,th,blockquote,pre,h1,h2,h3,h4,h5,h6,article,section,div")) || el;
@@ -431,20 +485,45 @@ final class WebTab: Identifiable {
             before = "";
             after = "";
           }
-          mh.postMessage({ text: text.slice(0, 4000), before: before, after: after, rect: rect, scrollX: sx, scrollY: sy });
+          mh.postMessage({ text: text.slice(0, 4000), before: before, after: after, rect: rect, offscreen: false, scrollX: sx, scrollY: sy });
         } catch (_) {}
       }
+      document.addEventListener("mousedown", function(e){
+        cancelDblTimer();
+        if (e.button === 0) {
+          isPointerSelecting = true;
+          dragStartX = e.clientX;
+          dragStartY = e.clientY;
+        }
+      }, true);
+      window.addEventListener("mouseup", function(e){
+        if (!isPointerSelecting) return;
+        isPointerSelecting = false;
+        if (timer) { clearTimeout(timer); timer = null; }
+        var inPlace = Math.hypot(e.clientX - dragStartX, e.clientY - dragStartY) <= 3;
+        if (inPlace && e.detail === 2) {
+          cancelDblTimer();
+          dblTimer = setTimeout(function(){ dblTimer = null; emit(); }, 200);
+        } else {
+          emit();
+        }
+      }, true);
+      document.addEventListener("dragend", function(){
+        if (!isPointerSelecting) return;
+        isPointerSelecting = false;
+        emit();
+      }, true);
       document.addEventListener("selectionchange", function(){
+        if (isPointerSelecting || dblTimer) return;
         if (timer) clearTimeout(timer);
         timer = setTimeout(emit, 120);
       });
-      window.addEventListener("blur", function(){
-        if (lastRange) applyPersistentHighlight(true);
-      });
       window.addEventListener("focus", function(){
+        highlightRequested = false;
         applyPersistentHighlight(false);
       });
       window.addEventListener("scroll", function(){
+        if (isPointerSelecting) return;
         if (timer) clearTimeout(timer);
         timer = setTimeout(emit, 40);
       }, { passive: true });
@@ -571,6 +650,9 @@ final class WebTab: Identifiable {
 
     func clearSelection() {
         selectedText = nil
+        hasActiveInlineReply = false
+        shouldAutoFocusSelection = false
+        lastSeenSelectionKey = nil
         guard let made else { return }
         Task {
             _ = try? await made.callJavaScript(
@@ -1051,6 +1133,10 @@ struct PageView: View {
             if !regionOverlayActive, let sel = tab.selectedText {
                 InlineReplyAnchor(
                     selection: sel,
+                    autoFocus: tab.shouldAutoFocusSelection,
+                    onInputActivityChanged: { hasInput, voiceActive in
+                        tab.hasActiveInlineReply = hasInput || voiceActive
+                    },
                     onHighlightChanged: { active in
                         tab.setPersistentHighlight(active)
                     },
@@ -1136,7 +1222,7 @@ struct PageView: View {
                 tab.capturingRegion = false
                 optionHeld = false
                 regionInteracting = false
-                tab.selectedText = nil
+                tab.clearSelection()
                 pinnedRegions = []
                 tab.capture(force: true)
                 tab.hiddenSince = .now
@@ -1486,9 +1572,9 @@ struct PhoneWebPage: View {
 /// Breaks the `WKUserContentController` -> handler retain cycle for webpage text selection tracking.
 @MainActor
 private final class WebSelectionHandler: NSObject, WKScriptMessageHandler {
-    private let onUpdate: (PreviewTextSelection?, CGPoint?) -> Void
+    private let onUpdate: (PreviewTextSelection?, CGPoint?, Bool) -> Void
 
-    init(onUpdate: @escaping (PreviewTextSelection?, CGPoint?) -> Void) {
+    init(onUpdate: @escaping (PreviewTextSelection?, CGPoint?, Bool) -> Void) {
         self.onUpdate = onUpdate
     }
 
@@ -1499,9 +1585,10 @@ private final class WebSelectionHandler: NSObject, WKScriptMessageHandler {
         } else {
             nil
         }
+        let offscreen = (body["offscreen"] as? Bool) ?? false
         let rawText = ((body["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawText.isEmpty else {
-            onUpdate(nil, scrollOrigin)
+            onUpdate(nil, scrollOrigin, offscreen)
             return
         }
         let text = String(rawText.prefix(ComposerQuote.maxLength))
@@ -1514,6 +1601,6 @@ private final class WebSelectionHandler: NSObject, WKScriptMessageHandler {
            let w = r["w"] as? Double, let h = r["h"] as? Double {
             anchorRect = CGRect(x: x, y: y, width: w, height: h)
         }
-        onUpdate(PreviewTextSelection(text: text, before: before, after: after, anchorRect: anchorRect), scrollOrigin)
+        onUpdate(PreviewTextSelection(text: text, before: before, after: after, anchorRect: anchorRect), scrollOrigin, false)
     }
 }

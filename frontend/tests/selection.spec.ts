@@ -369,6 +369,145 @@ test("sent <annotations> renders paired quote attachments and user message bubbl
   await expect(pendingCard).toContainText("Pending note");
 });
 
+test("paired bubbles match single-bubble width and clamp independently per bubble @gate", async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  const sample = "Compare both approaches and explain which one is easier to maintain.";
+  const longNote = Array.from({ length: 24 }, (_, i) => `Detailed note paragraph ${i + 1} checking per-bubble clamping.`).join("\n  \n  ");
+  await page.evaluate(({ sample, longNote }) => {
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "selection",
+      upsert: [
+        { id: "u-single-w", ord: 20, kind: "user", text: sample },
+        {
+          id: "u-paired-w", ord: 21, kind: "user",
+          text: `<annotations>\n[1] text (Chat)\nQuote: Target phrase\nNote: ${sample}\n</annotations>`,
+        },
+        {
+          id: "u-multi-clamp", ord: 22, kind: "user",
+          text: `<annotations>\n[1] text (Chat)\nQuote: First excerpt\nNote: ${longNote}\n\n[2] text (Chat)\nQuote: Second excerpt\nNote: OK\n</annotations>`,
+        },
+      ],
+    });
+  }, { sample, longNote });
+
+  // Paired bubble must NOT shrink recursively relative to an identical standalone single bubble.
+  await expect(page.locator('[data-block-id="u-paired-w"] .user-bubble')).toBeVisible();
+  const widths = await page.evaluate(() => {
+    const single = document.querySelector('[data-block-id="u-single-w"] .user-bubble')!.getBoundingClientRect();
+    const paired = document.querySelector('[data-block-id="u-paired-w"] .user-bubble')!.getBoundingClientRect();
+    return { sw: Math.round(single.width), sh: Math.round(single.height), pw: Math.round(paired.width), ph: Math.round(paired.height) };
+  });
+  expect(Math.abs(widths.pw - widths.sw)).toBeLessThanOrEqual(2);
+  expect(Math.abs(widths.ph - widths.sh)).toBeLessThanOrEqual(2);
+
+  // Per-bubble clamping: Pair 1 (24 paragraphs) clamps and shows Show More; Pair 2 ("OK") stays unclamped.
+  const multiBlock = page.locator('[data-block-id="u-multi-clamp"]');
+  const pair1Bubble = multiBlock.locator(".user-reply-pair").nth(0).locator(".user-bubble");
+  const pair2Bubble = multiBlock.locator(".user-reply-pair").nth(1).locator(".user-bubble");
+  await expect(pair1Bubble).toHaveClass(/\bclamp\b/);
+  await expect(pair1Bubble.locator(".user-more")).toBeVisible();
+  await expect(pair2Bubble).not.toHaveClass(/\bclamp\b/);
+  await expect(pair2Bubble.locator(".user-more")).toBeHidden();
+  await pair1Bubble.locator(".user-more").click();
+  await expect(pair1Bubble).toHaveClass(/\bopen\b/);
+  await expect(pair2Bubble).not.toHaveClass(/\bopen\b/);
+});
+
+test("persistent CSS highlight excludes non-selectable chrome and offscreen scroll preserves active native draft @gate", async ({ page }) => {
+  await page.evaluate(() => {
+    const filler = Array.from({ length: 28 }, (_, i) => ({
+      id: `pad-${i}`, ord: 30 + i, kind: "agent", text: `Filler paragraph ${i + 1} so the transcript scrolls past the selection.`,
+    }));
+    window.__swarmSent = [];
+    window.SwarmChat.receive({ type: "init", platform: "mac", hardwareKeyboard: true, lang: "en", nativeAnnotator: true });
+    window.SwarmChat.receive({ type: "patch", sessionId: "selection", upsert: filler });
+  });
+  // Select across first user message and agent message (spanning .turn-source / .time-sep chrome).
+  await page.evaluate(async () => {
+    window.dispatchEvent(new WheelEvent("wheel", { deltaY: -20 }));
+    window.scrollTo(0, 0);
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const start = document.querySelector(".user-text")!.firstChild!;
+    const end = document.querySelectorAll(".user-text")[1].firstChild!;
+    window.getSelection()!.setBaseAndExtent(start, 0, end, end.textContent!.length);
+    document.dispatchEvent(new Event("selectionchange"));
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+  await expect.poll(async () =>
+    page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1)?.visible)
+  ).toBe(true);
+  await page.evaluate(async () => {
+    window.dispatchEvent(new Event("blur"));
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+  const chatChromeLeak = await page.evaluate(() => {
+    const hl = (globalThis as unknown as { CSS?: { highlights?: Map<string, Iterable<Range>> } }).CSS?.highlights?.get("selection-reply");
+    const ranges = hl ? Array.from(hl) : [];
+    const timeSep = document.querySelector(".time-sep");
+    const turnSource = document.querySelector(".turn-source");
+    return {
+      count: ranges.length,
+      intersectsTimeSep: Boolean(timeSep && ranges.some((r) => r.intersectsNode(timeSep))),
+      intersectsTurnSource: Boolean(turnSource && ranges.some((r) => r.intersectsNode(turnSource))),
+    };
+  });
+  expect(chatChromeLeak.count).toBeGreaterThan(0);
+  expect(chatChromeLeak.intersectsTimeSep).toBe(false);
+  expect(chatChromeLeak.intersectsTurnSource).toBe(false);
+
+  // Scrolling the selected text completely offscreen in nativeAnnotator mode must send scrolling:true,
+  // NOT an unconditional visible:false after the 100ms scroll settle timer, and keep highlight alive.
+  await page.evaluate(() => {
+    window.__swarmSent = [];
+    window.scrollTo(0, document.documentElement.scrollHeight);
+  });
+  await page.waitForTimeout(240);
+  const offscreenMsgs = await page.evaluate(() => ({
+    anchors: window.__swarmSent.filter((m) => m.action === "selectionAnchor"),
+    hasHighlight: Boolean((globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights?.has("selection-reply")),
+  }));
+  expect(offscreenMsgs.anchors.some((m) => m.visible === false && m.scrolling === true)).toBe(true);
+  expect(offscreenMsgs.anchors.some((m) => m.visible === false && !m.scrolling && !m.reason)).toBe(false);
+  expect(offscreenMsgs.hasHighlight).toBe(true);
+
+  // FileViewer multi-line selection highlight must NOT intersect line-number gutter cells (.fv-ln).
+  await page.goto("/index.html?mode=artifact&demo=none&platform=mac", { waitUntil: "networkidle" });
+  await page.evaluate(() => {
+    window.SwarmFileView!.set({
+      path: "/home/ada/Theme.swift",
+      name: "Theme.swift",
+      text: "line 1\nline 2\nline 3\nline 4\n",
+    });
+  });
+  await expect(page.locator("#fv-L4 .fv-code")).toBeVisible();
+  await page.evaluate(async () => {
+    const start = document.querySelector("#fv-L1 .fv-code")!;
+    const end = document.querySelector("#fv-L4 .fv-code")!;
+    const r = document.createRange();
+    r.setStart(start, 0);
+    r.setEnd(end, end.childNodes.length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+    document.dispatchEvent(new Event("selectionchange"));
+    await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+  });
+  const fvLeak = await page.evaluate(() => {
+    const hl = (globalThis as unknown as { CSS?: { highlights?: Map<string, Iterable<Range>> } }).CSS?.highlights?.get("selection-reply");
+    const ranges = hl ? Array.from(hl) : [];
+    const ln2 = document.querySelector("#fv-L2 .fv-ln");
+    const ln3 = document.querySelector("#fv-L3 .fv-ln");
+    return {
+      count: ranges.length,
+      intersectsLn2: Boolean(ln2 && ranges.some((r) => r.intersectsNode(ln2))),
+      intersectsLn3: Boolean(ln3 && ranges.some((r) => r.intersectsNode(ln3))),
+    };
+  });
+  expect(fvLeak.count).toBeGreaterThanOrEqual(4);
+  expect(fvLeak.intersectsLn2).toBe(false);
+  expect(fvLeak.intersectsLn3).toBe(false);
+});
+
 test("FileViewer code, JSON tree, and Diff selections open inline Reply capsule @gate", async ({ page }) => {
   await page.goto("/index.html?mode=artifact&demo=none&platform=mac", { waitUntil: "networkidle" });
   await page.evaluate(() => {
