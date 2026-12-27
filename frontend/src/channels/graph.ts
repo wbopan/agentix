@@ -77,7 +77,7 @@ export function buildGraph(refit = false) {
     }
     if (n.size !== size) {
       n.size = size;
-      n.el.innerHTML = `<span class="mk" style="--ring:${((6 * 224) / size).toFixed(1)}">${mark(id, size)}</span><span class="nm" style="top:${size / 2 + 2}px">${esc(nameOf(id))}</span>`; // design-lint: allow (a graph node: mark with its name below, not a span)
+      n.el.innerHTML = `<span class="mk" style="--ring:${((6 * 224) / size).toFixed(1)}">${mark(id, size, true)}</span><span class="nm" style="top:${size / 2 + 2}px">${esc(nameOf(id))}</span>`; // design-lint: allow (a graph node: mark with its name below, not a span)
       n.nmW = 0;
     }
     n.r = size / 2; n.posts = posts; n.deg = 0;

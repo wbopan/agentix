@@ -4,7 +4,7 @@ import { conversationMessages, expandedStep } from "./conversation";
 import { watchCI } from "./ci";
 import { CHAT_GRACE } from "./chat";
 import type { Board } from "./board";
-import { ScheduleOptions, ScheduleKey, ChannelReadOptions, SpawnSubscribe, AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign } from "@agentix/protocol";
+import { AutoAttach, ScheduleOptions, ScheduleKey, ChannelReadOptions, SpawnSubscribe, AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign } from "@agentix/protocol";
 import { BADGE_COLORS, GLYPHS } from "../badges";
 import { splitMessageBubbles } from "../messages";
 import { channelOf, cut, mentions, person, sameEngineFamily, RESERVED, stamp } from "../text";
@@ -95,6 +95,15 @@ export function resolveContextMessages(b: Board, me: Row, rawIds: unknown, defau
     cite: humanItems.map((item) => item.text).join("\n\n"),
     citeRef: humanItems.map((item) => item.ref).join(", "),
   };
+}
+
+function handoffContext(b: Board, me: Row, args: Row, channel: string, immediate: boolean) {
+  const enabled = parseOr(AutoAttach, args.auto_attach, refuse);
+  const automatic = enabled && immediate && args.context_message_ids == null
+    && me.working && me.turn_source === "person" && me.turn_message_id;
+  const cited = resolveContextMessages(b, me, automatic ? [me.turn_message_id] : args.context_message_ids, channel);
+  const citeNote = cited ? ` (${automatic ? "auto-attached" : "citing"} ${cited.citeRef})` : "";
+  return { cited, citeNote };
 }
 
 export function call(b: Board, me: Row, tool: string, args: Row): ToolResult {
@@ -294,22 +303,19 @@ export function createTools(b: Board) {
       const text = String(args.text ?? "").trim();
       const title = oneLine(args.title);
       const channel = b.channel(args.channel);
-      const cited = resolveContextMessages(b, me, args.context_message_ids, channel);
-      if (!title || (!text && !cited)) refuse("title and text are required");
       const hasAt = args.at !== undefined && args.at !== null && args.at !== "";
+      const recipients = list(args.to);
+      const hasPeer = recipients.some(t => {
+        const target = b.find(t.replace(/^@/, "").trim());
+        return target && target.name !== me.name;
+      });
+      const { cited, citeNote } = handoffContext(b, me, args, channel, !hasAt && hasPeer);
+      if (!title || (!text && !cited)) refuse("title and text are required");
       if (hasAt && cited) {
         refuse("post(at=...) cannot include context_message_ids; scheduled wake-ups must not carry user-message authority");
       }
-      const recipients = list(args.to);
-      if (cited) {
-        const targets = recipients
-          .map((t) => t.replace(/^@/, "").trim())
-          .filter(Boolean)
-          .map((t) => b.find(t)?.name ?? "")
-          .filter((n) => n && n !== me.name);
-        if (!targets.length) {
-          refuse("context_message_ids requires at least one existing recipient other than yourself in `to`");
-        }
+      if (cited && !hasPeer) {
+        refuse("context_message_ids requires at least one existing recipient other than yourself in `to`");
       }
       const { replace_key: key, private: privateWake } = parseOr(ScheduleOptions, args, refuse);
       if (privateWake) {
@@ -346,7 +352,6 @@ export function createTools(b: Board) {
       const to = Object.entries(made.to ?? {}).map(([name, state]) => `@${name} ${says[state] ?? state}.`);
       const subNote = made.sub?.length ? `Subscribers woken: ${made.sub.map((n) => `@${n}`).join(", ")}.` : "";
       const summary = [to.join(" "), subNote].filter(Boolean).join(" ") || "It woke nobody.";
-      const citeNote = cited ? ` (citing ${cited.citeRef})` : "";
       const lines = [`Posted ${channel}#${made.seq}${citeNote}. ${summary}`];
       const named = mentions(text).filter((name) => name !== me.name && !(name in (made.to ?? {})) && b.agent(name));
       if (named.length) lines.push(`${named.map((n) => `@${n}`).join(", ")} ${named.length > 1 ? "are" : "is"} named in the text but not in \`to\`, so not woken. Post again with \`to\` if ${named.length > 1 ? "they have" : "it has"} to act.`);
@@ -539,7 +544,7 @@ export function createTools(b: Board) {
       if ("cite" in args || "forward" in args) {
         refuse("spawn no longer accepts cite or forward. Pass context_message_ids instead.");
       }
-      const cited = resolveContextMessages(b, me, args.context_message_ids, channel);
+      const { cited, citeNote } = handoffContext(b, me, args, channel, true);
       const a = b.create(id, place, model, channel, repo);
       b.sql.exec("UPDATE agents SET display_name = ?, brief_title = ?, spawned_by = ? WHERE name = ?", oneLine(args.name), briefTitle, me.name, a.name);
       if (Object.keys(initialLook).length) {
@@ -565,7 +570,6 @@ export function createTools(b: Board) {
         : pinTarget === "toplevel"
           ? `Pinned at top level in ${person.name}'s sidebar (notifies ${person.name}).`
           : `Pinned under @${pinTarget} in ${person.name}'s sidebar.`;
-      const citeNote = cited ? ` (citing ${cited.citeRef})` : "";
       return `Started @${a.name} on ${place.machine}:${a.cwd} with ${model.engine}/${model.model}. Its brief is ${channel}#${seq}${citeNote}. ${state} ${shown}`;
     },
 

@@ -82,9 +82,14 @@ Your requests reach other agents word for word. When an agent passes your reques
 its number instead of retyping it, and the hub inserts the original text. The receiving agent can then tell what you
 actually asked for from a peer's summary of it, and treats only the former as your instruction.
 
-Both `post` and `spawn` accept `context_message_ids`. A citation needs at least one message from
-the user and may include the sender's own replies. The hub resolves those IDs from its records.
-Scheduled posts cannot carry citations. A subscriber overhearing a handoff receives it as background.
+On a turn triggered by a direct or cited user message, `spawn` and immediate `post` calls to peers
+automatically cite that message. The receipt shows `auto-attached channel#seq`. A chain of handoffs
+keeps the original user message. If several requests arrive together, the last direct input or the
+last user ID in the last addressed citation is used. Set `auto_attach: false` for blind reviews and
+internal reports. Explicit `context_message_ids` override the default and can select up to eight
+messages, including at least one from the user and optionally the sender's own replies.
+Broadcasts and scheduled posts never auto-attach. Scheduled posts cannot carry citations.
+A subscriber overhearing a handoff receives it as background.
 
 In an explicit messaging session, `send_message` publishes a reply. Blank lines between prose
 paragraphs split the reply into up to four chat bubbles. For Codex JavaScript calls, the runner uses

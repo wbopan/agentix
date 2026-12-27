@@ -5,6 +5,7 @@ import type { Hub } from "./hub";
 import { refuse, ManualRecycleError, parseManualRecycleCommand, type PeerAgent, type ReservedUserChat, type Row, type UserRecyclePlan } from "../board";
 import { isVisiblePageItem } from "../mirror";
 import { homeRole, reservationID } from "../board/home";
+import { acceptDirectInput } from "../board/runner";
 import { runnerPostEngine } from "../board/recycle";
 import { wrapHandoff } from "../messages";
 import { say } from "../text";
@@ -352,7 +353,7 @@ export async function executeSessionRecycle(
       }
       const newSid = typeof made?.session?.id === "string" ? made.session.id : "";
       if (made && newSid && newSid !== plan.oldSid) {
-        const updated = h.board.commitUserRecycle(plan.agent, plan.oldSid, newSid, plan.summary, plan.turnSource);
+        const updated = h.board.commitUserRecycle(plan.agent, plan.oldSid, newSid, plan.summary, plan.turnSource, reservedChat?.ref);
         h.board.commitUserChat(reservedChat);
         reservedChat = null;
         h.found.set(newSid, plan.machine);
@@ -635,7 +636,8 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
     const rawText = msgBody.text ?? "";
     const hasAttachments = !!msgBody.attachments?.length;
     if (!rawText.trim() && !hasAttachments) return json({ error: "text is empty" }, 400);
-    return withClientSendIdempotency(
+    let accepted: ReservedUserChat | undefined;
+    const response = await withClientSendIdempotency(
       h,
       msgBody.client_msg_id,
       {
@@ -646,8 +648,11 @@ export async function one(h: Hub, request: Request, id: string, url: URL, copied
         invert: msgBody.invert,
         attachments: msgBody.attachments,
       },
-      () => sendSessionMessage(h, request, id, url, sent, msgBody, home, copied),
+      () => sendSessionMessage(h, request, id, url, sent, msgBody, home, copied, chat => { accepted = chat; }),
     );
+    // Let idempotency persist the 2xx head before reading the item. Replays have no new reservation.
+    if (accepted && response.ok) acceptDirectInput(h.board, accepted, (await objectOf(response.clone()))?.item);
+    return response;
   }
 
   const hint = h.board.machineOf(id) ?? h.found.get(id) ?? h.mirror.owner(id);
@@ -779,6 +784,7 @@ async function sendSessionMessage(
   msgBody: wire.SessionMessage,
   home: Row | undefined,
   copied: () => Response,
+  onAccepted: (chat: ReservedUserChat) => void,
 ): Promise<Response> {
   const rawText = msgBody.text ?? "";
   const hasAttachments = !!msgBody.attachments?.length;
@@ -944,8 +950,10 @@ async function sendSessionMessage(
       response = await relay.carry(h, socket, request.method, url.pathname + url.search, request.headers.get("Content-Type"), forwardSent, copied);
       if (response.status !== 404) {
         if (reservedChat) {
-          if (response.ok) h.board.commitUserChat(reservedChat);
-          else h.board.rollbackUserChat(reservedChat);
+          if (response.ok) {
+            h.board.commitUserChat(reservedChat);
+            if (reservedChat.idle) onAccepted(reservedChat);
+          } else h.board.rollbackUserChat(reservedChat);
           reservedChat = null;
         }
         const machine = h.ctx.getTags(socket)[0];

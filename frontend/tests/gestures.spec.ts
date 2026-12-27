@@ -773,6 +773,8 @@ async function runUserBubbleTest(browser, baseUrl, outDir) {
       const r3 = u3?.querySelector(".user-text")?.getBoundingClientRect();
       const r4 = u4?.querySelector(".user-text")?.getBoundingClientRect();
       const rt4 = t4?.getBoundingClientRect();
+      const agentBubble = document.querySelector(".transcript-blocks .agent-bubble");
+      const agentTailDisplay = agentBubble ? getComputedStyle(agentBubble, "::after").display : "";
       return {
         bg: b1?.backgroundColor,
         ink: b1?.color,
@@ -800,6 +802,7 @@ async function runUserBubbleTest(browser, baseUrl, outDir) {
         burstGap: (r3 && r4) ? (r4.top - r3.bottom) : 999,
         u5Clamped: Boolean(u5?.classList.contains("clamp")),
         t5Display: cs(t5)?.display,
+        agentTailDisplay,
       };
     });
 
@@ -824,11 +827,18 @@ async function runUserBubbleTest(browser, baseUrl, outDir) {
       `${c.name}: agent paragraphs must not use text-wrap pretty/balance (got ${m.agentWrap} / ${m.agentWrapStyle})`);
     assert(m.userTimeCount === 0, `${c.name}: scattered .user-time retired in favor of centered .time-sep (got ${m.userTimeCount})`);
     assert(m.timeSepSize > 0 && m.timeSepSize <= m.bodyFontSize - 3, `${c.name}: .time-sep should be quiet sub-size (got ${m.timeSepSize} vs body ${m.bodyFontSize})`);
-    assert(m.t3Opacity === 0, `${c.name}: non-final burst bubble tail should hide (opacity=${m.t3Opacity})`);
-    assert(m.t4Opacity === 1, `${c.name}: final burst bubble tail should show (opacity=${m.t4Opacity})`);
-    assert(m.t4Overhang <= 0.6, `${c.name}: iOS 26 bottom tail must not overhang right edge (overhang=${m.t4Overhang.toFixed(2)}px)`);
+    if (c.platform === "mac") {
+      assert(m.t5Display === "none", `${c.name}: macOS desktop bubbles omit iOS message tail (display=${m.t5Display})`);
+      assert(m.agentTailDisplay === "none", `${c.name}: macOS agent bubbles omit iOS message tail (display=${m.agentTailDisplay})`);
+    } else {
+      assert(m.t3Opacity === 0, `${c.name}: non-final burst bubble tail should hide (opacity=${m.t3Opacity})`);
+      assert(m.t4Opacity === 1, `${c.name}: final burst bubble tail should show (opacity=${m.t4Opacity})`);
+      assert(m.t4Overhang <= 0.6, `${c.name}: iOS 26 bottom tail must not overhang right edge (overhang=${m.t4Overhang.toFixed(2)}px)`);
+      assert(m.u5Clamped && m.t5Display !== "none", `${c.name}: standalone clamped bubble keeps tail when Show More is inside bubble (clamped=${m.u5Clamped}, display=${m.t5Display})`);
+      assert(m.agentTailDisplay !== "none", `${c.name}: iOS agent bubble keeps tail (display=${m.agentTailDisplay})`);
+    }
+    assert(m.u5Clamped, `${c.name}: standalone long bubble should clamp`);
     assert(m.burstGap >= 2 && m.burstGap <= 6.5, `${c.name}: consecutive burst gap should be tight (~4px, got ${m.burstGap.toFixed(1)}px)`);
-    assert(m.u5Clamped && m.t5Display !== "none", `${c.name}: standalone clamped bubble keeps tail when Show More is inside bubble (clamped=${m.u5Clamped}, display=${m.t5Display})`);
 
     //: Show More sits inside .user-card, meets WCAG AA on --user-bg, and does not break
     // the tight 4px burst gap when another user message follows right after it.
@@ -866,11 +876,11 @@ async function runUserBubbleTest(browser, baseUrl, outDir) {
     // The class goes when the 300 ms entrance ends (animationend, or app.js's 360 ms fallback timer)
     // and u5's tail fades out on --t-quick: wait for both instead of a fixed sleep that a busy Mac can
     // outrun.
-    await page.waitForFunction(() => {
+    await page.waitForFunction((isMac) => {
       const s6 = document.querySelector('[data-block-id="u6"]');
       const t5 = document.querySelector('[data-block-id="u5"] .user-tail');
-      return s6 && !s6.classList.contains("user-in") && t5 && parseFloat(getComputedStyle(t5).opacity) === 0;
-    }, null, { timeout: 2000 });
+      return s6 && !s6.classList.contains("user-in") && t5 && (isMac ? getComputedStyle(t5).display === "none" : parseFloat(getComputedStyle(t5).opacity) === 0);
+    }, c.platform === "mac", { timeout: 2000 });
     const u5AfterPatch = await page.evaluate(() => {
       const b5 = document.querySelector('[data-block-id="u5"] .block-user');
       const more = b5?.querySelector(".user-more");
@@ -902,7 +912,9 @@ async function runUserBubbleTest(browser, baseUrl, outDir) {
     });
     assert(burstCheck.cleanedUp === true, `${c.name}: .user-in must clean up after animation completes`);
     assert(burstCheck.gap >= 2 && burstCheck.gap <= 6.5, `${c.name}: clamped bubble + next burst bubble gap must stay ~4px (got ${burstCheck.gap.toFixed(1)}px)`);
-    assert(burstCheck.t5Opacity === 0, `${c.name}: clamped bubble followed by burst should hide tail (opacity=${burstCheck.t5Opacity})`);
+    if (c.platform !== "mac") {
+      assert(burstCheck.t5Opacity === 0, `${c.name}: clamped bubble followed by burst should hide tail (opacity=${burstCheck.t5Opacity})`);
+    }
 
     //: long "> " quote followed by blank line (\n\n) + reply folds cleanly to 3 crisp
     // lines with no dead blank space underneath, keeping exact textContent and bubble tail intact;
@@ -969,12 +981,20 @@ async function runUserBubbleTest(browser, baseUrl, outDir) {
     assert(qm.quoteH > 0 && qm.quoteH <= qm.lineH * 3.25, `${c.name}: folded quote height ${qm.quoteH.toFixed(1)} > 3 lines (${(qm.lineH * 3).toFixed(1)})`);
     assert(qm.gapHidden && qm.replyGap <= 12, `${c.name}: folded quote must not leave blank void above reply (gapHidden=${qm.gapHidden}, replyGap=${qm.replyGap.toFixed(1)}px)`);
     assert(!qm.u7Clamped, `${c.name}: bubble with folded quote + short reply should NOT clamp whole bubble`);
-    assert(qm.tail7Display !== "none" && qm.tail7Opacity === 1, `${c.name}: bubble with only quote folded keeps tail`);
+    if (c.platform === "mac") {
+      assert(qm.tail7Display === "none", `${c.name}: macOS desktop bubble omits tail`);
+    } else {
+      assert(qm.tail7Display !== "none" && qm.tail7Opacity === 1, `${c.name}: bubble with only quote folded keeps tail`);
+    }
     assert(qm.u7TextContent === longQuoteText, `${c.name}: folded quote must preserve exact textContent`);
     assert(qm.u8Clamped, `${c.name}: 16-line bubble should clamp under new 32% threshold`);
     const maxAllowedH = Math.round(c.viewport.height * 0.32) + 2;
     assert(qm.u8Height <= maxAllowedH, `${c.name}: clamped bubble height ${qm.u8Height.toFixed(1)} > 32% cap ${maxAllowedH}`);
-    assert(qm.tail8Display !== "none" && qm.tail8Opacity === 1, `${c.name}: standalone 32%-clamped bubble keeps tail with in-bubble Show More`);
+    if (c.platform === "mac") {
+      assert(qm.tail8Display === "none", `${c.name}: macOS clamped desktop bubble omits tail`);
+    } else {
+      assert(qm.tail8Display !== "none" && qm.tail8Opacity === 1, `${c.name}: standalone 32%-clamped bubble keeps tail with in-bubble Show More`);
+    }
 
     // Leading "> " reply quote detaches into a quiet gray pill above .user-card.
     await page.evaluate(patchAndWatch, {

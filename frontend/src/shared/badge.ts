@@ -1,8 +1,9 @@
-// Agents' and conversations' badges: a tinted disc with a two-tone line glyph, no face, in the
-// member's palette color, its glyph picked by swarmd or by hand. Same tables (`badge-data.js`, made by
-// app/scripts/badge_tables.js) and drawing as `Badge` in BadgeMark.swift. The glyph never moves: an
-// agent at work has a short arc running round the rim, one waiting on the user an orange dot, and an
-// unread reply a blue dot.
+// Agents' and conversations' badges: bare jewel-colored vector glyphs with a subtle translucent
+// interior tint, no face and no opaque pastel disc (except Channels graph nodes with `disc: true`).
+// Same tables (`badge-data.js`, made by app/scripts/badge_tables.js) and drawing as `Badge` in
+// Marks.swift. The glyph stays still; an agent at work has a short arc running round the rim while
+// tightening glyph scale (`0.68` / `0.72`) so all 63 glyphs clear the arc, one waiting on the user
+// an orange dot, and an unread reply a blue dot.
 //
 // Badges are HTML strings, because they also go inside rendered Markdown (an @id's chip). Each one's
 // corner is updated in place across the page when its agent's state changes (setMembers).
@@ -73,14 +74,33 @@ export function swatch(hex: string): Swatch {
   return s;
 }
 
-/** A swatch's colors for both appearances, as CSS `light-dark`: dark darkens the disc and lightens the ink. */
+const JEWEL: Record<string, [string, string]> = {
+  rose:   ["#D92B50", "#FF6482"],
+  peach:  ["#D45B12", "#FF8C34"],
+  amber:  ["#B87A00", "#FFC300"],
+  olive:  ["#5B8514", "#9CD130"],
+  green:  ["#1D8A38", "#31EB5F"],
+  teal:   ["#0D7F9C", "#30BBE3"],
+  sky:    ["#007AFF", "#42ADFF"],
+  indigo: ["#4C42C9", "#978DFF"],
+  violet: ["#7F3FBF", "#C88BFF"],
+  slate:  ["#5A6370", "#9AA4B0"],
+};
+const rgba = (hex: string, a: number) => {
+  const [r, g, b] = rgb(hex);
+  return `rgba(${r},${g},${b},${a})`;
+};
+
+/** A swatch's jewel rendering colors for both appearances (`light-dark`): crisp jewel stroke,
+ *  subtle translucent interior fill, and legacy `tint` backdrop (used only for Channels graph nodes). */
 function colors(hex: string) {
   const s = swatch(hex);
+  const [light, dark] = (s.name && JEWEL[s.name]) || [s.ink, s.fill];
   const ld = (l: string, d: string) => `light-dark(${l},${d})`;
   return {
     tint: ld(s.tint, mix(s.ink, "#1C1C1E", 0.55)),
-    fill: ld(s.fill, mix(s.ink, "#1C1C1E", 0.1)),
-    ink: ld(s.ink, mix(s.fill, "#FFFFFF", 0.35)),
+    fill: ld(rgba(light, 0.16), rgba(dark, 0.22)),
+    ink: ld(light, dark),
   };
 }
 
@@ -102,20 +122,31 @@ const idOf = (look: Look) => look.conversation || look.id || look.name || "";
 const stateKeyOf = (look: Look) => (look.hollow ? `${keyOf(look)}/h` : idOf(look) ? `@${idOf(look)}` : keyOf(look));
 const live = new Map<string, State>();
 
-/** The disc and glyph, on a 24 grid. */
-function body(look: Required<Pick<Look, "shape" | "color" | "hollow">>, size: number): string {
+function glyphMetrics(size: number, hollow: boolean, disc: boolean, working: boolean) {
+  const small = size <= 20;
+  const gs = hollow
+    ? (small ? 0.80 : 0.74)
+    : disc
+      ? (small ? 0.82 : 0.74)
+      : working
+        ? (small ? 0.68 : 0.72)
+        : (small ? 0.88 : 0.84);
+  const baseStroke = working ? (small ? 1.7 : 1.55) : (small ? 1.85 : size <= 26 ? 1.7 : 1.55);
+  return { gs, sw: r2(baseStroke / gs) };
+}
+
+/** The bare jewel glyph (or disc-backed graph node when `disc` is true), on a 24 grid. */
+function body(look: Required<Pick<Look, "shape" | "color" | "hollow">>, size: number, disc: boolean, working: boolean): string {
   const c = colors(look.color);
   const g = data.glyphs[look.shape] || data.glyphs[FALLBACK];
-  const small = size <= 20;
-  const gs = small ? 0.82 : 0.74;
-  const sw = r2((small ? 2.1 : size <= 26 ? 1.85 : 1.6) / gs);
+  const { gs, sw } = glyphMetrics(size, look.hollow, disc, working);
   let out = look.hollow
-    ? `<circle cx="12" cy="12" r="11.3" fill="none" style="stroke:${c.fill}" stroke-width="1.1" stroke-dasharray="2.2 1.6"/>`
-    : `<circle class="badge-bg" cx="12" cy="12" r="12" style="fill:${c.tint}"/>`;
+    ? `<circle cx="12" cy="12" r="11.3" fill="none" style="stroke:${c.ink};stroke-opacity:0.55" stroke-width="1.1" stroke-dasharray="2.2 1.6"/>`
+    : (disc ? `<circle class="badge-bg" cx="12" cy="12" r="12" style="fill:${c.tint}"/>` : "");
   if (!g) return out;
-  out += `<g transform="translate(12 12) scale(${gs}) translate(-12 -12)">` +
+  out += `<g class="badge-glyph" transform="translate(12 12) scale(${gs}) translate(-12 -12)">` +
     (look.hollow ? "" : `<path d="${g.fill}" style="fill:${c.fill}"/>`) +
-    `<path d="${g.stroke}" fill="none" style="stroke:${c.ink}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"/>` +
+    `<path class="badge-stroke" d="${g.stroke}" fill="none" style="stroke:${c.ink}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"/>` +
     `</g>`;
   return out;
 }
@@ -130,7 +161,7 @@ function corner(key: string, size: number, ink: string): string {
   if (!st || st === "still") return "";
   let out = "";
   if (st === "working" || st === "working-unread") {
-    const w = r2(Math.max(1.3, size * (size <= 20 ? 2.2 : 1.6) / 24));
+    const w = r2(Math.max(1.3, size * (size <= 20 ? 2.0 : 1.55) / 24));
     out += `<svg class="badge-ring" width="100%" height="100%" viewBox="0 0 ${size} ${size}" overflow="visible" aria-hidden="true" style="animation-delay:-${Date.now() % TURN_MS}ms">` +
       `<circle cx="${size / 2}" cy="${size / 2}" r="${r2(size / 2 - w / 2)}" fill="none" style="stroke:${ink};animation-delay:-${Date.now() % BREATH_MS}ms" stroke-width="${w}" stroke-linecap="round" pathLength="100"/></svg>`;
   }
@@ -145,16 +176,19 @@ function corner(key: string, size: number, ink: string): string {
 const attr = (v: unknown) => String(v).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 
 /** `look`: {shape, color, hollow} and whose badge it is (conversation, id or name, as the app sent
- *  the member). `opts.badge: false`: no corner. */
-export function svg(look: Look, size: number, opts?: { badge?: boolean }): string {
+ *  the member). `opts.badge: false`: no corner. `opts.disc: true`: keep circular backdrop (graph nodes). */
+export function svg(look: Look, size: number, opts?: { badge?: boolean; disc?: boolean }): string {
   const l = { shape: look.shape || FALLBACK, color: look.color || "#45505E", hollow: !!look.hollow };
   const sk = stateKeyOf({ ...look, ...l });
   const ink = colors(l.color).ink;
-  const cornerHtml = l.hollow || (opts && opts.badge === false)
-    ? ""
-    : `<span class="badge-corner" data-bb="${attr(sk)}" data-size="${size}" data-ink="${attr(ink)}">${corner(sk, size, ink)}</span>`;
+  const st = live.get(sk);
+  const showCorner = !l.hollow && (!opts || opts.badge !== false);
+  const working = showCorner && (st === "working" || st === "working-unread");
+  const cornerHtml = showCorner
+    ? `<span class="badge-corner" data-bb="${attr(sk)}" data-size="${size}" data-ink="${attr(ink)}">${corner(sk, size, ink)}</span>`
+    : "";
   return `<span class="badge-mark" style="width:${size}px;height:${size}px">` +
-    `<svg class="badge" width="${size}" height="${size}" viewBox="0 0 24 24" overflow="visible" aria-hidden="true" data-bk="${attr(keyOf(l))}"${l.hollow ? ' data-hollow="1"' : ""}>${body(l, size)}</svg>` +
+    `<svg class="badge" width="${size}" height="${size}" viewBox="0 0 24 24" overflow="visible" aria-hidden="true" data-bk="${attr(keyOf(l))}"${l.hollow ? ' data-hollow="1"' : ""}${opts?.disc ? ' data-disc="1"' : ""}>${body(l, size, !!opts?.disc, working)}</svg>` +
     `${cornerHtml}</span>`;
 }
 
@@ -177,7 +211,19 @@ export function setMembers(members: Member[] | null | undefined) {
   }
   if (!changed.size) return;
   for (const el of Array.from(document.querySelectorAll<HTMLElement>(".badge-corner[data-bb]"))) {
-    if (changed.has(el.dataset.bb!)) el.innerHTML = corner(el.dataset.bb!, +el.dataset.size!, el.dataset.ink!);
+    const bb = el.dataset.bb!;
+    if (!changed.has(bb)) continue;
+    const size = +el.dataset.size!;
+    el.innerHTML = corner(bb, size, el.dataset.ink!);
+    const svgEl = el.parentElement?.querySelector("svg.badge");
+    const glyphEl = svgEl?.querySelector(".badge-glyph");
+    if (svgEl && glyphEl) {
+      const st = live.get(bb);
+      const working = st === "working" || st === "working-unread";
+      const { gs, sw } = glyphMetrics(size, svgEl.hasAttribute("data-hollow"), svgEl.hasAttribute("data-disc"), working);
+      glyphEl.setAttribute("transform", `translate(12 12) scale(${gs}) translate(-12 -12)`);
+      glyphEl.querySelector(".badge-stroke")?.setAttribute("stroke-width", String(sw));
+    }
   }
 }
 

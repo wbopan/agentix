@@ -22,6 +22,9 @@ export const CallerMeta = z.looseObject({
 });
 export type CallerMeta = z.infer<typeof CallerMeta>;
 
+/** Attach the current user request to an immediate handoff unless explicitly disabled. */
+export const AutoAttach = z.boolean({ error: "auto_attach must be a boolean" }).nullish().transform(value => value ?? true);
+
 export const ScheduleKey = z.string().trim().min(1).max(128);
 export const ScheduleOptions = z.object({
   replace_key: ScheduleKey.nullish(),

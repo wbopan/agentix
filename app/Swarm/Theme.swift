@@ -18,6 +18,16 @@ extension Color {
     /// Borderless neutral capsule fill for the Agent Card action dock (calm neutral grays, matching `ComposerFill`).
     static let pillFill = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.048), dark: PlatformColor(white: 1, alpha: 0.085)))
     static let cardHairline = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.085), dark: PlatformColor(white: 1, alpha: 0.09)))
+    /// Grouped list surface inside Overview (`Files`, `References`): subtle recessed well on macOS
+    /// and Settings-style elevated card on iOS (`#1C1C1E` over OLED black / `#F2F2F7` on light).
+#if os(macOS)
+    static let overviewWell = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.028), dark: PlatformColor(white: 1, alpha: 0.032)))
+#else
+    static let overviewWell = Color(.secondarySystemBackground)
+#endif
+    /// Active luminous thumb inside floating Liquid Glass segmented capsules.
+    static let segThumbFill = Color(platform: .dynamic(light: PlatformColor(white: 1, alpha: 0.96), dark: PlatformColor(white: 1, alpha: 0.18)))
+    static let segThumbBorder = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.07), dark: PlatformColor(white: 1, alpha: 0.18)))
     /// Safari Compact right-pane tab bar tokens (translucent recessed well + native Liquid Glass active capsule).
     static let tabTrackFill = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.065), dark: PlatformColor(white: 1, alpha: 0.10)))
     static let tabInactiveInk = Color(platform: .dynamic(light: PlatformColor(rgb: 0x3A3A3C), dark: PlatformColor(rgb: 0xAEAEB2)))
@@ -71,10 +81,12 @@ extension PlatformColor {
 /// Never write a literal radius or animation in a view: `scripts/design-lint.js` fails on one.
 /// The rules for using them are in DESIGN.md.
 ///
-/// Corner radii. A shape inside another, inset by d, takes the outer radius minus d (24 card,
-/// 12 inset, 12 tile), so nested corners stay concentric.
+/// Corner radii, split by platform: iOS keeps generous touch radii (`card: 24`, `bubble: 22`),
+/// while macOS uses tighter desktop geometry (`card: 18`, `bubble: 16`, `well: 8`). A shape inside
+/// another, inset by d, takes the outer radius minus d so nested corners stay concentric.
 enum Corner {
-    /// Cards that span a column: the Overview's cards, sheets' cards, the reel (`--r-card`).
+#if !os(macOS)
+    /// Cards that span a column: sheets' cards, checklists, question cards (`--r-card`).
     static let card: CGFloat = 24
     /// Message bubbles and send-flight previews (`--r-bubble`).
     static let bubble: CGFloat = 22
@@ -84,8 +96,26 @@ enum Corner {
     static let tile: CGFloat = 12
     /// List rows and small frames (`--r-row`).
     static let row: CGFloat = 10
+    /// Grouped list containers in Overview (`Files`, `References`): Settings-style 22 pt card on iOS.
+    static let well: CGFloat = 22
     /// Tiny marks and icons beside text (`--r-mark`).
     static let mark: CGFloat = 5
+#else
+    /// Cards that span a column: sheets' cards, Command Center, question cards (`--r-card`).
+    static let card: CGFloat = 18
+    /// Message bubbles and send-flight previews (`--r-bubble`).
+    static let bubble: CGFloat = 16
+    /// Blocks in a reply: code, tables, images (`--r-block`).
+    static let block: CGFloat = 12
+    /// Controls and thumbnails inside a card, 8 pt in from its edge (`--r-tile`).
+    static let tile: CGFloat = 10
+    /// List rows and small frames (`--r-row`).
+    static let row: CGFloat = 8
+    /// Recessed grouped wells in Overview (`Files`, `References`): crisp 8 pt desktop well on macOS.
+    static let well: CGFloat = 8
+    /// Tiny marks and icons beside text (`--r-mark`).
+    static let mark: CGFloat = 5
+#endif
 
     /// An app-style icon square of side `size` (plugin icons, Settings' colored squares).
     static func icon(_ size: CGFloat) -> CGFloat { size * 0.25 }

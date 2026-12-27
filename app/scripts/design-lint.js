@@ -474,11 +474,19 @@ const themePath = path.join(root, "Theme.swift");
 if (fs.existsSync(tokensPath) && fs.existsSync(themePath)) {
   const css = fs.readFileSync(tokensPath, "utf8");
   const swift = fs.readFileSync(themePath, "utf8");
-  const cssVar = (n) => { const m = new RegExp(`--${n}:\\s*([\\d.]+)(px|s)`).exec(css); return m && +m[1]; };
-  const swiftLet = (re) => { const m = re.exec(swift); return m && +m[1]; };
-  for (const k of ["card", "block", "tile", "row", "mark"]) {
-    const a = cssVar(`r-${k}`), b = swiftLet(new RegExp(`static let ${k}: CGFloat = ([\\d.]+)`));
-    if (a !== b) problems.push(`tokens: --r-${k} is ${a}, Corner.${k} is ${b}`);
+  const cssVar = (n, src = css) => { const m = new RegExp(`--${n}:\\s*([\\d.]+)(px|s)`).exec(src); return m && +m[1]; };
+  const swiftLet = (re, src = swift) => { const m = re.exec(src); return m && +m[1]; };
+  const macCssBlock = /html\[data-platform="mac"\]\s*\{([^}]*)\}/.exec(css)?.[1] || "";
+  const cornerBlock = /enum Corner\s*\{([\s\S]*?)static func icon/.exec(swift)?.[1] || swift;
+  const cornerParts = cornerBlock.split(/#if !os\(macOS\)|#else|#endif/);
+  const iosCornerSrc = cornerParts.length >= 3 ? cornerParts[1] : cornerBlock;
+  const macCornerSrc = cornerParts.length >= 3 ? cornerParts[2] : cornerBlock;
+  for (const k of ["card", "bubble", "block", "tile", "row", "mark"]) {
+    const a = cssVar(`r-${k}`), b = swiftLet(new RegExp(`static let ${k}: CGFloat = ([\\d.]+)`), iosCornerSrc);
+    if (a !== b) problems.push(`tokens: iOS --r-${k} is ${a}, Corner.${k} is ${b}`);
+    const ma = cssVar(`r-${k}`, macCssBlock) ?? a;
+    const mb = swiftLet(new RegExp(`static let ${k}: CGFloat = ([\\d.]+)`), macCornerSrc);
+    if (ma !== mb) problems.push(`tokens: Mac --r-${k} is ${ma}, Corner.${k} is ${mb}`);
   }
   for (const [k, n] of [["quick", "quick"], ["standard", "standard"], ["slow", "slow"], ["leave", "leave"], ["arrive", "arrive"]]) {
     const a = cssVar(`t-${k}`), b = swiftLet(new RegExp(`static let ${n} = Animation\\.\\w+\\(duration: ([\\d.]+)`));

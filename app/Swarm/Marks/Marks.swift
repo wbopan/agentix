@@ -8,11 +8,11 @@ import UIKit
 // Compiled into the app and into the notification service extension (NotificationService/), which
 // draws the sender's badge on a pushed message. Nothing here may reach app-only types.
 
-/// The badges of agents and conversations: a tinted disc with
-/// a two-tone line glyph that says what the agent does. No face: two ink-dot eyes were tried and
-/// taken out (the user, the same day). The glyph stays still; working shows as a spinner at the corner
-/// (`AgentIcon`). `Web/badge-data.js` holds the
-/// glyphs, palette and naming rules, built by `scripts/badge_tables.js` (a `window.BADGE_DATA = {...};`
+/// The badges of agents and conversations: bare jewel-colored vector glyphs with a subtle
+/// translucent interior tint that say what the agent does (no face, no opaque pastel disc).
+/// The glyph stays still; working shows as a spinning rim arc (`AgentIcon`) while slightly
+/// tightening glyph scale so every glyph clears the arc. `Web/badge-data.js` holds the glyphs,
+/// palette and naming rules, built by `scripts/badge_tables.js` (a `window.BADGE_DATA = {...};`
 /// line, read here as JSON); `Web/badge.js` draws the same tables in the page.
 enum Badge {
     struct Glyph {
@@ -138,35 +138,61 @@ enum Badge {
         return Color(red: x.0 + (y.0 - x.0) * t, green: x.1 + (y.1 - x.1) * t, blue: x.2 + (y.2 - x.2) * t)
     }
 
-    /// A swatch's three colors; dark mode darkens the disc and lightens the ink.
+    /// Vibrant Xcode-calibrated jewel tones paired with each stored swatch ink.
+    /// Storage keeps the original swatch `ink` hexes unchanged; rendering uses these crisp strokes
+    /// with a soft translucent interior fill and no opaque pastel disc.
+    private static let jewelColors: [String: (light: String, dark: String)] = [
+        "rose":   ("#D92B50", "#FF6482"),
+        "peach":  ("#D45B12", "#FF8C34"),
+        "amber":  ("#B87A00", "#FFC300"),
+        "olive":  ("#5B8514", "#9CD130"),
+        "green":  ("#1D8A38", "#31EB5F"),
+        "teal":   ("#0D7F9C", "#30BBE3"),
+        "sky":    ("#007AFF", "#42ADFF"),
+        "indigo": ("#4C42C9", "#978DFF"),
+        "violet": ("#7F3FBF", "#C88BFF"),
+        "slate":  ("#5A6370", "#9AA4B0"),
+    ]
+
+    /// A swatch's rendering colors: `tint` (soft backdrop used by push notification circular avatars),
+    /// `fill` (subtle translucent interior tint), and `ink` (crisp jewel stroke).
     static func colors(_ hex: String, dark: Bool) -> (tint: Color, fill: Color, ink: Color) {
         let s = swatch(hex)
-        if dark { return (mix(s.ink, "#1C1C1E", 0.55), mix(s.ink, "#1C1C1E", 0.1), mix(s.fill, "#FFFFFF", 0.35)) }
-        return (Color(hex: s.tint), Color(hex: s.fill), Color(hex: s.ink))
+        let pair = jewelColors[s.name] ?? (s.ink, s.fill)
+        let jewel = Color(hex: dark ? pair.dark : pair.light)
+        let tint = dark ? mix(s.ink, "#1C1C1E", 0.55) : Color(hex: s.tint)
+        return (tint, jewel.opacity(dark ? 0.22 : 0.16), jewel)
     }
 
-    /// The badge in a box `side` points square at the context's origin. Small badges (20 points and
-    /// under) draw the glyph a touch bigger, with thicker lines, so it still reads in a row.
-    /// `hollow` (a subagent): a dashed ring and the bare line art, no disc.
-    static func draw(_ g: inout GraphicsContext, look: Look, side: CGFloat, dark: Bool) {
+    /// The badge in a box `side` points square at the context's origin. Draws a bare jewel-colored
+    /// vector glyph directly on the host surface (no opaque pastel disc) so icons stay sharp and
+    /// low-noise across compact lists, headers, and inline mentions.
+    /// `hollow` (a subagent): a dashed ring and the bare line art, no interior fill.
+    /// `monochrome`: pure white glyph and translucent fill for high contrast over accent selection pills.
+    /// `working`: tightens glyph scale (`0.68` / `0.72`) so all 63 glyphs clear the spinning `BadgeRing`.
+    static func draw(_ g: inout GraphicsContext, look: Look, side: CGFloat, dark: Bool, monochrome: Bool = false, working: Bool = false) {
         let c = colors(look.hex, dark: dark)
+        let strokeColor = monochrome ? Color.white : c.ink
+        let fillColor = monochrome ? Color.white.opacity(0.22) : c.fill
         let small = side <= 20
-        let gs: CGFloat = small ? 0.82 : 0.74
-        let sw: CGFloat = (small ? 2.1 : side <= 26 ? 1.85 : 1.6) / gs
+        let gs: CGFloat = look.hollow
+            ? (small ? 0.80 : 0.74)
+            : (working ? (small ? 0.68 : 0.72) : (small ? 0.88 : 0.84))
+        let baseStroke: CGFloat = working ? (small ? 1.7 : 1.55) : (small ? 1.85 : side <= 26 ? 1.7 : 1.55)
+        let sw: CGFloat = baseStroke / gs
         var l = g
         l.scaleBy(x: side / 24, y: side / 24)
         if look.hollow {
-            l.stroke(Path(ellipseIn: CGRect(x: 0.7, y: 0.7, width: 22.6, height: 22.6)), with: .color(c.fill),
+            l.stroke(Path(ellipseIn: CGRect(x: 0.7, y: 0.7, width: 22.6, height: 22.6)),
+                     with: .color(strokeColor.opacity(0.55)),
                      style: StrokeStyle(lineWidth: 1.1, dash: [2.2, 1.6]))
-        } else {
-            l.fill(Path(ellipseIn: CGRect(x: 0, y: 0, width: 24, height: 24)), with: .color(c.tint))
         }
         guard let glyph = glyph(look.shape) ?? glyph(fallback) else { return }
         l.translateBy(x: 12, y: 12)
         l.scaleBy(x: gs, y: gs)
         l.translateBy(x: -12, y: -12)
-        if !look.hollow { l.fill(glyph.fill, with: .color(c.fill)) }
-        l.stroke(glyph.stroke, with: .color(c.ink), style: StrokeStyle(lineWidth: sw, lineCap: .round, lineJoin: .round))
+        if !look.hollow { l.fill(glyph.fill, with: .color(fillColor)) }
+        l.stroke(glyph.stroke, with: .color(strokeColor), style: StrokeStyle(lineWidth: sw, lineCap: .round, lineJoin: .round))
     }
 
     /// An SVG path of absolute M, L, C and Z (all the generator writes).

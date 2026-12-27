@@ -35,6 +35,7 @@ struct PaneOverviewView: View {
     @State private var showOlderArtifacts = false
     @State private var picking: IconPickerTarget?
     @State private var now: Double = Date().timeIntervalSince1970
+    @Namespace private var filterNS
 
     /// The conversation this Overview is about.
     private var focusID: String { current.isEmpty ? scopeID : current }
@@ -204,41 +205,60 @@ struct PaneOverviewView: View {
     }
 
     private func filterStrip(filters: [OverviewFilter], selected: OverviewFilter) -> some View {
-        HStack(spacing: 4) {
+#if os(macOS)
+        let padH: CGFloat = 6
+        let padV: CGFloat = 5
+#else
+        let padH: CGFloat = 8
+        let padV: CGFloat = 7
+#endif
+        return HStack(spacing: 2) {
             ForEach(filters, id: \.self) { tab in
                 let isSelected = tab == selected
                 let count = filterCount(for: tab)
                 Button {
                     guard !nav.isIgnoringDrawerTap else { return }
                     if !isSelected { Haptics.selection() }
-                    withAnimation(reduceMotion ? nil : Motion.quick) {
+                    withAnimation(reduceMotion ? nil : Motion.standard) {
                         filter = tab
                     }
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Text(tab.title)
-                            .font(.ui(size: 13.5, weight: isSelected ? .semibold : .medium))
+                            .font(.ui(size: 13, weight: isSelected ? .semibold : .medium))
                             .foregroundStyle(isSelected ? Color.primary : Color.ink2)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.9)
                         if let count {
                             Text("\(count)")
-                                .font(.ui(size: 11.5, weight: .medium))
+                                .font(.ui(size: 11, weight: .medium))
                                 .monospacedDigit()
                                 .foregroundStyle(Color(.tertiaryLabel))
+                                .lineLimit(1)
+                                .fixedSize()
                         }
                     }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 5)
-                    .background(
-                        isSelected ? Color.pillFill : Color.clear,
-                        in: RoundedRectangle(cornerRadius: Corner.row, style: .continuous)
-                    )
-                    .hitArea(.rect)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, padH)
+                    .padding(.vertical, padV)
+                    .background {
+                        if isSelected {
+                            Capsule()
+                                .fill(Color.segThumbFill)
+                                .overlay(Capsule().strokeBorder(Color.segThumbBorder, lineWidth: 0.5))
+                                .matchedGeometryEffect(id: "overview-filter-thumb", in: filterNS)
+                        }
+                    }
+                    .hitArea(.capsule)
                 }
                 .buttonStyle(.plain)
+                .contentShape(.capsule)
                 .padHoverHighlight()
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
-            Spacer(minLength: 0)
         }
+        .padding(3)
+        .glassControl(.capsule)
         .padding(.top, 2)
     }
 
@@ -589,13 +609,27 @@ struct PaneOverviewView: View {
         .background(Color.pillFill, in: RoundedRectangle(cornerRadius: Corner.tile, style: .continuous))
     }
 
+    private func overviewGroupWell<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Corner.well, style: .continuous)
+        return VStack(alignment: .leading, spacing: 0) {
+            content()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 2)
+        .background(Color.overviewWell, in: shape)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Color.cardHairline, lineWidth: 0.5))
+    }
+
     private func deliverablesListSection(title: String, items: [OverviewDeliverable], showOwner: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             sectionHeader(title, count: items.count)
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                    if idx > 0 { compactDivider }
-                    fileOrRefRow(item: item, subtitle: deliverableSubtitle(item, showOwner: showOwner))
+            overviewGroupWell {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                        if idx > 0 { compactDivider }
+                        fileOrRefRow(item: item, subtitle: deliverableSubtitle(item, showOwner: showOwner))
+                    }
                 }
             }
         }
@@ -629,10 +663,12 @@ struct PaneOverviewView: View {
             .buttonStyle(.plain)
 
             if showOlderArtifacts {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                        if idx > 0 { compactDivider }
-                        fileOrRefRow(item: item, subtitle: deliverableSubtitle(item, showOwner: showOwner))
+                overviewGroupWell {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                            if idx > 0 { compactDivider }
+                            fileOrRefRow(item: item, subtitle: deliverableSubtitle(item, showOwner: showOwner))
+                        }
                     }
                 }
                 .transition(.opacity)
@@ -643,10 +679,12 @@ struct PaneOverviewView: View {
     private func workspaceFilesSection(_ files: [OverviewDeliverable]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             sectionHeader("Workspace Files", count: files.count)
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(files.enumerated()), id: \.element.id) { idx, file in
-                    if idx > 0 { compactDivider }
-                    fileOrRefRow(item: file, subtitle: workspaceSubtitle(file))
+            overviewGroupWell {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(files.enumerated()), id: \.element.id) { idx, file in
+                        if idx > 0 { compactDivider }
+                        fileOrRefRow(item: file, subtitle: workspaceSubtitle(file))
+                    }
                 }
             }
         }
@@ -655,10 +693,12 @@ struct PaneOverviewView: View {
     private func referencesSection(_ refs: [OverviewDeliverable]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             sectionHeader("References", count: refs.count)
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(refs.enumerated()), id: \.element.id) { idx, ref in
-                    if idx > 0 { compactDivider }
-                    fileOrRefRow(item: ref, subtitle: referenceSubtitle(ref))
+            overviewGroupWell {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(refs.enumerated()), id: \.element.id) { idx, ref in
+                        if idx > 0 { compactDivider }
+                        fileOrRefRow(item: ref, subtitle: referenceSubtitle(ref))
+                    }
                 }
             }
         }
