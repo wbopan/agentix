@@ -453,7 +453,7 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
       const doneLabel = cardBtn.dataset.icardDone || label;
       const style = cardBtn.dataset.icardStyle || "default";
       if (msgId && actionId) {
-        postToSwift({ action: "haptic", style: style === "danger" ? "interrupt" : "send" });
+        if (style === "danger") postToSwift({ action: "haptic", style: "interrupt" });
         localCardReceipts.set(msgId, { actionId, label, doneLabel, style, ts: Date.now() / 1000 });
         scroll.markUserSending();
         if (appState.screen === "chat") deps.renderChat({ noAnimate: false });
@@ -476,7 +476,6 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
       if (text) scroll.markUserSending();
       if (appState.screen === "chat") deps.renderChat({ noAnimate: false });
       if (text) {
-        postToSwift({ action: "haptic", style: "send" });
         postToSwift({ action: "send", sessionId: appState.sessionId, text, mode: "steer", attachments: [] });
       }
       return;

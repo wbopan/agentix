@@ -623,7 +623,6 @@ struct MacComposerDownView: View {
         switch below {
         case "waiting": return .orange
         case "unread": return .accentColor
-        case "working": return .green
         default: return nil
         }
     }
@@ -632,7 +631,6 @@ struct MacComposerDownView: View {
         switch below {
         case "waiting": return "Waiting for reply"
         case "unread": return "Unread messages"
-        case "working": return "Working"
         default: return ""
         }
     }

@@ -1276,6 +1276,20 @@ if (bad) process.exit(1);
   if (!hapticsSrc.includes("enum Haptics") || !hapticsSrc.includes("static func trigger(webStyle:")) {
     problems.push("Haptics.swift: must define centralized Haptics enum with trigger(webStyle:)");
   }
+  if (/\bstatic func send\(/.test(hapticsSrc) || /\bHaptics\.send\(/.test(composerSrc)) {
+    problems.push("Haptics.swift / Composer.swift: sending messages must stay silent (no Haptics.send())");
+  }
+  const chatSrc = fs.readFileSync(swiftPath("ChatView.swift"), "utf8");
+  const iconsSrc = fs.readFileSync(swiftPath("Icons.swift"), "utf8");
+  const macComposerViewsSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposerViews.swift"), "utf8");
+  const paneStatusSlice = chatSrc.slice(chatSrc.indexOf("struct PaneStatusDot"), chatSrc.indexOf("struct ChatView:"));
+  const closedStatusSlice = paneSrc.slice(paneSrc.indexOf("let closedStatusColor"), paneSrc.indexOf("let overlayCloseMaxX"));
+  const downBtnSlice = iconsSrc.slice(iconsSrc.indexOf("class ComposerDownButton"));
+  const macDownSlice = macComposerViewsSrc.slice(macComposerViewsSrc.indexOf("struct MacComposerDownView"));
+  if (/\.green\b/.test(paneStatusSlice) || /\.green\b/.test(closedStatusSlice)
+      || /\.systemGreen\b/.test(downBtnSlice) || /\.green\b/.test(macDownSlice)) {
+    problems.push("ChatView / SwarmPane / Icons / MacComposerViews: right-pane and scroll-to-bottom buttons must not show green working dots");
+  }
   if (!deliverySrc.includes("Haptics.trigger(webStyle:")) {
     problems.push("ChatWebHostDelivery.swift: web haptic bridge must route through Haptics.trigger(webStyle:)");
   }

@@ -1372,9 +1372,9 @@ async function runChatUxUpgradesTest(browser, baseUrl) {
   }));
   assert(atBottom.dist < 20 && atBottom.below === null, `scrollToBottom did not settle at bottom: ${JSON.stringify(atBottom)}`);
 
-  // Away again while the agent works: the badge above the composer carries the rim arc.
+  // Away again while the agent works: stays plain (no green working dot).
   await wheelToTop();
-  assert(await below() === "working", `working state wrong: ${JSON.stringify(await below())}`);
+  assert(await below() === "", `working state should omit working dot, got: ${JSON.stringify(await below())}`);
 
   // Repeat the command with long frames, as on a busy Mac while a reply is streaming.
   await page.evaluate(() => {

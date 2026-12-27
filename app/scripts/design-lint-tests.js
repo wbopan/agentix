@@ -365,7 +365,7 @@ const cases = [
     name: "allows FeedbackGenerator inside Haptics.swift and semantic Haptics calls elsewhere",
     files: {
       "ios/Swarm/Haptics.swift": "private static let light = UIImpactFeedbackGenerator(style: .light)\n",
-      "ios/Swarm/OtherView.swift": "Button(\"Send\") { Haptics.send() }\n",
+      "ios/Swarm/OtherView.swift": "Button(\"Pick\") { Haptics.selection() }\n",
     },
     expectCount: 0,
   },

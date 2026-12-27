@@ -137,7 +137,6 @@ struct SplitDetail<Content: View>: View {
                 guard let scopeID else { return nil }
                 let peers = model.peers(for: scopeID)
                 if peers.contains(where: { model.agentState($0) == .asking }) { return .orange }
-                if peers.contains(where: { model.agentState($0).isBusy }) { return .green }
                 return nil
             }()
 

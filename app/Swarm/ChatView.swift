@@ -43,17 +43,16 @@ private struct Watch<Value: Equatable>: View {
 }
 
 /// Isolates peer status observation for the right-pane toolbar button so peer state updates do not
-/// re-evaluate `ChatView.body` or re-layout the navigation bar.
+/// re-evaluate `ChatView.body` or re-layout the navigation bar. Shows only the orange dot when a
+/// peer waits on a question (no green working dot).
 private struct PaneStatusDot: View {
     @Environment(AppModel.self) private var model
     let sessionID: String
 
     var body: some View {
         let currentPeers = model.peers(for: sessionID)
-        let anyAsking = currentPeers.contains(where: { model.agentState($0) == .asking })
-        let anyBusy = currentPeers.contains(where: { model.agentState($0).isBusy })
-        if anyAsking || anyBusy {
-            Circle().fill(anyAsking ? Color.orange : .green)
+        if currentPeers.contains(where: { model.agentState($0) == .asking }) {
+            Circle().fill(Color.orange)
                 .frame(width: 8, height: 8)
                 .offset(x: 4, y: -4)
         }

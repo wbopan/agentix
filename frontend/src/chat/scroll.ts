@@ -714,7 +714,6 @@ export function createScrollController(deps: ScrollDeps) {
     const st = appState.look && appState.look.state ? String(appState.look.state) : "";
     if (appState.question || st === "asking") return "waiting";
     if (belowUnread) return "unread";
-    if (appState.working) return "working";
     return "";
   }
 

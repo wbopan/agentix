@@ -541,7 +541,7 @@ struct ModelPickerPanel: View {
 
     private func handoff(_ d: PickerSelection) {
         guard let slot = d.slot ?? catalog.best(d.kind, model: d.model) else { return }
-        Haptics.send()
+        Haptics.selection()
         close()
         Task { await model.switchEngine(sessionID, slot: slot, model: d.model) }
     }

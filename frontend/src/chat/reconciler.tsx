@@ -241,7 +241,6 @@ export function createReconciler(deps: ReconcilerDeps) {
       answered = null;
       if (appState.screen === "chat") scheduleChatRender({});
     }, 30000);
-    deps.postToSwift({ action: "haptic", style: "send" });
     deps.postToSwift({ action: "answer", questionId: qid, payload: JSON.stringify(payload) });
   }
 

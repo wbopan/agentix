@@ -222,8 +222,8 @@ async function runExplicitMessagingTest(browser, baseUrl, outDir) {
     btnsLeft: document.querySelectorAll('.icard[data-card-msg="msg_2"] .icard-btn').length,
     badge: document.querySelector('.icard[data-card-msg="msg_2"] .icard-badge')?.textContent.trim() || "",
   }));
-  assert(afterPress.sent.includes('Pressed the button "确认合并并发版" (action_id: merge_ship) on card msg_2.') && afterPress.haptics.includes("send"),
-    `card press wire format or haptic wrong: ${JSON.stringify(afterPress)}`);
+  assert(afterPress.sent.includes('Pressed the button "确认合并并发版" (action_id: merge_ship) on card msg_2.') && !afterPress.haptics.includes("send"),
+    `card press wire format or unexpected send haptic: ${JSON.stringify(afterPress)}`);
   assert(afterPress.receipt.includes("已合并并发版") && afterPress.btnsLeft === 0 && afterPress.badge === "Confirmed",
     `card in-place receipt state wrong: ${JSON.stringify(afterPress)}`);
 

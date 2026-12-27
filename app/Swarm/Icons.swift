@@ -240,7 +240,7 @@ struct BadgeRing: View {
 #if os(iOS)
 /// The way back to the end of the chat: a circular Liquid Glass down-arrow button floating above
 /// the composer's right end while the reader is away from the end, carrying a top-right status dot
-/// when something waits below (orange for waiting on reply, blue for unread, green for working).
+/// when something waits below (orange for waiting on reply, blue for unread; no green working dot).
 @MainActor
 final class ComposerDownButton: UIControl {
     static let side: CGFloat = 36
@@ -302,13 +302,10 @@ final class ComposerDownButton: UIControl {
         case "unread":
             statusDot.backgroundColor = UIColor(named: "AccentColor") ?? .systemBlue
             statusDot.isHidden = false
-        case "working":
-            statusDot.backgroundColor = .systemGreen
-            statusDot.isHidden = false
         default:
             statusDot.isHidden = true
         }
-        accessibilityValue = ["working": "Working", "unread": "Unread messages", "waiting": "Waiting for reply"][badge] ?? ""
+        accessibilityValue = ["unread": "Unread messages", "waiting": "Waiting for reply"][badge] ?? ""
     }
 
     override var isHighlighted: Bool {
