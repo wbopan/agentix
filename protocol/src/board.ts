@@ -174,6 +174,7 @@ export const OverviewTrack = z.object({
   status: OverviewTrackStatus,
   status_reason: OverviewStatusReason.nullable().optional(),
   summary: z.string(),
+  created: z.number().optional(),
   last_ts: z.number(),
   last_work: z.number().nullable().optional(),
   unread: z.boolean(),

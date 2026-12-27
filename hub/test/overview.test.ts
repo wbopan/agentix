@@ -683,9 +683,9 @@ describe("GET /v1/sessions/:id/overview", () => {
     expect(byName.get("fresh-unread")?.status).toBe("ready");
     expect(byName.get("fresh-unread")?.unread).toBe(true);
 
-    // Ordering: live-ask (Needs Attention) -> fresh-unread (Needs Attention) -> recent-idle (Done) -> stale tracks.
+    // Ordering: Needs Attention (fresh-unread, live-ask — both same created, name asc) -> Done (recent-idle) -> Earlier (stale tracks).
     const order = parsed.tracks.map((t) => t.name);
-    expect(order.indexOf("live-ask")).toBe(0);
+    expect(order.slice(0, 2).sort()).toEqual(["fresh-unread", "live-ask"]);
     expect(order.indexOf("fresh-unread")).toBeLessThan(order.indexOf("recent-idle"));
     expect(order.indexOf("recent-idle")).toBeLessThan(order.indexOf("stale-unread"));
   });
@@ -804,7 +804,9 @@ describe("GET /v1/sessions/:id/overview", () => {
     seedAgent(hub, { name: "newer-msg", displayName: "Newer Msg", sessionId: "sess-newer", spawnedBy: "lead", briefTitle: "Run new evals" });
     seedAgent(hub, { name: "mission-only", displayName: "Mission Only", sessionId: "sess-mission", spawnedBy: "lead", briefTitle: "Track queue health" });
 
-    hub.board.sql.exec("UPDATE agents SET created = ? WHERE name IN ('older-msg', 'newer-msg', 'mission-only')", nowMs - 3600_000);
+    hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = 'older-msg'", nowMs - 7200_000);
+    hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = 'newer-msg'", nowMs - 3600_000);
+    hub.board.sql.exec("UPDATE agents SET created = ? WHERE name = 'mission-only'", nowMs - 1800_000);
 
     // older-msg posted 20m ago; newer-msg posted 5m ago.
     hub.board.post("older-msg", "older-msg", "Old milestone finished", "body", []);
@@ -842,8 +844,12 @@ describe("GET /v1/sessions/:id/overview", () => {
     const byName = new Map(parsed.tracks.map((t) => [t.name, t]));
     const order = parsed.tracks.map((t) => t.name);
 
-    // newer-msg stays strictly ahead of older-msg despite older-msg's fresh tool step & file mtime.
-    expect(order.indexOf("newer-msg")).toBeLessThan(order.indexOf("older-msg"));
+    // Within Done, order is strictly locked by creation time desc (mission-only > newer-msg > older-msg)
+    // regardless of newer posts, silent tool steps, or file mtime bumps.
+    expect(order).toEqual(["mission-only", "newer-msg", "older-msg"]);
+    expect(byName.get("mission-only")?.created).toBe(Math.round((nowMs - 1800_000) / 1000));
+    expect(byName.get("newer-msg")?.created).toBe(Math.round((nowMs - 3600_000) / 1000));
+    expect(byName.get("older-msg")?.created).toBe(Math.round((nowMs - 7200_000) / 1000));
     expect(byName.get("older-msg")?.last_ts).toBe(Math.round((nowMs - 20 * 60_000) / 1000));
 
     // Board post title wins over conversational closing text; brief_title is never duplicated into summary.

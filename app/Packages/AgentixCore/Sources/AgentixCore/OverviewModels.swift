@@ -194,6 +194,7 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
     public var status: OverviewTrackStatus
     public var statusReason: OverviewStatusReason?
     public var summary: String
+    public var created: Double?
     public var lastTs: Double
     public var lastWork: Double?
     public var unread: Bool
@@ -212,6 +213,12 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
     /// back to `lastWork` only when `lastTs` is absent so silent internal steps never cause jitter.
     public var stableTs: Double { lastTs > 0 ? lastTs : (lastWork ?? 0) }
     public var effectiveTs: Double { stableTs }
+    /// Immutable creation timestamp used to lock row order inside every Overview section
+    /// (falls back to `stableTs` only when talking to an older Hub that omits `created`).
+    public var sortCreatedTs: Double {
+        if let created, created > 0 { return created }
+        return stableTs
+    }
     public var hasScheduledWatch: Bool { (nextWake ?? 0) > 0 }
 
     /// Primary 1-line description of what this thread owns (`briefTitle`), falling back to
@@ -266,6 +273,7 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
         status: OverviewTrackStatus = .idle,
         statusReason: OverviewStatusReason? = nil,
         summary: String = "",
+        created: Double? = nil,
         lastTs: Double = 0,
         lastWork: Double? = nil,
         unread: Bool = false,
@@ -287,6 +295,7 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
         self.status = status
         self.statusReason = statusReason
         self.summary = summary
+        self.created = created
         self.lastTs = lastTs
         self.lastWork = lastWork
         self.unread = unread
@@ -454,20 +463,20 @@ public enum OverviewGrouping {
     /// Deterministic four-section partitioning of owned tracks:
     /// - `needsAttention`: live blocking questions (`needsInput/.question`, never expires), fresh
     ///   `<24h` interactive cards/approvals (`needsInput`), and fresh `<24h` unread replies (`ready`).
-    /// - `working`: currently executing tracks (`working`, sorted stably by `stableTs`) followed by
-    ///   idle tracks with an active future scheduled wake (`nextWake > 0`, sorted by `nextWake` asc)
-    ///   so ongoing workers with self-wakes never vanish between turns.
-    /// - `done`: recently finished idle tracks (`<= 24h`, capped at `maxDoneTracks`), sorted strictly
-    ///   by immutable `stableTs` desc.
+    /// - `working`: currently executing tracks (`working`) and idle tracks with an active future
+    ///   scheduled wake (`nextWake > 0`) so ongoing workers with self-wakes never vanish between turns.
+    /// - `done`: recently finished idle tracks (`<= 24h`, capped at `maxDoneTracks`).
     /// - `earlier`: older finished tracks (`> 24h`) and overflow beyond `maxDoneTracks`, normalized
     ///   to `.idle` with no stale badges.
+    ///
+    /// Every section sorts strictly by immutable creation time descending (`sortCreatedTs` desc,
+    /// `name` asc tie-breaker) so rows never jump or swap positions within a section.
     public static func partitionTrackSections(
         _ tracks: [OverviewTrack],
         now: Double
     ) -> OverviewTrackSections {
         var attention: [OverviewTrack] = []
-        var liveWorking: [OverviewTrack] = []
-        var scheduledWatches: [OverviewTrack] = []
+        var working: [OverviewTrack] = []
         var recentDone: [OverviewTrack] = []
         var earlier: [OverviewTrack] = []
 
@@ -483,7 +492,7 @@ public enum OverviewGrouping {
                 normalized.unread = false
             }
             if normalized.hasScheduledWatch {
-                scheduledWatches.append(normalized)
+                working.append(normalized)
                 return
             }
             if normalized.stableTs > 0 && (now - normalized.stableTs) <= doneWindow {
@@ -508,42 +517,29 @@ public enum OverviewGrouping {
                     placeAsIdle(t, expired: true)
                 }
             case .working:
-                liveWorking.append(t)
+                working.append(t)
             case .idle:
                 placeAsIdle(t)
             }
         }
 
-        let attentionOrder: (OverviewTrack, OverviewTrack) -> Bool = { a, b in
-            let pa = a.status == .needsInput ? 0 : 1
-            let pb = b.status == .needsInput ? 0 : 1
-            if pa != pb { return pa < pb }
-            if a.stableTs != b.stableTs { return a.stableTs > b.stableTs }
-            return a.name < b.name
-        }
-        let byStableTsDesc: (OverviewTrack, OverviewTrack) -> Bool = { a, b in
-            if a.stableTs != b.stableTs { return a.stableTs > b.stableTs }
+        let byCreatedDesc: (OverviewTrack, OverviewTrack) -> Bool = { a, b in
+            if a.sortCreatedTs != b.sortCreatedTs { return a.sortCreatedTs > b.sortCreatedTs }
             return a.name < b.name
         }
 
-        attention.sort(by: attentionOrder)
-        liveWorking.sort(by: byStableTsDesc)
-        scheduledWatches.sort { a, b in
-            let wa = a.nextWake ?? .greatestFiniteMagnitude
-            let wb = b.nextWake ?? .greatestFiniteMagnitude
-            if wa != wb { return wa < wb }
-            return a.name < b.name
-        }
-        recentDone.sort(by: byStableTsDesc)
+        attention.sort(by: byCreatedDesc)
+        working.sort(by: byCreatedDesc)
+        recentDone.sort(by: byCreatedDesc)
 
         let keptDone = Array(recentDone.prefix(maxDoneTracks))
         let overflowDone = Array(recentDone.dropFirst(maxDoneTracks))
         earlier.append(contentsOf: overflowDone)
-        earlier.sort(by: byStableTsDesc)
+        earlier.sort(by: byCreatedDesc)
 
         return OverviewTrackSections(
             needsAttention: attention,
-            working: liveWorking + scheduledWatches,
+            working: working,
             done: keptDone,
             earlier: earlier
         )
@@ -716,6 +712,7 @@ public enum OverviewGrouping {
                 status: status,
                 statusReason: statusReason,
                 summary: p.activity ?? p.subtitle ?? "",
+                created: p.isSubagent ? p.since : nil,
                 lastTs: p.effectiveTs,
                 lastWork: p.lastWork,
                 unread: false,

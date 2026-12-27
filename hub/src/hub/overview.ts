@@ -422,13 +422,16 @@ function extractWorkspaceFiles(
   });
 }
 
-function trackPriority(t: OverviewTrack): number {
+function trackPriority(t: OverviewTrack, nowSec: number): number {
   switch (t.status) {
-    case "needs_input": return 0;
-    case "ready": return 1;
-    case "working": return 2;
+    case "needs_input":
+    case "ready":
+      return 0;
+    case "working":
+      return 1;
     case "idle":
-      return (t.next_wake ?? 0) > 0 ? 3 : 4;
+      if ((t.next_wake ?? 0) > 0) return 1;
+      return t.last_ts > 0 && (nowSec - t.last_ts) <= STALE_SIGNAL_SEC ? 2 : 3;
   }
 }
 
@@ -474,6 +477,9 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
         const state = isAsking ? "asking" : isWorking ? "working" : "idle";
         const status: OverviewTrackStatus = isAsking ? "needs_input" : isWorking ? "working" : "idle";
         const statusReason: OverviewStatusReason | null = isAsking ? "question" : isWorking ? "working" : null;
+        const subCreated = typeof sub?.since === "number" && sub.since > 0
+          ? Math.round(sub.since)
+          : Math.round(Number(sub?.updated) || Date.now() / 1000);
         liveSubagents.push({
           name: subId,
           display_name: String(sub?.title || sub?.name || "Subagent"),
@@ -487,6 +493,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
           status,
           status_reason: statusReason,
           summary: cleanLine(sub?.activity || sub?.brief_title || ""),
+          created: subCreated,
           last_ts: Math.round(Number(sub?.updated) || Date.now() / 1000),
           last_work: Math.round(Number(sub?.updated) || Date.now() / 1000),
           unread: false,
@@ -637,6 +644,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
         status,
         status_reason: statusReason,
         summary,
+        created: createdSec,
         last_ts: lastTs,
         last_work: lastWorkSec,
         unread: freshUnread,
@@ -750,8 +758,8 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
   }
 
   ownedTracks.sort((a, b) =>
-    (trackPriority(a) - trackPriority(b))
-    || (b.last_ts - a.last_ts)
+    (trackPriority(a, nowSec) - trackPriority(b, nowSec))
+    || ((b.created ?? b.last_ts) - (a.created ?? a.last_ts))
     || a.name.localeCompare(b.name),
   );
 

@@ -838,9 +838,12 @@ How to build it (use these, do not write another):
     vanish between turns; `Done` for recent `<= 24h` finished tracks; and collapsible `Earlier`).
     Track rows never render inline image thumbnails and lead with `briefTitle` (what the thread
     owns) plus a concise status/milestone line only on `Needs Attention` and active `Working` rows.
-    Sort order anchors on real communication/milestone timestamps (`last_ts`), never silent tool
-    steps or file `mtime`. Deliverables and references live cleanly in `Files` (deduplicated across
-    `~/artifacts/...` and expanded paths, with `> 7d` artifacts collapsed under `Older Artifacts`).
+    Every section (`Needs Attention`, `Working`, `Done`, `Earlier`) locks its internal row order
+    strictly by immutable creation time descending (`created` desc, `name` asc tie-breaker), while
+    `Done` vs `Earlier` membership and 24h signal expiry anchor on real communication/milestone
+    timestamps (`last_ts`), never silent tool steps or file `mtime`. Deliverables and references live
+    cleanly in `Files` (deduplicated across `~/artifacts/...` and expanded paths, with `> 7d`
+    artifacts collapsed under `Older Artifacts`).
   - **Mac & iPad (`PaneSafariBar`)**: Overview shows `[ + ]  Overview  [ ⊞ ]`; pushing any peer,
     file, artifact, webpage, or desktop replaces the leading slot with `< Overview` (or `< <Agent>`
     when stacked, circular `<` on narrow panes), centers the subpage title/capsule, and keeps a
