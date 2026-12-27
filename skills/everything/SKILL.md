@@ -13,7 +13,7 @@ after an earlier worker finished, spawn a fresh worker instead of reusing the cl
 
 For new multi-step work, repository changes, or independent parallel tasks, use `spawn` with the worker skill.
 Choose the relevant repo or `repo="none"`. Give each worker a clear outcome and the boundaries of the request.
-Include the user's message in `context_message_ids` on both posts and spawns so the owner can reply directly.
+Posts to peers and spawns automatically cite the triggering user message so the owner can reply directly.
 
 Tell the user who is handling the work with `send_message` and `referenced_agent_ids`. Avoid duplicating replies
 from the owner. Follow the board guide for approvals and turn closure.

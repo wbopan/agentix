@@ -368,6 +368,7 @@ export function commitUserRecycle(
   newSid: string,
   summary: string,
   turnSource: "person" | "board" = "person",
+  messageId = "",
 ): Row | undefined {
   const a = b.agent(agentName);
   if (!a || String(a.session_id || "") !== oldSid || !newSid || newSid === oldSid) return a;
@@ -377,8 +378,8 @@ export function commitUserRecycle(
   // Atomically enter the new turn (working=2, matching link.py carry's own_turn/own_end lifecycle) so
   // concurrent pump() cannot collide and a fast send_message(last_message=true) cannot be overwritten.
   b.sql.exec(
-    "UPDATE agents SET session_id = ?, context_used = 0, local_busy = 0, recycle_pending = '', messaging_active = 1, working = 2, stopped_at = 0, closed_turn = 0, turn_targets = '[]', turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = ? WHERE name = ?",
-    newSid, turnSource, agentName,
+    "UPDATE agents SET session_id = ?, context_used = 0, local_busy = 0, recycle_pending = '', messaging_active = 1, working = 2, stopped_at = 0, closed_turn = 0, turn_targets = '[]', turn_outcome = 'pending', turn_nudge_count = 0, turn_last_send_err = '', turn_source = ?, turn_message_id = ? WHERE name = ?",
+    newSid, turnSource, messageId, agentName,
   );
   b.step(agentName, "system", null, summary, `recycle:${oldSid}:${b.now()}`);
   b.dress(a, machine, newSid);
