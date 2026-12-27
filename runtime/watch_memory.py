@@ -28,7 +28,7 @@ BOARD = Path.home() / ".local/share/agentix/board.json"
 WIKI = Path.home() / "personal-wiki"
 INTERVAL, QUIET, SIZE = 60, 12 * 60, 10
 EXTERNAL_COMMIT_PREFIXES = ("agentix:", "mcp:", "sidecar:")
-_LOG_FORMAT = "%H%x1f%P%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%ct%x1f%s%x1e"
+_LOG_FORMAT = "%H%x1f%P%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%s%x1e"
 
 
 def runner(path):
@@ -91,7 +91,7 @@ def _is_md_path(path: str) -> bool:
 
 def _git(wiki: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["git", "--literal-pathspecs", "-c", "core.quotePath=false", *args],
+        ["git", "--literal-pathspecs", "-c", "core.quotePath=false", "-c", "log.showSignature=false", *args],
         cwd=wiki,
         capture_output=True,
         text=True,
@@ -105,7 +105,10 @@ def wiki_head(wiki: Path | None = None) -> str | None:
     root = wiki or WIKI
     if not (root / ".git").exists():
         return None
-    result = _git(root, "rev-parse", "--verify", "-q", "HEAD")
+    try:
+        result = _git(root, "rev-parse", "--verify", "-q", "HEAD")
+    except (OSError, subprocess.SubprocessError):
+        return None
     if result.returncode != 0:
         return None
     return result.stdout.strip() or None
@@ -138,15 +141,16 @@ def is_maintainer_commit(
     if any(subj.startswith(prefix) for prefix in EXTERNAL_COMMIT_PREFIXES):
         return False
     local_name, local_email = local_identity[0].strip(), local_identity[1].strip().lower()
-    if not local_name and not local_email:
+    if not local_name or not local_email:
         return False
     a_name, a_email = (author_name or "").strip(), (author_email or "").strip().lower()
     c_name, c_email = (committer_name or "").strip(), (committer_email or "").strip().lower()
-    if local_name and (a_name != local_name or c_name != local_name):
-        return False
-    if local_email and (a_email != local_email or c_email != local_email):
-        return False
-    return True
+    return (
+        a_name == local_name
+        and c_name == local_name
+        and a_email == local_email
+        and c_email == local_email
+    )
 
 
 def _parse_commits(stdout: str) -> list[dict]:
@@ -156,9 +160,9 @@ def _parse_commits(stdout: str) -> list[dict]:
         if not rec:
             continue
         parts = rec.split("\x1f")
-        if len(parts) < 8:
+        if len(parts) < 7:
             continue
-        sha, parents, an, ae, cn, ce, ct, subject = parts[:8]
+        sha, parents, an, ae, cn, ce, subject = parts[:7]
         commits.append({
             "sha": sha,
             "parents": parents.split() if parents else [],
@@ -166,7 +170,6 @@ def _parse_commits(stdout: str) -> list[dict]:
             "author_email": ae,
             "committer_name": cn,
             "committer_email": ce,
-            "committer_ts": int(ct) if ct.isdigit() else 0,
             "subject": subject,
         })
     return commits
@@ -181,7 +184,7 @@ def _commit_md_files(wiki: Path, sha: str, is_merge: bool = False) -> set[str]:
     args.append(sha)
     result = _git(wiki, *args)
     if result.returncode != 0:
-        return set()
+        raise RuntimeError(f"git diff-tree failed for {sha}: {result.stderr.strip()}")
     return {p for p in result.stdout.split("\0") if _is_md_path(p)}
 
 
@@ -229,46 +232,49 @@ def wiki_changes(previous, current, previous_head=None, current_head=None, wiki=
     try:
         uncommitted = _uncommitted_md_changes(root)
         local_id = _local_git_identity(root)
-    except RuntimeError:
+    except (RuntimeError, OSError, subprocess.SubprocessError):
         return snap_diff
 
     changed = set(uncommitted)
     if previous_head == current_head:
         return sorted(changed)
 
-    if previous_head and _commit_exists(root, previous_head):
-        res = _git(root, "log", f"--format={_LOG_FORMAT}", f"{previous_head}..{current_head}")
-        if res.returncode != 0:
-            return sorted(changed | set(snap_diff))
-        commits = _parse_commits(res.stdout)
-        if not commits:
-            # HEAD moved backwards (e.g. git reset); fall back to snapshot diff.
-            return sorted(changed | set(snap_diff))
-        for c in commits:
+    try:
+        if previous_head and _commit_exists(root, previous_head):
+            res = _git(root, "log", f"--format={_LOG_FORMAT}", f"{previous_head}..{current_head}")
+            if res.returncode != 0:
+                return sorted(changed | set(snap_diff))
+            commits = _parse_commits(res.stdout)
+            if not commits:
+                # HEAD moved backwards (e.g. git reset); fall back to snapshot diff.
+                return sorted(changed | set(snap_diff))
+            for c in commits:
+                if not is_maintainer_commit(
+                    c["author_name"], c["author_email"],
+                    c["committer_name"], c["committer_email"],
+                    c["subject"], local_id,
+                ):
+                    changed.update(_commit_md_files(root, c["sha"], is_merge=len(c["parents"]) > 1))
+            return sorted(changed)
+
+        # Legacy state without wiki_head (or GC'd previous_head): classify snapshot-changed files by latest commit.
+        for path in snap_diff:
+            if path in changed:
+                continue
+            res = _git(root, "log", "-n", "1", f"--format={_LOG_FORMAT}", current_head, "--", path)
+            commits = _parse_commits(res.stdout) if res.returncode == 0 else []
+            if not commits:
+                changed.add(path)
+                continue
+            c = commits[0]
             if not is_maintainer_commit(
                 c["author_name"], c["author_email"],
                 c["committer_name"], c["committer_email"],
                 c["subject"], local_id,
             ):
-                changed.update(_commit_md_files(root, c["sha"], is_merge=len(c["parents"]) > 1))
-        return sorted(changed)
-
-    # Legacy state without wiki_head (or GC'd previous_head): classify snapshot-changed files by latest commit.
-    for path in snap_diff:
-        if path in changed:
-            continue
-        res = _git(root, "log", "-n", "1", f"--format={_LOG_FORMAT}", current_head, "--", path)
-        commits = _parse_commits(res.stdout) if res.returncode == 0 else []
-        if not commits:
-            changed.add(path)
-            continue
-        c = commits[0]
-        if not is_maintainer_commit(
-            c["author_name"], c["author_email"],
-            c["committer_name"], c["committer_email"],
-            c["subject"], local_id,
-        ):
-            changed.add(path)
+                changed.add(path)
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        return sorted(changed | set(snap_diff))
     return sorted(changed)
 
 
@@ -327,8 +333,8 @@ def tick(preview=False):
     scan(state, now)
     pending = state["pending"]
     if "wiki" not in state:
-        state["wiki"] = snapshot()
         head = wiki_head()
+        state["wiki"] = snapshot()
         if head:
             state["wiki_head"] = head
     if not preview:

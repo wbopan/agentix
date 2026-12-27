@@ -65,7 +65,7 @@ metadata:
 ```
 
 - Types: `user` (who {{he}} is), `feedback` (how to work—corrections and confirmations; `Why` records the stated reason/incident, `How to apply` states only direct implications and labels your own suggestions separately), `project` (ongoing goals/constraints not in git; convert relative dates to absolute dates), `reference` (locations of external resources).
-- External document links (Notion, Google Drive, shared wikis/sheets, etc.): note the `creator` and whether it is {{name}}-authored or a shared team doc/sheet so later sessions do not misattribute someone else's document to {{name}}.
+- External document links (Notion, Google Drive, shared wikis/sheets, etc.): note the `creator` and whether it is authored by {{name}} or is a shared team doc/sheet so later sessions do not misattribute someone else's document to {{name}}.
 - Write a specific `description` using terms future agents will search for, including alternate names/aliases—recall matches filenames and this line alone. Link related topics freely with `[[name]]`.
 - Keep every non-resident file under 4 KB (including frontmatter) since recall shows only the first 4 KB; split or trim instead of continuing in a part-2 file.
 - Re-read a file before editing (another agent may have just changed it) and make minimal targeted edits instead of rewriting the whole file.

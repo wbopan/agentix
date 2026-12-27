@@ -108,6 +108,8 @@ class WikiSelfFilterTest(unittest.TestCase):
         self.assertFalse(is_maintainer_commit("Ada", "ada@example.com", "Web UI", "noreply@example.com", "Update MEMORY.md", local))
         self.assertFalse(is_maintainer_commit("Bob", "ada@example.com", "Bob", "ada@example.com", "Manual edit", local))
         self.assertFalse(is_maintainer_commit("Ada", "ada@example.com", "Ada", "ada@example.com", "Audit", ("", "")))
+        self.assertFalse(is_maintainer_commit("Bob", "ada@example.com", "Bob", "ada@example.com", "Manual edit", ("", "ada@example.com")))
+        self.assertFalse(is_maintainer_commit("Ada", "other@example.com", "Ada", "other@example.com", "Manual edit", ("Ada", "")))
 
     def test_filters_maintainer_own_commits(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -425,7 +427,7 @@ class WikiSelfFilterTest(unittest.TestCase):
                     ["topics/café notes.md", "topics/ext-del.md"],
                 )
 
-    def test_unset_local_identity_fails_safe_without_dropping_commits(self):
+    def test_unset_and_partial_local_identity_fail_safe_without_dropping_commits(self):
         with tempfile.TemporaryDirectory() as tmp:
             wiki = Path(tmp)
             with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}):
@@ -452,6 +454,76 @@ class WikiSelfFilterTest(unittest.TestCase):
                     )
                     curr_snap = watch_memory.snapshot()
                     self.assertEqual(wiki_changes(prev_snap, curr_snap, h0, h1), ["MEMORY.md"])
+
+                    _run_git(wiki, "config", "user.email", "ada@example.com")
+                    (wiki / "MEMORY.md").write_text("# Edited remotely\n", encoding="utf-8")
+                    h2 = _commit_as(
+                        wiki,
+                        "External commit with same email",
+                        author_name="Bob",
+                        author_email="ada@example.com",
+                        committer_name="Bob",
+                        committer_email="ada@example.com",
+                    )
+                    curr_snap2 = watch_memory.snapshot()
+                    self.assertEqual(wiki_changes(curr_snap, curr_snap2, h1, h2), ["MEMORY.md"])
+
+    def test_gpg_signed_commit_with_show_signature_and_diff_tree_failure_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wiki = Path(tmp)
+            h0 = _init_wiki_repo(wiki)
+            _run_git(wiki, "config", "log.showSignature", "true")
+            with mock.patch.object(watch_memory, "WIKI", wiki):
+                prev_snap = watch_memory.snapshot()
+                (wiki / "topics/signed.md").write_text("signed external edit\n", encoding="utf-8")
+                _run_git(wiki, "add", "topics/signed.md")
+                tree = _run_git(wiki, "write-tree")
+                raw_commit = (
+                    f"tree {tree}\n"
+                    f"parent {h0}\n"
+                    "author Bob <bob@example.com> 1798370000 +0000\n"
+                    "committer Web UI <noreply@example.com> 1798370000 +0000\n"
+                    "gpgsig -----BEGIN PGP SIGNATURE-----\n"
+                    " \n"
+                    " iQIzBAABCAAdFiEEAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n"
+                    " -----END PGP SIGNATURE-----\n"
+                    "\n"
+                    "Update topics/signed.md via Web UI\n"
+                )
+                signed_sha = subprocess.run(
+                    ["git", "hash-object", "-t", "commit", "-w", "--stdin"],
+                    cwd=wiki,
+                    input=raw_commit,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout.strip()
+                _run_git(wiki, "update-ref", "HEAD", signed_sha)
+                curr_snap = watch_memory.snapshot()
+                self.assertEqual(wiki_changes(prev_snap, curr_snap, h0, signed_sha), ["topics/signed.md"])
+
+                real_git = watch_memory._git
+
+                def fail_diff_tree(w, *args):
+                    if args and args[0] == "diff-tree":
+                        return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: bad object")
+                    return real_git(w, *args)
+
+                with mock.patch.object(watch_memory, "_git", side_effect=fail_diff_tree):
+                    self.assertEqual(wiki_changes(prev_snap, curr_snap, h0, signed_sha), ["topics/signed.md"])
+
+    def test_git_timeout_and_oserror_fall_back_gracefully(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wiki = Path(tmp)
+            h0 = _init_wiki_repo(wiki)
+            with mock.patch.object(watch_memory, "WIKI", wiki):
+                prev_snap = watch_memory.snapshot()
+                (wiki / "topics/base.md").write_text("edited\n", encoding="utf-8")
+                curr_snap = watch_memory.snapshot()
+                for exc in (subprocess.TimeoutExpired(["git"], 30), OSError("git missing")):
+                    with mock.patch.object(watch_memory, "_git", side_effect=exc):
+                        self.assertIsNone(wiki_head(wiki))
+                        self.assertEqual(wiki_changes(prev_snap, curr_snap, h0, h0), ["topics/base.md"])
 
 
 if __name__ == "__main__":
