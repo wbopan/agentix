@@ -1021,7 +1021,7 @@ struct ChatView: View {
                     height: PaneSafariBar.circleSize,
                     onOpenDetail: openAgentDetail
                 )
-                .padding(.trailing, chatColumnWidth != nil ? 8 : 0)
+                .padding(.trailing, 8)
             }
             .sharedBackgroundVisibility(.hidden)
         }

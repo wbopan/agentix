@@ -271,7 +271,7 @@ struct PaneSafariBar: View {
 #if os(macOS)
         Self.circleSize - 2
 #else
-        Self.circleSize - 4
+        Self.circleSize
 #endif
     }
 
@@ -285,10 +285,10 @@ struct PaneSafariBar: View {
                     .font(.system(size: Self.iconSize, weight: .medium))
                     .foregroundStyle(Color.primary)
                     .frame(width: clusterSlotWidth, height: Self.circleSize)
-                    .hitArea(.circle)
+                    .hitArea(.rect)
             }
             .modifier(QuietMenu())
-            .contentShape(.circle)
+            .contentShape(.rect)
             .padHoverHighlight()
             .help("Add")
             .accessibilityLabel("Add")
@@ -301,10 +301,10 @@ struct PaneSafariBar: View {
                 BarGlyph(kind: .pane, size: Self.glyphSize)
                     .foregroundStyle(Color.primary)
                     .frame(width: clusterSlotWidth, height: Self.circleSize)
-                    .hitArea(.circle)
+                    .hitArea(.rect)
             }
             .buttonStyle(.plain)
-            .contentShape(.circle)
+            .contentShape(.rect)
             .padHoverHighlight()
             .help("Hide Right Pane")
             .accessibilityLabel("Hide Right Pane")
@@ -325,10 +325,10 @@ struct PaneSafariBar: View {
                     .font(.system(size: Self.iconSize - 1.5, weight: .semibold))
                     .foregroundStyle(Color.primary)
                     .frame(width: clusterSlotWidth, height: Self.circleSize)
-                    .hitArea(.circle)
+                    .hitArea(.rect)
             }
             .buttonStyle(.plain)
-            .contentShape(.circle)
+            .contentShape(.rect)
             .padHoverHighlight()
             .help("Open in Main")
             .accessibilityLabel("Open in Main")
@@ -352,10 +352,10 @@ struct PaneSafariBar: View {
                         }
                     }
                     .animatedSwap(askingDot, animation: Motion.pop)
-                    .hitArea(.circle)
+                    .hitArea(.rect)
             }
             .buttonStyle(.plain)
-            .contentShape(.circle)
+            .contentShape(.rect)
             .padHoverHighlight()
             .help("Hide Right Pane")
             .accessibilityLabel("Hide Right Pane")
@@ -443,8 +443,6 @@ struct PaneSafariBar: View {
             .buttonStyle(.plain)
             .help("Back to Chat")
             .accessibilityLabel("Back to Chat")
-        } else {
-            PaneOverviewAddMenu(scopeID: scopeID, titlebarInteractive: titlebarInteractive)
         }
     }
 

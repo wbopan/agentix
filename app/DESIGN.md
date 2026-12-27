@@ -38,7 +38,7 @@ between the two files.
 | Block in a reply (code, table, image, embed, artifact card, attachment) | `--r-block` | `Corner.block` | 14 (iOS) / 12 (Mac) |
 | Control or thumbnail inside a card, 12 in from its edge | `--r-tile` | `Corner.tile` | 12 (iOS) / 10 (Mac) |
 | List row, small field | `--r-row` | `Corner.row` | 10 (iOS) / 8 (Mac) |
-| Recessed well / Overview group container | `--r-well` | `Corner.well` | 22 (iOS) / 8 (Mac) |
+| Recessed well / Overview group container | | `Corner.well` | 22 (iOS) / 8 (Mac) |
 | Small button in a block, file link | `--r-small` | | 8 |
 | Inline mark (inline code, tiny icon) | `--r-mark` | `Corner.mark` | 5 |
 | Pill, chip, capsule button | `--r-capsule` (or `999px`) | `Capsule` | |
@@ -860,12 +860,13 @@ How to build it (use these, do not write another):
     tool steps or file `mtime`. Deliverables and references live cleanly in `Files` (deduplicated
     across `~/artifacts/...` and expanded paths, with `> 7d` artifacts collapsed under `Older
     Artifacts`).
-  - **Mac & iPad (`PaneSafariBar`)**: Overview shows `[ + ]  Overview  [ ⊞ ]`; pushing any peer,
-    file, artifact, webpage, or desktop replaces the leading slot with `< Overview` (or `< <Agent>`
-    when stacked, circular `<` on narrow panes), centers the subpage title/capsule, and keeps a
-    single contextual trailing action (`Open in Main` on peers, quick action on files, region select
-    on webpages) beside `⊞`. Active background webpages/desktops remain reachable from Overview
-    without a persistent multi-tab bar.
+  - **Mac & iPad (`PaneSafariBar`)**: Overview shows left-aligned `Overview` beside one trailing
+    grouped Liquid Glass capsule `[ + | ⊞ ]` (matching `ChatHeaderActionsCluster` symmetry);
+    pushing any peer, file, artifact, webpage, or desktop replaces the leading slot with
+    `< Overview` (or `< <Agent>` when stacked, circular `<` on narrow panes), centers the subpage
+    title/capsule, and pairs contextual trailing actions (`[ Open in Main | ⊞ ]` grouped capsule
+    on peers; quick action on files or region select on webpages beside `⊞`). Active background
+    webpages/desktops remain reachable from Overview without a persistent multi-tab bar.
   - **iPhone right drawer (`MembersView`)**: keeps its entire top chrome on one single `50 pt`
     Liquid Glass row across all 5 page types (`Overview`, `Member`, `File`/Archive, `Artifact`,
     `Web`) with symmetric `44 × 44 pt` circular glass buttons (`[ < ]  Overview  [ + ]`,

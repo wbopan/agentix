@@ -15,8 +15,9 @@ private struct ConversationHeaderAvatar: View {
     }
 }
 
-/// Lightweight leaf ring displaying live context occupancy (`AgentCardInfoCache` + single fetch on
-/// open / turn end) without causing `ChatView.body` to subscribe to info refreshes.
+/// Shared live-updating context ring arc drawn inside both the iPhone title capsule and the
+/// Mac/iPad `ChatHeaderActionsCluster` button, backed by `loadInfo` (retry + 30s busy polling)
+/// and `AgentCardInfoCache.didUpdate` without subscribing `ChatView.body` to telemetry refreshes.
 struct HeaderContextRingGlyph: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
@@ -36,21 +37,29 @@ struct HeaderContextRingGlyph: View {
     private var nearLimit: Bool {
         TimelineTrackGeometry.isNearContextLimit(used: used, max: maxCtx, hasDeclaredLimit: maxCtx > 0)
     }
-    private var summaryLabel: String {
+    private var accessibilitySummary: String {
+        Self.summaryText(used: used, maxCtx: maxCtx) ?? ""
+    }
+
+    static func summaryText(used: Int, maxCtx: Int) -> String? {
         if let pct = TimelineTrackGeometry.contextPercent(used: used, max: maxCtx) {
             return "Context \(pct)% (\(compact(used)) / \(compact(maxCtx)))"
         }
         if used > 0 { return "Context \(compact(used)) used" }
-        return "Agent Details"
+        return nil
     }
 
-    var body: some View {
-        let dark = colorScheme == .dark
+    static func drawRing(
+        fraction: Double,
+        nearLimit: Bool,
+        dark: Bool,
+        size: CGFloat,
+        lineWidth: CGFloat
+    ) -> some View {
         let visualTrim = fraction > 0 ? max(0.06, fraction) : 0
         let trackColor = Color.primary.opacity(dark ? 0.20 : 0.14)
         let fillColor = nearLimit ? Color.orange : Color.primary.opacity(dark ? 0.88 : 0.82)
-
-        ZStack {
+        return ZStack {
             Circle()
                 .stroke(trackColor, lineWidth: lineWidth)
             Circle()
@@ -60,16 +69,96 @@ struct HeaderContextRingGlyph: View {
                 .opacity(visualTrim > 0 ? 1 : 0)
         }
         .frame(width: size, height: size)
-        .accessibilityValue(summaryLabel)
+    }
+
+    var body: some View {
+        let visualTrim = fraction > 0 ? max(0.06, fraction) : 0
+        Self.drawRing(
+            fraction: fraction,
+            nearLimit: nearLimit,
+            dark: colorScheme == .dark,
+            size: size,
+            lineWidth: lineWidth
+        )
+        .accessibilityValue(accessibilitySummary)
         .animation(reduceMotion ? nil : Motion.quick, value: visualTrim)
         .onChange(of: sessionID, initial: true) { _, next in
             info = next.hasPrefix("new-") ? nil : AgentCardInfoCache.get(next)
         }
-        .task(id: "\(sessionID)|\(isWorking)") {
+        .onReceive(NotificationCenter.default.publisher(for: AgentCardInfoCache.didUpdate)) { note in
+            guard (note.object as? String) == sessionID,
+                  let cached = AgentCardInfoCache.get(sessionID) else { return }
+            info = cached
+        }
+        .task(id: "\(sessionID)|\(isWorking)|\(model.connected)") {
             guard !sessionID.hasPrefix("new-") else { return }
             if let cached = AgentCardInfoCache.get(sessionID) { info = cached }
-            if let fresh = try? await model.api.info(sessionID), !Task.isCancelled {
-                AgentCardInfoCache.set(fresh)
+            await loadInfo(id: sessionID, isBusy: isWorking, model: model) { fresh in
+                info = fresh
+            }
+        }
+    }
+}
+
+/// Leaf button wrapping the live context ring inside `ChatHeaderActionsCluster` so tooltip and
+/// VoiceOver expose the current context percentage without invalidating parent toolbars.
+private struct HeaderContextRingActionButton: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let sessionID: String
+    let ringSize: CGFloat
+    let slotWidth: CGFloat
+    let height: CGFloat
+    let onOpenDetail: () -> Void
+
+    @State private var info: SessionInfo?
+
+    private var isWorking: Bool { model.agentState(sessionID)?.isBusy == true }
+    private var used: Int { info?.context?.used ?? 0 }
+    private var maxCtx: Int { info?.context?.max ?? 0 }
+    private var fraction: Double {
+        TimelineTrackGeometry.contextUtilizationFraction(used: used, max: maxCtx)
+    }
+    private var nearLimit: Bool {
+        TimelineTrackGeometry.isNearContextLimit(used: used, max: maxCtx, hasDeclaredLimit: maxCtx > 0)
+    }
+    private var summary: String? {
+        HeaderContextRingGlyph.summaryText(used: used, maxCtx: maxCtx)
+    }
+
+    var body: some View {
+        let visualTrim = fraction > 0 ? max(0.06, fraction) : 0
+        Button(action: onOpenDetail) {
+            HeaderContextRingGlyph.drawRing(
+                fraction: fraction,
+                nearLimit: nearLimit,
+                dark: colorScheme == .dark,
+                size: ringSize,
+                lineWidth: 2.0
+            )
+            .animation(reduceMotion ? nil : Motion.quick, value: visualTrim)
+            .frame(width: slotWidth, height: height)
+            .hitArea(.rect)
+        }
+        .buttonStyle(.plain)
+        .contentShape(.rect)
+        .padHoverHighlight()
+        .help(summary ?? "Agent Details & Context")
+        .accessibilityLabel("Agent Details & Context")
+        .accessibilityValue(summary ?? "")
+        .onChange(of: sessionID, initial: true) { _, next in
+            info = next.hasPrefix("new-") ? nil : AgentCardInfoCache.get(next)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AgentCardInfoCache.didUpdate)) { note in
+            guard (note.object as? String) == sessionID,
+                  let cached = AgentCardInfoCache.get(sessionID) else { return }
+            info = cached
+        }
+        .task(id: "\(sessionID)|\(isWorking)|\(model.connected)") {
+            guard !sessionID.hasPrefix("new-") else { return }
+            if let cached = AgentCardInfoCache.get(sessionID) { info = cached }
+            await loadInfo(id: sessionID, isBusy: isWorking, model: model) { fresh in
                 info = fresh
             }
         }
@@ -87,7 +176,7 @@ struct ChatHeaderActionsCluster: View {
 #if os(macOS)
         height - 2
 #else
-        height - 4
+        height
 #endif
     }
 
@@ -109,16 +198,13 @@ struct ChatHeaderActionsCluster: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            Button(action: onOpenDetail) {
-                HeaderContextRingGlyph(sessionID: sessionID, size: ringSize)
-                    .frame(width: slotWidth, height: height)
-                    .hitArea(.circle)
-            }
-            .buttonStyle(.plain)
-            .contentShape(.circle)
-            .padHoverHighlight()
-            .help("Agent Details & Context")
-            .accessibilityLabel("Agent Details & Context")
+            HeaderContextRingActionButton(
+                sessionID: sessionID,
+                ringSize: ringSize,
+                slotWidth: slotWidth,
+                height: height,
+                onOpenDetail: onOpenDetail
+            )
 
             Rectangle()
                 .fill(Color.cardHairline)
@@ -131,10 +217,10 @@ struct ChatHeaderActionsCluster: View {
                     .font(.system(size: moreIconSize, weight: .semibold))
                     .foregroundStyle(Color.primary)
                     .frame(width: slotWidth, height: height)
-                    .hitArea(.circle)
+                    .hitArea(.rect)
             }
             .modifier(QuietMenu())
-            .contentShape(.circle)
+            .contentShape(.rect)
             .padHoverHighlight()
             .help("More Actions")
             .accessibilityLabel("More Actions")
@@ -190,8 +276,8 @@ struct ChatHeader: View {
                 HeaderContextRingGlyph(sessionID: conversationID, size: 14, lineWidth: 1.8)
             }
         }
-        .padding(.horizontal, phoneGlassCapsule ? 13 : 6)
-        .frame(height: phoneGlassCapsule ? min(height, 38) : height)
+        .padding(.horizontal, phoneGlassCapsule ? 14 : 6)
+        .frame(height: height)
 
         if let onTap {
             let button = Button(action: onTap) {
@@ -199,7 +285,6 @@ struct ChatHeader: View {
                     if phoneGlassCapsule {
                         content
                             .glassControl(.capsule)
-                            .hitArea(.capsule)
                     } else {
                         content
                             .hitArea(.rect)
@@ -212,7 +297,13 @@ struct ChatHeader: View {
             .accessibilityHint("Open agent details")
 
             if phoneGlassCapsule, let conversationID, !conversationID.hasPrefix("new-") {
+#if os(iOS)
+                button
+                    .contentShape(.contextMenuPreview, Capsule())
+                    .contextMenu { AgentMenu(id: conversationID) }
+#else
                 button.contextMenu { AgentMenu(id: conversationID) }
+#endif
             } else {
                 button
             }
