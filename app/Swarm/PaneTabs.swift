@@ -1172,7 +1172,8 @@ struct PageView: View {
 }
 
 #if os(macOS)
-/// SwiftUI's `WebView`, clipped to the pane under its bar.
+/// SwiftUI's `WebView`, extending behind the floating Liquid Glass toolbar while keeping initial
+/// page content and sticky headers clear via top safe-area insets.
 private struct PinnedWebView: View {
     let page: WebPage
     let backForward: Bool
@@ -1182,7 +1183,6 @@ private struct PinnedWebView: View {
             .writingToolsBehavior(.disabled)
             .writingToolsAffordanceVisibility(.hidden)
             .webViewBackForwardNavigationGestures(backForward ? .enabled : .disabled)
-            .clipped()
     }
 }
 #else

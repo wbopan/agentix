@@ -209,7 +209,9 @@ struct ChatView: View {
         if inPane {
 #if os(macOS)
             chat
-                .ignoresSafeArea(.container, edges: .bottom)
+                .ignoresSafeArea(.container, edges: [.top, .bottom])
+                .onAppear { applyMacPaneHeaderChrome() }
+                .onChange(of: sessionID) { _, _ in applyMacPaneHeaderChrome() }
 #else
             chat
                 .ignoresSafeArea(.container, edges: [.top, .bottom])
@@ -290,6 +292,10 @@ struct ChatView: View {
         host.suppressTopFade = true
         host.minTopClearance = windowTopInset > 0 ? Double(windowTopInset) + headerRoom : 0
         host.topInset = headerRoom
+    }
+
+    private func applyMacPaneHeaderChrome() {
+        host.suppressTopFade = true
     }
 #else
     private func applyIOSMainHeaderChrome() {

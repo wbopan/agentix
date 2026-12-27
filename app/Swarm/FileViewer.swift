@@ -325,7 +325,9 @@ struct FileViewerView: View {
     }
 
     private func applyHostInsets() {
-#if os(iOS)
+#if os(macOS)
+        host.inner.suppressTopFade = true
+#else
         host.inner.suppressTopFade = nav.split
         host.inner.topEdgeEffectMode = nav.split ? .hard : .hidden
 #endif

@@ -75,10 +75,10 @@ struct ChatHeader: View {
 }
 
 #if os(macOS)
-/// Native macOS standard column titlebar backdrop for the main chat pane: edge-to-edge in-window
-/// translucent glass (`MacHeaderGlass`) and crisp 0.5 pt bottom hairline aligned with the right
-/// pane. Non-interactive so `TitlebarBackground` owns window dragging and double-click zoom, while
-/// the clickable avatar + title live in the leading native `ToolbarItem`.
+/// Native macOS standard column titlebar backdrop shared by the main chat column and the right
+/// pane (`SwarmPane`): edge-to-edge in-window translucent glass (`MacHeaderGlass`) and a crisp
+/// 0.5 pt bottom hairline so both columns stay pixel-aligned. Non-interactive so `TitlebarBackground`
+/// owns window dragging and double-click zoom, while interactive controls live in native toolbar items.
 struct MacChatHeaderBar: View {
     let height: CGFloat
 

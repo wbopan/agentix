@@ -123,7 +123,6 @@ struct PaneOverviewView: View {
         }
 #if os(macOS)
         .scrollEdgeEffectHidden(true, for: .top)
-        .clipped()
 #else
         .scrollEdgeEffectStyle(topScrollEdgeHard ? .hard : .automatic, for: .top)
 #endif

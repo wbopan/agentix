@@ -763,6 +763,36 @@ if (bad) process.exit(1);
       !chat.includes("host.suppressTopFade = true")) {
     problems.push("ChatView.swift: Mac main chat must extend under MacChatHeaderBar with suppressTopFade = true and a transparent window toolbar");
   }
+  // Mac right pane shares `MacChatHeaderBar` (translucent glass, no opaque paper backdrop) and
+  // suppresses the web `.top-fade` mask across Member, Artifact, and document File views while
+  // letting Overview scroll unclipped behind the bar.
+  const paneBody = pane.slice(pane.indexOf("var body: some View {"), pane.indexOf("private var toolbarWidth:"));
+  const memberPane = pane.slice(pane.indexOf("private struct MemberPane:"));
+  const inPaneSlice = chat.slice(chat.indexOf("if inPane {"), chat.indexOf("} else {"));
+  const inPaneMac = inPaneSlice.match(/#if os\(macOS\)([\s\S]*?)#else/)?.[1] || "";
+  const artifactInsets = fs.readFileSync(swiftPath("ArtifactPaneView.swift"), "utf8")
+    .match(/private func applyHostInsets\(\)\s*\{([\s\S]*?)\n    \}/)?.[1] || "";
+  const fileInsets = fs.readFileSync(swiftPath("FileViewer.swift"), "utf8")
+    .match(/private func applyHostInsets\(\)\s*\{([\s\S]*?)\n    \}/)?.[1] || "";
+  const overviewBody = fs.readFileSync(swiftPath("PaneOverviewView.swift"), "utf8");
+  const overviewMacEdge = overviewBody.match(/\.refreshable[\s\S]*?#if os\(macOS\)([\s\S]*?)#else/)?.[1] || "";
+  if (!paneBody.includes("MacChatHeaderBar(height: topSafeInset)") ||
+      /Color\.paper\s*\n\s*\.frame\(height:\s*topSafeInset\)/.test(paneBody)) {
+    problems.push("SwarmPane.swift: Mac right pane must use MacChatHeaderBar(height: topSafeInset) without an opaque Color.paper top backdrop");
+  }
+  if (!/ignoresSafeArea\(\.container, edges: \[\.top, \.bottom\]\)/.test(inPaneMac) ||
+      !inPaneMac.includes("applyMacPaneHeaderChrome()") ||
+      !memberPane.includes("nav.paneHost.suppressTopFade = true") ||
+      !/topSafeInset > 0/.test(memberPane)) {
+    problems.push("ChatView.swift / SwarmPane.swift: Mac MemberPane must extend under the top bar with topSafeInset clearance and suppressTopFade = true");
+  }
+  if (!/#if os\(macOS\)[\s\S]*?host\.inner\.suppressTopFade = true/.test(artifactInsets) ||
+      !/#if os\(macOS\)[\s\S]*?host\.inner\.suppressTopFade = true/.test(fileInsets)) {
+    problems.push("ArtifactPaneView.swift / FileViewer.swift: Mac right-pane web subpages must set suppressTopFade = true in applyHostInsets()");
+  }
+  if (/\.clipped\(\)/.test(overviewMacEdge)) {
+    problems.push("PaneOverviewView.swift: Mac Overview ScrollView must not clip at the top safe area behind MacChatHeaderBar");
+  }
   // A named return button and inline history can crowd the address out of a narrow toolbar.
   if (!/let agent = stackedAgent, availableWidth >=/.test(bar) ||
       !bar.includes("nav.pane = stackedAgent ?? .members") ||

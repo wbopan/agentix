@@ -79,9 +79,9 @@ struct TitlebarBackground: NSViewRepresentable {
     }
 }
 
-/// Native in-window glass material for the Mac main chat header bar. Blurs scrolling transcript
-/// content directly behind the bar while staying click-through so `TitlebarBackground` handles
-/// window dragging and double-click zoom.
+/// Native in-window glass material for the Mac main chat and right-pane header bars. Blurs
+/// scrolling content directly behind the bar while staying click-through so `TitlebarBackground`
+/// handles window dragging and double-click zoom.
 struct MacHeaderGlass: NSViewRepresentable {
     func makeNSView(context: Context) -> PassThroughVisualEffectView {
         let view = PassThroughVisualEffectView()
