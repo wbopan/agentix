@@ -23,19 +23,21 @@ matching case. Literal matches come before pinyin, fuzzy matches and brief descr
 Use ↑/↓ or Ctrl+P/Ctrl+N to move, Return or Tab to insert, and Escape to dismiss.
 Ctrl+B also moves up while the menu is open. The message stays in the current conversation.
 
-Select text in chat, files, webpages, or PDFs to show a native Liquid Glass annotation orb beside
-the selection (in the left margin on wide Mac windows so surrounding lines stay uncovered, falling
-back to the top-left edge on narrow panes and touch). Hover it on Mac (or tap on iPad/iPhone) to
-expand with an optional inline note, **Copy**, and **Annotate**; press Return to add it as a compact
-capsule above the message field without losing your place. Triple-click a paragraph or drag across
-messages to include replies, card text, and tables while preserving code indentation; sender labels,
-timestamps, annotation chips, and action buttons are excluded.
+Select text in chat, files, webpages, or PDFs to float a native Liquid Glass `Reply` capsule
+directly above the selection. It focuses immediately so you can start typing or dictate with the
+microphone button right away while `⌘C` still copies the selected text; press Return or click the
+up-arrow submit button to add the quote and note as a capsule above the message field without losing
+your place. Triple-click a paragraph or drag across messages to include replies, card text, and
+tables while preserving code indentation; sender labels, timestamps, quote pills, and action buttons
+are excluded.
 
 On images, drag directly (at 1× zoom on Mac, or Option-drag while zoomed) to draw a spotlight box and
-attach a note; on HTML pages and PDFs, hold Option and drag (or tap the region button) to capture a
-visual region alongside the underlying DOM hint. Multiple text and region annotations accumulate in a
-wrapping capsule shelf inside the composer—click any capsule to inspect, edit its note, or remove it
-before sending.
+attach a note in the same `Reply` capsule; on HTML pages and PDFs, hold Option and drag (or tap the
+region button) to capture a visual region alongside the underlying DOM hint. Multiple text and region
+annotations accumulate in a wrapping capsule shelf inside the composer—each capsule keeps its quoted
+target visible alongside its note, and clicking any capsule opens an inspector to edit or remove it.
+When sent, each annotation renders as a paired quote or region attachment above its own user message
+bubble.
 
 ## Build it
 

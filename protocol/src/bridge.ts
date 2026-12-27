@@ -165,7 +165,7 @@ const msg = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) => z.
 
 /** Commands to the page (`command.name`); `menuPick` carries `{menu, id}` or `{menu, index}`. */
 export const ChatCommandName = z.enum([
-  "stop", "stopFailed", "continueTurn", "toggleProgress", "scrollToBottom", "dismissProgress", "submitQueue", "replySelection", "menuPick", "clearSelection",
+  "stop", "stopFailed", "continueTurn", "toggleProgress", "scrollToBottom", "dismissProgress", "submitQueue", "replySelection", "menuPick", "clearSelection", "selectionHighlight",
 ]);
 
 export const ChatMessage = z.discriminatedUnion("type", [

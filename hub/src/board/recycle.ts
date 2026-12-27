@@ -47,6 +47,13 @@ export function boardSnapshot(b: Board, a: Row): string {
     parts.push(`## Active subscriptions (still armed)\n${subs.slice(0, 12).map((s) => `- ${format.formatSub(s)}`).join("\n")}`);
   }
 
+  const watches = b.all("SELECT * FROM ci_watches WHERE agent=? AND expires>? ORDER BY expires LIMIT 12", name, now);
+  if (watches.length) {
+    parts.push("## Active CI watches\n" + watches.map(w =>
+      `- ${w.repo} ${w.target} ${w.event} ${w.pending === "[]" ? "next match" : w.pending}${w.failure_only ? " (failure only)" : ""}`
+    ).join("\n"));
+  }
+
   const armedWakes = b.all("SELECT channel, title, sender, recipients, at, replace_key, private_wake FROM later WHERE at > ? ORDER BY at", now)
     .filter((w) => {
       if (String(w.sender) === name) return true;

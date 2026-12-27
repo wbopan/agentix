@@ -2,30 +2,17 @@
 // rich selection copy (preserving KaTeX TeX and agent chip names), and transcript keyboard shortcuts.
 import {
   createAnnotatorController, createNativeAnchorBridge,
-  resolveWebViewAnnotationSource, type AnnotationSourceMeta,
+  resolveWebViewAnnotationSource, setSelectionReplyHighlight, type AnnotationSourceMeta,
 } from "./annotator";
 import { formatSpan, splitLeadingQuote } from "./format";
-import { CHAT_MOTION_SPEED, motionMs } from "./motion";
+import { CHAT_MOTION_SPEED } from "./motion";
 import {
   ANNOTATABLE_BODY, clampNum, collectSelectionLines, computeSelectionPillPosition,
-  elementOf, insideBody, INLINE_CHROME, isRichSelection, MESSAGE_BODY, plainText,
+  elementOf, insideBody, isRichSelection, MESSAGE_BODY, plainText,
   readRootSelection, selectedTextFromRange, trimSelectionText, type LineRect,
 } from "./selection";
+import { createSwipeController } from "./swipe";
 import type { ChatBlock, MemberLook } from "./types";
-
-interface SwipeState {
-  hit: { el: HTMLElement; kind: string };
-  text: string;
-  x0: number;
-  y0: number;
-  touch: boolean;
-  engaged: boolean;
-  armed: boolean;
-  scroller: boolean;
-  targets: HTMLElement[];
-  rect: DOMRect | null;
-  wheelX: number;
-}
 
 export interface InsertQuoteOptions {
   focus?: boolean;
@@ -68,8 +55,6 @@ export interface GestureDeps {
 }
 
 const MSG_CONTEXT_SELECTOR = ".block-user, .agent-body, .inbox-card";
-const SWIPE_QUOTE_AT = 60;
-const SWIPE_WHEEL_OVER = 24;
 
 export { plainText, trimSelectionText } from "./selection";
 
@@ -81,6 +66,10 @@ export function createGestureController(deps: GestureDeps) {
   let lastValidSelectionText = "";
   let lastValidSource: AnnotationSourceMeta = { kind: "chat", label: "Chat" };
   let lastValidPreserveWS = true;
+  let savedSelectionRange: Range | null = null;
+  let savedHighlightRanges: Range[] = [];
+  let isShiftSelecting = false;
+  let doubleClickTimer = 0;
   let selectionRaf = 0;
   let activeContextText = "";
   let activeContextCode = "";
@@ -119,8 +108,15 @@ export function createGestureController(deps: GestureDeps) {
   }, { capture: true, passive: true });
 
   document.addEventListener("copy", (e) => {
+    if (!e.clipboardData) return;
+    if (annotator?.canCopySelectionFromInput() && lastValidSelectionText) {
+      e.clipboardData.setData("text/plain", lastValidSelectionText);
+      e.preventDefault();
+      postToSwift({ action: "copyText", text: lastValidSelectionText });
+      return;
+    }
     const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || !sel.rangeCount || !e.clipboardData) return;
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
     const raw = sel.getRangeAt(0);
     const info = readRootSelection(sel, root, isDocumentSurface());
     if (info?.native) return;
@@ -139,18 +135,32 @@ export function createGestureController(deps: GestureDeps) {
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
     const info = readRootSelection(sel, root, isDocumentSurface());
     if (!info?.text) return null;
-    const { range, text, isCode } = info;
+    const { range, highlightRanges, text, isCode } = info;
     const startEl = elementOf(range.startContainer);
     const endEl = elementOf(range.endContainer);
     if (!startEl || !endEl) return null;
+    const source = resolveWebViewAnnotationSource(range, deps.getScreen(), deps.getArtifact());
     const bbox = range.getBoundingClientRect();
-    if ((!bbox.width && !bbox.height) || bbox.bottom < 0 || bbox.top > window.innerHeight) return null;
+    const offscreen = (!bbox.width && !bbox.height) || bbox.bottom < 0 || bbox.top > window.innerHeight;
+    if (offscreen) {
+      return {
+        range, highlightRanges, text, lines: [] as LineRect[], startEl, endEl, source,
+        preserveWhitespace: true, isCode, offscreen: true,
+        hasOffscreenAbove: bbox.top < 0, hasOffscreenBelow: bbox.bottom > window.innerHeight,
+      };
+    }
     const selector = isDocumentSurface() ? ANNOTATABLE_BODY : MESSAGE_BODY;
     const lines = includeLines ? collectSelectionLines(range, window.innerHeight, selector) : [];
-    if (includeLines && !lines.length) return null;
-    const source = resolveWebViewAnnotationSource(range, deps.getScreen(), deps.getArtifact());
+    if (includeLines && !lines.length) {
+      return {
+        range, highlightRanges, text, lines: [] as LineRect[], startEl, endEl, source,
+        preserveWhitespace: true, isCode, offscreen: true,
+        hasOffscreenAbove: bbox.top < 0, hasOffscreenBelow: bbox.bottom > window.innerHeight,
+      };
+    }
     return {
-      text, lines, startEl, endEl, source, preserveWhitespace: true, isCode,
+      range, highlightRanges, text, lines, startEl, endEl, source, preserveWhitespace: true, isCode,
+      offscreen: false,
       hasOffscreenAbove: bbox.top < 0, hasOffscreenBelow: bbox.bottom > window.innerHeight,
     };
   }
@@ -191,16 +201,63 @@ export function createGestureController(deps: GestureDeps) {
     else if (id === "reasoning") postToSwift({ action: "openReasoning", fromId: turn.from });
   }
 
-  function hideSelectionPill(opts?: { scrolling?: boolean; reason?: string }) {
+  function syncNativeReplyHighlight(active: boolean) {
+    const ranges = savedHighlightRanges.length
+      ? savedHighlightRanges
+      : (savedSelectionRange ? [savedSelectionRange] : []);
+    if (active && ranges.length) {
+      const applied = setSelectionReplyHighlight(ranges);
+      document.documentElement.classList.toggle("native-reply-highlight", applied);
+    } else {
+      setSelectionReplyHighlight(null);
+      document.documentElement.classList.remove("native-reply-highlight");
+    }
+  }
+
+  function setSelectionHighlight(active: boolean) {
+    if (!deps.isNativeAnnotator?.()) return;
+    if (active) {
+      if (!savedHighlightRanges.length && (!savedSelectionRange || !savedSelectionRange.commonAncestorContainer.isConnected)) {
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+          const parsed = readRootSelection(sel, root, isDocumentSurface());
+          if (parsed) {
+            savedSelectionRange = parsed.range.cloneRange();
+            savedHighlightRanges = parsed.highlightRanges;
+          }
+        }
+      }
+      syncNativeReplyHighlight(true);
+    } else {
+      syncNativeReplyHighlight(false);
+    }
+  }
+
+  function cancelDoubleClickTimer() {
+    if (doubleClickTimer) {
+      clearTimeout(doubleClickTimer);
+      doubleClickTimer = 0;
+    }
+  }
+
+  function hideSelectionPill(opts?: { scrolling?: boolean; reason?: string; keepSelection?: boolean }) {
     if (selectionRaf) { cancelAnimationFrame(selectionRaf); selectionRaf = 0; }
+    cancelDoubleClickTimer();
     nativeAnchor.cancelPendingScroll();
     nativeAnchor.hide(opts);
+    const keepForNativeConditional = Boolean(deps.isNativeAnnotator?.() && (opts?.scrolling || opts?.reason === "blur"));
+    if (!opts?.keepSelection && !keepForNativeConditional) {
+      savedSelectionRange = null;
+      savedHighlightRanges = [];
+      syncNativeReplyHighlight(false);
+    }
     if (!selectionReplyBtn) return;
     annotator?.reset();
     const wasVisible = !selectionReplyBtn.hidden;
     selectionReplyBtn.classList.remove("visible");
+    if (!wasVisible) return;
     if (window.SwarmMotion?.present) {
-      window.SwarmMotion.present(selectionReplyBtn, false, "pill", { animate: wasVisible, speed: CHAT_MOTION_SPEED });
+      window.SwarmMotion.present(selectionReplyBtn, false, "pill", { animate: true, speed: CHAT_MOTION_SPEED });
     } else {
       selectionReplyBtn.hidden = true;
     }
@@ -209,7 +266,11 @@ export function createGestureController(deps: GestureDeps) {
   function clearSelection() {
     nativeAnchor.reset();
     lastValidSelectionText = "";
+    savedSelectionRange = null;
+    savedHighlightRanges = [];
+    syncNativeReplyHighlight(false);
     isPointerSelecting = false;
+    isShiftSelecting = false;
     pillSuppressed = false;
     setIsSelecting(false);
     setHasSelection(false);
@@ -237,13 +298,14 @@ export function createGestureController(deps: GestureDeps) {
     hideSelectionPill();
     // Lift and the wheel fallback can arrive after the original transcript is gone.
     // Keep the separate momentum timeout when no swipe is pending.
-    if (swipe) {
-      if (!swipe.touch) clearTimeout(wheelQuiet);
-      swipeEnd(false);
-    }
+    swipeController.reset();
   }
 
-  function positionSelectionPill(lines: LineRect[], info?: { text: string; startEl: Element; source: AnnotationSourceMeta; preserveWhitespace: boolean }) {
+  function positionSelectionPill(
+    lines: LineRect[],
+    info?: { range?: Range; highlightRanges?: Range[]; text: string; startEl: Element; source: AnnotationSourceMeta; preserveWhitespace: boolean },
+    opts?: { preserveFocusOnly?: boolean },
+  ) {
     if (!lines.length) return;
     const viewportHeight = window.visualViewport ? window.visualViewport.height : window.innerHeight;
     const topLimit = deps.getSafeTop() + 8;
@@ -256,12 +318,15 @@ export function createGestureController(deps: GestureDeps) {
     const bottomLimit = effectiveDockTop !== null ? effectiveDockTop - 10 : viewportHeight - deps.getSafeBottom() - 16;
     const visibleBottom = effectiveDockTop !== null ? effectiveDockTop : viewportHeight;
 
-    // Native macOS/iOS host renders the floating annotator with real Liquid Glass above WKWebView.
+    // Native macOS/iOS host renders the floating Reply capsule with real Liquid Glass above WKWebView.
     if (deps.isNativeAnnotator?.() && info) {
       if (selectionReplyBtn && !selectionReplyBtn.hidden) {
         selectionReplyBtn.classList.remove("visible");
         selectionReplyBtn.hidden = true;
       }
+      if (info.range) savedSelectionRange = info.range.cloneRange();
+      if (info.highlightRanges) savedHighlightRanges = info.highlightRanges;
+      if (!document.hasFocus()) syncNativeReplyHighlight(true);
       nativeAnchor.emit({
         lines, text: info.text, startEl: info.startEl, source: info.source,
         preserveWhitespace: info.preserveWhitespace, topLimit, bottomLimit, visibleBottom,
@@ -283,20 +348,17 @@ export function createGestureController(deps: GestureDeps) {
     const isCoarse = lastPointerType === "mouse"
       ? false
       : (deps.getPlatform() === "ios" || Boolean(window.matchMedia?.("(pointer: coarse)").matches));
-    const restOrbSize = isCoarse ? 36 : 30;
-    const pillWidth = restOrbSize;
-    const pillHeight = selectionReplyBtn.offsetHeight || restOrbSize;
-    const expandedWidth = Math.min(252, Math.max(180, window.innerWidth - 24));
-    const gap = isCoarse ? 10 : 6;
-
     const stage = root.getBoundingClientRect();
     const leftLimit = Math.max(12, stage.left);
     const rightLimit = Math.min(window.innerWidth - 12, stage.right);
+    const pillWidth = Math.min(300, Math.max(180, rightLimit - leftLimit));
+    const pillHeight = selectionReplyBtn.offsetHeight || (isCoarse ? 40 : 36);
+    const gap = isCoarse ? 10 : 8;
+
     const pos = computeSelectionPillPosition({
       lines,
       pillWidth,
       pillHeight,
-      expandedWidth,
       leftLimit,
       rightLimit,
       topLimit,
@@ -305,18 +367,26 @@ export function createGestureController(deps: GestureDeps) {
       gap,
     });
     if (!pos) {
-      hideSelectionPill();
+      hideSelectionPill({ keepSelection: Boolean(savedSelectionRange) });
       return;
     }
 
     selectionReplyBtn.style.left = `${pos.left}px`;
     selectionReplyBtn.style.top = `${pos.top}px`;
-    annotator?.reclampForExpanded(rightLimit, leftLimit);
     if (wasHidden) void selectionReplyBtn.offsetWidth;
     selectionReplyBtn.classList.add("visible");
     if (wasHidden && window.SwarmMotion?.present) {
       selectionReplyBtn.dataset.motionOpen = "0";
       window.SwarmMotion.present(selectionReplyBtn, true, "pill", { speed: CHAT_MOTION_SPEED });
+    }
+    if (!opts?.preserveFocusOnly) {
+      if (info?.range) savedSelectionRange = info.range.cloneRange();
+      if (info?.highlightRanges) savedHighlightRanges = info.highlightRanges;
+      annotator?.open({
+        autoFocus: !isCoarse,
+        range: savedSelectionRange,
+        highlightRanges: savedHighlightRanges,
+      });
     }
   }
 
@@ -326,8 +396,16 @@ export function createGestureController(deps: GestureDeps) {
       hideSelectionPill();
       return;
     }
-    if (annotator?.isInputFocused) return;
-    if (isPointerSelecting) {
+    if (annotator?.isInputFocused) {
+      if (savedSelectionRange && savedSelectionRange.commonAncestorContainer.isConnected && selectionReplyBtn && !selectionReplyBtn.hidden) {
+        const selector = isDocumentSurface() ? ANNOTATABLE_BODY : MESSAGE_BODY;
+        const lines = collectSelectionLines(savedSelectionRange, window.innerHeight, selector);
+        if (lines.length) positionSelectionPill(lines, undefined, { preserveFocusOnly: true });
+        else hideSelectionPill({ keepSelection: true });
+      }
+      return;
+    }
+    if (isPointerSelecting || isShiftSelecting) {
       const sel = window.getSelection();
       const active = Boolean(
         canAnnotateSurface() && sel && !sel.isCollapsed && sel.rangeCount > 0,
@@ -342,6 +420,42 @@ export function createGestureController(deps: GestureDeps) {
       !suppressForNativeIOSChat &&
       !(msgContextMenu && !msgContextMenu.hidden);
     const info = getMessageSelection(willShowPill);
+    if (!info && savedSelectionRange && savedSelectionRange.commonAncestorContainer.isConnected && lastValidSelectionText && willShowPill && !deps.isNativeAnnotator?.()) {
+      const selector = isDocumentSurface() ? ANNOTATABLE_BODY : MESSAGE_BODY;
+      const lines = collectSelectionLines(savedSelectionRange, window.innerHeight, selector);
+      if (lines.length) {
+        setHasSelection(true);
+        positionSelectionPill(lines, {
+          range: savedSelectionRange,
+          highlightRanges: savedHighlightRanges,
+          text: lastValidSelectionText,
+          startEl: elementOf(savedSelectionRange.startContainer) || root,
+          source: lastValidSource,
+          preserveWhitespace: lastValidPreserveWS,
+        });
+        return;
+      }
+      hideSelectionPill({ keepSelection: true });
+      return;
+    }
+    if (info?.offscreen) {
+      // Selection still exists in DOM, just scrolled out of the current viewport.
+      // In nativeAnnotator mode, send a scrolling hide so Swift keeps an active typed/voice Reply
+      // draft alive instead of wiping it when the user scrolls the selection off-screen.
+      syncNativeSelectionState(Boolean(info.source.kind === "chat"), info);
+      setHasSelection(true);
+      lastValidSelectionText = info.text;
+      lastValidSource = info.source;
+      lastValidPreserveWS = info.preserveWhitespace;
+      savedSelectionRange = info.range.cloneRange();
+      savedHighlightRanges = info.highlightRanges;
+      if (deps.isNativeAnnotator?.()) {
+        nativeAnchor.hide({ scrolling: true });
+      } else {
+        hideSelectionPill({ keepSelection: true });
+      }
+      return;
+    }
     syncNativeSelectionState(Boolean(info && info.source.kind === "chat"), info);
     setHasSelection(Boolean(info));
     if (!info) { hideSelectionPill(); return; }
@@ -356,8 +470,19 @@ export function createGestureController(deps: GestureDeps) {
   }
 
   function scheduleSelectionSync() {
+    if (doubleClickTimer) return;
     const ae = document.activeElement;
-    if (ae && selectionReplyBtn?.contains(ae)) return;
+    if (ae && selectionReplyBtn?.contains(ae)) {
+      if (annotator?.consumeAutoFocusSelectionChange()) return;
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount === 0 && !annotator?.hasNote && !annotator?.isVoiceActive && !annotator?.isRecentInputInteraction()) {
+        lastValidSelectionText = "";
+        setHasSelection(false);
+        hideSelectionPill();
+        syncNativeSelectionState(false);
+      }
+      return;
+    }
     if (ae && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT")) {
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || (sel.anchorNode && ae.contains(sel.anchorNode))) {
@@ -399,7 +524,11 @@ export function createGestureController(deps: GestureDeps) {
   function extractMessageText(msgEl: Element | null): string {
     if (!msgEl) return "";
     if (msgEl.classList.contains("block-user")) {
-      const bodyEl = msgEl.querySelector<HTMLElement>(".user-text");
+      const bodyEls = Array.from(msgEl.querySelectorAll<HTMLElement>(".user-text"));
+      if (bodyEls.length > 1) {
+        return trimSelectionText(bodyEls.map((el) => el.innerText || el.textContent || "").filter(Boolean).join("\n\n"));
+      }
+      const bodyEl = bodyEls[0] || null;
       const text = bodyEl ? bodyEl.innerText || bodyEl.textContent || "" : "";
       const parsed = splitLeadingQuote(text);
       return trimSelectionText(parsed.body.trim() ? parsed.body : text);
@@ -513,220 +642,16 @@ export function createGestureController(deps: GestureDeps) {
     : null;
 
   // ---- Swipe to quote ------------------------------------------------------
-  const swipeEdge = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--edge-swipe")) || 56;
-  const swipeMark = document.createElement("div");
-  swipeMark.className = "swipe-mark";
-  swipeMark.innerHTML = sym("reply", 18);
-  swipeMark.hidden = true;
-  document.body.append(swipeMark);
-
-  function swipeBlockAt(target: EventTarget | null) {
-    const el: HTMLElement | null = target instanceof HTMLElement
-      ? target
-      : (target instanceof Node ? target.parentElement : null);
-    if (!el || deps.getScreen() !== "chat" || deps.isReadOnly()) return null;
-    if (el.closest("a, button, input, textarea, [contenteditable], .member-ref, [data-open-member], .user-quote-toggle, details > summary")) return null;
-    const bubble = el.closest<HTMLElement>(".block-user .user-bubble, .inbox-card");
-    if (bubble) return { el: bubble, kind: bubble.classList.contains("user-bubble") ? "user" : "inbox" };
-    const body = el.closest(".agent-body");
-    if (!body || el === body || !body.contains(el)) return null;
-    const unit = el.closest<HTMLElement>(".md-code, .md-mermaid, .md-math, .katex-display, tr, li, h1, h2, h3, h4, h5, h6, p, .md-alert, blockquote");
-    if (!unit || unit === body || !body.contains(unit)) return null;
-    if (unit.classList.contains("katex-display")) {
-      const math = unit.closest<HTMLElement>(".md-math");
-      return { el: math && body.contains(math) ? math : unit, kind: "block" };
-    }
-    return { el: unit, kind: unit.tagName === "TR" ? "row" : "block" };
-  }
-
-  function swipeQuoteText(hit: { el: HTMLElement; kind: string }): string {
-    const el = hit.el;
-    if (hit.kind === "user" || hit.kind === "inbox") return extractMessageText(el.closest(".block-user") || el);
-    if (el.classList.contains("md-code")) {
-      const code = (el.querySelector("pre code")?.textContent || "").replace(/\n+$/, "");
-      const lang = (el.querySelector(".md-code-lang")?.textContent || "").trim();
-      return code ? "```" + (lang && lang !== "code" ? lang : "") + "\n" + code + "\n```" : "";
-    }
-    if (el.classList.contains("md-mermaid")) {
-      const src = el.dataset.mermaidSrc || "";
-      return src ? "```mermaid\n" + src.trim() + "\n```" : "";
-    }
-    if (hit.kind === "row") {
-      const table = el.closest("table");
-      const heads = el.parentElement && el.parentElement.tagName === "TBODY"
-        ? [...(table?.querySelectorAll("thead th") || [])].map((th) => trimSelectionText(plainText(th.cloneNode(true))))
-        : [];
-      return [...el.children].map((cell, i) => {
-        const value = trimSelectionText(plainText(cell.cloneNode(true))).replace(/\s*\n\s*/g, " ");
-        return heads[i] ? `${heads[i]}: ${value}` : value;
-      }).filter(Boolean).join("\n");
-    }
-    const clone = el.cloneNode(true) as HTMLElement;
-    if (el.tagName === "LI") clone.querySelectorAll("ul, ol").forEach((n) => n.remove());
-    clone.querySelectorAll(".md-code-head, .md-carousel-nav, .embed-expand-btn").forEach((n) => n.remove());
-    return trimSelectionText(plainText(clone));
-  }
-
-  const swipeTargets = (hit: { el: HTMLElement; kind: string }): HTMLElement[] =>
-    hit.kind === "row" ? (Array.from(hit.el.children) as HTMLElement[]) : [hit.el];
-
-  function swipeScrollerWants(target: HTMLElement | null): boolean {
-    if (!target) return false;
-    const stop = target.closest?.(".agent-body, .block-user, .inbox-card");
-    for (let el: HTMLElement | null = target; el && el !== stop; el = el.parentElement) {
-      if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX !== "visible" &&
-          el.scrollLeft + el.clientWidth < el.scrollWidth - 1) return true;
-    }
-    return false;
-  }
-
-  let swipe: SwipeState | null = null;
-  let wheelQuiet = 0;
-  let fingersDown = false;
-  let wheelCoasting = false;
-
-  function swipeMove(dx: number) {
-    if (!swipe) return;
-    const pull = Math.max(0, -dx);
-    const over = pull - SWIPE_QUOTE_AT;
-    const shown = over <= 0 ? pull : SWIPE_QUOTE_AT + (swipe.touch ? over * 0.3 : SWIPE_WHEEL_OVER * (1 - Math.exp(-over / SWIPE_WHEEL_OVER)));
-    for (const t of swipe.targets) t.style.transform = shown ? `translateX(${-shown}px)` : "";
-    const armed = pull >= SWIPE_QUOTE_AT;
-    if (armed !== swipe.armed) {
-      swipe.armed = armed;
-      if (armed) postToSwift({ action: "haptic", style: "light" });
-    }
-    const r = swipe.rect;
-    if (!r) return;
-    const p = Math.min(1, shown / SWIPE_QUOTE_AT);
-    swipeMark.hidden = false;
-    swipeMark.style.left = `${Math.round(r.right - 14 - Math.min(shown, SWIPE_QUOTE_AT) / 2)}px`;
-    swipeMark.style.top = `${Math.round(Math.max(r.top, Math.min(r.bottom, r.top + r.height / 2)) - 14)}px`;
-    swipeMark.style.opacity = String(p);
-    swipeMark.style.transform = `scale(${0.6 + 0.4 * p})`;
-    swipeMark.classList.toggle("armed", armed);
-  }
-
-  function swipeEnd(commit: boolean) {
-    const s = swipe;
-    swipe = null;
-    if (!s) return;
-    if (s.engaged) window.SwarmTrace?.log?.("swipe", { end: s.touch ? "touch" : fingersDown ? "fingers down" : "wheel", armed: s.armed, quote: Boolean(commit && s.armed) });
-    if (s.engaged) {
-      for (const t of s.targets) {
-        t.classList.add("swipe-back");
-        t.style.transform = "";
-        const done = () => { t.classList.remove("swipe-back"); t.removeEventListener("transitionend", done); };
-        t.addEventListener("transitionend", done);
-        setTimeout(done, motionMs(400)); // design-lint: allow (fallback for a transition that never ends, past --t-slow)
-      }
-      swipeMark.classList.add("swipe-back");
-      swipeMark.style.opacity = "0";
-      swipeMark.style.transform = "scale(0.6)";
-      setTimeout(() => { if (!swipe) { swipeMark.hidden = true; swipeMark.classList.remove("swipe-back", "armed"); } }, motionMs(300)); // design-lint: allow (hides the mark after its --t-slow fade)
-    }
-    if (commit && s.armed) {
-      deps.insertQuote(s.text, { focus: !s.touch, unique: true });
-    }
-  }
-
-  function swipeBegin(target: EventTarget | null, x: number, y: number, touch: boolean) {
-    if (swipe) return;
-    const sel = window.getSelection();
-    if (sel && !sel.isCollapsed && sel.toString().trim()) return;
-    const hit = swipeBlockAt(target);
-    if (!hit) return;
-    // An in-place promotion can reuse the element before the finger lifts.
-    const text = swipeQuoteText(hit);
-    if (!text) return;
-    const tEl = target as HTMLElement | null;
-    swipe = {
-      hit, text, x0: x, y0: y, touch, engaged: false, armed: false,
-      scroller: swipeScrollerWants(tEl?.closest ? tEl : tEl?.parentElement || null),
-      targets: swipeTargets(hit), rect: null, wheelX: 0,
-    };
-  }
-
-  function swipeDecide(dx: number, dy: number): boolean {
-    if (!swipe || swipe.engaged) return Boolean(swipe && swipe.engaged);
-    const ax = Math.abs(dx), ay = Math.abs(dy);
-    if (ay > 10 && ay >= ax) { swipe = null; return false; }
-    if (ax < 10) return false;
-    const sel = window.getSelection();
-    if (dx > 0 || ax < ay * 1.5 || swipe.scroller || (sel && !sel.isCollapsed && sel.toString().trim())) { swipe = null; return false; }
-    swipe.engaged = true;
-    swipe.rect = swipe.hit.el.getBoundingClientRect();
-    hideSelectionPill();
-    return true;
-  }
-
-  document.addEventListener("touchstart", (e) => {
-    if (e.touches.length !== 1) { swipeEnd(false); return; }
-    const t = e.touches[0];
-    const edge = swipeEdge();
-    if (t.clientX < edge || t.clientX > window.innerWidth - edge) return;
-    swipeBegin(e.target, t.clientX, t.clientY, true);
-  }, { passive: true });
-  document.addEventListener("touchmove", (e) => {
-    if (!swipe || !swipe.touch) return;
-    if (e.touches.length !== 1) { swipeEnd(false); return; }
-    const t = e.touches[0];
-    const dx = t.clientX - swipe.x0, dy = t.clientY - swipe.y0;
-    if (!swipeDecide(dx, dy)) return;
-    if (e.cancelable) e.preventDefault();
-    swipeMove(dx);
-  }, { passive: false });
-  document.addEventListener("touchend", () => { if (swipe && swipe.touch) swipeEnd(true); }, { passive: true });
-  document.addEventListener("touchcancel", () => { if (swipe && swipe.touch) swipeEnd(false); }, { passive: true });
-  let swipeSwallowClick = -1e9;
-  document.addEventListener("touchend", () => { if (swipe && swipe.engaged) swipeSwallowClick = performance.now(); }, { capture: true, passive: true });
-  document.addEventListener("click", (e) => {
-    if (performance.now() - swipeSwallowClick < 400) { e.preventDefault(); e.stopPropagation(); } // design-lint: allow (a tap's click follows its touchend within this)
-  }, true);
-
-  function quietThen(fn: () => void) {
-    clearTimeout(wheelQuiet);
-    wheelQuiet = window.setTimeout(fn, 140); // design-lint: allow (a wheel gesture without phases has no end event; quiet this long ends it)
-  }
-
-  function trackpad(state: string) {
-    window.SwarmTrace?.log?.("trackpad", { state, swipe: swipe && !swipe.touch ? Math.round(-swipe.wheelX) : undefined });
-    fingersDown = state === "down";
-    if (state === "down") { clearTimeout(wheelQuiet); wheelCoasting = false; return; }
-    if (state === "cancel") {
-      clearTimeout(wheelQuiet);
-      wheelCoasting = false;
-      if (swipe && !swipe.touch) swipeEnd(false);
-      return;
-    }
-    if (swipe && !swipe.touch) swipeEnd(true);
-    wheelCoasting = state === "lift";
-    if (wheelCoasting) quietThen(() => { wheelCoasting = false; });
-  }
-
-  window.addEventListener("wheel", (e) => {
-    if (e.ctrlKey) return;
-    const horizontal = Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.5;
-    if (wheelCoasting) {
-      if (horizontal && e.cancelable) e.preventDefault();
-      quietThen(() => { wheelCoasting = false; });
-      return;
-    }
-    let cur: SwipeState | null = swipe;
-    if (!cur) {
-      if (!horizontal || e.deltaX <= 0) return;
-      swipeBegin(e.target, 0, 0, false);
-      cur = swipe;
-      if (!cur) return;
-      cur.wheelX = 0;
-      if (!swipeDecide(-11, 0)) return;
-    } else if (cur.touch) return;
-    if (e.cancelable) e.preventDefault();
-    cur.wheelX = Math.max(-(SWIPE_QUOTE_AT + 4 * SWIPE_WHEEL_OVER), Math.min(0, cur.wheelX - e.deltaX));
-    swipeMove(cur.wheelX);
-    if (fingersDown) clearTimeout(wheelQuiet);
-    else quietThen(() => swipeEnd(true));
-  }, { passive: false });
+  const swipeController = createSwipeController({
+    sym,
+    postToSwift,
+    getScreen: deps.getScreen,
+    isReadOnly: deps.isReadOnly,
+    extractMessageText,
+    hideSelectionPill,
+    insertQuote: deps.insertQuote,
+  });
+  const trackpad = swipeController.trackpad;
 
   function pickContextAction(action: string) {
     const text = activeContextText;
@@ -762,17 +687,25 @@ export function createGestureController(deps: GestureDeps) {
     pillSuppressed = false;
     scheduleSelectionSync();
   });
-  document.addEventListener("keyup", () => {
+  document.addEventListener("keyup", (e) => {
     if (nativeAnchor.consumeSuppressedKeyup()) return;
-    if (!pillSuppressed) scheduleSelectionSync();
+    if (isShiftSelecting && (e.key === "Shift" || !e.shiftKey)) {
+      isShiftSelecting = false;
+      pillSuppressed = false;
+      scheduleSelectionSync();
+      return;
+    }
+    if (!pillSuppressed && !annotator?.isInputFocused) scheduleSelectionSync();
   });
 
   document.addEventListener("mousedown", (e) => {
+    cancelDoubleClickTimer();
     const t = e.target as HTMLElement;
     if (msgContextMenu && !msgContextMenu.hidden && !t.closest<HTMLElement>("#msg-context-menu")) hideContextMenu();
     if (!t.closest<HTMLElement>("#selection-reply")) {
       if (nativeAnchor.mightBeOpen || (selectionReplyBtn && !selectionReplyBtn.hidden)) {
         pillSuppressed = true;
+        setHasSelection(false);
         hideSelectionPill();
       }
     }
@@ -798,19 +731,30 @@ export function createGestureController(deps: GestureDeps) {
     }
   }, { passive: true });
 
-  const endPointerSelection = () => {
+  const endPointerSelection = (deferDoubleClick = false) => {
     if (!isPointerSelecting) return;
     isPointerSelecting = false;
     setIsSelecting(false);
     pillSuppressed = false;
+    if (deferDoubleClick) {
+      // Wait briefly on a double-click so a human triple-click finishes selecting the whole
+      // paragraph before the inline Reply capsule claims focus.
+      cancelDoubleClickTimer();
+      doubleClickTimer = window.setTimeout(() => {
+        doubleClickTimer = 0;
+        if (!isPointerSelecting && !pillSuppressed) scheduleSelectionSync();
+      }, 200); // design-lint: allow (triple-click disambiguation window after double-click)
+      return;
+    }
     scheduleSelectionSync();
   };
 
   window.addEventListener("mouseup", (e) => {
     // Keep native word/paragraph granularity and deliberate cross-message drags.
-    if (isPointerSelecting && e.target instanceof Element && e.detail >= 2 &&
-        Math.hypot(e.clientX - dragStartX, e.clientY - dragStartY) <= 3) {
-      const body = e.target.closest(ANNOTATABLE_BODY);
+    const isMultiClickInPlace = isPointerSelecting && e.target instanceof Element && e.detail >= 2 &&
+      Math.hypot(e.clientX - dragStartX, e.clientY - dragStartY) <= 3;
+    if (isMultiClickInPlace) {
+      const body = (e.target as Element).closest(ANNOTATABLE_BODY);
       const sel = window.getSelection();
       if (body && sel?.rangeCount && !sel.isCollapsed) {
         const range = sel.getRangeAt(0);
@@ -821,14 +765,18 @@ export function createGestureController(deps: GestureDeps) {
         }
       }
     }
-    endPointerSelection();
+    endPointerSelection(isMultiClickInPlace && e.detail === 2);
   });
-  document.addEventListener("dragstart", endPointerSelection);
-  document.addEventListener("dragend", endPointerSelection);
-  document.addEventListener("pointercancel", endPointerSelection);
+  document.addEventListener("dragstart", () => endPointerSelection(false));
+  document.addEventListener("dragend", () => endPointerSelection(false));
+  document.addEventListener("pointercancel", () => endPointerSelection(false));
 
   const repositionOnLayout = () => {
     if (pillSuppressed || isPointerSelecting) return;
+    if (annotator?.isInputFocused) {
+      if (!selectionRaf) selectionRaf = requestAnimationFrame(syncSelectionUI);
+      return;
+    }
     scheduleSelectionSync();
   };
   window.addEventListener("resize", repositionOnLayout, { passive: true });
@@ -844,6 +792,14 @@ export function createGestureController(deps: GestureDeps) {
 
   document.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229 || e.which === 229) return;
+    if (doubleClickTimer && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.length === 1 && e.key !== " ") {
+      cancelDoubleClickTimer();
+      syncSelectionUI();
+    }
+    if (!pageOwnsKey() && e.shiftKey && /^(Arrow|Home|End|Page)/.test(e.key)) {
+      isShiftSelecting = true;
+      return;
+    }
     if (!pageOwnsKey() && nativeAnchor.handleKeydown(e, clearSelection)) return;
     if (annotator?.handleGlobalKeydown(e)) return;
     if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
@@ -880,10 +836,19 @@ export function createGestureController(deps: GestureDeps) {
     if (deps.isNativeAnnotator?.()) {
       nativeAnchor.handleScroll(() => !pillSuppressed && !isPointerSelecting, scheduleSelectionSync);
     } else if (deps.isReaderScroll()) {
-      pillSuppressed = true;
-      hideSelectionPill();
+      if (!annotator?.hasNote && !annotator?.isVoiceActive) {
+        pillSuppressed = true;
+        setHasSelection(false);
+        hideSelectionPill();
+      } else if (annotator?.isInputFocused && !selectionRaf) {
+        selectionRaf = requestAnimationFrame(syncSelectionUI);
+      }
     } else if (!pillSuppressed && !isPointerSelecting) {
-      scheduleSelectionSync();
+      if (annotator?.isInputFocused) {
+        if (!selectionRaf) selectionRaf = requestAnimationFrame(syncSelectionUI);
+      } else {
+        scheduleSelectionSync();
+      }
     }
     if (msgContextMenu && !msgContextMenu.hidden && Math.abs(window.scrollY - contextMenuScrollY) > 6) hideContextMenu();
   }, { passive: true });
@@ -903,9 +868,22 @@ export function createGestureController(deps: GestureDeps) {
     nativeAnchor.cancelPendingScroll();
     isPointerSelecting = false;
     setIsSelecting(false);
-    if (deps.isNativeAnnotator?.()) nativeAnchor.hide({ reason: "blur" });
-    else { pillSuppressed = true; hideSelectionPill(); }
+    if (deps.isNativeAnnotator?.()) {
+      nativeAnchor.hide({ reason: "blur" });
+      if (nativeAnchor.mightBeOpen && savedSelectionRange) {
+        syncNativeReplyHighlight(true);
+      }
+    } else {
+      pillSuppressed = true;
+      hideSelectionPill();
+    }
     hideContextMenu();
+  });
+
+  window.addEventListener("focus", () => {
+    if (deps.isNativeAnnotator?.()) {
+      syncNativeReplyHighlight(false);
+    }
   });
 
   function liveCapsuleFrom(target: EventTarget | null): Element | null {
@@ -982,6 +960,7 @@ export function createGestureController(deps: GestureDeps) {
   return {
     hideSelectionPill,
     clearSelection,
+    setSelectionHighlight,
     hideContextMenu,
     syncNativeSelectionState,
     resetReplyGestures,

@@ -2,6 +2,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
+import { annotationTargetPreview, singleLine, splitLeadingAnnotations } from "./annotations";
 import { pendingContentKey, pendingKind, splitLeadingQuote } from "./format";
 import { motionMs } from "./motion";
 import type { ChatItem, MediaAttachment } from "./types";
@@ -38,7 +39,18 @@ function PendingCard({ entry, helpers }: { entry: PendingCardEntry; helpers: Pen
   const mediaNames = new Set(media.map((m) => m.name));
   const extraFiles: string[] = (Array.isArray(item.attachments) ? item.attachments : []).filter((n: string) => !mediaNames.has(n));
   const fileChips = [...nonImgMedia.map((m) => m.name || ""), ...extraFiles].filter(Boolean);
-  const parsed = item.text ? splitLeadingQuote(item.text) : { quote: "", body: "" };
+  const annParsed = item.text ? splitLeadingAnnotations(item.text) : { annotations: [], body: "" };
+  const hasAnnotations = annParsed.annotations.length > 0;
+  const parsed = !hasAnnotations && item.text ? splitLeadingQuote(item.text) : { quote: "", body: annParsed.body };
+  const pendingBody = hasAnnotations
+    ? [
+        ...annParsed.annotations.map((ann) => singleLine(ann.note)).filter(Boolean),
+        annParsed.body.trim(),
+      ].filter(Boolean).join("\n")
+    : parsed.body;
+  const pendingQuotePreview = hasAnnotations
+    ? annParsed.annotations.map((ann) => annotationTargetPreview(ann)).filter(Boolean).join(" / ")
+    : parsed.quote;
 
   const shown = images.slice(0, 4);
   const extra = images.length - shown.length;
@@ -50,11 +62,11 @@ function PendingCard({ entry, helpers }: { entry: PendingCardEntry; helpers: Pen
         <div className="pending-main">
           {kind === "queued" ? <span className="pending-badge">Queued</span> : null}
           <div className="pending-content">
-            {parsed.quote ? (
+            {pendingQuotePreview ? (
               <div className="pending-quote">
                 <span className="pending-quote-bar" />
                 <span className="pending-quote-icon" dangerouslySetInnerHTML={{ __html: helpers.sym("reply", 12) }} />
-                <span className="pending-quote-text">{parsed.quote}</span>
+                <span className="pending-quote-text">{pendingQuotePreview}</span>
               </div>
             ) : null}
             {images.length > 0 ? (
@@ -80,8 +92,8 @@ function PendingCard({ entry, helpers }: { entry: PendingCardEntry; helpers: Pen
                 ))}
               </div>
             ) : null}
-            {parsed.body ? (
-              <div className="pending-text" dangerouslySetInnerHTML={{ __html: helpers.userTextHtml(parsed.body) }} />
+            {pendingBody ? (
+              <div className="pending-text" dangerouslySetInnerHTML={{ __html: helpers.userTextHtml(pendingBody) }} />
             ) : null}
           </div>
         </div>

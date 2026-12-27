@@ -153,6 +153,17 @@ final class MacComposerTextView: NSTextView {
         recomputeHeight(deferStateNotify: deferStateNotify)
     }
 
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window?.firstResponder === self else { return }
+                self.state?.onInteraction?()
+            }
+        }
+        return ok
+    }
+
     /// Switches the persistent text view in place between live editing and read-only voice preview,
     /// avoiding view teardown/recreation and preserving scroll position when text has not changed.
     func syncVoiceDisplay(active: Bool, text: String, scrollToCaret: Int? = nil) {

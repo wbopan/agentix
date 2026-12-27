@@ -140,6 +140,20 @@ export function tools() {
     EAGER_META,
   ),
   tool(
+    "watch_ci",
+    "Wake yourself privately once on a GitHub CI completion. Specify repo and pr or sha. For multiple runs pass all pending IDs to wake on first failure or after all finish. Without IDs only the next matching event counts. Replaces your watch for that repo and PR (or SHA if no PR). Expires after 24 hours. Verify current status once after registering.",
+    {
+      repo: str("GitHub owner/repository."),
+      pr: int("Pull request number. Requires an event with this PR association."),
+      sha: str("Full head SHA. With pr both must match."),
+      event: { type: "string", enum: ["workflow_run", "check_suite", "check_run"], default: "workflow_run" },
+      ids: ints("Pending numeric IDs of the selected event type, e.g. workflow run databaseIds."),
+      failure_only: { type: "boolean", description: "Wake only for a non-passing conclusion, including cancellation." },
+      remove: { type: "boolean", description: "Cancel your watch for this target." },
+    },
+    ["repo"],
+  ),
+  tool(
     "subscribe",
     `Subscribe to posts in a channel (optionally only from one sender such as \`${id}\`) so matching posts wake you even when you are not in \`to\`. User messages arrive immediately. Agent replies via send_message arrive together at turn end. Explicit subscriptions include peer posts except scheduled self-wakes. Call with no arguments to list active subscriptions. Pass \`remove: true\` to unsubscribe, or \`once: true\` for a one-shot wake. Persist state needed across long gaps in files in case the session recycles while idle. Your own posts (and ${P}'s direct messages in your own conversation) never wake you via subscription; \`update(kill=true)\` clears all subscriptions.`,
     {

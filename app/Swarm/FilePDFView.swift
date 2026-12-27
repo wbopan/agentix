@@ -28,6 +28,9 @@ struct FilePDFView: View {
     @State private var error: String?
     @State private var retryCount = 0
     @State private var selection: PreviewTextSelection?
+    @State private var inlineReplyActive = false
+    @State private var lastSeenSelectionKey: String?
+    @State private var shouldAutoFocusSelection = false
     @State private var bridge = PDFViewBridge()
     @State private var optionHeld = false
     @State private var regionInteracting = false
@@ -49,7 +52,26 @@ struct FilePDFView: View {
                         capturingRegion: capturingRegion,
                         overlayTopInset: overlayTopInset,
                         onSelectionChanged: { next in
-                            withAnimation(Motion.quick) { selection = next }
+                            if let next {
+                                let key = "\(next.page ?? 0)|\(next.before)|\(next.text)|\(next.after)"
+                                if key != lastSeenSelectionKey {
+                                    lastSeenSelectionKey = key
+                                    shouldAutoFocusSelection = true
+                                }
+                                withAnimation(Motion.quick) { selection = next }
+                            } else if bridge.hasSelection && inlineReplyActive {
+                                // Selection still exists in PDFView, just scrolled out of viewport while the user
+                                // is typing or recording in the inline Reply capsule: preserve their in-progress draft.
+                                return
+                            } else {
+                                bridge.setPersistentHighlight(false)
+                                shouldAutoFocusSelection = false
+                                if !bridge.hasSelection {
+                                    lastSeenSelectionKey = nil
+                                    inlineReplyActive = false
+                                }
+                                withAnimation(Motion.quick) { selection = nil }
+                            }
                         },
                         onViewportChanged: {
                             viewportVersion &+= 1
@@ -89,9 +111,16 @@ struct FilePDFView: View {
                         .transition(.opacity)
                     }
                     if !capturingRegion, let sel = selection {
-                        FloatingTextOrbAnchor(
+                        InlineReplyAnchor(
                             selection: sel,
                             topLimit: overlayTopInset + 8,
+                            autoFocus: shouldAutoFocusSelection,
+                            onInputActivityChanged: { hasInput, voiceActive in
+                                inlineReplyActive = hasInput || voiceActive
+                            },
+                            onHighlightChanged: { active in
+                                bridge.setPersistentHighlight(active)
+                            },
                             onCopy: {
                                 Pasteboard.string = sel.text
                                 Haptics.copied()
@@ -100,6 +129,9 @@ struct FilePDFView: View {
                                 annotateCurrentSelection(note: note)
                             },
                             onDismiss: {
+                                inlineReplyActive = false
+                                lastSeenSelectionKey = nil
+                                shouldAutoFocusSelection = false
                                 bridge.clearSelection()
                                 selection = nil
                             }
@@ -165,6 +197,10 @@ struct FilePDFView: View {
             rawBox.data = nil
             hasRawData = false
             document = nil
+            inlineReplyActive = false
+            lastSeenSelectionKey = nil
+            shouldAutoFocusSelection = false
+            bridge.clearSelection()
             selection = nil
         }
         .task(id: "\(ref.path)|\(ref.machine ?? "")|\(reloadTrigger)|\(retryCount)") {
@@ -226,6 +262,9 @@ struct FilePDFView: View {
             before: sel.before,
             after: sel.after
         ) else { return }
+        inlineReplyActive = false
+        lastSeenSelectionKey = nil
+        shouldAutoFocusSelection = false
         bridge.clearSelection()
         withAnimation(Motion.quick) { selection = nil }
         _ = nav.deliverPreviewAnnotation(ann)
@@ -290,8 +329,28 @@ private func writeTempPDF(name: String, data: Data) throws -> URL {
 private final class PDFViewBridge {
     weak var pdfView: AnnotatablePDFView?
 
+    var hasSelection: Bool {
+        !(pdfView?.currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
     func clearSelection() {
+        pdfView?.highlightedSelections = nil
         pdfView?.clearSelection()
+    }
+
+    func setPersistentHighlight(_ active: Bool) {
+        guard let pdfView else { return }
+        guard active, let current = pdfView.currentSelection,
+              let copy = current.copy() as? PDFSelection else {
+            pdfView.highlightedSelections = nil
+            return
+        }
+#if os(macOS)
+        copy.color = NSColor.controlAccentColor.withAlphaComponent(0.32)
+#else
+        copy.color = UIColor.systemBlue.withAlphaComponent(0.30)
+#endif
+        pdfView.highlightedSelections = [copy]
     }
 
     func captureVisibleImage() -> CGImage? {
@@ -403,15 +462,6 @@ private func extractPDFSelection(from pdfView: PDFView, topInset: CGFloat = 0) -
 
     var anchorRect: CGRect?
     if let firstPage {
-        let firstLine = sel.selectionsByLine().first ?? sel
-        let pageRect = firstLine.bounds(for: firstPage)
-        let converted = pdfView.convert(pageRect, from: firstPage)
-#if os(macOS)
-        let topY = pdfView.isFlipped ? converted.minY : (pdfView.bounds.height - converted.maxY)
-        let rect = CGRect(x: converted.minX, y: topY, width: converted.width, height: converted.height)
-#else
-        let rect = converted
-#endif
         let visibleTop = max(0, topInset)
         let visibleBounds = CGRect(
             x: 0,
@@ -419,7 +469,24 @@ private func extractPDFSelection(from pdfView: PDFView, topInset: CGFloat = 0) -
             width: pdfView.bounds.width,
             height: max(0, pdfView.bounds.height - visibleTop)
         )
-        guard rect.intersects(visibleBounds) else { return nil }
+        let lineSelections = sel.selectionsByLine()
+        let candidates = lineSelections.isEmpty ? [sel] : lineSelections
+        var unionRect: CGRect?
+        for line in candidates {
+            guard line.pages.contains(firstPage) else { continue }
+            let pageRect = line.bounds(for: firstPage)
+            guard pageRect.width > 0.5, pageRect.height > 0.5 else { continue }
+            let converted = pdfView.convert(pageRect, from: firstPage)
+#if os(macOS)
+            let topY = pdfView.isFlipped ? converted.minY : (pdfView.bounds.height - converted.maxY)
+            let rect = CGRect(x: converted.minX, y: topY, width: converted.width, height: converted.height)
+#else
+            let rect = converted
+#endif
+            guard rect.intersects(visibleBounds) else { continue }
+            unionRect = unionRect.map { $0.union(rect) } ?? rect
+        }
+        guard let rect = unionRect else { return nil }
         anchorRect = rect
     }
 

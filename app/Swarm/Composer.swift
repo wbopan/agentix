@@ -1065,7 +1065,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             preferredStyle: .alert
         )
         alert.addTextField { field in
-            field.placeholder = "Add note…"
+            field.placeholder = "Reply"
             field.text = ann.note
             field.clearButtonMode = .whileEditing
         }
@@ -2448,7 +2448,7 @@ private final class ComposerAnnotationShelf: UIView {
         guard !pillViews.isEmpty, maxW > 0 else { return 0 }
         var x: CGFloat = 0
         var y: CGFloat = 0
-        let capW = min(220, maxW)
+        let capW = min(260, maxW)
         for chip in pillViews {
             let w = min(capW, chip.preferredWidth(maxWidth: capW))
             if x > 0, x + hGap + w > maxW {
@@ -2507,9 +2507,30 @@ private final class AnnotationChipView: UIView {
         }
         iconWrap.addSubview(iconImage)
 
-        label.text = annotation.pillLabel
-        label.font = .systemFont(ofSize: m.subFont, weight: .medium)
-        label.textColor = .label
+        let trimmedNote = AnnotationCodec.singleLine(annotation.note)
+        if !trimmedNote.isEmpty {
+            let target = annotation.targetPreview
+            let shortTarget = target.count > 24 ? String(target.prefix(23)).trimmingCharacters(in: .whitespaces) + "…" : target
+            let attr = NSMutableAttributedString(
+                string: shortTarget + " ",
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: m.subFont, weight: .regular),
+                    .foregroundColor: UIColor.secondaryLabel,
+                ]
+            )
+            attr.append(NSAttributedString(
+                string: trimmedNote,
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: m.subFont, weight: .medium),
+                    .foregroundColor: UIColor.label,
+                ]
+            ))
+            label.attributedText = attr
+        } else {
+            label.text = annotation.pillLabel
+            label.font = .systemFont(ofSize: m.subFont, weight: .medium)
+            label.textColor = .label
+        }
         label.numberOfLines = 1
         label.lineBreakMode = .byTruncatingTail
         label.isUserInteractionEnabled = false
@@ -2537,7 +2558,12 @@ private final class AnnotationChipView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     func preferredWidth(maxWidth: CGFloat) -> CGFloat {
-        let textW = ceil((label.text as NSString?)?.size(withAttributes: [.font: label.font as Any]).width ?? 0)
+        let textW: CGFloat
+        if let attr = label.attributedText, attr.length > 0 {
+            textW = ceil(attr.size().width)
+        } else {
+            textW = ceil((label.text as NSString?)?.size(withAttributes: [.font: label.font as Any]).width ?? 0)
+        }
         return min(maxWidth, max(64, 5 + 19 + 6 + textW + 4 + 22 + 4))
     }
 

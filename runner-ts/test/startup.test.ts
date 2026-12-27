@@ -159,6 +159,15 @@ it("streams row changes without sending the directory or reloading it on edits",
     state: expect.objectContaining({ title: "Edited" }) }));
 });
 
+it("disables interactive color detection in Antigravity command PTYs", async () => {
+  const f = setup();
+  mkdirSync(join(f.home, ".local/bin"), { recursive: true });
+  writeFileSync(join(f.home, ".local/bin/agy"), '#!/bin/sh\nprintf "%s" "$NO_COLOR" > "$HOME/color"\n', { mode: 0o755 });
+  const host = f.launch([join(dist, "agyhost.mjs"), f.home, join(f.home, "engine.sock")]);
+  await vi.waitFor(() => expect(host.exitCode, f.output()).toBe(0), wait);
+  expect(readFileSync(join(f.home, "color"), "utf8")).toBe("1");
+});
+
 it("does not invalidate healthy chats when an engine fails to start", async () => {
   const f = setup();
   mkdirSync(join(f.home, ".local/bin"), { recursive: true });

@@ -1,5 +1,6 @@
 // swarmd, the cloud side of Agentix: every request goes to the one Hub object. Runners and the app carry a key, and so does the agentix plugin's MCP address.
 
+import { GITHUB_PATH, verifyGithub } from "./github";
 import { feedResponse } from "./feed";
 import { setPersonFrom } from "./text";
 import { fsPage, hardenResponse } from "./fspage";
@@ -12,7 +13,7 @@ export { Cloud } from "./cloud";
 // APP_KEY is the token the app already holds for the machines' desktops and ports.
 // PLUGIN_KEY is the key in the agentix plugin's MCP address (plugins/agentix/plugin.yaml), as every plugin of the owner's has.
 // ASSETS: the web client (public/, built by scripts/web.mjs), served behind the same keys as /v1 (src/web.ts).
-export interface Env { HUB: DurableObjectNamespace; STATE: R2Bucket; ASSETS: Fetcher; RUNNER_KEY: string; HUB_KEY: string; APP_KEY: string; PLUGIN_KEY: string; PERSON?: string }
+export interface Env { HUB: DurableObjectNamespace; STATE: R2Bucket; ASSETS: Fetcher; RUNNER_KEY: string; HUB_KEY: string; APP_KEY: string; PLUGIN_KEY: string; GITHUB_WEBHOOK_SECRET?: string; PERSON?: string }
 // The Hub also reads APNS: the push key as JSON {key_id, team_id, key} (src/push.ts).
 
 export default {
@@ -20,7 +21,13 @@ export default {
     setPersonFrom(env.PERSON);  // the Worker's own notices (src/feed.ts) speak the person's language too
     const url = new URL(request.url);
     const path = url.pathname;
+    if (path === GITHUB_PATH) {
+      const verified = await verifyGithub(request, env.GITHUB_WEBHOOK_SECRET);
+      if (verified instanceof Response) return verified;
+      request = new Request(url, { method: "POST", headers: request.headers, body: verified.bytes });
+    }
     const hub = env.HUB.get(env.HUB.idFromName("hub"), { locationHint: "apac" });
+    if (path === GITHUB_PATH) return hub.fetch(request);
     // The plugin's address, /mcp/<key>: the Hub sees it as /mcp.
     const plugin = /^\/mcp\/([^/]+)$/.exec(path);
     if (plugin) {

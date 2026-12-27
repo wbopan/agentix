@@ -55,6 +55,26 @@ function formatField(key: string, value: string): string {
   return `${key}: ${parts[0]}\n${parts.slice(1).map((l) => `  ${l}`).join("\n")}`;
 }
 
+function compactExcerpt(text: string, limit = 28): string {
+  if (!text) return "";
+  if (text.length <= limit) return text;
+  return `${text.slice(0, Math.max(1, limit - 1)).trimEnd()}…`;
+}
+
+export function annotationTargetPreview(ann: DraftAnnotation): string {
+  let prefix = ann.source.kind === "chat" ? "" : singleLine(ann.source.label);
+  if (ann.source.kind === "pdf" && ann.source.page && ann.source.page > 0) {
+    if (!prefix) prefix = `p.${ann.source.page}`;
+    else if (!prefix.includes("p.")) prefix = `${prefix} p.${ann.source.page}`;
+  }
+  if (ann.kind === "text") {
+    const ex = singleLine(ann.excerpt);
+    if (prefix) return ex ? `${prefix}: ${ex}` : prefix;
+    if (ex) return ex;
+  }
+  return prefix || singleLine(ann.source.label) || "Annotation";
+}
+
 export function annotationPillLabel(ann: DraftAnnotation): string {
   const note = singleLine(ann.note);
   let prefix = ann.source.kind === "chat" ? "" : singleLine(ann.source.label);
@@ -62,11 +82,16 @@ export function annotationPillLabel(ann: DraftAnnotation): string {
     if (!prefix) prefix = `p.${ann.source.page}`;
     else if (!prefix.includes("p.")) prefix = `${prefix} p.${ann.source.page}`;
   }
-  if (note) return prefix ? `${prefix}: ${note}` : note;
   if (ann.kind === "text") {
     const ex = singleLine(ann.excerpt);
+    if (note) {
+      const shortEx = compactExcerpt(ex, 28);
+      if (prefix) return shortEx ? `${prefix} “${shortEx}” ${note}` : `${prefix}: ${note}`;
+      return shortEx ? `“${shortEx}” ${note}` : note;
+    }
     if (ex) return prefix ? `${prefix}: ${ex}` : ex;
   }
+  if (note) return prefix ? `${prefix}: ${note}` : note;
   return prefix || "Annotation";
 }
 
@@ -175,7 +200,8 @@ function parseEntries(inner: string): DraftAnnotation[] {
     multi = null;
   };
 
-  for (const line of lines) {
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx];
     if (line.startsWith("  ") && multi) {
       const content = line.slice(2);
       if (multi === "quote") quoteLines.push(content);
@@ -183,6 +209,15 @@ function parseEntries(inner: string): DraftAnnotation[] {
       continue;
     }
     if (!line) {
+      if (multi) {
+        let lookahead = idx + 1;
+        while (lookahead < lines.length && !lines[lookahead]) lookahead += 1;
+        if (lookahead < lines.length && lines[lookahead].startsWith("  ")) {
+          if (multi === "quote") quoteLines.push("");
+          else noteLines.push("");
+          continue;
+        }
+      }
       multi = null;
       continue;
     }

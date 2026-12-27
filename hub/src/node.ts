@@ -10,6 +10,7 @@
 // By default one token (AGENTIX_TOKEN, or `<data>/token`, created on first start) stands in for the Worker's keys: runners,
 // the app, the MCP address (/mcp/<token>) and the web client (src/web.ts, files from ../public) all use it.
 
+import { GITHUB_PATH } from "./github";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -278,10 +279,13 @@ function toRequest(req: http.IncomingMessage, base: string): Request {
   }
   const origin = originOf(req.headers, req.socket.remoteAddress, base);
   const method = req.method ?? "GET";
-  const body = method === "GET" || method === "HEAD" ? undefined : (Readable.toWeb(req) as ReadableStream<Uint8Array>);
+  const url = new URL(req.url ?? "/", origin);
+  let body = method === "GET" || method === "HEAD" ? undefined : (Readable.toWeb(req) as ReadableStream<Uint8Array>);
+  // Cancelling a Node request stream destroys the socket before the 408/413 can be sent.
+  if (url.pathname === GITHUB_PATH && body) body = body.pipeThrough(new TransformStream(), { preventCancel: true });
   // `duplex` is required by Node's fetch for a streamed body and missing from the DOM RequestInit type.
   const init: RequestInit & { duplex: "half" } = { method, headers, body, duplex: "half" };
-  return new Request(new URL(req.url ?? "/", origin), init);
+  return new Request(url, init);
 }
 
 async function reply(res: http.ServerResponse, answer: Response): Promise<void> {
@@ -354,6 +358,7 @@ export function start(options: HostOptions): { server: http.Server; token: strin
   let hub!: Hub;
   const ctx = hostState(db, () => hub);
   hub = new Hub(ctx as unknown as ConstructorParameters<typeof Hub>[0], {
+    GITHUB_WEBHOOK_SECRET: process.env.GITHUB_WEBHOOK_SECRET,
     STATE: env.STATE, APNS: process.env.APNS, APNS_TOPIC: process.env.APNS_TOPIC, pushPost: apns.post,
   });
   ctx.restoreAlarm();
@@ -366,6 +371,7 @@ export function start(options: HostOptions): { server: http.Server; token: strin
   const handle = async (request: Request, upgrading: boolean): Promise<Response> => {
     const url = new URL(request.url);
     const p = url.pathname;
+    if (p === GITHUB_PATH && !upgrading) return hub.fetch(asWorkerRequest(request));
     const plugin = /^\/mcp\/([^/]+)$/.exec(p);
     if (plugin) {
       if (upgrading) return new Response("bad request\n", { status: 400 });
@@ -408,8 +414,12 @@ export function start(options: HostOptions): { server: http.Server; token: strin
   const safePath = (raw: string | undefined) => (raw ?? "/").split("?")[0].replace(/^\/(mcp|__fs)\/.*/, "/$1/…");
 
   const server = http.createServer((req, res) => {
-    handle(toRequest(req, base), false)
-      .then((answer) => reply(res, answer))
+    const request = toRequest(req, base);
+    handle(request, false)
+      .then((answer) => {
+        if (!req.complete && new URL(request.url).pathname === GITHUB_PATH) res.setHeader("Connection", "close");
+        return reply(res, answer);
+      })
       .catch((e) => {
         console.error("request failed", req.method, safePath(req.url), e);
         if (!res.headersSent) res.writeHead(500, { "Content-Type": "text/plain" });

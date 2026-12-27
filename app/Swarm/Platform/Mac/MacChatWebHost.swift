@@ -20,6 +20,12 @@ private final class MacSelectionAnnotatorHostView: NSView {
         wantsLayer = true
         hostingView.translatesAutoresizingMaskIntoConstraints = true
         hostingView.autoresizingMask = []
+        // `HostContainerView` extends full-bleed under the macOS window toolbar while WKWebView JS
+        // `getBoundingClientRect()` coordinates start at `y = 0` (`bounds.minY`). Strip container
+        // safe areas (mirroring `IOSSelectionAnnotatorHostView`) so the Reply capsule renders at
+        // exact web coordinates strictly above the first selected line instead of shifting down by
+        // the titlebar height (~52-66pt).
+        hostingView.safeAreaRegions = []
         hostingView.layer?.backgroundColor = NSColor.clear.cgColor
         addSubview(hostingView)
         isHidden = (model.current == nil)

@@ -323,18 +323,6 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
       return;
     }
 
-    const annChip = target.closest<HTMLElement>("[data-ann-chip]");
-    if (annChip) {
-      const key = annChip.dataset.annChip || "";
-      const opening = !annChip.classList.contains("open");
-      if (key) {
-        if (opening) openQuoteFolds.add(key);
-        else openQuoteFolds.delete(key);
-      }
-      annChip.classList.toggle("open", opening);
-      return;
-    }
-
     const quoteToggle = target.closest<HTMLElement>(".user-quote-toggle");
     const collapsedQuote = !quoteToggle && !target.closest("a, .member-ref")
       ? target.closest<HTMLElement>(".user-quote-fold.clamp:not(.open)")
@@ -371,15 +359,17 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
     const moreBtn = target.closest<HTMLElement>("[data-user-more]");
     if (moreBtn) {
       const id = moreBtn.dataset.userMore || "";
+      const bubble = moreBtn.closest<HTMLElement>(".user-bubble");
       const box = moreBtn.closest<HTMLElement>(".block-user");
-      const card = box && box.querySelector<HTMLElement>(".user-card");
+      const card = moreBtn.closest<HTMLElement>(".user-card") || bubble?.querySelector<HTMLElement>(".user-card") || null;
       const beforeRect = card ? card.getBoundingClientRect() : null;
       const beforeRadius = card ? getComputedStyle(card).borderRadius : "";
       const before = moreBtn.getBoundingClientRect().top;
       const opening = !openFolds.has(id);
       if (opening) openFolds.add(id);
       else openFolds.delete(id);
-      if (box) box.classList.toggle("open", opening);
+      if (bubble) bubble.classList.toggle("open", opening);
+      if (box) box.classList.toggle("open", Boolean(box.querySelector(".user-bubble.open")));
       if (!opening) {
         const moved = moreBtn.getBoundingClientRect().top - before;
         if (Math.abs(moved) >= 1) scroll.setScroll(Math.max(0, window.scrollY + moved));

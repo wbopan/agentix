@@ -197,111 +197,86 @@ struct PreviewAnnotationTests {
         #expect(PreviewFilename.sanitize("   ---   ") == "Image")
     }
 
-    @Test("SelectionOrbLayout Option 1 takes left gutter on wide chat without covering prior lines and falls back on narrow panes")
-    func selectionOrbOption1Placement() {
+    @Test("InlineReplyLayout places Claude Duet Reply capsule above selection with below fallback and edge clamping")
+    func inlineReplyPlacement() {
         let wideContainer = CGSize(width: 1200, height: 800)
-        // Bubble left edge at x=280 -> available left gutter = 280 - 12 - 10 = 258pt (>= 186pt).
         let midLineSel = CGRect(x: 340, y: 220, width: 220, height: 64)
-        let rest = SelectionOrbLayout.place(
+        let above = InlineReplyLayout.place(
             containerSize: wideContainer,
             selectionRect: midLineSel,
-            firstLineHeight: 22,
-            gutterEdgeX: 280,
             topLimit: 60,
             bottomLimit: 720,
-            expanded: false
+            isTouch: false
         )
-        #expect(rest.mode == .leftGutter)
-        #expect(rest.alignsTrailing)
-        #expect(rest.size == CGSize(width: 30, height: 30))
-        // Right edge sits 10pt left of the bubble edge (280 - 10 = 270 -> origin.x = 240).
-        #expect(rest.origin.x == 240)
-        // Vertically centered on first line (220 + 11 - 15 = 216), never overlapping text above.
-        #expect(rest.origin.y == 216)
-
-        let expanded = SelectionOrbLayout.place(
-            containerSize: wideContainer,
-            selectionRect: midLineSel,
-            firstLineHeight: 22,
-            gutterEdgeX: 280,
-            topLimit: 60,
-            bottomLimit: 720,
-            expanded: true,
-            hasNoteText: false
-        )
-        #expect(expanded.mode == .leftGutter)
-        #expect(expanded.size == CGSize(width: 248, height: 32))
-        // Trailing edge stays pinned at x = 270 as it blooms leftward into the gutter.
-        #expect(expanded.origin.x + expanded.size.width == 270)
-        #expect(expanded.origin.x >= SelectionOrbLayout.edgePadding)
-
-        // Typing text keeps identical width and pinned trailing edge (zero horizontal jump).
-        let expandedTyping = SelectionOrbLayout.place(
-            containerSize: wideContainer,
-            selectionRect: midLineSel,
-            firstLineHeight: 22,
-            gutterEdgeX: 280,
-            topLimit: 60,
-            bottomLimit: 720,
-            expanded: true,
-            hasNoteText: true
-        )
-        #expect(expandedTyping == expanded)
-
-        // When preferLeftGutter is false (FileViewer code/tables, Web, PDF), even wide margins stay top-left.
-        let codeMidLine = SelectionOrbLayout.place(
-            containerSize: wideContainer,
-            selectionRect: midLineSel,
-            firstLineHeight: 22,
-            gutterEdgeX: 340,
-            topLimit: 60,
-            bottomLimit: 720,
-            expanded: true,
-            preferLeftGutter: false
-        )
-        #expect(codeMidLine.mode == .topLeftEdge)
-        #expect(!codeMidLine.alignsTrailing)
-
-        // Narrow split / FileViewer code pane: bubble/selection left edge at x=56 -> falls back to top-left edge.
-        let narrowContainer = CGSize(width: 480, height: 700)
-        let codeSel = CGRect(x: 56, y: 180, width: 280, height: 40)
-        let narrowRest = SelectionOrbLayout.place(
-            containerSize: narrowContainer,
-            selectionRect: codeSel,
-            firstLineHeight: 20,
-            gutterEdgeX: 56,
-            topLimit: 52,
-            bottomLimit: 640,
-            expanded: false
-        )
-        #expect(narrowRest.mode == .topLeftEdge)
-        #expect(!narrowRest.alignsTrailing)
-        #expect(narrowRest.origin.x == 56)
-        #expect(narrowRest.origin.y == 144)
+        #expect(above.placedAbove)
+        #expect(above.size == CGSize(width: InlineReplyLayout.defaultWidth, height: InlineReplyLayout.macHeight))
+        #expect(above.origin.x == 340)
+        #expect(above.origin.y == 220 - InlineReplyLayout.macHeight - InlineReplyLayout.macGap)
 
         // Near top bar fallback places below selection instead of clipping top chrome.
-        let nearTop = SelectionOrbLayout.place(
+        let narrowContainer = CGSize(width: 480, height: 700)
+        let nearTop = InlineReplyLayout.place(
             containerSize: narrowContainer,
             selectionRect: CGRect(x: 56, y: 58, width: 200, height: 22),
-            firstLineHeight: 22,
-            gutterEdgeX: 56,
             topLimit: 52,
             bottomLimit: 640,
-            expanded: true
+            isTouch: false
         )
-        #expect(nearTop.mode == .topLeftEdge)
-        #expect(nearTop.origin.y == 86)
+        #expect(!nearTop.placedAbove)
+        #expect(nearTop.origin.x == 56)
+        #expect(nearTop.origin.y == 58 + 22 + InlineReplyLayout.macGap)
 
-        // Touch mode always uses larger 36/38pt metrics and top-left placement.
-        let touch = SelectionOrbLayout.place(
+        // Right edge clamps cleanly within container minus edgePadding.
+        let nearRight = InlineReplyLayout.place(
+            containerSize: narrowContainer,
+            selectionRect: CGRect(x: 360, y: 240, width: 90, height: 22),
+            topLimit: 52,
+            bottomLimit: 640,
+            isTouch: false
+        )
+        #expect(nearRight.origin.x + nearRight.size.width <= narrowContainer.width - InlineReplyLayout.edgePadding)
+        #expect(nearRight.origin.x >= InlineReplyLayout.edgePadding)
+
+        // Touch mode uses taller touch height and larger gap.
+        let touch = InlineReplyLayout.place(
             containerSize: wideContainer,
             selectionRect: midLineSel,
-            firstLineHeight: 22,
-            gutterEdgeX: 280,
-            expanded: true,
+            topLimit: 60,
+            bottomLimit: 720,
             isTouch: true
         )
-        #expect(touch.mode == .topLeftEdge)
-        #expect(touch.size.height == 38)
+        #expect(touch.placedAbove)
+        #expect(touch.size.height == InlineReplyLayout.touchHeight)
+        #expect(touch.origin.y == 220 - InlineReplyLayout.touchHeight - InlineReplyLayout.touchGap)
+    }
+
+    @Test func inlineReplyLayoutMultiLineStaysStrictlyAboveLine1AndFallsBackBelowLastLine() {
+        let container = CGSize(width: 960, height: 700)
+        // Multi-line selection spanning 3 lines (y = 260..332).
+        let multi = CGRect(x: 110, y: 260, width: 520, height: 72)
+        let above = InlineReplyLayout.place(
+            containerSize: container,
+            selectionRect: multi,
+            topLimit: 60,
+            bottomLimit: 620,
+            isTouch: false
+        )
+        #expect(above.placedAbove == true)
+        #expect(above.origin.y + above.size.height == multi.minY - InlineReplyLayout.macGap)
+        #expect(above.origin.y + above.size.height < multi.minY)
+
+        // When line 1 sits right below the macOS header (no room above), fallback must sit below
+        // line 3 (`multi.maxY + gap`), never overlapping line 2.
+        let nearTop = CGRect(x: 110, y: 68, width: 520, height: 72)
+        let below = InlineReplyLayout.place(
+            containerSize: container,
+            selectionRect: nearTop,
+            topLimit: 60,
+            bottomLimit: 620,
+            isTouch: false
+        )
+        #expect(below.placedAbove == false)
+        #expect(below.origin.y == nearTop.maxY + InlineReplyLayout.macGap)
+        #expect(below.origin.y > nearTop.maxY)
     }
 }

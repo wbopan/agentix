@@ -19,19 +19,14 @@
 
 <div id="composer-mask" class="composer-mask" aria-hidden="true" hidden></div>
 
-<div id="selection-reply" class="selection-reply glass" role="toolbar" aria-label="Annotate selection" aria-expanded="false" hidden>
-  <span class="sel-orb-icon" aria-hidden="true">
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-  </span>
-  <div class="sel-expand-body">
-    <input class="sel-ann-input" type="text" placeholder="Add note…" aria-label="Annotation note" autocomplete="off" spellcheck="false">
-    <button class="sel-pill-btn sel-pill-copy" type="button" data-sel-action="copy" aria-label="Copy selection" title="Copy">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-    </button>
-    <button class="sel-pill-btn sel-pill-quote" type="button" data-sel-action="quote" aria-label="Add annotation" title="Add annotation">
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 10 4 15 9 20"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/></svg>
-    </button>
-  </div>
+<div id="selection-reply" class="selection-reply glass" role="toolbar" aria-label="Reply to selection" hidden>
+  <input class="sel-reply-input" type="text" placeholder="Reply" aria-label="Reply to selection" autocomplete="off" spellcheck="false">
+  <button class="sel-pill-btn sel-pill-mic" type="button" data-sel-action="voice" aria-label="Voice input" title="Voice input">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="22"/></svg>
+  </button>
+  <button class="sel-pill-btn sel-pill-submit" type="button" data-sel-action="quote" aria-label="Submit reply" title="Submit reply">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="6 11 12 5 18 11"/></svg>
+  </button>
 </div>
 
 <div id="msg-context-menu" class="msg-context-menu glass" role="menu" hidden></div>

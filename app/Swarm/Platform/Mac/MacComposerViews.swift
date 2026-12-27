@@ -157,7 +157,8 @@ struct MacComposerPanelView: View {
         let m = ComposerMetrics.self
         let isInspected = state.inspectedAnnotationID == ann.id
         let thumb = ann.attachmentID.flatMap { state.annotationThumbs[$0] }
-        let label = ann.pillLabel
+        let trimmedNote = AnnotationCodec.singleLine(ann.note)
+        let targetText = ann.targetPreview
         return HStack(spacing: 5) {
             Button {
                 state.inspectedAnnotationID = isInspected ? nil : ann.id
@@ -180,16 +181,31 @@ struct MacComposerPanelView: View {
                                 .foregroundStyle(ann.kind == .region ? Color.red : Color.accentColor)
                         }
                     }
-                    Text(label) // design-lint: allow (plain annotation pill label)
-                        .font(.system(size: m.subFont, weight: .medium))
-                        .foregroundStyle(Color.primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    if !trimmedNote.isEmpty {
+                        let shortTarget = targetText.count > 24
+                            ? String(targetText.prefix(23)).trimmingCharacters(in: .whitespaces) + "…"
+                            : targetText
+                        Text(shortTarget) // design-lint: allow (quoted annotation excerpt/source)
+                            .font(.system(size: m.subFont))
+                            .foregroundStyle(Color.ink2)
+                            .lineLimit(1)
+                        Text(trimmedNote) // design-lint: allow (plain annotation reply note)
+                            .font(.system(size: m.subFont, weight: .medium))
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    } else {
+                        Text(ann.pillLabel) // design-lint: allow (plain annotation pill label)
+                            .font(.system(size: m.subFont, weight: .medium))
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                 }
                 .contentShape(.capsule)
             }
             .buttonStyle(.plain)
-            .frame(maxWidth: 210, alignment: .leading)
+            .frame(maxWidth: 280, alignment: .leading)
 
             Button {
                 state.onRemoveAnnotation?(ann.id)
@@ -845,7 +861,7 @@ private struct MacAnnotationInspectorPopover: View {
                     .background(Color.bubble, in: .rect(cornerRadius: Corner.mark))
             }
 
-            TextField("Add note…", text: $noteText)
+            TextField("Reply", text: $noteText)
                 .textFieldStyle(.plain)
                 .focusEffectDisabled()
                 .font(.system(size: 13))
