@@ -88,8 +88,8 @@ struct MacComposerPanelView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
             }
             VStack(spacing: m.quoteGap) {
-                if let quote = state.pendingQuote, state.config.screen == .chat {
-                    quotePill(quote)
+                if !state.annotations.isEmpty, state.config.screen == .chat {
+                    annotationShelf
                         .padding(.top, m.quoteInset)
                         .padding(.horizontal, m.quoteInset)
                         .transition(.opacity.combined(with: .offset(y: -4)).combined(with: .scale(scale: 0.98, anchor: .top)))
@@ -134,41 +134,106 @@ struct MacComposerPanelView: View {
         }
     }
 
-    private func quotePill(_ raw: String) -> some View {
+    private var annotationShelf: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            MacWrappingPillLayout(horizontalSpacing: 5, verticalSpacing: 5) {
+                ForEach(state.annotations) { ann in
+                    annotationPill(ann)
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                min(64, proxy.size.height)
+            } action: { nextH in
+                if abs(nextH - state.measuredShelfHeight) > 0.5 {
+                    state.measuredShelfHeight = nextH
+                    state.onShelfHeightChanged?()
+                }
+            }
+        }
+        .frame(height: max(28, min(64, state.measuredShelfHeight > 0 ? state.measuredShelfHeight : 28)))
+    }
+
+    private func annotationPill(_ ann: DraftAnnotation) -> some View {
         let m = ComposerMetrics.self
-        let shape = RoundedRectangle(cornerRadius: m.quoteRadius, style: .continuous)
-        let preview = ComposerQuote.preview(raw)
-        return HStack(spacing: 7) {
-            Image(systemName: "arrowshape.turn.up.left")
-                .font(.system(size: m.quoteIcon, weight: .semibold))
-                .foregroundStyle(Color.ink2)
-            Text(preview) // design-lint: allow (plain quote excerpt matching iOS ComposerQuotePill)
-                .font(.system(size: m.subFont))
-                .foregroundStyle(Color(platform: ComposerFill.quoteInk))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .id(preview)
-                .transition(.opacity)
-                .animation(quickAnim, value: preview)
+        let isInspected = state.inspectedAnnotationID == ann.id
+        let thumb = ann.attachmentID.flatMap { state.annotationThumbs[$0] }
+        let label = ann.pillLabel
+        return HStack(spacing: 5) {
             Button {
-                state.onDismissQuote?()
+                state.inspectedAnnotationID = isInspected ? nil : ann.id
+            } label: {
+                HStack(spacing: 5) {
+                    if let thumb {
+                        Image(platformImage: thumb)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 19, height: 19)
+                            .clipShape(.circle)
+                            .overlay(Circle().strokeBorder(Color.line, lineWidth: 0.5))
+                    } else {
+                        ZStack {
+                            Circle()
+                                .fill(ann.kind == .region ? Color.red.opacity(0.14) : Color.accentSoft)
+                                .frame(width: 19, height: 19)
+                            Image(systemName: ann.kind == .region ? "viewfinder" : "quote.opening")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(ann.kind == .region ? Color.red : Color.accentColor)
+                        }
+                    }
+                    Text(label) // design-lint: allow (plain annotation pill label)
+                        .font(.system(size: m.subFont, weight: .medium))
+                        .foregroundStyle(Color.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .contentShape(.capsule)
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: 210, alignment: .leading)
+
+            Button {
+                state.onRemoveAnnotation?(ann.id)
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: m.quoteDismiss, weight: .semibold))
+                    .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(Color.ink2)
-                    .frame(width: 24, height: 24)
+                    .frame(width: 18, height: 18)
                     .hitArea(.circle)
             }
             .buttonStyle(MacComposerPressStyle(scale: 0.86))
-            .accessibilityLabel("Remove quote")
+            .accessibilityLabel("Remove annotation")
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 4)
-        .frame(height: m.quoteHeight)
-        .background(Color(platform: ComposerFill.quote), in: shape)
-        .overlay(shape.strokeBorder(Color(platform: ComposerFill.quoteBorder), lineWidth: 0.5))
+        .padding(.leading, 5)
+        .padding(.trailing, 5)
+        .frame(height: 28)
+        .background(Color(platform: ComposerFill.quote), in: .capsule)
+        .overlay(
+            Capsule().strokeBorder(
+                isInspected ? Color.accentColor : Color(platform: ComposerFill.quoteBorder),
+                lineWidth: isInspected ? 1.2 : 0.5
+            )
+        )
         .shadow(color: colorScheme == .dark ? .clear : Color.black.opacity(0.045), radius: 2, y: 1)
+        .popover(
+            isPresented: Binding(
+                get: { state.inspectedAnnotationID == ann.id },
+                set: { if !$0, state.inspectedAnnotationID == ann.id { state.inspectedAnnotationID = nil } }
+            ),
+            arrowEdge: .top
+        ) {
+            MacAnnotationInspectorPopover(
+                annotation: ann,
+                thumb: thumb,
+                onPreviewImage: ann.attachmentID.map { id in { state.onPreviewAnnotationImage?(id) } },
+                onSave: { nextNote in
+                    state.onUpdateAnnotationNote?(ann.id, nextNote)
+                    state.inspectedAnnotationID = nil
+                },
+                onRemove: {
+                    state.onRemoveAnnotation?(ann.id)
+                }
+            )
+        }
     }
 
     private var attachmentStrip: some View {
@@ -618,6 +683,182 @@ struct MacComposerCompletionView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+}
+
+/// Horizontal wrapping layout for compact annotation capsules inside the composer field top.
+private struct MacWrappingPillLayout: Layout {
+    var horizontalSpacing: CGFloat = 5
+    var verticalSpacing: CGFloat = 5
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxW = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowH: CGFloat = 0
+        var usedW: CGFloat = 0
+        for sub in subviews {
+            let sz = sub.sizeThatFits(ProposedViewSize(width: maxW, height: nil))
+            if x > 0, x + horizontalSpacing + sz.width > maxW {
+                x = 0
+                y += rowH + verticalSpacing
+                rowH = 0
+            }
+            if x > 0 { x += horizontalSpacing }
+            x += sz.width
+            rowH = max(rowH, sz.height)
+            usedW = max(usedW, x)
+        }
+        return CGSize(width: proposal.width ?? usedW, height: y + rowH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowH: CGFloat = 0
+        for sub in subviews {
+            let sz = sub.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            if x > bounds.minX, x + horizontalSpacing + sz.width > bounds.maxX {
+                x = bounds.minX
+                y += rowH + verticalSpacing
+                rowH = 0
+            }
+            if x > bounds.minX { x += horizontalSpacing }
+            sub.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(sz))
+            x += sz.width
+            rowH = max(rowH, sz.height)
+        }
+    }
+}
+
+/// Liquid Glass popover opened when clicking an accumulated annotation capsule to preview or edit its note.
+private struct MacAnnotationInspectorPopover: View {
+    let annotation: DraftAnnotation
+    let thumb: NSImage?
+    let onPreviewImage: (() -> Void)?
+    let onSave: (String) -> Void
+    let onRemove: () -> Void
+
+    @State private var noteText: String
+
+    init(
+        annotation: DraftAnnotation,
+        thumb: NSImage?,
+        onPreviewImage: (() -> Void)?,
+        onSave: @escaping (String) -> Void,
+        onRemove: @escaping () -> Void
+    ) {
+        self.annotation = annotation
+        self.thumb = thumb
+        self.onPreviewImage = onPreviewImage
+        self.onSave = onSave
+        self.onRemove = onRemove
+        _noteText = State(initialValue: annotation.note)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: annotation.kind == .region ? "viewfinder" : "quote.opening")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(annotation.kind == .region ? Color.red : Color.accentColor)
+                Text(annotation.source.label.isEmpty ? "Annotation" : annotation.source.label)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if let page = annotation.source.page, page > 0 {
+                    Text("p.\(page)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.ink2)
+                }
+            }
+
+            if let thumb {
+                Button {
+                    onPreviewImage?()
+                } label: {
+                    Image(platformImage: thumb)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: 150)
+                        .clipShape(.rect(cornerRadius: Corner.row))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Corner.row, style: .continuous)
+                                .strokeBorder(Color.cardHairline, lineWidth: 0.5)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+
+            if !annotation.excerpt.isEmpty {
+                ScrollView {
+                    Text(annotation.excerpt) // design-lint: allow (quoted annotation excerpt)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Color.ink2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(maxHeight: 110)
+                .padding(8)
+                .background(Color.bubble, in: .rect(cornerRadius: Corner.row))
+            }
+
+            if let dom = annotation.domHint, !dom.isEmpty {
+                Text(dom) // design-lint: allow (technical CSS selector hint)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(Color.ink2)
+                    .lineLimit(2)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.bubble, in: .rect(cornerRadius: Corner.mark))
+            }
+
+            TextField("Add note…", text: $noteText)
+                .textFieldStyle(.plain)
+                .focusEffectDisabled()
+                .font(.system(size: 13))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color.paper, in: .rect(cornerRadius: Corner.row))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Corner.row, style: .continuous)
+                        .strokeBorder(Color.cardHairline, lineWidth: 0.5)
+                )
+                .onSubmit { onSave(noteText) }
+
+            HStack {
+                Button(role: .destructive) {
+                    onRemove()
+                } label: {
+                    Text("Remove")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color.red)
+                        .padding(.horizontal, 10)
+                        .frame(height: 26)
+                        .background(Color.red.opacity(0.10), in: .capsule)
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Button {
+                    onSave(noteText)
+                } label: {
+                    Text("Save")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .frame(height: 26)
+                        .background(Color.accentColor, in: .capsule)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(12)
+        .frame(width: 300)
+        .background(Color.popoverSurface)
     }
 }
 

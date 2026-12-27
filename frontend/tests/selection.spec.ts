@@ -36,7 +36,19 @@ async function checkKeyboardCopy(page: Page, expected: string) {
   await expect(page.locator("body")).toHaveAttribute("data-copied", expected);
 }
 
+async function expandOrb(page: Page) {
+  const pill = page.locator("#selection-reply.visible");
+  await expect(pill).toBeVisible();
+  await pill.hover();
+  await expect(pill).toHaveClass(/\bexpanded\b/);
+  await page.evaluate(async () => {
+    const el = document.getElementById("selection-reply");
+    if (el) await Promise.allSettled(el.getAnimations().map((a) => a.finished));
+  });
+}
+
 async function checkActions(page: Page, text: string) {
+  await expandOrb(page);
   for (const [button, action] of [["copy", "copyText"], ["quote", "composerQuote"]]) {
     await page.locator(`#selection-reply [data-sel-action="${button}"]`).click();
     expect(await page.evaluate((action) => window.__swarmSent.filter(m => m.action === action).at(-1)?.text, action)).toBe(text);
@@ -119,9 +131,154 @@ test("code labels and controls stay out of selected markdown @gate", async ({ pa
   expect(styles).toEqual(["none", "none", "none", "none", "text"]);
   const pill = page.locator("#selection-reply.visible");
   await expect(pill).toBeVisible();
+  await expandOrb(page);
   await page.locator('#selection-reply [data-sel-action="quote"]').click();
   const quote = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").at(-1)?.text);
   expect(quote).toMatch(/^Example\n+print\(42\)$/);
+});
+
+test("V2-B Liquid Glass orb anchors at top-left edge, expands rightward on hover, and submits inline note @gate", async ({ page }) => {
+  const target = page.locator(".agent-body p").first();
+  await target.click({ clickCount: 3, position: { x: 24, y: 12 } });
+  const pill = page.locator("#selection-reply.visible");
+  await expect(pill).toBeVisible();
+
+  const targetBox = (await target.boundingBox())!;
+  const restBox = (await pill.boundingBox())!;
+  // Resting state: quiet 34px circular orb anchored at top-left edge above first line
+  expect(restBox.width).toBeLessThanOrEqual(40);
+  expect(restBox.y + restBox.height).toBeLessThanOrEqual(targetBox.y + 2);
+  expect(Math.abs(restBox.x - targetBox.x)).toBeLessThan(14);
+  await expect(pill).not.toHaveClass(/\bexpanded\b/);
+
+  // Hover smoothly expands rightward; clicking locks open and Enter commits note
+  await pill.hover();
+  await expect(pill).toHaveClass(/\bexpanded\b/);
+  await pill.click();
+  await page.locator("#selection-reply .sel-ann-input").fill("Recompute with exact SE");
+  await page.keyboard.press("Enter");
+  const committed = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").at(-1));
+  expect(committed).toMatchObject({ text: agent, note: "Recompute with exact SE", sourceKind: "chat" });
+
+  // Sent <annotations> block renders compact .user-ann-chip pills cleanly above .user-card,
+  // deduplicates engine-synthesized filenames (image-1.jpg, image-2.jpg, image-3.jpg) by tail order,
+  // opens lightbox on thumbnail click, and expands domHint/full note on chip body click.
+  await page.evaluate(() => {
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "selection",
+      upsert: [{
+        id: "u-ann", ord: 10, kind: "user",
+        media: [
+          { name: "image-1.jpg", mime: "image/jpeg", url: "https://hub.test/media/regular.jpg", isImage: true },
+          { name: "image-2.jpg", mime: "image/jpeg", url: "https://hub.test/media/crop1.jpg", isImage: true },
+          { name: "image-3.jpg", mime: "image/jpeg", url: "https://hub.test/media/crop2.jpg", isImage: true },
+        ],
+        text: "<annotations>\n[1] text (Chat)\nQuote: The first approach is easier to maintain.\nNote: Recompute with exact SE\n\n[2] region (fig2.png)\nBBox: 0.10,0.20,0.30,0.40\nImage: snip-fig2-a1b2.jpg\nNote: Shift legend left\n\n[3] region (dashboard.test)\nSource: https://dashboard.test\nBBox: 0.20,0.10,0.30,0.20\nImage: snip-dashboard-c3d4.jpg\nDOM: header > button.cta \"Deploy\"\nNote: Use capsule radius\n</annotations>\n\nPlease update all.",
+      }],
+    });
+  });
+  const block = page.locator('[data-block-id="u-ann"]');
+  const chips = block.locator(".user-ann-chip");
+  await expect(chips).toHaveCount(3);
+  await expect(chips.nth(0)).toContainText("Recompute with exact SE");
+  await expect(chips.nth(1)).toContainText("Shift legend left");
+  await expect(chips.nth(2)).toContainText("Use capsule radius");
+  // Only the regular attachment (image-1.jpg) remains in the photo grid; crops claimed by chips 2 and 3.
+  await expect(block.locator(".user-media-grid img")).toHaveCount(1);
+  await expect(chips.nth(1).locator(".user-ann-thumb img")).toHaveAttribute("src", "https://hub.test/media/crop1.jpg");
+  await expect(chips.nth(2).locator(".user-ann-thumb img")).toHaveAttribute("src", "https://hub.test/media/crop2.jpg");
+  // Thumbnail click opens lightbox; body click toggles .open and reveals .user-ann-dom.
+  await expect(chips.nth(2).locator(".user-ann-dom")).toBeHidden();
+  await chips.nth(2).locator(".user-ann-body").click();
+  await expect(chips.nth(2)).toHaveClass(/\bopen\b/);
+  await expect(chips.nth(2).locator(".user-ann-dom")).toBeVisible();
+  await expect(chips.nth(2).locator(".user-ann-dom")).toContainText("header > button.cta");
+  await chips.nth(2).locator(".user-ann-thumb").click();
+  const preview = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "previewImage").at(-1));
+  expect(preview).toMatchObject({ action: "previewImage", urls: ["https://hub.test/media/crop2.jpg"], index: 0 });
+  await expect(block.locator(".user-text")).toHaveText("Please update all.");
+});
+
+test("FileViewer code, JSON tree, and Diff selections open Liquid Glass orb @gate", async ({ page }) => {
+  await page.goto("/index.html?mode=artifact&demo=none&platform=mac", { waitUntil: "networkidle" });
+  await page.evaluate(() => {
+    window.SwarmFileView!.set({
+      path: "/home/ada/Theme.swift",
+      name: "Theme.swift",
+      text: "enum Corner {\n  static let tile: CGFloat = 12\n  static let row: CGFloat = 10\n}\n",
+    });
+  });
+  await expect(page.locator("#fv-L2 .fv-code")).toBeVisible();
+  await page.evaluate(() => {
+    const start = document.querySelector("#fv-L2 .fv-code")!;
+    const end = document.querySelector("#fv-L3 .fv-code")!;
+    const r = document.createRange();
+    r.setStart(start, 0);
+    r.setEnd(end, end.childNodes.length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await expandOrb(page);
+  await page.locator("#selection-reply .sel-ann-input").fill("Keep concentric");
+  await page.keyboard.press("Enter");
+  const committed = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").at(-1));
+  expect(committed).toMatchObject({
+    note: "Keep concentric",
+    sourceKind: "file",
+    sourceLabel: "Theme.swift#L2-L3",
+    sourceLocation: "/home/ada/Theme.swift",
+    sourceLines: "2-3",
+  });
+
+  // JSON tree view (.fv-tree-card)
+  await page.evaluate(() => {
+    window.SwarmFileView!.set({
+      path: "/home/ada/config.json",
+      name: "config.json",
+      text: JSON.stringify({ model: "gemini-pro", retries: 3 }, null, 2),
+    });
+  });
+  await expect(page.locator(".fv-tree-card")).toBeVisible();
+  await page.evaluate(() => {
+    const el = document.querySelector(".fv-tree-card .fv-jrow")!;
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await expandOrb(page);
+  await page.locator("#selection-reply .sel-ann-input").fill("Bump retries");
+  await page.keyboard.press("Enter");
+  const jsonCommit = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").at(-1));
+  expect(jsonCommit).toMatchObject({ note: "Bump retries", sourceKind: "file", sourceLocation: "/home/ada/config.json" });
+
+  // Diff view (.fv-diff-table td.fv-d-code)
+  await page.evaluate(() => {
+    window.SwarmFileView!.set({
+      path: "/home/ada/change.diff",
+      name: "change.diff",
+      text: "--- a/foo.ts\n+++ b/foo.ts\n@@ -1,2 +1,2 @@\n-const a = 1;\n+const a = 2;\n",
+    });
+  });
+  await expect(page.locator(".fv-diff-table td.fv-d-code").first()).toBeVisible();
+  await page.evaluate(() => {
+    const el = document.querySelector(".fv-diff-table td.fv-d-code")!;
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await expandOrb(page);
+  await page.locator("#selection-reply .sel-ann-input").fill("Explain delta");
+  await page.keyboard.press("Enter");
+  const diffCommit = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").at(-1));
+  expect(diffCommit).toMatchObject({ note: "Explain delta", sourceKind: "file", sourceLocation: "/home/ada/change.diff" });
 });
 
 async function showCard(page: Page) {

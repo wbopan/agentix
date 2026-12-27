@@ -95,10 +95,14 @@ struct ArtifactPaneView: View {
         }
         .background(Color.paper)
         .sheet(item: $previewImages) { req in
-            MediaPreviewSheet(urls: req.urls, initialIndex: req.index, onCaptureRegion: { att in
-                guard let draftID = req.draftID else { return }
-                nav.deliverPreviewRegion(attachment: att, sourceQuote: nil, expectedDraftID: draftID)
-            })
+            MediaPreviewSheet(
+                urls: req.urls,
+                initialIndex: req.index,
+                onAnnotateRegion: { ann, att in
+                    guard let draftID = req.draftID else { return false }
+                    return nav.deliverPreviewAnnotation(ann, attachment: att, expectedDraftID: draftID)
+                }
+            )
                 .modifier(PreviewShortcut(nav: nav))
                 .environment(model)
                 .sheetSize()
@@ -225,6 +229,8 @@ struct ArtifactPaneView: View {
                 }
             case .copyText(let text):
                 Pasteboard.string = text
+            case .annotateText(let annotation):
+                _ = nav.deliverPreviewAnnotation(annotation)
             case .openFileLink(let path, let lineStart, let lineEnd, _):
                 nav.openFile(FileRef(path: path, lineStart: lineStart, lineEnd: lineEnd), in: scopeID)
             default:

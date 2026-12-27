@@ -32,6 +32,7 @@ final class PageWebHost {
         self.page = page
         self.tab = tab
         let config = WKWebViewConfiguration()
+        config.writingToolsBehavior = .none
         config.userContentController.add(handler, name: "page")
         webView = WKWebView(frame: .zero, configuration: config)
         BugReport.watch(webView, name: page)

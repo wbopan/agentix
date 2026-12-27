@@ -3,8 +3,8 @@
 // `changed()`; React reads them through `useShell()`.
 import type { AgentRecord, PinTree, Triggers } from "@agentix/protocol";
 import { useSyncExternalStore } from "react";
+import { makeTextAnnotation, type AnnotationSource, type DraftAnnotation } from "../chat/annotations";
 import type { ChatItem } from "../chat/types";
-import { normalizeQuote } from "./quote";
 
 export type Route = { name: "waiting" | "channels" | "wiki" } | { name: "chat"; id: string };
 export type PageName = "chat" | "channels" | "wiki";
@@ -104,7 +104,7 @@ export interface DetailState {
   search: string; filters: Set<string>; collapsedTurns: Set<string>; autoFollow: boolean;
 }
 
-export interface DraftEntry { text: string; quote: string | null }
+export interface DraftEntry { text: string; annotations: DraftAnnotation[] }
 
 export const S = {
   boot: "",
@@ -140,7 +140,7 @@ export function moveDraft(from: string, to: string) {
 }
 
 export function getDraft(r: Route = S.route): DraftEntry {
-  return S.drafts.get(draftKey(r)) || { text: "", quote: null };
+  return S.drafts.get(draftKey(r)) || { text: "", annotations: [] };
 }
 
 export function setDraft(next: Partial<DraftEntry>, r: Route = S.route) {
@@ -148,18 +148,55 @@ export function setDraft(next: Partial<DraftEntry>, r: Route = S.route) {
   const prev = getDraft(r);
   const merged: DraftEntry = {
     text: next.text !== undefined ? next.text : prev.text,
-    quote: next.quote !== undefined ? next.quote : prev.quote,
+    annotations: next.annotations !== undefined ? next.annotations : prev.annotations,
   };
-  if (!merged.text && !merged.quote) S.drafts.delete(k);
+  if (!merged.text && !merged.annotations.length) S.drafts.delete(k);
   else S.drafts.set(k, merged);
   changed();
 }
 
-export function setPendingQuote(raw: string, focus = true, preserveWhitespace = false) {
-  const text = normalizeQuote(raw, preserveWhitespace);
-  if (!text) return;
-  setDraft({ quote: text });
-  if (focus) { S.composerFocusTick += 1; changed(); }
+export interface PendingAnnotationInput {
+  text: string;
+  note?: string;
+  sourceKind?: string;
+  sourceLabel?: string;
+  sourceLocation?: string;
+  sourceLines?: string;
+  focus?: boolean;
+  unique?: boolean;
+  preserveWhitespace?: boolean;
+}
+
+export function addPendingAnnotation(input: PendingAnnotationInput) {
+  const validKind = (k?: string): AnnotationSource["kind"] =>
+    k === "file" || k === "pdf" || k === "image" || k === "web" || k === "artifact" ? k : "chat";
+  const srcKind = validKind(input.sourceKind);
+  const source: AnnotationSource = {
+    kind: srcKind,
+    label: input.sourceLabel || (srcKind === "chat" ? "Chat" : "Selection"),
+    location: input.sourceLocation,
+    lines: input.sourceLines,
+  };
+  const ann = makeTextAnnotation(input.text, input.note || "", source, Boolean(input.preserveWhitespace));
+  if (!ann) return;
+  const prev = getDraft();
+  if (input.unique && prev.annotations.some((a) => a.excerpt === ann.excerpt && a.note === ann.note)) return;
+  const nextList = [...prev.annotations, ann].slice(0, 20);
+  setDraft({ annotations: nextList });
+  if (input.focus) { S.composerFocusTick += 1; changed(); }
+}
+
+export function removePendingAnnotation(id: string, r: Route = S.route) {
+  const prev = getDraft(r);
+  setDraft({ annotations: prev.annotations.filter((a) => a.id !== id) }, r);
+}
+
+export function updatePendingAnnotationNote(id: string, note: string, r: Route = S.route) {
+  const prev = getDraft(r);
+  const trimmed = note.trim().slice(0, 2000);
+  setDraft({
+    annotations: prev.annotations.map((a) => (a.id === id ? { ...a, note: trimmed } : a)),
+  }, r);
 }
 
 let version = 0;

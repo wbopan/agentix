@@ -647,12 +647,39 @@ export function createScrollController(deps: ScrollDeps) {
       composerState.progress = steps ? { count, expanded: Boolean(expanded), wide: steps.length >= 10 } : null;
       pushComposerState();
     },
-    insertQuote(text: string, opts: { focus?: boolean; unique?: boolean; preserveWhitespace?: boolean } = {}) {
-      if (appState.screen !== "chat" || appState.readOnly) return;
-      postToSwift({
-        action: "composerQuote", draftId: appState.draftId, text: String(text || ""),
-        focus: opts.focus !== false, unique: Boolean(opts.unique), preserveWhitespace: Boolean(opts.preserveWhitespace),
-      });
+    insertQuote(
+      text: string,
+      opts: {
+        focus?: boolean;
+        unique?: boolean;
+        preserveWhitespace?: boolean;
+        note?: string;
+        sourceKind?: string;
+        sourceLabel?: string;
+        sourceLocation?: string;
+        sourceLines?: string;
+        before?: string;
+        after?: string;
+      } = {},
+    ) {
+      const fromDocument = opts.sourceKind === "file" || opts.sourceKind === "artifact";
+      if (!fromDocument && (appState.screen !== "chat" || appState.readOnly)) return;
+      const msg: Record<string, unknown> = {
+        action: "composerQuote",
+        draftId: appState.draftId,
+        text: String(text || ""),
+        focus: opts.focus !== false,
+        unique: Boolean(opts.unique),
+        preserveWhitespace: Boolean(opts.preserveWhitespace),
+      };
+      if (opts.note) msg.note = opts.note;
+      if (opts.sourceKind) msg.sourceKind = opts.sourceKind;
+      if (opts.sourceLabel) msg.sourceLabel = opts.sourceLabel;
+      if (opts.sourceLocation) msg.sourceLocation = opts.sourceLocation;
+      if (opts.sourceLines) msg.sourceLines = opts.sourceLines;
+      if (opts.before) msg.before = opts.before;
+      if (opts.after) msg.after = opts.after;
+      postToSwift(msg);
     },
     syncHeight: () => syncDock(),
   };

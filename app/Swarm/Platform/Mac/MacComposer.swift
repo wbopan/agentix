@@ -136,8 +136,9 @@ final class ComposerView: NSView {
     private var panelOnlyHeight: CGFloat {
         let m = ComposerMetrics.self
         let strip: CGFloat = state.attachments.isEmpty ? 0 : (56 + 12)
-        let quote: CGFloat = (state.pendingQuote != nil && config.screen == .chat && !config.readOnly)
-            ? (m.quoteInset + m.quoteHeight + m.quoteGap) : 0
+        let hasAnnotations = !state.annotations.isEmpty && config.screen == .chat && !config.readOnly
+        let shelfH = hasAnnotations ? max(28, state.measuredShelfHeight) : 0
+        let quote: CGFloat = hasAnnotations ? (m.quoteInset + shelfH + m.quoteGap) : 0
         let fieldH = max(m.field, state.measuredFieldHeight)
         return 2 * m.pad + strip + quote + fieldH + m.rowGap + m.toolbar
     }
@@ -159,7 +160,10 @@ final class ComposerView: NSView {
             draftID = UUID()
             if state.voicePhase != .idle { exitVoice(restore: true) }
             state.attachments = []
-            state.pendingQuote = nil
+            state.annotations = []
+            state.annotationThumbs = [:]
+            state.inspectedAnnotationID = nil
+            state.measuredShelfHeight = 0
             state.errorText = nil
             historyIndex = -1
             mentions = []
@@ -175,11 +179,26 @@ final class ComposerView: NSView {
         if next.readOnly, !wasReadOnly, state.voicePhase != .idle { exitVoice(restore: true) }
         if let draft {
             if next.screen == .chat {
-                let split = ComposerQuote.splitDraft(draft)
-                state.pendingQuote = split.quote
+                let split = AnnotationCodec.split(draft)
+                let restored: [DraftAnnotation]
+                if let sid = next.sessionId,
+                   !split.annotations.isEmpty,
+                   let cached = ChatMediaCache.shared.draftAnnotations(for: sid),
+                   !cached.isEmpty {
+                    restored = Self.validRestoredAnnotations(cached)
+                } else {
+                    restored = Self.validRestoredAnnotations(split.annotations)
+                }
+                state.annotations = restored
+                state.annotationThumbs = [:]
+                state.inspectedAnnotationID = nil
+                rehydrateAnnotationThumbs()
+                syncDraftAnnotationsCache()
                 setText(split.body, animated: false)
             } else {
-                state.pendingQuote = nil
+                state.annotations = []
+                state.annotationThumbs = [:]
+                state.inspectedAnnotationID = nil
                 setText(draft, animated: false)
             }
         }
@@ -192,8 +211,13 @@ final class ComposerView: NSView {
     }
 
     func promote(to sessionId: String) {
+        let oldID = config.sessionId
         config.sessionId = sessionId
         state.config.sessionId = sessionId
+        if let oldID {
+            ChatMediaCache.shared.migrateDraftAnnotations(from: oldID, to: sessionId)
+        }
+        syncDraftAnnotationsCache()
     }
 
     func setMembers(_ list: [(label: String, name: String, conversation: String?)]) {
@@ -235,23 +259,109 @@ final class ComposerView: NSView {
         historyIndex = -1
         voiceRecordings = []
         state.attachments = []
-        state.pendingQuote = nil
+        state.annotations = []
+        state.annotationThumbs = [:]
+        state.inspectedAnnotationID = nil
+        state.measuredShelfHeight = 0
         state.errorText = nil
+        syncDraftAnnotationsCache()
         setText("", animated: canAnimate)
     }
 
-    /// Sets the single embedded reply quote pill above the typing area.
+    /// Appends a unified annotation capsule (text excerpt or spotlight region crop) to the composer shelf.
     @discardableResult
-    func insertQuote(_ raw: String, focus wantsFocus: Bool, unique: Bool, preserveWhitespace: Bool = false) -> Bool {
+    func addAnnotation(
+        _ rawAnnotation: DraftAnnotation,
+        attachment: Attachment? = nil,
+        focus wantsFocus: Bool = false,
+        unique: Bool = false
+    ) -> Bool {
         guard config.screen == .chat, !config.readOnly else { return false }
-        guard let normalized = ComposerQuote.normalize(raw, preserveWhitespace: preserveWhitespace) else { return false }
-        if unique, state.pendingQuote == normalized { return false }
+        if state.annotations.count >= AnnotationCodec.maxAnnotations {
+            showError("Up to \(AnnotationCodec.maxAnnotations) annotations per message", clearAfter: 3)
+            return false
+        }
+        if unique, state.annotations.contains(where: {
+            $0.kind == rawAnnotation.kind && $0.excerpt == rawAnnotation.excerpt && $0.note == rawAnnotation.note
+        }) {
+            return false
+        }
+        var ann = rawAnnotation
+        if let attachment {
+            let totalAtts = state.attachments.count + state.annotations.filter { $0.attachmentID != nil }.count
+            if totalAtts >= ImagePrep.maxAttachments {
+                showError("Up to \(ImagePrep.maxAttachments) image attachments per message", clearAfter: 3)
+                return false
+            }
+            let attID = ChatMediaCache.shared.saveDraft(attachment)
+            ann.attachmentID = attID
+            ann.attachmentName = attachment.name
+            if let thumb = PlatformImage.decoded(attachment.data) {
+                state.annotationThumbs[attID] = thumb
+            }
+        }
         state.animateTransitions = !suppressChromeAnimation && window != nil
-        state.pendingQuote = normalized
+        showError(nil)
+        state.annotations.append(ann)
+        historyIndex = -1
+        syncDraftAnnotationsCache()
         if wantsFocus { focus() }
         scheduleDraftSync()
         relayout(animated: true)
         return true
+    }
+
+    /// Convenience wrapper preserving legacy callers (swipe-to-quote, context menu Reply).
+    @discardableResult
+    func insertQuote(_ raw: String, focus wantsFocus: Bool, unique: Bool, preserveWhitespace: Bool = false) -> Bool {
+        guard let ann = AnnotationCodec.makeText(
+            excerpt: raw,
+            note: "",
+            source: .chat,
+            preserveWhitespace: preserveWhitespace
+        ) else { return false }
+        return addAnnotation(ann, focus: wantsFocus, unique: unique)
+    }
+
+    func removeAnnotation(id: String) {
+        guard let idx = state.annotations.firstIndex(where: { $0.id == id }) else { return }
+        state.animateTransitions = true
+        let removed = state.annotations.remove(at: idx)
+        if let attID = removed.attachmentID { state.annotationThumbs.removeValue(forKey: attID) }
+        if state.inspectedAnnotationID == id { state.inspectedAnnotationID = nil }
+        if state.annotations.isEmpty { state.measuredShelfHeight = 0 }
+        syncDraftAnnotationsCache()
+        scheduleDraftSync()
+        relayout(animated: true)
+    }
+
+    func updateAnnotationNote(id: String, note: String) {
+        guard let idx = state.annotations.firstIndex(where: { $0.id == id }) else { return }
+        state.annotations[idx].note = AnnotationCodec.normalizeNote(note)
+        syncDraftAnnotationsCache()
+        scheduleDraftSync()
+    }
+
+    private func syncDraftAnnotationsCache() {
+        guard config.screen == .chat, let sid = config.sessionId, !sid.isEmpty else { return }
+        ChatMediaCache.shared.saveDraftAnnotations(state.annotations, for: sid)
+    }
+
+    private static func validRestoredAnnotations(_ list: [DraftAnnotation]) -> [DraftAnnotation] {
+        list.filter { ann in
+            guard ann.kind == .region else { return true }
+            guard let attID = ann.attachmentID, ChatMediaCache.shared.draft(attID) != nil else { return false }
+            return true
+        }
+    }
+
+    private func rehydrateAnnotationThumbs() {
+        for ann in state.annotations {
+            guard let attID = ann.attachmentID, state.annotationThumbs[attID] == nil,
+                  let att = ChatMediaCache.shared.draft(attID),
+                  let thumb = PlatformImage.decoded(att.data) else { continue }
+            state.annotationThumbs[attID] = thumb
+        }
     }
 
     @discardableResult
@@ -261,7 +371,8 @@ final class ComposerView: NSView {
         showError(nil)
         var added = 0
         for entry in list {
-            if state.attachments.count >= ImagePrep.maxAttachments {
+            let totalAtts = state.attachments.count + state.annotations.filter { $0.attachmentID != nil }.count
+            if totalAtts >= ImagePrep.maxAttachments {
                 showError("Up to \(ImagePrep.maxAttachments) attachments per message")
                 break
             }
@@ -282,14 +393,19 @@ final class ComposerView: NSView {
     func submit(_ mode: String) {
         guard !config.readOnly, config.screen != .none, state.voicePhase == .idle else { return }
         let raw = expandMentions(state.text.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard !raw.isEmpty || !state.attachments.isEmpty else { return }
+        guard AnnotationCodec.canSend(text: raw, attachmentCount: state.attachments.count, annotations: state.annotations) else { return }
         closeComplete()
         mentions = []
-        let composed = ComposerQuote.compose(quote: state.pendingQuote, body: raw)
+        let composed = AnnotationCodec.compose(annotations: state.annotations, body: raw)
         let body = Self.appendVoiceRecordings(composed, voiceRecordings)
         voiceRecordings = []
-        let atts = state.attachments.map {
+        var atts = state.attachments.map {
             IncomingAttachment(id: $0.id, name: $0.attachment.name, mime: $0.attachment.mime, dataBase64: nil)
+        }
+        for ann in state.annotations {
+            if let attID = ann.attachmentID, let staged = ChatMediaCache.shared.draft(attID) {
+                atts.append(IncomingAttachment(id: attID, name: ann.attachmentName ?? staged.name, mime: staged.mime, dataBase64: nil))
+            }
         }
         onEvent?(.send(text: body, mode: mode == "queue" ? "queue" : "steer", attachments: atts))
         clearDraft(animated: true)
@@ -632,7 +748,7 @@ final class ComposerView: NSView {
     // MARK: Internal actions & state wiring
 
     private var canSendNow: Bool {
-        !state.attachments.isEmpty || !state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        state.canSendNow
     }
 
     private func wireStateCallbacks() {
@@ -674,12 +790,14 @@ final class ComposerView: NSView {
         }
         state.onSpecialKey = { [weak self] key in self?.handleSpecialKey(key) ?? false }
         state.onAttachments = { [weak self] in self?.importAttachments(from: $0) ?? false }
-        state.onDismissQuote = { [weak self] in
+        state.onShelfHeightChanged = { [weak self] in
             guard let self else { return }
-            self.state.animateTransitions = true
-            self.state.pendingQuote = nil
-            self.scheduleDraftSync()
-            self.relayout(animated: true)
+            self.relayout(animated: !self.suppressChromeAnimation && self.window != nil)
+        }
+        state.onRemoveAnnotation = { [weak self] id in self?.removeAnnotation(id: id) }
+        state.onUpdateAnnotationNote = { [weak self] id, note in self?.updateAnnotationNote(id: id, note: note) }
+        state.onPreviewAnnotationImage = { [weak self] attID in
+            self?.onEvent?(.previewImages(urls: ["swarm://draft/\(attID)"], index: 0))
         }
         state.onRemoveAttachment = { [weak self] id in
             guard let self else { return }
@@ -764,7 +882,7 @@ final class ComposerView: NSView {
     }
 
     private func persistedDraft() -> String {
-        ComposerQuote.compose(quote: state.pendingQuote, body: state.text)
+        AnnotationCodec.compose(annotations: state.annotations, body: state.text)
     }
 
     private func scheduleDraftSync() {
@@ -779,6 +897,7 @@ final class ComposerView: NSView {
     }
 
     func flushDraft() {
+        syncDraftAnnotationsCache()
         guard draftTask != nil else { return }
         draftTask?.cancel()
         draftTask = nil
@@ -855,7 +974,8 @@ final class ComposerView: NSView {
     }
 
     private func historyKey(up: Bool) -> Bool {
-        guard state.attachments.isEmpty, state.completion == nil else { return false }
+        guard state.attachments.isEmpty, state.completion == nil,
+              state.annotations.isEmpty || historyIndex >= 0 else { return false }
         let history = page.history
         if up, state.text.isEmpty || historyIndex >= 0, !history.isEmpty {
             historyIndex = historyIndex < 0 ? 0 : min(history.count - 1, historyIndex + 1)
@@ -872,9 +992,13 @@ final class ComposerView: NSView {
 
     private func recall(_ value: String) {
         let index = historyIndex
-        let split = ComposerQuote.splitDraft(value)
+        let split = AnnotationCodec.split(value)
         state.animateTransitions = true
-        state.pendingQuote = split.quote
+        state.annotations = Self.validRestoredAnnotations(split.annotations)
+        state.annotationThumbs = [:]
+        state.inspectedAnnotationID = nil
+        rehydrateAnnotationThumbs()
+        syncDraftAnnotationsCache()
         setText(split.body, animated: true)
         historyIndex = index
         focus(quiet: true)

@@ -385,6 +385,8 @@ if (rootEl) {
       wrap: state.wrap,
       headings: state.headings.length,
       findMatches: findMatches.length,
+      path: state.msg?.path || "",
+      name: state.msg?.name || "",
     }),
   };
 }

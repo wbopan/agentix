@@ -14,16 +14,31 @@ struct MediaPreviewSheet: View {
 
     let urls: [String]
     var onCaptureRegion: ((Attachment) -> Void)? = nil
+    var onAnnotateRegion: ((DraftAnnotation, Attachment) -> Bool)? = nil
     @State private var index: Int
     @State private var images: [Int: PlatformImage] = [:]
     @State private var failed = Set<Int>()
     @State private var copied = false
     @State private var capturingRegion = false
+    @State private var liveDragRect: CGRect?
+    @State private var pendingBox: (rect: CGRect, containerSize: CGSize)?
+    @State private var pinnedByIndex: [Int: [PinnedRegionMark]] = [:]
+    @State private var viewportVersion = 0
     @State private var viewportTracker = ImageViewportTracker()
 
-    init(urls: [String], initialIndex: Int = 0, onCaptureRegion: ((Attachment) -> Void)? = nil) {
+    private var canAnnotate: Bool {
+        onAnnotateRegion != nil || onCaptureRegion != nil
+    }
+
+    init(
+        urls: [String],
+        initialIndex: Int = 0,
+        onCaptureRegion: ((Attachment) -> Void)? = nil,
+        onAnnotateRegion: ((DraftAnnotation, Attachment) -> Bool)? = nil
+    ) {
         self.urls = urls
         self.onCaptureRegion = onCaptureRegion
+        self.onAnnotateRegion = onAnnotateRegion
         let clamped = urls.isEmpty ? 0 : min(max(0, initialIndex), urls.count - 1)
         _index = State(initialValue: clamped)
     }
@@ -74,7 +89,22 @@ struct MediaPreviewSheet: View {
                     let url = urls[index]
                     ZStack {
                         if let img = images[index] {
-                            ZoomableImageView(image: img, viewport: viewportTracker)
+                            ZoomableImageView(
+                                image: img,
+                                viewport: viewportTracker,
+                                onDirectBox: canAnnotate ? { phase in
+                                    handleDirectBox(phase)
+                                } : nil
+                            )
+                            if let pins = pinnedByIndex[index], !pins.isEmpty {
+                                PinnedRegionsOverlay(
+                                    pins: pins,
+                                    viewportVersion: viewportVersion,
+                                    resolveRect: { pin, _ in
+                                        viewportTracker.mapNormalizedImageToViewRect?(pin.normalizedRect)
+                                    }
+                                )
+                            }
                         } else if failed.contains(index) {
                             ContentUnavailableView("Couldn't load image", systemImage: "photo")
                         } else {
@@ -84,8 +114,8 @@ struct MediaPreviewSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(
                         MacMediaSwipeHost(
-                            canPrevious: !capturingRegion && index > 0,
-                            canNext: !capturingRegion && index + 1 < urls.count,
+                            canPrevious: !capturingRegion && pendingBox == nil && index > 0,
+                            canNext: !capturingRegion && pendingBox == nil && index + 1 < urls.count,
                             onPrevious: {
                                 if index > 0 { withAnimation(Motion.standard) { index -= 1 } }
                             },
@@ -106,10 +136,19 @@ struct MediaPreviewSheet: View {
                                     viewport: i == index ? viewportTracker : nil,
                                     title: suggestedFilename(at: i),
                                     onCopy: { copy(img) },
-                                    onSelectRegion: onCaptureRegion != nil ? {
+                                    onSelectRegion: canAnnotate ? {
                                         withAnimation(Motion.quick) { capturingRegion = true }
                                     } : nil
                                 )
+                                if let pins = pinnedByIndex[i], !pins.isEmpty {
+                                    PinnedRegionsOverlay(
+                                        pins: pins,
+                                        viewportVersion: viewportVersion,
+                                        resolveRect: i == index ? { pin, _ in
+                                            viewportTracker.mapNormalizedImageToViewRect?(pin.normalizedRect)
+                                        } : nil
+                                    )
+                                }
                             } else if failed.contains(i) {
                                 ContentUnavailableView("Couldn't load image", systemImage: "photo")
                             } else {
@@ -123,8 +162,8 @@ struct MediaPreviewSheet: View {
                 .tabViewStyle(.page(indexDisplayMode: urls.count > 1 ? .automatic : .never))
                 .background(
                     IOSMediaTrackpadSwipeHost(
-                        canPrevious: !capturingRegion && index > 0,
-                        canNext: !capturingRegion && index + 1 < urls.count,
+                        canPrevious: !capturingRegion && pendingBox == nil && index > 0,
+                        canNext: !capturingRegion && pendingBox == nil && index + 1 < urls.count,
                         onPrevious: {
                             if index > 0 { withAnimation(Motion.standard) { index -= 1 } }
                         },
@@ -136,11 +175,39 @@ struct MediaPreviewSheet: View {
 #endif
             }
 
+            if let live = liveDragRect {
+                SpotlightBoxLayer(rect: live)
+                    .allowsHitTesting(false)
+            }
+
+            if let pending = pendingBox, let img = currentImage {
+                ZStack {
+                    SpotlightBoxLayer(rect: pending.rect)
+                        .allowsHitTesting(false)
+                    Color.hitFill
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            withAnimation(Motion.quick) { pendingBox = nil }
+                        }
+                    FloatingRegionNoteBar(
+                        anchorRect: pending.rect,
+                        containerSize: pending.containerSize,
+                        onCommit: { note in
+                            commitRegion(pending.rect, in: pending.containerSize, image: img, note: note)
+                        },
+                        onCancel: {
+                            withAnimation(Motion.quick) { pendingBox = nil }
+                        }
+                    )
+                }
+                .transition(.opacity)
+            }
+
             if capturingRegion, let img = currentImage {
                 RegionCaptureOverlay(
                     handlesEscape: false,
-                    onCapture: { viewRect, size in
-                        captureRegion(viewRect, in: size, image: img)
+                    onCommitNote: { viewRect, size, note in
+                        commitRegion(viewRect, in: size, image: img, note: note)
                     },
                     onCancel: {
                         withAnimation(Motion.quick) { capturingRegion = false }
@@ -149,7 +216,7 @@ struct MediaPreviewSheet: View {
                 .transition(.opacity)
             }
 
-            if !capturingRegion, showsNavArrows, urls.count > 1 {
+            if !capturingRegion, pendingBox == nil, showsNavArrows, urls.count > 1 {
                 HStack {
                     if index > 0 {
                         navArrow("chevron.left") { withAnimation(Motion.standard) { index -= 1 } }
@@ -186,7 +253,6 @@ struct MediaPreviewSheet: View {
                                     .animatedSwap(copied, animation: Motion.quick)
                             }
                             .buttonStyle(.plain)
-                            .keyboardShortcut("c", modifiers: .command)
                             .accessibilityLabel("Copy image")
 
                             ModalGlassClusterDivider()
@@ -201,11 +267,14 @@ struct MediaPreviewSheet: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel("Share image")
 
-                            if onCaptureRegion != nil {
+                            if canAnnotate {
                                 ModalGlassClusterDivider()
 
                                 Button {
-                                    withAnimation(Motion.quick) { capturingRegion.toggle() }
+                                    withAnimation(Motion.quick) {
+                                        pendingBox = nil
+                                        capturingRegion.toggle()
+                                    }
                                 } label: {
                                     Image(systemName: capturingRegion ? "xmark" : "viewfinder")
                                         .font(.system(size: ModalMetrics.iconSize, weight: .semibold))
@@ -227,6 +296,9 @@ struct MediaPreviewSheet: View {
         .onAppear {
             nav?.keys.previewViewport = viewportTracker
             nav?.keys.previewCapturingRegion = capturingRegion
+            viewportTracker.onViewportTransform = {
+                viewportVersion &+= 1
+            }
         }
         .onDisappear {
             if nav?.keys.previewViewport === viewportTracker {
@@ -234,13 +306,23 @@ struct MediaPreviewSheet: View {
             }
             nav?.keys.previewCapturingRegion = false
         }
+        .onReceive(NotificationCenter.default.publisher(for: .agentixComposerAnnotationsChanged)) { _ in
+            for key in Array(pinnedByIndex.keys) {
+                let next = PinnedRegionMark.prune(pinnedByIndex[key] ?? [])
+                if next.isEmpty { pinnedByIndex.removeValue(forKey: key) }
+                else { pinnedByIndex[key] = next }
+            }
+        }
         .onChange(of: capturingRegion) { _, capturing in
             nav?.keys.previewCapturingRegion = capturing
         }
         .onChange(of: index) { _, next in
             capturingRegion = false
+            liveDragRect = nil
+            pendingBox = nil
             if images[next] == nil {
                 viewportTracker.mapViewRectToNormalizedImage = nil
+                viewportTracker.mapNormalizedImageToViewRect = nil
                 viewportTracker.zoomIn = nil
                 viewportTracker.zoomOut = nil
                 viewportTracker.resetZoom = nil
@@ -248,18 +330,26 @@ struct MediaPreviewSheet: View {
         }
         .background {
             Group {
-                Button(capturingRegion ? "Cancel Selection" : "Done") {
-                    if capturingRegion {
+                Button(capturingRegion || pendingBox != nil ? "Cancel Selection" : "Done") {
+                    if pendingBox != nil {
+                        withAnimation(Motion.quick) { pendingBox = nil }
+                    } else if capturingRegion {
                         withAnimation(Motion.quick) { capturingRegion = false }
                     } else {
                         dismiss()
                     }
                 }
                 .keyboardShortcut(.cancelAction)
-                Button("Previous") { if index > 0 { withAnimation(Motion.standard) { index -= 1 } } }
-                    .keyboardShortcut(.leftArrow, modifiers: [])
-                Button("Next") { if index + 1 < urls.count { withAnimation(Motion.standard) { index += 1 } } }
-                    .keyboardShortcut(.rightArrow, modifiers: [])
+                if !capturingRegion && pendingBox == nil {
+                    if let img = currentImage {
+                        Button("Copy Image") { copy(img) }
+                            .keyboardShortcut("c", modifiers: .command)
+                    }
+                    Button("Previous") { if index > 0 { withAnimation(Motion.standard) { index -= 1 } } }
+                        .keyboardShortcut(.leftArrow, modifiers: [])
+                    Button("Next") { if index + 1 < urls.count { withAnimation(Motion.standard) { index += 1 } } }
+                        .keyboardShortcut(.rightArrow, modifiers: [])
+                }
             }
             .hidden()
         }
@@ -290,8 +380,27 @@ struct MediaPreviewSheet: View {
         }
     }
 
-    private func captureRegion(_ viewRect: CGRect, in containerSize: CGSize, image: PlatformImage) {
-        withAnimation(Motion.quick) { capturingRegion = false }
+    private func handleDirectBox(_ phase: DirectBoxPhase) {
+        switch phase {
+        case .changed(let rect, _):
+            pendingBox = nil
+            liveDragRect = rect
+        case .ended(let rect, let size):
+            liveDragRect = nil
+            withAnimation(Motion.quick) {
+                pendingBox = (rect, size)
+            }
+        case .cancelled:
+            liveDragRect = nil
+        }
+    }
+
+    private func commitRegion(_ viewRect: CGRect, in containerSize: CGSize, image: PlatformImage, note: String) {
+        withAnimation(Motion.quick) {
+            capturingRegion = false
+            pendingBox = nil
+            liveDragRect = nil
+        }
         let normalized: CGRect?
         if let mapper = viewportTracker.mapViewRectToNormalizedImage {
             normalized = mapper(viewRect)
@@ -307,10 +416,27 @@ struct MediaPreviewSheet: View {
               let attachment = PreviewSpotlightRenderer.render(
                 source: cg,
                 normalizedSelection: normalized,
-                filename: currentTitle
+                filename: suggestedFilename(at: index)
               ) else { return }
-        onCaptureRegion?(attachment)
-        dismiss()
+
+        let filename = suggestedFilename(at: index)
+        if let onAnnotateRegion {
+            let ann = AnnotationCodec.makeRegion(
+                source: .init(kind: "image", label: filename),
+                rect: .init(normalized),
+                attachmentID: "",
+                attachmentName: attachment.name,
+                note: note
+            )
+            if onAnnotateRegion(ann, attachment) {
+                var list = pinnedByIndex[index] ?? []
+                list.append(PinnedRegionMark(annotationID: ann.id, index: list.count + 1, normalizedRect: normalized))
+                pinnedByIndex[index] = list
+            }
+        } else {
+            onCaptureRegion?(attachment)
+            dismiss()
+        }
     }
 
     private func load(index i: Int, url: String) async {
@@ -371,6 +497,9 @@ struct ZoomableImageView: UIViewRepresentable {
         context.coordinator.title = title
         context.coordinator.onCopy = onCopy
         context.coordinator.onSelectRegion = onSelectRegion
+        context.coordinator.onViewportTransform = { [weak viewport] in
+            viewport?.onViewportTransform?()
+        }
         bindViewport(scroll: scroll, imageView: imageView)
 
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.doubleTap(_:)))
@@ -395,6 +524,9 @@ struct ZoomableImageView: UIViewRepresentable {
         context.coordinator.title = title
         context.coordinator.onCopy = onCopy
         context.coordinator.onSelectRegion = onSelectRegion
+        context.coordinator.onViewportTransform = { [weak viewport] in
+            viewport?.onViewportTransform?()
+        }
         if let imageView = context.coordinator.imageView {
             bindViewport(scroll: uiView, imageView: imageView)
         }
@@ -409,6 +541,24 @@ struct ZoomableImageView: UIViewRepresentable {
                 zoomScale: scroll.zoomScale,
                 imageViewUnscaledSize: imageView.bounds.size,
                 imageSize: image.size
+            )
+        }
+        viewport?.mapNormalizedImageToViewRect = { [weak scroll, weak imageView, image] normalized in
+            guard let scroll, let imageView else { return nil }
+            let fitted = PreviewImageMath.aspectFitRect(imageSize: image.size, in: imageView.bounds.size)
+            guard fitted.width > 0, fitted.height > 0 else { return nil }
+            let inImageView = CGRect(
+                x: fitted.minX + normalized.minX * fitted.width,
+                y: fitted.minY + normalized.minY * fitted.height,
+                width: normalized.width * fitted.width,
+                height: normalized.height * fitted.height
+            )
+            let inContent = imageView.convert(inImageView, to: scroll)
+            return CGRect(
+                x: inContent.minX - scroll.bounds.origin.x,
+                y: inContent.minY - scroll.bounds.origin.y,
+                width: inContent.width,
+                height: inContent.height
             )
         }
         viewport?.zoomIn = { [weak scroll] in
@@ -450,10 +600,19 @@ struct ZoomableImageView: UIViewRepresentable {
         var title: String = "Image"
         var onCopy: (() -> Void)?
         var onSelectRegion: (() -> Void)?
+        var onViewportTransform: (() -> Void)?
         private var beganZoomed = false
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? {
             imageView
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            onViewportTransform?()
+        }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            onViewportTransform?()
         }
 
         func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {

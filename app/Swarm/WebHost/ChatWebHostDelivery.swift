@@ -785,11 +785,39 @@ extension ChatWebHost {
         case "composerState":
             composer?.setPageState(Self.composerPageState(body))
         case "composerQuote":
-            guard let composer, body["draftId"] as? String == composer.draftID.uuidString else { break }
-            if let text = body["text"] as? String {
-                composer.insertQuote(text, focus: (body["focus"] as? Bool) ?? true,
-                                     unique: (body["unique"] as? Bool) ?? false,
-                                     preserveWhitespace: (body["preserveWhitespace"] as? Bool) ?? false)
+            guard let text = body["text"] as? String else { break }
+            let note = (body["note"] as? String) ?? ""
+            let sourceKind = (body["sourceKind"] as? String) ?? "chat"
+            let sourceLabel = (body["sourceLabel"] as? String) ?? (sourceKind == "chat" ? "Chat" : "Selection")
+            let sourceLocation = body["sourceLocation"] as? String
+            let sourceLines = body["sourceLines"] as? String
+            let before = body["before"] as? String
+            let after = body["after"] as? String
+            let preserveWS = (body["preserveWhitespace"] as? Bool) ?? false
+            let source = DraftAnnotation.Source(
+                kind: sourceKind,
+                label: sourceLabel,
+                location: sourceLocation,
+                lines: sourceLines
+            )
+            guard let ann = AnnotationCodec.makeText(
+                excerpt: text,
+                note: note,
+                source: source,
+                before: before,
+                after: after,
+                preserveWhitespace: preserveWS
+            ) else { break }
+            if let composer {
+                guard body["draftId"] as? String == composer.draftID.uuidString else { break }
+                composer.addAnnotation(
+                    ann,
+                    focus: (body["focus"] as? Bool) ?? false,
+                    unique: (body["unique"] as? Bool) ?? false
+                )
+            } else {
+                onInteraction?()
+                onAction?(.annotateText(ann))
             }
         case "composerFiles":
             guard let composer, body["draftId"] as? String == composer.draftID.uuidString else { break }

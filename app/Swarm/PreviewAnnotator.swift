@@ -8,14 +8,46 @@ import UIKit
 #endif
 
 // Shared preview annotation primitives for Web, Image, and PDF previews:
-// 1. Text selection -> floating Liquid Glass Quote button -> immediate composer quote injection.
-// 2. Box region capture -> single expanded spotlight-dimmed image -> immediate composer attachment.
+// 1. Text selection -> floating Liquid Glass V2-B orb (top-left edge, hover expands rightward) -> composer annotation shelf.
+// 2. Box region capture -> spotlight-dimmed crop + inline note -> persistent numbered pin + composer annotation shelf.
 
 struct PreviewTextSelection: Equatable, Sendable {
     var text: String
     var before: String = ""
     var after: String = ""
     var page: Int? = nil
+    /// Selection's first-line bounding rectangle in the preview container's top-left coordinate space.
+    var anchorRect: CGRect? = nil
+}
+
+/// Persistent numbered region pin drawn over an open Image, HTML, or PDF preview after committing a box.
+struct PinnedRegionMark: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    let annotationID: String
+    var index: Int
+    /// Normalized `[0, 1]` box in image/page/viewport coordinates (interpreted by the surface's resolver).
+    let normalizedRect: CGRect
+    /// Optional page-local coordinates (for PDF) or capture scroll offset (for Web).
+    var pageIndex: Int? = nil
+    var pageRect: CGRect? = nil
+    var scrollOrigin: CGPoint? = nil
+
+    /// Removes pins whose backing annotation was removed or sent, and renumbers the remaining pins 1…N.
+    @MainActor
+    static func prune(_ pins: [PinnedRegionMark]) -> [PinnedRegionMark] {
+        let kept = pins.filter { ChatMediaCache.shared.isAnnotationActive($0.annotationID) }
+        return kept.enumerated().map { idx, pin in
+            var copy = pin
+            copy.index = idx + 1
+            return copy
+        }
+    }
+}
+
+enum DirectBoxPhase: Sendable {
+    case changed(CGRect, CGSize)
+    case ended(CGRect, CGSize)
+    case cancelled
 }
 
 /// Bridges `ZoomableImageView` (macOS NSScrollView / iOS UIScrollView) to `RegionCaptureOverlay`
@@ -23,6 +55,8 @@ struct PreviewTextSelection: Equatable, Sendable {
 @MainActor
 final class ImageViewportTracker {
     var mapViewRectToNormalizedImage: ((CGRect) -> CGRect?)?
+    var mapNormalizedImageToViewRect: ((CGRect) -> CGRect?)?
+    var onViewportTransform: (() -> Void)?
     var zoomIn: (() -> Void)?
     var zoomOut: (() -> Void)?
     var resetZoom: (() -> Void)?
@@ -153,24 +187,31 @@ enum PreviewSpotlightRenderer {
         let base = ((raw as NSString).deletingPathExtension)
             .replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "-", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: "-._"))
-        let stem = base.isEmpty ? "region" : String(base.prefix(40))
-        return "snip-\(stem).jpg"
+        let stem = base.isEmpty ? "region" : String(base.prefix(34))
+        let tag = String(UUID().uuidString.prefix(4).lowercased())
+        return "snip-\(stem)-\(tag).jpg"
     }
 }
 
 // MARK: - Drag-to-Select Region Overlay
 
 /// Interactive region-capture overlay mounted over Web, Image, or PDF previews.
-/// Drag to draw a selection box (live spotlight cutout) and release to capture; tap or press Esc to cancel.
+/// Drag to draw a selection box (live spotlight cutout) and release to open the floating Liquid Glass
+/// note input right at the box's top-left edge (or deliver immediately if `onCommitNote` is nil).
 struct RegionCaptureOverlay: View {
     var handlesEscape: Bool = true
-    let onCapture: (_ viewRect: CGRect, _ containerSize: CGSize) -> Void
+    var onInteractionChanged: ((Bool) -> Void)? = nil
+    var onCommitNote: ((_ viewRect: CGRect, _ containerSize: CGSize, _ note: String) -> Void)? = nil
+    var onCapture: ((_ viewRect: CGRect, _ containerSize: CGSize) -> Void)? = nil
     let onCancel: () -> Void
 
     @State private var startPoint: CGPoint?
     @State private var currentPoint: CGPoint?
+    @State private var pendingRect: CGRect?
+    @State private var pendingSize: CGSize = .zero
 
-    private var selectionRect: CGRect? {
+    private var activeRect: CGRect? {
+        if let pendingRect { return pendingRect }
         guard let a = startPoint, let b = currentPoint else { return nil }
         let rect = CGRect(
             x: min(a.x, b.x),
@@ -185,45 +226,64 @@ struct RegionCaptureOverlay: View {
         GeometryReader { geo in
             let size = geo.size
             ZStack {
-                if let rect = selectionRect {
-                    SpotlightCutoutShape(cutout: rect, cornerRadius: Corner.mark)
-                        .fill(Color.black.opacity(0.32), style: FillStyle(eoFill: true))
-                        .allowsHitTesting(false)
-
-                    RoundedRectangle(cornerRadius: Corner.mark, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.85), lineWidth: 3)
-                        .frame(width: rect.width, height: rect.height)
-                        .position(x: rect.midX, y: rect.midY)
-                        .allowsHitTesting(false)
-
-                    RoundedRectangle(cornerRadius: Corner.mark, style: .continuous)
-                        .strokeBorder(Color.red, lineWidth: 2)
-                        .frame(width: rect.width, height: rect.height)
-                        .position(x: rect.midX, y: rect.midY)
+                if let rect = activeRect {
+                    SpotlightBoxLayer(rect: rect)
                         .allowsHitTesting(false)
                 } else {
-                    Color.black.opacity(0.16)
+                    Color.black.opacity(0.14)
                         .allowsHitTesting(false)
                 }
 
+                if pendingRect == nil {
 #if os(macOS)
-                CrosshairCursorView()
+                    CrosshairCursorView()
 #else
-                RegionCaptureTouchHost(
-                    onDragChanged: { start, current in
-                        startPoint = clamp(start, in: size)
-                        currentPoint = clamp(current, in: size)
-                    },
-                    onDragEnded: { start, end in
-                        finishDrag(from: start, to: end, in: size)
-                    },
-                    onTapCancel: {
-                        startPoint = nil
-                        currentPoint = nil
-                        onCancel()
-                    }
-                )
+                    RegionCaptureTouchHost(
+                        onDragChanged: { start, current in
+                            if startPoint == nil { onInteractionChanged?(true) }
+                            startPoint = clamp(start, in: size)
+                            currentPoint = clamp(current, in: size)
+                        },
+                        onDragEnded: { start, end in
+                            finishDrag(from: start, to: end, in: size)
+                        },
+                        onTapCancel: {
+                            startPoint = nil
+                            currentPoint = nil
+                            onInteractionChanged?(false)
+                            onCancel()
+                        }
+                    )
 #endif
+                } else {
+                    // Tapping outside the pending spotlight box cancels it cleanly.
+                    Color.hitFill
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            pendingRect = nil
+                            onInteractionChanged?(false)
+                            onCancel()
+                        }
+                }
+
+                if let rect = pendingRect, let onCommitNote {
+                    FloatingRegionNoteBar(
+                        anchorRect: rect,
+                        containerSize: size,
+                        onCommit: { note in
+                            let committedRect = rect
+                            let committedSize = pendingSize
+                            pendingRect = nil
+                            onInteractionChanged?(false)
+                            onCommitNote(committedRect, committedSize, note)
+                        },
+                        onCancel: {
+                            pendingRect = nil
+                            onInteractionChanged?(false)
+                            onCancel()
+                        }
+                    )
+                }
             }
             .frame(width: size.width, height: size.height)
 #if os(macOS)
@@ -231,12 +291,15 @@ struct RegionCaptureOverlay: View {
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .local)
                     .onChanged { value in
+                        guard pendingRect == nil else { return }
                         if startPoint == nil {
                             startPoint = clamp(value.startLocation, in: size)
+                            onInteractionChanged?(true)
                         }
                         currentPoint = clamp(value.location, in: size)
                     }
                     .onEnded { value in
+                        guard pendingRect == nil else { return }
                         let start = startPoint ?? clamp(value.startLocation, in: size)
                         finishDrag(from: start, to: value.location, in: size)
                     }
@@ -245,9 +308,13 @@ struct RegionCaptureOverlay: View {
         }
         .background {
             if handlesEscape {
-                Button("Cancel Selection") { onCancel() }
-                    .keyboardShortcut(.cancelAction)
-                    .hidden()
+                Button("Cancel Selection") {
+                    pendingRect = nil
+                    onInteractionChanged?(false)
+                    onCancel()
+                }
+                .keyboardShortcut(.cancelAction)
+                .hidden()
             }
         }
     }
@@ -263,10 +330,18 @@ struct RegionCaptureOverlay: View {
         )
         startPoint = nil
         currentPoint = nil
-        if rect.width >= 12, rect.height >= 12 {
-            onCapture(rect, size)
-        } else {
+        guard rect.width >= 12, rect.height >= 12 else {
+            onInteractionChanged?(false)
             onCancel()
+            return
+        }
+        if onCommitNote != nil {
+            pendingRect = rect
+            pendingSize = size
+            onInteractionChanged?(true)
+        } else {
+            onInteractionChanged?(false)
+            onCapture?(rect, size)
         }
     }
 
@@ -277,6 +352,263 @@ struct RegionCaptureOverlay: View {
         )
     }
 }
+
+/// Reusable spotlight cutout + red selection border drawn during live region drags and pending note entry.
+struct SpotlightBoxLayer: View {
+    let rect: CGRect
+
+    var body: some View {
+        ZStack {
+            SpotlightCutoutShape(cutout: rect, cornerRadius: Corner.mark)
+                .fill(Color.black.opacity(0.28), style: FillStyle(eoFill: true))
+            RoundedRectangle(cornerRadius: Corner.mark, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.88), lineWidth: 3)
+                .frame(width: rect.width, height: rect.height)
+                .position(x: rect.midX, y: rect.midY)
+            RoundedRectangle(cornerRadius: Corner.mark, style: .continuous)
+                .strokeBorder(Color.red, lineWidth: 2)
+                .frame(width: rect.width, height: rect.height)
+                .position(x: rect.midX, y: rect.midY)
+        }
+    }
+}
+
+/// Renders persistent numbered red pins for committed region annotations while a preview stays open.
+struct PinnedRegionsOverlay: View {
+    let pins: [PinnedRegionMark]
+    var viewportVersion: Int = 0
+    var resolveRect: ((PinnedRegionMark, CGSize) -> CGRect?)? = nil
+
+    var body: some View {
+        let _ = viewportVersion
+        GeometryReader { geo in
+            let size = geo.size
+            let viewport = CGRect(origin: .zero, size: size)
+            ZStack {
+                ForEach(pins) { pin in
+                    if let r = resolvedRect(for: pin, in: size),
+                       r.width >= 4, r.height >= 4,
+                       r.intersects(viewport) {
+                        ZStack(alignment: .topLeading) {
+                            RoundedRectangle(cornerRadius: Corner.mark, style: .continuous)
+                                .fill(Color.red.opacity(0.08))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: Corner.mark, style: .continuous)
+                                        .strokeBorder(Color.white.opacity(0.85), lineWidth: 2.5)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: Corner.mark, style: .continuous)
+                                        .strokeBorder(Color.red, lineWidth: 1.5)
+                                )
+                                .frame(width: max(8, r.width), height: max(8, r.height))
+
+                            Text("\(pin.index)")
+                                .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .frame(width: 20, height: 20)
+                                .background(Color.red, in: .circle)
+                                .overlay(Circle().strokeBorder(Color.white, lineWidth: 1.5))
+                                .offset(x: -9, y: -9)
+                        }
+                        .position(x: r.midX, y: r.midY)
+                    }
+                }
+            }
+            .clipped()
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func resolvedRect(for pin: PinnedRegionMark, in size: CGSize) -> CGRect? {
+        if let resolveRect { return resolveRect(pin, size) }
+        return CGRect(
+            x: pin.normalizedRect.minX * size.width,
+            y: pin.normalizedRect.minY * size.height,
+            width: pin.normalizedRect.width * size.width,
+            height: pin.normalizedRect.height * size.height
+        )
+    }
+}
+
+/// Floating Liquid Glass inline note input anchored at the top-left edge of a drawn region box.
+struct FloatingRegionNoteBar: View {
+    let anchorRect: CGRect
+    let containerSize: CGSize
+    let onCommit: (String) -> Void
+    let onCancel: () -> Void
+
+    @State private var note = ""
+    @FocusState private var focused: Bool
+
+    private var barWidth: CGFloat {
+        min(264, max(180, containerSize.width - 24))
+    }
+
+    private var barHeight: CGFloat { 36 }
+
+    private var barCenter: CGPoint {
+        let pad: CGFloat = 12
+        let left = min(max(pad, anchorRect.minX), max(pad, containerSize.width - barWidth - pad))
+        let aboveY = anchorRect.minY - barHeight - 8
+        let belowY = anchorRect.maxY + 8
+        let top: CGFloat
+        if aboveY >= 8 {
+            top = aboveY
+        } else if belowY + barHeight <= containerSize.height - 8 {
+            top = belowY
+        } else {
+            top = max(8, min(containerSize.height - barHeight - 8, aboveY))
+        }
+        return CGPoint(x: left + barWidth / 2, y: top + barHeight / 2)
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "viewfinder")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(Color.red)
+                .frame(width: 26, height: 26)
+
+            TextField("Add note…", text: $note)
+                .textFieldStyle(.plain)
+                .focusEffectDisabled()
+                .font(.ui(size: 13))
+                .foregroundStyle(.primary)
+                .focused($focused)
+                .submitLabel(.done)
+                .onSubmit { onCommit(note) }
+
+            Button {
+                onCancel()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.ink2)
+                    .frame(width: 24, height: 24)
+                    .hitArea(.circle)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Cancel")
+
+            Button {
+                onCommit(note)
+            } label: {
+                Image(systemName: "return")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 26)
+                    .background(Color.accentColor, in: .circle)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Add annotation")
+        }
+        .padding(.leading, 6)
+        .padding(.trailing, 5)
+        .frame(width: barWidth, height: barHeight)
+        .glassControl(.capsule)
+        .position(barCenter)
+        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+        .onAppear {
+            DispatchQueue.main.async { focused = true }
+        }
+    }
+}
+
+#if os(macOS)
+/// Tracks the Option (`⌥`) modifier key inside a visible macOS preview pane so holding `⌥`
+/// enables instant image-style region box dragging over HTML/Webpages and PDFs without mode switching.
+struct OptionKeyMonitorView: NSViewRepresentable {
+    let onChange: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onChange: onChange) }
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        context.coordinator.start(for: view)
+        return view
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.onChange = onChange
+    }
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.stop()
+    }
+
+    @MainActor
+    final class Coordinator {
+        var onChange: (Bool) -> Void
+        private nonisolated(unsafe) var monitor: Any?
+        private nonisolated(unsafe) var resignAppObserver: NSObjectProtocol?
+        private nonisolated(unsafe) var resignKeyObserver: NSObjectProtocol?
+        private weak var hostView: NSView?
+        private var lastOption = false
+
+        init(onChange: @escaping (Bool) -> Void) { self.onChange = onChange }
+
+        func start(for view: NSView) {
+            hostView = view
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+                MainActor.assumeIsolated {
+                    guard let self, let hv = self.hostView, let win = hv.window else { return }
+                    let rawOpt = event.modifierFlags.contains(.option)
+                    let active: Bool
+                    if rawOpt {
+                        let pointerInHost = hv.convert(win.mouseLocationOutsideOfEventStream, from: nil)
+                        active = win.isKeyWindow && hv.bounds.contains(pointerInHost)
+                    } else {
+                        active = false
+                    }
+                    if active != self.lastOption {
+                        self.lastOption = active
+                        self.onChange(active)
+                    }
+                }
+                return event
+            }
+            resignAppObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.clearOption() }
+            }
+            resignKeyObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.clearOption() }
+            }
+        }
+
+        private func clearOption() {
+            guard lastOption else { return }
+            lastOption = false
+            onChange(false)
+        }
+
+        func stop() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+            if let resignAppObserver {
+                NotificationCenter.default.removeObserver(resignAppObserver)
+                self.resignAppObserver = nil
+            }
+            if let resignKeyObserver {
+                NotificationCenter.default.removeObserver(resignKeyObserver)
+                self.resignKeyObserver = nil
+            }
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            if let resignAppObserver { NotificationCenter.default.removeObserver(resignAppObserver) }
+            if let resignKeyObserver { NotificationCenter.default.removeObserver(resignKeyObserver) }
+        }
+    }
+}
+#endif
 
 private struct SpotlightCutoutShape: Shape {
     let cutout: CGRect
@@ -394,28 +726,162 @@ private struct RegionCaptureTouchHost: UIViewRepresentable {
 }
 #endif
 
-// MARK: - Floating Quote Pill (Text Selection)
+// MARK: - V2-B Liquid Glass Top-Left Hover-Expand Orb (Native Web & PDF Text Selection)
 
-/// Floating Liquid Glass action pill shown above the bottom edge whenever text is selected in a Web or PDF preview.
-struct SelectionQuotePill: View {
-    let action: () -> Void
+/// Floating 34pt circular Liquid Glass orb anchored at the top-left edge of a native Web/PDF text
+/// selection; hovering (Mac) or tapping (iOS/iPadOS) expands it smoothly rightward into an inline
+/// note input that commits directly to the composer's annotation shelf.
+struct FloatingTextOrbAnchor: View {
+    let selection: PreviewTextSelection
+    let onCopy: () -> Void
+    let onCommit: (String) -> Void
+
+    @State private var expanded = false
+    @State private var locked = false
+    @State private var note = ""
+    @State private var collapseTask: Task<Void, Never>?
+    @FocusState private var focused: Bool
+
+    private let orbSize: CGFloat = ui(34)
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: "arrowshape.turn.up.left")
-                    .font(.system(size: ui(13), weight: .semibold))
-                Text("Quote")
-                    .font(.ui(size: 14, weight: .semibold))
+        GeometryReader { geo in
+            let size = geo.size
+            let expandedW = min(268, max(188, size.width - 24))
+            let curW = expanded ? expandedW : orbSize
+            let curH = expanded ? ui(36) : orbSize
+            let pos = anchorOrigin(in: size, width: curW, height: curH)
+
+            HStack(spacing: 4) {
+                Button {
+                    collapseTask?.cancel()
+                    withAnimation(Motion.standard) {
+                        expanded = true
+                        locked = true
+                    }
+                    DispatchQueue.main.async { focused = true }
+                } label: {
+                    Image(systemName: "pencil")
+                        .font(.system(size: ui(14), weight: .semibold))
+                        .foregroundStyle(expanded ? Color.accentColor : Color.primary)
+                        .frame(width: expanded ? ui(30) : orbSize, height: curH)
+                        .hitArea(.circle)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Annotate selection")
+
+                if expanded {
+                    TextField("Add note…", text: $note)
+                        .textFieldStyle(.plain)
+                        .focusEffectDisabled()
+                        .font(.ui(size: 13))
+                        .foregroundStyle(.primary)
+                        .focused($focused)
+                        .submitLabel(.done)
+                        .onSubmit { commit() }
+
+                    Button {
+                        onCopy()
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: ui(12), weight: .medium))
+                            .foregroundStyle(Color.ink2)
+                            .frame(width: 26, height: 26)
+                            .hitArea(.circle)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Copy selection")
+
+                    Button {
+                        commit()
+                    } label: {
+                        Image(systemName: "return")
+                            .font(.system(size: ui(11), weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 26, height: 26)
+                            .background(Color.accentColor, in: .circle)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Add annotation")
+                }
             }
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 16)
-            .frame(height: ui(38))
+            .padding(.trailing, expanded ? 5 : 0)
+            .frame(width: curW, height: curH, alignment: .leading)
             .glassControl(.capsule)
+            .position(x: pos.x + curW / 2, y: pos.y + curH / 2)
+            .animation(Motion.standard, value: expanded)
+#if os(macOS)
+            .onHover { over in
+                collapseTask?.cancel()
+                if over {
+                    withAnimation(Motion.standard) { expanded = true }
+                } else if !locked && !focused && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    collapseTask = Task {
+                        try? await Task.sleep(for: .milliseconds(220))
+                        guard !Task.isCancelled else { return }
+                        if !locked && !focused && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            withAnimation(Motion.standard) { expanded = false }
+                        }
+                    }
+                }
+            }
+#endif
+            .onChange(of: focused) { _, isFocused in
+                if isFocused { locked = true }
+            }
+            .onChange(of: selection.text) { _, _ in
+                collapseTask?.cancel()
+                expanded = false
+                locked = false
+                note = ""
+                focused = false
+            }
+            .background {
+                if expanded || focused {
+                    Button("Dismiss Annotation") {
+                        collapseTask?.cancel()
+                        note = ""
+                        locked = false
+                        focused = false
+                        withAnimation(Motion.standard) { expanded = false }
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    .hidden()
+                }
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Quote selection")
         .transition(.opacity.combined(with: .scale(scale: 0.92)))
+    }
+
+    private func commit() {
+        let trimmed = note
+        note = ""
+        expanded = false
+        locked = false
+        focused = false
+        onCommit(trimmed)
+    }
+
+    private func anchorOrigin(in size: CGSize, width: CGFloat, height: CGFloat) -> CGPoint {
+        let pad: CGFloat = 12
+        guard let rect = selection.anchorRect, rect.width > 0 || rect.height > 0 else {
+            return CGPoint(
+                x: max(pad, (size.width - width) / 2),
+                y: max(pad, size.height - height - 20)
+            )
+        }
+        let left = min(max(pad, rect.minX), max(pad, size.width - width - pad))
+        let aboveY = rect.minY - height - 6
+        let belowY = rect.maxY + 6
+        let top: CGFloat
+        if aboveY >= 8 {
+            top = aboveY
+        } else if belowY + height <= size.height - 12 {
+            top = belowY
+        } else {
+            top = max(8, min(size.height - height - 12, aboveY))
+        }
+        return CGPoint(x: left, y: top)
     }
 }
 
@@ -428,32 +894,39 @@ extension Nav {
         previewTargetComposer()?.composer.draftID
     }
 
-    /// Injects a formatted preview text quote directly into the owning conversation's composer.
-    func deliverPreviewQuote(_ quote: String) {
-        guard let target = previewTargetComposer() else { return }
+    /// Appends a unified text or region annotation directly onto the owning conversation's composer shelf.
+    /// Keeps the preview open so the user can continuously accumulate multiple annotations across surfaces.
+    @discardableResult
+    func deliverPreviewAnnotation(
+        _ annotation: DraftAnnotation,
+        attachment: Attachment? = nil,
+        expectedDraftID: UUID? = nil
+    ) -> Bool {
+        guard let target = previewTargetComposer() else { return false }
         let draftID = target.composer.draftID
-        let inserted = target.composer.insertQuote(quote, focus: false, unique: false)
-        guard inserted else { return }
-        Haptics.copied()
-        revealPreviewTargetComposer(route: target.route, composer: target.composer, draftID: draftID)
+        if let expectedDraftID, draftID != expectedDraftID { return false }
+        let added = target.composer.addAnnotation(annotation, attachment: attachment, focus: false, unique: false)
+        guard added else { return false }
+        Haptics.success()
+        return true
     }
 
-    /// Attaches a captured spotlight region image (plus optional source reference) directly into the owning conversation's composer.
-    /// Drops the capture if `expectedDraftID` no longer matches the active draft, and preserves any existing quote when attachment slots are full.
+    /// Legacy text-quote delivery routed through the unified annotation shelf.
+    func deliverPreviewQuote(_ quote: String) {
+        guard let ann = AnnotationCodec.makeText(excerpt: quote, note: "", source: .chat) else { return }
+        _ = deliverPreviewAnnotation(ann)
+    }
+
+    /// Legacy region delivery routed through the unified annotation shelf.
     func deliverPreviewRegion(attachment: Attachment, sourceQuote: String?, expectedDraftID: UUID? = nil) {
-        guard let target = previewTargetComposer() else { return }
-        let draftID = target.composer.draftID
-        if let expectedDraftID, draftID != expectedDraftID { return }
-        let added = target.composer.addFiles([attachment])
-        guard added > 0 else {
-            revealPreviewTargetComposer(route: target.route, composer: target.composer, draftID: draftID, focusAfter: false)
-            return
-        }
-        if let sourceQuote, !sourceQuote.isEmpty {
-            _ = target.composer.insertQuote(sourceQuote, focus: false, unique: false)
-        }
-        Haptics.success()
-        revealPreviewTargetComposer(route: target.route, composer: target.composer, draftID: draftID)
+        let label = sourceQuote ?? attachment.name
+        let ann = AnnotationCodec.makeRegion(
+            source: .init(kind: "image", label: label),
+            rect: .init(x: 0, y: 0, w: 1, h: 1),
+            attachmentID: "",
+            attachmentName: attachment.name
+        )
+        _ = deliverPreviewAnnotation(ann, attachment: attachment, expectedDraftID: expectedDraftID)
     }
 
     private func previewTargetComposer() -> (composer: ComposerView, route: PreviewTargetRoute)? {
@@ -478,38 +951,6 @@ extension Nav {
                   rootComposer.config.screen == .chat,
                   !rootComposer.config.readOnly else { return nil }
             return (rootComposer, .main)
-        }
-    }
-
-    private func revealPreviewTargetComposer(
-        route: PreviewTargetRoute,
-        composer: ComposerView,
-        draftID: UUID,
-        focusAfter: Bool = true
-    ) {
-        let focusIfStillActive: @MainActor () -> Void = { [weak composer] in
-            guard focusAfter, let composer, composer.draftID == draftID else { return }
-            composer.focus()
-        }
-        if !split {
-            switch route {
-            case .member(let memberID):
-                if case .member(let underID) = phoneDrawer.pageUnderTop, underID == memberID {
-                    phoneBack { focusIfStillActive() }
-                } else {
-                    dismissKeyboard()
-                    pane = .member(memberID)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + Motion.arriveTime) { focusIfStillActive() }
-                }
-            case .main:
-                slideClosed()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) { focusIfStillActive() }
-            }
-        } else if paneCoversMain, showPane {
-            setShowPane(false, animated: true)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) { focusIfStillActive() }
-        } else {
-            focusIfStillActive()
         }
     }
 }

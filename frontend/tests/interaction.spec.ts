@@ -161,7 +161,7 @@ async function runInteractionTests(browser, baseUrl) {
     const rects = sel && sel.rangeCount
       ? [...sel.getRangeAt(0).getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5)
       : [];
-    const endRect = rects[rects.length - 1];
+    const firstRect = rects[0];
     const pill = document.getElementById("selection-reply");
     const hoverBar = document.querySelector('.transcript-blocks [data-block-type="agent"] .msg-hover-bar');
     const hbStyle = hoverBar ? getComputedStyle(hoverBar) : null;
@@ -171,31 +171,35 @@ async function runInteractionTests(browser, baseUrl) {
       hoverGlass: Boolean(hoverBar?.classList.contains("glass")),
       hoverVisibility: hbStyle?.visibility,
       hoverOpacity: hbStyle?.opacity,
-      pillTop: pill ? pill.getBoundingClientRect().top : -1,
-      endBottom: endRect ? endRect.bottom : -1,
+      pillBottom: pill ? pill.getBoundingClientRect().bottom : -1,
+      pillLeft: pill ? pill.getBoundingClientRect().left : -1,
+      firstTop: firstRect ? firstRect.top : -1,
+      firstLeft: firstRect ? firstRect.left : -1,
     };
   });
   assert(pillState.hasSelClass && pillState.pillGlass && pillState.hoverGlass,
     `Selection pill and hover bar must share Liquid Glass and set has-selection: ${JSON.stringify(pillState)}`);
   assert(pillState.hoverVisibility === "hidden" && pillState.hoverOpacity === "0",
     `Bubble hover bar must hide while text is selected: ${JSON.stringify(pillState)}`);
-  assert(pillState.pillTop >= pillState.endBottom - 1,
-    `Selection pill should anchor below selection end instead of covering text above: ${JSON.stringify(pillState)}`);
+  assert(pillState.pillBottom <= pillState.firstTop + 1 && Math.abs(pillState.pillLeft - pillState.firstLeft) <= 12,
+    `V2-B selection orb should anchor at top-left edge above selection start: ${JSON.stringify(pillState)}`);
   const pillBox = await page.locator("#selection-reply").boundingBox();
   assert(pillBox && pillBox.x >= 0 && pillBox.y >= 0 && pillBox.x + pillBox.width <= 980,
     `Selection Reply pill out of viewport: ${JSON.stringify(pillBox)}`);
 
-  // Click Copy button on the selection pill -> posts copyText while keeping selection ready to Quote
+  // Hover Liquid Glass orb to expand rightward, then click Copy -> posts copyText while keeping selection ready
+  await page.hover("#selection-reply");
+  await page.waitForSelector("#selection-reply.expanded", { timeout: 2000 });
   await page.click('#selection-reply [data-sel-action="copy"]');
   const copiedSel = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "copyText"));
   assert(copiedSel.length === 1 && /Liquid Glass/.test(copiedSel[0].text),
     `Selection pill Copy must copy selected text, got ${JSON.stringify(copiedSel)}`);
 
-  // Click Quote button on the selection pill -> the quote goes to the composer (focused), selection & has-selection clear
+  // Click Commit button on the expanded orb -> sends composerQuote, selection & has-selection clear
   const quotes = () => page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "composerQuote"));
   await page.click('#selection-reply [data-sel-action="quote"]');
   const quoted = await quotes();
-  assert(quoted.length === 1 && quoted[0].focus === true && /Liquid Glass/.test(quoted[0].text) && !quoted[0].text.startsWith(">"),
+  assert(quoted.length === 1 && /Liquid Glass/.test(quoted[0].text) && !quoted[0].text.startsWith(">"),
     `Expected the selection as one composerQuote, got ${JSON.stringify(quoted)}`);
   const afterQuote = await page.evaluate(() => ({
     collapsed: window.getSelection().isCollapsed,
@@ -295,18 +299,18 @@ async function runInteractionTests(browser, baseUrl) {
   await page.waitForSelector("#selection-reply.visible", { timeout: 3000 });
   const crossCheck = await page.evaluate(() => {
     const pill = document.getElementById("selection-reply").getBoundingClientRect();
-    const b1 = document.querySelector('[data-block-id="cb-1"] .agent-body').getBoundingClientRect();
+    const b2 = document.querySelector('[data-block-id="cb-2"] .agent-body').getBoundingClientRect();
     const b2Hover = getComputedStyle(document.querySelector('[data-block-id="cb-2"] .msg-hover-bar'));
-    const b3 = document.querySelector('[data-block-id="cb-3"] .agent-body').getBoundingClientRect();
     return {
-      pillTop: pill.top,
-      b1Bottom: b1.bottom,
-      b3Top: b3.top,
+      pillBottom: pill.bottom,
+      pillLeft: pill.left,
+      b2Top: b2.top,
+      b2Left: b2.left,
       hoverVis: b2Hover.visibility,
     };
   });
-  assert(crossCheck.pillTop > crossCheck.b3Top && crossCheck.pillTop > crossCheck.b1Bottom && crossCheck.hoverVis === "hidden",
-    `Cross-bubble pill must anchor below end bubble and keep hover bar hidden: ${JSON.stringify(crossCheck)}`);
+  assert(crossCheck.pillBottom <= crossCheck.b2Top + 16 && crossCheck.pillLeft >= crossCheck.b2Left - 8 && crossCheck.hoverVis === "hidden",
+    `Cross-bubble orb must anchor at top-left edge of start bubble and keep hover bar hidden: ${JSON.stringify(crossCheck)}`);
   await page.keyboard.press("Escape");
   await page.waitForTimeout(50);
 
@@ -982,10 +986,11 @@ test("selection quote pill anchors tightly across list/code, boundaries, scroll,
   assert(scrollY > 300, `Expected scrolled transcript (scrollY > 300), got ${scrollY}`);
 
   // 1. WebKit bullet-margin start: start=(li[0] lastText, length) -> end=(li[3] lastText, 38)
-  // Even with tightly stacked sibling bubble below, pill must anchor 6px below li[3]'s selected line
-  // and never jump above onto li[0].
+  // Collapsed boundary caret on li[0] must NOT drag the V2-B orb up onto li[0]; it must sit
+  // cleanly 6px above li[1]'s first selected line at its left edge.
   const boundaryCase = await page.evaluate(() => {
     const lis = [...document.querySelectorAll('[data-block-id="list-msg"] li')];
+    const firstText = (el: Element) => document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode() as Text;
     const lastText = (el: Element) => {
       const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       let n: Node | null;
@@ -1002,40 +1007,29 @@ test("selection quote pill anchors tightly across list/code, boundaries, scroll,
     sel.removeAllRanges();
     sel.addRange(r);
     document.dispatchEvent(new Event("selectionchange"));
-    const endSub = document.createRange();
-    endSub.setStart(b, 0);
-    endSub.setEnd(b, Math.min(38, b.length));
-    const endRects = [...endSub.getClientRects()].filter((x) => x.width > 0.5 && x.height > 4);
-    const lastLine = endRects[endRects.length - 1];
+    const startSub = document.createRange();
+    startSub.setStart(firstText(lis[1]), 0);
+    startSub.setEnd(firstText(lis[1]), firstText(lis[1]).length);
+    const firstLine = [...startSub.getClientRects()].filter((x) => x.width > 0.5 && x.height > 4)[0];
     return {
-      li0Bottom: lis[0].getBoundingClientRect().bottom,
-      li1Top: lis[1].getBoundingClientRect().top,
-      lastLineBottom: lastLine.bottom,
-      lastLineLeft: lastLine.left,
-      lastLineRight: lastLine.right,
+      li0Top: lis[0].getBoundingClientRect().top,
+      li1Top: Math.min(lis[1].getBoundingClientRect().top, firstLine.top),
+      firstLineLeft: Math.min(lis[1].getBoundingClientRect().left, firstLine.left),
     };
   });
   const pill1 = await settlePill();
   assert(
-    Math.abs(pill1.top - (boundaryCase.lastLineBottom + 6)) <= 2 &&
-      pill1.top > boundaryCase.li1Top &&
-      pill1.left >= boundaryCase.lastLineLeft - pill1.width / 2 &&
-      pill1.right <= boundaryCase.lastLineRight + pill1.width / 2,
-    `WebKit boundary-start selection pill drifted away from last selected line: pill=${JSON.stringify(pill1)} expected=${JSON.stringify(boundaryCase)}`,
+    Math.abs(pill1.bottom - (boundaryCase.li1Top - 6)) <= 3 &&
+      pill1.top >= boundaryCase.li0Top - 4 &&
+      Math.abs(pill1.left - boundaryCase.firstLineLeft) <= 6,
+    `WebKit boundary-start V2-B orb drifted away from li[1] top-left edge: pill=${JSON.stringify(pill1)} expected=${JSON.stringify(boundaryCase)}`,
   );
 
   // 2. Triple-click / end-boundary: start=(li[1] firstText, 0) -> end=(li[2] firstText, 0)
-  // Pill must anchor 6px below li[1]'s end (NOT li[2] below) and flush near li[1]'s right end.
+  // Orb must anchor 6px above li[1]'s top-left edge (never drifting down to li[2]).
   const endBoundaryCase = await page.evaluate(() => {
     const lis = [...document.querySelectorAll('[data-block-id="list-msg"] li')];
     const firstText = (el: Element) => document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode() as Text;
-    const lastText = (el: Element) => {
-      const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      let n: Node | null;
-      let last: Text | null = null;
-      while ((n = w.nextNode())) last = n as Text;
-      return last!;
-    };
     const r = document.createRange();
     r.setStart(firstText(lis[1]), 0);
     r.setEnd(firstText(lis[2]), 0);
@@ -1043,24 +1037,22 @@ test("selection quote pill anchors tightly across list/code, boundaries, scroll,
     sel.removeAllRanges();
     sel.addRange(r);
     document.dispatchEvent(new Event("selectionchange"));
-    const li1Tail = lastText(lis[1]);
-    const tailSub = document.createRange();
-    tailSub.setStart(li1Tail, 0);
-    tailSub.setEnd(li1Tail, li1Tail.length);
-    const rects = [...tailSub.getClientRects()].filter((x) => x.width > 0.5 && x.height > 4);
-    const lastLine = rects[rects.length - 1];
+    const firstSub = document.createRange();
+    firstSub.setStart(firstText(lis[1]), 0);
+    firstSub.setEnd(firstText(lis[1]), firstText(lis[1]).length);
+    const firstLine = [...firstSub.getClientRects()].filter((x) => x.width > 0.5 && x.height > 4)[0];
     return {
-      li1EndBottom: lastLine.bottom,
-      li1EndRight: lastLine.right,
-      li2Bottom: lis[2].getBoundingClientRect().bottom,
+      li1FirstTop: Math.min(lis[1].getBoundingClientRect().top, firstLine.top),
+      li1FirstLeft: firstLine.left,
+      li2Top: lis[2].getBoundingClientRect().top,
     };
   });
   const pill2 = await settlePill();
   assert(
-    Math.abs(pill2.top - (endBoundaryCase.li1EndBottom + 6)) <= 2 &&
-      pill2.top < endBoundaryCase.li2Bottom &&
-      Math.abs(pill2.right - endBoundaryCase.li1EndRight) <= 4,
-    `End-boundary selection pill must hug li[1] end instead of drifting to li[2]: pill=${JSON.stringify(pill2)} expected=${JSON.stringify(endBoundaryCase)}`,
+    Math.abs(pill2.bottom - (endBoundaryCase.li1FirstTop - 6)) <= 3 &&
+      pill2.bottom < endBoundaryCase.li2Top &&
+      Math.abs(pill2.left - endBoundaryCase.li1FirstLeft) <= 4,
+    `End-boundary selection orb must hug li[1] top-left edge: pill=${JSON.stringify(pill2)} expected=${JSON.stringify(endBoundaryCase)}`,
   );
 
   // 3. Near-bottom composer dock flip with WebKit boundary start:
@@ -1156,8 +1148,8 @@ test("selection quote pill anchors tightly across list/code, boundaries, scroll,
   await page.mouse.up();
   const pill5 = await settlePill();
   assert(
-    pill5.top >= reverseBoxes[1].bottom - 6 && pill5.top <= reverseBoxes[1].bottom + 14,
-    `Reverse upward drag must still show pill tightly below selection end: pill=${JSON.stringify(pill5)} li3=${JSON.stringify(reverseBoxes[1])}`,
+    pill5.bottom <= reverseBoxes[0].top + 4 && pill5.bottom >= reverseBoxes[0].top - 16,
+    `Reverse upward drag must still show orb tightly at top-left edge of li[1]: pill=${JSON.stringify(pill5)} li1=${JSON.stringify(reverseBoxes[0])}`,
   );
 });
 
@@ -1309,11 +1301,10 @@ test("selection pill hides on horizontal table scroll, stays hidden when clipped
 
   await waitViewportSize(700, 640);
   const restoredPill = await settlePill();
-  assert(restoredPill.top >= targetBox.bottom && restoredPill.top <= targetBox.bottom + 12,
-    `Pill must recover below selection after viewport height restores: pill=${JSON.stringify(restoredPill)} target=${JSON.stringify(targetBox)}`);
+  assert(restoredPill.bottom <= targetBox.top && restoredPill.bottom >= targetBox.top - 12,
+    `Orb must recover cleanly at top-left edge after viewport height restores: pill=${JSON.stringify(restoredPill)} target=${JSON.stringify(targetBox)}`);
 
-  // 3. Standalone dock expansion (height 70 -> 161 without viewport resize) must flip pill above
-  // selection so it never overlaps the composer dock, and shrinking dock back returns it below.
+  // 3. Standalone dock expansion (height 70 -> 161 without viewport resize) keeps orb clear of dock.
   await page.evaluate(async () => {
     window.SwarmChat.receive({ type: "dock", height: 161, keyboard: 0, panel: [10, 680, 151] });
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -1330,15 +1321,15 @@ test("selection pill hides on horizontal table scroll, stays hidden when clipped
     };
   });
   assert(!dockRaised.hidden && dockRaised.pill.bottom <= dockRaised.text.top - 2 && dockRaised.pill.bottom <= dockRaised.dockTop,
-    `Standalone dock growth must flip pill above selection clear of dock: ${JSON.stringify(dockRaised)}`);
+    `Standalone dock growth must keep orb above selection clear of dock: ${JSON.stringify(dockRaised)}`);
 
   await page.evaluate(async () => {
     window.SwarmChat.receive({ type: "dock", height: 70, keyboard: 0, panel: [10, 680, 60] });
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   });
   const dockRestored = await settlePill();
-  assert(dockRestored.top >= dockRaised.text.bottom && dockRestored.top <= dockRaised.text.bottom + 12,
-    `Shrinking dock back should place pill below selection again: ${JSON.stringify(dockRestored)} text=${JSON.stringify(dockRaised.text)}`);
+  assert(dockRestored.bottom <= dockRaised.text.top && dockRestored.bottom >= dockRaised.text.top - 12,
+    `Shrinking dock back keeps orb anchored at top-left edge: ${JSON.stringify(dockRestored)} text=${JSON.stringify(dockRaised.text)}`);
 
   // 4. Width reflow round-trip (700 -> 380 -> 700, height fixed): reflow-induced document scroll
   // must NOT suppress the pill; pill tracks the visible selection and Copy remains clickable.
@@ -1397,10 +1388,12 @@ test("selection pill hides on horizontal table scroll, stays hidden when clipped
     const reflowPill = await settlePill();
     const selRect = await page.evaluate(() => window.getSelection()!.getRangeAt(0).getBoundingClientRect().toJSON());
     assert(
-      Math.abs(reflowPill.top - (selRect.bottom + 6)) <= 3,
-      `Width resize to ${w}px must keep pill anchored below visible selection: pill=${JSON.stringify(reflowPill)} sel=${JSON.stringify(selRect)}`,
+      Math.abs(reflowPill.bottom - (selRect.top - 6)) <= 3,
+      `Width resize to ${w}px must keep orb anchored at top-left edge of visible selection: pill=${JSON.stringify(reflowPill)} sel=${JSON.stringify(selRect)}`,
     );
   }
+  await page.hover("#selection-reply");
+  await page.waitForSelector("#selection-reply.expanded", { timeout: 2000 });
   await page.click('#selection-reply [data-sel-action="copy"]');
   const reflowCopied = await page.evaluate(() => (window.__swarmSent || []).filter((m) => m.action === "copyText").map((m) => m.text));
   assert(reflowCopied.length === 1 && reflowCopied[0].trim() === "short",

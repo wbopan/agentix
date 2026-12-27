@@ -22,6 +22,7 @@ struct SwarmApp: App {
 
     private var rootView: some View {
         RootView()
+            .writingToolsBehavior(.disabled)
             .environment(model)
             .onAppear {
                 NotificationManager.shared.attach(model: model)

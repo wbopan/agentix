@@ -552,8 +552,8 @@ if (bad) process.exit(1);
   if (!macSrc.includes("ComposerTrigger.token(in:") || !macSrc.includes("ComposerTrigger.typed(")) {
     problems.push("MacComposer.swift: find @ and / tokens with ComposerTrigger, anywhere in the draft");
   }
-  if (!macSrc.includes("ComposerQuote.preview(") || !macSrc.includes("ComposerQuote.compose(") || !macSrc.includes("ComposerQuote.splitDraft(")) {
-    problems.push("MacComposer.swift: single embedded reply quote must reuse ComposerQuote from AgentixCore");
+  if (!macSrc.includes("AnnotationCodec.compose(") || !macSrc.includes("AnnotationCodec.split(")) {
+    problems.push("MacComposer.swift: unified annotations must reuse AnnotationCodec from AgentixCore");
   }
   const macViewsSrc = fs.readFileSync(path.join(dir, "Platform/Mac", "MacComposerViews.swift"), "utf8");
   const macFieldSrc = fs.readFileSync(path.join(dir, "Platform/Mac", "MacComposerTextField.swift"), "utf8");
@@ -655,10 +655,10 @@ if (bad) process.exit(1);
   if (!/owner\?\.syncFieldHeight\(animated: true\)/.test(src)) {
     problems.push("Composer.swift: ComposerTextView.contentSize must call owner?.syncFieldHeight(animated: true) so composer and panel animate in one transaction");
   }
-  if (!/private let quotePill = ComposerQuotePill\(\)/.test(src) ||
-      !/Self\.setUnscaledFrame\(quotePill,/.test(panelLayout) ||
-      !/quotePill\.frame\.contains\(/.test(src)) {
-    problems.push("Composer.swift: single embedded reply quote must live in ComposerQuotePill, laid out with setUnscaledFrame in layoutPanel and excluded from holdRecognizer");
+  if (!/private let annotationShelf = ComposerAnnotationShelf\(\)/.test(src) ||
+      !/Self\.setUnscaledFrame\(annotationShelf,/.test(panelLayout) ||
+      !/annotationShelf\.frame\.contains\(/.test(src)) {
+    problems.push("Composer.swift: unified annotations must live in ComposerAnnotationShelf, laid out with setUnscaledFrame in layoutPanel and excluded from holdRecognizer");
   }
   const hostSrc = fs.readFileSync(swiftPath("ChatWebHost.swift"), "utf8")
     + "\n" + fs.readFileSync(swiftPath("WebHost/IOSChatWebHost.swift"), "utf8");

@@ -201,10 +201,14 @@ struct FileViewerView: View {
             controller?.clearCallbacks()
         }
         .sheet(item: $previewImages) { req in
-            MediaPreviewSheet(urls: req.urls, initialIndex: req.index, onCaptureRegion: { att in
-                guard let draftID = req.draftID else { return }
-                nav.deliverPreviewRegion(attachment: att, sourceQuote: nil, expectedDraftID: draftID)
-            })
+            MediaPreviewSheet(
+                urls: req.urls,
+                initialIndex: req.index,
+                onAnnotateRegion: { ann, att in
+                    guard let draftID = req.draftID else { return false }
+                    return nav.deliverPreviewAnnotation(ann, attachment: att, expectedDraftID: draftID)
+                }
+            )
                 .modifier(PreviewShortcut(nav: nav))
                 .environment(model)
                 .sheetSize()
@@ -343,6 +347,8 @@ struct FileViewerView: View {
                 nav.openFile(FileRef(path: path, lineStart: lineStart, lineEnd: lineEnd, machine: ref.machine), in: scopeID.isEmpty ? nav.active : scopeID)
             case .copyText(let text):
                 Pasteboard.string = text
+            case .annotateText(let annotation):
+                _ = nav.deliverPreviewAnnotation(annotation)
             case .fileState(let viewKind, let mode, let canToggle, let wrap, let headings, let source):
                 controller?.viewKind = viewKind
                 controller?.mode = mode
@@ -617,6 +623,10 @@ private struct FileImageView: View {
     @State private var error: String?
     @State private var retryCount = 0
     @State private var viewportTracker = ImageViewportTracker()
+    @State private var viewportVersion = 0
+    @State private var liveDragRect: CGRect?
+    @State private var pendingBox: (rect: CGRect, containerSize: CGSize)?
+    @State private var pinnedRegions: [PinnedRegionMark] = []
 
     private var capturingRegion: Bool {
         controller?.capturingRegion == true
@@ -626,23 +636,57 @@ private struct FileImageView: View {
         ZStack {
             Color.paper
             if let image {
-                zoomableImage(image)
-                    .padding(.top, topPadding)
-                    .overlay {
-                        if capturingRegion {
-                            RegionCaptureOverlay(
-                                onCapture: { viewRect, size in
-                                    captureRegion(viewRect, in: size, image: image)
+                ZStack {
+                    zoomableImage(image)
+                    if !pinnedRegions.isEmpty {
+                        PinnedRegionsOverlay(
+                            pins: pinnedRegions,
+                            viewportVersion: viewportVersion,
+                            resolveRect: { pin, _ in
+                                viewportTracker.mapNormalizedImageToViewRect?(pin.normalizedRect)
+                            }
+                        )
+                    }
+                    if let live = liveDragRect {
+                        SpotlightBoxLayer(rect: live)
+                            .allowsHitTesting(false)
+                    }
+                    if let pending = pendingBox {
+                        ZStack {
+                            SpotlightBoxLayer(rect: pending.rect)
+                                .allowsHitTesting(false)
+                            Color.hitFill
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    withAnimation(Motion.quick) { pendingBox = nil }
+                                }
+                            FloatingRegionNoteBar(
+                                anchorRect: pending.rect,
+                                containerSize: pending.containerSize,
+                                onCommit: { note in
+                                    commitRegion(pending.rect, in: pending.containerSize, image: image, note: note)
                                 },
                                 onCancel: {
-                                    withAnimation(Motion.quick) { controller?.capturingRegion = false }
+                                    withAnimation(Motion.quick) { pendingBox = nil }
                                 }
                             )
-                            .padding(.top, topPadding)
-                            .transition(.opacity)
                         }
+                        .transition(.opacity)
                     }
-                    .transition(.arrive)
+                    if capturingRegion {
+                        RegionCaptureOverlay(
+                            onCommitNote: { viewRect, size, note in
+                                commitRegion(viewRect, in: size, image: image, note: note)
+                            },
+                            onCancel: {
+                                withAnimation(Motion.quick) { controller?.capturingRegion = false }
+                            }
+                        )
+                        .transition(.opacity)
+                    }
+                }
+                .padding(.top, topPadding)
+                .transition(.arrive)
             } else if let error {
                 VStack(spacing: 10) {
                     Text("Couldn't open image")
@@ -660,7 +704,13 @@ private struct FileImageView: View {
             }
         }
         .animation(Motion.arrive, value: image == nil)
-        .onAppear { wireController() }
+        .onAppear {
+            wireController()
+            viewportTracker.onViewportTransform = { viewportVersion &+= 1 }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .agentixComposerAnnotationsChanged)) { _ in
+            pinnedRegions = PinnedRegionMark.prune(pinnedRegions)
+        }
         .onChange(of: nav.pane) { _, next in
             if next != .file(ref), controller?.capturingRegion == true {
                 controller?.capturingRegion = false
@@ -684,6 +734,9 @@ private struct FileImageView: View {
         .task(id: "\(ref.path)|\(ref.machine ?? "")|\(reloadTrigger)|\(retryCount)") {
             image = nil
             rawBox.data = nil
+            liveDragRect = nil
+            pendingBox = nil
+            pinnedRegions = []
             controller?.copyableImage = nil
             controller?.capturingRegion = false
             await load()
@@ -705,12 +758,31 @@ private struct FileImageView: View {
             }
         )
 #else
-        ZoomableImageView(image: image, viewport: viewportTracker)
+        ZoomableImageView(
+            image: image,
+            viewport: viewportTracker,
+            onDirectBox: { phase in
+                switch phase {
+                case .changed(let rect, _):
+                    pendingBox = nil
+                    liveDragRect = rect
+                case .ended(let rect, let size):
+                    liveDragRect = nil
+                    withAnimation(Motion.quick) { pendingBox = (rect, size) }
+                case .cancelled:
+                    liveDragRect = nil
+                }
+            }
+        )
 #endif
     }
 
-    private func captureRegion(_ viewRect: CGRect, in containerSize: CGSize, image: PlatformImage) {
-        withAnimation(Motion.quick) { controller?.capturingRegion = false }
+    private func commitRegion(_ viewRect: CGRect, in containerSize: CGSize, image: PlatformImage, note: String) {
+        withAnimation(Motion.quick) {
+            controller?.capturingRegion = false
+            pendingBox = nil
+            liveDragRect = nil
+        }
         let normalized: CGRect?
         if let mapper = viewportTracker.mapViewRectToNormalizedImage {
             normalized = mapper(viewRect)
@@ -728,7 +800,16 @@ private struct FileImageView: View {
                 normalizedSelection: normalized,
                 filename: ref.name
               ) else { return }
-        nav.deliverPreviewRegion(attachment: attachment, sourceQuote: PreviewQuote.formatRegionSource(source: ref.path))
+        let ann = AnnotationCodec.makeRegion(
+            source: .init(kind: "image", label: ref.name, location: ref.path),
+            rect: .init(normalized),
+            attachmentID: "",
+            attachmentName: attachment.name,
+            note: note
+        )
+        if nav.deliverPreviewAnnotation(ann, attachment: attachment) {
+            pinnedRegions.append(PinnedRegionMark(annotationID: ann.id, index: pinnedRegions.count + 1, normalizedRect: normalized))
+        }
     }
 
     private func wireController() {

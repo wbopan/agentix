@@ -32,7 +32,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     // Panel
     private let panel = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
     private let field = UIView()
-    private let quotePill = ComposerQuotePill()
+    private let annotationShelf = ComposerAnnotationShelf()
     private let textView = ComposerTextView()
     private let placeholder = UILabel()
     private let attachmentStrip = UIScrollView()
@@ -67,8 +67,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     // State
     private var attachments: [(id: String, attachment: Attachment, thumb: UIImage?)] = []
     private var quickLookSession: AttachmentQuickLookSession?
-    private var pendingQuote: String?
-    private var showsQuotePill = false
+    private var annotations: [DraftAnnotation] = []
+    private var annotationThumbs: [String: UIImage] = [:]
+    private var showsAnnotationShelf = false
     private var errorText: String?
     private var errorClear: Task<Void, Never>?
     private var draftTask: Task<Void, Never>?
@@ -157,9 +158,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         field.clipsToBounds = true
         content.addSubview(field)
 
-        quotePill.isHidden = true
-        quotePill.onDismiss = { [weak self] in self?.clearQuote(animated: true) }
-        field.addSubview(quotePill)
+        annotationShelf.isHidden = true
+        annotationShelf.onRemove = { [weak self] id in self?.removeAnnotation(id: id) }
+        annotationShelf.onInspect = { [weak self] id in self?.inspectAnnotation(id: id) }
+        field.addSubview(annotationShelf)
 
         textView.backgroundColor = .clear
         textView.delegate = self
@@ -169,6 +171,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         textView.spellCheckingType = .no
         textView.smartQuotesType = .no
         textView.smartDashesType = .no
+        textView.writingToolsBehavior = .none
         textView.keyboardDismissMode = .none
         textView.showsVerticalScrollIndicator = false
         // Keep native scrolling and caret reveal enabled even before overflow:
@@ -380,7 +383,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             // The host keeps the recording (`suspendVoiceInput`); its text comes back as a kept draft.
             if voice.phase != .idle { exitVoice(restore: true) }
             attachments = []
-            pendingQuote = nil
+            annotations = []
+            annotationThumbs = [:]
             errorText = nil
             historyIndex = -1
             mentions = []
@@ -395,17 +399,30 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         if next.readOnly, !wasReadOnly, voice.phase != .idle { exitVoice(restore: true) }
         if let draft {
             if next.screen == .chat {
-                let split = ComposerQuote.splitDraft(draft)
-                pendingQuote = split.quote
+                let split = AnnotationCodec.split(draft)
+                let restored: [DraftAnnotation]
+                if let sid = next.sessionId,
+                   !split.annotations.isEmpty,
+                   let cached = ChatMediaCache.shared.draftAnnotations(for: sid),
+                   !cached.isEmpty {
+                    restored = Self.validRestoredAnnotations(cached)
+                } else {
+                    restored = Self.validRestoredAnnotations(split.annotations)
+                }
+                annotations = restored
+                annotationThumbs = [:]
+                rehydrateAnnotationThumbs()
+                syncDraftAnnotationsCache()
                 setText(split.body)
             } else {
-                pendingQuote = nil
+                annotations = []
+                annotationThumbs = [:]
                 setText(draft)
             }
         }
         isHidden = next.screen == .none
         chipButton.chip = next.readOnly ? nil : next.chip
-        renderQuote(animated: shouldAnimate)
+        renderAnnotations(animated: shouldAnimate)
         renderChrome(animated: shouldAnimate)
         relayout(animated: shouldAnimate && next.readOnly != wasReadOnly)
 #if DEBUG
@@ -437,7 +454,12 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     /// Promoting Everything to its real id keeps the draft and attachments in place.
     func promote(to sessionId: String) {
+        let oldID = config.sessionId
         config.sessionId = sessionId
+        if let oldID {
+            ChatMediaCache.shared.migrateDraftAnnotations(from: oldID, to: sessionId)
+        }
+        syncDraftAnnotationsCache()
     }
 
     func setMembers(_ list: [(label: String, name: String, conversation: String?)]) {
@@ -480,9 +502,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     private var quoteSectionHeight: CGFloat {
-        guard pendingQuote != nil, config.screen == .chat, !config.readOnly else { return 0 }
+        guard !annotations.isEmpty, config.screen == .chat, !config.readOnly else { return 0 }
         let m = ComposerMetrics.self
-        return m.quoteInset + m.quoteHeight + m.quoteGap
+        let availableW = max(120, column.width - 2 * m.pad - 2 * m.quoteInset)
+        let shelfH = annotationShelf.height(forWidth: availableW)
+        return m.quoteInset + shelfH + m.quoteGap
     }
 
     private var fieldHeight: CGFloat { measureFieldHeight(forceReflow: false) }
@@ -643,8 +667,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         }
         Self.setUnscaledFrame(field, CGRect(x: m.pad, y: y, width: w - 2 * m.pad, height: fh))
         let quoteH = quoteSectionHeight
-        let pillFrame = CGRect(x: m.quoteInset, y: m.quoteInset, width: max(0, field.bounds.width - 2 * m.quoteInset), height: m.quoteHeight)
-        Self.setUnscaledFrame(quotePill, pillFrame)
+        let shelfW = max(0, field.bounds.width - 2 * m.quoteInset)
+        let shelfH = quoteH > 0 ? max(0, quoteH - m.quoteInset - m.quoteGap) : 0
+        let shelfFrame = CGRect(x: m.quoteInset, y: m.quoteInset, width: shelfW, height: shelfH)
+        Self.setUnscaledFrame(annotationShelf, shelfFrame)
         let textBounds = CGRect(x: 0, y: quoteH, width: field.bounds.width, height: max(m.field, fh - quoteH))
         let line = m.lineHeight
         let inset = max(6, (m.field - line) / 2)
@@ -890,7 +916,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     private var serializedDraft: String {
-        ComposerQuote.compose(quote: pendingQuote, body: text)
+        AnnotationCodec.compose(annotations: annotations, body: text)
     }
 
     private func scheduleDraftSync() {
@@ -905,6 +931,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     func flushDraft() {
+        syncDraftAnnotationsCache()
         guard draftTask != nil else { return }
         draftTask?.cancel()
         draftTask = nil
@@ -917,59 +944,179 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         historyIndex = -1
         voiceRecordings = []
         attachments = []
-        pendingQuote = nil
+        annotations = []
+        annotationThumbs = [:]
         errorText = nil
+        syncDraftAnnotationsCache()
         setText("", animated: animated)
-        renderQuote(animated: animated)
+        renderAnnotations(animated: animated)
         renderAttachments(animated: animated)
         renderChrome(animated: animated)
     }
 
-    /// Sets (or replaces) the composer's single embedded reply quote while preserving any typed draft.
+    /// Appends a unified annotation capsule (text excerpt or spotlight region crop) to the composer shelf.
     @discardableResult
-    func insertQuote(_ raw: String, focus wantsFocus: Bool, unique: Bool, preserveWhitespace: Bool = false) -> Bool {
+    func addAnnotation(
+        _ rawAnnotation: DraftAnnotation,
+        attachment: Attachment? = nil,
+        focus wantsFocus: Bool = false,
+        unique: Bool = false
+    ) -> Bool {
         guard config.screen == .chat, !config.readOnly else { return false }
-        guard let normalized = ComposerQuote.normalize(raw, preserveWhitespace: preserveWhitespace) else { return false }
-        if unique, pendingQuote == normalized { return false }
-        let replacing = pendingQuote != nil
-        pendingQuote = normalized
+        if annotations.count >= AnnotationCodec.maxAnnotations {
+            showError("Up to \(AnnotationCodec.maxAnnotations) annotations per message", clearAfter: 3)
+            return false
+        }
+        if unique, annotations.contains(where: {
+            $0.kind == rawAnnotation.kind && $0.excerpt == rawAnnotation.excerpt && $0.note == rawAnnotation.note
+        }) {
+            return false
+        }
+        var ann = rawAnnotation
+        if let attachment {
+            let totalAtts = attachments.count + annotations.filter { $0.attachmentID != nil }.count
+            if totalAtts >= ImagePrep.maxAttachments {
+                showError("Up to \(ImagePrep.maxAttachments) image attachments per message", clearAfter: 3)
+                return false
+            }
+            let attID = ChatMediaCache.shared.saveDraft(attachment)
+            ann.attachmentID = attID
+            ann.attachmentName = attachment.name
+            if let thumb = PlatformImage.decoded(attachment.data) {
+                annotationThumbs[attID] = thumb
+            }
+        }
+        annotations.append(ann)
         historyIndex = -1
-        renderQuote(animated: true, replacing: replacing)
+        syncDraftAnnotationsCache()
+        renderAnnotations(animated: true)
+        renderChrome(animated: true)
         if wantsFocus { focus() }
         scheduleDraftSync()
         return true
     }
 
-    func clearQuote(animated: Bool = true) {
-        guard pendingQuote != nil else { return }
-        pendingQuote = nil
-        renderQuote(animated: animated)
+    /// Convenience wrapper preserving legacy callers (swipe-to-quote, context menu Reply).
+    @discardableResult
+    func insertQuote(_ raw: String, focus wantsFocus: Bool, unique: Bool, preserveWhitespace: Bool = false) -> Bool {
+        guard let ann = AnnotationCodec.makeText(
+            excerpt: raw,
+            note: "",
+            source: .chat,
+            preserveWhitespace: preserveWhitespace
+        ) else { return false }
+        return addAnnotation(ann, focus: wantsFocus, unique: unique)
+    }
+
+    func removeAnnotation(id: String) {
+        guard let idx = annotations.firstIndex(where: { $0.id == id }) else { return }
+        let removed = annotations.remove(at: idx)
+        if let attID = removed.attachmentID { annotationThumbs.removeValue(forKey: attID) }
+        syncDraftAnnotationsCache()
+        renderAnnotations(animated: true)
+        renderChrome(animated: true)
         scheduleDraftSync()
     }
 
-    private func renderQuote(animated: Bool, replacing: Bool = false) {
-        let show = pendingQuote != nil && config.screen == .chat && !config.readOnly
-        let canAnimate = animated && !suppressChromeAnimation && window != nil
-        if let quote = pendingQuote, show {
-            quotePill.setPreview(ComposerQuote.preview(quote), animated: canAnimate && replacing)
+    func updateAnnotationNote(id: String, note: String) {
+        guard let idx = annotations.firstIndex(where: { $0.id == id }) else { return }
+        annotations[idx].note = AnnotationCodec.normalizeNote(note)
+        syncDraftAnnotationsCache()
+        renderAnnotations(animated: true)
+        scheduleDraftSync()
+    }
+
+    private func syncDraftAnnotationsCache() {
+        guard config.screen == .chat, let sid = config.sessionId, !sid.isEmpty else { return }
+        ChatMediaCache.shared.saveDraftAnnotations(annotations, for: sid)
+    }
+
+    private static func validRestoredAnnotations(_ list: [DraftAnnotation]) -> [DraftAnnotation] {
+        list.filter { ann in
+            guard ann.kind == .region else { return true }
+            guard let attID = ann.attachmentID, ChatMediaCache.shared.draft(attID) != nil else { return false }
+            return true
         }
-        let changed = show != showsQuotePill
+    }
+
+    private func rehydrateAnnotationThumbs() {
+        for ann in annotations {
+            guard let attID = ann.attachmentID, annotationThumbs[attID] == nil,
+                  let att = ChatMediaCache.shared.draft(attID),
+                  let thumb = PlatformImage.decoded(att.data) else { continue }
+            annotationThumbs[attID] = thumb
+        }
+    }
+
+    private func inspectAnnotation(id: String) {
+        guard let ann = annotations.first(where: { $0.id == id }) else { return }
+        guard let presenter = nearestViewController() else { return }
+        let title = ann.source.label.isEmpty ? "Annotation" : ann.source.label
+        var messageParts: [String] = []
+        if !ann.excerpt.isEmpty {
+            messageParts.append(String(ann.excerpt.prefix(240)))
+        }
+        if let dom = ann.domHint, !dom.isEmpty {
+            messageParts.append(dom)
+        }
+        let alert = UIAlertController(
+            title: title,
+            message: messageParts.isEmpty ? nil : messageParts.joined(separator: "\n"),
+            preferredStyle: .alert
+        )
+        alert.addTextField { field in
+            field.placeholder = "Add note…"
+            field.text = ann.note
+            field.clearButtonMode = .whileEditing
+        }
+        if let attID = ann.attachmentID {
+            alert.addAction(UIAlertAction(title: "View Crop", style: .default) { [weak self] _ in
+                self?.onEvent?(.previewImages(urls: ["swarm://draft/\(attID)"], index: 0))
+            })
+        }
+        alert.addAction(UIAlertAction(title: "Remove", style: .destructive) { [weak self] _ in
+            self?.removeAnnotation(id: id)
+        })
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Save", style: .default) { [weak self] _ in
+            let nextNote = alert.textFields?.first?.text ?? ""
+            self?.updateAnnotationNote(id: id, note: nextNote)
+        })
+        presenter.present(alert, animated: true)
+    }
+
+    private func nearestViewController() -> UIViewController? {
+        var r: UIResponder? = next
+        while let cur = r {
+            if let vc = cur as? UIViewController { return vc }
+            r = cur.next
+        }
+        return window?.rootViewController
+    }
+
+    private func renderAnnotations(animated: Bool) {
+        let show = !annotations.isEmpty && config.screen == .chat && !config.readOnly
+        let canAnimate = animated && !suppressChromeAnimation && window != nil
+        annotationShelf.configure(annotations: show ? annotations : [], thumbs: annotationThumbs)
+        let changed = show != showsAnnotationShelf
         if changed {
-            showsQuotePill = show
+            showsAnnotationShelf = show
             if show {
                 UIView.performWithoutAnimation {
                     let m = ComposerMetrics.self
                     let w = field.bounds.width > 0 ? field.bounds.width : max(0, column.width - 2 * m.pad)
-                    let frame = CGRect(x: m.quoteInset, y: m.quoteInset, width: max(0, w - 2 * m.quoteInset), height: m.quoteHeight)
-                    Self.setUnscaledFrame(quotePill, frame)
-                    quotePill.layoutIfNeeded()
+                    let shelfW = max(0, w - 2 * m.quoteInset)
+                    let frame = CGRect(x: m.quoteInset, y: m.quoteInset, width: shelfW, height: annotationShelf.height(forWidth: shelfW))
+                    Self.setUnscaledFrame(annotationShelf, frame)
+                    annotationShelf.layoutIfNeeded()
                 }
             }
-            Motion.setVisible(quotePill, visible: show, offsetY: -4, scale: 0.98, animated: canAnimate)
-            syncFieldHeight(animated: canAnimate, forceReflow: true)
+            Motion.setVisible(annotationShelf, visible: show, offsetY: -4, scale: 0.98, animated: canAnimate)
         } else if !show {
-            quotePill.isHidden = true
+            annotationShelf.isHidden = true
         }
+        syncFieldHeight(animated: canAnimate, forceReflow: true)
+        setNeedsLayout()
     }
 
     static func quoteLines(_ raw: String) -> String {
@@ -979,19 +1126,24 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     // MARK: Send
 
     private var canSendNow: Bool {
-        !attachments.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        AnnotationCodec.canSend(text: text, attachmentCount: attachments.count, annotations: annotations)
     }
 
     func submit(_ mode: String) {
         guard !config.readOnly, config.screen != .none, voice.phase == .idle else { return }
         let raw = expandMentions(text.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard !raw.isEmpty || !attachments.isEmpty else { return }
+        guard AnnotationCodec.canSend(text: raw, attachmentCount: attachments.count, annotations: annotations) else { return }
         closeComplete()
         mentions = []
-        let composed = ComposerQuote.compose(quote: pendingQuote, body: raw)
+        let composed = AnnotationCodec.compose(annotations: annotations, body: raw)
         let body = Self.appendVoiceRecordings(composed, voiceRecordings)
         voiceRecordings = []
-        let atts = attachments.map { IncomingAttachment(id: $0.id, name: $0.attachment.name, mime: $0.attachment.mime, dataBase64: nil) }
+        var atts = attachments.map { IncomingAttachment(id: $0.id, name: $0.attachment.name, mime: $0.attachment.mime, dataBase64: nil) }
+        for ann in annotations {
+            if let attID = ann.attachmentID, let staged = ChatMediaCache.shared.draft(attID) {
+                atts.append(IncomingAttachment(id: attID, name: ann.attachmentName ?? staged.name, mime: staged.mime, dataBase64: nil))
+            }
+        }
         Haptics.send()
         onEvent?(.send(text: body, mode: mode == "queue" ? "queue" : "steer", attachments: atts))
         clearDraft(animated: true)
@@ -1174,7 +1326,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         showError(nil)
         var added = 0
         for entry in list {
-            if attachments.count >= ImagePrep.maxAttachments {
+            let totalAtts = attachments.count + annotations.filter { $0.attachmentID != nil }.count
+            if totalAtts >= ImagePrep.maxAttachments {
                 showError("Up to \(ImagePrep.maxAttachments) attachments per message")
                 break
             }
@@ -1382,7 +1535,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     /// True when the key was used.
     func historyKey(up: Bool) -> Bool {
-        guard attachments.isEmpty, complete == nil, pendingQuote == nil || historyIndex >= 0 else { return false }
+        guard attachments.isEmpty, complete == nil, annotations.isEmpty || historyIndex >= 0 else { return false }
         let history = page.history
         if up, text.isEmpty || historyIndex >= 0, !history.isEmpty {
             historyIndex = historyIndex < 0 ? 0 : min(history.count - 1, historyIndex + 1)
@@ -1400,10 +1553,13 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private func recall(_ value: String) {
         let index = historyIndex
         if config.screen == .chat {
-            let split = ComposerQuote.splitDraft(value)
-            pendingQuote = split.quote
+            let split = AnnotationCodec.split(value)
+            annotations = Self.validRestoredAnnotations(split.annotations)
+            annotationThumbs = [:]
+            rehydrateAnnotationThumbs()
+            syncDraftAnnotationsCache()
             setText(split.body)
-            renderQuote(animated: true)
+            renderAnnotations(animated: true)
         } else {
             setText(value)
         }
@@ -1891,7 +2047,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         guard canStartVoice, complete == nil else { return false }
         let p = touch.location(in: panel.contentView)
         if !attachmentStrip.isHidden, attachmentStrip.frame.contains(p) { return false }
-        if !quotePill.isHidden, quotePill.frame.contains(touch.location(in: field)) { return false }
+        if !annotationShelf.isHidden, annotationShelf.frame.contains(touch.location(in: field)) { return false }
         let inField = field.frame.contains(p)
         let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         // Focused text keeps its caret, selection and paste; a mouse never takes a non-empty field.
@@ -2236,52 +2392,142 @@ final class ProgressCapsule: UIControl {
     }
 }
 
-/// Embedded single-line reply quote pill nested inside the top of `ComposerView.field`
-/// (DESIGN.md "Composer"): `[↩] <truncated excerpt> [×]`, concentric with `field`.
+/// Wrapping multi-capsule annotation shelf nested inside the top of `ComposerView.field` (Proposal B).
 @MainActor
-private final class ComposerQuotePill: UIView {
-    var onDismiss: (() -> Void)?
+private final class ComposerAnnotationShelf: UIView {
+    var onRemove: ((String) -> Void)?
+    var onInspect: ((String) -> Void)?
 
-    private let icon = UIImageView()
-    private let label = UILabel()
-    private let dismissButton = UIButton(type: .system)
+    private let scrollView = UIScrollView()
+    private var pillViews: [AnnotationChipView] = []
+    private let pillHeight: CGFloat = 29
+    private let hGap: CGFloat = 5
+    private let vGap: CGFloat = 5
+    private let maxShelfHeight: CGFloat = 66
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        accessibilityIdentifier = "composer-annotation-shelf"
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.alwaysBounceVertical = false
+        addSubview(scrollView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(annotations: [DraftAnnotation], thumbs: [String: UIImage]) {
+        for v in pillViews { v.removeFromSuperview() }
+        pillViews = annotations.map { ann in
+            let thumb = ann.attachmentID.flatMap { thumbs[$0] }
+            let chip = AnnotationChipView(annotation: ann, thumb: thumb)
+            chip.onInspect = { [weak self] in self?.onInspect?(ann.id) }
+            chip.onRemove = { [weak self] in self?.onRemove?(ann.id) }
+            scrollView.addSubview(chip)
+            return chip
+        }
+        setNeedsLayout()
+    }
+
+    func height(forWidth width: CGFloat) -> CGFloat {
+        guard !pillViews.isEmpty, width > 0 else { return 0 }
+        let contentH = layoutPills(inWidth: width, apply: false)
+        return min(maxShelfHeight, contentH)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        scrollView.frame = bounds
+        let contentH = layoutPills(inWidth: bounds.width, apply: true)
+        scrollView.contentSize = CGSize(width: bounds.width, height: contentH)
+    }
+
+    @discardableResult
+    private func layoutPills(inWidth maxW: CGFloat, apply: Bool) -> CGFloat {
+        guard !pillViews.isEmpty, maxW > 0 else { return 0 }
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        let capW = min(220, maxW)
+        for chip in pillViews {
+            let w = min(capW, chip.preferredWidth(maxWidth: capW))
+            if x > 0, x + hGap + w > maxW {
+                x = 0
+                y += pillHeight + vGap
+            }
+            if apply {
+                chip.frame = CGRect(x: x, y: y, width: w, height: pillHeight)
+            }
+            x += w + hGap
+        }
+        return y + pillHeight
+    }
+}
+
+@MainActor
+private final class AnnotationChipView: UIView {
+    var onInspect: (() -> Void)?
+    var onRemove: (() -> Void)?
+
+    private let iconWrap = UIView()
+    private let iconImage = UIImageView()
+    private let label = UILabel()
+    private let dismissButton = UIButton(type: .system)
+
+    init(annotation: DraftAnnotation, thumb: UIImage?) {
+        super.init(frame: .zero)
         let m = ComposerMetrics.self
         backgroundColor = ComposerFill.quote
-        layer.cornerRadius = m.quoteRadius
+        layer.cornerRadius = 14.5
         layer.cornerCurve = .continuous
         layer.borderWidth = 1 / max(1, UIScreen.main.scale)
         accessibilityIdentifier = "composer-quote-pill"
 
-        icon.image = UIImage(systemName: "arrowshape.turn.up.left",
-                             withConfiguration: UIImage.SymbolConfiguration(pointSize: m.quoteIcon, weight: .medium))
-        icon.tintColor = .secondaryLabel
-        icon.contentMode = .scaleAspectFit
-        icon.isUserInteractionEnabled = false
-        addSubview(icon)
+        iconWrap.layer.cornerRadius = 9.5
+        iconWrap.clipsToBounds = true
+        iconWrap.isUserInteractionEnabled = false
+        addSubview(iconWrap)
 
-        label.font = .systemFont(ofSize: m.subFont)
-        label.textColor = ComposerFill.quoteInk
+        iconImage.isUserInteractionEnabled = false
+        if let thumb {
+            iconImage.image = thumb
+            iconImage.contentMode = .scaleAspectFill
+            iconWrap.backgroundColor = .clear
+        } else {
+            let isRegion = annotation.kind == .region
+            iconWrap.backgroundColor = isRegion
+                ? UIColor.systemRed.withAlphaComponent(0.14)
+                : UIColor.tintColor.withAlphaComponent(0.14)
+            iconImage.image = UIImage(
+                systemName: isRegion ? "viewfinder" : "quote.opening",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)
+            )
+            iconImage.tintColor = isRegion ? .systemRed : .tintColor
+            iconImage.contentMode = .center
+        }
+        iconWrap.addSubview(iconImage)
+
+        label.text = annotation.pillLabel
+        label.font = .systemFont(ofSize: m.subFont, weight: .medium)
+        label.textColor = .label
         label.numberOfLines = 1
         label.lineBreakMode = .byTruncatingTail
         label.isUserInteractionEnabled = false
         addSubview(label)
 
-        dismissButton.setImage(UIImage(systemName: "xmark",
-                                       withConfiguration: UIImage.SymbolConfiguration(pointSize: m.quoteDismiss, weight: .semibold)),
-                               for: .normal)
+        dismissButton.setImage(
+            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)),
+            for: .normal
+        )
         dismissButton.tintColor = .tertiaryLabel
         dismissButton.isPointerInteractionEnabled = true
-        dismissButton.accessibilityLabel = "Remove quote"
+        dismissButton.accessibilityLabel = "Remove annotation"
         dismissButton.accessibilityIdentifier = "composer-quote-dismiss"
         dismissButton.addTarget(self, action: #selector(dismissTapped), for: .touchUpInside)
-        dismissButton.addTarget(self, action: #selector(dismissDown), for: [.touchDown, .touchDragEnter])
-        dismissButton.addTarget(self, action: #selector(dismissUp), for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
         addSubview(dismissButton)
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: ComposerQuotePill, _) in
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(bodyTapped)))
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: AnnotationChipView, _) in
             view.applySurface()
         }
         applySurface()
@@ -2290,15 +2536,9 @@ private final class ComposerQuotePill: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func setPreview(_ text: String, animated: Bool) {
-        guard label.text != text else { return }
-        if animated, !UIAccessibility.isReduceMotionEnabled {
-            UIView.transition(with: label, duration: Motion.quickTime, options: [.transitionCrossDissolve, .allowUserInteraction]) {
-                self.label.text = text
-            }
-        } else {
-            label.text = text
-        }
+    func preferredWidth(maxWidth: CGFloat) -> CGFloat {
+        let textW = ceil((label.text as NSString?)?.size(withAttributes: [.font: label.font as Any]).width ?? 0)
+        return min(maxWidth, max(64, 5 + 19 + 6 + textW + 4 + 22 + 4))
     }
 
     private func applySurface() {
@@ -2310,22 +2550,20 @@ private final class ComposerQuotePill: UIView {
         layer.shadowOffset = CGSize(width: 0, height: 1)
     }
 
-    @objc private func dismissTapped() { onDismiss?() }
-    @objc private func dismissDown() { Motion.pressScale(dismissButton, pressed: true, scale: 0.86) }
-    @objc private func dismissUp() { Motion.pressScale(dismissButton, pressed: false) }
+    @objc private func bodyTapped() { onInspect?() }
+    @objc private func dismissTapped() { onRemove?() }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let h = bounds.height
         let w = bounds.width
-        let lead: CGFloat = ComposerMetrics.isPhone ? 12 : 10
-        let iconSide: CGFloat = ComposerMetrics.quoteIcon + 2
-        icon.frame = CGRect(x: lead, y: (h - iconSide) / 2, width: iconSide, height: iconSide)
-        let dismissX = max(0, w - h)
-        dismissButton.bounds = CGRect(x: 0, y: 0, width: h, height: h)
-        dismissButton.center = CGPoint(x: dismissX + h / 2, y: h / 2)
-        let labelX = icon.frame.maxX + 8
-        label.frame = CGRect(x: labelX, y: 0, width: max(0, dismissX - labelX - 2), height: h)
+        layer.cornerRadius = h / 2
+        iconWrap.frame = CGRect(x: 5, y: (h - 19) / 2, width: 19, height: 19)
+        iconImage.frame = iconWrap.bounds
+        let dismissW: CGFloat = 22
+        dismissButton.frame = CGRect(x: max(0, w - dismissW - 3), y: (h - dismissW) / 2, width: dismissW, height: dismissW)
+        let labelX = iconWrap.frame.maxX + 6
+        label.frame = CGRect(x: labelX, y: 0, width: max(0, dismissButton.frame.minX - labelX - 2), height: h)
     }
 }
 

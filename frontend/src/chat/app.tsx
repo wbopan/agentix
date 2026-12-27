@@ -253,6 +253,7 @@ import "../fileview/main";
     isReadOnly: () => Boolean(appState.readOnly),
     getSessionId: () => appState.sessionId,
     getLook: () => appState.look,
+    getArtifact: () => appState.artifact,
     getSafeTop: scroll.getSafeTop,
     getSafeBottom: scroll.getSafeBottom,
     syncTopFade: scroll.syncTopFade,

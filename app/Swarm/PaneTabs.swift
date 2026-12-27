@@ -25,6 +25,8 @@ final class WebTab: Identifiable {
     var capturingRegion = false
     /// Current non-empty DOM text selection inside this webpage (synced by `agentixSelection`).
     var selectedText: PreviewTextSelection?
+    /// Live viewport scroll offset synced on scroll so pinned region marks move with webpage content.
+    var liveScrollOrigin: CGPoint = .zero
     /// Monotonically incremented on navigation, reload, drop, or disappear to invalidate in-flight async captures.
     @ObservationIgnored var navigationRevision: Int = 0
     @ObservationIgnored private var made: WebPage?
@@ -233,8 +235,11 @@ final class WebTab: Identifiable {
             )
             config.userContentController.addUserScript(script)
         }
-        let handler = WebSelectionHandler { [weak self] next in
+        let handler = WebSelectionHandler { [weak self] next, scrollOrigin in
             guard let self else { return }
+            if let scrollOrigin, self.liveScrollOrigin != scrollOrigin {
+                self.liveScrollOrigin = scrollOrigin
+            }
             if self.selectedText != next {
                 withAnimation(Motion.quick) { self.selectedText = next }
             }
@@ -333,20 +338,45 @@ final class WebTab: Identifiable {
       function emit(){
         var mh = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agentixSelection;
         if (!mh) return;
+        var sx = window.scrollX || 0, sy = window.scrollY || 0;
+        var vw = window.innerWidth || 0, vh = window.innerHeight || 0;
         try {
           var sel = window.getSelection();
           if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
-            mh.postMessage({ text: "", before: "", after: "" });
+            mh.postMessage({ text: "", before: "", after: "", scrollX: sx, scrollY: sy });
             return;
           }
           var text = String(sel.toString() || "").trim();
           if (!text) {
-            mh.postMessage({ text: "", before: "", after: "" });
+            mh.postMessage({ text: "", before: "", after: "", scrollX: sx, scrollY: sy });
             return;
           }
           var before = "", after = "";
+          var rect = null;
+          var anyVisible = false;
           try {
             var range = sel.getRangeAt(0);
+            var rects = range.getClientRects();
+            for (var ri = 0; ri < rects.length; ri++) {
+              var rr = rects[ri];
+              if (rr.width < 1 || rr.height < 4) continue;
+              if (rr.bottom > 0 && rr.top < vh && rr.right > 0 && rr.left < vw) {
+                anyVisible = true;
+                rect = { x: rr.left, y: rr.top, w: rr.width, h: rr.height };
+                break;
+              }
+            }
+            if (!anyVisible) {
+              var br = range.getBoundingClientRect();
+              if ((br.width >= 1 || br.height >= 1) && br.bottom > 0 && br.top < vh && br.right > 0 && br.left < vw) {
+                anyVisible = true;
+                rect = { x: br.left, y: br.top, w: br.width, h: br.height };
+              }
+            }
+            if (!anyVisible) {
+              mh.postMessage({ text: "", before: "", after: "", scrollX: sx, scrollY: sy });
+              return;
+            }
             var node = range.commonAncestorContainer;
             var el = node && node.nodeType === 1 ? node : (node && node.parentElement);
             var block = (el && el.closest && el.closest("p,li,td,th,blockquote,pre,h1,h2,h3,h4,h5,h6,article,section,div")) || el;
@@ -359,16 +389,116 @@ final class WebTab: Identifiable {
             before = "";
             after = "";
           }
-          mh.postMessage({ text: text.slice(0, 4000), before: before, after: after });
+          mh.postMessage({ text: text.slice(0, 4000), before: before, after: after, rect: rect, scrollX: sx, scrollY: sy });
         } catch (_) {}
       }
       document.addEventListener("selectionchange", function(){
         if (timer) clearTimeout(timer);
         timer = setTimeout(emit, 120);
       });
+      window.addEventListener("scroll", function(){
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(emit, 40);
+      }, { passive: true });
       emit();
     })();
     """#
+
+    /// Silently matches the best overlapping DOM element inside a normalized `[0, 1]` viewport box
+    /// using `elementsFromPoint` grid sampling (fast on arbitrary DOM sizes) with a strict 400 ms
+    /// timeout so a busy or non-DOM page never stalls region screenshot delivery.
+    func probeDOMHint(in normalizedRect: CGRect) async -> String? {
+        guard let made else { return nil }
+        let js = #"""
+        (function(nx, ny, nw, nh) {
+          var vw = window.innerWidth || 1, vh = window.innerHeight || 1;
+          var bl = nx * vw, bt = ny * vh, br = (nx + nw) * vw, bb = (ny + nh) * vh;
+          var bw = Math.max(1, br - bl), bh = Math.max(1, bb - bt);
+          var bArea = bw * bh;
+          var seen = typeof Set === "function" ? new Set() : null;
+          var candidates = [];
+          function addEl(el) {
+            if (!el || el.nodeType !== 1 || el === document.body || el === document.documentElement) return;
+            if (seen) {
+              if (seen.has(el)) return;
+              seen.add(el);
+            }
+            candidates.push(el);
+          }
+          if (typeof document.elementsFromPoint === "function") {
+            var fracs = [0.15, 0.5, 0.85];
+            for (var yi = 0; yi < fracs.length; yi++) {
+              for (var xi = 0; xi < fracs.length; xi++) {
+                var px = Math.min(vw - 1, Math.max(0, bl + bw * fracs[xi]));
+                var py = Math.min(vh - 1, Math.max(0, bt + bh * fracs[yi]));
+                var stack = document.elementsFromPoint(px, py) || [];
+                for (var si = 0; si < stack.length && si < 8; si++) {
+                  addEl(stack[si]);
+                }
+              }
+            }
+          }
+          var best = null, bestScore = 0.12;
+          for (var i = 0; i < candidates.length; i++) {
+            var el = candidates[i];
+            var r = el.getBoundingClientRect();
+            if (r.width < 4 || r.height < 4 || r.right < bl || r.left > br || r.bottom < bt || r.top > bb) continue;
+            var ix = Math.max(0, Math.min(br, r.right) - Math.max(bl, r.left));
+            var iy = Math.max(0, Math.min(bb, r.bottom) - Math.max(bt, r.top));
+            var inter = ix * iy;
+            var union = bArea + r.width * r.height - inter;
+            var iou = union > 0 ? inter / union : 0;
+            if (iou > bestScore) { bestScore = iou; best = el; }
+          }
+          if (!best) return "";
+          function cssPart(e) {
+            var tag = (e.tagName || "div").toLowerCase();
+            if (e.id && /^[A-Za-z_][\w-]*$/.test(e.id)) return tag + "#" + e.id;
+            var cls = typeof e.className === "string"
+              ? e.className.trim().split(/\s+/).filter(function(c){ return /^[A-Za-z_][\w-]*$/.test(c); }).slice(0, 2)
+              : [];
+            var out = tag + (cls.length ? "." + cls.join(".") : "");
+            if (e.parentElement) {
+              var sibs = Array.from(e.parentElement.children).filter(function(c){ return c.tagName === e.tagName; });
+              if (sibs.length > 1) out += ":nth-of-type(" + (sibs.indexOf(e) + 1) + ")";
+            }
+            return out;
+          }
+          var selector = cssPart(best);
+          if (best.parentElement && best.parentElement !== document.body && !best.id) {
+            selector = cssPart(best.parentElement) + " > " + selector;
+          }
+          var txt = (best.getAttribute("aria-label") || best.getAttribute("alt") || best.innerText || "").replace(/\s+/g, " ").trim().slice(0, 48);
+          return txt ? (selector + ' "' + txt + '"') : selector;
+        })(nx, ny, nw, nh);
+        """#
+        let nx = Double(normalizedRect.minX)
+        let ny = Double(normalizedRect.minY)
+        let nw = Double(normalizedRect.width)
+        let nh = Double(normalizedRect.height)
+        return await withCheckedContinuation { cont in
+            var resumed = false
+            let finish: @MainActor (String?) -> Void = { value in
+                guard !resumed else { return }
+                resumed = true
+                cont.resume(returning: value)
+            }
+            let jsTask = Task { @MainActor in
+                let raw = try? await made.callJavaScript(
+                    "return " + js,
+                    arguments: ["nx": nx, "ny": ny, "nw": nw, "nh": nh],
+                    contentWorld: .defaultClient
+                ) as? String
+                let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                finish(trimmed.isEmpty ? nil : trimmed)
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(400))
+                jsTask.cancel()
+                finish(nil)
+            }
+        }
+    }
 
     /// Identity of the currently live `WebPage`, used to discard stale async captures if the page is dropped or recreated.
     func currentPageObjectID() -> ObjectIdentifier? {
@@ -792,10 +922,17 @@ struct PageView: View {
     let tab: WebTab
     @State private var covered = true
     @State private var captureTask: Task<Void, Never>?
+    @State private var optionHeld = false
+    @State private var regionInteracting = false
+    @State private var pinnedRegions: [PinnedRegionMark] = []
+
+    private var regionOverlayActive: Bool {
+        tab.capturingRegion || optionHeld || regionInteracting
+    }
 
     var body: some View {
         let page = tab.page
-        ZStack(alignment: .bottom) {
+        ZStack {
             PinnedWebView(page: page, backForward: nav.split)
                 .overlay(alignment: .top) {
                     if covered, let shot = tab.snapshot {
@@ -811,26 +948,65 @@ struct PageView: View {
                     }
                 }
                 .overlay {
-                    if tab.capturingRegion {
+                    if !pinnedRegions.isEmpty {
+                        let liveScroll = tab.liveScrollOrigin
+                        PinnedRegionsOverlay(
+                            pins: pinnedRegions,
+                            resolveRect: { pin, size in
+                                let dx = (pin.scrollOrigin?.x ?? liveScroll.x) - liveScroll.x
+                                let dy = (pin.scrollOrigin?.y ?? liveScroll.y) - liveScroll.y
+                                return CGRect(
+                                    x: pin.normalizedRect.minX * size.width + dx,
+                                    y: pin.normalizedRect.minY * size.height + dy,
+                                    width: pin.normalizedRect.width * size.width,
+                                    height: pin.normalizedRect.height * size.height
+                                )
+                            }
+                        )
+                    }
+                }
+                .overlay {
+                    if regionOverlayActive {
                         RegionCaptureOverlay(
-                            onCapture: { viewRect, size in
-                                captureRegion(viewRect, in: size)
+                            onInteractionChanged: { active in
+                                regionInteracting = active
+                            },
+                            onCommitNote: { viewRect, size, note in
+                                regionInteracting = false
+                                captureRegion(viewRect, in: size, note: note)
                             },
                             onCancel: {
-                                withAnimation(Motion.quick) { tab.capturingRegion = false }
+                                withAnimation(Motion.quick) {
+                                    tab.capturingRegion = false
+                                    optionHeld = false
+                                    regionInteracting = false
+                                }
                             }
                         )
                         .transition(.opacity)
                     }
                 }
 
-            if !tab.capturingRegion, let sel = tab.selectedText {
-                SelectionQuotePill {
-                    quoteSelection(sel)
-                }
-                .padding(.bottom, 18)
+            if !regionOverlayActive, let sel = tab.selectedText {
+                FloatingTextOrbAnchor(
+                    selection: sel,
+                    onCopy: {
+                        Pasteboard.string = sel.text
+                        Haptics.copied()
+                    },
+                    onCommit: { note in
+                        annotateSelection(sel, note: note)
+                    }
+                )
             }
         }
+#if os(macOS)
+        .background(OptionKeyMonitorView { held in
+            if tab.url != nil, held != optionHeld {
+                withAnimation(Motion.quick) { optionHeld = held }
+            }
+        })
+#endif
             .onChange(of: page.title, initial: true) { _, title in
                 guard !title.isEmpty, title != tab.title else { return }
                 tab.title = title
@@ -844,6 +1020,7 @@ struct PageView: View {
                 captureTask = nil
                 tab.selectedText = nil
                 tab.capturingRegion = false
+                pinnedRegions = []
                 nav.saveTabs()
             }
             .onChange(of: page.isLoading) { _, loading in
@@ -853,6 +1030,7 @@ struct PageView: View {
                     captureTask = nil
                     tab.selectedText = nil
                     tab.capturingRegion = false
+                    pinnedRegions = []
                 } else if !covered {
                     // A finished navigation is what the page looks like now.
                     Task {
@@ -862,20 +1040,26 @@ struct PageView: View {
                 }
             }
             .onAppear { tab.loadSnapshotIfNeeded() }
+            .onReceive(NotificationCenter.default.publisher(for: .agentixComposerAnnotationsChanged)) { _ in
+                pinnedRegions = PinnedRegionMark.prune(pinnedRegions)
+            }
             .task(id: tab.id) { await reveal(page) }
             .onChange(of: nav.pane) { _, next in
                 if next != .web(tab.id), tab.capturingRegion {
                     tab.capturingRegion = false
+                    optionHeld = false
                 }
             }
             .onChange(of: nav.showPane) { _, shown in
                 if nav.split, !shown, tab.capturingRegion {
                     tab.capturingRegion = false
+                    optionHeld = false
                 }
             }
             .onChange(of: nav.drawer) { _, next in
                 if !nav.split, next != .swarm, tab.capturingRegion {
                     tab.capturingRegion = false
+                    optionHeld = false
                 }
             }
             .onDisappear {
@@ -883,25 +1067,34 @@ struct PageView: View {
                 captureTask?.cancel()
                 captureTask = nil
                 tab.capturingRegion = false
+                optionHeld = false
+                regionInteracting = false
                 tab.selectedText = nil
+                pinnedRegions = []
                 tab.capture(force: true)
                 tab.hiddenSince = .now
             }
     }
 
-    private func quoteSelection(_ sel: PreviewTextSelection) {
-        guard let formatted = PreviewQuote.formatText(
-            selected: sel.text,
-            source: tab.sourceLabel,
+    private func annotateSelection(_ sel: PreviewTextSelection, note: String) {
+        let label = tab.address.isEmpty ? (tab.title.isEmpty ? "Webpage" : tab.title) : tab.address
+        let src = DraftAnnotation.Source(kind: "web", label: label, location: tab.sourceLabel)
+        guard let ann = AnnotationCodec.makeText(
+            excerpt: sel.text,
+            note: note,
+            source: src,
             before: sel.before,
             after: sel.after
         ) else { return }
         tab.clearSelection()
-        nav.deliverPreviewQuote(formatted)
+        _ = nav.deliverPreviewAnnotation(ann)
     }
 
-    private func captureRegion(_ viewRect: CGRect, in containerSize: CGSize) {
-        withAnimation(Motion.quick) { tab.capturingRegion = false }
+    private func captureRegion(_ viewRect: CGRect, in containerSize: CGSize, note: String) {
+        withAnimation(Motion.quick) {
+            tab.capturingRegion = false
+            optionHeld = false
+        }
         guard containerSize.width > 0, containerSize.height > 0 else { return }
         let normalized = CGRect(
             x: viewRect.minX / containerSize.width,
@@ -909,25 +1102,41 @@ struct PageView: View {
             width: viewRect.width / containerSize.width,
             height: viewRect.height / containerSize.height
         )
-        let sourceQuote = PreviewQuote.formatRegionSource(source: tab.sourceLabel)
+        let label = tab.address.isEmpty ? (tab.title.isEmpty ? "Webpage" : tab.title) : tab.address
+        let location = tab.sourceLabel
         let expectedDraftID = nav.previewTargetDraftID()
         let expectedTabID = tab.id
         let expectedRevision = tab.navigationRevision
         let expectedPageID = tab.currentPageObjectID()
+        let capturedScrollOrigin = tab.liveScrollOrigin
         guard let expectedDraftID else { return }
 
         captureTask?.cancel()
         captureTask = Task {
-            guard let attachment = await tab.captureRegion(normalized) else { return }
+            async let shotTask = tab.captureRegion(normalized)
+            async let domTask = tab.probeDOMHint(in: normalized)
+            guard let attachment = await shotTask else { return }
+            let domHint = await domTask
             guard !Task.isCancelled,
                   tab.id == expectedTabID,
                   tab.navigationRevision == expectedRevision,
                   tab.currentPageObjectID() == expectedPageID else { return }
-            nav.deliverPreviewRegion(
-                attachment: attachment,
-                sourceQuote: sourceQuote,
-                expectedDraftID: expectedDraftID
+            let ann = AnnotationCodec.makeRegion(
+                source: .init(kind: "web", label: label, location: location),
+                rect: .init(normalized),
+                attachmentID: "",
+                attachmentName: attachment.name,
+                note: note,
+                domHint: domHint
             )
+            if nav.deliverPreviewAnnotation(ann, attachment: attachment, expectedDraftID: expectedDraftID) {
+                pinnedRegions.append(PinnedRegionMark(
+                    annotationID: ann.id,
+                    index: pinnedRegions.count + 1,
+                    normalizedRect: normalized,
+                    scrollOrigin: capturedScrollOrigin
+                ))
+            }
         }
     }
 
@@ -967,6 +1176,7 @@ private struct PinnedWebView: View {
 
     var body: some View {
         WebView(page)
+            .writingToolsBehavior(.disabled)
             .webViewBackForwardNavigationGestures(backForward ? .enabled : .disabled)
             .clipped()
     }
@@ -992,6 +1202,7 @@ private struct PinnedWebView: UIViewControllerRepresentable {
         // page's own history is on the bottom bar.
         AnyView(
             WebView(page)
+                .writingToolsBehavior(.disabled)
                 .webViewBackForwardNavigationGestures(backForward ? .enabled : .disabled)
         )
     }
@@ -1204,23 +1415,34 @@ struct PhoneWebPage: View {
 /// Breaks the `WKUserContentController` -> handler retain cycle for webpage text selection tracking.
 @MainActor
 private final class WebSelectionHandler: NSObject, WKScriptMessageHandler {
-    private let onUpdate: (PreviewTextSelection?) -> Void
+    private let onUpdate: (PreviewTextSelection?, CGPoint?) -> Void
 
-    init(onUpdate: @escaping (PreviewTextSelection?) -> Void) {
+    init(onUpdate: @escaping (PreviewTextSelection?, CGPoint?) -> Void) {
         self.onUpdate = onUpdate
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any] else { return }
+        let scrollOrigin: CGPoint? = if let sx = body["scrollX"] as? Double, let sy = body["scrollY"] as? Double {
+            CGPoint(x: sx, y: sy)
+        } else {
+            nil
+        }
         let rawText = ((body["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawText.isEmpty else {
-            onUpdate(nil)
+            onUpdate(nil, scrollOrigin)
             return
         }
         let text = String(rawText.prefix(ComposerQuote.maxLength))
         let maxCtx = PreviewQuote.contextRadius * 2
         let before = String(((body["before"] as? String) ?? "").suffix(maxCtx))
         let after = String(((body["after"] as? String) ?? "").prefix(maxCtx))
-        onUpdate(PreviewTextSelection(text: text, before: before, after: after))
+        var anchorRect: CGRect?
+        if let r = body["rect"] as? [String: Any],
+           let x = r["x"] as? Double, let y = r["y"] as? Double,
+           let w = r["w"] as? Double, let h = r["h"] as? Double {
+            anchorRect = CGRect(x: x, y: y, width: w, height: h)
+        }
+        onUpdate(PreviewTextSelection(text: text, before: before, after: after, anchorRect: anchorRect), scrollOrigin)
     }
 }
