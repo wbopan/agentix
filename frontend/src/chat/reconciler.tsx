@@ -327,7 +327,7 @@ export function createReconciler(deps: ReconcilerDeps) {
     scroll.setInRenderChat(true);
     try {
       ensureTranscriptShell();
-      const rawAnimate = blockNodes.size > 0 && !preservePrepend && !forceScrollBottom && !noAnimate && !root.classList.contains("arriving");
+      const rawAnimate = blockNodes.size > 0 && !preservePrepend && !forceScrollBottom && !noAnimate && !scroll.isArriving();
 
       const parts = partitionItems(appState.itemsOrder, itemSeenBatch);
       const pendingItems = parts.pendingItems;
@@ -510,7 +510,16 @@ export function createReconciler(deps: ReconcilerDeps) {
       const enteringEls: HTMLElement[] = [];
       const updatedAgentEls: HTMLElement[] = [];
       const updatedHeights: [HTMLElement, number][] = [];
-      const cardMorphs: [HTMLElement, DOMRect, string][] = [];
+      const cardMorphs: [HTMLElement, DOMRect, string, boolean][] = [];
+      const cardContentSig = (b: ChatBlock): string => {
+        if (b.type !== "card") return "";
+        const picked = b.msgId ? (localCardChoices.get(b.msgId) || "") : "";
+        return `${b.msgId || ""}|${picked}|${JSON.stringify(b.card || {})}|${JSON.stringify(b.cardDesign || {})}`;
+      };
+      const cardReceiptSig = (b: ChatBlock): string => {
+        if (b.type !== "card" || !b.receipt) return "";
+        return `${b.receipt.actionId}:${b.receipt.doneLabel || b.receipt.label}`;
+      };
       const userElsToSync: { el: HTMLElement; forceMeasure: boolean }[] = [];
       let liveUpdate: { el: HTMLElement; block: ChatBlock } | null = null;
       let staggerIdx = 0;
@@ -551,7 +560,16 @@ export function createReconciler(deps: ReconcilerDeps) {
           el.dataset.blockId = block.id;
           const portalId = isPortalBlock ? `p:${++portalSeq}` : undefined;
           if (portalId) el.dataset.portalId = portalId;
-          entry = { el, sig, key, portalId, textLength: text === null ? 0 : text.length };
+          entry = {
+            el,
+            sig,
+            key,
+            portalId,
+            text: text === null ? undefined : text,
+            textLength: text === null ? 0 : text.length,
+            cardSig: cardContentSig(block),
+            receiptSig: cardReceiptSig(block),
+          };
           if (portalId) {
             portals.set(portalId, el, renderTranscriptBlock(block, ctx, blockEnv));
             committedPortal = true;
@@ -611,18 +629,23 @@ export function createReconciler(deps: ReconcilerDeps) {
           }
           blockNodes.set(block.id, entry);
         } else if (entry.sig !== sig) {
+          const textChanged = text !== null && entry.text !== text;
+          const nextCardSig = cardContentSig(block);
+          const nextReceiptSig = cardReceiptSig(block);
+          const cardChanged = block.type === "card" && (entry.cardSig !== nextCardSig || entry.receiptSig !== nextReceiptSig);
+          const receiptChanged = block.type === "card" && entry.receiptSig !== nextReceiptSig && Boolean(nextReceiptSig);
           if (entry.el.classList.contains("user-in")) entry.el.classList.remove("user-in");
-          if (patchAnimate && block.type === "card" && entry.el.isConnected) {
+          if (patchAnimate && block.type === "card" && cardChanged && entry.el.isConnected) {
             const oldCard = entry.el.querySelector<HTMLElement>(".icard");
             const fromRect = oldCard ? oldCard.getBoundingClientRect() : null;
             const fromRadius = oldCard ? getComputedStyle(oldCard).borderRadius : "";
-            if (fromRect && fromRect.height > 0) cardMorphs.push([entry.el, fromRect, fromRadius]);
+            if (fromRect && fromRect.height > 0) cardMorphs.push([entry.el, fromRect, fromRadius, receiptChanged]);
             else updatedHeights.push([entry.el, entry.el.offsetHeight]);
-          } else if (patchAnimate && (text === null || block.explicit) && entry.el.isConnected) {
+          } else if (patchAnimate && ((text === null && block.type !== "card") || (block.explicit && textChanged)) && entry.el.isConnected) {
             const from = entry.el.offsetHeight;
             updatedHeights.push([entry.el, from]);
             grown.push([entry.el, from]);
-            if (block.type === "agent" && block.explicit) updatedAgentEls.push(entry.el);
+            if (block.type === "agent" && block.explicit && textChanged) updatedAgentEls.push(entry.el);
           } else if (entry.el.isConnected) {
             updatedHeights.push([entry.el, entry.el.offsetHeight]);
           }
@@ -634,7 +657,10 @@ export function createReconciler(deps: ReconcilerDeps) {
             portals.set(entry.portalId, entry.el, renderTranscriptBlock(block, ctx, blockEnv));
             committedPortal = true;
           }
+          entry.text = text === null ? undefined : text;
           entry.textLength = text === null ? 0 : text.length;
+          entry.cardSig = nextCardSig;
+          entry.receiptSig = nextReceiptSig;
           entry.sig = sig;
           entry.key = key;
         }
@@ -749,7 +775,7 @@ export function createReconciler(deps: ReconcilerDeps) {
           motion.syncElementAnims(body);
         }
       }
-      for (const [wrapEl, fromRect, fromRadius] of cardMorphs) {
+      for (const [wrapEl, fromRect, fromRadius, receiptChanged] of cardMorphs) {
         const nextCard = wrapEl.querySelector<HTMLElement>(".icard");
         if (nextCard) {
           const anim = motion.animateBoxFrom(nextCard, fromRect, fromRadius, { duration: motionMs(260), morphWidth: false });
@@ -757,10 +783,12 @@ export function createReconciler(deps: ReconcilerDeps) {
             const shrink = fromRect.height - nextCard.getBoundingClientRect().height;
             if (shrink > 0.5) scroll.preserveFloor(shrink);
           }
-          const receiptEl = nextCard.querySelector<HTMLElement>(".icard-receipt");
-          if (receiptEl) {
-            receiptEl.classList.add("morph-in");
-            motion.syncElementAnims(receiptEl);
+          if (receiptChanged) {
+            const receiptEl = nextCard.querySelector<HTMLElement>(".icard-receipt");
+            if (receiptEl) {
+              receiptEl.classList.add("morph-in");
+              motion.syncElementAnims(receiptEl);
+            }
           }
         } else if (wrapEl.isConnected) {
           const shrink = fromRect.height - wrapEl.offsetHeight;

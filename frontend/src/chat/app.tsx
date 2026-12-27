@@ -38,7 +38,7 @@ import "../fileview/main";
   const msgContextMenu = document.getElementById("msg-context-menu") as HTMLElement;
 
   installSpinnerObserver(root);
-  installImageArrivalListener(root);
+  installImageArrivalListener(root, () => scroll?.isArriving() ?? false);
 
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const nativeHandler = window.webkit?.messageHandlers?.swarm || null;
@@ -503,6 +503,7 @@ import "../fileview/main";
         const sid = typeof msg.sessionId === "string" ? msg.sessionId : null;
         const promotedFrom = typeof msg.promotedFrom === "string" ? msg.promotedFrom : "";
         const promoted = Boolean(appState.screen === "chat" && promotedFrom && appState.sessionId === promotedFrom && sid && sid !== promotedFrom);
+        const hadVisibleChat = appState.screen === "chat" && reconciler.blockNodes.size > 0 && !root.classList.contains("arriving");
         const changed = (appState.screen !== "chat" || appState.sessionId !== sid) && !promoted;
         if (changed) reloadSessionImgDims();
         if (changed || promoted) agents.agentLabelsMissed();
@@ -581,10 +582,14 @@ import "../fileview/main";
 
         const hadRenderedBlocks = reconciler.blockNodes.size > 0;
         const coldArrival = !changed && !hadRenderedBlocks && appState.itemsOrder.length > 0;
-        const sameSessionRefresh = !changed && !prepended && hadRenderedBlocks && !root.classList.contains("arriving");
+        const sameSessionRefresh = !changed && !prepended && hadRenderedBlocks && !scroll.isArriving();
         const nativeCover = Boolean(msg.nativeCover);
+        // When swapping directly between two already-ready chats without a native snapshot cover
+        // (macOS), skip adding `#root.arriving` before layout so the new transcript renders and
+        // parks at bottom in one atomic frame without a blank paper white flash.
+        const preferInstantSwap = changed && hadVisibleChat && !nativeCover && !appState.loading && !appState.refreshing && appState.itemsOrder.length > 0;
 
-        if (changed || coldArrival) scroll.prepareArrive(nativeCover);
+        if ((changed || coldArrival) && !preferInstantSwap) scroll.prepareArrive(nativeCover);
         reconciler.renderChat({
           forceScrollBottom: changed || coldArrival,
           preservePrepend: prepended,
@@ -593,7 +598,13 @@ import "../fileview/main";
           promotedFrom: promoted ? promotedFrom : undefined,
           nativeCover,
         });
-        if (changed || coldArrival) scroll.arrive(nativeCover);
+        if (changed || coldArrival) {
+          if (preferInstantSwap && !reconciler.isFillingOlder()) {
+            scroll.arriveInstant();
+          } else {
+            scroll.arrive(nativeCover);
+          }
+        }
         break;
       }
 

@@ -1716,6 +1716,7 @@ final class Nav {
             let promoting = previousCurrent.flatMap { appModel?.createdNew[$0] } == target
             if target != previousCurrent {
                 activatePaneLayout(for: target)
+#if os(iOS)
                 pendingSplit = split && showPane && !promoting && rootHost.presentedSession != target ? target : nil
                 if let pending = pendingSplit {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
@@ -1723,6 +1724,9 @@ final class Nav {
                         withAnimation(Motion.arrive) { self.pendingSplit = nil }
                     }
                 }
+#else
+                pendingSplit = nil
+#endif
             }
             if !isNavigatingMainHistory {
                 if promoting, let previousCurrent {
@@ -2435,7 +2439,6 @@ struct RootView: View {
                                 .background(MacSwipeRegionAnchor(region: .main))
                         }
                         .background(MacSwipeRegionAnchor(region: .detailContainer))
-                        .splitCover(nav.pendingSplit)
                         .fadeSwap(nav.showPane ? nav.current : nil)
                     }
                 }

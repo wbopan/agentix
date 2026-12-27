@@ -518,7 +518,7 @@ final class ChatWebHost {
         // Links get the system menu on right click; the page asks for its own menus.
         webView.wantsLayer = true
         webView.allowsLinkPreview = false
-        webView.underPageBackgroundColor = .clear
+        webView.underPageBackgroundColor = .systemBackground
 #else
         // Pin LTR semantics explicitly so UIKit never lays out scroll indicators on the left edge.
         webView.semanticContentAttribute = .forceLeftToRight
@@ -882,20 +882,22 @@ final class ChatWebHost {
 #endif
         scrollIndicatorPolicy.beginSwap()
         syncVerticalScrollIndicator()
+#if os(iOS)
         if swapCover == nil {
             if ready, webView.alpha == 1, let cover = PageTransition.cover(webView, bottom: 0) {
                 swapCover = cover
             } else {
-#if os(iOS)
                 webView.layer.removeAllAnimations()
                 webView.alpha = 0
-#endif
             }
         }
-#if os(iOS)
         swapAwaitsArrived = key.hasPrefix("session:")
 #else
-        swapAwaitsArrived = swapCover == nil && key.hasPrefix("session:")
+        // macOS WKWebView draws out-of-process, so a synchronous old-frame snapshot is not
+        // available; covering it with a solid paper VeilView caused a full-page white flash on
+        // every switch (and dropped after 2 rAFs while `#root.arriving` was still hidden).
+        // Let the web page swap and park synchronously in one frame and wait for `arrived`.
+        swapAwaitsArrived = key.hasPrefix("session:")
 #endif
         if MotionProbe.enabled { MotionProbe.log("swap \(key) cover=\(swapCover != nil) ready=\(ready) window=\(webView.window != nil)") }
         return true

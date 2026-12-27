@@ -389,7 +389,10 @@ export interface BlockEntry {
   el: HTMLElement;
   sig: string;
   key: string | null;
+  text?: string;
   textLength?: number;
+  cardSig?: string;
+  receiptSig?: string;
   itemIds?: string[];
   kept?: boolean;
   portalId?: string;
