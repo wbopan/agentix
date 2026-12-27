@@ -773,6 +773,8 @@ async function runUserBubbleTest(browser, baseUrl, outDir) {
       const r3 = u3?.querySelector(".user-text")?.getBoundingClientRect();
       const r4 = u4?.querySelector(".user-text")?.getBoundingClientRect();
       const rt4 = t4?.getBoundingClientRect();
+      const agentBubble = document.querySelector(".transcript-blocks .agent-bubble");
+      const agentTailDisplay = agentBubble ? getComputedStyle(agentBubble, "::after").display : "";
       return {
         bg: b1?.backgroundColor,
         ink: b1?.color,
@@ -800,6 +802,7 @@ async function runUserBubbleTest(browser, baseUrl, outDir) {
         burstGap: (r3 && r4) ? (r4.top - r3.bottom) : 999,
         u5Clamped: Boolean(u5?.classList.contains("clamp")),
         t5Display: cs(t5)?.display,
+        agentTailDisplay,
       };
     });
 
@@ -826,11 +829,13 @@ async function runUserBubbleTest(browser, baseUrl, outDir) {
     assert(m.timeSepSize > 0 && m.timeSepSize <= m.bodyFontSize - 3, `${c.name}: .time-sep should be quiet sub-size (got ${m.timeSepSize} vs body ${m.bodyFontSize})`);
     if (c.platform === "mac") {
       assert(m.t5Display === "none", `${c.name}: macOS desktop bubbles omit iOS message tail (display=${m.t5Display})`);
+      assert(m.agentTailDisplay === "none", `${c.name}: macOS agent bubbles omit iOS message tail (display=${m.agentTailDisplay})`);
     } else {
       assert(m.t3Opacity === 0, `${c.name}: non-final burst bubble tail should hide (opacity=${m.t3Opacity})`);
       assert(m.t4Opacity === 1, `${c.name}: final burst bubble tail should show (opacity=${m.t4Opacity})`);
       assert(m.t4Overhang <= 0.6, `${c.name}: iOS 26 bottom tail must not overhang right edge (overhang=${m.t4Overhang.toFixed(2)}px)`);
       assert(m.u5Clamped && m.t5Display !== "none", `${c.name}: standalone clamped bubble keeps tail when Show More is inside bubble (clamped=${m.u5Clamped}, display=${m.t5Display})`);
+      assert(m.agentTailDisplay !== "none", `${c.name}: iOS agent bubble keeps tail (display=${m.agentTailDisplay})`);
     }
     assert(m.u5Clamped, `${c.name}: standalone long bubble should clamp`);
     assert(m.burstGap >= 2 && m.burstGap <= 6.5, `${c.name}: consecutive burst gap should be tight (~4px, got ${m.burstGap.toFixed(1)}px)`);

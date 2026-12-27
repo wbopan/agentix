@@ -66,6 +66,7 @@ html[data-platform="ios"]:not([data-phone="1"]) {
 html[data-platform="mac"] {
   --r-card: 18px;
   --r-bubble: 16px;
+  --r-media: 12px;
   --r-block: 12px;
   --r-tile: 10px;
   --r-row: 8px;

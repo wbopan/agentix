@@ -479,7 +479,7 @@ struct ChatView: View {
 
 #if os(macOS)
     private var isUnfocusedDualPane: Bool {
-        nav.split && nav.showPane && nav.pane.isAgent && (nav.keys.paneFocused != inPane)
+        nav.split && nav.showPane && !nav.paneCoversMain && nav.paneMember != nil && (nav.keys.paneFocused != inPane)
     }
 
     private func syncComposerDimming() {

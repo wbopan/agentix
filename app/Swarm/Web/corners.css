@@ -43,6 +43,8 @@
 /* macOS desktop overrides matching Theme.swift Corner & tokens.css html[data-platform="mac"] */
 html[data-platform="mac"] .user-card,
 html[data-platform="mac"] .transcript-blocks .agent-body { -webkit-mask-box-image: var(--sq-16); }
+html[data-platform="mac"] .user-media-grid,
+html[data-platform="mac"] .user-media-grid.count-1 .user-media-tile { -webkit-mask-box-image: var(--sq-12); }
 html[data-platform="mac"] .user-file-chip,
 html[data-platform="mac"] .md-alert,
 html[data-platform="mac"] .question-opt,

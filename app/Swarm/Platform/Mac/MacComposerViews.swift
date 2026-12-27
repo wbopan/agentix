@@ -67,11 +67,17 @@ struct MacComposerPanelView: View {
                     .glassPanel(.capsule)
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
             } else {
-                let quiet = state.dimmed && !hoveringPanel && state.text.isEmpty && state.voicePhase == .idle
+                let quiet = state.dimmed
+                    && !hoveringPanel
+                    && !state.isDropTargeted
+                    && state.text.isEmpty
+                    && state.attachments.isEmpty
+                    && state.annotations.isEmpty
+                    && state.voicePhase == .idle
                 mainPanel
                     .opacity(quiet ? 0.68 : 1)
                     .onHover { hoveringPanel = $0 }
-                    .animation(quickAnim, value: quiet)
+                    .animation(reduceMotion ? nil : Motion.quick, value: quiet)
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
         }

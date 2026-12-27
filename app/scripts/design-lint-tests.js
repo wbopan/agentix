@@ -369,6 +369,15 @@ const cases = [
     },
     expectCount: 0,
   },
+  {
+    name: "detects Mac Corner token parity drift between tokens.css and Theme.swift",
+    files: {
+      "ios/Swarm/Web/tokens.css": ":root {\n  --r-card: 24px; --r-bubble: 22px; --r-block: 14px; --r-tile: 12px; --r-row: 10px; --r-mark: 5px;\n  --t-quick: .15s; --t-standard: .2s; --t-slow: .3s; --t-leave: .15s; --t-arrive: .2s; --t-wait: 1s;\n  --pad-x: 16px; --edge-swipe: 56px;\n}\nhtml[data-platform=\"mac\"] {\n  --r-card: 18px; --r-bubble: 16px; --r-block: 12px; --r-tile: 10px; --r-row: 8px;\n}\n",
+      "ios/Swarm/Theme.swift": "enum Corner {\n#if !os(macOS)\n  static let card: CGFloat = 24\n  static let bubble: CGFloat = 22\n  static let block: CGFloat = 14\n  static let tile: CGFloat = 12\n  static let row: CGFloat = 10\n  static let mark: CGFloat = 5\n#else\n  static let card: CGFloat = 20\n  static let bubble: CGFloat = 16\n  static let block: CGFloat = 12\n  static let tile: CGFloat = 10\n  static let row: CGFloat = 8\n  static let mark: CGFloat = 5\n#endif\n  static func icon(_ s: CGFloat) -> CGFloat { s }\n}\nenum Motion {\n  static let quick = Animation.easeOut(duration: 0.15)\n  static let standard = Animation.snappy(duration: 0.2)\n  static let slow = Animation.snappy(duration: 0.3)\n  static let leave = Animation.easeIn(duration: 0.15)\n  static let arrive = Animation.easeOut(duration: 0.2)\n  static let leaveTime: TimeInterval = 0.15\n  static let arriveTime: TimeInterval = 0.2\n  static let quickTime: TimeInterval = 0.15\n  static let wait: TimeInterval = 1\n}\nenum Space {\n  static let side: CGFloat = 16\n  static let edgeSwipe: CGFloat = 56\n}\n",
+    },
+    expectCount: 1,
+    expect: /tokens: Mac --r-card is 18, Corner\.card is 20/,
+  },
 ];
 
 for (const tc of cases) {

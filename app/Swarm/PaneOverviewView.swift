@@ -204,7 +204,14 @@ struct PaneOverviewView: View {
     }
 
     private func filterStrip(filters: [OverviewFilter], selected: OverviewFilter) -> some View {
-        HStack(spacing: 2) {
+#if os(macOS)
+        let padH: CGFloat = 6
+        let padV: CGFloat = 5
+#else
+        let padH: CGFloat = 8
+        let padV: CGFloat = 7
+#endif
+        return HStack(spacing: 2) {
             ForEach(filters, id: \.self) { tab in
                 let isSelected = tab == selected
                 let count = filterCount(for: tab)
@@ -220,16 +227,19 @@ struct PaneOverviewView: View {
                             .font(.ui(size: 13, weight: isSelected ? .semibold : .medium))
                             .foregroundStyle(isSelected ? Color.primary : Color.ink2)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.9)
                         if let count {
                             Text("\(count)")
                                 .font(.ui(size: 11, weight: .medium))
                                 .monospacedDigit()
                                 .foregroundStyle(Color(.tertiaryLabel))
+                                .lineLimit(1)
+                                .fixedSize()
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                    .padding(.horizontal, padH)
+                    .padding(.vertical, padV)
                     .background {
                         if isSelected {
                             Capsule()
@@ -241,7 +251,9 @@ struct PaneOverviewView: View {
                     .hitArea(.capsule)
                 }
                 .buttonStyle(.plain)
+                .contentShape(.capsule)
                 .padHoverHighlight()
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
         .padding(3)
@@ -591,6 +603,7 @@ struct PaneOverviewView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 2)
         .background(Color.overviewWell, in: shape)
+        .clipShape(shape)
         .overlay(shape.strokeBorder(Color.cardHairline, lineWidth: 0.5))
     }
 
