@@ -27,15 +27,21 @@ attachSync();
 
 window.Page = {
   reply,
-  init(o: { platform?: string; theme?: string; top?: number; launch?: { channel?: string } }) {
+  init(o: { platform?: string; theme?: string; top?: number; windowActive?: boolean; launch?: { channel?: string } }) {
     S.platform = o.platform || "ios";
     S.channel = (o.launch && o.launch.channel) || null;
     document.documentElement.dataset.platform = S.platform;
     applyTheme(o.theme || "light");
+    if (typeof o.windowActive === "boolean") {
+      document.documentElement.classList.toggle("window-blurred", !o.windowActive);
+    }
     if (o.top != null) document.documentElement.style.setProperty("--top", `${o.top}px`);
     start(loadAll);
   },
   setTheme: applyTheme,
+  setWindowActive(active: boolean) {
+    document.documentElement.classList.toggle("window-blurred", !active);
+  },
   setTop(px: number) { document.documentElement.style.setProperty("--top", `${px}px`); },
   select,
   pinch: pinchFromApp,

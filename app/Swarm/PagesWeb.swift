@@ -1,6 +1,9 @@
 import AgentixCore
 import SwiftUI
 import WebKit
+#if os(macOS)
+import AppKit
+#endif
 
 // The Wiki and Channels pages: a native header (title, toolbar buttons, channel menu) over a
 // rendering-focused web surface (`Web/pages.html` for Wiki Markdown editing and `Web/channels.html`
@@ -10,6 +13,50 @@ import WebKit
 private final class QuietPageWebView: WKWebView {
 #if os(macOS)
     @objc var allowsWritingToolsAffordance: Bool { false }
+    var onWindowActiveChange: ((Bool) -> Void)?
+    private nonisolated(unsafe) var windowActiveObservers: [NSObjectProtocol] = []
+
+    deinit {
+        for observer in windowActiveObservers { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    func clearWindowActiveObservers() {
+        for observer in windowActiveObservers { NotificationCenter.default.removeObserver(observer) }
+        windowActiveObservers.removeAll()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        clearWindowActiveObservers()
+        guard let window else { return }
+        let center = NotificationCenter.default
+        let winNames: [Notification.Name] = [
+            NSWindow.didBecomeMainNotification,
+            NSWindow.didResignMainNotification,
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didResignKeyNotification,
+        ]
+        let appNames: [Notification.Name] = [
+            NSApplication.didBecomeActiveNotification,
+            NSApplication.didResignActiveNotification,
+        ]
+        windowActiveObservers = winNames.map { name in
+            center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.syncWindowActive() }
+            }
+        } + appNames.map { name in
+            center.addObserver(forName: name, object: NSApp, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.syncWindowActive() }
+            }
+        }
+        syncWindowActive()
+    }
+
+    private func syncWindowActive() {
+        guard let window else { return }
+        let active = NSApp.isActive && (window.isMainWindow || window.isKeyWindow)
+        onWindowActiveChange?(active)
+    }
 #endif
 }
 
@@ -32,6 +79,7 @@ final class PageWebHost {
     @ObservationIgnored private let page: String
     @ObservationIgnored private var tab: String
     @ObservationIgnored private var theme = "light"
+    @ObservationIgnored private var windowActive = true
     @ObservationIgnored private let handler = PageMessageProxy()
 
     init(page: String, tab: String = "", file: String = "pages.html") {
@@ -41,10 +89,14 @@ final class PageWebHost {
         config.writingToolsBehavior = .none
         ChatWebHost.enableSystemAppearance(config.preferences)
         config.userContentController.add(handler, name: "page")
-        webView = QuietPageWebView(frame: .zero, configuration: config)
+        let quiet = QuietPageWebView(frame: .zero, configuration: config)
+        webView = quiet
         BugReport.watch(webView, name: page)
 #if os(macOS)
         webView.wantsLayer = true
+        quiet.onWindowActiveChange = { [weak self] active in
+            self?.setWindowActive(active)
+        }
 #else
         webView.semanticContentAttribute = .forceLeftToRight
         webView.isOpaque = false
@@ -77,6 +129,12 @@ final class PageWebHost {
         guard value != theme else { return }
         theme = value
         run("Page.setTheme(\(Self.literal(value)))")
+    }
+
+    func setWindowActive(_ active: Bool) {
+        guard active != windowActive else { return }
+        windowActive = active
+        run("Page.setWindowActive && Page.setWindowActive(\(active ? "true" : "false"))")
     }
 
     func command(_ name: String) { run("Page.command(\(Self.literal(name)))") }
@@ -117,6 +175,12 @@ final class PageWebHost {
         onMessage = nil
         onLooks = nil
         handler.host = nil
+#if os(macOS)
+        if let quiet = webView as? QuietPageWebView {
+            quiet.onWindowActiveChange = nil
+            quiet.clearWindowActiveObservers()
+        }
+#endif
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "page")
         webView.stopLoading()
     }
@@ -161,7 +225,7 @@ final class PageWebHost {
             if let v = d.string(forKey: "memoryFile") { launch["file"] = v }
             if let v = d.string(forKey: "memoryDays") { launch["days"] = v }
             launch.merge(launchExtra) { _, new in new }
-            let opts: [String: Any] = ["page": page, "tab": tab, "theme": theme, "platform": isMac ? "mac" : "ios", "launch": launch, "top": Double(top)]
+            let opts: [String: Any] = ["page": page, "tab": tab, "theme": theme, "platform": isMac ? "mac" : "ios", "windowActive": windowActive, "launch": launch, "top": Double(top)]
             let json = (try? JSONSerialization.data(withJSONObject: opts)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
             ready = true
             webView.evaluateJavaScript("Page.init(\(json))")

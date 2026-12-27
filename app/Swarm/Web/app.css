@@ -352,27 +352,6 @@ html[data-theme="light"] body {
   }
 }
 
-@media (prefers-contrast: more) {
-  :root,
-  html[data-theme="light"] {
-    --line: rgba(0, 0, 0, .34);
-    --line-soft: rgba(0, 0, 0, .20);
-    --icard-line: rgba(0, 0, 0, .28);
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --line: rgba(255, 255, 255, .36);
-      --line-soft: rgba(255, 255, 255, .20);
-      --icard-line: rgba(255, 255, 255, .30);
-    }
-  }
-  html[data-theme="dark"] {
-    --line: rgba(255, 255, 255, .36);
-    --line-soft: rgba(255, 255, 255, .20);
-    --icard-line: rgba(255, 255, 255, .30);
-  }
-}
-
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 
@@ -460,11 +439,11 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible {
 .question-title,
 .question-answer,
 .bpanel-line,
-.fv-md {
+.artifact-doc {
   text-autospace: normal;
   hanging-punctuation: first allow-end last;
 }
-.fv-md,
+.artifact-doc,
 .icard-section-body,
 .question-title,
 .question-answer,
@@ -480,7 +459,8 @@ samp,
 .md-math,
 .katex,
 .fv-code,
-.fv-table-wrap,
+.fv-table-card,
+.fv-data-table,
 .fv-insp-val {
   text-autospace: no-autospace;
   text-wrap: auto;
@@ -1367,6 +1347,28 @@ html[data-platform="mac"] {
   --agent-bubble: light-dark(color-mix(in srgb, #767680 10%, var(--paper)), color-mix(in srgb, #ffffff 9%, var(--paper)));
   --agent-pad-y: 10px;
   --agent-pad-x: 15px;
+}
+
+/* High-contrast hairline boost (placed after the :root bubble/card tokens so auto theme wins). */
+@media (prefers-contrast: more) {
+  :root,
+  html[data-theme="light"] {
+    --line: rgba(0, 0, 0, .34);
+    --line-soft: rgba(0, 0, 0, .20);
+    --icard-line: rgba(0, 0, 0, .28);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --line: rgba(255, 255, 255, .36);
+      --line-soft: rgba(255, 255, 255, .20);
+      --icard-line: rgba(255, 255, 255, .30);
+    }
+  }
+  html[data-theme="dark"] {
+    --line: rgba(255, 255, 255, .36);
+    --line-soft: rgba(255, 255, 255, .20);
+    --icard-line: rgba(255, 255, 255, .30);
+  }
 }
 .transcript-blocks [data-block-type="agent"] {
   position: relative;

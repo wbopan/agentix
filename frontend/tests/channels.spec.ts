@@ -153,6 +153,14 @@ async function runChannelsTest(browser, baseUrl, outDir) {
   checkNames(nm, "All Channels fitted");
   assert(nm.cap === 28 && nm.shown > 18 && nm.shown < st.nodes, `channels: a Mac graph names 19–28 of its 40 agents: ${JSON.stringify(nm)}`);
   assert(nm.others > 0, `channels: the diagram's lanes and post chips draw badges too: ${JSON.stringify(nm)}`);
+  const blurCheck = await page.evaluate(() => {
+    window.Page.setWindowActive(false);
+    const blurred = document.documentElement.classList.contains("window-blurred");
+    window.Page.setWindowActive(true);
+    const active = !document.documentElement.classList.contains("window-blurred");
+    return { blurred, active };
+  });
+  assert(blurCheck.blurred && blurCheck.active, `channels: setWindowActive toggles html.window-blurred: ${JSON.stringify(blurCheck)}`);
   // Hovering a mark whose name is hidden shows its name.
   const hidden = await page.evaluate(() => {
     const gr = document.querySelector("#graph").getBoundingClientRect();

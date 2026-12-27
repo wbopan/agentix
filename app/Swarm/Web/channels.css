@@ -210,8 +210,20 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: def
     -apple-visual-effect: -apple-system-glass-material;
   }
 }
+@supports (-apple-visual-effect: -apple-system-glass-material-subdued) {
+  html[data-platform="mac"].window-blurred #zoom,
+  html[data-platform="mac"].window-blurred #gset,
+  html[data-platform="mac"].window-blurred #grange,
+  html[data-platform="mac"].window-blurred #gcard {
+    -apple-visual-effect: -apple-system-glass-material-subdued;
+  }
+}
 @media (prefers-reduced-transparency: reduce) {
-  #zoom, #gset, #grange, #gcard {
+  #zoom, #gset, #grange, #gcard,
+  html[data-platform="mac"].window-blurred #zoom,
+  html[data-platform="mac"].window-blurred #gset,
+  html[data-platform="mac"].window-blurred #grange,
+  html[data-platform="mac"].window-blurred #gcard {
     -apple-visual-effect: none;
     background: var(--paper);
     box-shadow: 0 1px 4px rgba(0,0,0,.18);

@@ -206,6 +206,33 @@ async function runRuntimeTest(browser, baseUrl) {
     await page.waitForSelector(".atile .av");
     await page.waitForSelector(".ustack");
     assert((await page.$$(".atiles .atile")).length === 2, `${vp.name}: one tile per account`);
+    const cornerCheck = await page.evaluate(() => {
+      const supportsSquircle = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("corner-shape", "squircle");
+      const atile = document.querySelector(".atile");
+      const ecard = document.querySelector(".ecard");
+      const atileCS = atile ? getComputedStyle(atile) : null;
+      const ecardCS = ecard ? getComputedStyle(ecard) : null;
+      return {
+        supportsSquircle,
+        atileCorner: atileCS ? atileCS.getPropertyValue("corner-shape").trim() : null,
+        ecardCorner: ecardCS ? ecardCS.getPropertyValue("corner-shape").trim() : null,
+        atileMask: atileCS ? atileCS.getPropertyValue("-webkit-mask-box-image").trim() : null,
+        ecardMask: ecardCS ? ecardCS.getPropertyValue("-webkit-mask-box-image").trim() : null,
+      };
+    });
+    if (cornerCheck.supportsSquircle) {
+      assert(
+        /squircle|superellipse\(2\)/.test(cornerCheck.atileCorner || "") &&
+          /squircle|superellipse\(2\)/.test(cornerCheck.ecardCorner || ""),
+        `${vp.name}: .atile and .ecard must use native corner-shape squircle: ${JSON.stringify(cornerCheck)}`
+      );
+    } else {
+      assert(
+        cornerCheck.atileMask && cornerCheck.atileMask !== "none" &&
+          cornerCheck.ecardMask && cornerCheck.ecardMask !== "none",
+        `${vp.name}: .atile and .ecard must fall back to corners.js mask: ${JSON.stringify(cornerCheck)}`
+      );
+    }
     const low = await page.$eval(".atile .av", (el) => el.textContent);
     assert(low === "26%left", `${vp.name}: an account's tile leads with its lowest limit: ${low}`);
     const rowSel = vp.name === "mac" ? ".utab tbody tr" : ".ulist .uq.agent";
@@ -980,14 +1007,19 @@ async function runFileViewerTest(browser, baseUrl) {
       text: "# Rubric Title\n\n**Bold** item\n\n## Details\n\n| Col | Val |\n| --- | --- |\n| A | 1 |\n\n## Next\n\nDone.",
     });
   });
-  const mdCheck = await page.evaluate(() => ({
-    h1: document.querySelector(".fv-md-article h1")?.textContent?.trim(),
-    hasTable: Boolean(document.querySelector(".fv-md-article table")),
-    hasR2: document.querySelector(".fv-tag-accent")?.textContent?.trim(),
-    overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
-    state: window.SwarmFileView.getState(),
-  }));
-  if (mdCheck.h1 !== "Rubric Title" || !mdCheck.hasTable || mdCheck.hasR2 !== "Offline R2" || mdCheck.overflow || mdCheck.state.mode !== "preview") {
+  const mdCheck = await page.evaluate(() => {
+    const doc = document.querySelector(".fv-md-article");
+    const docCS = doc ? getComputedStyle(doc) : null;
+    return {
+      h1: document.querySelector(".fv-md-article h1")?.textContent?.trim(),
+      hasTable: Boolean(document.querySelector(".fv-md-article table")),
+      hasR2: document.querySelector(".fv-tag-accent")?.textContent?.trim(),
+      overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+      docTextWrap: docCS?.textWrap || null,
+      state: window.SwarmFileView.getState(),
+    };
+  });
+  if (mdCheck.h1 !== "Rubric Title" || !mdCheck.hasTable || mdCheck.hasR2 !== "Offline R2" || mdCheck.overflow || mdCheck.state.mode !== "preview" || mdCheck.docTextWrap !== "pretty") {
     throw new Error(`fileviewer markdown preview failed: ${JSON.stringify(mdCheck)}`);
   }
 

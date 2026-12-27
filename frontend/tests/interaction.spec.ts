@@ -114,7 +114,6 @@ async function runInteractionTests(browser, baseUrl) {
     const user = cs(".user-text");
     const codeHead = cs(".md-code-head");
     const code = cs(".md-code pre code");
-    const link = document.querySelector(".md a") ? cs(".md a") : null;
     const hoverBtn = document.querySelector(".msg-hover-btn") ? cs(".msg-hover-btn") : null;
     return {
       bodySelect: body.userSelect,
@@ -127,7 +126,6 @@ async function runInteractionTests(browser, baseUrl) {
       userSelect: user.userSelect,
       codeHeadSelect: codeHead.userSelect,
       codeTextWrap: code.textWrap,
-      linkCursor: link ? link.cursor : null,
       hoverBtnCursor: hoverBtn ? hoverBtn.cursor : null,
     };
   });
@@ -140,14 +138,27 @@ async function runInteractionTests(browser, baseUrl) {
   assert(styles.agentCursor === "text", `agent-body cursor should be text (got ${styles.agentCursor})`);
   assert(styles.userSelect === "text", `user-text userSelect should be text (got ${styles.userSelect})`);
   assert(styles.codeHeadSelect === "none", `md-code-head userSelect should be none (got ${styles.codeHeadSelect})`);
-  if (styles.linkCursor !== null) {
-    assert(styles.linkCursor === "pointer", `markdown links should keep pointer cursor (got ${styles.linkCursor})`);
-  }
-  if (styles.hoverBtnCursor !== null) {
-    assert(styles.hoverBtnCursor === "default", `mac hover bar buttons should use native default cursor (got ${styles.hoverBtnCursor})`);
-  }
+  assert(styles.codeTextWrap !== "pretty" && styles.codeTextWrap !== "balance",
+    `code blocks must not inherit pretty/balance wrapping (got ${styles.codeTextWrap})`);
+  assert(styles.hoverBtnCursor === "default", `mac hover bar buttons must exist and use native default cursor (got ${styles.hoverBtnCursor})`);
+  const linkCursor = await page.evaluate(() => {
+    const a = document.querySelector(".md a") || (() => {
+      const host = document.querySelector(".agent-body.md p");
+      if (!host) return null;
+      const el = document.createElement("a");
+      el.href = "https://example.com";
+      el.textContent = "link";
+      el.dataset.testTmpLink = "1";
+      host.appendChild(el);
+      return el;
+    })();
+    const cur = a ? getComputedStyle(a).cursor : null;
+    if (a?.dataset.testTmpLink) a.remove();
+    return cur;
+  });
+  assert(linkCursor === "pointer", `markdown links should keep pointer cursor (got ${linkCursor})`);
 
-  // 7. Native macOS window focus dimming (window-blurred class synced from Swift)
+  // 7. Native macOS window focus dimming (window-blurred class synced from Swift) & prefers-contrast in auto theme
   const blurCheck = await page.evaluate(() => {
     window.SwarmChat.setWindowActive(false);
     const blurred = document.documentElement.classList.contains("window-blurred");
@@ -156,6 +167,32 @@ async function runInteractionTests(browser, baseUrl) {
     return { blurred, active };
   });
   assert(blurCheck.blurred && blurCheck.active, `setWindowActive should toggle html.window-blurred: ${JSON.stringify(blurCheck)}`);
+
+  const prevTheme = await page.evaluate(() => document.documentElement.getAttribute("data-theme"));
+  await page.evaluate(() => { window.SwarmChat.setTheme("auto"); });
+  await page.emulateMedia({ contrast: "more", colorScheme: "light" });
+  const hiLight = await page.evaluate(() => {
+    const cs = getComputedStyle(document.documentElement);
+    return {
+      hasAttr: document.documentElement.hasAttribute("data-theme"),
+      line: cs.getPropertyValue("--line").trim(),
+      icardLine: cs.getPropertyValue("--icard-line").trim(),
+    };
+  });
+  assert(!hiLight.hasAttr && hiLight.line === "rgba(0, 0, 0, .34)" && hiLight.icardLine === "rgba(0, 0, 0, .28)",
+    `auto light prefers-contrast:more must boost --line and --icard-line: ${JSON.stringify(hiLight)}`);
+  await page.emulateMedia({ contrast: "more", colorScheme: "dark" });
+  const hiDark = await page.evaluate(() => {
+    const cs = getComputedStyle(document.documentElement);
+    return {
+      line: cs.getPropertyValue("--line").trim(),
+      icardLine: cs.getPropertyValue("--icard-line").trim(),
+    };
+  });
+  assert(hiDark.line === "rgba(255, 255, 255, .36)" && hiDark.icardLine === "rgba(255, 255, 255, .30)",
+    `auto dark prefers-contrast:more must boost --line and --icard-line: ${JSON.stringify(hiDark)}`);
+  await page.emulateMedia({ contrast: "no-preference", colorScheme: "light" });
+  await page.evaluate((t) => { window.SwarmChat.setTheme(t || "auto"); }, prevTheme);
 
   // 8. Selection floating Reply pill, quote to the composer, a sent quote's bubble, & right-click Reply
   await page.goto(`${baseUrl}/index.html?demo=chat&platform=mac`, { waitUntil: "networkidle" });
