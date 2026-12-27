@@ -407,6 +407,9 @@ struct ChatView: View {
                 host.setTheme(colorScheme == .dark ? "dark" : "light")
                 syncHost(forceFull: true)
                 nav.syncPaneHostVisibility()
+#if os(macOS)
+                syncComposerDimming()
+#endif
                 if UserDefaults.standard.bool(forKey: "focus") {
                     host.sendCommand("focus")
                 }
@@ -436,6 +439,9 @@ struct ChatView: View {
             // Watched from a view of its own: read in this body, every streamed item would
             // evaluate the whole chat screen (toolbar, sheets) again.
             .background(Watch(value: { syncToken }) { syncHost(forceFull: false) })
+#if os(macOS)
+            .background(Watch(value: { isUnfocusedDualPane }) { syncComposerDimming() })
+#endif
             .onChange(of: model.draftRevision) { _, _ in
                 if let draft = model.drafts[sessionID], !draft.isEmpty {
                     host.applyExternalDraft(draft, for: sessionID)
@@ -470,6 +476,16 @@ struct ChatView: View {
     }
 
     // MARK: Host wiring & diff sync
+
+#if os(macOS)
+    private var isUnfocusedDualPane: Bool {
+        nav.split && nav.showPane && nav.pane.isAgent && (nav.keys.paneFocused != inPane)
+    }
+
+    private func syncComposerDimming() {
+        host.composer?.state.dimmed = isUnfocusedDualPane
+    }
+#endif
 
     private func updateVisibleSession(to newID: String?) {
         guard trackedVisibleID != newID else { return }

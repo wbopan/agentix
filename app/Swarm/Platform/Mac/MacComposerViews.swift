@@ -28,6 +28,7 @@ struct MacComposerPanelView: View {
     let state: MacComposerState
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hoveringPanel = false
 
     private var allowMotion: Bool { !reduceMotion && state.animateTransitions }
     private var surfaceAnim: Animation? { allowMotion ? Motion.surface : nil }
@@ -66,7 +67,11 @@ struct MacComposerPanelView: View {
                     .glassPanel(.capsule)
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
             } else {
+                let quiet = state.dimmed && !hoveringPanel && state.text.isEmpty && state.voicePhase == .idle
                 mainPanel
+                    .opacity(quiet ? 0.68 : 1)
+                    .onHover { hoveringPanel = $0 }
+                    .animation(quickAnim, value: quiet)
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
         }

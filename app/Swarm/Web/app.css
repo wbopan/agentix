@@ -885,7 +885,7 @@ html[data-platform="mac"] .ev-core {
   max-width: var(--user-bubble-max);
   padding-bottom: 7px;
 }
-html[data-platform="mac"] .user-bubble { padding-bottom: 6px; }
+html[data-platform="mac"] .user-bubble { padding-bottom: 0; }
 
 /* Continuous squircle card housing `.user-text` and (when clamped) its in-bubble Show More / Less
    footer so consecutive bubbles keep their 4 px burst rhythm without outside controls splitting them. */
@@ -1047,8 +1047,7 @@ html[data-platform="mac"] .user-text { padding: 9.5px 15px; }
   transition: opacity var(--t-quick) ease, transform var(--t-quick) ease;
 }
 html[data-platform="mac"] .user-tail {
-  width: 21px;
-  height: 14px;
+  display: none;
 }
 .user-tail svg { display: block; width: 100%; height: 100%; }
 
@@ -1950,7 +1949,7 @@ html[data-platform="mac"] .md blockquote { margin: 8px 0 9px; }
   gap: 14px;
   transition: opacity var(--t-standard) ease, border-color var(--t-standard) ease, box-shadow var(--t-standard) ease;
 }
-html[data-platform="mac"] .question-card { max-width: min(560px, var(--agent-bubble-max)); }
+html[data-platform="mac"] .question-card { max-width: min(560px, var(--agent-bubble-max)); padding: 8px; }
 /* The card's controls sit 12px in from its 22px corner with a 10px radius of their own, so the
    corners are concentric; text keeps a 16px margin. */
 .question-title, .question-answer { padding: 2px 4px 0; }

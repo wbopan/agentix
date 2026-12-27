@@ -39,3 +39,32 @@
 .pending-media-tile, .pending-media-more, .pending-file-chip { -webkit-mask-box-image: var(--sq-10); }
 .pop-item { -webkit-mask-box-image: var(--sq-11); }
 .drop-ring { -webkit-mask-box-image: var(--sq-24); border-image: var(--sqb-accent-24-w2); }
+
+/* macOS desktop overrides matching Theme.swift Corner & tokens.css html[data-platform="mac"] */
+html[data-platform="mac"] .user-card,
+html[data-platform="mac"] .transcript-blocks .agent-body { -webkit-mask-box-image: var(--sq-16); }
+html[data-platform="mac"] .user-file-chip,
+html[data-platform="mac"] .md-alert,
+html[data-platform="mac"] .question-opt,
+html[data-platform="mac"] .question-other,
+html[data-platform="mac"] .question-btn { -webkit-mask-box-image: var(--sq-10); }
+html[data-platform="mac"] .question-opt[aria-pressed="true"],
+html[data-platform="mac"] .question-other:focus { border-image: var(--sqb-accent-10); }
+html[data-platform="mac"] .question-other { border-image: var(--sqb-line-10); }
+html[data-platform="mac"] .md img,
+html[data-platform="mac"] .transcript-blocks .md .md-img-frame,
+html[data-platform="mac"] .agent-embed,
+html[data-platform="mac"] .artifact-image { -webkit-mask-box-image: var(--sq-12); }
+html[data-platform="mac"] .md-code,
+html[data-platform="mac"] .md-table-wrap,
+html[data-platform="mac"] .md-mermaid,
+html[data-platform="mac"] .agent-embed-error,
+html[data-platform="mac"] .md-carousel,
+html[data-platform="mac"] .artifact-card { -webkit-mask-box-image: var(--sq-12); border-image: var(--sqb-line-12); }
+html[data-platform="mac"] .bpanel,
+html[data-platform="mac"] .checklist { -webkit-mask-box-image: var(--sq-18); border-image: var(--sqb-line-18); }
+html[data-platform="mac"] .checklist.joined { -webkit-mask-box-image: var(--sq-18-t); border-image: var(--sqb-line-18-t); }
+html[data-platform="mac"] .pending-media-tile,
+html[data-platform="mac"] .pending-media-more,
+html[data-platform="mac"] .pending-file-chip { -webkit-mask-box-image: var(--sq-8); }
+html[data-platform="mac"] .drop-ring { -webkit-mask-box-image: var(--sq-18); border-image: var(--sqb-accent-18-w2); }
