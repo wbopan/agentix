@@ -318,6 +318,7 @@ extension ChatWebHost {
             "platform": "mac",
             "hardwareKeyboard": true,
             "display": sentDisplay,
+            "windowActive": currentWindowActive,
         ]
 #else
         lastHardwareKeyboard = HardwareKeyboard.isConnected

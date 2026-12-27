@@ -113,23 +113,59 @@ async function runInteractionTests(browser, baseUrl) {
     const agent = cs(".agent-body");
     const user = cs(".user-text");
     const codeHead = cs(".md-code-head");
+    const code = cs(".md-code pre code");
+    const link = document.querySelector(".md a") ? cs(".md a") : null;
+    const hoverBtn = document.querySelector(".msg-hover-btn") ? cs(".msg-hover-btn") : null;
     return {
       bodySelect: body.userSelect,
+      bodyFontSynthesis: body.fontSynthesisWeight + "/" + body.fontSynthesisStyle,
+      bodyOptical: body.fontOpticalSizing,
       btnSelect: btn.userSelect,
       btnCursor: btn.cursor,
       agentSelect: agent.userSelect,
       agentCursor: agent.cursor,
       userSelect: user.userSelect,
       codeHeadSelect: codeHead.userSelect,
+      codeTextWrap: code.textWrap,
+      linkCursor: link ? link.cursor : null,
+      hoverBtnCursor: hoverBtn ? hoverBtn.cursor : null,
     };
   });
   assert(styles.bodySelect === "none", `body userSelect should be none (got ${styles.bodySelect})`);
+  assert(styles.bodyFontSynthesis === "none/none", `body font-synthesis should disable weight and style synthesis (got ${styles.bodyFontSynthesis})`);
+  assert(styles.bodyOptical === "auto", `body font-optical-sizing should be auto (got ${styles.bodyOptical})`);
   assert(styles.btnSelect === "none", `button userSelect should be none (got ${styles.btnSelect})`);
   assert(styles.btnCursor === "default", `button cursor should be default (got ${styles.btnCursor})`);
   assert(styles.agentSelect === "text", `agent-body userSelect should be text (got ${styles.agentSelect})`);
   assert(styles.agentCursor === "text", `agent-body cursor should be text (got ${styles.agentCursor})`);
   assert(styles.userSelect === "text", `user-text userSelect should be text (got ${styles.userSelect})`);
   assert(styles.codeHeadSelect === "none", `md-code-head userSelect should be none (got ${styles.codeHeadSelect})`);
+  if (styles.linkCursor !== null) {
+    assert(styles.linkCursor === "pointer", `markdown links should keep pointer cursor (got ${styles.linkCursor})`);
+  }
+  if (styles.hoverBtnCursor !== null) {
+    assert(styles.hoverBtnCursor === "default", `mac hover bar buttons should use native default cursor (got ${styles.hoverBtnCursor})`);
+  }
+
+  // 7. Native macOS window focus dimming (window-blurred class synced from Swift) and working capsule glass class
+  const blurCheck = await page.evaluate(() => {
+    window.SwarmChat.setWindowActive(false);
+    const blurred = document.documentElement.classList.contains("window-blurred");
+    window.SwarmChat.setWindowActive(true);
+    const active = !document.documentElement.classList.contains("window-blurred");
+    const liveShell = document.querySelector(".live-shell");
+    return {
+      blurred,
+      active,
+      liveShellHasGlass: liveShell ? liveShell.classList.contains("glass") : null,
+      liveShellCursor: liveShell ? getComputedStyle(liveShell).cursor : null,
+    };
+  });
+  assert(blurCheck.blurred && blurCheck.active, `setWindowActive should toggle html.window-blurred: ${JSON.stringify(blurCheck)}`);
+  if (blurCheck.liveShellHasGlass !== null) {
+    assert(blurCheck.liveShellHasGlass === true, `working capsule .live-shell should carry .glass class`);
+    assert(blurCheck.liveShellCursor === "default", `working capsule .live-shell cursor should be default (got ${blurCheck.liveShellCursor})`);
+  }
 
   // 8. Selection floating Reply pill, quote to the composer, a sent quote's bubble, & right-click Reply
   await page.goto(`${baseUrl}/index.html?demo=chat&platform=mac`, { waitUntil: "networkidle" });

@@ -409,6 +409,7 @@ async function runMemoryPageTest(browser, baseUrl) {
   let page = await open(1060);
   const wide = await page.evaluate(() => {
     const cs = (sel) => getComputedStyle(document.querySelector(sel));
+    const bodyCS = cs("body");
     return {
       top: document.querySelectorAll("#top .tday").length,
       title: document.querySelector(".tl-title").textContent,
@@ -418,8 +419,13 @@ async function runMemoryPageTest(browser, baseUrl) {
       rows: [...document.querySelectorAll(".frow .n")].slice(0, 9).map((n) => n.textContent),
       rowBox: [document.querySelector(".frow").getBoundingClientRect().height, getComputedStyle(document.querySelector(".frow")).columnGap],
       text: document.body.innerText,
+      lightSmooth: bodyCS.webkitFontSmoothing,
+      fontSynthesis: bodyCS.fontSynthesisWeight + "/" + bodyCS.fontSynthesisStyle,
+      optical: bodyCS.fontOpticalSizing,
     };
   });
+  assert(wide.lightSmooth === "auto", `pages light mode font-smoothing should be auto (got ${wide.lightSmooth})`);
+  assert(wide.fontSynthesis === "none/none" && wide.optical === "auto", `pages typography flags: ${wide.fontSynthesis} ${wide.optical}`);
   assert(wide.top === 4, `the day strip shows every day: ${wide.top}`);
   assert(wide.title === "Today" && /^1 new, 0 changed/.test(wide.sub), `the strip starts on today: ${wide.title} ${wide.sub}`);
   assert(wide.border === "0px", `no line between the tree and the content: ${wide.border}`);
@@ -984,6 +990,23 @@ async function runFileViewerTest(browser, baseUrl) {
   if (mdCheck.h1 !== "Rubric Title" || !mdCheck.hasTable || mdCheck.hasR2 !== "Offline R2" || mdCheck.overflow || mdCheck.state.mode !== "preview") {
     throw new Error(`fileviewer markdown preview failed: ${JSON.stringify(mdCheck)}`);
   }
+
+  // Find bar and outline overlays carry native .glass surface class.
+  await page.evaluate(() => {
+    window.SwarmChat.fileCommand({ command: "find" });
+    window.SwarmChat.fileCommand({ command: "toc" });
+  });
+  const fvGlass = await page.evaluate(() => ({
+    findGlass: document.getElementById("fv-find-bar")?.classList.contains("glass"),
+    tocGlass: document.getElementById("fv-toc-card")?.classList.contains("glass"),
+  }));
+  if (!fvGlass.findGlass || !fvGlass.tocGlass) {
+    throw new Error(`fileviewer overlays should use .glass: ${JSON.stringify(fvGlass)}`);
+  }
+  await page.evaluate(() => {
+    window.SwarmChat.fileCommand({ command: "closeFind" });
+    window.SwarmChat.fileCommand({ command: "toc" });
+  });
 
   // Toggle to source and verify line-numbered rows.
   await page.evaluate(() => window.SwarmChat.fileCommand({ command: "toggleMode" }));

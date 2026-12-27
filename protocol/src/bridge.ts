@@ -180,6 +180,7 @@ export const ChatMessage = z.discriminatedUnion("type", [
     theme: z.string().optional(),
     perf: z.boolean().optional(),
     nativeAnnotator: z.boolean().optional(),
+    windowActive: z.boolean().optional(),
   }),
   msg("inset", { top: z.number().optional(), bottom: z.number().optional(), topFade: z.boolean().optional() }),
   msg("setSession", {
@@ -206,6 +207,7 @@ export const ChatMessage = z.discriminatedUnion("type", [
   msg("fileCommand", { command: z.enum(["toggleMode", "find", "toc", "toggleWrap", "jumpLines", "closeFind"]), lineStart: z.number().optional(), lineEnd: z.number().optional() }),
   msg("setTheme", { theme: z.string() }),
   msg("setHidden", { hidden: z.boolean() }),
+  msg("setWindowActive", { active: z.boolean() }),
   msg("display", { display: Display }),
   msg("hardwareKeyboard", { connected: z.boolean() }),
   msg("dock", {

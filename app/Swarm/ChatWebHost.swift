@@ -141,6 +141,8 @@ final class SwarmWebView: WKWebView {
     var onBoundsChange: ((CGSize) -> Void)?
     /// Invoked when `HostContainerView` attaches to a window or its safe area changes.
     var onLayoutChange: (() -> Void)?
+    /// Invoked on macOS when the hosting window gains or loses active focus.
+    var onWindowActiveChange: ((Bool) -> Void)?
 
 #if os(iOS)
     /// The bottom safe area the page sees (`env(safe-area-inset-bottom)`) is the window's, as far as
@@ -378,6 +380,7 @@ final class ChatWebHost {
     var latestBootstrap: [String: Any]?
     var queuedMessages: [[String: Any]] = []
     var currentTheme: String?
+    var currentWindowActive = true
     var currentVoiceSessionID: String?
     var voiceController: VoiceInputController?
 
@@ -647,6 +650,9 @@ final class ChatWebHost {
         webView.onLayoutChange = { [weak self] in
             self?.handleLayoutChange()
         }
+        webView.onWindowActiveChange = { [weak self] active in
+            self?.setWindowActive(active)
+        }
 #if os(iOS)
         // The keyboard moves the composer and the end of a pinned chat with it, in its own animation.
         let center = NotificationCenter.default
@@ -723,6 +729,7 @@ final class ChatWebHost {
         bridge.host = nil
         webView.onAttachToWindow = nil
         webView.onBoundsChange = nil
+        webView.onWindowActiveChange = nil
         webView.onReplySelection = nil
         webView.onSelectionAction = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "swarm")
@@ -1068,6 +1075,12 @@ final class ChatWebHost {
         guard currentTheme != theme else { return }
         currentTheme = theme
         sendOrQueue(["type": "setTheme", "theme": theme])
+    }
+
+    func setWindowActive(_ active: Bool) {
+        guard currentWindowActive != active else { return }
+        currentWindowActive = active
+        sendOrQueue(["type": "setWindowActive", "active": active])
     }
 
     func enqueuePatch(sessionId: String, fields: [String: Any] = [:], upsert: [Item] = [], remove: [String] = []) {

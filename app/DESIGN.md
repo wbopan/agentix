@@ -67,11 +67,14 @@ between the two files.
  composer resting at the bottom is concentric with the screen corners (`Corner.screen`,
  `--screen-radius`). Softer radii stay on iOS/iPadOS while macOS uses tighter Xcode-aligned radii
  across cards, bubbles, blocks, tiles, rows, and recessed wells (`Corner.well`).
-- **Continuous corners.** Native shapes use `.rect(cornerRadius:)` (continuous). Web rectangles get
- the UIKit curve from `Web/corners.css` + `corners.js`: when an element's radius changes, change
- its `--sq-<r>` there too. Capsules, circles, glass and shadowed menus are left out on purpose.
-- **Colors** are the system's: `Color(.systemBackground)` and friends in `Theme.swift`, their light
- and dark values in `app.css`. The added colors are `IconPalette` (avatars), the syntax colors
+- **Continuous corners.** Native shapes use `.rect(cornerRadius:)` (continuous). Web rectangles use
+ native `corner-shape: squircle` on macOS 27.4+ WebKit (keeping outer shadows intact on cards and
+ floating menus) and fall back to the 9-slice SVG UIKit curve in `Web/corners.css` + `corners.js`
+ on iOS 27.0 beta and browsers: when an element's radius changes, keep its `--sq-<r>` fallback in sync.
+- **Colors** are the system's: `Color(.systemBackground)` and friends in `Theme.swift`, paired with
+ native WebKit `-apple-system-*` semantic colors (`@supports (color: -apple-system-label)`) and
+ explicit light/dark/Mac elevation fallbacks in `app.css` (plus `prefers-contrast: more` and
+ `prefers-reduced-transparency: reduce` overrides). The added colors are `IconPalette` (avatars), the syntax colors
  (`tok*`, `--tok-*`, Xcode's), and the **user bubble palette** (`--user-bg`, `--user-ink`,
  `--user-link`, `--user-quote`, `--user-code-bg`, `--user-selection` in `app.css`; `--user-span-fill`
  in `tokens.css`), which the user chose on 2026-12-06 (Option A, Soft Mist Blue, replacing default
@@ -409,9 +412,9 @@ Use these; do not draw another version. Names are where the one implementation l
 - Everything an agent says (replies, board posts, inbox messages, coordinator posts) is a received
   row in one format, and all of it follows Settings > Display > Show Agent Messages. No exceptions
   for the coordinator.
-- **Live area (`.live-area`, Unified Fixed-Height Editorial Paper Capsule)**:
+- **Live area (`.live-area`, Unified Fixed-Height Liquid Glass Capsule)**:
   - **Zero inline expansion in the chat stream:** `.working-card` and `.live-status-plain` are retired so the transcript never grows or shrinks mid-conversation.
-  - **Working Capsule (`.live-area.working-capsule .live-shell`):** active working turns render inside one **fluid-width, fixed 36 px height** Editorial Paper capsule (`--card` surface, `--hairline solid var(--icard-line)`, `--icard-shadow`, `--r-capsule`, `width: fit-content; max-width: 100%`, Mac `max-width: min(100%, 540px)`) with **no avatar inside the capsule** (the agent's avatar sits in the title bar). Inside `.live-capsule-body.running`, the 15 px icon and concise single-line phrase shimmer together continuously via `live-capsule-shimmer` (stopping on terminal stopped/error/quiet states and honoring `prefers-reduced-motion`).
+  - **Working Capsule (`.live-area.working-capsule .live-shell.glass`):** active working turns render inside one **fluid-width, fixed 36 px height** Liquid Glass capsule (`-apple-visual-effect: -apple-system-glass-material` inside `WKWebView`, dimming to `-apple-system-glass-material-subdued` on unfocused Mac windows via `html.window-blurred`, with frosted `--capsule-bg`/`--capsule-border`/`--capsule-shadow` fallback in browsers and solid `--card` under `prefers-reduced-transparency: reduce`; `--r-capsule`, `width: fit-content; max-width: 100%`, Mac `max-width: min(100%, 540px)`) with **no avatar inside the capsule** (the agent's avatar sits in the title bar). Inside `.live-capsule-body.running`, the 15 px icon and concise single-line phrase shimmer together continuously via `live-capsule-shimmer` (stopping on terminal stopped/error/quiet states and honoring `prefers-reduced-motion`).
     - **Concise verb + concrete object capsule phrases (`capsulePhrase`):** keeps meaningful, short objects (`Reading ChatHeader.swift`, `Editing app.css`, `Writing capsule.ts`, `Reading github.com`, `Messaging @reviewer`, `Messaging #release`, `Reading Team chat`, plus Codex JS code-mode `exec` edits and MCP calls) while keeping shell commands conservative (`Running git`, `Running tests`, `Building`, `Running eval.py` for single-category commands or named scripts; `Running command` for inline Python, arbitrary commands, and mixed compound chains) and stripping paths, line ranges, UUIDs, search regexes, raw command arguments, and thought headings (`Thinking`, `Starting`, `Loading context`, `Sending reply`, `Retrying`, `Stopping`, `Stopped`, `Connection error`, `Failed`).
     - **Tap routing:** tapping the working capsule opens Agent Detail directly on the `Steps` tab (`agentMenu` with `tab: "steps"`); tapping the agent's avatar/title in the title bar opens Agent Detail on `Status`.
   - **Idle state (including idle with running background tasks):** `.live-shell` hides cleanly with zero height (no resting avatar at the bottom of the transcript). Factual background task listings remain inside Agent Detail (`Status` / `Active & Upcoming`), and unfinished checklists or recent steps stay available from the Composer's progress button.

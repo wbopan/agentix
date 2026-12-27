@@ -4,7 +4,7 @@
    lines between them); narrow ones (iPhone) one grouped column that pushes into a detail. */
 
 :root {
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --font: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
   --bg: #ffffff;
   --pane: #fbfbfd;
@@ -113,20 +113,59 @@ html[data-theme="dark"] {
   color-scheme: dark;
 }
 
+/* Native Apple semantic colors on WebKit (public, zero private SPI). Keep card/pane elevation
+   surfaces explicit because -apple-system-secondary-background matches -background on macOS. */
+@supports (color: -apple-system-label) {
+  :root,
+  html[data-theme="dark"] {
+    --bg: -apple-system-background;
+    --ink: -apple-system-label;
+    --ink2: -apple-system-secondary-label;
+    --ink3: -apple-system-tertiary-label;
+    --sep: -apple-system-separator;
+    --blue: -apple-system-blue;
+    --red-icon: -apple-system-red;
+    --green: -apple-system-green;
+    --orange: -apple-system-orange;
+    --purple: -apple-system-purple;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --ring: 0 0 0 1px rgba(0, 0, 0, 0.28);
+    --ring-line: rgba(0, 0, 0, 0.28);
+    --btn-ring: 0 0 0 1px rgba(0, 0, 0, 0.34);
+    --sep: rgba(0, 0, 0, 0.24);
+    --sep2: rgba(0, 0, 0, 0.2);
+  }
+  html[data-theme="dark"] {
+    --ring: 0 0 0 1px rgba(255, 255, 255, 0.3);
+    --ring-line: rgba(255, 255, 255, 0.3);
+    --btn-ring: 0 0 0 1px rgba(255, 255, 255, 0.34);
+    --sep: rgba(255, 255, 255, 0.26);
+    --sep2: rgba(255, 255, 255, 0.22);
+  }
+}
+
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
 body {
   font-family: var(--font);
+  font-optical-sizing: auto;
+  font-synthesis: none;
   color: var(--ink);
   background: var(--bg);
-  -webkit-font-smoothing: antialiased;
+  -webkit-font-smoothing: auto;
   -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
   -webkit-user-select: none;
   user-select: none;
+  cursor: default;
   overflow: hidden;
   font-size: 13px;
 }
+html[data-theme="dark"] body { -webkit-font-smoothing: antialiased; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: default; }
 input, textarea { font: inherit; color: inherit; }
 svg { flex: none; }
@@ -610,17 +649,64 @@ body.narrow .chev { display: block; }
 body.narrow .chev-pad { width: 13px; flex: none; }
 .chev { display: none; color: var(--chev); }
 
-/* Continuous corners (corners.js): the shape as a mask, the.box ring drawn along it.
-   Keep each <r> equal to the element's border-radius. */
-.search, .newrow input, .frow, .ent { -webkit-mask-box-image: var(--sq-8); }
-body.mem:not(.narrow) .col-list, body.mem:not(.narrow) .col-detail, .mcard { -webkit-mask-box-image: var(--sq-22); }
-html[data-platform="mac"] body.tools:not(.narrow) .col-detail,
-html[data-platform="mac"] body.mem:not(.narrow) .col-list,
-html[data-platform="mac"] body.mem:not(.narrow) .col-detail,
-html[data-platform="mac"] .mcard { -webkit-mask-box-image: var(--sq-18); }
-.box { box-shadow: none; border: 0 solid; -webkit-mask-box-image: var(--sq-10); border-image: var(--sqb-ring-line-10); }
-body.narrow .grp, body.narrow .mcard { -webkit-mask-box-image: var(--sq-22); }
-body.narrow .ent { -webkit-mask-box-image: var(--sq-10); }
-body.narrow .frow { -webkit-mask-box-image: none; }
-body.narrow .search { -webkit-mask-box-image: var(--sq-10); }
-body.narrow .box { -webkit-mask-box-image: var(--sq-22); border-image: none; }
+.ent .t { text-autospace: normal; text-wrap: pretty; }
+.c-sub, .sc-pass { text-autospace: normal; }
+
+/* Native Liquid Glass on menus and toasts when WebKit enables system materials. */
+@supports (-apple-visual-effect: -apple-system-glass-material) {
+  .menu,
+  .toast {
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    -apple-visual-effect: -apple-system-glass-material;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .menu,
+  .toast {
+    -apple-visual-effect: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: var(--box);
+    box-shadow: var(--menu-shadow);
+  }
+}
+
+/* Continuous corners: native `corner-shape: squircle` on macOS 27.4+, SVG mask fallback elsewhere. */
+@supports (corner-shape: squircle) {
+  .search,
+  .newrow input,
+  .frow,
+  .ent,
+  .box,
+  .menu,
+  .confirm .dlg,
+  .mcard,
+  .tcard,
+  body.mem:not(.narrow) .col-list,
+  body.mem:not(.narrow) .col-detail,
+  body.tools:not(.narrow) .col-detail,
+  body.narrow .grp,
+  body.narrow .mdedit {
+    corner-shape: squircle;
+  }
+}
+
+@supports not (corner-shape: squircle) {
+  .search, .newrow input, .frow, .ent { -webkit-mask-box-image: var(--sq-8); }
+  body.mem:not(.narrow) .col-list, body.mem:not(.narrow) .col-detail, .mcard { -webkit-mask-box-image: var(--sq-22); }
+  html[data-platform="mac"] body.tools:not(.narrow) .col-detail,
+  html[data-platform="mac"] body.mem:not(.narrow) .col-list,
+  html[data-platform="mac"] body.mem:not(.narrow) .col-detail,
+  html[data-platform="mac"] .mcard { -webkit-mask-box-image: var(--sq-18); }
+  .box { box-shadow: none; border: 0 solid; -webkit-mask-box-image: var(--sq-10); border-image: var(--sqb-ring-line-10); }
+  body.narrow .grp, body.narrow .mcard { -webkit-mask-box-image: var(--sq-22); }
+  body.narrow .ent { -webkit-mask-box-image: var(--sq-10); }
+  body.narrow .frow { -webkit-mask-box-image: none; }
+  body.narrow .search { -webkit-mask-box-image: var(--sq-10); }
+  body.narrow .box { -webkit-mask-box-image: var(--sq-22); border-image: none; }
+}

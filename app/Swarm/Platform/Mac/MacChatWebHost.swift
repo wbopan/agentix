@@ -86,6 +86,7 @@ final class HostContainerView: NSView {
     private weak var composer: ComposerView?
     private var annotatorOverlay: MacSelectionAnnotatorHostView?
     private var lastAdoptedBounds: CGRect = .zero
+    private nonisolated(unsafe) var windowActiveObservers: [NSObjectProtocol] = []
     /// The Mac has no docked software keyboard; kept at 0 for shared `ChatWebHost` queries.
     let keyboardOverlap: CGFloat = 0
     var keyboardCovers: CGFloat { 0 }
@@ -93,6 +94,10 @@ final class HostContainerView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
+    }
+
+    deinit {
+        for observer in windowActiveObservers { NotificationCenter.default.removeObserver(observer) }
     }
 
     @available(*, unavailable)
@@ -107,11 +112,49 @@ final class HostContainerView: NSView {
 
     /// Lets go of the web view; a container still showing it takes it back on its next layout.
     func release() {
+        clearWindowActiveObservers()
         if hostWebView?.owner === self { hostWebView?.owner = nil }
         annotatorOverlay?.removeFromSuperview()
         annotatorOverlay = nil
         hostWebView = nil
         lastAdoptedBounds = .zero
+    }
+
+    private func clearWindowActiveObservers() {
+        for observer in windowActiveObservers { NotificationCenter.default.removeObserver(observer) }
+        windowActiveObservers.removeAll()
+    }
+
+    private func installWindowActiveObservers() {
+        clearWindowActiveObservers()
+        guard let window else { return }
+        let center = NotificationCenter.default
+        let winNames: [Notification.Name] = [
+            NSWindow.didBecomeMainNotification,
+            NSWindow.didResignMainNotification,
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didResignKeyNotification,
+        ]
+        let appNames: [Notification.Name] = [
+            NSApplication.didBecomeActiveNotification,
+            NSApplication.didResignActiveNotification,
+        ]
+        windowActiveObservers = winNames.map { name in
+            center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.syncWindowActive() }
+            }
+        } + appNames.map { name in
+            center.addObserver(forName: name, object: NSApp, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.syncWindowActive() }
+            }
+        }
+        syncWindowActive()
+    }
+
+    private func syncWindowActive() {
+        guard let window, let webView = hostWebView, webView.owner === self else { return }
+        let active = NSApp.isActive && (window.isMainWindow || window.isKeyWindow)
+        webView.onWindowActiveChange?(active)
     }
 
     /// How much of the page's foot the composer covers: what the page keeps its transcript clear of.
@@ -133,6 +176,7 @@ final class HostContainerView: NSView {
         guard window != nil, let webView = hostWebView else { return }
         if webView.owner == nil { webView.owner = self }
         guard webView.owner === self else { return }
+        if windowActiveObservers.isEmpty { installWindowActiveObservers() }
         let target = bounds
         guard ScrollIndicatorPolicy.canAdoptFrame(target) else { return }
         var adopted = false
@@ -166,6 +210,7 @@ final class HostContainerView: NSView {
         }
         lastAdoptedBounds = target
         webView.onAttachToWindow?()
+        syncWindowActive()
         if adopted || frameChanged {
             webView.onBoundsChange?(target.size)
         }
@@ -201,6 +246,7 @@ final class HostContainerView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        installWindowActiveObservers()
         adopt(notifyIfChanged: true)
     }
 

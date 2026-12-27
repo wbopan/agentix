@@ -39,6 +39,7 @@ final class PageWebHost {
         self.tab = tab
         let config = WKWebViewConfiguration()
         config.writingToolsBehavior = .none
+        ChatWebHost.enableSystemAppearance(config.preferences)
         config.userContentController.add(handler, name: "page")
         webView = QuietPageWebView(frame: .zero, configuration: config)
         BugReport.watch(webView, name: page)

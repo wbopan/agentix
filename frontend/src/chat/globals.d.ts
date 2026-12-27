@@ -54,6 +54,7 @@ export interface SwarmChatGlobal {
   setFile?(msg: Record<string, unknown>): void;
   fileCommand?(msg: Record<string, unknown>): void;
   setTheme?(theme: string): void;
+  setWindowActive?(active: boolean): void;
   kit?: {
     postToSwift: (msg: Record<string, unknown>) => void;
     hydrateRichContent: (container: Element | null) => void;
