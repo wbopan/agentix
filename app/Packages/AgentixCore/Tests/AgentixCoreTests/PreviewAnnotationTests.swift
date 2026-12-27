@@ -250,7 +250,7 @@ struct PreviewAnnotationTests {
         #expect(narrowRest.mode == .topLeftEdge)
         #expect(!narrowRest.alignsTrailing)
         #expect(narrowRest.origin.x == 56)
-        #expect(narrowRest.origin.y == 180 - 30 - 6)
+        #expect(narrowRest.origin.y == 144)
 
         // Near top bar fallback places below selection instead of clipping top chrome.
         let nearTop = SelectionOrbLayout.place(
@@ -263,7 +263,7 @@ struct PreviewAnnotationTests {
             expanded: true
         )
         #expect(nearTop.mode == .topLeftEdge)
-        #expect(nearTop.origin.y == 58 + 22 + 6)
+        #expect(nearTop.origin.y == 86)
 
         // Touch mode always uses larger 36/38pt metrics and top-left placement.
         let touch = SelectionOrbLayout.place(

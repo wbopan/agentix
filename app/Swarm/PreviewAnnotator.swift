@@ -831,6 +831,7 @@ final class SelectionAnchorModel {
         current = nil
         isEditing = false
         isHovered = false
+        seedKeyEvent = nil
         onHitRectChanged?(nil)
         if hadCurrent {
             onPresenceChanged?(false)
@@ -846,58 +847,31 @@ struct WebSelectionAnnotatorOverlay: View {
 
     var body: some View {
         if let sel = anchor.current {
-            if let fixedContainerSize {
-                FloatingTextOrbAnchor(
-                    selectionText: sel.text,
-                    anchorRect: sel.rect,
-                    firstLineHeight: sel.firstLineHeight,
-                    gutterEdgeX: sel.gutterEdgeX,
-                    topLimit: sel.topLimit,
-                    bottomLimit: sel.bottomLimit,
-                    isTouch: sel.isTouch,
-                    fixedContainerSize: fixedContainerSize,
-                    seedKeyEvent: anchor.seedKeyEvent,
-                    dismissSeq: anchor.dismissSeq,
-                    onHoverChanged: { anchor.isHovered = $0 },
-                    onEditingChanged: { anchor.isEditing = $0 },
-                    onHitRectChanged: { anchor.onHitRectChanged?($0) },
-                    onCopy: { anchor.onCopy?(sel.text) },
-                    onCommit: { note in
-                        anchor.onCommit?(sel, note)
-                        anchor.clear()
-                        anchor.onClearSelection?()
-                    },
-                    onDismiss: {
-                        anchor.clear()
-                        anchor.onClearSelection?()
-                    }
-                )
-            } else {
-                FloatingTextOrbAnchor(
-                    selectionText: sel.text,
-                    anchorRect: sel.rect,
-                    firstLineHeight: sel.firstLineHeight,
-                    gutterEdgeX: sel.gutterEdgeX,
-                    topLimit: sel.topLimit,
-                    bottomLimit: sel.bottomLimit,
-                    isTouch: sel.isTouch,
-                    seedKeyEvent: anchor.seedKeyEvent,
-                    dismissSeq: anchor.dismissSeq,
-                    onHoverChanged: { anchor.isHovered = $0 },
-                    onEditingChanged: { anchor.isEditing = $0 },
-                    onHitRectChanged: { anchor.onHitRectChanged?($0) },
-                    onCopy: { anchor.onCopy?(sel.text) },
-                    onCommit: { note in
-                        anchor.onCommit?(sel, note)
-                        anchor.clear()
-                        anchor.onClearSelection?()
-                    },
-                    onDismiss: {
-                        anchor.clear()
-                        anchor.onClearSelection?()
-                    }
-                )
-            }
+            FloatingTextOrbAnchor(
+                selectionText: sel.text,
+                anchorRect: sel.rect,
+                firstLineHeight: sel.firstLineHeight,
+                gutterEdgeX: sel.gutterEdgeX,
+                topLimit: sel.topLimit,
+                bottomLimit: sel.bottomLimit,
+                isTouch: sel.isTouch,
+                fixedContainerSize: fixedContainerSize,
+                seedKeyEvent: anchor.seedKeyEvent,
+                dismissSeq: anchor.dismissSeq,
+                onHoverChanged: { anchor.isHovered = $0 },
+                onEditingChanged: { anchor.isEditing = $0 },
+                onHitRectChanged: { anchor.onHitRectChanged?($0) },
+                onCopy: { anchor.onCopy?(sel.text) },
+                onCommit: { note in
+                    anchor.onCommit?(sel, note)
+                    anchor.clear()
+                    anchor.onClearSelection?()
+                },
+                onDismiss: {
+                    anchor.clear()
+                    anchor.onClearSelection?()
+                }
+            )
         }
     }
 }
@@ -990,6 +964,7 @@ struct FloatingTextOrbAnchor: View {
 
     @State private var expanded = false
     @State private var locked = false
+    @State private var hovering = false
     @State private var note = ""
     @State private var copied = false
     @State private var collapseTask: Task<Void, Never>?
@@ -1112,6 +1087,7 @@ struct FloatingTextOrbAnchor: View {
 #if os(macOS)
         .onHover { over in
             collapseTask?.cancel()
+            hovering = over
             onHoverChanged?(over)
             if over {
                 withAnimation(Motion.surface) { expanded = true }
@@ -1137,7 +1113,11 @@ struct FloatingTextOrbAnchor: View {
                 locked = true
                 onEditingChanged?(true)
             } else if !hasNote {
+                locked = false
                 onEditingChanged?(false)
+                if !hovering {
+                    withAnimation(Motion.surface) { expanded = false }
+                }
             }
         }
         .onChange(of: hasNote) { _, nonEmpty in
