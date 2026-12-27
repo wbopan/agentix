@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { ClientInfo, JsonRpcRequest, ToolsCallParams, api, bridge } from "../src";
+import { SpawnSubscribe, ClientInfo, JsonRpcRequest, ToolsCallParams, api, bridge } from "../src";
 
 describe("MCP requests", () => {
+  it("defaults spawn subscriptions on and preserves an explicit opt-out", () => {
+    expect(SpawnSubscribe.parse(undefined)).toBe(true);
+    expect(SpawnSubscribe.parse(false)).toBe(false);
+    expect(SpawnSubscribe.safeParse("false").success).toBe(false);
+  });
   it("takes params: null and _meta: null, as Pydantic and serde clients send them", () => {
     expect(JsonRpcRequest.safeParse({ jsonrpc: "2.0", id: 1, method: "tools/list", params: null }).success).toBe(true);
     expect(ToolsCallParams.safeParse({ name: "post", arguments: null, _meta: null }).success).toBe(true);

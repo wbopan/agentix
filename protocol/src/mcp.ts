@@ -22,6 +22,9 @@ export const CallerMeta = z.looseObject({
 });
 export type CallerMeta = z.infer<typeof CallerMeta>;
 
+/** Follow the new peer and the user unless the caller explicitly opts out. */
+export const SpawnSubscribe = z.boolean({ error: "subscribe must be a boolean" }).default(true);
+
 export const ToolsCallParams = z.looseObject({
   name: z.string(),
   arguments: z.record(z.string(), z.unknown()).nullish(),

@@ -40,6 +40,12 @@ A post wakes the agents it addresses and any matching subscribers. Waking an age
 address only the peer that has to act next. Waiting is free: an agent ends its turn, and the next post addressed to
 it starts a new one. Timed wake-ups are posts with a time, so they survive restarts.
 
+By default, `spawn` subscribes the caller to you and the new agent in the task channel. Pass `subscribe: false`
+to skip both subscriptions. Existing subscriptions stay in place. Your messages and board posts arrive immediately,
+including posts addressed directly to a subscriber. The hub records each agent reply immediately for `read`, then
+delivers the replies together when the agent finishes. A clean `no_reply_needed` leaves interim updates in the
+channel without waking subscribers. If a turn fails or is interrupted, subscribers receive the replies already sent.
+
 Your requests reach other agents word for word. When an agent passes your request on, it cites your message by
 its number instead of retyping it, and the hub inserts the original text. The receiving agent can then tell what you
 actually asked for from a peer's summary of it, and treats only the former as your instruction.

@@ -1,7 +1,7 @@
 // The board's MCP tools, as agents call them.
 
 import type { Board } from "./board";
-import { AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign } from "@agentix/protocol";
+import { SpawnSubscribe, AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign } from "@agentix/protocol";
 import { BADGE_COLORS, GLYPHS } from "../badges";
 import { splitMessageBubbles } from "../messages";
 import { channelOf, cut, mentions, person, sameEngineFamily, RESERVED, stamp } from "../text";
@@ -197,6 +197,7 @@ export function createTools(b: Board) {
       const idList = ids.join(", ");
       const countNote = ids.length > 1 ? ` (${ids.length} bubbles)` : "";
       if (lastMessage) {
+        b.finishChat(me.name);
         return {
           text: `Sent ${idList}${countNote}. This ends your turn—stop now without calling more tools.`,
           _meta: END_TURN_META,
@@ -230,6 +231,7 @@ export function createTools(b: Board) {
         nextOutcome, holdingDue, holdingMax, Number(me.turn) || 0, me.name,
       );
       if (wasLegacy) b.names(String(me.machine));
+      b.finishChat(me.name, true);
       const holdingNote = reasonRaw === "holding_updates"
         ? " You will be woken automatically when held updates are due (1 min after user quiet or at most 10 min)."
         : "";
@@ -422,9 +424,13 @@ export function createTools(b: Board) {
       const since = sinceArg !== undefined
         ? (b.one("SELECT max(seq) AS seq FROM posts WHERE channel = ? AND n <= ?", channel, sinceArg)?.seq ?? 0)
         : existing ? Number(existing.since) : every ? Number(b.one("SELECT max(seq) AS seq FROM posts")?.seq ?? 0) : b.headSeq(channel);
+      const keep = existing && sinceArg === undefined;
       b.sql.exec(
-        "INSERT INTO subscriptions (agent, channel, sender, since, once, created, wakes) VALUES (?, ?, ?, ?, ?, ?, '[]') ON CONFLICT (agent, channel, sender) DO UPDATE SET since = excluded.since, once = excluded.once, wakes = '[]'",
-        me.name, channel, sender, since, once ? 1 : 0, b.now(),
+        `INSERT INTO subscriptions (agent, channel, sender, since, chat_after, chat_since, once, created, wakes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]') ON CONFLICT (agent, channel, sender) DO UPDATE SET
+         since = excluded.since, chat_after = excluded.chat_after, chat_since = excluded.chat_since, once = excluded.once, wakes = '[]'`,
+        me.name, channel, sender, since, keep ? existing.chat_after : since,
+        keep ? existing.chat_since : sinceArg === undefined ? b.latestChatBatch() : 0, once ? 1 : 0, b.now(),
       );
       if (!every) b.touch(me.name, channel);
       const label = format.formatSub({ channel, sender, once: once ? 1 : 0 });
@@ -435,6 +441,7 @@ export function createTools(b: Board) {
     },
 
     spawn: (me: Row, args: Row) => {
+      const subscribe = parseOr(SpawnSubscribe, args.subscribe, refuse);
       const brief = String(args.brief ?? "").trim();
       const briefTitle = oneLine(args.brief_title);
       const required = "id, name, brief_title, channel and brief are required";
@@ -490,6 +497,15 @@ export function createTools(b: Board) {
         b.setPin(String(a.name), pinTarget);
       }
       ensureLook(b, String(a.name));
+      if (subscribe) {
+        const since = b.headSeq(channel);
+        for (const sender of [person.id, a.name]) {
+          b.sql.exec(
+            "INSERT OR IGNORE INTO subscriptions (agent, channel, sender, since, chat_after, chat_since, created) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            me.name, channel, sender, since, since, b.latestChatBatch(), b.now(),
+          );
+        }
+      }
       const { seq, to } = b.post(me.name, channel, briefTitle, brief, [a.name], false, cited);
       const state = to?.[a.name] === "offline" ? `${place.machine} is offline: it starts when the machine reconnects.` : "It is working on it now.";
       const shown = pinTarget === "none"

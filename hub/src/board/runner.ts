@@ -75,8 +75,8 @@ export function restoreTaken(b: Board, agent: string, raw: unknown): void {
   if (Array.isArray(t.subs)) {
     for (const s of t.subs) {
       b.sql.exec(
-        "INSERT OR REPLACE INTO subscriptions (agent, channel, sender, since, once, created, wakes) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        agent, s.channel, s.sender ?? "", s.since ?? 0, s.once ? 1 : 0, s.created ?? b.now(), s.wakes ?? "[]",
+        "INSERT OR REPLACE INTO subscriptions (agent, channel, sender, since, chat_after, chat_since, once, created, wakes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        agent, s.channel, s.sender ?? "", s.since ?? 0, s.chat_after ?? 0, s.chat_since ?? 0, s.once ? 1 : 0, s.created ?? b.now(), s.wakes ?? "[]",
       );
     }
   }
@@ -99,6 +99,7 @@ export function resumeNotice(reason: "runner_restart" | "agy_restart", attempt: 
  *  Manually stopped turns are never resumed; exceeding AUTO_RESUME_MAX within AUTO_RESUME_WINDOW
  *  stops auto-resuming, records a visible error, and bounces back only to `turn_targets`. */
 export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart" | "agy_restart"): boolean {
+  b.finishChat(a.name);
   b.sql.exec("UPDATE agents SET working = 0, stopped_at = 0 WHERE name = ?", a.name);
   if (Number(a.stopped_at) > 0) {
     b.sql.exec("UPDATE agents SET turn_targets = '[]' WHERE name = ?", a.name);
@@ -246,7 +247,10 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
           b.sql.exec("UPDATE agents SET turn_outcome = ? WHERE name = ?", m.stop === "cancelled" ? "stopped" : "failed", a.name);
         }
       }
-      if (!nudged) b.pump(a.name, retrying);
+      if (!nudged) {
+        b.finishChat(a.name);
+        b.pump(a.name, retrying);
+      }
       return;
     }
     if (!a.working) {
@@ -330,6 +334,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
   } else if (m.type === "turn_end") {
     if (m.turn !== a.turn) return;
     let retrying = false;
+    if (m.stop === "error" || m.stop === "cancelled") b.finishChat(a.name);
     if (m.stop === "error" && m.undelivered && a.taken) {
       b.sql.exec("UPDATE agents SET working = 0, stopped_at = 0, recycle_pending = '' WHERE name = ?", a.name);
       restoreTaken(b, a.name, a.taken);
@@ -380,6 +385,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
       if (m.stop !== "cancelled") {
         const nudged = maybeNudgeUnclosedTurn(b, fresh, String(m.stop ?? "end_turn"));
         if (nudged) return;
+        b.finishChat(a.name);
       } else {
         b.sql.exec("UPDATE agents SET turn_outcome = 'stopped' WHERE name = ?", a.name);
       }

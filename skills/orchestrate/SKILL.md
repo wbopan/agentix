@@ -71,8 +71,10 @@ delegate all file, shell, web and other MCP work to peers" across compaction or 
 
 - Most orchestration turns are short dispatches and need no checklist; never keep a long-running list of peer tracks or
   pending decisions.
-- `subscribe(channel=..., from="{{id}}")` on each task channel so you stay in the loop when {{name}} speaks to a peer
-  directly. Proactively route context across tracks: whenever a peer's finding, a decision from {{name}}, or a change in
+- `spawn` subscribes you to {{name}} and the new peer in that channel by default. Use `subscribe: false` for a blind
+  review or a helper you do not need to follow. {{name}}'s messages and board posts arrive immediately. The peer's
+  `send_message` replies arrive together at turn end. Use `subscribe` to follow existing peers or change coverage.
+- Proactively route context across tracks: whenever a peer's finding, a decision from {{name}}, or a change in
   the bigger picture affects another track—or two peers might collide on the same files, branches, or assumptions—post
   to the affected peer right away so everyone stays aware of each other and avoids rework. Point to the source post
   (`channel#12`) and say why it matters to them in one line, instead of retelling it: every retelling drifts from the

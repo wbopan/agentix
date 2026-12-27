@@ -352,8 +352,13 @@ describe("flat-arch stop vs kill, pure channel bounce, and peersOf", () => {
     const at = new Date(t.now() + 60_000).toISOString();
     t.call("worker", "post", { channel: "ch-a", title: "Tick", to: ["worker"], text: "self check", at });
     t.tick(60_000);
-    const before3 = t.sent.length;
+    const beforeTick = t.sent.length;
     t.board.due();
+    expect(t.sent.slice(beforeTick).filter(m => m.agent === "alice")).toMatchObject([
+      { text: expect.stringContaining("self check") },
+    ]);
+    t.end("alice");
+    const before3 = t.sent.length;
     expect(t.board.agent("worker")!.working).toBe(1);
     t.end("worker", "error", "self boom");
     const after3 = t.sent.slice(before3).filter((m) => m.type === "send" && m.agent !== "worker");
@@ -477,7 +482,7 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
     const v2: any = await (await hub.fetch(new Request("https://hub.test/v1/sessions?v=2"))).json();
     expect(v2.sessions.map((s: any) => [s.id, s.pin, s.has_subs])).toEqual([
       ["home-everything", "toplevel", false],
-      ["S-HOST", "toplevel", false],
+      ["S-HOST", "toplevel", true],
       ["S-KID", host, true],
     ]);
     expect(v2.pins.toplevel[0].children).toHaveLength(0);
