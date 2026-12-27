@@ -282,7 +282,7 @@ export class NotificationManager {
     const wasUndismissedUnread = st.alert_at === 0 && st.unread_at > Math.max(st.read_at, st.dismissed_at);
     const deferred = st.deferred_until;
     delete st.deferred_until;
-    const shouldClear = hadPendingAlert || (wasUndismissedUnread && !deferred);
+    const shouldClear = hadPendingAlert || (wasUndismissedUnread && !deferred && this.pushesTurns(s));
     st.dismissed_at = Math.max(st.dismissed_at, st.alert_at, st.unread_at, t);
     if (shouldClear) st.cleared_at = Math.max(st.cleared_at, st.alert_at, t);
     this.save();
@@ -327,7 +327,7 @@ export class NotificationManager {
       items: Item[];
       compactKey: string;
       retriedKey: string;
-      folded: Set<string>;
+      commentaryKey: string;
       updated: number;
       val: [number, number, Item, number] | null;
     }
@@ -335,9 +335,9 @@ export class NotificationManager {
 
   private latestNotifiableStep(s: Session): [number, number, Item, number] | null {
     const meta = s.stepsMeta();
-    const folded = s.commentary();
     const compactKey = s.compactSteps.size ? [...s.compactSteps].join(",") : "";
     const retriedKey = s.retriedSteps.size ? [...s.retriedSteps].join(",") : "";
+    const commentaryKey = s.commentaryKey();
     const cached = this.latestStepCache.get(s);
     if (
       cached &&
@@ -345,11 +345,12 @@ export class NotificationManager {
       cached.items === s.dbItems &&
       cached.compactKey === compactKey &&
       cached.retriedKey === retriedKey &&
-      cached.folded === folded &&
+      cached.commentaryKey === commentaryKey &&
       cached.updated === s.updated
     ) {
       return cached.val;
     }
+    const folded = s.commentary();
     const [silentBase, descIdx] = meta;
     const silent = s.compactSteps.size ? new Set([...silentBase, ...s.compactSteps]) : silentBase;
     let val: [number, number, Item, number] | null = null;
@@ -385,7 +386,7 @@ export class NotificationManager {
       items: s.dbItems,
       compactKey,
       retriedKey,
-      folded,
+      commentaryKey,
       updated: s.updated,
       val,
     });
@@ -595,13 +596,18 @@ export class NotificationManager {
         }
       }
 
-      if (!(s.source === "cli" || s.source === "claude" || s.source === "codex") || !notifiable) {
+      if (!(s.source === "cli" || s.source === "claude" || s.source === "codex") || s.subagentOf) {
         if (this.pendingNotify.size) this.pendingNotify.delete(s.id);
         if (st.deferred_until) { delete st.deferred_until; stateDirty = true; }
         continue;
       }
 
-      const deadline = st.deferred_until;
+      if (!notifiable && st.deferred_until) {
+        delete st.deferred_until;
+        stateDirty = true;
+      }
+
+      const deadline = notifiable ? st.deferred_until : undefined;
       if (deadline) {
         if (this.hasActiveViewer(s.id, wall)) {
           delete st.deferred_until;
@@ -672,6 +678,10 @@ export class NotificationManager {
         continue;
       }
       st.unread_at = Math.max(st.unread_at, st.sort_at);
+      if (!notifiable) {
+        delete st.deferred_until;
+        continue;
+      }
       if ((stepKind === 15 || stepKind === 132) && this.presence.size) {
         st.deferred_until = st.deferred_until || wall + ACTIVE_REPLY_DELAY;
         continue;

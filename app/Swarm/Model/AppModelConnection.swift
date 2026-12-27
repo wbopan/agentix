@@ -312,7 +312,10 @@ extension AppModel {
             agentStates.restartStream()
             watermarks.reset()
         }
-        for s in list.sessions { report(s, seq: list.seq) }
+        for s in list.sessions {
+            report(s, seq: list.seq)
+            recordReadState(s.id, unreadAt: s.unreadAt, readAt: s.readAt)
+        }
 
         if fromHub && !boot.isEmpty {
             // keep boot and seq
@@ -339,6 +342,8 @@ extension AppModel {
         if NotificationManager.shared.isAppActive {
             for id in NotificationManager.shared.activelyVisibleSessionIDs {
                 if let s = sessions.first(where: { $0.id == id }), isUnread(s) {
+                    markRead(id)
+                } else if hasUnread(id) {
                     markRead(id)
                 }
             }
@@ -560,6 +565,10 @@ extension AppModel {
                         watermarks.recordDetail(id, seq: appliedSeq)
                     }
                     report(incoming.state.summary, seq: appliedSeq)
+                    recordReadState(id, unreadAt: incoming.state.unreadAt, readAt: incoming.state.readAt)
+                    if visibleSessionIDs.contains(id), NotificationManager.shared.isSessionActivelyVisible(id), hasUnread(id) {
+                        markRead(id)
+                    }
                     if let had, Self.changedItems(from: had.items, to: incoming.items) > 3 {
                         detailSnapshotVersion[id, default: 0] += 1
                     }
@@ -717,8 +726,8 @@ extension AppModel {
                 next.statusReason = next.unread ? .unread : nil
             }
         }
-        if let sid = next.session, let sum = summary(sid) {
-            let stillUnread = hasFreshUnread(sum, now: now)
+        if let sid = next.session, (readStates[sid] != nil || summary(sid) != nil) {
+            let stillUnread = hasFreshUnread(sid, now: now)
             if !stillUnread && next.unread {
                 next.unread = false
                 if next.status == .ready {
@@ -757,6 +766,11 @@ extension AppModel {
 
     func applyPeers(_ list: [PeerAgent], for sessionID: String) {
         let projected = optimistic.applyToPeers(list, now: Date().timeIntervalSince1970)
+        for p in projected {
+            if let sid = p.session, (p.unreadAt != nil || p.readAt != nil) {
+                recordReadState(sid, unreadAt: p.unreadAt, readAt: p.readAt)
+            }
+        }
         if peersBySession.peek(sessionID) != projected {
             peersBySession[sessionID] = projected
         }

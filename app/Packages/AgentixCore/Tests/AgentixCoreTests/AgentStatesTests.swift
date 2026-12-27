@@ -89,4 +89,17 @@ struct AgentStatesTests {
                                  account: "claude-acme")
         #expect(state.summary.account == "claude-acme", "summary preserves account slot")
     }
+
+    @Test("PeerAgent decodes optional unread_at and read_at timestamps for unpinned peer badges.")
+    func peerAgentDecodesUnreadTimestamps() throws {
+        let json = """
+        {"name":"worker-a","display_name":"Worker A","brief_title":"","session":"sess-a","state":"idle","pose":"idle","last_ts":100,"unread_at":250,"read_at":120}
+        """
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        let peer = try dec.decode(PeerAgent.self, from: Data(json.utf8))
+        #expect(peer.session == "sess-a")
+        #expect(peer.unreadAt == 250)
+        #expect(peer.readAt == 120)
+    }
 }

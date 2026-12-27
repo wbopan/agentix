@@ -44,7 +44,11 @@ function Agents() {
   for (const conv of S.sessions.keys()) if (conv !== S.homeID && !seen.has(conv)) rows.push(<AgentRow key={conv} conv={conv} child={false} />);
   // Every badge's corner: what its agent is doing.
   useEffect(() => {
-    Badge.setMembers([...S.sessions.values()].map((s) => ({ ...lookOf(s.id), state: stateOf(s) === "idle" ? "still" : stateOf(s) })));
+    Badge.setMembers([...S.sessions.values()].map((s) => ({
+      ...lookOf(s.id),
+      state: stateOf(s) === "idle" ? "still" : stateOf(s),
+      unread: (S.route.name !== "chat" || S.route.id !== s.id) && (s.unreadAt || 0) > (s.readAt || 0),
+    })));
   });
   return <div id="agents">{rows}</div>;
 }

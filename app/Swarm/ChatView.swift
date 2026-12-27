@@ -144,6 +144,8 @@ struct ChatView: View {
         var peers: [PeerAgent]
         /// Each peer's state from `AppModel.agentState`, by peer id.
         var peerStates: [String: AgentState]
+        /// Peer ids (`PeerAgent.id`) whose conversation currently has an unread visible reply.
+        var peerUnread: Set<String>
         /// Each peer's mark from `AppModel.looks(of:)`, by peer name.
         var peerLooks: [String: Look]
         var artifacts: [ArtifactSummary]
@@ -178,6 +180,7 @@ struct ChatView: View {
         let currentPeers = peers
         h.combine(currentPeers)
         h.combine(currentPeers.map { model.agentState($0) })
+        h.combine(currentPeers.map { !$0.isSubagent && ($0.session.map { model.hasUnread($0) } ?? false) })
         h.combine(title)
         h.combine(summary?.model)
         h.combine(summary?.account)
@@ -471,7 +474,13 @@ struct ChatView: View {
     private func updateVisibleSession(to newID: String?) {
         guard trackedVisibleID != newID else { return }
         if let old = trackedVisibleID { model.releaseVisible(old) }
-        if let newID { model.retainVisible(newID, windowID: nav.presenceWindowID) }
+        if let newID {
+            model.retainVisible(
+                newID,
+                windowID: nav.presenceWindowID,
+                allowMarkRead: !inPane || nav.isRightPaneVisible
+            )
+        }
         trackedVisibleID = newID
     }
 
@@ -630,6 +639,10 @@ struct ChatView: View {
         let currentModel = resolvedModel(in: models)
         let currentPeers = peers
         let peerStates = Dictionary(currentPeers.map { ($0.id, model.agentState($0)) }, uniquingKeysWith: { a, _ in a })
+        let peerUnread = Set(currentPeers.compactMap { p -> String? in
+            guard !p.isSubagent, let sid = p.session, model.hasUnread(sid) else { return nil }
+            return p.id
+        })
         let peerLooks = model.looks(of: currentPeers, parentID: sessionID)
         let artifacts = model.artifacts(for: sessionID)
 
@@ -650,6 +663,7 @@ struct ChatView: View {
             }, models: models),
             peers: currentPeers,
             peerStates: peerStates,
+            peerUnread: peerUnread,
             peerLooks: peerLooks,
             artifacts: artifacts,
             progress: model.progress(for: sessionID),
@@ -707,6 +721,7 @@ struct ChatView: View {
                 items: visible,
                 peers: currentPeers,
                 peerStates: peerStates,
+                peerUnread: peerUnread,
                 peerLookFor: { peerLooks[$0.name] ?? model.look(of: $0.id) },
                 artifacts: artifacts,
                 progress: snapshot.progress,
@@ -749,10 +764,11 @@ struct ChatView: View {
                 fields["models"] = snapshot.models.map { ["id": $0.id, "name": $0.label] }
             }
             if prev.chip != snapshot.chip { fields["chip"] = snapshot.chip?.json ?? NSNull() }
-            if prev.peers != snapshot.peers || prev.peerStates != snapshot.peerStates || prev.peerLooks != snapshot.peerLooks {
+            if prev.peers != snapshot.peers || prev.peerStates != snapshot.peerStates || prev.peerUnread != snapshot.peerUnread || prev.peerLooks != snapshot.peerLooks {
                 let states = snapshot.peerStates
+                let unread = snapshot.peerUnread
                 let looks = snapshot.peerLooks
-                fields["members"] = ChatWebHost.serializePeers(snapshot.peers, lookFor: { looks[$0.name] ?? model.look(of: $0.id) }) { states[$0.id] ?? .idle }
+                fields["members"] = ChatWebHost.serializePeers(snapshot.peers, lookFor: { looks[$0.name] ?? model.look(of: $0.id) }, unread: { unread.contains($0.id) }) { states[$0.id] ?? .idle }
             }
             if prev.artifacts != snapshot.artifacts {
                 fields["artifacts"] = ChatWebHost.serializeArtifacts(snapshot.artifacts)

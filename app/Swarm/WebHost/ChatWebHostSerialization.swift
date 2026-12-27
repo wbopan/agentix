@@ -44,11 +44,11 @@ extension ChatWebHost {
 
     /// Interacted peers for a page. Their state comes from `states` (`AppModel.agentState`) and
     /// their marks come from `lookFor` (`AppModel.looks(of:)`) so page marks match native ones.
-    static func serializePeers(_ peers: [PeerAgent], lookFor: (PeerAgent) -> Look, states: (PeerAgent) -> AgentState) -> [[String: Any]] {
-        peers.map { serializePeer($0, look: lookFor($0), state: states($0)) }
+    static func serializePeers(_ peers: [PeerAgent], lookFor: (PeerAgent) -> Look, unread: (PeerAgent) -> Bool = { _ in false }, states: (PeerAgent) -> AgentState) -> [[String: Any]] {
+        peers.map { serializePeer($0, look: lookFor($0), state: states($0), unread: unread($0)) }
     }
 
-    static func serializePeer(_ p: PeerAgent, look: Look, state: AgentState) -> [String: Any] {
+    static func serializePeer(_ p: PeerAgent, look: Look, state: AgentState, unread: Bool = false) -> [String: Any] {
         var out: [String: Any] = [
             "id": p.id,
             "name": p.name,
@@ -57,6 +57,7 @@ extension ChatWebHost {
             "pose": state.wire.pose,
             "shape": look.shape,
             "color": look.hex,
+            "unread": unread,
         ]
         if p.isSubagent {
             out["kind"] = "subagent"

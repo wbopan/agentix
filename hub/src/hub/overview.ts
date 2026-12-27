@@ -14,7 +14,7 @@ import type {
 import { extractArtifactKeysFromItems } from "../artifacts";
 import { SYSTEM, WORK, type Row } from "../board";
 import { person } from "../text";
-import { artifactKeysFor } from "./base";
+import { artifactKeysFor, collectLiveUnread, resolveSessionUnread } from "./base";
 import type { Hub } from "./hub";
 import { liveBoard } from "./sessions";
 
@@ -547,6 +547,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
   const askingSet = new Set<string>();
   const workingSet = new Set<string>();
   const poses = new Map<string, string>();
+  const liveUnread = collectLiveUnread(liveAnswers);
   const liveSubagents: OverviewTrack[] = [];
   const seenSub = new Set<string>();
 
@@ -623,8 +624,7 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
     const pose = isAsking ? "asking" : (sid && poses.get(sid)) || (isWorking ? "working" : "idle");
 
     const sum = sid ? h.mirror.summary(sid) : null;
-    const unreadAt = Number(sum?.unread_at) || 0;
-    const readAt = Number(sum?.read_at) || 0;
+    const [unreadAt, readAt] = (sid ? resolveSessionUnread(sid, machine, liveUnread, sum) : null) ?? [0, 0];
     const rawUnread = unreadAt > readAt;
 
     const collected = await collectForAgent(h, {
@@ -755,21 +755,26 @@ export async function sessionOverview(h: Hub, id: string): Promise<SessionOvervi
   const unreadSessions = new Set<string>();
   if (ownedRows.length > 60) {
     const allOwnedSids = ownedRows.map((r) => (r.session_id ? String(r.session_id) : "")).filter(Boolean);
+    const mirrorBySid = new Map<string, Row>();
     if (allOwnedSids.length) {
       for (const r of h.board.all(
         `SELECT id, summary FROM sessions WHERE id IN (SELECT value FROM json_each(?))`,
         JSON.stringify(allOwnedSids),
       )) {
         try {
-          const sum = JSON.parse(String(r.summary || "{}")) as Record<string, unknown>;
-          const uAt = Number(sum.unread_at) || 0;
-          const rAt = Number(sum.read_at) || 0;
-          if (uAt > rAt && (nowSec - uAt) <= STALE_SIGNAL_SEC) {
-            unreadSessions.add(String(r.id));
-          }
+          mirrorBySid.set(String(r.id), JSON.parse(String(r.summary || "{}")) as Row);
         } catch {
           // Ignore malformed mirrored summary JSON.
         }
+      }
+    }
+    for (const row of ownedRows) {
+      const sid = row.session_id ? String(row.session_id) : "";
+      if (!sid) continue;
+      const machine = row.machine ? String(row.machine) : null;
+      const [uAt, rAt] = resolveSessionUnread(sid, machine, liveUnread, mirrorBySid.get(sid)) ?? [0, 0];
+      if (uAt > rAt && (nowSec - uAt) <= STALE_SIGNAL_SEC) {
+        unreadSessions.add(sid);
       }
     }
   }

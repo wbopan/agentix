@@ -731,17 +731,17 @@ export class Session {
     );
   }
 
-  commentary(): Set<string> {
+  commentaryKey(): string {
     const active = this.awaitingReply();
-    const sessionFlag = this.bridge.boardExplicit.has(this.id);
-    const originFlag = this.bridge.boardExplicitOrigin.has(this.id);
-    const key = `${active}:${active && Boolean(this.inflight)}:${sessionFlag}:${originFlag}`;
+    return `${active}:${active && Boolean(this.inflight)}:${this.bridge.boardExplicit.has(this.id)}:${this.bridge.boardExplicitOrigin.has(this.id)}`;
+  }
+
+  commentary(): Set<string> {
+    const key = this.commentaryKey();
     if (!this.foldedTranscript || this.foldedTranscript.items !== this.dbItems || this.foldedTranscript.key !== key) {
-      this.foldedTranscript = {
-        items: this.dbItems,
-        key,
-        ids: commentaryIds(this.dbItems, { active, inFlight: active && Boolean(this.inflight), explicit: sessionFlag, explicitOrigin: originFlag }),
-      };
+      const active = this.awaitingReply();
+      const ids = commentaryIds(this.dbItems, { active, inFlight: active && Boolean(this.inflight), explicit: this.bridge.boardExplicit.has(this.id), explicitOrigin: this.bridge.boardExplicitOrigin.has(this.id) });
+      this.foldedTranscript = { items: this.dbItems, key, ids };
     }
     return this.foldedTranscript.ids;
   }

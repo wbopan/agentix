@@ -555,6 +555,8 @@ public struct PeerAgent: Codable, Identifiable, Hashable, Sendable {
     public var steps: Int? = nil
     public var since: Double? = nil
     public var activity: String? = nil
+    public var unreadAt: Double? = nil
+    public var readAt: Double? = nil
 
     public var id: String { session ?? name }
     public var isSubagent: Bool { subagent == true }
@@ -587,7 +589,9 @@ public struct PeerAgent: Codable, Identifiable, Hashable, Sendable {
         parentConversation: String? = nil,
         steps: Int? = nil,
         since: Double? = nil,
-        activity: String? = nil
+        activity: String? = nil,
+        unreadAt: Double? = nil,
+        readAt: Double? = nil
     ) {
         self.name = name
         self.displayName = displayName
@@ -607,6 +611,8 @@ public struct PeerAgent: Codable, Identifiable, Hashable, Sendable {
         self.steps = steps
         self.since = since
         self.activity = activity
+        self.unreadAt = unreadAt
+        self.readAt = readAt
     }
 }
 

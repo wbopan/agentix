@@ -34,11 +34,16 @@ export async function computeBoardState(store: Store): Promise<Record<string, un
   ]);
   const asking: string[] = [];
   const poses: Record<string, string> = {};
+  const unread: Record<string, [number, number]> = {};
   const subagents: Record<string, Item[]> = {};
   for (const [sid, s] of store.sessions) {
     if (s.question) asking.push(sid);
     const p = s.pose;
     if (p) poses[sid] = p;
+    if (!s.subagentOf) {
+      const [, uAt, rAt] = store.notifications.notifyFields(sid, s.updated);
+      if (uAt > 0) unread[sid] = [uAt, rAt];
+    }
     const parentSid = s.subagentOf;
     if (parentSid && parentSid !== s.id && (s.busy || s.question)) {
       const tool = [...s.dbItems].reverse().find((i) => i.kind === "tool");
@@ -89,7 +94,7 @@ export async function computeBoardState(store: Store): Promise<Record<string, un
       models[sid] = s.model;
     }
   }
-  return { working, titles, models, asking, held, poses, subagents };
+  return { working, titles, models, asking, held, poses, unread, subagents };
 }
 
 export function checkRecycleSourceFor(store: Store, oldSid?: string | null): { working: boolean; held: boolean } | null {

@@ -228,6 +228,7 @@ export class Hub implements DurableObject {
   usageInFlight?: Promise<Response>;
   boardLiveCache = new Map<string, { at: number; data: Row }>();
   boardLiveAt = 0;
+  boardLiveGen = 0;
   boardLiveInFlight?: Promise<[string, Row][]>;
 
   trace(kind: string, data: Record<string, unknown> = {}): void {

@@ -760,7 +760,7 @@ final class ChatWebHost {
                     loading: Bool, placeholder: String,
                     question: Question?, error: String?, readOnly: Bool, readOnlyText: String, isWorker: Bool,
                     model: String?, models: [ModelInfo], engine: String = "", chip: ModelChip? = nil,
-                    items: [Item], peers: [PeerAgent], peerStates: [String: AgentState], peerLookFor: (PeerAgent) -> Look, artifacts: [ArtifactSummary] = [], progress: WorkProgress? = nil, liveSummary: LiveSummary? = nil,
+                    items: [Item], peers: [PeerAgent], peerStates: [String: AgentState], peerUnread: Set<String> = [], peerLookFor: (PeerAgent) -> Look, artifacts: [ArtifactSummary] = [], progress: WorkProgress? = nil, liveSummary: LiveSummary? = nil,
                     hasOlder: Bool, refreshing: Bool = false, connection: String = "", draft: String,
                     look: [String: Any] = [:], nextWake: Double? = nil, nextWakeTitle: String? = nil, backgroundTasks: [BackgroundTask] = [],
                     promotedFrom: String? = nil) {
@@ -811,7 +811,7 @@ final class ChatWebHost {
             "engine": engine,
             "chip": chip?.json ?? NSNull(),
             "items": items.map(Self.serializeItem),
-            "members": Self.serializePeers(peers, lookFor: peerLookFor) { peerStates[$0.id] ?? .idle },
+            "members": Self.serializePeers(peers, lookFor: peerLookFor, unread: { peerUnread.contains($0.id) }) { peerStates[$0.id] ?? .idle },
             "artifacts": Self.serializeArtifacts(artifacts),
             "progress": progress?.json ?? NSNull(),
             "liveSummary": liveSummary?.json ?? NSNull(),

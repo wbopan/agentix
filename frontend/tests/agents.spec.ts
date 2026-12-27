@@ -44,35 +44,58 @@ async function runAgentStateTest(browser, baseUrl) {
   const marks = () => page.evaluate(() => {
     const key = "@conv-traj";
     return [...document.querySelectorAll(".badge-corner[data-bb]")].filter((b) => b.dataset.bb === key && !b.closest(".live-avatar")).map((b) => {
-      const spin = b.querySelector(".badge-ring"), ask = b.querySelector(".badge-ask");
+      const spin = b.querySelector(".badge-ring"), ask = b.querySelector(".badge-ask"), unread = b.querySelector(".badge-unread");
       const shown = (el) => Boolean(el) && el.getBoundingClientRect().width > 0 && getComputedStyle(el).visibility !== "hidden";
-      const where = b.closest(".member-ref") ? "chip" : b.closest(".board-who") ? "board" : b.closest(".progress-marks") ? "progress" : "other";
-      return { where, spin: shown(spin), ask: shown(ask) };
+      const where = b.closest(".turn-source") ? "source" : b.closest(".member-ref") ? "chip" : b.closest(".board-who") ? "board" : b.closest(".progress-marks") ? "progress" : "other";
+      const memberRef = b.closest(".member-ref");
+      return { where, spin: shown(spin), ask: shown(ask), unread: shown(unread), overflow: memberRef ? getComputedStyle(memberRef).overflow : "" };
     });
   });
   await page.evaluate((w) => {
     window.SwarmChat.receive({ type: "setSession", sessionId: "coord", state: "idle", hasOlder: false,
       members: [Object.assign({ state: "working", pose: "" }, w)],
-      items: [{ id: "s1", ord: 1, kind: "agent", ts: 1763700000,
-        text: "已让 [1129 轨迹补充](conversation://conv-traj) 按方案 A 生成，`@traj-fill` 跑完告诉你。" }] });
+      items: [
+        { id: "m1", ord: 1, kind: "tool", ts: 1763700000, tool: { name: "user_message", status: "done", msg: {
+          ids: ["msg_1"],
+          head_id: "msg_1",
+          bubbles: ["已让 [1129 轨迹补充](conversation://conv-traj) 按方案 A 生成，`@traj-fill` 跑完告诉你。"],
+          referenced_agent_ids: ["traj-fill"],
+          last_message: true,
+        } } },
+      ] });
   }, worker);
   await page.waitForTimeout(200);
   const working = await marks();
-  assert(working.length >= 2 && working.every((m) => !m.spin && !m.ask), `Working agent carries no rim spinner on avatar: ${JSON.stringify(working)}`);
+  assert(working.length >= 3 && working.some((m) => m.where === "source") && working.some((m) => m.where === "chip") && working.every((m) => m.spin && !m.ask && !m.unread), `Working agent shows rim spinner without dots on mention/source avatars: ${JSON.stringify(working)}`);
 
   await page.evaluate((w) => {
-    window.SwarmChat.receive({ type: "patch", sessionId: "coord", members: [Object.assign({ state: "waiting", pose: "" }, w)] });
+    window.SwarmChat.receive({ type: "patch", sessionId: "coord", members: [Object.assign({ state: "working", pose: "", unread: true }, w)] });
   }, worker);
   await page.waitForTimeout(200);
-  const idle = await marks();
-  assert(idle.length === working.length && idle.every((m) => !m.spin && !m.ask), `Idle agent: no mark spins: ${JSON.stringify(idle)}`);
+  const workingUnread = await marks();
+  assert(workingUnread.length === working.length && workingUnread.every((m) => m.spin && m.unread && !m.ask), `Working + unread agent shows both rim spinner and blue unread dot: ${JSON.stringify(workingUnread)}`);
 
   await page.evaluate((w) => {
-    window.SwarmChat.receive({ type: "patch", sessionId: "coord", members: [Object.assign({ state: "asking", pose: "" }, w)] });
+    window.SwarmChat.receive({ type: "patch", sessionId: "coord", members: [Object.assign({ state: "waiting", pose: "", unread: true }, w)] });
+  }, worker);
+  await page.waitForTimeout(200);
+  const unread = await marks();
+  assert(unread.length === working.length && unread.every((m) => m.unread && !m.ask && !m.spin), `Unread agent: inline mention and source-arc avatars show blue unread dot: ${JSON.stringify(unread)}`);
+  assert(unread.filter((m) => m.where === "source").every((m) => m.overflow === "visible"), `Source-arc member-ref must not clip corner badge dot: ${JSON.stringify(unread)}`);
+
+  await page.evaluate((w) => {
+    window.SwarmChat.receive({ type: "patch", sessionId: "coord", members: [Object.assign({ state: "asking", pose: "", unread: true }, w)] });
   }, worker);
   await page.waitForTimeout(200);
   const asking = await marks();
-  assert(asking.every((m) => m.ask && !m.spin), `Asking agent: every mark has the dot: ${JSON.stringify(asking)}`);
+  assert(asking.every((m) => m.ask && !m.unread && !m.spin), `Asking agent: orange dot wins over unread blue dot on every mark: ${JSON.stringify(asking)}`);
+
+  await page.evaluate((w) => {
+    window.SwarmChat.receive({ type: "patch", sessionId: "coord", members: [Object.assign({ state: "waiting", pose: "", unread: false }, w)] });
+  }, worker);
+  await page.waitForTimeout(200);
+  const cleared = await marks();
+  assert(cleared.length === working.length && cleared.every((m) => !m.unread && !m.ask && !m.spin), `Read agent: unread and asking dots clear cleanly: ${JSON.stringify(cleared)}`);
 
   // Only the conversation's own avatar in its live card leaves the badge out (its row says what it does).
   const hiding = await page.evaluate(() => {
@@ -81,7 +104,7 @@ async function runAgentStateTest(browser, baseUrl) {
       let rules;
       try { rules = sheet.cssRules; } catch (_) { continue; }
       for (const r of rules) {
-        if (r.selectorText && /badge-(corner|ring|ask)/.test(r.selectorText) && /display:\s*none|visibility:\s*hidden|opacity:\s*0[;\s]/.test(r.cssText)) out.push(r.selectorText);
+        if (r.selectorText && /badge-(corner|ring|ask|unread)/.test(r.selectorText) && /display:\s*none|visibility:\s*hidden|opacity:\s*0[;\s]/.test(r.cssText)) out.push(r.selectorText);
       }
     }
     return out;
@@ -163,7 +186,7 @@ async function runBadgeCollisionTest(browser, baseUrl) {
   const second = await chips();
   const u2 = second.find((c) => c.name === "Usage 401 修复"), f2 = second.find((c) => c.name === "Floor spacer");
   assert(u2.ask && !u2.spin, `asking agent carries the orange dot: ${JSON.stringify(second)}`);
-  assert(!f2.spin && !f2.ask, `working agent with the same look shows no spinner or asking dot: ${JSON.stringify(second)}`);
+  assert(f2.spin && !f2.ask, `working agent with the same look spins its own rim without asking dot: ${JSON.stringify(second)}`);
 
   // Asking again, then gone from the members: its mark rests instead of keeping the dot.
   await send("patch", [st(usage, "working"), st(floor, "asking")], Object.assign({ state: "waiting", pose: "" }, LOOK));
@@ -223,7 +246,7 @@ async function runBadgeRenderTest(browser, baseUrl) {
       idleCorner: chip("m-idle") ? chip("m-idle").innerHTML : null,
       bgCorner: chip("m-bg") ? chip("m-bg").innerHTML : null,
       workKey: work && work.dataset.bk,
-      workCorner: chip("m-work") ? chip("m-work").innerHTML : null,
+      workRing: Boolean(chip("m-work") && chip("m-work").querySelector(".badge-ring")),
       lightBg, darkBg,
       skyTint: window.Badge.swatch("#0099D4").tint,
       grayTint: window.Badge.swatch("#8E8E93").name,
@@ -232,8 +255,8 @@ async function runBadgeRenderTest(browser, baseUrl) {
       hollowCorner: Boolean(hollow.querySelector(".badge-corner")),
     };
   });
-  assert(!out.hasLiveAvatar && out.ringCount === 0, `no live avatar in capsule and no spinning rim arcs anywhere: ${JSON.stringify(out)}`);
-  assert(out.workKey === "bug/#0099D4" && out.workFace === 0 && out.workGlyph === 2 && out.workCorner === "", `working badge draws the glyph with no face and no rim spinner: ${JSON.stringify(out)}`);
+  assert(!out.hasLiveAvatar && out.ringCount > 0, `no live avatar in capsule while working chip shows rim arc: ${JSON.stringify(out)}`);
+  assert(out.workKey === "bug/#0099D4" && out.workFace === 0 && out.workGlyph === 2 && out.workRing, `working badge draws the glyph with no face and a spinning rim arc: ${JSON.stringify(out)}`);
   assert(out.idleCorner === "", `an idle chip shows nothing at its corner: ${JSON.stringify(out)}`);
   assert(out.bgCorner === "", `a waiting chip with legacy working pose shows nothing at its corner: ${JSON.stringify(out)}`);
   assert(out.lightBg === "rgb(217, 234, 247)" && out.darkBg && out.darkBg !== out.lightBg, `an old blue lands on sky, darker in dark mode: ${JSON.stringify(out)}`);

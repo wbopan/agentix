@@ -105,8 +105,9 @@ export function orderPeers(b: Board, peers: PeerAgent[], owner: string): PeerAge
   const now = b.now() / 1000;
   const tier = (p: PeerAgent) => {
     const own = p.subagent || p.spawned_by === owner;
+    const unread = (p.unread_at ?? 0) > (p.read_at ?? 0);
     if (p.state === "asking" || p.state === "working") return own ? 0 : 2;
-    if (p.last_work && now - p.last_work <= 600) return own ? 1 : 3;
+    if (unread || (p.last_work && now - p.last_work <= 600)) return own ? 1 : 3;
     return 4;
   };
   return peers.sort((x, y) =>

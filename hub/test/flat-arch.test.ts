@@ -689,4 +689,73 @@ describe("flat-arch Hub HTTP, SSE pins & push gating", () => {
     expect(cancelReceived).toBe(1);
     (releaseCancel as (() => void) | null)?.();
   });
+
+  it("enriches GET /v1/sessions/:id/peers with live unread_at/read_at for unpinned peers and clears on POST /read", async () => {
+    const { hub, connectRunner } = makeHub();
+    let unreadPair: [number, number] = [4000, 3000];
+    let holdBoard = false;
+    let releaseBoard: (() => void) | null = null;
+    const { ws } = connectRunner("cloud", { always_on: true, default: true }, async (req) => {
+      if (req.path === "/v1/board") {
+        const snapshot = [...unreadPair] as [number, number];
+        if (holdBoard) {
+          await new Promise<void>((r) => { releaseBoard = r; });
+        }
+        return {
+          status: 200,
+          body: {
+            working: [],
+            asking: [],
+            poses: {},
+            unread: { "S-UNPINNED": snapshot },
+            subagents: {},
+          },
+        };
+      }
+      if (req.method === "POST" && req.path === "/v1/sessions/S-UNPINNED/read") {
+        unreadPair = [4000, 4050];
+        return { status: 200, body: { ok: true, session_id: "S-UNPINNED", read_at: 4050 } };
+      }
+      return { status: 404, body: { error: "not found" } };
+    });
+    hub.webSocketMessage(ws, JSON.stringify({
+      type: "hello", home: "~", default: true,
+      engines: { "claude-code": { models: ["opus"], default: "opus" } },
+      busy: [],
+    }));
+    const board: Board = (hub as any).board;
+    const host = board.adopt("cloud", { session_id: "S-HOST-U", engine: "claude-code", model: "opus" }).name;
+    board.setPin(host, "toplevel");
+    const worker = board.adopt("cloud", { session_id: "S-UNPINNED", engine: "claude-code", model: "opus" }).name;
+    // Unpinned peer (`pin == "none"`) that interacted with host.
+    board.post(host, "work", "delegate", "please check", [worker]);
+
+    const beforeRes: any = await (await hub.fetch(new Request("https://hub.test/v1/sessions/S-HOST-U/peers"))).json();
+    const beforePeer = beforeRes.peers.find((p: any) => p.session === "S-UNPINNED");
+    expect(beforePeer).toMatchObject({ name: worker, unread_at: 4000, read_at: 3000 });
+
+    // Start a slow in-flight /v1/board BEFORE POST /read, then resolve it AFTER POST /read:
+    // its stale pre-read snapshot must not overwrite boardLiveCache (boardLiveGen guard).
+    (hub as any).boardLiveAt = 0;
+    holdBoard = true;
+    const stalePeersReq = hub.fetch(new Request("https://hub.test/v1/sessions/S-HOST-U/peers"));
+    await new Promise((r) => setTimeout(r, 10));
+
+    // POST /read invalidates boardLiveCache & bumps boardLiveGen.
+    const readRes = await hub.fetch(new Request("https://hub.test/v1/sessions/S-UNPINNED/read", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    }));
+    expect(readRes.status).toBe(200);
+
+    // Release the stale in-flight /v1/board; subsequent /peers must still fetch fresh read state.
+    holdBoard = false;
+    (releaseBoard as (() => void) | null)?.();
+    await stalePeersReq;
+
+    const afterRes: any = await (await hub.fetch(new Request("https://hub.test/v1/sessions/S-HOST-U/peers"))).json();
+    const afterPeer = afterRes.peers.find((p: any) => p.session === "S-UNPINNED");
+    expect(afterPeer).toMatchObject({ name: worker, unread_at: 4000, read_at: 4050 });
+  });
 });
