@@ -20,6 +20,8 @@ updated: 2026-12-26
 
 ## Codex transcript parsing and bounded tool JSON
 
+- **Codex replies cut off mid-bubble**: Without a recorded MCP call, a dynamic field anywhere in the JavaScript arguments forces scalar fallback. The 512-character tool preview formerly cut off the message before escape decoding and paragraph splitting, even when the receipt listed all four IDs.
+  - **Invariant**: Use the same string limit for message and edit text in both parsers. Keep ordinary tool previews bounded. Unevaluated template expressions remain literal in older transcripts. Never execute a script to reconstruct them.
 - **Codex messages collapse into one bubble with literal `\n\n`**: The runner reconstructs Codex `send_message` payloads from JS `exec` source (`runner-ts/src/text/tools.ts`, `jsReadString`). Decoding only JSON-compatible double-quoted strings left `\n\n` and escaped backticks undecoded inside template literals and single-quoted strings, so `transcript/messaging.ts` emitted 1 bubble even when the Hub returned multiple message IDs.
   - **Invariant**: Decode JS escapes in a single pass across all three quote styles before paragraph splitting, preserving doubled backslashes in code samples and unescaping Markdown backticks (`runner-ts/src/text/tools.ts`, `runner-ts/test/messaging-tools.test.ts`, PR #94).
 - **Premature truncation in `serializeBoundedJson`**: Starting string capping below the overall JSON byte budget clipped commands that already fit under the limit.

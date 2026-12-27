@@ -19,6 +19,8 @@ export const ITEM_MAX_CHARS = 900_000;
 
 export function stampOf(store: Store, s: Session): string {
   const parts: string[] = [];
+  // Refresh unchanged Codex transcripts whose message text was limited to a tool preview.
+  if (s.source === "codex") parts.push("message-text-v1");
   const dbPath = s.dbPath || null;
   const filePath = "filePath" in s && typeof (s as { filePath?: unknown }).filePath === "string" ? (s as { filePath: string }).filePath : null;
   const candidates = [dbPath, dbPath ? `${dbPath}-wal` : null, filePath];
