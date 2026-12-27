@@ -853,7 +853,9 @@ export function createScrollController(deps: ScrollDeps) {
       const end = document.documentElement.scrollHeight - window.innerHeight;
       if (y < lastScrollY - 0.5 && y < end - 1) stickToBottom = false;
       else if (distanceFromBottom() <= 60) stickToBottom = true;
-      if (pin) pin.y = y;
+      // An active scrollFrame refreshes the visible blocks. When idle, refresh them here
+      // so the next reflow doesn't compensate for wrapping all the way to the old anchor.
+      if (pin && loopRaf) pin.y = y;
       else pinBlock();
       if (floorEasing) setFloorEasing(false);
       if (floorHeight() > 0) holdFloor(now);

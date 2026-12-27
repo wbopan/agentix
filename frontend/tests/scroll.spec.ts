@@ -27,6 +27,37 @@ test("older autoload @gate", async ({ browser, baseURL }) => {
 test("wheel", async ({ browser, baseURL }) => {
   await runWheelTest(browser, baseURL);
 });
+test("width reflow keeps the reader's first visible block in place after an idle scroll", async ({ browser, baseURL }) => {
+  const page = await webkitPage(browser, { viewport: { width: 700, height: 640 } });
+  await page.goto(`${baseURL}/index.html?demo=none&platform=mac`, { waitUntil: "networkidle" });
+  const snapEnd = await page.evaluate(() => {
+    const items = Array.from({ length: 32 }, (_, i) => ({
+      id: `line-${i}`, ord: i, kind: "agent", text: `Paragraph ${i} wraps onto more lines when the chat window narrows to half its width.`,
+    }));
+    window.SwarmChat.receive({ type: "setSession", sessionId: "reader-reflow", state: "idle", items });
+    return performance.now() + 800;
+  });
+  // Scroll after the arrival loop stops refreshing the visible anchors.
+  await page.waitForFunction((end) => performance.now() >= end && !document.querySelector("#root.arriving") &&
+    Math.abs(document.documentElement.scrollHeight - innerHeight - scrollY) < 1, snapEnd, { timeout: 3000 });
+  const target = page.locator('[data-block-id="line-10"]');
+  const readerEnd = await target.evaluate((el) => {
+    window.dispatchEvent(new WheelEvent("wheel", { deltaY: -10 }));
+    el.scrollIntoView({ block: "start" });
+    return performance.now() + 300;
+  });
+  await page.waitForFunction((end) => performance.now() >= end && !window.SwarmChat.getState().stickToBottom,
+    readerEnd, { timeout: 3000 });
+  const before = await target.evaluate((el) => el.getBoundingClientRect().top);
+  await page.setViewportSize({ width: 380, height: 640 });
+  await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue("--vp-w") === "380px");
+  const after = await target.evaluate(async (el) => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return el.getBoundingClientRect().top;
+  });
+  assert(Math.abs(before) < 1 && Math.abs(after - before) < 1, `Reader's first block moved from ${before} to ${after}`);
+  await page.close();
+});
 test("image open stability @gate", async ({ browser, baseURL }) => {
   await runImageOpenStabilityTest(browser, baseURL);
 });
