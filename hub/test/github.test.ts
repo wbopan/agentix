@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
+import { request } from "node:http";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -59,6 +60,51 @@ afterEach(async () => {
   host = undefined;
 });
 
+it("bounds slow uploads and rejects an excessive declared length before reading", async () => {
+  const { base } = await listen();
+  async function partial(length: number, deadline: number) {
+    const req = request(base + "/hooks/github", {
+      method: "POST", headers: { ...delivery().headers, "Content-Length": length },
+    });
+    const response = once(req, "response", { signal: AbortSignal.timeout(deadline) });
+    req.write("{");
+    try {
+      const [res] = await response;
+      res.resume();
+      return res.statusCode;
+    } finally { req.destroy(); }
+  }
+  expect(await partial(500, 13_000)).toBe(408);
+  expect(await partial(2 ** 21 + 1, 2000)).toBe(413);
+}, 18000);
+
+it("handles aborted requests without logging a server failure", async () => {
+  const { base, hook } = await listen();
+  const errors = vi.spyOn(console, "error");
+  const req = request(base + "/hooks/github", { method: "POST", headers: delivery().headers });
+  req.on("error", () => {});
+  const received = new Promise<void>(resolve => host!.server.once("request", r => r.once("data", () => resolve())));
+  try {
+    req.write("{");
+    await received;
+    req.destroy();
+    expect(await hook(signed("ping", "{}"))).toBe(204);
+    expect(errors.mock.calls.filter(c => c[0] === "request failed")).toEqual([]);
+  } finally { errors.mockRestore(); }
+});
+
+it("receipts alone never schedule a board alarm or restore one on startup", async () => {
+  const { board, register, hook } = await listen();
+  await register(target);
+  expect(await hook(delivery())).toBe(204);
+  expect(board.all("SELECT * FROM ci_receipts")).toHaveLength(1);
+  expect(board.due()).toBeNull();
+  await host!.hub.ctx.storage.deleteAlarm();
+  await host!.close();
+  await listen();
+  expect(await host!.hub.ctx.storage.getAlarm()).toBeNull();
+});
+
 it("fails closed without a secret", async () => {
   const { hook, register } = await listen("");
   expect(await hook(delivery())).toBe(404);
@@ -66,7 +112,7 @@ it("fails closed without a secret", async () => {
 });
 
 it("authenticates exact bytes, bounds input and ignores unrelated events", async () => {
-  const { board, register, hook } = await listen();
+  const { board, register, hook, base } = await listen();
   for (const args of [{ repo }, { repo, sha: "short" }, { ...target, ids: [] }, { ...target, pr: -1 }])
     expect((await register(args)).isError).toBe(true);
   expect((await register({ ...target, pr: 7 })).isError).toBe(false);
@@ -77,6 +123,13 @@ it("authenticates exact bytes, bounds input and ignores unrelated events", async
   expect(await hook(signed("ping", "{}"))).toBe(204);
   expect(await hook(signed("workflow_run", "{"))).toBe(400);
   expect(await hook({ ...valid, body: "x".repeat(2 ** 21 + 1) })).toBe(413);
+  const chunked = request(new URL("/hooks/github", base), { method: "POST", headers: valid.headers });
+  const response = once(chunked, "response");
+  chunked.write(Buffer.alloc(2 ** 21));
+  chunked.end("x");
+  const [res] = await response;
+  res.resume();
+  expect(res.statusCode).toBe(413);
   for (const other of [
     delivery("check_run"), delivery("workflow_run", 11, "failure", {}, "example/other"),
     delivery("workflow_run", 11, "success", { status: "in_progress" }),
@@ -88,7 +141,7 @@ it("authenticates exact bytes, bounds input and ignores unrelated events", async
   expect(board.all("SELECT * FROM inbox")).toHaveLength(1);
 });
 
-it("aggregates pending runs across restarts and delivers once over the runner socket", async () => {
+it.each([false, true])("aggregates across restarts and delivers once over the runner socket (cold=%s)", async cold => {
   const first = await listen();
   expect((await first.register({ ...target, ids: [11, 12] })).isError).toBe(false);
   expect(await first.hook(delivery())).toBe(204);
@@ -106,17 +159,20 @@ it("aggregates pending runs across restarts and delivers once over the runner so
   expect((await register(target)).isError).toBe(false);
   expect(await hook(last)).toBe(204);
   expect(board.all("SELECT * FROM ci_watches")).toHaveLength(1);
+  if (cold) board.sql.exec("UPDATE agents SET context_used=200000, last_idle_at=? WHERE name='worker'", Date.now() - 3600_000);
   const socket = new WebSocket(base.replace("http", "ws") + "/exec/machine", { headers: { Authorization: "Bearer board" } });
-  const frames: { agent: string; by: string; text: string }[] = [];
+  const frames: { recycle_from?: string; agent: string; by: string; text: string }[] = [];
   try {
     await once(socket, "open");
     socket.on("message", raw => {
       const frame = JSON.parse(String(raw));
       if (frame.type === "send") frames.push(frame);
     });
-    socket.send(JSON.stringify({ type: "hello", engines: {}, busy: [] }));
+    socket.send(JSON.stringify({ type: "hello", recycle: 2, engines: {}, busy: [] }));
     await vi.waitFor(() => expect(frames).toHaveLength(1));
     expect(frames[0]).toMatchObject({ agent: "worker", by: "board", text: expect.stringContaining("workflow_run 12: success") });
+    expect(frames[0].recycle_from).toBe(cold ? "session" : undefined);
+    if (cold) expect(frames[0].text).toContain("example/project " + sha);
     expect(frames[0].text).not.toContain("untrusted");
     expect(board.agent("worker")?.turn_source).toBe("self");
   } finally { socket.close(); }
@@ -135,6 +191,8 @@ it("fails fast, filters by PR, cancels, expires and clears watches on kill", asy
   expect(board.all("SELECT * FROM inbox")).toHaveLength(2);
   expect(board.all("SELECT * FROM ci_watches")).toHaveLength(0);
   await register(pr);
+  expect(board.call(board.agent("worker")!, "agents", {}).text).toContain("watching CI");
+  expect(await register({ ...target, remove: true })).toMatchObject({ content: [{ text: "No matching CI watch." }] });
   await register({ ...pr, remove: true });
   expect(board.all("SELECT * FROM ci_watches")).toHaveLength(0);
   await register(target);
@@ -146,6 +204,23 @@ it("fails fast, filters by PR, cancels, expires and clears watches on kill", asy
   expect(board.all("SELECT * FROM ci_watches")).toHaveLength(0);
   expect(board.all("SELECT * FROM ci_receipts")).toHaveLength(0);
 });
+
+it("rejects invalid requests and acknowledges non-completions without a Durable Object binding", async () => {
+  const script = buildSync({ entryPoints: ["src/index.ts"], external: ["cloudflare:workers"], bundle: true, format: "esm", write: false }).outputFiles[0].text;
+  const mf = new Miniflare(convertV4MiniflareOptions({
+    cf: false, modules: true, script, compatibilityDate: "2026-01-01",
+    bindings: { GITHUB_WEBHOOK_SECRET: secret },
+  }));
+  try {
+    const url = "https://hub.test/hooks/github";
+    expect((await mf.dispatchFetch(url, { method: "POST" })).status).toBe(401);
+    const valid = delivery();
+    expect((await mf.dispatchFetch(url, { ...valid, body: valid.body + " " })).status).toBe(401);
+    expect((await mf.dispatchFetch(url, signed("ping", "{}"))).status).toBe(204);
+    const pending = delivery("check_run", 1, "success", { status: "in_progress" });
+    expect((await mf.dispatchFetch(url, pending)).status).toBe(204);
+  } finally { await mf.dispose(); }
+}, 15000);
 
 it("uses the Worker entry point and SQLite Durable Object for check suites", async () => {
   const script = buildSync({ entryPoints: ["src/index.ts"], external: ["cloudflare:workers"], bundle: true, format: "esm", write: false }).outputFiles[0].text;

@@ -19,7 +19,8 @@ The message survives a runner disconnect and does not appear in a channel.
 3. Check **Recent Deliveries** for a 204 on the ping. Register a watch on a pending run,
    confirm its signed completion returns 204 and wakes the agent, then redeliver it and
    confirm no second wake. Missing or invalid `X-Hub-Signature-256` returns 401. The body
-   limit is 2 MiB. A 204 also acknowledges ignored events.
+   limit is 2 MiB (413). Uploads taking over 10 seconds return 408. A 204 also acknowledges
+   ignored events. Workers filter invalid and non-terminal deliveries before contacting the Hub.
 
 ## Choose what to wait for
 

@@ -1,6 +1,7 @@
 import type { Board } from "./board";
 import { refuse, type Row } from "./base";
 
+export const CI_PREFIX = "[agentix] GitHub CI ";
 const REPO = /^[a-z0-9-]+\/[a-z0-9_.-]+$/i;
 const SHA = /^[a-f0-9]{40}$/i;
 const EVENTS = ["workflow_run", "check_suite", "check_run"];
@@ -25,8 +26,9 @@ export function watchCI(b: Board, agent: string, args: Row): string {
 
   const key = pr ? "#" + pr : sha.toLowerCase();
   if (remove) {
-    b.sql.exec("DELETE FROM ci_watches WHERE agent=? AND repo=? AND target=?", agent, repo.toLowerCase(), key);
-    return "CI watch removed.";
+    const removed = b.one("DELETE FROM ci_watches WHERE agent=? AND repo=? AND target=? RETURNING target",
+      agent, repo.toLowerCase(), key);
+    return removed ? "CI watch removed." : "No matching CI watch.";
   }
   if (!b.link.githubEnabled) refuse("CI wakes are disabled. Configure GITHUB_WEBHOOK_SECRET on the Hub first.");
   const expires = b.now() + DAY;
@@ -85,9 +87,10 @@ export function enqueueCI(b: Board, c: NonNullable<ReturnType<typeof completion>
     if (c.failed || !w.failure_only) wake.add(w.agent);
   }
   if (matched) {
+    b.sql.exec("DELETE FROM ci_receipts WHERE expires<=?", now);
     b.sql.exec("INSERT OR REPLACE INTO ci_receipts (digest, expires) VALUES (?, ?)", digest, now + DAY);
   }
-  const text = `[agentix] GitHub CI ${c.repo} ${c.sha} ${c.event} ${c.id}: ${c.conclusion}. Verify current HEAD and all required checks before acting.`;
+  const text = `${CI_PREFIX}${c.repo} ${c.sha} ${c.event} ${c.id}: ${c.conclusion}. Verify current HEAD and all required checks before acting. Call no_reply_needed if there is no update for the user.`;
   for (const agent of wake) b.sql.exec("INSERT INTO inbox (agent, text, ts) VALUES (?, ?, ?)", agent, text, now);
   return wake;
 }
