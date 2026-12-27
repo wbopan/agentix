@@ -120,18 +120,21 @@ public struct DraftAnnotation: Identifiable, Equatable, Codable, Sendable {
         !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// Compact single-line text shown inside a wrapping composer capsule (Proposal B).
+    /// Compact single-line text shown inside a wrapping composer capsule.
+    /// Always keeps the selected excerpt or source visible alongside any note so an annotation
+    /// never appears as a bare unanchored note.
     public var pillLabel: String {
         let trimmedNote = AnnotationCodec.singleLine(note)
         let prefix = shortSourcePrefix
-        if !trimmedNote.isEmpty {
-            if let prefix, !prefix.isEmpty {
-                return "\(prefix): \(trimmedNote)"
-            }
-            return trimmedNote
-        }
         if kind == .text {
             let ex = AnnotationCodec.singleLine(excerpt)
+            if !trimmedNote.isEmpty {
+                let shortEx = Self.compactExcerpt(ex, limit: 28)
+                if let prefix, !prefix.isEmpty {
+                    return shortEx.isEmpty ? "\(prefix): \(trimmedNote)" : "\(prefix) “\(shortEx)” \(trimmedNote)"
+                }
+                return shortEx.isEmpty ? trimmedNote : "“\(shortEx)” \(trimmedNote)"
+            }
             if !ex.isEmpty {
                 if let prefix, !prefix.isEmpty {
                     return "\(prefix): \(ex)"
@@ -139,8 +142,36 @@ public struct DraftAnnotation: Identifiable, Equatable, Codable, Sendable {
                 return ex
             }
         }
+        if !trimmedNote.isEmpty {
+            if let prefix, !prefix.isEmpty {
+                return "\(prefix): \(trimmedNote)"
+            }
+            return trimmedNote
+        }
         if let prefix, !prefix.isEmpty { return prefix }
         return source.label.isEmpty ? "Annotation" : source.label
+    }
+
+    /// Compact single-line target summary (selected text excerpt for text annotations, or source label
+    /// for visual regions) shown as the leading anchor inside composer capsules.
+    public var targetPreview: String {
+        let prefix = shortSourcePrefix
+        if kind == .text {
+            let ex = AnnotationCodec.singleLine(excerpt)
+            if let prefix, !prefix.isEmpty {
+                return ex.isEmpty ? prefix : "\(prefix): \(ex)"
+            }
+            if !ex.isEmpty { return ex }
+        }
+        if let prefix, !prefix.isEmpty { return prefix }
+        return source.label.isEmpty ? "Annotation" : source.label
+    }
+
+    private static func compactExcerpt(_ text: String, limit: Int) -> String {
+        guard !text.isEmpty else { return "" }
+        if text.count <= limit { return text }
+        let idx = text.index(text.startIndex, offsetBy: max(1, limit - 1))
+        return String(text[..<idx]).trimmingCharacters(in: .whitespaces) + "…"
     }
 
     /// Short source identifier for non-chat annotations (filename, host, or PDF page).
@@ -416,7 +447,7 @@ public enum AnnotationCodec {
             activeMultiline = nil
         }
 
-        for line in lines {
+        for (idx, line) in lines.enumerated() {
             if line.hasPrefix("  "), let mode = activeMultiline {
                 let content = String(line.dropFirst(2))
                 if mode == "quote" { curQuoteLines.append(content) }
@@ -424,6 +455,17 @@ public enum AnnotationCodec {
                 continue
             }
             if line.isEmpty {
+                if let mode = activeMultiline {
+                    // Preserve interior blank lines in a multiline Quote/Note even when trailing
+                    // indentation spaces on an empty line were stripped upstream.
+                    var lookahead = idx + 1
+                    while lookahead < lines.count, lines[lookahead].isEmpty { lookahead += 1 }
+                    if lookahead < lines.count, lines[lookahead].hasPrefix("  ") {
+                        if mode == "quote" { curQuoteLines.append("") }
+                        else if mode == "note" { curNoteLines.append("") }
+                        continue
+                    }
+                }
                 activeMultiline = nil
                 continue
             }

@@ -4,7 +4,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent,
 import { createPortal } from "react-dom";
 import type { Badge as BadgeApi } from "../shared/badge";
 const Badge: typeof BadgeApi = window.Badge;
-import { annotationPillLabel, composeAnnotations } from "../chat/annotations";
+import { annotationPillLabel, annotationTargetPreview, composeAnnotations, singleLine } from "../chat/annotations";
 import { plain } from "../shared/hub-data";
 import { AgentDetail } from "./AgentDetail";
 import { recycle, send, setModel, toChat } from "./chat";
@@ -223,7 +223,7 @@ function Composer() {
             type="text"
             className="composer-ann-insp-input"
             value={inspectNote}
-            placeholder="Add note…"
+            placeholder="Reply"
             aria-label="Edit annotation note"
             onChange={(e) => setInspectNote(e.target.value)}
             onKeyDown={(e) => {
@@ -265,7 +265,15 @@ function Composer() {
                   <span className="composer-quote-ico" aria-hidden="true">
                     <Icon><polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></Icon>
                   </span>
-                  <span className="composer-quote-text">{annotationPillLabel(ann)}</span>
+                  <span className="composer-quote-text">
+                    {singleLine(ann.note) ? (
+                      <>
+                        <span className="composer-quote-ref">{annotationTargetPreview(ann)}</span>
+                        {" "}
+                        <span className="composer-quote-note">{singleLine(ann.note)}</span>
+                      </>
+                    ) : annotationPillLabel(ann)}
+                  </span>
                   <button
                     className="composer-quote-clear"
                     type="button"

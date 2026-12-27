@@ -323,18 +323,6 @@ export function attachTranscriptEvents(deps: EventsDeps): void {
       return;
     }
 
-    const annChip = target.closest<HTMLElement>("[data-ann-chip]");
-    if (annChip) {
-      const key = annChip.dataset.annChip || "";
-      const opening = !annChip.classList.contains("open");
-      if (key) {
-        if (opening) openQuoteFolds.add(key);
-        else openQuoteFolds.delete(key);
-      }
-      annChip.classList.toggle("open", opening);
-      return;
-    }
-
     const quoteToggle = target.closest<HTMLElement>(".user-quote-toggle");
     const collapsedQuote = !quoteToggle && !target.closest("a, .member-ref")
       ? target.closest<HTMLElement>(".user-quote-fold.clamp:not(.open)")

@@ -988,7 +988,7 @@ struct PageView: View {
                 }
 
             if !regionOverlayActive, let sel = tab.selectedText {
-                FloatingTextOrbAnchor(
+                InlineReplyAnchor(
                     selection: sel,
                     onCopy: {
                         Pasteboard.string = sel.text

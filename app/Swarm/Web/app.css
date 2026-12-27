@@ -934,118 +934,78 @@ html[data-platform="mac"] .user-text { padding: 9.5px 15px; }
   margin: 4px 0 0;
   color: var(--accent);
 }
-/* Sent unified annotation chips floating cleanly above the user bubble. */
-.user-ann-stack {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-  max-width: 92%;
-  margin-bottom: 5px;
-}
-.user-ann-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  max-width: 260px;
-  padding: 5px 10px 5px 6px;
-  border-radius: var(--r-tile);
-  background: var(--bubble);
-  border: var(--hairline) solid var(--line);
-  color: var(--ink);
-  font-size: var(--font-sub);
-  text-align: left;
-  cursor: pointer;
-  transition: background-color var(--t-quick) ease;
-}
-.user-ann-chip:hover {
-  background: var(--hover);
-}
-.user-ann-chip.open {
-  max-width: 340px;
-  align-items: flex-start;
-}
-.user-ann-thumb {
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border-radius: var(--r-mark);
-  overflow: hidden;
-  flex: none;
-  border: var(--hairline) solid var(--line);
-  background: transparent;
-  cursor: zoom-in;
-}
-.user-ann-thumb img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+.user-quote-source {
   display: block;
+  font-size: var(--font-micro, 11px);
+  font-weight: 600;
+  color: var(--ink2);
+  margin-bottom: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.user-ann-body {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.user-ann-ico {
-  width: 22px;
-  height: 22px;
-  border-radius: var(--r-mark);
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--accent-soft, rgba(0, 122, 255, .12));
-  color: var(--accent);
-}
-.user-ann-ico.region {
-  background: rgba(255, 59, 48, .12);
-  color: var(--err, #FF3B30);
-}
-.user-ann-lines {
+/* Paired quote/region attachment + message bubble layout for single or multi-quote user messages. */
+.user-reply-pairs {
   display: flex;
   flex-direction: column;
-  min-width: 0;
-  gap: 1px;
-  line-height: 1.28;
+  align-items: flex-end;
+  gap: 10px;
+  max-width: 100%;
 }
-.user-ann-target {
+.user-reply-pair,
+.user-reply-trailing {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: 100%;
+}
+.user-reply-pair > .user-quote-pill {
+  max-width: 88%;
+}
+.user-reply-pair > .user-quote-pill:last-child {
+  margin-bottom: 0;
+}
+.user-quote-media-wrap {
+  display: flex;
+  justify-content: flex-end;
+  max-width: 88%;
+  margin-bottom: 4px;
+}
+.user-reply-pair > .user-quote-media-wrap:last-child {
+  margin-bottom: 0;
+}
+.user-quote-media {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  max-width: 240px;
+  padding: 0;
+  border-radius: var(--r-menu);
+  overflow: hidden;
+  border: var(--hairline) solid var(--line);
+  background: var(--bubble);
+  cursor: zoom-in;
+  text-align: left;
+  transition: opacity var(--t-quick) ease;
+}
+.user-quote-media:hover {
+  opacity: 0.92;
+}
+.user-quote-media img {
+  display: block;
+  width: 100%;
+  max-height: 180px;
+  object-fit: cover;
+}
+.user-quote-media-label {
+  display: block;
+  padding: 4px 9px;
   font-size: var(--font-micro, 11px);
   color: var(--ink2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.user-ann-chip.open .user-ann-target {
-  white-space: normal;
-  overflow: visible;
-}
-.user-ann-note {
-  font-size: var(--font-sub);
-  font-weight: 500;
-  color: var(--ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.user-ann-chip.open .user-ann-note {
-  white-space: normal;
-}
-.user-ann-dom {
-  font-family: var(--font-mono);
-  font-size: var(--font-micro, 10.5px);
-  color: var(--ink2);
-  word-break: break-all;
-}
-.user-ann-chip:not(.open) .user-ann-dom {
-  display: none;
 }
 /* Cited user bubble: the user's quoted words lead in primary --user-ink; the forwarding agent's
    optional added context sits below a subtle hairline in --user-quote (WCAG AA on --user-bg). */
@@ -2835,139 +2795,101 @@ html[data-top-fade="off"] .top-fade { display: none; }
   transition: transform var(--t-slow) var(--ease-spring-soft), opacity var(--t-slow) var(--ease-out-soft);
 }
 
-/* ---- Floating Liquid Glass Selection Orb -> Hover-Expand Annotator (V2-B) ---- */
+/* ---- Floating Liquid Glass Inline Reply Capsule (Claude Duet style) ---- */
+
+::highlight(selection-reply) {
+  background-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
 
 .selection-reply {
   position: fixed;
   top: 0;
   left: 0;
   z-index: 45;
-  width: 30px;
-  height: 30px;
-  padding: 0;
+  width: min(300px, calc(var(--vp-w, 100vw) - 24px));
+  height: 36px;
+  padding: 0 5px 0 14px;
   border-radius: var(--r-capsule);
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   overflow: hidden;
   white-space: nowrap;
   -webkit-user-select: none;
   user-select: none;
-  cursor: pointer;
   opacity: 0;
-  transition: width var(--t-standard) var(--ease-spring-soft), height var(--t-standard) var(--ease-spring-soft), opacity var(--t-quick) ease;
+  transition: opacity var(--t-quick) ease;
 }
 html[data-platform="ios"] .selection-reply {
-  width: 36px;
-  height: 36px;
+  height: 40px;
 }
 .selection-reply.visible {
   opacity: 1;
-  transition: width var(--t-standard) var(--ease-spring-soft), height var(--t-standard) var(--ease-spring-soft), left var(--t-standard) var(--ease-spring-soft), opacity var(--t-quick) ease;
 }
-.selection-reply.expanded {
-  width: min(252px, calc(var(--vp-w, 100vw) - 24px));
-  height: 32px;
-  cursor: default;
-}
-html[data-platform="ios"] .selection-reply.expanded {
-  height: 38px;
-}
-.sel-orb-icon {
-  width: 30px;
-  height: 30px;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--ink);
-  opacity: 0.85;
-  transition: color var(--t-quick) ease, opacity var(--t-quick) ease;
-}
-html[data-platform="ios"] .sel-orb-icon {
-  width: 36px;
-  height: 36px;
-}
-.selection-reply.expanded .sel-orb-icon {
-  width: 28px;
-  color: var(--ink2);
-  opacity: 1;
-}
-.sel-expand-body {
-  display: flex;
-  align-items: center;
-  gap: 3px;
+.sel-reply-input {
   flex: 1;
   min-width: 0;
-  padding-right: 4px;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--t-quick) ease;
-}
-.selection-reply.expanded .sel-expand-body {
-  opacity: 1;
-  pointer-events: auto;
-}
-.sel-ann-input {
-  flex: 1;
-  min-width: 0;
-  height: 26px;
+  height: 28px;
   border: none;
   outline: none;
   background: transparent;
   color: var(--ink);
   font-family: inherit;
   font-size: var(--font-ui);
-  padding: 0 2px;
+  padding: 0;
   -webkit-user-select: text;
   user-select: text;
 }
-.sel-ann-input::placeholder {
+.sel-reply-input::placeholder {
   color: var(--ink3, var(--ink2));
 }
 .sel-pill-btn {
-  width: 22px;
-  height: 22px;
+  width: 26px;
+  height: 26px;
   border-radius: var(--r-capsule);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   flex: none;
+  border: none;
+  padding: 0;
+  background: transparent;
   transition: background-color var(--t-quick) ease, color var(--t-quick) ease, opacity var(--t-quick) ease;
 }
 html[data-platform="ios"] .sel-pill-btn {
   width: 28px;
   height: 28px;
 }
-.sel-pill-copy {
+.sel-pill-mic {
   color: var(--ink2);
 }
-.sel-pill-copy:hover {
+.sel-pill-mic:hover:not(:disabled) {
   background: var(--hover);
   color: var(--ink);
 }
-.sel-pill-copy.copied {
-  color: var(--ok);
+.sel-pill-mic:disabled {
+  opacity: 0.42;
+  cursor: default;
 }
-.sel-pill-copy.copied svg {
-  animation: copy-pop var(--t-slow) var(--ease-spring);
+.selection-reply.recording .sel-pill-mic {
+  background: rgba(255, 59, 48, .16);
+  color: var(--err, #FF3B30);
 }
-.selection-reply.has-note .sel-pill-copy {
-  display: none;
-}
-.sel-pill-quote {
-  background: transparent;
+.sel-pill-submit {
+  background: var(--hover);
   color: var(--ink2);
 }
-.sel-pill-quote:hover {
-  background: var(--hover);
+.sel-pill-submit:hover {
   color: var(--ink);
 }
-.selection-reply.has-note .sel-pill-quote {
+.selection-reply.has-note .sel-pill-submit,
+.selection-reply.recording .sel-pill-submit {
   background: var(--ink);
   color: var(--paper);
 }
-.selection-reply.has-note .sel-pill-quote:hover {
+.selection-reply.has-note .sel-pill-submit:hover,
+.selection-reply.recording .sel-pill-submit:hover {
   opacity: 0.88;
 }
 

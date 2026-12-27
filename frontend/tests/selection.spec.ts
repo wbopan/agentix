@@ -36,38 +36,38 @@ async function checkKeyboardCopy(page: Page, expected: string) {
   await expect(page.locator("body")).toHaveAttribute("data-copied", expected);
 }
 
-async function expandOrb(page: Page) {
+async function expectReplyCapsuleReady(page: Page) {
   const pill = page.locator("#selection-reply.visible");
   await expect(pill).toBeVisible();
-  await pill.hover();
-  await expect(pill).toHaveClass(/\bexpanded\b/);
+  await expect(pill.locator(".sel-reply-input")).toBeFocused();
+  await expect(pill.locator('[data-sel-action="voice"]')).toBeVisible();
+  await expect(pill.locator('[data-sel-action="quote"]')).toBeVisible();
+  await expect(pill.locator('[data-sel-action="copy"]')).toHaveCount(0);
   await page.evaluate(async () => {
     const el = document.getElementById("selection-reply");
     if (el) await Promise.allSettled(el.getAnimations().map((a) => a.finished));
   });
+  return pill;
 }
 
 async function checkActions(page: Page, text: string) {
-  await expandOrb(page);
-  for (const [button, action] of [["copy", "copyText"], ["quote", "composerQuote"]]) {
-    await page.locator(`#selection-reply [data-sel-action="${button}"]`).click();
-    expect(await page.evaluate((action) => window.__swarmSent.filter(m => m.action === action).at(-1)?.text, action)).toBe(text);
-  }
+  await expectReplyCapsuleReady(page);
+  await checkKeyboardCopy(page, text);
+  expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "copyText").at(-1)?.text)).toBe(text);
+  await page.locator('#selection-reply [data-sel-action="quote"]').click();
+  expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").at(-1)?.text)).toBe(text);
 }
 
 for (const [selector, text] of [[".user-text", user], [".agent-body p", agent]]) {
   test(`triple click in ${selector} keeps the pill and quote on the message @gate`, async ({ page }) => {
     const target = page.locator(selector).first();
     await target.click({ clickCount: 3, position: { x: 24, y: 12 } });
-    const pill = page.locator("#selection-reply.visible");
-    await expect(pill).toBeVisible();
+    const pill = await expectReplyCapsuleReady(page);
     const box = (await target.boundingBox())!;
     const bar = (await pill.boundingBox())!;
-    expect(await page.evaluate(() => getSelection()!.getRangeAt(0).toString().trim())).toBe(text);
-    expect(bar.x + bar.width / 2).toBeGreaterThanOrEqual(box.x);
-    expect(bar.x + bar.width / 2).toBeLessThanOrEqual(box.x + box.width);
-    expect(Math.min(Math.abs(bar.y - box.y - box.height), Math.abs(box.y - bar.y - bar.height))).toBeLessThan(12);
-    expect(await page.evaluate(() => getSelection()!.toString().trim())).toBe(text);
+    expect(bar.x).toBeGreaterThanOrEqual(box.x - 14);
+    expect(bar.x).toBeLessThanOrEqual(box.x + box.width);
+    expect(Math.min(Math.abs(bar.y - box.y - box.height), Math.abs(box.y - bar.y - bar.height))).toBeLessThan(14);
     await checkActions(page, text);
   });
 }
@@ -105,11 +105,10 @@ test("a range ending at the next paragraph start ignores intervening labels @gat
     const end = document.querySelector(".agent-body p")!.firstChild!;
     getSelection()!.setBaseAndExtent(start, 0, end, 0);
   });
-  const pill = page.locator("#selection-reply.visible");
-  await expect(pill).toBeVisible();
+  const pill = await expectReplyCapsuleReady(page);
   const bar = (await pill.boundingBox())!;
   const box = (await page.locator(".user-text").first().boundingBox())!;
-  expect(bar.x + bar.width / 2).toBeGreaterThanOrEqual(box.x);
+  expect(bar.x).toBeGreaterThanOrEqual(box.x - 14);
   expect(bar.y).toBeLessThan(box.y + box.height + 12);
   await checkActions(page, user);
 });
@@ -129,36 +128,62 @@ test("code labels and controls stay out of selected markdown @gate", async ({ pa
       getComputedStyle(document.querySelector(selector)!).webkitUserSelect);
   });
   expect(styles).toEqual(["none", "none", "none", "none", "text"]);
-  const pill = page.locator("#selection-reply.visible");
-  await expect(pill).toBeVisible();
-  await expandOrb(page);
+  await expectReplyCapsuleReady(page);
   await page.locator('#selection-reply [data-sel-action="quote"]').click();
   const quote = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").at(-1)?.text);
   expect(quote).toMatch(/^Example\n+print\(42\)$/);
 });
 
-test("V2-B Liquid Glass orb anchors at top-left edge, expands rightward on hover, and submits inline note @gate", async ({ page }) => {
+test("Claude Duet inline Reply capsule opens above selection, auto-focuses for immediate typing, preserves Cmd+C, and submits note @gate", async ({ page }) => {
   const target = page.locator(".agent-body p").first();
   await target.click({ clickCount: 3, position: { x: 24, y: 12 } });
-  const pill = page.locator("#selection-reply.visible");
-  await expect(pill).toBeVisible();
+  const pill = await expectReplyCapsuleReady(page);
 
   const targetBox = (await target.boundingBox())!;
-  const restBox = (await pill.boundingBox())!;
-  // Resting state: quiet 34px circular orb anchored at top-left edge above first line
-  expect(restBox.width).toBeLessThanOrEqual(40);
-  expect(restBox.y + restBox.height).toBeLessThanOrEqual(targetBox.y + 2);
-  expect(Math.abs(restBox.x - targetBox.x)).toBeLessThan(14);
-  await expect(pill).not.toHaveClass(/\bexpanded\b/);
+  const capsuleBox = (await pill.boundingBox())!;
+  // Full Claude Duet Reply capsule sits directly above selection's top-left edge without hover/click.
+  expect(capsuleBox.width).toBeGreaterThanOrEqual(200);
+  expect(capsuleBox.width).toBeLessThanOrEqual(320);
+  expect(capsuleBox.y + capsuleBox.height).toBeLessThanOrEqual(targetBox.y + 2);
+  expect(Math.abs(capsuleBox.x - targetBox.x)).toBeLessThan(14);
 
-  // Hover smoothly expands rightward; clicking locks open and Enter commits note
-  await pill.hover();
-  await expect(pill).toHaveClass(/\bexpanded\b/);
-  await pill.click();
-  await page.locator("#selection-reply .sel-ann-input").fill("Recompute with exact SE");
+  // Cmd+C copies the selected transcript text even while the Reply input is auto-focused.
+  await checkKeyboardCopy(page, agent);
+
+  // Typing immediately without clicking the capsule enters directly into the Reply input.
+  await page.keyboard.type("Recompute with exact SE");
+  await expect(pill).toHaveClass(/\bhas-note\b/);
+
+  // Highlighting text inside the Reply input itself lets Cmd+C copy the input text instead of the quote.
+  await page.locator("#selection-reply .sel-reply-input").evaluate((el: HTMLInputElement) => el.setSelectionRange(0, 9));
+  await page.evaluate(() => {
+    delete document.body.dataset.copied;
+    document.addEventListener("copy", (e) => {
+      document.body.dataset.copied = e.clipboardData?.getData("text/plain") || "";
+    }, { once: true });
+  });
+  await page.keyboard.press("ControlOrMeta+c");
+  await expect.poll(() => page.evaluate(() => document.body.dataset.copied)).not.toBe(agent);
+
+  // Enter submits the quote + note.
   await page.keyboard.press("Enter");
+  await expect(pill).toBeHidden();
   const committed = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").at(-1));
   expect(committed).toMatchObject({ text: agent, note: "Recompute with exact SE", sourceKind: "chat" });
+
+  // Human-paced triple-click (with an 80ms gap between click 2 and click 3) still selects the full paragraph.
+  const box = (await target.boundingBox())!;
+  const clickX = box.x + 24;
+  const clickY = box.y + 12;
+  await page.mouse.click(clickX, clickY, { clickCount: 1 });
+  await page.waitForTimeout(50);
+  await page.mouse.click(clickX, clickY, { clickCount: 2 });
+  await page.waitForTimeout(80);
+  await page.mouse.click(clickX, clickY, { clickCount: 3 });
+  await expectReplyCapsuleReady(page);
+  await page.locator('#selection-reply [data-sel-action="quote"]').click();
+  const pacedCommit = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").at(-1));
+  expect(pacedCommit?.text).toBe(agent);
 });
 
 test("nativeAnnotator mode hides DOM pill and bridges selectionAnchor, typing keys, blur, and clearSelection @gate", async ({ page }) => {
@@ -179,13 +204,10 @@ test("nativeAnnotator mode hides DOM pill and bridges selectionAnchor, typing ke
     text: agent,
     sourceKind: "chat",
     sourceLabel: "Chat",
-    preferLeftGutter: true,
     sessionId: "selection",
   });
   expect(anchor.rect.w).toBeGreaterThan(20);
   expect(anchor.firstLineHeight).toBeGreaterThanOrEqual(12);
-  // gutterEdgeX is aligned to the enclosing bubble's left edge (<= selection rect.x).
-  expect(anchor.gutterEdgeX).toBeLessThanOrEqual(anchor.rect.x);
 
   // Typing a printable key directly forwards selectionAnchorKey to native overlay and must NOT resurrect via keyup rAF after blur.
   await page.keyboard.press("x");
@@ -225,7 +247,7 @@ test("nativeAnnotator mode hides DOM pill and bridges selectionAnchor, typing ke
   await page.evaluate(() => window.SwarmChat.receive({ type: "command", name: "clearSelection" }));
   expect(await page.evaluate(() => window.getSelection()?.isCollapsed ?? true)).toBe(true);
 
-  // Structured FileViewer code surface must emit preferLeftGutter: false so mid-line selections never cover left code.
+  // Structured FileViewer code surface bridges sourceKind="file" cleanly.
   await page.goto("/index.html?mode=artifact&demo=none&platform=mac", { waitUntil: "networkidle" });
   await page.evaluate(() => {
     window.__swarmSent = [];
@@ -248,13 +270,10 @@ test("nativeAnnotator mode hides DOM pill and bridges selectionAnchor, typing ke
     await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
   });
   const codeAnchor = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1));
-  expect(codeAnchor).toMatchObject({ visible: true, sourceKind: "file", preferLeftGutter: false });
+  expect(codeAnchor).toMatchObject({ visible: true, sourceKind: "file" });
 });
 
-test("sent <annotations> chips deduplicate synthesized image names and separate thumb lightbox from body expand @gate", async ({ page }) => {
-  // Sent <annotations> block renders compact .user-ann-chip pills cleanly above .user-card,
-  // deduplicates engine-synthesized filenames (image-1.jpg, image-2.jpg, image-3.jpg) by tail order,
-  // opens lightbox on thumbnail click, and expands domHint/full note on chip body click.
+test("sent <annotations> renders paired quote attachments and user message bubbles with region lightbox @gate", async ({ page }) => {
   await page.evaluate(() => {
     window.SwarmChat.receive({
       type: "patch", sessionId: "selection",
@@ -265,33 +284,53 @@ test("sent <annotations> chips deduplicate synthesized image names and separate 
           { name: "image-2.jpg", mime: "image/jpeg", url: "https://hub.test/media/crop1.jpg", isImage: true },
           { name: "image-3.jpg", mime: "image/jpeg", url: "https://hub.test/media/crop2.jpg", isImage: true },
         ],
-        text: "<annotations>\n[1] text (Chat)\nQuote: The first approach is easier to maintain.\nNote: Recompute with exact SE\n\n[2] region (fig2.png)\nBBox: 0.10,0.20,0.30,0.40\nImage: snip-fig2-a1b2.jpg\nNote: Shift legend left\n\n[3] region (dashboard.test)\nSource: https://dashboard.test\nBBox: 0.20,0.10,0.30,0.20\nImage: snip-dashboard-c3d4.jpg\nDOM: header > button.cta \"Deploy\"\nNote: Use capsule radius\n</annotations>\n\nPlease update all.",
+        text: "<annotations>\n[1] text (Chat)\nQuote: The first approach is easier to maintain.\n\n  Second paragraph stays intact.\nNote: Recompute with exact SE\n\n[2] region (fig2.png)\nBBox: 0.10,0.20,0.30,0.40\nImage: snip-fig2-a1b2.jpg\nNote: Shift legend left\n\n[3] region (dashboard.test)\nSource: https://dashboard.test\nBBox: 0.20,0.10,0.30,0.20\nImage: snip-dashboard-c3d4.jpg\nDOM: header > button.cta \"Deploy\"\nNote: Use capsule radius\n</annotations>\n\nPlease update all.",
       }],
     });
   });
   const block = page.locator('[data-block-id="u-ann"]');
-  const chips = block.locator(".user-ann-chip");
-  await expect(chips).toHaveCount(3);
-  await expect(chips.nth(0)).toContainText("Recompute with exact SE");
-  await expect(chips.nth(1)).toContainText("Shift legend left");
-  await expect(chips.nth(2)).toContainText("Use capsule radius");
-  // Only the regular attachment (image-1.jpg) remains in the photo grid; crops claimed by chips 2 and 3.
+  await expect(block.locator(".user-ann-chip")).toHaveCount(0);
+  const pairs = block.locator(".user-reply-pair");
+  await expect(pairs).toHaveCount(3);
+  // Pair 1: text quote pill (preserving multiline blank line) paired with its own user message bubble.
+  await expect(pairs.nth(0).locator(".user-quote-pill .user-quote-body")).toContainText("The first approach is easier to maintain.");
+  await expect(pairs.nth(0).locator(".user-quote-pill .user-quote-body")).toContainText("Second paragraph stays intact.");
+  await expect(pairs.nth(0).locator(".user-bubble .user-text")).toHaveText("Recompute with exact SE");
+  // Pair 2 & 3: region crop thumbnail paired with its own user message bubble.
+  await expect(pairs.nth(1).locator(".user-quote-media img")).toHaveAttribute("src", "https://hub.test/media/crop1.jpg");
+  await expect(pairs.nth(1).locator(".user-quote-media-label")).toHaveText("fig2.png");
+  await expect(pairs.nth(1).locator(".user-bubble .user-text")).toHaveText("Shift legend left");
+  await expect(pairs.nth(2).locator(".user-quote-media img")).toHaveAttribute("src", "https://hub.test/media/crop2.jpg");
+  await expect(pairs.nth(2).locator(".user-quote-media-label")).toHaveText("dashboard.test");
+  await expect(pairs.nth(2).locator(".user-bubble .user-text")).toHaveText("Use capsule radius");
+  // Only the regular attachment (image-1.jpg) remains in the photo grid; crops claimed by pairs 2 and 3.
   await expect(block.locator(".user-media-grid img")).toHaveCount(1);
-  await expect(chips.nth(1).locator(".user-ann-thumb img")).toHaveAttribute("src", "https://hub.test/media/crop1.jpg");
-  await expect(chips.nth(2).locator(".user-ann-thumb img")).toHaveAttribute("src", "https://hub.test/media/crop2.jpg");
-  // Thumbnail click opens lightbox; body click toggles .open and reveals .user-ann-dom.
-  await expect(chips.nth(2).locator(".user-ann-dom")).toBeHidden();
-  await chips.nth(2).locator(".user-ann-body").click();
-  await expect(chips.nth(2)).toHaveClass(/\bopen\b/);
-  await expect(chips.nth(2).locator(".user-ann-dom")).toBeVisible();
-  await expect(chips.nth(2).locator(".user-ann-dom")).toContainText("header > button.cta");
-  await chips.nth(2).locator(".user-ann-thumb").click();
+  // Clicking region thumbnail opens lightbox.
+  await pairs.nth(2).locator(".user-quote-media").click();
   const preview = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "previewImage").at(-1));
   expect(preview).toMatchObject({ action: "previewImage", urls: ["https://hub.test/media/crop2.jpg"], index: 0 });
-  await expect(block.locator(".user-text")).toHaveText("Please update all.");
+  // Trailing general body renders as its own final user bubble.
+  await expect(block.locator(".user-bubble .user-text")).toHaveCount(4);
+  await expect(block.locator(".user-bubble .user-text").last()).toHaveText("Please update all.");
+
+  // PendingTray renders queued <annotations> cleanly without exposing raw XML tags.
+  await page.evaluate(() => {
+    window.SwarmChat.receive({
+      type: "patch", sessionId: "selection", working: true,
+      upsert: [{
+        id: "p-ann", ord: 11, kind: "user", queued: true,
+        text: "<annotations>\n[1] text (Chat)\nQuote: Quoted excerpt here\nNote: Pending note\n</annotations>\n\nExtra body",
+      }],
+    });
+  });
+  const pendingCard = page.locator(".pending-card").last();
+  await expect(pendingCard).toBeVisible();
+  await expect(pendingCard).not.toContainText("<annotations>");
+  await expect(pendingCard).toContainText("Quoted excerpt here");
+  await expect(pendingCard).toContainText("Pending note");
 });
 
-test("FileViewer code, JSON tree, and Diff selections open Liquid Glass orb @gate", async ({ page }) => {
+test("FileViewer code, JSON tree, and Diff selections open inline Reply capsule @gate", async ({ page }) => {
   await page.goto("/index.html?mode=artifact&demo=none&platform=mac", { waitUntil: "networkidle" });
   await page.evaluate(() => {
     window.SwarmFileView!.set({
@@ -312,8 +351,8 @@ test("FileViewer code, JSON tree, and Diff selections open Liquid Glass orb @gat
     sel.addRange(r);
     document.dispatchEvent(new Event("selectionchange"));
   });
-  await expandOrb(page);
-  await page.locator("#selection-reply .sel-ann-input").fill("Keep concentric");
+  await expectReplyCapsuleReady(page);
+  await page.keyboard.type("Keep concentric");
   await page.keyboard.press("Enter");
   const committed = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").at(-1));
   expect(committed).toMatchObject({
@@ -342,8 +381,8 @@ test("FileViewer code, JSON tree, and Diff selections open Liquid Glass orb @gat
     sel.addRange(r);
     document.dispatchEvent(new Event("selectionchange"));
   });
-  await expandOrb(page);
-  await page.locator("#selection-reply .sel-ann-input").fill("Bump retries");
+  await expectReplyCapsuleReady(page);
+  await page.keyboard.type("Bump retries");
   await page.keyboard.press("Enter");
   const jsonCommit = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").at(-1));
   expect(jsonCommit).toMatchObject({ note: "Bump retries", sourceKind: "file", sourceLocation: "/home/ada/config.json" });
@@ -366,8 +405,8 @@ test("FileViewer code, JSON tree, and Diff selections open Liquid Glass orb @gat
     sel.addRange(r);
     document.dispatchEvent(new Event("selectionchange"));
   });
-  await expandOrb(page);
-  await page.locator("#selection-reply .sel-ann-input").fill("Explain delta");
+  await expectReplyCapsuleReady(page);
+  await page.keyboard.type("Explain delta");
   await page.keyboard.press("Enter");
   const diffCommit = await page.evaluate(() => window.__swarmSent.filter(m => m.action === "composerQuote").at(-1));
   expect(diffCommit).toMatchObject({ note: "Explain delta", sourceKind: "file", sourceLocation: "/home/ada/change.diff" });
@@ -404,7 +443,6 @@ test("card body code is selectable, card controls and metadata are not @gate", a
       getComputedStyle(document.querySelector(selector)!).webkitUserSelect));
   expect.soft(styles).toEqual(["none", "none", "none", "none", "text", "text"]);
   await page.locator(".icard-section-body pre code").click({ clickCount: 3, position: { x: 10, y: 8 } });
-  expect(await page.evaluate(() => getSelection()!.toString().trim())).toBe("let cardCode = 4;");
   await checkActions(page, "let cardCode = 4;");
 });
 

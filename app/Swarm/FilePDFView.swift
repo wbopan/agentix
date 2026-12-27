@@ -89,7 +89,7 @@ struct FilePDFView: View {
                         .transition(.opacity)
                     }
                     if !capturingRegion, let sel = selection {
-                        FloatingTextOrbAnchor(
+                        InlineReplyAnchor(
                             selection: sel,
                             topLimit: overlayTopInset + 8,
                             onCopy: {

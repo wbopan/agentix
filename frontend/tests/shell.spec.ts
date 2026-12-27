@@ -490,8 +490,7 @@ test("quoting selected code preserves indentation in the outgoing message @gate"
   await signIn(page, `#/chat/${id}`);
   const chat = chatFrame(page);
   await chat.locator("pre code").evaluate(el => getSelection()!.selectAllChildren(el));
-  await chat.locator("#selection-reply.visible").hover();
-  await expect(chat.locator("#selection-reply.expanded")).toBeVisible();
+  await expect(chat.locator("#selection-reply.visible")).toBeVisible();
   await chat.locator('#selection-reply [data-sel-action="quote"]').click();
   await page.fill("#draft", "Reply");
   await page.click("#send");
@@ -518,11 +517,12 @@ test("multi-annotation wrapping capsule shelf in the composer @gate", async ({ p
   // An accumulated annotation enables sending even without extra body text.
   await expect(page.locator("#send")).toBeEnabled();
 
-  // Adding a second annotation accumulates capsules without touching draft text.
+  // Adding a second annotation accumulates capsules without touching draft text and keeps the quoted target visible.
   await page.fill("#draft", "Looks good");
   await sendQuote("Second excerpt", "Tighten wording");
   await expect(page.locator(".composer-quote")).toHaveCount(2);
-  await expect(page.locator(".composer-quote-text").nth(1)).toHaveText("Tighten wording");
+  await expect(page.locator(".composer-quote").nth(1).locator(".composer-quote-ref")).toHaveText("Second excerpt");
+  await expect(page.locator(".composer-quote").nth(1).locator(".composer-quote-note")).toHaveText("Tighten wording");
   await expect(page.locator("#draft")).toHaveValue("Looks good");
 
   // Clicking a capsule opens the inspector popover to edit its note.
@@ -530,7 +530,8 @@ test("multi-annotation wrapping capsule shelf in the composer @gate", async ({ p
   await expect(page.locator(".composer-ann-inspector")).toBeVisible();
   await page.fill(".composer-ann-insp-input", "Use exact SE");
   await page.click(".composer-ann-insp-btn.primary");
-  await expect(page.locator(".composer-quote-text").nth(1)).toHaveText("Use exact SE");
+  await expect(page.locator(".composer-quote").nth(1).locator(".composer-quote-ref")).toHaveText("Second excerpt");
+  await expect(page.locator(".composer-quote").nth(1).locator(".composer-quote-note")).toHaveText("Use exact SE");
 
   // Switching sessions preserves per-session draft + accumulated capsules cleanly.
   await page.click(`#agents a[href="#/chat/${encodeURIComponent(other)}"]`);
@@ -540,7 +541,7 @@ test("multi-annotation wrapping capsule shelf in the composer @gate", async ({ p
   await expect(page.locator(".composer-quote")).toHaveCount(2);
   await expect(page.locator("#draft")).toHaveValue("Looks good");
 
-  // Sending multiple annotations serializes <annotations> and renders compact chips in chat.
+  // Sending multiple annotations serializes <annotations> and renders paired quote + bubble groups in chat.
   await page.click("#send");
   await expect.poll(() => hub.seen.filter((r) => r.path === `/v1/sessions/${id}/messages`).at(-1)?.body).toMatchObject({
     text: "<annotations>\n[1] text (Chat)\nQuote: Line one\n  Line two\n\n[2] text (Chat)\nQuote: Second excerpt\nNote: Use exact SE\n</annotations>\n\nLooks good",
@@ -548,7 +549,13 @@ test("multi-annotation wrapping capsule shelf in the composer @gate", async ({ p
   });
   await expect(page.locator(".composer-quote")).toHaveCount(0);
   await expect(page.locator("#draft")).toHaveValue("");
-  await expect(chatFrame(page).locator(".user-ann-chip")).toHaveCount(2);
+  await expect(chatFrame(page).locator(".user-ann-chip")).toHaveCount(0);
+  const sentPairs = chatFrame(page).locator(".block-user").last().locator(".user-reply-pair");
+  await expect(sentPairs).toHaveCount(2);
+  await expect(sentPairs.nth(0).locator(".user-quote-pill")).toContainText("Line one");
+  await expect(sentPairs.nth(1).locator(".user-quote-pill")).toContainText("Second excerpt");
+  await expect(sentPairs.nth(1).locator(".user-bubble .user-text")).toHaveText("Use exact SE");
+  await expect(chatFrame(page).locator(".block-user").last().locator(".user-bubble .user-text").last()).toHaveText("Looks good");
 
   // Single bare quote stays standard leading `> ` Markdown for zero clutter.
   await page.fill("#draft", "Follow up");

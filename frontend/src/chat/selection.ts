@@ -251,7 +251,7 @@ export function collectSelectionLines(
 export function computeSelectionPillPosition(input: PillPlacementInput): { left: number; top: number } | null {
   const {
     lines, pillWidth, pillHeight, leftLimit, rightLimit, topLimit, bottomLimit,
-    visibleBottom, gap, expandedWidth,
+    visibleBottom, gap,
   } = input;
   const visible = lines.filter((l) => l.bottom > 0 && l.top < visibleBottom);
   if (!visible.length) return null;
@@ -259,9 +259,8 @@ export function computeSelectionPillPosition(input: PillPlacementInput): { left:
   const firstLine = visible[0];
   const lastLine = visible[visible.length - 1];
 
-  // V2-B placement: anchor cleanly at the top-left edge of the first visible selected line
-  // so hovering expands rightward along the top edge without obstructing selected words;
-  // fall back below the last visible line only when pinned against the top viewport chrome.
+  // Claude Duet placement: anchor the full Reply capsule directly above the top-left edge
+  // of the first visible selected line; fall back below only when pinned against top chrome.
   const aboveTop = firstLine.top - pillHeight - gap;
   const belowTop = lastLine.bottom + gap;
   let top: number;
@@ -274,8 +273,6 @@ export function computeSelectionPillPosition(input: PillPlacementInput): { left:
   }
   top = clampNum(top, topLimit, Math.max(topLimit, bottomLimit - pillHeight));
 
-  // Anchor the resting 34px orb cleanly at the left edge of the selection bounding box;
-  // rightward hover-expansion dynamically slides left only when needed to clear rightLimit.
   const minLeft = visible.reduce((acc, l) => Math.min(acc, l.left), firstLine.left);
   const left = clampNum(minLeft, leftLimit, Math.max(leftLimit, rightLimit - pillWidth));
 
