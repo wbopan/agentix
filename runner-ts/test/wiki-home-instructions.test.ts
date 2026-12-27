@@ -110,6 +110,11 @@ describe("wiki & home bootstrap", () => {
     expect(existsSync(join(fakeHome, "AGENTS.md"))).toBe(true);
     expect(existsSync(join(fakeHome, "PRINCIPLES.md"))).toBe(true);
     expect(readFileSync(join(fakeHome, "AGENTS.md"), "utf8")).toContain("Ada");
+    const skill = (name: string) => readFileSync(join(fakeHome, ".codex/skills", name, "SKILL.md"), "utf8");
+    expect(skill("monitor")).toContain('cancel_scheduled(replace_key="watch")');
+    expect(skill("monitor")).toContain("private=true");
+    expect(skill("worker")).toContain("non-blocking `Approve` or `VALID`");
+    for (const name of ["agentix", "orchestrate"]) expect(skill(name)).toContain("`cancel_scheduled`");
     const root = wikiRoot(fakeHome);
     for (const folder of ["people", "areas", "topics"]) expect(existsSync(join(root, folder))).toBe(true);
     expect(readFileSync(join(root, "SPEC.md"), "utf8")).toContain("proj-<name>/<slug>.md");

@@ -2,7 +2,7 @@
 
 import { CHAT_GRACE } from "./chat";
 import type { Board } from "./board";
-import { SpawnSubscribe, AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign } from "@agentix/protocol";
+import { ScheduleOptions, ScheduleKey, ChannelReadOptions, SpawnSubscribe, AttachedOutputsInput, MAX_CARD_BYTES, MAX_CARD_TEXT_BYTES, NO_REPLY_REASONS, cardFitsBudget, normalizeSuggestedReplies, parseOr, utf8Bytes, Card, CardDesign } from "@agentix/protocol";
 import { BADGE_COLORS, GLYPHS } from "../badges";
 import { splitMessageBubbles } from "../messages";
 import { channelOf, cut, mentions, person, sameEngineFamily, RESERVED, stamp } from "../text";
@@ -275,6 +275,16 @@ export function createTools(b: Board) {
       return refuse("The forward tool was removed. Use post(..., context_message_ids=[...]) or spawn(..., context_message_ids=[...]) instead.");
     },
 
+    cancel_scheduled: (me: Row, args: Row) => {
+      const key = parseOr(ScheduleKey, args.replace_key, refuse);
+      if (!b.one("SELECT 1 FROM later WHERE sender = ? AND replace_key = ?", me.name, key)) {
+        return "No pending post for that key.";
+      }
+      b.sql.exec("DELETE FROM later WHERE sender = ? AND replace_key = ?", me.name, key);
+      b.names();
+      return "Cancelled the scheduled post.";
+    },
+
     post: (me: Row, args: Row) => {
       if ("cite" in args || "forward" in args) {
         refuse("post no longer accepts cite or forward. Pass context_message_ids on post or spawn instead.");
@@ -299,16 +309,31 @@ export function createTools(b: Board) {
           refuse("context_message_ids requires at least one existing recipient other than yourself in `to`");
         }
       }
+      const { replace_key: key, private: privateWake } = parseOr(ScheduleOptions, args, refuse);
+      if (privateWake) {
+        if (recipients.length !== 1 || b.find(recipients[0].replace(/^@/, "").trim())?.name !== me.name) {
+          refuse("private requires only yourself in to");
+        }
+        recipients[0] = me.name;
+      }
       if (hasAt) {
         const at = Date.parse(String(args.at));
         if (!Number.isFinite(at)) refuse("at is a time with its zone, such as 2026-11-30T14:30+08:00");
         if (at > b.now()) {
-          b.sql.exec("INSERT INTO later (sender, channel, title, text, recipients, at) VALUES (?, ?, ?, ?, ?, ?)", me.name, channel, title, text, JSON.stringify(recipients), at);
+          b.sql.exec(
+            `INSERT INTO later (sender, channel, title, text, recipients, at, replace_key, private_wake)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(sender, replace_key) DO UPDATE SET channel=excluded.channel, title=excluded.title,
+               text=excluded.text, recipients=excluded.recipients, at=excluded.at, private_wake=excluded.private_wake`,
+            me.name, channel, title, text, JSON.stringify(recipients), at, key ?? null, privateWake ? 1 : 0,
+          );
           b.link.alarm?.(at);
           b.names();
+          if (privateWake) return `Will wake you privately at ${stamp(at)} (UTC+8). No channel post will be created.`;
           return `Will post in ${channel} at ${stamp(at)} (UTC+8)${recipients.length ? ` and wake ${recipients.join(", ")}` : ""}. Nothing is posted until then, and it is cleared if you are killed via update(kill=true).`;
         }
       }
+      if (key || privateWake) refuse("replace_key and private require a future at time");
       const made = b.post(me.name, channel, title, text, recipients, false, cited);
       const says: Record<string, string> = {
         deferred: "will be woken with your replies at the end of your turn",
@@ -327,9 +352,12 @@ export function createTools(b: Board) {
     },
 
     read: (me: Row, args: Row) => {
-      const since = integer(args.since, "since");
       const cited = list(args.seqs);
-      const from = args.from !== undefined && args.from !== null && String(args.from).trim() !== "" ? resolveSender(b, args.from) : undefined;
+      const since = cited.length ? undefined : integer(args.since, "since");
+      const options = parseOr(ChannelReadOptions, cited.length ? {} : args, refuse);
+      const limit = options.limit ?? PAGE;
+      const query = options.query;
+      const from = !cited.length && args.from != null && String(args.from).trim() ? resolveSender(b, args.from) : undefined;
       const channel = cited.length && cited.every((c) => c.includes("#") && !c.startsWith("#")) ? "" : b.channel(args.channel);
       let rows: Row[];
       let more = false;
@@ -338,18 +366,35 @@ export function createTools(b: Board) {
           const [, other, n] = /^(?:(.+)#)?(\d+)$/.exec(text.replace(/^#/, "")) ?? refuse(`"${text}" is not a post: write 12, or channel#12 for another channel`);
           return b.all("SELECT * FROM posts WHERE channel = ? AND n = ?", other ? b.channel(other) : channel, Number(n));
         });
-      } else if (from) {
-        rows = since === undefined
-          ? b.all("SELECT * FROM posts WHERE channel = ? AND sender = ? ORDER BY n DESC LIMIT ?", channel, from, PAGE).reverse()
-          : b.all("SELECT * FROM posts WHERE channel = ? AND sender = ? AND n > ? ORDER BY n LIMIT ?", channel, from, since, PAGE + 1);
-        more = rows.length > PAGE;
-        rows = rows.slice(0, PAGE);
       } else {
-        rows = since === undefined
-          ? b.all("SELECT * FROM posts WHERE channel = ? ORDER BY n DESC LIMIT ?", channel, PAGE).reverse()
-          : b.all("SELECT * FROM posts WHERE channel = ? AND n > ? ORDER BY n LIMIT ?", channel, since, PAGE + 1);
-        more = rows.length > PAGE;
-        rows = rows.slice(0, PAGE);
+        const where = ["channel = ?"];
+        const bindings: unknown[] = [channel];
+        if (from) { where.push("sender = ?"); bindings.push(from); }
+        if (since !== undefined) { where.push("n > ?"); bindings.push(since); }
+        if (query) {
+          const dates = new Set<string>();
+          const keyword = query.replace(/(?:^|\s)(after|before):(\S+)(?=\s|$)/g, (_, edge: string, date: string) => {
+            const ts = Date.parse(date + "T00:00:00+08:00");
+            if (dates.has(edge) || !Number.isFinite(ts) || stamp(ts).slice(0, 10) !== date) {
+              refuse("query accepts one after:YYYY-MM-DD and one before:YYYY-MM-DD");
+            }
+            dates.add(edge);
+            where.push(edge === "after" ? "ts >= ?" : "ts < ?");
+            bindings.push(ts);
+            return "";
+          }).trim();
+          if (keyword) {
+            where.push("(instr(lower(title), lower(?)) OR instr(lower(text), lower(?)))");
+            bindings.push(keyword, keyword);
+          }
+        }
+        const fields = options.titles_only ? "seq, channel, n, sender, title, ts" : "*";
+        const order = since === undefined ? "DESC" : "ASC";
+        rows = b.all(`SELECT ${fields} FROM posts WHERE ${where.join(" AND ")} ORDER BY n ${order} LIMIT ?`,
+          ...bindings, since === undefined ? limit : limit + 1);
+        if (since === undefined) rows.reverse();
+        more = rows.length > limit;
+        rows = rows.slice(0, limit);
       }
       let body = "";
       let budgetTrimmed = false;
@@ -384,11 +429,11 @@ export function createTools(b: Board) {
       }
       for (const seen of new Set(rows.map((p) => p.channel).concat(channel || []))) b.touch(me.name, seen);
       const head = channel ? b.head(channel) : 0;
-      const fromLabel = from ? ` from ${from}` : "";
+      const fromLabel = (from ? ` from ${from}` : "") + (query ? " matching query" : "");
       const about = cited.length ? ""
         : !rows.length ? (since !== undefined ? `No posts${fromLabel} after #${since}; the newest is #${head}.` : `No posts${fromLabel}; the newest is #${head}.`)
         : since === undefined
-          ? (from
+          ? (from || query
             ? `Latest ${rows.length} post${rows.length === 1 ? "" : "s"}${fromLabel} (channel newest is #${head}).${budgetTrimmed ? " Older ones omitted to fit output limit: read with since." : ""}`
             : rows[0].n > 1 ? `The latest ${rows.length} of ${head} posts. Older ones: read with since.` : `All ${head} post${head === 1 ? "" : "s"}.`)
         : `Posts${fromLabel} after #${since}; the newest is #${head}.`;

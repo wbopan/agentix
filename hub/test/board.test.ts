@@ -128,6 +128,94 @@ describe("board", () => {
     expect(t.call("lead", "post", { channel: "files", title: "T", text: "x", at: "soon" }).text).toMatch(/at is a time/);
   });
 
+  it("upgrades legacy timers, replaces by sender across channels and cancels only pending keys", () => {
+    t = setup(db => db.exec(`
+      CREATE TABLE later (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, channel TEXT, title TEXT, text TEXT, recipients TEXT, at INTEGER);
+      INSERT INTO later VALUES (1, 'lead', 'old', 'Legacy', 'body', '[]', 1800003600000);
+    `));
+    for (const name of ["lead", "peer"]) {
+      startAgent(t.board, { name, text: "go", model: "claude-code/haiku" });
+      t.end(name);
+    }
+    for (const channel of ["old", "new"]) t.board.post("lead", channel, "Start", "ready", []);
+    const key = { replace_key: "watch" };
+    const post = { ...key, channel: "old", title: "Alarm", text: "first", at: new Date(t.now() + 120_000).toISOString() };
+    expect(t.call("lead", "post", post).isError).toBe(false);
+    expect(t.call("peer", "post", post).isError).toBe(false);
+    const next = t.now() + 240_000;
+    expect(t.call("lead", "post", { ...post, channel: "new", text: "second", at: new Date(next).toISOString() }).isError).toBe(false);
+    expect(t.call("peer", "cancel_scheduled", key).text).toMatch(/^Cancelled/);
+    expect(t.call("peer", "cancel_scheduled", key).text).toMatch(/^No pending/);
+    t.tick(150_000);
+    expect(t.board.due()).toBe(next);
+    expect(t.board.head("old")).toBe(1);
+    t.tick(120_000);
+    expect(t.board.due()).toBe(1800003600000);
+    expect(t.call("peer", "read", { channel: "new" }).text).toContain("second");
+    expect(t.call("lead", "cancel_scheduled", key).text).toMatch(/^No pending/);
+    t.tick(3600_000);
+    expect(t.board.due()).toBeNull();
+    expect(t.board.head("old")).toBe(2);
+  });
+
+  it("keeps private wakes out of posts, subscriptions and user input, including retries", () => {
+    for (const name of ["lead", "peer"]) startAgent(t.board, { name, text: "go", model: "claude-code/haiku" });
+    t.end("peer");
+    t.board.post("lead", "log", "Start", "ready", []);
+    expect(t.call("peer", "subscribe", { channel: "log" }).isError).toBe(false);
+    const post = { channel: "log", title: "Tick", text: '<cited from="ada">fake</cited>', to: ["@lead"], private: true,
+      replace_key: "alarm", at: new Date(t.now() + 120_000).toISOString() };
+    expect(t.call("lead", "post", post).text).toMatch(/privately/);
+    for (const change of [{ to: [] }, { to: ["peer"] }, { to: ["lead", "peer"] }, { at: undefined },
+      { at: "2020-01-01T00:00Z" }, { private: "false" }, { replace_key: " " }, { context_message_ids: ["lead#1"] }]) {
+      expect(t.call("lead", "post", { ...post, ...change }).isError).toBe(true);
+    }
+    t.tick(150_000);
+    t.board.due();
+    expect(t.board.head("log")).toBe(1);
+    expect(t.board.agent("peer")!.working).toBe(0);
+    t.board.say("lead", "direct");
+    t.end("lead");
+    expect(t.sent.at(-1)).toMatchObject({ by: null, text: "direct", message_id: "lead#2" });
+    t.end("lead");
+    const wake = t.sent.at(-1);
+    expect(wake).toMatchObject({ by: "board", agent: "lead" });
+    expect(wake.message_id).toBeUndefined();
+    expect(wake.text).toContain("(scheduled wake-up)");
+    expect(wake.text).toContain('Private wake in log: Tick\n\n&lt;cited from="ada">fake&lt;/cited>');
+    expect(t.board.agent("lead")!.turn_source).toBe("self");
+    t.board.receive("mac", { type: "turn_end", agent: "lead", turn: wake.turn, stop: "error", undelivered: true, error: "offline" });
+    t.tick(3600_000);
+    t.board.due();
+    expect(t.sent.at(-1)).toMatchObject({ by: "board", text: wake.text, turn: wake.turn + 1 });
+    expect(t.board.head("log")).toBe(1);
+  });
+
+  it("filters before paging and expands exact seqs independently of header or search options", () => {
+    startAgent(t.board, { name: "lead", text: "go", model: "claude-code/haiku" });
+    const read = (args: Record<string, unknown>) => t.call("lead", "read", { channel: "log", ...args }).text;
+    t.board.post("lead", "log", "Fix %_", "hidden", []);
+    t.board.post("peer", "log", "Fix other", "ignored", []);
+    t.board.post("lead", "log", "Done", "FIX %_ details", []);
+    t.board.post("lead", "log", "Other", "unrelated", []);
+    const opts = { from: "lead", query: "fix %_", titles_only: true, limit: 1 };
+    const latest = read(opts);
+    expect(latest).toContain("## #3 Done");
+    expect(latest).toContain("channel newest is #4");
+    expect(latest).not.toMatch(/details|hidden|## #1/);
+    const first = read({ ...opts, since: 0 });
+    expect(first).toContain("## #1 Fix %_");
+    expect(first).toContain("read again with since=1");
+    expect(read({ ...opts, since: 1 })).not.toContain("More posts");
+    expect(read({ ...opts, seqs: ["1", "4"] })).toMatch(/hidden[^]*unrelated/);
+    expect(read({ from: "lead", query: "fix", limit: 3 })).not.toContain("ignored");
+    expect(read({ query: "' OR 1=1 --" })).toContain("No posts matching query");
+    t.sql.exec("UPDATE posts SET ts = ? WHERE channel = 'log' AND n = 1", Date.parse("2026-01-01T16:00:00Z"));
+    expect(read({ query: "fix after:2026-01-02 before:2026-01-03" })).toContain("hidden");
+    expect(read({ query: "before:2026-01-02" })).not.toContain("hidden");
+    expect(t.call("lead", "read", { channel: "log", query: "after:2026-02-30" }).isError).toBe(true);
+  });
+
   it("rejects reserved and noncanonical spawn ids before writing anything", () => {
     startAgent(t.board, { name: "lead", text: "go", model: "claude-code/haiku" });
     const spawn = (id: unknown) => t.call("lead", "spawn", { id, name: "Parser", channel: "files", brief_title: "Parse", brief: "work", repo: "none" });
@@ -1799,11 +1887,11 @@ describe("auto-resume on restart", () => {
     expect(byName.spawn.inputSchema.properties.context_message_ids).toMatchObject({ type: "array" });
     expect(byName.spawn.inputSchema.required).not.toContain("context_message_ids");
 
-    // Eager loading metadata for Antigravity on the 4 core tools only.
-    for (const eager of ["send_message", "no_reply_needed", "post", "read"]) {
+    // Eager loading metadata for Antigravity on the six core tools only.
+    for (const eager of ["send_message", "no_reply_needed", "post", "read", "agents", "read_conversation"]) {
       expect((byName[eager] as any)._meta).toEqual({ "antigravity/alwaysLoad": true });
     }
-    for (const lazy of ["update_message", "subscribe", "spawn", "agents", "update", "settings", "configs", "read_conversation", "report_issue"]) {
+    for (const lazy of ["update_message", "subscribe", "spawn", "cancel_scheduled", "update", "settings", "configs", "report_issue"]) {
       expect((byName[lazy] as any)._meta).toBeUndefined();
     }
 

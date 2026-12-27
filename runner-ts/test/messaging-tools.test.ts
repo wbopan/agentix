@@ -27,7 +27,7 @@ import {
   selectPageItems,
   stripNoReplyLines,
 } from "../src/transcript/shape";
-import { boardInput } from "../src/transcript/board";
+import { boardInput, boardResult } from "../src/transcript/board";
 import { claudeRow, codexRow, extractCodexExec, row, sentence } from "../src/text/tools";
 import { buildOfferedEngines } from "../src/link/env-ops";
 import { stripHiddenBlocks } from "../src/transcript/text";
@@ -222,6 +222,19 @@ describe("transcript shaping & midstream 400", () => {
     expect(hasOlder).toBe(true);
     expect(paged.length).toBeGreaterThanOrEqual(4);
     expect(paged[paged.length - 1].id).toBe("m9");
+  });
+
+  it("renders private wakes without public post numbers and keeps bodyless read headers", () => {
+    const [wake] = boardInput({
+      id: "timer", kind: "user", by: "board",
+      text: "New posts for you on the board, worker (scheduled wake-up). Note.\n\n## Private wake in dev: check\n\nverify",
+    });
+    expect(wake).toMatchObject({ kind: "inbox", source: "wake", sender: "worker", text: "## Private wake in dev: check\n\nverify" });
+    expect(wake).not.toHaveProperty("seq");
+    const shown = {};
+    boardResult("read", shown, { titles_only: true }, "## #3 Plan\nFrom lead, 2026-12-19 10:00\n\n## #4\nFrom worker, 2026-12-19 10:01");
+    expect(shown).toMatchObject({ posts: [{ seq: 3, title: "Plan", text: "" }, { seq: 4, text: "" }] });
+    expect(row("mcp__agentix__cancel_scheduled", "", "", { replace_key: "watch" }).act[0]).toBe("Cancel scheduled post");
   });
 
   it("formats board inputs and tool rows", () => {

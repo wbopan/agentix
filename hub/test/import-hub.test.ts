@@ -25,7 +25,7 @@ it("copies a real SQLite DO through the Worker, verifies pages and sequences and
             await super.fetch(req);
             this.mirror; this.pusher; this.events; this.configs; this.artifacts; this.telemetry;
             this.ctx.storage.sql.exec(\`
-              INSERT INTO later VALUES(9,'a','c','t','test','[]',4102444800000);
+              INSERT INTO later (id,sender,channel,title,text,recipients,at) VALUES(9,'a','c','t','test','[]',4102444800000);
               INSERT INTO posts(seq,channel,sender,text,ts) VALUES(7,'c','a','hello',0),(1001,'c','a','gone',0);
               DELETE FROM posts WHERE seq=1001;
               WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1002)

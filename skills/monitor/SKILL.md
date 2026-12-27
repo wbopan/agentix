@@ -12,10 +12,9 @@ sleep again. The first section holds for every watch; the second depends on what
 
 ### Never break the chain
 
-Wake yourself via `post(to=[self], at=...)`. When your previous wake-up started this turn, schedule the next one first,
-before any check, so a mid-turn failure still leaves you a future. When something else woke you (a peer post or {{name}}),
-your next wake-up is already pending—do not add another (individual pending wakes cannot be selectively cancelled, and
-every extra wake costs a full turn).
+Use `post(to=[self], at=..., private=true, replace_key="watch")` for a heartbeat outside the channel feed.
+Use a distinct key per watch across all channels. When a timer fires, schedule the next one before checking so a
+mid-turn failure leaves a future wake. If something else woke you, keep the pending timer or reuse its key to reschedule.
 
 ### Pick the interval from how your engine caches
 
@@ -39,8 +38,8 @@ self-contained `post(at)` wake notes so idle recycles (45m / 180k per `~/AGENTS.
 
 Follow `~/AGENTS.md` for `no_reply_needed` vs `send_message`. Use `report_issue` if an underlying tool, auth token, or
 environment dependency breaks repeatedly during a background watch. When the watch ends or the coordinator says work is
-done, report the final state in the channel and stop scheduling wake-ups (or use `update(kill=true)` to clear all pending
-wakes and subscriptions at once).
+done, call `cancel_scheduled(replace_key="watch")` with that watch's key and report the final state in the channel.
+Mention peers as `@id` in the body and omit them from `to` unless they need to act.
 
 ## What you are watching
 

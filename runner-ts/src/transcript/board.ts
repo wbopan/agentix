@@ -98,7 +98,7 @@ export interface Post {
 
 /** The posts in the hub's Markdown (a `read` result or a wake-up input), oldest first: `## #12 title` (or
  * `## channel#12 title`), `From a to b, time`, optional `<cited from=.. lines=N>` blocks, a blank line, the text. */
-export function mdPosts(text: string): Post[] {
+export function mdPosts(text: string, headersOnly = false): Post[] {
   const lines = String(text || "").replace(/\n\nMore posts (?:follow|came)\b[^\n]*$/, "").split("\n");
   const posts: (Post & { body: string[] })[] = [];
   let cur: (Post & { body: string[] }) | null = null;
@@ -140,7 +140,7 @@ export function mdPosts(text: string): Post[] {
     if (cur) cur.body.push(lines[i]);
     i++;
   }
-  return posts.map(({ body, ...p }) => ({ ...p, text: body.join("\n").replace(/^\n+|\n+$/g, "") })).filter((p) => p.text || p.cite);
+  return posts.map(({ body, ...p }) => ({ ...p, text: body.join("\n").replace(/^\n+|\n+$/g, "") })).filter((p) => headersOnly || p.text || p.cite);
 }
 
 /** A board tool call as [agentix tool, the arguments the agent gave it]; null for any other tool. agy calls the
@@ -178,7 +178,7 @@ export function boardCall(name: string, rawArgs: unknown): [string, string, Reco
       else if (!text && args.cite) text = Array.isArray(args.cite) ? args.cite.filter(Boolean).map(String).join("\n\n") : str(args.cite);
       return [tool, "post_message", { text, title: str(args.title || ""), to, channel: str(args.channel || ""), at: str(args.at || "") }];
     }
-    case "read": return [tool, "read_board", {}];
+    case "read": return [tool, "read_board", args.titles_only === true ? { titles_only: true } : {}];
     case "spawn": return [tool, "swarm", { action: "add", name: str(args.id || args.name || ""), brief: str(args.brief || ""), title: str(args.brief_title || "") }];
     case "agents": return [tool, "swarm", { action: "status" }];
     case "update": {
@@ -215,7 +215,7 @@ export function boardResult(tool: string, shown: Record<string, unknown>, args: 
   if (tool === "no_reply_needed") { shown.msg = messaging.buildNoReplyPayload(args); return; }
   if (args.title && (tool === "post" || tool === "spawn")) shown.title = clipText(String(args.title).split(/\s+/).filter(Boolean).join(" "), 160);
   if (tool === "read") {
-    const posts = mdPosts(output).map((p) => ({ seq: p.seq, agent: p.from || "", text: clipText(p.text, limit), done: false, ...(p.title ? { title: p.title } : {}) }));
+    const posts = mdPosts(output, args.titles_only === true).map((p) => ({ seq: p.seq, agent: p.from || "", text: clipText(p.text, limit), done: false, ...(p.title ? { title: p.title } : {}) }));
     if (posts.length) shown.posts = posts;
   } else if (tool === "spawn") {
     const named = /\bStarted (\S+) on /.exec(output || "");
@@ -242,6 +242,10 @@ export function boardInput(item: Record<string, unknown>, sid?: string | null): 
     return [{ ...rest, kind: "inbox", text: note, sender: "agentix" }];
   }
   if (by !== "board" && !text.startsWith(AGENTIX_WAKE)) return text !== item.text ? [{ ...item, text }] : [item];
+  const wake = /^New posts for you on the board, ([\w-]+) \(scheduled wake-up\)\.[^\n]*\n\n(?=## Private wake in )/.exec(text);
+  if (wake) {
+    return [{ ...item, kind: "inbox", source: "wake", sender: wake[1], text: text.slice(wake[0].length) }];
+  }
   const out = mdPosts(text).map((p, i) => ({
     ...("ts" in item ? { ts: item.ts } : {}), ...("ord" in item ? { ord: item.ord } : {}),
     id: i ? `${item.id}p${i}` : item.id, kind: "inbox", text: p.text, sender: p.from || "", seq: p.seq,

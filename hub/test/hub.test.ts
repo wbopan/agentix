@@ -582,6 +582,30 @@ describe("Hub MCP caller", () => {
     };
   }
 
+  it("exposes scheduled actions and filtered headers through the MCP endpoint", async () => {
+    const { hub, connectRunner } = makeHub();
+    connectRunner("cloud", { always_on: true, default: true, engines: { "claude-code": { default: "opus", models: ["opus"] } } }, () => ({ body: {} }));
+    startAgent(hub.board, { name: "lead", text: "hello", model: "claude-code/opus" });
+    hub.board.receive("cloud", { type: "session", agent: "lead", session_id: "s-lead" });
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const { json } = await mcp(hub, { id: 1, method: "tools/call", params: {
+        name, arguments: args, _meta: { "agentix/session_id": "s-lead" },
+      } });
+      expect(json.result.isError).toBe(false);
+      return json.result.content[0].text;
+    };
+    const base = { channel: "lead", title: "Alert", text: "hidden" };
+    const timer = { ...base, to: ["lead"], at: new Date(Date.now() + 3600_000).toISOString(), replace_key: "watch" };
+    expect(await call("post", timer)).toContain("Will post");
+    expect(await call("post", { ...timer, private: true })).toContain("privately");
+    expect(await call("cancel_scheduled", { replace_key: "watch" })).toContain("Cancelled");
+    expect(hub.board.due()).toBeNull();
+    await call("post", base);
+    const headers = await call("read", { channel: "lead", titles_only: true, limit: 1, query: "hidden" });
+    expect(headers).toContain("## #2 Alert");
+    expect(headers).not.toContain("hidden");
+  });
+
   it("a call alongside one that found its conversation keeps that agent instead of making an outside one", async () => {
     const { hub, connectRunner } = makeHub();
     const saved = TOOL_USE_RETRY.splice(0, Infinity, 1, 1, 1, 1);

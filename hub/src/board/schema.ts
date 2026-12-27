@@ -63,10 +63,10 @@ CREATE TABLE IF NOT EXISTS subscriptions (agent TEXT NOT NULL, channel TEXT NOT 
 CREATE INDEX IF NOT EXISTS subscriptions_channel ON subscriptions (channel, sender);
 CREATE TABLE IF NOT EXISTS steps (agent TEXT NOT NULL, step INTEGER NOT NULL, role TEXT NOT NULL, tool TEXT, text TEXT NOT NULL, ts INTEGER NOT NULL, key TEXT, PRIMARY KEY (agent, step)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS steps_key ON steps (agent, key) WHERE key IS NOT NULL;
-CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, text TEXT NOT NULL, message_id TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, text TEXT NOT NULL, message_id TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, private_wake INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS seen (agent TEXT NOT NULL, channel TEXT NOT NULL, PRIMARY KEY (agent, channel)) WITHOUT ROWID;
 -- Posts written for later (the post tool's at), sent by due() when their time comes.
-CREATE TABLE IF NOT EXISTS later (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, channel TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, recipients TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS later (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, channel TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, recipients TEXT NOT NULL, at INTEGER NOT NULL, replace_key TEXT, private_wake INTEGER NOT NULL DEFAULT 0);
 -- Conversations an agent left by moving, and the agent they belonged to. The row maps a retired conversation id
 -- back to the agent that wrote it (app-bugs#114) and prevents late calls from re-adopting retired sessions.
 CREATE TABLE IF NOT EXISTS retired (session TEXT PRIMARY KEY, machine TEXT NOT NULL, at INTEGER NOT NULL, agent TEXT);
@@ -127,6 +127,10 @@ export function migrate(sql: Sql): void {
   sql.exec("CREATE INDEX IF NOT EXISTS posts_chat_sender ON posts (sender, chat_batch) WHERE chat_batch > 0");
   sql.exec("CREATE INDEX IF NOT EXISTS posts_chat_channel ON posts (channel, chat_batch) WHERE chat_batch > 0");
   sql.exec("CREATE INDEX IF NOT EXISTS posts_pending ON posts (sender) WHERE chat_batch = -1");
+  addCol("later", "replace_key", "TEXT");
+  addCol("later", "private_wake", "INTEGER NOT NULL DEFAULT 0");
+  sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS later_key ON later (sender, replace_key)");
+  addCol("inbox", "private_wake", "INTEGER NOT NULL DEFAULT 0");
   addCol("inbox", "message_id", "TEXT NOT NULL DEFAULT ''");
   sql.exec("CREATE INDEX IF NOT EXISTS user_messages_seq ON user_messages (seq)");
   sql.exec("CREATE INDEX IF NOT EXISTS mentions_seq ON mentions (seq, name)");

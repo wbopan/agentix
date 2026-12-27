@@ -83,7 +83,7 @@ export function restoreTaken(b: Board, agent: string, raw: unknown): void {
   for (const entry of t.inbox ?? []) {
     const text = typeof entry === "string" ? entry : String(entry?.text ?? "");
     const messageId = typeof entry === "object" && entry ? String(entry.message_id ?? "") : "";
-    b.sql.exec("INSERT INTO inbox (agent, text, message_id, ts) VALUES (?, ?, ?, ?)", agent, text, messageId, b.now());
+    b.sql.exec("INSERT INTO inbox (agent, text, message_id, ts, private_wake) VALUES (?, ?, ?, ?, ?)", agent, text, messageId, b.now(), entry?.private_wake ? 1 : 0);
   }
 }
 

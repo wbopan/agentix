@@ -139,6 +139,7 @@ function postTarget(a: Args, body = "", fallback = "board"): string {
 // Agentix MCP tool rows (scoped to the `agentix` server so generic names never collide).
 const AGENTIX_MCP: Record<string, (a: Args) => [Act, string]> = {
   post: (a) => [A("post", "to " + postTarget(a, "", "board")), q(a.title, 50)],
+  cancel_scheduled: (a) => [A("cancel", "scheduled post"), s(a.replace_key, 50)],
   read: (a) => [A("read", "board"), s(a.channel, 30)],
   spawn: (a) => [A("spawn", "agent"), J(s(or(a.name, a.id), 24), q(or(a.brief_title, a.title), 40))],
   agents: (a) => [A("list", "agents"), s(a.channel, 24)],

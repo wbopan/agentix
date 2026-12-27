@@ -331,7 +331,13 @@ export class Board {
     for (const p of rows) {
       this.sql.exec("DELETE FROM later WHERE id = ?", p.id);
       if (this.one("SELECT 1 FROM agents WHERE name = ?", p.sender)) {
-        this.post(p.sender, p.channel, p.title, p.text, JSON.parse(p.recipients), true);
+        if (p.private_wake) {
+          const note = `## Private wake in ${p.channel}: ${p.title}\n\n${p.text}`.replace(/<(\/?cited)(?=[\s>])/gi, "&lt;$1");
+          this.sql.exec("INSERT INTO inbox (agent, text, ts, private_wake) VALUES (?, ?, ?, 1)", p.sender, note, now);
+          this.pump(p.sender);
+        } else {
+          this.post(p.sender, p.channel, p.title, p.text, JSON.parse(p.recipients), true);
+        }
       }
     }
     if (rows.length) this.names();
@@ -443,7 +449,10 @@ export class Board {
     if (!a || a.working || this.userRecycling.has(name) || !this.link.connected(a.machine)) return;
     // Backing off after an undelivered turn: due() sends it again when the time comes.
     if (Number(a.retry_at) > this.now()) return;
-    const direct = this.all("SELECT id, text, message_id FROM inbox WHERE agent = ? ORDER BY id", name);
+    // Never attach a timer note to a user message or give it the user's message id.
+    const inbox = this.all("SELECT id, text, message_id, private_wake FROM inbox WHERE agent = ? ORDER BY id", name);
+    const privateWake = inbox.length > 0 && inbox.every(d => d.private_wake);
+    const direct = privateWake ? inbox : inbox.filter(d => !d.private_wake);
     // An agent moved to another engine has no conversation there yet: its first turn starts with the handoff.
     const handoff = a.session_id ? null : this.one("SELECT text FROM steps WHERE agent = ? AND key LIKE 'move:%' AND step = (SELECT max(step) FROM steps WHERE agent = ?)", name, name)?.text as string | undefined;
     // A turn cut short by a restart: resume it before anything new arrives.
@@ -468,24 +477,25 @@ export class Board {
       if (resumed) turnTargets = null;
     } else if (direct.length) {
       text = direct.map((d) => d.text).join("\n\n");
-      directIsSystem = direct.every((d) => this.isSystemInput(String(d.text)));
+      if (privateWake) text = wakeHeader(name, "self") + text;
+      directIsSystem = privateWake || direct.every((d) => this.isSystemInput(String(d.text)));
       const msgIds = direct.map((d) => String(d.message_id || "").trim()).filter(Boolean);
       directMessageId = msgIds.length ? msgIds[msgIds.length - 1] : "";
       turnSource = directIsSystem ? "self" : "person";
       const idleMs = recycle.idleDurationMs(this, a, this.now());
       if (
-        !directIsSystem
+        (privateWake || !directIsSystem)
         && !text.trimStart().startsWith("/")
         && !ablation.has("fresh")
         && a.session_id
-        && this.machineSupportsRecycle(String(a.machine), 2)
+        && this.machineSupportsRecycle(String(a.machine), privateWake ? 1 : 2)
         && !Number(a.local_busy)
         && String(a.turn_outcome || "") !== "held"
         && idleMs >= RECYCLE_IDLE_MS
         && Number(a.context_used) >= RECYCLE_CTX_MIN
       ) {
         triggerRecycle = true;
-        wrapRecycleHandoff = true;
+        wrapRecycleHandoff = !privateWake;
         fallbackText = text;
         recycleSummary = `Recycled idle conversation ${a.session_id} (${Math.round(Number(a.context_used) / 1000)}k tokens, idle ${Math.round(idleMs / 60_000)}m) to keep context lean.`;
       }
@@ -627,11 +637,11 @@ export class Board {
     const taken = {
       delivered: a.delivered,
       subs: prevSubs,
-      inbox: intro ? [] : direct.map((d) => ({ text: String(d.text), message_id: String(d.message_id || "") })),
+      inbox: intro ? [] : direct.map((d) => ({ text: String(d.text), message_id: String(d.message_id || ""), private_wake: d.private_wake })),
     };
     this.sql.exec("UPDATE agents SET taken = ? WHERE name = ?", JSON.stringify(taken), name);
     if (intro) {}  // what was due stays due: it comes in the next turn
-    else if (direct.length) this.sql.exec("DELETE FROM inbox WHERE agent = ? AND id <= ?", name, direct[direct.length - 1].id);
+    else if (direct.length) this.sql.exec("DELETE FROM inbox WHERE agent = ? AND private_wake = ? AND id <= ?", name, privateWake ? 1 : 0, direct[direct.length - 1].id);
     else {
       for (const u of subUpdates) {
         if (u.remove) this.sql.exec("DELETE FROM subscriptions WHERE agent = ? AND channel = ? AND sender = ?", name, u.channel, u.sender);

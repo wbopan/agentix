@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { SpawnSubscribe, ClientInfo, JsonRpcRequest, ToolsCallParams, api, bridge } from "../src";
+import { ScheduleOptions, ChannelReadOptions, SpawnSubscribe, ClientInfo, JsonRpcRequest, ToolsCallParams, api, bridge } from "../src";
 
 describe("MCP requests", () => {
+  it("validates schedule keys and read options without coercing false strings", () => {
+    expect(ScheduleOptions.parse({ replace_key: " watch ", private: true })).toEqual({ replace_key: "watch", private: true });
+    for (const args of [{ replace_key: " " }, { replace_key: "x".repeat(129) }, { private: "false" }]) {
+      expect(ScheduleOptions.safeParse(args).success).toBe(false);
+    }
+    expect(ChannelReadOptions.parse({ limit: 1, titles_only: true, query: " fix " }).query).toBe("fix");
+    for (const args of [{ limit: 0 }, { limit: 101 }, { limit: 1.5 }, { titles_only: "false" }]) {
+      expect(ChannelReadOptions.safeParse(args).success).toBe(false);
+    }
+  });
   it("defaults spawn subscriptions on and preserves an explicit opt-out", () => {
     expect(SpawnSubscribe.parse(undefined)).toBe(true);
     expect(SpawnSubscribe.parse(null)).toBe(true);

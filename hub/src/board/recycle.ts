@@ -47,14 +47,14 @@ export function boardSnapshot(b: Board, a: Row): string {
     parts.push(`## Active subscriptions (still armed)\n${subs.slice(0, 12).map((s) => `- ${format.formatSub(s)}`).join("\n")}`);
   }
 
-  const armedWakes = b.all("SELECT channel, title, sender, recipients, at FROM later WHERE at > ? ORDER BY at", now)
+  const armedWakes = b.all("SELECT channel, title, sender, recipients, at, replace_key FROM later WHERE at > ? ORDER BY at", now)
     .filter((w) => {
       if (String(w.sender) === name) return true;
       try { return JSON.parse(String(w.recipients || "[]")).includes(name); } catch { return false; }
     })
     .slice(0, 8);
   if (armedWakes.length) {
-    parts.push(`## Armed scheduled wakes (still pending)\n${armedWakes.map((w) => `- ${stamp(Number(w.at))} (UTC+8) in ${w.channel}: ${w.title}`).join("\n")}`);
+    parts.push(`## Armed scheduled wakes (still pending)\n${armedWakes.map((w) => `- ${stamp(Number(w.at))} (UTC+8) in ${w.channel}${w.sender === name && w.replace_key ? ` (replace_key=${JSON.stringify(w.replace_key)})` : ""}: ${w.title}`).join("\n")}`);
   }
 
   const subsSet = b.subscribedAgents();
