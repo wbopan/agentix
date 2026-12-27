@@ -423,7 +423,7 @@ async function runMemoryPageTest(browser, baseUrl) {
   assert(wide.top === 4, `the day strip shows every day: ${wide.top}`);
   assert(wide.title === "Today" && /^1 new, 0 changed/.test(wide.sub), `the strip starts on today: ${wide.title} ${wide.sub}`);
   assert(wide.border === "0px", `no line between the tree and the content: ${wide.border}`);
-  assert(wide.radii.every((r) => r === "24px"), `the three areas are cards: ${wide.radii}`);
+  assert(wide.radii.every((r) => r === "18px"), `the three areas are macOS cards: ${wide.radii}`);
   assert(wide.rowBox[0] === 28 && wide.rowBox[1] === "6px", `tree rows keep their own style (no class shared with Tools): ${wide.rowBox}`);
   assert(JSON.stringify(wide.rows) === JSON.stringify(["Changes", "Sidecar", "AGENTS.md", "PRINCIPLES.md", ".gemini/AGENTS.md", "guide.md", "CLAUDE.md", "Preferences", "Areas"]), `tree order: ${wide.rows}`);
   assert(!/[·|｜]/.test(wide.text), "no middle dot or bar between values");

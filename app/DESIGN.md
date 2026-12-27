@@ -31,13 +31,14 @@ between the two files.
 
 | Role | Web | Native | Value |
 | --- | --- | --- | --- |
-| Card spanning a column (live area, checklist, question card, Overview cards, sheets) | `--r-card` | `Corner.card` | 24 |
-| Blue bubble, agent gray bubble, queued message, send-flight pill | `--r-bubble` | `Corner.bubble` | 22 |
-| Photo grid in a bubble | `--r-media` | | 18 |
+| Card spanning a column (live area, checklist, question card, Overview cards, sheets) | `--r-card` | `Corner.card` | 24 (iOS) / 18 (Mac) |
+| Blue bubble, agent gray bubble, queued message, send-flight pill | `--r-bubble` | `Corner.bubble` | 22 (iOS) / 16 (Mac) |
+| Photo grid in a bubble | `--r-media` | | 18 (iOS) / 12 (Mac) |
 | Floating menu / its rows | `--r-menu` / `--r-menu-item` | | 16 / 11 |
-| Block in a reply (code, table, image, embed, artifact card, attachment) | `--r-block` | `Corner.block` | 14 |
-| Control or thumbnail inside a card, 12 in from its edge | `--r-tile` | `Corner.tile` | 12 |
-| List row, small field | `--r-row` | `Corner.row` | 10 |
+| Block in a reply (code, table, image, embed, artifact card, attachment) | `--r-block` | `Corner.block` | 14 (iOS) / 12 (Mac) |
+| Control or thumbnail inside a card, 12 in from its edge | `--r-tile` | `Corner.tile` | 12 (iOS) / 10 (Mac) |
+| List row, small field | `--r-row` | `Corner.row` | 10 (iOS) / 8 (Mac) |
+| Recessed well / Overview group container | `--r-well` | `Corner.well` | 22 (iOS) / 8 (Mac) |
 | Small button in a block, file link | `--r-small` | | 8 |
 | Inline mark (inline code, tiny icon) | `--r-mark` | `Corner.mark` | 5 |
 | Pill, chip, capsule button | `--r-capsule` (or `999px`) | `Capsule` | |
@@ -61,10 +62,11 @@ between the two files.
 | Wait before a placeholder (spinner) shows | `--t-wait` | `Motion.wait` | 1 s |
 
 - **Concentric corners.** A shape inset by d inside another takes the outer radius minus d
- (card 24, 12 in, tile 12; bubble 22, 4 in, media 18; menu 16, 5 in, item 11). The iPhone
+ (iOS: card 24, 12 in, tile 12; bubble 22, 4 in, media 18; Mac: card 18, tile 10; bubble 16, 4 in,
+ media 12; menu 16, 5 in, item 11). The iPhone
  composer resting at the bottom is concentric with the screen corners (`Corner.screen`,
- `--screen-radius`). Softer radii across cards, bubbles, blocks, tiles and rows adopted 2026-12-18
- following the Claude Duet study.
+ `--screen-radius`). Softer radii stay on iOS/iPadOS while macOS uses tighter Xcode-aligned radii
+ across cards, bubbles, blocks, tiles, rows, and recessed wells (`Corner.well`).
 - **Continuous corners.** Native shapes use `.rect(cornerRadius:)` (continuous). Web rectangles get
  the UIKit curve from `Web/corners.css` + `corners.js`: when an element's radius changes, change
  its `--sq-<r>` there too. Capsules, circles, glass and shadowed menus are left out on purpose.
@@ -364,17 +366,20 @@ Use these; do not draw another version. Names are where the one implementation l
  padding 10×14 pt (Mac 10×15 pt, raised with the 15 pt Mac type on 2026-12-18). Its left edge is the reading column's, the composer's. A short reply
  hugs its words; one with headings, lists, a quote, code or a table takes the column. Code blocks,
  tables and diagrams run to the bubble's side edges as a slightly darker band (`--agent-band`), no
- frame or radius of their own, so nothing is framed twice and code keeps the full width. The tail
- is the user's bubble's tail mirrored to the bottom left (the block's `::after`), under the last bubble
- of a run of replies only.
+ frame or radius of their own, so nothing is framed twice and code keeps the full width. On iOS/iPadOS,
+ the tail is the user's bubble's tail mirrored to the bottom left (the block's `::after`), under the
+ last bubble of a run of replies only; macOS omits both agent and user message tails for cleaner
+ desktop alignment.
 - the user's message: the soft mist-blue `.user-text` bubble (`--user-bg` / `--user-ink`, Option A,
  the user 2026-12-06; never raw `--accent`), Markdown rendered as typed
  (`SwarmMarkdown.renderSource`, markers kept and dimmed), a reply's `> ` quote too (no quote
- box). Wrapped in `.user-bubble` → `.user-card` (which holds `--sq-20` continuous corners) so an
+ box). Wrapped in `.user-bubble` → `.user-card` (which holds `--sq-20` continuous corners on iOS and
+ `--sq-16` on Mac) so an
  iOS 26 Messages-style bottom-right tail (`.user-tail`, dropping ~6.5 pt tucked strictly inside
- the right margin with 0 px right overhang) sits outside the squircle mask without clipping; shown
- on standalone messages and the final bubble of a consecutive burst, including clamped ones
-. Long messages clamp `.user-text` at `32%` of the viewport height
+ the right margin with 0 px right overhang) sits outside the squircle mask without clipping on
+ iOS/iPadOS; shown
+ on standalone messages and the final bubble of a consecutive burst, including clamped ones, and
+ omitted on macOS. Long messages clamp `.user-text` at `32%` of the viewport height
  and render `Show More` / `Show Less` **inside**
  `.user-card`'s bottom edge in `--user-link`, keeping consecutive bubbles 4 px
  apart without outside controls breaking the cluster and keeping `.user-text` height measurement,

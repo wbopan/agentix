@@ -614,6 +614,10 @@ body.narrow .chev-pad { width: 13px; flex: none; }
    Keep each <r> equal to the element's border-radius. */
 .search, .newrow input, .frow, .ent { -webkit-mask-box-image: var(--sq-8); }
 body.mem:not(.narrow) .col-list, body.mem:not(.narrow) .col-detail, .mcard { -webkit-mask-box-image: var(--sq-22); }
+html[data-platform="mac"] body.tools:not(.narrow) .col-detail,
+html[data-platform="mac"] body.mem:not(.narrow) .col-list,
+html[data-platform="mac"] body.mem:not(.narrow) .col-detail,
+html[data-platform="mac"] .mcard { -webkit-mask-box-image: var(--sq-18); }
 .box { box-shadow: none; border: 0 solid; -webkit-mask-box-image: var(--sq-10); border-image: var(--sqb-ring-line-10); }
 body.narrow .grp, body.narrow .mcard { -webkit-mask-box-image: var(--sq-22); }
 body.narrow .ent { -webkit-mask-box-image: var(--sq-10); }
