@@ -6,7 +6,7 @@ import { ablation } from "../ablation";
 import { stripHiddenBlocks, wrapHandoff } from "../messages";
 import { channelOf, engineFamily, parseModel, person, sameEngineFamily, uniqueName } from "../text";
 import { PAGE, RECYCLE_CTX_MIN, RECYCLE_IDLE_MS, RETIRED_PER_AGENT_MAX, SUB_LOOP_MAX, SUB_LOOP_WINDOW, SYSTEM, oneLine, refuse, type EngineInfo, type Link, type PeerAgent, type ReservedUserChat, type ResolvedContext, type Row, type Sql, type ToolResult, type TurnTarget, type UserRecyclePlan } from "./base";
-import { stopAndClear } from "./lifecycle";
+import * as lifecycle from "./lifecycle";
 import { CI_PREFIX } from "./ci";
 import { flushIdle, matchesChat, nextChat, releaseChat } from "./chat";
 import { ALARM_TIMES, SCHEMA, migrate } from "./schema";
@@ -225,12 +225,12 @@ export class Board {
     for (const name of new Set(ids)) {
       if (name === sender && !self) continue;
       const a = this.agent(name);
-      states[name] = a ? this.state(a) : "unknown";
-      if (!a) continue;
+      if (!a) { states[name] = "unknown"; continue; }
       if (a.archived_at) {
-        if (self || sender === SYSTEM || !explicit.has(name)) continue;
+        if (name === sender || sender === SYSTEM || !explicit.has(name)) continue;
         this.reopen(a);
       }
+      states[name] = this.state(a);
       this.sql.exec("INSERT OR IGNORE INTO mentions (name, seq) VALUES (?, ?)", name, seq);
       wake.push(name);
     }
@@ -678,6 +678,7 @@ export class Board {
 
   /** Moves an idle agent to another engine, machine or directory. */
   private move(a: Row, place: { machine: string; path: string }, model: { engine: string; model: string }): void {
+    if (a.archived_at) refuse("unarchive before moving this agent");
     this.finishChat(a.name);
     const placeChanged = place.machine !== a.machine || place.path !== a.cwd;
     const summary = placeChanged
@@ -848,19 +849,11 @@ export class Board {
     this.link.onPinsChanged?.();
   }
 
-  archive(a: Row, self = false) {
-    if (a.name === this.link.homeAgent?.()) refuse("cannot archive home");
-    return this.atomic(() => {
-      const result = stopAndClear(this, a, true, self);
-      this.sql.exec("UPDATE agents SET archived_at = ? WHERE name = ?", this.now(), a.name);
-      this.setPin(a.name, "none");
-      return result;
-    });
-  }
+  archive(a: Row, self = false) { return lifecycle.archive(this, a, self); }
 
   /** Thorough agent stop: interrupts active turn, clears all subscriptions, scheduled `later` wakes, and queued
    *  inbox/retries while preserving pin state, appearance, and conversation history. */
-  kill(a: Row) { return stopAndClear(this, a, false, false); }
+  kill(a: Row) { return lifecycle.kill(this, a); }
 
   /** The user pressed Stop on a conversation in the app: mark it stopped so a concurrent restart never auto-resumes it. */
   markStopped(session: string): void {

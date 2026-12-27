@@ -77,7 +77,7 @@ Use `post` to continue the same goal. Choose a new worker for a new goal.
 
 Overview groups threads into **Needs Attention**, **Working**, **Idle** and **Archived**.
 Idle shows eight rows before expansion. Only an explicit archive moves a thread into the collapsed
-Archived section. During upgrade, old unpinned idle threads without scheduled work or CI watches
+Archived section. During upgrade, old unpinned idle threads without explicit subscriptions, scheduled work or CI watches
 are archived once after 24 hours of inactivity.
 
 Archive from the agent menu or use `update(archived=true)`. This stops work, unpins the thread

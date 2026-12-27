@@ -101,6 +101,7 @@ export function call(b: Board, me: Row, tool: string, args: Row): ToolResult {
   try {
     const handler = (b.tools as Record<string, (me: Row, args: Row) => ToolReturn>)[tool];
     if (!handler) refuse(`no tool named ${tool}`);
+    if (me.archived_at && tool === "spawn") refuse("unarchive before spawning");
     if (me.archived_at && ((tool === "subscribe" && args.channel && !args.remove) ||
         (tool === "watch_ci" && !args.remove) || (tool === "post" && args.at) ||
         (tool === "no_reply_needed" && args.reason === "holding_updates"))) {
@@ -680,6 +681,7 @@ export function createTools(b: Board) {
       const engineChanged = targetModel.engine !== a.engine;
       const machEngines = b.machines()[String(a.machine)]?.engines;
       const moving = engineChanged && !sameEngineFamily(a.engine, targetModel.engine, machEngines);
+      if (moving && a.archived_at) refuse("unarchive before moving this agent");
       if (moving && a.working) refuse(`${a.name} is in a turn; stop it first, then move it`);
 
       if (args.archived !== undefined) {
@@ -688,6 +690,7 @@ export function createTools(b: Board) {
           refuse("change archive state separately from stop, kill, pin or engine moves");
         }
         if (a.name === b.link.homeAgent?.()) refuse("cannot archive home");
+        if (b.userRecycling.has(a.name)) refuse("wait for the current recycle to finish before changing archive state");
       }
       // Validate pin target before writing anything.
       let pinTarget: string | undefined;

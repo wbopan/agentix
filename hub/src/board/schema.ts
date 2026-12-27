@@ -188,9 +188,11 @@ export function migrate(sql: Sql, now = Date.now()): void {
           coalesce((SELECT max(ts) FROM mentions JOIN posts USING(seq) WHERE mentions.name = agents.name), 0),
           coalesce((SELECT max(created_at) FROM user_messages WHERE agent = agents.name), 0)) < ?
         AND NOT EXISTS (SELECT 1 FROM inbox WHERE agent = agents.name)
+        AND NOT EXISTS (SELECT 1 FROM subscriptions WHERE agent = agents.name AND chat_only = 0)
         AND NOT EXISTS (SELECT 1 FROM later WHERE sender = agents.name
           OR EXISTS (SELECT 1 FROM json_each(later.recipients)
-            WHERE ltrim(value, '@') IN (agents.name, agents.display_name, agents.session_id)))
+            WHERE lower(trim(ltrim(trim(value), '@'))) IN
+              (lower(agents.name), nullif(lower(agents.display_name), ''), lower(agents.session_id))))
         AND NOT EXISTS (SELECT 1 FROM ci_watches WHERE agent = agents.name AND expires > ?)`,
       now, now - 86400_000, now);
     sql.exec("DELETE FROM subscriptions WHERE agent IN (SELECT name FROM agents WHERE archived_at > 0)");

@@ -209,6 +209,7 @@ export function planManualRecycle(
   }
   const name = String(a.name);
   const oldSid = String(a.session_id);
+  if (a.archived_at) throw new ManualRecycleError(409, "unarchive before recycling");
   if (opts.requester && opts.requester === name) {
     throw new ManualRecycleError(
       409,

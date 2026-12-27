@@ -783,8 +783,8 @@ async function sendSessionMessage(
 ): Promise<Response> {
   const rawText = msgBody.text ?? "";
   const hasAttachments = !!msgBody.attachments?.length;
-  h.board.clearStopped(id);
   const manualCmd = !msgBody.by ? parseManualRecycleCommand(rawText) : { matched: false as const };
+  if (!manualCmd.matched) h.board.clearStopped(id);
   const redirectToActive = async (targetSid: string, targetAgent: string, overrideText?: string): Promise<Response> => {
     const redirUrl = new URL(url.toString());
     redirUrl.pathname = `/v1/sessions/${encodeURIComponent(targetSid)}/messages`;

@@ -112,7 +112,7 @@ function Bar() {
         <span id="bar-title">{title}</span><span id="bar-sub">{sub.replace(/^\/(?:home|Users)\/[^/]+/, "~")}</span>
       </span>
       <button className="icon-btn" id="recycle" type="button" aria-label="Recycle context" title="Recycle context"
-        hidden={!(r.name === "chat" && isBoardAgent(r.id) && !readOnly)} disabled={S.sending || working} onClick={() => recycle()}>
+        hidden={!(r.name === "chat" && isBoardAgent(r.id) && !S.archivedSessions.has(r.id) && !readOnly)} disabled={S.sending || working} onClick={() => recycle()}>
         <Icon><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" /></Icon>
       </button>
     </header>

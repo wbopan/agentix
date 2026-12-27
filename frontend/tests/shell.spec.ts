@@ -691,9 +691,11 @@ test("Overview archives and reopens a real thread without restoring its pin", as
   const unarchive = dialog.getByRole("button", { name: "Unarchive", exact: true });
   await archive.click();
   await expect(unarchive).toBeEnabled();
+  await expect(page.locator("#recycle")).toBeHidden();
   await expect(page.locator(`#agents a[href="#/chat/${id}"]`)).toHaveCount(0);
   await unarchive.click();
   await expect(archive).toBeEnabled();
+  await expect(page.locator("#recycle")).toBeVisible();
   await expect(page.locator(`#agents a[href="#/chat/${id}"]`)).toHaveCount(0);
   await archive.click();
   await expect(unarchive).toBeEnabled();

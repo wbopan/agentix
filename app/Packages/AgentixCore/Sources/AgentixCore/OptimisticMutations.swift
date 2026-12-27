@@ -108,6 +108,19 @@ public struct OptimisticStore: Equatable, Sendable {
         entries.append(Entry(id: nextID, lifecycle: .committed(version: version, at: now), mutation: mutation))
     }
 
+    /// Reopening keeps the unpin and child promotions, but live turn events must flow immediately.
+    public mutating func unarchive(_ id: String) {
+        for index in entries.indices {
+            let entry = entries[index]
+            guard case .committed = entry.lifecycle,
+                  case .archive(let targetID, let children) = entry.mutation, targetID == id else { continue }
+            version += 1
+            entries[index] = Entry(id: entry.id, lifecycle: entry.lifecycle, mutation: .setPin(
+                id: id, target: "none", order: 0, promotedChildren: children, fallbackRow: nil
+            ))
+        }
+    }
+
     public mutating func fail(_ token: Token) {
         guard let idx = entries.firstIndex(where: { $0.id == token.id }) else { return }
         entries.remove(at: idx)

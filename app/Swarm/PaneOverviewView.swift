@@ -291,8 +291,13 @@ struct PaneOverviewView: View {
                     }
                     if sections.idle.count > limit {
                         Button(showAllIdle ? "Show less" : "Show \(sections.idle.count - limit) more") {
-                            showAllIdle.toggle()
+                            guard !nav.isIgnoringDrawerTap else { return }
+                            Haptics.selection()
+                            withAnimation(reduceMotion ? nil : Motion.standard) {
+                                showAllIdle.toggle()
+                            }
                         }
+                        .hitArea(.rect)
                         .buttonStyle(.plain)
                         .font(.ui(size: 13, weight: .medium))
                         .foregroundStyle(Color.accentColor)

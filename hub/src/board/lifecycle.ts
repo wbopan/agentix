@@ -1,12 +1,39 @@
 import type { Board } from "./board";
-import type { Row } from "./base";
+import { refuse, type Row } from "./base";
+import { writePin } from "./pins";
 
-export function stopAndClear(b: Board, a: Row, archiving: boolean, self: boolean) {
+export function archive(b: Board, a: Row, self: boolean) {
+  if (a.name === b.link.homeAgent?.()) refuse("cannot archive home");
+  if (b.userRecycling.has(a.name)) refuse("wait for the current recycle to finish before archiving");
   const current = b.existing(a.name);
+  const write = () => {
+    const result = clearWork(b, current, true);
+    b.sql.exec("UPDATE agents SET archived_at = ? WHERE name = ?", b.now(), current.name);
+    return { result, publish: writePin(b, current.name, "none") };
+  };
+  const { result, publish } = b.link.transaction ? b.link.transaction(write) : write();
+  // Cancellation, subscriber wakes and pin broadcasts cannot be rolled back.
+  stopTurn(b, current, self);
+  publish();
+  return result;
+}
+
+export function kill(b: Board, a: Row) {
+  const current = b.existing(a.name);
+  stopTurn(b, current, false);
+  const result = clearWork(b, current, false);
+  b.names();
+  return result;
+}
+
+function stopTurn(b: Board, current: Row, self: boolean) {
   if (current.working && !self) {
     b.link.send(current.machine, { type: "cancel", agent: current.name, session_id: current.session_id });
   }
   b.finishChat(current.name);
+}
+
+function clearWork(b: Board, current: Row, archiving: boolean) {
   const subs = Number(b.one("SELECT count(*) AS n FROM subscriptions WHERE agent = ?", current.name)?.n) || 0;
   const later = Number(b.one("SELECT count(*) AS n FROM later WHERE sender = ?", current.name)?.n) || 0;
   const inbox = Number(b.one("SELECT count(*) AS n FROM inbox WHERE agent = ?", current.name)?.n) || 0;
@@ -30,6 +57,5 @@ export function stopAndClear(b: Board, a: Row, archiving: boolean, self: boolean
     b.now(), b.now(), b.one("SELECT max(seq) AS seq FROM posts")?.seq ?? 0, current.name,
   );
   b.step(current.name, "system", null, archiving ? "Agent archived." : "Agent killed (turn stopped; subscriptions, scheduled wakes, and queued inputs cleared).", null);
-  if (!archiving) b.names();
   return { ok: true as const, cleared: { subs, later, inbox } };
 }

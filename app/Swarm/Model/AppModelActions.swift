@@ -351,6 +351,7 @@ extension AppModel {
 
     func unarchiveAgent(_ id: String) async throws {
         try await api.unarchive(id)
+        optimistic.unarchive(id)
         archivedSessions.remove(id)
         for sid in visibleSessionIDs { await loadOverview(sid) }
     }

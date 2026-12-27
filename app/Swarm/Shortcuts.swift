@@ -316,7 +316,7 @@ enum Cmd {
         return .pick("Model", rows)
     }
     static let recycle = make("recycle", "Recycle Context", ["回收上下文", "重置上下文", "Recycle"], "arrow.clockwise", .chats,
-                              needs: liveAgent) { ctx in
+                              needs: { liveAgent($0) && !$0.model.archivedSessions.contains($0.target ?? "") }) { ctx in
         guard let id = ctx.target else { return nil }
         Task { await ctx.model.recycle(id) }
         return nil

@@ -111,6 +111,19 @@ struct OptimisticMutationsTests {
         #expect(store.isEmpty, "committed entry pruned after post-commit snapshot reconciles")
     }
 
+    @Test("Unarchive restores live events immediately and keeps the session unpinned.")
+    func unarchiveRestoresLiveEvents() {
+        var store = OptimisticStore()
+        let token = store.begin(.archive(id: "s1", promotedChildren: []))
+        store.commit(token, now: 200)
+        store.unarchive("s1")
+        #expect(!store.isArchived("s1", now: 201))
+        let event = makeState(id: "s1", pin: "toplevel", working: true, waitingOnYou: true)
+        let projected = store.applyToSSEState(event, now: 201)
+        #expect(projected.working && projected.waitingOnYou)
+        #expect(projected.pin == "none")
+    }
+
     @Test("Archive protects SSE state, in-flight detail loads, and peers; re-pinning clears isArchived.")
     func archiveProtectsSseStateInFlightDetail() {
         var store = OptimisticStore()
