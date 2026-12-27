@@ -2,7 +2,9 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { RECENT } from "../src/env/log";
+import { json } from "../src/api/http";
 import { buildRouter } from "../src/api/routes";
 import { listen } from "../src/api/server";
 import { ClaudeSession } from "../src/engines/claude-session";
@@ -26,6 +28,60 @@ afterEach(async () => {
 });
 
 describe("Store + Router + real HTTP/SSE server", () => {
+  it("logs a slow HTTP request once while still pending and omits private URL data", async () => {
+    const state = makeTemp();
+    const store = new Store({ agyDir: state, stateDir: state, artifactsDir: join(state, "artifacts"), readOnly: true });
+    const pluginStats = new PluginStats({ state, convDirs: [state], claudeDir: null, codexDir: null, enabled: () => ({}) });
+    const agentUse = new AgentUse(join(state, "usage.db"), [state], undefined, "", "");
+    const router = buildRouter({ store, pluginStats, agentUse, startedAt: Date.now() / 1000, readOnly: true });
+    let started!: () => void, release!: () => void;
+    const entered = new Promise<void>(resolve => { started = resolve; });
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    router.get("/v1/requests/:id", async () => {
+      started();
+      await pending;
+      return json(200, {});
+    });
+    const server = await listen(req => router.handle(req), 0);
+    const base = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+    const first = RECENT.length;
+    const warnings = () => RECENT.slice(first).filter(([, , data]) => String(data.text).startsWith("http_inflight "));
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      expect((await fetch(base + "/v1/meta")).status).toBe(200);
+      const response = fetch(base + "/v1/requests/private-id?token=secret");
+      await entered;
+      // A cancelled tunnel can leave its handler pending. Its warning must be disarmed immediately.
+      const ac = new AbortController();
+      const count = vi.getTimerCount();
+      const cancelled = router.handle({
+        method: "GET", url: "/v1/requests/cancelled", headers: {}, body: Buffer.alloc(0), signal: ac.signal,
+      });
+      expect(vi.getTimerCount()).toBe(count + 1);
+      ac.abort();
+      expect(vi.getTimerCount()).toBe(count);
+      vi.advanceTimersByTime(19_999);
+      expect(warnings()).toHaveLength(0);
+      vi.advanceTimersByTime(1);
+      expect(warnings().map(([, , data]) => data.text)).toEqual([
+        'http_inflight {"method":"GET","path":"/v1/requests/*","ms":20000}',
+      ]);
+      vi.advanceTimersByTime(20_000);
+      release();
+      await cancelled;
+      expect((await response).status).toBe(200);
+      expect(warnings()).toHaveLength(1);
+      expect(JSON.stringify(RECENT.slice(first))).not.toMatch(/private-id|secret/);
+    } finally {
+      release();
+      vi.useRealTimers();
+      await new Promise<void>(r => server.close(() => r()));
+      pluginStats.stop();
+      agentUse.stop();
+      store.telemetry.close();
+    }
+  });
+
   it("serves sessions, organize, board directory, artifacts/brain security headers, local files, archives, and live SSE", async () => {
     const root = makeTemp();
     const state = join(root, "state");

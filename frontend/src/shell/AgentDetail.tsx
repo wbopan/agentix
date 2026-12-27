@@ -1,5 +1,6 @@
 // Agent Detail: the Unified Trace Studio on a wide window (timeline, triggers drawer, the turns and a
 // reader for the selected step), Status and Steps tabs on a narrow one.
+import { Overview } from "./Overview";
 import { createPortal } from "react-dom";
 import { plain } from "../shared/hub-data";
 import { loadOlder } from "./chat";
@@ -210,14 +211,16 @@ export function AgentDetail() {
   const c48 = info && info.cost48h;
   const ctx = info && info.context;
   const modelLabel = (info && (info.modelName || info.model)) || st.model || "";
-  const stateLabel = st.waitingOnYou ? "Asking" : st.working ? "Working" : "Idle";
+  const stateLabel = S.archivedSessions.has(d.sessionId) ? "Archived" : st.waitingOnYou ? "Asking" : st.working ? "Working" : "Idle";
   const cost = t72 ? shortMoney(t72.spend24h || 0, t72.estimated) : c48 ? shortMoney(c48.total, c48.estimated) : "–";
   const wide = window.matchMedia("(min-width: 900px)").matches;
   const items = chat ? [...chat.items.values()] : [];
-  const setTab = (tab: "status" | "steps") => { d.tab = tab; changed(); };
+  const setTab = (tab: typeof d.tab) => { d.tab = tab; changed(); };
 
   let body;
-  if (wide) {
+  if (d.tab === "overview") {
+    body = <Overview key={d.sessionId} session={d.sessionId} />;
+  } else if (wide) {
     body = (
       <div className="ad-body ad-studio">
         {d.timelineOpen ? <TimelineBand t72={t72} ctx={ctx} items={items} /> : null}
@@ -255,9 +258,12 @@ export function AgentDetail() {
             ))}
           </div>
           <div className="ad-head-right">
+            <button type="button" className="ad-tab" onClick={() => setTab(d.tab === "overview" ? "status" : "overview")}>
+              {d.tab === "overview" ? "Back" : "Overview"}
+            </button>
             <span className="ad-head-cost">{cost}</span>
-            <button type="button" className="ad-hbtn" onClick={() => { d.timelineOpen = !d.timelineOpen; changed(); }}>Timeline</button>
-            <button type="button" className="ad-hbtn" onClick={() => { d.showTriggers = !d.showTriggers; changed(); }}>Triggers</button>
+            <button type="button" disabled={d.tab === "overview"} className="ad-hbtn" onClick={() => { d.timelineOpen = !d.timelineOpen; changed(); }}>Timeline</button>
+            <button type="button" disabled={d.tab === "overview"} className="ad-hbtn" onClick={() => { d.showTriggers = !d.showTriggers; changed(); }}>Triggers</button>
             <button type="button" className="ad-close" aria-label="Close" onClick={closeAgentDetail}>&times;</button>
           </div>
         </div>

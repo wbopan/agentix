@@ -53,6 +53,7 @@ export const AgentRecord = z.looseObject({
   turn_outcome: TurnOutcome.or(z.string()),
   messaging_active: z.number(),
   context_used: z.number(),
+  archived_at: z.number().optional(),
   pin: PinTarget,
   pin_order: z.number(),
   pin_folded: z.boolean(),
@@ -71,6 +72,7 @@ export const PeerAgent = z.object({
   display_name: z.string(),
   brief_title: z.string(),
   session: z.string().nullable(),
+  archived_at: z.number().optional(),
   state: z.string(),
   pose: z.string(),
   shape: z.string().nullable(),
@@ -130,7 +132,7 @@ export const Triggers = z.object({
 });
 export type Triggers = z.infer<typeof Triggers>;
 
-export const OverviewTrackStatus = z.enum(["needs_input", "working", "ready", "idle"]);
+export const OverviewTrackStatus = z.enum(["needs_input", "working", "ready", "idle", "failed", "archived"]);
 export type OverviewTrackStatus = z.infer<typeof OverviewTrackStatus>;
 
 export const OverviewStatusReason = z.enum(["question", "card", "approval", "unread", "working"]);
@@ -172,6 +174,7 @@ export const OverviewTrack = z.object({
   shape: z.string().nullable(),
   color: z.string().nullable(),
   relation: OverviewTrackRelation,
+  archived_at: z.number().optional(),
   state: z.string(),
   pose: z.string(),
   status: OverviewTrackStatus,

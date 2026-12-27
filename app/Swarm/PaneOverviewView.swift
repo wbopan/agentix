@@ -10,10 +10,10 @@ import UIKit
 // Native SwiftUI Overview shared across Mac/iPad right pane and iPhone drawer.
 // Proposal A · Calm State Stream: companion collateral for the current conversation without
 // multi-tab chrome or inline thread image clutter.
-// - Coordinator: deterministic 4-section thread list (Needs Attention, Working, Done, Earlier)
-//   with a single subtitle line under every track title (`Needs input`/`Unread`, `Working`/`Waiting`,
-//   or `briefTitle`); deliverables & references live in `Files` (deduplicated, >7d collapsed);
-//   upcoming wakes live in `Scheduled`.
+// - Coordinator: deterministic 4-section thread list (Needs Attention, Working, Idle, Archived)
+//   with a single subtitle line under every track title (`Failed`/`Needs input`/`Unread`,
+//   `Working`/`Waiting`, or `briefTitle`); deliverables & references live in `Files`
+//   (deduplicated, >7d artifacts collapsed); upcoming wakes live in `Scheduled`.
 // - Worker: workspace repo/branch, recent deliverables, workspace files, references, connected
 //   peers, and active background webpages/desktops.
 
@@ -31,7 +31,8 @@ struct PaneOverviewView: View {
     let onOpenPeer: (String) -> Void
 
     @State private var filter: OverviewFilter = .all
-    @State private var showEarlier = false
+    @State private var showAllIdle = false
+    @State private var showArchived = false
     @State private var showOlderArtifacts = false
     @State private var picking: IconPickerTarget?
     @State private var now: Double = Date().timeIntervalSince1970
@@ -151,7 +152,8 @@ struct PaneOverviewView: View {
         .iconPicker($picking)
         .onChange(of: focusID) { _, _ in
             filter = .all
-            showEarlier = false
+            showArchived = false
+            showAllIdle = false
             showOlderArtifacts = false
             now = Date().timeIntervalSince1970
         }
@@ -298,20 +300,34 @@ struct PaneOverviewView: View {
                 }
             }
 
-            if !sections.done.isEmpty {
+            if !sections.idle.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    sectionHeader("Done", count: sections.done.count)
+                    let limit = OverviewGrouping.collapsedIdleCount
+                    sectionHeader("Idle", count: sections.idle.count)
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(sections.done.enumerated()), id: \.element.id) { idx, track in
+                        ForEach(Array(sections.idle.prefix(showAllIdle ? sections.idle.count : limit).enumerated()), id: \.element.id) { idx, track in
                             if idx > 0 { streamDivider }
-                            trackRow(track, look: resolvedLook(for: track, in: looks), bucket: .done)
+                            trackRow(track, look: resolvedLook(for: track, in: looks), bucket: .idle)
                         }
+                    }
+                    if sections.idle.count > limit {
+                        Button(showAllIdle ? "Show less" : "Show \(sections.idle.count - limit) more") {
+                            guard !nav.isIgnoringDrawerTap else { return }
+                            Haptics.selection()
+                            withAnimation(reduceMotion ? nil : Motion.standard) {
+                                showAllIdle.toggle()
+                            }
+                        }
+                        .hitArea(.rect)
+                        .buttonStyle(.plain)
+                        .font(.ui(size: 13, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
                     }
                 }
             }
 
-            if !sections.earlier.isEmpty {
-                earlierSection(sections.earlier, looks: looks)
+            if !sections.archived.isEmpty {
+                archivedSection(sections.archived, looks: looks)
             }
         } else {
             // Standalone worker view: workspace context + recent deliverables + workspace files + references + connected.
@@ -408,8 +424,8 @@ struct PaneOverviewView: View {
     private enum TrackBucket {
         case needsAttention
         case working
-        case done
-        case earlier
+        case idle
+        case archived
     }
 
     private struct TrackSubtitle {
@@ -422,7 +438,9 @@ struct PaneOverviewView: View {
     private func trackSubtitle(for track: OverviewTrack, bucket: TrackBucket, isLiveWorking: Bool, isWaitOnly: Bool) -> TrackSubtitle {
         switch bucket {
         case .needsAttention:
-            if track.status == .needsInput {
+            if track.status == .failed {
+                TrackSubtitle(badgeLabel: "Failed", badgeTint: .red, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
+            } else if track.status == .needsInput {
                 TrackSubtitle(badgeLabel: "Needs input", badgeTint: Color.orange, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
             } else {
                 TrackSubtitle(badgeLabel: "Unread", badgeTint: Color.accentColor, badgeWeight: .semibold, text: plain(track.needsAttentionSubtitle))
@@ -435,7 +453,7 @@ struct PaneOverviewView: View {
             } else {
                 TrackSubtitle(badgeLabel: nil, badgeTint: Color.ink2, badgeWeight: .regular, text: plain(track.missionText))
             }
-        case .done, .earlier:
+        case .idle, .archived:
             TrackSubtitle(badgeLabel: nil, badgeTint: Color.ink2, badgeWeight: .regular, text: plain(track.missionText))
         }
     }
@@ -451,7 +469,7 @@ struct PaneOverviewView: View {
             if let session = track.session { onOpenPeer(session) }
         } label: {
             HStack(alignment: .top, spacing: 11) {
-                AgentIcon(look: look, size: 28, state: model.agentState(peer))
+                AgentIcon(look: look, size: 28, state: bucket == .archived ? .idle : model.agentState(peer))
                     .padding(.top, 1)
 
                 VStack(alignment: .leading, spacing: 3) {
@@ -528,17 +546,17 @@ struct PaneOverviewView: View {
         }
     }
 
-    private func earlierSection(_ tracks: [OverviewTrack], looks: [String: Look]) -> some View {
+    private func archivedSection(_ tracks: [OverviewTrack], looks: [String: Look]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Button {
                 guard !nav.isIgnoringDrawerTap else { return }
                 Haptics.selection()
                 withAnimation(reduceMotion ? nil : Motion.standard) {
-                    showEarlier.toggle()
+                    showArchived.toggle()
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Text("Earlier")
+                    Text("Archived")
                         .font(.ui(size: 13.5, weight: .semibold))
                         .foregroundStyle(Color.ink2)
                     Text("\(tracks.count)")
@@ -546,7 +564,7 @@ struct PaneOverviewView: View {
                         .monospacedDigit()
                         .foregroundStyle(Color(.tertiaryLabel))
                     Spacer(minLength: 0)
-                    Image(systemName: showEarlier ? "chevron.up" : "chevron.down")
+                    Image(systemName: showArchived ? "chevron.up" : "chevron.down")
                         .font(.system(size: ui(11), weight: .semibold))
                         .foregroundStyle(Color(.tertiaryLabel))
                 }
@@ -555,11 +573,11 @@ struct PaneOverviewView: View {
             }
             .buttonStyle(.plain)
 
-            if showEarlier {
+            if showArchived {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
                         if idx > 0 { streamDivider }
-                        trackRow(track, look: resolvedLook(for: track, in: looks), bucket: .earlier)
+                        trackRow(track, look: resolvedLook(for: track, in: looks), bucket: .archived)
                     }
                 }
                 .transition(.opacity)
@@ -574,9 +592,10 @@ struct PaneOverviewView: View {
                 ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
                     if idx > 0 { streamDivider }
                     let bucket: TrackBucket = switch track.status {
-                    case .needsInput, .ready: .needsAttention
+                    case .needsInput, .ready, .failed: .needsAttention
+                    case .archived: .archived
                     case .working: .working
-                    case .idle: track.hasActiveWait ? .working : .done
+                    case .idle: track.hasActiveWait ? .working : .idle
                     }
                     trackRow(track, look: resolvedLook(for: track, in: looks), bucket: bucket)
                 }
@@ -721,7 +740,7 @@ struct PaneOverviewView: View {
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        if item.needsReview == true {
+                        if item.needsReview == true && !model.archivedSessions.contains(item.session ?? focusID) {
                             Circle()
                                 .fill(Color.orange)
                                 .frame(width: 6, height: 6)

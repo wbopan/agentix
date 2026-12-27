@@ -73,7 +73,18 @@ but it cannot be moved, unpinned or archived. The web routes `#/` and `#/new` op
 
 Use `spawn` to create a worker. Choose an unused `id` of 1–24 lowercase letters or digits with
 single hyphens between words, and supply its display `name`. Reserved or taken IDs are rejected.
-Use `post` to continue with an existing agent, or choose a different ID for a new worker.
+Use `post` to continue the same goal. Choose a new worker for a new goal.
+
+Overview groups threads into **Needs Attention**, **Working**, **Idle** and **Archived**.
+Idle shows eight rows before expansion. Only an explicit archive moves a thread into the collapsed
+Archived section. During upgrade, old unpinned idle threads without explicit subscriptions, scheduled work or CI watches
+are archived once after 24 hours of inactivity.
+
+Archive from the agent menu or use `update(archived=true)`. This stops work, unpins the thread
+and clears subscriptions, timers, CI watches and queued inputs. The conversation stays searchable.
+Unarchive, `update(archived=false)`, a direct message or an addressed post reopens it without
+restoring cleared work. Pinning also reopens it. Kill alone preserves pin and archive state.
+The `agents` tool reports thread status and summarizes archived threads unless you pass `all=true`.
 
 To keep the shared memory in order, it is worth starting one more agent early:
 

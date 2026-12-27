@@ -286,6 +286,10 @@ extension AppModel {
             recordReplacement(from: oldID, to: newID)
         }
         homeAgent = list.homeAgent
+        if let archived = list.archivedSessions, Set(archived) != archivedSessions {
+            archivedSessions = Set(archived)
+            for sid in visibleSessionIDs { Task { await self.loadOverview(sid) } }
+        }
         if var ids = list.agents {
             let now = Date().timeIntervalSince1970
             var kept: [String: (agent: String, at: Double)] = [:]
@@ -730,12 +734,7 @@ extension AppModel {
     /// Returns the server overview reconciled with live SSE agent states, or a local fallback
     /// when connected to an older hub before `/v1/sessions/<id>/overview` is available.
     func resolvedOverview(for sessionID: String, now: Double = Date().timeIntervalSince1970) -> SessionOverview {
-        if var cached = overviewBySession[sessionID] {
-            cached.tracks = cached.tracks.map { reconcileOverviewTrack($0, parentID: sessionID, now: now) }
-            cached.connected = cached.connected.map { reconcileOverviewTrack($0, parentID: sessionID, now: now) }
-            return cached
-        }
-        return OverviewGrouping.fallbackOverview(
+        var overview = overviewBySession[sessionID] ?? OverviewGrouping.fallbackOverview(
             sessionID: sessionID,
             selfBoardID: boardIDs[sessionID],
             peers: peers(for: sessionID),
@@ -743,10 +742,24 @@ extension AppModel {
             cwd: details[sessionID]?.state.cwd ?? summary(sessionID)?.cwd,
             liveState: { self.agentState($0) }
         )
+        overview.tracks = overview.tracks.map { reconcileOverviewTrack($0, parentID: sessionID, now: now) }
+        overview.connected = overview.connected.map { reconcileOverviewTrack($0, parentID: sessionID, now: now) }
+        return overview
     }
 
     private func reconcileOverviewTrack(_ track: OverviewTrack, parentID: String, now: Double) -> OverviewTrack {
         var next = track
+        if (track.archivedAt ?? 0) > 0 || track.session.map(archivedSessions.contains) == true {
+            next.archivedAt = track.archivedAt ?? now * 1000
+            next.status = .archived
+            next.statusReason = nil
+            next.unread = false
+            next.nextWake = nil
+            next.workingDetail = nil
+            next.waitingDetail = nil
+            next.waitKind = nil
+            return next
+        }
         if overviewRefresh.shouldClearWorkingDetail(parentID: parentID, track: track) {
             next.workingDetail = nil
         }

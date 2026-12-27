@@ -56,6 +56,11 @@ export function pinByCreator(b: Board, a: Row): Row {
 /** Sets an agent's pin state (`none` | `toplevel` | `<host>`), enforcing max-1 nesting and cascading
  *  children up to `toplevel` tail when a `toplevel` host is unpinned or demoted. */
 export function setPin(b: Board, name: string, target: unknown, order?: number): { agent: Row; promoted: string[] } {
+  return writePin(b, name, target, order)();
+}
+
+/** Apply the tree change now. Archive publishes the new tree only after its transaction commits. */
+export function writePin(b: Board, name: string, target: unknown, order?: number) {
   const a = b.existing(name);
   const resolved = resolvePinTarget(b, String(a.name), target);
   if (a.name === b.link.homeAgent?.()) {
@@ -82,23 +87,26 @@ export function setPin(b: Board, name: string, target: unknown, order?: number):
   const prevPin = String(a.pin || "none");
   if (resolved === "none") {
     b.sql.exec("UPDATE agents SET pin = 'none', pin_order = 0, pin_folded = 0 WHERE name = ?", a.name);
-    if (prevPin !== "none") clearAutoColor(b, String(a.name));
   } else {
     const pinOrder = typeof order === "number" && Number.isFinite(order)
       ? order
       : (a.pin === resolved && Number(a.pin_order) > 0 ? Number(a.pin_order) : nextPinOrder(b, resolved));
     const pinFolded = resolved === "toplevel" ? Number(a.pin_folded) : 0;
     b.sql.exec(
-      "UPDATE agents SET pin = ?, pin_order = ?, pin_folded = ? WHERE name = ?",
+      "UPDATE agents SET stopped_at = CASE WHEN archived_at > 0 THEN 0 ELSE stopped_at END, archived_at = 0, pin = ?, pin_order = ?, pin_folded = ? WHERE name = ?",
       resolved, pinOrder, pinFolded, a.name,
     );
-    if (prevPin !== resolved) avoidSiblingCollisions(b, String(a.name));
   }
-  if (promoted.length) avoidSiblingCollisionsBatch(b, promoted, "toplevel");
-
-  b.names();
-  b.link.onPinsChanged?.();
-  return { agent: b.agent(a.name)!, promoted };
+  return () => {
+    if (prevPin !== resolved) {
+      if (resolved === "none") clearAutoColor(b, String(a.name));
+      else avoidSiblingCollisions(b, String(a.name));
+    }
+    if (promoted.length) avoidSiblingCollisionsBatch(b, promoted, "toplevel");
+    b.names();
+    b.link.onPinsChanged?.();
+    return { agent: b.agent(a.name)!, promoted };
+  };
 }
 
 /** Reorders all siblings under `host` (`"toplevel"` or a `toplevel` agent id/name/session) with step 1000. */

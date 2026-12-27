@@ -134,6 +134,7 @@ export class Hub implements DurableObject {
     }
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.board = new Board(ctx.storage.sql, {
+      transaction: ctx.storage.transactionSync?.bind(ctx.storage),
       githubEnabled: !!env.GITHUB_WEBHOOK_SECRET,
       connected: (machine) => this.taking(machine).length > 0,
       homeAgent: () => this.appState.homeAgent(),
@@ -174,7 +175,7 @@ export class Hub implements DurableObject {
   }
 
   /** A machine's runner socket, unless it is closing/closed, still pre-hello, or has gone silent: closing/silent sockets are ended here. */
-  live(machine: string | undefined): WebSocket | undefined {
+  live(machine: string | undefined, timedOutSocket?: WebSocket): WebSocket | undefined {
     if (!machine) return undefined;
     const sockets = this.ctx.getWebSockets(machine);
     for (let i = sockets.length - 1; i >= 0; i--) {
@@ -183,17 +184,35 @@ export class Hub implements DurableObject {
         this.ended(ws);
         continue;
       }
-      if (this.state(ws).ready === false) continue;
-      const last = this.ctx.getWebSocketAutoResponseTimestamp(ws);
-      if (last && Date.now() - last.getTime() > SILENT_MS) {
-        this.trace("runner_silent", { machine, ms: Date.now() - last.getTime() });
+      const state = this.state(ws);
+      if (state.ready === false) continue;
+      const last = this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? state.helloAt;
+      if (last !== undefined && Date.now() - last > SILENT_MS) {
+        this.trace("runner_silent", { machine, ms: Date.now() - last });
         try { ws.close(1011, "silent"); } catch { /* gone */ }
         this.webSocketClose(ws);
         continue;
       }
+      if (ws === timedOutSocket && last !== undefined) this.checkSilence(machine, ws, last + SILENT_MS + 1);
       return ws;
     }
     return undefined;
+  }
+
+  private silentChecks = new WeakMap<WebSocket, ReturnType<typeof setTimeout>>();
+
+  /** Recheck once after a read timeout, even if the last ping arrived during the read. Concurrent
+   *  timeouts share one deadline per socket. A fresh ping makes live() leave the socket alone. */
+  private checkSilence(machine: string, ws: WebSocket, deadline: number): void {
+    clearTimeout(this.silentChecks.get(ws));
+    const timer = setTimeout(() => {
+      this.silentChecks.delete(ws);
+      // Node timers can fire slightly before the wall-clock deadline.
+      if (Date.now() < deadline) this.checkSilence(machine, ws, deadline);
+      else this.live(machine);
+    }, Math.max(1, deadline - Date.now()));
+    timer.unref?.();
+    this.silentChecks.set(ws, timer);
   }
 
   /** A machine to answer what any machine can (a folder listing, a file nobody named): a connected server that
@@ -368,7 +387,7 @@ export class Hub implements DurableObject {
         this.ctx.waitUntil(machines.giveShared(this, ws));
         // Its changes are followed again from where they stopped, then mark the socket ready for routing.
         relay.follow(this, ws);
-        ws.serializeAttachment({ ...this.state(ws), ready: true } satisfies RunnerState);
+        ws.serializeAttachment({ ...this.state(ws), ready: true, helloAt: Date.now() } satisfies RunnerState);
         // An idle runner can resume from the same cursor without sending any state changes.
         // Invalidate cached mirror details only once it can answer the clients' reloads.
         if (this.events.takeOfflineReads(machine)) this.broadcastEvent({ type: "reset", boot: this.events.boot() });
@@ -431,6 +450,8 @@ export class Hub implements DurableObject {
 
   /** What the machine on `ws` was still answering ends here, so the app asks again on the next connection. */
   private ended(ws: WebSocket): void {
+    clearTimeout(this.silentChecks.get(ws));
+    this.silentChecks.delete(ws);
     for (const [id, tunnel] of this.tunnels) {
       if (tunnel.socket !== ws) continue;
       this.tunnels.delete(id);

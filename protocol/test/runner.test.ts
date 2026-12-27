@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { RunnerMessage } from "../src/runner";
+import { RunnerMessage, tunnelLogPath } from "../src/runner";
+
+it.each([
+  ["/v1/meta/?token=secret", "/v1/meta"],
+  ["/v1/settings#private", "/v1/settings"],
+  ["/mcp/private", "/*"],
+  ["/v1/fs/home/ada/settings", "/v1/fs/*"],
+  ["/v1/sessions/private/items/secret", "/v1/sessions/*/items/*"],
+  ["/v1/sessions/private/artifacts/a/b/c/d/feedback?token=secret", "/v1/sessions/*/artifacts/*/feedback"],
+  ["/v1/sessions/private/brain/a/settings/b/c/", "/v1/sessions/*/brain/*"],
+])("redacts the tunnel log path for %s", (url, expected) => {
+  expect(tunnelLogPath(url)).toBe(expected);
+});
 
 // Messages exactly as runner/link.py builds them, including the nulls Python sends for missing values.
 const SENT = [

@@ -86,6 +86,7 @@ export function peersOf(b: Board, sessionOrName: string): PeerAgent[] {
       display_name: String(p.display_name || p.name),
       brief_title: String(p.brief_title || ""),
       session: p.session_id ? String(p.session_id) : null,
+      archived_at: p.archived_at,
       state,
       pose: state === "working" ? "working" : "idle",
       shape: look.shape ? String(look.shape) : null,

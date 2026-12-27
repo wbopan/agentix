@@ -177,6 +177,21 @@ struct SplitDetail<Content: View>: View {
                             .frame(width: width)
                             .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     }
+#if os(macOS)
+                    if canShow, !visible {
+                        // Trailing sibling after `content` so SwiftUI inserts `PaneSidebarToggle`
+                        // after `ChatView`'s flexible spacer and `ChatHeaderActionsCluster`.
+                        Color.clear
+                            .frame(width: 0, height: 0)
+                            .toolbar {
+                                ToolbarItem(placement: .primaryAction) {
+                                    PaneSidebarToggle(statusColor: closedStatusColor)
+                                        .padding(.trailing, PaneSafariBar.horizontalPad)
+                                }
+                                .sharedBackgroundVisibility(.hidden)
+                            }
+                    }
+#endif
                 }
                 .offset(x: over ? -(overlayWidth * overlayProgress) : 0)
                 .allowsHitTesting(!(over && visible) && !isDraggingOverlay)
@@ -255,18 +270,6 @@ struct SplitDetail<Content: View>: View {
                 }
 #endif
             }
-#if os(macOS)
-            .toolbar {
-                if canShow, !visible {
-                    ToolbarSpacer(.flexible, placement: .primaryAction)
-                    ToolbarItem(placement: .primaryAction) {
-                        PaneSidebarToggle(statusColor: closedStatusColor)
-                            .padding(.trailing, PaneSafariBar.horizontalPad)
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                }
-            }
-#endif
             .animation(reduceMotion || !nav.paneTransitionAnimated ? nil : Motion.slow, value: visible)
             .animation(reduceMotion || isDraggingOverlay ? nil : Motion.slow, value: overlayDrag)
             .background {

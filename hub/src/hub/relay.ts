@@ -1,6 +1,6 @@
 // HTTP over a runner's WebSocket: the app's requests carried to a machine, and the machine's stream of changes followed.
 
-import type { TunnelMessage } from "@agentix/protocol";
+import { tunnelLogPath, type TunnelMessage } from "@agentix/protocol";
 import type { Hub } from "./hub";
 import { FEED, json, type RunnerState } from "./base";
 
@@ -38,20 +38,23 @@ export function carry(h: Hub, socket: WebSocket, method: string, path: string, c
         try { socket.send(JSON.stringify({ type: "http_abort", id })); } catch { /* the runner is gone too */ }
       },
     });
-    // A connection that died without closing swallows the request. A read that gets no answer gives up on it
-    // and lets the runner dial again; anything else may rightly take minutes (starting an engine).
-    const silent = method !== "GET" ? undefined : setTimeout(() => {
-      h.trace("no_answer", { machine, method, path: path.slice(0, 160) });
+    // A slow GET says nothing about other requests on this socket. Only the heartbeat check in live()
+    // can declare an open connection silent. Writes may legitimately take minutes to start an engine.
+    const deadline = method !== "GET" ? undefined : setTimeout(() => {
       h.tunnels.delete(id);
-      resolve(copied());
-      try { socket.close(1011, "no answer"); } catch { /* gone */ }
-      h.webSocketClose(socket);
+      const detail = { machine, id, method, path: tunnelLogPath(path), ms: Date.now() - started };
+      h.trace("no_answer", detail);
+      console.warn("no_answer", JSON.stringify(detail));
+      resolve(json({ error: "runner request timed out" }, 504));
+      if (h.live(machine, socket) === socket) {
+        try { socket.send(JSON.stringify({ type: "http_abort", id })); } catch { /* gone */ }
+      }
     }, 45_000);
     tunnel.head = (response, z) => {
       if (tunnel.answered) return;
       tunnel.answered = true;
-      clearTimeout(silent);
-      if (traced) h.trace("v1", { machine, method, path: path.slice(0, 160), status: response.status, ms: Date.now() - started });
+      clearTimeout(deadline);
+      if (traced) h.trace("v1", { machine, method, path: tunnelLogPath(path), status: response.status, ms: Date.now() - started });
       // A runner that was asked to (`z` on the request) sends the answer deflated: it is inflated here.
       const body = z ? stream.pipeThrough(new DecompressionStream("deflate-raw")) : stream;
       resolve(new Response(response.status === 204 || response.status === 304 ? null : body, response));

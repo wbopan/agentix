@@ -4,6 +4,7 @@ import { apiCamel, api } from "./hub";
 import { changed, moveDraft, S, type PinEntry, type ShellSession } from "./store";
 
 interface SessionsResponse {
+  archivedSessions?: string[];
   homeAgent?: string;
   boot?: string;
   seq?: number;
@@ -42,6 +43,7 @@ export async function loadList() {
   S.sessions = new Map((d.sessions || []).map((s) => [s.id, s]));
   S.pins = (d.pins && d.pins.toplevel) || [];
   S.agents = d.agents || {};
+  S.archivedSessions = new Set(d.archivedSessions);
   S.homeID = home;
   if (S.homeID && previous !== S.homeID && (S.route.name === "waiting" && ["", "#/", "#/new"].includes(location.hash) ||
       S.route.name === "chat" && S.route.id === previous)) {

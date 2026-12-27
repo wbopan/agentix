@@ -40,7 +40,7 @@ export function line(b: Board, a: Row, me?: Row): string {
       ? `pinned under ${a.pin}`
       : "";
   const state = [
-    b.state(a),
+    a.status ?? (a.archived_at ? "archived" : b.state(a)),
     pinText,
     subText,
     b.one("SELECT 1 FROM ci_watches WHERE agent=? AND expires>? LIMIT 1", a.name, b.now()) ? "watching CI" : "",

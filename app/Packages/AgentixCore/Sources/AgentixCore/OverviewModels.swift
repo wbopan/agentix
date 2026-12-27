@@ -6,6 +6,8 @@ public enum OverviewTrackStatus: String, Codable, Hashable, Sendable {
     case working = "working"
     case ready = "ready"
     case idle = "idle"
+    case failed
+    case archived
 
     public init(from decoder: Decoder) throws {
         let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? "idle"
@@ -14,10 +16,11 @@ public enum OverviewTrackStatus: String, Codable, Hashable, Sendable {
 
     public var sortPriority: Int {
         switch self {
-        case .needsInput: 0
+        case .needsInput, .failed: 0
         case .ready: 1
         case .working: 2
         case .idle: 3
+        case .archived: 4
         }
     }
 
@@ -27,6 +30,8 @@ public enum OverviewTrackStatus: String, Codable, Hashable, Sendable {
         case .working: "Working"
         case .ready: "Ready"
         case .idle: "Idle"
+        case .failed: "Failed"
+        case .archived: "Archived"
         }
     }
 }
@@ -202,6 +207,7 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
     public var relation: OverviewTrackRelation
     public var state: String
     public var pose: String
+    public var archivedAt: Double?
     public var status: OverviewTrackStatus
     public var statusReason: OverviewStatusReason?
     public var summary: String
@@ -313,6 +319,7 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
         relation: OverviewTrackRelation = .spawned,
         state: String = "idle",
         pose: String = "idle",
+        archivedAt: Double? = nil,
         status: OverviewTrackStatus = .idle,
         statusReason: OverviewStatusReason? = nil,
         summary: String = "",
@@ -338,6 +345,7 @@ public struct OverviewTrack: Codable, Identifiable, Hashable, Sendable {
         self.relation = relation
         self.state = state
         self.pose = pose
+        self.archivedAt = archivedAt
         self.status = status
         self.statusReason = statusReason
         self.summary = summary
@@ -477,61 +485,44 @@ public enum OverviewFilter: String, CaseIterable, Hashable, Sendable {
 public struct OverviewTrackSections: Equatable, Sendable {
     public var needsAttention: [OverviewTrack]
     public var working: [OverviewTrack]
-    public var done: [OverviewTrack]
-    public var earlier: [OverviewTrack]
+    public var idle: [OverviewTrack]
+    public var archived: [OverviewTrack]
 
     public var isEmpty: Bool {
-        needsAttention.isEmpty && working.isEmpty && done.isEmpty && earlier.isEmpty
+        needsAttention.isEmpty && working.isEmpty && idle.isEmpty && archived.isEmpty
     }
 
     public init(
         needsAttention: [OverviewTrack] = [],
         working: [OverviewTrack] = [],
-        done: [OverviewTrack] = [],
-        earlier: [OverviewTrack] = []
+        idle: [OverviewTrack] = [],
+        archived: [OverviewTrack] = []
     ) {
         self.needsAttention = needsAttention
         self.working = working
-        self.done = done
-        self.earlier = earlier
+        self.idle = idle
+        self.archived = archived
     }
 }
 
 /// Pure grouping, deduplication, and fallback rules for Proposal A Overview.
 public enum OverviewGrouping {
-    /// Completed idle tracks within 24 hours stay in `Done` before settling into `Earlier`.
-    public static let doneWindow: TimeInterval = 24 * 3600
     /// Non-live status signals (unanswered cards, pending approvals, unread replies) expire after 24h
     /// so stale items from days ago never pin above fresh work.
     public static let staleSignalWindow: TimeInterval = 24 * 3600
     /// Deliverables older than 7 days settle into collapsible `Older Artifacts` inside the Files tab.
     public static let recentDeliverableWindow: TimeInterval = 7 * 86_400
-    /// Cap recent `Done` rows surfaced above `Earlier` so the thread list stays scannable.
-    public static let maxDoneTracks = 8
+    /// Only the view truncates Idle. Age and overflow never imply archive.
+    public static let collapsedIdleCount = 8
 
-    /// Deterministic four-section partitioning of owned tracks:
-    /// - `needsAttention`: live blocking questions (`needsInput/.question`, never expires), fresh
-    ///   `<24h` interactive cards/approvals (`needsInput`), and fresh `<24h` unread replies (`ready`).
-    /// - `working`: currently executing tracks (`working`) and idle tracks with an active future
-    ///   scheduled wake (`nextWake > 0`) so ongoing workers with self-wakes never vanish between turns.
-    /// - `done`: recently finished idle tracks (`<= 24h`, capped at `maxDoneTracks`).
-    /// - `earlier`: older finished tracks (`> 24h`) and overflow beyond `maxDoneTracks`, normalized
-    ///   to `.idle` with no stale badges.
-    ///
-    /// `Working` locks its internal row order strictly by immutable creation time descending
-    /// (`sortCreatedTs` desc, `name` asc tie-breaker) so live workers and scheduled watches never
-    /// leapfrog each other as turns start/finish or `nextWake` advances. `Needs Attention`, `Done`,
-    /// and `Earlier` sort by last real communication/milestone timestamp descending (`stableTs`
-    /// desc, `name` asc tie-breaker) so the newest trigger, most recently finished track, and most
-    /// recently aged-out track each land at row 1 of their section.
     public static func partitionTrackSections(
         _ tracks: [OverviewTrack],
         now: Double
     ) -> OverviewTrackSections {
         var attention: [OverviewTrack] = []
         var working: [OverviewTrack] = []
-        var recentDone: [OverviewTrack] = []
-        var earlier: [OverviewTrack] = []
+        var idle: [OverviewTrack] = []
+        var archived: [OverviewTrack] = []
 
         func isStale(_ track: OverviewTrack) -> Bool {
             track.stableTs > 0 && (now - track.stableTs) > staleSignalWindow
@@ -548,15 +539,26 @@ public enum OverviewGrouping {
                 working.append(normalized)
                 return
             }
-            if normalized.stableTs > 0 && (now - normalized.stableTs) <= doneWindow {
-                recentDone.append(normalized)
-            } else {
-                earlier.append(normalized)
-            }
+            idle.append(normalized)
         }
 
-        for t in tracks {
+        for var t in tracks {
+            if (t.archivedAt ?? 0) > 0 {
+                t.status = .archived
+                t.statusReason = nil
+                t.unread = false
+                t.nextWake = nil
+                t.workingDetail = nil
+                t.waitingDetail = nil
+                t.waitKind = nil
+                archived.append(t)
+                continue
+            }
             switch t.status {
+            case .archived:
+                placeAsIdle(t, expired: true)
+            case .failed:
+                attention.append(t)
             case .needsInput:
                 if t.statusReason == .question || !isStale(t) {
                     attention.append(t)
@@ -587,19 +589,10 @@ public enum OverviewGrouping {
 
         attention.sort(by: byStableTsDesc)
         working.sort(by: byCreatedDesc)
-        recentDone.sort(by: byStableTsDesc)
+        idle.sort(by: byStableTsDesc)
 
-        let keptDone = Array(recentDone.prefix(maxDoneTracks))
-        let overflowDone = Array(recentDone.dropFirst(maxDoneTracks))
-        earlier.append(contentsOf: overflowDone)
-        earlier.sort(by: byStableTsDesc)
-
-        return OverviewTrackSections(
-            needsAttention: attention,
-            working: working,
-            done: keptDone,
-            earlier: earlier
-        )
+        archived.sort(by: byStableTsDesc)
+        return OverviewTrackSections(needsAttention: attention, working: working, idle: idle, archived: archived)
     }
 
     /// Convenience summary split preserving compatibility for callers needing active vs earlier counts.
@@ -609,8 +602,8 @@ public enum OverviewGrouping {
     ) -> (active: [OverviewTrack], earlier: [OverviewTrack]) {
         let sections = partitionTrackSections(tracks, now: now)
         return (
-            active: sections.needsAttention + sections.working + sections.done,
-            earlier: sections.earlier
+            active: sections.needsAttention + sections.working + sections.idle,
+            earlier: sections.archived
         )
     }
 
@@ -753,7 +746,7 @@ public enum OverviewGrouping {
             let statusReason: OverviewStatusReason? = switch status {
             case .needsInput: .question
             case .working: .working
-            case .ready, .idle: nil
+            case .ready, .idle, .failed, .archived: nil
             }
             let isOwn = p.isSubagent || (selfBoardID != nil && p.spawnedBy == selfBoardID)
             let track = OverviewTrack(

@@ -679,3 +679,32 @@ test("screenshots", async ({ page }, info) => {
     }
   }
 });
+
+test("Overview archives and reopens a real thread without restoring its pin", async ({ page }) => {
+  const id = await newConversation("Archive example");
+  await signIn(page, `#/chat/${id}`);
+  await expect(page.locator("#bar-title")).toHaveText("Archive example");
+  await page.locator("#bar-mark").click();
+  const dialog = page.getByRole("dialog", { name: "Agent Detail" });
+  await dialog.getByRole("button", { name: "Overview", exact: true }).click();
+  const archive = dialog.getByRole("button", { name: "Archive", exact: true });
+  const unarchive = dialog.getByRole("button", { name: "Unarchive", exact: true });
+  await archive.click();
+  await expect(unarchive).toBeEnabled();
+  await expect(page.locator("#recycle")).toBeHidden();
+  await expect(page.locator(`#agents a[href="#/chat/${id}"]`)).toHaveCount(0);
+  await unarchive.click();
+  await expect(archive).toBeEnabled();
+  await expect(page.locator("#recycle")).toBeVisible();
+  await expect(page.locator(`#agents a[href="#/chat/${id}"]`)).toHaveCount(0);
+  await archive.click();
+  await expect(unarchive).toBeEnabled();
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await page.fill("#draft", "Resume this goal");
+  await page.press("#draft", "Enter");
+  await expect.poll(async () => {
+    const response = await page.request.get(hub.url + "/v1/sessions");
+    expect(response.ok()).toBeTruthy();
+    return (await response.json()).archived_sessions;
+  }).not.toContain(id);
+});

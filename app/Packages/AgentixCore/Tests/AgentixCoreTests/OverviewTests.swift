@@ -5,7 +5,7 @@ final class OverviewTests: XCTestCase {
     func testPartitionTrackSectionsLocksWorkingByCreatedAndOthersByLastEvent() {
         let now: Double = 1_000_000
         let tracks: [OverviewTrack] = [
-            // Earlier (>24h): long-lived thread created 10d ago that finished 25h ago lands at row 1
+            // Idle (>24h): long-lived thread created 10d ago that finished 25h ago lands at row 1
             // ahead of a newer-created thread that finished 32h ago.
             OverviewTrack(name: "t-old-longlived", displayName: "Long-Lived", status: .idle, created: now - 10 * 86_400, lastTs: now - 25 * 3600),
             OverviewTrack(name: "t-old-short", displayName: "Short Earlier", status: .idle, created: now - 35 * 3600, lastTs: now - 32 * 3600),
@@ -16,7 +16,7 @@ final class OverviewTests: XCTestCase {
             // Needs Attention (needsInput + ready): sorted by latest real event (stableTs) desc.
             OverviewTrack(name: "t-ready-older-event", displayName: "Ready Older Event", status: .ready, created: now - 1200, lastTs: now - 3600, unread: true),
             OverviewTrack(name: "t-ask-newer-event", displayName: "Asking Newer Event", status: .needsInput, statusReason: .question, created: now - 5000, lastTs: now - 60),
-            // Done (<=24h): sorted by latest real event (stableTs) desc, with name asc tie-breaker.
+            // Idle (<=24h): sorted by latest real event (stableTs) desc, with name asc tie-breaker.
             OverviewTrack(name: "t-done-b", displayName: "Done B", status: .idle, created: now - 1500, lastTs: now - 900),
             OverviewTrack(name: "t-done-a", displayName: "Done A", status: .idle, created: now - 4000, lastTs: now - 900),
             OverviewTrack(name: "t-done-latest", displayName: "Done Latest", status: .idle, created: now - 6000, lastTs: now - 100),
@@ -25,8 +25,8 @@ final class OverviewTests: XCTestCase {
         let sections = OverviewGrouping.partitionTrackSections(tracks, now: now)
         XCTAssertEqual(sections.needsAttention.map(\.name), ["t-ask-newer-event", "t-ready-older-event"])
         XCTAssertEqual(sections.working.map(\.name), ["t-watch-late", "t-watch-busy", "t-watch-soon"])
-        XCTAssertEqual(sections.done.map(\.name), ["t-done-latest", "t-done-a", "t-done-b"])
-        XCTAssertEqual(sections.earlier.map(\.name), ["t-old-longlived", "t-old-short"])
+        XCTAssertEqual(sections.idle.map(\.name), ["t-done-latest", "t-done-a", "t-done-b", "t-old-longlived", "t-old-short"])
+        XCTAssertTrue(sections.archived.isEmpty)
     }
 
     func testPartitionTrackSectionsExpiresStaleSignalsAndStabilizesOrderAgainstLastWork() {
@@ -47,9 +47,23 @@ final class OverviewTests: XCTestCase {
         let sections = OverviewGrouping.partitionTrackSections(tracks, now: now)
         XCTAssertEqual(sections.needsAttention.map(\.name), ["t-fresh-card", "t-live-question"])
         XCTAssertEqual(sections.working, [])
-        XCTAssertEqual(sections.done.map(\.name), ["t-newer-done", "t-older-done"])
-        XCTAssertEqual(sections.earlier.map(\.name), ["t-stale-approval", "t-stale-card", "t-stale-unread"])
-        XCTAssertTrue(sections.earlier.allSatisfy { $0.status == .idle && $0.statusReason == nil && !$0.unread })
+        XCTAssertEqual(sections.idle.map(\.name), ["t-newer-done", "t-older-done", "t-stale-approval", "t-stale-card", "t-stale-unread"])
+        XCTAssertTrue(sections.archived.isEmpty)
+        XCTAssertTrue(sections.idle.allSatisfy { $0.status == .idle && $0.statusReason == nil && !$0.unread })
+    }
+
+    func testOnlyExplicitArchiveHidesTracksAndOverridesSignals() {
+        var tracks = (0..<12).map { OverviewTrack(name: "w\($0)", displayName: "", lastTs: Double($0)) }
+        tracks.append(OverviewTrack(name: "closed", displayName: "", archivedAt: 100, status: .needsInput,
+                                    statusReason: .question, unread: true, nextWake: 200000))
+        tracks.append(OverviewTrack(name: "error", displayName: "", status: .failed))
+        let sections = OverviewGrouping.partitionTrackSections(tracks, now: 100000)
+        XCTAssertEqual(sections.idle.count, 12)
+        XCTAssertEqual(OverviewGrouping.collapsedIdleCount, 8)
+        XCTAssertEqual(sections.archived.map(\.name), ["closed"])
+        XCTAssertEqual(sections.archived.first?.unread, false)
+        XCTAssertNil(sections.archived.first?.statusReason)
+        XCTAssertEqual(sections.needsAttention.map(\.name), ["error"])
     }
 
     func testMissionAndStatusDetailAvoidDuplicateLines() {
@@ -290,7 +304,7 @@ final class OverviewTests: XCTestCase {
 
         let sections = OverviewGrouping.partitionTrackSections([ciTrack], now: now)
         XCTAssertEqual(sections.working.map(\.name), ["ci-worker"])
-        XCTAssertEqual(sections.done, [])
+        XCTAssertEqual(sections.idle, [])
 
         // Working subtitle prefers workingDetail, bridges via waitingDetail during SSE wake transition, then briefTitle.
         let liveWithStep = OverviewTrack(
