@@ -198,7 +198,11 @@ it("binds direct sessions once on first MCP use and delivers a spawned peer’s 
   await call("send_message", { text: "review-progress" }, workerId);
   expect(prompts()).toEqual([]);
   await call("send_message", { text: "review-complete", last_message: true }, workerId);
-  await vi.waitFor(() => expect(prompts(), f.output()).toEqual([expect.stringContaining("review-complete")]), wait);
+  await call("post", { channel: "review", title: "Report", text: "review-report", to: [direct[0].name] }, workerId);
+  expect(await call()).toContain("(you): idle");
+  expect(prompts()).toEqual([]);
+  await vi.waitFor(() => expect(f.output()).toContain("turn 1 of reviewer end_turn"), { timeout: 15_000 });
+  await vi.waitFor(() => expect(prompts(), f.output()).toEqual([expect.stringMatching(/review-complete.*review-report/)]), wait);
   await call("spawn", { ...task, id: "blind", channel: "blind", subscribe: false });
   expect(await call("subscribe")).not.toContain("blind");
 });

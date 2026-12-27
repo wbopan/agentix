@@ -1,9 +1,13 @@
 description: Read before changing Hub SQLite/DO storage, mirror uplink sync, send/recycle idempotency, self-hosted Node Hub/APNs, or runner-ts CPU/heap hot paths.
-updated: 2026-12-26
+updated: 2026-12-27
 
 # Hub storage, mirror sync, and runner-ts hot paths
 
 For Overview 24h expiry reconciliation, References URL filtering, and deliverable URLs, see [hub-overview.md](hub-overview.md).
+
+## Subscription rollback
+
+- Builds predating batched chat delivery only read `subscriptions.since`. Rolling back directly can replay previously delivered replies and expose internal posts to automatic followers. Keep the batch-aware delivery code when rolling back unrelated changes. Advancing the old cursor to the newest reply can skip intervening posts.
 
 ## Mirror uplink concurrency and SQLite write amplification
 

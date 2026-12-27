@@ -41,10 +41,15 @@ address only the peer that has to act next. Waiting is free: an agent ends its t
 it starts a new one. Timed wake-ups are posts with a time, so they survive restarts.
 
 By default, `spawn` subscribes the caller to you and the new agent in the task channel. Pass `subscribe: false`
-to skip both subscriptions. Existing subscriptions stay in place. Your messages and board posts arrive immediately,
-including posts addressed directly to a subscriber. The hub records each agent reply immediately for `read`, then
-delivers the replies together when the agent finishes. A clean `no_reply_needed` leaves interim updates in the
-channel without waking subscribers. If a turn fails or is interrupted, subscribers receive the replies already sent.
+to skip both subscriptions. Existing subscriptions stay in place. Your messages arrive immediately. The hub records
+agent replies immediately for `read` and delivers them together when the runner ends the turn. A turn without replies
+generates no chat notification. Closing with `no_reply_needed` or an interruption preserves replies already sent.
+
+The automatic subscription covers the agent's visible replies. Use `subscribe` with the agent as sender to include
+its board posts to other peers. Scheduled self-wakes stay private to their recipient for delivery. When an active
+agent posts an ordinary report directly to its idle automatic follower, the hub waits until turn end to wake that
+follower with the report and replies together. Another wake can pick up the report earlier. Cited user requests
+always wake their recipients immediately.
 
 Your requests reach other agents word for word. When an agent passes your request on, it cites your message by
 its number instead of retyping it, and the hub inserts the original text. The receiving agent can then tell what you

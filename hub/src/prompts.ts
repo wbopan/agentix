@@ -129,7 +129,7 @@ export function tools() {
   ),
   tool(
     "subscribe",
-    `Subscribe to posts in a channel (optionally only from one sender such as \`${id}\`) so matching posts wake you even when you are not in \`to\`. User messages and posts arrive immediately. Agent replies via send_message arrive together at turn end. Call with no arguments to list active subscriptions. Pass \`remove: true\` to unsubscribe, or \`once: true\` for a one-shot wake. Persist state needed across long gaps in files in case the session recycles while idle. Your own posts (and ${P}'s direct messages in your own conversation) never wake you via subscription; \`update(kill=true)\` clears all subscriptions.`,
+    `Subscribe to posts in a channel (optionally only from one sender such as \`${id}\`) so matching posts wake you even when you are not in \`to\`. User messages arrive immediately. Agent replies via send_message arrive together at turn end. Explicit subscriptions include peer posts except scheduled self-wakes. Call with no arguments to list active subscriptions. Pass \`remove: true\` to unsubscribe, or \`once: true\` for a one-shot wake. Persist state needed across long gaps in files in case the session recycles while idle. Your own posts (and ${P}'s direct messages in your own conversation) never wake you via subscription; \`update(kill=true)\` clears all subscriptions.`,
     {
       channel: str("The channel to subscribe to (or unsubscribe from), or `*` with `from` for that sender's posts in every channel. Omit all arguments to list your active subscriptions."),
       from: str(`Only match posts from this sender (\`${id}\` for ${P}'s messages, or an agent id/name). Leave out to match posts from anyone in the channel.`),
@@ -147,7 +147,7 @@ export function tools() {
       brief_title: str(`One line on what it is doing, in ${P}'s language (${say("排查登录超时的根因", "Finding why logins time out")}).`),
       channel: str("Where the brief is posted and the work discussed: a new name for new work (login-timeout; lowercase letters, digits, hyphens), or the channel of work under way. An existing channel you have never read is refused once so you read it first."),
       context_message_ids: contextIdsProp,
-      subscribe: { type: "boolean", default: true, description: `Follow ${P} and this peer in the task channel. User messages and posts arrive immediately. The peer's send_message replies arrive together at turn end. Pass false to skip both subscriptions.` },
+      subscribe: { type: "boolean", default: true, description: `Follow ${P} and this peer in the task channel. User messages arrive immediately. The peer's visible replies and pending reports to you arrive together at turn end. Use subscribe explicitly to include its posts to others. Pass false to skip both subscriptions.` },
       brief: str("The assignment: what it owns, what it must not touch, what done looks like, and who to report to. Keep it concise; put long specs in a repo doc and cite the path."),
       repo: str("A repository from `environment.repos` (listed by `agents`), or `\"none\"` for non-code tasks. A repo gives it an isolated worktree at `~/worktrees/<id>/<repo>` as its working directory. Always pass explicitly."),
       model: str(`Optional. Omit to inherit yours, pass a bare engine name (\`codex\`, \`claude-code\`, \`antigravity\`) for its backend-maintained default, or \`engine/model\` for a specific model/effort from \`agents\`. Leave unset unless ${P} asked for another or the task clearly calls for one.`),

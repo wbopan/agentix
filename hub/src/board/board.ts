@@ -6,6 +6,7 @@ import { ablation } from "../ablation";
 import { stripHiddenBlocks, wrapHandoff } from "../messages";
 import { channelOf, engineFamily, parseModel, person, sameEngineFamily, uniqueName } from "../text";
 import { PAGE, RECYCLE_CTX_MIN, RECYCLE_IDLE_MS, RETIRED_PER_AGENT_MAX, SUB_LOOP_MAX, SUB_LOOP_WINDOW, SYSTEM, oneLine, refuse, type EngineInfo, type Link, type PeerAgent, type ReservedUserChat, type ResolvedContext, type Row, type Sql, type ToolResult, type TurnTarget, type UserRecyclePlan } from "./base";
+import { flushIdle, matchesChat, nextChat, releaseChat } from "./chat";
 import { SCHEMA, migrate } from "./schema";
 import { wakeHeader, type WakeKind } from "./wake";
 import * as format from "./format";
@@ -16,11 +17,6 @@ import * as recycle from "./recycle";
 import * as runner from "./runner";
 import * as tools from "./tools";
 import * as views from "./views";
-
-function matchesChat(s: Row, p: Row): boolean {
-  return (s.channel === p.channel || s.channel === "*") && (!s.sender || s.sender === p.sender)
-    && p.seq > s.chat_after && p.chat_batch > s.chat_since;
-}
 
 export class Board {
   /** The MCP tools' handlers (tools.ts), by name. */
@@ -111,7 +107,7 @@ export class Board {
   }
   private matchingSubscribers(channel: string, sender: string, exclude: Set<string>): string[] {
     const rows = this.all(
-      "SELECT DISTINCT agent FROM subscriptions WHERE (channel = ? OR channel = '*') AND (sender = '' OR sender = ?) ORDER BY agent",
+      "SELECT DISTINCT agent FROM subscriptions WHERE chat_only = 0 AND (channel = ? OR channel = '*') AND (sender = '' OR sender = ?) ORDER BY agent",
       channel, sender,
     );
     return rows.map((r) => String(r.agent)).filter((name) => !exclude.has(name));
@@ -229,7 +225,21 @@ export class Board {
       this.sql.exec("INSERT OR IGNORE INTO mentions (name, seq) VALUES (?, ?)", name, seq);
       wake.push(name);
     }
-    const subWake = this.matchingSubscribers(channel, sender, new Set([sender, ...wake]));
+    const timer = self && wake.length === 1 && wake[0] === sender;
+    if (timer) this.sql.exec("UPDATE posts SET silent = 1 WHERE seq = ?", seq);
+    const subWake = timer ? [] : this.matchingSubscribers(channel, sender, new Set([sender, ...wake]));
+    // Defer only the wake for an ordinary report to the automatic follower. Another trigger
+    // can still deliver this direct mention immediately. Cited user requests always wake now.
+    if (!self && !cited && wake.length) {
+      const owner = this.one(`SELECT s.agent FROM subscriptions s JOIN agents a ON a.name = s.sender
+        WHERE a.name = ? AND a.working != 0 AND s.agent = a.spawned_by AND s.channel = ? AND s.chat_only = 1`,
+        sender, channel)?.agent;
+      if (owner && wake.includes(owner) && states[owner] === "idle" &&
+          !this.matchingSubscribers(channel, sender, new Set()).includes(owner)) {
+        states[owner] = "deferred";
+        wake.splice(wake.indexOf(owner), 1);
+      }
+    }
     for (const name of subWake) wake.push(name);
     for (const name of wake) this.pump(name);
     return { seq: n, to: Object.keys(states).length ? states : undefined, sub: subWake.length ? subWake : undefined };
@@ -262,34 +272,8 @@ export class Board {
     return this.one("SELECT max(chat_batch) AS n FROM posts WHERE chat_batch > 0")?.n ?? 0;
   }
 
-  /** Release the original numbered posts together. A clean no-reply keeps progress readable without a wake. */
-  finishChat(sender: string, quiet = false): void {
-    const pending = this.one("SELECT channel FROM posts WHERE sender = ? AND chat_batch = -1 LIMIT 1", sender);
-    if (!pending) return;
-    this.sql.exec("UPDATE posts SET chat_batch = ?, silent = ? WHERE sender = ? AND chat_batch = -1",
-      quiet ? 0 : this.latestChatBatch() + 1, quiet ? 1 : 0, sender);
-    if (!quiet) {
-      for (const name of this.matchingSubscribers(pending.channel, sender, new Set([sender]))) this.pump(name);
-    }
-  }
-
-  /** A user message or post can overtake an open reply, and peers can finish out of order.
-   *  chat_after bounds original post ids at subscription time. chat_since tracks completed batches. */
-  private nextChat(name: string, subs: Row[]): Row[] {
-    const eligible = subs.filter(s => s.sender !== person.id && s.sender !== name);
-    // Seek by sender or channel so a dormant subscription never scans unrelated conversations.
-    let batch = Infinity;
-    for (const s of eligible) {
-      const where = ["chat_batch > 0", "chat_batch > ?", "seq > ?", "sender != ?"];
-      const args: unknown[] = [s.chat_since, s.chat_after, name];
-      if (s.channel !== "*") { where.push("channel = ?"); args.push(s.channel); }
-      if (s.sender) { where.push("sender = ?"); args.push(s.sender); }
-      const first = this.one(`SELECT min(chat_batch) AS n FROM posts WHERE ${where.join(" AND ")}`, ...args)?.n;
-      if (first != null) batch = Math.min(batch, first);
-    }
-    if (!Number.isFinite(batch)) return [];
-    return this.all("SELECT * FROM posts WHERE chat_batch = ? AND chat_batch > 0 ORDER BY seq", batch)
-      .filter(p => eligible.some(s => matchesChat(s, p)));
+  finishChat(sender: string): void {
+    for (const name of releaseChat(this, sender)) this.pump(name);
   }
 
   /** Pre-records an incoming direct user message in `posts` so Hub can pass its `channel#n` message ID into the
@@ -342,6 +326,7 @@ export class Board {
   /** Sends the posts whose time has come and returns when the next one is due, in ms, or null. */
   due(): number | null {
     const now = this.now();
+    const chatAt = flushIdle(this, now);
     const rows = this.all("SELECT * FROM later WHERE at <= ? ORDER BY at, id", now);
     for (const p of rows) {
       this.sql.exec("DELETE FROM later WHERE id = ?", p.id);
@@ -366,7 +351,7 @@ export class Board {
     const at = this.one(
       "SELECT min(at) AS at FROM (SELECT at FROM later UNION ALL SELECT retry_at AS at FROM agents WHERE retry_at > 0 UNION ALL SELECT holding_due AS at FROM agents WHERE holding_due > 0)",
     )?.at;
-    return at ?? null;
+    return chatAt === null ? at ?? null : Math.min(chatAt, at ?? chatAt);
   }
 
   // Names & runner directory ---------------------------------------------------------------------
@@ -421,7 +406,7 @@ export class Board {
       if (Array.isArray(parsed)) targets = parsed;
     } catch { targets = []; }
     this.sql.exec("UPDATE agents SET turn_targets = '[]' WHERE name = ?", a.name);
-    if (!targets.length) return;
+    const wake = releaseChat(this, a.name);
     const byChannel = new Map<string, Set<string>>();
     for (const t of targets) {
       const ch = typeof t?.channel === "string" ? t.channel.trim() : "";
@@ -433,6 +418,7 @@ export class Board {
     for (const [ch, senders] of byChannel) {
       if (senders.size) this.post(SYSTEM, ch, title, text, [...senders]);
     }
+    for (const name of wake) this.pump(name);
   }
 
   /** Starts a turn for an idle agent when something is due to it: the user's own messages first, then posts. */
@@ -441,7 +427,7 @@ export class Board {
     const firsts: number[] = [];
     const mention = this.one("SELECT min(seq) AS seq FROM mentions WHERE name = ? AND seq > ?", name, delivered)?.seq;
     if (mention != null) firsts.push(Number(mention));
-    for (const s of this.all("SELECT channel, sender, since FROM subscriptions WHERE agent = ?", name)) {
+    for (const s of this.all("SELECT channel, sender, since FROM subscriptions WHERE agent = ? AND chat_only = 0", name)) {
       const where = ["seq > ?", "silent = 0", "chat_batch = 0"];
       const args: unknown[] = [s.since];
       if (s.channel !== "*") { where.push("channel = ?"); args.push(s.channel); }
@@ -509,7 +495,7 @@ export class Board {
       // took the Hub 20 s of CPU per runner hello (about 450 agents a machine, 19k posts), which overloaded it and
       // dropped every runner into a reconnect loop (2026-12-15).
       const floor = this.dueFloor(name, Number(a.delivered) || 0);
-      const chat = this.nextChat(name, prevSubs);
+      const chat = nextChat(this, name, prevSubs);
       const due = floor === null ? [] : this.all(
         `SELECT p.*,
            (p.seq > ? AND p.sender != ? AND EXISTS (SELECT 1 FROM mentions m WHERE m.name = ? AND m.seq = p.seq)) AS is_direct
@@ -522,7 +508,7 @@ export class Board {
              AND NOT (p.sender = ? AND EXISTS (SELECT 1 FROM mentions m WHERE m.name = ? AND m.seq = p.seq))
              AND EXISTS (
                SELECT 1 FROM subscriptions s
-               WHERE s.agent = ? AND (s.channel = p.channel OR s.channel = '*') AND (s.sender = '' OR s.sender = p.sender) AND p.seq > s.since
+               WHERE s.agent = ? AND s.chat_only = 0 AND (s.channel = p.channel OR s.channel = '*') AND (s.sender = '' OR s.sender = p.sender) AND p.seq > s.since
              )
            )
          )
@@ -537,6 +523,7 @@ export class Board {
       const batch = due.slice(0, PAGE);
       if (batch.length) delivered = Math.max(delivered, batch[batch.length - 1].seq);
       batch.push(...chat);
+      batch.sort((x, y) => x.seq - y.seq);
       for (const channel of new Set(batch.map((p) => p.channel))) this.touch(name, channel);
       const isSubOnly = batch.every((p) => !p.is_direct);
       const seenTarget = new Set<string>();
@@ -555,7 +542,7 @@ export class Board {
       const now = this.now();
       for (const s of prevSubs) {
         const matched = batch.filter((p) => p.chat_batch ? matchesChat(s, p) :
-          !Number(p.silent)
+          !s.chat_only && !Number(p.silent)
           && (p.channel === s.channel || s.channel === "*")
           && (!s.sender || s.sender === p.sender)
           && p.seq > s.since
@@ -669,6 +656,7 @@ export class Board {
 
   /** Moves an idle agent to another engine, machine or directory. */
   private move(a: Row, place: { machine: string; path: string }, model: { engine: string; model: string }): void {
+    this.finishChat(a.name);
     const placeChanged = place.machine !== a.machine || place.path !== a.cwd;
     const summary = placeChanged
       ? `Moved from ${a.machine}:${a.cwd} (${a.engine}/${a.model}, conversation ${a.session_id ?? "none"}) to ${place.machine}:${place.path} (${model.engine}/${model.model}).`

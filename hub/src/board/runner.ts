@@ -75,8 +75,8 @@ export function restoreTaken(b: Board, agent: string, raw: unknown): void {
   if (Array.isArray(t.subs)) {
     for (const s of t.subs) {
       b.sql.exec(
-        "INSERT OR REPLACE INTO subscriptions (agent, channel, sender, since, chat_after, chat_since, once, created, wakes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        agent, s.channel, s.sender ?? "", s.since ?? 0, s.chat_after ?? 0, s.chat_since ?? 0, s.once ? 1 : 0, s.created ?? b.now(), s.wakes ?? "[]",
+        "INSERT OR REPLACE INTO subscriptions (agent, channel, sender, since, chat_after, chat_since, chat_only, once, created, wakes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        agent, s.channel, s.sender ?? "", s.since ?? 0, s.chat_after ?? 0, s.chat_since ?? 0, s.chat_only ?? 0, s.once ? 1 : 0, s.created ?? b.now(), s.wakes ?? "[]",
       );
     }
   }
@@ -99,9 +99,9 @@ export function resumeNotice(reason: "runner_restart" | "agy_restart", attempt: 
  *  Manually stopped turns are never resumed; exceeding AUTO_RESUME_MAX within AUTO_RESUME_WINDOW
  *  stops auto-resuming, records a visible error, and bounces back only to `turn_targets`. */
 export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart" | "agy_restart"): boolean {
-  b.finishChat(a.name);
   b.sql.exec("UPDATE agents SET working = 0, stopped_at = 0 WHERE name = ?", a.name);
   if (Number(a.stopped_at) > 0) {
+    b.finishChat(a.name);
     b.sql.exec("UPDATE agents SET turn_targets = '[]' WHERE name = ?", a.name);
     return false;
   }
@@ -128,6 +128,7 @@ export function handleInterruptedTurn(b: Board, a: Row, reason: "runner_restart"
     );
     return false;
   }
+  b.finishChat(a.name);
   recent.push(now);
   b.sql.exec("UPDATE agents SET resumes = ? WHERE name = ?", JSON.stringify(recent), a.name);
   if (!a.session_id && a.taken) {
@@ -165,6 +166,7 @@ export function hello(b: Board, machine: string, m: Hello): void {
   // Skip the individual pump queries only when there is no possible input.
   // Keep the full pump for all interrupted turns, subscriptions (including
   // wildcards), inbox entries, mentions and pending handoffs or resumes.
+  const pending = new Set(b.all("SELECT DISTINCT sender FROM posts WHERE chat_batch = -1").map(p => p.sender));
   const machineAgents = b.all(`SELECT a.*,
     (a.working != 0 OR a.name IN (SELECT agent FROM inbox)
       OR EXISTS (SELECT 1 FROM subscriptions WHERE agent = a.name)
@@ -184,6 +186,11 @@ export function hello(b: Board, machine: string, m: Hello): void {
       b.sql.exec("UPDATE agents SET working = 2 WHERE name = ?", a.name);
     } else if ((a.working === 1 || a.working === 2) && !busyOnly.has(a.name) && !(a.session_id && ownSet.has(a.session_id))) {
       retrying = handleInterruptedTurn(b, a, "runner_restart");
+    } else if (!a.working && pending.has(a.name)) {
+      // The first MCP call may have reached the hub before the runner reported its active turn.
+      if (busyOnly.has(a.name) || ownSet.has(a.session_id)) {
+        b.sql.exec("UPDATE agents SET working = ? WHERE name = ?", busyOnly.has(a.name) ? 1 : 2, a.name);
+      } else b.finishChat(a.name);
     }
     if (a.needs_pump) b.pump(a.name, retrying);
   }
@@ -232,6 +239,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
   }
   if (!m.agent) {
     if (m.type === "own_end") {
+      if (!a.working) return b.finishChat(a.name);
       if (a.working !== 2) return;
       let retrying = false;
       let nudged = false;
@@ -334,7 +342,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
   } else if (m.type === "turn_end") {
     if (m.turn !== a.turn) return;
     let retrying = false;
-    if (m.stop === "error" || m.stop === "cancelled") b.finishChat(a.name);
+    if (m.stop === "cancelled") b.finishChat(a.name);
     if (m.stop === "error" && m.undelivered && a.taken) {
       b.sql.exec("UPDATE agents SET working = 0, stopped_at = 0, recycle_pending = '' WHERE name = ?", a.name);
       restoreTaken(b, a.name, a.taken);
@@ -356,6 +364,7 @@ export function receive(b: Board, machine: string, m: BoardMessage): void {
         const at = b.now() + RETRY_BASE * 2 ** (retries - 1);
         b.sql.exec("UPDATE agents SET retries = ?, retry_at = ? WHERE name = ?", retries, at, a.name);
         if (retries === 1) b.step(a.name, "system", null, `Not delivered, sending again shortly: ${error}`, null);
+        b.finishChat(a.name);
         b.link.alarm?.(at);
         return;
       }

@@ -352,13 +352,8 @@ describe("flat-arch stop vs kill, pure channel bounce, and peersOf", () => {
     const at = new Date(t.now() + 60_000).toISOString();
     t.call("worker", "post", { channel: "ch-a", title: "Tick", to: ["worker"], text: "self check", at });
     t.tick(60_000);
-    const beforeTick = t.sent.length;
-    t.board.due();
-    expect(t.sent.slice(beforeTick).filter(m => m.agent === "alice")).toMatchObject([
-      { text: expect.stringContaining("self check") },
-    ]);
-    t.end("alice");
     const before3 = t.sent.length;
+    t.board.due();
     expect(t.board.agent("worker")!.working).toBe(1);
     t.end("worker", "error", "self boom");
     const after3 = t.sent.slice(before3).filter((m) => m.type === "send" && m.agent !== "worker");

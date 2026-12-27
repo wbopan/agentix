@@ -27,7 +27,7 @@ function makeHub(liveBoardData?: Record<string, unknown>) {
   const { sql } = makeSql();
   const sockets: { ws: Record<string, unknown>; tags: string[] }[] = [];
   const ctx = {
-    storage: { sql, setAlarm() {} },
+    storage: { sql, async getAlarm() { return null; }, setAlarm() {} },
     setWebSocketAutoResponse() {},
     getWebSocketAutoResponseTimestamp() { return null; },
     acceptWebSocket(ws: Record<string, unknown>, tags: string[]) { sockets.push({ ws, tags }); },

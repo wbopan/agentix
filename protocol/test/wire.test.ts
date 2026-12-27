@@ -4,6 +4,7 @@ import { SpawnSubscribe, ClientInfo, JsonRpcRequest, ToolsCallParams, api, bridg
 describe("MCP requests", () => {
   it("defaults spawn subscriptions on and preserves an explicit opt-out", () => {
     expect(SpawnSubscribe.parse(undefined)).toBe(true);
+    expect(SpawnSubscribe.parse(null)).toBe(true);
     expect(SpawnSubscribe.parse(false)).toBe(false);
     expect(SpawnSubscribe.safeParse("false").success).toBe(false);
   });
