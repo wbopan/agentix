@@ -153,6 +153,18 @@ export function stepItems(
     }
     const result = m.msg(140, 2);
     const render = result.msg(3);
+    const cmd = render.msg(10, 3);
+    const error = m.str(31, 2);
+    const command = cmd.fields.length ? cmd.str(1) : undefined;
+    let output = cmd.fields.length ? cmd.str(4) : render.str(10, 1);
+    if (!cmd.fields.length && (!output || output.startsWith("**Arguments**"))) {
+      output = result.str(1).replace(/^(Created At: .*\n)?(Completed At: .*\n)?/, "");
+    }
+    if (full === "board") {
+      const hasExit = cmd.fields.length && (cmd.raw(3) !== undefined || (!error && STEP_STATUS[status] === "done"));
+      const io = toolIO(given, command, error || output, { exit_code: hasExit ? cmd.int(3) : undefined });
+      return [{ ...base, id: `s${idx}`, kind: "tool", text: "", tool: { io } }];
+    }
     const rawSummary = render.raw(9);
     let summary = firstText(rawSummary instanceof Uint8Array ? rawSummary : undefined);
     if (summary.startsWith("file://")) summary = pyBasename(summary.split("\n")[0]);
@@ -183,17 +195,10 @@ export function stepItems(
       .filter(Boolean)
       .join(" ");
     if (desc) tool.desc = desc.slice(0, 100);
-    const cmd = render.msg(10, 3);
-    const error = m.str(31, 2);
-    if (cmd.fields.length) {
-      tool.command = clipText(cmd.str(1), limit);
+    tool.output = clipText(command !== undefined ? output.replace(/\r\n/g, "\n") : output, limit);
+    if (command !== undefined) {
+      tool.command = clipText(command, limit);
       tool.cwd = cmd.str(2);
-      const output = cmd.str(4).replace(/\r\n/g, "\n");
-      tool.output = clipText(output, limit);
-      if (full === "board") {
-        const exit_code = cmd.raw(3) !== undefined || (!error && tool.status === "done") ? cmd.int(3) : undefined;
-        tool.io = toolIO(given, cmd.str(1), error || output, { exit_code });
-      }
       if (tool.status === "done") tool.exit = cmd.int(3);
       if (full && Object.keys(given).length) {
         tool.args = serializeBoundedJson(given, limit);
@@ -202,12 +207,6 @@ export function stepItems(
       if (baseName === "run_command" && typeof args.CommandLine === "string" && args.CommandLine.trim()) {
         tool.command = clipText(args.CommandLine, limit);
       }
-      let detail = render.str(10, 1);
-      if (!detail || detail.startsWith("**Arguments**")) {
-        detail = result.str(1).replace(/^(Created At: .*\n)?(Completed At: .*\n)?/, "");
-      }
-      tool.output = clipText(detail, limit);
-      if (full === "board") tool.io = toolIO(given, tool.command, error || detail);
       const shown: Record<string, unknown> = full ? given : {};
       if (!full) {
         for (const [k, v] of Object.entries(given)) {

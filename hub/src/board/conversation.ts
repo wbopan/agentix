@@ -24,12 +24,14 @@ export function conversationMessages(b: Board, agent: string, head: string, quer
     for (const p of rows) {
       const messages = p.cite ? parseCiteItems(p).filter(c => c.from === person.id).map(c => {
         // The wake copy can be clipped. Resolve only real user-authored sources.
-        const match = /^([a-z0-9-]+)#(\d+)$/i.exec(c.ref);
+        const ref = c.ref.toLowerCase();
+        const match = /^([a-z0-9-]+)#(\d+)$/.exec(ref);
         const source = match && b.one("SELECT text FROM posts WHERE channel = ? AND n = ? AND sender = ?", match[1], Number(match[2]), person.id);
-        return { ref: c.ref, from: c.from, text: source?.text ?? c.text };
-      }) : [{ ref: `${p.channel}#${p.n}`, from: p.sender, text: p.text }];
+        return { ref, text: source?.text ?? c.text };
+      }) : [{ ref: `${p.channel}#${p.n}`, text: p.text }];
+      const role = p.cite ? "user (cited)" : p.sender === person.id ? "user" : "send_message";
       const text = messages.filter(m => m.text.toLowerCase().includes(needle))
-        .map(m => `## ${m.ref} · ${m.from === person.id ? (p.cite ? "user (cited)" : "user") : "send_message"}\n\n${m.text}`).join("\n\n");
+        .map(m => `## ${m.ref ? m.ref + " · " : ""}${role}\n\n${m.text}`).join("\n\n");
       if (text) groups.push({ seq: p.seq, text });
       if (groups.length > PAGE) break;
     }

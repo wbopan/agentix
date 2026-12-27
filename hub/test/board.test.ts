@@ -320,6 +320,20 @@ describe("board", () => {
     expect(tools().find(t => t.name === "read_conversation")?.inputSchema.properties.only_messages).toMatchObject({ type: "boolean" });
   });
 
+  it("accepts empty cursors and displays legacy citations without a source id", () => {
+    startAgent(t.board, { name: "lead", model: "claude-code/opus", text: "original" });
+    startAgent(t.board, { name: "worker", model: "claude-code/opus", text: "go" });
+    for (const before_message of [null, ""]) {
+      expect.soft(t.call("lead", "read_conversation", { agent: "worker", before_message }).isError).toBe(false);
+    }
+    for (const citeRef of ["", "LEAD#1"]) {
+      t.board.post("lead", "work", "task", "body", ["worker"], false, { items: [], cite: "legacy", citeRef });
+    }
+    const result = t.call("lead", "read_conversation", { agent: "worker", only_messages: true });
+    expect.soft(result.text).toContain("## user (cited)\n\nlegacy");
+    expect(result.text).toContain("## lead#1 · user (cited)\n\noriginal");
+  });
+
   it("paginates visible messages across skipped posts using a stable cursor", () => {
     startAgent(t.board, { name: "lead", model: "claude-code/opus", text: "oldest" });
     for (let i = 1; i <= 32; i++) {

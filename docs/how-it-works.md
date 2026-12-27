@@ -40,6 +40,8 @@ Use `read_conversation(agent="worker", steps=[12, 15])` to inspect specific step
 For new tool steps the hub keeps a compact command or path, a reported exit code when available, and up to
 2 KiB of output split between the beginning and end. Older steps without previews retain their original text.
 The regular step list, keyword snippets and recycle record omit these previews.
+The runner omits output for recognizable credential paths such as `.env`, `*.pem`, `*.key` and SSH
+private key names. Keep secrets out of commands and tool results because path matching cannot detect arbitrary credentials.
 
 Use `read_conversation(agent="worker", only_messages=true)` for direct user messages, user messages cited
 to this agent, and successful `send_message` replies as originally posted. Each includes its source

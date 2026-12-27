@@ -854,6 +854,11 @@ it("recovers AGY command, exit and output before UI clipping, including failed c
   };
   const command = [...field(1, [...Buffer.from("exit 3")]), 24, 3, ...field(4, [...Buffer.from("error")])];
   const payload = Buffer.from(field(140, field(2, field(3, field(10, field(3, command))))));
-  expect(stepItems(1, 132, 7, payload, "board")[0].tool.io).toEqual({ input: "exit 3", exit_code: 3, output: "error" });
+  expect(stepItems(1, 132, 7, payload, "board")[0].tool).toEqual({ io: { input: "exit 3", exit_code: 3, output: "error" } });
+  const args = field(3, [...Buffer.from(JSON.stringify({ Path: "runtime.env" }))]);
+  const read = Buffer.from([...field(5, field(4, [...field(2, [...Buffer.from("read_file")]), ...args])),
+    ...field(140, field(2, field(1, [...Buffer.from("local fixture")])))]);
+  expect(stepItems(1, 132, 3, read)[0].tool.output).toBe("local fixture");
+  expect(stepItems(1, 132, 3, read, "board")[0].tool.io).toEqual({ input: "runtime.env" });
   expect(stepItems(1, 132, 7, payload)[0].tool.io).toBeUndefined();
 });

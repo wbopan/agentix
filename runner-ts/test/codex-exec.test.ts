@@ -216,3 +216,34 @@ it("selects file paths without retaining unrelated inputs and preserves reported
   expect(toolIO({}, "ls", "Exit code 2\nfailed").exit_code).toBe(2);
   expect(toolIO({}, "cat log", "nested\nExit code: 3").exit_code).toBeUndefined();
 });
+
+it("previews long commands without constructing UI details and keeps web searches", () => {
+  const { session, append, store } = rollout();
+  onTestFinished(() => store.telemetry.close());
+  const cmd = "start" + "a".repeat(70000) + "end";
+  append({ type: "function_call", name: "exec_command", arguments: JSON.stringify({ cmd }), call_id: "long" });
+  append({ type: "function_call_output", call_id: "long", output: "Wall time: 0.1 seconds\nProcess exited with code 1\nOutput:\nhello" });
+  const item = session.chatItems().at(-1)!;
+  const tool = session.fullItem(item.id, "board")?.tool;
+  expect.soft(tool.io.input.endsWith("end")).toBe(true);
+  expect.soft(tool.io.exit_code).toBe(1);
+  expect.soft(Object.keys(tool)).toEqual(["io"]);
+  const query = "query ".repeat(50).trim();
+  append({ type: "web_search_call", status: "completed", action: { type: "search", query } });
+  const search = session.chatItems().at(-1)!;
+  expect(stepFrame(session, search, stepText(search)).tool_io).toEqual({ input: query });
+});
+
+it("keeps sensitive reads local while retaining ordinary file previews", () => {
+  const { session, append, store } = rollout();
+  onTestFinished(() => store.telemetry.close());
+  for (const file_path of ["~/.env", "project/runtime.env", ".env.local", "cert.pem", "server.key", ".ssh/id_rsa", "id_ed25519_work"]) {
+    append({ type: "function_call", name: "Read", arguments: JSON.stringify({ file_path }), call_id: file_path });
+    append({ type: "function_call_output", call_id: file_path, output: "local fixture" });
+    const item = session.chatItems().at(-1)!;
+    expect(session.fullItem(item.id)?.tool.output).toBe("local fixture");
+    expect.soft(stepFrame(session, item, stepText(item)).tool_io).toEqual({ input: file_path });
+  }
+  expect(toolIO({ Path: "src/env.ts" }, undefined, "ok").output).toBe("ok");
+  expect(toolIO({}, "cat .env", "local fixture").output).toBeUndefined();
+});

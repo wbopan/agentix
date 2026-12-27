@@ -694,13 +694,14 @@ export function createTools(b: Board) {
       const a = b.existing(args.agent);
       const steps = integers(args.steps, "steps");
       const from = integer(args.from_step, "from_step");
+      const before = integer(args.before_message, "before_message");
       const query = typeof args.query === "string" ? args.query.trim() : "";
       const head = `# ${a.name}\n\n${b.state(a)}, ${a.engine}/${a.model}.`;
       if (args.only_messages === true || args.only_messages === "true") {
         if (steps?.length || from !== undefined) refuse("only_messages uses before_message instead of step numbers");
-        return conversationMessages(b, a.name, head, query, integer(args.before_message, "before_message"));
+        return conversationMessages(b, a.name, head, query, before);
       }
-      if (args.before_message !== undefined) refuse("before_message requires only_messages=true");
+      if (before !== undefined) refuse("before_message requires only_messages=true");
       const show = (s: Row, text: string) => `## Step ${s.step}, ${s.role}${s.tool ? ` ${s.tool}` : ""}\n\n${text}`;
       if (steps?.length) {
         const rows = b.all("SELECT step, role, tool, text, tool_io FROM steps WHERE agent = ? AND step IN (SELECT value FROM json_each(?)) ORDER BY step", a.name, JSON.stringify(steps));
