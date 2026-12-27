@@ -174,7 +174,7 @@ export class Hub implements DurableObject {
   }
 
   /** A machine's runner socket, unless it is closing/closed, still pre-hello, or has gone silent: closing/silent sockets are ended here. */
-  live(machine: string | undefined, unansweredSince?: number): WebSocket | undefined {
+  live(machine: string | undefined, timedOutSocket?: WebSocket): WebSocket | undefined {
     if (!machine) return undefined;
     const sockets = this.ctx.getWebSockets(machine);
     for (let i = sockets.length - 1; i >= 0; i--) {
@@ -192,14 +192,26 @@ export class Hub implements DurableObject {
         this.webSocketClose(ws);
         continue;
       }
-      // If no ping arrived during a stalled read, check once more at the heartbeat deadline even
-      // when no further reads come in. A later ping or a replacement socket makes this harmless.
-      if (unansweredSince !== undefined && last !== undefined && last <= unansweredSince) {
-        setTimeout(() => this.live(machine), last + SILENT_MS + 1 - Date.now());
-      }
+      if (ws === timedOutSocket && last !== undefined) this.checkSilence(machine, ws, last + SILENT_MS + 1);
       return ws;
     }
     return undefined;
+  }
+
+  private silentChecks = new WeakMap<WebSocket, ReturnType<typeof setTimeout>>();
+
+  /** Recheck once after a read timeout, even if the last ping arrived during the read. Concurrent
+   *  timeouts share one deadline per socket. A fresh ping makes live() leave the socket alone. */
+  private checkSilence(machine: string, ws: WebSocket, deadline: number): void {
+    clearTimeout(this.silentChecks.get(ws));
+    const timer = setTimeout(() => {
+      this.silentChecks.delete(ws);
+      // Node timers can fire slightly before the wall-clock deadline.
+      if (Date.now() < deadline) this.checkSilence(machine, ws, deadline);
+      else this.live(machine);
+    }, Math.max(1, deadline - Date.now()));
+    timer.unref?.();
+    this.silentChecks.set(ws, timer);
   }
 
   /** A machine to answer what any machine can (a folder listing, a file nobody named): a connected server that
@@ -432,6 +444,8 @@ export class Hub implements DurableObject {
 
   /** What the machine on `ws` was still answering ends here, so the app asks again on the next connection. */
   private ended(ws: WebSocket): void {
+    clearTimeout(this.silentChecks.get(ws));
+    this.silentChecks.delete(ws);
     for (const [id, tunnel] of this.tunnels) {
       if (tunnel.socket !== ws) continue;
       this.tunnels.delete(id);

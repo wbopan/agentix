@@ -13,7 +13,7 @@ const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "agentix-nod
 afterEach(() => { for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
 
 describe("swarmd on Node", () => {
-  it.each(["never pinged", "stopped pinging"])("isolates a slow GET and reaps a silent runner (%s)", async mode => {
+  it.each(["never pinged", "stopped pinging", "ping during GET", "shutdown"])("handles relay timeouts (%s)", async mode => {
     const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
     await new Promise(r => host.server.once("listening", r));
     const base = "http://127.0.0.1:" + (host.server.address() as { port: number }).port;
@@ -40,6 +40,7 @@ describe("swarmd on Node", () => {
       const response = fetch(base + path, { headers });
       return { id, response };
     };
+    let stopped = false;
     const warn = vi.spyOn(console, "warn");
     try {
       await new Promise((r, j) => { ws.once("open", r); ws.once("error", j); });
@@ -73,21 +74,42 @@ describe("swarmd on Node", () => {
       } else {
         await frame("names");
       }
+      if (mode === "shutdown") {
+        const requests = Array.from({ length: 5 }, (_, i) => get("/v1/settings?i=" + i));
+        await Promise.all(requests.map(r => r.id));
+        vi.advanceTimersByTime(45_000);
+        expect(await Promise.all(requests.map(async r => (await r.response).status))).toEqual(Array(5).fill(504));
+        const pending = vi.getTimerCount();
+        await host.close();
+        stopped = true;
+        const live = vi.spyOn(host.hub, "live");
+        vi.advanceTimersByTime(80_000);
+        expect({ pending, afterClose: live.mock.calls.length }).toEqual({ pending: 1, afterClose: 0 });
+        return;
+      }
       const lost = get("/v1/settings");
       await lost.id;
-      vi.advanceTimersByTime(45_000);
-      expect((await lost.response).status).toBe(504);
-      if (mode === "never pinged") {
-        expect(ws.readyState).toBe(WebSocket.OPEN);
-        vi.advanceTimersByTime(25_001);
+      if (mode === "ping during GET") {
+        vi.advanceTimersByTime(10_000);
+        await ping();
+        vi.advanceTimersByTime(35_000);
+      } else {
+        vi.advanceTimersByTime(45_000);
       }
+      expect((await lost.response).status).toBe(504);
+      if (mode !== "stopped pinging") {
+        expect(ws.readyState).toBe(WebSocket.OPEN);
+        vi.advanceTimersByTime(mode === "never pinged" ? 25_001 : 35_001);
+      }
+      // runners() observes raw registration without triggering the lazy heartbeat check in live().
+      expect(host.hub.runners()).toHaveLength(0);
       expect(await closed).toEqual([1011, "silent"]);
       expect(host.hub.live("m1")).toBeUndefined();
     } finally {
       vi.useRealTimers();
       warn.mockRestore();
       ws.close();
-      await host.close();
+      if (!stopped) await host.close();
     }
   });
 

@@ -126,9 +126,14 @@ const routeLabels = new Set((
 ).split(" "));
 
 export function tunnelLogPath(url: string): string {
-  const [root, version, ...parts] = url.split(/[?#]/, 1)[0].split("/", 7);
+  const path = url.split(/[?#]/, 1)[0].replace(/\/$/, "");
+  const [root, version, ...parts] = path.split("/", 7);
   if (root !== "" || version !== "v1") return "/*";
   if (parts[0] === "fs") return "/v1/fs/*";
+  if (parts[0] === "sessions" && (parts[2] === "artifacts" || parts[2] === "brain") && parts.length > 3) {
+    const feedback = parts[2] === "artifacts" && path.endsWith("/feedback");
+    return `/v1/sessions/*/${parts[2]}/*${feedback ? "/feedback" : ""}`;
+  }
   return ["/v1", ...parts.map(part => routeLabels.has(part) ? part : "*")].join("/");
 }
 

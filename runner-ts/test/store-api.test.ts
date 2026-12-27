@@ -51,6 +51,15 @@ describe("Store + Router + real HTTP/SSE server", () => {
       expect((await fetch(base + "/v1/meta")).status).toBe(200);
       const response = fetch(base + "/v1/requests/private-id?token=secret");
       await entered;
+      // A cancelled tunnel can leave its handler pending. Its warning must be disarmed immediately.
+      const ac = new AbortController();
+      const count = vi.getTimerCount();
+      const cancelled = router.handle({
+        method: "GET", url: "/v1/requests/cancelled", headers: {}, body: Buffer.alloc(0), signal: ac.signal,
+      });
+      expect(vi.getTimerCount()).toBe(count + 1);
+      ac.abort();
+      expect(vi.getTimerCount()).toBe(count);
       vi.advanceTimersByTime(19_999);
       expect(warnings()).toHaveLength(0);
       vi.advanceTimersByTime(1);
@@ -59,6 +68,7 @@ describe("Store + Router + real HTTP/SSE server", () => {
       ]);
       vi.advanceTimersByTime(20_000);
       release();
+      await cancelled;
       expect((await response).status).toBe(200);
       expect(warnings()).toHaveLength(1);
       expect(JSON.stringify(RECENT.slice(first))).not.toMatch(/private-id|secret/);

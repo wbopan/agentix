@@ -46,7 +46,7 @@ export function carry(h: Hub, socket: WebSocket, method: string, path: string, c
       h.trace("no_answer", detail);
       console.warn("no_answer", JSON.stringify(detail));
       resolve(json({ error: "runner request timed out" }, 504));
-      if (h.live(machine, started) === socket) {
+      if (h.live(machine, socket) === socket) {
         try { socket.send(JSON.stringify({ type: "http_abort", id })); } catch { /* gone */ }
       }
     }, 45_000);

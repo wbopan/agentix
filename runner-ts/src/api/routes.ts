@@ -187,16 +187,19 @@ export function buildRouter(deps: RouteDeps): Router {
     const started = Date.now();
     const path = tunnelLogPath(req.url);
     const timed = path !== "/v1/events" && !path.startsWith("/v1/telemetry");
-    const warning = timed ? setTimeout(() => {
-      if (req.signal?.aborted || shuttingDown()) return;
+    const warning = timed && !req.signal.aborted ? setTimeout(() => {
+      if (shuttingDown()) return;
       log("http_inflight", JSON.stringify({ method: req.method, path, ms: Date.now() - started }));
     }, 20_000) : undefined;
+    const disarm = () => clearTimeout(warning);
     warning?.unref();
+    if (warning) req.signal.addEventListener("abort", disarm, { once: true });
     let res: ApiResponse;
     try {
       res = await origHandle(req);
     } finally {
-      clearTimeout(warning);
+      if (warning) req.signal.removeEventListener("abort", disarm);
+      disarm();
     }
     const ms = Date.now() - started;
     if (!path.startsWith("/v1/telemetry")) {
