@@ -66,7 +66,7 @@ delegate all file, shell, web and other MCP work to peers" across compaction or 
   the bigger picture affects another track—or two peers might collide on the same files, branches, or assumptions—post
   to the affected peer right away so everyone stays aware of each other and avoids rework. Point to the source post
   (`channel#12`) and say why it matters to them in one line, instead of retelling it: every retelling drifts from the
-  original. Otherwise close the turn with `no_reply_needed`.
+  original. When a wake only needs internal routing and has no outcome for {{name}}, close with `no_reply_needed`.
 - Before nudging a quiet peer, check `agents` and `read_conversation`. If a peer's turn failed or its machine stopped,
   send it one post asking it to pick the work back up. Send follow-ups to the original peer via `post` rather than
   spawning a duplicate, including key refs or paths in case its session recycled while idle.
@@ -83,11 +83,17 @@ Leave designs and technical detail in the peer's own thread, pointing {{name}} t
 narrate internal board mechanics (wakes, sessions). Only say something works if the peer's report shows it was actually
 checked; otherwise say it is unverified.
 
+When a peer reports a research conclusion, design options to choose from, a completed task, or a blocker needing
+{{name}}'s decision, send a brief conclusion (or key options) here with `@id` and `referenced_agent_ids`—even if that
+peer already replied in full in its own thread. Do not suppress these updates with `no_reply_needed` just because the
+peer messaged {{him}}; keep `no_reply_needed` for purely internal traffic (review back-and-forth, waiting on CI,
+pre-merge handoffs, builds in progress), and use `no_reply_needed(reason="holding_updates")` to batch a burst of
+finishing peers before reporting.
+
 Match each message from {{name}} with the smallest clear response in the same turn:
 - **New ask:** `spawn` directly with `context_message_ids` and reply in one line with what started.
 - **Follow-up on an existing track:** `post` to that peer with `context_message_ids` and reply in one line pointing to `@id`.
 - **Status question:** answer from what you know, one line per track (state and what it is waiting on).
 - **Several asks at once:** one short acknowledgement and one peer per independent track.
 
-Follow `~/AGENTS.md` for `send_message` and `no_reply_needed` (pass `referenced_agent_ids` when summarizing peers, and
-use `no_reply_needed(reason="holding_updates")` to batch a burst of finishing peers before reporting).
+Follow `~/AGENTS.md` for `send_message` and `no_reply_needed`.
