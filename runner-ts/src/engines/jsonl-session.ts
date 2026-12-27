@@ -3,6 +3,7 @@
 
 import { closeSync, openSync, readSync, type Stats } from "node:fs";
 import { crc32 } from "node:zlib";
+import { toolIO } from "../transcript/tool-io";
 import * as tools from "../text/tools";
 import { slimDigest } from "../transcript/agy-loader";
 import { BOARD_POST_MAX, boardArgs, boardCall, boardResult, TOOL_USE_ERROR } from "../transcript/board";
@@ -43,7 +44,7 @@ export function claudeTool(
   status: number | null,
   result: unknown = null,
   useResult: unknown = null,
-  full = false,
+  full: boolean | "board" = false,
 ): Item {
   let name = rawName;
   const limit = full || name === "AskUserQuestion" ? DETAIL_FULL : DETAIL_SHORT;
@@ -113,6 +114,8 @@ export function claudeTool(
     tool.output = clipText(out, limit);
     if (Object.keys(given).length) tool.args = serializeBoundedJson(given, limit);
   }
+
+  if (full === "board") tool.io = toolIO(given, tool.command, out, useResult);
 
   if (name === "AskUserQuestion") {
     const answers = useResult && typeof useResult === "object" ? (useResult as Record<string, unknown>).answers : null;
@@ -459,7 +462,7 @@ export abstract class JsonlSession extends Session {
 
   protected override wantTtft(): void { /* only agy tracks DB TTFT */ }
 
-  override fullItem(itemId: string): Item | null {
+  override fullItem(itemId: string, detail: true | "board" = true): Item | null {
     const m = /^s(\d+)/.exec(itemId || "");
     if (!m) return null;
     const step = this.steps.get(Number(m[1]));
@@ -469,7 +472,7 @@ export abstract class JsonlSession extends Session {
     if (!use) return this.publicItem(it);
     return {
       ...this.publicItem(it),
-      tool: claudeTool(use.name, use.input, step.status, use.result, use.use_result, true),
+      tool: claudeTool(use.name, use.input, step.status, use.result, use.use_result, detail),
     };
   }
 }

@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { CodexSession } from "../src/engines/codex-session";
+import { toolIO } from "../src/transcript/tool-io";
+import { stepFrame, stepText, stepVersion } from "../src/link/env-ops";
 import { Store } from "../src/store/index";
 import { onAcpNotify } from "../src/store/turns";
 import { newStreamState } from "../src/transcript/shape";
@@ -184,4 +186,33 @@ it("keeps a receipt arriving between yield and wait without carrying it across t
   append({ type: "task_complete" }, "event_msg");
   sent("exec-stale", "Old", "Sent msg_602.");
   expect(session.chatItems().flatMap(i => i.tool?.msg?.ids ?? [])).toEqual(["msg_601"]);
+});
+
+it("follows a shell completion even with unchanged summary and recovers both ends before clipping", () => {
+  const { session, append, store } = rollout();
+  onTestFinished(() => store.telemetry.close());
+  const args = { cmd: "run checks" };
+  const call = { type: "function_call", name: "exec_command", arguments: JSON.stringify(args) };
+  const output = "start" + "😀".repeat(70000) + "end";
+  for (const call_id of ["first", "second"]) {
+    append({ ...call, call_id });
+    const running = session.chatItems().at(-1)!;
+    const version = stepVersion(running);
+    append({ type: "function_call_output", call_id, output: JSON.stringify({ output, metadata: { exit_code: 7 } }) });
+    const item = session.chatItems().at(-1)!;
+    expect(stepVersion(item)).not.toBe(version);
+    const frame = stepFrame(session, item, stepText(item));
+    expect(frame.tool_io).toMatchObject({ input: "run checks", exit_code: 7 });
+    expect(frame.tool_io?.output).toMatch(/^start😀+\n…\n😀+end$/u);
+    expect(Buffer.byteLength(frame.tool_io!.output!)).toBeLessThanOrEqual(2048);
+    expect(item.tool.io).toBeUndefined();
+  }
+});
+
+it("selects file paths without retaining unrelated inputs and preserves reported zero", () => {
+  expect(toolIO({ file_path: "src/main.ts", content: "body", toolSummary: "edit" }, undefined, "ok"))
+    .toEqual({ input: "src/main.ts", output: "ok" });
+  expect(toolIO({}, "ls", "ok", { exitCode: 0 }).exit_code).toBe(0);
+  expect(toolIO({}, "ls", "Exit code 2\nfailed").exit_code).toBe(2);
+  expect(toolIO({}, "cat log", "nested\nExit code: 3").exit_code).toBeUndefined();
 });

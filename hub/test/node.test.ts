@@ -132,6 +132,55 @@ describe("swarmd on Node", () => {
     }
   });
 
+  it("recovers completed tool details and visible chat over the runner socket and MCP", async () => {
+    const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
+    await new Promise(r => host.server.once("listening", r));
+    const address = host.server.address();
+    if (!address || typeof address === "string") throw Error("missing address");
+    const base = `http://127.0.0.1:${address.port}`;
+    const runner = new WebSocket(base.replace("http", "ws") + "/exec/m1", { headers: { Authorization: "Bearer tok" } });
+    const call = async (name: string, args: object) => {
+      const res = await fetch(base + "/mcp/tok", {
+        method: "POST", headers: { "Content-Type": "application/json", "X-Agentix-Session": "sess" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      });
+      const { result } = await res.json() as { result: { isError: boolean; content: { text: string }[] } };
+      expect(result.isError).toBe(false);
+      return result.content[0].text;
+    };
+    try {
+      await new Promise((r, j) => { runner.once("open", r); runner.once("error", j); });
+      runner.send(JSON.stringify({ type: "hello", home: "~", engines: {}, busy: [] }));
+      const sync = async () => {
+        const pong = new Promise(r => runner.on("message", d => String(d) === "pong" && r(true)));
+        runner.send("ping");
+        await pong;
+      };
+      await sync();
+      host.hub.board.adopt("m1", { session_id: "sess" });
+      const agent = host.hub.board.bySession("sess")!.name;
+      const step = { type: "step", session_id: "sess", role: "tool", tool: "Bash", text: "Bash\nexit 7\nexit 7", key: "h-sess:2" };
+      runner.send(JSON.stringify({ ...step, role: "user", tool: null, key: "h-sess:1", text: "check it" }));
+      runner.send(JSON.stringify(step));
+      runner.send(JSON.stringify({ ...step, tool_io: { input: "exit 7", exit_code: 7, output: "failed here" } }));
+      await sync();
+      await call("send_message", { text: "done" });
+      const full = await call("read_conversation", { agent, steps: [2] });
+      expect(full).toMatch(/exit 7[\s\S]*Exit code: 7[\s\S]*failed here/);
+      expect(full.match(/exit 7/g)).toHaveLength(1);
+      expect(await call("read_conversation", { agent, query: "Bash" })).not.toContain("failed here");
+      expect(await call("read_conversation", { agent })).not.toContain("failed here");
+      const messages = await call("read_conversation", { agent, only_messages: true });
+      expect(messages).toContain(agent + "#1");
+      expect(messages).toContain(agent + "#2");
+      expect(messages).toContain("done");
+      expect(messages).not.toContain("Bash");
+    } finally {
+      runner.close();
+      await host.close();
+    }
+  });
+
   it("serves the board with one token, takes a runner over WebSocket and answers MCP", async () => {
     const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
     await new Promise((r) => host.server.once("listening", r));

@@ -4,6 +4,7 @@
 // `session_id` (a conversation the runner follows); objects stay loose so an older or newer runner keeps working.
 
 import { z } from "zod";
+import { utf8Bytes } from "./messaging";
 import { Engines } from "./board";
 
 const sid = z.string();
@@ -56,10 +57,19 @@ export const OwnEnd = z.looseObject({
 });
 /** A board turn's conversation has its id (`recycled_from`: it replaced that one). */
 export const SessionStarted = z.looseObject({ type: z.literal("session"), ...about, session_id: sid, recycled_from: opt(z.string().nullable()) });
+/** Optional retained preview. Engines do not always report a process exit code. */
+export const ToolIO = z.object({
+  input: opt(z.string().refine(s => utf8Bytes(s) <= 768)),
+  exit_code: opt(z.number().int()),
+  output: opt(z.string().refine(s => utf8Bytes(s) <= 2048)),
+});
+export type ToolIO = z.infer<typeof ToolIO>;
+
 /** One step of a conversation: what the person, the assistant or a tool said. `key` replaces an earlier step. */
 export const StepMessage = z.looseObject({
   type: z.literal("step"), ...about,
   role: z.string(),
+  tool_io: opt(ToolIO),
   tool: opt(z.string().nullable()),
   text: opt(z.string().nullable()),
   key: opt(z.string().nullable()),

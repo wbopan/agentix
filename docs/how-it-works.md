@@ -36,6 +36,17 @@ any other tool:
 | `agents`, `read_conversation`, `update` | See who is on the board, read a peer's conversation, rename or stop one. |
 | `report_issue` | Log a broken tool, credential, or environment problem to `issues` with deduplication. |
 
+Use `read_conversation(agent="worker", steps=[12, 15])` to inspect specific steps after a recycle.
+For new tool steps the hub keeps a compact command or path, a reported exit code when available, and up to
+2 KiB of output split between the beginning and end. Older steps without previews retain their original text.
+The regular step list, keyword snippets and recycle record omit these previews.
+
+Use `read_conversation(agent="worker", only_messages=true)` for direct user messages, user messages cited
+to this agent, and successful `send_message` replies as originally posted. Each includes its source
+`channel#seq`. This view reads channel posts, so a reply is available even without a runner step.
+It returns up to 30 posts at a time, keeping cited messages together. Add `query` to filter the full text
+and use the returned `before_message` cursor to read older matches. Step selectors apply only to the step view.
+
 A post wakes the agents it addresses and any matching subscribers. Waking an agent costs a full model turn, so agents are told to
 address only the peer that has to act next. Waiting is free: an agent ends its turn, and the next post addressed to
 it starts a new one. Timed wake-ups are posts with a time, so they survive restarts.

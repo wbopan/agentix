@@ -3,6 +3,7 @@
 import { existsSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { artifactKind, extractBrainRel, guessMime, parseArtifactMetadata } from "../api/local-files";
+import { toolIO } from "../transcript/tool-io";
 import * as tools from "../text/tools";
 import { BOARD_POST_MAX, boardArgs, boardCall, boardInput, boardResult } from "../transcript/board";
 import { extractSentAtMessageId } from "../transcript/messaging";
@@ -61,7 +62,7 @@ export function stepItems(
   kind: number,
   status: number,
   payload: Uint8Array | Msg,
-  full = false,
+  full: boolean | "board" = false,
   sid?: string | null,
 ): Item[] {
   const m = payload instanceof Msg ? payload : new Msg(payload);
@@ -183,10 +184,16 @@ export function stepItems(
       .join(" ");
     if (desc) tool.desc = desc.slice(0, 100);
     const cmd = render.msg(10, 3);
+    const error = m.str(31, 2);
     if (cmd.fields.length) {
       tool.command = clipText(cmd.str(1), limit);
       tool.cwd = cmd.str(2);
-      tool.output = clipText(cmd.str(4).replace(/\r\n/g, "\n"), limit);
+      const output = cmd.str(4).replace(/\r\n/g, "\n");
+      tool.output = clipText(output, limit);
+      if (full === "board") {
+        const exit_code = cmd.raw(3) !== undefined || (!error && tool.status === "done") ? cmd.int(3) : undefined;
+        tool.io = toolIO(given, cmd.str(1), error || output, { exit_code });
+      }
       if (tool.status === "done") tool.exit = cmd.int(3);
       if (full && Object.keys(given).length) {
         tool.args = serializeBoundedJson(given, limit);
@@ -200,6 +207,7 @@ export function stepItems(
         detail = result.str(1).replace(/^(Created At: .*\n)?(Completed At: .*\n)?/, "");
       }
       tool.output = clipText(detail, limit);
+      if (full === "board") tool.io = toolIO(given, tool.command, error || detail);
       const shown: Record<string, unknown> = full ? given : {};
       if (!full) {
         for (const [k, v] of Object.entries(given)) {
@@ -259,7 +267,6 @@ export function stepItems(
       tool.doing = tools.sentence(r);
       tool.done = tools.sentence(r);
     } catch { /* fallback to agy's verb & summary */ }
-    const error = m.str(31, 2);
     if (error) {
       tool.output = clipText(error, limit);
       tool.status = "failed";

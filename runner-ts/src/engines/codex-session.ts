@@ -706,7 +706,7 @@ export class CodexSession extends JsonlSession {
     return true;
   }
 
-  override fullItem(itemId: string): Item | null {
+  override fullItem(itemId: string, detail: true | "board" = true): Item | null {
     const m = /^s(\d+)/.exec(itemId || "");
     if (!m) return null;
     const stepIdx = Number(m[1]);
@@ -714,7 +714,7 @@ export class CodexSession extends JsonlSession {
     if (!step?.items.length) return null;
     const it = step.items.find(item => item.id === itemId) ?? step.items[0];
     if (it._nested || it !== step.items[0]) return this.publicItem(it);
-    if (it._use) return super.fullItem(itemId);
+    if (it._use) return super.fullItem(itemId, detail);
     const loc = this.toolLocs.get(stepIdx);
     if (!loc || loc.callAt < 0) return this.publicItem(it);
     const path = this.dbPath;
@@ -802,7 +802,7 @@ export class CodexSession extends JsonlSession {
     const rawArgs = callPayload.type === "function_call" ? callPayload.arguments : callPayload.input;
     const args = codexParseArgs(rawArgs);
     const outText = resPayload ? codexExtractOutput(resPayload.output) : null;
-    return { ...this.publicItem(it), tool: claudeTool(name, args, step.status, outText, null, true) };
+    return { ...this.publicItem(it), tool: claudeTool(name, args, step.status, outText, detail === "board" ? resPayload?.output : null, detail) };
   }
 }
 

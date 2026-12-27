@@ -759,14 +759,14 @@ export class ClaudeSession extends JsonlSession {
     return false;
   }
 
-  override fullItem(itemId: string): Item | null {
+  override fullItem(itemId: string, detail: true | "board" = true): Item | null {
     const m = /^s(\d+)/.exec(itemId || "");
     if (!m) return null;
     const stepIdx = Number(m[1]);
     const step = this.steps.get(stepIdx);
     if (!step?.items.length) return null;
     const it = step.items[0];
-    if (it._use) return super.fullItem(itemId);
+    if (it._use) return super.fullItem(itemId, detail);
     const loc = this.toolLocs.get(stepIdx);
     if (!loc) return this.publicItem(it);
     const path = this.dbPath;
@@ -816,7 +816,7 @@ export class ClaudeSession extends JsonlSession {
     }
     return {
       ...this.publicItem(it),
-      tool: claudeTool(String(callBlock.name || "tool"), callBlock.input ?? {}, step.status, result, useResult, true),
+      tool: claudeTool(String(callBlock.name || "tool"), callBlock.input ?? {}, step.status, result, useResult, detail),
     };
   }
 

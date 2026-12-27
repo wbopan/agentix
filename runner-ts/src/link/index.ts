@@ -28,6 +28,8 @@ import {
   RecycleBusyError,
   resolveTurnCwd,
   runBootstrapRefresh,
+  stepFrame,
+  stepVersion,
   stepText,
   wsUrl,
   type PendingTunnelReq,
@@ -40,8 +42,6 @@ import { acknowledgeHandoff } from "./handoff";
 import { runUplink } from "./uplink";
 
 export { stepText };
-
-const STEP_LIMIT = 200_000;
 
 export interface LinkOptions {
   machine?: string;
@@ -665,35 +665,26 @@ export class Link {
       let emittedThisPass = false;
       for (const item of items) {
         const text = stepText(item);
-        if (!seen.has(item.id) && said && said[0] === item.kind && said[1] === text) {
-          seen.set(item.id, text);
+        const version = stepVersion(item, text);
+        if (item.kind !== "tool" && !seen.has(item.id) && said && said[0] === item.kind && said[1] === text) {
+          seen.set(item.id, version);
         }
         if (kinds.has(item.kind) && text) {
           if (!rested && (item.live || item.kind === "error")) continue;
-          if (seen.get(item.id) !== text) {
+          if (seen.get(item.id) !== version) {
             if (item.kind === "user" && skipUser !== null && text.trim() === skipUser) {
               skipUser = null;
-              seen.set(item.id, text);
+              seen.set(item.id, version);
               continue;
             }
-            const tool = item.kind === "tool" ? (item.tool?.name ?? null) : null;
-            const role = item.kind === "user" ? "user" : tool ? "tool" : "assistant";
-            const step: Record<string, unknown> = {
-              type: "step",
-              role,
-              tool,
-              text: text.slice(0, STEP_LIMIT),
-              key: `h-${sid}:${item.id}`,
-            };
-            if (role === "user" && item.message_id) step.message_id = item.message_id;
-            emit(step);
+            emit(stepFrame(s, item, text));
             emittedThisPass = true;
             said = [item.kind, text];
             if (item.kind === "error") errors.set(item.id, text);
-            seen.set(item.id, text);
+            seen.set(item.id, version);
           }
         } else {
-          seen.set(item.id, text);
+          seen.set(item.id, version);
         }
       }
       const nowMono = performance.now() / 1000;
@@ -785,7 +776,7 @@ export class Link {
       sentOwnTurn = true;
       const start = said > replied ? said : items.length;
       const seen = new Map<string, string>();
-      for (const it of items.slice(0, start)) seen.set(it.id, stepText(it));
+      for (const it of items.slice(0, start)) seen.set(it.id, stepVersion(it));
       [stop, error] = await this.follow(sid, seen, emit, { users: true });
       if (turn?.cancelled) {
         stop = "cancelled";
@@ -870,7 +861,7 @@ export class Link {
         const s = this.store.get(sid);
         s.readDb();
         const page = s.page(40, null)[0];
-        for (const it of (page.items || []) as Item[]) seen.set(it.id, stepText(it));
+        for (const it of (page.items || []) as Item[]) seen.set(it.id, stepVersion(it));
         const eng = m.engine || "";
         const isClaude = eng === "claude-code" || eng.startsWith("claude-");
         const isCodex = eng === "codex" || eng.startsWith("codex-");

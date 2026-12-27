@@ -277,7 +277,7 @@ export function fetchAgyTtft(s: Session, user: number, reply: number): void {
   }
 }
 
-export function loadAgyFullItem(s: Session, itemId: string): Item | null {
+export function loadAgyFullItem(s: Session, itemId: string, detail: true | "board" = true): Item | null {
   const m = /^s(\d+)/.exec(itemId || "");
   if (!m) return null;
   try {
@@ -288,7 +288,7 @@ export function loadAgyFullItem(s: Session, itemId: string): Item | null {
         | undefined,
     );
     if (!row) return null;
-    const it = stepItems(row.idx, row.step_type, row.status, row.step_payload ?? new Uint8Array(0), true, s.id).find(
+    const it = stepItems(row.idx, row.step_type, row.status, row.step_payload ?? new Uint8Array(0), detail, s.id).find(
       (x) => x.id === itemId,
     );
     if (!it) return null;
