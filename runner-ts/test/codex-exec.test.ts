@@ -1,7 +1,7 @@
 import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { CodexSession } from "../src/engines/codex-session";
 import { Store } from "../src/store/index";
 import { onAcpNotify } from "../src/store/turns";
@@ -28,7 +28,7 @@ function rollout() {
     },
   }, "event_msg");
   store.sessions.set(session.id, session);
-  return { store, session, exec, sent, result };
+  return { store, session, exec, sent, result, append };
 }
 
 it("replays a mapped checklist and a wrapped send in one exec without evaluating the script", () => {
@@ -95,6 +95,93 @@ it("keeps both literal calls in older rollouts without structured receipts", () 
   exec(`await tools.update_plan({plan:[{step:"Test",status:"completed"}]})
     await tools.mcp__agentix__send_message({text:"Ready"})`);
   result("Sent msg_42.");
-  expect(session.chatItems().map(i => i.tool.name)).toEqual(["user_message", "update_steps"]);
-  expect(session.chatItems()[0].tool.msg.ids).toEqual(["msg_42"]);
+  expect(session.chatItems().map(i => i.tool.name)).toEqual(["update_steps", "user_message"]);
+  expect(session.chatItems()[1].tool.msg.ids).toEqual(["msg_42"]);
+  expect(session.detail().items).toMatchObject([{ id: "s1p" }, { id: "s1" }]);
+});
+
+it("keeps the live plan before streaming and queued items and removes only the matching plan", () => {
+  const { session } = rollout();
+  session.stream = newStreamState(1);
+  session.turn = true;
+  const wake = vi.spyOn(session.bridge, "wake");
+  session.notePlan({ sessionUpdate: "plan_update", plan: { planId: "tasks", entries: [{ content: "Read", status: "pending" }] } });
+  expect.soft(wake).toHaveBeenCalledOnce();
+  const ord = session.chatItems()[0].ord;
+  session.pending.push({ id: "live50", ord: 2050000050, kind: "user", text: "Later", queued: true });
+  expect.soft(session.detail().items).toMatchObject([{ id: "codex-live-plan", ord }, { id: "live50" }]);
+  session.chunk("thought", "Checking");
+  expect.soft(session.detail().items).toMatchObject([{ id: "codex-live-plan", ord }, { kind: "thought" }, { id: "live50" }]);
+  session.notePlan({ sessionUpdate: "plan_removed", planId: "markdown" });
+  expect.soft(session.detail().progress).not.toBeNull();
+  session.notePlan({ sessionUpdate: "plan_removed", planId: "tasks" });
+  expect(session.detail().progress).toBeNull();
+});
+
+it("does not duplicate a parallel top-level MCP call inside exec", () => {
+  const { session, exec, sent, result, append } = rollout();
+  exec("text(1)");
+  append({ type: "function_call", name: "mcp__agentix__send_message", call_id: "direct", arguments: '{"text":"Ready"}' });
+  sent("direct", "Ready", "Sent msg_500.");
+  append({ type: "function_call_output", call_id: "direct", output: "Sent msg_500." });
+  result();
+  expect(session.chatItems().flatMap(i => i.tool?.msg?.ids ?? [])).toEqual(["msg_500"]);
+});
+
+it("waits for the actual receipt after an exec yields", () => {
+  const { session, exec, sent, result, append } = rollout();
+  exec("await tools.mcp__agentix__send_message({text:'Ready'})");
+  result("Script running with cell ID a:1\nWall time 0.1 seconds");
+  append({ type: "custom_tool_call", name: "wait", call_id: "w", input: '{"cell_id":"a:1"}' });
+  sent("exec-y", "Ready", "Sent msg_600.");
+  append({ type: "custom_tool_call_output", call_id: "w", output: "Script completed" });
+  expect(session.chatItems().filter(i => i.tool?.name === "user_message" && i.tool.status === "done")
+    .map(i => i.tool.msg.ids)).toEqual([["msg_600"]]);
+});
+
+it("preserves nested updates, cards, empty arguments and transport failures", () => {
+  const { session, exec, result, append } = rollout();
+  exec("await helper()");
+  const call = (tool: string, args?: unknown, error?: string) => append({ type: "item_completed", item: {
+    type: "McpToolCall", server: "agentix", tool, arguments: args, status: error ? "failed" : "completed",
+    ...(error ? { error: { message: error } } : { result: { content: [{ text: "Sent msg_8." }] } }),
+  } }, "event_msg");
+  const card = { blocks: [{ type: "context", text: "Sample" }] };
+  call("send_message", JSON.stringify({ text: "Ready", card }));
+  call("update_message", { message_id: "msg_8", text: "Updated" });
+  call("no_reply_needed");
+  call("send_message", { text: "Lost" }, "Transport error");
+  result();
+  expect(session.chatItems().slice(1).map(i => i.tool)).toMatchObject([
+    { name: "user_message", msg: { card } }, { name: "update_message", msg: { message_id: "msg_8" } },
+    { name: "no_reply_needed" }, { status: "failed", output: "Transport error" },
+  ]);
+});
+
+it("does not publish a checklist when a combined cell throws before the plan call", () => {
+  const { session, exec, append } = rollout();
+  exec(`throw Error(); await tools.update_plan({plan:[{step:"Test",status:"completed"}]})
+    await tools.mcp__agentix__send_message({text:"Ready"})`);
+  expect.soft(session.detail().progress).toBeNull();
+  append({ type: "custom_tool_call_output", call_id: "c", is_error: true, output: "Error" });
+  expect(session.detail().progress).toBeNull();
+});
+
+it("replays indexed progress with an explanation and multiple comparisons", () => {
+  const input = `tools.update_plan({explanation:"Next", plan:['A','B','C'].map((step,i)=>({
+    step, status:i<1?'completed':i===1?'in_progress':'pending'
+  }))})`;
+  expect(extractCodexPlan({ input })).toEqual({ plan: [
+    { step: "A", status: "completed" }, { step: "B", status: "in_progress" }, { step: "C", status: "pending" },
+  ] });
+});
+
+it("keeps a receipt arriving between yield and wait without carrying it across turns", () => {
+  const { session, exec, sent, result, append } = rollout();
+  exec("await helper()");
+  result("Script running with cell ID a:2");
+  sent("exec-late", "Ready", "Sent msg_601.");
+  append({ type: "task_complete" }, "event_msg");
+  sent("exec-stale", "Old", "Sent msg_602.");
+  expect(session.chatItems().flatMap(i => i.tool?.msg?.ids ?? [])).toEqual(["msg_601"]);
 });

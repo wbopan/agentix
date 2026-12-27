@@ -5,12 +5,12 @@ import { crc32 } from "node:zlib";
 import { extractCodexPlan } from "../text/tools";
 import { boardInput } from "../transcript/board";
 import { extractSentAtMessageId } from "../transcript/messaging";
-import { type SessionHostBridge } from "../transcript/session";
+import { LIVE_STREAM_ORD, type SessionHostBridge } from "../transcript/session";
 import { isCompactCommand, STEP_TYPE_CHECKPOINT, stripNoReplyLines, type Item, type StreamState } from "../transcript/shape";
 import { clipText, stripCliHints, stripHiddenBlocks } from "../transcript/text";
 import { codexAccount, codexHomeOf } from "./codex";
 import { codexSubagentsStamp, findCodexRollout, findCodexSubagents, findCodexSubagentsStatus, isoSeconds, readRolloutBytes } from "./codex-rollout";
-import { claudeTool, JsonlSession, readJsonlLineAtWithCrc, readJsonlLineFromBufferWithCrc, type JsonlLineHit } from "./jsonl-session";
+import { claudeTool, codexCellYielded, JsonlSession, readJsonlLineAtWithCrc, readJsonlLineFromBufferWithCrc, type JsonlLineHit } from "./jsonl-session";
 
 const CODEX_HIDDEN_USER = /^\s*(?:<INSTRUCTIONS>|<environment_context>|<permissions instructions>|<collaboration_mode>|<turn_aborted>|# AGENTS\.md instructions\b)/;
 const SUB_TERMINAL = new Set(["completed", "failed", "errored", "interrupted", "cancelled", "canceled", "shutdown", "not_found"]);
@@ -63,7 +63,8 @@ interface CodexAgentRec {
 }
 
 export class CodexSession extends JsonlSession {
-  private livePlans = new WeakMap<StreamState, Item>();
+  private livePlans = new WeakMap<StreamState, { planId?: string; item: Item }>();
+  private yieldedStep?: number;
   private hasUserEvent = false;
   private nextTurnStart: boolean | null = null;
   private agents = new Map<string, CodexAgentRec>();
@@ -90,18 +91,25 @@ export class CodexSession extends JsonlSession {
     if (!this.stream) return;
     const entries = update.sessionUpdate === "plan" ? update.entries : update.plan?.entries;
     if (!Array.isArray(entries) && update.sessionUpdate !== "plan_removed") return;
+    const planId = update.plan?.planId ?? update.planId;
+    const current = this.livePlans.get(this.stream);
+    if (!entries?.length && planId && current?.planId !== planId) return;
     const plan = Array.isArray(entries) ? entries.map(e => ({ step: e?.content, status: e?.status })) : [];
     const tool = claudeTool("update_plan", { plan }, 3);
-    const item = { id: "codex-live-plan", kind: "tool", tool, text: "", ts: this.now(), live: true };
-    if (tool.steps?.length) this.livePlans.set(this.stream, item);
+    const item = { id: "codex-live-plan", ord: LIVE_STREAM_ORD - 1, kind: "tool", tool, text: "", ts: this.now(), live: true };
+    if (tool.steps?.length) this.livePlans.set(this.stream, { planId, item });
     else this.livePlans.delete(this.stream);
     this.dirty = true;
+    this.bridge.wake();
   }
 
   override chatItems(): Item[] {
     const items = super.chatItems();
     const plan = this.stream && this.livePlans.get(this.stream);
-    if (plan) items.push({ ...plan, ord: (items.at(-1)?.ord ?? 0) + 1 });
+    if (plan) {
+      const next = items.findIndex(it => it.ord >= LIVE_STREAM_ORD);
+      items.splice(next < 0 ? items.length : next, 0, plan.item);
+    }
     return items;
   }
 
@@ -134,6 +142,7 @@ export class CodexSession extends JsonlSession {
 
   private reset(): void {
     this.resetBase();
+    this.yieldedStep = undefined;
     this.agents.clear();
     this.subStamps.clear();
     this.subDbStamp = "";
@@ -171,23 +180,25 @@ export class CodexSession extends JsonlSession {
   private nestedMessage(event: Item, ts: number, changed: Set<number>): void {
     if (event?.type !== "McpToolCall" || event.server !== "agentix" ||
         !["send_message", "update_message", "no_reply_needed"].includes(event.tool) ||
-        !event.arguments) return;
-    // Nested ids are independent of the outer call_id. Only bind within an open code cell.
+        (event.id && this.openTools.has(event.id))) return;
+    // A background cell can finish between its yield and the next wait. Only accept code-mode
+    // ids in that gap so an unrelated top-level MCP record cannot be attached to the cell.
     const idx = [...this.openTools.values()].reverse().find(i =>
-      ["exec", "wait"].includes(this.steps.get(i)?.items[0]?._use?.name));
+      ["exec", "wait"].includes(this.steps.get(i)?.items[0]?._use?.name))
+      ?? (String(event.id).startsWith("exec-") ? this.yieldedStep : undefined);
     if (idx === undefined) return;
     const step = this.steps.get(idx)!;
     if (event.id && step.items.some(it => it._nested === event.id)) return;
-    const out = codexExtractOutput(event.result?.content);
+    const out = codexExtractOutput(event.result?.content ?? event.error?.message);
     const ok = event.status === "completed" && event.result && !event.result.isError && !event.result.is_error;
-    const tool = claudeTool(`mcp__agentix__${event.tool}`, event.arguments, ok ? 3 : 7, out);
+    const tool = claudeTool(`mcp__agentix__${event.tool}`, codexParseArgs(event.arguments), ok ? 3 : 7, out);
     if (event.tool === "send_message" && !tool.msg?.ids.length) tool.status = "failed";
     const first = step.items[0];
     if (!first._nested && first.tool.msg) {
       first.tool = tool;
       first._nested = event.id || true;
     } else {
-      // Leave room for the plan at +1 and keep every nested call before the next step.
+      // Keep every nested call before the next step.
       const n = step.items.length;
       step.items.push({ id: `${first.id}m${n}`, kind: "tool", text: "", tool, ts,
         ord: first.ord + 1 + n / (n + 1), _nested: event.id || true });
@@ -210,6 +221,7 @@ export class CodexSession extends JsonlSession {
     }
     if (typ === "event_msg") {
       const ev = payload.type;
+      if (ev === "task_started" || ev === "task_complete" || ev === "turn_aborted") this.yieldedStep = undefined;
       if (ev === "item_completed") {
         this.nestedMessage(payload.item as Item, ts, changed);
       } else if (ev === "task_started") {
@@ -294,15 +306,7 @@ export class CodexSession extends JsonlSession {
       const cid = rawCallId || `c${this.idx + 1}`;
       const use = { name, input: args };
       const item: Item = { id: `s${this.idx + 1}`, kind: "tool", text: "", tool: claudeTool(name, args, null), _use: use };
-      // A cell may both send a message and update the checklist. Keep the original step
-      // number stable across replay and give the checklist its own transcript item.
-      const items = [item];
-      if (name === "exec" && item.tool.msg) {
-        const plan = extractCodexPlan(args);
-        if (plan) items.push({ id: `${item.id}p`, kind: "tool", text: "", ord: (this.idx + 1) * 4 + 1,
-          tool: claudeTool("update_plan", plan, 3) });
-      }
-      const stepIdx = this.addStep(132, 1, items, ts);
+      const stepIdx = this.addStep(132, 1, [item], ts);
       this.openTools.set(cid, stepIdx);
       if (at >= 0) {
         this.toolLocs.set(stepIdx, { callId: cid, rawCallId, callType: String(rtype), callName: name, callAt: at, callCrc: lineCrc });
@@ -329,10 +333,23 @@ export class CodexSession extends JsonlSession {
         try { if (checkErrObj(JSON.parse(rawOut))) isErr = true; } catch { /* ignore */ }
       }
       if (!isErr && outText.includes("<tool_use_error>")) isErr = true;
-      const status = isErr ? 7 : 3;
       const use = step.items[0]._use;
+      if (use.name === "wait" || use.name === "exec") {
+        if (codexCellYielded(outText)) this.yieldedStep = stepIdx;
+        else if (use.name === "wait") this.yieldedStep = undefined;
+      }
+      if (use.name === "exec" && /^Script failed\b/.test(outText)) isErr = true;
+      const status = isErr ? 7 : 3;
       delete step.items[0]._use;
       if (!step.items[0]._nested) step.items[0].tool = claudeTool(use.name, use.input, status, outText);
+      // A combined cell gets a separate checklist before its reply. Keep the original
+      // step id for the receipt and only infer a plan once the script has succeeded.
+      const first = step.items[0];
+      if (use.name === "exec" && first.tool.msg && !isErr && !codexCellYielded(outText)) {
+        const plan = extractCodexPlan(use.input);
+        if (plan) step.items.push({ id: `${first.id}p`, kind: "tool", text: "", ts: first.ts,
+          ord: first.ord - 1, tool: claudeTool("update_plan", plan, 3) });
+      }
       const loc = this.toolLocs.get(stepIdx);
       if (loc) { loc.resultAt = at; loc.resultCrc = lineCrc; }
       this.steps.set(stepIdx, { kind: step.kind, status, size: step.size + 1, items: step.items });
