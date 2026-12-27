@@ -3,6 +3,21 @@
 
 import type { Sql } from "./base";
 
+const CI_SCHEMA = `
+CREATE TABLE IF NOT EXISTS ci_watches (
+  agent TEXT NOT NULL, repo TEXT NOT NULL, target TEXT NOT NULL, sha TEXT NOT NULL,
+  event TEXT NOT NULL, ids TEXT NOT NULL, pending TEXT NOT NULL, failure_only INTEGER NOT NULL, expires INTEGER NOT NULL,
+  PRIMARY KEY (agent, repo, target));
+CREATE TABLE IF NOT EXISTS ci_receipts (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS ci_receipts_expiry ON ci_receipts (expires);
+`;
+
+// The Node host restores the same deadlines the board uses. Receipts are
+// passively pruned, and must never schedule a wake of their own.
+export const ALARM_TIMES = `SELECT at FROM later UNION ALL SELECT expires FROM ci_watches
+  UNION ALL SELECT retry_at FROM agents WHERE retry_at > 0
+  UNION ALL SELECT holding_due FROM agents WHERE holding_due > 0`;
+
 // An agent's `name` column is its id: unique, what `to` and every tool's `agent` argument use. `display_name` is
 // what the app calls it (the id when empty), `brief_title` one line on what it is doing, shown under the name.
 export const SCHEMA = `
@@ -90,12 +105,14 @@ CREATE TABLE IF NOT EXISTS client_sends (
   body TEXT NOT NULL,
   ts INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS client_sends_ts ON client_sends (ts);
+${CI_SCHEMA}
 `;
 
 
 /** Idempotent column migrations for live Durable Object SQLite instances upgrading to explicit messaging.
  *  Uses direct ALTER TABLE with duplicate-column swallow (never pragma_table_info, which Cloudflare DO restricts). */
 export function migrate(sql: Sql): void {
+  sql.exec(CI_SCHEMA);
   const addCol = (table: string, col: string, def: string) => {
     try {
       sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);

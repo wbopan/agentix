@@ -7,7 +7,7 @@ export const tables = [
   "later", "retired", "machines", "issues", "client_sends", "push_devices", "push_unread", "push_jwt", "artifact_approvals",
   "shared", "configs", "config_status", "config_history", "telemetry", "mcp_sessions", "hub_cursors", "hub_meta",
   "hub_events", "sessions", "items", "mirror_versions", "mirror_versioned_writers", "mirror_legacy_reset",
-  "mirror_uploads", "mirror_stage",
+  "mirror_uploads", "mirror_stage", "ci_watches", "ci_receipts",
 ];
 
 export interface Manifest {

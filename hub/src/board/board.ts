@@ -6,8 +6,9 @@ import { ablation } from "../ablation";
 import { stripHiddenBlocks, wrapHandoff } from "../messages";
 import { channelOf, engineFamily, parseModel, person, sameEngineFamily, uniqueName } from "../text";
 import { PAGE, RECYCLE_CTX_MIN, RECYCLE_IDLE_MS, RETIRED_PER_AGENT_MAX, SUB_LOOP_MAX, SUB_LOOP_WINDOW, SYSTEM, oneLine, refuse, type EngineInfo, type Link, type PeerAgent, type ReservedUserChat, type ResolvedContext, type Row, type Sql, type ToolResult, type TurnTarget, type UserRecyclePlan } from "./base";
+import { CI_PREFIX } from "./ci";
 import { flushIdle, matchesChat, nextChat, releaseChat } from "./chat";
-import { SCHEMA, migrate } from "./schema";
+import { ALARM_TIMES, SCHEMA, migrate } from "./schema";
 import { wakeHeader, type WakeKind } from "./wake";
 import * as format from "./format";
 import * as home from "./home";
@@ -43,9 +44,9 @@ export class Board {
 
   // Records ------------------------------------------------------------------------------------------
 
-  /** Set of agent names currently holding at least one active channel subscription. */
+  /** Set of agent names currently holding at least one active channel or CI subscription. */
   subscribedAgents(): Set<string> {
-    return new Set(this.all("SELECT DISTINCT agent FROM subscriptions").map((r) => String(r.agent)));
+    return new Set(this.all("SELECT agent FROM subscriptions UNION SELECT agent FROM ci_watches WHERE expires>?", this.now()).map((r) => String(r.agent)));
   }
 
   /** Earliest upcoming scheduled wake (unix seconds + title) per recipient agent name. */
@@ -326,6 +327,8 @@ export class Board {
   /** Sends the posts whose time has come and returns when the next one is due, in ms, or null. */
   due(): number | null {
     const now = this.now();
+    this.sql.exec("DELETE FROM ci_watches WHERE expires<=?", now);
+    this.sql.exec("DELETE FROM ci_receipts WHERE expires<=?", now);
     const chatAt = flushIdle(this, now);
     const rows = this.all("SELECT * FROM later WHERE at <= ? ORDER BY at, id", now);
     for (const p of rows) {
@@ -348,9 +351,7 @@ export class Board {
       this.sql.exec("INSERT INTO inbox (agent, text, ts) VALUES (?, ?, ?)", r.name, wakeText, now);
       this.pump(String(r.name));
     }
-    const at = this.one(
-      "SELECT min(at) AS at FROM (SELECT at FROM later UNION ALL SELECT retry_at AS at FROM agents WHERE retry_at > 0 UNION ALL SELECT holding_due AS at FROM agents WHERE holding_due > 0)",
-    )?.at;
+    const at = this.one(`SELECT min(at) AS at FROM (${ALARM_TIMES})`)?.at;
     return chatAt === null ? at ?? null : Math.min(chatAt, at ?? chatAt);
   }
 
@@ -474,18 +475,18 @@ export class Board {
       turnSource = directIsSystem ? "self" : "person";
       const idleMs = recycle.idleDurationMs(this, a, this.now());
       if (
-        !directIsSystem
+        (!directIsSystem || direct.some(d => String(d.text).startsWith(CI_PREFIX)))
         && !text.trimStart().startsWith("/")
         && !ablation.has("fresh")
         && a.session_id
-        && this.machineSupportsRecycle(String(a.machine), 2)
+        && this.machineSupportsRecycle(String(a.machine), directIsSystem ? 1 : 2)
         && !Number(a.local_busy)
         && String(a.turn_outcome || "") !== "held"
         && idleMs >= RECYCLE_IDLE_MS
         && Number(a.context_used) >= RECYCLE_CTX_MIN
       ) {
         triggerRecycle = true;
-        wrapRecycleHandoff = true;
+        wrapRecycleHandoff = !directIsSystem;
         fallbackText = text;
         recycleSummary = `Recycled idle conversation ${a.session_id} (${Math.round(Number(a.context_used) / 1000)}k tokens, idle ${Math.round(idleMs / 60_000)}m) to keep context lean.`;
       }
@@ -830,6 +831,7 @@ export class Board {
     const subs = Number(this.one("SELECT count(*) AS n FROM subscriptions WHERE agent = ?", current.name)?.n) || 0;
     const later = Number(this.one("SELECT count(*) AS n FROM later WHERE sender = ?", current.name)?.n) || 0;
     const inbox = Number(this.one("SELECT count(*) AS n FROM inbox WHERE agent = ?", current.name)?.n) || 0;
+    this.sql.exec("DELETE FROM ci_watches WHERE agent = ?", current.name);
     this.sql.exec("DELETE FROM subscriptions WHERE agent = ?", current.name);
     this.sql.exec("DELETE FROM later WHERE sender = ?", current.name);
     this.sql.exec("DELETE FROM inbox WHERE agent = ?", current.name);
