@@ -187,15 +187,16 @@ struct AgentIcon: View {
 
     var body: some View {
         let _ = Perf.count("body.AgentIcon")
-        BadgeMark(look: look, size: size, monochrome: monochrome)
+        let isWorking = (state == .working || state == .speaking) && !look.hollow
+        BadgeMark(look: look, size: size, monochrome: monochrome, working: isWorking)
             .overlay {
-                if (state == .working || state == .speaking) && !look.hollow {
+                if isWorking {
                     BadgeRing(hex: look.hex, size: size, monochrome: monochrome)
                 }
             }
             .overlay(alignment: .topTrailing) {
                 if state == .asking || unread {
-                    Circle().fill(state == .asking ? Color.orange : Color.accentColor)
+                    Circle().fill(state == .asking ? Color.orange : (monochrome ? Color.white : Color.accentColor))
                         .frame(width: max(8, size * 0.32), height: max(8, size * 0.32))
                         .overlay(Circle().stroke(monochrome ? Color.accentColor : Color.paper, lineWidth: 2))
                         .offset(x: size * 0.06, y: -size * 0.06)

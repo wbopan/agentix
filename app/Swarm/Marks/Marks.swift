@@ -8,11 +8,11 @@ import UIKit
 // Compiled into the app and into the notification service extension (NotificationService/), which
 // draws the sender's badge on a pushed message. Nothing here may reach app-only types.
 
-/// The badges of agents and conversations: a tinted disc with
-/// a two-tone line glyph that says what the agent does. No face: two ink-dot eyes were tried and
-/// taken out (the user, the same day). The glyph stays still; working shows as a spinner at the corner
-/// (`AgentIcon`). `Web/badge-data.js` holds the
-/// glyphs, palette and naming rules, built by `scripts/badge_tables.js` (a `window.BADGE_DATA = {...};`
+/// The badges of agents and conversations: bare jewel-colored vector glyphs with a subtle
+/// translucent interior tint that say what the agent does (no face, no opaque pastel disc).
+/// The glyph stays still; working shows as a spinning rim arc (`AgentIcon`) while slightly
+/// tightening glyph scale so every glyph clears the arc. `Web/badge-data.js` holds the glyphs,
+/// palette and naming rules, built by `scripts/badge_tables.js` (a `window.BADGE_DATA = {...};`
 /// line, read here as JSON); `Web/badge.js` draws the same tables in the page.
 enum Badge {
     struct Glyph {
@@ -169,13 +169,17 @@ enum Badge {
     /// low-noise across compact lists, headers, and inline mentions.
     /// `hollow` (a subagent): a dashed ring and the bare line art, no interior fill.
     /// `monochrome`: pure white glyph and translucent fill for high contrast over accent selection pills.
-    static func draw(_ g: inout GraphicsContext, look: Look, side: CGFloat, dark: Bool, monochrome: Bool = false) {
+    /// `working`: tightens glyph scale (`0.68` / `0.72`) so all 63 glyphs clear the spinning `BadgeRing`.
+    static func draw(_ g: inout GraphicsContext, look: Look, side: CGFloat, dark: Bool, monochrome: Bool = false, working: Bool = false) {
         let c = colors(look.hex, dark: dark)
         let strokeColor = monochrome ? Color.white : c.ink
         let fillColor = monochrome ? Color.white.opacity(0.22) : c.fill
         let small = side <= 20
-        let gs: CGFloat = look.hollow ? (small ? 0.80 : 0.74) : (small ? 0.88 : 0.84)
-        let sw: CGFloat = (small ? 1.85 : side <= 26 ? 1.7 : 1.55) / gs
+        let gs: CGFloat = look.hollow
+            ? (small ? 0.80 : 0.74)
+            : (working ? (small ? 0.68 : 0.72) : (small ? 0.88 : 0.84))
+        let baseStroke: CGFloat = working ? (small ? 1.7 : 1.55) : (small ? 1.85 : side <= 26 ? 1.7 : 1.55)
+        let sw: CGFloat = baseStroke / gs
         var l = g
         l.scaleBy(x: side / 24, y: side / 24)
         if look.hollow {
