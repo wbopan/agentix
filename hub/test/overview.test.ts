@@ -683,11 +683,13 @@ describe("GET /v1/sessions/:id/overview", () => {
     expect(byName.get("fresh-unread")?.status).toBe("ready");
     expect(byName.get("fresh-unread")?.unread).toBe(true);
 
-    // Ordering: Needs Attention (fresh-unread, live-ask — both same created, name asc) -> Done (recent-idle) -> Earlier (stale tracks).
+    // Ordering: Needs Attention (fresh-unread, live-ask — both same created, name asc) -> Done (recent-idle)
+    // -> Earlier sorted by last_ts desc (26h stale-approval/stale-card ahead of 6d stale-unread).
     const order = parsed.tracks.map((t) => t.name);
     expect(order.slice(0, 2).sort()).toEqual(["fresh-unread", "live-ask"]);
     expect(order.indexOf("fresh-unread")).toBeLessThan(order.indexOf("recent-idle"));
-    expect(order.indexOf("recent-idle")).toBeLessThan(order.indexOf("stale-unread"));
+    expect(order.indexOf("recent-idle")).toBeLessThan(order.indexOf("stale-approval"));
+    expect(order.indexOf("stale-card")).toBeLessThan(order.indexOf("stale-unread"));
   });
 
   it("filters dev-pipeline PR/CI/commit and machine API URLs from references without false-positiving human docs, preserves Markdown titles and balanced parens, and trims CJK/Markdown punctuation", async () => {

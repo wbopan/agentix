@@ -2,12 +2,13 @@ import XCTest
 @testable import AgentixCore
 
 final class OverviewTests: XCTestCase {
-    func testPartitionTrackSectionsSeparatesAndSortsEverySectionByCreatedDesc() {
+    func testPartitionTrackSectionsSortsActiveSectionsByCreatedAndEarlierByLastEvent() {
         let now: Double = 1_000_000
         let tracks: [OverviewTrack] = [
-            // Earlier (>24h): newer-created sorts ahead even when lastTs is older.
-            OverviewTrack(name: "t-old-a", displayName: "Old A", status: .idle, created: now - 40 * 3600, lastTs: now - 30 * 3600),
-            OverviewTrack(name: "t-old-b", displayName: "Old B", status: .idle, created: now - 35 * 3600, lastTs: now - 32 * 3600),
+            // Earlier (>24h): long-lived thread created 10d ago that finished 25h ago must land at row 1
+            // ahead of a newer-created thread that finished 32h ago.
+            OverviewTrack(name: "t-old-longlived", displayName: "Long-Lived", status: .idle, created: now - 10 * 86_400, lastTs: now - 25 * 3600),
+            OverviewTrack(name: "t-old-short", displayName: "Short Earlier", status: .idle, created: now - 35 * 3600, lastTs: now - 32 * 3600),
             // Working (live + scheduled watches): all sorted strictly by created desc, not live-vs-watch or nextWake.
             OverviewTrack(name: "t-watch-late", displayName: "Monitor Late", status: .idle, created: now - 1000, lastTs: now - 600, nextWake: now + 7200),
             OverviewTrack(name: "t-watch-soon", displayName: "Monitor Soon", status: .idle, created: now - 3000, lastTs: now - 120, nextWake: now + 1800),
@@ -25,7 +26,7 @@ final class OverviewTests: XCTestCase {
         XCTAssertEqual(sections.needsAttention.map(\.name), ["t-ready-newer", "t-ask-older"])
         XCTAssertEqual(sections.working.map(\.name), ["t-watch-late", "t-watch-busy", "t-watch-soon"])
         XCTAssertEqual(sections.done.map(\.name), ["t-done-newest", "t-done-a", "t-done-b"])
-        XCTAssertEqual(sections.earlier.map(\.name), ["t-old-b", "t-old-a"])
+        XCTAssertEqual(sections.earlier.map(\.name), ["t-old-longlived", "t-old-short"])
     }
 
     func testPartitionTrackSectionsExpiresStaleSignalsAndStabilizesOrderAgainstLastWork() {
