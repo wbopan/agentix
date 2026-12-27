@@ -249,4 +249,34 @@ struct PreviewAnnotationTests {
         #expect(touch.size.height == InlineReplyLayout.touchHeight)
         #expect(touch.origin.y == 220 - InlineReplyLayout.touchHeight - InlineReplyLayout.touchGap)
     }
+
+    @Test func inlineReplyLayoutMultiLineStaysStrictlyAboveLine1AndFallsBackBelowLastLine() {
+        let container = CGSize(width: 960, height: 700)
+        // Multi-line selection spanning 3 lines (y = 260..332).
+        let multi = CGRect(x: 110, y: 260, width: 520, height: 72)
+        let above = InlineReplyLayout.place(
+            containerSize: container,
+            selectionRect: multi,
+            topLimit: 60,
+            bottomLimit: 620,
+            isTouch: false
+        )
+        #expect(above.placedAbove == true)
+        #expect(above.origin.y + above.size.height == multi.minY - InlineReplyLayout.macGap)
+        #expect(above.origin.y + above.size.height < multi.minY)
+
+        // When line 1 sits right below the macOS header (no room above), fallback must sit below
+        // line 3 (`multi.maxY + gap`), never overlapping line 2.
+        let nearTop = CGRect(x: 110, y: 68, width: 520, height: 72)
+        let below = InlineReplyLayout.place(
+            containerSize: container,
+            selectionRect: nearTop,
+            topLimit: 60,
+            bottomLimit: 620,
+            isTouch: false
+        )
+        #expect(below.placedAbove == false)
+        #expect(below.origin.y == nearTop.maxY + InlineReplyLayout.macGap)
+        #expect(below.origin.y > nearTop.maxY)
+    }
 }

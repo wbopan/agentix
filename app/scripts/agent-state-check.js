@@ -1382,3 +1382,24 @@ if (bad) process.exit(1);
   }
   console.log("macOS session-switch white-flash lint: PASSED");
 }
+
+// Selection annotator overlay safe-area parity guard:
+// Both MacSelectionAnnotatorHostView and IOSSelectionAnnotatorHostView must strip container
+// safeAreaRegions so SwiftUI coordinates match full-bleed WKWebView JS getBoundingClientRect()
+// without shifting the inline Reply capsule downward by the window toolbar / status bar inset.
+{
+  const macHostSrc = fs.readFileSync(swiftPath("Platform/Mac/MacChatWebHost.swift"), "utf8");
+  const iosHostSrc = fs.readFileSync(swiftPath("WebHost/IOSChatWebHost.swift"), "utf8");
+  const problems = [];
+  if (!/hostingView\.safeAreaRegions\s*=\s*\[\s*\]/.test(macHostSrc)) {
+    problems.push("MacChatWebHost.swift: MacSelectionAnnotatorHostView must set hostingView.safeAreaRegions = []");
+  }
+  if (!/hostingController\.safeAreaRegions\s*=\s*\[\s*\]/.test(iosHostSrc)) {
+    problems.push("IOSChatWebHost.swift: IOSSelectionAnnotatorHostView must set hostingController.safeAreaRegions = []");
+  }
+  if (problems.length) {
+    console.error("selection annotator safe-area parity guard FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("selection annotator safe-area parity lint: PASSED");
+}

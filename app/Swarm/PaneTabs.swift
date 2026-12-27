@@ -451,14 +451,20 @@ final class WebTab: Identifiable {
             var range = sel.getRangeAt(0);
             lastRange = range.cloneRange();
             var rects = range.getClientRects();
+            var minLeft = Infinity, minTop = Infinity, maxRight = -Infinity, maxBottom = -Infinity;
             for (var ri = 0; ri < rects.length; ri++) {
               var rr = rects[ri];
               if (rr.width < 1 || rr.height < 4) continue;
               if (rr.bottom > 0 && rr.top < vh && rr.right > 0 && rr.left < vw) {
                 anyVisible = true;
-                rect = { x: rr.left, y: rr.top, w: rr.width, h: rr.height };
-                break;
+                if (rr.left < minLeft) minLeft = rr.left;
+                if (rr.top < minTop) minTop = rr.top;
+                if (rr.right > maxRight) maxRight = rr.right;
+                if (rr.bottom > maxBottom) maxBottom = rr.bottom;
               }
+            }
+            if (anyVisible) {
+              rect = { x: minLeft, y: minTop, w: Math.max(1, maxRight - minLeft), h: Math.max(1, maxBottom - minTop) };
             }
             if (!anyVisible) {
               var br = range.getBoundingClientRect();

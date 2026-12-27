@@ -905,6 +905,7 @@ struct WebSelectionAnnotatorOverlay: View {
                     anchor.onClearSelection?()
                 }
             )
+            .ignoresSafeArea()
         }
     }
 }

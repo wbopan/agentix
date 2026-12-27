@@ -462,15 +462,6 @@ private func extractPDFSelection(from pdfView: PDFView, topInset: CGFloat = 0) -
 
     var anchorRect: CGRect?
     if let firstPage {
-        let firstLine = sel.selectionsByLine().first ?? sel
-        let pageRect = firstLine.bounds(for: firstPage)
-        let converted = pdfView.convert(pageRect, from: firstPage)
-#if os(macOS)
-        let topY = pdfView.isFlipped ? converted.minY : (pdfView.bounds.height - converted.maxY)
-        let rect = CGRect(x: converted.minX, y: topY, width: converted.width, height: converted.height)
-#else
-        let rect = converted
-#endif
         let visibleTop = max(0, topInset)
         let visibleBounds = CGRect(
             x: 0,
@@ -478,7 +469,24 @@ private func extractPDFSelection(from pdfView: PDFView, topInset: CGFloat = 0) -
             width: pdfView.bounds.width,
             height: max(0, pdfView.bounds.height - visibleTop)
         )
-        guard rect.intersects(visibleBounds) else { return nil }
+        let lineSelections = sel.selectionsByLine()
+        let candidates = lineSelections.isEmpty ? [sel] : lineSelections
+        var unionRect: CGRect?
+        for line in candidates {
+            guard line.pages.contains(firstPage) else { continue }
+            let pageRect = line.bounds(for: firstPage)
+            guard pageRect.width > 0.5, pageRect.height > 0.5 else { continue }
+            let converted = pdfView.convert(pageRect, from: firstPage)
+#if os(macOS)
+            let topY = pdfView.isFlipped ? converted.minY : (pdfView.bounds.height - converted.maxY)
+            let rect = CGRect(x: converted.minX, y: topY, width: converted.width, height: converted.height)
+#else
+            let rect = converted
+#endif
+            guard rect.intersects(visibleBounds) else { continue }
+            unionRect = unionRect.map { $0.union(rect) } ?? rect
+        }
+        guard let rect = unionRect else { return nil }
         anchorRect = rect
     }
 

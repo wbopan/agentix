@@ -422,9 +422,12 @@ test("persistent CSS highlight excludes non-selectable chrome and offscreen scro
     window.SwarmChat.receive({ type: "init", platform: "mac", hardwareKeyboard: true, lang: "en", nativeAnnotator: true });
     window.SwarmChat.receive({ type: "patch", sessionId: "selection", upsert: filler });
   });
+  await expect(page.locator(".agent-body")).toHaveCount(29);
   // Select across first user message and agent message (spanning .turn-source / .time-sep chrome).
   await page.evaluate(async () => {
     window.dispatchEvent(new WheelEvent("wheel", { deltaY: -20 }));
+    window.scrollTo(0, 0);
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     window.scrollTo(0, 0);
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     const start = document.querySelector(".user-text")!.firstChild!;
@@ -659,3 +662,79 @@ for (const cross of [false, true]) {
     await checkActions(page, expected);
   });
 }
+
+test("multi-line selection starting mid-line anchors strictly above line 1 without overlapping line 2 @gate", async ({ page }) => {
+  await page.evaluate(() => {
+    window.SwarmChat.receive({
+      type: "setSession", sessionId: "multiline-anchor", state: "idle",
+      items: [
+        { id: "pad1", ord: 1, kind: "user", text: "Preceding prompt so the target message has clear vertical room above line 1." },
+        { id: "pad2", ord: 2, kind: "agent", text: "Short acknowledgement paragraph.\n\nSecond spacer line before the target block." },
+        {
+          id: "m1", ord: 3, kind: "agent",
+          text: "First paragraph prefix before the mid-line selection starts right here and wraps cleanly across multiple lines so line two and line three are all part of the selected range.\n\n- Bullet item two continues the multi-line selection cleanly across the full column width.\n- Bullet item three completes the multi-line block.",
+        },
+      ],
+    });
+  });
+  await expect(page.locator(".agent-body li").last()).toBeVisible();
+
+  const metrics = await page.evaluate(() => {
+    const bodies = document.querySelectorAll(".agent-body");
+    const targetBody = bodies[bodies.length - 1]!;
+    const p = targetBody.querySelector("p")!;
+    const pText = p.firstChild as Text;
+    const lastLi = targetBody.querySelector("li:last-child")!;
+    const liText = lastLi.firstChild as Text;
+    const startIdx = Math.max(0, pText.data.indexOf("starts right here"));
+    const r = document.createRange();
+    r.setStart(pText, startIdx);
+    r.setEnd(liText, liText.data.length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+    document.dispatchEvent(new Event("selectionchange"));
+    const rects = Array.from(r.getClientRects()).filter((rr) => rr.width > 1 && rr.height > 4);
+    const line1Top = Math.min(...rects.map((rr) => rr.top));
+    const lastBottom = Math.max(...rects.map((rr) => rr.bottom));
+    return { line1Top, lastBottom, rectCount: rects.length };
+  });
+
+  await expectReplyCapsuleReady(page);
+  const pillBox = await page.locator("#selection-reply").boundingBox();
+  expect(pillBox).not.toBeNull();
+  expect(metrics.rectCount).toBeGreaterThanOrEqual(3);
+  expect(metrics.line1Top).toBeGreaterThan(80);
+  // Capsule bottom must sit strictly above line 1 top by at least the 8px gap (rounding tolerance 1px).
+  expect(pillBox!.y + pillBox!.height).toBeLessThanOrEqual(metrics.line1Top - 7);
+
+  // Also verify nativeAnnotator IPC payload reports rect.y = firstLine.top and rect.y + rect.h = lastLine.bottom.
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => {
+    window.__swarmSent.length = 0;
+    window.SwarmChat.receive({ type: "init", platform: "mac", hardwareKeyboard: true, lang: "en", nativeAnnotator: true });
+    const bodies = document.querySelectorAll(".agent-body");
+    const targetBody = bodies[bodies.length - 1]!;
+    const p = targetBody.querySelector("p")!;
+    const pText = p.firstChild as Text;
+    const lastLi = targetBody.querySelector("li:last-child")!;
+    const liText = lastLi.firstChild as Text;
+    const startIdx = Math.max(0, pText.data.indexOf("starts right here"));
+    const r = document.createRange();
+    r.setStart(pText, startIdx);
+    r.setEnd(liText, liText.data.length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await expect.poll(async () => page.evaluate(() =>
+    window.__swarmSent.some((m) => m.action === "selectionAnchor" && m.visible === true)
+  )).toBe(true);
+  const anchor = await page.evaluate(() =>
+    window.__swarmSent.filter((m) => m.action === "selectionAnchor" && m.visible === true).at(-1)
+  );
+  const rect = anchor?.rect as { x: number; y: number; w: number; h: number };
+  expect(Math.abs(rect.y - Math.round(metrics.line1Top))).toBeLessThanOrEqual(1);
+  expect(Math.abs((rect.y + rect.h) - Math.round(metrics.lastBottom))).toBeLessThanOrEqual(2);
+});
