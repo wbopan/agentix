@@ -1719,10 +1719,20 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         return false
     }
 
+    var canHandleUnfocusedEnter: Bool {
+        !isHidden
+            && window != nil
+            && config.screen == .chat
+            && !config.readOnly
+            && voice.phase == .idle
+            && complete == nil
+            && HardwareKeyboard.isConnected
+            && canSendNow
+    }
+
     /// Enter while no field has the cursor sends the draft waiting in the composer.
     func handleUnfocusedEnter() -> Bool {
-        guard !config.readOnly, config.screen != .none, voice.phase == .idle, HardwareKeyboard.isConnected,
-              canSendNow else { return false }
+        guard canHandleUnfocusedEnter else { return false }
         focus(quiet: true)
         submit("steer")
         return true

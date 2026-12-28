@@ -66,6 +66,7 @@ enum WebAction: Sendable {
     case copyText(text: String)
     case showMarkdown(text: String)
     case annotateText(DraftAnnotation)
+    case unfocusedEnter
     case retryLoad
     case openAgentMenu(sessionId: String?, rect: CGRect, tab: String? = nil)
     /// The model picker (ModelPicker.swift) at the chip above the composer or at +.
@@ -598,7 +599,10 @@ final class ChatWebHost {
             ) else { return false }
             if let composer = self.composer {
                 let added = composer.addAnnotation(ann, focus: false, unique: false)
-                if added { Haptics.success() }
+                if added {
+                    self.onInteraction?()
+                    Haptics.success()
+                }
                 return added
             } else {
                 self.onInteraction?()

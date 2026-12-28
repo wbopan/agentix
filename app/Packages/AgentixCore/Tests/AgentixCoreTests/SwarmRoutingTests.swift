@@ -187,4 +187,79 @@ struct SwarmRoutingTests {
             "follows replacements -> boardRetired -> boardIDs (over stale boardSessions) -> replacements"
         )
     }
+
+    @Test("Unfocused Return-to-send routing and safety boundaries")
+    func unfocusedEnterTargetPolicy() {
+        func eval(
+            hasActiveChat: Bool = true,
+            hasPage: Bool = false,
+            isWindowKey: Bool = true,
+            hasModalOrSheet: Bool = false,
+            hasPalette: Bool = false,
+            hasOverlay: Bool = false,
+            hasInlineReply: Bool = false,
+            isVoiceRecording: Bool = false,
+            inDefaultRunLoopMode: Bool = true,
+            responder: UnfocusedEnterResponder = .passive,
+            isPaneActive: Bool = false,
+            paneVisible: Bool = false,
+            paneCoversMain: Bool = false,
+            hasPaneMember: Bool = false,
+            mainCanSend: Bool = true,
+            paneCanSend: Bool = false
+        ) -> UnfocusedEnterTarget? {
+            SwarmRouting.unfocusedEnterTarget(
+                hasActiveChat: hasActiveChat,
+                hasPage: hasPage,
+                isWindowKey: isWindowKey,
+                hasModalOrSheet: hasModalOrSheet,
+                hasPalette: hasPalette,
+                hasOverlay: hasOverlay,
+                hasInlineReply: hasInlineReply,
+                isVoiceRecording: isVoiceRecording,
+                inDefaultRunLoopMode: inDefaultRunLoopMode,
+                responder: responder,
+                isPaneActive: isPaneActive,
+                paneVisible: paneVisible,
+                paneCoversMain: paneCoversMain,
+                hasPaneMember: hasPaneMember,
+                mainCanSend: mainCanSend,
+                paneCanSend: paneCanSend
+            )
+        }
+
+        // Core positive cases.
+        #expect(eval() == .main, "passive responder with sendable main draft sends main chat")
+        #expect(eval(paneVisible: true, mainCanSend: true) == .main,
+                "split right pane (Overview/File/Web) beside visible main chat sends main chat")
+        #expect(eval(isPaneActive: true, paneVisible: true, hasPaneMember: true, mainCanSend: true, paneCanSend: true) == .pane,
+                "active right-pane member chat with draft sends pane chat")
+        #expect(eval(paneVisible: true, paneCoversMain: true, hasPaneMember: true, mainCanSend: true, paneCanSend: true) == .pane,
+                "narrow full-width member pane sends pane chat even if paneFocused flag lagged")
+
+        // Empty / inactive draft guards.
+        #expect(eval(mainCanSend: false, paneCanSend: false) == nil, "empty composer does nothing")
+        #expect(eval(isPaneActive: true, paneVisible: true, hasPaneMember: true, mainCanSend: true, paneCanSend: false) == nil,
+                "active empty member pane never silently sends dimmed main chat")
+        #expect(eval(isPaneActive: false, paneVisible: true, hasPaneMember: true, mainCanSend: false, paneCanSend: true) == nil,
+                "active empty main chat never silently sends dimmed member pane")
+        #expect(eval(paneVisible: true, paneCoversMain: true, hasPaneMember: false, mainCanSend: true) == nil,
+                "full-width non-member overlay pane never silently sends covered main composer")
+        #expect(eval(isPaneActive: true, paneVisible: false, hasPaneMember: true, mainCanSend: false, paneCanSend: true) == nil,
+                "hidden member pane never sends")
+
+        // Safety boundaries: screen, modals, overlays, inline replies, voice, tracking loops, responders.
+        #expect(eval(hasActiveChat: false) == nil, "no active chat")
+        #expect(eval(hasPage: true) == nil, "Wiki/Runtime/Channels page blocks unfocused send")
+        #expect(eval(isWindowKey: false) == nil, "non-key window never sends")
+        #expect(eval(hasModalOrSheet: true) == nil, "modal sheet, alert, or popover blocks send")
+        #expect(eval(hasPalette: true) == nil, "Command Center owns Return")
+        #expect(eval(hasOverlay: true) == nil, "overlay sheet/prompt blocks send")
+        #expect(eval(hasInlineReply: true) == nil, "active inline Reply / selection anchor / region overlay owns Return")
+        #expect(eval(isVoiceRecording: true) == nil, "voice recording owns Return")
+        #expect(eval(inDefaultRunLoopMode: false) == nil, "menu tracking / modal panel run loop blocks send")
+        #expect(eval(responder: .textOrControl) == nil, "native text field, IME, or editing control owns Return")
+        #expect(eval(responder: .webView) == nil, "WKWebView handles Return via JS pageOwnsKey or web page")
+        #expect(eval(responder: .remoteDesktop) == nil, "Remote Desktop view owns Return")
+    }
 }

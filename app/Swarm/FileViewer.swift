@@ -359,6 +359,8 @@ struct FileViewerView: View {
                 Pasteboard.string = text
             case .annotateText(let annotation):
                 _ = nav.deliverPreviewAnnotation(annotation)
+            case .unfocusedEnter:
+                _ = nav.handleUnfocusedEnter(model: model, from: host.inner.webView)
             case .fileState(let viewKind, let mode, let canToggle, let wrap, let headings, let source):
                 controller?.viewKind = viewKind
                 controller?.mode = mode

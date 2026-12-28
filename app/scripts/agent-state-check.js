@@ -1403,3 +1403,54 @@ if (bad) process.exit(1);
   }
   console.log("selection annotator safe-area parity lint: PASSED");
 }
+
+// Unfocused Return-to-send guard:
+// Submitting sendable composer content on unmodified Return when focus is outside the composer
+// must route through SwarmRouting.unfocusedEnterTarget, classify native responders safely
+// (never stealing Return from text inputs, IME, controls, WKWebView, or Remote Desktop),
+// release inline Reply first responder cleanly to the window on dismiss, and gate WebView
+// `composerKey: enter` on `selectionAnchor.current == nil`.
+{
+  const keyMonSrc = fs.readFileSync(swiftPath("Platform/Mac/MacKeyMonitor.swift"), "utf8");
+  const shortcutsSrc = fs.readFileSync(swiftPath("Shortcuts.swift"), "utf8");
+  const macComposerSrc = fs.readFileSync(swiftPath("Platform/Mac/MacComposer.swift"), "utf8");
+  const macHostSrc = fs.readFileSync(swiftPath("Platform/Mac/MacChatWebHost.swift"), "utf8");
+  const replySrc = fs.readFileSync(swiftPath("InlineReplyCapsule.swift"), "utf8");
+  const deliverySrc = fs.readFileSync(swiftPath("WebHost/ChatWebHostDelivery.swift"), "utf8");
+  const problems = [];
+
+  if (!keyMonSrc.includes("func startUnfocusedEnter(")
+      || !keyMonSrc.includes("func classifyUnfocusedEnterResponder(")
+      || !keyMonSrc.includes("event.isReturn, !event.hasEditingModifiers, !event.isARepeat")
+      || !keyMonSrc.includes("hasMarkedText()")
+      || !keyMonSrc.includes("current is WKWebView")
+      || !keyMonSrc.includes("responder is NSText")) {
+    problems.push("MacKeyMonitor.swift: must expose startUnfocusedEnter and classifyUnfocusedEnterResponder guarding modifiers, repeats, IME, NSText, and WKWebView");
+  }
+  if (!shortcutsSrc.includes("SwarmRouting.unfocusedEnterTarget(")
+      || !shortcutsSrc.includes("unfocusedEnterKeys.startUnfocusedEnter")
+      || !shortcutsSrc.includes("ModelPickerPresenter.hasShownPopover(in: window)")
+      || !shortcutsSrc.includes("RunLoop.current.currentMode == .default")
+      || !shortcutsSrc.includes("hasActiveInlineReply")) {
+    problems.push("Shortcuts.swift: KeyboardHost/Nav must route unfocused Return through SwarmRouting.unfocusedEnterTarget with modal/popover/run-loop/inline-reply guards");
+  }
+  if (!macComposerSrc.includes("var canHandleUnfocusedEnter: Bool")
+      || !macComposerSrc.includes("state.inspectedAnnotationID == nil")
+      || !macComposerSrc.includes("state.completion == nil")) {
+    problems.push("MacComposer.swift: canHandleUnfocusedEnter must guard inspectedAnnotationID, completion, modals, and canSendNow");
+  }
+  if (!macHostSrc.includes("win.makeFirstResponder(nil)")
+      || !replySrc.includes("override func viewWillMove(toWindow newWindow: NSWindow?)")
+      || !replySrc.includes("win.makeFirstResponder(nil)")) {
+    problems.push("MacChatWebHost.swift / InlineReplyCapsule.swift: inline Reply dismissal must resign first responder cleanly via makeFirstResponder(nil)");
+  }
+  const enterCase = deliverySrc.split('case "enter":')[1]?.split('case "escape":')[0] || "";
+  if (!enterCase.includes("selectionAnchor.current == nil") || !enterCase.includes(".unfocusedEnter")) {
+    problems.push("ChatWebHostDelivery.swift: composerKey enter must guard selectionAnchor.current == nil and route through .unfocusedEnter");
+  }
+  if (problems.length) {
+    console.error("unfocused Return-to-send guard FAILED:\n  " + problems.join("\n  "));
+    process.exit(1);
+  }
+  console.log("unfocused Return-to-send lint: PASSED");
+}
