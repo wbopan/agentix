@@ -203,6 +203,26 @@ test("double-click keeps Reply clickable for the selected word @gate", async ({ 
     .toMatchObject({ text: "first", note: "Why?" });
 });
 
+test("leaving WebKit before double-click settles cancels native Reply @gate", async ({ page }) => {
+  await page.evaluate(() => {
+    window.SwarmChat.receive({ type: "init", platform: "mac", hardwareKeyboard: true, nativeAnnotator: true });
+  });
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 1000);
+  const target = page.locator(".agent-body p").first();
+  await target.dblclick({ position: { x: 44, y: 10 } });
+  await page.clock.runFor(80);
+  expect(await page.evaluate(() => String(getSelection()).trim())).toBe("first");
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await page.clock.runFor(400);
+  expect(await page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor" && m.visible))).toEqual([]);
+  await page.clock.resume();
+  await target.dblclick({ position: { x: 90, y: 10 } });
+  await expect.poll(() => page.evaluate(() => window.__swarmSent.filter(m => m.action === "selectionAnchor").at(-1)))
+    .toMatchObject({ visible: true, text: "approach" });
+});
+
 test("Mac double-click keeps the native Reply anchor through scroll and focus transfer @gate", async ({ page }) => {
   await page.evaluate(() => {
     window.SwarmChat.receive({ type: "init", platform: "mac", hardwareKeyboard: true, lang: "en", nativeAnnotator: true });

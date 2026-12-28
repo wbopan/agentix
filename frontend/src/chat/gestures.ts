@@ -834,9 +834,11 @@ export function createGestureController(deps: GestureDeps) {
 
   function onNativeScroll() {
     if (deps.getPlatform() === "mac" && nativeAnchor.mightBeOpen) {
-      // Keep the same native field while the selection moves. Only an offscreen
-      // selection needs a scrolling hide, even during the focus handoff.
-      if (!pillSuppressed && !isPointerSelecting) scheduleSelectionSync();
+      // Measure at the scroll position WebKit reported. By the next frame the
+      // transcript may have re-pinned or the Reply field may have taken focus.
+      if (pillSuppressed || isPointerSelecting) return;
+      if (selectionRaf) cancelAnimationFrame(selectionRaf);
+      syncSelectionUI();
       return;
     }
     nativeAnchor.handleScroll(() => !pillSuppressed && !isPointerSelecting, scheduleSelectionSync);
@@ -876,10 +878,12 @@ export function createGestureController(deps: GestureDeps) {
   }, { capture: true, passive: true });
 
   window.addEventListener("blur", () => {
-    if (selectionRaf && !(deps.getPlatform() === "mac" && nativeAnchor.mightBeOpen)) {
-      cancelAnimationFrame(selectionRaf);
-      selectionRaf = 0;
+    // Before the double-click settles there is no Reply field to take focus.
+    if (doubleClickTimer) {
+      cancelDoubleClickTimer();
+      pillSuppressed = true;
     }
+    if (selectionRaf) { cancelAnimationFrame(selectionRaf); selectionRaf = 0; }
     nativeAnchor.cancelPendingScroll();
     isPointerSelecting = false;
     setIsSelecting(false);

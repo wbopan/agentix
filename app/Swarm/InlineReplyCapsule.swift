@@ -474,7 +474,7 @@ private final class InlineReplyNSTextView: NSTextView {
         attemptFocusNow()
     }
 
-    private func attemptFocusNow(triggeredByDoubleClick: Bool = false) {
+    private func attemptFocusNow(doubleClickTime: TimeInterval? = nil) {
         guard let token = pendingFocusToken, let win = window, isEditable else { return }
         guard lastFocusedToken != token else { return }
         // Never steal first responder mid-drag (e.g. while dragging across PDFKit/WebKit text);
@@ -483,11 +483,11 @@ private final class InlineReplyNSTextView: NSTextView {
         if (NSEvent.pressedMouseButtons & 1) != 0 {
             if mouseUpMonitor == nil {
                 mouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
-                    let isDouble = event.clickCount == 2
+                    let clickTime = event.clickCount == 2 ? event.timestamp : nil
                     MainActor.assumeIsolated {
                         self?.clearMouseUpMonitor()
                         DispatchQueue.main.async { [weak self] in
-                            self?.attemptFocusNow(triggeredByDoubleClick: isDouble)
+                            self?.attemptFocusNow(doubleClickTime: clickTime)
                         }
                     }
                     return event
@@ -496,9 +496,11 @@ private final class InlineReplyNSTextView: NSTextView {
             return
         }
         clearMouseUpMonitor()
-        let isDoubleClick = triggeredByDoubleClick
-            || (NSApp.currentEvent?.type == .leftMouseUp && NSApp.currentEvent?.clickCount == 2)
-        if isDoubleClick {
+        // WebKit may have already waited for a third click before sending the anchor.
+        let event = NSApp.currentEvent
+        let clickTime = doubleClickTime ?? (event?.type == .leftMouseUp && event?.clickCount == 2 ? event?.timestamp : nil)
+        let remaining = clickTime.map { 0.22 - max(0, ProcessInfo.processInfo.systemUptime - $0) } ?? 0
+        if remaining > 0 {
             clearDoubleClickDefer()
             mouseDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
                 let isTriple = event.clickCount >= 3
@@ -508,7 +510,7 @@ private final class InlineReplyNSTextView: NSTextView {
                     if isTriple {
                         // A third click on a single-word line may keep the same selectionKey; wait
                         // for its matching mouseUp and focus immediately so the capsule never stays unfocused.
-                        self.attemptFocusNow(triggeredByDoubleClick: false)
+                        self.attemptFocusNow()
                     }
                 }
                 return event
@@ -521,7 +523,7 @@ private final class InlineReplyNSTextView: NSTextView {
                 }
             }
             doubleClickDeferItem = item
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: item)
+            DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: item)
             return
         }
         clearDoubleClickDefer()
