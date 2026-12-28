@@ -229,10 +229,10 @@ final class ChatMediaCache {
     private let maxDraftBytes = 32 * 1024 * 1024
     /// Cap single items stored in the 64 MB RAM cache so large PDFs stay on disk without evicting inline images.
     private let maxMemoryEntryBytes = 16 * 1024 * 1024
-    /// Minimum age before a disk-cached inline `/v1/fs/...` image triggers a gentle background ETag check.
-    private let inlineRevalidateAge: TimeInterval = 300
+    /// Minimum age before a disk-cached mutable inline image triggers a gentle background ETag check.
+    private let inlineRevalidateAge: TimeInterval = 30
     private var inFlight: [String: Task<CachedBytes?, Never>] = [:]
-    private var inFlightValidated: [String: Task<ValidatedFileResult, Error>] = [:]
+    private let inFlightValidated = CancellableInFlightMap<String, ValidatedFileResult>()
     private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
 
     private init() {
@@ -259,12 +259,17 @@ final class ChatMediaCache {
 
     func storeRemote(_ data: Data, mime: String, for apiPath: String, etag: String? = nil, persistToDisk: Bool = true) {
         let key = Self.normalizeAPIPath(apiPath)
-        if data.count <= maxMemoryEntryBytes {
+        if !data.isEmpty && data.count <= maxMemoryEntryBytes {
             bytesCache.setObject(Box(data: data, mime: mime), forKey: key as NSString, cost: data.count)
+        } else {
+            bytesCache.removeObject(forKey: key as NSString)
         }
         if persistToDisk && MediaURLPolicy.isDiskCacheableAPIPath(key) {
             Task.detached(priority: .utility) {
                 _ = Self.remoteDiskStore.store(data: data, mime: mime, etag: etag, for: key)
+                if Self.remoteDiskStore.consumeOpportunisticTrim() {
+                    Self.remoteDiskStore.trim()
+                }
             }
         }
     }
@@ -417,8 +422,9 @@ final class ChatMediaCache {
     func cachedFileEntry(for apiPath: String) async -> RemoteMediaEntry? {
         let key = Self.normalizeAPIPath(apiPath)
         guard MediaURLPolicy.isDiskCacheableAPIPath(key) else { return nil }
+        let now = Date().timeIntervalSince1970
         return await Task.detached(priority: .userInitiated) {
-            Self.remoteDiskStore.entry(for: key)
+            Self.remoteDiskStore.entry(for: key, touchAt: now)
         }.value
     }
 
@@ -426,8 +432,9 @@ final class ChatMediaCache {
     func cachedFileData(for apiPath: String) async -> (entry: RemoteMediaEntry, data: Data)? {
         let key = Self.normalizeAPIPath(apiPath)
         guard MediaURLPolicy.isDiskCacheableAPIPath(key) else { return nil }
+        let now = Date().timeIntervalSince1970
         let hit = await Task.detached(priority: .userInitiated) {
-            Self.remoteDiskStore.readData(for: key)
+            Self.remoteDiskStore.readData(for: key, touchAt: now)
         }.value
         if let hit, hit.data.count <= maxMemoryEntryBytes {
             bytesCache.setObject(Box(data: hit.data, mime: hit.entry.mime), forKey: key as NSString, cost: hit.data.count)
@@ -446,18 +453,14 @@ final class ChatMediaCache {
 
     /// Fetches or revalidates a remote file using `If-None-Match` when an `ETag` is cached on disk.
     /// Handles both upgraded servers (HTTP 304) and older servers that ignore `If-None-Match` (HTTP 200)
-    /// without flickering callers when the bytes are unchanged.
+    /// without flickering callers when the bytes are unchanged. Coalesces concurrent requests per key
+    /// while propagating task cancellation as soon as the last active caller cancels.
     func fetchValidatedFile(apiPath: String, api: API, timeout: TimeInterval = 120) async throws -> ValidatedFileResult {
         let key = Self.normalizeAPIPath(apiPath)
-        if let running = inFlightValidated[key] {
-            return try await running.value
-        }
-
         let cacheable = MediaURLPolicy.isDiskCacheableAPIPath(key)
         let maxMem = maxMemoryEntryBytes
 
-        let task = Task<ValidatedFileResult, Error> {
-            defer { inFlightValidated[key] = nil }
+        return try await inFlightValidated.run(for: key) { [self] in
             let existing: RemoteMediaEntry? = cacheable
                 ? await Task.detached(priority: .userInitiated) { Self.remoteDiskStore.entry(for: key) }.value
                 : nil
@@ -488,8 +491,15 @@ final class ChatMediaCache {
                 )
             }
         }
-        inFlightValidated[key] = task
-        return try await task.value
+    }
+
+    private func updateMemoryCache(_ data: Data, mime: String, for key: String, maxMem: Int) {
+        if !data.isEmpty && data.count <= maxMem {
+            bytesCache.setObject(Box(data: data, mime: mime), forKey: key as NSString, cost: data.count)
+        } else {
+            // Always evict any prior smaller version from RAM so memory and disk never diverge.
+            bytesCache.removeObject(forKey: key as NSString)
+        }
     }
 
     private func commitFetchedBytes(
@@ -501,7 +511,11 @@ final class ChatMediaCache {
         cacheable: Bool,
         maxMem: Int
     ) async -> ValidatedFileResult {
-        let cleanedHeader = (headerMime?.lowercased() == "application/octet-stream") ? nil : headerMime
+        let headerMediaType = headerMime?
+            .split(separator: ";", maxSplits: 1).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let cleanedHeader = (headerMediaType == "application/octet-stream") ? nil : headerMime
         let mime = ImagePrep.sniffMIME(data) ?? cleanedHeader ?? Self.mimeFromPath(key)
 
         if let existing, cacheable {
@@ -523,29 +537,31 @@ final class ChatMediaCache {
                 let refreshed = await Task.detached(priority: .utility) {
                     Self.remoteDiskStore.markValidated(for: key, etag: etag, mime: mime)
                 }.value ?? existing
-                if data.count <= maxMem {
-                    bytesCache.setObject(Box(data: data, mime: mime), forKey: key as NSString, cost: data.count)
-                }
+                updateMemoryCache(data, mime: mime, for: key, maxMem: maxMem)
                 return .unchanged(entry: refreshed)
             }
 
             let stored = await Task.detached(priority: .utility) {
-                Self.remoteDiskStore.store(data: data, mime: mime, etag: etag, for: key, contentHash: newHash)
+                let saved = Self.remoteDiskStore.store(data: data, mime: mime, etag: etag, for: key, contentHash: newHash)
+                if saved != nil, Self.remoteDiskStore.consumeOpportunisticTrim() {
+                    Self.remoteDiskStore.trim()
+                }
+                return saved
             }.value
-            if data.count <= maxMem {
-                bytesCache.setObject(Box(data: data, mime: mime), forKey: key as NSString, cost: data.count)
-            }
+            updateMemoryCache(data, mime: mime, for: key, maxMem: maxMem)
             return .updated(entry: stored, data: data, mime: mime)
         }
 
         let stored: RemoteMediaEntry? = cacheable
             ? await Task.detached(priority: .utility) {
-                Self.remoteDiskStore.store(data: data, mime: mime, etag: etag, for: key)
+                let saved = Self.remoteDiskStore.store(data: data, mime: mime, etag: etag, for: key)
+                if saved != nil, Self.remoteDiskStore.consumeOpportunisticTrim() {
+                    Self.remoteDiskStore.trim()
+                }
+                return saved
             }.value
             : nil
-        if data.count <= maxMem {
-            bytesCache.setObject(Box(data: data, mime: mime), forKey: key as NSString, cost: data.count)
-        }
+        updateMemoryCache(data, mime: mime, for: key, maxMem: maxMem)
         return .updated(entry: stored, data: data, mime: mime)
     }
 
@@ -559,7 +575,7 @@ final class ChatMediaCache {
             defer { inFlight[key] = nil }
             if let diskHit = await cachedFileData(for: key) {
                 let age = Date().timeIntervalSince1970 - diskHit.entry.validatedAt
-                if key.hasPrefix("/v1/fs/"), diskHit.entry.etag != nil, age >= revalidateAge {
+                if MediaURLPolicy.shouldRevalidateAPIPath(key), age >= revalidateAge {
                     Task(priority: .utility) { [weak self] in
                         _ = try? await self?.fetchValidatedFile(apiPath: key, api: api, timeout: 60)
                     }

@@ -89,16 +89,28 @@ public enum MediaURLPolicy {
         return nil
     }
 
-    /// Whether a normalized hub API path represents file/media bytes that should persist to disk.
+    /// Whether a normalized hub API path represents file/media bytes that should persist to
+    /// `Caches/remote-media/`. Session attachments under `/media/` are already persisted by content hash
+    /// in `Caches/chat-media/` via `storeKeyed`, so they are excluded to avoid duplicate disk writes.
     public static func isDiskCacheableAPIPath(_ apiPath: String) -> Bool {
         let normalized = normalizeAPIPath(apiPath)
         let pathOnly = normalized.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? normalized
         if pathOnly.hasPrefix("/v1/fs/") { return true }
         if pathOnly.hasPrefix("/v1/sessions/") {
-            if pathOnly.contains("/brain/") || pathOnly.contains("/media/") || pathOnly.contains("/frames/") {
+            if pathOnly.contains("/brain/") || pathOnly.contains("/frames/") {
                 return true
             }
         }
+        return false
+    }
+
+    /// Whether a disk-cached API path represents a mutable file that must revalidate with `If-None-Match`
+    /// (`/v1/fs/...` and `/v1/sessions/.../brain/...`). Immutable session frames skip revalidation.
+    public static func shouldRevalidateAPIPath(_ apiPath: String) -> Bool {
+        let normalized = normalizeAPIPath(apiPath)
+        let pathOnly = normalized.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? normalized
+        if pathOnly.hasPrefix("/v1/fs/") { return true }
+        if pathOnly.hasPrefix("/v1/sessions/"), pathOnly.contains("/brain/") { return true }
         return false
     }
 
@@ -134,6 +146,98 @@ public enum MediaURLPolicy {
     /// SHA-256 hex digest of bytes (used for ETag-free change detection and deterministic disk filenames).
     public static func sha256Hex(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// Coalesces concurrent async operations by key while propagating task cancellation:
+/// each caller cancels immediately with `CancellationError` without disturbing sibling waiters,
+/// and the underlying operation is cancelled as soon as its last active waiter cancels.
+@MainActor
+public final class CancellableInFlightMap<Key: Hashable & Sendable, Value: Sendable> {
+    @MainActor
+    private final class Entry {
+        var waiters: [UUID: CheckedContinuation<Value, Error>] = [:]
+        var task: Task<Void, Never>?
+        var result: Result<Value, Error>?
+    }
+
+    private var entries: [Key: Entry] = [:]
+
+    public init() {}
+
+    public func run(
+        for key: Key,
+        operation: @escaping @Sendable @MainActor () async throws -> Value
+    ) async throws -> Value {
+        try Task.checkCancellation()
+
+        let entry: Entry
+        if let existing = entries[key] {
+            entry = existing
+        } else {
+            let created = Entry()
+            entries[key] = created
+            created.task = Task { @MainActor [weak self, weak created] in
+                do {
+                    let value = try await operation()
+                    guard let created else { return }
+                    self?.complete(key: key, entry: created, result: .success(value))
+                } catch {
+                    guard let created else { return }
+                    self?.complete(key: key, entry: created, result: .failure(error))
+                }
+            }
+            entry = created
+        }
+
+        let waiterID = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if let finished = entry.result {
+                    continuation.resume(with: finished)
+                    return
+                }
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    self.pruneIfEmpty(key: key, entry: entry)
+                    return
+                }
+                entry.waiters[waiterID] = continuation
+            }
+        } onCancel: {
+            Task { @MainActor [weak self, weak entry] in
+                guard let self, let entry else { return }
+                self.cancelWaiter(waiterID, key: key, entry: entry)
+            }
+        }
+    }
+
+    private func complete(key: Key, entry: Entry, result: Result<Value, Error>) {
+        guard entry.result == nil else { return }
+        entry.result = result
+        if entries[key] === entry {
+            entries[key] = nil
+        }
+        let pending = entry.waiters
+        entry.waiters.removeAll()
+        for (_, cont) in pending {
+            cont.resume(with: result)
+        }
+    }
+
+    private func cancelWaiter(_ id: UUID, key: Key, entry: Entry) {
+        if let cont = entry.waiters.removeValue(forKey: id) {
+            cont.resume(throwing: CancellationError())
+        }
+        pruneIfEmpty(key: key, entry: entry)
+    }
+
+    private func pruneIfEmpty(key: Key, entry: Entry) {
+        guard entry.result == nil, entry.waiters.isEmpty else { return }
+        if entries[key] === entry {
+            entries[key] = nil
+        }
+        entry.task?.cancel()
     }
 }
 
@@ -188,6 +292,8 @@ public final class RemoteMediaDiskStore: @unchecked Sendable {
     public let maxBytes: Int
     public let maxEntryBytes: Int
     private let lock = NSLock()
+    private var storesSinceTrim = 0
+    private var lastTrimAt: TimeInterval = 0
 
     public init(
         directory: URL,
@@ -215,6 +321,12 @@ public final class RemoteMediaDiskStore: @unchecked Sendable {
         }
     }
 
+    private func ensureDirectoryExists() {
+        lock.lock()
+        ensureDirectoryLocked()
+        lock.unlock()
+    }
+
     private func readMetaLocked(at url: URL) -> Metadata? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(Metadata.self, from: data)
@@ -231,7 +343,8 @@ public final class RemoteMediaDiskStore: @unchecked Sendable {
     }
 
     /// Returns the cached disk entry if both metadata and payload exist intact on disk.
-    public func entry(for apiPath: String) -> RemoteMediaEntry? {
+    /// Pass `touchAt` to refresh the payload's LRU mtime without rewriting metadata.
+    public func entry(for apiPath: String, touchAt: TimeInterval? = nil) -> RemoteMediaEntry? {
         let key = MediaURLPolicy.normalizeAPIPath(apiPath)
         let id = digest(for: key)
         let mURL = metaURL(for: id)
@@ -246,6 +359,15 @@ public final class RemoteMediaDiskStore: @unchecked Sendable {
               fileSize > 0, fileSize == meta.size else {
             return nil
         }
+        if let touchAt {
+            let prevMtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            if touchAt - prevMtime >= 60 {
+                try? FileManager.default.setAttributes(
+                    [.modificationDate: Date(timeIntervalSince1970: touchAt)],
+                    ofItemAtPath: payloadURL.path
+                )
+            }
+        }
         return RemoteMediaEntry(
             key: meta.key,
             fileURL: payloadURL,
@@ -259,16 +381,17 @@ public final class RemoteMediaDiskStore: @unchecked Sendable {
     }
 
     /// Looks up the entry and reads its payload bytes outside the metadata lock.
-    public func readData(for apiPath: String) -> (entry: RemoteMediaEntry, data: Data)? {
-        guard let entry = entry(for: apiPath) else { return nil }
+    public func readData(for apiPath: String, touchAt: TimeInterval? = nil) -> (entry: RemoteMediaEntry, data: Data)? {
+        guard let entry = entry(for: apiPath, touchAt: touchAt) else { return nil }
         guard let data = try? Data(contentsOf: entry.fileURL), data.count == entry.size else {
             return nil
         }
         return (entry, data)
     }
 
-    /// Persists bytes and metadata atomically. Replaces any prior extension file cleanly without
-    /// breaking existing file descriptors or mapped `PDFDocument(url:)` readers.
+    /// Persists bytes and metadata atomically, writing the temp payload file outside the lock so
+    /// large writes never block concurrent lookups for other keys. If `data` is empty or exceeds
+    /// `maxEntryBytes`, any prior cached entry for `apiPath` is evicted before returning `nil`.
     @discardableResult
     public func store(
         data: Data,
@@ -278,7 +401,10 @@ public final class RemoteMediaDiskStore: @unchecked Sendable {
         contentHash: String? = nil,
         now: TimeInterval = Date().timeIntervalSince1970
     ) -> RemoteMediaEntry? {
-        guard !data.isEmpty, data.count <= maxEntryBytes else { return nil }
+        guard !data.isEmpty, data.count <= maxEntryBytes else {
+            remove(for: apiPath)
+            return nil
+        }
         let key = MediaURLPolicy.normalizeAPIPath(apiPath)
         let id = digest(for: key)
         let ext = MediaURLPolicy.fileExtension(forMIME: mime, apiPath: key)
@@ -289,15 +415,38 @@ public final class RemoteMediaDiskStore: @unchecked Sendable {
         let cleanETag = etag?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedETag = (cleanETag?.isEmpty == false) ? cleanETag : nil
 
+        ensureDirectoryExists()
+        let tempURL = directory.appendingPathComponent(".\(id).\(UUID().uuidString).tmp")
+        do {
+            try data.write(to: tempURL, options: [])
+            try? FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: now)],
+                ofItemAtPath: tempURL.path
+            )
+        } catch {
+            try? FileManager.default.removeItem(at: tempURL)
+            return nil
+        }
+
         lock.lock()
         defer { lock.unlock() }
 
         ensureDirectoryLocked()
+        let fm = FileManager.default
         let previous = readMetaLocked(at: mURL)
 
         do {
-            try data.write(to: payloadURL, options: .atomic)
+            if fm.fileExists(atPath: payloadURL.path) {
+                _ = try fm.replaceItemAt(payloadURL, withItemAt: tempURL)
+            } else {
+                try fm.moveItem(at: tempURL, to: payloadURL)
+            }
+            try? fm.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: now)],
+                ofItemAtPath: payloadURL.path
+            )
         } catch {
+            try? fm.removeItem(at: tempURL)
             return nil
         }
 
@@ -312,13 +461,14 @@ public final class RemoteMediaDiskStore: @unchecked Sendable {
             validatedAt: now
         )
         guard writeMetaLocked(meta, to: mURL) else {
-            try? FileManager.default.removeItem(at: payloadURL)
+            try? fm.removeItem(at: payloadURL)
             return nil
         }
 
         if let prevName = previous?.fileName, prevName != fileName {
-            try? FileManager.default.removeItem(at: directory.appendingPathComponent(prevName))
+            try? fm.removeItem(at: directory.appendingPathComponent(prevName))
         }
+        storesSinceTrim += 1
 
         return RemoteMediaEntry(
             key: meta.key,
@@ -330,6 +480,18 @@ public final class RemoteMediaDiskStore: @unchecked Sendable {
             storedAt: meta.storedAt,
             validatedAt: meta.validatedAt
         )
+    }
+
+    /// Returns `true` periodically during long-running sessions so callers can run `trim()` in the background.
+    public func consumeOpportunisticTrim(now: TimeInterval = Date().timeIntervalSince1970) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if storesSinceTrim >= 32 || (storesSinceTrim >= 4 && now - lastTrimAt >= 600) {
+            storesSinceTrim = 0
+            lastTrimAt = now
+            return true
+        }
+        return false
     }
 
     /// Marks an existing disk entry as freshly validated (e.g. after HTTP 304 or identical-hash 200),
@@ -360,7 +522,10 @@ public final class RemoteMediaDiskStore: @unchecked Sendable {
         }
         meta.validatedAt = now
         guard writeMetaLocked(meta, to: mURL) else { return nil }
-        try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: now)], ofItemAtPath: payloadURL.path)
+        try? FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: now)],
+            ofItemAtPath: payloadURL.path
+        )
 
         return RemoteMediaEntry(
             key: meta.key,
@@ -390,11 +555,14 @@ public final class RemoteMediaDiskStore: @unchecked Sendable {
         try? fm.removeItem(at: mURL)
     }
 
-    /// Sweeps orphaned files and evicts oldest-validated entries until total disk usage is at most
-    /// 75% of `maxBytes`.
-    public func trim() {
+    /// Sweeps orphaned files and evicts least-recently-used entries until total disk usage is at most
+    /// 75% of `maxBytes`. Skips in-flight hidden `.tmp` files written concurrently outside the lock.
+    public func trim(now: TimeInterval = Date().timeIntervalSince1970) {
         lock.lock()
         defer { lock.unlock() }
+
+        storesSinceTrim = 0
+        lastTrimAt = now
 
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]
@@ -406,13 +574,20 @@ public final class RemoteMediaDiskStore: @unchecked Sendable {
             let vals = try? url.resourceValues(forKeys: Set(keys))
             guard vals?.isRegularFile == true else { continue }
             let name = url.lastPathComponent
+            let mtime = vals?.contentModificationDate?.timeIntervalSince1970 ?? 0
+            if name.hasPrefix("."), name.hasSuffix(".tmp") {
+                if now - mtime > 3600 {
+                    try? fm.removeItem(at: url)
+                }
+                continue
+            }
             if name.hasSuffix(".meta.json") {
                 metaFiles.append(url)
             } else {
                 filesByName[name] = (
                     url: url,
                     size: vals?.fileSize ?? 0,
-                    mtime: vals?.contentModificationDate?.timeIntervalSince1970 ?? 0
+                    mtime: mtime
                 )
             }
         }
@@ -438,7 +613,7 @@ public final class RemoteMediaDiskStore: @unchecked Sendable {
                 metaURL: mURL,
                 payloadURL: payload.url,
                 size: payload.size,
-                lastUsed: meta.validatedAt > 0 ? meta.validatedAt : payload.mtime
+                lastUsed: max(meta.validatedAt, payload.mtime)
             ))
         }
 

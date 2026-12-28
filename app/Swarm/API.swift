@@ -296,7 +296,6 @@ struct API {
             }
             try Self.check(data, response)
             let rawMime = http.value(forHTTPHeaderField: "Content-Type")?
-                .split(separator: ";", maxSplits: 1).first?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let mime = (rawMime?.isEmpty == false) ? rawMime : nil
             return .data(data, mime: mime, etag: etag)

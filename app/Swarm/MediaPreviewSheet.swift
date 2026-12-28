@@ -443,7 +443,7 @@ struct MediaPreviewSheet: View {
         guard images[i] == nil else { return }
         let fullURL = MediaURLPolicy.strippingThumbQuery(from: url)
 
-        if let apiPath = MediaURLPolicy.apiPath(from: fullURL), apiPath.hasPrefix("/v1/fs/") {
+        if let apiPath = MediaURLPolicy.apiPath(from: fullURL), MediaURLPolicy.shouldRevalidateAPIPath(apiPath) {
             if let mem = ChatMediaCache.shared.cachedRemote(for: apiPath) {
                 let decoded = await Task.detached(priority: .userInitiated) {
                     PlatformImage.decoded(mem.data)
@@ -490,7 +490,7 @@ struct MediaPreviewSheet: View {
                     }
                 }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, !isCancellation(error) else { return }
                 if images[i] == nil { failed.insert(i) }
             }
             return

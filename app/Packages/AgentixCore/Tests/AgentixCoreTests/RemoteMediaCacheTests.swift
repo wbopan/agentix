@@ -40,15 +40,22 @@ struct RemoteMediaCacheTests {
         #expect(MediaURLPolicy.strippingThumbQuery(from: mediaURL) == mediaURL)
     }
 
-    @Test func diskCacheableFilterAllowsFilesAndMediaOnly() {
+    @Test func diskCacheableAndRevalidationFiltersSeparateMutableAndImmutablePaths() {
         #expect(MediaURLPolicy.isDiskCacheableAPIPath("/v1/fs/home/ada/paper.pdf?machine=cloud"))
         #expect(MediaURLPolicy.isDiskCacheableAPIPath("/v1/fs/home/ada/fig.png?machine=cloud&thumb=1"))
         #expect(MediaURLPolicy.isDiskCacheableAPIPath("/v1/sessions/s1/brain/arch.png"))
-        #expect(MediaURLPolicy.isDiskCacheableAPIPath("/v1/sessions/s1/media/0/0?thumb=1"))
         #expect(MediaURLPolicy.isDiskCacheableAPIPath("/v1/sessions/s1/frames/1.jpg"))
+        // Session attachments under /media/ are persisted in chat-media by content hash (avoid duplicate writes).
+        #expect(!MediaURLPolicy.isDiskCacheableAPIPath("/v1/sessions/s1/media/0/0?thumb=1"))
         #expect(!MediaURLPolicy.isDiskCacheableAPIPath("/v1/agent-labels"))
         #expect(!MediaURLPolicy.isDiskCacheableAPIPath("/v1/meta"))
         #expect(!MediaURLPolicy.isDiskCacheableAPIPath("/v1/sessions?v=2"))
+
+        // Mutable endpoints (/v1/fs/ and /brain/) require If-None-Match revalidation; /frames/ does not.
+        #expect(MediaURLPolicy.shouldRevalidateAPIPath("/v1/fs/home/ada/fig.png?machine=cloud"))
+        #expect(MediaURLPolicy.shouldRevalidateAPIPath("/v1/sessions/s1/brain/arch.png"))
+        #expect(!MediaURLPolicy.shouldRevalidateAPIPath("/v1/sessions/s1/frames/1.jpg"))
+        #expect(!MediaURLPolicy.shouldRevalidateAPIPath("/v1/sessions/s1/media/0/0"))
     }
 
     @Test func diskStorePersistsByMachineAndPathWithETagAcrossInstances() throws {
@@ -126,47 +133,164 @@ struct RemoteMediaCacheTests {
         #expect(store.readData(for: path)?.entry.mime == "image/jpeg")
     }
 
-    @Test func trimEvictsOldestEntriesAndOrphans() throws {
+    @Test func trimEvictsOldestEntriesAndOrphansWhilePreservingTouchedAndActiveTempFiles() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        // Budget 220 -> trim target 165 (75%). Total 240 exceeds 220; evicting p2 (80) leaves 160 <= 165.
+        // Budget 220 -> trim target 165 (75%). Total 240 exceeds 220; evicting one 80-byte entry leaves 160 <= 165.
         let store = RemoteMediaDiskStore(directory: dir, maxBytes: 220, maxEntryBytes: 150)
         let p1 = "/v1/fs/a.png"
         let p2 = "/v1/fs/b.png"
         let p3 = "/v1/fs/c.png"
-        _ = store.store(data: Data(repeating: 1, count: 80), mime: "image/png", etag: "\"1\"", for: p1, now: 10)
-        _ = store.store(data: Data(repeating: 2, count: 80), mime: "image/png", etag: "\"2\"", for: p2, now: 20)
-        _ = store.store(data: Data(repeating: 3, count: 80), mime: "image/png", etag: "\"3\"", for: p3, now: 30)
+        _ = store.store(data: Data(repeating: 1, count: 80), mime: "image/png", etag: "\"1\"", for: p1, now: 100)
+        _ = store.store(data: Data(repeating: 2, count: 80), mime: "image/png", etag: "\"2\"", for: p2, now: 200)
+        _ = store.store(data: Data(repeating: 3, count: 80), mime: "image/png", etag: "\"3\"", for: p3, now: 300)
 
-        // Refresh p1 so p2 becomes the oldest entry.
-        _ = store.markValidated(for: p1, now: 40)
+        // Refresh p1 via markValidated and touch p2 via an offline read so p3 (300) becomes least-recently-used.
+        _ = store.markValidated(for: p1, now: 400)
+        let touched = store.entry(for: p2, touchAt: 500)
+        #expect(touched != nil)
 
-        // Plant an orphan payload file.
+        // Plant an orphan payload file and an active hidden .tmp file.
         let orphan = dir.appendingPathComponent("deadbeef.bin")
         try Data(repeating: 9, count: 50).write(to: orphan)
+        let activeTmp = dir.appendingPathComponent(".inflight.tmp")
+        try Data(repeating: 7, count: 16).write(to: activeTmp)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 550)], ofItemAtPath: activeTmp.path)
 
-        store.trim()
+        store.trim(now: 600)
 
         #expect(!FileManager.default.fileExists(atPath: orphan.path))
-        #expect(store.entry(for: p2) == nil)
+        #expect(FileManager.default.fileExists(atPath: activeTmp.path))
+        #expect(store.entry(for: p3) == nil)
         #expect(store.entry(for: p1) != nil)
-        #expect(store.entry(for: p3) != nil)
+        #expect(store.entry(for: p2) != nil)
     }
 
-    @Test func oversizeAndRemoveWorkCleanly() throws {
+    @Test func oversizeOrEmptyOverwriteEvictsPriorDiskEntry() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = RemoteMediaDiskStore(directory: dir, maxBytes: 1024, maxEntryBytes: 100)
-        let rejected = store.store(data: Data(repeating: 0xAA, count: 101), mime: "application/pdf", etag: nil, for: "/v1/fs/huge.pdf")
-        #expect(rejected == nil)
+        let path = "/v1/fs/growing.pdf"
 
-        let okPath = "/v1/fs/small.pdf"
-        let saved = try #require(store.store(data: Data(repeating: 0xBB, count: 50), mime: "application/pdf", etag: "\"s1\"", for: okPath))
+        let saved = try #require(store.store(data: Data(repeating: 0xBB, count: 50), mime: "application/pdf", etag: "\"v1\"", for: path))
         #expect(FileManager.default.fileExists(atPath: saved.fileURL.path))
-        store.remove(for: okPath)
-        #expect(store.entry(for: okPath) == nil)
+
+        // Growing past maxEntryBytes must evict the stale v1 entry rather than keeping it on disk.
+        let oversized = store.store(data: Data(repeating: 0xAA, count: 101), mime: "application/pdf", etag: "\"v2\"", for: path)
+        #expect(oversized == nil)
+        #expect(store.entry(for: path) == nil)
         #expect(!FileManager.default.fileExists(atPath: saved.fileURL.path))
+
+        // Storing a fresh entry then overwriting with 0 bytes also evicts cleanly.
+        let saved2 = try #require(store.store(data: Data(repeating: 0xCC, count: 40), mime: "application/pdf", etag: "\"v3\"", for: path))
+        #expect(store.entry(for: path) != nil)
+        let empty = store.store(data: Data(), mime: "application/pdf", etag: "\"v4\"", for: path)
+        #expect(empty == nil)
+        #expect(store.entry(for: path) == nil)
+        #expect(!FileManager.default.fileExists(atPath: saved2.fileURL.path))
+    }
+
+    @Test @MainActor func cancellableInFlightMapCancelsUnderlyingTaskOnlyWhenLastWaiterCancels() async throws {
+        @MainActor final class Probe {
+            var starts = 0
+            var cancelled = 0
+        }
+
+        let map = CancellableInFlightMap<String, String>()
+        let singleProbe = Probe()
+
+        // Case 1: single waiter cancels -> underlying operation is cancelled immediately.
+        let singleTask = Task { @MainActor in
+            try await map.run(for: "single") {
+                singleProbe.starts += 1
+                do {
+                    try await Task.sleep(for: .seconds(5))
+                    return "late"
+                } catch {
+                    singleProbe.cancelled += 1
+                    throw error
+                }
+            }
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        singleTask.cancel()
+        let singleOutcome = await singleTask.result
+        if case .failure(let err) = singleOutcome {
+            #expect(err is CancellationError)
+        } else {
+            Issue.record("Expected single waiter cancellation to throw CancellationError")
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(singleProbe.starts == 1)
+        #expect(singleProbe.cancelled == 1)
+
+        // Case 2: two waiters share one request -> cancelling waiter A rejects A without cancelling B.
+        let sharedProbe = Probe()
+        let waiterA = Task { @MainActor in
+            try await map.run(for: "shared") {
+                sharedProbe.starts += 1
+                try await Task.sleep(for: .milliseconds(120))
+                return "ok"
+            }
+        }
+        let waiterB = Task { @MainActor in
+            try await map.run(for: "shared") {
+                sharedProbe.starts += 1
+                try await Task.sleep(for: .milliseconds(120))
+                return "ok"
+            }
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        waiterA.cancel()
+
+        let resA = await waiterA.result
+        if case .failure(let err) = resA {
+            #expect(err is CancellationError)
+        } else {
+            Issue.record("Expected waiterA to fail with CancellationError")
+        }
+
+        let valB = try await waiterB.value
+        #expect(valB == "ok")
+        #expect(sharedProbe.starts == 1)
+
+        // Case 3: when ALL concurrent waiters cancel, the underlying operation is cancelled.
+        let bothProbe = Probe()
+        let bothA = Task { @MainActor in
+            try await map.run(for: "both") {
+                bothProbe.starts += 1
+                do {
+                    try await Task.sleep(for: .seconds(5))
+                    return "late"
+                } catch {
+                    bothProbe.cancelled += 1
+                    throw error
+                }
+            }
+        }
+        let bothB = Task { @MainActor in
+            try await map.run(for: "both") {
+                bothProbe.starts += 1
+                do {
+                    try await Task.sleep(for: .seconds(5))
+                    return "late"
+                } catch {
+                    bothProbe.cancelled += 1
+                    throw error
+                }
+            }
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        bothA.cancel()
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(bothProbe.cancelled == 0)
+        bothB.cancel()
+        _ = await bothA.result
+        _ = await bothB.result
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(bothProbe.starts == 1)
+        #expect(bothProbe.cancelled == 1)
     }
 }

@@ -213,6 +213,10 @@ struct FilePDFView: View {
                 rawBox.clear()
                 hasRawData = false
                 selection = nil
+                inlineReplyActive = false
+                lastSeenSelectionKey = nil
+                shouldAutoFocusSelection = false
+                bridge.clearSelection()
                 optionHeld = false
                 regionInteracting = false
                 pinnedRegions = []
@@ -299,12 +303,25 @@ struct FilePDFView: View {
                 }
                 guard !Task.isCancelled else { return }
                 guard let box else {
-                    if entry != nil { await ChatMediaCache.shared.removeCachedFile(for: apiPath) }
-                    rawBox.data = data
-                    rawBox.fileURL = nil
-                    hasRawData = true
-                    if document == nil { throw CocoaError(.fileReadCorruptFile) }
+                    if entry != nil {
+                        await ChatMediaCache.shared.removeCachedFile(for: apiPath)
+                        guard !Task.isCancelled else { return }
+                    }
+                    if document == nil {
+                        rawBox.data = data
+                        rawBox.fileURL = nil
+                        hasRawData = true
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
                     return
+                }
+                if document != nil {
+                    inlineReplyActive = false
+                    lastSeenSelectionKey = nil
+                    shouldAutoFocusSelection = false
+                    bridge.clearSelection()
+                    selection = nil
+                    pinnedRegions = []
                 }
                 rawBox.fileURL = entry?.fileURL
                 rawBox.data = entry == nil ? data : nil
@@ -312,7 +329,7 @@ struct FilePDFView: View {
                 document = box.document
             }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !isCancellation(error) else { return }
             if document == nil { self.error = error.localizedDescription }
         }
     }

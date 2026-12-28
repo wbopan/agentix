@@ -917,7 +917,7 @@ private struct FileImageView: View {
                 controller?.copyableImage = decoded
             }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !isCancellation(error) else { return }
             if image == nil { self.error = error.localizedDescription }
         }
     }
