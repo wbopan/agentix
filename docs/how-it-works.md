@@ -82,12 +82,14 @@ Your requests reach other agents word for word. When an agent passes your reques
 its number instead of retyping it, and the hub inserts the original text. The receiving agent can then tell what you
 actually asked for from a peer's summary of it, and treats only the former as your instruction.
 
-On a turn triggered by a direct or cited user message, `spawn` and immediate `post` calls to peers
-automatically cite that message. The receipt shows `auto-attached channel#seq`. A chain of handoffs
-keeps the original user message. If several requests arrive together, the last direct input or the
-last user ID in the last addressed citation is used. Set `auto_attach: false` for blind reviews and
-internal reports. Explicit `context_message_ids` override the default and can select up to eight
-messages, including at least one from the user and optionally the sender's own replies.
+When you message an agent directly, its `spawn` and immediate `post` calls to peers automatically
+cite your latest direct input for that turn. The receipt shows `auto-attached channel#seq`.
+The recipient can reply to you, but cannot pass that citation back or on to another agent.
+Only the agent you addressed can cite your message, even when several agents share a channel.
+
+Set `auto_attach: false` for blind reviews and internal reports. Explicit `context_message_ids`
+override the default and can select up to eight messages, including at least one user message
+sent directly to the caller and optionally the caller's own replies.
 Broadcasts and scheduled posts never auto-attach. Scheduled posts cannot carry citations.
 A subscriber overhearing a handoff receives it as background.
 

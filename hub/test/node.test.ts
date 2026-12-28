@@ -281,7 +281,7 @@ describe("swarmd on Node", () => {
     }
   });
 
-  it("carries a user request through MCP handoffs only for its active turn", async () => {
+  it("carries direct requests one hop through MCP only during the active turn", async () => {
     const host = start({ port: 0, host: "127.0.0.1", data: tmp(), token: "tok" });
     await new Promise(r => host.server.once("listening", r));
     const address = host.server.address();
@@ -349,7 +349,9 @@ describe("swarmd on Node", () => {
       expect(host.hub.board.head(lead)).toBe(1);
       await send({ type: "session", agent: "writer", session_id: "s-w" });
       const post = { title: "Check", text: "review", channel: "draft", to: [lead] };
-      expect(await call("s-w", "post", post)).toContain(`auto-attached ${lead}#1`);
+      expect(frames.find(f => f.type === "send" && f.agent === "writer")?.text)
+        .toContain(`ref="${lead}#1" lines="1">\nCheck the draft\n</cited>`);
+      expect(await call("s-w", "post", post)).toContain("Posted draft#3.");
       expect(await call("s-w", "post", { ...post, auto_attach: false })).toContain("Posted draft#4.");
       expect(await call("s-w", "post", { ...post, to: [] })).toContain("Posted draft#5.");
       expect(await call("s-w", "post", { ...post, at: "2099-01-01T00:00Z" })).toContain("Will post");
@@ -358,7 +360,8 @@ describe("swarmd on Node", () => {
       await call("root", "no_reply_needed", {});
       await send({ type: "own_end", session_id: "root", stop: "end_turn" });
       const wake = frames.find(f => f.type === "send" && f.agent === lead);
-      expect(wake?.text).toContain(`ref="${lead}#1" lines="1">\nCheck the draft\n</cited>`);
+      expect(wake?.text).toContain("[Message from other agent(s)]");
+      expect(wake?.text).not.toContain("<cited");
       await call("root", "no_reply_needed", {});
       await send({ type: "turn_end", agent: lead, turn: 1, stop: "end_turn" });
       expect(host.hub.board.agent(lead)?.turn_message_id).toBe("");

@@ -1500,8 +1500,12 @@ describe("auto-resume on restart", () => {
     expect(t.wakes()).toEqual([expect.stringContaining("report only")]);
     t.end("lead");
     t.board.receive("mac", { type: "own_turn", session_id: "S-W" });
-    t.call("worker", "post", { ...report, context_message_ids: ["lead#1"] });
-    expect(t.wakes()[1]).toContain("[Message from Ada]");
+    t.board.receive("mac", { type: "step", agent: "worker", role: "user", text: "ask the lead" });
+    expect(t.wakes()[1]).toContain("[Subscribed channel activity]");
+    t.end("lead");
+    const ref = `design#${t.board.head("design")}`;
+    expect(t.call("worker", "post", { ...report, context_message_ids: [ref] }).text).toContain(`(citing ${ref})`);
+    expect(t.wakes()[2]).toContain("[Message from Ada]");
   });
 
   it("keeps internal posts out of automatic subscriptions even on a later pump", () => {
@@ -2036,7 +2040,7 @@ describe("auto-resume on restart", () => {
     }
   });
 
-  it("forwards only the last cited user ID to direct recipients, never to overhearing subscribers", () => {
+  it("delivers cited requests without granting recipients or subscribers a new handoff", () => {
     const t = setup();
     startAgent(t.board, { name: "lead", text: "first", model: "claude-code" });
     t.board.say("lead", "second");
@@ -2051,8 +2055,44 @@ describe("auto-resume on restart", () => {
     t.call("lead", "post", { ...post, to: ["peer"], context_message_ids: ["lead#2", "lead#1", "jobs#1"] });
     expect(t.board.agent("observer")).toMatchObject({ working: 1, turn_source: "sub", turn_message_id: "" });
     expect(t.call("observer", "post", { ...post, to: ["lead"] }).text).toContain("Posted jobs#4.");
-    expect(t.call("peer", "post", { ...post, to: ["lead"] }).text).toContain("(auto-attached lead#1)");
-    expect(t.board.feed("jobs", 0).at(-1)).toMatchObject({ cite_ref: "lead#1", cite: "first" });
+    expect(t.board.agent("peer")).toMatchObject({ working: 1, turn_source: "person", turn_message_id: "" });
+    expect(t.call("peer", "post", { ...post, to: ["lead"] }).text).toContain("Posted jobs#5.");
+    expect(t.board.feed("jobs", 0).at(-1)).toMatchObject({ cite_ref: "", cite: "" });
+  });
+
+  it("checks the original addressee even when agents share a channel or resume an old cited turn", () => {
+    const t = setup();
+    startAgent(t.board, { name: "lead", text: "first", model: "claude-code" });
+    const task = { name: "Peer", channel: "lead", brief_title: "Task", brief: "start", repo: "none" };
+    expect(t.call("lead", "spawn", { ...task, id: "peer" }).text).toContain("auto-attached lead#1");
+    const post = { channel: "lead", title: "Report", text: "done", to: ["lead"] };
+    for (const id of ["#1", "lead#1"]) {
+      const rejected = t.call("peer", "post", { ...post, context_message_ids: [id] });
+      expect(rejected.isError).toBe(true);
+      expect(rejected.text).toContain("sent directly to you");
+    }
+    expect(t.call("peer", "spawn", { ...task, id: "third", context_message_ids: ["lead#1"] }).isError).toBe(true);
+    expect(t.board.agent("third")).toBeFalsy();
+    expect(t.board.head("lead")).toBe(2);
+    t.sql.exec("UPDATE agents SET turn_message_id = 'lead#1' WHERE name = 'peer'");
+    expect(t.call("peer", "post", post).text).toContain("Posted lead#3.");
+    expect(t.call("peer", "spawn", { ...task, id: "third" }).text).toContain("Its brief is lead#4.");
+    expect(t.board.agent("third")!.turn_source).toBe("board");
+    t.end("peer");
+    t.board.say("peer", "new request");
+    expect(t.call("peer", "post", { ...post, context_message_ids: ["#5", "#1"] }).isError).toBe(true);
+    expect(t.call("peer", "post", post).text).toContain("auto-attached lead#5");
+    expect(t.call("lead", "post", { ...post, to: ["peer"], context_message_ids: ["lead#5"] }).isError).toBe(true);
+  });
+
+  it("rejects user IDs from another channel including the destination fallback", () => {
+    const t = followWorker();
+    t.board.say("lead", "another request");
+    const post = { channel: "lead", title: "Report", text: "done", to: ["lead"] };
+    for (const id of ["lead#1", "#2"]) {
+      expect(t.call("worker", "post", { ...post, context_message_ids: [id] }).isError).toBe(true);
+    }
+    expect(t.board.head("lead")).toBe(2);
   });
 
   it("replaces forward with context_message_ids on post/spawn and marks core tools eager for Antigravity", () => {
@@ -2226,7 +2266,7 @@ describe("auto-resume on restart", () => {
     });
     expect(otherAgentPost.isError).toBe(true);
     expect(otherAgentPost.text).toContain("authored by @lead");
-    expect(otherAgentPost.text).toContain("lead#1");
+    expect(otherAgentPost.text).not.toContain("pass lead#1");
 
     // 4. Max 8 IDs enforced.
     const tooMany = t.call("lead", "post", {

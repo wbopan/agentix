@@ -14,9 +14,9 @@ import { ensureLook, refreshAutoShape } from "./look";
 import * as pins from "./pins";
 
 /** Resolves `context_message_ids` strictly from server-side DB records (no literal text fallback).
- *  Accepts up to 8 message IDs (`channel#seq`, `#seq`, or `msg_<n>`). Only messages authored by `person.id`
+ *  Accepts up to 8 message IDs (`channel#seq`, `#seq`, or `msg_<n>`). Only direct messages to this agent from `person.id`
  *  or `me.name` are allowed, and at least one must be authored by `person.id`. */
-export function resolveContextMessages(b: Board, me: Row, rawIds: unknown, defaultChannel: string): ResolvedContext | undefined {
+export function resolveContextMessages(b: Board, me: Row, rawIds: unknown, defaultChannel: string, automatic = false): ResolvedContext | undefined {
   if (rawIds === undefined || rawIds === null) return undefined;
   if (!Array.isArray(rawIds)) return refuse("context_message_ids must be an array of message IDs");
   if (rawIds.length === 0) return undefined;
@@ -61,11 +61,11 @@ export function resolveContextMessages(b: Board, me: Row, rawIds: unknown, defau
     let found: Row | undefined;
     if (postMatch[1]) {
       const ch = postMatch[1].toLowerCase();
-      found = b.one("SELECT channel, n, sender, text, cite_ref FROM posts WHERE channel = ? AND n = ?", ch, n);
+      found = b.one("SELECT channel, n, sender, text FROM posts WHERE channel = ? AND n = ?", ch, n);
     } else {
-      found = b.one("SELECT channel, n, sender, text, cite_ref FROM posts WHERE channel = ? AND n = ?", ownChannel, n);
+      found = b.one("SELECT channel, n, sender, text FROM posts WHERE channel = ? AND n = ?", ownChannel, n);
       if (!found && defaultChannel && defaultChannel !== ownChannel) {
-        found = b.one("SELECT channel, n, sender, text, cite_ref FROM posts WHERE channel = ? AND n = ?", defaultChannel, n);
+        found = b.one("SELECT channel, n, sender, text FROM posts WHERE channel = ? AND n = ?", defaultChannel, n);
       }
     }
     const row = found ?? refuse(`message "${token}" not found`);
@@ -74,9 +74,12 @@ export function resolveContextMessages(b: Board, me: Row, rawIds: unknown, defau
     seen.add(canonical);
     const sender = String(row.sender ?? "");
     if (sender !== person.id && sender !== String(me.name)) {
-      const origRef = String(row.cite_ref ?? "").trim();
-      const hint = origRef ? `; to cite ${person.name}'s words from it, pass ${origRef}` : "";
-      return refuse(`context_message_ids can only cite ${person.name}'s messages or your own messages ("${canonical}" was authored by @${sender}${hint})`);
+      return refuse(`context_message_ids can only cite ${person.name}'s messages or your own messages ("${canonical}" was authored by @${sender})`);
+    }
+    if (sender === person.id && !b.hasDirectUserPost(canonical, me)) {
+      // In-flight turns from older hubs can still hold an inherited citation.
+      if (automatic) return undefined;
+      return refuse(`context_message_ids can only cite messages ${person.name} sent directly to you ("${canonical}" belongs to another conversation)`);
     }
     const rawText = String(row.text ?? "").replace(/\r\n?/g, "\n").trim();
     if (!rawText) return refuse(`message "${canonical}" has no text to cite`);
@@ -100,8 +103,8 @@ export function resolveContextMessages(b: Board, me: Row, rawIds: unknown, defau
 function handoffContext(b: Board, me: Row, args: Row, channel: string, immediate: boolean) {
   const enabled = parseOr(AutoAttach, args.auto_attach, refuse);
   const automatic = enabled && immediate && args.context_message_ids == null
-    && me.working && me.turn_source === "person" && me.turn_message_id;
-  const cited = resolveContextMessages(b, me, automatic ? [me.turn_message_id] : args.context_message_ids, channel);
+    && me.working && me.turn_source === "person" && Boolean(me.turn_message_id);
+  const cited = resolveContextMessages(b, me, automatic ? [me.turn_message_id] : args.context_message_ids, channel, automatic);
   const citeNote = cited ? ` (${automatic ? "auto-attached" : "citing"} ${cited.citeRef})` : "";
   return { cited, citeNote };
 }
