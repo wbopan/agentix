@@ -25,9 +25,6 @@ extension Color {
 #else
     static let overviewWell = Color(.secondarySystemBackground)
 #endif
-    /// Active luminous thumb inside floating Liquid Glass segmented capsules.
-    static let segThumbFill = Color(platform: .dynamic(light: PlatformColor(white: 1, alpha: 0.96), dark: PlatformColor(white: 1, alpha: 0.18)))
-    static let segThumbBorder = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.07), dark: PlatformColor(white: 1, alpha: 0.18)))
     /// Safari Compact right-pane tab bar tokens (translucent recessed well + native Liquid Glass active capsule).
     static let tabTrackFill = Color(platform: .dynamic(light: PlatformColor(white: 0, alpha: 0.065), dark: PlatformColor(white: 1, alpha: 0.10)))
     static let tabInactiveInk = Color(platform: .dynamic(light: PlatformColor(rgb: 0x3A3A3C), dark: PlatformColor(rgb: 0xAEAEB2)))
